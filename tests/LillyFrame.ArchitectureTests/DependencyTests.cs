@@ -21,6 +21,7 @@ public sealed class DependencyTests
         string[] names = AssemblyCatalog.LillyFrameAssemblies.Select(a => a.GetName().Name!).ToArray();
         Assert.Contains("LillyFrame.Model", names);
         Assert.Contains("LillyFrame.Style", names);
+        Assert.Contains("LillyFrame.Layout", names);
     }
 
     [Theory]

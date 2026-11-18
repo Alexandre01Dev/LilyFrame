@@ -14,5 +14,6 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\LillyFrame.Model\LillyFrame.Model.csproj" />
     <ProjectReference Include="..\..\src\LillyFrame.Style\LillyFrame.Style.csproj" />
+    <ProjectReference Include="..\..\src\LillyFrame.Layout\LillyFrame.Layout.csproj" />
   </ItemGroup>
 </Project>
