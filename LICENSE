@@ -1,0 +1,49 @@
+LilyFrame and Unbound | Licensing options
+
+Copyright (c) 2026 Alexandre Taillet and contributing authors.
+
+This notice covers the first-party code and material in releases carrying
+it, including new LilyFrame subprojects, FrogLight, Embed, Unbound, Unbound
+Web, Unbound Browser, Scalpel and LilyFrame packages hosted elsewhere.
+Read LICENSES/EXCLUSIONS.md for exceptions. Third-party material keeps its
+own terms. Rights already granted in earlier releases are unaffected.
+
+Choose one available route for the covered material.
+
+1. Open source | GNU Affero General Public License, version 3 only
+   SPDX identifier for this option: AGPL-3.0-only
+
+   This program is free software. You can redistribute it and/or modify
+   it under the terms of the GNU Affero General Public License as published
+   by the Free Software Foundation, version 3 only.
+
+   This program is distributed in the hope that it will be useful, but
+   WITHOUT ANY WARRANTY, without even the implied warranty of MERCHANTABILITY
+   or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public
+   License for more details.
+
+   You should have received a copy of the GNU Affero General Public License
+   along with this program. See LICENSES/AGPL-3.0-only.txt or
+   https://www.gnu.org/licenses/agpl-3.0.html.
+
+   Anyone may choose this route, including businesses of any size. When
+   conveying covered works, follow the licence's notice and source terms.
+   See section 13 for the source offer to remote users of a modified version.
+   No revenue test, payment or contributor agreement applies to this route.
+
+2. Community | LICENSES/Community.md
+
+   A separate royalty-free licence for proprietary applications. Production
+   use requires group revenue strictly below EUR 1,000,000 in the last
+   completed financial year. Those who pass this threshold have 90 days to
+   arrange another option. Evaluation, development and testing outside
+   production are open to all under these terms.
+
+3. Enterprise | LICENSES/Enterprise.md
+
+   Proprietary rights and optional services by separate written agreement
+   with the rights holder. No commercial agreement is required solely
+   because of an organisation's size.
+
+The options are independent. Community and Enterprise impose no additional
+conditions on the AGPL option. Each licensor grants only rights they hold.
