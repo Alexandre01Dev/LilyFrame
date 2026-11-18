@@ -1,0 +1,100 @@
+# LillyFrame.Layout
+
+A deterministic, pure C# layout library for LillyFrame's native renderer. It has no dependency on LillyFrame.Model,
+Skia, a window system, font packages, global state, or browser APIs. It does **not** claim complete CSS Flexbox
+conformance. Inputs are resolved styles and an immutable tree; painting, clipping, hit-testing, cascade, and text
+shaping belong to host layers.
+
+## Basic use
+
+```csharp
+using LillyFrame.Layout;
+
+LayoutNode card = new(new LayoutStyle {
+    Direction = FlexDirection.Row,
+    Wrap = FlexWrap.Wrap,
+    ColumnGap = Length.Points(12),
+    RowGap = Length.Points(8),
+    Padding = EdgeLengths.All(Length.Points(16)),
+    AlignItems = Align.Center,
+}, [
+    new LayoutNode(new LayoutStyle { Basis = Length.Percent(40), Grow = 1, MinWidth = Length.Zero }, id: "text"),
+    new LayoutNode(new LayoutStyle { Width = Length.Points(48), Height = Length.Points(48) }, id: "icon"),
+], id: "card");
+
+LayoutBox result = LayoutEngine.Calculate(card, new LayoutConstraints(320, 640));
+LayoutRect icon = result.Children[1].Bounds; // coordinates relative to the card's border-box origin
+```
+
+Sizes and gap, padding, border, inset, and margin lengths use points (1 CSS px = 0.75 points is a host
+conversion choice; this library does not convert units). `Length.Percent(25)` means `25%`; a percentage is
+unresolved when its containing dimension is indefinite and behaves as `auto` where appropriate. Percent padding
+and margin, including vertical edges, resolve against the containing inline width, as in CSS. The default length
+is `auto`. Width/height/basis/min/max use `BoxSizing`; results always report border-box dimensions. Physical
+edges and horizontal LTR coordinates are used; x increases rightward and y downward.
+
+`IContentMeasurer` is the intrinsic content seam for non-text and text leaves; a node with a measurer must be a
+leaf. It receives max-content, min-content, exact, and at-most requests, and is re-invoked after flex sizing so a
+host can wrap text at its final width. Implementations must be deterministic and return finite, nonnegative
+content-box sizes. `ITextMeasurer` plus `TextContent` adapts a host text shaper (planned HarfBuzz integration)
+without imposing a font dependency here. The engine is not thread-affine; the host controls any state in a
+measurer.
+
+`LayoutConstraints.Width` and `.Height` are containing-block references, not forced root dimensions. An auto
+root fills a definite available width (minus root margins) and fits its content height; percentages on the root
+can resolve against the supplied dimensions. A result's `Bounds` is relative to its parent's border-box origin;
+`ContentBounds` is local to the node. `Margins` contains used values, including distributed auto margins.
+
+## Implemented behavior
+
+- Flex and simple block flow; row/column and reverse directions; stable `order`; no-wrap, wrap and wrap-reverse;
+  row/column gaps; flex-start/end, center, space-between/around/evenly justification; align-items/self,
+  align-content and stretch.
+- Flex base / hypothetical main sizes; grow and scaled-shrink distribution; fractional flex-factor rules;
+  min/max clamping and freeze-and-redistribute; content-based automatic main-axis minimum sizes and overflow
+  exceptions; flex-basis and percentage resolution; wrapping from hypothetical sizes.
+- Main/cross-axis auto margins (including negative cross overflow); definite/indefinite points, percent and
+  auto width/height/min/max; content-box and border-box; padding and borders; negative margins; aspect ratio;
+  deterministic intrinsic requests and final-width remeasurement.
+- Relative offsets that do not affect flow, absolute positioning with padding-box containing blocks, insets,
+  percentages, auto size/shrink-to-fit and two-inset sizing, and flex/block static positions; display:none.
+
+An optional shared fixture runner and dependency-free Chromium CDP oracle are in
+`tests/LillyFrame.Layout.Tests/`. From the repository root:
+
+```sh
+dotnet build src/LillyFrame.Layout/LillyFrame.Layout.csproj -c Release
+dotnet test tests/LillyFrame.Layout.Tests/LillyFrame.Layout.Tests.csproj
+node tests/LillyFrame.Layout.Tests/oracle.mjs
+```
+
+The oracle requires Node 22+ and a local Chromium, Chrome, or Brave. Set `CHROMIUM_PATH` to select one. It uses
+an isolated temporary browser profile, never a user's signed-in profile. The `block stacking without margin
+collapse` fixture is deliberately excluded from the oracle because its specified behavior differs from CSS.
+
+## Deliberate deviations and remaining work
+
+- This is a useful L5 native baseline, **not all of CSS Flexbox §9**. It uses physical edges and horizontal LTR;
+  writing modes, RTL/direction-sensitive margin resolution, floats, anonymous flex items, fragmentation, and
+  browser-specific rounding are not modeled.
+- Baseline alignment is approximated as cross-end alignment. There is no font baseline/first-line baseline
+  metric in the measurement contract yet, and no multi-baseline groups.
+- Block flow is simple vertical stacking with horizontal auto-fill/centering. It does not collapse adjacent
+  vertical margins; this is intentionally a LillyFrame extension and not browser block formatting behavior.
+- Absolute nodes use their direct parent as containing block (the native tree establishes one for every node);
+  viewport/root containing-block rules, static-position corner cases, direction-dependent overconstraint,
+  and all CSS 10.1/10.3 details remain incomplete. Negative free space with absolute auto margins is a known
+  fidelity debt.
+- `Overflow` participates in flex automatic minimum-size behavior. Clipping, scroll containers, scrollbars,
+  paint overflow, and hit-testing are not implemented here.
+- Aspect ratio covers the common preferred/transferred-size path, not every replaced-element/content-box
+  corner case. Intrinsic measurement is only as faithful as the host's measurer. Percentages in indefinite
+  dimensions use the documented auto-like fallback rather than a full browser layout dependency algorithm.
+- Coordinates are doubles; there is no device-scale rounding. Grid is not implemented. Transforms, min/max
+  content sizing edge cases, and full CSS Flexbox/Web Platform Test coverage remain future work.
+
+The supplied Chromium run (Chrome 157 on macOS, Nov 2026) compared 27 shared fixtures / 80 boxes with 0.5 px
+tolerance: **27 passed, 0 failed, max difference 0 px; 1 deliberate block-margin-collapse deviation skipped**.
+The 96 native xUnit tests include the fixture table, sizing/measurement validation, alignment distribution,
+flex freeze/re-distribution and 500 seeded grow/shrink conservation cases. Oracle agreement is limited to these
+fixtures; it is not a claim of browser conformance.

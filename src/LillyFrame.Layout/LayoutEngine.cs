@@ -1,0 +1,163 @@
+namespace LillyFrame.Layout;
+
+/// <summary>Deterministic, allocation-isolated native layout. No browser, renderer, clock or global cache is used.</summary>
+public static class LayoutEngine
+{
+    /// <summary>
+    /// Lays out a tree in horizontal LTR coordinates (x right, y down). An auto root fills a definite available
+    /// width; its auto height fits content. Available height is a percentage reference, not an exact root height.
+    /// </summary>
+    public static LayoutBox Calculate(LayoutNode root, LayoutConstraints available = default) {
+        ArgumentNullException.ThrowIfNull(root);
+        ValidateConstraint(available.Width);
+        ValidateConstraint(available.Height);
+        LayoutValidation.Validate(root);
+        Edges margins = root.Style.Margin.Resolve(available.Width);
+        double? fillWidth = root.Style.Width.Unit == LengthUnit.Auto && available.Width.HasValue
+            ? Math.Max(0, available.Width.Value - margins.Horizontal) : null;
+        LayoutBox result = new LayoutPass().Compute(root, available.Width, available.Height, fillWidth, null);
+        return result with { Bounds = result.Bounds with { X = margins.Left, Y = margins.Top } };
+    }
+
+    private static void ValidateConstraint(double? value) {
+        if (value.HasValue && (!double.IsFinite(value.Value) || value.Value < 0)) {
+            throw new ArgumentOutOfRangeException(nameof(value), "Constraints must be null or finite and nonnegative.");
+        }
+    }
+}
+
+internal sealed partial class LayoutPass
+{
+    private const double EPSILON = 1e-8;
+    private readonly Dictionary<LayoutKey, LayoutBox> _cache = [];
+    private readonly Dictionary<IntrinsicKey, double> _intrinsicCache = [];
+    private readonly record struct LayoutKey(LayoutNode Node, double? Width, double? Height,
+        double? ForcedWidth, double? ForcedHeight, double? LimitWidth, double? LimitHeight);
+    private readonly record struct IntrinsicKey(LayoutNode Node, bool Row, bool Minimum, double? Width, double? Height);
+
+    internal LayoutBox Compute(LayoutNode node, double? cbWidth, double? cbHeight,
+        double? forcedWidth, double? forcedHeight, double? limitWidth = null, double? limitHeight = null) {
+        LayoutKey key = new(node, cbWidth, cbHeight, forcedWidth, forcedHeight, limitWidth, limitHeight);
+        if (_cache.TryGetValue(key, out LayoutBox? cached)) {
+            return cached;
+        }
+        LayoutBox result = ComputeCore(node, cbWidth, cbHeight, forcedWidth, forcedHeight, limitWidth, limitHeight);
+        if (!double.IsFinite(result.Bounds.Width) || !double.IsFinite(result.Bounds.Height)) {
+            throw new InvalidOperationException("Layout arithmetic exceeded the finite coordinate range.");
+        }
+        _cache.Add(key, result);
+        return result;
+    }
+
+    private LayoutBox ComputeCore(LayoutNode node, double? cbWidth, double? cbHeight,
+        double? forcedWidth, double? forcedHeight, double? limitWidth, double? limitHeight) {
+        LayoutStyle style = node.Style;
+        if (style.Display == Display.None) {
+            return Hidden(node);
+        }
+        Edges padding = style.Padding.Resolve(cbWidth);
+        Edges margin = style.Margin.Resolve(cbWidth);
+        double extraWidth = padding.Horizontal + style.Border.Horizontal;
+        double extraHeight = padding.Vertical + style.Border.Vertical;
+        double? width = forcedWidth ?? Dimension(style.Width, cbWidth, extraWidth, style);
+        double? height = forcedHeight ?? Dimension(style.Height, cbHeight, extraHeight, style);
+        if (width.HasValue) {
+            width = ClampDimension(width.Value, style, true, cbWidth, extraWidth);
+        }
+        if (height.HasValue) {
+            height = ClampDimension(height.Value, style, false, cbHeight, extraHeight);
+        }
+        if (style.AspectRatio is double ratio) {
+            if (width.HasValue && !height.HasValue) {
+                height = Transfer(width.Value, extraWidth, extraHeight, ratio, true, style.BoxSizing);
+            } else if (height.HasValue && !width.HasValue) {
+                width = Transfer(height.Value, extraHeight, extraWidth, ratio, false, style.BoxSizing);
+            }
+        }
+        if (width.HasValue) {
+            width = ClampDimension(width.Value, style, true, cbWidth, extraWidth);
+        }
+        if (height.HasValue) {
+            height = ClampDimension(height.Value, style, false, cbHeight, extraHeight);
+        }
+        if (node.Measurer is not null) {
+            MeasureRequest request = new(Axis(width, limitWidth, extraWidth), Axis(height, limitHeight, extraHeight));
+            LayoutSize content = Measure(node.Measurer, request);
+            double measuredWidth = width ?? content.Width + extraWidth;
+            double measuredHeight = height ?? content.Height + extraHeight;
+            measuredWidth = ClampDimension(measuredWidth, style, true, cbWidth, extraWidth);
+            measuredHeight = ClampDimension(measuredHeight, style, false, cbHeight, extraHeight);
+            // Max-width can constrain an initially unbounded leaf. Remeasure wrapping text at that width.
+            if (!width.HasValue && measuredWidth < content.Width + extraWidth - EPSILON) {
+                content = Measure(node.Measurer, request with {
+                    Width = new MeasureAxis(MeasureMode.Exactly, Math.Max(0, measuredWidth - extraWidth))
+                });
+                if (!height.HasValue) {
+                    measuredHeight = ClampDimension(content.Height + extraHeight, style, false, cbHeight, extraHeight);
+                }
+            }
+            return new LayoutBox(node, new LayoutSize(measuredWidth, measuredHeight), padding, margin, []);
+        }
+        return style.Display == Display.Block
+            ? Block(node, cbWidth, cbHeight, width, height, padding, margin, extraWidth, extraHeight, limitWidth)
+            : Flex(node, cbWidth, cbHeight, width, height, padding, margin, extraWidth, extraHeight, limitWidth);
+    }
+
+    private static MeasureAxis Axis(double? exact, double? limit, double extra) => exact.HasValue
+        ? new(MeasureMode.Exactly, Math.Max(0, exact.Value - extra))
+        : limit.HasValue ? new(MeasureMode.AtMost, Math.Max(0, limit.Value - extra)) : new(MeasureMode.Undefined);
+
+    private static LayoutSize Measure(IContentMeasurer measurer, MeasureRequest request) {
+        LayoutSize size = measurer.Measure(request);
+        if (!double.IsFinite(size.Width) || !double.IsFinite(size.Height) || size.Width < 0 || size.Height < 0) {
+            throw new InvalidOperationException("Content measurers must return finite nonnegative sizes.");
+        }
+        return new LayoutSize(Constrain(size.Width, request.Width), Constrain(size.Height, request.Height));
+    }
+
+    private static double Constrain(double value, MeasureAxis axis) => axis.Mode switch {
+        MeasureMode.Exactly => axis.Size,
+        MeasureMode.AtMost => Math.Min(value, axis.Size),
+        _ => value
+    };
+
+    private static LayoutBox Hidden(LayoutNode node) => new(node, default, default, default,
+        node.Children.Select(Hidden).ToArray());
+
+    private static double? Dimension(Length length, double? reference, double extra, LayoutStyle style) {
+        double? value = length.Resolve(reference);
+        return value.HasValue ? Math.Max(extra, value.Value + (style.BoxSizing == BoxSizing.ContentBox ? extra : 0)) : null;
+    }
+
+    private static double ClampDimension(double value, LayoutStyle style, bool row, double? reference, double extra) {
+        double minimum = Dimension(row ? style.MinWidth : style.MinHeight, reference, extra, style) ?? extra;
+        double maximum = Dimension(row ? style.MaxWidth : style.MaxHeight, reference, extra, style) ?? double.PositiveInfinity;
+        return Math.Max(minimum, Math.Min(value, maximum));
+    }
+
+    private static double Transfer(double size, double fromExtra, double toExtra, double ratio,
+        bool fromWidth, BoxSizing sizing) {
+        double input = sizing == BoxSizing.ContentBox ? Math.Max(0, size - fromExtra) : size;
+        double output = fromWidth ? input / ratio : input * ratio;
+        return Math.Max(toExtra, output + (sizing == BoxSizing.ContentBox ? toExtra : 0));
+    }
+
+    private static bool IsRow(LayoutStyle style) => style.Direction is FlexDirection.Row or FlexDirection.RowReverse;
+    private static bool IsReverse(LayoutStyle style) => style.Direction is FlexDirection.RowReverse or FlexDirection.ColumnReverse;
+    private static double Main(LayoutBox box, bool row) => row ? box.Bounds.Width : box.Bounds.Height;
+    private static double Cross(LayoutBox box, bool row) => row ? box.Bounds.Height : box.Bounds.Width;
+    private static double Sum(Edges edges, bool row) => row ? edges.Horizontal : edges.Vertical;
+    private static double Extra(LayoutNode node, bool row, double? cbWidth) =>
+        Sum(node.Style.Padding.Resolve(cbWidth), row) + Sum(node.Style.Border, row);
+    private static Align Alignment(LayoutStyle parent, LayoutStyle child) =>
+        child.AlignSelf == Align.Auto ? parent.AlignItems : child.AlignSelf;
+
+    private static LayoutBox Place(LayoutBox box, double x, double y, Edges margins, double? cbWidth, double? cbHeight) {
+        LayoutStyle style = box.Node.Style;
+        if (style.Position == Position.Relative) {
+            x += style.Inset.Left.Resolve(cbWidth) ?? -(style.Inset.Right.Resolve(cbWidth) ?? 0);
+            y += style.Inset.Top.Resolve(cbHeight) ?? -(style.Inset.Bottom.Resolve(cbHeight) ?? 0);
+        }
+        return box with { Bounds = box.Bounds with { X = x, Y = y }, Margins = margins };
+    }
+}
