@@ -1,0 +1,158 @@
+// MOSS. Values only: no condition, no function, no selector.
+// A `style` is a NAME, never a selector — there is no cascade and no specificity.
+
+tokens {
+    color.bg:        #0E0E11
+    color.surface:   #16161B
+    color.surfaceUp: #1F1F27
+    color.text:      #EDEDF2
+    color.muted:     #9A9AA8
+    color.accent:    #4CC2FF
+    color.accentUp:  #6ACEFF
+    color.accentInk: #04121B
+    color.danger:    #FF6B6B
+    color.hairline:  rgba(255, 255, 255, 0.08)
+
+    space.xs:  4px
+    space.sm:  8px
+    space.md:  16px
+    space.lg:  24px
+    space.xl:  40px
+    space.xxl: 72px
+
+    radius.md:   10px
+    radius.pill: 999px
+
+    ease: 140ms ease-out
+}
+
+style page {
+    background: color.bg
+    color: color.text
+    font-family: Inter
+    font-size: 16px
+    line-height: 1.6
+    min-height: 100vh
+    align: center
+}
+
+style shell {
+    width: 100%
+    max-width: 880px
+    padding: space.xxl space.xl
+    gap: space.xxl
+
+    @compact { padding: space.xl space.md; gap: space.xl }
+}
+
+style hero      { gap: space.md }
+style title     { font-size: 56px; font-weight: 700; line-height: 1.1
+                  @medium  { font-size: 44px }
+                  @compact { font-size: 34px } }
+style subtitle  { font-size: 18px; color: color.muted; max-width: 60ch }
+style section   { gap: space.lg }
+style heading   { font-size: 28px; font-weight: 700; line-height: 1.2 }
+style muted     { color: color.muted }
+style small     { font-size: 14px; color: color.muted }
+style danger    { font-size: 14px; color: color.danger }
+
+style filterBar { direction: row; gap: space.sm; wrap: wrap }
+
+style chip {
+    padding: space.sm space.md
+    radius: radius.pill
+    border: 1px color.hairline
+    background: transparent
+    color: color.muted
+    cursor: pointer
+    transition: background ease, color ease, border-color ease
+
+    :hover { background: color.surfaceUp; color: color.text }
+    :focus { outline: 2px color.accent offset 2px }
+}
+
+style chipOn extends chip {
+    background: color.accent
+    border: 1px color.accent
+    color: color.accentInk
+    font-weight: 600
+
+    :hover { background: color.accentUp; color: color.accentInk }
+}
+
+style list { gap: space.sm }
+
+style talk {
+    direction: row
+    justify: space-between
+    align: center
+    gap: space.md
+    padding: space.md space.lg
+    background: color.surface
+    radius: radius.md
+    border: 1px color.hairline
+    transition: background ease, border-color ease
+
+    :hover { background: color.surfaceUp; border: 1px rgba(255, 255, 255, 0.16) }
+    @compact { direction: column; align: flex-start }
+}
+
+style talkTitle { font-weight: 600 }
+style talkWhen  { color: color.muted; font-weight: 600 }
+
+style empty {
+    padding: space.xl
+    radius: radius.md
+    border: 1px color.hairline
+    align: center
+    gap: space.sm
+    color: color.muted
+}
+
+style card {
+    gap: space.md
+    padding: space.lg
+    background: color.surface
+    radius: radius.md
+    border: 1px color.hairline
+}
+
+style field {
+    gap: space.xs
+}
+
+style input {
+    padding: space.sm space.md
+    radius: radius.md
+    background: color.bg
+    color: color.text
+    border: 1px color.hairline
+    transition: border-color ease
+
+    :hover { border: 1px rgba(255, 255, 255, 0.16) }
+    :focus { border: 1px color.accent; outline: 2px rgba(76, 194, 255, 0.25) }
+}
+
+style inputBad extends input {
+    border: 1px color.danger
+    :focus { border: 1px color.danger; outline: 2px rgba(255, 107, 107, 0.25) }
+}
+
+style primary {
+    padding: 12px space.lg
+    radius: radius.pill
+    background: color.accent
+    color: color.accentInk
+    font-weight: 600
+    cursor: pointer
+    transition: background ease, opacity ease
+
+    :hover    { background: color.accentUp }
+    :focus    { outline: 2px color.accent offset 2px }
+    :disabled { opacity: 0.45; cursor: default }
+}
+
+style thanks extends card {
+    border: 1px color.accent
+    align: center
+}
