@@ -2,7 +2,7 @@ using System.Collections.Immutable;
 using LillyFrame.Model.Diagnostics;
 using LillyFrame.Style.Values;
 
-namespace LillyFrame.Style.Fstyl.Semantics;
+namespace LillyFrame.Style.Moss.Semantics;
 
 /// <summary>
 /// A fully expanded value component: tokens substituted, arithmetic evaluated, colour functions applied.

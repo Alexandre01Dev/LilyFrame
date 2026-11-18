@@ -2,7 +2,8 @@ using System.Reflection;
 
 namespace LillyFrame.ArchitectureTests;
 
-/// <summary>One dependency rule: assemblies matching <see cref="Applies"/> must not reference <see cref="Forbidden"/>.</summary>
+/// <summary>One dependency rule: assemblies matching <see cref="Applies"/> must not reference
+/// <see cref="Forbidden"/>.</summary>
 internal sealed record DependencyRule(
     string Id,
     string Description,
@@ -41,7 +42,8 @@ internal static class DependencyRules
     {
         new DependencyRule(
             "no-frogengine",
-            "LillyFrame never references a FrogEngine project (Core, FrogUI, FrogStudio, ...); Froglet comes as packages.",
+            "LillyFrame never references a FrogEngine project (Core, FrogUI, FrogStudio, ...); " +
+            "Froglet comes as packages.",
             AssemblyCatalog.IsLillyFrame,
             IsFrogEngine,
             Transitive: true),
@@ -60,7 +62,8 @@ internal static class DependencyRules
             Transitive: false),
     };
 
-    /// <summary>Direct or transitive references of an assembly, following only loadable LillyFrame assemblies.</summary>
+    /// <summary>Direct or transitive references of an assembly, following only loadable LillyFrame assemblies.
+    /// </summary>
     public static IReadOnlyCollection<string> References(Assembly assembly, bool transitive)
     {
         HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);

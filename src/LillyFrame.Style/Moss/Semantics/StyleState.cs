@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace LillyFrame.Style.Fstyl.Semantics;
+namespace LillyFrame.Style.Moss.Semantics;
 
 /// <summary>The four interaction states, in precedence order (later wins when several apply).</summary>
 public enum StyleState
@@ -25,7 +25,7 @@ public static class StyleStates
         _ => throw new ArgumentException($"Unknown state '{name}'.", nameof(name)),
     };
 
-    public static string FstylName(this StyleState state) => state.ToString().ToLowerInvariant();
+    public static string MossName(this StyleState state) => state.ToString().ToLowerInvariant();
 
     /// <summary>
     /// CSS pseudo-class. <c>focus</c> maps to <c>:focus-visible</c> (docs/spec.md §4.6): keyboard focus rings only,

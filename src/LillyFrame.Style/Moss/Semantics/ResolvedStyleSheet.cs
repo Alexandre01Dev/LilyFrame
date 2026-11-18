@@ -4,7 +4,7 @@ using LillyFrame.Model.Diagnostics;
 using LillyFrame.Style.Properties;
 using LillyFrame.Style.Values;
 
-namespace LillyFrame.Style.Fstyl.Semantics;
+namespace LillyFrame.Style.Moss.Semantics;
 
 /// <summary>
 /// A named viewport range. Breakpoints are declared by their lower bound (min-width, px); each one covers the widths
@@ -60,22 +60,26 @@ public sealed record StyleCondition(string? Breakpoint, StyleState? State) : ICo
         other is null ? 1 : string.CompareOrdinal(Key, other.Key);
 
     /// <summary>Stable textual key: "", ":hover", "@compact", "@compact:hover".</summary>
-    public string Key => (Breakpoint is null ? "" : "@" + Breakpoint) + (State is { } s ? ":" + s.FstylName() : "");
+    public string Key => (Breakpoint is null ? "" : "@" + Breakpoint) + (State is { } s ? ":" + s.MossName() : "");
 
     public override string ToString() => IsBase ? "base" : Key;
 }
 
 /// <summary>One resolved declaration, with the source span of the declaration and the style that wrote it.</summary>
-public sealed record ResolvedDeclaration(PropertyDefinition Property, StyleValue Value, TextSpan Span, string DeclaredIn)
+public sealed record ResolvedDeclaration(
+    PropertyDefinition Property,
+    StyleValue Value,
+    TextSpan Span,
+    string DeclaredIn)
 {
-    public override string ToString() => $"{Property.FstylName}: {Value.ToCss()}";
+    public override string ToString() => $"{Property.MossName}: {Value.ToCss()}";
 }
 
 /// <summary>The declarations of one condition, sorted by registry order.</summary>
 public sealed record ResolvedBlock(StyleCondition Condition, ImmutableArray<ResolvedDeclaration> Declarations)
 {
     public ResolvedDeclaration? Find(string propertyName) =>
-        Declarations.FirstOrDefault(d => d.Property.Name == propertyName || d.Property.FstylName == propertyName);
+        Declarations.FirstOrDefault(d => d.Property.Name == propertyName || d.Property.MossName == propertyName);
 }
 
 /// <summary>
@@ -119,7 +123,7 @@ public sealed record ResolvedKeyframe(ImmutableArray<double> Offsets, ImmutableA
 
 public sealed record ResolvedKeyframes(string Name, ImmutableArray<ResolvedKeyframe> Frames, TextSpan Span);
 
-/// <summary>The result of resolving a .fstyl file: tokens, breakpoints, flattened styles and keyframes.</summary>
+/// <summary>The result of resolving a .moss file: tokens, breakpoints, flattened styles and keyframes.</summary>
 public sealed record ResolvedStyleSheet(
     SourceText Source,
     ImmutableArray<ResolvedToken> Tokens,

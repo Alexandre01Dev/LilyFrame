@@ -1,8 +1,8 @@
 using LillyFrame.Model.Diagnostics;
 
-namespace LillyFrame.Style.Fstyl.Syntax;
+namespace LillyFrame.Style.Moss.Syntax;
 
-public enum FstylTokenKind
+public enum MossTokenKind
 {
     Identifier,
     AtKeyword,
@@ -28,11 +28,11 @@ public enum FstylTokenKind
 }
 
 /// <summary>
-/// A .fstyl token. <see cref="Text"/> is the exact source slice. Numbers carry their value and unit
+/// A .moss token. <see cref="Text"/> is the exact source slice. Numbers carry their value and unit
 /// (<see cref="Unit"/> is empty for plain numbers). Comments carry <see cref="SameLine"/>: true when a token precedes
 /// them on the same line (a trailing comment).
 /// </summary>
-public sealed record FstylToken(FstylTokenKind Kind, string Text, TextSpan Span)
+public sealed record MossToken(MossTokenKind Kind, string Text, TextSpan Span)
 {
     public double NumberValue { get; init; }
 

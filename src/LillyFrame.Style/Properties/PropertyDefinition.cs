@@ -10,7 +10,7 @@ public enum PropertyTier
     Tier2 = 2,
 }
 
-/// <summary>The value grammar of a property; each kind has one parser in <c>Fstyl.Semantics.ValueParsers</c>.</summary>
+/// <summary>The value grammar of a property; each kind has one parser in <c>Moss.Semantics.ValueParsers</c>.</summary>
 public enum StyleValueKind
 {
     /// <summary>One keyword from <see cref="PropertyDefinition.Keywords"/>.</summary>
@@ -81,6 +81,9 @@ public enum StyleValueKind
 
     /// <summary>keyframes name, duration, easing, delay, iterations, direction, fill mode.</summary>
     Animation,
+
+    /// <summary>A grid track list used by <c>grid-template-columns</c>.</summary>
+    GridTemplate,
 }
 
 /// <summary>One CSS declaration produced by emission.</summary>
@@ -99,7 +102,7 @@ public sealed class CssEmitContext
 
     public static CssEmitContext Default { get; } = new CssEmitContext(name => "lf-kf-" + name);
 
-    /// <summary>Maps a .fstyl keyframes name to its CSS name.</summary>
+    /// <summary>Maps a .moss keyframes name to its CSS name.</summary>
     public Func<string, string> KeyframesName { get; }
 }
 
@@ -112,7 +115,7 @@ public delegate ImmutableArray<CssDeclaration> CssEmitter(StyleValue value, CssE
 /// </summary>
 public sealed record PropertyDefinition(
     string Name,
-    string FstylName,
+    string MossName,
     StyleValueKind ValueKind,
     bool Inherited,
     PropertyTier Tier,
@@ -120,7 +123,8 @@ public sealed record PropertyDefinition(
     bool NativeSupported,
     string Description)
 {
-    /// <summary>Accepted keywords, for <see cref="StyleValueKind.Keyword"/> (or extra keywords of other kinds).</summary>
+    /// <summary>Accepted keywords for <see cref="StyleValueKind.Keyword"/> and optional extras for other kinds.
+    /// </summary>
     public ImmutableArray<string> Keywords { get; init; } = ImmutableArray<string>.Empty;
 
     /// <summary>CSS property name used when this property is a transition target; null if not transitionable.</summary>

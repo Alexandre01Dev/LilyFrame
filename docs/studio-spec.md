@@ -7,7 +7,7 @@
 > - the code is split in two repositories (D1): Froglet (language, VM, JS/WASM emitters) stays in
 >   FrogEngine-Csharp and is consumed as `Froglet.*` NuGet packages; everything LillyFrame lives here and never
 >   references Core, FrogUI, or the C++ engine;
-> - styles are authored in `.fstyl` files (D2), with diagnostics LF1xxx; see `AGENTS.md`.
+> - styles are authored in `.moss` files (D2), with diagnostics LF1xxx; see `AGENTS.md`.
 
 # LillyFrame Studio Specification
 

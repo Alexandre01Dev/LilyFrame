@@ -1,17 +1,18 @@
 using System.Collections.Immutable;
 using LillyFrame.Model.Diagnostics;
 
-namespace LillyFrame.Style.Fstyl.Syntax;
+namespace LillyFrame.Style.Moss.Syntax;
 
 /// <summary>
-/// Recursive-descent parser of .fstyl with error recovery: a malformed declaration is reported and skipped up to the
+/// Recursive-descent parser of .moss with error recovery: a malformed declaration is reported and skipped up to the
 /// next line, <c>;</c> or <c>}</c>, so that one mistake yields one diagnostic and the rest of the file is still
 /// checked. Comments and blank lines are kept as trivia for the formatter.
 /// </summary>
-public sealed class FstylParser
+public sealed class MossParser
 {
     /// <summary>The four interaction states (docs/spec.md §4.6).</summary>
-    public static readonly ImmutableArray<string> STATES = ImmutableArray.Create("hover", "focus", "active", "disabled");
+    public static readonly ImmutableArray<string> STATES = ImmutableArray.Create(
+        "hover", "focus", "active", "disabled");
 
     private enum BlockContext
     {
@@ -23,36 +24,36 @@ public sealed class FstylParser
         Keyframe,
     }
 
-    private readonly ImmutableArray<FstylToken> _tokens;
+    private readonly ImmutableArray<MossToken> _tokens;
     private readonly DiagnosticBag _diagnostics;
     private readonly SourceText _source;
-    private readonly List<FstylToken> _pendingComments = new List<FstylToken>();
+    private readonly List<MossToken> _pendingComments = new List<MossToken>();
     private int _index;
     private bool _pendingBlankLine;
 
-    private FstylParser(SourceText source, ImmutableArray<FstylToken> tokens, DiagnosticBag diagnostics)
+    private MossParser(SourceText source, ImmutableArray<MossToken> tokens, DiagnosticBag diagnostics)
     {
         _source = source;
         _tokens = tokens;
         _diagnostics = diagnostics;
     }
 
-    public static FstylFile Parse(SourceText source, DiagnosticBag diagnostics)
+    public static MossFile Parse(SourceText source, DiagnosticBag diagnostics)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(diagnostics);
-        ImmutableArray<FstylToken> tokens = FstylLexer.Lex(source, diagnostics);
-        return new FstylParser(source, tokens, diagnostics).ParseFile();
+        ImmutableArray<MossToken> tokens = MossLexer.Lex(source, diagnostics);
+        return new MossParser(source, tokens, diagnostics).ParseFile();
     }
 
     // ------------------------------------------------------------ token cursor
 
     /// <summary>The current significant token; comments are moved to the pending trivia list.</summary>
-    private FstylToken Current
+    private MossToken Current
     {
         get
         {
-            while (_tokens[_index].Kind == FstylTokenKind.Comment)
+            while (_tokens[_index].Kind == MossTokenKind.Comment)
             {
                 _pendingComments.Add(_tokens[_index]);
                 _index++;
@@ -62,15 +63,15 @@ public sealed class FstylParser
         }
     }
 
-    private FstylTokenKind Kind => Current.Kind;
+    private MossTokenKind Kind => Current.Kind;
 
-    private FstylToken PeekSignificant(int offset)
+    private MossToken PeekSignificant(int offset)
     {
         int index = _index;
         int seen = -1;
         while (index < _tokens.Length - 1)
         {
-            if (_tokens[index].Kind != FstylTokenKind.Comment)
+            if (_tokens[index].Kind != MossTokenKind.Comment)
             {
                 seen++;
                 if (seen == offset)
@@ -85,10 +86,10 @@ public sealed class FstylParser
         return _tokens[^1];
     }
 
-    private FstylToken Advance()
+    private MossToken Advance()
     {
-        FstylToken token = Current;
-        if (token.Kind != FstylTokenKind.EndOfFile)
+        MossToken token = Current;
+        if (token.Kind != MossTokenKind.EndOfFile)
         {
             _index++;
         }
@@ -96,7 +97,7 @@ public sealed class FstylParser
         return token;
     }
 
-    private bool Accept(FstylTokenKind kind)
+    private bool Accept(MossTokenKind kind)
     {
         if (Kind == kind)
         {
@@ -109,28 +110,28 @@ public sealed class FstylParser
 
     private void SkipNewlines()
     {
-        while (Kind == FstylTokenKind.Newline || Kind == FstylTokenKind.Semicolon)
+        while (Kind == MossTokenKind.Newline || Kind == MossTokenKind.Semicolon)
         {
-            FstylToken token = Advance();
-            if (token.Kind == FstylTokenKind.Newline && token.Text.Count(c => c == '\n') >= 2)
+            MossToken token = Advance();
+            if (token.Kind == MossTokenKind.Newline && token.Text.Count(c => c == '\n') >= 2)
             {
                 _pendingBlankLine = true;
             }
         }
     }
 
-    private FstylTrivia TakeLeading()
+    private MossTrivia TakeLeading()
     {
         bool blank = _pendingBlankLine;
         _pendingBlankLine = false;
         if (_pendingComments.Count == 0)
         {
-            return blank ? new FstylTrivia(true, ImmutableArray<string>.Empty) : FstylTrivia.None;
+            return blank ? new MossTrivia(true, ImmutableArray<string>.Empty) : MossTrivia.None;
         }
 
         ImmutableArray<string> comments = _pendingComments.Select(c => c.Text.TrimEnd()).ToImmutableArray();
         _pendingComments.Clear();
-        return new FstylTrivia(blank, comments);
+        return new MossTrivia(blank, comments);
     }
 
     /// <summary>Same-line comments that follow the construct just parsed.</summary>
@@ -138,7 +139,7 @@ public sealed class FstylParser
     {
         // Materialise comments up to the end of the line.
         _ = Current;
-        List<FstylToken> sameLine = _pendingComments.Where(c => c.SameLine).ToList();
+        List<MossToken> sameLine = _pendingComments.Where(c => c.SameLine).ToList();
         if (sameLine.Count == 0)
         {
             return null;
@@ -152,15 +153,15 @@ public sealed class FstylParser
 
     private void ReportExpected(string expected, string? help = null)
     {
-        FstylToken token = Current;
+        MossToken token = Current;
         string found = Describe(token);
-        _diagnostics.Report(FstylDiagnostics.ExpectedToken, token.Span, $"expected {expected}, found {found}", help);
+        _diagnostics.Report(MossDiagnostics.ExpectedToken, token.Span, $"expected {expected}, found {found}", help);
     }
 
-    private static string Describe(FstylToken token) => token.Kind switch
+    private static string Describe(MossToken token) => token.Kind switch
     {
-        FstylTokenKind.EndOfFile => "end of file",
-        FstylTokenKind.Newline => "end of line",
+        MossTokenKind.EndOfFile => "end of file",
+        MossTokenKind.Newline => "end of line",
         _ => $"`{token.Text}`",
     };
 
@@ -168,22 +169,22 @@ public sealed class FstylParser
     private void RecoverToLineEnd()
     {
         int depth = 0;
-        while (Kind != FstylTokenKind.EndOfFile)
+        while (Kind != MossTokenKind.EndOfFile)
         {
             switch (Kind)
             {
-                case FstylTokenKind.LBrace or FstylTokenKind.LParen:
+                case MossTokenKind.LBrace or MossTokenKind.LParen:
                     depth++;
                     break;
-                case FstylTokenKind.RParen when depth > 0:
+                case MossTokenKind.RParen when depth > 0:
                     depth--;
                     break;
-                case FstylTokenKind.RBrace when depth > 0:
+                case MossTokenKind.RBrace when depth > 0:
                     depth--;
                     break;
-                case FstylTokenKind.RBrace:
+                case MossTokenKind.RBrace:
                     return;
-                case FstylTokenKind.Newline or FstylTokenKind.Semicolon when depth == 0:
+                case MossTokenKind.Newline or MossTokenKind.Semicolon when depth == 0:
                     return;
             }
 
@@ -191,18 +192,19 @@ public sealed class FstylParser
         }
     }
 
-    /// <summary>Skips a top-level construct: to the end of its brace block if it has one, else to end of line.</summary>
+    /// <summary>Skips a top-level construct to the end of its brace block if it has one, else to end of line.
+    /// </summary>
     private void RecoverTopLevel()
     {
         int depth = 0;
-        while (Kind != FstylTokenKind.EndOfFile)
+        while (Kind != MossTokenKind.EndOfFile)
         {
-            FstylToken token = Advance();
-            if (token.Kind == FstylTokenKind.LBrace)
+            MossToken token = Advance();
+            if (token.Kind == MossTokenKind.LBrace)
             {
                 depth++;
             }
-            else if (token.Kind == FstylTokenKind.RBrace)
+            else if (token.Kind == MossTokenKind.RBrace)
             {
                 depth--;
                 if (depth <= 0)
@@ -210,7 +212,7 @@ public sealed class FstylParser
                     return;
                 }
             }
-            else if (token.Kind == FstylTokenKind.Newline && depth == 0)
+            else if (token.Kind == MossTokenKind.Newline && depth == 0)
             {
                 return;
             }
@@ -219,18 +221,18 @@ public sealed class FstylParser
 
     // ------------------------------------------------------------ file and items
 
-    private FstylFile ParseFile()
+    private MossFile ParseFile()
     {
         ImmutableArray<ItemNode>.Builder items = ImmutableArray.CreateBuilder<ItemNode>();
         while (true)
         {
             SkipNewlines();
-            if (Kind == FstylTokenKind.EndOfFile)
+            if (Kind == MossTokenKind.EndOfFile)
             {
                 break;
             }
 
-            FstylTrivia leading = TakeLeading();
+            MossTrivia leading = TakeLeading();
             int before = _index;
             ItemNode? item = ParseItem();
             if (item is not null)
@@ -243,14 +245,14 @@ public sealed class FstylParser
             }
         }
 
-        FstylTrivia trailing = TakeLeading();
-        return new FstylFile(items.ToImmutable(), trailing, _source);
+        MossTrivia trailing = TakeLeading();
+        return new MossFile(items.ToImmutable(), trailing, _source);
     }
 
     private ItemNode? ParseItem()
     {
-        FstylToken token = Current;
-        if (token.Kind == FstylTokenKind.Identifier)
+        MossToken token = Current;
+        if (token.Kind == MossTokenKind.Identifier)
         {
             switch (token.Text)
             {
@@ -273,16 +275,16 @@ public sealed class FstylParser
             }
         }
 
-        if (token.Kind == FstylTokenKind.AtKeyword && token.Text == "@keyframes")
+        if (token.Kind == MossTokenKind.AtKeyword && token.Text == "@keyframes")
         {
             return ParseKeyframes();
         }
 
-        string help = token.Kind == FstylTokenKind.Identifier && Suggestions.Best(token.Text,
+        string help = token.Kind == MossTokenKind.Identifier && Suggestions.Best(token.Text,
             new[] { "tokens", "breakpoints", "style" }) is { } suggestion
             ? $"did you mean `{suggestion}`?"
             : "start the item with `tokens`, `breakpoints`, `style` or `@keyframes`";
-        _diagnostics.Report(FstylDiagnostics.UnexpectedTopLevel, token.Span,
+        _diagnostics.Report(MossDiagnostics.UnexpectedTopLevel, token.Span,
             $"unexpected {Describe(token)} at top level", help);
         RecoverTopLevel();
         return null;
@@ -290,23 +292,23 @@ public sealed class FstylParser
 
     private StyleNode? ParseStyle()
     {
-        FstylToken keyword = Advance();
-        if (Kind != FstylTokenKind.Identifier)
+        MossToken keyword = Advance();
+        if (Kind != MossTokenKind.Identifier)
         {
             ReportExpected("a style name", "write `style name { … }`");
             RecoverTopLevel();
             return null;
         }
 
-        FstylToken name = Advance();
+        MossToken name = Advance();
         string? extends = null;
         TextSpan? extendsSpan = null;
-        if (Kind == FstylTokenKind.Identifier && Current.Text == "extends")
+        if (Kind == MossTokenKind.Identifier && Current.Text == "extends")
         {
             Advance();
-            if (Kind == FstylTokenKind.Identifier)
+            if (Kind == MossTokenKind.Identifier)
             {
-                FstylToken parent = Advance();
+                MossToken parent = Advance();
                 extends = parent.Text;
                 extendsSpan = parent.Span;
             }
@@ -316,7 +318,7 @@ public sealed class FstylParser
             }
         }
 
-        if (Kind != FstylTokenKind.LBrace)
+        if (Kind != MossTokenKind.LBrace)
         {
             ReportExpected("`{`");
             RecoverTopLevel();
@@ -329,16 +331,16 @@ public sealed class FstylParser
 
     private KeyframesNode? ParseKeyframes()
     {
-        FstylToken keyword = Advance();
-        if (Kind != FstylTokenKind.Identifier)
+        MossToken keyword = Advance();
+        if (Kind != MossTokenKind.Identifier)
         {
             ReportExpected("a keyframes name", "write `@keyframes name { from { … } to { … } }`");
             RecoverTopLevel();
             return null;
         }
 
-        FstylToken name = Advance();
-        if (!Accept(FstylTokenKind.LBrace))
+        MossToken name = Advance();
+        if (!Accept(MossTokenKind.LBrace))
         {
             ReportExpected("`{`");
             RecoverTopLevel();
@@ -349,12 +351,12 @@ public sealed class FstylParser
         while (true)
         {
             SkipNewlines();
-            if (Kind is FstylTokenKind.RBrace or FstylTokenKind.EndOfFile)
+            if (Kind is MossTokenKind.RBrace or MossTokenKind.EndOfFile)
             {
                 break;
             }
 
-            FstylTrivia leading = TakeLeading();
+            MossTrivia leading = TakeLeading();
             int before = _index;
             KeyframeNode? frame = ParseKeyframe();
             if (frame is not null)
@@ -367,9 +369,9 @@ public sealed class FstylParser
             }
         }
 
-        FstylTrivia dangling = TakeLeading();
+        MossTrivia dangling = TakeLeading();
         TextSpan end = Here;
-        if (!Accept(FstylTokenKind.RBrace))
+        if (!Accept(MossTokenKind.RBrace))
         {
             ReportExpected("`}` to close the keyframes");
         }
@@ -383,13 +385,13 @@ public sealed class FstylParser
         ImmutableArray<ValueNode>.Builder selectors = ImmutableArray.CreateBuilder<ValueNode>();
         while (true)
         {
-            FstylToken token = Current;
-            if (token.Kind == FstylTokenKind.Identifier)
+            MossToken token = Current;
+            if (token.Kind == MossTokenKind.Identifier)
             {
                 Advance();
                 selectors.Add(new IdentifierNode(token.Text, token.Span));
             }
-            else if (token.Kind is FstylTokenKind.Dimension or FstylTokenKind.Number)
+            else if (token.Kind is MossTokenKind.Dimension or MossTokenKind.Number)
             {
                 Advance();
                 selectors.Add(new NumberNode(token.NumberValue, token.Unit, token.Span));
@@ -401,13 +403,13 @@ public sealed class FstylParser
                 return null;
             }
 
-            if (!Accept(FstylTokenKind.Comma))
+            if (!Accept(MossTokenKind.Comma))
             {
                 break;
             }
         }
 
-        if (Kind != FstylTokenKind.LBrace)
+        if (Kind != MossTokenKind.LBrace)
         {
             ReportExpected("`{`");
             RecoverToLineEnd();
@@ -423,7 +425,7 @@ public sealed class FstylParser
     private BlockNode ParseBlock(BlockContext context)
     {
         TextSpan open = Here;
-        if (!Accept(FstylTokenKind.LBrace))
+        if (!Accept(MossTokenKind.LBrace))
         {
             ReportExpected("`{`");
             return new BlockNode(ImmutableArray<MemberNode>.Empty, open);
@@ -433,12 +435,12 @@ public sealed class FstylParser
         while (true)
         {
             SkipNewlines();
-            if (Kind is FstylTokenKind.RBrace or FstylTokenKind.EndOfFile)
+            if (Kind is MossTokenKind.RBrace or MossTokenKind.EndOfFile)
             {
                 break;
             }
 
-            FstylTrivia leading = TakeLeading();
+            MossTrivia leading = TakeLeading();
             int before = _index;
             MemberNode? member = ParseMember(context);
             if (member is not null)
@@ -451,11 +453,11 @@ public sealed class FstylParser
             }
         }
 
-        FstylTrivia dangling = TakeLeading();
+        MossTrivia dangling = TakeLeading();
         TextSpan close = Here;
-        if (!Accept(FstylTokenKind.RBrace))
+        if (!Accept(MossTokenKind.RBrace))
         {
-            _diagnostics.Report(FstylDiagnostics.ExpectedToken, close, "expected `}` to close the block",
+            _diagnostics.Report(MossDiagnostics.ExpectedToken, close, "expected `}` to close the block",
                 "add the missing `}`",
                 _diagnostics.Replace(new TextSpan(close.Start, 0), "}", "insert `}`", mechanical: false));
         }
@@ -465,18 +467,18 @@ public sealed class FstylParser
 
     private MemberNode? ParseMember(BlockContext context)
     {
-        FstylToken token = Current;
-        if (token.Kind == FstylTokenKind.Colon)
+        MossToken token = Current;
+        if (token.Kind == MossTokenKind.Colon)
         {
             return ParseStateBlock(context);
         }
 
-        if (token.Kind == FstylTokenKind.AtKeyword)
+        if (token.Kind == MossTokenKind.AtKeyword)
         {
             return ParseBreakpointBlock(context);
         }
 
-        if (token.Kind != FstylTokenKind.Identifier)
+        if (token.Kind != MossTokenKind.Identifier)
         {
             ReportExpected("a property name", "declarations are written `name: value`");
             RecoverToLineEnd();
@@ -484,16 +486,16 @@ public sealed class FstylParser
         }
 
         Advance();
-        if (Kind == FstylTokenKind.LBrace)
+        if (Kind == MossTokenKind.LBrace)
         {
-            _diagnostics.Report(FstylDiagnostics.InvalidNesting, token.Span,
+            _diagnostics.Report(MossDiagnostics.InvalidNesting, token.Span,
                 $"`{token.Text} {{ … }}` cannot appear inside a block",
                 "states are written `:hover { … }` and breakpoints `@compact { … }`");
             ParseBlock(context);
             return null;
         }
 
-        if (!Accept(FstylTokenKind.Colon))
+        if (!Accept(MossTokenKind.Colon))
         {
             ReportExpected($"`:` after `{token.Text}`", $"write `{token.Text}: value`");
             RecoverToLineEnd();
@@ -502,7 +504,7 @@ public sealed class FstylParser
 
         if (IsValueEnd(Kind))
         {
-            _diagnostics.Report(FstylDiagnostics.MissingValue, token.Span.Union(Here),
+            _diagnostics.Report(MossDiagnostics.MissingValue, token.Span.Union(Here),
                 $"`{token.Text}` has no value", $"write `{token.Text}: value` or remove the line");
             return new DeclarationNode(token.Text, token.Span, null, token.Span);
         }
@@ -525,21 +527,21 @@ public sealed class FstylParser
 
     private MemberNode? ParseStateBlock(BlockContext context)
     {
-        FstylToken colon = Advance();
-        if (Kind != FstylTokenKind.Identifier || Current.SpaceBefore)
+        MossToken colon = Advance();
+        if (Kind != MossTokenKind.Identifier || Current.SpaceBefore)
         {
             ReportExpected("a state name after `:`", "write `:hover { … }`");
             RecoverToLineEnd();
             return null;
         }
 
-        FstylToken name = Advance();
+        MossToken name = Advance();
         TextSpan nameSpan = colon.Span.Union(name.Span);
         BlockNode body = ParseBlock(BlockContext.State);
         TextSpan span = colon.Span.Union(body.Span);
         if (context is not (BlockContext.Style or BlockContext.Breakpoint))
         {
-            _diagnostics.Report(FstylDiagnostics.InvalidNesting, nameSpan,
+            _diagnostics.Report(MossDiagnostics.InvalidNesting, nameSpan,
                 $"a state block cannot appear inside {DescribeContext(context)}",
                 "state blocks go directly inside a style or a breakpoint block");
             return null;
@@ -548,7 +550,7 @@ public sealed class FstylParser
         if (!STATES.Contains(name.Text))
         {
             string? suggestion = Suggestions.Best(name.Text, STATES);
-            _diagnostics.Report(FstylDiagnostics.UnknownState, nameSpan, $"unknown state `:{name.Text}`",
+            _diagnostics.Report(MossDiagnostics.UnknownState, nameSpan, $"unknown state `:{name.Text}`",
                 suggestion is null ? "use :hover, :focus, :active or :disabled" : $"did you mean `:{suggestion}`?",
                 suggestion is null
                     ? Array.Empty<LfFix>()
@@ -561,9 +563,9 @@ public sealed class FstylParser
 
     private MemberNode? ParseBreakpointBlock(BlockContext context)
     {
-        FstylToken at = Advance();
+        MossToken at = Advance();
         string name = at.Text[1..];
-        if (Kind != FstylTokenKind.LBrace)
+        if (Kind != MossTokenKind.LBrace)
         {
             ReportExpected($"`{{` after `{at.Text}`");
             RecoverToLineEnd();
@@ -573,7 +575,7 @@ public sealed class FstylParser
         BlockNode body = ParseBlock(BlockContext.Breakpoint);
         if (context != BlockContext.Style)
         {
-            _diagnostics.Report(FstylDiagnostics.InvalidNesting, at.Span,
+            _diagnostics.Report(MossDiagnostics.InvalidNesting, at.Span,
                 $"a breakpoint block cannot appear inside {DescribeContext(context)}",
                 "breakpoint blocks go directly inside a style; put state blocks inside them, not the reverse");
             return null;
@@ -592,8 +594,8 @@ public sealed class FstylParser
         _ => "a style",
     };
 
-    private static bool IsValueEnd(FstylTokenKind kind) => kind is FstylTokenKind.Newline
-        or FstylTokenKind.Semicolon or FstylTokenKind.RBrace or FstylTokenKind.EndOfFile;
+    private static bool IsValueEnd(MossTokenKind kind) => kind is MossTokenKind.Newline
+        or MossTokenKind.Semicolon or MossTokenKind.RBrace or MossTokenKind.EndOfFile;
 
     // ------------------------------------------------------------ values
 
@@ -610,13 +612,13 @@ public sealed class FstylParser
             }
 
             items.Add(sequence);
-            if (!Accept(FstylTokenKind.Comma))
+            if (!Accept(MossTokenKind.Comma))
             {
                 break;
             }
 
             // A trailing comma continues the value on the next line.
-            while (Kind == FstylTokenKind.Newline)
+            while (Kind == MossTokenKind.Newline)
             {
                 Advance();
             }
@@ -632,14 +634,14 @@ public sealed class FstylParser
         {
             if (insideParens)
             {
-                while (Kind == FstylTokenKind.Newline)
+                while (Kind == MossTokenKind.Newline)
                 {
                     Advance();
                 }
             }
 
-            FstylTokenKind kind = Kind;
-            if (kind is FstylTokenKind.Comma or FstylTokenKind.RParen || IsValueEnd(kind))
+            MossTokenKind kind = Kind;
+            if (kind is MossTokenKind.Comma or MossTokenKind.RParen || IsValueEnd(kind))
             {
                 break;
             }
@@ -665,9 +667,9 @@ public sealed class FstylParser
     private ValueNode? ParseAdditive()
     {
         ValueNode? left = ParseMultiplicative();
-        while (left is not null && Kind is FstylTokenKind.Plus or FstylTokenKind.Minus)
+        while (left is not null && Kind is MossTokenKind.Plus or MossTokenKind.Minus)
         {
-            BinaryOperator op = Advance().Kind == FstylTokenKind.Plus ? BinaryOperator.Add : BinaryOperator.Subtract;
+            BinaryOperator op = Advance().Kind == MossTokenKind.Plus ? BinaryOperator.Add : BinaryOperator.Subtract;
             ValueNode? right = ParseMultiplicative();
             if (right is null)
             {
@@ -683,9 +685,9 @@ public sealed class FstylParser
     private ValueNode? ParseMultiplicative()
     {
         ValueNode? left = ParseUnary();
-        while (left is not null && Kind is FstylTokenKind.Star or FstylTokenKind.Slash)
+        while (left is not null && Kind is MossTokenKind.Star or MossTokenKind.Slash)
         {
-            BinaryOperator op = Advance().Kind == FstylTokenKind.Star ? BinaryOperator.Multiply : BinaryOperator.Divide;
+            BinaryOperator op = Advance().Kind == MossTokenKind.Star ? BinaryOperator.Multiply : BinaryOperator.Divide;
             ValueNode? right = ParseUnary();
             if (right is null)
             {
@@ -700,9 +702,9 @@ public sealed class FstylParser
 
     private ValueNode? ParseUnary()
     {
-        if (Kind == FstylTokenKind.Minus)
+        if (Kind == MossTokenKind.Minus)
         {
-            FstylToken minus = Advance();
+            MossToken minus = Advance();
             ValueNode? operand = ParseUnary();
             return operand is null ? null : new NegateNode(operand, minus.Span.Union(operand.Span));
         }
@@ -712,26 +714,26 @@ public sealed class FstylParser
 
     private ValueNode? ParsePrimary()
     {
-        FstylToken token = Current;
+        MossToken token = Current;
         switch (token.Kind)
         {
-            case FstylTokenKind.Number:
-            case FstylTokenKind.Dimension:
+            case MossTokenKind.Number:
+            case MossTokenKind.Dimension:
                 Advance();
                 return new NumberNode(token.NumberValue, token.Unit, token.Span);
-            case FstylTokenKind.HexColor:
+            case MossTokenKind.HexColor:
                 Advance();
                 return new HexColorNode(token.Text, token.Span);
-            case FstylTokenKind.String:
+            case MossTokenKind.String:
                 Advance();
                 return new StringNode(token.Text, token.Span);
-            case FstylTokenKind.Identifier:
+            case MossTokenKind.Identifier:
             {
                 Advance();
-                if (Kind == FstylTokenKind.LParen && !Current.SpaceBefore)
+                if (Kind == MossTokenKind.LParen && !Current.SpaceBefore)
                 {
                     Advance();
-                    ValueListNode? arguments = Kind == FstylTokenKind.RParen
+                    ValueListNode? arguments = Kind == MossTokenKind.RParen
                         ? new ValueListNode(ImmutableArray<ValueSequenceNode>.Empty, Here)
                         : ParseValueList(insideParens: true);
                     if (arguments is null)
@@ -740,7 +742,7 @@ public sealed class FstylParser
                     }
 
                     TextSpan close = Here;
-                    if (!Accept(FstylTokenKind.RParen))
+                    if (!Accept(MossTokenKind.RParen))
                     {
                         ReportExpected($"`)` to close `{token.Text}(`");
                         return null;
@@ -752,7 +754,7 @@ public sealed class FstylParser
                 return new IdentifierNode(token.Text, token.Span);
             }
 
-            case FstylTokenKind.LParen:
+            case MossTokenKind.LParen:
             {
                 Advance();
                 ValueNode? inner = ParseAdditive();
@@ -762,7 +764,7 @@ public sealed class FstylParser
                 }
 
                 TextSpan close = Here;
-                if (!Accept(FstylTokenKind.RParen))
+                if (!Accept(MossTokenKind.RParen))
                 {
                     ReportExpected("`)`");
                     return null;
@@ -771,7 +773,7 @@ public sealed class FstylParser
                 return new ParenthesizedNode(inner, token.Span.Union(close));
             }
 
-            case FstylTokenKind.Bad:
+            case MossTokenKind.Bad:
                 // Already reported by the lexer.
                 Advance();
                 return null;

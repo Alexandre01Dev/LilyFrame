@@ -1,4 +1,4 @@
-namespace LillyFrame.Style.Fstyl;
+namespace LillyFrame.Style.Moss;
 
 /// <summary>"Did you mean" suggestions by edit distance (optimal string alignment, case-insensitive).</summary>
 public static class Suggestions

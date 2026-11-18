@@ -4,6 +4,7 @@ Full-stack framework for the Froglet language: one source compiles to HTML/CSS/J
 native SkiaSharp renderer for desktop and mobile.
 
 - Plan of record: `LILLYFRAME_PROMPT.md` in the FrogEngine-Csharp repository (its locked decisions prevail).
+- Style language: [MOSS — Modular Object Style Sheet](docs/moss.md), source files use `.moss` beside Froglet `.flet` files.
 - Design specifications: [`docs/spec.md`](docs/spec.md), [`docs/studio-spec.md`](docs/studio-spec.md).
 - Contributor and agent rules: [`AGENTS.md`](AGENTS.md).
 
@@ -11,7 +12,7 @@ native SkiaSharp renderer for desktop and mobile.
 
 ```text
 src/LillyFrame.Model        closed node kinds, accessibility metadata, diagnostics
-src/LillyFrame.Style        property registry, typed values, the .fstyl language, CSS emission
+src/LillyFrame.Style        property registry, typed values, the .moss language, CSS emission
 tests/LillyFrame.Tests      unit tests
 tests/LillyFrame.ArchitectureTests  dependency rules (no FrogEngine, client never references server)
 ```

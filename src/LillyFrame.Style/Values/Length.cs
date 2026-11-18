@@ -14,7 +14,7 @@ public enum LengthUnit
     Auto,
 }
 
-/// <summary>A CSS-compatible length. Plain numbers in .fstyl are not lengths except <c>0</c>.</summary>
+/// <summary>A CSS-compatible length. Plain numbers in .moss are not lengths except <c>0</c>.</summary>
 public readonly record struct Length(double Value, LengthUnit Unit)
 {
     public static Length Zero => new Length(0, LengthUnit.Px);

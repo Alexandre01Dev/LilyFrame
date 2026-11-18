@@ -4,7 +4,7 @@ using LillyFrame.Style.Values;
 namespace LillyFrame.Style.Properties;
 
 /// <summary>
-/// The property registry: the single list of style properties LillyFrame supports. Everything else (the .fstyl
+/// The property registry: the single list of style properties LillyFrame supports. Everything else (the .moss
 /// checker, CSS emission, the Studio property panel, the native renderer) reads it; nothing switches on property
 /// names elsewhere.
 /// </summary>
@@ -83,13 +83,17 @@ public static class PropertyRegistry
             "normal", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn",
             "hard-light", "soft-light", "difference", "exclusion"),
         Tier2("animation", StyleValueKind.Animation, EmitAnimation,
-            "Keyframes animation: name duration [easing] [delay] [count|infinite] [direction] [fill].")));
+            "Keyframes animation: name duration [easing] [delay] [count|infinite] [direction] [fill]."),
+        Tier2("grid", StyleValueKind.GridTemplate, Css("grid-template-columns"),
+            "Grid column tracks: lengths, fr tracks, repeat() and minmax()."),
+        Tier2("position", StyleValueKind.Keyword, Css("position"), "Positioning mode.",
+            "static", "relative", "absolute", "fixed", "sticky")));
 
     private static readonly ImmutableDictionary<string, PropertyDefinition> BY_NAME =
         ALL.ToImmutableDictionary(p => p.Name, StringComparer.Ordinal);
 
-    private static readonly ImmutableDictionary<string, PropertyDefinition> BY_FSTYL_NAME =
-        ALL.ToImmutableDictionary(p => p.FstylName, StringComparer.Ordinal);
+    private static readonly ImmutableDictionary<string, PropertyDefinition> BY_MOSS_NAME =
+        ALL.ToImmutableDictionary(p => p.MossName, StringComparer.Ordinal);
 
     /// <summary>
     /// Extra transition targets that are CSS longhands of a registry property (for example <c>border-color</c>),
@@ -109,22 +113,22 @@ public static class PropertyRegistry
     /// <summary>Lookup by registry (camelCase) name.</summary>
     public static PropertyDefinition? Find(string name) => BY_NAME.GetValueOrDefault(name);
 
-    /// <summary>Lookup by .fstyl (kebab-case) name.</summary>
-    public static PropertyDefinition? FindByFstylName(string fstylName) => BY_FSTYL_NAME.GetValueOrDefault(fstylName);
+    /// <summary>Lookup by .moss (kebab-case) name.</summary>
+    public static PropertyDefinition? FindByMossName(string mossName) => BY_MOSS_NAME.GetValueOrDefault(mossName);
 
-    /// <summary>CSS property name for a transition target written in .fstyl, or null.</summary>
-    public static string? TransitionTarget(string fstylName)
+    /// <summary>CSS property name for a transition target written in .moss, or null.</summary>
+    public static string? TransitionTarget(string mossName)
     {
-        if (TransitionAliases.TryGetValue(fstylName, out string? alias))
+        if (TransitionAliases.TryGetValue(mossName, out string? alias))
         {
             return alias;
         }
 
-        return FindByFstylName(fstylName)?.TransitionCssName;
+        return FindByMossName(mossName)?.TransitionCssName;
     }
 
     public static IEnumerable<string> TransitionTargetNames =>
-        TransitionAliases.Keys.Concat(ALL.Where(p => p.TransitionCssName is not null).Select(p => p.FstylName));
+        TransitionAliases.Keys.Concat(ALL.Where(p => p.TransitionCssName is not null).Select(p => p.MossName));
 
     /// <summary>camelCase → kebab-case (<c>minWidth</c> → <c>min-width</c>).</summary>
     public static string ToKebab(string name)

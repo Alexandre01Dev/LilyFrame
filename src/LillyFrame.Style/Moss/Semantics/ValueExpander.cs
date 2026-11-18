@@ -1,9 +1,9 @@
 using System.Collections.Immutable;
 using LillyFrame.Model.Diagnostics;
-using LillyFrame.Style.Fstyl.Syntax;
+using LillyFrame.Style.Moss.Syntax;
 using LillyFrame.Style.Values;
 
-namespace LillyFrame.Style.Fstyl.Semantics;
+namespace LillyFrame.Style.Moss.Semantics;
 
 /// <summary>
 /// Expands value syntax into atoms: substitutes tokens (lazily, with cycle detection), evaluates same-unit
@@ -15,7 +15,7 @@ internal sealed class ValueExpander
 {
     /// <summary>Functions kept as <see cref="FunctionAtom"/> for property parsers.</summary>
     public static readonly ImmutableArray<string> VALUE_FUNCTIONS = ImmutableArray.Create(
-        "linear-gradient", "cubic-bezier", "steps",
+        "linear-gradient", "cubic-bezier", "steps", "repeat", "minmax",
         "translate", "translateX", "translateY", "rotate", "scale", "scaleX", "scaleY", "skew", "skewX", "skewY",
         "blur", "brightness", "contrast", "saturate", "grayscale", "invert", "sepia", "hue-rotate");
 
@@ -107,7 +107,7 @@ internal sealed class ValueExpander
 
                     if (value.Items.Length != 1)
                     {
-                        _diagnostics.Report(FstylDiagnostics.InvalidValue, identifier.Span,
+                        _diagnostics.Report(MossDiagnostics.InvalidValue, identifier.Span,
                             $"token `{identifier.Name}` is a comma-separated list and cannot be part of a larger value",
                             "use the token as the whole value, or split it into several tokens");
                         ok = false;
@@ -139,7 +139,7 @@ internal sealed class ValueExpander
         TokenEntry entry = _tokens[identifier.Name];
         if (entry.Resolving)
         {
-            _diagnostics.Report(FstylDiagnostics.TokenCycle, identifier.Span,
+            _diagnostics.Report(MossDiagnostics.TokenCycle, identifier.Span,
                 $"token `{identifier.Name}` refers to itself",
                 "replace the reference with a value");
             entry.Failed = true;
@@ -176,7 +176,7 @@ internal sealed class ValueExpander
 
                 if (!value.IsSingle)
                 {
-                    _diagnostics.Report(FstylDiagnostics.InvalidArithmetic, identifier.Span,
+                    _diagnostics.Report(MossDiagnostics.InvalidArithmetic, identifier.Span,
                         $"token `{identifier.Name}` is `{value.Text}`, not a single value",
                         "arithmetic and function arguments take single values");
                     return null;
@@ -188,7 +188,7 @@ internal sealed class ValueExpander
             case IdentifierNode identifier when identifier.Name.Contains('.', StringComparison.Ordinal):
             {
                 string? suggestion = Suggestions.Best(identifier.Name, _tokens.Keys);
-                _diagnostics.Report(FstylDiagnostics.UnknownToken, identifier.Span,
+                _diagnostics.Report(MossDiagnostics.UnknownToken, identifier.Span,
                     $"unknown token `{identifier.Name}`",
                     suggestion is null
                         ? "declare it in `tokens { }`"
@@ -213,7 +213,7 @@ internal sealed class ValueExpander
 
                 if (operand is not NumberAtom n)
                 {
-                    _diagnostics.Report(FstylDiagnostics.InvalidArithmetic, negate.Span,
+                    _diagnostics.Report(MossDiagnostics.InvalidArithmetic, negate.Span,
                         $"cannot negate `{operand.Text}`", "only numbers can be negated");
                     return null;
                 }
@@ -249,7 +249,7 @@ internal sealed class ValueExpander
         if (leftAtom is not NumberAtom left || rightAtom is not NumberAtom right)
         {
             Atom bad = leftAtom is NumberAtom ? rightAtom : leftAtom;
-            _diagnostics.Report(FstylDiagnostics.InvalidArithmetic, bad.Span,
+            _diagnostics.Report(MossDiagnostics.InvalidArithmetic, bad.Span,
                 $"`{bad.Text}` is not a number and cannot be used with `{symbol}`",
                 "arithmetic applies to numbers and lengths only");
             return null;
@@ -281,7 +281,7 @@ internal sealed class ValueExpander
             default:
                 if (right.Value == 0)
                 {
-                    _diagnostics.Report(FstylDiagnostics.InvalidArithmetic, binary.Right.Span, "division by zero",
+                    _diagnostics.Report(MossDiagnostics.InvalidArithmetic, binary.Right.Span, "division by zero",
                         "divide by a non-zero number");
                     return null;
                 }
@@ -296,7 +296,8 @@ internal sealed class ValueExpander
                     return new NumberAtom(left.Value / right.Value, "", binary.Span);
                 }
 
-                ReportUnitMismatch(binary, left, right, symbol, $"divide by a plain number, for example `{left.Text} / 2`");
+                ReportUnitMismatch(binary, left, right, symbol,
+                    $"divide by a plain number, for example `{left.Text} / 2`");
                 return null;
         }
     }
@@ -305,7 +306,7 @@ internal sealed class ValueExpander
     {
         string leftUnit = left.IsUnitless ? "a plain number" : $"`{left.Unit}`";
         string rightUnit = right.IsUnitless ? "a plain number" : $"`{right.Unit}`";
-        _diagnostics.Report(FstylDiagnostics.UnitMismatch, binary.Span,
+        _diagnostics.Report(MossDiagnostics.UnitMismatch, binary.Span,
             $"cannot compute `{left.Text} {symbol} {right.Text}`: {leftUnit} and {rightUnit} differ", help);
     }
 
@@ -315,7 +316,7 @@ internal sealed class ValueExpander
         if (!isColor && !VALUE_FUNCTIONS.Contains(function.Name))
         {
             string? suggestion = Suggestions.Best(function.Name, COLOR_FUNCTIONS.Concat(VALUE_FUNCTIONS));
-            _diagnostics.Report(FstylDiagnostics.UnknownFunction, function.NameSpan,
+            _diagnostics.Report(MossDiagnostics.UnknownFunction, function.NameSpan,
                 $"unknown function `{function.Name}()`",
                 suggestion is null
                     ? "values contain no logic; compute the value in Froglet and pass it in"
@@ -346,7 +347,7 @@ internal sealed class ValueExpander
         if (arguments.Items.Length is not (3 or 4) || arguments.Items.Any(item => item.Length != 1
                 || item[0] is not NumberAtom))
         {
-            _diagnostics.Report(FstylDiagnostics.InvalidValue, function.Span,
+            _diagnostics.Report(MossDiagnostics.InvalidValue, function.Span,
                 $"`{function.Name}()` takes 3 or 4 comma-separated numbers", $"write {usage}");
             return null;
         }
@@ -372,7 +373,7 @@ internal sealed class ValueExpander
             };
             if (double.IsNaN(hue) || n[1].Unit != "%" || n[2].Unit != "%")
             {
-                _diagnostics.Report(FstylDiagnostics.InvalidValue, function.Span,
+                _diagnostics.Report(MossDiagnostics.InvalidValue, function.Span,
                     "`hsl()` takes a hue in degrees and a saturation and lightness in percent", $"write {usage}");
                 return null;
             }
@@ -386,7 +387,7 @@ internal sealed class ValueExpander
             double value = n[i].Unit == "%" ? n[i].Value * 2.55 : n[i].Value;
             if ((n[i].Unit is not ("" or "%")) || value < 0 || value > 255)
             {
-                _diagnostics.Report(FstylDiagnostics.InvalidValue, n[i].Span,
+                _diagnostics.Report(MossDiagnostics.InvalidValue, n[i].Span,
                     $"colour channel `{n[i].Text}` is out of range", "channels are 0 to 255, or 0% to 100%");
                 return null;
             }
@@ -402,7 +403,7 @@ internal sealed class ValueExpander
         value = atom.Unit == "%" ? atom.Value / 100 : atom.Value;
         if ((atom.Unit is not ("" or "%")) || value < 0 || value > max)
         {
-            _diagnostics.Report(FstylDiagnostics.InvalidValue, atom.Span, $"{what} `{atom.Text}` is out of range",
+            _diagnostics.Report(MossDiagnostics.InvalidValue, atom.Span, $"{what} `{atom.Text}` is out of range",
                 $"{what} is a number from 0 to {max}, or a percentage");
             return false;
         }

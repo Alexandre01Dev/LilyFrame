@@ -12,6 +12,9 @@
     <Using Include="Xunit" />
   </ItemGroup>
   <ItemGroup>
+    <None Update="Fixtures/**/*.moss" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\src\LillyFrame.Model\LillyFrame.Model.csproj" />
     <ProjectReference Include="..\..\src\LillyFrame.Style\LillyFrame.Style.csproj" />
   </ItemGroup>

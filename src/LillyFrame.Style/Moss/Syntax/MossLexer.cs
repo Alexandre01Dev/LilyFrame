@@ -2,15 +2,15 @@ using System.Collections.Immutable;
 using System.Globalization;
 using LillyFrame.Model.Diagnostics;
 
-namespace LillyFrame.Style.Fstyl.Syntax;
+namespace LillyFrame.Style.Moss.Syntax;
 
 /// <summary>
-/// Lexer of the .fstyl language. Newlines are tokens (they end declarations); runs of newlines collapse into one
+/// Lexer of the .moss language. Newlines are tokens (they end declarations); runs of newlines collapse into one
 /// token whose text holds them all, so that the formatter can see blank lines. Identifiers may contain inner hyphens
 /// and dots (<c>ease-out</c>, <c>color.accent</c>). A minus sign directly followed by a digit and preceded by
 /// whitespace or punctuation is part of a negative number (<c>0 -4px</c>); otherwise it is an operator.
 /// </summary>
-public static class FstylLexer
+public static class MossLexer
 {
     public static readonly ImmutableArray<string> LENGTH_UNITS =
         ImmutableArray.Create("px", "%", "em", "rem", "vw", "vh", "ch", "fr");
@@ -21,7 +21,7 @@ public static class FstylLexer
 
     public static IEnumerable<string> AllUnits => LENGTH_UNITS.Concat(TIME_UNITS).Concat(ANGLE_UNITS);
 
-    public static ImmutableArray<FstylToken> Lex(SourceText source, DiagnosticBag diagnostics)
+    public static ImmutableArray<MossToken> Lex(SourceText source, DiagnosticBag diagnostics)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(diagnostics);
@@ -36,7 +36,7 @@ public static class FstylLexer
     {
         private readonly string _text;
         private readonly DiagnosticBag _diagnostics;
-        private readonly ImmutableArray<FstylToken>.Builder _tokens = ImmutableArray.CreateBuilder<FstylToken>();
+        private readonly ImmutableArray<MossToken>.Builder _tokens = ImmutableArray.CreateBuilder<MossToken>();
         private int _position;
         private bool _space;
         private bool _tokenOnLine;
@@ -51,7 +51,7 @@ public static class FstylLexer
 
         private char Peek(int offset) => _position + offset < _text.Length ? _text[_position + offset] : '\0';
 
-        public ImmutableArray<FstylToken> Run()
+        public ImmutableArray<MossToken> Run()
         {
             while (_position < _text.Length)
             {
@@ -78,7 +78,7 @@ public static class FstylLexer
                         end--;
                     }
 
-                    Add(FstylTokenKind.Newline, start, end);
+                    Add(MossTokenKind.Newline, start, end);
                     _space = true;
                     _tokenOnLine = false;
                     continue;
@@ -101,7 +101,7 @@ public static class FstylLexer
                     if (close < 0)
                     {
                         _position = _text.Length;
-                        _diagnostics.Report(FstylDiagnostics.UnterminatedComment, TextSpan.FromBounds(start, start + 2),
+                        _diagnostics.Report(MossDiagnostics.UnterminatedComment, TextSpan.FromBounds(start, start + 2),
                             "unterminated block comment", "close the comment with `*/`");
                     }
                     else
@@ -115,14 +115,14 @@ public static class FstylLexer
 
                 if (IsIdentStart(c))
                 {
-                    ScanIdentifier(FstylTokenKind.Identifier, start);
+                    ScanIdentifier(MossTokenKind.Identifier, start);
                     continue;
                 }
 
                 if (c == '@' && IsIdentStart(Peek(1)))
                 {
                     _position++;
-                    ScanIdentifier(FstylTokenKind.AtKeyword, start);
+                    ScanIdentifier(MossTokenKind.AtKeyword, start);
                     continue;
                 }
 
@@ -152,19 +152,19 @@ public static class FstylLexer
                     continue;
                 }
 
-                FstylTokenKind? punctuation = c switch
+                MossTokenKind? punctuation = c switch
                 {
-                    '{' => FstylTokenKind.LBrace,
-                    '}' => FstylTokenKind.RBrace,
-                    '(' => FstylTokenKind.LParen,
-                    ')' => FstylTokenKind.RParen,
-                    ':' => FstylTokenKind.Colon,
-                    ';' => FstylTokenKind.Semicolon,
-                    ',' => FstylTokenKind.Comma,
-                    '+' => FstylTokenKind.Plus,
-                    '-' => FstylTokenKind.Minus,
-                    '*' => FstylTokenKind.Star,
-                    '/' => FstylTokenKind.Slash,
+                    '{' => MossTokenKind.LBrace,
+                    '}' => MossTokenKind.RBrace,
+                    '(' => MossTokenKind.LParen,
+                    ')' => MossTokenKind.RParen,
+                    ':' => MossTokenKind.Colon,
+                    ';' => MossTokenKind.Semicolon,
+                    ',' => MossTokenKind.Comma,
+                    '+' => MossTokenKind.Plus,
+                    '-' => MossTokenKind.Minus,
+                    '*' => MossTokenKind.Star,
+                    '/' => MossTokenKind.Slash,
                     _ => null,
                 };
                 _position++;
@@ -181,12 +181,12 @@ public static class FstylLexer
                 }
 
                 string character = _text[start.._position];
-                _diagnostics.Report(FstylDiagnostics.UnexpectedCharacter, TextSpan.FromBounds(start, _position),
-                    $"unexpected character `{character}`", "remove it; .fstyl values contain no logic or selectors");
-                Add(FstylTokenKind.Bad, start, _position);
+                _diagnostics.Report(MossDiagnostics.UnexpectedCharacter, TextSpan.FromBounds(start, _position),
+                    $"unexpected character `{character}`", "remove it; .moss values contain no logic or selectors");
+                Add(MossTokenKind.Bad, start, _position);
             }
 
-            _tokens.Add(new FstylToken(FstylTokenKind.EndOfFile, "", new TextSpan(_text.Length, 0))
+            _tokens.Add(new MossToken(MossTokenKind.EndOfFile, "", new TextSpan(_text.Length, 0))
             {
                 SpaceBefore = _space,
             });
@@ -200,18 +200,18 @@ public static class FstylLexer
                 return true;
             }
 
-            FstylToken previous = _tokens[^1];
+            MossToken previous = _tokens[^1];
             if (_space)
             {
                 return true;
             }
 
-            return previous.Kind is FstylTokenKind.LParen or FstylTokenKind.Comma or FstylTokenKind.Colon
-                or FstylTokenKind.Newline or FstylTokenKind.Star or FstylTokenKind.Slash or FstylTokenKind.Plus
-                or FstylTokenKind.Minus or FstylTokenKind.LBrace or FstylTokenKind.Semicolon;
+            return previous.Kind is MossTokenKind.LParen or MossTokenKind.Comma or MossTokenKind.Colon
+                or MossTokenKind.Newline or MossTokenKind.Star or MossTokenKind.Slash or MossTokenKind.Plus
+                or MossTokenKind.Minus or MossTokenKind.LBrace or MossTokenKind.Semicolon;
         }
 
-        private void ScanIdentifier(FstylTokenKind kind, int start)
+        private void ScanIdentifier(MossTokenKind kind, int start)
         {
             while (true)
             {
@@ -250,8 +250,8 @@ public static class FstylLexer
                 }
             }
 
-            double value = double.Parse(_text.AsSpan(digitsStart, _position - digitsStart), NumberStyles.Float,
-                CultureInfo.InvariantCulture);
+            bool validNumber = double.TryParse(_text.AsSpan(digitsStart, _position - digitsStart),
+                NumberStyles.Float, CultureInfo.InvariantCulture, out double value) && double.IsFinite(value);
             if (negative)
             {
                 value = -value;
@@ -274,7 +274,7 @@ public static class FstylLexer
             if (unit.Length > 0 && !AllUnits.Contains(unit))
             {
                 string? suggestion = Suggestions.Best(unit, AllUnits);
-                _diagnostics.Report(FstylDiagnostics.UnknownUnit, TextSpan.FromBounds(unitStart, _position),
+                _diagnostics.Report(MossDiagnostics.UnknownUnit, TextSpan.FromBounds(unitStart, _position),
                     $"unknown unit `{unit}`",
                     suggestion is null
                         ? "use one of: " + string.Join(" ", AllUnits)
@@ -288,7 +288,15 @@ public static class FstylLexer
                         });
             }
 
-            Add(unit.Length == 0 ? FstylTokenKind.Number : FstylTokenKind.Dimension, start, _position,
+            if (!validNumber)
+            {
+                _diagnostics.Report(MossDiagnostics.InvalidNumber, TextSpan.FromBounds(start, _position),
+                    "numeric literal is outside the finite number range", "use a finite number with fewer digits");
+                Add(MossTokenKind.Bad, start, _position);
+                return;
+            }
+
+            Add(unit.Length == 0 ? MossTokenKind.Number : MossTokenKind.Dimension, start, _position,
                 value, unit);
         }
 
@@ -303,11 +311,11 @@ public static class FstylLexer
             string text = _text[start.._position];
             if (!Values.Color.TryParseHex(text, out _))
             {
-                _diagnostics.Report(FstylDiagnostics.InvalidHexColor, TextSpan.FromBounds(start, _position),
+                _diagnostics.Report(MossDiagnostics.InvalidHexColor, TextSpan.FromBounds(start, _position),
                     $"invalid hex colour `{text}`", "write #rgb, #rgba, #rrggbb or #rrggbbaa");
             }
 
-            Add(FstylTokenKind.HexColor, start, _position);
+            Add(MossTokenKind.HexColor, start, _position);
         }
 
         private void ScanString(int start)
@@ -324,18 +332,18 @@ public static class FstylLexer
             }
             else
             {
-                _diagnostics.Report(FstylDiagnostics.UnterminatedString, TextSpan.FromBounds(start, _position),
+                _diagnostics.Report(MossDiagnostics.UnterminatedString, TextSpan.FromBounds(start, _position),
                     "unterminated string", "close the string with `\"` before the end of the line",
                     _diagnostics.Replace(new TextSpan(_position, 0), "\"", "insert the closing quote",
                         mechanical: true));
             }
 
-            Add(FstylTokenKind.String, start, _position);
+            Add(MossTokenKind.String, start, _position);
         }
 
         private void AddComment(int start)
         {
-            _tokens.Add(new FstylToken(FstylTokenKind.Comment, _text[start.._position],
+            _tokens.Add(new MossToken(MossTokenKind.Comment, _text[start.._position],
                 TextSpan.FromBounds(start, _position))
             {
                 SameLine = _tokenOnLine,
@@ -344,16 +352,16 @@ public static class FstylLexer
             _space = true;
         }
 
-        private void Add(FstylTokenKind kind, int start, int end, double number = 0, string unit = "")
+        private void Add(MossTokenKind kind, int start, int end, double number = 0, string unit = "")
         {
-            _tokens.Add(new FstylToken(kind, _text[start..end], TextSpan.FromBounds(start, end))
+            _tokens.Add(new MossToken(kind, _text[start..end], TextSpan.FromBounds(start, end))
             {
                 NumberValue = number,
                 Unit = unit,
                 SpaceBefore = _space,
             });
             _space = false;
-            if (kind != FstylTokenKind.Newline)
+            if (kind != MossTokenKind.Newline)
             {
                 _tokenOnLine = true;
             }

@@ -15,6 +15,11 @@ public static class A11yEvaluator
     {
         ArgumentNullException.ThrowIfNull(node);
         ArgumentNullException.ThrowIfNull(requirement);
+        if (node.GetProp("hidden") is BoolProp { Value: true })
+        {
+            return true;
+        }
+
         foreach (string prop in requirement.Props)
         {
             PropValue? value = node.GetProp(prop);
@@ -45,6 +50,11 @@ public static class A11yEvaluator
 
     private static void Visit(Node node, ImmutableArray<A11yViolation>.Builder violations)
     {
+        if (node.GetProp("hidden") is BoolProp { Value: true })
+        {
+            return;
+        }
+
         foreach (A11yRequirement requirement in node.Info.A11y)
         {
             if (!IsSatisfied(node, requirement))

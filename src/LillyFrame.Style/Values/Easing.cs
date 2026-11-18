@@ -26,7 +26,8 @@ public sealed record Easing
     }
 
     public static Easing CubicBezier(double x1, double y1, double x2, double y2) => new Easing(
-        $"cubic-bezier({CssNumber.Format(x1)}, {CssNumber.Format(y1)}, {CssNumber.Format(x2)}, {CssNumber.Format(y2)})");
+        $"cubic-bezier({CssNumber.Format(x1)}, {CssNumber.Format(y1)}, " +
+        $"{CssNumber.Format(x2)}, {CssNumber.Format(y2)})");
 
     public static Easing Steps(int count, string position) => new Easing($"steps({count}, {position})");
 

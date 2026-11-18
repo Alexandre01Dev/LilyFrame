@@ -1,23 +1,23 @@
 using System.Collections.Immutable;
 using LillyFrame.Model.Diagnostics;
 
-namespace LillyFrame.Style.Fstyl.Syntax;
+namespace LillyFrame.Style.Moss.Syntax;
 
 /// <summary>Comments and blank lines that precede a node; kept so that the formatter loses nothing.</summary>
-public sealed record FstylTrivia(bool BlankLineBefore, ImmutableArray<string> Comments)
+public sealed record MossTrivia(bool BlankLineBefore, ImmutableArray<string> Comments)
 {
-    public static FstylTrivia None { get; } = new FstylTrivia(false, ImmutableArray<string>.Empty);
+    public static MossTrivia None { get; } = new MossTrivia(false, ImmutableArray<string>.Empty);
 
     public bool HasComments => !Comments.IsDefaultOrEmpty;
 }
 
 /// <summary>Base of every syntax node.</summary>
-public abstract record FstylNode(TextSpan Span);
+public abstract record MossNode(TextSpan Span);
 
 // ---------------------------------------------------------------- values
 
 /// <summary>A value expression.</summary>
-public abstract record ValueNode(TextSpan Span) : FstylNode(Span);
+public abstract record ValueNode(TextSpan Span) : MossNode(Span);
 
 /// <summary>A number, with an optional unit (<c>16px</c>, <c>1.6</c>, <c>50%</c>).</summary>
 public sealed record NumberNode(double Value, string Unit, TextSpan Span) : ValueNode(Span);
@@ -61,17 +61,17 @@ public sealed record BinaryNode(ValueNode Left, BinaryOperator Operator, ValueNo
     : ValueNode(Span);
 
 /// <summary>Space-separated components (<c>1px solid color.hairline</c>).</summary>
-public sealed record ValueSequenceNode(ImmutableArray<ValueNode> Components, TextSpan Span) : FstylNode(Span);
+public sealed record ValueSequenceNode(ImmutableArray<ValueNode> Components, TextSpan Span) : MossNode(Span);
 
 /// <summary>Comma-separated sequences (<c>background 160ms, shadow 160ms</c>).</summary>
-public sealed record ValueListNode(ImmutableArray<ValueSequenceNode> Items, TextSpan Span) : FstylNode(Span);
+public sealed record ValueListNode(ImmutableArray<ValueSequenceNode> Items, TextSpan Span) : MossNode(Span);
 
 // ---------------------------------------------------------------- members
 
 /// <summary>A member of a block: a declaration, a state block or a breakpoint block.</summary>
-public abstract record MemberNode(TextSpan Span) : FstylNode(Span)
+public abstract record MemberNode(TextSpan Span) : MossNode(Span)
 {
-    public FstylTrivia Leading { get; init; } = FstylTrivia.None;
+    public MossTrivia Leading { get; init; } = MossTrivia.None;
 
     /// <summary>A comment on the same line after the member.</summary>
     public string? TrailingComment { get; init; }
@@ -82,9 +82,9 @@ public sealed record DeclarationNode(string Name, TextSpan NameSpan, ValueListNo
     : MemberNode(Span);
 
 /// <summary>A <c>{ … }</c> body; <see cref="DanglingComments"/> are comments before the closing brace.</summary>
-public sealed record BlockNode(ImmutableArray<MemberNode> Members, TextSpan Span) : FstylNode(Span)
+public sealed record BlockNode(ImmutableArray<MemberNode> Members, TextSpan Span) : MossNode(Span)
 {
-    public FstylTrivia DanglingComments { get; init; } = FstylTrivia.None;
+    public MossTrivia DanglingComments { get; init; } = MossTrivia.None;
 
     public IEnumerable<DeclarationNode> Declarations => Members.OfType<DeclarationNode>();
 }
@@ -100,9 +100,9 @@ public sealed record BreakpointBlockNode(string Breakpoint, TextSpan NameSpan, B
 // ---------------------------------------------------------------- items
 
 /// <summary>A top-level item.</summary>
-public abstract record ItemNode(TextSpan Span) : FstylNode(Span)
+public abstract record ItemNode(TextSpan Span) : MossNode(Span)
 {
-    public FstylTrivia Leading { get; init; } = FstylTrivia.None;
+    public MossTrivia Leading { get; init; } = MossTrivia.None;
 
     /// <summary>A comment on the same line after the closing brace.</summary>
     public string? TrailingComment { get; init; }
@@ -124,8 +124,8 @@ public sealed record KeyframeNode(ImmutableArray<ValueNode> Selectors, BlockNode
 
 /// <summary><c>@keyframes name { from { … } 50% { … } to { … } }</c>.</summary>
 public sealed record KeyframesNode(string Name, TextSpan NameSpan, ImmutableArray<KeyframeNode> Frames,
-    FstylTrivia DanglingComments, TextSpan Span) : ItemNode(Span);
+    MossTrivia DanglingComments, TextSpan Span) : ItemNode(Span);
 
-/// <summary>A parsed .fstyl file.</summary>
-public sealed record FstylFile(ImmutableArray<ItemNode> Items, FstylTrivia TrailingComments, SourceText Source)
-    : FstylNode(new TextSpan(0, Source.Text.Length));
+/// <summary>A parsed .moss file.</summary>
+public sealed record MossFile(ImmutableArray<ItemNode> Items, MossTrivia TrailingComments, SourceText Source)
+    : MossNode(new TextSpan(0, Source.Text.Length));

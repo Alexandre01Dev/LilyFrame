@@ -184,7 +184,7 @@ public sealed record CssFunction(string Name, ImmutableArray<string> Arguments)
     public string ToCss() => $"{Name}({string.Join(", ", Arguments)})";
 }
 
-/// <summary>A space-separated list of functions (transform, filter, backdrop-filter); empty means <c>none</c>.</summary>
+/// <summary>A space-separated list of transform/filter functions; empty means <c>none</c>.</summary>
 public sealed record FunctionListValue(ImmutableArray<CssFunction> Functions) : StyleValue
 {
     public override string ToCss() =>
@@ -206,7 +206,8 @@ public sealed record AnimationValue(
     {
         string iterations = Iterations is { } count ? CssNumber.Format(count) : "infinite";
         return string.Create(CultureInfo.InvariantCulture,
-            $"{cssKeyframesName} {Duration.ToCss()} {Easing.ToCss()} {Delay.ToCss()} {iterations} {Direction} {FillMode}");
+            $"{cssKeyframesName} {Duration.ToCss()} {Easing.ToCss()} {Delay.ToCss()} " +
+            $"{iterations} {Direction} {FillMode}");
     }
 
     public override string ToCss() => ToCss(Keyframes);
@@ -216,4 +217,10 @@ public sealed record AnimationValue(
 public sealed record GapValue(Length Row, Length Column) : StyleValue
 {
     public override string ToCss() => Row == Column ? Row.ToCss() : $"{Row.ToCss()} {Column.ToCss()}";
+}
+
+/// <summary>Grid column tracks validated before construction and stored in canonical CSS form.</summary>
+public sealed record GridTemplateValue(ImmutableArray<string> Tracks) : StyleValue
+{
+    public override string ToCss() => Tracks.IsDefaultOrEmpty ? "none" : string.Join(" ", Tracks);
 }

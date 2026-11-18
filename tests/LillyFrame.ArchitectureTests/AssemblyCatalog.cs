@@ -17,7 +17,8 @@ internal static class AssemblyCatalog
 
     public static bool IsTestAssembly(string name) => name.EndsWith("Tests", StringComparison.Ordinal);
 
-    /// <summary>Finds the repository root (the folder holding LillyFrame.sln) above the test output directory.</summary>
+    /// <summary>Finds the repository root (the folder holding LillyFrame.sln) above the test output directory.
+    /// </summary>
     public static DirectoryInfo FindRepositoryRoot()
     {
         DirectoryInfo? directory = new DirectoryInfo(AppContext.BaseDirectory);
