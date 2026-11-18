@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>LillyFrame.Style</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\LillyFrame.Model\LillyFrame.Model.csproj" />
+  </ItemGroup>
+</Project>
