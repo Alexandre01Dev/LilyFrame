@@ -1,0 +1,75 @@
+@layer theme, base, components, utilities;
+
+@layer theme {
+    :root, :host {
+        --color-sky-500: #0ea5e9;
+        --color-sky-600: #0284c7;
+        --color-white: #fff;
+        --spacing: 0.25rem;
+    }
+}
+
+@layer base {
+    *, ::before, ::after {
+        box-sizing: border-box;
+        border: 0 solid;
+    }
+
+    button {
+        font: inherit;
+    }
+}
+
+@layer components {
+    .card {
+        border-radius: 0.5rem;
+        background-color: #111827;
+    }
+}
+
+@layer utilities {
+    .mx-auto {
+        margin-inline: auto;
+    }
+
+    .grid {
+        display: grid;
+    }
+
+    .grid-cols-1 {
+        grid-template-columns: repeat(1, minmax(0, 1fr));
+    }
+
+    .gap-4 {
+        gap: calc(var(--spacing) * 4);
+    }
+
+    .bg-sky-500 {
+        background-color: var(--color-sky-500);
+    }
+
+    .p-4 {
+        padding: calc(var(--spacing) * 4);
+    }
+
+    .text-white {
+        color: var(--color-white);
+    }
+
+    .focus\:outline-2:focus {
+        outline-style: solid;
+        outline-width: 2px;
+    }
+
+    .before\:content-frog::before {
+        content: "🐸";
+    }
+}
+
+@media (min-width: 48rem) {
+    @layer utilities {
+        .md\:grid-cols-2 {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+    }
+}

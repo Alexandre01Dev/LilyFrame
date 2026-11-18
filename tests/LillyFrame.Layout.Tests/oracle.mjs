@@ -82,8 +82,35 @@ if (!executable) {
       }
       if (!failed) passed++;
     }
+    await send('Emulation.setDeviceMetricsOverride', {
+      width: 1024, height: 768, deviceScaleFactor: 1, mobile: false
+    });
+    const cssPath = join(here, '../LillyFrame.Tests/Fixtures/moss-web-tailwind-generated.css');
+    const css = await readFile(cssPath, 'utf8');
+    const cssResult = await send('Runtime.evaluate', {
+      expression: `(${renderMossCss.toString()})(${JSON.stringify(css)})`,
+      awaitPromise: true, returnByValue: true
+    });
+    if (cssResult.exceptionDetails) throw new Error(JSON.stringify(cssResult.exceptionDetails));
+    const actualCss = cssResult.result.value;
+    const expectedCss = {
+      background: 'rgb(14, 165, 233)',
+      padding: '16px',
+      display: 'grid',
+      outlineStyle: 'solid',
+      outlineWidth: '2px',
+      beforeContent: '"🐸"'
+    };
+    for (const [property, expected] of Object.entries(expectedCss)) {
+      if (actualCss[property] !== expected) {
+        failures.push(`standard CSS/${property}: expected ${expected}, Chromium ${actualCss[property]}`);
+      }
+    }
+    if (!actualCss.gridTemplateColumns.includes(' ')) {
+      failures.push(`standard CSS/media grid columns: expected two tracks, Chromium ${actualCss.gridTemplateColumns}`);
+    }
     console.log(JSON.stringify({ browser: version.product, passed, failed: fixtures.length - passed - skipped,
-      skipped, boxes, maximumError, tolerance: 0.5, failures }, null, 2));
+      skipped, boxes, maximumError, tolerance: 0.5, standardCss: actualCss, failures }, null, 2));
     process.exitCode = failures.length ? 1 : 0;
   } finally {
     socket?.close();
@@ -134,4 +161,34 @@ function render(fixture) {
       ? [0, 0, 0, 0] : [rect.x - parent.x, rect.y - parent.y, rect.width, rect.height];
   }
   return results;
+}
+
+// The oracle loads the preserved stylesheet through a link element to check browser cascade and computed styles.
+async function renderMossCss(css) {
+  const targetClasses = [
+    'card grid grid-cols-1 gap-4 bg-sky-500 p-4 text-white',
+    'md:grid-cols-2 focus:outline-2 before:content-frog'
+  ].join(' ');
+  document.documentElement.innerHTML = `<head></head><body><button id="target" class="${targetClasses}">CSS</button></body>`;
+  const link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = URL.createObjectURL(new Blob([css], { type: 'text/css' }));
+  const loaded = new Promise((resolve, reject) => {
+    link.onload = resolve;
+    link.onerror = () => reject(new Error('Could not load the standard CSS fixture'));
+  });
+  document.head.append(link);
+  await loaded;
+  const target = document.querySelector('#target');
+  target.focus();
+  const style = getComputedStyle(target);
+  return {
+    background: style.backgroundColor,
+    padding: style.paddingTop,
+    display: style.display,
+    gridTemplateColumns: style.gridTemplateColumns,
+    outlineStyle: style.outlineStyle,
+    outlineWidth: style.outlineWidth,
+    beforeContent: getComputedStyle(target, '::before').content
+  };
 }
