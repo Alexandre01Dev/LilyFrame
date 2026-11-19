@@ -1,13 +1,13 @@
-> **Note (LillyFrame repository).** This document is the original design specification, written when the
-> framework was called "FrogWeb" and lived inside FrogEngine-Csharp. It is kept close to its original text and was
-> only renamed (FrogWeb → LillyFrame, Studio → LillyFrame Studio). Where it disagrees with the locked decisions of
-> `LILLYFRAME_PROMPT.md` (FrogEngine-Csharp repository), **the prompt prevails**. In particular:
-> - native rendering is **SkiaSharp + HarfBuzz** (D9), not FrogUI — read every "FrogUI" below as "the native
->   SkiaSharp renderer of LillyFrame";
-> - the code is split in two repositories (D1): Froglet (language, VM, JS/WASM emitters) stays in
->   FrogEngine-Csharp and is consumed as `Froglet.*` NuGet packages; everything LillyFrame lives here and never
->   references Core, FrogUI, or the C++ engine;
-> - styles are authored in `.moss` files (D2), with diagnostics LF1xxx; see `AGENTS.md`.
+> **Historical specification, not an implementation status report.** This document originated as FrogWeb; its
+> architecture and examples include superseded proposals. For the current plan see `LILLYFRAME_PROMPT.md` and
+> `LILLYFRAME_WEB_MIGRATION.md` in the FrogEngine integration worktree, and check code/tests for delivered features.
+> In particular:
+> - **No SkiaSharp renderer is planned for FrogLight.** The intended native direction is integration with FrogEngine's
+>   existing custom renderer; its host and bridge are not yet implemented. Rust/native profiles remain to be prototyped.
+> - Froglet and LillyFrame live in separate repositories. Native integration will need an explicit public interface;
+>   LillyFrame does not directly reference Core or FrogUI projects.
+> - MOSS includes its original typed style syntax and a separate CSS-preservation API for web assets. General CSS/native
+>   parity, HTML/CSS + Froglet compilation, and the shared UI IR are goals, not delivered features.
 
 # LillyFrame Specification
 
