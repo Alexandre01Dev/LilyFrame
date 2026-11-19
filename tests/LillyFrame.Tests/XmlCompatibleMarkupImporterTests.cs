@@ -189,17 +189,19 @@ public sealed class XmlCompatibleMarkupImporterTests
     [Fact]
     public void RejectsCharactersThatAreNotLegalInXmlRatherThanReplacingThem()
     {
-        MarkupImportResult numericControl = XmlCompatibleMarkupImporter.Import("<p>&#x1;</p>");
-        MarkupImportResult unpairedSurrogate = XmlCompatibleMarkupImporter.Import("<p>\uD800</p>");
+        string[] invalidReferences = { "&#x1;", "&#0;", "&#xD800;", "&#x110000;" };
+        MarkupImportResult[] results = invalidReferences
+            .Select(reference => XmlCompatibleMarkupImporter.Import($"<p>{reference}</p>"))
+            .Append(XmlCompatibleMarkupImporter.Import("<p>\uD800</p>"))
+            .ToArray();
 
-        Assert.False(numericControl.IsSuccess);
-        Assert.Null(numericControl.Node);
-        Assert.Contains(numericControl.Diagnostics,
-            diagnostic => diagnostic.Code == MarkupImportDiagnostics.InvalidXml);
-        Assert.False(unpairedSurrogate.IsSuccess);
-        Assert.Null(unpairedSurrogate.Node);
-        Assert.Contains(unpairedSurrogate.Diagnostics,
-            diagnostic => diagnostic.Code == MarkupImportDiagnostics.InvalidXml);
+        Assert.All(results, result =>
+        {
+            Assert.False(result.IsSuccess);
+            Assert.Null(result.Node);
+            Assert.Contains(result.Diagnostics,
+                diagnostic => diagnostic.Code == MarkupImportDiagnostics.InvalidXml);
+        });
     }
 
     [Fact]
@@ -233,17 +235,18 @@ public sealed class XmlCompatibleMarkupImporterTests
             diagnostic => diagnostic.Code == MarkupImportDiagnostics.SemanticMismatch);
     }
 
-    [Fact]
-    public void RejectsLiteralAttributeLineBreaksThatXmlWouldNormalizeDifferently()
+    [Theory]
+    [InlineData("<div id=\"same\" id=\"other\"></div>", MarkupImportDiagnostics.InvalidXml)]
+    [InlineData("<p title=\"first\nsecond\">text</p>", MarkupImportDiagnostics.UnsupportedConstruct)]
+    [InlineData("<p title=\"first\rsecond\">text</p>", MarkupImportDiagnostics.UnsupportedConstruct)]
+    [InlineData("<p title=\"first\tsecond\">text</p>", MarkupImportDiagnostics.UnsupportedConstruct)]
+    public void RejectsDuplicateAttributesAndLiteralAttributeLineBreaks(string source, string expectedCode)
     {
-        const string source = "<p title=\"first\nsecond\">text</p>";
-
         MarkupImportResult result = XmlCompatibleMarkupImporter.Import(source);
 
         Assert.False(result.IsSuccess);
         Assert.Null(result.Node);
-        Assert.Contains(result.Diagnostics,
-            diagnostic => diagnostic.Code == MarkupImportDiagnostics.UnsupportedConstruct);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == expectedCode);
         Assert.Same(source, result.Source);
     }
 
