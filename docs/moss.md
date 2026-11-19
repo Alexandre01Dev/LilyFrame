@@ -1,13 +1,16 @@
 # MOSS — Modular Object Style Sheet
 
-MOSS is LillyFrame's named-value style language. Its source file extension is **`.moss`**. A page or component pairs
-Froglet structure and logic in `app.flet` with MOSS values in `app.moss`; an app can also keep reusable sheets under
-`styles/` and include them from Froglet when the generic A10 source-module hook is integrated. The L1 implementation
+MOSS uses the **`.moss`** extension and has two deliberately separate modes. Typed MOSS is LillyFrame's historical
+named-value style language. Standard CSS web mode preserves ordinary CSS as an external browser stylesheet. The host
+must choose the mode explicitly; LillyFrame never guesses from the source text or mixes the syntaxes. A valid CSS custom
+function named `style()` or `tokens()` is still CSS when the host selects standard CSS mode.
+
+A page or component pairs Froglet structure and logic in `app.flet` with a selected style source. The L1 implementation
 here is deliberately independent of Froglet and has no FrogEngine project reference.
 
-## Design rules
+## Typed MOSS design rules
 
-- A `style` is a named value, not a selector. There is no cascade, specificity, or arbitrary CSS.
+- In typed mode, a `style` is a named value, not a selector. There is no cascade, specificity, or arbitrary CSS.
 - `extends` is flattened during resolution. Declarations in the child override the parent's declarations for the same
   condition; duplicate declarations within one block are errors.
 - States and breakpoints are explicit values attached to a style. MOSS never inspects runtime state or executes logic.
@@ -91,16 +94,56 @@ content-addressed property atom under one condition; identical atoms under the s
 `--lf-*` custom properties, states become pseudo-class selectors, breakpoints become media queries, and keyframes are
 emitted in stable order. Call `CssEmission.ClassesFor(styleName)` to get the class tokens for a named style.
 
-`MossFormatter.Format(source)` formats valid input canonically while preserving comments and blank lines. If parsing
-finds errors it returns the original source unchanged rather than dropping malformed text. Formatting is idempotent.
+## Standard CSS web mode — first slice
+
+Choose `MossCssWebCompiler.Preserve(sourceText, assetPath)` explicitly for standard CSS intended for browser delivery.
+It returns a `MossCssWebDocument` whose `Css` is the exact input text and whose `Processing` provenance is
+`PassThrough`. `GetCssForEmission(assetPath)` returns that text only for the same asset path; a changed output path
+throws rather than pretending relative URLs still work. If the path must change, the host must explicitly use an
+asset-aware rebasing/build step.
+
+This mode does not parse or validate CSS, and does not normalize whitespace, reorder, inline, scope, escape, remove, or
+rewrite anything. It preserves comments, Unicode, unknown/future directives, `@import` placement and order, `@layer`,
+selectors, cascade, custom properties, media/container/supports rules, keyframes, URLs and Tailwind-generated CSS. It
+adds no bytes before the source (in particular, nothing before an `@import`). Browser support and behavior can still
+differ across browser versions. Do not treat successful preservation as proof that the CSS is valid or supported.
+
+The stylesheet is an external asset. Treat the output exclusively as an external CSS file, referenced with a
+`<link rel="stylesheet" href="...">`; do not inject it into a `<style>` element or inline style attribute. An unescaped
+`</style>` can terminate an HTML style element, and CSP must allow the stylesheet source. Keep its output path stable:
+CSS `url(...)` and `@import` references are resolved relative to the stylesheet, and moving it can break or change those
+references. Do not rebase URLs by naive text replacement. Selectors are not scoped and can affect any matching page
+element, so the host must account for stylesheet isolation and security.
+
+For frameworks, already-generated Tailwind CSS can be passed through unchanged. An entry such as
+`@import "tailwindcss";` is not automatically usable by a browser: it normally needs the project's Tailwind build step
+(e.g. Vite/PostCSS) to resolve the package and generate CSS. LillyFrame does not run that build, add imports, inline
+assets, provide a CLI, or connect this mode to LillyFrame Studio or `.flet` components yet. End-to-end external CSS and
+framework integration in projects and Studio remains future work; this API is only the preservation primitive. Any
+future build plugin or script execution must be explicitly consented to by the project owner; it must not be silently run
+as part of pass-through.
+
+This first slice supplies browser pass-through only; it is not a product decision to make standard CSS permanently
+web-only. Standard external CSS and Tailwind support in FrogLight native is a requested future goal. It is not
+implemented or guaranteed here: without a WebView, native support will require CSS parsing and per-property/rule work
+for selectors, cascade, variables, media, layout and composition, compared with browser behavior. Future native rendering
+must give an explicit diagnostic for rules the selected target cannot render rather than silently dropping them. An
+optional WebView fallback may be evaluated; it is not required or delivered by this slice. No arbitrary-CSS/native parity
+is claimed.
+
+`MossFormatter.Format(source)` formats valid typed MOSS input canonically while preserving comments and blank lines. If
+parsing finds errors it returns the original source unchanged rather than dropping malformed text. Formatting is
+idempotent.
 
 ## Public API
 
 - `LillyFrame.Style.Moss.Syntax.MossLexer`, `MossToken`, and `MossTokenKind`
 - `LillyFrame.Style.Moss.Syntax.MossParser` and the immutable `MossFile` syntax tree
-- `LillyFrame.Style.Moss.MossCompiler`, `MossCompilation`, and `MossFormatter`
+- `LillyFrame.Style.Moss.MossCompiler`, `MossCompilation`, and `MossFormatter` for typed MOSS
+- `LillyFrame.Style.Moss.MossCssWebCompiler`, `MossCssWebDocument`, and `MossCssWebProcessing` for explicit CSS
+  pass-through
 - `LillyFrame.Style.Moss.Semantics.MossResolver`, `ResolvedStyleSheet`, `ResolvedStyle`, and typed values
-- `LillyFrame.Style.Moss.AtomicCssEmitter` and `CssEmission`
+- `LillyFrame.Style.Moss.AtomicCssEmitter` and `CssEmission` for typed MOSS only
 
 A10's source-module mechanism remains extension-generic. The later Froglet hook must register `.moss`; L1 does not add
 that Froglet integration or editor syntax highlighting.
@@ -118,7 +161,10 @@ mechanical. The catalogue lives in `MossDiagnostics.All` and each code has a uni
 
 ## Current scope
 
-L1 supplies the model, registry, MOSS syntax/semantics, formatter, and atomic CSS output only. It does not emit HTML or
-JS, connect to Froglet A10, provide editor colouring, implement native rendering, or claim browser/native parity. Tier 2
-properties are represented in the shared registry but remain web-first. The supported `grid` value is currently a grid
-column track list (`grid-template-columns`), not the full CSS Grid specification.
+L1 supplies the model, registry, typed MOSS syntax/semantics, formatter, typed atomic CSS output, and this explicit CSS
+web pass-through API. It does not emit HTML or JS, connect styles to Froglet A10 or `.flet` components, provide CLI or
+Studio integration, or claim browser/native parity. Tier 2 typed properties are represented in the shared registry but
+remain web-first. The supported typed `grid` value is currently a grid column track list (`grid-template-columns`), not
+the full CSS Grid specification. Standard CSS support in FrogLight native remains a future goal and must be assessed
+property/rule by property/rule. Unsupported rules must produce an explicit diagnostic in that future implementation,
+not be silently discarded. FrogLight continues to use its custom native renderer; this slice adds no SkiaSharp dependency.

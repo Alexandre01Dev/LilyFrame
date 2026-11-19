@@ -13,6 +13,7 @@
   </ItemGroup>
   <ItemGroup>
     <None Update="Fixtures/**/*.moss" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/**/*.css" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\LillyFrame.Model\LillyFrame.Model.csproj" />
