@@ -167,4 +167,5 @@ Studio integration, or claim browser/native parity. Tier 2 typed properties are 
 remain web-first. The supported typed `grid` value is currently a grid column track list (`grid-template-columns`), not
 the full CSS Grid specification. Standard CSS support in FrogLight native remains a future goal and must be assessed
 property/rule by property/rule. Unsupported rules must produce an explicit diagnostic in that future implementation,
-not be silently discarded. FrogLight continues to use its custom native renderer; this slice adds no SkiaSharp dependency.
+not be silently discarded. The intended native integration reuses FrogEngine's custom renderer; FrogLight and that
+integration are not implemented by this slice, which adds no SkiaSharp dependency.
