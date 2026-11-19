@@ -31,6 +31,34 @@ dotnet test LillyFrame.sln
 Froglet is consumed as `Froglet.*` NuGet packages from the local feed `/Users/alexandre/RiderProjects/.nuget-local`
 (see `nuget.config`); LillyFrame never references a FrogEngine project.
 
+## Try the MOSS browser preview
+
+From the repository root, on macOS or Linux, create a fresh output directory and run the example:
+
+```bash
+OUT="$(mktemp -d)"
+dotnet run --project examples/MossPreview/MossPreview.csproj -p:UseAppHost=false -- "$OUT"
+```
+
+Open the resulting file on macOS:
+
+```bash
+open "$OUT/index.html"
+```
+
+On Linux, use `xdg-open "$OUT/index.html"`, or open that file in your browser. The generated page needs no Node, web
+server, JavaScript or external resources, and the generator makes no network requests (the .NET build may restore packages).
+The generator requires an output directory and refuses to replace
+an existing `index.html` or `style.css` unless you explicitly add `--force` after the directory. It creates the directory
+if needed; the `mktemp` command above is a safe way to start with a fresh one.
+
+This is **handcrafted semantic HTML** paired with external CSS produced by the actual typed MOSS compiler and atomic CSS
+emitter from [`showcase.moss`](examples/MossPreview/showcase.moss). The example attaches the emitter's named-style class
+mapping, including responsive and hover/keyboard-focus styles. Its visual design is opt-in example code, not a framework
+theme. It is not a LillyFrame-generated website: LillyFrame does not yet emit HTML or JavaScript, integrate Froglet,
+provide a native renderer or bridge, or have a LillyFrame CLI or Studio integration. Standard CSS preservation is a
+separate API and is not used by this typed MOSS demo.
+
 ## License
 
 See [the licensing options](LICENSE) for AGPL-3.0-only, Community and Enterprise. Review [the exceptions](LICENSES/EXCLUSIONS.md) and [the history notice](PUBLIC-HISTORY.md).

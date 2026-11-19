@@ -1,0 +1,77 @@
+// An opt-in example, not a LillyFrame framework theme.
+tokens {
+    color.ink: #19332E
+    color.muted: #49635C
+    color.paper: #F7F6EF
+    color.surface: #FFFFFF
+    color.accent: #1F5E4B
+    color.accentHover: #123F33
+    color.line: #D0DDD5
+}
+
+breakpoints { compact: 0px; medium: 768px }
+
+style page {
+    margin: 0
+    background: color.paper
+    color: color.ink
+    font-family: Arial, sans-serif
+    font-size: 16px
+    line-height: 1.6
+    min-height: 100vh
+}
+
+style shell {
+    max-width: 960px
+    margin: 0 auto
+    padding: 48px
+    @compact { padding: 24px }
+}
+
+style header {
+    display: flex
+    direction: row
+    align: center
+    justify: space-between
+    gap: 16px
+    wrap: wrap
+    padding: 0 0 32px
+}
+
+style brand { font-size: 18px; font-weight: 700 }
+style eyebrow { color: color.accent; font-size: 14px; font-weight: 700 }
+style title {
+    font-size: 56px
+    line-height: 1.1
+    margin: 12px 0 20px
+    @compact { font-size: 36px }
+}
+style intro { max-width: 60ch; color: color.muted; font-size: 18px }
+style hero { padding: 48px 0 64px; @compact { padding: 24px 0 40px } }
+style action {
+    display: block
+    padding: 12px 18px
+    background: color.accent
+    color: #FFFFFF
+    radius: 6px
+    font-weight: 700
+    cursor: pointer
+    :hover { background: color.accentHover }
+    :focus { outline: 3px color.accent offset 3px }
+}
+style section {
+    display: flex
+    direction: row
+    gap: 24px
+    @compact { direction: column }
+}
+style card {
+    grow: 1
+    basis: 0
+    padding: 24px
+    background: color.surface
+    border: 1px color.line
+    radius: 8px
+}
+style heading { margin: 0 0 8px; font-size: 22px; line-height: 1.2 }
+style footer { padding: 48px 0 0; color: color.muted; font-size: 14px }

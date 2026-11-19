@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <UseAppHost>false</UseAppHost>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/LillyFrame.Style/LillyFrame.Style.csproj" />
+    <None Update="showcase.moss" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

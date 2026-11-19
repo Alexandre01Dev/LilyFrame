@@ -14,9 +14,12 @@
   <ItemGroup>
     <None Update="Fixtures/**/*.moss" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/**/*.css" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../examples/MossPreview/showcase.moss" Link="Fixtures/showcase.moss"
+          CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\LillyFrame.Model\LillyFrame.Model.csproj" />
     <ProjectReference Include="..\..\src\LillyFrame.Style\LillyFrame.Style.csproj" />
+    <ProjectReference Include="../../examples/MossPreview/MossPreview.csproj" />
   </ItemGroup>
 </Project>
