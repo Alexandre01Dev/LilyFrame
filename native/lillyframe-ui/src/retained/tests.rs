@@ -1,0 +1,1390 @@
+use super::*;
+use crate::UiRect;
+use crate::layout::{COLUMN, MAX_COORDINATE, MAX_DEPTH, layout};
+
+fn style(width: f64, height: f64) -> Style {
+    Style {
+        width,
+        height,
+        padding: 0.0,
+        gap: 0.0,
+        direction: Direction::Row,
+        rgba: 0x1122_3344,
+    }
+}
+
+fn insert(parent: Option<NodeRef>, before: Option<NodeRef>, style: Style) -> Mutation {
+    Mutation::Insert {
+        parent,
+        before,
+        style,
+    }
+}
+
+fn apply(document: &mut UiDocument, operations: &[Mutation]) -> BatchResult {
+    document
+        .apply_batch(document.document_revision(), operations)
+        .unwrap()
+}
+
+fn only_id(result: &BatchResult) -> NodeId {
+    result.inserted_ids[0].expect("inserted node should remain committed")
+}
+
+fn assert_rect_matches(actual: &RetainedRect, expected: &UiRect) {
+    assert_eq!(actual.x.to_bits(), expected.x.to_bits());
+    assert_eq!(actual.y.to_bits(), expected.y.to_bits());
+    assert_eq!(actual.width.to_bits(), expected.width.to_bits());
+    assert_eq!(actual.height.to_bits(), expected.height.to_bits());
+    assert_eq!(actual.rgba, expected.rgba);
+}
+
+#[test]
+fn builds_root_and_multiple_descendants_with_temporary_references() {
+    let mut document = UiDocument::new().unwrap();
+    let result = apply(
+        &mut document,
+        &[
+            insert(None, None, style(100.0, 100.0)),
+            insert(Some(NodeRef::Inserted(0)), None, style(20.0, 30.0)),
+            insert(Some(NodeRef::Inserted(1)), None, style(5.0, 6.0)),
+            insert(Some(NodeRef::Inserted(0)), None, style(10.0, 20.0)),
+        ],
+    );
+    assert_eq!(result.inserted_ids.len(), 4);
+    let snapshot = document.snapshot();
+    assert_eq!(snapshot.rects.len(), 4);
+    assert_eq!(snapshot.rects[0].id, result.inserted_ids[0].unwrap());
+    assert_eq!(snapshot.rects[1].id, result.inserted_ids[1].unwrap());
+    assert_eq!(snapshot.rects[2].id, result.inserted_ids[2].unwrap());
+    assert_eq!(snapshot.rects[3].id, result.inserted_ids[3].unwrap());
+    assert_eq!(snapshot.rects[3].x, 20.0);
+    assert_eq!(snapshot.document_revision, 1);
+    assert_eq!(snapshot.scene_revision, 1);
+}
+
+#[test]
+fn inserts_before_anchor_and_preserves_preorder_painter_order() {
+    let mut document = UiDocument::new().unwrap();
+    let result = apply(
+        &mut document,
+        &[
+            insert(None, None, style(100.0, 100.0)),
+            insert(Some(NodeRef::Inserted(0)), None, style(10.0, 10.0)),
+            insert(Some(NodeRef::Inserted(0)), None, style(20.0, 10.0)),
+            insert(
+                Some(NodeRef::Inserted(0)),
+                Some(NodeRef::Inserted(1)),
+                style(30.0, 10.0),
+            ),
+        ],
+    );
+    let snapshot = document.snapshot();
+    assert_eq!(
+        snapshot
+            .rects
+            .iter()
+            .map(|rect| rect.id)
+            .collect::<Vec<_>>(),
+        [
+            result.inserted_ids[0].unwrap(),
+            result.inserted_ids[3].unwrap(),
+            result.inserted_ids[1].unwrap(),
+            result.inserted_ids[2].unwrap(),
+        ]
+    );
+    assert_eq!(
+        snapshot.rects.iter().map(|rect| rect.x).collect::<Vec<_>>(),
+        [0.0, 0.0, 30.0, 40.0]
+    );
+}
+
+#[test]
+fn removed_insertions_return_none_and_later_temporary_use_is_rejected_atomically() {
+    let mut document = UiDocument::new().unwrap();
+    let revision = document.document_revision();
+    let error = document.apply_batch(
+        revision,
+        &[
+            insert(None, None, style(100.0, 100.0)),
+            insert(Some(NodeRef::Inserted(0)), None, style(10.0, 10.0)),
+            Mutation::RemoveSubtree {
+                target: NodeRef::Inserted(1),
+            },
+            Mutation::Patch {
+                target: NodeRef::Inserted(1),
+                fields: StylePatch {
+                    rgba: Some(5),
+                    ..StylePatch::default()
+                },
+            },
+        ],
+    );
+    assert_eq!(error, Err(RetainedError::StaleId));
+    assert_eq!(document.snapshot().rects.len(), 0);
+    assert_eq!(document.document_revision(), 0);
+    assert_eq!(document.scene_revision(), 0);
+
+    let result = apply(
+        &mut document,
+        &[
+            insert(None, None, style(100.0, 100.0)),
+            insert(Some(NodeRef::Inserted(0)), None, style(10.0, 10.0)),
+            Mutation::RemoveSubtree {
+                target: NodeRef::Inserted(1),
+            },
+        ],
+    );
+    assert!(result.inserted_ids[0].is_some());
+    assert_eq!(result.inserted_ids[1], None);
+    assert_eq!(document.snapshot().rects.len(), 1);
+}
+
+#[test]
+fn document_epochs_and_slot_generations_reject_foreign_and_stale_ids() {
+    let mut first = UiDocument::new().unwrap();
+    let mut second = UiDocument::new().unwrap();
+    let root = only_id(&apply(&mut first, &[insert(None, None, style(20.0, 20.0))]));
+
+    assert_eq!(
+        second.apply_batch(
+            second.document_revision(),
+            &[Mutation::Patch {
+                target: NodeRef::Existing(root),
+                fields: StylePatch::default(),
+            }]
+        ),
+        Err(RetainedError::WrongDocument)
+    );
+
+    apply(
+        &mut first,
+        &[Mutation::RemoveSubtree {
+            target: NodeRef::Existing(root),
+        }],
+    );
+    let new_root = only_id(&apply(&mut first, &[insert(None, None, style(20.0, 20.0))]));
+    assert_eq!(new_root.slot(), root.slot());
+    assert_eq!(new_root.generation(), root.generation() + 1);
+    assert_eq!(
+        first.apply_batch(
+            first.document_revision(),
+            &[Mutation::Patch {
+                target: NodeRef::Existing(root),
+                fields: StylePatch::default(),
+            }]
+        ),
+        Err(RetainedError::StaleId)
+    );
+}
+
+#[test]
+fn late_invalid_reference_rolls_back_model_ids_revisions_and_cached_scene() {
+    let mut document = UiDocument::new().unwrap();
+    let result = apply(
+        &mut document,
+        &[
+            insert(None, None, style(100.0, 100.0)),
+            insert(Some(NodeRef::Inserted(0)), None, style(10.0, 10.0)),
+        ],
+    );
+    let root = result.inserted_ids[0].unwrap();
+    let before_rects = document.snapshot().rects.to_vec();
+    let before_document_revision = document.document_revision();
+    let before_scene_revision = document.scene_revision();
+    let invalid = NodeId {
+        epoch: root.epoch,
+        slot: MAX_NODES as u32 + 1,
+        generation: 1,
+    };
+    assert_eq!(
+        document.apply_batch(
+            before_document_revision,
+            &[
+                Mutation::Patch {
+                    target: NodeRef::Existing(root),
+                    fields: StylePatch {
+                        rgba: Some(0xffff_ffff),
+                        ..StylePatch::default()
+                    },
+                },
+                Mutation::RemoveSubtree {
+                    target: NodeRef::Existing(invalid),
+                },
+            ]
+        ),
+        Err(RetainedError::StaleId)
+    );
+    assert_eq!(document.snapshot().rects, before_rects);
+    assert_eq!(document.document_revision(), before_document_revision);
+    assert_eq!(document.scene_revision(), before_scene_revision);
+}
+
+#[test]
+fn injected_staging_failure_leaves_committed_arena_and_cached_scene_unchanged() {
+    let mut document = UiDocument::new().unwrap();
+    let root = only_id(&apply(
+        &mut document,
+        &[insert(None, None, style(100.0, 100.0))],
+    ));
+    let before_rects = document.snapshot().rects.to_vec();
+    let before_revision = document.document_revision();
+    let before_scene_revision = document.scene_revision();
+    let before_slots = document.slots.len();
+    let before_free = document.free.clone();
+
+    document.fail_after_mutations = true;
+    assert_eq!(
+        document.apply_batch(
+            before_revision,
+            &[
+                insert(Some(NodeRef::Existing(root)), None, style(10.0, 10.0),),
+                Mutation::Patch {
+                    target: NodeRef::Existing(root),
+                    fields: StylePatch {
+                        rgba: Some(0xffff_ffff),
+                        ..StylePatch::default()
+                    },
+                },
+            ]
+        ),
+        Err(RetainedError::AllocationFailed)
+    );
+    assert_eq!(document.snapshot().rects, before_rects);
+    assert_eq!(document.document_revision(), before_revision);
+    assert_eq!(document.scene_revision(), before_scene_revision);
+    assert_eq!(document.slots.len(), before_slots);
+    assert_eq!(document.free, before_free);
+
+    let child = only_id(&apply(
+        &mut document,
+        &[insert(
+            Some(NodeRef::Existing(root)),
+            None,
+            style(10.0, 10.0),
+        )],
+    ));
+    assert_eq!(child.slot(), 1);
+    assert_eq!(child.generation(), 1);
+}
+
+#[test]
+fn validates_geometry_only_after_all_patches_in_the_batch() {
+    let mut document = UiDocument::new().unwrap();
+    let initial = apply(
+        &mut document,
+        &[
+            insert(None, None, style(10.0, 20.0)),
+            insert(Some(NodeRef::Inserted(0)), None, style(8.0, 10.0)),
+        ],
+    );
+    let root = initial.inserted_ids[0].unwrap();
+    let child = initial.inserted_ids[1].unwrap();
+    let result = document.apply_batch(
+        document.document_revision(),
+        &[
+            Mutation::Patch {
+                target: NodeRef::Existing(child),
+                fields: StylePatch {
+                    width: Some(15.0),
+                    ..StylePatch::default()
+                },
+            },
+            Mutation::Patch {
+                target: NodeRef::Existing(root),
+                fields: StylePatch {
+                    width: Some(20.0),
+                    ..StylePatch::default()
+                },
+            },
+        ],
+    );
+    assert!(result.is_ok());
+    assert_eq!(document.snapshot().rects[1].width, 15.0);
+}
+
+#[test]
+fn invalid_final_geometry_rolls_back_even_after_valid_staged_edits() {
+    let mut document = UiDocument::new().unwrap();
+    let result = apply(
+        &mut document,
+        &[
+            insert(None, None, style(10.0, 20.0)),
+            insert(Some(NodeRef::Inserted(0)), None, style(8.0, 10.0)),
+        ],
+    );
+    let root = result.inserted_ids[0].unwrap();
+    let child = result.inserted_ids[1].unwrap();
+    let before = document.snapshot().rects.to_vec();
+    let old_revision = document.document_revision();
+    assert_eq!(
+        document.apply_batch(
+            old_revision,
+            &[
+                Mutation::Patch {
+                    target: NodeRef::Existing(root),
+                    fields: StylePatch {
+                        rgba: Some(7),
+                        ..StylePatch::default()
+                    },
+                },
+                Mutation::Patch {
+                    target: NodeRef::Existing(child),
+                    fields: StylePatch {
+                        width: Some(50.0),
+                        ..StylePatch::default()
+                    },
+                },
+            ]
+        ),
+        Err(RetainedError::GeometryLimit)
+    );
+    assert_eq!(document.snapshot().rects, before);
+    assert_eq!(document.document_revision(), old_revision);
+}
+
+#[test]
+fn move_reorders_and_reparents_subtrees_and_rejects_cycles_bad_anchors_and_root_moves() {
+    let mut document = UiDocument::new().unwrap();
+    let inserted = apply(
+        &mut document,
+        &[
+            insert(None, None, style(100.0, 100.0)),
+            insert(Some(NodeRef::Inserted(0)), None, style(40.0, 40.0)),
+            insert(Some(NodeRef::Inserted(0)), None, style(40.0, 40.0)),
+            insert(Some(NodeRef::Inserted(1)), None, style(10.0, 10.0)),
+        ],
+    );
+    let root = inserted.inserted_ids[0].unwrap();
+    let first = inserted.inserted_ids[1].unwrap();
+    let second = inserted.inserted_ids[2].unwrap();
+    let grandchild = inserted.inserted_ids[3].unwrap();
+
+    apply(
+        &mut document,
+        &[Mutation::Move {
+            target: NodeRef::Existing(second),
+            parent: NodeRef::Existing(root),
+            before: Some(NodeRef::Existing(first)),
+        }],
+    );
+    assert_eq!(document.snapshot().rects[1].id, second);
+    assert_eq!(document.snapshot().rects[2].id, first);
+
+    apply(
+        &mut document,
+        &[Mutation::Move {
+            target: NodeRef::Existing(first),
+            parent: NodeRef::Existing(second),
+            before: None,
+        }],
+    );
+    assert_eq!(document.snapshot().rects[1].id, second);
+    assert_eq!(document.snapshot().rects[2].id, first);
+    assert_eq!(document.snapshot().rects[3].id, grandchild);
+
+    let revision = document.document_revision();
+    assert_eq!(
+        document.apply_batch(
+            revision,
+            &[Mutation::Move {
+                target: NodeRef::Existing(second),
+                parent: NodeRef::Existing(grandchild),
+                before: None,
+            }]
+        ),
+        Err(RetainedError::Cycle)
+    );
+    assert_eq!(
+        document.apply_batch(
+            revision,
+            &[Mutation::Move {
+                target: NodeRef::Existing(second),
+                parent: NodeRef::Existing(root),
+                before: Some(NodeRef::Existing(grandchild)),
+            }]
+        ),
+        Err(RetainedError::InvalidAnchor)
+    );
+    assert_eq!(
+        document.apply_batch(
+            revision,
+            &[Mutation::Move {
+                target: NodeRef::Existing(root),
+                parent: NodeRef::Existing(second),
+                before: None,
+            }]
+        ),
+        Err(RetainedError::RootOperation)
+    );
+    assert_eq!(document.document_revision(), revision);
+}
+
+#[test]
+fn deleting_root_commits_an_empty_snapshot() {
+    let mut document = UiDocument::new().unwrap();
+    let root = only_id(&apply(
+        &mut document,
+        &[
+            insert(None, None, style(100.0, 100.0)),
+            insert(Some(NodeRef::Inserted(0)), None, style(10.0, 10.0)),
+        ],
+    ));
+    let old_scene_revision = document.scene_revision();
+    apply(
+        &mut document,
+        &[Mutation::RemoveSubtree {
+            target: NodeRef::Existing(root),
+        }],
+    );
+    assert_eq!(document.snapshot().rects.len(), 0);
+    assert!(document.scene_revision() > old_scene_revision);
+}
+
+#[test]
+fn model_and_scene_revisions_distinguish_noops_nonvisual_changes_and_colors() {
+    let mut document = UiDocument::new().unwrap();
+    let root = only_id(&apply(
+        &mut document,
+        &[insert(None, None, style(20.0, 20.0))],
+    ));
+    let invocation_count = document.layout_invocations;
+    let initial_document_revision = document.document_revision();
+    let initial_scene_revision = document.scene_revision();
+
+    apply(
+        &mut document,
+        &[Mutation::Patch {
+            target: NodeRef::Existing(root),
+            fields: StylePatch {
+                padding: Some(-0.0),
+                ..StylePatch::default()
+            },
+        }],
+    );
+    assert_eq!(document.document_revision(), initial_document_revision);
+    assert_eq!(document.scene_revision(), initial_scene_revision);
+    assert_eq!(document.layout_invocations, invocation_count);
+
+    apply(
+        &mut document,
+        &[Mutation::Patch {
+            target: NodeRef::Existing(root),
+            fields: StylePatch {
+                padding: Some(2.0),
+                ..StylePatch::default()
+            },
+        }],
+    );
+    assert_eq!(document.document_revision(), initial_document_revision + 1);
+    assert_eq!(document.scene_revision(), initial_scene_revision);
+    assert_eq!(document.layout_invocations, invocation_count + 1);
+
+    apply(
+        &mut document,
+        &[Mutation::Patch {
+            target: NodeRef::Existing(root),
+            fields: StylePatch {
+                rgba: Some(0x0000_0000),
+                ..StylePatch::default()
+            },
+        }],
+    );
+    assert_eq!(document.document_revision(), initial_document_revision + 2);
+    assert_eq!(document.scene_revision(), initial_scene_revision + 1);
+    assert_eq!(document.snapshot().rects.len(), 1);
+    assert_eq!(document.snapshot().rects[0].rgba, 0);
+}
+
+#[test]
+fn stale_expected_revision_and_empty_reads_do_not_mutate_revisions() {
+    let mut document = UiDocument::new().unwrap();
+    apply(&mut document, &[insert(None, None, style(10.0, 10.0))]);
+    let snapshot = document.snapshot().rects.to_vec();
+    let revision = document.document_revision();
+    let scene_revision = document.scene_revision();
+    assert_eq!(
+        document.apply_batch(revision - 1, &[]),
+        Err(RetainedError::StaleRevision {
+            expected: revision - 1,
+            actual: revision,
+        })
+    );
+    let result = document.apply_batch(revision, &[]).unwrap();
+    assert!(result.inserted_ids.is_empty());
+    assert_eq!(result.document_revision, revision);
+    assert_eq!(result.scene_revision, scene_revision);
+    assert_eq!(document.snapshot().rects, snapshot);
+}
+
+#[test]
+fn generation_maximum_retires_slot_without_wrapping() {
+    let mut document = UiDocument::new().unwrap();
+    let root = only_id(&apply(
+        &mut document,
+        &[insert(None, None, style(10.0, 10.0))],
+    ));
+    apply(
+        &mut document,
+        &[Mutation::RemoveSubtree {
+            target: NodeRef::Existing(root),
+        }],
+    );
+    document.slots[root.slot as usize].generation = u32::MAX - 1;
+    document.staged_slots[root.slot as usize].generation = u32::MAX - 1;
+    let max_generation = only_id(&apply(
+        &mut document,
+        &[insert(None, None, style(10.0, 10.0))],
+    ));
+    assert_eq!(max_generation.slot(), root.slot());
+    assert_eq!(max_generation.generation(), u32::MAX);
+    apply(
+        &mut document,
+        &[Mutation::RemoveSubtree {
+            target: NodeRef::Existing(max_generation),
+        }],
+    );
+    let next = only_id(&apply(
+        &mut document,
+        &[insert(None, None, style(10.0, 10.0))],
+    ));
+    assert_ne!(next.slot(), max_generation.slot());
+}
+
+#[test]
+fn generation_exhaustion_error_is_transactional_for_a_corrupt_free_entry_guard() {
+    let mut document = UiDocument::new().unwrap();
+    let root = only_id(&apply(
+        &mut document,
+        &[insert(None, None, style(10.0, 10.0))],
+    ));
+    apply(
+        &mut document,
+        &[Mutation::RemoveSubtree {
+            target: NodeRef::Existing(root),
+        }],
+    );
+    document.slots[root.slot as usize].generation = u32::MAX;
+    document.staged_slots[root.slot as usize].generation = u32::MAX;
+    let revision = document.document_revision();
+    assert_eq!(
+        document.apply_batch(revision, &[insert(None, None, style(10.0, 10.0))]),
+        Err(RetainedError::GenerationExhausted)
+    );
+    assert_eq!(document.document_revision(), revision);
+    assert!(document.snapshot().rects.is_empty());
+}
+
+#[test]
+fn depth_limit_is_iterative_and_checked_at_the_existing_boundary() {
+    let mut accepted = UiDocument::new().unwrap();
+    let mut valid = Vec::new();
+    valid.push(insert(None, None, style(1.0, 1.0)));
+    for index in 1..MAX_DEPTH as usize {
+        valid.push(insert(
+            Some(NodeRef::Inserted(index - 1)),
+            None,
+            style(1.0, 1.0),
+        ));
+    }
+    apply(&mut accepted, &valid);
+    assert_eq!(accepted.snapshot().rects.len(), MAX_DEPTH as usize);
+
+    let mut rejected = UiDocument::new().unwrap();
+    valid.push(insert(
+        Some(NodeRef::Inserted(MAX_DEPTH as usize - 1)),
+        None,
+        style(1.0, 1.0),
+    ));
+    assert_eq!(
+        rejected.apply_batch(0, &valid),
+        Err(RetainedError::DepthLimit)
+    );
+    assert!(rejected.snapshot().rects.is_empty());
+}
+
+#[test]
+fn cumulative_move_ancestry_work_is_bounded_and_transactional() {
+    let mut document = UiDocument::new().unwrap();
+    let mut initial = Vec::new();
+    initial.push(insert(
+        None,
+        None,
+        Style {
+            direction: Direction::Column,
+            width: MAX_COORDINATE,
+            height: MAX_COORDINATE,
+            ..style(MAX_COORDINATE, MAX_COORDINATE)
+        },
+    ));
+    for index in 1..MAX_DEPTH as usize {
+        initial.push(insert(
+            Some(NodeRef::Inserted(index - 1)),
+            None,
+            style(1.0, 1.0),
+        ));
+    }
+    let deepest_parent_op = initial.len() - 1;
+    initial.push(insert(Some(NodeRef::Inserted(0)), None, style(1.0, 1.0)));
+    initial.push(insert(Some(NodeRef::Inserted(0)), None, style(1.0, 1.0)));
+    let initial_result = apply(&mut document, &initial);
+    let deepest_parent = initial_result.inserted_ids[deepest_parent_op].unwrap();
+    let first = initial_result.inserted_ids[initial.len() - 2].unwrap();
+    let second = initial_result.inserted_ids[initial.len() - 1].unwrap();
+    let before = document.snapshot().rects.to_vec();
+    let revision = document.document_revision();
+
+    let mut operations = Vec::new();
+    operations.push(insert(
+        Some(NodeRef::Existing(deepest_parent)),
+        None,
+        style(1.0, 1.0),
+    ));
+    for index in 0..MAX_OPERATIONS - 1 {
+        operations.push(Mutation::Move {
+            target: NodeRef::Existing(if index % 2 == 0 { first } else { second }),
+            parent: NodeRef::Inserted(0),
+            before: None,
+        });
+    }
+    assert_eq!(operations.len(), MAX_OPERATIONS);
+    assert_eq!(
+        document.apply_batch(revision, &operations),
+        Err(RetainedError::WorkLimit)
+    );
+    assert_eq!(document.snapshot().rects, before);
+    assert_eq!(document.document_revision(), revision);
+}
+
+#[test]
+fn enforces_node_and_operation_capacity_boundaries() {
+    let mut document = UiDocument::new().unwrap();
+    let mut operations = Vec::new();
+    operations.push(insert(
+        None,
+        None,
+        Style {
+            width: MAX_COORDINATE,
+            height: MAX_COORDINATE,
+            ..style(MAX_COORDINATE, MAX_COORDINATE)
+        },
+    ));
+    for _ in 1..MAX_NODES {
+        operations.push(insert(Some(NodeRef::Inserted(0)), None, style(1.0, 1.0)));
+    }
+    assert_eq!(operations.len(), MAX_OPERATIONS);
+    apply(&mut document, &operations);
+    assert_eq!(document.snapshot().rects.len(), MAX_NODES);
+    assert_eq!(
+        document.apply_batch(
+            document.document_revision(),
+            &[insert(
+                Some(NodeRef::Existing(document.snapshot().rects[0].id)),
+                None,
+                style(1.0, 1.0),
+            )]
+        ),
+        Err(RetainedError::NodeLimit)
+    );
+
+    let too_many_noops = vec![
+        Mutation::Patch {
+            target: NodeRef::Existing(document.snapshot().rects[0].id),
+            fields: StylePatch::default(),
+        };
+        MAX_OPERATIONS + 1
+    ];
+    assert_eq!(
+        document.apply_batch(document.document_revision(), &too_many_noops),
+        Err(RetainedError::InvalidOperationCount)
+    );
+}
+
+#[test]
+fn invalid_numeric_patch_and_coordinate_overflow_are_rejected_without_commit() {
+    let mut document = UiDocument::new().unwrap();
+    let root = only_id(&apply(
+        &mut document,
+        &[insert(None, None, style(10.0, 10.0))],
+    ));
+    let revision = document.document_revision();
+    assert_eq!(
+        document.apply_batch(
+            revision,
+            &[Mutation::Patch {
+                target: NodeRef::Existing(root),
+                fields: StylePatch {
+                    width: Some(f64::NAN),
+                    ..StylePatch::default()
+                },
+            }]
+        ),
+        Err(RetainedError::InvalidStyle)
+    );
+    assert_eq!(document.document_revision(), revision);
+    assert_eq!(document.snapshot().rects[0].width, 10.0);
+    for invalid_width in [0.0, -1.0, f64::INFINITY, MAX_COORDINATE + 1.0] {
+        assert_eq!(
+            document.apply_batch(
+                revision,
+                &[Mutation::Patch {
+                    target: NodeRef::Existing(root),
+                    fields: StylePatch {
+                        width: Some(invalid_width),
+                        ..StylePatch::default()
+                    },
+                }]
+            ),
+            Err(RetainedError::InvalidStyle)
+        );
+    }
+
+    let mut overflowing = UiDocument::new().unwrap();
+    assert_eq!(
+        overflowing.apply_batch(
+            0,
+            &[
+                insert(
+                    None,
+                    None,
+                    Style {
+                        width: MAX_COORDINATE,
+                        height: 10.0,
+                        ..style(MAX_COORDINATE, 10.0)
+                    },
+                ),
+                insert(
+                    Some(NodeRef::Inserted(0)),
+                    None,
+                    style(MAX_COORDINATE * 0.6, 1.0),
+                ),
+                insert(
+                    Some(NodeRef::Inserted(0)),
+                    None,
+                    style(MAX_COORDINATE * 0.6, 1.0),
+                ),
+            ]
+        ),
+        Err(RetainedError::GeometryLimit)
+    );
+    assert!(overflowing.snapshot().rects.is_empty());
+}
+
+#[test]
+fn retained_rectangles_match_the_existing_stateless_layout_preorder() {
+    let nodes = [
+        UiNode {
+            parent_index: ROOT,
+            direction: ROW,
+            width: 100.0,
+            height: 100.0,
+            padding: 2.0,
+            gap: 3.0,
+            rgba: 1,
+            reserved: 0,
+        },
+        UiNode {
+            parent_index: 0,
+            direction: COLUMN,
+            width: 30.0,
+            height: 40.0,
+            padding: 1.0,
+            gap: 2.0,
+            rgba: 2,
+            reserved: 0,
+        },
+        UiNode {
+            parent_index: 1,
+            direction: ROW,
+            width: 10.0,
+            height: 11.0,
+            padding: 0.0,
+            gap: 0.0,
+            rgba: 3,
+            reserved: 0,
+        },
+        UiNode {
+            parent_index: 0,
+            direction: ROW,
+            width: 20.0,
+            height: 20.0,
+            padding: 0.0,
+            gap: 0.0,
+            rgba: 4,
+            reserved: 0,
+        },
+        UiNode {
+            parent_index: 3,
+            direction: COLUMN,
+            width: 5.0,
+            height: 6.0,
+            padding: 0.0,
+            gap: 0.0,
+            rgba: 5,
+            reserved: 0,
+        },
+    ];
+    let expected = layout(&nodes).unwrap();
+    let mut document = UiDocument::new().unwrap();
+    let result = apply(
+        &mut document,
+        &[
+            insert(None, None, style_from_node(nodes[0])),
+            insert(Some(NodeRef::Inserted(0)), None, style_from_node(nodes[1])),
+            insert(Some(NodeRef::Inserted(1)), None, style_from_node(nodes[2])),
+            insert(Some(NodeRef::Inserted(0)), None, style_from_node(nodes[3])),
+            insert(Some(NodeRef::Inserted(3)), None, style_from_node(nodes[4])),
+        ],
+    );
+    let actual = document.snapshot();
+    assert_eq!(actual.rects.len(), nodes.len());
+    for (index, rect) in actual.rects.iter().enumerate() {
+        assert_eq!(rect.id, result.inserted_ids[index].unwrap());
+        assert_rect_matches(rect, expected.rects().nth(index).unwrap());
+    }
+}
+
+fn style_from_node(node: UiNode) -> Style {
+    Style {
+        width: node.width,
+        height: node.height,
+        padding: node.padding,
+        gap: node.gap,
+        direction: if node.direction == ROW {
+            Direction::Row
+        } else {
+            Direction::Column
+        },
+        rgba: node.rgba,
+    }
+}
+
+#[test]
+fn deterministic_patch_sequences_match_a_simple_reference_model_and_stateless_layout() {
+    let mut document = UiDocument::new().unwrap();
+    let mut operations = Vec::new();
+    let root_style = Style {
+        width: 10_000.0,
+        height: 100.0,
+        gap: 1.0,
+        ..style(10_000.0, 100.0)
+    };
+    operations.push(insert(None, None, root_style));
+    for _ in 0..12 {
+        operations.push(insert(Some(NodeRef::Inserted(0)), None, style(10.0, 10.0)));
+    }
+    let inserted = apply(&mut document, &operations);
+    let ids = inserted
+        .inserted_ids
+        .iter()
+        .map(|id| id.unwrap())
+        .collect::<Vec<_>>();
+    let mut reference = Vec::with_capacity(ids.len());
+    reference.push(UiNode {
+        parent_index: ROOT,
+        ..root_style.as_node(ROOT)
+    });
+    for _ in 0..12 {
+        reference.push(UiNode {
+            parent_index: 0,
+            ..style(10.0, 10.0).as_node(0)
+        });
+    }
+
+    let mut random = 0x6a09_e667_f3bc_c909u64;
+    for step in 0..80 {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        let child_index = 1 + (random as usize % 12);
+        let color = (random >> 32) as u32;
+        let width = 1.0 + ((random >> 16) % 10) as f64;
+        apply(
+            &mut document,
+            &[Mutation::Patch {
+                target: NodeRef::Existing(ids[child_index]),
+                fields: StylePatch {
+                    width: Some(width),
+                    rgba: Some(color),
+                    ..StylePatch::default()
+                },
+            }],
+        );
+        reference[child_index].width = width;
+        reference[child_index].rgba = color;
+        let expected = layout(&reference).unwrap();
+        assert_eq!(
+            document.snapshot().rects.len(),
+            reference.len(),
+            "step {step}"
+        );
+        for (index, rect) in document.snapshot().rects.iter().enumerate() {
+            assert_eq!(rect.id, ids[index], "step {step}, node {index}");
+            assert_rect_matches(rect, expected.rects().nth(index).unwrap());
+        }
+    }
+}
+
+#[test]
+fn repeated_identifiers_in_one_batch_are_ordered_and_never_alias_a_live_node() {
+    let mut document = UiDocument::new().unwrap();
+    let inserted = apply(
+        &mut document,
+        &[
+            insert(None, None, style(100.0, 100.0)),
+            insert(Some(NodeRef::Inserted(0)), None, style(10.0, 10.0)),
+            insert(Some(NodeRef::Inserted(0)), None, style(10.0, 10.0)),
+        ],
+    );
+    let ids = inserted
+        .inserted_ids
+        .iter()
+        .map(|id| id.unwrap())
+        .collect::<Vec<_>>();
+    let mut unique = ids.clone();
+    unique.sort_by_key(|id| (id.epoch, id.slot, id.generation));
+    unique.dedup();
+    assert_eq!(unique.len(), ids.len());
+
+    // Repeating the same live target is ordered, not duplicated: the last patch wins.
+    apply(
+        &mut document,
+        &[
+            Mutation::Patch {
+                target: NodeRef::Existing(ids[1]),
+                fields: StylePatch {
+                    rgba: Some(0x1111_1111),
+                    ..StylePatch::default()
+                },
+            },
+            Mutation::Patch {
+                target: NodeRef::Existing(ids[1]),
+                fields: StylePatch {
+                    rgba: Some(0x2222_2222),
+                    ..StylePatch::default()
+                },
+            },
+        ],
+    );
+    assert_eq!(document.snapshot().rects[1].rgba, 0x2222_2222);
+    assert_eq!(document.snapshot().rects.len(), 3);
+
+    // The same identifier removed twice in one batch is stale on the second use.
+    let revision = document.document_revision();
+    let before = document.snapshot().rects.to_vec();
+    assert_eq!(
+        document.apply_batch(
+            revision,
+            &[
+                Mutation::RemoveSubtree {
+                    target: NodeRef::Existing(ids[1]),
+                },
+                Mutation::RemoveSubtree {
+                    target: NodeRef::Existing(ids[1]),
+                },
+            ]
+        ),
+        Err(RetainedError::StaleId)
+    );
+    assert_eq!(document.snapshot().rects, before);
+    assert_eq!(document.document_revision(), revision);
+
+    // A reused slot keeps the same slot number but never repeats a published identifier.
+    apply(
+        &mut document,
+        &[Mutation::RemoveSubtree {
+            target: NodeRef::Existing(ids[1]),
+        }],
+    );
+    let reused = only_id(&apply(
+        &mut document,
+        &[insert(
+            Some(NodeRef::Existing(ids[0])),
+            None,
+            style(10.0, 10.0),
+        )],
+    ));
+    assert_eq!(reused.slot(), ids[1].slot());
+    assert_ne!(reused, ids[1]);
+    let live: Vec<NodeId> = document.snapshot().rects.iter().map(|r| r.id).collect();
+    let mut sorted = live.clone();
+    sorted.sort_by_key(|id| (id.epoch, id.slot, id.generation));
+    sorted.dedup();
+    assert_eq!(sorted.len(), live.len());
+}
+
+#[test]
+fn insert_enforces_single_root_and_direct_child_anchors() {
+    let mut document = UiDocument::new().unwrap();
+    let inserted = apply(
+        &mut document,
+        &[
+            insert(None, None, style(100.0, 100.0)),
+            insert(Some(NodeRef::Inserted(0)), None, style(10.0, 10.0)),
+            insert(Some(NodeRef::Inserted(1)), None, style(5.0, 5.0)),
+        ],
+    );
+    let root = inserted.inserted_ids[0].unwrap();
+    let child = inserted.inserted_ids[1].unwrap();
+    let grandchild = inserted.inserted_ids[2].unwrap();
+    let revision = document.document_revision();
+    let before = document.snapshot().rects.to_vec();
+
+    // A second root in a non-empty document is rejected.
+    assert_eq!(
+        document.apply_batch(revision, &[insert(None, None, style(10.0, 10.0))]),
+        Err(RetainedError::RootOperation)
+    );
+    // The anchor must be a direct child of the named parent, not a descendant.
+    assert_eq!(
+        document.apply_batch(
+            revision,
+            &[insert(
+                Some(NodeRef::Existing(root)),
+                Some(NodeRef::Existing(grandchild)),
+                style(10.0, 10.0),
+            )]
+        ),
+        Err(RetainedError::InvalidAnchor)
+    );
+    // Nor a node in an unrelated branch.
+    assert_eq!(
+        document.apply_batch(
+            revision,
+            &[insert(
+                Some(NodeRef::Existing(child)),
+                Some(NodeRef::Existing(child)),
+                style(1.0, 1.0),
+            )]
+        ),
+        Err(RetainedError::InvalidAnchor)
+    );
+    assert_eq!(document.snapshot().rects, before);
+    assert_eq!(document.document_revision(), revision);
+
+    // An empty document rejects a parented insert; only a root may open it.
+    let mut empty = UiDocument::new().unwrap();
+    assert_eq!(
+        empty.apply_batch(
+            0,
+            &[insert(
+                Some(NodeRef::Existing(root)),
+                None,
+                style(10.0, 10.0),
+            )]
+        ),
+        Err(RetainedError::WrongDocument)
+    );
+    assert!(empty.snapshot().rects.is_empty());
+}
+
+#[test]
+fn temporary_references_reject_forward_self_and_non_insert_operations() {
+    let mut document = UiDocument::new().unwrap();
+    let root = only_id(&apply(
+        &mut document,
+        &[insert(None, None, style(100.0, 100.0))],
+    ));
+    let revision = document.document_revision();
+
+    // Forward reference to a later operation.
+    assert_eq!(
+        document.apply_batch(
+            revision,
+            &[
+                insert(Some(NodeRef::Inserted(1)), None, style(10.0, 10.0)),
+                insert(Some(NodeRef::Existing(root)), None, style(10.0, 10.0)),
+            ]
+        ),
+        Err(RetainedError::InvalidReference)
+    );
+    // Self reference.
+    assert_eq!(
+        document.apply_batch(
+            revision,
+            &[insert(Some(NodeRef::Inserted(0)), None, style(10.0, 10.0))]
+        ),
+        Err(RetainedError::InvalidReference)
+    );
+    // Reference to an operation index that is not an Insert.
+    assert_eq!(
+        document.apply_batch(
+            revision,
+            &[
+                Mutation::Patch {
+                    target: NodeRef::Existing(root),
+                    fields: StylePatch::default(),
+                },
+                insert(Some(NodeRef::Inserted(0)), None, style(10.0, 10.0)),
+            ]
+        ),
+        Err(RetainedError::InvalidReference)
+    );
+    // Reference beyond the batch.
+    assert_eq!(
+        document.apply_batch(
+            revision,
+            &[insert(Some(NodeRef::Inserted(99)), None, style(10.0, 10.0))]
+        ),
+        Err(RetainedError::InvalidReference)
+    );
+    assert_eq!(document.document_revision(), revision);
+    assert_eq!(document.snapshot().rects.len(), 1);
+}
+
+#[derive(Clone, Debug)]
+struct ReferenceNode {
+    id: NodeId,
+    style: Style,
+    parent: Option<usize>,
+    children: Vec<usize>,
+}
+
+/// A deliberately naive reference tree: plain child vectors, no arena, no revisions.
+#[derive(Default)]
+struct ReferenceTree {
+    nodes: Vec<Option<ReferenceNode>>,
+    root: Option<usize>,
+}
+
+impl ReferenceTree {
+    fn live(&self) -> Vec<usize> {
+        (0..self.nodes.len())
+            .filter(|&index| self.nodes[index].is_some())
+            .collect()
+    }
+
+    fn node(&self, index: usize) -> &ReferenceNode {
+        self.nodes[index].as_ref().expect("live reference node")
+    }
+
+    fn insert(&mut self, parent: Option<usize>, position: Option<usize>, id: NodeId, style: Style) {
+        let index = self.nodes.len();
+        self.nodes.push(Some(ReferenceNode {
+            id,
+            style,
+            parent,
+            children: Vec::new(),
+        }));
+        match parent {
+            None => self.root = Some(index),
+            Some(parent_index) => {
+                let children = &mut self.nodes[parent_index].as_mut().unwrap().children;
+                let at = position.unwrap_or(children.len());
+                children.insert(at, index);
+            }
+        }
+    }
+
+    fn detach(&mut self, index: usize) {
+        if let Some(parent) = self.node(index).parent {
+            let children = &mut self.nodes[parent].as_mut().unwrap().children;
+            children.retain(|&child| child != index);
+        }
+    }
+
+    fn remove_subtree(&mut self, index: usize) {
+        self.detach(index);
+        if self.root == Some(index) {
+            self.root = None;
+        }
+        let mut stack = vec![index];
+        while let Some(current) = stack.pop() {
+            let node = self.nodes[current].take().expect("live reference node");
+            stack.extend(node.children);
+        }
+    }
+
+    fn is_descendant_or_self(&self, candidate: usize, ancestor: usize) -> bool {
+        let mut cursor = Some(candidate);
+        while let Some(index) = cursor {
+            if index == ancestor {
+                return true;
+            }
+            cursor = self.node(index).parent;
+        }
+        false
+    }
+
+    /// Flatten in painter preorder, exactly as the committed model is expected to be ordered.
+    fn flatten(&self) -> (Vec<NodeId>, Vec<UiNode>) {
+        let mut ids = Vec::new();
+        let mut nodes = Vec::new();
+        let Some(root) = self.root else {
+            return (ids, nodes);
+        };
+        let mut stack = vec![(root, ROOT)];
+        while let Some((index, parent_index)) = stack.pop() {
+            let node = self.node(index);
+            let own_index = nodes.len() as u32;
+            ids.push(node.id);
+            nodes.push(node.style.as_node(parent_index));
+            for &child in node.children.iter().rev() {
+                stack.push((child, own_index));
+            }
+        }
+        (ids, nodes)
+    }
+}
+
+#[test]
+fn deterministic_random_mutations_match_a_reference_tree_and_roll_back_on_rejection() {
+    let mut document = UiDocument::new().unwrap();
+    let mut reference = ReferenceTree::default();
+    let root_style = Style {
+        width: 1_000_000.0,
+        height: 1_000_000.0,
+        ..style(1_000_000.0, 1_000_000.0)
+    };
+    let mut random = 0xbb67_ae85_84ca_a73bu64;
+    let next = move |state: &mut u64| {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    };
+    let mut applied = 0usize;
+    let mut rejected = 0usize;
+
+    for step in 0..600 {
+        let before_rects = document.snapshot().rects.to_vec();
+        let before_document_revision = document.document_revision();
+        let before_scene_revision = document.scene_revision();
+        let live = reference.live();
+
+        if live.is_empty() {
+            let result = document
+                .apply_batch(before_document_revision, &[insert(None, None, root_style)])
+                .expect("opening an empty document with a root must succeed");
+            reference.insert(None, None, result.inserted_ids[0].unwrap(), root_style);
+            applied += 1;
+            continue;
+        }
+
+        let draw = next(&mut random);
+        let parent_slot = live[(draw as usize) % live.len()];
+        // Bias toward the large root so geometry succeeds often enough to be meaningful.
+        let parent_slot = if (draw >> 8) % 4 == 0 {
+            parent_slot
+        } else {
+            reference.root.expect("non-empty reference has a root")
+        };
+        let child_count = reference.node(parent_slot).children.len();
+        let anchor_position = if child_count == 0 || (draw >> 16) % 2 == 0 {
+            None
+        } else {
+            Some(((draw >> 24) as usize) % child_count)
+        };
+        let anchor_ref = anchor_position
+            .map(|position| reference.node(parent_slot).children[position])
+            .map(|child| NodeRef::Existing(reference.node(child).id));
+        let target_slot = live[((draw >> 32) as usize) % live.len()];
+        let child_style = Style {
+            rgba: (draw >> 3) as u32,
+            ..style(10.0, 10.0)
+        };
+
+        let operation = match (draw >> 48) % 4 {
+            0 | 1 => insert(
+                Some(NodeRef::Existing(reference.node(parent_slot).id)),
+                anchor_ref,
+                child_style,
+            ),
+            2 => Mutation::Move {
+                target: NodeRef::Existing(reference.node(target_slot).id),
+                parent: NodeRef::Existing(reference.node(parent_slot).id),
+                before: anchor_ref,
+            },
+            _ => Mutation::RemoveSubtree {
+                target: NodeRef::Existing(reference.node(target_slot).id),
+            },
+        };
+
+        match document.apply_batch(before_document_revision, &[operation]) {
+            Ok(result) => {
+                applied += 1;
+                match operation {
+                    Mutation::Insert { .. } => reference.insert(
+                        Some(parent_slot),
+                        anchor_position,
+                        result.inserted_ids[0].expect("inserted node survives the batch"),
+                        child_style,
+                    ),
+                    Mutation::Move { .. } => {
+                        assert!(!reference.is_descendant_or_self(parent_slot, target_slot));
+                        assert_ne!(Some(target_slot), reference.root);
+                        // A rejected-free move may be an accepted no-op; recompute the anchor
+                        // position after detaching so the reference matches committed order.
+                        let anchor_child = anchor_position
+                            .map(|position| reference.node(parent_slot).children[position]);
+                        // Moving a node before itself is an accepted no-op, not a reorder.
+                        if anchor_child != Some(target_slot) {
+                            reference.detach(target_slot);
+                            let position = anchor_child.map(|child| {
+                                reference
+                                    .node(parent_slot)
+                                    .children
+                                    .iter()
+                                    .position(|&candidate| candidate == child)
+                                    .expect("anchor remains a direct child")
+                            });
+                            reference.nodes[target_slot].as_mut().unwrap().parent =
+                                Some(parent_slot);
+                            let children =
+                                &mut reference.nodes[parent_slot].as_mut().unwrap().children;
+                            let at = position.unwrap_or(children.len());
+                            children.insert(at, target_slot);
+                        }
+                    }
+                    Mutation::RemoveSubtree { .. } => reference.remove_subtree(target_slot),
+                    Mutation::Patch { .. } => unreachable!(),
+                }
+            }
+            Err(_) => {
+                rejected += 1;
+                assert_eq!(document.snapshot().rects, before_rects, "step {step}");
+                assert_eq!(
+                    document.document_revision(),
+                    before_document_revision,
+                    "step {step}"
+                );
+                assert_eq!(
+                    document.scene_revision(),
+                    before_scene_revision,
+                    "step {step}"
+                );
+                continue;
+            }
+        }
+
+        let (expected_ids, expected_nodes) = reference.flatten();
+        let snapshot = document.snapshot();
+        assert_eq!(
+            snapshot
+                .rects
+                .iter()
+                .map(|rect| rect.id)
+                .collect::<Vec<_>>(),
+            expected_ids,
+            "step {step}"
+        );
+        let mut unique = expected_ids.clone();
+        unique.sort_by_key(|id| (id.epoch, id.slot, id.generation));
+        unique.dedup();
+        assert_eq!(unique.len(), expected_ids.len(), "step {step}");
+        if expected_nodes.is_empty() {
+            assert!(snapshot.rects.is_empty(), "step {step}");
+            continue;
+        }
+        let expected = layout(&expected_nodes).expect("committed models stay layout-valid");
+        for (index, rect) in snapshot.rects.iter().enumerate() {
+            assert_rect_matches(rect, expected.rects().nth(index).unwrap());
+        }
+    }
+
+    assert!(applied >= 100, "fuzz applied too few mutations: {applied}");
+    assert!(
+        rejected >= 10,
+        "fuzz exercised too few rejections: {rejected}"
+    );
+}
