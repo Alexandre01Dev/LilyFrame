@@ -16,8 +16,12 @@ clears it before reuse; no caller pointer or callback is retained. The implement
 `try_reserve` for scratch growth and adds `LF_UI_ALLOCATION_FAILED` (9); other batch status values and
 no-partial-output semantics are unchanged. Allocator failure can precede tree validation. Rust's context
 object allocation and other aborts may still abort the process; allocation failure is not guaranteed to be
-recoverable. The capacity can exceed the requested size because of allocation strategy. Scratch contents are
-not securely erased and no native allocation activity has been measured.
+recoverable. `BUFFER_TOO_SMALL` is reported only after tree validation and scratch reservation, so an
+undersized output can still grow the context. The capacity can exceed the requested size because of allocation
+strategy. Scratch contents are not securely erased and no native allocation activity has been measured.
+
+Adding `LayoutError::AllocationFailed` is a **Rust source compatibility change**: consumers with exhaustive
+matches on the public enum must handle the new variant. The existing stateless C ABI is unchanged.
 
 C callers must serialize all use of a given context, including destruction. Destroy exactly once and never
 race destruction with layout; unload the module only after destruction. Independent contexts can be used in
@@ -32,9 +36,12 @@ all three context exports before creating the context. A single SafeHandle owns 
 release destroys the context before freeing the module, including finalization and constructor failure.
 Calls and `Dispose` are serialized per context; caller-owned input/output/count still require synchronization.
 Independent contexts can run simultaneously. `Layout(ReadOnlySpan<UiNode>, Span<UiRect>, out uint)` pins only
-for the synchronous call and checks all span/count overlap first. It makes one native call per batch, no
-managed input copy, output allocation or per-node FFI. Dispose is idempotent and subsequent calls throw.
-Only trusted native code can honor this contract; library loading is not sandboxing.
+for the synchronous call and checks all span/count overlap first. The caller's count is pinned only for
+that check; Rust writes a separate stack count. A managed count byref remains GC-tracked until assignment,
+and any aliased input/output remains pinned for the whole call. Overlap rejection happens before writes.
+It makes one native call per batch, no managed input copy, output allocation or per-node FFI. Dispose is
+idempotent and subsequent calls throw. Only trusted native code can honor this contract; library loading is
+not sandboxing.
 
 ```csharp
 using var context = new RustUiContext(trustedAbsoluteLibraryPath, reserve: 1000);
@@ -49,28 +56,55 @@ Only macOS arm64 was tested; Linux and Windows remain unverified.
 
 ## Optional synthetic microbenchmark
 
-With matching Rust/.NET 10 tools and a trusted local build:
+From the repository root, with matching Rust/.NET 10 tools and a trusted local build:
 
 ```sh
-env -u CARGO_BUILD_TARGET cargo build --manifest-path native/lillyframe-ui/Cargo.toml --release --offline --locked
+root=$(pwd -P)
+. "$root/scripts/rust-ui-host.sh"
+rust_ui_require_tools cargo rustc dotnet
+rust_ui_init_host
+rust_ui_build_library release
 dotnet build examples/RustUiReuseBench/RustUiReuseBench.csproj -c Release -p:UseAppHost=false -p:NuGetAudit=false
-dotnet examples/RustUiReuseBench/bin/Release/net10.0/RustUiReuseBench.dll \
-  "$(pwd)/native/lillyframe-ui/target/release/liblillyframe_ui.dylib" 5000
+dotnet examples/RustUiReuseBench/bin/Release/net10.0/RustUiReuseBench.dll "$rust_ui_library" 200 8
 ```
 
-One run: macOS 27.0.0 arm64, .NET 10.0.3, Homebrew Rust 1.98.1, release builds, single thread. For each
-case: 2,000 warmups then 5,000 measured calls, timestamped individually; reused C# input/output arrays and
-preallocated samples; no startup, array allocation, sorting or console I/O in measurement. Row is a root and
-1,000 leaves; nested is a root, 100 column parents and 1,000 leaves. One native batch call per calculation.
+The helper selects the `rustc -vV` host explicitly with `--target`, regardless of Cargo's configured default,
+and resolves the platform extension and target-triple output path. It ignores inherited `CARGO_TARGET_DIR`;
+set `LILLYFRAME_RUST_UI_TARGET_DIR` to an absolute, dedicated build directory to override its default.
 
-| Workload | Mode | Mean µs | Median µs | Managed calling-thread bytes total |
-| --- | --- | ---: | ---: | ---: |
-| row (1,001) | stateless | 7.342 | 7.167 | 0 |
-| row (1,001) | context | 6.371 | 6.334 | 0 |
-| nested (1,101) | stateless | 6.667 | 6.667 | 0 |
-| nested (1,101) | context | 6.520 | 6.500 | 0 |
+One run: macOS 27.0.0 arm64, .NET 10.0.3, Homebrew Rust 1.98.1, release builds, single thread. The helper
+selected `aarch64-apple-darwin` despite deliberately setting `CARGO_BUILD_TARGET` to an invalid target and
+`CARGO_TARGET_DIR` to another path. Each row workload has the indicated total node count; the nested workload
+is a chain of depth 120 (the limit is 128). Each case reuses the **same** C# input and output buffers for both
+modes. After 200 paired warmups, there are eight timed samples per mode of 200 calls each; first mode alternates
+between samples and warmups. Each sample is total time divided by calls. Tables show mean, median and range
+of those eight per-sample means, **not** per-call or tail-latency distributions. Startup, input/output arrays,
+sample allocation, sorting and console output are outside those timed samples. One FFI batch call is made per
+layout.
+
+| Workload | Mode | Mean µs | Median µs | Sample range µs | Managed thread bytes total |
+| --- | --- | ---: | ---: | ---: | ---: |
+| row 1 | stateless | 0.178 | 0.177 | 0.175–0.186 | 0 |
+| row 1 | context | 0.117 | 0.117 | 0.115–0.119 | 0 |
+| row 100 | stateless | 1.222 | 1.218 | 1.211–1.238 | 0 |
+| row 100 | context | 1.164 | 1.161 | 1.157–1.179 | 0 |
+| row 1,000 | stateless | 8.286 | 8.130 | 7.446–9.552 | 0 |
+| row 1,000 | context | 8.013 | 7.919 | 7.239–8.852 | 0 |
+| row 5,000 | stateless | 31.861 | 31.098 | 31.070–33.693 | 0 |
+| row 5,000 | context | 31.457 | 30.917 | 30.887–33.232 | 0 |
+| row 10,000 | stateless | 63.475 | 63.321 | 61.730–65.835 | 0 |
+| row 10,000 | context | 63.770 | 63.023 | 61.580–67.668 | 0 |
+| nested depth 120 | stateless | 0.756 | 0.752 | 0.702–0.845 | 0 |
+| nested depth 120 | context | 0.712 | 0.710 | 0.693–0.728 | 0 |
+
+Before each case's warmup, a separately timed **single** context call in sequence took: row 1, 1283.875 µs;
+row 100, 16.375 µs; row 1,000, 27.375 µs; row 5,000, 74.500 µs; row 10,000, 172.333 µs; nested, 2.209 µs.
+The context starts with no reserve and is reused across cases. These first calls may include scratch growth,
+JIT or other startup effects; the nested case follows the 10,000-node case and is not cold. Growth was not
+instrumented, and these single observations are not representative statistics.
 
 Timing includes interop, validation, layout, scratch handling and output copy. The thread GC counter excludes
-Rust allocations and all other threads. Clock sampling adds overhead. This single shared-machine run is not
-an allocator measurement, a tail-latency guarantee, a general framework comparison or evidence of a stable
-performance gain; repeat independently before drawing conclusions.
+Rust allocations and all other threads; each reported warm total and first call measured 0 managed thread bytes.
+Clock sampling adds overhead. Stable scratch pointer/capacity in tests does not establish zero total allocation.
+This single shared-machine run is not an allocator measurement, a tail-latency guarantee, a general framework
+comparison or evidence of a stable performance gain; repeat independently before drawing conclusions.

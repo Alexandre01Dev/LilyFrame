@@ -135,6 +135,36 @@ public sealed class RustUiContextTests
     }
 
     [Fact]
+    public async Task ManagedCountRemainsCorrectDuringCompactingCollections()
+    {
+        using RustUiContext context = new(Library);
+        UiNode[] nodes = Row(1000);
+        UiRect[] output = new UiRect[nodes.Length];
+        uint[] count = [99];
+        TaskCompletionSource start = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task calls = Task.Run(async () =>
+        {
+            await start.Task;
+            for (int i = 0; i < 500; i++)
+            {
+                Assert.Equal(UiLayoutStatus.Ok, context.Layout(nodes, output, out count[0]));
+                Assert.Equal(1000u, count[0]);
+                Assert.Equal(new UiRect(998, 0, 1, 1, 0xdeadbeef, 999), output[^1]);
+            }
+        });
+        Task collections = Task.Run(async () =>
+        {
+            await start.Task;
+            for (int i = 0; i < 50; i++)
+            {
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+            }
+        });
+        start.SetResult();
+        await Task.WhenAll(calls, collections);
+    }
+
+    [Fact]
     public void LiveContextWorksAcrossCollections()
     {
         using RustUiContext context = new(Library);
@@ -170,12 +200,12 @@ public sealed class RustUiContextTests
     [Fact]
     public void MissingLaterContextExportsAlsoReleaseModule()
     {
-        string marker = Path.Combine(FixtureDirectory, "context-missing-marker");
-        File.Delete(marker);
+        using FixtureWorkspace workspace = new();
+        string marker = workspace.Marker;
         foreach ((string missing, string symbol) in new[]
                  { ("destroy", "lf_ui_context_destroy"), ("batch", "lf_ui_context_layout_batch") })
         {
-            string path = BuildFixture(marker, missing);
+            string path = BuildFixture(workspace, missing);
             Assert.False(IsLoaded(path));
             IntPtr probe = NativeLibrary.Load(path);
             Assert.True(IsLoaded(path));
@@ -191,9 +221,9 @@ public sealed class RustUiContextTests
     [Fact]
     public void SafeHandleDestroysBeforeModuleReleaseOnDisposeAndFinalization()
     {
-        string marker = Path.Combine(FixtureDirectory, "context-destroy-marker");
-        string path = BuildFixture(marker);
-        File.Delete(marker);
+        using FixtureWorkspace workspace = new();
+        string marker = workspace.Marker;
+        string path = BuildFixture(workspace);
         try
         {
             Assert.False(IsLoaded(path));
@@ -250,7 +280,7 @@ public sealed class RustUiContextTests
 
     private static string Extension => OperatingSystem.IsMacOS() ? "dylib" : "so";
 
-    private static string BuildFixture(string marker, string? missing = null)
+    private static string BuildFixture(FixtureWorkspace workspace, string? missing = null)
     {
         DirectoryInfo? directory = new(AppContext.BaseDirectory);
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "LillyFrame.sln")))
@@ -259,9 +289,11 @@ public sealed class RustUiContextTests
         }
         string source = Path.Combine(directory?.FullName ?? throw new InvalidOperationException("Repository missing."),
             "tests/LillyFrame.UI.Interop.Tests/NativeFixtures/reuse_fixture.rs");
-        string path = Path.Combine(FixtureDirectory, $"liblf_ui_reuse_lifetime_{missing ?? "full"}.{Extension}");
+        string path = workspace.LibraryPath(missing);
         ProcessStartInfo info = new("rustc") { RedirectStandardError = true, UseShellExecute = false };
-        info.Environment["LILLYFRAME_REUSE_DESTROY_MARKER"] = marker;
+        info.Environment["LILLYFRAME_REUSE_DESTROY_MARKER"] = workspace.Marker;
+        info.ArgumentList.Add("--target");
+        info.ArgumentList.Add(RustHost());
         if (missing is not null)
         {
             info.ArgumentList.Add("--cfg");
@@ -277,6 +309,89 @@ public sealed class RustUiContextTests
         process.WaitForExit();
         Assert.True(process.ExitCode == 0, error);
         return path;
+    }
+
+    private static string RustHost()
+    {
+        ProcessStartInfo info = new("rustc")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        info.ArgumentList.Add("-vV");
+        using Process process = Process.Start(info) ?? throw new InvalidOperationException("rustc could not start.");
+        string output = process.StandardOutput.ReadToEnd();
+        string error = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        Assert.True(process.ExitCode == 0, error);
+        string? line = output.Split('\n').SingleOrDefault(item => item.StartsWith("host: ", StringComparison.Ordinal));
+        string host = line?[6..].Trim() ?? throw new InvalidOperationException("rustc did not report its host.");
+        if (host.Length == 0 || !host.All(character => char.IsAsciiLetterOrDigit(character)
+                || character is '.' or '_' or '-'))
+        {
+            throw new InvalidOperationException("rustc reported an invalid host triple.");
+        }
+        return host;
+    }
+
+    // Every test owns a fresh build subdirectory. Delete only the names it created; never recursively
+    // remove or overwrite files in the caller-supplied fixture directory.
+    private sealed class FixtureWorkspace : IDisposable
+    {
+        private readonly string _directory;
+        private readonly List<string> _libraries = [];
+
+        public FixtureWorkspace()
+        {
+            if (!Path.IsPathFullyQualified(FixtureDirectory) || !Directory.Exists(FixtureDirectory))
+            {
+                throw new InvalidOperationException("The fixture build directory must exist and be absolute.");
+            }
+            // mktemp creates the directory exclusively, rather than checking then creating it.
+            ProcessStartInfo info = new("mktemp")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+            };
+            info.ArgumentList.Add("-d");
+            info.ArgumentList.Add(Path.Combine(FixtureDirectory, "context-test.XXXXXXXX"));
+            using Process process = Process.Start(info) ?? throw new InvalidOperationException("mktemp could not start.");
+            string created = process.StandardOutput.ReadToEnd().TrimEnd('\r', '\n');
+            string error = process.StandardError.ReadToEnd();
+            process.WaitForExit();
+            Assert.True(process.ExitCode == 0, error);
+            _directory = Path.GetFullPath(created);
+            if (Path.GetDirectoryName(_directory) != Path.TrimEndingDirectorySeparator(Path.GetFullPath(FixtureDirectory)))
+            {
+                throw new IOException("mktemp returned a directory outside the fixture build directory.");
+            }
+            Marker = Path.Combine(_directory, "destroy-marker");
+        }
+
+        public string Marker { get; }
+
+        public string LibraryPath(string? missing)
+        {
+            string path = Path.Combine(_directory, $"liblf_ui_reuse_lifetime_{missing ?? "full"}.{Extension}");
+            if (Path.Exists(path))
+            {
+                throw new IOException($"Fixture output already exists: {path}");
+            }
+            _libraries.Add(path);
+            return path;
+        }
+
+        public void Dispose()
+        {
+            File.Delete(Marker);
+            foreach (string library in _libraries)
+            {
+                File.Delete(library);
+            }
+            Directory.Delete(_directory);
+        }
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]

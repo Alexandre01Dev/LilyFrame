@@ -98,16 +98,20 @@ public sealed class RustUiContext : IDisposable
             {
                 fixed (UiNode* input = nodes)
                 fixed (UiRect* output = rects)
-                fixed (uint* callerCount = &rectCount)
                 {
                     nuint inputBytes = (nuint)nodes.Length * (nuint)sizeof(UiNode);
                     nuint outputBytes = (nuint)rects.Length * (nuint)sizeof(UiRect);
-                    if (Overlaps((nuint)input, inputBytes, (nuint)output, outputBytes)
-                        || Overlaps((nuint)input, inputBytes, (nuint)callerCount, sizeof(uint))
-                        || Overlaps((nuint)output, outputBytes, (nuint)callerCount, sizeof(uint)))
+                    fixed (uint* callerCount = &rectCount)
                     {
-                        throw new ArgumentException("Input, output and result count must not overlap in memory.");
+                        if (Overlaps((nuint)input, inputBytes, (nuint)output, outputBytes)
+                            || Overlaps((nuint)input, inputBytes, (nuint)callerCount, sizeof(uint))
+                            || Overlaps((nuint)output, outputBytes, (nuint)callerCount, sizeof(uint)))
+                        {
+                            throw new ArgumentException("Input, output and result count must not overlap in memory.");
+                        }
                     }
+                    // The caller's count may now move; the GC tracks its byref, and Rust receives only the
+                    // stack local. Any aliased managed input/output remains pinned for the whole call.
                     status = _layoutBatch(_owner.Context, input, (uint)nodes.Length, output, (uint)rects.Length, &count);
                 }
             }
