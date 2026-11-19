@@ -16,5 +16,6 @@
     <ProjectReference Include="..\..\src\LillyFrame.Style\LillyFrame.Style.csproj" />
     <ProjectReference Include="..\..\src\LillyFrame.Layout\LillyFrame.Layout.csproj" />
     <ProjectReference Include="..\..\src\LillyFrame.Web\LillyFrame.Web.csproj" />
+    <ProjectReference Include="..\..\src\LillyFrame.UI.Interop\LillyFrame.UI.Interop.csproj" />
   </ItemGroup>
 </Project>
