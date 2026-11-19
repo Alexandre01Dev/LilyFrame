@@ -1,0 +1,14 @@
+//! Experimental fixed-box layout. The core is safe Rust; raw memory is confined to `ffi`.
+#![deny(unsafe_op_in_unsafe_fn)]
+
+#[cfg(not(target_pointer_width = "64"))]
+compile_error!("The experimental LillyFrame UI ABI requires a 64-bit target");
+
+mod ffi;
+mod layout;
+
+pub use ffi::{lf_ui_abi_version, lf_ui_layout_batch};
+pub use layout::{
+    COLUMN, LayoutError, MAX_COORDINATE, MAX_DEPTH, MAX_NODES, ROOT, ROW, Scene, UiNode, UiRect,
+    layout,
+};
