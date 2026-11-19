@@ -62,6 +62,11 @@ public static class XmlCompatibleMarkupImporter
                 {
                     index++;
                 }
+                else if (index + 1 == offset && source[index + 1] == '\n')
+                {
+                    // The cutoff points between CR and LF; match SourceOffsetMap's position before the pair.
+                    break;
+                }
 
                 line++;
                 column = 1;

@@ -311,6 +311,40 @@ public sealed class XmlCompatibleMarkupImporterTests
         Assert.Equal(1, diagnostic.Location.Column);
     }
 
+    [Fact]
+    public void OversizeCutoffLocationsMatchLfCrAndCrLfLineMappingAtTheBoundary()
+    {
+        int cutoff = XmlCompatibleMarkupImporter.MaximumSourceCharacters;
+        int afterCutoffColumn = cutoff + 1;
+        (string Name, Func<int, string> MakeSource, int Line, int Column)[] cases =
+        {
+            ("LF before", limit => new string('x', limit - 1) + "\nend", 2, 1),
+            ("LF at", limit => new string('x', limit) + "\nend", 1, afterCutoffColumn),
+            ("LF after", limit => new string('x', limit) + "x\nend", 1, afterCutoffColumn),
+            ("CR before", limit => new string('x', limit - 1) + "\rX", 2, 1),
+            ("CR at", limit => new string('x', limit) + "\rX", 1, afterCutoffColumn),
+            ("cutoff after CRLF", limit => new string('x', limit - 2) + "\r\nX", 2, 1),
+            ("cutoff before CRLF", limit => new string('x', limit) + "\r\nX", 1, afterCutoffColumn),
+            ("cutoff between CR/LF", limit => new string('x', limit - 1) + "\r\nX", 1, cutoff),
+        };
+
+        foreach ((string name, Func<int, string> makeSource, int expectedLine, int expectedColumn) in cases)
+        {
+            string source = makeSource(XmlCompatibleMarkupImporter.MaximumSourceCharacters);
+            MarkupImportResult result = XmlCompatibleMarkupImporter.Import(source, "cutoff.xml");
+            LfDiagnostic diagnostic = Assert.Single(result.Diagnostics);
+
+            Assert.False(result.IsSuccess, name);
+            Assert.Same(source, result.Source);
+            Assert.Equal(MarkupImportDiagnostics.ResourceLimit, diagnostic.Code);
+            Assert.Equal("cutoff.xml", diagnostic.Location.FilePath);
+            Assert.Equal(XmlCompatibleMarkupImporter.MaximumSourceCharacters, diagnostic.Location.Span.Start);
+            Assert.Equal(0, diagnostic.Location.Span.Length);
+            Assert.Equal(expectedLine, diagnostic.Location.Line);
+            Assert.Equal(expectedColumn, diagnostic.Location.Column);
+        }
+    }
+
     [Theory]
     [InlineData("<div>\n  <script>no</script>\n</div>")]
     [InlineData("<div>\r  <script>no</script>\r</div>")]
