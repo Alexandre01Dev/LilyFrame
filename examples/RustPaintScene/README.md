@@ -57,6 +57,18 @@ ancestors; do not treat it as safe against an adversary who can swap paths. Only
 64-bit macOS and Linux x64/arm64 stat ABIs are recognized, and others fail closed.
 Remove your own scene directory only when you no longer need it.
 
+The launcher repeats the destination checks it can perform **before** it invokes
+Cargo or .NET, so a rejected destination never triggers a build: absolute and
+normalized path, no existing file or symlink at that path, an existing, non-symlink
+and empty parent directory. It also resolves the parent physically (`pwd -P`) and
+refuses any destination equal to, inside, or containing the checkout or the Cargo
+output directory, `LILLYFRAME_RUST_UI_TARGET_DIR` included. Without that order a
+destination naming an existing library under `target` could be rebuilt by Cargo
+before the `CreateNew` refusal. The launcher never deletes anything. Trust model:
+the checkout, the environment variables and the ancestors of the destination are
+trusted, and these checks are not atomic, so they are no defence against an
+adversary able to swap a symlink concurrently.
+
 The producer additionally rejects empty/transparent, invalid, non-finite,
 out-of-range, non-exact-float, unordered or out-of-viewport rectangles before
 writing. The host contract accepts at most 1 MiB and 10,000 rectangles, finite
@@ -80,17 +92,30 @@ requires an already-built, ABI-compatible `Core/runtimes/<rid>/native` engine an
 its dependencies; see the host's own README for prerequisites. This producer was
 not visually verified in that window. No cross-project reference is needed.
 
+The 12 ordered rectangles of a produced scene were compared by hand with the host's
+paint path (`PaintScene.Load` and `SceneWidget.CustomPaint`) — same order, same
+colors — without a window or a GPU. That reading is a manual inspection only:
+it is neither an automated test nor a graphical validation.
+
 ## Tests
 
 ```sh
-cd /Users/alexandre/RiderProjects/lf-wt/lilly-rust-paint-demo
-scripts/test-rust-paint-scene-launcher.sh
-scripts/test-rust-ui.sh --offline-nuget
+cd /Users/alexandre/RiderProjects/lf-wt/lilly-rust-paint-demo &&
+scripts/test-rust-paint-scene-launcher.sh &&
+scripts/test-rust-ui.sh --offline-nuget &&
 dotnet test LillyFrame.sln -p:UseAppHost=false -p:NuGetAudit=false -p:RestoreSources="$PWD/native/lillyframe-ui"
 ```
 
-The launcher regression script uses fake tools in isolated copies and leaves its
-fixtures under `native/lillyframe-ui/target` for inspection. The opt-in Rust UI
+The launcher regression script uses fake tools in isolated checkout copies and
+leaves its fixtures in its own external temporary directory, whose path it prints;
+it cannot use `native/lillyframe-ui/target`, since the launcher now refuses
+destinations there. It checks that every rejected destination (existing file,
+existing library under the Cargo output directory, checkout or build-tree overlap,
+symlinked parent or ancestor, non-empty parent, missing parent, `..` component,
+trailing slash, relative or missing arguments) exits before `cargo`, `rustc` or
+`dotnet` runs, that the sentinels stay byte-identical and that no directory is
+removed. `dotnet test` and `scripts/test-rust-ui.sh` pass `RestoreSources`, so they
+need a checkout path free of `;`, `,` and `%`. The opt-in Rust UI
 test script builds and loads the actual library (missing library is a failure,
 never a skip), runs the example producer, checks exact schema, geometry, alpha
 and order, and exercises destination/error handling. The normal solution test
