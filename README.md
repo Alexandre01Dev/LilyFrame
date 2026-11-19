@@ -1,9 +1,9 @@
 # LillyFrame
 
 LillyFrame is a framework in development for building web and native interfaces with Froglet.
-The current repository contains an interface model, MOSS styling and layout foundations, and a constrained static HTML
-emitter. It cannot yet build a complete web or native application. The intended native integration reuses FrogEngine's
-custom renderer, not SkiaSharp.
+The current repository contains an interface model, MOSS styling, a constrained static HTML emitter and an experimental
+Rust UI layout core callable from C#. It cannot yet build a complete web or native application. The intended native
+integration reuses FrogEngine's custom renderer, not SkiaSharp.
 
 - Plan of record: `LILLYFRAME_PROMPT.md` in the FrogEngine-Csharp repository (its locked decisions prevail).
 - Style language: [MOSS — Modular Object Style Sheet](docs/moss.md), source files use `.moss` beside Froglet `.flet` files.
@@ -18,6 +18,8 @@ src/LillyFrame.Model        closed node kinds, accessibility metadata, diagnosti
 src/LillyFrame.Style        typed MOSS, CSS emission and stylesheet planning
 src/LillyFrame.Layout       independent Flexbox layout implementation and test oracle
 src/LillyFrame.Web          constrained, fail-closed static HTML emission for typed nodes
+native/lillyframe-ui        experimental Rust fixed-box UI layout core
+src/LillyFrame.UI.Interop   batched C# binding to the Rust UI library
 tests/LillyFrame.Tests      unit tests
 tests/LillyFrame.Layout.Tests  layout fixtures and browser comparison
 tests/LillyFrame.ArchitectureTests  dependency rules (no FrogEngine, client never references server)
@@ -36,6 +38,20 @@ It is not connected yet. LillyFrame never references a FrogEngine project.
 The [static HTML emitter](docs/web-emitter.md) supports a documented subset of typed nodes, not arbitrary HTML or
 Froglet source. The [stylesheet planner](docs/css-assets.md) records ordered references without fetching, parsing, or
 publishing CSS. Neither is a complete web build or native CSS renderer.
+
+## Try the Rust UI binding
+
+From the repository root, with the .NET 10 SDK and Rust installed:
+
+```bash
+./scripts/run-rust-ui-probe.sh --offline-nuget
+```
+
+This console probe calls the Rust layout core once for a batch and prints five rectangles; it does not open a window.
+`--offline-nuget` requires cached packages and disables the NuGet vulnerability audit for this run. The subset, buffer
+ownership and platform limits are in [the Rust UI notes](docs/rust-ui-spike.md). To test Rust, the C ABI and the real
+C# binding together, run `./scripts/test-rust-ui.sh --offline-nuget`; `dotnet test LillyFrame.sln` alone does not run
+these interop tests.
 
 ## Try the MOSS browser preview
 
