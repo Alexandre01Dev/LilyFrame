@@ -59,18 +59,19 @@ Only macOS arm64 was tested; Linux and Windows remain unverified.
 From the repository root, with matching Rust/.NET 10 tools and a trusted local build:
 
 ```sh
-root=$(pwd -P)
-. "$root/scripts/rust-ui-host.sh"
-rust_ui_require_tools cargo rustc dotnet
-rust_ui_init_host
-rust_ui_build_library release
-dotnet build examples/RustUiReuseBench/RustUiReuseBench.csproj -c Release -p:UseAppHost=false -p:NuGetAudit=false
-dotnet examples/RustUiReuseBench/bin/Release/net10.0/RustUiReuseBench.dll "$rust_ui_library" 200 8
+./scripts/run-rust-ui-reuse-bench.sh --offline-nuget 200 8
 ```
 
-The helper selects the `rustc -vV` host explicitly with `--target`, regardless of Cargo's configured default,
-and resolves the platform extension and target-triple output path. It ignores inherited `CARGO_TARGET_DIR`;
-set `LILLYFRAME_RUST_UI_TARGET_DIR` to an absolute, dedicated build directory to override its default.
+Omit `--offline-nuget` to use the normal NuGet configuration. The standalone script selects the `rustc -vV`
+host explicitly with `--target`, regardless of Cargo's configured default, and resolves the platform extension
+and target-triple output path. It stops before running the benchmark if either Rust or .NET build fails, even
+when older artifacts exist. The script runs in its own shell; it does not change or exit the caller's shell.
+It ignores inherited `CARGO_TARGET_DIR`; set `LILLYFRAME_RUST_UI_TARGET_DIR` to an absolute, dedicated build
+directory to override its default. As in the test and probe scripts, a shared preflight rejects control
+characters and MSBuild-special or ambiguous characters in repository/target paths in both normal and offline
+modes; see [path policy](rust-ui-spike.md#validation-and-platforms). Spaces and Unicode remain allowed. This
+is not a sandbox for build tools, environment or NuGet configuration. The host-target regression script
+includes isolated stale-library, build-failure and path-rejection checks.
 
 One run: macOS 27.0.0 arm64, .NET 10.0.3, Homebrew Rust 1.98.1, release builds, single thread. The helper
 selected `aarch64-apple-darwin` despite deliberately setting `CARGO_BUILD_TARGET` to an invalid target and

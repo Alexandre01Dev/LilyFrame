@@ -117,6 +117,16 @@ layout results, and insufficient capacity without partial writes. It removes onl
 executable and directory. A missing compiler, build artifact, or loader fixture fails rather than skips.
 If NuGet packages are already cached, use `./scripts/test-rust-ui.sh --offline-nuget` for local-only restore.
 
+The shared script preflight checks the physical repository path and optional target override before invoking
+Rust/.NET tools or creating build artifacts, in **both** normal and offline modes. It conservatively refuses
+control characters and `; , % $ @ ( ) ' " ? * = \ : # & | < >` plus backtick, `^` and `[ ]` because shell
+quoting alone does not neutralize MSBuild property parsing or every path ambiguity. Spaces and Unicode remain
+allowed. Project paths are separately
+quoted arguments in normal mode; offline mode additionally passes the source directory in `-p:RestoreSources`.
+The regression tests check argument boundaries with fake tools and verify early rejection, not the behavior of
+every possible MSBuild version or character. The scripts do not sandbox trusted build tools, environment,
+NuGet configuration, or project code. Direct `dotnet`/Cargo invocations bypass this script preflight.
+
 To reproduce the stale-library regression, run `./scripts/test-rust-ui-host-target.sh --offline-nuget`.
 It creates a separate ignored Cargo target directory, puts a real host library reporting ABI 99 in its
 flat `debug/` path, sets a non-host `CARGO_BUILD_TARGET`, and runs the full host suite. xUnit asserts the

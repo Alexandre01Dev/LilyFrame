@@ -1,7 +1,12 @@
 #!/bin/sh
 set -eu
 
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+# Preserve trailing newlines in the path so preflight can reject them explicitly.
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P && printf '.')
+root=${root%.}
+newline=$(printf '\nx')
+newline=${newline%x}
+root=${root%"$newline"}
 . "$root/scripts/rust-ui-host.sh"
 case "$#:${1-}" in
     0:|1:--offline-nuget) ;;
@@ -51,3 +56,5 @@ if ! grep -Fq "but '$stale' reported 99." "$sandbox/stale-rejected.log"; then
     exit 1
 fi
 echo "Host-target regression passed: used $expected; xUnit rejected the stale ABI 99 control."
+"$root/scripts/test-rust-ui-reuse-bench-failures.sh"
+"$root/scripts/test-rust-ui-path-safety.sh"

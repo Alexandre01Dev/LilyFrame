@@ -1,7 +1,12 @@
 #!/bin/sh
 set -eu
 
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+# Preserve trailing newlines in the path so preflight can reject them explicitly.
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P && printf '.')
+root=${root%.}
+newline=$(printf '\nx')
+newline=${newline%x}
+root=${root%"$newline"}
 . "$root/scripts/rust-ui-host.sh"
 
 case "$#:${1-}" in
