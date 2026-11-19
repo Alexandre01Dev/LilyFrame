@@ -2,11 +2,7 @@
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
-case "$(uname -s)" in
-    Darwin) extension=dylib ;;
-    Linux) extension=so ;;
-    *) echo 'test-rust-ui.sh supports macOS and Linux only (64-bit).' >&2; exit 2 ;;
-esac
+. "$root/scripts/rust-ui-host.sh"
 
 case "$#:${1-}" in
     0:) ;;
@@ -16,38 +12,41 @@ case "$#:${1-}" in
     *) echo 'Usage: scripts/test-rust-ui.sh [--offline-nuget]' >&2; exit 2 ;;
 esac
 
-for tool in cargo rustc dotnet; do
-    if ! command -v "$tool" >/dev/null 2>&1; then
-        echo "Missing '$tool': install a matching 64-bit Rust toolchain (Cargo and rustc) and .NET 10 SDK." >&2
-        exit 1
-    fi
-done
-
+rust_ui_require_tools cargo rustc dotnet cc
 cd "$root"
-native="$root/native/lillyframe-ui"
+rust_ui_init_host
 tests="$root/tests/LillyFrame.UI.Interop.Tests"
-export CARGO_TARGET_DIR="$native/target"
 
-echo '== Rust unit tests (locked, offline) =='
-cargo test --manifest-path "$native/Cargo.toml" --locked --offline
-echo '== Rust host library (locked, offline) =='
-cargo build --manifest-path "$native/Cargo.toml" --locked --offline
-native_library="$CARGO_TARGET_DIR/debug/liblillyframe_ui.$extension"
-if [ ! -f "$native_library" ]; then
-    echo "Missing host-architecture Rust library: $native_library (check the Cargo build target)." >&2
-    exit 1
-fi
+echo "== Rust unit tests ($rust_ui_host, locked, offline) =="
+cargo test --manifest-path "$rust_ui_manifest" --target "$rust_ui_host" --locked --offline
+rust_ui_build_library debug
+
+# Isolate the executable; remove only our mktemp-created directory and its known output file.
+run_c_smoke() (
+    smoke_dir=$(mktemp -d "$CARGO_TARGET_DIR/c11-smoke.XXXXXXXX")
+    trap 'rm -f "$smoke_dir/smoke"; rmdir "$smoke_dir"' 0
+    trap 'exit 1' HUP INT TERM
+    case "$rust_ui_extension" in
+        so) set -- -ldl ;;
+        *) set -- ;;
+    esac
+    cc -std=c11 -Wall -Wextra -Werror -I "$rust_ui_native/include" \
+        "$rust_ui_native/tests/c_abi_smoke.c" -o "$smoke_dir/smoke" "$@"
+    "$smoke_dir/smoke" "$rust_ui_library"
+)
+echo '== C11 header and runtime smoke =='
+run_c_smoke
 
 echo '== Native loader fixtures (test-only) =='
-fixtures="$CARGO_TARGET_DIR/interop-loader-fixtures"
+fixtures="$CARGO_TARGET_DIR/$rust_ui_host/interop-loader-fixtures"
 mkdir -p "$fixtures"
-rustc --edition 2024 --crate-type cdylib --crate-name lf_ui_missing_batch \
-    "$tests/NativeFixtures/loader_fixture.rs" -o "$fixtures/liblf_ui_missing_batch.$extension"
-rustc --edition 2024 --crate-type cdylib --crate-name lf_ui_wrong_abi --cfg fixture_wrong_abi \
-    "$tests/NativeFixtures/loader_fixture.rs" -o "$fixtures/liblf_ui_wrong_abi.$extension"
-rustc --edition 2024 --crate-type cdylib --crate-name lf_ui_lifetime --cfg fixture_lifetime \
-    "$tests/NativeFixtures/loader_fixture.rs" -o "$fixtures/liblf_ui_lifetime.$extension"
+rustc --target "$rust_ui_host" --edition 2024 --crate-type cdylib --crate-name lf_ui_missing_batch \
+    "$tests/NativeFixtures/loader_fixture.rs" -o "$fixtures/liblf_ui_missing_batch.$rust_ui_extension"
+rustc --target "$rust_ui_host" --edition 2024 --crate-type cdylib --crate-name lf_ui_wrong_abi --cfg fixture_wrong_abi \
+    "$tests/NativeFixtures/loader_fixture.rs" -o "$fixtures/liblf_ui_wrong_abi.$rust_ui_extension"
+rustc --target "$rust_ui_host" --edition 2024 --crate-type cdylib --crate-name lf_ui_lifetime --cfg fixture_lifetime \
+    "$tests/NativeFixtures/loader_fixture.rs" -o "$fixtures/liblf_ui_lifetime.$rust_ui_extension"
 
-echo '== .NET interop tests (actual host library + loader fixtures) =='
-LILLYFRAME_RUST_UI_LIBRARY="$native_library" LILLYFRAME_RUST_UI_FIXTURE_DIR="$fixtures" dotnet test \
+echo "== .NET interop tests ($rust_ui_library + loader fixtures) =="
+LILLYFRAME_RUST_UI_LIBRARY="$rust_ui_library" LILLYFRAME_RUST_UI_FIXTURE_DIR="$fixtures" dotnet test \
     "$tests/LillyFrame.UI.Interop.Tests.csproj" -c Release -p:UseAppHost=false "$@"
