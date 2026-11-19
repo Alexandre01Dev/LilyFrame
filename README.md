@@ -1,8 +1,9 @@
 # LillyFrame
 
 LillyFrame is a framework in development for building web and native interfaces with Froglet.
-The current repository contains the interface model, MOSS style compiler and layout foundations; it cannot yet build a
-complete web or native application. The intended native integration reuses FrogEngine's custom renderer, not SkiaSharp.
+The current repository contains an interface model, MOSS styling and layout foundations, and a constrained static HTML
+emitter. It cannot yet build a complete web or native application. The intended native integration reuses FrogEngine's
+custom renderer, not SkiaSharp.
 
 - Plan of record: `LILLYFRAME_PROMPT.md` in the FrogEngine-Csharp repository (its locked decisions prevail).
 - Style language: [MOSS — Modular Object Style Sheet](docs/moss.md), source files use `.moss` beside Froglet `.flet` files.
@@ -14,8 +15,9 @@ complete web or native application. The intended native integration reuses FrogE
 
 ```text
 src/LillyFrame.Model        closed node kinds, accessibility metadata, diagnostics
-src/LillyFrame.Style        property registry, typed MOSS, CSS emission and web CSS preservation
+src/LillyFrame.Style        typed MOSS, CSS emission and stylesheet planning
 src/LillyFrame.Layout       independent Flexbox layout implementation and test oracle
+src/LillyFrame.Web          constrained, fail-closed static HTML emission for typed nodes
 tests/LillyFrame.Tests      unit tests
 tests/LillyFrame.Layout.Tests  layout fixtures and browser comparison
 tests/LillyFrame.ArchitectureTests  dependency rules (no FrogEngine, client never references server)
@@ -28,8 +30,12 @@ dotnet build LillyFrame.sln
 dotnet test LillyFrame.sln
 ```
 
-Froglet is consumed as `Froglet.*` NuGet packages from the local feed `/Users/alexandre/RiderProjects/.nuget-local`
-(see `nuget.config`); LillyFrame never references a FrogEngine project.
+The planned Froglet integration uses `Froglet.*` NuGet packages rather than cross-repository project references.
+It is not connected yet. LillyFrame never references a FrogEngine project.
+
+The [static HTML emitter](docs/web-emitter.md) supports a documented subset of typed nodes, not arbitrary HTML or
+Froglet source. The [stylesheet planner](docs/css-assets.md) records ordered references without fetching, parsing, or
+publishing CSS. Neither is a complete web build or native CSS renderer.
 
 ## Try the MOSS browser preview
 
@@ -57,9 +63,9 @@ local example is not suitable for untrusted inputs.
 This is **handcrafted semantic HTML** paired with external CSS produced by the actual typed MOSS compiler and atomic CSS
 emitter from [`showcase.moss`](examples/MossPreview/showcase.moss). The example attaches the emitter's named-style class
 mapping, including responsive and hover/keyboard-focus styles. Its visual design is opt-in example code, not a framework
-theme. It is not a LillyFrame-generated website: LillyFrame does not yet emit HTML or JavaScript, integrate Froglet,
-provide a native renderer or bridge, or have a LillyFrame CLI or Studio integration. Standard CSS preservation is a
-separate API and is not used by this typed MOSS demo.
+theme. It is not a LillyFrame-generated website: the static HTML emitter is not used by this demo. LillyFrame does not
+yet generate JavaScript, integrate Froglet, provide a native renderer or bridge, or have a LillyFrame CLI or Studio
+integration. Standard CSS preservation is a separate API and is not used by this typed MOSS demo.
 
 ## License
 
