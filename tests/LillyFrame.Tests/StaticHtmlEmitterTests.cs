@@ -60,7 +60,6 @@ public sealed class StaticHtmlEmitterTests
         Node paragraph = new Node(NodeKind.Link)
             .WithProp("id", PropValue.From("summary_1"))
             .WithProp("label", PropValue.From(label))
-            .WithProp("hidden", PropValue.From(true))
             .WithProp("href", PropValue.From("/escape"))
             .WithProp("text", PropValue.From(text));
 
@@ -68,7 +67,7 @@ public sealed class StaticHtmlEmitterTests
 
         Assert.True(result.IsSuccess, string.Join("\n", result.Diagnostics));
         string expected = $"<a id=\"summary_1\" aria-label=\"{HtmlEncoder.Default.Encode(label)}\" " +
-            $"aria-hidden=\"true\" href=\"/escape\">{HtmlEncoder.Default.Encode(text)}</a>";
+            $"href=\"/escape\">{HtmlEncoder.Default.Encode(text)}</a>";
         Assert.Equal(expected, result.Html);
         Assert.DoesNotContain("<script>", result.Html!, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(" onerror=\"", result.Html!, StringComparison.OrdinalIgnoreCase);
@@ -221,16 +220,74 @@ public sealed class StaticHtmlEmitterTests
     }
 
     [Fact]
-    public void NodesInsideAnAriaHiddenAncestorDoNotRequireAccessibleNames()
+    public void FocusableLinkInsideAriaHiddenParentFailsBeforeEmission()
     {
         Node root = new Node(NodeKind.Box).WithProp("hidden", PropValue.From(true)).WithChildren(
-            new Node(NodeKind.Link).WithProp("href", PropValue.From("/hidden-ancestor")),
+            new Node(NodeKind.Link).WithProp("href", PropValue.From("/hidden-parent")),
             new Node(NodeKind.Heading).WithProp("level", PropValue.From(2.0)));
+
+        HtmlEmissionResult result = StaticHtmlEmitter.Emit(root);
+
+        AssertDiagnostic(result, StaticHtmlDiagnostics.FocusableInAriaHidden);
+    }
+
+    [Fact]
+    public void FocusableLinkInsideAriaHiddenGrandparentIsRejected()
+    {
+        Node link = Link("/hidden-grandparent", "Link");
+        Node root = new Node(NodeKind.Box).WithProp("hidden", PropValue.From(true))
+            .WithChildren(new Node(NodeKind.Box).WithChildren(link));
+
+        HtmlEmissionResult result = StaticHtmlEmitter.Emit(root);
+
+        AssertDiagnostic(result, StaticHtmlDiagnostics.FocusableInAriaHidden);
+    }
+
+    [Fact]
+    public void LinkCannotBeAriaHiddenEvenWhenItHasAnExplicitLabel()
+    {
+        Node link = new Node(NodeKind.Link)
+            .WithProp("href", PropValue.From("/hidden-self"))
+            .WithProp("label", PropValue.From("Named but hidden"))
+            .WithProp("hidden", PropValue.From(true));
+
+        HtmlEmissionResult result = StaticHtmlEmitter.Emit(link);
+
+        AssertDiagnostic(result, StaticHtmlDiagnostics.FocusableInAriaHidden);
+    }
+
+    [Fact]
+    public void ExplicitlyNamedLinkStillCannotBeInsideAnAriaHiddenSubtree()
+    {
+        Node link = new Node(NodeKind.Link)
+            .WithProp("href", PropValue.From("/hidden-parent-label"))
+            .WithProp("label", PropValue.From("Named but hidden"));
+        Node root = new Node(NodeKind.Box).WithProp("hidden", PropValue.From(true)).WithChildren(link);
+
+        AssertDiagnostic(StaticHtmlEmitter.Emit(root), StaticHtmlDiagnostics.FocusableInAriaHidden);
+    }
+
+    [Fact]
+    public void NonfocusableHiddenSiblingDoesNotAffectVisibleLinkAndRemainsAccepted()
+    {
+        Node hiddenSubtree = new Node(NodeKind.Box).WithProp("hidden", PropValue.From(true)).WithChildren(
+            new Node(NodeKind.Paragraph).WithProp("text", PropValue.From("Hidden paragraph")));
+        Node root = new Node(NodeKind.Box).WithChildren(hiddenSubtree, Link("/visible", "Visible link"));
 
         HtmlEmissionResult result = StaticHtmlEmitter.Emit(root);
 
         Assert.True(result.IsSuccess, string.Join("\n", result.Diagnostics));
         Assert.Contains("aria-hidden=\"true\"", result.Html!, StringComparison.Ordinal);
+        Assert.Contains("<a href=\"/visible\">Visible link</a>", result.Html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void VisibleFocusableLinkOutsideAriaHiddenContentRemainsAccepted()
+    {
+        HtmlEmissionResult result = StaticHtmlEmitter.Emit(Link("/visible", "Visible link"));
+
+        Assert.True(result.IsSuccess, string.Join("\n", result.Diagnostics));
+        Assert.Contains("<a href=\"/visible\">Visible link</a>", result.Html, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -438,6 +495,9 @@ public sealed class StaticHtmlEmitterTests
             StaticHtmlEmitter.Emit(new Node(NodeKind.Box).WithProp("id", PropValue.From("bad id"))),
             StaticHtmlEmitter.Emit(Image("/image.png", "")),
             StaticHtmlEmitter.Emit(BuildNestedBoxTree(StaticHtmlEmitter.MaximumNodeDepth + 1)),
+            StaticHtmlEmitter.Emit(new Node(NodeKind.Link)
+                .WithProp("href", PropValue.From("/aria-hidden"))
+                .WithProp("hidden", PropValue.From(true))),
         };
         string[] observed = results.SelectMany(result => result.Diagnostics).Select(diagnostic => diagnostic.Code)
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();

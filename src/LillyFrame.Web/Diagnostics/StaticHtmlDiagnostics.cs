@@ -33,6 +33,9 @@ public static class StaticHtmlDiagnostics
     /// <summary>The tree exceeds a documented static emission depth or node-count limit.</summary>
     public const string ResourceLimit = "LF3008";
 
+    /// <summary>A focusable node would remain keyboard-focusable inside an aria-hidden subtree.</summary>
+    public const string FocusableInAriaHidden = "LF3009";
+
     private static readonly ImmutableArray<HtmlDiagnosticDefinition> DEFINITIONS = ImmutableArray.Create(
         new HtmlDiagnosticDefinition(UnsupportedKind, "Unsupported node kind",
             "Replace this node with a kind listed in docs/web-emitter.md."),
@@ -51,7 +54,10 @@ public static class StaticHtmlDiagnostics
         new HtmlDiagnosticDefinition(Accessibility, "Accessibility requirement not met",
             "Provide meaningful link text or image alternative text, or explicitly mark an image decorative."),
         new HtmlDiagnosticDefinition(ResourceLimit, "Static HTML resource limit exceeded",
-            "Keep the tree within the maximum depth and node count documented in docs/web-emitter.md."));
+            "Keep the tree within the maximum depth and node count documented in docs/web-emitter.md."),
+        new HtmlDiagnosticDefinition(FocusableInAriaHidden, "Focusable node inside aria-hidden content",
+            "Remove `hidden` from the Link or restructure it so it is outside the aria-hidden subtree; " +
+            "the static subset does not suppress keyboard focus."));
 
     private static readonly ImmutableDictionary<string, HtmlDiagnosticDefinition> BY_CODE = DEFINITIONS
         .ToImmutableDictionary(definition => definition.Code, StringComparer.Ordinal);

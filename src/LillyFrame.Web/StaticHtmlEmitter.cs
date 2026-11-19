@@ -132,7 +132,12 @@ public static class StaticHtmlEmitter
 
         private readonly HashSet<string> _ids = new HashSet<string>(StringComparer.Ordinal);
 
-        private sealed record TreeFrame(Node Node, NodePath Path, int Depth, bool IsExit);
+        private sealed record TreeFrame(
+            Node Node,
+            NodePath Path,
+            int Depth,
+            bool IsExit,
+            bool AriaHiddenAncestor);
 
         public StringBuilder Output { get; } = new StringBuilder();
 
@@ -144,7 +149,8 @@ public static class StaticHtmlEmitter
             HashSet<Node> activeNodes = new HashSet<Node>(ReferenceEqualityComparer.Instance);
             int pendingNodeCount = 1;
             int visitedNodeCount = 0;
-            pending.Push(new TreeFrame(root, NodePath.Root, 1, IsExit: false));
+            pending.Push(new TreeFrame(root, NodePath.Root, 1, IsExit: false,
+                AriaHiddenAncestor: false));
 
             while (pending.TryPop(out TreeFrame? frame))
             {
@@ -168,6 +174,19 @@ public static class StaticHtmlEmitter
                     Add(StaticHtmlDiagnostics.InvalidTree, frame.Path,
                         "The node tree contains a cycle.",
                         "A LillyFrame document must be an acyclic tree.");
+                    return false;
+                }
+
+                bool ariaHidden = frame.AriaHiddenAncestor
+                    || (frame.Node.Props is not null && IsAriaHidden(frame.Node));
+                if (ariaHidden && Enum.IsDefined(frame.Node.Kind)
+                    && SUPPORTED_KINDS.ContainsKey(frame.Node.Kind)
+                    && NodeKinds.Get(frame.Node.Kind).Focusable)
+                {
+                    Add(StaticHtmlDiagnostics.FocusableInAriaHidden, frame.Path,
+                        $"Focusable `{frame.Node.Kind}` remains keyboard-focusable inside aria-hidden content.",
+                        "The model's `hidden` prop maps to `aria-hidden`, which does not remove a focusable node " +
+                        "from tab order.");
                     return false;
                 }
 
@@ -201,7 +220,8 @@ public static class StaticHtmlEmitter
                         return false;
                     }
 
-                    pending.Push(new TreeFrame(child, childPath, frame.Depth + 1, IsExit: false));
+                    pending.Push(new TreeFrame(child, childPath, frame.Depth + 1, IsExit: false,
+                        AriaHiddenAncestor: ariaHidden));
                     pendingNodeCount++;
                 }
             }

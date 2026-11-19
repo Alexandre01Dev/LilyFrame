@@ -65,8 +65,12 @@ HtmlEmissionResult result = StaticHtmlEmitter.Emit(page);
 | `Divider` | void `hr` | — |
 
 Every supported kind also accepts `id` and `hidden`. `id` is emitted only for unique identifiers matching
-`[A-Za-z][A-Za-z0-9_-]*`. `hidden: true` becomes `aria-hidden="true"` (it does not hide the element visually);
-`false` emits no attribute. Only `Link` accepts the common `label` prop, emitted as an encoded `aria-label`; other
+`[A-Za-z][A-Za-z0-9_-]*`. `hidden: true` becomes `aria-hidden="true"`; `false` emits no attribute. This does not
+hide content visually or remove focusable descendants from keyboard tab order. By contrast, HTML's `hidden` attribute
+suppresses rendered content and focus, but this emitter does not substitute it because that would change the model's
+meaning. Any supported focusable node (`Link`) that is itself hidden or is under a hidden ancestor fails with `LF3009`,
+even if it has a label. The emitter does not invent focus-suppression attributes or silently drop the Link. Only `Link`
+accepts the common `label` prop, emitted as an encoded `aria-label`; other
 kinds reject it because this slice does not claim that every corresponding HTML role can be author-named. The model's
 `role` and `describedBy` props are not handled in this slice and therefore fail explicitly, as do unknown props.
 
@@ -95,7 +99,8 @@ Before accessibility checks or HTML generation, an iterative bounds preflight ch
 lists, depth beyond **128 node levels** (root depth is one), and more than **100,000 node occurrences**. Depth/count
 overflows produce `LF3008`; invalid tree structure produces `LF3004`; either returns no HTML. The limits are exposed as
 `StaticHtmlEmitter.MaximumNodeDepth` and `MaximumNodeCount`. The preflight prevents unbounded recursive walks and caps
-traversal/output work; accepted trees can still use bounded recursive emission and the limited text-name heuristic
+node-driven traversal and markup work; it is **not an output-byte budget**. Text and attribute string lengths are not
+bounded by these limits. Accepted trees can still use bounded recursive emission and the limited text-name heuristic
 described above. Repeated references count once per occurrence.
 
 ## URI policy
@@ -122,4 +127,4 @@ Any nonempty event-handler map is rejected. No inline script, event attribute, r
 Text and attribute values are encoded with the standard .NET `HtmlEncoder`; tag and attribute names are emitter-owned
 constants. Styles, `role`, `describedBy`, unsupported kinds/props, invalid values, accessibility failures, invalid tree
 shapes, unsafe URLs, and unsafe/duplicate IDs produce stable diagnostics in `StaticHtmlDiagnostics.All` (`LF3001`–
-`LF3008`) and no HTML.
+`LF3009`) and no HTML.
