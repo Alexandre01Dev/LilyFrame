@@ -100,9 +100,11 @@ public sealed class CssEmitContext
         KeyframesName = keyframesName ?? throw new ArgumentNullException(nameof(keyframesName));
     }
 
-    public static CssEmitContext Default { get; } = new CssEmitContext(name => "lf-kf-" + name);
+    public static CssEmitContext Default { get; } = new CssEmitContext(CssIdentifier.KeyframesName);
 
-    /// <summary>Maps a .moss keyframes name to its CSS name.</summary>
+    /// <summary>
+    /// Maps a valid decoded keyframes name to the CSS-ready identifier used by declarations and references.
+    /// </summary>
     public Func<string, string> KeyframesName { get; }
 }
 

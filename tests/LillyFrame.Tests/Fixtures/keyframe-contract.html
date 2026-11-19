@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>MOSS keyframe CSSOM regression probe</title>
+<link rel="stylesheet" href="keyframe-contract.css">
+<h1>MOSS keyframe CSSOM regression probe</h1>
+<p>The external CSS is snapshot-tested against AtomicCssEmitter output. No network resources or dependencies.</p>
+<pre id="result">Waiting for stylesheet load.</pre>
+<script>
+addEventListener('load', () => {
+    const checks = [];
+    function check(name, passed) {
+        checks.push({name, passed});
+    }
+    try {
+        const rules = Array.from(document.styleSheets[0].cssRules);
+        const keyframes = rules.filter(rule => rule.type === CSSRule.KEYFRAMES_RULE);
+        const animations = rules.filter(rule => rule.type === CSSRule.STYLE_RULE && rule.style.animationName);
+        check('three distinct keyframes rules parsed', keyframes.length === 3);
+        check('three animation references parsed', animations.length === 3);
+        for (const name of ['lf-kf-fade.in', 'lf-kf-fade-in', 'lf-kf-fade_in']) {
+            check('decoded keyframes name: ' + name, keyframes.some(rule => rule.name === name));
+            const reference = document.createElement('span').style;
+            reference.animationName = CSS.escape(name);
+            check('animation-name matches browser-parsed identifier: ' + name,
+                animations.some(rule => rule.style.animationName === reference.animationName));
+        }
+        const dotted = keyframes.find(rule => rule.name === 'lf-kf-fade.in');
+        check('multi-selector blocks were not merged', dotted && dotted.cssRules.length === 3);
+        check('all selectors were retained', dotted && dotted.cssRules[0].keyText === '0%, 50%');
+        check('last repeated 50% block retains its declaration', dotted &&
+            dotted.cssRules[1].keyText === '50%' && dotted.cssRules[1].style.opacity === '1');
+        const ok = checks.every(item => item.passed);
+        document.getElementById('result').textContent = JSON.stringify({ok, checks}, null, 2);
+        document.documentElement.dataset.result = ok ? 'pass' : 'fail';
+    } catch (error) {
+        document.getElementById('result').textContent = JSON.stringify({ok: false, error: String(error), checks}, null, 2);
+        document.documentElement.dataset.result = 'error';
+    }
+});
+</script>

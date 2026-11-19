@@ -150,9 +150,9 @@ public static class MossDiagnostics
         "mappings. Registry order is not a style application order.");
 
     public static readonly MossDiagnosticDescriptor UnreviewedCompositionMapping = Error("LF1123",
-        "unreviewed composition or keyframe mapping",
-        "Only registry mappings with audited CSS write sets can be composed or emitted in keyframes; " +
-        "unknown mappings might hide shorthand/longhand conflicts.");
+        "unreviewed CSS emission mapping",
+        "Only approved registry mappings can be emitted in styles, compositions or keyframes; unknown mappings " +
+        "might execute unapproved delegates or hide shorthand/longhand conflicts.");
 
     public static readonly MossDiagnosticDescriptor TokenCssNameCollision = Error("LF1124",
         "token names collide after CSS normalization",

@@ -213,7 +213,7 @@ public sealed record AnimationValue(
             $"{iterations} {Direction} {FillMode}");
     }
 
-    public override string ToCss() => ToCss(Keyframes);
+    public override string ToCss() => ToCss(CssIdentifier.Serialize(Keyframes));
 }
 
 /// <summary>gap: row gap and column gap (equal when written once).</summary>

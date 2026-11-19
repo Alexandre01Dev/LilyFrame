@@ -4,6 +4,7 @@ using System.Text;
 using LillyFrame.Model.Diagnostics;
 using LillyFrame.Style.Moss.Semantics;
 using LillyFrame.Style.Properties;
+using LillyFrame.Style.Values;
 
 namespace LillyFrame.Style.Moss;
 
@@ -14,7 +15,7 @@ public sealed record CssEmission(string Css, ImmutableSortedDictionary<string, I
     public ImmutableArray<LfDiagnostic> Diagnostics { get; init; } = ImmutableArray<LfDiagnostic>.Empty;
 
     /// <summary>Whether emission checks passed. Failures contain no CSS or style mappings.</summary>
-    public bool IsSuccess => Diagnostics.All(diagnostic => !diagnostic.IsError);
+    public bool IsSuccess => Diagnostics.IsDefaultOrEmpty || Diagnostics.All(diagnostic => !diagnostic.IsError);
 
     /// <summary>
     /// Gets legacy CSS tokens for one style; unknown names return an empty array. Concatenating results does not
@@ -38,16 +39,16 @@ public static class AtomicCssEmitter
     public static CssEmission Emit(ResolvedStyleSheet sheet)
     {
         ArgumentNullException.ThrowIfNull(sheet);
+        sheet = CssEmissionModel.Normalize(sheet);
         Dictionary<string, AtomicRule> rules = new(StringComparer.Ordinal);
         Dictionary<string, List<string>> styleClasses = new(StringComparer.Ordinal);
-        CssEmitContext context = new CssEmitContext(name => "lf-kf-" + name);
+        CssEmitContext context = CssEmitContext.Default;
         DiagnosticBag diagnostics = new DiagnosticBag(sheet.Source);
         TokenCssNames.Validate(sheet.Tokens.Select(token => (token.Name, token.Span)), diagnostics);
         string keyframesCss = EmitKeyframes(sheet, context, diagnostics);
         if (diagnostics.HasErrors)
         {
-            return new CssEmission("", ImmutableSortedDictionary.Create<string, ImmutableArray<string>>(
-                StringComparer.Ordinal)) { Diagnostics = diagnostics.Items.ToImmutableArray() };
+            return Failure(diagnostics);
         }
 
         foreach (ResolvedStyle style in sheet.Styles.OrderBy(item => item.Name, StringComparer.Ordinal))
@@ -56,9 +57,21 @@ public static class AtomicCssEmitter
             HashSet<string> uniqueClasses = new HashSet<string>(StringComparer.Ordinal);
             foreach (ResolvedBlock block in style.Blocks)
             {
+                if (block.Condition.Breakpoint is { } breakpoint && sheet.BreakpointIndex(breakpoint) < 0)
+                {
+                    diagnostics.Report(MossDiagnostics.UnknownBreakpoint, style.Span,
+                        $"style `{style.Name}` refers to unknown breakpoint `@{breakpoint}`",
+                        "declare this breakpoint in the resolved sheet or remove the conditional block");
+                    continue;
+                }
+
                 foreach (ResolvedDeclaration declaration in block.Declarations.OrderBy(item => item.Property.Order))
                 {
-                    foreach (CssDeclaration css in declaration.Property.EmitCss(declaration.Value, context))
+                    // Validate identity before invoking a mapping. Each legacy declaration keeps its independent
+                    // atom semantics; this is deliberately not a cross-property composition check for old clients.
+                    ImmutableArray<CssDeclaration> emitted = CssWriteSetValidator.Emit(new[] { declaration }, context,
+                        diagnostics, $"style {style.Name} / {block.Condition}");
+                    foreach (CssDeclaration css in emitted)
                     {
                         string identity = block.Condition.Key + "\0" + css.Property + "\0" + css.Value;
                         string className = "lf-" + Hash(identity);
@@ -77,6 +90,11 @@ public static class AtomicCssEmitter
             }
 
             styleClasses[style.Name] = classes;
+        }
+
+        if (diagnostics.HasErrors)
+        {
+            return Failure(diagnostics);
         }
 
         StringBuilder cssText = new StringBuilder();
@@ -139,14 +157,48 @@ public static class AtomicCssEmitter
         StringBuilder text = new StringBuilder();
         foreach (ResolvedKeyframes keyframes in sheet.Keyframes.OrderBy(item => item.Name, StringComparer.Ordinal))
         {
+            if (!CssIdentifier.IsRepresentable(keyframes.Name) || keyframes.Frames.IsEmpty)
+            {
+                diagnostics.Report(MossDiagnostics.InvalidKeyframes, keyframes.Span,
+                    "keyframes require a nonempty representable name and at least one frame",
+                    "provide a name of valid Unicode scalars without NUL and frames with offsets from 0% to 100%");
+                continue;
+            }
+
+            Dictionary<string, CssWriteSetValidator> offsets = new(StringComparer.Ordinal);
             text.Append("@keyframes ").Append(context.KeyframesName(keyframes.Name)).Append('{');
+            // Retain the historical stable first-offset order. Do not split, coalesce or reorder blocks for audit:
+            // repeated properties at an offset keep precisely the cascade of the emitted blocks.
             foreach (ResolvedKeyframe frame in keyframes.Frames.OrderBy(item => item.Offsets.IsEmpty
                          ? double.PositiveInfinity : item.Offsets[0]))
             {
+                if (frame.Offsets.IsEmpty || frame.Offsets.Any(offset => !double.IsFinite(offset) || offset < 0
+                        || offset > 100))
+                {
+                    diagnostics.Report(MossDiagnostics.InvalidKeyframes, frame.Span,
+                        $"@keyframes {keyframes.Name}: frame has missing or invalid offsets",
+                        "provide at least one finite percentage from 0% to 100%");
+                    continue;
+                }
+
+                List<CssWriteSetValidator> writeSets = new List<CssWriteSetValidator>();
+                // Key by the EMITTED number: formatting rounds to four decimals, so distinct doubles can select
+                // the same browser offset. Every selector of a multi-selector frame contributes its write set.
+                foreach (string offset in frame.Offsets.Select(CssNumber.Format).Distinct(StringComparer.Ordinal))
+                {
+                    if (!offsets.TryGetValue(offset, out CssWriteSetValidator? writeSet))
+                    {
+                        writeSet = new CssWriteSetValidator($"@keyframes {keyframes.Name} / {offset}%",
+                            allowSameProperty: true);
+                        offsets.Add(offset, writeSet);
+                    }
+
+                    writeSets.Add(writeSet);
+                }
+
                 text.Append(frame.SelectorCss).Append('{');
-                // Check each frame independently: different offsets may legitimately write different values.
                 ImmutableArray<CssDeclaration> declarations = CssWriteSetValidator.Emit(frame.Declarations,
-                    context, diagnostics, $"@keyframes {keyframes.Name} / {frame.SelectorCss}");
+                    context, diagnostics, $"@keyframes {keyframes.Name} / {frame.SelectorCss}", writeSets);
                 foreach (CssDeclaration declaration in declarations)
                 {
                     text.Append(declaration.Property).Append(':').Append(declaration.Value).Append(';');
@@ -160,6 +212,12 @@ public static class AtomicCssEmitter
 
         return text.ToString();
     }
+
+    private static CssEmission Failure(DiagnosticBag diagnostics) =>
+        new CssEmission("", ImmutableSortedDictionary.Create<string, ImmutableArray<string>>(StringComparer.Ordinal))
+        {
+            Diagnostics = diagnostics.Items.ToImmutableArray(),
+        };
 
     private static int ConditionOrder(StyleCondition condition, ResolvedStyleSheet sheet)
     {

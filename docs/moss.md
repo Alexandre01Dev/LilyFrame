@@ -105,11 +105,58 @@ constructor/deconstruction. Serialization defects and invalid assets are not com
   across token blocks or when tokens are unused. Rename one token and its references. Distinct noncolliding names,
   including case-distinct CSS custom properties, remain valid. The emitter repeats this check on resolved token
   arrays, so passing a recovered or hand-built sheet cannot emit two colliding custom properties.
-- Every emitted keyframe block is checked using the same registry-identity and CSS-write-set audit as composition
-  (`LF1122` / `LF1123`). For example, `overflow` plus `ellipsis: true` in one frame is rejected, even when the asset
-  is unused or referenced only by a conditional/inherited style. Frames at different offsets may legitimately write
-  different values; audit state is not carried from one frame to another. The audited declarations themselves are
-  emitted, not a second invocation of a mapping delegate. This is not a complete animation/native conformance audit.
+- Keyframe write sets are checked **per emitted normalized offset**, across all blocks and all selectors of a
+  multi-selector block (`LF1122` / `LF1123`). `from` and `0%` select the same offset, as do `to` and `100%`; numeric
+  offsets that become equal after the existing four-decimal CSS formatting also share a write set. Two different
+  MOSS properties with overlapping effects (for example `overflow` and `ellipsis: true`) at that offset are rejected,
+  even across blocks, with equal CSS values, or in unused/conditional assets. Distinct offsets are independent.
+- Repetition of the **same canonical MOSS property** at one offset is allowed, whether values agree or differ. Its
+  emitted declarations retain normal CSS keyframe-block cascade; omitted compound fragments are not reset or
+  reconstructed. The emitter retains its historical stable ascending-first-offset order (ties retain input order),
+  including multi-selector blocks. Audit does not split, merge, deduplicate or reorder those emitted blocks. It
+  invokes each approved mapping only once, reusing that output for every selected offset and final serialization.
+  This is not a complete animation/native conformance audit or a change to the historical frame ordering policy.
+- Keyframe names use one injective **CSS identifier** serializer in both declarations and animation references,
+  not CSS string quoting or dot-to-hyphen replacement. Simple published names stay identical (`fade-in` →
+  `lf-kf-fade-in`, `fade_in` → `lf-kf-fade_in`); `fade.in` becomes `lf-kf-fade\2e in`, a single identifier whose
+  decoded CSSOM name is `lf-kf-fade.in`. It cannot collide with the hyphen/underscore names. The existing lexer only
+  allows ASCII identifier letters/digits/underscore plus inner dots/hyphens; Unicode syntax is not added here.
+  Valid Unicode scalar names supplied through the trusted public model can be serialized. Empty names, NUL or
+  unpaired surrogates in public keyframe names and missing/nonfinite/out-of-range offsets fail with `LF1116`.
+- Declared tokens retain their existing name-lookup priority. Otherwise a declared keyframe name is recognized as
+  a keyword even when dotted, including in an animation shorthand stored in a token. Unknown dotted references
+  still report `LF1103`. If a token shadows a keyframe name, rename the token to reference that keyframe directly.
+
+### Public-model and host integration boundaries
+
+Both emission paths check the **reference identity** of each `PropertyDefinition` against `PropertyRegistry` before
+invoking its emission delegate. An unapproved definition, including a cloned record with a replacement delegate,
+produces `LF1123`; that delegate is never called, and no partial CSS/class map is returned. Public-model clients must
+use the actual instances returned by `PropertyRegistry`, not copies. The legacy emitter still treats standard style
+declarations as independent atoms: this guard does not turn it into an ordered composition engine or reject its
+historically valid overlapping style atoms. Keyframe and composer write-set checks remain stricter as described above.
+
+Default immutable arrays for sheet collections and nested blocks/declarations/frames are treated as empty at emission.
+Required frame lists/selectors still fail with `LF1116` when empty; an unknown breakpoint in a public style fails with
+`LF1112`. `IsSuccess` treats default diagnostic arrays as empty for `CssEmission`, `MossComposition` and
+`MossCompilation`. These are targeted boundary checks, **not full validation or sandboxing of arbitrary public
+models**. Other model data and `StyleValue` implementations remain trusted application code; reference checks do not
+make deserialized/malicious models or untrusted MOSS generally safe.
+
+**Integration action still pending:** `lilly/safe-moss-preview` independently changes
+`examples/MossPreview/Program.cs`; this branch deliberately leaves that file untouched. During integration, after
+`AtomicCssEmitter.Emit`, render every `emission.Diagnostics` entry and stop on `!emission.IsSuccess` **before**
+`RenderHtml`, creating files, or replacing any existing output. Add a preview regression for an emission-only failure
+(such as overlapping keyframe effects at one offset) and verify existing output stays untouched. Checking compilation
+alone is insufficient. Coordinate this change with that branch rather than considering the bundled preview fixed here.
+
+A manual CSSOM regression probe is supplied at `tests/LillyFrame.Tests/Fixtures/keyframe-contract.html`, with its
+external `.css` and source `.moss` next to it. An xUnit test compares that CSS byte-for-byte with actual compiler/emitter
+output. Serve this directory on localhost and open the HTML in an explicitly authorized browser; it reports `ok` and
+individual assertions for decoded keyframe names, parsed animation references, and retained multi-selector blocks.
+For example, from the worktree run `python3 -m http.server 8765 --bind 127.0.0.1 --directory tests/LillyFrame.Tests/Fixtures`
+and visit `http://127.0.0.1:8765/keyframe-contract.html`. This fixture is not an automatically executed browser test;
+when headless Chromium cannot start, browser verification remains pending rather than counted as a passing test.
 
 ### CSS string serialization and delivery boundaries
 
@@ -179,8 +226,8 @@ Its contract is deliberately restricted and fail-closed:
   that class is attached: losing atoms and compound fragments cannot leak through the cascade.
 - Output is deterministic. Compositions from the **same compilation** can coexist in either stylesheet order; hosts
   may deduplicate identical results. When a node's style list changes, replace its old composition class rather than
-  accumulating classes. Do not mix composition classes and legacy atoms on the same node. Tokens/keyframes retain
-  legacy naming and assets; cross-compilation namespace isolation is not supplied. Arbitrary external CSS, inline
+  accumulating classes. Do not mix composition classes and legacy atoms on the same node. Tokens and simple keyframe
+  names retain legacy spelling; cross-compilation namespace isolation is not supplied. Arbitrary external CSS, inline
   styles, animations and browser defaults retain normal CSS behavior; this is not CSS encapsulation from them.
 
 `MossComposition.Diagnostics` includes the original compilation diagnostics as well as composition diagnostics.
@@ -255,7 +302,7 @@ mechanical. The catalogue lives in `MossDiagnostics.All` and each code has a uni
 | `LF1120` | Unknown applied style in checked composition |
 | `LF1121` | Conditional input in base-only composition |
 | `LF1122` | Different MOSS properties have overlapping CSS write sets in a composition or emitted keyframe block |
-| `LF1123` | Custom/unreviewed registry mapping or unknown CSS output in composition or emitted keyframe block |
+| `LF1123` | Custom/unreviewed registry mapping or unknown CSS output in styles, composition or keyframes |
 | `LF1124` | Token names collide after normalization to CSS custom property names |
 
 ## Current scope

@@ -8,8 +8,9 @@ namespace LillyFrame.Style.Moss.Semantics;
 /// <summary>
 /// Expands value syntax into atoms: substitutes tokens (lazily, with cycle detection), evaluates same-unit
 /// arithmetic, and applies the colour functions. Name lookup rule: an identifier that names a declared token is a
-/// token reference (so a token may be called <c>ease</c>); any other dotted identifier is an unknown token
-/// (LF1103); any other plain identifier is a keyword, checked later by the property's value grammar.
+/// token reference (so a token may be called <c>ease</c>); otherwise a declared keyframes name is a keyword, even
+/// when dotted. Remaining dotted identifiers are unknown tokens (LF1103); other plain identifiers are keywords,
+/// checked later by the property's value grammar.
 /// </summary>
 internal sealed class ValueExpander
 {
@@ -23,11 +24,14 @@ internal sealed class ValueExpander
 
     private readonly DiagnosticBag _diagnostics;
     private readonly Dictionary<string, TokenEntry> _tokens;
+    private readonly IReadOnlySet<string> _keyframeNames;
 
-    public ValueExpander(DiagnosticBag diagnostics, Dictionary<string, TokenEntry> tokens)
+    public ValueExpander(DiagnosticBag diagnostics, Dictionary<string, TokenEntry> tokens,
+        IReadOnlySet<string> keyframeNames)
     {
         _diagnostics = diagnostics;
         _tokens = tokens;
+        _keyframeNames = keyframeNames;
     }
 
     internal sealed class TokenEntry
@@ -185,6 +189,10 @@ internal sealed class ValueExpander
                 return Relocate(value.Items[0][0], identifier.Span);
             }
 
+            // Declared tokens retain their historical priority. A declared keyframes name can otherwise be a
+            // dotted keyword, including inside an animation shorthand stored in a token.
+            case IdentifierNode identifier when _keyframeNames.Contains(identifier.Name):
+                return new KeywordAtom(identifier.Name, identifier.Span);
             case IdentifierNode identifier when identifier.Name.Contains('.', StringComparison.Ordinal):
             {
                 string? suggestion = Suggestions.Best(identifier.Name, _tokens.Keys);

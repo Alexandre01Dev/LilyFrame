@@ -14,7 +14,7 @@ public sealed record MossComposition(
     ImmutableArray<LfDiagnostic> Diagnostics)
 {
     /// <summary>Whether all requested styles could be composed faithfully.</summary>
-    public bool IsSuccess => Diagnostics.All(diagnostic => !diagnostic.IsError);
+    public bool IsSuccess => Diagnostics.IsDefaultOrEmpty || Diagnostics.All(diagnostic => !diagnostic.IsError);
 }
 
 /// <summary>
@@ -31,6 +31,12 @@ public static class MossStyleComposer
     {
         ArgumentNullException.ThrowIfNull(compilation);
         ArgumentNullException.ThrowIfNull(styleNames);
+        compilation = compilation with
+        {
+            Styles = CssEmissionModel.Normalize(compilation.Styles),
+            Diagnostics = compilation.Diagnostics.IsDefault
+                ? ImmutableArray<LfDiagnostic>.Empty : compilation.Diagnostics,
+        };
         DiagnosticBag diagnostics = new DiagnosticBag(compilation.Styles.Source);
         foreach (LfDiagnostic diagnostic in compilation.Diagnostics)
         {
