@@ -13,6 +13,12 @@ namespace LillyFrame.Web;
 /// </summary>
 public static class StaticHtmlEmitter
 {
+    /// <summary>Maximum number of node levels accepted; the root node has depth one.</summary>
+    public const int MaximumNodeDepth = 128;
+
+    /// <summary>Maximum number of node occurrences accepted in one tree.</summary>
+    public const int MaximumNodeCount = 100_000;
+
     private static readonly ImmutableHashSet<string> COMMON_PROPS = ImmutableHashSet.Create(StringComparer.Ordinal,
         "id", "hidden");
 
@@ -41,7 +47,13 @@ public static class StaticHtmlEmitter
     {
         ArgumentNullException.ThrowIfNull(root);
         EmissionContext context = new EmissionContext();
-        context.EmitNode(root, parent: null, path: "$", insideLink: false);
+        if (!context.ValidateTreeBounds(root))
+        {
+            return new HtmlEmissionResult(null, context.Diagnostics.ToImmutableArray());
+        }
+
+        context.EmitNode(root, parent: null, path: NodePath.Root, insideLink: false,
+            ariaHiddenAncestor: false);
         ImmutableArray<LfDiagnostic> diagnostics = context.Diagnostics.ToImmutableArray();
         return diagnostics.IsEmpty
             ? new HtmlEmissionResult(context.Output.ToString(), diagnostics)
@@ -68,17 +80,137 @@ public static class StaticHtmlEmitter
         bool IsVoid,
         ImmutableHashSet<string> SupportedProps);
 
+    /// <summary>Linked node path; materialize the full string only when a diagnostic is produced.</summary>
+    private sealed class NodePath
+    {
+        private NodePath(NodePath? parent, int index, int depth)
+        {
+            Parent = parent;
+            Index = index;
+            Depth = depth;
+        }
+
+        public static NodePath Root { get; } = new NodePath(null, -1, 0);
+
+        private NodePath? Parent { get; }
+
+        private int Index { get; }
+
+        private int Depth { get; }
+
+        public NodePath Child(int index) => new NodePath(this, index, Depth + 1);
+
+        public string Format()
+        {
+            int[] indices = new int[Depth];
+            NodePath? current = this;
+            for (int position = Depth - 1; position >= 0; position--)
+            {
+                if (current is null)
+                {
+                    return "$";
+                }
+
+                indices[position] = current.Index;
+                current = current.Parent;
+            }
+
+            StringBuilder result = new StringBuilder("$");
+            foreach (int index in indices)
+            {
+                string invariantIndex = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                result.Append('[').Append(invariantIndex).Append(']');
+            }
+
+            return result.ToString();
+        }
+    }
+
     private sealed class EmissionContext
     {
         private static readonly Uri ROOT_RELATIVE_BASE = new Uri("https://lillyframe.invalid/");
 
         private readonly HashSet<string> _ids = new HashSet<string>(StringComparer.Ordinal);
 
+        private sealed record TreeFrame(Node Node, NodePath Path, int Depth, bool IsExit);
+
         public StringBuilder Output { get; } = new StringBuilder();
 
         public List<LfDiagnostic> Diagnostics { get; } = new List<LfDiagnostic>();
 
-        public void EmitNode(Node node, NodeKind? parent, string path, bool insideLink)
+        public bool ValidateTreeBounds(Node root)
+        {
+            Stack<TreeFrame> pending = new Stack<TreeFrame>();
+            HashSet<Node> activeNodes = new HashSet<Node>(ReferenceEqualityComparer.Instance);
+            int pendingNodeCount = 1;
+            int visitedNodeCount = 0;
+            pending.Push(new TreeFrame(root, NodePath.Root, 1, IsExit: false));
+
+            while (pending.TryPop(out TreeFrame? frame))
+            {
+                if (frame.IsExit)
+                {
+                    activeNodes.Remove(frame.Node);
+                    continue;
+                }
+
+                pendingNodeCount--;
+                if (frame.Depth > MaximumNodeDepth)
+                {
+                    Add(StaticHtmlDiagnostics.ResourceLimit, frame.Path,
+                        $"Tree depth exceeds the maximum of {MaximumNodeDepth} levels.",
+                        "Reduce nesting; static emission limits depth before recursive validation or output.");
+                    return false;
+                }
+
+                if (!activeNodes.Add(frame.Node))
+                {
+                    Add(StaticHtmlDiagnostics.InvalidTree, frame.Path,
+                        "The node tree contains a cycle.",
+                        "A LillyFrame document must be an acyclic tree.");
+                    return false;
+                }
+
+                visitedNodeCount++;
+                pending.Push(frame with { IsExit = true });
+                if (frame.Node.Children.IsDefault)
+                {
+                    Add(StaticHtmlDiagnostics.InvalidTree, frame.Path,
+                        "The node has a default, uninitialized child list.",
+                        "Construct children through Node.WithChildren.");
+                    return false;
+                }
+
+                ImmutableArray<Node> children = frame.Node.Children;
+                if ((long)visitedNodeCount + pendingNodeCount + children.Length > MaximumNodeCount)
+                {
+                    Add(StaticHtmlDiagnostics.ResourceLimit, frame.Path,
+                        $"Tree node count would exceed the maximum of {MaximumNodeCount} occurrences.",
+                        "Reduce the number of nodes; static emission bounds traversal and output work.");
+                    return false;
+                }
+
+                for (int index = children.Length - 1; index >= 0; index--)
+                {
+                    Node? child = children[index];
+                    NodePath childPath = frame.Path.Child(index);
+                    if (child is null)
+                    {
+                        Add(StaticHtmlDiagnostics.InvalidTree, childPath, "A child node is null.",
+                            "Remove the null child and supply an actual LillyFrame node.");
+                        return false;
+                    }
+
+                    pending.Push(new TreeFrame(child, childPath, frame.Depth + 1, IsExit: false));
+                    pendingNodeCount++;
+                }
+            }
+
+            return true;
+        }
+
+        public void EmitNode(Node node, NodeKind? parent, NodePath path, bool insideLink,
+            bool ariaHiddenAncestor)
         {
             if (!Enum.IsDefined(node.Kind) || !SUPPORTED_KINDS.TryGetValue(node.Kind,
                     out NodeEmissionDefinition? definition))
@@ -97,7 +229,7 @@ public static class StaticHtmlEmitter
                 return;
             }
 
-            ValidateNode(node, definition, path);
+            ValidateNode(node, definition, path, ariaHiddenAncestor);
 
             string? tag = ResolveTag(node, definition);
             if (tag is not null)
@@ -118,10 +250,11 @@ public static class StaticHtmlEmitter
             }
 
             bool childInsideLink = insideLink || node.Kind == NodeKind.Link;
+            bool childAriaHiddenAncestor = ariaHiddenAncestor || IsAriaHidden(node);
             for (int index = 0; index < children.Length; index++)
             {
                 Node? child = children[index];
-                string childPath = $"{path}[{index}]";
+                NodePath childPath = path.Child(index);
                 if (child is null)
                 {
                     Add(StaticHtmlDiagnostics.InvalidTree, childPath, "A child node is null.",
@@ -130,7 +263,7 @@ public static class StaticHtmlEmitter
                 }
 
                 ValidateModelChildPolicy(node.Kind, child.Kind, childPath);
-                EmitNode(child, node.Kind, childPath, childInsideLink);
+                EmitNode(child, node.Kind, childPath, childInsideLink, childAriaHiddenAncestor);
             }
 
             if (tag is not null && !definition.IsVoid)
@@ -139,7 +272,8 @@ public static class StaticHtmlEmitter
             }
         }
 
-        private void ValidateNode(Node node, NodeEmissionDefinition definition, string path)
+        private void ValidateNode(Node node, NodeEmissionDefinition definition, NodePath path,
+            bool ariaHiddenAncestor)
         {
             if (node.Key is not null)
             {
@@ -205,13 +339,14 @@ public static class StaticHtmlEmitter
                     "Construct children through Node.WithChildren.");
             }
 
-            if (node.Kind == NodeKind.Link && !HasAccessibleText(node)
+            bool ariaHidden = ariaHiddenAncestor || IsAriaHidden(node);
+            if (!ariaHidden && node.Kind == NodeKind.Link && !HasAccessibleText(node)
                 && node.GetProp("label") is not StringProp { Value: { Length: > 0 } })
             {
                 Add(StaticHtmlDiagnostics.Accessibility, path, "A link needs nonempty text or an accessible label.",
                     "Add visible text with the `text` property or Text child, or provide a nonempty `label`.");
             }
-            else if (node.Kind == NodeKind.Heading && !HasAccessibleText(node))
+            else if (!ariaHidden && node.Kind == NodeKind.Heading && !HasAccessibleText(node))
             {
                 Add(StaticHtmlDiagnostics.Accessibility, path, "A heading needs nonempty text content.",
                     "Add visible text with the `text` property or a Text child.");
@@ -223,7 +358,7 @@ public static class StaticHtmlEmitter
             }
         }
 
-        private void ValidatePropertyValue(string name, PropValue value, string path)
+        private void ValidatePropertyValue(string name, PropValue value, NodePath path)
         {
             if (name == "id" && value is StringProp id)
             {
@@ -251,7 +386,7 @@ public static class StaticHtmlEmitter
             }
         }
 
-        private void ValidateImageAlternative(Node node, string path)
+        private void ValidateImageAlternative(Node node, NodePath path)
         {
             bool decorative = node.GetProp("decorative") is BoolProp { Value: true };
             StringProp? alt = node.GetProp("alt") as StringProp;
@@ -272,7 +407,7 @@ public static class StaticHtmlEmitter
             }
         }
 
-        private void ValidateParent(NodeKind kind, NodeKind? parent, string path, bool insideLink)
+        private void ValidateParent(NodeKind kind, NodeKind? parent, NodePath path, bool insideLink)
         {
             if (kind == NodeKind.ListItem && parent != NodeKind.List)
             {
@@ -296,7 +431,7 @@ public static class StaticHtmlEmitter
             }
         }
 
-        private void ValidateModelChildPolicy(NodeKind parent, NodeKind child, string path)
+        private void ValidateModelChildPolicy(NodeKind parent, NodeKind child, NodePath path)
         {
             ChildPolicy policy = NodeKinds.Get(parent).Children;
             bool allowed = policy switch
@@ -438,8 +573,14 @@ public static class StaticHtmlEmitter
             };
         }
 
+        // Called only after the iterative bounds preflight has capped recursive tree depth.
         private static bool HasAccessibleText(Node node)
         {
+            if (IsAriaHidden(node))
+            {
+                return false;
+            }
+
             if (node.GetProp("text") is StringProp { Value: { } text } && !string.IsNullOrWhiteSpace(text))
             {
                 return true;
@@ -448,6 +589,8 @@ public static class StaticHtmlEmitter
             return !node.Children.IsDefault
                 && node.Children.Any(child => child is not null && HasAccessibleText(child));
         }
+
+        private static bool IsAriaHidden(Node node) => node.GetProp("hidden") is BoolProp { Value: true };
 
         private static bool IsSafeId(string? value)
         {
@@ -511,9 +654,9 @@ public static class StaticHtmlEmitter
             return true;
         }
 
-        private void Add(string code, string path, string message, string why)
+        private void Add(string code, NodePath path, string message, string why)
         {
-            Diagnostics.Add(StaticHtmlDiagnostics.Create(code, path, message, why));
+            Diagnostics.Add(StaticHtmlDiagnostics.Create(code, path.Format(), message, why));
         }
     }
 }

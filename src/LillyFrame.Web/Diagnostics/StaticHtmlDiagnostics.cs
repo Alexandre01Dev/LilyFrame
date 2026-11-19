@@ -30,6 +30,9 @@ public static class StaticHtmlDiagnostics
     /// <summary>A supported node does not meet the static emitter's accessibility requirements.</summary>
     public const string Accessibility = "LF3007";
 
+    /// <summary>The tree exceeds a documented static emission depth or node-count limit.</summary>
+    public const string ResourceLimit = "LF3008";
+
     private static readonly ImmutableArray<HtmlDiagnosticDefinition> DEFINITIONS = ImmutableArray.Create(
         new HtmlDiagnosticDefinition(UnsupportedKind, "Unsupported node kind",
             "Replace this node with a kind listed in docs/web-emitter.md."),
@@ -46,7 +49,9 @@ public static class StaticHtmlDiagnostics
             "Use a unique id beginning with an ASCII letter and containing only ASCII letters, digits, " +
             "hyphens, or underscores."),
         new HtmlDiagnosticDefinition(Accessibility, "Accessibility requirement not met",
-            "Provide meaningful link text or image alternative text, or explicitly mark an image decorative."));
+            "Provide meaningful link text or image alternative text, or explicitly mark an image decorative."),
+        new HtmlDiagnosticDefinition(ResourceLimit, "Static HTML resource limit exceeded",
+            "Keep the tree within the maximum depth and node count documented in docs/web-emitter.md."));
 
     private static readonly ImmutableDictionary<string, HtmlDiagnosticDefinition> BY_CODE = DEFINITIONS
         .ToImmutableDictionary(definition => definition.Code, StringComparer.Ordinal);

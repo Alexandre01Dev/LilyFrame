@@ -181,6 +181,74 @@ public sealed class StaticHtmlEmitterTests
     }
 
     [Fact]
+    public void AriaHiddenDescendantsDoNotProvideLinkOrHeadingText()
+    {
+        Node hiddenTree = new Node(NodeKind.Text).WithProp("text", PropValue.From("hidden parent"))
+            .WithProp("hidden", PropValue.From(true))
+            .WithChildren(Text("nested hidden text"));
+        Node root = new Node(NodeKind.Box).WithChildren(
+            new Node(NodeKind.Link).WithProp("href", PropValue.From("/hidden-link")).WithChildren(hiddenTree),
+            new Node(NodeKind.Heading).WithProp("level", PropValue.From(2.0)).WithChildren(hiddenTree));
+
+        HtmlEmissionResult result = StaticHtmlEmitter.Emit(root);
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.Html);
+        Assert.Equal(2, result.Diagnostics.Count(diagnostic =>
+            diagnostic.Code == StaticHtmlDiagnostics.Accessibility));
+    }
+
+    [Fact]
+    public void VisibleNeighboringTextStillNamesLinkAndHeadingAndHiddenTextIsMarkedAriaHidden()
+    {
+        Node hiddenTree = new Node(NodeKind.Text).WithProp("text", PropValue.From("hidden parent"))
+            .WithProp("hidden", PropValue.From(true))
+            .WithChildren(Text("nested hidden text"));
+        Node root = new Node(NodeKind.Box).WithChildren(
+            new Node(NodeKind.Link).WithProp("href", PropValue.From("/visible-link"))
+                .WithChildren(hiddenTree, Text("visible link text")),
+            new Node(NodeKind.Heading).WithProp("level", PropValue.From(2.0))
+                .WithChildren(hiddenTree, Text("visible heading text")));
+
+        HtmlEmissionResult result = StaticHtmlEmitter.Emit(root);
+
+        Assert.True(result.IsSuccess, string.Join("\n", result.Diagnostics));
+        Assert.Contains("aria-hidden=\"true\"", result.Html!, StringComparison.Ordinal);
+        Assert.Contains("<span aria-hidden=\"true\">hidden parent<span>nested hidden text</span></span>",
+            result.Html, StringComparison.Ordinal);
+        Assert.True(result.Html!.IndexOf("visible link text", StringComparison.Ordinal)
+            < result.Html.IndexOf("visible heading text", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void NodesInsideAnAriaHiddenAncestorDoNotRequireAccessibleNames()
+    {
+        Node root = new Node(NodeKind.Box).WithProp("hidden", PropValue.From(true)).WithChildren(
+            new Node(NodeKind.Link).WithProp("href", PropValue.From("/hidden-ancestor")),
+            new Node(NodeKind.Heading).WithProp("level", PropValue.From(2.0)));
+
+        HtmlEmissionResult result = StaticHtmlEmitter.Emit(root);
+
+        Assert.True(result.IsSuccess, string.Join("\n", result.Diagnostics));
+        Assert.Contains("aria-hidden=\"true\"", result.Html!, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ExplicitLinkLabelNamesLinkDespiteItsOnlyDescendantBeingAriaHidden()
+    {
+        Node hiddenText = Text("screen-reader-hidden").WithProp("hidden", PropValue.From(true));
+        Node link = new Node(NodeKind.Link).WithProp("href", PropValue.From("/labelled"))
+            .WithProp("label", PropValue.From("Explicit link name"))
+            .WithChildren(hiddenText);
+
+        HtmlEmissionResult result = StaticHtmlEmitter.Emit(link);
+
+        Assert.True(result.IsSuccess, string.Join("\n", result.Diagnostics));
+        Assert.Contains("aria-label=\"Explicit link name\"", result.Html!, StringComparison.Ordinal);
+        Assert.Contains("aria-hidden=\"true\"", result.Html!, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void EmptyAndConflictingImageAlternativesFailAccessibilityValidation()
     {
         HtmlEmissionResult missingAlt = StaticHtmlEmitter.Emit(Image("/image.png", ""));
@@ -294,6 +362,47 @@ public sealed class StaticHtmlEmitterTests
     }
 
     [Fact]
+    public void DeepTreesAreRejectedByIterativePreflightBeforeGeneration()
+    {
+        Node deepTree = BuildNestedBoxTree(StaticHtmlEmitter.MaximumNodeDepth * 100);
+
+        HtmlEmissionResult result = StaticHtmlEmitter.Emit(deepTree);
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.Html);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == StaticHtmlDiagnostics.ResourceLimit);
+    }
+
+    [Fact]
+    public void TreeJustBelowDepthLimitEmitsChildrenInTheirOriginalOrder()
+    {
+        Node tree = BuildNestedBoxTree(StaticHtmlEmitter.MaximumNodeDepth - 2,
+            Text("first"), Text("second"));
+
+        HtmlEmissionResult result = StaticHtmlEmitter.Emit(tree);
+
+        Assert.True(result.IsSuccess, string.Join("\n", result.Diagnostics));
+        Assert.Equal(StaticHtmlEmitter.MaximumNodeDepth - 2,
+            CountOccurrences(result.Html!, "<div>"));
+        Assert.True(result.Html!.IndexOf("<span>first</span>", StringComparison.Ordinal)
+            < result.Html.IndexOf("<span>second</span>", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void NodeCountLimitRejectsWideTreesWithoutReturningHtml()
+    {
+        Node repeatedChild = new Node(NodeKind.Box);
+        Node root = new Node(NodeKind.Box).WithChildren(
+            Enumerable.Repeat(repeatedChild, StaticHtmlEmitter.MaximumNodeCount).ToArray());
+
+        HtmlEmissionResult result = StaticHtmlEmitter.Emit(root);
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.Html);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == StaticHtmlDiagnostics.ResourceLimit);
+    }
+
+    [Fact]
     public void RepeatedEmissionIsDeterministicAndDoesNotMutateTheInputTree()
     {
         Node root = new Node(NodeKind.Box).WithProp("id", PropValue.From("main")).WithChildren(
@@ -328,6 +437,7 @@ public sealed class StaticHtmlEmitterTests
             StaticHtmlEmitter.Emit(Link("javascript:alert(1)", "Bad")),
             StaticHtmlEmitter.Emit(new Node(NodeKind.Box).WithProp("id", PropValue.From("bad id"))),
             StaticHtmlEmitter.Emit(Image("/image.png", "")),
+            StaticHtmlEmitter.Emit(BuildNestedBoxTree(StaticHtmlEmitter.MaximumNodeDepth + 1)),
         };
         string[] observed = results.SelectMany(result => result.Diagnostics).Select(diagnostic => diagnostic.Code)
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
@@ -335,6 +445,30 @@ public sealed class StaticHtmlEmitterTests
             .Order(StringComparer.Ordinal).ToArray();
 
         Assert.Equal(catalogue, observed);
+    }
+
+    private static Node BuildNestedBoxTree(int boxDepth, params Node[] leafChildren)
+    {
+        Node tree = new Node(NodeKind.Box).WithChildren(leafChildren);
+        for (int depth = 1; depth < boxDepth; depth++)
+        {
+            tree = new Node(NodeKind.Box).WithChildren(tree);
+        }
+
+        return tree;
+    }
+
+    private static int CountOccurrences(string text, string value)
+    {
+        int count = 0;
+        int index = 0;
+        while ((index = text.IndexOf(value, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += value.Length;
+        }
+
+        return count;
     }
 
     private static Node Text(string value) => new Node(NodeKind.Text).WithProp("text", PropValue.From(value));

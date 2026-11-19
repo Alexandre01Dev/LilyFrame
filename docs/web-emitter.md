@@ -70,15 +70,33 @@ Every supported kind also accepts `id` and `hidden`. `id` is emitted only for un
 kinds reject it because this slice does not claim that every corresponding HTML role can be author-named. The model's
 `role` and `describedBy` props are not handled in this slice and therefore fail explicitly, as do unknown props.
 
-`Link` needs a visible non-whitespace `text` value, a Text child with content, or a nonempty `label`. An `Image` with
-`decorative: true` emits `alt=""`; supplying nonempty alt text at the same time is an error. Empty/missing alt text
-without `decorative: true` is an accessibility error. External links emit `target="_blank"` with
+`Link` needs a visible non-whitespace `text` value, a Text child with content, or a nonempty `label`. `Heading` also
+needs non-whitespace text. Text under any `hidden: true` node is excluded from both checks because that subtree is
+emitted with `aria-hidden="true"`; nested hidden subtrees are excluded as a whole. A non-hidden visible text sibling
+still counts, and a Link's explicit nonempty `label` satisfies its name check. An `Image` with `decorative: true`
+emits `alt=""`; supplying nonempty alt text at the same time is an error. Empty/missing alt text without
+`decorative: true` is an accessibility error. External links emit `target="_blank"` with
 `rel="noopener noreferrer"`.
+
+This is a conservative static text check, **not** the complete Accessible Name and Description Computation algorithm.
+It does not resolve `aria-labelledby`/`describedBy`, compute names from browser/platform mappings, inspect CSS
+visibility, consider generated content, or evaluate other ARIA relationships. The supported subset avoids most of
+those cases. Future mappings must add explicit rules and tests rather than treating this check as a browser
+accessibility oracle.
 
 The emitter checks both the model child policy and relevant HTML content constraints. In particular, list items must
 be direct children of lists, lists may contain only list items, inline kinds do not accept flow-content children, links
 cannot be nested even through an intermediate inline node, and `img`/`hr` cannot have children. Child order is
 preserved.
+
+## Tree resource limits
+
+Before accessibility checks or HTML generation, an iterative bounds preflight checks for cycles, null/default child
+lists, depth beyond **128 node levels** (root depth is one), and more than **100,000 node occurrences**. Depth/count
+overflows produce `LF3008`; invalid tree structure produces `LF3004`; either returns no HTML. The limits are exposed as
+`StaticHtmlEmitter.MaximumNodeDepth` and `MaximumNodeCount`. The preflight prevents unbounded recursive walks and caps
+traversal/output work; accepted trees can still use bounded recursive emission and the limited text-name heuristic
+described above. Repeated references count once per occurrence.
 
 ## URI policy
 
@@ -104,4 +122,4 @@ Any nonempty event-handler map is rejected. No inline script, event attribute, r
 Text and attribute values are encoded with the standard .NET `HtmlEncoder`; tag and attribute names are emitter-owned
 constants. Styles, `role`, `describedBy`, unsupported kinds/props, invalid values, accessibility failures, invalid tree
 shapes, unsafe URLs, and unsafe/duplicate IDs produce stable diagnostics in `StaticHtmlDiagnostics.All` (`LF3001`–
-`LF3007`) and no HTML.
+`LF3008`) and no HTML.
