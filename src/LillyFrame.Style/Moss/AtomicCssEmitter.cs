@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
+using LillyFrame.Model.Diagnostics;
 using LillyFrame.Style.Moss.Semantics;
 using LillyFrame.Style.Properties;
 
@@ -9,6 +10,12 @@ namespace LillyFrame.Style.Moss;
 /// <summary>CSS plus the atomic classes to attach for each named .moss style.</summary>
 public sealed record CssEmission(string Css, ImmutableSortedDictionary<string, ImmutableArray<string>> ClassesByStyle)
 {
+    /// <summary>Emission checks only; callers must also check the source compilation's diagnostics.</summary>
+    public ImmutableArray<LfDiagnostic> Diagnostics { get; init; } = ImmutableArray<LfDiagnostic>.Empty;
+
+    /// <summary>Whether emission checks passed. Failures contain no CSS or style mappings.</summary>
+    public bool IsSuccess => Diagnostics.All(diagnostic => !diagnostic.IsError);
+
     /// <summary>
     /// Gets legacy CSS tokens for one style; unknown names return an empty array. Concatenating results does not
     /// implement ordered style composition: HTML class order cannot control the CSS cascade. Use MossStyleComposer
@@ -23,13 +30,25 @@ public sealed record CssEmission(string Css, ImmutableSortedDictionary<string, I
 /// <summary>Emits stable, content-addressed CSS atoms from a resolved style sheet.</summary>
 public static class AtomicCssEmitter
 {
-    /// <summary>Emits deterministic CSS. Identical declarations under the same condition share a class.</summary>
+    /// <summary>
+    /// Emits deterministic CSS. Identical declarations under the same condition share a class. Token CSS-name
+    /// collisions and unaudited/overlapping keyframe mappings return diagnostics and empty output. This does not
+    /// replace compilation checks or provide ordered composition of legacy style classes.
+    /// </summary>
     public static CssEmission Emit(ResolvedStyleSheet sheet)
     {
         ArgumentNullException.ThrowIfNull(sheet);
         Dictionary<string, AtomicRule> rules = new(StringComparer.Ordinal);
         Dictionary<string, List<string>> styleClasses = new(StringComparer.Ordinal);
         CssEmitContext context = new CssEmitContext(name => "lf-kf-" + name);
+        DiagnosticBag diagnostics = new DiagnosticBag(sheet.Source);
+        TokenCssNames.Validate(sheet.Tokens.Select(token => (token.Name, token.Span)), diagnostics);
+        string keyframesCss = EmitKeyframes(sheet, context, diagnostics);
+        if (diagnostics.HasErrors)
+        {
+            return new CssEmission("", ImmutableSortedDictionary.Create<string, ImmutableArray<string>>(
+                StringComparer.Ordinal)) { Diagnostics = diagnostics.Items.ToImmutableArray() };
+        }
 
         foreach (ResolvedStyle style in sheet.Styles.OrderBy(item => item.Name, StringComparer.Ordinal))
         {
@@ -105,26 +124,7 @@ public static class AtomicCssEmitter
             }
         }
 
-        foreach (ResolvedKeyframes keyframes in sheet.Keyframes.OrderBy(item => item.Name, StringComparer.Ordinal))
-        {
-            cssText.Append("@keyframes ").Append(context.KeyframesName(keyframes.Name)).Append('{');
-            foreach (ResolvedKeyframe frame in keyframes.Frames.OrderBy(item => item.Offsets.IsEmpty
-                         ? double.PositiveInfinity : item.Offsets[0]))
-            {
-                cssText.Append(frame.SelectorCss).Append('{');
-                foreach (ResolvedDeclaration declaration in frame.Declarations.OrderBy(item => item.Property.Order))
-                {
-                    foreach (CssDeclaration output in declaration.Property.EmitCss(declaration.Value, context))
-                    {
-                        cssText.Append(output.Property).Append(':').Append(output.Value).Append(';');
-                    }
-                }
-
-                cssText.Append('}');
-            }
-
-            cssText.Append('}');
-        }
+        cssText.Append(keyframesCss);
 
         ImmutableSortedDictionary<string, ImmutableArray<string>> immutableClasses = styleClasses
             .ToImmutableSortedDictionary(
@@ -132,6 +132,33 @@ public static class AtomicCssEmitter
                 pair => pair.Value.ToImmutableArray(),
                 StringComparer.Ordinal);
         return new CssEmission(cssText.ToString(), immutableClasses);
+    }
+
+    private static string EmitKeyframes(ResolvedStyleSheet sheet, CssEmitContext context, DiagnosticBag diagnostics)
+    {
+        StringBuilder text = new StringBuilder();
+        foreach (ResolvedKeyframes keyframes in sheet.Keyframes.OrderBy(item => item.Name, StringComparer.Ordinal))
+        {
+            text.Append("@keyframes ").Append(context.KeyframesName(keyframes.Name)).Append('{');
+            foreach (ResolvedKeyframe frame in keyframes.Frames.OrderBy(item => item.Offsets.IsEmpty
+                         ? double.PositiveInfinity : item.Offsets[0]))
+            {
+                text.Append(frame.SelectorCss).Append('{');
+                // Check each frame independently: different offsets may legitimately write different values.
+                ImmutableArray<CssDeclaration> declarations = CssWriteSetValidator.Emit(frame.Declarations,
+                    context, diagnostics, $"@keyframes {keyframes.Name} / {frame.SelectorCss}");
+                foreach (CssDeclaration declaration in declarations)
+                {
+                    text.Append(declaration.Property).Append(':').Append(declaration.Value).Append(';');
+                }
+
+                text.Append('}');
+            }
+
+            text.Append('}');
+        }
+
+        return text.ToString();
     }
 
     private static int ConditionOrder(StyleCondition condition, ResolvedStyleSheet sheet)

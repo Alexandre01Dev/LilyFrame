@@ -28,7 +28,7 @@ public sealed record ColorAtom(Color Color, TextSpan Span) : Atom(Span)
 
 public sealed record StringAtom(string Value, TextSpan Span) : Atom(Span)
 {
-    public override string Text => "\"" + Value.Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
+    public override string Text => CssString.Serialize(Value);
 }
 
 public sealed record KeywordAtom(string Keyword, TextSpan Span) : Atom(Span)

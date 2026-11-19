@@ -17,6 +17,7 @@ public static class MossResolver
         ArgumentNullException.ThrowIfNull(diagnostics);
 
         Dictionary<string, ValueExpander.TokenEntry> tokenEntries = CollectTokens(file, diagnostics);
+        TokenCssNames.Validate(tokenEntries.Select(pair => (pair.Key, pair.Value.Declaration.NameSpan)), diagnostics);
         ValueExpander expander = new ValueExpander(diagnostics, tokenEntries);
         ImmutableArray<ResolvedToken>.Builder tokens = ImmutableArray.CreateBuilder<ResolvedToken>();
         foreach ((string name, ValueExpander.TokenEntry entry) in tokenEntries.OrderBy(pair => pair.Key,

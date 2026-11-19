@@ -72,48 +72,21 @@ public static class MossStyleComposer
             return Failure(diagnostics);
         }
 
-        StringBuilder body = new StringBuilder();
-        Dictionary<string, ResolvedDeclaration> writes = new(StringComparer.Ordinal);
-        foreach (ResolvedDeclaration declaration in winners.Values.OrderBy(item => item.Property.Order))
+        ImmutableArray<CssDeclaration> declarations = CssWriteSetValidator.Emit(winners.Values,
+            CssEmitContext.Default, diagnostics, "composition");
+        // Assets are emitted even when no selected style refers to them. Validate all of them before returning,
+        // including for an empty composition, and never trust only the selected style's declaration write sets.
+        ResolvedStyleSheet assetsOnly = compilation.Styles with { Styles = ImmutableArray<ResolvedStyle>.Empty };
+        CssEmission assets = AtomicCssEmitter.Emit(assetsOnly);
+        foreach (LfDiagnostic diagnostic in assets.Diagnostics)
         {
-            // A hand-built or future registry mapping is not silently assumed composition-safe.
-            if (!ReferenceEquals(declaration.Property, PropertyRegistry.Find(declaration.Property.Name)))
-            {
-                ReportUnreviewed(declaration, declaration.Property.Name, diagnostics);
-                continue;
-            }
+            diagnostics.Add(diagnostic);
+        }
 
-            HashSet<string> reported = new(StringComparer.Ordinal);
-            foreach (CssDeclaration css in declaration.Property.EmitCss(declaration.Value, CssEmitContext.Default))
-            {
-                if (!CssCompositionFootprints.All.TryGetValue(css.Property, out ImmutableArray<string> effects))
-                {
-                    ReportUnreviewed(declaration, css.Property, diagnostics);
-                    continue;
-                }
-
-                foreach (string effect in effects)
-                {
-                    if (writes.TryGetValue(effect, out ResolvedDeclaration? previous) && previous != declaration)
-                    {
-                        if (reported.Add(previous.Property.Name))
-                        {
-                            diagnostics.Report(MossDiagnostics.OverlappingComposition, declaration.Span,
-                                $"`{previous.Property.MossName}` (from `{previous.DeclaredIn}`) and " +
-                                $"`{declaration.Property.MossName}` (from `{declaration.DeclaredIn}`) " +
-                                $"both write CSS `{effect}`",
-                                "remove one of the overlapping MOSS properties; Compose does not invent an " +
-                                "ordering between different properties, even if their CSS values agree");
-                        }
-                    }
-                    else
-                    {
-                        writes[effect] = declaration;
-                    }
-                }
-
-                body.Append(css.Property).Append(':').Append(css.Value).Append(';');
-            }
+        StringBuilder body = new StringBuilder();
+        foreach (CssDeclaration css in declarations)
+        {
+            body.Append(css.Property).Append(':').Append(css.Value).Append(';');
         }
 
         if (diagnostics.HasErrors)
@@ -130,16 +103,10 @@ public static class MossStyleComposer
         // independently emitted compositions can be placed in either stylesheet order without competing selectors.
         string className = "lf-c-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body.ToString())))
             .ToLowerInvariant();
-        ResolvedStyleSheet assetsOnly = compilation.Styles with { Styles = ImmutableArray<ResolvedStyle>.Empty };
-        string cssText = AtomicCssEmitter.Emit(assetsOnly).Css + "." + className + "{" + body + "}";
+        string cssText = assets.Css + "." + className + "{" + body + "}";
         return new MossComposition(cssText, ImmutableArray.Create(className), diagnostics.Items.ToImmutableArray());
     }
 
     private static MossComposition Failure(DiagnosticBag diagnostics) =>
         new MossComposition("", ImmutableArray<string>.Empty, diagnostics.Items.ToImmutableArray());
-
-    private static void ReportUnreviewed(ResolvedDeclaration declaration, string cssName, DiagnosticBag diagnostics) =>
-        diagnostics.Report(MossDiagnostics.UnreviewedCompositionMapping, declaration.Span,
-            $"CSS mapping `{cssName}` has no reviewed composition write set",
-            "add and test its shorthand/longhand effects in the property registry before composing it");
 }

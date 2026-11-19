@@ -94,7 +94,38 @@ content-addressed property atom under one condition; identical atoms under the s
 `--lf-*` custom properties, states become pseudo-class selectors, breakpoints become media queries, and keyframes are
 emitted in stable order. Call `CssEmission.ClassesFor(styleName)` to get the legacy class tokens for **one** named
 style. Unknown names still return an empty array for compatibility. The existing preview uses one named style per
-node; neither that API nor its historical CSS output is changed by the checked composition API below.
+node. Successful simple emission keeps its historical class names, CSS ordering and two-argument `CssEmission`
+constructor/deconstruction. Serialization defects and invalid assets are not compatibility guarantees:
+
+- Check **both** `MossCompilation.IsSuccess` and `CssEmission.IsSuccess`. The latter reports emission checks through
+  `CssEmission.Diagnostics`; it does not reconstruct all parse/resolution errors from a recovered sheet. Emission
+  errors leave both CSS and the style-to-class map empty. Do not ignore them or render a recovered partial result.
+- Token CSS names keep the legacy dot-to-hyphen mapping (`color.accent` → `--lf-color-accent`). Resolution now reports
+  **`LF1124`** if two declared names collide after normalization (for example `color.accent` and `color-accent`), even
+  across token blocks or when tokens are unused. Rename one token and its references. Distinct noncolliding names,
+  including case-distinct CSS custom properties, remain valid. The emitter repeats this check on resolved token
+  arrays, so passing a recovered or hand-built sheet cannot emit two colliding custom properties.
+- Every emitted keyframe block is checked using the same registry-identity and CSS-write-set audit as composition
+  (`LF1122` / `LF1123`). For example, `overflow` plus `ellipsis: true` in one frame is rejected, even when the asset
+  is unused or referenced only by a conditional/inherited style. Frames at different offsets may legitimately write
+  different values; audit state is not carried from one frame to another. The audited declarations themselves are
+  emitted, not a second invocation of a mapping delegate. This is not a complete animation/native conformance audit.
+
+### CSS string serialization and delivery boundaries
+
+Decoded font-family strings and token string atoms share one **CSS Syntax string serializer**, used by both emitters
+and by keyframe emission. It quotes the value, escapes backslash and double quote, and uses terminated hexadecimal
+escapes for controls (including CR, LF and FF). Every hexadecimal escape has a whitespace terminator, so a following
+hexadecimal digit or a real space cannot change the decoded value. Unicode scalars, emoji, combining marks and trailing
+backslashes round-trip. As required by CSS Syntax, NUL and lone UTF-16 surrogates become U+FFFD: CSS cannot represent
+those original code units. Empty and numeric font names are quoted rather than emitted as invalid bare identifiers.
+Simple names such as `Inter` and generic families such as `sans-serif` retain their existing output.
+
+This is **CSS escaping, not HTML or JSON escaping**, and is not a claim that arbitrary untrusted MOSS is safe.
+Deliver emitted CSS as an external stylesheet; never insert it into an HTML `<style>` element or a style attribute
+without a separate, context-correct embedding strategy. In particular a literal `</style>` inside a valid CSS string
+still terminates an HTML raw-text element. The MOSS formatter serializes MOSS source, not CSS strings, and deliberately
+uses the MOSS escape grammar instead. Standard CSS pass-through below remains unchanged and is not a sanitizer.
 
 ### Checked ordered composition (base-only)
 
@@ -133,7 +164,10 @@ Its contract is deliberately restricted and fail-closed:
   one style, through `extends`, or when values happen to agree. No between-property precedence is invented. Border
   and corner radius are independent, as are outline and its separately emitted offset within the same property group.
   Unreviewed/custom registry mappings or unknown CSS output names produce `LF1123` instead of assuming independence.
-  This is a closed typed-registry audit, not a general CSS shorthand parser or a CSS-native conformance claim.
+  The audit also covers **all emitted keyframe blocks**, not just declarations of selected styles. Invalid assets
+  fail even for empty style lists; emitted tokens are checked for CSS-name collisions too (`LF1124`). These asset
+  diagnostics propagate from the historical emitter. This is a closed typed-registry audit, not a general CSS
+  shorthand parser or a CSS-native conformance claim.
 - **Any nonempty conditional block is unsupported (`LF1121`)**, including inherited blocks, a single requested style,
   unrelated conditional properties, and mutually exclusive breakpoints. This API does not silently drop them or
   evaluate a guessed runtime context. A future conditional contract must settle cross-style base/state/breakpoint
@@ -220,8 +254,9 @@ mechanical. The catalogue lives in `MossDiagnostics.All` and each code has a uni
 | `LF1101`–`LF1119` | Unknown property, wrong value type, unknown/cyclic token, unit/arithmetic errors, unknown/duplicate style or token, invalid extends/breakpoints/keyframes, duplicate property, unknown function/breakpoint, non-animatable property |
 | `LF1120` | Unknown applied style in checked composition |
 | `LF1121` | Conditional input in base-only composition |
-| `LF1122` | Different MOSS properties have overlapping CSS write sets |
-| `LF1123` | Custom/unreviewed registry mapping or unknown CSS output in composition |
+| `LF1122` | Different MOSS properties have overlapping CSS write sets in a composition or emitted keyframe block |
+| `LF1123` | Custom/unreviewed registry mapping or unknown CSS output in composition or emitted keyframe block |
+| `LF1124` | Token names collide after normalization to CSS custom property names |
 
 ## Current scope
 

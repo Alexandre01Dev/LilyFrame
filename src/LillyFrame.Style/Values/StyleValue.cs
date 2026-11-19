@@ -163,7 +163,7 @@ public sealed record TransitionListValue(ImmutableArray<TransitionItem> Items) :
         Items.IsDefaultOrEmpty ? "none" : string.Join(", ", Items.Select(item => item.ToCss()));
 }
 
-/// <summary>A font-family list (names as written; quoted in CSS when they contain spaces).</summary>
+/// <summary>A font-family list; names that are not simple identifiers use the shared CSS string serializer.</summary>
 public sealed record FontFamilyValue(ImmutableArray<string> Families) : StyleValue
 {
     private static readonly HashSet<string> GENERIC = new HashSet<string>(StringComparer.Ordinal)
@@ -173,9 +173,12 @@ public sealed record FontFamilyValue(ImmutableArray<string> Families) : StyleVal
     };
 
     public override string ToCss() => string.Join(", ", Families.Select(family =>
-        GENERIC.Contains(family) || family.All(c => char.IsLetterOrDigit(c) || c == '-')
-            ? family
-            : "\"" + family.Replace("\"", "\\\"", StringComparison.Ordinal) + "\""));
+        GENERIC.Contains(family) || IsSimpleIdentifier(family) ? family : CssString.Serialize(family)));
+
+    private static bool IsSimpleIdentifier(string family) =>
+        family.Length > 0 && (char.IsLetter(family[0]) || family[0] == '-' && family.Length > 1
+            && (char.IsLetter(family[1]) || family[1] == '-'))
+        && family.All(c => char.IsLetterOrDigit(c) || c == '-');
 }
 
 /// <summary>One function of a transform or filter list, with CSS-ready arguments.</summary>

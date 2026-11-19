@@ -110,7 +110,7 @@ public sealed record ResolvedToken(string Name, AtomList Value, TextSpan Span)
     public string Text => Value.Text;
 
     /// <summary>CSS custom property name: <c>color.accent</c> → <c>--lf-color-accent</c>.</summary>
-    public string CustomPropertyName => "--lf-" + Name.Replace('.', '-');
+    public string CustomPropertyName => TokenCssNames.For(Name);
 }
 
 /// <summary>One frame of a keyframes animation; offsets are 0..100 (percent).</summary>

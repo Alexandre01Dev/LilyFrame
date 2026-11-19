@@ -145,14 +145,19 @@ public static class MossDiagnostics
         "must be specified before conditional styles can be composed faithfully.");
 
     public static readonly MossDiagnosticDescriptor OverlappingComposition = Error("LF1122",
-        "overlapping CSS effects in composition",
+        "overlapping CSS effects in composition or keyframes",
         "Different MOSS properties can write the same CSS longhand, including through shorthands or compound " +
         "mappings. Registry order is not a style application order.");
 
     public static readonly MossDiagnosticDescriptor UnreviewedCompositionMapping = Error("LF1123",
-        "unreviewed composition mapping",
-        "Only registry mappings with audited CSS write sets can be composed; unknown mappings might hide " +
-        "shorthand/longhand conflicts.");
+        "unreviewed composition or keyframe mapping",
+        "Only registry mappings with audited CSS write sets can be composed or emitted in keyframes; " +
+        "unknown mappings might hide shorthand/longhand conflicts.");
+
+    public static readonly MossDiagnosticDescriptor TokenCssNameCollision = Error("LF1124",
+        "token names collide after CSS normalization",
+        "Typed token names are distinct, but CSS delivery replaces dots with hyphens. Two tokens must not emit " +
+        "the same custom property, because stylesheet order would silently discard one value.");
 
     public static ImmutableArray<MossDiagnosticDescriptor> All { get; } = ImmutableArray.Create(
         UnexpectedCharacter, UnterminatedString, UnterminatedComment, InvalidHexColor, UnknownUnit, InvalidNumber,
@@ -161,7 +166,7 @@ public static class MossDiagnostics
         UnitMismatch, UnitlessLength, DuplicateStyle, UnknownExtends, ExtendsCycle, DuplicateToken, TokenCycle,
         UnknownFunction, UnknownBreakpoint, InvalidBreakpoints, DuplicateProperty, UnknownKeyframes,
         InvalidKeyframes, InvalidArithmetic, Tier2Property, NotAnimatable, UnknownAppliedStyle,
-        ConditionalComposition, OverlappingComposition, UnreviewedCompositionMapping);
+        ConditionalComposition, OverlappingComposition, UnreviewedCompositionMapping, TokenCssNameCollision);
 
     private static MossDiagnosticDescriptor Error(string code, string title, string why) =>
         new MossDiagnosticDescriptor(code, LfSeverity.Error, title, why);
