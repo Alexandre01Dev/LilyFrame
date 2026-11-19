@@ -7,9 +7,9 @@ to place these entries among other styles.
 
 | Kind | What the reference carries |
 | --- | --- |
-| `Local` | Logical project-relative source path, original or explicitly intended browser URL, output asset path, and planned link URL. No file is read. |
+| `Local` | Logical project-relative source path, original or explicitly intended browser location, output asset path, and planned link. No file is read. |
 | `Remote` | An explicit HTTPS URL, both the link target and the source provenance. The manifest rejects it unless the caller sets `allowRemote: true`. |
-| `Generated` | A `MossCssWebDocument`, its planned output path, and its source and link URLs. The document is preserved as supplied; `Generated` does not mean this API compiled CSS. |
+| `Generated` | A `MossCssWebDocument`, its planned output path, and its source and link locations. The document is preserved as supplied; `Generated` does not mean this API compiled CSS. |
 
 ```csharp
 using LillyFrame.Style;
@@ -31,18 +31,50 @@ var plan = WebStylesheetManifest.Plan([local, generated, local]);
 ## Paths, URLs and relocation
 
 The browser resolves relative CSS `@import` and asset URLs against the final URL of the stylesheet that contains them,
-not the project source path, the page URL, or the HTML `<base>` element. The API does not infer a browser URL from a filesystem
-path. For unchanged local and generated output, give the URL the CSS was authored for and an explicit HTTPS output
-directory URL from trusted deployment configuration. That directory must be where the caller publishes its assets, not
-an arbitrary user-supplied link. The directory URL plus the relative output asset path must equal the source URL
-**exactly**. For a generated document, the output path must also equal `MossCssWebDocument.AssetPath` exactly,
-interpreted relative to that output directory. A future backend can obtain the unchanged text by passing the planned
-output path to `MossCssWebDocument.GetCssForEmission`.
+not the project source path or the page URL. The planner never infers a browser URL from a filesystem path. For
+`Local` and `Generated`, provide the original or explicitly intended browser location and the output directory from
+trusted deployment configuration. The directory plus the relative output asset path must equal that browser location
+**exactly**. For `Generated`, the output asset path must also equal `MossCssWebDocument.AssetPath` exactly. A future
+backend can obtain the unchanged text by passing the planned output asset path to `GetCssForEmission`.
 
-Changing the host, port, path or query is not accepted. The host must actually serve the CSS at that URL; redirects,
-server rewrites, and dependency availability are not checked. If deployment is not yet known, defer planning. If it
-requires relocation, keep the original URL or explicitly rebase using CSS-aware tooling before planning. Do not copy
-unchanged CSS to a new base or try to rebase it by text replacement.
+### Addressing modes
+
+- **`AbsoluteHttps` (default):** supply full HTTPS URLs. This checks exact equality of the declared browser URLs,
+  including scheme, host, port, and path. The backend still needs to serve the asset at that URL without relocating it.
+- **`RootRelative` (opt-in):** supply paths with a single leading `/`, without a scheme or host. The manifest checks
+  the stylesheet's exact path but does not check its origin. This makes the same output portable across origins at
+  the same mount path. The directory part used to resolve stylesheet-relative references stays the same when served at
+  that path; it does not follow that those references reach the same origin or content. The backend must verify the
+  effective publication origin (including any HTML `<base>` used to resolve the link), mount path, and hosting. It
+  must also review redirects and CSS references with absolute URLs or root-relative paths for the intended deployment.
+  The planner cannot promise equivalent behavior across origins, or authorize an unknown origin or scheme. The
+  backend must enforce its HTTP policy after choosing the publication origin; a root-relative link is not an HTTP opt-in.
+- **`LoopbackHttp` (development opt-in):** use an absolute URL on exactly `http://localhost:<port>/`,
+  `http://127.0.0.1:<port>/`, or `http://[::1]:<port>/`, then set `allowLoopbackHttp: true` when building the plan.
+  The port must be explicit, decimal, in `1`–`65535`, non-default (not `80`), and without leading zeroes. This is a
+  literal spelling check, not a DNS lookup or a general loopback IP range check. Aliases, other DNS names and IPs,
+  credentials, and all `@` characters in these URLs are rejected. `Remote` remains HTTPS-only even in this mode.
+
+```csharp
+// Portable across origins, provided the backend serves /preview/css/app.css on the intended origin.
+var portable = WebStylesheetReference.Generated(
+    document, "/preview/css/app.css", "/preview/", appPath, addressing: WebStylesheetAddressing.RootRelative);
+var portablePlan = WebStylesheetManifest.Plan([portable]);
+
+// A future local server would publish the asset at this exact host, port, and path.
+var preview = WebStylesheetReference.Generated(
+    document, "http://127.0.0.1:8000/preview/css/app.css", "http://127.0.0.1:8000/preview/", appPath,
+    addressing: WebStylesheetAddressing.LoopbackHttp);
+var previewPlan = WebStylesheetManifest.Plan([preview], allowLoopbackHttp: true);
+```
+
+The returned `Addressing` tells the backend which contract applies. A future local server should bind to loopback
+and publish at the exact planned URL, using the same port when serving the assets. The planner starts no server,
+checks no origin reachability, and inspects no CSS. Server rewrites, redirects, and dependency availability are not
+checked. If the required location changes, keep the original location or explicitly rebase using CSS-aware tooling
+before planning. Do not copy unchanged CSS to a different path or try to rebase it by text replacement.
+
+### Accepted syntax
 
 The URL and path policy is intentionally narrow. It rejects input rather than normalizing or guessing:
 
@@ -50,11 +82,12 @@ The URL and path policy is intentionally narrow. It rejects input rather than no
   `-`, `_`, `.`, `~`, `@`, or `+`. Empty segments, trailing dots (including `.` and `..`), leading or trailing slashes,
   backslashes, whitespace, and controls are not allowed. These are not verified filesystem paths. A future host must
   enforce its own project-root, symlink, platform filename, and output ownership policies before doing file I/O.
-- URLs require literal `https://`, a lowercase ASCII DNS host (no IP literals, IDNs, or trailing dot), and an explicit
-  slash-prefixed path. A non-default port may be specified without leading zeroes; port zero and explicit `:443` are
-  rejected. Credentials and fragments, even empty ones, are rejected. Stylesheet URLs use the path segment rules
-  above. Output directory URLs end in `/` and have no query. A direct remote link can have a non-empty query using
-  the path characters plus `&`, `=`, `:`, `,`, `;`, or `/`.
+- Web paths use those segment rules with one leading `/`; `//` is not accepted. The output directory must end in
+  `/`, and may be the site root `/`. Stylesheet paths may not end in `/`. No query is supported for local or generated
+  stylesheets or their output directories. Credentials and fragments, even empty ones, are rejected.
+- HTTPS URLs require literal `https://` and a lowercase ASCII DNS host (no IP literals, IDNs, or trailing dot).
+  A non-default port may be specified without leading zeroes; port zero and explicit `:443` are rejected. A direct
+  remote link can have a non-empty query using the path characters plus `&`, `=`, `:`, `,`, `;`, or `/`.
 - No URL or path percent escapes are accepted, including encoded separators, dots, and controls. Unicode filenames
   and URLs that require encoding are outside this first version. This restriction does **not** apply to CSS text:
   the document retains its characters, line endings, CSS escapes, and even unsupported syntax unchanged.

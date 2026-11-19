@@ -18,6 +18,19 @@ public enum WebStylesheetKind
     Generated,
 }
 
+/// <summary>How the plan identifies the browser location of the stylesheet.</summary>
+public enum WebStylesheetAddressing
+{
+    /// <summary>An exact absolute HTTPS URL.</summary>
+    AbsoluteHttps,
+
+    /// <summary>An exact browser path only. The backend must verify the effective origin and hosting.</summary>
+    RootRelative,
+
+    /// <summary>Development-only HTTP on a literal loopback host with an explicit non-default port.</summary>
+    LoopbackHttp,
+}
+
 /// <summary>
 /// A planned stylesheet link and its provenance. This programmer-facing API does not parse CSS, access assets, or
 /// authorize URLs. Hrefs are data, not HTML; the emitter must apply its own security policy and attribute encoding.
@@ -25,11 +38,14 @@ public enum WebStylesheetKind
 public sealed record WebStylesheetReference
 {
     private const string HTTPS_PREFIX = "https://";
+    private const string HTTP_PREFIX = "http://";
 
-    private WebStylesheetReference(WebStylesheetKind kind, string href, string sourceUrl,
-        string? sourcePath = null, string? outputAssetPath = null, MossCssWebDocument? document = null)
+    private WebStylesheetReference(WebStylesheetKind kind, WebStylesheetAddressing addressing, string href,
+        string sourceUrl, string? sourcePath = null, string? outputAssetPath = null,
+        MossCssWebDocument? document = null)
     {
         Kind = kind;
+        Addressing = addressing;
         Href = href;
         SourceUrl = sourceUrl;
         SourcePath = sourcePath;
@@ -40,10 +56,13 @@ public sealed record WebStylesheetReference
     /// <summary>Gets the reference's provenance kind.</summary>
     public WebStylesheetKind Kind { get; }
 
-    /// <summary>Gets the absolute HTTPS link target, independent of the HTML document base.</summary>
+    /// <summary>Gets the addressing mode, including whether the origin is unchecked or for development only.</summary>
+    public WebStylesheetAddressing Addressing { get; }
+
+    /// <summary>Gets the absolute link, or a root-relative link that needs the effective HTML base origin.</summary>
     public string Href { get; }
 
-    /// <summary>Gets the original or explicitly intended browser URL of the stylesheet.</summary>
+    /// <summary>Gets the original or intended browser URL, or browser path in root-relative mode.</summary>
     public string SourceUrl { get; }
 
     /// <summary>Gets the logical project-relative source path for a local file; never a browser base.</summary>
@@ -56,16 +75,17 @@ public sealed record WebStylesheetReference
     public MossCssWebDocument? Document { get; }
 
     /// <summary>
-    /// Plans a link to a project asset without moving its browser URL. Specify the original or explicitly intended
-    /// stylesheet URL separately from the project source path. The output base is an absolute HTTPS directory URL
-    /// ending in a slash; the output asset path is relative to that directory. A different final URL is rejected.
+    /// Plans a project asset at the exact original or intended browser location, separate from the source file path.
+    /// The output base must be a directory ending in '/'. It is absolute HTTPS by default; opt into root-relative
+    /// paths to preserve the path only, or absolute loopback HTTP for development.
     /// </summary>
     public static WebStylesheetReference Local(string sourcePath, string sourceUrl, string outputBaseUrl,
-        string outputAssetPath)
+        string outputAssetPath, WebStylesheetAddressing addressing = WebStylesheetAddressing.AbsoluteHttps)
     {
         RequireRelativePath(sourcePath, nameof(sourcePath));
-        string href = PlanUnchangedUrl(sourceUrl, outputBaseUrl, outputAssetPath);
-        return new WebStylesheetReference(WebStylesheetKind.Local, href, sourceUrl, sourcePath, outputAssetPath);
+        string href = PlanUnchangedUrl(sourceUrl, outputBaseUrl, outputAssetPath, addressing);
+        return new WebStylesheetReference(WebStylesheetKind.Local, addressing, href, sourceUrl, sourcePath,
+            outputAssetPath);
     }
 
     /// <summary>
@@ -74,40 +94,60 @@ public sealed record WebStylesheetReference
     /// </summary>
     public static WebStylesheetReference Remote(string url)
     {
-        RequireStylesheetUrl(url, nameof(url));
-        return new WebStylesheetReference(WebStylesheetKind.Remote, url, url);
+        RequireStylesheetUrl(RequireAbsoluteUrl(url, nameof(url), loopbackHttp: false), nameof(url));
+        return new WebStylesheetReference(WebStylesheetKind.Remote, WebStylesheetAddressing.AbsoluteHttps, url, url);
     }
 
     /// <summary>
-    /// Plans a link to a pass-through document. The document's asset path must equal the output asset path, relative
-    /// to the specified HTTPS output base directory. The caller must also supply the original or intended browser URL;
-    /// matching asset paths alone do not prove that the browser base is unchanged. No CSS is rewritten or inlined.
+    /// Plans a link to a pass-through document with the same addressing rules as <see cref="Local"/>.
+    /// The document's asset path must equal the output asset path relative to the output base directory.
+    /// No CSS is rewritten or inlined.
     /// </summary>
     public static WebStylesheetReference Generated(MossCssWebDocument document, string sourceUrl,
-        string outputBaseUrl, string outputAssetPath)
+        string outputBaseUrl, string outputAssetPath,
+        WebStylesheetAddressing addressing = WebStylesheetAddressing.AbsoluteHttps)
     {
         ArgumentNullException.ThrowIfNull(document);
-        string href = PlanUnchangedUrl(sourceUrl, outputBaseUrl, outputAssetPath);
+        string href = PlanUnchangedUrl(sourceUrl, outputBaseUrl, outputAssetPath, addressing);
         if (!string.Equals(document.AssetPath, outputAssetPath, StringComparison.Ordinal))
         {
             throw new ArgumentException("Unchanged CSS must retain the document's asset path.",
                 nameof(outputAssetPath));
         }
 
-        return new WebStylesheetReference(WebStylesheetKind.Generated, href, sourceUrl,
+        return new WebStylesheetReference(WebStylesheetKind.Generated, addressing, href, sourceUrl,
             outputAssetPath: outputAssetPath, document: document);
     }
 
-    private static string PlanUnchangedUrl(string sourceUrl, string outputBaseUrl, string outputAssetPath)
+    private static string PlanUnchangedUrl(string sourceUrl, string outputBaseUrl, string outputAssetPath,
+        WebStylesheetAddressing addressing)
     {
-        RequireStylesheetUrl(sourceUrl, nameof(sourceUrl));
-        Uri baseUrl = RequireHttpsUrl(outputBaseUrl, nameof(outputBaseUrl));
-        string basePath = baseUrl.AbsolutePath;
-        if (baseUrl.Query.Length != 0 || !basePath.EndsWith('/') ||
-            (basePath.Length > 1 && !IsRelativePath(basePath[1..^1])))
+        switch (addressing)
         {
-            throw new ArgumentException("Expected an HTTPS directory URL ending in '/', without a query.",
-                nameof(outputBaseUrl));
+            case WebStylesheetAddressing.RootRelative:
+                ArgumentNullException.ThrowIfNull(sourceUrl);
+                ArgumentNullException.ThrowIfNull(outputBaseUrl);
+                if (!sourceUrl.StartsWith('/') || !IsRelativePath(sourceUrl[1..]))
+                {
+                    throw new ArgumentException("Expected a root-relative stylesheet path.", nameof(sourceUrl));
+                }
+
+                RequireDirectoryPath(outputBaseUrl, nameof(outputBaseUrl));
+                break;
+            case WebStylesheetAddressing.AbsoluteHttps:
+            case WebStylesheetAddressing.LoopbackHttp:
+                bool loopbackHttp = addressing == WebStylesheetAddressing.LoopbackHttp;
+                RequireStylesheetUrl(RequireAbsoluteUrl(sourceUrl, nameof(sourceUrl), loopbackHttp), nameof(sourceUrl));
+                Uri baseUrl = RequireAbsoluteUrl(outputBaseUrl, nameof(outputBaseUrl), loopbackHttp);
+                if (baseUrl.Query.Length != 0)
+                {
+                    throw new ArgumentException("The output directory URL cannot have a query.", nameof(outputBaseUrl));
+                }
+
+                RequireDirectoryPath(baseUrl.AbsolutePath, nameof(outputBaseUrl));
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(addressing));
         }
 
         RequireRelativePath(outputAssetPath, nameof(outputAssetPath));
@@ -116,16 +156,23 @@ public sealed record WebStylesheetReference
         if (!string.Equals(sourceUrl, href, StringComparison.Ordinal))
         {
             throw new ArgumentException(
-                "Unchanged CSS must keep its exact browser URL. Preserve that URL or rebase with CSS-aware tooling.",
+                "Unchanged CSS must keep its declared browser location. Preserve it or rebase with CSS-aware tooling.",
                 nameof(sourceUrl));
         }
 
         return href;
     }
 
-    private static void RequireStylesheetUrl(string value, string parameterName)
+    private static void RequireDirectoryPath(string path, string parameterName)
     {
-        Uri url = RequireHttpsUrl(value, parameterName);
+        if (!path.StartsWith('/') || !path.EndsWith('/') || (path.Length > 1 && !IsRelativePath(path[1..^1])))
+        {
+            throw new ArgumentException("Expected a root-relative directory path ending in '/'.", parameterName);
+        }
+    }
+
+    private static void RequireStylesheetUrl(Uri url, string parameterName)
+    {
         string query = url.Query;
         if (!IsRelativePath(url.AbsolutePath[1..]) ||
             (query.Length != 0 && (query.Length == 1 || !query[1..].All(IsQueryCharacter))))
@@ -135,26 +182,39 @@ public sealed record WebStylesheetReference
         }
     }
 
-    private static Uri RequireHttpsUrl(string value, string parameterName)
+    private static Uri RequireAbsoluteUrl(string value, string parameterName, bool loopbackHttp)
     {
         ArgumentNullException.ThrowIfNull(value, parameterName);
-        if (!value.StartsWith(HTTPS_PREFIX, StringComparison.Ordinal) ||
+        string prefix = loopbackHttp ? HTTP_PREFIX : HTTPS_PREFIX;
+        if (!value.StartsWith(prefix, StringComparison.Ordinal) ||
             value.Any(c => c is < '!' or > '~' or '\\' or '%' or '#') ||
-            !Uri.TryCreate(value, UriKind.Absolute, out Uri? url) ||
-            !url.IsWellFormedOriginalString() || url.HostNameType != UriHostNameType.Dns ||
-            !IsDnsHost(url.Host) || url.Port == 0)
+            !Uri.TryCreate(value, UriKind.Absolute, out Uri? url) || !url.IsWellFormedOriginalString())
+        {
+            throw new ArgumentException("Expected a canonical absolute URL for the selected addressing mode.",
+                parameterName);
+        }
+
+        if (loopbackHttp)
+        {
+            // These are exact host spellings after the raw-input comparison below, not a DNS or IP-range check.
+            if (url.Host is not ("localhost" or "127.0.0.1" or "[::1]") || url.IsDefaultPort || url.Port == 0 ||
+                value.Contains('@'))
+            {
+                throw new ArgumentException("Development HTTP requires localhost, 127.0.0.1, or [::1], a canonical " +
+                    "explicit non-default port, and no '@' characters.", parameterName);
+            }
+        }
+        else if (url.HostNameType != UriHostNameType.Dns || !IsDnsHost(url.Host) || url.Port == 0)
         {
             throw new ArgumentException("Expected a canonical HTTPS URL with a plain ASCII DNS host.", parameterName);
         }
 
-        // Reject normalization rather than comparing normalized URLs. Rebuilding without user info also excludes
-        // empty credentials (https://@host/...), which are not distinguishable via UserInfo alone.
+        // Reject aliases, escapes, and other normalization rather than comparing normalized URLs. Rebuilding without
+        // user info also excludes empty credentials (https://@host/...), which UserInfo alone does not distinguish.
         string port = url.IsDefaultPort ? string.Empty : ":" + url.Port.ToString(CultureInfo.InvariantCulture);
-        if (!string.Equals(value, HTTPS_PREFIX + url.Host + port + url.AbsolutePath + url.Query,
-                StringComparison.Ordinal))
+        if (!string.Equals(value, prefix + url.Host + port + url.AbsolutePath + url.Query, StringComparison.Ordinal))
         {
-            throw new ArgumentException("The HTTPS URL must be canonical, without credentials or fragments.",
-                parameterName);
+            throw new ArgumentException("The URL must be canonical, without credentials or fragments.", parameterName);
         }
 
         return url;
@@ -196,9 +256,10 @@ public static class WebStylesheetManifest
     /// <summary>
     /// Retains every reference in enumeration order, including repeated links. An empty plan is allowed. Set
     /// <paramref name="allowRemote"/> only with explicit user consent; it does not authorize or resolve CSS imports.
+    /// Set <paramref name="allowLoopbackHttp"/> only for an explicitly selected local development plan.
     /// </summary>
     public static ImmutableArray<WebStylesheetReference> Plan(IEnumerable<WebStylesheetReference> references,
-        bool allowRemote = false)
+        bool allowRemote = false, bool allowLoopbackHttp = false)
     {
         ArgumentNullException.ThrowIfNull(references);
         ImmutableArray<WebStylesheetReference>.Builder entries = ImmutableArray.CreateBuilder<WebStylesheetReference>();
@@ -212,6 +273,12 @@ public static class WebStylesheetManifest
             if (reference.Kind == WebStylesheetKind.Remote && !allowRemote)
             {
                 throw new ArgumentException("Remote stylesheet links require explicit opt-in.", nameof(references));
+            }
+
+            if (reference.Addressing == WebStylesheetAddressing.LoopbackHttp && !allowLoopbackHttp)
+            {
+                throw new ArgumentException("Development HTTP stylesheet links require explicit opt-in.",
+                    nameof(references));
             }
 
             entries.Add(reference);
