@@ -41,6 +41,7 @@ pub enum LayoutError {
     InvalidNode = 4,
     DepthLimit = 5,
     GeometryLimit = 6,
+    AllocationFailed = 9,
 }
 
 #[derive(Debug)]
@@ -69,6 +70,41 @@ pub fn layout(nodes: &[UiNode]) -> Result<Scene, LayoutError> {
     }
 
     let mut placed: Vec<Placement> = Vec::with_capacity(nodes.len());
+    layout_into(nodes, &mut placed)?;
+    Ok(Scene(placed))
+}
+
+/// Private scratch, not a retained tree. No caller buffer is retained.
+#[derive(Default)]
+pub(crate) struct Workspace {
+    placed: Vec<Placement>,
+}
+
+impl Workspace {
+    pub(crate) fn reserve(&mut self, count: usize) -> Result<(), LayoutError> {
+        if count > MAX_NODES {
+            return Err(LayoutError::InvalidCount);
+        }
+        self.placed.clear();
+        self.placed
+            .try_reserve(count)
+            .map_err(|_| LayoutError::AllocationFailed)
+    }
+
+    pub(crate) fn layout(&mut self, nodes: &[UiNode]) -> Result<(), LayoutError> {
+        if !(1..=MAX_NODES).contains(&nodes.len()) {
+            return Err(LayoutError::InvalidCount);
+        }
+        self.reserve(nodes.len())?;
+        layout_into(nodes, &mut self.placed)
+    }
+
+    pub(crate) fn rects(&self) -> impl ExactSizeIterator<Item = &UiRect> {
+        self.placed.iter().map(|placement| &placement.rect)
+    }
+}
+
+fn layout_into(nodes: &[UiNode], placed: &mut Vec<Placement>) -> Result<(), LayoutError> {
     for (index, node) in nodes.iter().enumerate() {
         let parent = node.parent_index as usize;
         if (index == 0 && node.parent_index != ROOT) || (index != 0 && parent >= index) {
@@ -125,7 +161,7 @@ pub fn layout(nodes: &[UiNode]) -> Result<Scene, LayoutError> {
             last_child_end: None,
         });
     }
-    Ok(Scene(placed))
+    Ok(())
 }
 
 fn validate_node(node: &UiNode) -> Result<(), LayoutError> {

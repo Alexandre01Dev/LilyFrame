@@ -29,6 +29,7 @@ extern "C" {
 #define LF_UI_GEOMETRY_LIMIT 6u
 #define LF_UI_BUFFER_TOO_SMALL 7u
 #define LF_UI_PANIC 8u
+#define LF_UI_ALLOCATION_FAILED 9u /* reusable context scratch reservation failed */
 
 typedef struct lf_ui_node {
     uint32_t parent_index; /* offset 0: first node only uses LF_UI_ROOT; otherwise < this node's index */
@@ -75,6 +76,30 @@ uint32_t lf_ui_abi_version(void);
  */
 uint32_t lf_ui_layout_batch(const lf_ui_node *nodes, uint32_t node_count,
                            lf_ui_rect *rects, uint32_t rect_capacity, uint32_t *out_count);
+
+/*
+ * Separately opt-in experimental reusable scratch, not a retained tree or invalidation API.
+ * These additive exports may be absent from older ABI 1 libraries; resolve them explicitly.
+ * create reserves for 0..LF_UI_MAX_NODES nodes. On success it writes a newly owned context;
+ * on error the writable, aligned out_context slot is untouched. Allocation failure returns
+ * LF_UI_ALLOCATION_FAILED where fallible reservation permits; allocation aborts remain possible.
+ * Destroy the context exactly once, before unloading its module. NULL destroy is harmless.
+ * The caller MUST serialize every call and destroy on a given context; destroy must never race use.
+ * Independent contexts can run concurrently. No caller buffer or callback is retained.
+ *
+ * Batch has the stateless batch contract/status precedence, plus checks that used ranges do not
+ * overlap the context object. Scratch allocation failure can precede tree validation. Callers must
+ * also ensure no buffer overlaps context-owned storage.
+ * Numeric shape checks cannot establish whether a context or buffer pointer is valid or live.
+ * An error leaves rects untouched; ALLOCATION_FAILED sets count to zero. A context is reusable
+ * after any reported error, including PANIC (aborts are not recoverable).
+ */
+typedef struct lf_ui_context lf_ui_context;
+uint32_t lf_ui_context_create(uint32_t reserve, lf_ui_context **out_context);
+uint32_t lf_ui_context_layout_batch(lf_ui_context *context, const lf_ui_node *nodes,
+                                    uint32_t node_count, lf_ui_rect *rects, uint32_t rect_capacity,
+                                    uint32_t *out_count);
+void lf_ui_context_destroy(lf_ui_context *context);
 
 #ifdef __cplusplus
 }

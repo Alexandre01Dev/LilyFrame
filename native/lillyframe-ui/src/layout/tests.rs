@@ -1,5 +1,27 @@
 use super::*;
 
+#[test]
+fn workspace_reuses_allocation_after_growth_and_errors() {
+    let mut workspace = Workspace::default();
+    let root = node(ROOT, ROW, 1000.0, 1.0);
+    workspace.layout(&[root]).unwrap();
+    let mut nodes = vec![node(0, ROW, 1.0, 1.0); 1000];
+    nodes[0] = root;
+    workspace.layout(&nodes).unwrap();
+    let ptr = workspace.placed.as_ptr();
+    let cap = workspace.placed.capacity();
+    assert!(cap >= 1000);
+    for _ in 0..50 {
+        workspace.layout(&nodes).unwrap();
+        nodes[999].width = f64::NAN;
+        assert_eq!(workspace.layout(&nodes), Err(LayoutError::InvalidNode));
+        nodes[999].width = 1.0;
+        workspace.layout(&nodes[..1]).unwrap();
+        assert_eq!(workspace.placed.as_ptr(), ptr);
+        assert_eq!(workspace.placed.capacity(), cap);
+    }
+}
+
 fn node(parent_index: u32, direction: u32, width: f64, height: f64) -> UiNode {
     UiNode {
         parent_index,

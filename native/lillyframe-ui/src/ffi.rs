@@ -5,6 +5,11 @@ use std::slice;
 
 use crate::{LayoutError, MAX_NODES, UiNode, UiRect, layout};
 
+mod reuse;
+pub use reuse::{
+    UiContext, lf_ui_context_create, lf_ui_context_destroy, lf_ui_context_layout_batch,
+};
+
 const ABI_VERSION: u32 = 1;
 const OK: u32 = 0;
 const INVALID_ARGUMENT: u32 = 1;
