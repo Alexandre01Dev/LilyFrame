@@ -87,7 +87,10 @@ The first fragment emits spans around text runs; the exact input remains separat
 The importer uses `XmlReader` with `DtdProcessing.Prohibit`, a null `XmlResolver`, checked XML characters, and bounded
 character accounting. It performs no network or external-entity access and does not expand user-defined entities.
 Inputs are capped at 1,000,000 UTF-16 code units, 128 generated node levels, and 10,000 imported element/text-node
-occurrences. Bounds are checked before recursive emission; exceeding any limit returns no node.
+occurrences. The source length check happens before constructing the importer or its per-line source map; an over-limit
+diagnostic locates the cutoff with a bounded scan while retaining the original source reference. The exact node-count
+limit is accepted; the next occurrence returns no node. An element candidate can be mapped before that occurrence is
+counted, but it is never attached to a returned partial tree. Bounds are checked before recursive emission.
 
 Diagnostics use the `LF3010`–`LF3013` catalogue in `MarkupImportDiagnostics`. Locations are zero-length source
 points: XML reader element and attribute errors point to the containing start-tag name (the reader does not expose a

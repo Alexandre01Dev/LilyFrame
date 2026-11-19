@@ -268,16 +268,44 @@ public sealed class XmlCompatibleMarkupImporterTests
         string oversized = new string(' ', XmlCompatibleMarkupImporter.MaximumSourceCharacters + 1);
         string deep = string.Concat(Enumerable.Repeat("<div>", XmlCompatibleMarkupImporter.MaximumNodeDepth + 1)) +
             string.Concat(Enumerable.Repeat("</div>", XmlCompatibleMarkupImporter.MaximumNodeDepth + 1));
-        string wide = "<div>" + string.Concat(Enumerable.Repeat("<span></span>",
+        string atNodeLimit = "<div>" + string.Concat(Enumerable.Repeat("<span></span>",
+            XmlCompatibleMarkupImporter.MaximumNodeCount - 1)) + "</div>";
+        string aboveNodeLimit = "<div>" + string.Concat(Enumerable.Repeat("<span></span>",
             XmlCompatibleMarkupImporter.MaximumNodeCount)) + "</div>";
 
         MarkupImportResult oversizedResult = XmlCompatibleMarkupImporter.Import(oversized);
         MarkupImportResult deepResult = XmlCompatibleMarkupImporter.Import(deep);
-        MarkupImportResult wideResult = XmlCompatibleMarkupImporter.Import(wide);
+        MarkupImportResult atNodeLimitResult = XmlCompatibleMarkupImporter.Import(atNodeLimit);
+        MarkupImportResult aboveNodeLimitResult = XmlCompatibleMarkupImporter.Import(aboveNodeLimit);
 
         AssertResourceLimit(oversizedResult);
         AssertResourceLimit(deepResult);
-        AssertResourceLimit(wideResult);
+        Assert.True(atNodeLimitResult.IsSuccess, string.Join("\n", atNodeLimitResult.Diagnostics));
+        Assert.Equal(XmlCompatibleMarkupImporter.MaximumNodeCount, CountNodes(atNodeLimitResult.Node!));
+        AssertResourceLimit(aboveNodeLimitResult);
+    }
+
+    [Fact]
+    public void RejectsOversizedMultilineSourceBeforeAllocatingItsLineMapAndRetainsSourceReference()
+    {
+        string source = new string('\n', XmlCompatibleMarkupImporter.MaximumSourceCharacters + 100_000);
+        _ = XmlCompatibleMarkupImporter.Import(source, "large.xml");
+        GC.Collect();
+        long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+
+        MarkupImportResult result = XmlCompatibleMarkupImporter.Import(source, "large.xml");
+
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+        Assert.True(allocated < 64 * 1024, $"Oversized import allocated {allocated} bytes after source creation.");
+        Assert.Same(source, result.Source);
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.Node);
+        LfDiagnostic diagnostic = Assert.Single(result.Diagnostics);
+        Assert.Equal(MarkupImportDiagnostics.ResourceLimit, diagnostic.Code);
+        Assert.Equal(XmlCompatibleMarkupImporter.MaximumSourceCharacters, diagnostic.Location.Span.Start);
+        Assert.Equal(0, diagnostic.Location.Span.Length);
+        Assert.Equal(XmlCompatibleMarkupImporter.MaximumSourceCharacters + 1, diagnostic.Location.Line);
+        Assert.Equal(1, diagnostic.Location.Column);
     }
 
     [Theory]
@@ -314,6 +342,23 @@ public sealed class XmlCompatibleMarkupImporterTests
             .Order(StringComparer.Ordinal).ToArray();
 
         Assert.Equal(catalogue, observed);
+    }
+
+    private static int CountNodes(Node root)
+    {
+        Stack<Node> pending = new Stack<Node>();
+        pending.Push(root);
+        int count = 0;
+        while (pending.TryPop(out Node? node))
+        {
+            count++;
+            foreach (Node child in node.Children)
+            {
+                pending.Push(child);
+            }
+        }
+
+        return count;
     }
 
     private static void AssertResourceLimit(MarkupImportResult result)

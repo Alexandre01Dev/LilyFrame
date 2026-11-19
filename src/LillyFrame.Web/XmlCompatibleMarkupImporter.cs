@@ -33,7 +33,51 @@ public static class XmlCompatibleMarkupImporter
     public static MarkupImportResult Import(string source, string? sourcePath = null)
     {
         ArgumentNullException.ThrowIfNull(source);
+        if (source.Length > MaximumSourceCharacters)
+        {
+            return CreateSourceLimitResult(source, sourcePath);
+        }
+
         return new ImportContext(source, sourcePath).Parse();
+    }
+
+    private static MarkupImportResult CreateSourceLimitResult(string source, string? sourcePath)
+    {
+        SourceLocation location = LocationAtBoundedOffset(source, MaximumSourceCharacters, sourcePath);
+        LfDiagnostic diagnostic = MarkupImportDiagnostics.Create(MarkupImportDiagnostics.ResourceLimit, location,
+            $"Source length exceeds the maximum of {MaximumSourceCharacters} UTF-16 code units.",
+            "The length limit is checked before constructing the importer, line map, XML reader, or any nodes.");
+        return new MarkupImportResult(source, null, ImmutableArray.Create(diagnostic));
+    }
+
+    private static SourceLocation LocationAtBoundedOffset(string source, int offset, string? sourcePath)
+    {
+        int line = 1;
+        int column = 1;
+        for (int index = 0; index < offset; index++)
+        {
+            if (source[index] == '\r')
+            {
+                if (index + 1 < offset && source[index + 1] == '\n')
+                {
+                    index++;
+                }
+
+                line++;
+                column = 1;
+            }
+            else if (source[index] == '\n')
+            {
+                line++;
+                column = 1;
+            }
+            else
+            {
+                column++;
+            }
+        }
+
+        return new SourceLocation(sourcePath, new TextSpan(offset, 0), line, column, line, column);
     }
 
     private sealed class ImportContext
@@ -57,15 +101,6 @@ public static class XmlCompatibleMarkupImporter
 
         public MarkupImportResult Parse()
         {
-            if (_source.Length > MaximumSourceCharacters)
-            {
-                Add(MarkupImportDiagnostics.ResourceLimit, _offsetMap.LocationAtOffset(MaximumSourceCharacters,
-                    _sourcePath),
-                    $"Source length exceeds the maximum of {MaximumSourceCharacters} UTF-16 code units.",
-                    "The limit is checked before constructing an XML reader or any nodes.");
-                return Result(null);
-            }
-
             XmlReaderSettings settings = new XmlReaderSettings
             {
                 CheckCharacters = true,
@@ -496,7 +531,8 @@ public static class XmlCompatibleMarkupImporter
 
             Add(MarkupImportDiagnostics.ResourceLimit, location,
                 $"Imported element and text-node count exceeds the maximum of {MaximumNodeCount}.",
-                "The importer stops before constructing a node beyond its count limit.");
+                "An element candidate may already have been mapped when its occurrence is counted, but it is never " +
+                "attached to a returned tree; every over-limit result has no Node.");
             return false;
         }
 
