@@ -6,6 +6,7 @@ compile_error!("The experimental LillyFrame UI ABI requires a 64-bit target");
 
 mod ffi;
 mod layout;
+pub mod retained;
 
 pub use ffi::{
     UiContext, lf_ui_abi_version, lf_ui_context_create, lf_ui_context_destroy,
