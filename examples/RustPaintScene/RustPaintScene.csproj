@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/LillyFrame.UI.Interop/LillyFrame.UI.Interop.csproj" />
+    <InternalsVisibleTo Include="LillyFrame.UI.Interop.Tests" />
+  </ItemGroup>
+</Project>
