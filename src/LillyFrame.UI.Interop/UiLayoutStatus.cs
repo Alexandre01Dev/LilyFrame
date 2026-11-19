@@ -12,4 +12,5 @@ public enum UiLayoutStatus : uint
     GeometryLimit = 6,
     BufferTooSmall = 7,
     Panic = 8,
+    AllocationFailed = 9,
 }

@@ -7,7 +7,10 @@ compile_error!("The experimental LillyFrame UI ABI requires a 64-bit target");
 mod ffi;
 mod layout;
 
-pub use ffi::{lf_ui_abi_version, lf_ui_layout_batch};
+pub use ffi::{
+    UiContext, lf_ui_abi_version, lf_ui_context_create, lf_ui_context_destroy,
+    lf_ui_context_layout_batch, lf_ui_layout_batch,
+};
 pub use layout::{
     COLUMN, LayoutError, MAX_COORDINATE, MAX_DEPTH, MAX_NODES, ROOT, ROW, Scene, UiNode, UiRect,
     layout,
