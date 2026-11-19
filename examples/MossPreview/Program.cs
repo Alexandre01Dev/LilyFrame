@@ -12,34 +12,37 @@ public static class Program
     public static int Main(string[] args) => Run(args, Console.Out, Console.Error);
 
     /// <summary>Compiles the bundled example and writes a handcrafted page to the requested directory.</summary>
-    public static int Run(string[] args, TextWriter output, TextWriter error)
-    {
-        bool force = false;
-        string? outputDirectory = null;
-        foreach (string arg in args)
-        {
-            if (arg == "--force" && !force)
-            {
-                force = true;
-            }
-            else if (!arg.StartsWith("--", StringComparison.Ordinal) && outputDirectory is null &&
-                     !string.IsNullOrWhiteSpace(arg))
-            {
-                outputDirectory = arg;
-            }
-            else
-            {
-                return Usage(error);
-            }
-        }
+    public static int Run(string[] args, TextWriter output, TextWriter error) => Run(args, output, error, null);
 
-        if (outputDirectory is null)
+    // Per-invocation hooks let tests reproduce filesystem races without global state or timing assumptions.
+    internal sealed record PreviewHooks(
+        Action<string>? AfterDirectoryChecked = null,
+        Action<string>? AfterHtmlWritten = null);
+
+    internal static int Run(string[] args, TextWriter output, TextWriter error, PreviewHooks? hooks)
+    {
+        if (args.Length != 1 || string.IsNullOrWhiteSpace(args[0]) ||
+            args[0].StartsWith("--", StringComparison.Ordinal))
         {
             return Usage(error);
         }
 
+        bool outputMayRemain = false;
         try
         {
+            string directory = Path.GetFullPath(args[0]);
+            if (!Directory.Exists(directory))
+            {
+                error.WriteLine("The output directory must already exist and be empty.");
+                return 1;
+            }
+
+            if (Directory.EnumerateFileSystemEntries(directory).Any())
+            {
+                error.WriteLine("Refusing to write to a non-empty output directory.");
+                return 1;
+            }
+
             string sourcePath = Path.Combine(AppContext.BaseDirectory, "showcase.moss");
             MossCompilation compilation = MossCompiler.Compile(File.ReadAllText(sourcePath), sourcePath);
             foreach (LfDiagnostic diagnostic in compilation.Diagnostics)
@@ -55,27 +58,25 @@ public static class Program
 
             CssEmission emission = AtomicCssEmitter.Emit(compilation.Styles);
             string html = RenderHtml(emission);
-            string directory = Path.GetFullPath(outputDirectory);
             string htmlPath = Path.Combine(directory, "index.html");
             string cssPath = Path.Combine(directory, "style.css");
-            Directory.CreateDirectory(directory);
-            if (!force && (File.Exists(htmlPath) || Directory.Exists(htmlPath) ||
-                           File.Exists(cssPath) || Directory.Exists(cssPath)))
+            hooks?.AfterDirectoryChecked?.Invoke(directory);
+
+            // Each CreateNew protects its own path, but the pair is not an atomic transaction.
+            // A failed open can still leave output behind, so report conservatively from this point on.
+            outputMayRemain = true;
+            using (FileStream htmlFile = new FileStream(htmlPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (StreamWriter htmlWriter = new StreamWriter(htmlFile, new UTF8Encoding(false)))
             {
-                error.WriteLine($"Refusing to overwrite {htmlPath} or {cssPath}; pass --force to replace them.");
-                return 1;
+                htmlWriter.Write(html);
             }
 
-            // CreateNew also prevents overwriting a file created between the existence check and opening it.
-            FileMode mode = force ? FileMode.Create : FileMode.CreateNew;
-            using FileStream htmlFile = new FileStream(htmlPath, mode, FileAccess.Write, FileShare.None);
-            using FileStream cssFile = new FileStream(cssPath, mode, FileAccess.Write, FileShare.None);
-            using StreamWriter htmlWriter = new StreamWriter(htmlFile, new UTF8Encoding(false));
-            using StreamWriter cssWriter = new StreamWriter(cssFile, new UTF8Encoding(false));
-            htmlWriter.Write(html);
-            cssWriter.Write(emission.Css);
-            htmlWriter.Flush();
-            cssWriter.Flush();
+            hooks?.AfterHtmlWritten?.Invoke(directory);
+            using (FileStream cssFile = new FileStream(cssPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (StreamWriter cssWriter = new StreamWriter(cssFile, new UTF8Encoding(false)))
+            {
+                cssWriter.Write(emission.Css);
+            }
 
             output.WriteLine("Compiled showcase.moss with the LillyFrame MOSS compiler.");
             output.WriteLine("Wrote handcrafted HTML and generated CSS:");
@@ -83,22 +84,25 @@ public static class Program
             output.WriteLine($"  {cssPath}");
             return 0;
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException
-                                          or NotSupportedException)
+        catch (Exception exception)
         {
-            error.WriteLine($"Could not create MOSS preview: {exception.Message}");
+            ReportError(error, exception, outputMayRemain);
             return 1;
         }
-        catch (InvalidOperationException exception)
+    }
+
+    private static void ReportError(TextWriter error, Exception exception, bool outputMayRemain)
+    {
+        error.WriteLine($"Could not create MOSS preview: {exception.Message}");
+        if (outputMayRemain)
         {
-            error.WriteLine($"Could not create MOSS preview: {exception.Message}");
-            return 1;
+            error.WriteLine("Partial output may remain; no files were removed.");
         }
     }
 
     private static int Usage(TextWriter error)
     {
-        error.WriteLine("Usage: MossPreview <output-directory> [--force]");
+        error.WriteLine("Usage: MossPreview <existing-empty-output-directory>");
         return 2;
     }
 

@@ -48,9 +48,11 @@ open "$OUT/index.html"
 
 On Linux, use `xdg-open "$OUT/index.html"`, or open that file in your browser. The generated page needs no Node, web
 server, JavaScript or external resources, and the generator makes no network requests (the .NET build may restore packages).
-The generator requires an output directory and refuses to replace
-an existing `index.html` or `style.css` unless you explicitly add `--force` after the directory. It creates the directory
-if needed; the `mktemp` command above is a safe way to start with a fresh one.
+
+Use a trusted, dedicated directory that already exists and is empty; any entry found at the initial check causes refusal.
+Each output file is created without replacing an existing entry, but the two-file operation is not atomic. If it fails,
+partial output may remain; no files are removed. Paths are not sandboxed: symlink ancestors may redirect the output, so this
+local example is not suitable for untrusted inputs.
 
 This is **handcrafted semantic HTML** paired with external CSS produced by the actual typed MOSS compiler and atomic CSS
 emitter from [`showcase.moss`](examples/MossPreview/showcase.moss). The example attaches the emitter's named-style class

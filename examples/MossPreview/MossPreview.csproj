@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/LillyFrame.Style/LillyFrame.Style.csproj" />
+    <InternalsVisibleTo Include="LillyFrame.Tests" />
     <None Update="showcase.moss" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
