@@ -1,0 +1,107 @@
+# Static HTML emitter first slice
+
+`LillyFrame.Web` contains a deliberately constrained serializer for a subset of the existing
+`LillyFrame.Model.Nodes.Node` tree. It emits an HTML **fragment**, not a complete page. The subset is intentionally
+small: when a kind, property, tree shape, or value does not have a directly tested HTML mapping, emission returns
+errors and no HTML.
+
+This is not a shared UI IR, general HTML or CSS import, `.flet` compiler, Froglet integration, application CLI,
+DOM reconciler, event system, or native renderer. `Node` is LillyFrame's existing typed model; it is not claimed to be
+a complete common IR or a raw HTML parser. This project references `LillyFrame.Model` only. It does not depend on
+`LillyFrame.Style` and does not add styling.
+
+## API and error contract
+
+```csharp
+HtmlEmissionResult result = StaticHtmlEmitter.Emit(rootNode);
+if (result.IsSuccess)
+{
+    string htmlFragment = result.Html!;
+}
+else
+{
+    // result.Html is null; diagnostics are stable LF3xxx LfDiagnostic errors.
+    foreach (LfDiagnostic diagnostic in result.Diagnostics)
+    {
+        Console.Error.WriteLine(diagnostic);
+    }
+}
+```
+
+`StaticHtmlEmitter.Emit(Node)` returns `HtmlEmissionResult`. Success has a complete `Html` fragment and an empty
+`Diagnostics` array. Failure has one or more `LillyFrame.Model.Diagnostics.LfDiagnostic` errors and `Html == null`;
+partial markup is never returned. User/model errors are diagnostics, not exceptions. Passing a null `Node` is programmer
+error and throws `ArgumentNullException`. Diagnostics use a placeholder source location because the current node model
+does not retain source spans; each message includes the path to the offending node within the tree.
+
+Example:
+
+```csharp
+using LillyFrame.Model.Nodes;
+using LillyFrame.Web;
+
+Node page = new Node(NodeKind.Box).WithChildren(
+    new Node(NodeKind.Heading)
+        .WithProp("level", PropValue.From(1.0))
+        .WithProp("text", PropValue.From("Hello, web")),
+    new Node(NodeKind.Paragraph).WithProp("text", PropValue.From("A static fragment.")));
+
+HtmlEmissionResult result = StaticHtmlEmitter.Emit(page);
+// Success: <div><h1>Hello, web</h1><p>A static fragment.</p></div>
+```
+
+## Supported kinds and props
+
+| LillyFrame kind | HTML | Supported kind-specific props |
+|---|---|---|
+| `Box` | `div` | — |
+| `Text` | `span` | `text` |
+| `Heading` | `h1`–`h6` | required `level` (1–6), optional `text` |
+| `Paragraph` | `p` | `text` |
+| `Link` | `a` | required `href`, optional `text`, optional `external` |
+| `Image` | void `img` | required `src`; nonempty `alt`, or `decorative: true` |
+| `List` | `ul` / `ol` | optional `ordered` (true selects `ol`) |
+| `ListItem` | `li` | — |
+| `Divider` | void `hr` | — |
+
+Every supported kind also accepts `id` and `hidden`. `id` is emitted only for unique identifiers matching
+`[A-Za-z][A-Za-z0-9_-]*`. `hidden: true` becomes `aria-hidden="true"` (it does not hide the element visually);
+`false` emits no attribute. Only `Link` accepts the common `label` prop, emitted as an encoded `aria-label`; other
+kinds reject it because this slice does not claim that every corresponding HTML role can be author-named. The model's
+`role` and `describedBy` props are not handled in this slice and therefore fail explicitly, as do unknown props.
+
+`Link` needs a visible non-whitespace `text` value, a Text child with content, or a nonempty `label`. An `Image` with
+`decorative: true` emits `alt=""`; supplying nonempty alt text at the same time is an error. Empty/missing alt text
+without `decorative: true` is an accessibility error. External links emit `target="_blank"` with
+`rel="noopener noreferrer"`.
+
+The emitter checks both the model child policy and relevant HTML content constraints. In particular, list items must
+be direct children of lists, lists may contain only list items, inline kinds do not accept flow-content children, links
+cannot be nested even through an intermediate inline node, and `img`/`hr` cannot have children. Child order is
+preserved.
+
+## URI policy
+
+HTML escaping prevents attribute breakout but does not make an unsafe URL safe. Both `href` and `src` are therefore
+restricted separately to either:
+
+- an absolute `https://` URL with a host and no user information; or
+- a same-origin root-relative path beginning with exactly one `/` (for example `/docs/page?mode=read`).
+
+The emitter rejects `javascript:`, `data:`, `http:`, other schemes, protocol-relative URLs (`//host/path`), ordinary
+relative paths, user-info URLs, whitespace/control characters, backslashes, quotes, angle brackets, and malformed
+percent escapes. Accepted source text is preserved and then HTML-attribute-encoded; it is not silently rewritten.
+
+## Deliberate exclusions
+
+All other node kinds—including `Row`, `Column`, `Stack`, controls and form nodes—are rejected. Layout kinds such as
+`Row` and `Column` need styling to preserve their layout behavior; this slice does not invent styles to make them
+look equivalent. Nonempty MOSS styles are rejected: `Node.Styles` order does not establish CSS precedence, so
+concatenating `AtomicCssEmitter.ClassesFor` results is not a valid mapping. Empty styles are accepted. Stable node keys
+are also rejected because this serializer has no reconciliation consumer.
+
+Any nonempty event-handler map is rejected. No inline script, event attribute, runtime, or DOM handler is ever emitted.
+Text and attribute values are encoded with the standard .NET `HtmlEncoder`; tag and attribute names are emitter-owned
+constants. Styles, `role`, `describedBy`, unsupported kinds/props, invalid values, accessibility failures, invalid tree
+shapes, unsafe URLs, and unsafe/duplicate IDs produce stable diagnostics in `StaticHtmlDiagnostics.All` (`LF3001`–
+`LF3007`) and no HTML.
