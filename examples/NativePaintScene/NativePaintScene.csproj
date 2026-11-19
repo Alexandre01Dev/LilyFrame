@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <UseAppHost>false</UseAppHost>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/LillyFrame.Layout/LillyFrame.Layout.csproj" />
+    <InternalsVisibleTo Include="LillyFrame.Tests" />
+  </ItemGroup>
+</Project>

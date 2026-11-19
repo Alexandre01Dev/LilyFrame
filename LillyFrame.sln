@@ -27,6 +27,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MossPreview", "examples\Mos
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "StaticHtmlPreview", "examples\StaticHtmlPreview\StaticHtmlPreview.csproj", "{602AD0B1-57BB-44CD-BFAD-DF87D2754B2A}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NativePaintScene", "examples\NativePaintScene\NativePaintScene.csproj", "{551D7055-5346-4D69-944A-69A9096A7AF6}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -145,6 +147,18 @@ Global
 		{602AD0B1-57BB-44CD-BFAD-DF87D2754B2A}.Release|x64.Build.0 = Release|Any CPU
 		{602AD0B1-57BB-44CD-BFAD-DF87D2754B2A}.Release|x86.ActiveCfg = Release|Any CPU
 		{602AD0B1-57BB-44CD-BFAD-DF87D2754B2A}.Release|x86.Build.0 = Release|Any CPU
+		{551D7055-5346-4D69-944A-69A9096A7AF6}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{551D7055-5346-4D69-944A-69A9096A7AF6}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{551D7055-5346-4D69-944A-69A9096A7AF6}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{551D7055-5346-4D69-944A-69A9096A7AF6}.Debug|x64.Build.0 = Debug|Any CPU
+		{551D7055-5346-4D69-944A-69A9096A7AF6}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{551D7055-5346-4D69-944A-69A9096A7AF6}.Debug|x86.Build.0 = Debug|Any CPU
+		{551D7055-5346-4D69-944A-69A9096A7AF6}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{551D7055-5346-4D69-944A-69A9096A7AF6}.Release|Any CPU.Build.0 = Release|Any CPU
+		{551D7055-5346-4D69-944A-69A9096A7AF6}.Release|x64.ActiveCfg = Release|Any CPU
+		{551D7055-5346-4D69-944A-69A9096A7AF6}.Release|x64.Build.0 = Release|Any CPU
+		{551D7055-5346-4D69-944A-69A9096A7AF6}.Release|x86.ActiveCfg = Release|Any CPU
+		{551D7055-5346-4D69-944A-69A9096A7AF6}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -159,5 +173,6 @@ Global
 		{643F8196-4B11-43E6-A348-2AD3BF81C564} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{8C1BDF5C-498D-4455-9A94-9D0DCE180FAA} = {B36A84DF-456D-A817-6EDD-3EC3E7F6E11F}
 		{602AD0B1-57BB-44CD-BFAD-DF87D2754B2A} = {B36A84DF-456D-A817-6EDD-3EC3E7F6E11F}
+		{551D7055-5346-4D69-944A-69A9096A7AF6} = {B36A84DF-456D-A817-6EDD-3EC3E7F6E11F}
 	EndGlobalSection
 EndGlobal
