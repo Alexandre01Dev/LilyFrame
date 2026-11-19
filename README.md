@@ -67,6 +67,11 @@ theme. It is not a LillyFrame-generated website: the static HTML emitter is not 
 yet generate JavaScript, integrate Froglet, provide a native renderer or bridge, or have a LillyFrame CLI or Studio
 integration. Standard CSS preservation is a separate API and is not used by this typed MOSS demo.
 
+## Try the static HTML emitter
+
+The [static HTML preview](examples/StaticHtmlPreview/README.md) emits an example C# node tree and opens the resulting
+page in a browser. It is separate from the MOSS preview and does not compile `.flet` or MOSS.
+
 ## License
 
 See [the licensing options](LICENSE) for AGPL-3.0-only, Community and Enterprise. Review [the exceptions](LICENSES/EXCLUSIONS.md) and [the history notice](PUBLIC-HISTORY.md).

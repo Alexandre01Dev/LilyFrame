@@ -22,5 +22,6 @@
     <ProjectReference Include="..\..\src\LillyFrame.Style\LillyFrame.Style.csproj" />
     <ProjectReference Include="..\..\src\LillyFrame.Web\LillyFrame.Web.csproj" />
     <ProjectReference Include="../../examples/MossPreview/MossPreview.csproj" />
+    <ProjectReference Include="../../examples/StaticHtmlPreview/StaticHtmlPreview.csproj" />
   </ItemGroup>
 </Project>
