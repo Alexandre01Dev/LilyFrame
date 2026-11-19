@@ -69,8 +69,8 @@ integration. Standard CSS preservation is a separate API and is not used by this
 
 ## Try the static HTML emitter
 
-The [static HTML preview](examples/StaticHtmlPreview/README.md) emits an example C# node tree and opens the resulting
-page in a browser. It is separate from the MOSS preview and does not compile `.flet` or MOSS.
+The [static HTML preview](examples/StaticHtmlPreview/README.md) provides commands to emit a page from an example C#
+node tree and open it in a browser. It is separate from the MOSS preview and does not compile `.flet` or MOSS.
 
 ## License
 

@@ -11,18 +11,18 @@ requests, although `dotnet run` may restore packages from configured feeds.
 With the .NET 10 SDK installed, run from anywhere inside this repository checkout. On macOS:
 
 ```bash
-cd "$(git rev-parse --show-toplevel)"
-OUT="$(mktemp -d)"
-dotnet run --project examples/StaticHtmlPreview/StaticHtmlPreview.csproj -p:UseAppHost=false -- "$OUT"
+cd "$(git rev-parse --show-toplevel)" &&
+OUT="$(mktemp -d)" &&
+dotnet run --project examples/StaticHtmlPreview/StaticHtmlPreview.csproj -p:UseAppHost=false -- "$OUT" &&
 open "$OUT/index.html"
 ```
 
 On Linux:
 
 ```bash
-cd "$(git rev-parse --show-toplevel)"
-OUT="$(mktemp -d)"
-dotnet run --project examples/StaticHtmlPreview/StaticHtmlPreview.csproj -p:UseAppHost=false -- "$OUT"
+cd "$(git rev-parse --show-toplevel)" &&
+OUT="$(mktemp -d)" &&
+dotnet run --project examples/StaticHtmlPreview/StaticHtmlPreview.csproj -p:UseAppHost=false -- "$OUT" &&
 xdg-open "$OUT/index.html"
 ```
 
