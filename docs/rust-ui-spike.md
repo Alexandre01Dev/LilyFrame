@@ -33,9 +33,13 @@ and batching events/deltas, are **not implemented**. Every layout call recompute
   Very small padding/gaps can round away; stay away from exact fit thresholds if that rounding matters.
   The L5 comparison uses absolute tolerance `1e-5` in logical units, which is **not** a production epsilon.
 
-The Rust algorithm is safe code, iterative, linear in node count for both time and scratch space. It uses
-one bounded temporary vector for placement scratch and verified rectangles; the buffer is published only on
-success. There are no callbacks, caches, or global mutable UI state.
+The Rust algorithm is safe code, iterative, linear in node count for both time and scratch space. Each
+nonempty batch that reaches the layout core allocates a fresh `Vec::with_capacity(node_count)` of placement
+records. The requested storage is `node_count * size_of::<Placement>()`, excluding allocator overhead; the
+internal `Placement` size is not part of the ABI. After validation and a capacity check, Rust copies each
+verified rectangle from scratch into caller storage. This protects the no-partial-writes contract but costs a
+native allocation and a write pass on every successful calculation. There are no callbacks, caches, or
+global mutable UI state.
 
 ## ABI and ownership
 
@@ -97,21 +101,33 @@ storage is still the caller's responsibility. The binding assumes spans were con
 ## Validation and platforms
 
 ```sh
-cargo test --manifest-path native/lillyframe-ui/Cargo.toml --offline --locked
-cargo fmt --manifest-path native/lillyframe-ui/Cargo.toml --check
-cargo clippy --manifest-path native/lillyframe-ui/Cargo.toml --offline --locked --all-targets -- -D warnings
 ./scripts/test-rust-ui.sh
 ```
 
-The script builds Rust offline and runs the opt-in .NET tests against the actual library. Use
-`./scripts/test-rust-ui.sh --offline-nuget` with the NuGet test packages already in the global cache; this opts
-out of NuGet audit and configures a local-only restore source. The interop tests are not included in the
-baseline solution test run: direct runs need `LILLYFRAME_RUST_UI_LIBRARY` set to the absolute path of a trusted
-compiled library and fail rather than skip without it. The library itself is included in the solution and in
-the architecture dependency tests. The shared L5 fixture `fixed padded row and nested column` uses fixed
-border boxes and absolute offsets normalized from L5's parent-relative bounds. A separate comparison adapts
-L5's `zero shrink overflows` fixture to fixed positive child heights and confirms the deliberate overflow
-rejection in Rust, where L5 allows overflow. This does not establish CSS or general L5 parity.
+The script uses preinstalled matching 64-bit Cargo, rustc (edition 2024) and .NET 10 SDK. It runs `cargo test`
+and `cargo build`, both `--locked --offline`, compiles small loader fixtures from checked-in Rust source, and
+runs the opt-in .NET tests against the real Rust library. If NuGet packages are already cached, use
+`./scripts/test-rust-ui.sh --offline-nuget` to disable NuGet audit and select a local-only restore source.
+
+**`dotnet test LillyFrame.sln` alone does not validate the FFI.** It runs the existing suites, including the
+architecture tests, but not the Rust or opt-in .NET interop tests. There is no tracked CI workflow wiring in
+this worktree; run the two commands separately. If running the opt-in test project directly, set
+`LILLYFRAME_RUST_UI_LIBRARY` to the absolute path of a trusted compiled library and
+`LILLYFRAME_RUST_UI_FIXTURE_DIR` to the absolute directory holding the compiled loader fixtures (created at
+`native/lillyframe-ui/target/interop-loader-fixtures` by the script). Missing artifacts fail rather than skip.
+
+The loader tests check that failed opens produce diagnostic errors, and observe reference release with
+unloadable fixtures for missing exports, version mismatch, explicit `Dispose`, and SafeHandle finalization.
+They use `RTLD_NOLOAD` with a positive control; library residency is not generally evidence of an outstanding
+reference. On the tested macOS build, the real Rust library remained resident even after successful,
+balanced `dlopen`/`dlclose` in a standalone native probe. A separate test uses the real layout before/after
+GC collections (with the binding live), not the fixture. The numeric range tests use integers near
+`usize::MAX`, not fabricated or dereferenced addresses.
+
+The shared L5 fixture `fixed padded row and nested column` uses fixed border boxes and absolute offsets
+normalized from L5's parent-relative bounds. A separate comparison adapts L5's `zero shrink overflows`
+fixture to fixed positive child heights and confirms the deliberate overflow rejection in Rust, where L5
+allows overflow. This does not establish CSS or general L5 parity.
 
 The probe, tests and benchmark were run on macOS arm64. The shell script selects `.dylib` on macOS and `.so`
 on Linux (not verified on Linux). The script does not support Windows; there is no verified Windows DLL
@@ -121,16 +137,35 @@ build, loader test or distribution workflow. There are no binary distributions i
 
 One run of the [probe benchmark](../examples/RustUiProbe/README.md): macOS 27.0 (`26A428`), Arm64, .NET runtime
 10.0.3 (SDK 10.0.103), Homebrew `rustc 1.98.1 (48a229cea 2026-09-01)` and Cargo 1.98.1, Release on both sides.
-Single thread, 2,000 warm-up and 5,000 measured iterations per size. Buffers and library load were outside
-timing. One layout ABI call per calculation by design; version negotiation at open is separate.
+Each input is a wide row (a root plus direct leaves). One thread, 2,000 warm-up and 5,000 measured
+repetitions per size. Buffers and library load were outside timing. One layout ABI call per calculation by
+design; version negotiation at open is separate. The table shows totals and means, not a distribution.
 
 | Nodes | Total time | Mean per layout | Managed GC bytes (calling thread, total) |
 | ---: | ---: | ---: | ---: |
-| 1 | 0.648 ms | 0.130 µs | 0 |
-| 100 | 6.439 ms | 1.288 µs | 0 |
-| 1,000 | 31.889 ms | 6.378 µs | 0 |
-| 5,000 | 156.901 ms | 31.380 µs | 0 |
+| 1 | 0.732 ms | 0.146 µs | 0 |
+| 100 | 7.008 ms | 1.401 µs | 0 |
+| 1,000 | 32.916 ms | 6.583 µs | 0 |
+| 5,000 | 159.318 ms | 31.864 µs | 0 |
 
-These wall times include validation, layout, interop and result checks; they do not isolate FFI overhead.
-The GC counter excludes Rust allocations, startup, error paths, and other threads. This is one synthetic run,
-not a baseline, a latency guarantee, or a framework comparison.
+These wall times include validation, layout, the native scratch allocation and rectangle copy, interop and
+result checks. The GC counter does not measure native allocation volume or cost, nor does it cover startup,
+error paths, or other threads. This is a synthetic run on a shared machine, not a baseline, a tail-latency
+estimate, a guarantee, or a framework comparison.
+
+## Next experiment: reusable Rust scratch (not implemented)
+
+Evaluate an opt-in context-owned placement vector before changing the experimental API. Rust would own the
+vector and expose an opaque context via a separate create/destroy pair. C# would own the context via
+`SafeHandle`, with a module lease (`DangerousAddRef`/`DangerousRelease`) held until native destruction, even
+if either handle is finalized. The per-context lock would serialize layout and dispose. Native C callers
+would need to serialize a context's use/destruction; independent contexts may run in parallel. No input or
+output pointer would outlive its call.
+
+Keep the stateless ABI as a reference. A context call would validate pointer ranges and clear/reuse scratch,
+reserve up to the node limit as needed, and publish rectangles only after full validation and the capacity
+check. Errors (including growth failure) must leave output untouched and the context safe to reuse. This design
+would still copy verified rectangles to the caller; no universal allocation claim follows from reuse.
+Compare cold, growing and warmed calls, account for Rust allocations separately, and test fresh-vs-reused
+parity, valid/invalid interleaving, capacity and alias sentinels, independent concurrent contexts, and
+finalization/dispose order before adopting the change.

@@ -23,8 +23,11 @@ try
         Console.WriteLine($"OS: {RuntimeInformation.OSDescription}; process: {RuntimeInformation.ProcessArchitecture}");
         Console.WriteLine($".NET: {RuntimeInformation.FrameworkDescription}; Rust build label (caller): {args[3]}");
         Console.WriteLine($"Experimental ABI {layout.AbiVersion}; {WARMUP_ITERATIONS} warmup calls per size.");
-        Console.WriteLine("Single thread; buffers reused. Time includes native layout, interop, and result checks.");
-        Console.WriteLine("Thread GC counters exclude native allocations. 1 ABI layout call/calculation (by design).");
+        Console.WriteLine($"Wide row (root + direct leaves); {iterations} repetitions per size; one thread.");
+        Console.WriteLine("Reused C# buffers; 1 ABI layout call/calculation. Wall time includes layout and checks.");
+        Console.WriteLine("Rust allocates one scratch Vec per batch and copies verified rects into caller storage.");
+        Console.WriteLine("Thread GC counters do not measure Rust allocations. Means only, no distribution.");
+        Console.WriteLine("Shared-machine timings may vary; this is not a latency guarantee.");
         foreach (int nodeCount in new[] { 1, 100, 1000, 5000 })
         {
             RunBenchmark(layout, nodeCount, iterations);

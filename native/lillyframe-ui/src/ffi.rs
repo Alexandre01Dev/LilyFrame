@@ -93,11 +93,14 @@ fn checked_range<T>(ptr: *const T, count: usize) -> Option<Range<usize>> {
     if ptr.is_null() || !ptr.is_aligned() {
         return None;
     }
-    let bytes = size_of::<T>().checked_mul(count)?;
+    checked_extent(ptr.addr(), count, size_of::<T>())
+}
+
+fn checked_extent(start: usize, count: usize, element_size: usize) -> Option<Range<usize>> {
+    let bytes = element_size.checked_mul(count)?;
     if bytes > isize::MAX as usize {
         return None;
     }
-    let start = ptr.addr();
     let end = start.checked_add(bytes)?;
     Some(start..end)
 }

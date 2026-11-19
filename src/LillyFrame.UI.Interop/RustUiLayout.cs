@@ -38,13 +38,13 @@ public sealed class RustUiLayout : IDisposable
         try
         {
             library.Load(trustedAbsoluteLibraryPath);
-            AbiVersion = library.GetDelegate<GetAbiVersion>("lf_ui_abi_version")();
+            AbiVersion = library.GetDelegate<GetAbiVersion>("lf_ui_abi_version", trustedAbsoluteLibraryPath)();
             if (AbiVersion != EXPECTED_ABI_VERSION)
             {
                 throw new NotSupportedException($"Expected experimental LillyFrame UI ABI {EXPECTED_ABI_VERSION}, " +
                     $"but '{trustedAbsoluteLibraryPath}' reported {AbiVersion}.");
             }
-            _layoutBatch = library.GetDelegate<LayoutBatch>("lf_ui_layout_batch");
+            _layoutBatch = library.GetDelegate<LayoutBatch>("lf_ui_layout_batch", trustedAbsoluteLibraryPath);
             _library = library;
         }
         catch
@@ -122,8 +122,14 @@ public sealed class RustUiLayout : IDisposable
 
         public void Load(string absolutePath) => SetHandle(NativeLibrary.Load(absolutePath));
 
-        public T GetDelegate<T>(string export) where T : Delegate =>
-            Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(handle, export));
+        public T GetDelegate<T>(string export, string absolutePath) where T : Delegate
+        {
+            if (!NativeLibrary.TryGetExport(handle, export, out IntPtr address))
+            {
+                throw new EntryPointNotFoundException($"Native library '{absolutePath}' is missing export '{export}'.");
+            }
+            return Marshal.GetDelegateForFunctionPointer<T>(address);
+        }
 
         protected override bool ReleaseHandle()
         {

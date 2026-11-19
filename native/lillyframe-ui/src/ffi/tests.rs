@@ -168,6 +168,27 @@ fn checks_nulls_zero_capacity_and_invalid_counts_without_accessing_absent_buffer
 }
 
 #[test]
+fn checked_extent_rejects_multiplication_slice_size_and_address_overflow() {
+    let max = usize::MAX;
+    // Integer-only tests: no pointer is constructed or passed to the FFI.
+    assert_eq!(checked_extent(max - 64, 8, 8), Some((max - 64)..max));
+    assert_eq!(checked_extent(max - 63, 8, 8), None);
+    assert_eq!(checked_extent(8, max, 8), None);
+    assert_eq!(checked_extent(8, isize::MAX as usize + 1, 1), None);
+}
+
+#[test]
+fn integer_ranges_at_address_limit_distinguish_adjacency_from_overlap() {
+    let max = usize::MAX;
+    let tail = checked_extent(max - 8, 8, 1).unwrap();
+    let adjacent = checked_extent(max - 16, 8, 1).unwrap();
+    let intersecting = checked_extent(max - 16, 9, 1).unwrap();
+    assert!(!overlaps(&adjacent, &tail));
+    assert!(overlaps(&intersecting, &tail));
+    assert!(overlaps(&tail, &intersecting));
+}
+
+#[test]
 fn rejects_misaligned_range_before_forming_a_slice() {
     let bytes = [0u64; 8];
     let misaligned = bytes.as_ptr().cast::<u8>().wrapping_add(1).cast::<UiNode>();
