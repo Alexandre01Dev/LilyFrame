@@ -92,7 +92,66 @@ produce informational `LF1118` diagnostics because the native 0.1 renderer does 
 `AtomicCssEmitter.Emit(sheet)` returns deterministic CSS and a sorted style-name-to-class map. Each class represents a
 content-addressed property atom under one condition; identical atoms under the same condition are shared. Tokens become
 `--lf-*` custom properties, states become pseudo-class selectors, breakpoints become media queries, and keyframes are
-emitted in stable order. Call `CssEmission.ClassesFor(styleName)` to get the class tokens for a named style.
+emitted in stable order. Call `CssEmission.ClassesFor(styleName)` to get the legacy class tokens for **one** named
+style. Unknown names still return an empty array for compatibility. The existing preview uses one named style per
+node; neither that API nor its historical CSS output is changed by the checked composition API below.
+
+### Checked ordered composition (base-only)
+
+**Do not concatenate `ClassesFor(a)` and `ClassesFor(b)` to implement `Node.Styles`.** HTML class order does not
+participate in the CSS cascade. The legacy emitter sorts shared atoms by property and value, so `a` with red text and
+`b` with blue text can render red for *both* application orders. States add specificity as well: a global `:hover`
+atom can beat a later breakpoint's base atom. Sorting the class attribute or merely reordering emitted atoms cannot
+provide a general composition contract. Legacy conditional emission is retained, not certified as model precedence.
+
+Hosts that apply ordered named styles must use the explicit checked API:
+
+```csharp
+MossCompilation compilation = MossCompiler.Compile(source, "page.moss");
+MossComposition composed = MossStyleComposer.Compose(compilation, node.Styles);
+if (!composed.IsSuccess)
+{
+    // Report composed.Diagnostics and stop this emission; never fall back to ClassesFor concatenation.
+    return;
+}
+// Add composed.Css to the page's external stylesheet.
+// Attach only composed.Classes to this node (HTML-escape attribute values as usual).
+```
+
+Its contract is deliberately restricted and fail-closed:
+
+- Inputs are an **ordered list from one compilation**, not a list of independently emitted classes. Names are
+  case-sensitive; an unknown name is `LF1120`, not a silently empty style. Compilation errors also prevent emission.
+  Unknown-name locations point to the source start because this API has names, not node-reference source spans.
+- `extends` is already flattened by the resolver. Base declarations are merged by canonical registry property name,
+  with later styles winning. CamelCase/kebab-case aliases identify the same property. Repeating a style is allowed.
+- Replacement is whole-property, before CSS emission. For example, later `padding` replaces the whole earlier edge
+  shorthand; `ellipsis: false` removes the earlier `ellipsis: true` group's `overflow: hidden`; an `outline` without
+  an offset does not retain an earlier group's `outline-offset`. Other properties survive unchanged.
+- The remaining CSS write sets are checked, including shorthand longhands and compound mappings. Two **different**
+  MOSS properties with overlapping effects (currently `overflow` and `ellipsis: true`) produce `LF1122`, even within
+  one style, through `extends`, or when values happen to agree. No between-property precedence is invented. Border
+  and corner radius are independent, as are outline and its separately emitted offset within the same property group.
+  Unreviewed/custom registry mappings or unknown CSS output names produce `LF1123` instead of assuming independence.
+  This is a closed typed-registry audit, not a general CSS shorthand parser or a CSS-native conformance claim.
+- **Any nonempty conditional block is unsupported (`LF1121`)**, including inherited blocks, a single requested style,
+  unrelated conditional properties, and mutually exclusive breakpoints. This API does not silently drop them or
+  evaluate a guessed runtime context. A future conditional contract must settle cross-style base/state/breakpoint
+  precedence, simultaneous states, and shallow replacement of nested values (`spec.md` §4.5); simply merging
+  condition dictionaries or relying on browser specificity is not a solution. Existing syntax remains valid for
+  compilation and legacy single-style emission. This API does not implement Froglet `merge` or runtime style updates.
+- On **any error**, both `Css` and `Classes` are empty. Empty valid style lists/styles succeed with empty output.
+  Successful nonempty output has **one content-addressed class** for the complete winning declaration group. Only
+  that class is attached: losing atoms and compound fragments cannot leak through the cascade.
+- Output is deterministic. Compositions from the **same compilation** can coexist in either stylesheet order; hosts
+  may deduplicate identical results. When a node's style list changes, replace its old composition class rather than
+  accumulating classes. Do not mix composition classes and legacy atoms on the same node. Tokens/keyframes retain
+  legacy naming and assets; cross-compilation namespace isolation is not supplied. Arbitrary external CSS, inline
+  styles, animations and browser defaults retain normal CSS behavior; this is not CSS encapsulation from them.
+
+`MossComposition.Diagnostics` includes the original compilation diagnostics as well as composition diagnostics.
+No automatic host/HTML integration is supplied here; future renderers must check `IsSuccess` and use this contract
+(or implement and test a fuller one), not treat the legacy class map as an ordered composition engine.
 
 ## Standard CSS web mode — first slice
 
@@ -143,7 +202,8 @@ idempotent.
 - `LillyFrame.Style.Moss.MossCssWebCompiler`, `MossCssWebDocument`, and `MossCssWebProcessing` for explicit CSS
   pass-through
 - `LillyFrame.Style.Moss.Semantics.MossResolver`, `ResolvedStyleSheet`, `ResolvedStyle`, and typed values
-- `LillyFrame.Style.Moss.AtomicCssEmitter` and `CssEmission` for typed MOSS only
+- `LillyFrame.Style.Moss.AtomicCssEmitter` and `CssEmission` for legacy typed MOSS emission
+- `LillyFrame.Style.Moss.MossStyleComposer` and `MossComposition` for checked base-only ordered composition
 
 A10's source-module mechanism remains extension-generic. The later Froglet hook must register `.moss`; L1 does not add
 that Froglet integration or editor syntax highlighting.
@@ -158,6 +218,10 @@ mechanical. The catalogue lives in `MossDiagnostics.All` and each code has a uni
 | `LF1001`–`LF1006` | Unexpected character, unterminated string/comment, invalid hex colour/unit, number out of range |
 | `LF1010`–`LF1014` | Expected token, unexpected top-level form, missing value, invalid nesting, unknown state |
 | `LF1101`–`LF1119` | Unknown property, wrong value type, unknown/cyclic token, unit/arithmetic errors, unknown/duplicate style or token, invalid extends/breakpoints/keyframes, duplicate property, unknown function/breakpoint, non-animatable property |
+| `LF1120` | Unknown applied style in checked composition |
+| `LF1121` | Conditional input in base-only composition |
+| `LF1122` | Different MOSS properties have overlapping CSS write sets |
+| `LF1123` | Custom/unreviewed registry mapping or unknown CSS output in composition |
 
 ## Current scope
 

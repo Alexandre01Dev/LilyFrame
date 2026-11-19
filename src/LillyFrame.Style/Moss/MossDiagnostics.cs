@@ -135,13 +135,33 @@ public static class MossDiagnostics
         "property not allowed in keyframes",
         "`transition` and `animation` describe animations; they cannot be animated themselves.");
 
+    public static readonly MossDiagnosticDescriptor UnknownAppliedStyle = Error("LF1120",
+        "unknown applied style",
+        "Every name in an ordered composition must identify a style in the supplied compilation.");
+
+    public static readonly MossDiagnosticDescriptor ConditionalComposition = Error("LF1121",
+        "conditional composition is not supported",
+        "Compose currently accepts base declarations only. Conditional precedence and nested-value replacement " +
+        "must be specified before conditional styles can be composed faithfully.");
+
+    public static readonly MossDiagnosticDescriptor OverlappingComposition = Error("LF1122",
+        "overlapping CSS effects in composition",
+        "Different MOSS properties can write the same CSS longhand, including through shorthands or compound " +
+        "mappings. Registry order is not a style application order.");
+
+    public static readonly MossDiagnosticDescriptor UnreviewedCompositionMapping = Error("LF1123",
+        "unreviewed composition mapping",
+        "Only registry mappings with audited CSS write sets can be composed; unknown mappings might hide " +
+        "shorthand/longhand conflicts.");
+
     public static ImmutableArray<MossDiagnosticDescriptor> All { get; } = ImmutableArray.Create(
         UnexpectedCharacter, UnterminatedString, UnterminatedComment, InvalidHexColor, UnknownUnit, InvalidNumber,
         ExpectedToken,
         UnexpectedTopLevel, MissingValue, InvalidNesting, UnknownState, UnknownProperty, InvalidValue, UnknownToken,
         UnitMismatch, UnitlessLength, DuplicateStyle, UnknownExtends, ExtendsCycle, DuplicateToken, TokenCycle,
         UnknownFunction, UnknownBreakpoint, InvalidBreakpoints, DuplicateProperty, UnknownKeyframes,
-        InvalidKeyframes, InvalidArithmetic, Tier2Property, NotAnimatable);
+        InvalidKeyframes, InvalidArithmetic, Tier2Property, NotAnimatable, UnknownAppliedStyle,
+        ConditionalComposition, OverlappingComposition, UnreviewedCompositionMapping);
 
     private static MossDiagnosticDescriptor Error(string code, string title, string why) =>
         new MossDiagnosticDescriptor(code, LfSeverity.Error, title, why);

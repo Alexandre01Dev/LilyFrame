@@ -9,7 +9,11 @@ namespace LillyFrame.Style.Moss;
 /// <summary>CSS plus the atomic classes to attach for each named .moss style.</summary>
 public sealed record CssEmission(string Css, ImmutableSortedDictionary<string, ImmutableArray<string>> ClassesByStyle)
 {
-    /// <summary>Gets the CSS class tokens for a style name; unknown names return an empty array.</summary>
+    /// <summary>
+    /// Gets legacy CSS tokens for one style; unknown names return an empty array. Concatenating results does not
+    /// implement ordered style composition: HTML class order cannot control the CSS cascade. Use MossStyleComposer
+    /// for checked base-only composition. This API retains its historical single-style behavior.
+    /// </summary>
     public ImmutableArray<string> ClassesFor(string styleName) =>
         ClassesByStyle.TryGetValue(styleName, out ImmutableArray<string> classes)
             ? classes
