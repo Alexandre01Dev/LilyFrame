@@ -42,17 +42,12 @@ publishing CSS. Neither is a complete web build or native CSS renderer.
 From the repository root, on macOS or Linux, create a fresh output directory and run the example:
 
 ```bash
-OUT="$(mktemp -d)"
-dotnet run --project examples/MossPreview/MossPreview.csproj -p:UseAppHost=false -- "$OUT"
+OUT="$(mktemp -d)" &&
+  dotnet run --project examples/MossPreview/MossPreview.csproj -p:UseAppHost=false -- "$OUT" &&
+  open "$OUT/index.html"
 ```
 
-Open the resulting file on macOS:
-
-```bash
-open "$OUT/index.html"
-```
-
-On Linux, use `xdg-open "$OUT/index.html"`, or open that file in your browser. The generated page needs no Node, web
+On Linux, replace `open` with `xdg-open`. The browser opener runs only if generation succeeds. The generated page needs no Node, web
 server, JavaScript or external resources, and the generator makes no network requests (the .NET build may restore packages).
 
 Use a trusted, dedicated directory that already exists and is empty; any entry found at the initial check causes refusal.
