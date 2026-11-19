@@ -19,6 +19,14 @@ case "$1" in
     *) usage ;;
 esac
 
+# MSBuild treats these as property-list separators or escapes even inside shell quotes.
+# Reject before rustc, cargo or dotnet, including when offline NuGet is not requested.
+case "$root" in
+    *';'*|*','*|*'%'*)
+        echo 'Checkout path contains ; , or %, which are unsafe in an MSBuild RestoreSources property.' >&2
+        exit 2 ;;
+esac
+
 rust_ui_require_tools cargo rustc dotnet
 cd "$root"
 rust_ui_init_host

@@ -13,8 +13,9 @@ This produces rectangles only: no CSS, DOM, text, canvas, clip, events, UI
 state, native window or full app builder. The v1 JSON file is a temporary
 experiment, **not** a proposed final ABI, runtime IPC architecture, or proof of
 native rendering. Rust is the intended design/layout core. A separately built
-FrogEngine host can temporarily paint the result using its existing FrogUI
-renderer; FrogUI remains the game UI, not the web UI core. No Skia is involved.
+C# FrogEngine host is an experimental receiver and painter only. It can temporarily
+use FrogUI for drawing; FrogUI remains the game UI and carries no web-design
+logic. No Skia is involved.
 
 ## Produce and inspect
 
@@ -23,11 +24,11 @@ This example has been verified only on 64-bit macOS (Apple Silicon). The script
 also supports Linux host builds, but that path is unverified. From this checkout:
 
 ```sh
-cd /Users/alexandre/RiderProjects/lf-wt/lilly-rust-paint-demo
-temp_base=${TMPDIR:-/tmp}
-temp_base=${temp_base%/}
-scene_dir=$(mktemp -d "$temp_base/lilly-paint.XXXXXXXX")
-scripts/run-rust-paint-scene.sh --offline-nuget "$scene_dir/scene.json"
+cd /Users/alexandre/RiderProjects/lf-wt/lilly-rust-paint-demo &&
+temp_base=${TMPDIR:-/tmp} &&
+temp_base=${temp_base%/} &&
+scene_dir=$(mktemp -d "$temp_base/lilly-paint.XXXXXXXX") &&
+scripts/run-rust-paint-scene.sh --offline-nuget "$scene_dir/scene.json" &&
 cat "$scene_dir/scene.json"
 ```
 
@@ -38,23 +39,14 @@ NuGet sources. The script compiles for the `rustc` host triple, uses the exact
 freshly built debug library and never falls back to another artifact. By default
 Cargo outputs under `native/lillyframe-ui/target`; set the absolute
 `LILLYFRAME_RUST_UI_TARGET_DIR` if another build output directory is needed.
-The script does not launch a viewer.
+The script does not launch a viewer, and aborts if the Rust build fails rather
+than using a stale library. The launcher rejects checkout paths containing `;`,
+`,` or `%` before invoking Rust or .NET, because MSBuild can interpret these
+characters in `RestoreSources`; spaces and Unicode are allowed. Move the checkout
+to a safe path if it is rejected.
 
-The console project can also be called directly after building the trusted
-library. Both arguments must be explicit absolute paths; no extra arguments or
-options are accepted. For example, on this Apple Silicon checkout (create a
-**new** empty directory first):
-
-```sh
-cd /Users/alexandre/RiderProjects/lf-wt/lilly-rust-paint-demo
-temp_base=${TMPDIR:-/tmp}
-temp_base=${temp_base%/}
-scene_dir=$(mktemp -d "$temp_base/lilly-paint.XXXXXXXX")
-dotnet run --project examples/RustPaintScene/RustPaintScene.csproj -p:UseAppHost=false -p:NuGetAudit=false -p:RestoreSources="$PWD/native/lillyframe-ui" -- "$PWD/native/lillyframe-ui/target/aarch64-apple-darwin/debug/liblillyframe_ui.dylib" "$scene_dir/scene.json"
-```
-
-A native library is executable code: only supply a trusted build. The destination
-must be a normalized absolute new filename in an existing **empty**, effective-
+A native library is executable code: only use a trusted checkout and toolchain.
+The destination must be a normalized absolute new filename in an existing **empty**, effective-
 user-owned directory with mode `0700`. The final directory component must not be
 a symlink; an existing file or symlink is never overwritten (`CreateNew`). The
 program does not remove anything. Validation and serialization occur before
@@ -77,8 +69,8 @@ In the same shell, with the separate experimental host checkout at the path belo
 and its existing compatible FrogEngine native library and desktop OpenGL setup:
 
 ```sh
-cd /Users/alexandre/RiderProjects/lf-wt/native-paint-host
-dotnet build Tools/LillyFramePaintDemo/LillyFramePaintDemo.csproj -p:SkipNativeEngineBuild=true -p:UseAppHost=false
+cd /Users/alexandre/RiderProjects/lf-wt/native-paint-host &&
+dotnet build Tools/LillyFramePaintDemo/LillyFramePaintDemo.csproj -p:SkipNativeEngineBuild=true -p:UseAppHost=false &&
 dotnet Tools/LillyFramePaintDemo/bin/Debug/net10.0/LillyFramePaintDemo.dll "$scene_dir/scene.json"
 ```
 
@@ -92,11 +84,14 @@ not visually verified in that window. No cross-project reference is needed.
 
 ```sh
 cd /Users/alexandre/RiderProjects/lf-wt/lilly-rust-paint-demo
+scripts/test-rust-paint-scene-launcher.sh
 scripts/test-rust-ui.sh --offline-nuget
 dotnet test LillyFrame.sln -p:UseAppHost=false -p:NuGetAudit=false -p:RestoreSources="$PWD/native/lillyframe-ui"
 ```
 
-The opt-in test script builds and loads the actual Rust library (missing library
-is a failure, never a skip), runs the example producer, checks exact schema,
-geometry, alpha and order, and exercises destination/error handling. The normal
-solution test is independent of the opt-in interop tests.
+The launcher regression script uses fake tools in isolated copies and leaves its
+fixtures under `native/lillyframe-ui/target` for inspection. The opt-in Rust UI
+test script builds and loads the actual library (missing library is a failure,
+never a skip), runs the example producer, checks exact schema, geometry, alpha
+and order, and exercises destination/error handling. The normal solution test
+is independent of the opt-in interop tests.
