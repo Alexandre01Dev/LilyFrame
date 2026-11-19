@@ -17,6 +17,12 @@ public sealed class NativeLayoutTests
             throw new InvalidOperationException("Real Rust library required: run scripts/test-rust-ui.sh, or set " +
                 "LILLYFRAME_RUST_UI_LIBRARY to the absolute path of a trusted compiled lillyframe_ui library.");
         }
+        string? expectedPath = Environment.GetEnvironmentVariable("LILLYFRAME_RUST_UI_EXPECTED_LIBRARY");
+        if (expectedPath is not null)
+        {
+            // Supplied independently by the isolated stale-artifact regression, not by the build script.
+            Assert.Equal(expectedPath, path);
+        }
         return new RustUiLayout(path);
     }
 

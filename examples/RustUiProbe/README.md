@@ -3,27 +3,25 @@
 Opt-in console probe: a .NET 10 host loads a **trusted** local Rust library, sends five nested fixed-size nodes
 in one batch, and prints their scene rectangles and packed colors. No drawing or native window is created.
 
-From the repository root on macOS, with matching 64-bit Rust and .NET toolchains:
+From the repository root on macOS, with matching 64-bit Rust and .NET 10 toolchains:
 
 ```sh
-cargo build --manifest-path native/lillyframe-ui/Cargo.toml --offline --locked
-dotnet run --project examples/RustUiProbe/RustUiProbe.csproj -p:UseAppHost=false -- \
-  native/lillyframe-ui/target/debug/liblillyframe_ui.dylib
+./scripts/run-rust-ui-probe.sh
 ```
 
-On Linux the expected filename is `liblillyframe_ui.so` instead (not verified here). The CLI resolves a
-relative path before passing it to the binding, which takes an absolute path only. This is native code loaded
-into the current process, **not** a sandbox.
+The launcher uses `rustc -vV` to select the exact host triple, builds with `--locked --offline --target`, and
+passes the resulting absolute path under `native/lillyframe-ui/target/<host>/debug/` to .NET. It does not
+use inherited `CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET`, or an old `target/debug` library. It selects `.dylib`
+on macOS and `.so` on Linux (not verified on Linux). Use `--offline-nuget` for cached, local-only .NET restore.
+This is native code loaded into the process, **not** a sandbox.
 
 ## Opt-in microbenchmark
 
-Use Release for both sides. The Rust version label names the compiler that built the library (passed by the
-caller; not queried from the loaded module).
+The launcher uses Release for both sides and supplies the build compiler's version label (not queried from
+the module).
 
 ```sh
-cargo build --manifest-path native/lillyframe-ui/Cargo.toml --release --offline --locked
-dotnet run -c Release --project examples/RustUiProbe/RustUiProbe.csproj -p:UseAppHost=false -- \
-  native/lillyframe-ui/target/release/liblillyframe_ui.dylib --benchmark 5000 "$(rustc --version)"
+./scripts/run-rust-ui-probe.sh --benchmark 5000
 ```
 
 Each size is one wide row: one root plus zero or more direct leaves, on one thread. Input and output arrays

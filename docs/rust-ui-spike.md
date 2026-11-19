@@ -104,17 +104,30 @@ storage is still the caller's responsibility. The binding assumes spans were con
 ./scripts/test-rust-ui.sh
 ```
 
-The script uses preinstalled matching 64-bit Cargo, rustc (edition 2024) and .NET 10 SDK. It runs `cargo test`
-and `cargo build`, both `--locked --offline`, compiles small loader fixtures from checked-in Rust source, and
-runs the opt-in .NET tests against the real Rust library. If NuGet packages are already cached, use
-`./scripts/test-rust-ui.sh --offline-nuget` to disable NuGet audit and select a local-only restore source.
+The script requires preinstalled matching 64-bit Cargo, rustc (edition 2024), the .NET 10 SDK, and a host `cc`
+(Clang or GCC with POSIX `dlopen`). It runs `cargo test` and `cargo build` with `--locked --offline` and the
+explicit host triple reported by `rustc -vV`; the loader fixtures also use that triple. Cargo output is
+pinned to `native/lillyframe-ui/target` unless the script-specific absolute `LILLYFRAME_RUST_UI_TARGET_DIR`
+is set. The test script and [probe launcher](../examples/RustUiProbe/README.md) ignore inherited Cargo target
+and output-directory settings; neither falls back to `target/debug` or `target/release`.
+
+The C11 smoke compiles the actual header with `cc -std=c11 -Wall -Wextra -Werror`: it checks sizes,
+alignments, and offsets, then loads the **same absolute library path** as .NET to check the ABI version,
+layout results, and insufficient capacity without partial writes. It removes only its own temporary
+executable and directory. A missing compiler, build artifact, or loader fixture fails rather than skips.
+If NuGet packages are already cached, use `./scripts/test-rust-ui.sh --offline-nuget` for local-only restore.
+
+To reproduce the stale-library regression, run `./scripts/test-rust-ui-host-target.sh --offline-nuget`.
+It creates a separate ignored Cargo target directory, puts a real host library reporting ABI 99 in its
+flat `debug/` path, sets a non-host `CARGO_BUILD_TARGET`, and runs the full host suite. xUnit asserts the
+independently computed host path before loading. A control run points xUnit at the stale library and
+requires the expected ABI mismatch. The script keeps its logs without overwriting existing artifacts.
 
 **`dotnet test LillyFrame.sln` alone does not validate the FFI.** It runs the existing suites, including the
-architecture tests, but not the Rust or opt-in .NET interop tests. There is no tracked CI workflow wiring in
-this worktree; run the two commands separately. If running the opt-in test project directly, set
-`LILLYFRAME_RUST_UI_LIBRARY` to the absolute path of a trusted compiled library and
-`LILLYFRAME_RUST_UI_FIXTURE_DIR` to the absolute directory holding the compiled loader fixtures (created at
-`native/lillyframe-ui/target/interop-loader-fixtures` by the script). Missing artifacts fail rather than skip.
+architecture tests, but not the Rust, C11, or opt-in .NET interop tests. There is no tracked CI workflow wiring
+in this worktree; run the two commands separately. Direct opt-in .NET test runs require two absolute paths:
+`LILLYFRAME_RUST_UI_LIBRARY` (the trusted library under `native/lillyframe-ui/target/<host>/debug/`) and
+`LILLYFRAME_RUST_UI_FIXTURE_DIR` (the `interop-loader-fixtures` directory under `target/<host>/`).
 
 The loader tests check that failed opens produce diagnostic errors, and observe reference release with
 unloadable fixtures for missing exports, version mismatch, explicit `Dispose`, and SafeHandle finalization.
@@ -129,9 +142,10 @@ normalized from L5's parent-relative bounds. A separate comparison adapts L5's `
 fixture to fixed positive child heights and confirms the deliberate overflow rejection in Rust, where L5
 allows overflow. This does not establish CSS or general L5 parity.
 
-The probe, tests and benchmark were run on macOS arm64. The shell script selects `.dylib` on macOS and `.so`
-on Linux (not verified on Linux). The script does not support Windows; there is no verified Windows DLL
-build, loader test or distribution workflow. There are no binary distributions in this spike.
+The probe and tests ran on macOS arm64 (`aarch64-apple-darwin`, .NET 10, Apple Clang 21 for the C11 smoke).
+The benchmark also ran on macOS arm64. The scripts select `.dylib` on macOS and `.so` on Linux
+(not verified on Linux). The scripts do not support Windows; there is no verified Windows DLL build,
+loader test or distribution workflow. There are no binary distributions in this spike.
 
 ## Observed microbenchmark
 
