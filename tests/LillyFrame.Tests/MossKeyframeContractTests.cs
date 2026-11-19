@@ -190,10 +190,13 @@ public sealed class MossKeyframeContractTests
             "style child extends parent { @compact { animation: fade.in 2s } }");
         Assert.Equal("fade.in", Assert.IsType<AnimationValue>(
             compilation.Styles.FindStyle("child")!.Base.Declarations[0].Value).Keyframes);
-        CssEmission atomic = AtomicCssEmitter.Emit(compilation.Styles);
+        AssertFailure(AtomicCssEmitter.Emit(compilation.Styles), "LF1125");
+        CssTokenExports exports = CssTokenExports.Default.WithProperty("motion", "animation");
+        CssEmission atomic = AtomicCssEmitter.Emit(compilation.Styles, exports);
         Assert.True(atomic.IsSuccess);
+        Assert.Contains("--lf-motion:lf-kf-fade\\2e in 1000ms", atomic.Css, StringComparison.Ordinal);
         Assert.Contains("animation:lf-kf-fade\\2e in 2000ms", atomic.Css, StringComparison.Ordinal);
-        MossComposition composed = MossStyleComposer.Compose(compilation, new[] { "parent" });
+        MossComposition composed = MossStyleComposer.Compose(compilation, new[] { "parent" }, exports);
         Assert.True(composed.IsSuccess);
         Assert.Contains("animation:lf-kf-fade\\2e in 1000ms", composed.Css, StringComparison.Ordinal);
     }

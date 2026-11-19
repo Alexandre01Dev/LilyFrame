@@ -32,20 +32,26 @@ public sealed record CssEmission(string Css, ImmutableSortedDictionary<string, I
 public static class AtomicCssEmitter
 {
     /// <summary>
-    /// Emits deterministic CSS. Identical declarations under the same condition share a class. Token CSS-name
-    /// collisions and unaudited/overlapping keyframe mappings return diagnostics and empty output. This does not
+    /// Emits deterministic CSS. Identical declarations under the same condition share a class. Ambiguous token
+    /// exports, token CSS-name collisions and invalid mappings return diagnostics and empty output. This does not
     /// replace compilation checks or provide ordered composition of legacy style classes.
     /// </summary>
-    public static CssEmission Emit(ResolvedStyleSheet sheet)
+    public static CssEmission Emit(ResolvedStyleSheet sheet) => Emit(sheet, CssTokenExports.Default);
+
+    /// <summary>Emits CSS with explicit whole-property views or omission of untyped token custom properties.</summary>
+    public static CssEmission Emit(ResolvedStyleSheet sheet, CssTokenExports tokenExports)
     {
         ArgumentNullException.ThrowIfNull(sheet);
+        ArgumentNullException.ThrowIfNull(tokenExports);
         sheet = CssEmissionModel.Normalize(sheet);
         Dictionary<string, AtomicRule> rules = new(StringComparer.Ordinal);
         Dictionary<string, List<string>> styleClasses = new(StringComparer.Ordinal);
         CssEmitContext context = CssEmitContext.Default;
         DiagnosticBag diagnostics = new DiagnosticBag(sheet.Source);
         TokenCssNames.Validate(sheet.Tokens.Select(token => (token.Name, token.Span)), diagnostics);
-        string keyframesCss = EmitKeyframes(sheet, context, diagnostics);
+        HashSet<string> keyframeNames = sheet.Keyframes.Select(item => item.Name).ToHashSet(StringComparer.Ordinal);
+        string keyframesCss = EmitKeyframes(sheet, context, keyframeNames, diagnostics);
+        string tokensCss = CssTokenExporter.Emit(sheet, tokenExports, context, keyframeNames, diagnostics);
         if (diagnostics.HasErrors)
         {
             return Failure(diagnostics);
@@ -70,7 +76,7 @@ public static class AtomicCssEmitter
                     // Validate identity before invoking a mapping. Each legacy declaration keeps its independent
                     // atom semantics; this is deliberately not a cross-property composition check for old clients.
                     ImmutableArray<CssDeclaration> emitted = CssWriteSetValidator.Emit(new[] { declaration }, context,
-                        diagnostics, $"style {style.Name} / {block.Condition}");
+                        diagnostics, $"style {style.Name} / {block.Condition}", keyframeNames);
                     foreach (CssDeclaration css in emitted)
                     {
                         string identity = block.Condition.Key + "\0" + css.Property + "\0" + css.Value;
@@ -97,17 +103,7 @@ public static class AtomicCssEmitter
             return Failure(diagnostics);
         }
 
-        StringBuilder cssText = new StringBuilder();
-        if (!sheet.Tokens.IsDefaultOrEmpty)
-        {
-            cssText.Append(":root{");
-            foreach (ResolvedToken token in sheet.Tokens.OrderBy(item => item.Name, StringComparer.Ordinal))
-            {
-                cssText.Append(token.CustomPropertyName).Append(':').Append(token.Text).Append(';');
-            }
-
-            cssText.Append('}');
-        }
+        StringBuilder cssText = new StringBuilder(tokensCss);
 
         IEnumerable<IGrouping<StyleCondition, AtomicRule>> conditions = rules.Values
             .GroupBy(rule => rule.Condition)
@@ -152,7 +148,8 @@ public static class AtomicCssEmitter
         return new CssEmission(cssText.ToString(), immutableClasses);
     }
 
-    private static string EmitKeyframes(ResolvedStyleSheet sheet, CssEmitContext context, DiagnosticBag diagnostics)
+    private static string EmitKeyframes(ResolvedStyleSheet sheet, CssEmitContext context,
+        IReadOnlySet<string> keyframeNames, DiagnosticBag diagnostics)
     {
         StringBuilder text = new StringBuilder();
         foreach (ResolvedKeyframes keyframes in sheet.Keyframes.OrderBy(item => item.Name, StringComparer.Ordinal))
@@ -198,7 +195,8 @@ public static class AtomicCssEmitter
 
                 text.Append(frame.SelectorCss).Append('{');
                 ImmutableArray<CssDeclaration> declarations = CssWriteSetValidator.Emit(frame.Declarations,
-                    context, diagnostics, $"@keyframes {keyframes.Name} / {frame.SelectorCss}", writeSets);
+                    context, diagnostics, $"@keyframes {keyframes.Name} / {frame.SelectorCss}",
+                    keyframeNames, writeSets);
                 foreach (CssDeclaration declaration in declarations)
                 {
                     text.Append(declaration.Property).Append(':').Append(declaration.Value).Append(';');

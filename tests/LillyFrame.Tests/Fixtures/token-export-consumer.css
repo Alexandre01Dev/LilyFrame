@@ -1,0 +1,6 @@
+.uses-token {
+    animation: var(--lf-motion);
+    animation-play-state: paused;
+    font-family: var(--lf-family);
+    padding: var(--lf-space);
+}

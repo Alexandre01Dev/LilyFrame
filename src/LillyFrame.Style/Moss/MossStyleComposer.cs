@@ -27,10 +27,18 @@ public static class MossStyleComposer
     /// Composes an ordered list (for example Node.Styles) from one successful compilation. Attach only the returned
     /// Classes, not ClassesFor tokens. Conditional composition is not implemented, even for one requested style.
     /// </summary>
-    public static MossComposition Compose(MossCompilation compilation, IEnumerable<string> styleNames)
+    public static MossComposition Compose(MossCompilation compilation, IEnumerable<string> styleNames) =>
+        Compose(compilation, styleNames, CssTokenExports.Default);
+
+    /// <summary>
+    /// Composes base-only styles with an explicit CSS token export policy, without changing token expansion.
+    /// </summary>
+    public static MossComposition Compose(MossCompilation compilation, IEnumerable<string> styleNames,
+        CssTokenExports tokenExports)
     {
         ArgumentNullException.ThrowIfNull(compilation);
         ArgumentNullException.ThrowIfNull(styleNames);
+        ArgumentNullException.ThrowIfNull(tokenExports);
         compilation = compilation with
         {
             Styles = CssEmissionModel.Normalize(compilation.Styles),
@@ -78,12 +86,14 @@ public static class MossStyleComposer
             return Failure(diagnostics);
         }
 
+        HashSet<string> keyframeNames = compilation.Styles.Keyframes.Select(item => item.Name)
+            .ToHashSet(StringComparer.Ordinal);
         ImmutableArray<CssDeclaration> declarations = CssWriteSetValidator.Emit(winners.Values,
-            CssEmitContext.Default, diagnostics, "composition");
+            CssEmitContext.Default, diagnostics, "composition", keyframeNames);
         // Assets are emitted even when no selected style refers to them. Validate all of them before returning,
         // including for an empty composition, and never trust only the selected style's declaration write sets.
         ResolvedStyleSheet assetsOnly = compilation.Styles with { Styles = ImmutableArray<ResolvedStyle>.Empty };
-        CssEmission assets = AtomicCssEmitter.Emit(assetsOnly);
+        CssEmission assets = AtomicCssEmitter.Emit(assetsOnly, tokenExports);
         foreach (LfDiagnostic diagnostic in assets.Diagnostics)
         {
             diagnostics.Add(diagnostic);
@@ -106,7 +116,8 @@ public static class MossStyleComposer
         }
 
         // The entire declaration group is the identity: no losing atoms remain attached to the element, and
-        // independently emitted compositions can be placed in either stylesheet order without competing selectors.
+        // composition class selectors do not compete. Hosts must keep one consistent export policy for shared
+        // root custom properties; those assets are not scoped by the composition class.
         string className = "lf-c-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body.ToString())))
             .ToLowerInvariant();
         string cssText = assets.Css + "." + className + "{" + body + "}";

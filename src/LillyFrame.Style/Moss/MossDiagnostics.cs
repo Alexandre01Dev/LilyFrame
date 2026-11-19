@@ -159,6 +159,11 @@ public static class MossDiagnostics
         "Typed token names are distinct, but CSS delivery replaces dots with hyphens. Two tokens must not emit " +
         "the same custom property, because stylesheet order would silently discard one value.");
 
+    public static readonly MossDiagnosticDescriptor CssTokenExport = Error("LF1125",
+        "ambiguous or unsupported CSS token export",
+        "MOSS tokens are untyped. A CSS custom property has one exported token sequence, so context-dependent " +
+        "names and compound property mappings cannot be rewritten or flattened without an explicit valid view.");
+
     public static ImmutableArray<MossDiagnosticDescriptor> All { get; } = ImmutableArray.Create(
         UnexpectedCharacter, UnterminatedString, UnterminatedComment, InvalidHexColor, UnknownUnit, InvalidNumber,
         ExpectedToken,
@@ -166,7 +171,8 @@ public static class MossDiagnostics
         UnitMismatch, UnitlessLength, DuplicateStyle, UnknownExtends, ExtendsCycle, DuplicateToken, TokenCycle,
         UnknownFunction, UnknownBreakpoint, InvalidBreakpoints, DuplicateProperty, UnknownKeyframes,
         InvalidKeyframes, InvalidArithmetic, Tier2Property, NotAnimatable, UnknownAppliedStyle,
-        ConditionalComposition, OverlappingComposition, UnreviewedCompositionMapping, TokenCssNameCollision);
+        ConditionalComposition, OverlappingComposition, UnreviewedCompositionMapping, TokenCssNameCollision,
+        CssTokenExport);
 
     private static MossDiagnosticDescriptor Error(string code, string title, string why) =>
         new MossDiagnosticDescriptor(code, LfSeverity.Error, title, why);

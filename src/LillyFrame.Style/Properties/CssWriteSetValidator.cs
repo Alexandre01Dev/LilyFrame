@@ -24,7 +24,7 @@ internal sealed class CssWriteSetValidator
     /// Audits mappings once and retains their actual output; multiple write sets never re-invoke delegates.
     /// </summary>
     public static ImmutableArray<CssDeclaration> Emit(IEnumerable<ResolvedDeclaration> declarations,
-        CssEmitContext context, DiagnosticBag diagnostics, string scope,
+        CssEmitContext context, DiagnosticBag diagnostics, string scope, IReadOnlySet<string> keyframeNames,
         IReadOnlyList<CssWriteSetValidator>? writeSets = null)
     {
         writeSets ??= new[] { new CssWriteSetValidator(scope) };
@@ -42,6 +42,14 @@ internal sealed class CssWriteSetValidator
                 diagnostics.Report(MossDiagnostics.InvalidKeyframes, declaration.Span,
                     $"{scope}: animation name cannot be represented injectively as a CSS identifier",
                     "use a nonempty name containing valid Unicode scalars, without NUL");
+                continue;
+            }
+
+            if (declaration.Value is AnimationValue reference && !keyframeNames.Contains(reference.Keyframes))
+            {
+                diagnostics.Report(MossDiagnostics.UnknownKeyframes, declaration.Span,
+                    $"{scope}: animation references missing keyframes `{reference.Keyframes}`",
+                    "provide the referenced keyframes in this resolved sheet or correct the animation name");
                 continue;
             }
 
