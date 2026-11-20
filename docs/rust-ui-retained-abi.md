@@ -113,3 +113,35 @@ The floor of one C#→Rust call (lock, pinning, checks, function-pointer call) i
 model-changing batch is O(n) here: the staging arena is copied, the candidate is flattened and validated, the whole
 tree is laid out again and the scene compared. Only the emitted commands are already proportional to what changed
 (1 command for a recolor, 99 for a column shift). Selective invalidation is the next increment.
+
+## Selective invalidation (increment 2)
+
+The staged and committed arenas are now equal between batches; a batch edits the staged arena, journals every slot it
+touches, and commit copies (rollback restores) only those slots. Mutations mark *dirty parents* (insert, remove, move
+source and destination, a resized node's parent and the node itself, a padding/gap/direction change). The layout pass
+visits dirty parents top-down by exact depth and places their children with the same `layout::place_child` rule as
+the stateless layout; it enters a child's subtree only when that child's box or depth changed. Model and scene changes
+are detected from the touched slots only. `snapshot()` (Rust API) is materialized lazily; the C ABI reads the
+committed arena directly.
+
+Proof: every commit and rollback in every Rust test is checked by a test-only verifier (full traversal, links, depths,
+and every committed box bit-identical to the stateless layout of the same tree); a negative test shows the verifier
+catches a half-pixel error. `untouched_subtrees_are_neither_placed_nor_emitted` asserts the exact placed set and the
+exact emitted set for recolor, resize, padding, insert, move, remove and panel resize; a 500-step random test asserts
+that emitted updates are exactly the changed boxes and that every placed node sits under a dirty or moved parent.
+The C# test `SelectiveLayoutPlacesAndEmitsOnlyWhatABatchCanChange` checks `PlacedCount` on the real path.
+
+Same bench, same machine (medians; 0 managed bytes per call in every kernel):
+
+| Kernel | 100 | 1,001 | 9,901 | placed at 9,901 |
+|---|---:|---:|---:|---:|
+| 3 recolor one leaf | 7.1 → 0.31 µs | 256 → 0.31 µs | 817 → 0.19 µs | 0 |
+| 4 resize first leaf | 8.3 → 3.5 µs | 289 → 3.5 µs | 694 → 3.4 µs | 99 |
+| 5 resize first panel (everything after moves) | 17.0 → 1.2 µs | 126 → 41 µs | 1,854 → 470 µs | 9,900 |
+| 6 insert + remove (pair) | 13.9 → 1.4 µs | 76 → 1.1 µs | 1,398 → 1.1 µs | 99 |
+| 7 move to front + back (pair) | 9.9 → 3.6 µs | 82 → 3.5 µs | 2,134 → 3.5 µs | 99 |
+| 8 read full scene | 0.22 → 0.74 µs | 2.5 → 7.6 µs | 60 → 77 µs | — |
+
+Negative result, recorded: the full read is slower (it walks the linked arena instead of copying a cached vector; a
+first version with per-step link re-validation measured 200 µs at 9,901 items, the lean walk 77 µs). It is the
+resynchronization path, not the per-frame path.

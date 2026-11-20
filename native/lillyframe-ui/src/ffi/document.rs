@@ -360,22 +360,24 @@ pub unsafe extern "C" fn lf_ui_document_read_scene(
     }
     // SAFETY: shape-checked, disjoint; the caller guarantees exclusive use for the call.
     let handle = unsafe { &*document };
-    let snapshot = handle.document.snapshot();
     let mut info = RawSceneInfo {
-        document_revision: snapshot.document_revision,
-        scene_revision: snapshot.scene_revision,
+        document_revision: handle.document.document_revision(),
+        scene_revision: handle.document.scene_revision(),
         item_count: 0,
         reserved: 0,
     };
     let status = if handle.poisoned {
         DOCUMENT_POISONED
     } else {
+        // Read the committed arena directly: no snapshot vector is built, nothing is allocated.
+        let scene = handle.document.committed_scene();
+        let count = scene.remaining();
         // Live count is bounded by MAX_NODES, which fits in u32.
-        info.item_count = snapshot.rects.len() as u32;
-        if (item_capacity as usize) < snapshot.rects.len() {
+        info.item_count = count as u32;
+        if (item_capacity as usize) < count {
             BUFFER_TOO_SMALL
         } else {
-            for (index, rect) in snapshot.rects.iter().enumerate() {
+            for (index, rect) in scene.enumerate().take(count) {
                 let item = RawSceneItem {
                     id: raw_id(Some(rect.id)),
                     x: rect.x,

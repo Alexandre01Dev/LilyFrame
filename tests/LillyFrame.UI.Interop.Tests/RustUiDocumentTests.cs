@@ -262,6 +262,36 @@ public sealed class RustUiDocumentTests
     }
 
     [Fact]
+    public void SelectiveLayoutPlacesAndEmitsOnlyWhatABatchCanChange()
+    {
+        using Harness harness = new();
+        harness.ApplyOk(Panels(10, 99));
+        UiNodeId[] ids = harness.Inserted[..1001];
+        UiNodeId[] panel3Leaves = ids[(1 + 3 * 100 + 1)..(1 + 4 * 100)];
+        UiNodeId panel5 = ids[1 + 5 * 100];
+        UiNodeId[] panel5Leaves = ids[(1 + 5 * 100 + 1)..(1 + 6 * 100)];
+
+        UiBatchResult result = harness.ApplyOk([UiOperation.Patch(UiNodeRef.Existing(panel3Leaves[^1]), rgba: 9)]);
+        Assert.Equal((0u, 1u), (result.PlacedCount, result.CommandCount));
+        harness.AssertMirror();
+
+        // Growing the first leaf of a column places its 99 siblings and moves all of them; nothing else.
+        result = harness.ApplyOk([UiOperation.Patch(UiNodeRef.Existing(panel3Leaves[0]), height: 2)]);
+        Assert.Equal((99u, 99u), (result.PlacedCount, result.CommandCount));
+        Assert.All(harness.Commands.AsSpan(0, 99).ToArray(), command => Assert.Contains(command.Node, panel3Leaves));
+        harness.AssertMirror();
+
+        result = harness.ApplyOk([UiOperation.Patch(UiNodeRef.Existing(panel5), padding: 1)]);
+        Assert.Equal((99u, 99u), (result.PlacedCount, result.CommandCount));
+        Assert.All(harness.Commands.AsSpan(0, 99).ToArray(), command => Assert.Contains(command.Node, panel5Leaves));
+        harness.AssertMirror();
+
+        // A padding change on a leaf has nothing to place and nothing to show.
+        result = harness.ApplyOk([UiOperation.Patch(UiNodeRef.Existing(panel5Leaves[3]), padding: 0.25)]);
+        Assert.Equal((0u, 0u), (result.PlacedCount, result.CommandCount));
+    }
+
+    [Fact]
     public void SteadyStateBatchesAllocateNoManagedMemory()
     {
         // 1 root + 10 panels × (1 + 99 leaves) = 1,001 nodes.

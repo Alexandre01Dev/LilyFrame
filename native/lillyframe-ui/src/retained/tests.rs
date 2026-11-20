@@ -1388,3 +1388,413 @@ fn deterministic_random_mutations_match_a_reference_tree_and_roll_back_on_reject
         "fuzz exercised too few rejections: {rejected}"
     );
 }
+
+// ---- Selective invalidation -------------------------------------------------------------------
+
+/// Root row of `panels` column panels with `leaves` 10×1 leaves each. Returns (root, panels, leaves).
+fn panel_document(
+    panels: usize,
+    leaves: usize,
+) -> (UiDocument, NodeId, Vec<NodeId>, Vec<Vec<NodeId>>) {
+    let mut document = UiDocument::new().unwrap();
+    let mut operations = vec![insert(
+        None,
+        None,
+        style(100.0 * panels as f64 + 100.0, 200.0),
+    )];
+    for _ in 0..panels {
+        let panel = operations.len();
+        operations.push(insert(
+            Some(NodeRef::Inserted(0)),
+            None,
+            Style {
+                direction: Direction::Column,
+                ..style(100.0, 150.0)
+            },
+        ));
+        for _ in 0..leaves {
+            operations.push(insert(
+                Some(NodeRef::Inserted(panel)),
+                None,
+                style(10.0, 1.0),
+            ));
+        }
+    }
+    let result = apply(&mut document, &operations);
+    let ids: Vec<NodeId> = result.inserted_ids.iter().map(|id| id.unwrap()).collect();
+    let mut panel_ids = Vec::new();
+    let mut leaf_ids = Vec::new();
+    for panel in 0..panels {
+        let start = 1 + panel * (leaves + 1);
+        panel_ids.push(ids[start]);
+        leaf_ids.push(ids[start + 1..start + 1 + leaves].to_vec());
+    }
+    (document, ids[0], panel_ids, leaf_ids)
+}
+
+fn updated_ids(document: &UiDocument) -> Vec<NodeId> {
+    document
+        .last_scene_commands()
+        .iter()
+        .filter_map(|command| match *command {
+            SceneCommand::Update { node, .. } => Some(node),
+            _ => None,
+        })
+        .collect()
+}
+
+fn sorted(mut ids: Vec<NodeId>) -> Vec<NodeId> {
+    ids.sort_by_key(|id| (id.epoch, id.slot, id.generation));
+    ids
+}
+
+fn patch(target: NodeId, fields: StylePatch) -> Mutation {
+    Mutation::Patch {
+        target: NodeRef::Existing(target),
+        fields,
+    }
+}
+
+#[test]
+fn untouched_subtrees_are_neither_placed_nor_emitted() {
+    let (mut document, _root, panels, leaves) = panel_document(3, 40);
+    let invocations = document.layout_invocations;
+
+    // A color change places nothing and emits exactly that node.
+    apply(
+        &mut document,
+        &[patch(
+            leaves[1][5],
+            StylePatch {
+                rgba: Some(0xff00_00ff),
+                ..StylePatch::default()
+            },
+        )],
+    );
+    assert!(document.placed_log.is_empty());
+    assert_eq!(updated_ids(&document), [leaves[1][5]]);
+    assert_eq!(document.last_scene_commands().len(), 1);
+    assert_eq!(document.layout_invocations, invocations + 1);
+
+    // Growing one leaf places only its panel's children; only it and the leaves after it move.
+    apply(
+        &mut document,
+        &[patch(
+            leaves[1][10],
+            StylePatch {
+                height: Some(2.0),
+                ..StylePatch::default()
+            },
+        )],
+    );
+    assert_eq!(document.placed_log, leaves[1]);
+    assert_eq!(
+        sorted(updated_ids(&document)),
+        sorted(leaves[1][10..].to_vec())
+    );
+
+    // Padding on a panel moves its children only; the panel's own box is unchanged.
+    apply(
+        &mut document,
+        &[patch(
+            panels[2],
+            StylePatch {
+                padding: Some(1.0),
+                ..StylePatch::default()
+            },
+        )],
+    );
+    assert_eq!(document.placed_log, leaves[2]);
+    assert_eq!(sorted(updated_ids(&document)), sorted(leaves[2].clone()));
+
+    // Appending a leaf places its new sibling set and emits only the new node.
+    let result = apply(
+        &mut document,
+        &[insert(
+            Some(NodeRef::Existing(panels[0])),
+            None,
+            style(10.0, 1.0),
+        )],
+    );
+    let added = result.inserted_ids[0].unwrap();
+    let mut expected = leaves[0].clone();
+    expected.push(added);
+    assert_eq!(document.placed_log, expected);
+    assert_eq!(updated_ids(&document), [added]);
+    assert!(matches!(
+        document.last_scene_commands()[0],
+        SceneCommand::Insert { node, after: Some(after) } if node == added && after == leaves[0][39]
+    ));
+
+    // Moving it to the end of panel 2 places both sibling sets and emits only the moved node.
+    apply(
+        &mut document,
+        &[Mutation::Move {
+            target: NodeRef::Existing(added),
+            parent: NodeRef::Existing(panels[2]),
+            before: None,
+        }],
+    );
+    let mut expected: Vec<NodeId> = leaves[0].clone();
+    expected.extend(&leaves[2]);
+    expected.push(added);
+    assert_eq!(sorted(document.placed_log.clone()), sorted(expected));
+    assert_eq!(updated_ids(&document), [added]);
+    assert!(!document.placed_log.iter().any(|id| leaves[1].contains(id)));
+
+    // Removing a leaf at the front of panel 1 shifts only its later siblings.
+    apply(
+        &mut document,
+        &[Mutation::RemoveSubtree {
+            target: NodeRef::Existing(leaves[1][0]),
+        }],
+    );
+    assert_eq!(document.placed_log, leaves[1][1..]);
+    assert_eq!(
+        sorted(updated_ids(&document)),
+        sorted(leaves[1][1..].to_vec())
+    );
+    assert!(matches!(
+        document.last_scene_commands()[0],
+        SceneCommand::Remove { first, last } if first == leaves[1][0] && last == leaves[1][0]
+    ));
+
+    // Narrowing panel 0 shifts panels 1 and 2 with their whole subtrees; panel 0's leaves are only
+    // re-checked against the narrower box (placed) and, unchanged, are not emitted.
+    apply(
+        &mut document,
+        &[patch(
+            panels[0],
+            StylePatch {
+                width: Some(90.0),
+                ..StylePatch::default()
+            },
+        )],
+    );
+    let mut moved = vec![panels[0], panels[1], panels[2], added];
+    moved.extend(&leaves[1][1..]);
+    moved.extend(&leaves[2]);
+    assert_eq!(sorted(updated_ids(&document)), sorted(moved));
+    assert!(
+        !updated_ids(&document)
+            .iter()
+            .any(|id| leaves[0].contains(id))
+    );
+    assert_eq!(document.placed, 3 + leaves[0].len() + 39 + 41);
+}
+
+#[test]
+fn an_invalid_resize_found_by_the_selective_pass_rolls_back_and_names_the_node() {
+    let (mut document, root, panels, leaves) = panel_document(2, 3);
+    let before = document.snapshot().rects.to_vec();
+    let revision = document.document_revision();
+    // Shrinking a panel below its leaves' width is caught when its children are re-checked.
+    let failure = document
+        .stage_batch(
+            revision,
+            &[patch(
+                panels[1],
+                StylePatch {
+                    width: Some(5.0),
+                    ..StylePatch::default()
+                },
+            )],
+        )
+        .unwrap_err();
+    assert_eq!(failure.error, RetainedError::GeometryLimit);
+    assert_eq!(failure.node, Some(leaves[1][0]));
+    // Growing the last panel past the root is caught on the panel itself.
+    let failure = document
+        .stage_batch(
+            revision,
+            &[patch(
+                panels[1],
+                StylePatch {
+                    width: Some(500.0),
+                    ..StylePatch::default()
+                },
+            )],
+        )
+        .unwrap_err();
+    assert_eq!(failure.node, Some(panels[1]));
+    // A too-deep move is caught while re-placing the moved subtree.
+    let mut chain = vec![insert(
+        Some(NodeRef::Existing(leaves[0][0])),
+        None,
+        style(1.0, 1.0),
+    )];
+    for index in 1..(MAX_DEPTH as usize - 3) {
+        chain.push(insert(
+            Some(NodeRef::Inserted(index - 1)),
+            None,
+            style(1.0, 1.0),
+        ));
+    }
+    let chain_result = apply(&mut document, &chain);
+    let deepest = chain_result.inserted_ids.last().unwrap().unwrap();
+    let failure = document
+        .stage_batch(
+            document.document_revision(),
+            &[Mutation::Move {
+                target: NodeRef::Existing(panels[1]),
+                parent: NodeRef::Existing(deepest),
+                before: None,
+            }],
+        )
+        .unwrap_err();
+    assert_eq!(failure.error, RetainedError::DepthLimit);
+    document.discard_staged();
+    assert_eq!(document.snapshot().rects.len(), before.len() + chain.len());
+    assert_eq!(document.snapshot().rects[0].id, root);
+}
+
+/// Deterministic xorshift generator; no clock and no external randomness.
+fn next_random(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
+#[test]
+fn random_batches_place_only_below_dirty_or_changed_parents_and_emit_exact_diffs() {
+    let mut document = UiDocument::new().unwrap();
+    let mut state = 0x243f_6a88_85a3_08d3u64;
+    let root = only_id(&apply(
+        &mut document,
+        &[insert(None, None, style(4000.0, 4000.0))],
+    ));
+    let mut accepted = 0;
+    let mut selective = 0;
+    for step in 0..500 {
+        let before: Vec<RetainedRect> = document.snapshot().rects.to_vec();
+        let old_depth: Vec<Option<(u32, u32)>> = document
+            .slots
+            .iter()
+            .map(|slot| slot.node.map(|node| (slot.generation, node.depth)))
+            .collect();
+        let live: Vec<NodeId> = before.iter().map(|rect| rect.id).collect();
+        let pick = |state: &mut u64| live[next_random(state) as usize % live.len()];
+        let mut operations = Vec::new();
+        for _ in 0..1 + next_random(&mut state) % 3 {
+            let target = pick(&mut state);
+            let operation = match next_random(&mut state) % 8 {
+                0..=2 => insert(
+                    Some(NodeRef::Existing(target)),
+                    None,
+                    Style {
+                        direction: if next_random(&mut state).is_multiple_of(2) {
+                            Direction::Row
+                        } else {
+                            Direction::Column
+                        },
+                        padding: (next_random(&mut state) % 2) as f64,
+                        gap: (next_random(&mut state) % 3) as f64,
+                        ..style(
+                            2.0 + (next_random(&mut state) % 60) as f64,
+                            2.0 + (next_random(&mut state) % 60) as f64,
+                        )
+                    },
+                ),
+                3 => patch(
+                    target,
+                    StylePatch {
+                        rgba: Some(next_random(&mut state) as u32),
+                        ..StylePatch::default()
+                    },
+                ),
+                4 => patch(
+                    target,
+                    StylePatch {
+                        width: Some(2.0 + (next_random(&mut state) % 80) as f64),
+                        gap: Some((next_random(&mut state) % 3) as f64),
+                        ..StylePatch::default()
+                    },
+                ),
+                5 => patch(
+                    target,
+                    StylePatch {
+                        padding: Some((next_random(&mut state) % 2) as f64),
+                        direction: Some(Direction::Column),
+                        ..StylePatch::default()
+                    },
+                ),
+                6 if target != root => Mutation::Move {
+                    target: NodeRef::Existing(target),
+                    parent: NodeRef::Existing(pick(&mut state)),
+                    before: None,
+                },
+                _ if target != root => Mutation::RemoveSubtree {
+                    target: NodeRef::Existing(target),
+                },
+                _ => continue,
+            };
+            operations.push(operation);
+        }
+        let Ok(result) = document.apply_batch(document.document_revision(), &operations) else {
+            assert_eq!(document.snapshot().rects, before.as_slice(), "step {step}");
+            continue;
+        };
+        accepted += 1;
+        let after = document.snapshot().rects.to_vec();
+
+        // Emitted updates are exactly the live nodes that are new or whose box or color changed.
+        let mut changed = Vec::new();
+        for rect in &after {
+            let old = before.iter().find(|old| old.id == rect.id);
+            if old.is_none_or(|old| old != rect) {
+                changed.push(rect.id);
+            }
+        }
+        assert_eq!(
+            sorted(updated_ids(&document)),
+            sorted(changed.clone()),
+            "step {step}"
+        );
+        assert_eq!(
+            result.scene_revision != 0 && document.last_scene_commands().is_empty(),
+            before == after,
+            "step {step}"
+        );
+
+        // Every placed node's parent was marked dirty, or itself moved (new box or new depth).
+        for id in &document.placed_log {
+            let Some(parent) = document.slots[id.slot as usize].node.unwrap().parent else {
+                continue;
+            };
+            let parent_node = document.slots[parent as usize].node.unwrap();
+            let parent_generation = document.slots[parent as usize].generation;
+            let parent_id = NodeId::from_parts(id.document(), parent, parent_generation);
+            let dirty = document.marks[parent as usize].dirty == document.batch;
+            let depth_changed = old_depth.get(parent as usize).copied().flatten()
+                != Some((parent_generation, parent_node.depth));
+            assert!(
+                dirty || changed.contains(&parent_id) || depth_changed,
+                "step {step}: {id:?} was placed below an untouched parent"
+            );
+        }
+        if document.placed < after.len() / 2 {
+            selective += 1;
+        }
+    }
+    assert!(accepted > 150, "only {accepted} batches were accepted");
+    assert!(
+        selective > 100,
+        "only {selective} batches placed less than half the tree"
+    );
+}
+
+#[test]
+#[should_panic(expected = "assertion")]
+fn the_commit_verifier_detects_a_box_that_differs_from_the_stateless_layout() {
+    let (mut document, _, _, leaves) = panel_document(1, 2);
+    let slot = leaves[0][1].slot() as usize;
+    for arena in [&mut document.slots, &mut document.staged_slots] {
+        let node = arena[slot].node.as_mut().unwrap();
+        node.rect = node.rect.map(|rect| Rect {
+            x: rect.x + 0.5,
+            ..rect
+        });
+    }
+    document.verify_consistency();
+}

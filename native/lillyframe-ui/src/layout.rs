@@ -102,11 +102,6 @@ impl Workspace {
     pub(crate) fn rects(&self) -> impl ExactSizeIterator<Item = &UiRect> {
         self.placed.iter().map(|placement| &placement.rect)
     }
-
-    /// Nodes placed by the last layout; after an error, the index of the first rejected node.
-    pub(crate) fn placed_count(&self) -> usize {
-        self.placed.len()
-    }
 }
 
 fn layout_into(nodes: &[UiNode], placed: &mut Vec<Placement>) -> Result<(), LayoutError> {
@@ -126,33 +121,18 @@ fn layout_into(nodes: &[UiNode], placed: &mut Vec<Placement>) -> Result<(), Layo
             if depth > MAX_DEPTH {
                 return Err(LayoutError::DepthLimit);
             }
-            let mut x = state.rect.x + style.padding;
-            let mut y = state.rect.y + style.padding;
-            let is_row = style.direction == ROW;
-            if let Some(end) = state.last_child_end {
-                if is_row {
-                    x = end + style.gap;
-                } else {
-                    y = end + style.gap;
-                }
-            }
-            let right = x + node.width;
-            let bottom = y + node.height;
-            // Right/bottom are calculated from the same rounded scene coordinates returned to callers.
-            if right > (state.rect.x + style.width) - style.padding
-                || bottom > (state.rect.y + style.height) - style.padding
-            {
-                return Err(LayoutError::GeometryLimit);
-            }
-            state.last_child_end = Some(if is_row { right } else { bottom });
+            let (x, y, end) = place_child(
+                &state.rect,
+                style,
+                state.last_child_end,
+                node.width,
+                node.height,
+            )?;
+            state.last_child_end = Some(end);
             (x, y, depth)
         };
 
-        let right = x + node.width;
-        let bottom = y + node.height;
-        if right > MAX_COORDINATE || bottom > MAX_COORDINATE || right <= x || bottom <= y {
-            return Err(LayoutError::GeometryLimit);
-        }
+        check_box(x, y, node.width, node.height)?;
         placed.push(Placement {
             rect: UiRect {
                 x,
@@ -169,7 +149,50 @@ fn layout_into(nodes: &[UiNode], placed: &mut Vec<Placement>) -> Result<(), Layo
     Ok(())
 }
 
-fn validate_node(node: &UiNode) -> Result<(), LayoutError> {
+/// Place one fixed child box after its previous sibling (whose main-axis end is `previous_end`)
+/// inside `parent`'s padded content box. Returns the child's origin and its own main-axis end.
+///
+/// This is the single placement rule: the stateless layout and the retained incremental layout
+/// both call it, so they produce bit-identical boxes from identical inputs.
+pub(crate) fn place_child(
+    parent: &UiRect,
+    style: &UiNode,
+    previous_end: Option<f64>,
+    width: f64,
+    height: f64,
+) -> Result<(f64, f64, f64), LayoutError> {
+    let mut x = parent.x + style.padding;
+    let mut y = parent.y + style.padding;
+    let is_row = style.direction == ROW;
+    if let Some(end) = previous_end {
+        if is_row {
+            x = end + style.gap;
+        } else {
+            y = end + style.gap;
+        }
+    }
+    let right = x + width;
+    let bottom = y + height;
+    // Right/bottom are calculated from the same rounded scene coordinates returned to callers.
+    if right > (parent.x + parent.width) - style.padding
+        || bottom > (parent.y + parent.height) - style.padding
+    {
+        return Err(LayoutError::GeometryLimit);
+    }
+    Ok((x, y, if is_row { right } else { bottom }))
+}
+
+/// Reject boxes beyond the coordinate range or collapsed by rounding.
+pub(crate) fn check_box(x: f64, y: f64, width: f64, height: f64) -> Result<(), LayoutError> {
+    let right = x + width;
+    let bottom = y + height;
+    if right > MAX_COORDINATE || bottom > MAX_COORDINATE || right <= x || bottom <= y {
+        return Err(LayoutError::GeometryLimit);
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_node(node: &UiNode) -> Result<(), LayoutError> {
     // Range predicates also reject NaN/Inf; addition of accepted inputs cannot overflow f64.
     if !matches!(node.direction, ROW | COLUMN)
         || node.reserved != 0

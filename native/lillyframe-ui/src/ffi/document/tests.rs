@@ -931,6 +931,9 @@ fn replaying_commands_reproduces_the_scene_across_random_batches() {
 #[test]
 fn steady_state_batches_and_reads_allocate_nothing_natively() {
     let mut doc = Doc::new(1000);
+    // The test-only commit verifier allocates (it rebuilds the stateless layout); turn it off.
+    // SAFETY: the test owns the handle exclusively.
+    unsafe { (*doc.handle).document.verify_commits = false };
     let (root, panels, leaves) = build_panels(&mut doc, 10, 99);
     let leaf = leaves[3][50];
     let batches: Vec<Vec<RawOperation>> = vec![
