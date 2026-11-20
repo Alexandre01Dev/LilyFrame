@@ -13,7 +13,8 @@ mod test_alloc;
 pub use ffi::{
     UiContext, UiDocumentHandle, lf_ui_abi_version, lf_ui_context_create, lf_ui_context_destroy,
     lf_ui_context_layout_batch, lf_ui_document_abi_version, lf_ui_document_apply,
-    lf_ui_document_create, lf_ui_document_destroy, lf_ui_document_read_scene, lf_ui_layout_batch,
+    lf_ui_document_create, lf_ui_document_destroy, lf_ui_document_hit_test,
+    lf_ui_document_pointer_events, lf_ui_document_read_scene, lf_ui_layout_batch,
 };
 pub use layout::{
     COLUMN, LayoutError, MAX_COORDINATE, MAX_DEPTH, MAX_NODES, ROOT, ROW, Scene, UiNode, UiRect,

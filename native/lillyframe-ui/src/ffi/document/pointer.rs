@@ -1,0 +1,347 @@
+//! C ABI for hit-testing and batched pointer events on a retained document.
+
+use std::mem::{forget, size_of};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::slice;
+
+use super::{
+    BUFFER_TOO_SMALL, DOCUMENT_POISONED, INVALID_ARGUMENT, INVALID_COUNT, NO_OPERATION, OK, PANIC,
+    RawNodeId, UiDocumentHandle, checked_range, disjoint, optional_range, overlaps, raw_id,
+};
+use crate::retained::{
+    MAX_POINTER_INPUTS, PointerAction, PointerError, PointerEvent, PointerEventKind, PointerInput,
+};
+
+const ALLOCATION_FAILED: u32 = 9;
+const MALFORMED_INPUT: u32 = 26;
+const POINTER_LIMIT: u32 = 27;
+const POINTER_SEQUENCE: u32 = 28;
+
+const POINTER_MOVE: u32 = 1;
+const POINTER_DOWN: u32 = 2;
+const POINTER_UP: u32 = 3;
+const POINTER_LEAVE: u32 = 4;
+
+const EVENT_ENTER: u32 = 1;
+const EVENT_LEAVE: u32 = 2;
+const EVENT_DOWN: u32 = 3;
+const EVENT_UP: u32 = 4;
+const EVENT_MOVE: u32 = 5;
+
+const EVENT_TARGET_REMOVED: u32 = 1;
+
+/// `lf_ui_pointer_input`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RawPointerInput {
+    pub kind: u32,
+    pub pointer: u32,
+    pub button: u32,
+    pub reserved: u32,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// `lf_ui_pointer_event`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RawPointerEvent {
+    pub kind: u32,
+    pub pointer: u32,
+    pub button: u32,
+    pub input: u32,
+    pub target: RawNodeId,
+    pub x: f64,
+    pub y: f64,
+    pub local_x: f64,
+    pub local_y: f64,
+    pub flags: u32,
+    pub buttons: u32,
+}
+
+/// `lf_ui_point`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RawPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// `lf_ui_pointer_result`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RawPointerResult {
+    pub scene_revision: u64,
+    pub count: u32,
+    pub error_input: u32,
+}
+
+const _: () = {
+    assert!(size_of::<RawPointerInput>() == 32);
+    assert!(size_of::<RawPointerEvent>() == 72);
+    assert!(size_of::<RawPoint>() == 16);
+    assert!(size_of::<RawPointerResult>() == 16);
+};
+
+/// Apply a batch of pointer inputs and write the resulting events.
+///
+/// # Safety
+/// As for `lf_ui_document_apply`: an exclusively owned document and live, disjoint ranges.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_pointer_events(
+    document: *mut UiDocumentHandle,
+    inputs: *const RawPointerInput,
+    input_count: u32,
+    events: *mut RawPointerEvent,
+    event_capacity: u32,
+    out_result: *mut RawPointerResult,
+) -> u32 {
+    let count = input_count as usize;
+    let used_input = if count <= MAX_POINTER_INPUTS {
+        count
+    } else {
+        0
+    };
+    // SAFETY: forwarded caller contract; ranges are checked before use.
+    let Some(handle) = (unsafe {
+        checked_call(
+            document,
+            out_result,
+            optional_range(inputs, used_input),
+            optional_range(events.cast_const(), event_capacity as usize),
+        )
+    }) else {
+        return INVALID_ARGUMENT;
+    };
+    let mut report = RawPointerResult {
+        scene_revision: handle.document.scene_revision(),
+        count: 0,
+        error_input: NO_OPERATION,
+    };
+    let status = if handle.poisoned {
+        DOCUMENT_POISONED
+    } else if count > MAX_POINTER_INPUTS {
+        INVALID_COUNT
+    } else {
+        let input: &[RawPointerInput] = if count == 0 {
+            &[]
+        } else {
+            // SAFETY: checked shape; the caller guarantees initialized, unmutated input.
+            unsafe { slice::from_raw_parts(inputs, count) }
+        };
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            dispatch(handle, input, events, event_capacity as usize, &mut report)
+        }));
+        match outcome {
+            Ok(status) => status,
+            Err(payload) => {
+                forget(payload);
+                handle.poisoned = true;
+                handle.document.discard_pointer();
+                report.count = 0;
+                report.error_input = NO_OPERATION;
+                PANIC
+            }
+        }
+    };
+    // SAFETY: shape-checked writable slot, disjoint from every other range.
+    unsafe { out_result.write(report) };
+    status
+}
+
+/// Hit-test a batch of points: one identifier per point (all-zero where nothing is hit).
+///
+/// # Safety
+/// As for `lf_ui_document_apply`: an exclusively owned document and live, disjoint ranges.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_hit_test(
+    document: *mut UiDocumentHandle,
+    points: *const RawPoint,
+    point_count: u32,
+    hits: *mut RawNodeId,
+    hit_capacity: u32,
+    out_result: *mut RawPointerResult,
+) -> u32 {
+    let count = point_count as usize;
+    let used_input = if count <= MAX_POINTER_INPUTS {
+        count
+    } else {
+        0
+    };
+    // SAFETY: forwarded caller contract; ranges are checked before use.
+    let Some(handle) = (unsafe {
+        checked_call(
+            document,
+            out_result,
+            optional_range(points, used_input),
+            optional_range(hits.cast_const(), hit_capacity as usize),
+        )
+    }) else {
+        return INVALID_ARGUMENT;
+    };
+    let mut report = RawPointerResult {
+        scene_revision: handle.document.scene_revision(),
+        count: 0,
+        error_input: NO_OPERATION,
+    };
+    let status = if handle.poisoned {
+        DOCUMENT_POISONED
+    } else if count > MAX_POINTER_INPUTS {
+        INVALID_COUNT
+    } else {
+        let input: &[RawPoint] = if count == 0 {
+            &[]
+        } else {
+            // SAFETY: checked shape; the caller guarantees initialized, unmutated input.
+            unsafe { slice::from_raw_parts(points, count) }
+        };
+        if let Some(index) = input
+            .iter()
+            .position(|point| !(point.x.is_finite() && point.y.is_finite()))
+        {
+            report.error_input = index as u32;
+            MALFORMED_INPUT
+        } else if (hit_capacity as usize) < count {
+            report.count = point_count;
+            BUFFER_TOO_SMALL
+        } else {
+            for (index, point) in input.iter().enumerate() {
+                let hit = raw_id(handle.document.hit_test(point.x, point.y));
+                // SAFETY: index < count <= capacity; checked disjoint writable range.
+                unsafe { hits.add(index).write(hit) };
+            }
+            report.count = point_count;
+            OK
+        }
+    };
+    // SAFETY: shape-checked writable slot, disjoint from every other range.
+    unsafe { out_result.write(report) };
+    status
+}
+
+/// Shape-check the document, result and the two optional buffers, require them disjoint, and
+/// borrow the document.
+///
+/// # Safety
+/// The caller's contract for the exported function: when the checks pass, `document` is a live,
+/// exclusively owned document.
+unsafe fn checked_call<'a>(
+    document: *mut UiDocumentHandle,
+    out_result: *mut RawPointerResult,
+    input: Option<Option<std::ops::Range<usize>>>,
+    output: Option<Option<std::ops::Range<usize>>>,
+) -> Option<&'a mut UiDocumentHandle> {
+    let document_range = checked_range(document, 1)?;
+    let result_range = checked_range(out_result, 1)?;
+    if overlaps(&document_range, &result_range) {
+        return None;
+    }
+    let (input, output) = (input?, output?);
+    if !disjoint(&[Some(document_range), Some(result_range), input, output]) {
+        return None;
+    }
+    // SAFETY: shape-checked and disjoint from all caller buffers; the caller guarantees the rest.
+    Some(unsafe { &mut *document })
+}
+
+fn dispatch(
+    handle: &mut UiDocumentHandle,
+    input: &[RawPointerInput],
+    events: *mut RawPointerEvent,
+    event_capacity: usize,
+    report: &mut RawPointerResult,
+) -> u32 {
+    handle.pointer_inputs.clear();
+    if handle.pointer_inputs.try_reserve(input.len()).is_err() {
+        return ALLOCATION_FAILED;
+    }
+    for (index, raw) in input.iter().enumerate() {
+        let Some(decoded) = decode_input(raw) else {
+            report.error_input = index as u32;
+            return MALFORMED_INPUT;
+        };
+        handle.pointer_inputs.push(decoded);
+    }
+    let document = &mut handle.document;
+    let staged = match document.stage_pointer(&handle.pointer_inputs) {
+        Ok(staged) => staged,
+        Err(failure) => {
+            if let Some(index) = failure.input {
+                report.error_input = index as u32;
+            }
+            return match failure.error {
+                PointerError::InvalidCount => INVALID_COUNT,
+                PointerError::MalformedInput => MALFORMED_INPUT,
+                PointerError::PointerLimit => POINTER_LIMIT,
+                PointerError::PointerSequence => POINTER_SEQUENCE,
+                PointerError::AllocationFailed => ALLOCATION_FAILED,
+            };
+        }
+    };
+    // Bounded: each input yields at most two full hover chains plus one event.
+    report.count = staged as u32;
+    if staged > event_capacity {
+        document.discard_pointer();
+        return BUFFER_TOO_SMALL;
+    }
+    document.commit_pointer();
+    for (index, event) in document.last_pointer_events().iter().enumerate() {
+        // SAFETY: index < staged <= capacity; checked disjoint writable range.
+        unsafe { events.add(index).write(raw_event(event)) };
+    }
+    OK
+}
+
+/// Strict decoding: unknown kinds, a nonzero reserved field, a button on a move or leave, and
+/// coordinates on a leave are malformed. Coordinate finiteness and button range are checked by
+/// the core, which reports the same status.
+fn decode_input(raw: &RawPointerInput) -> Option<PointerInput> {
+    let action = match raw.kind {
+        POINTER_MOVE => PointerAction::Move,
+        POINTER_DOWN => PointerAction::Down,
+        POINTER_UP => PointerAction::Up,
+        POINTER_LEAVE => PointerAction::Leave,
+        _ => return None,
+    };
+    if raw.reserved != 0
+        || (action == PointerAction::Leave && (raw.x.to_bits() != 0 || raw.y.to_bits() != 0))
+    {
+        return None;
+    }
+    Some(PointerInput {
+        action,
+        pointer: raw.pointer,
+        button: raw.button,
+        x: raw.x,
+        y: raw.y,
+    })
+}
+
+fn raw_event(event: &PointerEvent) -> RawPointerEvent {
+    RawPointerEvent {
+        kind: match event.kind {
+            PointerEventKind::Enter => EVENT_ENTER,
+            PointerEventKind::Leave => EVENT_LEAVE,
+            PointerEventKind::Down => EVENT_DOWN,
+            PointerEventKind::Up => EVENT_UP,
+            PointerEventKind::Move => EVENT_MOVE,
+        },
+        pointer: event.pointer,
+        button: event.button,
+        input: event.input,
+        target: raw_id(Some(event.target)),
+        x: event.x,
+        y: event.y,
+        local_x: event.local_x,
+        local_y: event.local_y,
+        flags: if event.target_removed {
+            EVENT_TARGET_REMOVED
+        } else {
+            0
+        },
+        buttons: event.buttons,
+    }
+}
+
+#[cfg(test)]
+mod tests;

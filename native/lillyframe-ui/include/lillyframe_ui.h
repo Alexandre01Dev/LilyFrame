@@ -282,6 +282,85 @@ uint32_t lf_ui_document_apply(lf_ui_document *document, uint64_t expected_revisi
 uint32_t lf_ui_document_read_scene(lf_ui_document *document, lf_ui_scene_item *items,
                                    uint32_t item_capacity, lf_ui_scene_info *out_info);
 
+/*
+ * Hit-testing and batched pointer events (document ABI 1). Hit-testing reads the committed scene: a
+ * box contains (x, y) when x <= px < x + width and y <= py < y + height (half-open). The topmost
+ * node is found by descending from the root into the last child, in painter order, containing the
+ * point; every node on that path is hovered. Non-finite coordinates are LF_UI_MALFORMED_INPUT.
+ *
+ * Each pointer (any host id, at most LF_UI_MAX_POINTERS at once) keeps its hover chain and pressed
+ * buttons. Each input diffs the old and new chains by tree position: LEAVE for the old tail,
+ * deepest first, then ENTER for the new tail, outermost first, then the input's own MOVE/DOWN/UP on
+ * the new target (none when the point is outside the root). A LEAVE input leaves the whole chain
+ * and releases every button; a LEAVE for an unknown pointer is a no-op. Hover changes only on
+ * inputs: after a batch of mutations, a host may resend the last position. A pointer with no
+ * hovered node and no pressed button is forgotten. Events for a removed node carry
+ * LF_UI_EVENT_TARGET_REMOVED and zero local coordinates.
+ * All or nothing: on any status other than OK no pointer state changes and no event is written;
+ * BUFFER_TOO_SMALL reports the required count, and retrying with it gives the same events.
+ */
+#define LF_UI_MAX_POINTERS 16u
+#define LF_UI_MAX_POINTER_INPUTS 10000u
+#define LF_UI_MALFORMED_INPUT 26u   /* unknown kind, nonzero reserved, button misuse, NaN/Inf */
+#define LF_UI_POINTER_LIMIT 27u     /* a new pointer while LF_UI_MAX_POINTERS are tracked */
+#define LF_UI_POINTER_SEQUENCE 28u  /* DOWN of a pressed button or UP of a released one */
+
+#define LF_UI_POINTER_MOVE 1u
+#define LF_UI_POINTER_DOWN 2u
+#define LF_UI_POINTER_UP 3u
+#define LF_UI_POINTER_LEAVE 4u      /* left the surface or cancelled; x and y must be +0.0 */
+
+#define LF_UI_EVENT_ENTER 1u
+#define LF_UI_EVENT_LEAVE 2u
+#define LF_UI_EVENT_DOWN 3u
+#define LF_UI_EVENT_UP 4u
+#define LF_UI_EVENT_MOVE 5u
+#define LF_UI_EVENT_TARGET_REMOVED 1u
+
+typedef struct lf_ui_pointer_input {
+    uint32_t kind;          /* offset 0: LF_UI_POINTER_* */
+    uint32_t pointer;       /* offset 4: host pointer id */
+    uint32_t button;        /* offset 8: DOWN/UP: 0..31; otherwise 0 */
+    uint32_t reserved;      /* offset 12: zero */
+    double x;               /* offset 16: scene coordinates */
+    double y;               /* offset 24 */
+} lf_ui_pointer_input;      /* size 32 */
+
+typedef struct lf_ui_pointer_event {
+    uint32_t kind;          /* offset 0: LF_UI_EVENT_* */
+    uint32_t pointer;       /* offset 4 */
+    uint32_t button;        /* offset 8: DOWN/UP events; otherwise 0 */
+    uint32_t input;         /* offset 12: index of the input that produced the event */
+    lf_ui_node_id target;   /* offset 16 */
+    double x;               /* offset 32: scene coordinates of the input (zero for LEAVE inputs) */
+    double y;               /* offset 40 */
+    double local_x;         /* offset 48: relative to the target's box origin */
+    double local_y;         /* offset 56 */
+    uint32_t flags;         /* offset 64: LF_UI_EVENT_TARGET_REMOVED */
+    uint32_t buttons;       /* offset 68: pressed-button mask after the input */
+} lf_ui_pointer_event;      /* size 72 */
+
+typedef struct lf_ui_point {
+    double x;
+    double y;
+} lf_ui_point;              /* size 16 */
+
+typedef struct lf_ui_pointer_result {
+    uint64_t scene_revision; /* offset 0: the committed scene the inputs were tested against */
+    uint32_t count;          /* offset 8: OK: events/hits written; BUFFER_TOO_SMALL: required */
+    uint32_t error_input;    /* offset 12: failing input or point, or LF_UI_NO_OPERATION */
+} lf_ui_pointer_result;      /* size 16 */
+
+/* 0..LF_UI_MAX_POINTER_INPUTS inputs, applied in order. Buffer and status rules as for apply. */
+uint32_t lf_ui_document_pointer_events(lf_ui_document *document, const lf_ui_pointer_input *inputs,
+                                       uint32_t input_count, lf_ui_pointer_event *events,
+                                       uint32_t event_capacity, lf_ui_pointer_result *out_result);
+
+/* One id per point (all zero where no node is hit); hit_capacity must be at least point_count. */
+uint32_t lf_ui_document_hit_test(lf_ui_document *document, const lf_ui_point *points,
+                                 uint32_t point_count, lf_ui_node_id *hits, uint32_t hit_capacity,
+                                 lf_ui_pointer_result *out_result);
+
 void lf_ui_document_destroy(lf_ui_document *document);
 
 #ifdef __cplusplus

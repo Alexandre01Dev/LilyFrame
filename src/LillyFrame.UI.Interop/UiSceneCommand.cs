@@ -167,4 +167,10 @@ public enum UiDocumentStatus : uint
     GenerationExhausted = 24,
     /// <summary>An earlier call panicked; only disposal remains valid.</summary>
     DocumentPoisoned = 25,
+    /// <summary>A pointer input has an unknown kind, a nonzero reserved field, a misused button or NaN/Inf.</summary>
+    MalformedInput = 26,
+    /// <summary>A new pointer appeared while 16 pointers are tracked.</summary>
+    PointerLimit = 27,
+    /// <summary>A button was pressed twice or released while up.</summary>
+    PointerSequence = 28,
 }

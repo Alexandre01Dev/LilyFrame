@@ -55,6 +55,12 @@ foreach ((int panels, int leaves) in new[] { (1, 98), (10, 99), (99, 99) })
     UiOperation[] moveFront = [UiOperation.Move(UiNodeRef.Existing(lastLeaf), UiNodeRef.Existing(lastPanel),
         UiNodeRef.Existing(lastPanelFirstLeaf))];
     UiOperation[] moveBack = [UiOperation.Move(UiNodeRef.Existing(lastLeaf), UiNodeRef.Existing(lastPanel))];
+    // The first panel's first two leaves are at y 0..1 and 1..2, x 0..10 (panels have no padding).
+    UiPointerInput[] hoverPair = [UiPointerInput.Move(1, 5, 0.5), UiPointerInput.Move(1, 5, 1.5)];
+    UiPointerInput[] clickPair = [UiPointerInput.Down(1, 0, 5, 1.5), UiPointerInput.Up(1, 0, 5, 1.5)];
+    UiPoint[] onePoint = [new(5, 1.5)];
+    UiPointerEvent[] events = new UiPointerEvent[64];
+    UiNodeId[] hits = new UiNodeId[1];
 
     Kernel("0 empty loop (control)", () => 0);
     Kernel("1 scene info (no items)", () =>
@@ -82,6 +88,22 @@ foreach ((int panels, int leaves) in new[] { (1, 98), (10, 99), (99, 99) })
         Check(document.ReadScene(items, out _), "read");
         return 0;
     });
+    Kernel("9 hit-test one point", () =>
+    {
+        Check(document.HitTest(onePoint, hits, out _), "hit test");
+        return 0;
+    });
+    Kernel("10 pointer moves between two leaves (2 inputs)", () =>
+    {
+        Check(document.DispatchPointer(hoverPair, events, out UiPointerResult pointer), "hover");
+        return (int)pointer.Count;
+    });
+    Kernel("11 press and release on a leaf (2 inputs)", () =>
+    {
+        Check(document.DispatchPointer(clickPair, events, out UiPointerResult pointer), "click");
+        return (int)pointer.Count;
+    });
+    Check(document.DispatchPointer([UiPointerInput.Leave(1)], events, out _), "leave");
     continue;
 
     // Applies one batch and returns its command count; the result also records the placed count.

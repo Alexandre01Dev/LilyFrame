@@ -33,6 +33,11 @@ _Static_assert(sizeof(lf_ui_scene_item) == 56 && offsetof(lf_ui_scene_item, rgba
 _Static_assert(sizeof(lf_ui_batch_result) == 48 && offsetof(lf_ui_batch_result, inserted_count) == 32, "result layout");
 _Static_assert(offsetof(lf_ui_batch_result, placed_count) == 44, "result placed offset");
 _Static_assert(sizeof(lf_ui_scene_info) == 24 && offsetof(lf_ui_scene_info, item_count) == 16, "info layout");
+_Static_assert(sizeof(lf_ui_pointer_input) == 32 && offsetof(lf_ui_pointer_input, x) == 16, "input layout");
+_Static_assert(sizeof(lf_ui_pointer_event) == 72 && offsetof(lf_ui_pointer_event, target) == 16, "event layout");
+_Static_assert(offsetof(lf_ui_pointer_event, local_x) == 48 && offsetof(lf_ui_pointer_event, flags) == 64, "event tail");
+_Static_assert(sizeof(lf_ui_point) == 16 && sizeof(lf_ui_pointer_result) == 16, "point/result layout");
+_Static_assert(offsetof(lf_ui_pointer_result, count) == 8, "pointer result count offset");
 
 static int same_rect(lf_ui_rect a, lf_ui_rect b)
 {
@@ -220,6 +225,35 @@ static int check_document(void *module)
     if (apply(document, 2, &patch, 1, NULL, 0, commands, 6, &result) != LF_UI_MALFORMED_OPERATION
         || result.error_operation != 0 || result.document_revision != 2) {
         fputs("C11 smoke: malformed operation was not rejected\n", stderr);
+        goto done;
+    }
+    __typeof__(&lf_ui_document_pointer_events) pointer_events =
+        (__typeof__(&lf_ui_document_pointer_events))dlsym(module, "lf_ui_document_pointer_events");
+    __typeof__(&lf_ui_document_hit_test) hit_test =
+        (__typeof__(&lf_ui_document_hit_test))dlsym(module, "lf_ui_document_hit_test");
+    if (pointer_events == NULL || hit_test == NULL) {
+        fputs("C11 smoke: missing pointer export\n", stderr);
+        goto done;
+    }
+    /* Root 40x30 holds ids[1] at (0,0) 8x10 and ids[2] at (8,0) 4x6. */
+    const lf_ui_pointer_input inputs[] = {
+        { .kind = LF_UI_POINTER_MOVE, .pointer = 7, .x = 9, .y = 1 },
+        { .kind = LF_UI_POINTER_DOWN, .pointer = 7, .button = 0, .x = 9, .y = 1 },
+    };
+    lf_ui_pointer_event events[4];
+    lf_ui_pointer_result pointer_result;
+    if (pointer_events(document, inputs, 2, events, 4, &pointer_result) != LF_UI_OK
+        || pointer_result.count != 4 || events[0].kind != LF_UI_EVENT_ENTER
+        || !same_id(events[1].target, ids[2]) || events[2].kind != LF_UI_EVENT_MOVE
+        || events[3].kind != LF_UI_EVENT_DOWN || events[3].buttons != 1u || events[3].local_x != 1) {
+        fputs("C11 smoke: unexpected pointer events\n", stderr);
+        goto done;
+    }
+    const lf_ui_point points[] = { { 1, 1 }, { 50, 1 } };
+    lf_ui_node_id hits[2];
+    if (hit_test(document, points, 2, hits, 2, &pointer_result) != LF_UI_OK || pointer_result.count != 2
+        || !same_id(hits[0], ids[1]) || hits[1].document != 0) {
+        fputs("C11 smoke: unexpected hit test\n", stderr);
         goto done;
     }
     status = 0;

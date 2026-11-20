@@ -145,3 +145,46 @@ Same bench, same machine (medians; 0 managed bytes per call in every kernel):
 Negative result, recorded: the full read is slower (it walks the linked arena instead of copying a cached vector; a
 first version with per-step link re-validation measured 200 µs at 9,901 items, the lean walk 77 µs). It is the
 resynchronization path, not the per-frame path.
+
+## Hit-testing and batched pointer events (increment 3)
+
+Two more document-ABI-1 exports, implemented in `src/retained/pointer.rs` (core) and `src/ffi/document/pointer.rs`:
+
+- `lf_ui_document_hit_test(doc, points, n, hits, cap, &result)`: one identity per point against the committed scene,
+  all-zero where nothing is hit. A box contains a point when `x <= px < x + width` and `y <= py < y + height`
+  (half-open: a shared edge belongs to the later box only). Because children always fit inside their parent's padded
+  box, the topmost node is found by descending from the root into the last child, in painter order, containing the
+  point. A 5,000-point test compares this with a brute-force scan of the painter-ordered scene.
+- `lf_ui_document_pointer_events(doc, inputs, n, events, cap, &result)`: 32-byte `lf_ui_pointer_input` records
+  (`MOVE`, `DOWN`, `UP`, `LEAVE`, host pointer id, button 0..31, scene x/y) in, 72-byte `lf_ui_pointer_event`
+  records out (`ENTER`, `LEAVE`, `DOWN`, `UP`, `MOVE`, target, input index, scene and target-local coordinates,
+  pressed-button mask, `TARGET_REMOVED` flag). Each pointer keeps its hover chain; every input diffs the old and new
+  chains by tree position: leaves for the old tail deepest first, enters for the new tail outermost first, then the
+  input's own event on the new target. `LEAVE` leaves the whole chain and releases all buttons; a pointer with
+  nothing hovered and no button pressed is forgotten. At most 16 pointers are tracked (`LF_UI_POINTER_LIMIT`).
+
+Decisions: hover only changes on inputs, not when a mutation batch moves boxes under a still pointer (a host resends
+the last position after a batch if it wants hover to follow). A node removed while hovered gets its `LEAVE` on the
+next input with `TARGET_REMOVED` and zero local coordinates. Strictness: unknown kinds, a nonzero reserved field,
+coordinates on a `LEAVE`, a button on a `MOVE`/`LEAVE`, a button above 31 and NaN/Inf coordinates are
+`LF_UI_MALFORMED_INPUT`; pressing a pressed button or releasing a released one is `LF_UI_POINTER_SEQUENCE`. As for
+mutation batches, pointer batches are staged: on any error, or when the event buffer is too small
+(`LF_UI_BUFFER_TOO_SMALL` with the required count), no pointer state changes and no event is written. There is no
+click synthesis, pointer capture, focus or hit-test visibility flag yet; transparent nodes are hit like any other.
+
+C#: `RustUiDocument.DispatchPointer(ReadOnlySpan<UiPointerInput>, Span<UiPointerEvent>, out UiPointerResult)` and
+`HitTest(ReadOnlySpan<UiPoint>, Span<UiNodeId>, out UiPointerResult)`, same pinning and lifetime rules. Steady-state
+pointer batches and hit tests allocate 0 managed bytes (C# test, 500 rounds) and 0 native allocations (Rust FFI test).
+
+Bench kernels added (medians on a busy machine, 0 managed bytes per call; best samples in parentheses):
+
+| Kernel | 100 nodes | 1,001 nodes | 9,901 nodes |
+|---|---:|---:|---:|
+| 9 hit-test one point | 0.35 µs | 0.38 µs | 0.76 µs |
+| 10 two moves between leaves (6 events) | 0.92 µs | 0.96 µs | 1.66 µs |
+| 11 press + release on a leaf (2 events) | 9.4 µs (0.88) | 4.2 µs (0.91) | 1.77 µs (1.50) |
+
+Hit-testing scans siblings from the last one at each level, so the 9,901-node tree (99 panels under the root)
+costs more than the small ones; there is no spatial index yet. Other kernels re-measured in the same run were 2–20×
+noisier than the increment-2 run on some sizes (for example resize first leaf at 1,001 nodes: 50 µs median, 7.5 µs
+best), which is machine load, not a code change: these kernels share no code with the pointer path.

@@ -25,6 +25,10 @@ public sealed unsafe class RustUiDocument : IDisposable
         uint, UiBatchResult*, UiDocumentStatus> _apply;
     private readonly delegate* unmanaged[Cdecl]<IntPtr, UiSceneItem*, uint, UiSceneInfo*, UiDocumentStatus>
         _readScene;
+    private readonly delegate* unmanaged[Cdecl]<IntPtr, UiPointerInput*, uint, UiPointerEvent*, uint,
+        UiPointerResult*, UiDocumentStatus> _pointerEvents;
+    private readonly delegate* unmanaged[Cdecl]<IntPtr, UiPoint*, uint, UiNodeId*, uint, UiPointerResult*,
+        UiDocumentStatus> _hitTest;
 
     /// <summary>Loads the trusted module, checks both ABI versions, and creates an empty document.</summary>
     /// <param name="trustedAbsoluteLibraryPath">Absolute path of a trusted build of the Rust UI library.</param>
@@ -68,6 +72,10 @@ public sealed unsafe class RustUiDocument : IDisposable
                 uint, UiBatchResult*, UiDocumentStatus>)owner.Export("lf_ui_document_apply", path);
             _readScene = (delegate* unmanaged[Cdecl]<IntPtr, UiSceneItem*, uint, UiSceneInfo*, UiDocumentStatus>)
                 owner.Export("lf_ui_document_read_scene", path);
+            _pointerEvents = (delegate* unmanaged[Cdecl]<IntPtr, UiPointerInput*, uint, UiPointerEvent*, uint,
+                UiPointerResult*, UiDocumentStatus>)owner.Export("lf_ui_document_pointer_events", path);
+            _hitTest = (delegate* unmanaged[Cdecl]<IntPtr, UiPoint*, uint, UiNodeId*, uint, UiPointerResult*,
+                UiDocumentStatus>)owner.Export("lf_ui_document_hit_test", path);
             // Install the destructor before creating the document; the single SafeHandle owns both resources.
             owner.SetDestroy(destroy);
             IntPtr document = IntPtr.Zero;
@@ -154,6 +162,67 @@ public sealed unsafe class RustUiDocument : IDisposable
             }
             GC.KeepAlive(_owner);
             info = local;
+            return status;
+        }
+    }
+
+    /// <summary>
+    /// Applies pointer inputs in order against the committed scene and writes the resulting enter, leave, down,
+    /// up and move events. On any status other than <see cref="UiDocumentStatus.Ok"/> no pointer state changes
+    /// and no event is written; on <see cref="UiDocumentStatus.BufferTooSmall"/> the count is the required size.
+    /// </summary>
+    /// <exception cref="ArgumentException">The spans overlap in memory.</exception>
+    /// <exception cref="ObjectDisposedException">This document has been disposed.</exception>
+    public UiDocumentStatus DispatchPointer(ReadOnlySpan<UiPointerInput> inputs, Span<UiPointerEvent> events,
+        out UiPointerResult result)
+    {
+        lock (_lifetime)
+        {
+            ObjectDisposedException.ThrowIf(_owner.IsClosed, this);
+            UiPointerResult local = default;
+            UiDocumentStatus status;
+            fixed (UiPointerInput* input = inputs)
+            fixed (UiPointerEvent* output = events)
+            {
+                if (Overlaps((nuint)input, (nuint)inputs.Length * (nuint)sizeof(UiPointerInput), (nuint)output,
+                    (nuint)events.Length * (nuint)sizeof(UiPointerEvent)))
+                {
+                    throw new ArgumentException("Pointer inputs and events must not overlap.");
+                }
+                status = _pointerEvents(_owner.Document, input, (uint)inputs.Length, output, (uint)events.Length,
+                    &local);
+            }
+            GC.KeepAlive(_owner);
+            result = local;
+            return status;
+        }
+    }
+
+    /// <summary>
+    /// Hit-tests each point against the committed scene: one identity per point, <see cref="UiNodeId.None"/>
+    /// where no node contains it. <paramref name="hits"/> must hold at least as many entries as points.
+    /// </summary>
+    /// <exception cref="ArgumentException">The spans overlap in memory.</exception>
+    /// <exception cref="ObjectDisposedException">This document has been disposed.</exception>
+    public UiDocumentStatus HitTest(ReadOnlySpan<UiPoint> points, Span<UiNodeId> hits, out UiPointerResult result)
+    {
+        lock (_lifetime)
+        {
+            ObjectDisposedException.ThrowIf(_owner.IsClosed, this);
+            UiPointerResult local = default;
+            UiDocumentStatus status;
+            fixed (UiPoint* input = points)
+            fixed (UiNodeId* output = hits)
+            {
+                if (Overlaps((nuint)input, (nuint)points.Length * (nuint)sizeof(UiPoint), (nuint)output,
+                    (nuint)hits.Length * (nuint)sizeof(UiNodeId)))
+                {
+                    throw new ArgumentException("Points and hits must not overlap.");
+                }
+                status = _hitTest(_owner.Document, input, (uint)points.Length, output, (uint)hits.Length, &local);
+            }
+            GC.KeepAlive(_owner);
+            result = local;
             return status;
         }
     }

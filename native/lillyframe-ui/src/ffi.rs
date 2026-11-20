@@ -9,7 +9,8 @@ mod document;
 mod reuse;
 pub use document::{
     UiDocumentHandle, lf_ui_document_abi_version, lf_ui_document_apply, lf_ui_document_create,
-    lf_ui_document_destroy, lf_ui_document_read_scene,
+    lf_ui_document_destroy, lf_ui_document_hit_test, lf_ui_document_pointer_events,
+    lf_ui_document_read_scene,
 };
 pub use reuse::{
     UiContext, lf_ui_context_create, lf_ui_context_destroy, lf_ui_context_layout_batch,

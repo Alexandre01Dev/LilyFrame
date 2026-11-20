@@ -414,6 +414,11 @@ pub struct UiDocument {
     placed: usize,
     pending: Option<Pending>,
 
+    // Pointer state: committed and staged hover chains, and the last batch's events.
+    pointers: Vec<pointer::PointerState>,
+    staged_pointers: Vec<pointer::PointerState>,
+    events: Vec<PointerEvent>,
+
     #[cfg(test)]
     layout_invocations: u64,
     #[cfg(test)]
@@ -462,6 +467,9 @@ impl UiDocument {
             commands: Vec::new(),
             placed: 0,
             pending: None,
+            pointers: Vec::new(),
+            staged_pointers: Vec::new(),
+            events: Vec::new(),
             #[cfg(test)]
             layout_invocations: 0,
             #[cfg(test)]
@@ -1810,6 +1818,12 @@ fn map_layout_error(error: LayoutError) -> RetainedError {
         LayoutError::AllocationFailed => RetainedError::AllocationFailed,
     }
 }
+
+mod pointer;
+pub use pointer::{
+    MAX_BUTTONS, MAX_POINTER_INPUTS, MAX_POINTERS, PointerAction, PointerError, PointerEvent,
+    PointerEventKind, PointerFailure, PointerInput,
+};
 
 #[cfg(test)]
 mod tests;

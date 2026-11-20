@@ -12,9 +12,12 @@ use std::slice;
 use super::{BUFFER_TOO_SMALL, INVALID_ARGUMENT, OK, PANIC, checked_range, overlaps};
 use crate::layout::{COLUMN, MAX_NODES, ROW};
 use crate::retained::{
-    Direction, Failure, MAX_OPERATIONS, Mutation, NodeId, NodeRef, RetainedError, SceneCommand,
-    Style, StylePatch, UiDocument,
+    Direction, Failure, MAX_OPERATIONS, Mutation, NodeId, NodeRef, PointerInput, RetainedError,
+    SceneCommand, Style, StylePatch, UiDocument,
 };
+
+mod pointer;
+pub use pointer::{lf_ui_document_hit_test, lf_ui_document_pointer_events};
 
 /// Version of the retained-document structures and exports, checked by `lf_ui_document_create`.
 pub(crate) const DOCUMENT_ABI_VERSION: u32 = 1;
@@ -167,6 +170,8 @@ pub struct UiDocumentHandle {
     document: UiDocument,
     /// Decoded operations, reused across batches.
     operations: Vec<Mutation>,
+    /// Decoded pointer inputs, reused across batches.
+    pointer_inputs: Vec<PointerInput>,
     /// Set after an unexpected panic; the document then refuses every call but destroy.
     poisoned: bool,
     #[cfg(test)]
@@ -202,6 +207,7 @@ pub unsafe extern "C" fn lf_ui_document_create(
         Ok::<_, RetainedError>(Box::into_raw(Box::new(UiDocumentHandle {
             document,
             operations: Vec::new(),
+            pointer_inputs: Vec::new(),
             poisoned: false,
             #[cfg(test)]
             panic_while_staging: false,
