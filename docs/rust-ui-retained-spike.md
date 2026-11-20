@@ -1,5 +1,8 @@
 # Experimental retained fixed-box model in safe Rust
 
+> **Update:** a versioned C ABI, a C# binding and measurements now exist for this model; see
+> [rust-ui-retained-abi.md](rust-ui-retained-abi.md). The text below describes the original pure-Rust step.
+
 This is a bounded next step after the stateless fixed-box layout and reusable `Workspace` scratch. It adds a
 pure-Rust retained tree and transactional mutation API in `native/lillyframe-ui/src/retained.rs`. It does **not**
 add a C ABI export, C# wrapper, renderer, or a complete LillyFrame UI runtime. The Rust API is safe Rust only and

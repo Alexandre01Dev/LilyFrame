@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::layout::{COLUMN, MAX_DEPTH, MAX_NODES, ROOT, ROW, Workspace};
 use crate::{LayoutError, UiNode};
 
-const MAX_OPERATIONS: usize = 10_000;
+pub(crate) const MAX_OPERATIONS: usize = 10_000;
 /// Bound cumulative removed-node visits and move ancestry checks in one transaction.
 const MAX_TRANSACTION_WORK: usize = MAX_NODES * MAX_DEPTH as usize;
 
@@ -32,6 +32,20 @@ impl NodeId {
     /// The slot generation, useful for diagnostics but not as a standalone identity.
     pub const fn generation(self) -> u32 {
         self.generation
+    }
+
+    /// The process-unique document epoch this identifier belongs to (never zero).
+    pub const fn document(self) -> u64 {
+        self.epoch
+    }
+
+    /// Rebuild an identifier from its ABI parts. Validity is checked when the identifier is used.
+    pub(crate) const fn from_parts(epoch: u64, slot: u32, generation: u32) -> Self {
+        Self {
+            epoch,
+            slot,
+            generation,
+        }
     }
 }
 
@@ -201,6 +215,100 @@ pub struct Snapshot<'a> {
     pub rects: &'a [RetainedRect],
 }
 
+/// One renderer-facing display-list edit produced by a committed batch.
+///
+/// Replaying a batch's commands in order onto the previous painter-ordered display list yields the
+/// new one. Structural commands come first, in operation order, and describe each intermediate step
+/// (so runs and anchors refer to the list as it is when the command is applied). `Update` commands
+/// follow them; each names a node that is live after the batch and carries its complete new box.
+/// A run is a node and all its descendants, which are contiguous in painter (pre)order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SceneCommand {
+    /// A new node placed immediately after `after` in painter order, or first when `after` is `None`.
+    /// Its box arrives in a later `Update` of the same batch unless a later command removes it.
+    Insert { node: NodeId, after: Option<NodeId> },
+    /// Remove the painter-order run `first..=last` (a whole subtree).
+    Remove { first: NodeId, last: NodeId },
+    /// Move the painter-order run `first..=last` to immediately after `after` (never inside the run).
+    Move {
+        first: NodeId,
+        last: NodeId,
+        after: Option<NodeId>,
+    },
+    /// The node's absolute border box and color after the batch.
+    Update {
+        node: NodeId,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        rgba: u32,
+    },
+}
+
+/// A failed transaction: the error and, when known, the operation and node that caused it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Failure {
+    pub error: RetainedError,
+    /// Index of the operation being applied, or `None` for whole-batch and final validation errors.
+    pub operation: Option<usize>,
+    /// The node whose final style or geometry failed validation, when one is responsible.
+    pub node: Option<NodeId>,
+}
+
+impl Failure {
+    const fn of(error: RetainedError) -> Self {
+        Self {
+            error,
+            operation: None,
+            node: None,
+        }
+    }
+}
+
+/// Output sizes of a staged, not yet committed, batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Staged {
+    pub inserted: usize,
+    pub commands: usize,
+}
+
+/// Revisions after a commit and the layout work done by the committed batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BatchSummary {
+    pub document_revision: u64,
+    pub scene_revision: u64,
+    /// Number of nodes whose box was computed by this batch's layout pass.
+    pub placed: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Pending {
+    arena_changed: bool,
+    model_changed: bool,
+    scene_changed: bool,
+    document_revision: u64,
+    scene_revision: u64,
+}
+
+/// An absolute border box, compared bit for bit.
+#[derive(Clone, Copy, Debug)]
+struct Rect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+impl Rect {
+    fn same_bits(self, other: Self) -> bool {
+        self.x.to_bits() == other.x.to_bits()
+            && self.y.to_bits() == other.y.to_bits()
+            && self.width.to_bits() == other.width.to_bits()
+            && self.height.to_bits() == other.height.to_bits()
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Node {
     style: Style,
@@ -209,6 +317,8 @@ struct Node {
     last_child: Option<u32>,
     previous_sibling: Option<u32>,
     next_sibling: Option<u32>,
+    /// Committed absolute box; `None` until the node's first committed layout.
+    rect: Option<Rect>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -247,6 +357,13 @@ pub struct UiDocument {
     staged_rects: Vec<RetainedRect>,
     walk: Vec<usize>,
 
+    // Reusable per-batch scratch and outputs: steady-state batches allocate nothing.
+    inserted_by_op: Vec<Option<NodeId>>,
+    inserted: Vec<Option<NodeId>>,
+    commands: Vec<SceneCommand>,
+    placed: usize,
+    pending: Option<Pending>,
+
     #[cfg(test)]
     layout_invocations: u64,
     #[cfg(test)]
@@ -282,11 +399,40 @@ impl UiDocument {
             committed_rects: Vec::new(),
             staged_rects: Vec::new(),
             walk: Vec::new(),
+            inserted_by_op: Vec::new(),
+            inserted: Vec::new(),
+            commands: Vec::new(),
+            placed: 0,
+            pending: None,
             #[cfg(test)]
             layout_invocations: 0,
             #[cfg(test)]
             fail_after_mutations: false,
         })
+    }
+
+    /// Reserve capacity for `nodes` live nodes in every node-scaled buffer, so that batches up to
+    /// that size do not grow storage. Reservation never changes the committed document.
+    pub fn reserve(&mut self, nodes: usize) -> Result<(), RetainedError> {
+        if nodes > MAX_NODES {
+            return Err(RetainedError::NodeLimit);
+        }
+        let failed = |_| RetainedError::AllocationFailed;
+        self.slots.try_reserve(nodes).map_err(failed)?;
+        self.staged_slots.try_reserve(nodes).map_err(failed)?;
+        self.free.try_reserve(nodes).map_err(failed)?;
+        self.staged_free.try_reserve(nodes).map_err(failed)?;
+        self.model_nodes.try_reserve(nodes).map_err(failed)?;
+        self.model_ids.try_reserve(nodes).map_err(failed)?;
+        self.candidate_nodes.try_reserve(nodes).map_err(failed)?;
+        self.candidate_ids.try_reserve(nodes).map_err(failed)?;
+        self.slot_to_preorder.try_reserve(nodes).map_err(failed)?;
+        self.committed_rects.try_reserve(nodes).map_err(failed)?;
+        self.staged_rects.try_reserve(nodes).map_err(failed)?;
+        self.walk.try_reserve(nodes).map_err(failed)?;
+        self.workspace
+            .reserve(nodes)
+            .map_err(|_| RetainedError::AllocationFailed)
     }
 
     /// Current document revision. A model no-op does not advance it.
@@ -314,111 +460,115 @@ impl UiDocument {
         expected_revision: u64,
         operations: &[Mutation],
     ) -> Result<BatchResult, RetainedError> {
-        if expected_revision != self.document_revision {
-            return Err(RetainedError::StaleRevision {
-                expected: expected_revision,
-                actual: self.document_revision,
-            });
-        }
-        if operations.len() > MAX_OPERATIONS {
-            return Err(RetainedError::InvalidOperationCount);
-        }
-        if operations.is_empty() {
-            return Ok(BatchResult {
-                inserted_ids: Vec::new(),
-                document_revision: self.document_revision,
-                scene_revision: self.scene_revision,
-            });
-        }
-
+        // The result vector is the only allocation of this convenience API; reserve it before any
+        // state changes so a failed reservation cannot follow a commit.
         let insert_count = operations
             .iter()
             .filter(|operation| matches!(operation, Mutation::Insert { .. }))
             .count();
-        let mut inserted_by_op = Vec::new();
-        inserted_by_op
-            .try_reserve_exact(operations.len())
-            .map_err(|_| RetainedError::AllocationFailed)?;
-        inserted_by_op.resize(operations.len(), None);
+        let mut inserted_ids = Vec::new();
+        if operations.len() <= MAX_OPERATIONS {
+            inserted_ids
+                .try_reserve_exact(insert_count)
+                .map_err(|_| RetainedError::AllocationFailed)?;
+        }
+        self.stage_batch(expected_revision, operations)
+            .map_err(|failure| failure.error)?;
+        let summary = self.commit_staged();
+        inserted_ids.extend_from_slice(&self.inserted);
+        Ok(BatchResult {
+            inserted_ids,
+            document_revision: summary.document_revision,
+            scene_revision: summary.scene_revision,
+        })
+    }
 
-        let mut inserted_result = Vec::new();
-        inserted_result
-            .try_reserve_exact(insert_count)
-            .map_err(|_| RetainedError::AllocationFailed)?;
+    /// Display-list edits of the last committed batch, empty when its scene did not change.
+    pub fn last_scene_commands(&self) -> &[SceneCommand] {
+        &self.commands
+    }
 
-        self.copy_committed_to_staging()?;
+    /// Identifiers inserted by the last committed batch, in insert-operation order.
+    pub(crate) fn last_inserted(&self) -> &[Option<NodeId>] {
+        &self.inserted
+    }
+
+    /// Number of live nodes in the committed document.
+    pub fn live_count(&self) -> usize {
+        self.live_count
+    }
+
+    /// Validate and stage a whole batch without committing it. The staged outputs can be inspected
+    /// with `last_inserted` and `last_scene_commands`; then call `commit_staged` or `discard_staged`.
+    /// Steady-state staging reuses document-owned scratch and allocates nothing.
+    pub(crate) fn stage_batch(
+        &mut self,
+        expected_revision: u64,
+        operations: &[Mutation],
+    ) -> Result<Staged, Failure> {
+        self.discard_staged();
+        if expected_revision != self.document_revision {
+            return Err(Failure::of(RetainedError::StaleRevision {
+                expected: expected_revision,
+                actual: self.document_revision,
+            }));
+        }
+        if operations.len() > MAX_OPERATIONS {
+            return Err(Failure::of(RetainedError::InvalidOperationCount));
+        }
+        if operations.is_empty() {
+            self.pending = Some(Pending {
+                arena_changed: false,
+                model_changed: false,
+                scene_changed: false,
+                document_revision: self.document_revision,
+                scene_revision: self.scene_revision,
+            });
+            return Ok(Staged {
+                inserted: 0,
+                commands: 0,
+            });
+        }
+        let result = self.stage_operations(operations);
+        if result.is_err() {
+            self.discard_staged();
+        }
+        result
+    }
+
+    fn stage_operations(&mut self, operations: &[Mutation]) -> Result<Staged, Failure> {
+        let insert_count = operations
+            .iter()
+            .filter(|operation| matches!(operation, Mutation::Insert { .. }))
+            .count();
+        // Clear first: resize keeps the previous batch's entries, which must never resolve.
+        self.inserted_by_op.clear();
+        self.inserted_by_op
+            .try_reserve(operations.len())
+            .map_err(|_| Failure::of(RetainedError::AllocationFailed))?;
+        self.inserted_by_op.resize(operations.len(), None);
+        self.inserted
+            .try_reserve(insert_count)
+            .map_err(|_| Failure::of(RetainedError::AllocationFailed))?;
+
+        self.copy_committed_to_staging().map_err(Failure::of)?;
         let mut work = 0usize;
         for (operation_index, operation) in operations.iter().enumerate() {
-            match *operation {
-                Mutation::Insert {
-                    parent,
-                    before,
-                    style,
-                } => {
-                    let style = style.canonicalized();
-                    let parent_slot = match parent {
-                        Some(parent_ref) => Some(self.resolve_staged(
-                            parent_ref,
-                            operation_index,
-                            &inserted_by_op,
-                        )?),
-                        None => None,
-                    };
-                    let before_slot = match before {
-                        Some(before_ref) => Some(self.resolve_staged(
-                            before_ref,
-                            operation_index,
-                            &inserted_by_op,
-                        )?),
-                        None => None,
-                    };
-                    let slot = self.insert_staged(parent_slot, before_slot, style)?;
-                    let id = self.id_for_staged(slot);
-                    inserted_by_op[operation_index] = Some(id);
-                    inserted_result.push(Some(id));
-                }
-                Mutation::Patch { target, fields } => {
-                    let slot = self.resolve_staged(target, operation_index, &inserted_by_op)?;
-                    let node = self.staged_slots[slot as usize]
-                        .node
-                        .as_mut()
-                        .ok_or(RetainedError::StaleId)?;
-                    fields.apply(&mut node.style);
-                }
-                Mutation::Move {
-                    target,
-                    parent,
-                    before,
-                } => {
-                    let target_slot =
-                        self.resolve_staged(target, operation_index, &inserted_by_op)?;
-                    let parent_slot =
-                        self.resolve_staged(parent, operation_index, &inserted_by_op)?;
-                    let before_slot = match before {
-                        Some(before_ref) => Some(self.resolve_staged(
-                            before_ref,
-                            operation_index,
-                            &inserted_by_op,
-                        )?),
-                        None => None,
-                    };
-                    self.move_staged(target_slot, parent_slot, before_slot, &mut work)?;
-                }
-                Mutation::RemoveSubtree { target } => {
-                    let target_slot =
-                        self.resolve_staged(target, operation_index, &inserted_by_op)?;
-                    self.remove_subtree_staged(target_slot, &mut work)?;
-                }
-            }
+            self.stage_operation(operation_index, *operation, &mut work)
+                .map_err(|error| Failure {
+                    error,
+                    operation: Some(operation_index),
+                    node: None,
+                })?;
         }
 
         #[cfg(test)]
         if self.fail_after_mutations {
             self.fail_after_mutations = false;
-            return Err(RetainedError::AllocationFailed);
+            return Err(Failure::of(RetainedError::AllocationFailed));
         }
 
-        self.build_candidate()?;
+        self.build_candidate().map_err(Failure::of)?;
         let model_changed = !same_model(
             &self.model_nodes,
             &self.model_ids,
@@ -433,73 +583,200 @@ impl UiDocument {
             next_document_revision = self
                 .document_revision
                 .checked_add(1)
-                .ok_or(RetainedError::RevisionExhausted)?;
-            if !self.candidate_nodes.is_empty() {
-                #[cfg(test)]
-                {
-                    self.layout_invocations = self.layout_invocations.saturating_add(1);
-                }
-                self.workspace
-                    .layout(&self.candidate_nodes)
-                    .map_err(map_layout_error)?;
-                self.staged_rects.clear();
-                self.staged_rects
-                    .try_reserve(self.candidate_nodes.len())
-                    .map_err(|_| RetainedError::AllocationFailed)?;
-                for rect in self.workspace.rects() {
-                    let id = *self
-                        .candidate_ids
-                        .get(rect.node_index as usize)
-                        .ok_or(RetainedError::InvalidTree)?;
-                    self.staged_rects.push(RetainedRect {
-                        id,
-                        x: rect.x,
-                        y: rect.y,
-                        width: rect.width,
-                        height: rect.height,
-                        rgba: rect.rgba,
-                    });
-                }
-            } else {
-                self.staged_rects.clear();
-            }
+                .ok_or(Failure::of(RetainedError::RevisionExhausted))?;
+            self.layout_candidate()?;
             scene_changed = !same_scene(&self.committed_rects, &self.staged_rects);
             if scene_changed {
                 next_scene_revision = self
                     .scene_revision
                     .checked_add(1)
-                    .ok_or(RetainedError::RevisionExhausted)?;
+                    .ok_or(Failure::of(RetainedError::RevisionExhausted))?;
             }
         }
 
-        // The output vector is allocated before commit; after this point only infallible swaps/writes.
-        for id in &mut inserted_result {
+        for id in &mut self.inserted {
             if let Some(candidate_id) = *id
-                && !self.staged_id_is_live(candidate_id)
+                && !staged_id_is_live(&self.staged_slots, self.epoch, candidate_id)
             {
                 *id = None;
             }
         }
-
-        std::mem::swap(&mut self.slots, &mut self.staged_slots);
-        std::mem::swap(&mut self.free, &mut self.staged_free);
-        self.root = self.staged_root;
-        self.live_count = self.staged_live_count;
-        if model_changed {
-            std::mem::swap(&mut self.model_nodes, &mut self.candidate_nodes);
-            std::mem::swap(&mut self.model_ids, &mut self.candidate_ids);
+        if !scene_changed {
+            // Edits that cancel out (or change only non-visual style) leave the display list as is.
+            self.commands.clear();
         }
-        if scene_changed {
-            std::mem::swap(&mut self.committed_rects, &mut self.staged_rects);
-        }
-        self.document_revision = next_document_revision;
-        self.scene_revision = next_scene_revision;
+        self.pending = Some(Pending {
+            arena_changed: true,
+            model_changed,
+            scene_changed,
+            document_revision: next_document_revision,
+            scene_revision: next_scene_revision,
+        });
+        Ok(Staged {
+            inserted: self.inserted.len(),
+            commands: self.commands.len(),
+        })
+    }
 
-        Ok(BatchResult {
-            inserted_ids: inserted_result,
+    fn stage_operation(
+        &mut self,
+        operation_index: usize,
+        operation: Mutation,
+        work: &mut usize,
+    ) -> Result<(), RetainedError> {
+        match operation {
+            Mutation::Insert {
+                parent,
+                before,
+                style,
+            } => {
+                let style = style.canonicalized();
+                let parent_slot = match parent {
+                    Some(parent_ref) => Some(self.resolve_staged(parent_ref, operation_index)?),
+                    None => None,
+                };
+                let before_slot = match before {
+                    Some(before_ref) => Some(self.resolve_staged(before_ref, operation_index)?),
+                    None => None,
+                };
+                let slot = self.insert_staged(parent_slot, before_slot, style, work)?;
+                let id = self.id_for_staged(slot);
+                self.inserted_by_op[operation_index] = Some(id);
+                self.inserted.push(Some(id));
+            }
+            Mutation::Patch { target, fields } => {
+                let slot = self.resolve_staged(target, operation_index)?;
+                let node = self.staged_slots[slot as usize]
+                    .node
+                    .as_mut()
+                    .ok_or(RetainedError::StaleId)?;
+                fields.apply(&mut node.style);
+            }
+            Mutation::Move {
+                target,
+                parent,
+                before,
+            } => {
+                let target_slot = self.resolve_staged(target, operation_index)?;
+                let parent_slot = self.resolve_staged(parent, operation_index)?;
+                let before_slot = match before {
+                    Some(before_ref) => Some(self.resolve_staged(before_ref, operation_index)?),
+                    None => None,
+                };
+                self.move_staged(target_slot, parent_slot, before_slot, work)?;
+            }
+            Mutation::RemoveSubtree { target } => {
+                let target_slot = self.resolve_staged(target, operation_index)?;
+                self.remove_subtree_staged(target_slot, work)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Full fixed-box layout of the candidate, then one `Update` per node whose committed box or
+    /// color differs (or that is new). The staged arena records each node's new box.
+    fn layout_candidate(&mut self) -> Result<(), Failure> {
+        self.staged_rects.clear();
+        if self.candidate_nodes.is_empty() {
+            return Ok(());
+        }
+        #[cfg(test)]
+        {
+            self.layout_invocations = self.layout_invocations.saturating_add(1);
+        }
+        if let Err(error) = self.workspace.layout(&self.candidate_nodes) {
+            // The workspace stops at the first invalid node, in candidate preorder.
+            let node = self
+                .candidate_ids
+                .get(self.workspace.placed_count())
+                .copied();
+            return Err(Failure {
+                error: map_layout_error(error),
+                operation: None,
+                node,
+            });
+        }
+        self.placed = self.candidate_nodes.len();
+        self.staged_rects
+            .try_reserve(self.candidate_nodes.len())
+            .map_err(|_| Failure::of(RetainedError::AllocationFailed))?;
+        for rect in self.workspace.rects() {
+            let id = *self
+                .candidate_ids
+                .get(rect.node_index as usize)
+                .ok_or(Failure::of(RetainedError::InvalidTree))?;
+            self.staged_rects.push(RetainedRect {
+                id,
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+                rgba: rect.rgba,
+            });
+            let new_box = Rect {
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+            };
+            let unchanged = committed_node(&self.slots, self.epoch, id).is_some_and(|old| {
+                old.style.rgba == rect.rgba && old.rect.is_some_and(|old| old.same_bits(new_box))
+            });
+            if !unchanged {
+                self.commands
+                    .try_reserve(1)
+                    .map_err(|_| Failure::of(RetainedError::AllocationFailed))?;
+                self.commands.push(SceneCommand::Update {
+                    node: id,
+                    x: rect.x,
+                    y: rect.y,
+                    width: rect.width,
+                    height: rect.height,
+                    rgba: rect.rgba,
+                });
+            }
+            self.staged_slots[id.slot as usize]
+                .node
+                .as_mut()
+                .ok_or(Failure::of(RetainedError::InvalidTree))?
+                .rect = Some(new_box);
+        }
+        Ok(())
+    }
+
+    /// Publish a staged batch. Infallible: everything that can fail happened while staging.
+    pub(crate) fn commit_staged(&mut self) -> BatchSummary {
+        if let Some(pending) = self.pending.take() {
+            if pending.arena_changed {
+                std::mem::swap(&mut self.slots, &mut self.staged_slots);
+                std::mem::swap(&mut self.free, &mut self.staged_free);
+                self.root = self.staged_root;
+                self.live_count = self.staged_live_count;
+            }
+            if pending.model_changed {
+                std::mem::swap(&mut self.model_nodes, &mut self.candidate_nodes);
+                std::mem::swap(&mut self.model_ids, &mut self.candidate_ids);
+            }
+            if pending.scene_changed {
+                std::mem::swap(&mut self.committed_rects, &mut self.staged_rects);
+            }
+            self.document_revision = pending.document_revision;
+            self.scene_revision = pending.scene_revision;
+        }
+        BatchSummary {
             document_revision: self.document_revision,
             scene_revision: self.scene_revision,
-        })
+            placed: self.placed,
+        }
+    }
+
+    /// Drop a staged batch; the committed document is unchanged and outputs are cleared.
+    pub(crate) fn discard_staged(&mut self) {
+        // Staging is rebuilt from committed state at the start of every batch.
+        self.pending = None;
+        self.inserted.clear();
+        self.commands.clear();
+        self.placed = 0;
     }
 
     fn copy_committed_to_staging(&mut self) -> Result<(), RetainedError> {
@@ -524,7 +801,6 @@ impl UiDocument {
         &self,
         reference: NodeRef,
         operation_index: usize,
-        inserted_by_op: &[Option<NodeId>],
     ) -> Result<u32, RetainedError> {
         let id = match reference {
             NodeRef::Existing(id) => id,
@@ -532,7 +808,7 @@ impl UiDocument {
                 if insert_index >= operation_index {
                     return Err(RetainedError::InvalidReference);
                 }
-                let Some(Some(id)) = inserted_by_op.get(insert_index) else {
+                let Some(Some(id)) = self.inserted_by_op.get(insert_index) else {
                     return Err(RetainedError::InvalidReference);
                 };
                 *id
@@ -559,13 +835,44 @@ impl UiDocument {
         }
     }
 
-    fn staged_id_is_live(&self, id: NodeId) -> bool {
-        if id.epoch != self.epoch {
-            return false;
+    /// Painter-order predecessor of a staged node: the last descendant of its previous sibling, else
+    /// its parent. Steps are charged to the transaction work budget.
+    fn staged_predecessor(
+        &self,
+        slot: u32,
+        work: &mut usize,
+    ) -> Result<Option<NodeId>, RetainedError> {
+        let node = self.staged_slots[slot as usize]
+            .node
+            .ok_or(RetainedError::InvalidTree)?;
+        let predecessor = match node.previous_sibling {
+            Some(previous) => Some(self.staged_last_descendant(previous, work)?),
+            None => node.parent,
+        };
+        Ok(predecessor.map(|index| self.id_for_staged(index)))
+    }
+
+    /// Last node of a staged subtree in painter order, following last children.
+    fn staged_last_descendant(&self, slot: u32, work: &mut usize) -> Result<u32, RetainedError> {
+        let mut current = slot;
+        loop {
+            let node = self.staged_slots[current as usize]
+                .node
+                .ok_or(RetainedError::InvalidTree)?;
+            let Some(last) = node.last_child else {
+                return Ok(current);
+            };
+            charge_work(work, 1)?;
+            current = last;
         }
-        self.staged_slots
-            .get(id.slot as usize)
-            .is_some_and(|slot| slot.generation == id.generation && slot.node.is_some())
+    }
+
+    fn push_command(&mut self, command: SceneCommand) -> Result<(), RetainedError> {
+        self.commands
+            .try_reserve(1)
+            .map_err(|_| RetainedError::AllocationFailed)?;
+        self.commands.push(command);
+        Ok(())
     }
 
     fn insert_staged(
@@ -573,6 +880,7 @@ impl UiDocument {
         parent: Option<u32>,
         before: Option<u32>,
         style: Style,
+        work: &mut usize,
     ) -> Result<u32, RetainedError> {
         match (self.staged_root, parent) {
             (None, None) if before.is_none() => {}
@@ -619,6 +927,7 @@ impl UiDocument {
             last_child: None,
             previous_sibling: None,
             next_sibling: None,
+            rect: None,
         };
         if let Some(free_slot) = self.staged_free.pop() {
             debug_assert_eq!(free_slot, new_slot);
@@ -639,6 +948,9 @@ impl UiDocument {
             self.staged_root = Some(new_slot);
         }
         self.staged_live_count += 1;
+        let after = self.staged_predecessor(new_slot, work)?;
+        let node = self.id_for_staged(new_slot);
+        self.push_command(SceneCommand::Insert { node, after })?;
         Ok(new_slot)
     }
 
@@ -767,8 +1079,13 @@ impl UiDocument {
                 .parent;
         }
 
+        let last = self.staged_last_descendant(target, work)?;
         self.detach_staged(target)?;
-        self.insert_child_link(target, parent, before)
+        self.insert_child_link(target, parent, before)?;
+        let after = self.staged_predecessor(target, work)?;
+        let first = self.id_for_staged(target);
+        let last = self.id_for_staged(last);
+        self.push_command(SceneCommand::Move { first, last, after })
     }
 
     fn detach_staged(&mut self, target: u32) -> Result<(), RetainedError> {
@@ -840,6 +1157,11 @@ impl UiDocument {
         self.staged_free
             .try_reserve(reusable)
             .map_err(|_| RetainedError::AllocationFailed)?;
+        // The preorder walk ends at the subtree's last node in painter order.
+        let last = *self.walk.last().ok_or(RetainedError::InvalidTree)? as u32;
+        let first = self.id_for_staged(target);
+        let last = self.id_for_staged(last);
+        self.push_command(SceneCommand::Remove { first, last })?;
 
         if self.staged_root == Some(target) {
             self.staged_root = None;
@@ -1083,6 +1405,24 @@ fn next_in_subtree(
         cursor = cursor_node.parent.ok_or(RetainedError::InvalidTree)?;
     }
     Err(RetainedError::InvalidTree)
+}
+
+fn staged_id_is_live(slots: &[Slot], epoch: u64, id: NodeId) -> bool {
+    id.epoch == epoch
+        && slots
+            .get(id.slot as usize)
+            .is_some_and(|slot| slot.generation == id.generation && slot.node.is_some())
+}
+
+/// The committed node named by `id`, if it is live in `slots`.
+fn committed_node(slots: &[Slot], epoch: u64, id: NodeId) -> Option<Node> {
+    if id.epoch != epoch {
+        return None;
+    }
+    slots
+        .get(id.slot as usize)
+        .filter(|slot| slot.generation == id.generation)
+        .and_then(|slot| slot.node)
 }
 
 fn charge_work(work: &mut usize, amount: usize) -> Result<(), RetainedError> {

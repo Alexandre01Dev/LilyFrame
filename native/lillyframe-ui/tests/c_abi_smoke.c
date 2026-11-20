@@ -20,6 +20,19 @@ _Static_assert(offsetof(lf_ui_rect, width) == 16, "rect width offset");
 _Static_assert(offsetof(lf_ui_rect, height) == 24, "rect height offset");
 _Static_assert(offsetof(lf_ui_rect, rgba) == 32, "rect rgba offset");
 _Static_assert(offsetof(lf_ui_rect, node_index) == 36, "node_index offset");
+_Static_assert(sizeof(lf_ui_node_id) == 16 && _Alignof(lf_ui_node_id) == 8, "node id size/alignment");
+_Static_assert(offsetof(lf_ui_node_id, slot) == 8 && offsetof(lf_ui_node_id, generation) == 12, "node id fields");
+_Static_assert(sizeof(lf_ui_node_ref) == 24 && offsetof(lf_ui_node_ref, id) == 8, "node ref layout");
+_Static_assert(sizeof(lf_ui_op) == 120 && _Alignof(lf_ui_op) == 8, "op size/alignment");
+_Static_assert(offsetof(lf_ui_op, target) == 16 && offsetof(lf_ui_op, parent) == 40, "op refs");
+_Static_assert(offsetof(lf_ui_op, before) == 64 && offsetof(lf_ui_op, width) == 88, "op before/width");
+_Static_assert(offsetof(lf_ui_op, gap) == 112, "op gap offset");
+_Static_assert(sizeof(lf_ui_scene_command) == 88 && offsetof(lf_ui_scene_command, x) == 56, "command layout");
+_Static_assert(offsetof(lf_ui_scene_command, last) == 24 && offsetof(lf_ui_scene_command, after) == 40, "command ids");
+_Static_assert(sizeof(lf_ui_scene_item) == 56 && offsetof(lf_ui_scene_item, rgba) == 48, "scene item layout");
+_Static_assert(sizeof(lf_ui_batch_result) == 48 && offsetof(lf_ui_batch_result, inserted_count) == 32, "result layout");
+_Static_assert(offsetof(lf_ui_batch_result, placed_count) == 44, "result placed offset");
+_Static_assert(sizeof(lf_ui_scene_info) == 24 && offsetof(lf_ui_scene_info, item_count) == 16, "info layout");
 
 static int same_rect(lf_ui_rect a, lf_ui_rect b)
 {
@@ -128,6 +141,93 @@ done:
     return result;
 }
 
+static lf_ui_op insert_op(lf_ui_node_ref parent, double width, double height, uint32_t rgba)
+{
+    lf_ui_op op = { .kind = LF_UI_OP_INSERT, .fields = LF_UI_FIELD_ALL, .direction = LF_UI_ROW,
+                    .rgba = rgba, .parent = parent, .width = width, .height = height };
+    return op;
+}
+
+static int same_id(lf_ui_node_id a, lf_ui_node_id b)
+{
+    return a.document == b.document && a.slot == b.slot && a.generation == b.generation;
+}
+
+static int check_document(void *module)
+{
+    __typeof__(&lf_ui_document_abi_version) version =
+        (__typeof__(&lf_ui_document_abi_version))dlsym(module, "lf_ui_document_abi_version");
+    __typeof__(&lf_ui_document_create) create =
+        (__typeof__(&lf_ui_document_create))dlsym(module, "lf_ui_document_create");
+    __typeof__(&lf_ui_document_apply) apply =
+        (__typeof__(&lf_ui_document_apply))dlsym(module, "lf_ui_document_apply");
+    __typeof__(&lf_ui_document_read_scene) read_scene =
+        (__typeof__(&lf_ui_document_read_scene))dlsym(module, "lf_ui_document_read_scene");
+    __typeof__(&lf_ui_document_destroy) destroy =
+        (__typeof__(&lf_ui_document_destroy))dlsym(module, "lf_ui_document_destroy");
+    if (version == NULL || create == NULL || apply == NULL || read_scene == NULL || destroy == NULL
+        || version() != LF_UI_DOCUMENT_ABI_VERSION) {
+        fputs("C11 smoke: missing document export or incompatible document ABI version\n", stderr);
+        return 1;
+    }
+    lf_ui_document *document = NULL;
+    if (create(LF_UI_DOCUMENT_ABI_VERSION + 1u, 0, &document) != LF_UI_ABI_MISMATCH || document != NULL
+        || create(LF_UI_DOCUMENT_ABI_VERSION, 4, &document) != LF_UI_OK || document == NULL) {
+        fputs("C11 smoke: document creation did not check the ABI version\n", stderr);
+        return 1;
+    }
+
+    const lf_ui_node_ref none = { 0 };
+    const lf_ui_node_ref first_insert = { .kind = LF_UI_REF_INSERTED, .operation = 0 };
+    lf_ui_op ops[] = {
+        insert_op(none, 40, 30, 0x11223344u),
+        insert_op(first_insert, 8, 10, 0x55667788u),
+        insert_op(first_insert, 4, 6, 0x99aabbccu),
+    };
+    lf_ui_node_id ids[3];
+    lf_ui_scene_command commands[6];
+    lf_ui_scene_item items[3];
+    lf_ui_batch_result result;
+    lf_ui_scene_info info;
+    int status = 1;
+    if (apply(document, 0, ops, 3, ids, 3, commands, 5, &result) != LF_UI_BUFFER_TOO_SMALL
+        || result.inserted_count != 3 || result.command_count != 6 || result.document_revision != 0) {
+        fputs("C11 smoke: a too-small command buffer committed or misreported sizes\n", stderr);
+        goto done;
+    }
+    if (apply(document, 0, ops, 3, ids, 3, commands, 6, &result) != LF_UI_OK
+        || result.document_revision != 1 || result.command_count != 6
+        || commands[0].kind != LF_UI_SCENE_INSERT || commands[3].kind != LF_UI_SCENE_UPDATE
+        || !same_id(commands[2].after, ids[1]) || commands[5].x != 8 || commands[5].y != 0) {
+        fputs("C11 smoke: unexpected batch result or commands\n", stderr);
+        goto done;
+    }
+    if (read_scene(document, items, 3, &info) != LF_UI_OK || info.item_count != 3
+        || !same_id(items[2].id, ids[2]) || items[2].x != 8 || items[1].rgba != 0x55667788u) {
+        fputs("C11 smoke: unexpected committed scene\n", stderr);
+        goto done;
+    }
+    lf_ui_op patch = { .kind = LF_UI_OP_PATCH, .fields = LF_UI_FIELD_RGBA, .rgba = 0xffffffffu,
+                       .target = { .kind = LF_UI_REF_EXISTING, .id = ids[2] } };
+    if (apply(document, 0, &patch, 1, NULL, 0, commands, 6, &result) != LF_UI_STALE_REVISION
+        || apply(document, 1, &patch, 1, NULL, 0, commands, 6, &result) != LF_UI_OK
+        || result.command_count != 1 || commands[0].kind != LF_UI_SCENE_UPDATE
+        || !same_id(commands[0].node, ids[2]) || commands[0].rgba != 0xffffffffu) {
+        fputs("C11 smoke: patch did not produce exactly one update\n", stderr);
+        goto done;
+    }
+    patch.kind = 99u;
+    if (apply(document, 2, &patch, 1, NULL, 0, commands, 6, &result) != LF_UI_MALFORMED_OPERATION
+        || result.error_operation != 0 || result.document_revision != 2) {
+        fputs("C11 smoke: malformed operation was not rejected\n", stderr);
+        goto done;
+    }
+    status = 0;
+done:
+    destroy(document);
+    return status;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2 || argv[1][0] != '/') {
@@ -142,6 +242,9 @@ int main(int argc, char **argv)
     int result = check_batch(module);
     if (result == 0) {
         result = check_context(module);
+    }
+    if (result == 0) {
+        result = check_document(module);
     }
     if (dlclose(module) != 0) {
         fputs("C11 smoke: dlclose failed\n", stderr);

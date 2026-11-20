@@ -101,6 +101,189 @@ uint32_t lf_ui_context_layout_batch(lf_ui_context *context, const lf_ui_node *no
                                     uint32_t *out_count);
 void lf_ui_context_destroy(lf_ui_context *context);
 
+/*
+ * Experimental retained-document ABI, versioned separately from the stateless ABI above. These
+ * additive exports may be absent from older libraries; resolve them explicitly. Callers check
+ * lf_ui_document_abi_version() once after loading AND pass the version they were built for to
+ * lf_ui_document_create, which refuses any other value with LF_UI_ABI_MISMATCH.
+ *
+ * One call applies one whole batch of mutations and writes everything a renderer needs into
+ * caller-owned, reusable buffers: the identifiers of inserted nodes and a stream of display-list
+ * edits. Native retains no caller pointer and never calls back. A document is not thread-safe:
+ * callers MUST serialize every call and destroy on one document; independent documents may run
+ * concurrently. Destroy each document exactly once, before unloading the module.
+ */
+#define LF_UI_DOCUMENT_ABI_VERSION 1u
+#define LF_UI_MAX_OPERATIONS 10000u
+
+/* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
+ * INVALID_TREE, INVALID_NODE for an invalid final style, DEPTH_LIMIT, GEOMETRY_LIMIT,
+ * BUFFER_TOO_SMALL, PANIC and ALLOCATION_FAILED from above). */
+#define LF_UI_ABI_MISMATCH 10u
+#define LF_UI_MALFORMED_OPERATION 11u   /* unknown tag, missing/extra reference, nonzero unused field */
+#define LF_UI_STALE_REVISION 12u        /* expected_revision is not the committed revision */
+#define LF_UI_REVISION_EXHAUSTED 13u
+#define LF_UI_DOCUMENT_EPOCH_EXHAUSTED 14u
+#define LF_UI_NODE_LIMIT 15u            /* more than LF_UI_MAX_NODES live nodes or arena slots */
+#define LF_UI_WORK_LIMIT 16u            /* cumulative per-batch traversal budget exceeded */
+#define LF_UI_INVALID_REFERENCE 17u     /* a temporary reference to a non-earlier or non-insert op */
+#define LF_UI_WRONG_DOCUMENT 18u        /* an identifier from another document */
+#define LF_UI_STALE_ID 19u              /* a removed node, or a reused slot's old generation */
+#define LF_UI_INVALID_PARENT 20u
+#define LF_UI_INVALID_ANCHOR 21u        /* "before" is not a direct child of the parent */
+#define LF_UI_ROOT_OPERATION 22u        /* second root, moving the root, or a parentless child */
+#define LF_UI_CYCLE 23u                 /* moving a node below itself */
+#define LF_UI_GENERATION_EXHAUSTED 24u
+#define LF_UI_DOCUMENT_POISONED 25u     /* an earlier PANIC; only destroy remains valid */
+
+#define LF_UI_OP_INSERT 1u
+#define LF_UI_OP_PATCH 2u
+#define LF_UI_OP_MOVE 3u
+#define LF_UI_OP_REMOVE_SUBTREE 4u
+
+#define LF_UI_REF_NONE 0u
+#define LF_UI_REF_EXISTING 1u
+#define LF_UI_REF_INSERTED 2u
+
+#define LF_UI_FIELD_WIDTH 1u
+#define LF_UI_FIELD_HEIGHT 2u
+#define LF_UI_FIELD_PADDING 4u
+#define LF_UI_FIELD_GAP 8u
+#define LF_UI_FIELD_DIRECTION 16u
+#define LF_UI_FIELD_RGBA 32u
+#define LF_UI_FIELD_ALL 63u
+
+#define LF_UI_SCENE_INSERT 1u
+#define LF_UI_SCENE_REMOVE 2u
+#define LF_UI_SCENE_MOVE 3u
+#define LF_UI_SCENE_UPDATE 4u
+
+#define LF_UI_NO_OPERATION UINT32_MAX
+
+/* A node identity, stable while the node lives. All-zero means "no node"; document and generation
+ * of a real node are never zero. Identities do not survive unloading the module. */
+typedef struct lf_ui_node_id {
+    uint64_t document;     /* offset 0: process-unique document epoch */
+    uint32_t slot;         /* offset 8 */
+    uint32_t generation;   /* offset 12 */
+} lf_ui_node_id;           /* size 16 */
+
+typedef struct lf_ui_node_ref {
+    uint32_t kind;         /* offset 0: LF_UI_REF_* */
+    uint32_t operation;    /* offset 4: REF_INSERTED: index of an earlier INSERT op in this batch; else 0 */
+    lf_ui_node_id id;      /* offset 8: REF_EXISTING: a committed node; else all zero */
+} lf_ui_node_ref;          /* size 24 */
+
+/*
+ * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).
+ * INSERT: fields = LF_UI_FIELD_ALL and every style value; target NONE; parent NONE only for the
+ *         root of an empty document; before NONE (append) or a direct child of parent.
+ * PATCH:  target; fields = any subset (0 is a no-op); values outside fields zero.
+ * MOVE:   target, parent, optional before; no style. The root cannot move; no cycles.
+ * REMOVE_SUBTREE: target only. Removing the root empties the document.
+ * Style values are validated against the final tree of the batch, not per operation.
+ */
+typedef struct lf_ui_op {
+    uint32_t kind;          /* offset 0: LF_UI_OP_* */
+    uint32_t fields;        /* offset 4: LF_UI_FIELD_* mask */
+    uint32_t direction;     /* offset 8: LF_UI_ROW or LF_UI_COLUMN */
+    uint32_t rgba;          /* offset 12: straight 0xRRGGBBAA */
+    lf_ui_node_ref target;  /* offset 16 */
+    lf_ui_node_ref parent;  /* offset 40 */
+    lf_ui_node_ref before;  /* offset 64 */
+    double width;           /* offset 88 */
+    double height;          /* offset 96 */
+    double padding;         /* offset 104 */
+    double gap;             /* offset 112 */
+} lf_ui_op;                 /* size 120 */
+
+/*
+ * One display-list edit. Replaying a batch's commands in order onto the previous painter-ordered
+ * list (a node then its descendants, children in order) yields the new list. Structural commands
+ * come first, in operation order, and describe each intermediate step:
+ *   INSERT node after `after` (all-zero after: at the front);
+ *   REMOVE the run node..last (a whole subtree, contiguous in painter order);
+ *   MOVE the run node..last to just after `after`, which is never inside the run.
+ * UPDATE commands follow: the complete new box and color of a live node that is new or whose box or
+ * color changed. Unchanged nodes are not emitted. The relative order of UPDATEs is unspecified.
+ * A batch emits no command exactly when its scene revision does not advance.
+ */
+typedef struct lf_ui_scene_command {
+    uint32_t kind;          /* offset 0: LF_UI_SCENE_* */
+    uint32_t rgba;          /* offset 4: UPDATE */
+    lf_ui_node_id node;     /* offset 8 */
+    lf_ui_node_id last;     /* offset 24: REMOVE and MOVE */
+    lf_ui_node_id after;    /* offset 40: INSERT and MOVE */
+    double x;               /* offset 56: UPDATE, absolute scene coordinates */
+    double y;               /* offset 64 */
+    double width;           /* offset 72 */
+    double height;          /* offset 80 */
+} lf_ui_scene_command;      /* size 88 */
+
+typedef struct lf_ui_scene_item {
+    lf_ui_node_id id;       /* offset 0 */
+    double x;               /* offset 16 */
+    double y;               /* offset 24 */
+    double width;           /* offset 32 */
+    double height;          /* offset 40 */
+    uint32_t rgba;          /* offset 48 */
+    uint32_t reserved;      /* offset 52: zero */
+} lf_ui_scene_item;         /* size 56 */
+
+typedef struct lf_ui_batch_result {
+    uint64_t document_revision;  /* offset 0: committed revision after the call */
+    uint64_t scene_revision;     /* offset 8 */
+    lf_ui_node_id error_node;    /* offset 16: node whose final style/geometry failed, else zero */
+    uint32_t inserted_count;     /* offset 32: OK: ids written; BUFFER_TOO_SMALL: required */
+    uint32_t command_count;      /* offset 36: OK: commands written; BUFFER_TOO_SMALL: required */
+    uint32_t error_operation;    /* offset 40: failing op index, or LF_UI_NO_OPERATION */
+    uint32_t placed_count;       /* offset 44: nodes whose box this batch computed */
+} lf_ui_batch_result;            /* size 48 */
+
+typedef struct lf_ui_scene_info {
+    uint64_t document_revision;  /* offset 0 */
+    uint64_t scene_revision;     /* offset 8 */
+    uint32_t item_count;         /* offset 16: live nodes (required capacity) */
+    uint32_t reserved;           /* offset 20: zero */
+} lf_ui_scene_info;              /* size 24 */
+
+typedef struct lf_ui_document lf_ui_document;
+
+uint32_t lf_ui_document_abi_version(void);
+
+/* abi_version must equal LF_UI_DOCUMENT_ABI_VERSION; reserve is 0..LF_UI_MAX_NODES nodes of
+ * storage. On success writes a newly owned document; on error the out slot is untouched. */
+uint32_t lf_ui_document_create(uint32_t abi_version, uint32_t reserve, lf_ui_document **out_document);
+
+/*
+ * Applies operation_count (0..LF_UI_MAX_OPERATIONS) operations as one transaction against
+ * expected_revision. All or nothing: on any status other than OK the committed document, its
+ * identifiers and revisions are unchanged and no id or command is written.
+ * On OK, writes inserted_count ids in insert-operation order (all-zero for a node inserted and
+ * removed in the same batch) and command_count commands.
+ * Buffers with zero capacity (or zero operations) may be NULL. Every used range must be naturally
+ * aligned, live, in one allocation, disjoint from every other range and from the document, and not
+ * accessed by anyone else during the call. Shape and overlap are checked numerically without
+ * dereferencing; these checks cannot prove a pointer valid.
+ * out_result is written for every status except INVALID_ARGUMENT, which writes nothing. Status
+ * precedence: INVALID_ARGUMENT, DOCUMENT_POISONED, INVALID_COUNT, MALFORMED_OPERATION,
+ * STALE_REVISION, operation errors (in order), final validation errors, BUFFER_TOO_SMALL.
+ * BUFFER_TOO_SMALL reports both required capacities; retrying the same batch with them succeeds.
+ * PANIC poisons the document (committed state is kept but every later call but destroy fails).
+ */
+uint32_t lf_ui_document_apply(lf_ui_document *document, uint64_t expected_revision,
+                              const lf_ui_op *operations, uint32_t operation_count,
+                              lf_ui_node_id *inserted, uint32_t inserted_capacity,
+                              lf_ui_scene_command *commands, uint32_t command_capacity,
+                              lf_ui_batch_result *out_result);
+
+/* Copies the committed painter-ordered scene (for a first frame or a resynchronization). Writes
+ * out_info for every status except INVALID_ARGUMENT; BUFFER_TOO_SMALL writes no item. */
+uint32_t lf_ui_document_read_scene(lf_ui_document *document, lf_ui_scene_item *items,
+                                   uint32_t item_capacity, lf_ui_scene_info *out_info);
+
+void lf_ui_document_destroy(lf_ui_document *document);
+
 #ifdef __cplusplus
 }
 #endif

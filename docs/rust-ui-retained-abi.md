@@ -1,0 +1,115 @@
+# Retained Rust UI document: C ABI, C# binding and measured costs
+
+This step gives C# (and any C caller) a way to drive the retained Rust tree described in
+[rust-ui-retained-spike.md](rust-ui-retained-spike.md). It is experimental: the ABI is versioned and checked, but it is
+not frozen. FrogUI remains FrogEngine's game UI and is not involved. The C# layout (`LillyFrame.Layout`) stays an
+oracle only; no UI rule is computed in C#.
+
+## Shape of the ABI
+
+The exports are declared in `native/lillyframe-ui/include/lillyframe_ui.h` and implemented in
+`native/lillyframe-ui/src/ffi/document.rs`:
+
+| Export | Role |
+|---|---|
+| `lf_ui_document_abi_version()` | Version of the document structures and exports (currently 1), separate from the stateless ABI 1. |
+| `lf_ui_document_create(abi_version, reserve, &doc)` | Refuses any `abi_version` but its own (`LF_UI_ABI_MISMATCH`); reserves up to 10,000 nodes. |
+| `lf_ui_document_apply(doc, expected_revision, ops, n, ids, ids_cap, commands, commands_cap, &result)` | One whole batch, one call. |
+| `lf_ui_document_read_scene(doc, items, cap, &info)` | Full committed scene in painter order, for a first frame or a resynchronization. |
+| `lf_ui_document_destroy(doc)` | Exactly once, before unloading the module. |
+
+**Version check at open.** The C# binding checks the base ABI (`lf_ui_abi_version`) and the document ABI
+(`lf_ui_document_abi_version`) after loading, then passes its own expected version to `create`, so a C caller that
+skipped the check is refused too. A test fixture library reporting document ABI 98 is rejected and unloaded.
+
+**Operations** are fixed-size 120-byte `lf_ui_op` records (`INSERT`, `PATCH`, `MOVE`, `REMOVE_SUBTREE`). A node is
+named by an `lf_ui_node_ref`: none, an existing `lf_ui_node_id` (document epoch, slot, generation), or the index of an
+earlier insert in the same batch. Decoding is strict: unknown tags, missing or extra references, a zero epoch or
+generation, and any nonzero unused field (including `-0.0`) are `LF_UI_MALFORMED_OPERATION` with the operation index.
+Style values are validated later against the batch's final tree, exactly as the Rust API does.
+
+**Outputs** go into caller buffers:
+
+- the inserted identities, in insert-operation order (all-zero for a node inserted and removed in the same batch);
+- a stream of 88-byte `lf_ui_scene_command` display-list edits. Replaying them in order onto the previous
+  painter-ordered list yields the new one. Structural commands (`INSERT` after a node, `REMOVE` a run, `MOVE` a run
+  after a node) come first, in operation order, and describe each intermediate step; a run is a node and its
+  descendants, contiguous in painter (pre)order. `UPDATE` commands follow with the complete new box and color of each
+  live node that is new or whose box or color changed. Unchanged nodes are not emitted. A batch emits no command
+  exactly when its scene revision does not advance. The renderer keeps an ordered list keyed by node identity and
+  recomputes nothing; the interop tests and the Rust FFI tests replay the stream onto such a list and compare it with
+  `read_scene` after every batch, including 400 (Rust) and 300 (C#) seeded random batches;
+- `lf_ui_batch_result`: committed revisions, required or written counts, the failing operation index
+  (`LF_UI_NO_OPERATION` when none) and, for final style or geometry errors, the failing node, and `placed_count`
+  (nodes whose box the batch computed).
+
+**All or nothing.** The core now stages a batch, reports the sizes of its outputs, and only then commits
+(`UiDocument::stage_batch` / `commit_staged` / `discard_staged`). On any status other than `LF_UI_OK` nothing is
+committed and no identity or command is written. `LF_UI_BUFFER_TOO_SMALL` reports both required capacities; retrying
+the same batch with them succeeds.
+
+**Memory and threads.** Native retains no caller pointer and never calls back. Every used range is checked for null,
+alignment, size overflow and pairwise overlap (operations, identities, commands, result, and the document object)
+before anything is read or written; these checks cannot prove a pointer valid. Zero-capacity buffers may be null.
+A document is not thread-safe: calls on one document are serialized (the C# binding holds a lock); separate documents
+may run concurrently. An unexpected panic returns `LF_UI_PANIC` and *poisons* the document (`LF_UI_DOCUMENT_POISONED`
+for every later call except destroy); the committed state is kept but no longer trusted. This is stricter than the
+scratch context, which stays usable after a panic, because a retained document has state a panic may have left
+half-staged.
+
+## C# binding
+
+`LillyFrame.UI.Interop.RustUiDocument` loads a trusted library from an absolute path, checks both versions, creates
+the document, and exposes:
+
+```csharp
+UiDocumentStatus Apply(ulong expectedRevision, ReadOnlySpan<UiOperation> operations,
+    Span<UiNodeId> insertedIds, Span<UiSceneCommand> commands, out UiBatchResult result);
+UiDocumentStatus ReadScene(Span<UiSceneItem> items, out UiSceneInfo info);
+```
+
+Calls go through unmanaged function pointers (`delegate* unmanaged[Cdecl]`), not marshalled delegates. Spans are
+pinned with `fixed` only for the duration of the one native call; the result is written through a stack local, so it
+cannot alias a pinned span. Overlapping spans throw `ArgumentException` before the call. A single `SafeHandle`
+destroys the document before freeing the module, including when the wrapper is abandoned and finalized. Operations
+are built with `UiOperation.Insert/Patch/Move/RemoveSubtree`; user-input errors are statuses, never exceptions.
+Exception messages stay in English, like the existing binding: they are programmer-facing, not user-visible strings.
+
+## Zero allocation in steady state
+
+- **Managed:** `SteadyStateBatchesAllocateNoManagedMemory` runs 200 rounds of recolor, resize, move, empty, insert,
+  remove, full read and a stale-revision error on a 1,001-node document and asserts
+  `GC.GetAllocatedBytesForCurrentThread()` grows by exactly **0 bytes**.
+- **Native:** the Rust test build installs a per-thread counting allocator (`src/test_alloc.rs`).
+  `steady_state_batches_and_reads_allocate_nothing_natively` drives the exported functions with the same mix of
+  batches (and malformed, stale and geometry-error batches) and asserts **0 allocations**. The per-batch vectors the
+  Rust API used to allocate (`inserted_by_op`, the inserted list) are now document-owned scratch.
+
+## Measured costs on the real C#→Rust path
+
+`scripts/run-rust-ui-retained-bench.sh --offline-nuget 2000 7` builds the release library through the same fail-closed
+helper as the other scripts (a failed `cargo build` cannot fall back to a stale dylib; the regression test
+`scripts/test-rust-ui-reuse-bench-failures.sh` now covers this script too) and runs `examples/RustUiRetainedBench`.
+Each kernel adds one kind of work to the cheapest round trip; a "pair" (two batches that restore the tree) counts as
+one call. Managed bytes are exact; times are wall-clock medians of 7 samples × 2,000 calls on macOS 27 arm64,
+.NET 10.0.3, with other build sessions running on the same machine, so they are indicative only: ranges were wide, and an
+identical earlier run measured 80 µs instead of 256 µs for the 1,001-node recolor.
+
+Increment 1 (this commit: full relayout of the candidate tree whenever the model changes):
+
+| Kernel | 100 nodes | 1,001 nodes | 9,901 nodes | placed (last batch) | managed B/call |
+|---|---:|---:|---:|---|---:|
+| 0 empty loop (control) | 0.017 µs | 0.001 µs | 0.001 µs | — | 0 |
+| 1 scene info only (size query) | 0.032 µs | 0.031 µs | 0.026 µs | — | 0 |
+| 2 empty batch | 0.104 µs | 0.035 µs | 0.035 µs | 0 | 0 |
+| 3 recolor one leaf | 7.1 µs | 256 µs | 817 µs | all nodes | 0 |
+| 4 resize first leaf (its siblings shift) | 8.3 µs | 289 µs | 694 µs | all nodes | 0 |
+| 5 resize first panel (all later boxes shift) | 17.0 µs | 126 µs | 1,854 µs | all nodes | 0 |
+| 6 insert + remove one leaf (pair) | 13.9 µs | 76 µs | 1,398 µs | all nodes | 0 |
+| 7 move a leaf to the front and back (pair) | 9.9 µs | 82 µs | 2,134 µs | all nodes | 0 |
+| 8 read the full scene | 0.22 µs | 2.5 µs | 60 µs | — | 0 |
+
+The floor of one C#→Rust call (lock, pinning, checks, function-pointer call) is about **30–40 ns**. Every
+model-changing batch is O(n) here: the staging arena is copied, the candidate is flattened and validated, the whole
+tree is laid out again and the scene compared. Only the emitted commands are already proportional to what changed
+(1 command for a recolor, 99 for a column shift). Selective invalidation is the next increment.

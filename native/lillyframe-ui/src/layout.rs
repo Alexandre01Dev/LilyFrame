@@ -102,6 +102,11 @@ impl Workspace {
     pub(crate) fn rects(&self) -> impl ExactSizeIterator<Item = &UiRect> {
         self.placed.iter().map(|placement| &placement.rect)
     }
+
+    /// Nodes placed by the last layout; after an error, the index of the first rejected node.
+    pub(crate) fn placed_count(&self) -> usize {
+        self.placed.len()
+    }
 }
 
 fn layout_into(nodes: &[UiNode], placed: &mut Vec<Placement>) -> Result<(), LayoutError> {
