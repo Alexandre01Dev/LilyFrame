@@ -1,10 +1,12 @@
-//! Experimental fixed-box layout. The core is safe Rust; raw memory is confined to `ffi`.
+//! Experimental LillyFrame UI core: fixed-box layout and the retained document behind the C ABI, and `flex`, the
+//! flexbox engine ported from L5 that they will move onto. The core is safe Rust; raw memory is confined to `ffi`.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 #[cfg(not(target_pointer_width = "64"))]
 compile_error!("The experimental LillyFrame UI ABI requires a 64-bit target");
 
 mod ffi;
+pub mod flex;
 mod layout;
 pub mod retained;
 #[cfg(test)]

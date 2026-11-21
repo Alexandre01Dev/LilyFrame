@@ -18,7 +18,7 @@ src/LillyFrame.Model        closed node kinds, accessibility metadata, diagnosti
 src/LillyFrame.Style        typed MOSS, CSS emission and stylesheet planning
 src/LillyFrame.Layout       independent Flexbox layout implementation and test oracle
 src/LillyFrame.Web          constrained, fail-closed static HTML emission for typed nodes
-native/lillyframe-ui        experimental Rust fixed-box UI layout core
+native/lillyframe-ui        experimental Rust UI core: fixed-box retained document behind the C ABI, flexbox engine
 src/LillyFrame.UI.Interop   batched C# binding to the Rust UI library
 tests/LillyFrame.Tests      unit tests
 tests/LillyFrame.Layout.Tests  layout fixtures and browser comparison
@@ -52,7 +52,9 @@ This console probe calls the Rust layout core once for a batch and prints five r
 ownership and platform limits are in [the Rust UI notes](docs/rust-ui-spike.md). To test Rust, the C ABI and the real
 C# binding together, run `./scripts/test-rust-ui.sh --offline-nuget`; `dotnet test LillyFrame.sln` alone does not run
 these interop tests. The retained document (one call per batch of mutations, display-list edits back) and its measured
-C#→Rust costs are described in [the retained ABI notes](docs/rust-ui-retained-abi.md).
+C#→Rust costs are described in [the retained ABI notes](docs/rust-ui-retained-abi.md). The crate also holds a flexbox
+engine ported from `LillyFrame.Layout`, checked against the same Chromium fixtures; it is not behind the C ABI yet
+([the Rust flexbox notes](docs/rust-ui-flex.md)).
 
 ## Try the MOSS browser preview
 
