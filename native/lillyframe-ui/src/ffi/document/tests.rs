@@ -1,0 +1,1050 @@
+use std::ptr::{null, null_mut};
+
+use super::*;
+use crate::test_alloc::allocations;
+
+const ROOT_STYLE: (f64, f64) = (2000.0, 200.0);
+
+fn existing(id: RawNodeId) -> RawNodeRef {
+    RawNodeRef {
+        kind: REF_EXISTING,
+        operation: 0,
+        id,
+    }
+}
+
+fn inserted_ref(operation: u32) -> RawNodeRef {
+    RawNodeRef {
+        kind: REF_INSERTED,
+        operation,
+        id: RawNodeId::default(),
+    }
+}
+
+fn insert_op(
+    parent: RawNodeRef,
+    width: f64,
+    height: f64,
+    direction: u32,
+    rgba: u32,
+) -> RawOperation {
+    RawOperation {
+        kind: OP_INSERT,
+        fields: FIELD_ALL,
+        direction,
+        rgba,
+        parent,
+        width,
+        height,
+        ..RawOperation::default()
+    }
+}
+
+fn color_op(target: RawNodeRef, rgba: u32) -> RawOperation {
+    RawOperation {
+        kind: OP_PATCH,
+        fields: FIELD_RGBA,
+        rgba,
+        target,
+        ..RawOperation::default()
+    }
+}
+
+fn width_op(target: RawNodeRef, width: f64) -> RawOperation {
+    RawOperation {
+        kind: OP_PATCH,
+        fields: FIELD_WIDTH,
+        width,
+        target,
+        ..RawOperation::default()
+    }
+}
+
+fn move_op(target: RawNodeRef, parent: RawNodeRef, before: RawNodeRef) -> RawOperation {
+    RawOperation {
+        kind: OP_MOVE,
+        target,
+        parent,
+        before,
+        ..RawOperation::default()
+    }
+}
+
+fn remove_op(target: RawNodeRef) -> RawOperation {
+    RawOperation {
+        kind: OP_REMOVE_SUBTREE,
+        target,
+        ..RawOperation::default()
+    }
+}
+
+/// A renderer-side display list that only replays commands; it knows no UI rule.
+#[derive(Default)]
+struct Mirror {
+    items: Vec<(RawNodeId, Option<RawSceneItem>)>,
+}
+
+impl Mirror {
+    fn position(&self, id: RawNodeId) -> usize {
+        self.items
+            .iter()
+            .position(|(item, _)| *item == id)
+            .expect("command names a node the display list holds")
+    }
+
+    fn after(&self, after: RawNodeId) -> usize {
+        if after == RawNodeId::default() {
+            0
+        } else {
+            self.position(after) + 1
+        }
+    }
+
+    fn replay(&mut self, commands: &[RawSceneCommand]) {
+        for command in commands {
+            match command.kind {
+                SCENE_INSERT => {
+                    let index = self.after(command.after);
+                    self.items.insert(index, (command.node, None));
+                }
+                SCENE_REMOVE => {
+                    let first = self.position(command.node);
+                    let last = self.position(command.last);
+                    assert!(first <= last);
+                    self.items.drain(first..=last);
+                }
+                SCENE_MOVE => {
+                    let first = self.position(command.node);
+                    let last = self.position(command.last);
+                    assert!(first <= last);
+                    let run: Vec<_> = self.items.drain(first..=last).collect();
+                    let index = self.after(command.after);
+                    self.items.splice(index..index, run);
+                }
+                SCENE_UPDATE => {
+                    let index = self.position(command.node);
+                    self.items[index].1 = Some(RawSceneItem {
+                        id: command.node,
+                        x: command.x,
+                        y: command.y,
+                        width: command.width,
+                        height: command.height,
+                        rgba: command.rgba,
+                        reserved: 0,
+                    });
+                }
+                kind => panic!("unknown scene command {kind}"),
+            }
+        }
+    }
+
+    fn assert_matches(&self, scene: &[RawSceneItem]) {
+        let replayed: Vec<RawSceneItem> = self
+            .items
+            .iter()
+            .map(|(_, item)| item.expect("every live node received its box"))
+            .collect();
+        assert_eq!(replayed.len(), scene.len());
+        for (left, right) in replayed.iter().zip(scene) {
+            assert_eq!(left.id, right.id);
+            assert_eq!(left.x.to_bits(), right.x.to_bits());
+            assert_eq!(left.y.to_bits(), right.y.to_bits());
+            assert_eq!(left.width.to_bits(), right.width.to_bits());
+            assert_eq!(left.height.to_bits(), right.height.to_bits());
+            assert_eq!(left.rgba, right.rgba);
+        }
+    }
+}
+
+struct Doc {
+    handle: *mut UiDocumentHandle,
+    inserted: Vec<RawNodeId>,
+    commands: Vec<RawSceneCommand>,
+    items: Vec<RawSceneItem>,
+    mirror: Mirror,
+}
+
+impl Doc {
+    fn new(reserve: u32) -> Self {
+        let mut handle = null_mut();
+        // SAFETY: live writable slot.
+        assert_eq!(
+            unsafe { lf_ui_document_create(DOCUMENT_ABI_VERSION, reserve, &mut handle) },
+            OK
+        );
+        assert!(!handle.is_null());
+        Self {
+            handle,
+            inserted: vec![RawNodeId::default(); MAX_OPERATIONS],
+            commands: vec![RawSceneCommand::default(); MAX_OPERATIONS + MAX_NODES],
+            items: vec![RawSceneItem::default(); MAX_NODES],
+            mirror: Mirror::default(),
+        }
+    }
+
+    fn apply_at(&mut self, revision: u64, operations: &[RawOperation]) -> (u32, RawBatchResult) {
+        let mut result = RawBatchResult::default();
+        // SAFETY: all buffers are live, distinct allocations, used only by this call.
+        let status = unsafe {
+            lf_ui_document_apply(
+                self.handle,
+                revision,
+                operations.as_ptr(),
+                operations.len() as u32,
+                self.inserted.as_mut_ptr(),
+                self.inserted.len() as u32,
+                self.commands.as_mut_ptr(),
+                self.commands.len() as u32,
+                &mut result,
+            )
+        };
+        if status == OK {
+            let commands = &self.commands[..result.command_count as usize];
+            self.mirror.replay(commands);
+        }
+        (status, result)
+    }
+
+    fn apply(&mut self, operations: &[RawOperation]) -> (u32, RawBatchResult) {
+        let revision = self.info().document_revision;
+        self.apply_at(revision, operations)
+    }
+
+    fn apply_ok(&mut self, operations: &[RawOperation]) -> RawBatchResult {
+        let (status, result) = self.apply(operations);
+        assert_eq!(status, OK, "{result:?}");
+        result
+    }
+
+    fn info(&mut self) -> RawSceneInfo {
+        self.read_scene_into().1
+    }
+
+    fn read_scene_into(&mut self) -> (u32, RawSceneInfo) {
+        let mut info = RawSceneInfo::default();
+        // SAFETY: live, distinct buffers used only by this call.
+        let status = unsafe {
+            lf_ui_document_read_scene(
+                self.handle,
+                self.items.as_mut_ptr(),
+                self.items.len() as u32,
+                &mut info,
+            )
+        };
+        (status, info)
+    }
+
+    fn scene(&mut self) -> Vec<RawSceneItem> {
+        let (status, info) = self.read_scene_into();
+        assert_eq!(status, OK);
+        self.items[..info.item_count as usize].to_vec()
+    }
+
+    fn assert_mirror(&mut self) {
+        let scene = self.scene();
+        self.mirror.assert_matches(&scene);
+    }
+}
+
+impl Drop for Doc {
+    fn drop(&mut self) {
+        // SAFETY: created by this test and destroyed exactly once.
+        unsafe { lf_ui_document_destroy(self.handle) };
+    }
+}
+
+/// Root row with `panels` columns of `leaves` leaves each; returns (root, panels, leaves by panel).
+fn build_panels(
+    doc: &mut Doc,
+    panels: usize,
+    leaves: usize,
+) -> (RawNodeId, Vec<RawNodeId>, Vec<Vec<RawNodeId>>) {
+    let mut operations = vec![insert_op(
+        RawNodeRef::default(),
+        ROOT_STYLE.0,
+        ROOT_STYLE.1,
+        ROW,
+        0x0000_00ff,
+    )];
+    for panel in 0..panels {
+        let panel_op = operations.len() as u32;
+        operations.push(insert_op(
+            inserted_ref(0),
+            100.0,
+            150.0,
+            COLUMN,
+            0x1000_0000 + panel as u32,
+        ));
+        for leaf in 0..leaves {
+            operations.push(insert_op(
+                inserted_ref(panel_op),
+                10.0,
+                1.0,
+                ROW,
+                leaf as u32,
+            ));
+        }
+    }
+    let result = doc.apply_ok(&operations);
+    assert_eq!(result.inserted_count as usize, operations.len());
+    let ids = doc.inserted[..operations.len()].to_vec();
+    let root = ids[0];
+    let mut panel_ids = Vec::new();
+    let mut leaf_ids = Vec::new();
+    let mut index = 1;
+    for _ in 0..panels {
+        panel_ids.push(ids[index]);
+        leaf_ids.push(ids[index + 1..index + 1 + leaves].to_vec());
+        index += 1 + leaves;
+    }
+    (root, panel_ids, leaf_ids)
+}
+
+#[test]
+fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
+    let mut handle = 0x10usize as *mut UiDocumentHandle;
+    // SAFETY: live writable slot; errors must not write it.
+    unsafe {
+        assert_eq!(
+            lf_ui_document_create(DOCUMENT_ABI_VERSION + 1, 0, &mut handle),
+            ABI_MISMATCH
+        );
+        assert_eq!(lf_ui_document_create(0, 0, &mut handle), ABI_MISMATCH);
+        assert_eq!(
+            lf_ui_document_create(DOCUMENT_ABI_VERSION, MAX_NODES as u32 + 1, &mut handle),
+            INVALID_COUNT
+        );
+        assert_eq!(
+            lf_ui_document_create(DOCUMENT_ABI_VERSION, 0, null_mut()),
+            INVALID_ARGUMENT
+        );
+    }
+    assert_eq!(handle.addr(), 0x10);
+    assert_eq!(lf_ui_document_abi_version(), 1);
+    // SAFETY: null destroy is documented as harmless.
+    unsafe { lf_ui_document_destroy(null_mut()) };
+}
+
+#[test]
+fn builds_a_tree_and_emits_ordered_structural_commands_then_updates() {
+    let mut doc = Doc::new(0);
+    let result = doc.apply_ok(&[
+        insert_op(RawNodeRef::default(), 40.0, 30.0, ROW, 0x1122_3344),
+        insert_op(inserted_ref(0), 8.0, 10.0, COLUMN, 0x5566_7788),
+        insert_op(inserted_ref(0), 4.0, 6.0, ROW, 0x99aa_bbcc),
+    ]);
+    assert_eq!(result.document_revision, 1);
+    assert_eq!(result.scene_revision, 1);
+    assert_eq!(result.inserted_count, 3);
+    assert_eq!(result.command_count, 6);
+    assert_eq!(result.error_operation, NO_OPERATION);
+    assert_eq!(result.placed_count, 3);
+    let [root, first, second] = [doc.inserted[0], doc.inserted[1], doc.inserted[2]];
+    assert_ne!(root.document, 0);
+    let kinds: Vec<u32> = doc.commands[..6].iter().map(|c| c.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            SCENE_INSERT,
+            SCENE_INSERT,
+            SCENE_INSERT,
+            SCENE_UPDATE,
+            SCENE_UPDATE,
+            SCENE_UPDATE
+        ]
+    );
+    assert_eq!(doc.commands[0].after, RawNodeId::default());
+    assert_eq!(doc.commands[1].after, root);
+    assert_eq!(doc.commands[2].after, first);
+    assert_eq!(doc.commands[5].node, second);
+    assert_eq!((doc.commands[5].x, doc.commands[5].y), (8.0, 0.0));
+    doc.assert_mirror();
+
+    // A color patch re-emits exactly one node; the scene revision advances, nothing is placed anew.
+    let result = doc.apply_ok(&[color_op(existing(first), 0xffff_ffff)]);
+    assert_eq!(result.command_count, 1);
+    assert_eq!(doc.commands[0].kind, SCENE_UPDATE);
+    assert_eq!(doc.commands[0].node, first);
+    assert_eq!(doc.commands[0].rgba, 0xffff_ffff);
+    assert_eq!(result.scene_revision, 2);
+    doc.assert_mirror();
+
+    // Swapping siblings is a run move; both boxes change.
+    let result = doc.apply_ok(&[move_op(existing(second), existing(root), existing(first))]);
+    assert_eq!(doc.commands[0].kind, SCENE_MOVE);
+    assert_eq!(doc.commands[0].node, second);
+    assert_eq!(doc.commands[0].last, second);
+    assert_eq!(doc.commands[0].after, root);
+    assert_eq!(result.command_count, 3);
+    doc.assert_mirror();
+
+    // A no-op patch writes nothing and advances nothing.
+    let before = doc.info();
+    let result = doc.apply_ok(&[color_op(existing(first), 0xffff_ffff)]);
+    assert_eq!(result.command_count, 0);
+    assert_eq!(result.document_revision, before.document_revision);
+    assert_eq!(result.scene_revision, before.scene_revision);
+
+    // Removing the root removes its whole run.
+    let result = doc.apply_ok(&[remove_op(existing(root))]);
+    assert_eq!(result.command_count, 1);
+    assert_eq!(doc.commands[0].kind, SCENE_REMOVE);
+    assert_eq!(doc.commands[0].node, root);
+    assert_eq!(doc.commands[0].last, first);
+    doc.assert_mirror();
+    assert!(doc.scene().is_empty());
+}
+
+#[test]
+fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
+    let mut doc = Doc::new(0);
+    let root = {
+        doc.apply_ok(&[insert_op(RawNodeRef::default(), 40.0, 30.0, ROW, 1)]);
+        doc.inserted[0]
+    };
+    let valid = color_op(existing(root), 2);
+    let cases = vec![
+        RawOperation { kind: 0, ..valid },
+        RawOperation { kind: 9, ..valid },
+        RawOperation {
+            fields: FIELD_ALL - 1,
+            ..insert_op(existing(root), 1.0, 1.0, ROW, 0)
+        },
+        RawOperation {
+            direction: 2,
+            ..insert_op(existing(root), 1.0, 1.0, ROW, 0)
+        },
+        RawOperation {
+            target: existing(root),
+            ..insert_op(existing(root), 1.0, 1.0, ROW, 0)
+        },
+        RawOperation {
+            fields: 64,
+            ..valid
+        },
+        RawOperation {
+            width: -0.0,
+            ..valid
+        },
+        RawOperation { gap: 1.0, ..valid },
+        RawOperation {
+            direction: 1,
+            ..valid
+        },
+        RawOperation {
+            fields: FIELD_DIRECTION,
+            direction: 7,
+            rgba: 0,
+            ..valid
+        },
+        RawOperation {
+            parent: existing(root),
+            ..valid
+        },
+        RawOperation {
+            target: RawNodeRef::default(),
+            ..valid
+        },
+        RawOperation {
+            target: RawNodeRef {
+                kind: 3,
+                ..existing(root)
+            },
+            ..valid
+        },
+        RawOperation {
+            target: RawNodeRef {
+                operation: 1,
+                ..existing(root)
+            },
+            ..valid
+        },
+        RawOperation {
+            target: existing(RawNodeId {
+                generation: 0,
+                ..root
+            }),
+            ..valid
+        },
+        RawOperation {
+            target: existing(RawNodeId {
+                document: 0,
+                ..root
+            }),
+            ..valid
+        },
+        RawOperation {
+            target: RawNodeRef {
+                id: root,
+                ..inserted_ref(0)
+            },
+            ..valid
+        },
+        RawOperation {
+            parent: RawNodeRef {
+                operation: 1,
+                ..RawNodeRef::default()
+            },
+            ..insert_op(existing(root), 1.0, 1.0, ROW, 0)
+        },
+        RawOperation {
+            rgba: 1,
+            ..remove_op(existing(root))
+        },
+        RawOperation {
+            parent: existing(root),
+            ..remove_op(existing(root))
+        },
+        RawOperation {
+            fields: FIELD_RGBA,
+            ..move_op(existing(root), existing(root), RawNodeRef::default())
+        },
+        move_op(existing(root), RawNodeRef::default(), RawNodeRef::default()),
+    ];
+
+    let before = doc.scene();
+    let info = doc.info();
+    for (index, malformed) in cases.into_iter().enumerate() {
+        let (status, result) = doc.apply(&[valid, valid, malformed]);
+        assert_eq!(status, MALFORMED_OPERATION, "case {index}");
+        assert_eq!(result.error_operation, 2, "case {index}");
+        assert_eq!(result.document_revision, info.document_revision);
+        assert_eq!(result.inserted_count, 0);
+        assert_eq!(result.command_count, 0);
+    }
+    assert_eq!(doc.scene(), before);
+    assert_eq!(doc.info(), info);
+}
+
+#[test]
+fn semantic_errors_report_the_operation_or_node_and_roll_back() {
+    let mut doc = Doc::new(0);
+    let (root, panels, leaves) = build_panels(&mut doc, 2, 3);
+    let info = doc.info();
+    let before = doc.scene();
+
+    let (status, result) = doc.apply_at(info.document_revision + 7, &[color_op(existing(root), 9)]);
+    assert_eq!(status, STALE_REVISION);
+    assert_eq!(result.document_revision, info.document_revision);
+    assert_eq!(result.error_operation, NO_OPERATION);
+
+    let (status, result) = doc.apply(&[
+        color_op(existing(root), 9),
+        move_op(
+            existing(panels[0]),
+            existing(leaves[0][1]),
+            RawNodeRef::default(),
+        ),
+    ]);
+    assert_eq!(status, CYCLE);
+    assert_eq!(result.error_operation, 1);
+
+    let (status, result) = doc.apply(&[move_op(
+        existing(root),
+        existing(panels[0]),
+        RawNodeRef::default(),
+    )]);
+    assert_eq!(status, ROOT_OPERATION);
+    assert_eq!(result.error_operation, 0);
+
+    let (status, result) = doc.apply(&[insert_op(inserted_ref(0), 1.0, 1.0, ROW, 0)]);
+    assert_eq!(status, INVALID_REFERENCE);
+    assert_eq!(result.error_operation, 0);
+
+    // Geometry is only validated on the final tree, and the failing node is named.
+    let (status, result) = doc.apply(&[
+        color_op(existing(root), 9),
+        width_op(existing(leaves[1][2]), 500.0),
+    ]);
+    assert_eq!(status, GEOMETRY_LIMIT);
+    assert_eq!(result.error_operation, NO_OPERATION);
+    assert_eq!(result.error_node, leaves[1][2]);
+
+    let (status, result) = doc.apply(&[width_op(existing(leaves[0][0]), f64::NAN)]);
+    assert_eq!(status, INVALID_STYLE);
+    assert_eq!(result.error_node, leaves[0][0]);
+
+    assert_eq!(doc.scene(), before);
+    assert_eq!(doc.info(), info);
+}
+
+#[test]
+fn too_small_outputs_report_both_requirements_and_never_commit() {
+    let mut doc = Doc::new(0);
+    let (_, panels, _) = build_panels(&mut doc, 2, 2);
+    let info = doc.info();
+    let operations = [
+        insert_op(existing(panels[0]), 10.0, 1.0, ROW, 5),
+        insert_op(existing(panels[1]), 10.0, 1.0, ROW, 6),
+        width_op(existing(panels[0]), 90.0),
+    ];
+    for (inserted_capacity, command_capacity) in [(1, 64), (2, 7), (0, 0)] {
+        let mut result = RawBatchResult::default();
+        let mut inserted = vec![
+            RawNodeId {
+                slot: 77,
+                ..RawNodeId::default()
+            };
+            2
+        ];
+        let mut commands = vec![
+            RawSceneCommand {
+                kind: 77,
+                ..RawSceneCommand::default()
+            };
+            64
+        ];
+        // SAFETY: distinct live buffers; capacities never exceed their lengths.
+        let status = unsafe {
+            lf_ui_document_apply(
+                doc.handle,
+                info.document_revision,
+                operations.as_ptr(),
+                3,
+                if inserted_capacity == 0 {
+                    null_mut()
+                } else {
+                    inserted.as_mut_ptr()
+                },
+                inserted_capacity,
+                if command_capacity == 0 {
+                    null_mut()
+                } else {
+                    commands.as_mut_ptr()
+                },
+                command_capacity,
+                &mut result,
+            )
+        };
+        assert_eq!(status, BUFFER_TOO_SMALL);
+        assert_eq!(result.inserted_count, 2);
+        // Two inserts, then updates for both new leaves, the narrower panel 0, and the shifted
+        // panel 1 with its two leaves; panel 0's existing leaves keep their boxes.
+        assert_eq!(result.command_count, 8);
+        assert_eq!(result.document_revision, info.document_revision);
+        assert!(inserted.iter().all(|id| id.slot == 77));
+        assert!(commands.iter().all(|command| command.kind == 77));
+        assert_eq!(doc.info(), info);
+    }
+    let result = doc.apply_ok(&operations);
+    assert_eq!((result.inserted_count, result.command_count), (2, 8));
+    assert_eq!(result.document_revision, info.document_revision + 1);
+    doc.assert_mirror();
+}
+
+#[test]
+fn invalid_arguments_are_rejected_before_any_write() {
+    let mut doc = Doc::new(0);
+    doc.apply_ok(&[insert_op(RawNodeRef::default(), 10.0, 10.0, ROW, 1)]);
+    let root = doc.inserted[0];
+    let info = doc.info();
+    let sentinel = RawBatchResult {
+        placed_count: 99,
+        ..RawBatchResult::default()
+    };
+    let mut result = sentinel;
+    let mut shared = vec![RawSceneCommand::default(); 4];
+    let operation = color_op(existing(root), 3);
+    let mut bytes = vec![0u64; 64];
+    let operations_in_shared = bytes.as_mut_ptr().cast::<RawOperation>();
+    // SAFETY: the u64 buffer is large and aligned enough for one operation.
+    unsafe { operations_in_shared.write(operation) };
+    // SAFETY: every call below is rejected by numeric checks before dereferencing anything.
+    unsafe {
+        // Null or misaligned result, null document.
+        assert_eq!(
+            lf_ui_document_apply(
+                doc.handle,
+                1,
+                &operation,
+                1,
+                null_mut(),
+                0,
+                null_mut(),
+                0,
+                null_mut()
+            ),
+            INVALID_ARGUMENT
+        );
+        assert_eq!(
+            lf_ui_document_apply(
+                null_mut(),
+                1,
+                &operation,
+                1,
+                null_mut(),
+                0,
+                null_mut(),
+                0,
+                &mut result
+            ),
+            INVALID_ARGUMENT
+        );
+        let misaligned = bytes
+            .as_mut_ptr()
+            .cast::<u8>()
+            .add(4)
+            .cast::<RawBatchResult>();
+        assert_eq!(
+            lf_ui_document_apply(
+                doc.handle,
+                1,
+                &operation,
+                1,
+                null_mut(),
+                0,
+                null_mut(),
+                0,
+                misaligned
+            ),
+            INVALID_ARGUMENT
+        );
+        // Null input for a nonempty batch; null output with nonzero capacity.
+        assert_eq!(
+            lf_ui_document_apply(
+                doc.handle,
+                1,
+                null(),
+                1,
+                null_mut(),
+                0,
+                null_mut(),
+                0,
+                &mut result
+            ),
+            INVALID_ARGUMENT
+        );
+        assert_eq!(
+            lf_ui_document_apply(
+                doc.handle,
+                1,
+                &operation,
+                1,
+                null_mut(),
+                1,
+                null_mut(),
+                0,
+                &mut result
+            ),
+            INVALID_ARGUMENT
+        );
+        // Input overlapping the command output, and the result inside the command output.
+        assert_eq!(
+            lf_ui_document_apply(
+                doc.handle,
+                1,
+                operations_in_shared,
+                1,
+                null_mut(),
+                0,
+                bytes.as_mut_ptr().add(8).cast(),
+                2,
+                &mut result
+            ),
+            INVALID_ARGUMENT
+        );
+        assert_eq!(
+            lf_ui_document_apply(
+                doc.handle,
+                1,
+                &operation,
+                1,
+                null_mut(),
+                0,
+                shared.as_mut_ptr(),
+                4,
+                shared.as_mut_ptr().cast::<u8>().add(88).cast()
+            ),
+            INVALID_ARGUMENT
+        );
+        // Result overlapping the document object itself.
+        assert_eq!(
+            lf_ui_document_apply(
+                doc.handle,
+                1,
+                &operation,
+                1,
+                null_mut(),
+                0,
+                null_mut(),
+                0,
+                doc.handle.cast()
+            ),
+            INVALID_ARGUMENT
+        );
+    }
+    assert_eq!(result, sentinel);
+    // An over-long batch is a count error, reported without reading its (null) input.
+    // SAFETY: the input is never read for an invalid count.
+    let status = unsafe {
+        lf_ui_document_apply(
+            doc.handle,
+            1,
+            null(),
+            MAX_OPERATIONS as u32 + 1,
+            null_mut(),
+            0,
+            null_mut(),
+            0,
+            &mut result,
+        )
+    };
+    assert_eq!(status, INVALID_COUNT);
+    assert_eq!(result.document_revision, info.document_revision);
+    // An empty batch may pass null buffers and is a successful no-op.
+    // SAFETY: zero-length buffers are never dereferenced.
+    let status = unsafe {
+        lf_ui_document_apply(
+            doc.handle,
+            1,
+            null(),
+            0,
+            null_mut(),
+            0,
+            null_mut(),
+            0,
+            &mut result,
+        )
+    };
+    assert_eq!(status, OK);
+    assert_eq!(result.command_count, 0);
+    assert_eq!(doc.info(), info);
+
+    let mut scene_info = RawSceneInfo::default();
+    // SAFETY: rejected before writing; then a zero-capacity read reports the required size.
+    unsafe {
+        assert_eq!(
+            lf_ui_document_read_scene(doc.handle, null_mut(), 1, &mut scene_info),
+            INVALID_ARGUMENT
+        );
+        assert_eq!(
+            lf_ui_document_read_scene(doc.handle, null_mut(), 0, null_mut()),
+            INVALID_ARGUMENT
+        );
+        assert_eq!(scene_info, RawSceneInfo::default());
+        assert_eq!(
+            lf_ui_document_read_scene(doc.handle, null_mut(), 0, &mut scene_info),
+            BUFFER_TOO_SMALL
+        );
+    }
+    assert_eq!(scene_info.item_count, 1);
+}
+
+#[test]
+fn an_unexpected_panic_poisons_the_document_and_keeps_the_committed_state() {
+    let mut doc = Doc::new(0);
+    doc.apply_ok(&[insert_op(RawNodeRef::default(), 10.0, 10.0, ROW, 1)]);
+    let root = doc.inserted[0];
+    let info = doc.info();
+    // SAFETY: the test owns the handle exclusively.
+    unsafe { (*doc.handle).panic_while_staging = true };
+    let (status, result) = doc.apply(&[color_op(existing(root), 2)]);
+    assert_eq!(status, PANIC);
+    assert_eq!(result.document_revision, info.document_revision);
+    assert_eq!(result.scene_revision, info.scene_revision);
+    let (status, result) = doc.apply(&[color_op(existing(root), 2)]);
+    assert_eq!(status, DOCUMENT_POISONED);
+    assert_eq!(result.document_revision, info.document_revision);
+    let (status, poisoned_info) = doc.read_scene_into();
+    assert_eq!(status, DOCUMENT_POISONED);
+    assert_eq!(poisoned_info.item_count, 0);
+}
+
+/// Deterministic xorshift generator; no clock and no external randomness.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, bound: usize) -> usize {
+        (self.next() % bound as u64) as usize
+    }
+}
+
+#[test]
+fn replaying_commands_reproduces_the_scene_across_random_batches() {
+    let mut doc = Doc::new(0);
+    let mut random = Random(0x5eed_1234_abcd_0001);
+    build_panels(&mut doc, 3, 4);
+    let mut accepted = 0;
+    for step in 0..400 {
+        let live: Vec<RawNodeId> = doc.scene().iter().map(|item| item.id).collect();
+        let root = live[0];
+        let pick = |random: &mut Random| live[random.below(live.len())];
+        let operation_count = 1 + random.below(4);
+        let mut operations = Vec::new();
+        for _ in 0..operation_count {
+            let operation = match random.below(6) {
+                0 | 1 => insert_op(
+                    existing(pick(&mut random)),
+                    1.0 + random.below(3) as f64,
+                    1.0 + random.below(3) as f64,
+                    random.below(2) as u32,
+                    random.next() as u32,
+                ),
+                2 => color_op(existing(pick(&mut random)), random.next() as u32),
+                3 => width_op(existing(pick(&mut random)), 1.0 + random.below(40) as f64),
+                4 => {
+                    let target = pick(&mut random);
+                    if target == root {
+                        continue;
+                    }
+                    move_op(
+                        existing(target),
+                        existing(pick(&mut random)),
+                        RawNodeRef::default(),
+                    )
+                }
+                _ => {
+                    let target = pick(&mut random);
+                    if target == root {
+                        continue;
+                    }
+                    remove_op(existing(target))
+                }
+            };
+            operations.push(operation);
+        }
+        let before = doc.scene();
+        let info = doc.info();
+        let (status, result) = doc.apply(&operations);
+        if status == OK {
+            accepted += 1;
+            assert_eq!(
+                result.scene_revision != info.scene_revision,
+                result.command_count != 0
+            );
+        } else {
+            assert_eq!(doc.scene(), before, "step {step}");
+            assert_eq!(doc.info(), info, "step {step}");
+        }
+        doc.assert_mirror();
+    }
+    assert!(accepted > 100, "only {accepted} batches were accepted");
+}
+
+#[test]
+fn steady_state_batches_and_reads_allocate_nothing_natively() {
+    let mut doc = Doc::new(1000);
+    // The test-only commit verifier allocates (it rebuilds the stateless layout); turn it off.
+    // SAFETY: the test owns the handle exclusively.
+    unsafe { (*doc.handle).document.verify_commits = false };
+    let (root, panels, leaves) = build_panels(&mut doc, 10, 99);
+    let leaf = leaves[3][50];
+    let batches: Vec<Vec<RawOperation>> = vec![
+        vec![],
+        vec![color_op(existing(leaf), 0xdead_beef)],
+        vec![color_op(existing(leaf), 0x0bad_f00d)],
+        vec![width_op(existing(panels[0]), 90.0)],
+        vec![width_op(existing(panels[0]), 100.0)],
+        vec![move_op(
+            existing(leaf),
+            existing(panels[4]),
+            RawNodeRef::default(),
+        )],
+        vec![move_op(
+            existing(leaf),
+            existing(panels[3]),
+            existing(leaves[3][51]),
+        )],
+        vec![insert_op(existing(panels[9]), 10.0, 1.0, ROW, 7)],
+    ];
+    let run = |doc: &mut Doc| {
+        for batch in &batches {
+            doc.apply_ok(batch);
+        }
+        let inserted = doc.inserted[0];
+        doc.apply_ok(&[remove_op(existing(inserted))]);
+        // Error paths must not allocate either.
+        assert_eq!(
+            doc.apply_at(0, &[color_op(existing(root), 1)]).0,
+            STALE_REVISION
+        );
+        assert_eq!(doc.apply(&[RawOperation::default()]).0, MALFORMED_OPERATION);
+        assert_eq!(
+            doc.apply(&[width_op(existing(leaf), 1e6)]).0,
+            GEOMETRY_LIMIT
+        );
+        doc.read_scene_into();
+    };
+    // Warm up until every reusable buffer reached its working size, then measure.
+    for _ in 0..4 {
+        run(&mut doc);
+    }
+    // The mirror replay in `Doc::apply_at` allocates on the test side; disable it while measuring.
+    let mirror = std::mem::take(&mut doc.mirror);
+    let commands_before = doc.commands.len();
+    let before = allocations();
+    for _ in 0..50 {
+        let mut result = RawBatchResult::default();
+        for batch in &batches {
+            // SAFETY: distinct live buffers used only by this call.
+            let status = unsafe {
+                lf_ui_document_apply(
+                    doc.handle,
+                    doc_revision(&mut doc),
+                    batch.as_ptr(),
+                    batch.len() as u32,
+                    doc.inserted.as_mut_ptr(),
+                    doc.inserted.len() as u32,
+                    doc.commands.as_mut_ptr(),
+                    commands_before as u32,
+                    &mut result,
+                )
+            };
+            assert_eq!(status, OK);
+        }
+        let inserted = doc.inserted[0];
+        let remove = [remove_op(existing(inserted))];
+        // SAFETY: as above.
+        let status = unsafe {
+            lf_ui_document_apply(
+                doc.handle,
+                doc_revision(&mut doc),
+                remove.as_ptr(),
+                1,
+                doc.inserted.as_mut_ptr(),
+                doc.inserted.len() as u32,
+                doc.commands.as_mut_ptr(),
+                commands_before as u32,
+                &mut result,
+            )
+        };
+        assert_eq!(status, OK);
+        let stale = [color_op(existing(root), 1)];
+        // SAFETY: as above.
+        let status = unsafe {
+            lf_ui_document_apply(
+                doc.handle,
+                0,
+                stale.as_ptr(),
+                1,
+                doc.inserted.as_mut_ptr(),
+                doc.inserted.len() as u32,
+                doc.commands.as_mut_ptr(),
+                commands_before as u32,
+                &mut result,
+            )
+        };
+        assert_eq!(status, STALE_REVISION);
+    }
+    let allocated = allocations() - before;
+    doc.mirror = mirror;
+    assert_eq!(
+        allocated, 0,
+        "steady-state native calls allocated {allocated} times"
+    );
+}
+
+fn doc_revision(doc: &mut Doc) -> u64 {
+    let mut info = RawSceneInfo::default();
+    // SAFETY: zero capacity never touches items; the info slot is live.
+    let status = unsafe { lf_ui_document_read_scene(doc.handle, null_mut(), 0, &mut info) };
+    assert!(status == OK || status == BUFFER_TOO_SMALL);
+    info.document_revision
+}

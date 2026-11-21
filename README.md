@@ -51,7 +51,8 @@ This console probe calls the Rust layout core once for a batch and prints five r
 `--offline-nuget` requires cached packages and disables the NuGet vulnerability audit for this run. The subset, buffer
 ownership and platform limits are in [the Rust UI notes](docs/rust-ui-spike.md). To test Rust, the C ABI and the real
 C# binding together, run `./scripts/test-rust-ui.sh --offline-nuget`; `dotnet test LillyFrame.sln` alone does not run
-these interop tests.
+these interop tests. The retained document (one call per batch of mutations, display-list edits back) and its measured
+C#→Rust costs are described in [the retained ABI notes](docs/rust-ui-retained-abi.md).
 
 ## Try the MOSS browser preview
 

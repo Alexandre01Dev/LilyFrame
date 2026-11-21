@@ -51,6 +51,9 @@ rustc --target "$rust_ui_host" --edition 2024 --crate-type cdylib --crate-name l
     "$tests/NativeFixtures/loader_fixture.rs" -o "$fixtures/liblf_ui_wrong_abi.$rust_ui_extension"
 rustc --target "$rust_ui_host" --edition 2024 --crate-type cdylib --crate-name lf_ui_lifetime --cfg fixture_lifetime \
     "$tests/NativeFixtures/loader_fixture.rs" -o "$fixtures/liblf_ui_lifetime.$rust_ui_extension"
+rustc --target "$rust_ui_host" --edition 2024 --crate-type cdylib --crate-name lf_ui_document_wrong_abi \
+    --cfg fixture_document_wrong_abi "$tests/NativeFixtures/loader_fixture.rs" \
+    -o "$fixtures/liblf_ui_document_wrong_abi.$rust_ui_extension"
 
 echo "== .NET interop tests ($rust_ui_library + loader fixtures) =="
 LILLYFRAME_RUST_UI_LIBRARY="$rust_ui_library" LILLYFRAME_RUST_UI_FIXTURE_DIR="$fixtures" dotnet test \

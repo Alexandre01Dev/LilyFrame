@@ -16,3 +16,10 @@ pub extern "C" fn lf_ui_layout_batch(
 ) -> u32 {
     1 // INVALID_ARGUMENT, with no writes
 }
+
+// A base-ABI-1 library whose retained-document ABI is from another version. It must be rejected at open.
+#[cfg(fixture_document_wrong_abi)]
+#[unsafe(no_mangle)]
+pub extern "C" fn lf_ui_document_abi_version() -> u32 {
+    98
+}

@@ -1,0 +1,186 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.InteropServices;
+
+using LillyFrame.UI.Interop;
+
+// Measures the real C#→Rust path of the retained document: one RustUiDocument call per batch, reused buffers.
+// Kernels form a ladder (each adds one kind of work to the cheapest round trip) so a regression points at one step.
+// Managed bytes are exact; timings are wall-clock medians on an unpinned, shared machine and only indicative.
+if (args.Length != 3 || !Path.IsPathFullyQualified(args[0]) ||
+    !int.TryParse(args[1], NumberStyles.None, CultureInfo.InvariantCulture, out int calls) || calls < 1 ||
+    !int.TryParse(args[2], NumberStyles.None, CultureInfo.InvariantCulture, out int rounds) || rounds < 2)
+{
+    Console.Error.WriteLine(
+        "Usage: RustUiRetainedBench <trusted absolute library path> <calls per sample> <rounds>=2+");
+    return 2;
+}
+const int WARMUP = 200;
+string library = args[0];
+Console.WriteLine($"OS: {RuntimeInformation.OSDescription}; architecture: {RuntimeInformation.ProcessArchitecture}; " +
+    $"runtime: {RuntimeInformation.FrameworkDescription}");
+Console.WriteLine($"Single thread; {WARMUP} warmup calls per kernel, {rounds} samples of {calls} calls.");
+Console.WriteLine("Times are per call (a pair counts as one call) and include lock, pinning, overlap checks, the");
+Console.WriteLine("native call, decoding, staging, layout, commit and output copies.");
+Console.WriteLine("Bytes are managed bytes per call.");
+Console.WriteLine("placed = nodes whose box the batch computed; commands = display-list edits it wrote.");
+
+// 100, 1,001 and 9,901 nodes; the largest stays below the 10,000-node cap so the insert kernel fits.
+foreach ((int panels, int leaves) in new[] { (1, 98), (10, 99), (99, 99) })
+{
+    using RustUiDocument document = new(library, 10_000);
+    UiNodeId[] ids = new UiNodeId[10_000];
+    UiSceneCommand[] commands = new UiSceneCommand[20_000];
+    UiSceneItem[] items = new UiSceneItem[10_000];
+    UiOperation[] build = Tree(panels, leaves);
+    Check(document.Apply(0, build, ids, commands, out UiBatchResult result), "build");
+    ulong revision = result.DocumentRevision;
+    int nodes = build.Length;
+    UiNodeId firstPanel = ids[1];
+    UiNodeId firstLeaf = ids[2];
+    UiNodeId lastLeaf = ids[nodes - 1];
+    UiNodeId lastPanel = ids[nodes - 1 - leaves];
+    UiNodeId lastPanelFirstLeaf = ids[nodes - leaves];
+    Console.WriteLine($"-- tree: {nodes} nodes ({panels} column panel(s) of {leaves} leaves under a row root)");
+
+    UiOperation[] empty = [];
+    UiOperation[] colorA = [UiOperation.Patch(UiNodeRef.Existing(lastLeaf), rgba: 0xff0000ff)];
+    UiOperation[] colorB = [UiOperation.Patch(UiNodeRef.Existing(lastLeaf), rgba: 0x00ff00ff)];
+    UiOperation[] leafTall = [UiOperation.Patch(UiNodeRef.Existing(firstLeaf), height: 2)];
+    UiOperation[] leafShort = [UiOperation.Patch(UiNodeRef.Existing(firstLeaf), height: 1)];
+    UiOperation[] panelNarrow = [UiOperation.Patch(UiNodeRef.Existing(firstPanel), width: 90)];
+    UiOperation[] panelWide = [UiOperation.Patch(UiNodeRef.Existing(firstPanel), width: 100)];
+    UiOperation[] insert = [UiOperation.Insert(UiNodeRef.Existing(lastPanel), new UiStyle(10, 1, Rgba: 7))];
+    UiOperation[] remove = new UiOperation[1];
+    UiOperation[] moveFront = [UiOperation.Move(UiNodeRef.Existing(lastLeaf), UiNodeRef.Existing(lastPanel),
+        UiNodeRef.Existing(lastPanelFirstLeaf))];
+    UiOperation[] moveBack = [UiOperation.Move(UiNodeRef.Existing(lastLeaf), UiNodeRef.Existing(lastPanel))];
+    // The first panel's first two leaves are at y 0..1 and 1..2, x 0..10 (panels have no padding).
+    UiPointerInput[] hoverPair = [UiPointerInput.Move(1, 5, 0.5), UiPointerInput.Move(1, 5, 1.5)];
+    UiPointerInput[] clickPair = [UiPointerInput.Down(1, 0, 5, 1.5), UiPointerInput.Up(1, 0, 5, 1.5)];
+    UiPoint[] onePoint = [new(5, 1.5)];
+    UiPointerEvent[] events = new UiPointerEvent[64];
+    UiNodeId[] hits = new UiNodeId[1];
+
+    Kernel("0 empty loop (control)", () => 0);
+    Kernel("1 scene info (no items)", () =>
+    {
+        // A zero-capacity read is a size query: BufferTooSmall with the revisions and the item count.
+        if (document.ReadScene([], out _) != UiDocumentStatus.BufferTooSmall)
+        {
+            throw new InvalidOperationException("A size query on a nonempty scene must report BufferTooSmall.");
+        }
+        return 0;
+    });
+    Kernel("2 empty batch", () => Apply(empty));
+    Kernel("3 recolor one leaf", () => Pair(colorA, colorB));
+    Kernel("4 resize first leaf (siblings shift)", () => Pair(leafTall, leafShort));
+    Kernel("5 resize first panel (all later shift)", () => Pair(panelNarrow, panelWide));
+    Kernel("6 insert + remove one leaf", () =>
+    {
+        Apply(insert);
+        remove[0] = UiOperation.RemoveSubtree(UiNodeRef.Existing(ids[0]));
+        return Apply(remove);
+    });
+    Kernel("7 move last leaf to front + back", () => Pair(moveFront, moveBack));
+    Kernel($"8 read full scene ({nodes} items)", () =>
+    {
+        Check(document.ReadScene(items, out _), "read");
+        return 0;
+    });
+    Kernel("9 hit-test one point", () =>
+    {
+        Check(document.HitTest(onePoint, hits, out _), "hit test");
+        return 0;
+    });
+    Kernel("10 pointer moves between two leaves (2 inputs)", () =>
+    {
+        Check(document.DispatchPointer(hoverPair, events, out UiPointerResult pointer), "hover");
+        return (int)pointer.Count;
+    });
+    Kernel("11 press and release on a leaf (2 inputs)", () =>
+    {
+        Check(document.DispatchPointer(clickPair, events, out UiPointerResult pointer), "click");
+        return (int)pointer.Count;
+    });
+    Check(document.DispatchPointer([UiPointerInput.Leave(1)], events, out _), "leave");
+    continue;
+
+    // Applies one batch and returns its command count; the result also records the placed count.
+    int Apply(UiOperation[] operations)
+    {
+        Check(document.Apply(revision, operations, ids, commands, out result), "apply");
+        revision = result.DocumentRevision;
+        return (int)result.CommandCount;
+    }
+
+    int Pair(UiOperation[] first, UiOperation[] second)
+    {
+        Apply(first);
+        return Apply(second);
+    }
+
+    void Kernel(string name, Func<int> call)
+    {
+        for (int i = 0; i < WARMUP; i++)
+        {
+            call();
+        }
+        result = default;
+        int emitted = call();
+        uint placed = result.PlacedCount;
+        double[] samples = new double[rounds];
+        long bytes = 0;
+        for (int sample = 0; sample < rounds; sample++)
+        {
+            long allocated = GC.GetAllocatedBytesForCurrentThread();
+            long start = Stopwatch.GetTimestamp();
+            for (int i = 0; i < calls; i++)
+            {
+                call();
+            }
+            long elapsed = Stopwatch.GetTimestamp() - start;
+            bytes += GC.GetAllocatedBytesForCurrentThread() - allocated;
+            samples[sample] = elapsed * 1_000_000.0 / Stopwatch.Frequency / calls;
+        }
+        double mean = samples.Average();
+        Array.Sort(samples);
+        double median = (samples[(samples.Length - 1) / 2] + samples[samples.Length / 2]) / 2;
+        double bytesPerCall = (double)bytes / ((long)rounds * calls);
+        CultureInfo invariant = CultureInfo.InvariantCulture;
+        Console.WriteLine(string.Create(invariant, $"{name}: median {median:F3} us; mean {mean:F3} us; ") +
+            string.Create(invariant, $"range {samples[0]:F3}-{samples[^1]:F3} us; ") +
+            string.Create(invariant, $"managed bytes/call {bytesPerCall:F1}; ") +
+            string.Create(invariant, $"last batch placed {placed}, commands {emitted}"));
+    }
+}
+return 0;
+
+static void Check(UiDocumentStatus status, string what)
+{
+    if (status != UiDocumentStatus.Ok)
+    {
+        throw new InvalidOperationException($"{what} failed: {status}");
+    }
+}
+
+// Row root of column panels, each 100 wide; leaves are 10×1 and fit in every panel.
+static UiOperation[] Tree(int panels, int leaves)
+{
+    List<UiOperation> operations =
+    [
+        UiOperation.Insert(UiNodeRef.None, new UiStyle(100.0 * panels + 100, leaves + 20.0, Rgba: 0xff)),
+    ];
+    for (int panel = 0; panel < panels; panel++)
+    {
+        int panelOperation = operations.Count;
+        operations.Add(UiOperation.Insert(UiNodeRef.Inserted(0), new UiStyle(100, leaves + 10.0,
+            Direction: UiDirection.Column, Rgba: 0x10000000u + (uint)panel)));
+        for (int leaf = 0; leaf < leaves; leaf++)
+        {
+            operations.Add(UiOperation.Insert(UiNodeRef.Inserted(panelOperation), new UiStyle(10, 1,
+                Rgba: (uint)leaf)));
+        }
+    }
+    return [.. operations];
+}

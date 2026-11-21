@@ -19,7 +19,10 @@ cleanup() {
     rm -f "$old" "$sandbox/sentinel" "$sandbox/bin/cargo" "$sandbox/bin/dotnet" \
         "$sandbox/cargo.log" "$sandbox/helper.log" "$sandbox/cargo-fail.log" \
         "$sandbox/dotnet-fail.log" "$sandbox/positive.log" "$sandbox/dotnet-cargo.log" \
-        "$sandbox/dotnet-build.log" "$sandbox/dotnet-positive.log"
+        "$sandbox/dotnet-build.log" "$sandbox/dotnet-positive.log" \
+        "$sandbox/retained-cargo-fail.log" "$sandbox/retained-dotnet-fail.log" "$sandbox/retained-positive.log" \
+        "$sandbox/retained-dotnet-cargo.log" "$sandbox/retained-dotnet-build.log" \
+        "$sandbox/retained-dotnet-positive.log"
     for directory in "$sandbox/target/$rust_ui_host/release" "$sandbox/target/$rust_ui_host" \
         "$sandbox/target" "$sandbox/bin" "$sandbox"; do
         if [ -d "$directory" ] && ! rmdir "$directory"; then
@@ -118,4 +121,41 @@ if [ "$(cat "$sandbox/dotnet-positive.log")" != "$(printf 'build\nrun')" ] \
     echo 'Positive control failed, host target was not passed, or the sentinel changed.' >&2
     exit 1
 fi
+
+# The retained-document benchmark uses the same helper and must fail closed in the same three ways.
+set +e
+env PATH="$sandbox/bin:$PATH" LILLYFRAME_RUST_UI_TARGET_DIR="$sandbox/target" \
+    FAKE_CARGO_LOG="$sandbox/cargo.log" FAKE_CARGO_STATUS=42 \
+    FAKE_DOTNET_LOG="$sandbox/retained-dotnet-cargo.log" FAKE_DOTNET_BUILD_STATUS=0 \
+    "$root/scripts/run-rust-ui-retained-bench.sh" --offline-nuget 1 2 > "$sandbox/retained-cargo-fail.log" 2>&1
+status=$?
+set -e
+if [ "$status" -ne 42 ] || [ -e "$sandbox/retained-dotnet-cargo.log" ] \
+    || grep -Fq 'Using Rust host library:' "$sandbox/retained-cargo-fail.log"; then
+    cat "$sandbox/retained-cargo-fail.log" >&2
+    echo 'Failed cargo build did not stop the retained benchmark before dotnet.' >&2
+    exit 1
+fi
+set +e
+env PATH="$sandbox/bin:$PATH" LILLYFRAME_RUST_UI_TARGET_DIR="$sandbox/target" \
+    FAKE_CARGO_LOG="$sandbox/cargo.log" FAKE_CARGO_STATUS=0 \
+    FAKE_DOTNET_LOG="$sandbox/retained-dotnet-build.log" FAKE_DOTNET_BUILD_STATUS=43 \
+    "$root/scripts/run-rust-ui-retained-bench.sh" --offline-nuget 1 2 > "$sandbox/retained-dotnet-fail.log" 2>&1
+status=$?
+set -e
+if [ "$status" -ne 43 ] || [ "$(cat "$sandbox/retained-dotnet-build.log")" != build ]; then
+    cat "$sandbox/retained-dotnet-fail.log" >&2
+    echo 'Failed .NET build did not stop before launching the retained benchmark.' >&2
+    exit 1
+fi
+env PATH="$sandbox/bin:$PATH" LILLYFRAME_RUST_UI_TARGET_DIR="$sandbox/target" \
+    FAKE_CARGO_LOG="$sandbox/cargo.log" FAKE_CARGO_STATUS=0 \
+    FAKE_DOTNET_LOG="$sandbox/retained-dotnet-positive.log" FAKE_DOTNET_BUILD_STATUS=0 \
+    "$root/scripts/run-rust-ui-retained-bench.sh" --offline-nuget 1 2 > "$sandbox/retained-positive.log" 2>&1
+if [ "$(cat "$sandbox/retained-dotnet-positive.log")" != "$(printf 'build\nrun')" ] \
+    || ! cmp -s "$sandbox/sentinel" "$old"; then
+    echo 'Retained benchmark positive control failed or the sentinel changed.' >&2
+    exit 1
+fi
 echo 'Reuse benchmark failure regression passed: stale native artifact ignored on failure; failed .NET build did not run.'
+echo 'Retained benchmark failure regression passed with the same checks.'

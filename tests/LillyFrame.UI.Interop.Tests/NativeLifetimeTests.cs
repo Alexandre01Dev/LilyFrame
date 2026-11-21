@@ -94,6 +94,68 @@ public sealed class NativeLifetimeTests
         Assert.False(IsLoaded(path));
     }
 
+    [Fact]
+    public void DocumentBindingNamesAMissingDocumentExportAndReleasesTheModule()
+    {
+        string path = FixturePath("lf_ui_missing_batch");
+        CheckUnloadObservation(path);
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            EntryPointNotFoundException error =
+                Assert.Throws<EntryPointNotFoundException>(() => new RustUiDocument(path));
+            Assert.Contains("lf_ui_document_abi_version", error.Message, StringComparison.Ordinal);
+            Assert.Contains(path, error.Message, StringComparison.Ordinal);
+            Assert.False(IsLoaded(path));
+        }
+    }
+
+    [Fact]
+    public void DocumentBindingRejectsAnotherDocumentAbiBeforeCreatingADocument()
+    {
+        string path = FixturePath("lf_ui_document_wrong_abi");
+        CheckUnloadObservation(path);
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            NotSupportedException error = Assert.Throws<NotSupportedException>(() => new RustUiDocument(path));
+            Assert.Contains("document ABI 1", error.Message, StringComparison.Ordinal);
+            Assert.Contains("reported 98", error.Message, StringComparison.Ordinal);
+            Assert.False(IsLoaded(path));
+        }
+        // The base-ABI check still runs first.
+        string wrongBase = FixturePath("lf_ui_wrong_abi");
+        NotSupportedException baseError = Assert.Throws<NotSupportedException>(() => new RustUiDocument(wrongBase));
+        Assert.Contains("reported 99", baseError.Message, StringComparison.Ordinal);
+        Assert.False(IsLoaded(wrongBase));
+    }
+
+    [Fact]
+    public void DocumentDisposeDestroysBeforeReleasingAndAbandonedDocumentsAreFinalized()
+    {
+        string library = RustUiDocumentTests.Library;
+        RustUiDocument document = new(library, 16);
+        Assert.Equal(UiDocumentStatus.Ok, document.ReadScene([], out UiSceneInfo info));
+        Assert.Equal(0u, info.ItemCount);
+        document.Dispose();
+        document.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => document.ReadScene([], out _));
+        Assert.Throws<ObjectDisposedException>(() => document.Apply(0, [], [], [], out _));
+        WeakReference<RustUiDocument> abandoned = OpenDocumentAndAbandon(library);
+        CollectAndDrainFinalizers();
+        Assert.False(abandoned.TryGetTarget(out _));
+        using RustUiDocument live = new(library);
+        Assert.Equal(UiDocumentStatus.Ok, live.ReadScene([], out _));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference<RustUiDocument> OpenDocumentAndAbandon(string path)
+    {
+        RustUiDocument document = new(path);
+        Assert.Equal(UiDocumentStatus.Ok,
+            document.Apply(0, [UiOperation.Insert(UiNodeRef.None, new UiStyle(4, 4))], new UiNodeId[1],
+                new UiSceneCommand[2], out _));
+        return new WeakReference<RustUiDocument>(document);
+    }
+
     // Keep the strong reference in a completed stack frame; no sleep or dependence on JIT lifetime extension.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static WeakReference<RustUiLayout> OpenAndAbandon(string path)
