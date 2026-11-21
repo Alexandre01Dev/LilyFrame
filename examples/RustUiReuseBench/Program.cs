@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 
-using LillyFrame.UI.Interop;
+using LilyFrame.UI.Interop;
 
 if (args.Length != 3 || !Path.IsPathFullyQualified(args[0]) ||
     !int.TryParse(args[1], NumberStyles.None, CultureInfo.InvariantCulture, out int calls) || calls < 1 ||

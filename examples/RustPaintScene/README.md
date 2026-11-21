@@ -37,8 +37,8 @@ Keep the same shell for the host commands below so `$scene_dir` remains set.
 built locked and offline. Without that option, .NET restore may use configured
 NuGet sources. The script compiles for the `rustc` host triple, uses the exact
 freshly built debug library and never falls back to another artifact. By default
-Cargo outputs under `native/lillyframe-ui/target`; set the absolute
-`LILLYFRAME_RUST_UI_TARGET_DIR` if another build output directory is needed.
+Cargo outputs under `native/lilyframe-ui/target`; set the absolute
+`LILYFRAME_RUST_UI_TARGET_DIR` if another build output directory is needed.
 The script does not launch a viewer, and aborts if the Rust build fails rather
 than using a stale library. The launcher rejects checkout paths containing `;`,
 `,` or `%` before invoking Rust or .NET, because MSBuild can interpret these
@@ -62,7 +62,7 @@ Cargo or .NET, so a rejected destination never triggers a build: absolute and
 normalized path, no existing file or symlink at that path, an existing, non-symlink
 and empty parent directory. It also resolves the parent physically (`pwd -P`) and
 refuses any destination equal to, inside, or containing the checkout or the Cargo
-output directory, `LILLYFRAME_RUST_UI_TARGET_DIR` included. Without that order a
+output directory, `LILYFRAME_RUST_UI_TARGET_DIR` included. Without that order a
 destination naming an existing library under `target` could be rebuilt by Cargo
 before the `CreateNew` refusal. The launcher never deletes anything. Trust model:
 the checkout, the environment variables and the ancestors of the destination are
@@ -82,8 +82,8 @@ and its existing compatible FrogEngine native library and desktop OpenGL setup:
 
 ```sh
 cd /Users/alexandre/RiderProjects/lf-wt/native-paint-host &&
-dotnet build Tools/LillyFramePaintDemo/LillyFramePaintDemo.csproj -p:SkipNativeEngineBuild=true -p:UseAppHost=false &&
-dotnet Tools/LillyFramePaintDemo/bin/Debug/net10.0/LillyFramePaintDemo.dll "$scene_dir/scene.json"
+dotnet build Tools/LilyFramePaintDemo/LilyFramePaintDemo.csproj -p:SkipNativeEngineBuild=true -p:UseAppHost=false &&
+dotnet Tools/LilyFramePaintDemo/bin/Debug/net10.0/LilyFramePaintDemo.dll "$scene_dir/scene.json"
 ```
 
 The host reads the file only, validates it and opens a desktop window on its main
@@ -103,12 +103,12 @@ it is neither an automated test nor a graphical validation.
 cd /Users/alexandre/RiderProjects/lf-wt/lilly-rust-paint-demo &&
 scripts/test-rust-paint-scene-launcher.sh &&
 scripts/test-rust-ui.sh --offline-nuget &&
-dotnet test LillyFrame.sln -p:UseAppHost=false -p:NuGetAudit=false -p:RestoreSources="$PWD/native/lillyframe-ui"
+dotnet test LilyFrame.sln -p:UseAppHost=false -p:NuGetAudit=false -p:RestoreSources="$PWD/native/lilyframe-ui"
 ```
 
 The launcher regression script uses fake tools in isolated checkout copies and
 leaves its fixtures in its own external temporary directory, whose path it prints;
-it cannot use `native/lillyframe-ui/target`, since the launcher now refuses
+it cannot use `native/lilyframe-ui/target`, since the launcher now refuses
 destinations there. It checks that every rejected destination (existing file,
 existing library under the Cargo output directory, checkout or build-tree overlap,
 symlinked parent or ancestor, non-empty parent, missing parent, `..` component,

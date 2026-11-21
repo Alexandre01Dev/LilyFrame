@@ -20,17 +20,17 @@ mkdir -p "$rust_ui_native/target"
 sandbox=$(mktemp -d "$rust_ui_native/target/host-target-regression.XXXXXXXX")
 echo "Isolated target regression artifacts: $sandbox"
 mkdir "$sandbox/debug"
-stale="$sandbox/debug/liblillyframe_ui.$rust_ui_extension"
-tests="$root/tests/LillyFrame.UI.Interop.Tests"
+stale="$sandbox/debug/liblilyframe_ui.$rust_ui_extension"
+tests="$root/tests/LilyFrame.UI.Interop.Tests"
 # This is a genuine same-host dylib/so reporting ABI 99, not a cross binary or a corrupt file.
 rustc --target "$rust_ui_host" --edition 2024 --crate-type cdylib --crate-name lf_ui_stale --cfg fixture_wrong_abi \
     "$tests/NativeFixtures/loader_fixture.rs" -o "$stale"
 
-expected="$sandbox/$rust_ui_host/debug/liblillyframe_ui.$rust_ui_extension"
+expected="$sandbox/$rust_ui_host/debug/liblilyframe_ui.$rust_ui_extension"
 # A nonexistent triple would fail if passed to Cargo; never run any actual cross-compiled binary.
 if ! CARGO_BUILD_TARGET=lf-ui-nonexistent-target CARGO_TARGET_DIR="$sandbox/inherited-dir" \
-    LILLYFRAME_RUST_UI_TARGET_DIR="$sandbox" LILLYFRAME_RUST_UI_LIBRARY="$stale" \
-    LILLYFRAME_RUST_UI_EXPECTED_LIBRARY="$expected" \
+    LILYFRAME_RUST_UI_TARGET_DIR="$sandbox" LILYFRAME_RUST_UI_LIBRARY="$stale" \
+    LILYFRAME_RUST_UI_EXPECTED_LIBRARY="$expected" \
     "$root/scripts/test-rust-ui.sh" "$@" >"$sandbox/host-suite.log" 2>&1; then
     cat "$sandbox/host-suite.log" >&2
     exit 1
@@ -43,8 +43,8 @@ if [ ! -f "$expected" ] || ! grep -Fxq "Using Rust host library: $expected" "$sa
 fi
 
 # Positive control for the trap: directing xUnit to the stale path must actually reach the ABI 99 rejection.
-if LILLYFRAME_RUST_UI_LIBRARY="$stale" LILLYFRAME_RUST_UI_EXPECTED_LIBRARY="$stale" \
-    dotnet test "$tests/LillyFrame.UI.Interop.Tests.csproj" \
+if LILYFRAME_RUST_UI_LIBRARY="$stale" LILYFRAME_RUST_UI_EXPECTED_LIBRARY="$stale" \
+    dotnet test "$tests/LilyFrame.UI.Interop.Tests.csproj" \
     -c Release -p:UseAppHost=false --no-build --filter FullyQualifiedName~RealModuleHasExpectedAbiAndManagedLayouts \
     >"$sandbox/stale-rejected.log" 2>&1; then
     echo 'Host-target regression: xUnit unexpectedly accepted the stale library.' >&2

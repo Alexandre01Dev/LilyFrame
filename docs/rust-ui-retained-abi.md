@@ -2,13 +2,13 @@
 
 This step gives C# (and any C caller) a way to drive the retained Rust tree described in
 [rust-ui-retained-spike.md](rust-ui-retained-spike.md). It is experimental: the ABI is versioned and checked, but it is
-not frozen. FrogUI remains FrogEngine's game UI and is not involved. The C# layout (`LillyFrame.Layout`) stays an
+not frozen. FrogUI remains FrogEngine's game UI and is not involved. The C# layout (`LilyFrame.Layout`) stays an
 oracle only; no UI rule is computed in C#.
 
 ## Shape of the ABI
 
-The exports are declared in `native/lillyframe-ui/include/lillyframe_ui.h` and implemented in
-`native/lillyframe-ui/src/ffi/document.rs`:
+The exports are declared in `native/lilyframe-ui/include/lilyframe_ui.h` and implemented in
+`native/lilyframe-ui/src/ffi/document.rs`:
 
 | Export | Role |
 |---|---|
@@ -62,7 +62,7 @@ half-staged.
 
 ## C# binding
 
-`LillyFrame.UI.Interop.RustUiDocument` loads a trusted library from an absolute path, checks both versions, creates
+`LilyFrame.UI.Interop.RustUiDocument` loads a trusted library from an absolute path, checks both versions, creates
 the document, and exposes:
 
 ```csharp
@@ -196,7 +196,7 @@ best), which is machine load, not a code change: these kernels share no code wit
 
 ## Document ABI 2: flexbox styles (N1)
 
-Nodes now carry a flexbox style and the document is laid out by `lillyframe_ui::flex`, the Rust port of L5
+Nodes now carry a flexbox style and the document is laid out by `lilyframe_ui::flex`, the Rust port of L5
 ([rust-ui-flex.md](rust-ui-flex.md)), instead of the fixed boxes of ABI 1. `lf_ui_document_abi_version()` returns 2;
 `lf_ui_document_create` refuses 1, like any other version, with `LF_UI_ABI_MISMATCH` and writes nothing; the C# binding
 expects 2 and refuses anything else when it opens the module.
@@ -208,7 +208,7 @@ wrap, justify-content, align-items, align-self, align-content, position, overflo
 shrink, aspect ratio (0 means none), nine `lf_ui_length` (basis, width, height, min and max width and height, row and
 column gaps; each a unit tag, a reserved word and a value), and four edge sets (padding, margin and inset as lengths,
 border as numbers). Tags are L5's enumeration members in declaration order (`LF_UI_DIRECTION_COLUMN` is 2); the C# test
-`StyleEnumerationsListTheLayoutMembersInDeclarationOrder` checks every name and number against `LillyFrame.Layout`.
+`StyleEnumerationsListTheLayoutMembersInDeclarationOrder` checks every name and number against `LilyFrame.Layout`.
 `lf_ui_op` (520 bytes) is the kind, a field mask, three node references and the style. `LF_UI_FIELD_*` has one bit per
 style member (28 bits; `RGBA`, bit 11, is the only one that never runs layout): an insert carries all of them, a patch
 any subset.

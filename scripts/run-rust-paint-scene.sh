@@ -95,10 +95,10 @@ output_dir_real=$(CDPATH= cd -- "$output_dir" && pwd -P) ||
     refuse "the destination directory cannot be resolved: $output_dir"
 
 # Resolved before rust_ui_init_host, which reads the same variable.
-scene_target_dir=${LILLYFRAME_RUST_UI_TARGET_DIR:-"$root/native/lillyframe-ui/target"}
+scene_target_dir=${LILYFRAME_RUST_UI_TARGET_DIR:-"$root/native/lilyframe-ui/target"}
 case "$scene_target_dir" in
     /*) ;;
-    *) echo 'LILLYFRAME_RUST_UI_TARGET_DIR must be absolute.' >&2; exit 2 ;;
+    *) echo 'LILYFRAME_RUST_UI_TARGET_DIR must be absolute.' >&2; exit 2 ;;
 esac
 scene_target_real=$(scene_resolve "$scene_target_dir") ||
     refuse "the Rust build output directory cannot be resolved: $scene_target_dir"

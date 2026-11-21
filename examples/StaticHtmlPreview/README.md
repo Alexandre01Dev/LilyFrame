@@ -37,5 +37,5 @@ symlinked parent directories can redirect the path: this is not a filesystem san
 concurrent changes. Use a fresh private `mktemp` directory. There is no `--force` option.
 
 This is **not** `.flet` or MOSS compilation. Froglet hookup, standard HTML import, MOSS styling/handlers for this emitter,
-and a LillyFrame application CLI or Studio are not delivered by this example. The node tree has no styles, events or
+and a LilyFrame application CLI or Studio are not delivered by this example. The node tree has no styles, events or
 keys because this emitter rejects them. Emission failures print the full versioned diagnostics and write no HTML.

@@ -4,8 +4,8 @@
     <UseAppHost>false</UseAppHost>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/LillyFrame.Model/LillyFrame.Model.csproj" />
-    <ProjectReference Include="../../src/LillyFrame.Web/LillyFrame.Web.csproj" />
-    <InternalsVisibleTo Include="LillyFrame.Tests" />
+    <ProjectReference Include="../../src/LilyFrame.Model/LilyFrame.Model.csproj" />
+    <ProjectReference Include="../../src/LilyFrame.Web/LilyFrame.Web.csproj" />
+    <InternalsVisibleTo Include="LilyFrame.Tests" />
   </ItemGroup>
 </Project>

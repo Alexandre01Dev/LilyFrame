@@ -1,6 +1,6 @@
 # Ordered web stylesheet planning
 
-`LillyFrame.Style.WebStylesheetManifest.Plan` is a programmer-facing API that snapshots stylesheet references into an
+`LilyFrame.Style.WebStylesheetManifest.Plan` is a programmer-facing API that snapshots stylesheet references into an
 `ImmutableArray<WebStylesheetReference>`. An empty plan is valid. Every entry remains in the caller's order, even when
 an identical link appears more than once. There is no default stylesheet or theme. The planner does not choose where
 to place these entries among other styles.
@@ -12,8 +12,8 @@ to place these entries among other styles.
 | `Generated` | A `MossCssWebDocument`, its planned output path, and its source and link locations. The document is preserved as supplied; `Generated` does not mean this API compiled CSS. |
 
 ```csharp
-using LillyFrame.Style;
-using LillyFrame.Style.Moss;
+using LilyFrame.Style;
+using LilyFrame.Style.Moss;
 
 const string outputBase = "https://site.test/preview/";
 const string appPath = "css/app.css";

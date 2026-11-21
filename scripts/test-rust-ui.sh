@@ -13,14 +13,14 @@ case "$#:${1-}" in
     0:) ;;
     1:--offline-nuget)
         # Only use the pre-populated global cache; the local source has no NuGet packages.
-        set -- -p:NuGetAudit=false "-p:RestoreSources=$root/native/lillyframe-ui" ;;
+        set -- -p:NuGetAudit=false "-p:RestoreSources=$root/native/lilyframe-ui" ;;
     *) echo 'Usage: scripts/test-rust-ui.sh [--offline-nuget]' >&2; exit 2 ;;
 esac
 
 rust_ui_require_tools cargo rustc dotnet cc
 cd "$root"
 rust_ui_init_host
-tests="$root/tests/LillyFrame.UI.Interop.Tests"
+tests="$root/tests/LilyFrame.UI.Interop.Tests"
 
 echo "== Rust unit tests ($rust_ui_host, locked, offline) =="
 cargo test --manifest-path "$rust_ui_manifest" --target "$rust_ui_host" --locked --offline
@@ -56,5 +56,5 @@ rustc --target "$rust_ui_host" --edition 2024 --crate-type cdylib --crate-name l
     -o "$fixtures/liblf_ui_document_wrong_abi.$rust_ui_extension"
 
 echo "== .NET interop tests ($rust_ui_library + loader fixtures) =="
-LILLYFRAME_RUST_UI_LIBRARY="$rust_ui_library" LILLYFRAME_RUST_UI_FIXTURE_DIR="$fixtures" dotnet test \
-    "$tests/LillyFrame.UI.Interop.Tests.csproj" -c Release -p:UseAppHost=false "$@"
+LILYFRAME_RUST_UI_LIBRARY="$rust_ui_library" LILYFRAME_RUST_UI_FIXTURE_DIR="$fixtures" dotnet test \
+    "$tests/LilyFrame.UI.Interop.Tests.csproj" -c Release -p:UseAppHost=false "$@"

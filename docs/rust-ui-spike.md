@@ -1,7 +1,7 @@
-# LillyFrame.UI: Rust-first fixed-box layout spike
+# LilyFrame.UI: Rust-first fixed-box layout spike
 
-LillyFrame owns the experimental Rust design core. A C# host is a consumer; FrogLight could be another
-consumer. FrogUI is game UI, **not** the LillyFrame web-design core. The existing C# L5 `LayoutEngine` is
+LilyFrame owns the experimental Rust design core. A C# host is a consumer; FrogLight could be another
+consumer. FrogUI is game UI, **not** the LilyFrame web-design core. The existing C# L5 `LayoutEngine` is
 unchanged and is referenced only by the interop tests as an oracle. No second renderer, SkiaSharp, or
 FrogEngine dependency was added. Feeding the existing FrogEngine renderer a scene batch is future work,
 after the core is validated.
@@ -43,7 +43,7 @@ global mutable UI state.
 
 ## ABI and ownership
 
-[`lillyframe_ui.h`](../native/lillyframe-ui/include/lillyframe_ui.h) is the native contract. Experimental ABI 1
+[`lilyframe_ui.h`](../native/lilyframe-ui/include/lilyframe_ui.h) is the native contract. Experimental ABI 1
 is native-endian, 64-bit, C calling convention, natural 8-byte alignment: `lf_ui_node` is 48 bytes and
 `lf_ui_rect` is 40 bytes. It exports:
 
@@ -77,7 +77,7 @@ alignment, allocation extent and provenance, and lifetime through the synchronou
 input across threads, but concurrent output/count ranges must be exclusive. Rust retains no pointers and no
 allocation ownership crosses the ABI. A caller that violates the memory contract can cause process failure.
 
-**.NET binding (no public pointers):** `LillyFrame.UI.Interop` targets .NET 10 and loads a trusted absolute
+**.NET binding (no public pointers):** `LilyFrame.UI.Interop` targets .NET 10 and loads a trusted absolute
 path with `NativeLibrary.Load`. It checks `lf_ui_abi_version` once per open and resolves the Cdecl layout
 export once. A `SafeHandle` releases the module, including failed export/version resolution. A lifetime lock
 covers each synchronous call and serializes that instance with `Dispose`; disposal is idempotent and later
@@ -107,7 +107,7 @@ storage is still the caller's responsibility. The binding assumes spans were con
 The script requires preinstalled matching 64-bit Cargo, rustc (edition 2024), the .NET 10 SDK, and a host `cc`
 (Clang or GCC with POSIX `dlopen`). It runs `cargo test` and `cargo build` with `--locked --offline` and the
 explicit host triple reported by `rustc -vV`; the loader fixtures also use that triple. Cargo output is
-pinned to `native/lillyframe-ui/target` unless the script-specific absolute `LILLYFRAME_RUST_UI_TARGET_DIR`
+pinned to `native/lilyframe-ui/target` unless the script-specific absolute `LILYFRAME_RUST_UI_TARGET_DIR`
 is set. The test script and [probe launcher](../examples/RustUiProbe/README.md) ignore inherited Cargo target
 and output-directory settings; neither falls back to `target/debug` or `target/release`.
 
@@ -133,11 +133,11 @@ flat `debug/` path, sets a non-host `CARGO_BUILD_TARGET`, and runs the full host
 independently computed host path before loading. A control run points xUnit at the stale library and
 requires the expected ABI mismatch. The script keeps its logs without overwriting existing artifacts.
 
-**`dotnet test LillyFrame.sln` alone does not validate the FFI.** It runs the existing suites, including the
+**`dotnet test LilyFrame.sln` alone does not validate the FFI.** It runs the existing suites, including the
 architecture tests, but not the Rust, C11, or opt-in .NET interop tests. There is no tracked CI workflow wiring
 in this worktree; run the two commands separately. Direct opt-in .NET test runs require two absolute paths:
-`LILLYFRAME_RUST_UI_LIBRARY` (the trusted library under `native/lillyframe-ui/target/<host>/debug/`) and
-`LILLYFRAME_RUST_UI_FIXTURE_DIR` (the `interop-loader-fixtures` directory under `target/<host>/`).
+`LILYFRAME_RUST_UI_LIBRARY` (the trusted library under `native/lilyframe-ui/target/<host>/debug/`) and
+`LILYFRAME_RUST_UI_FIXTURE_DIR` (the `interop-loader-fixtures` directory under `target/<host>/`).
 
 The loader tests check that failed opens produce diagnostic errors, and observe reference release with
 unloadable fixtures for missing exports, version mismatch, explicit `Dispose`, and SafeHandle finalization.

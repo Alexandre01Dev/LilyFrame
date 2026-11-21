@@ -3,6 +3,6 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/LillyFrame.UI.Interop/LillyFrame.UI.Interop.csproj" />
+    <ProjectReference Include="../../src/LilyFrame.UI.Interop/LilyFrame.UI.Interop.csproj" />
   </ItemGroup>
 </Project>

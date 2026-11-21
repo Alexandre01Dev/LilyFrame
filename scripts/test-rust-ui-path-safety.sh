@@ -12,8 +12,8 @@ rust_ui_preflight_paths || exit $?
 rust_ui_require_tools mktemp cp chmod || exit $?
 
 # All fixtures, fake commands, logs and fake build outputs belong to this fresh directory.
-mkdir -p "$root/native/lillyframe-ui/target"
-sandbox=$(mktemp -d "$root/native/lillyframe-ui/target/path-safety.XXXXXXXX")
+mkdir -p "$root/native/lilyframe-ui/target"
+sandbox=$(mktemp -d "$root/native/lilyframe-ui/target/path-safety.XXXXXXXX")
 trap 'rm -rf "$sandbox"' 0
 trap 'exit 1' HUP INT TERM
 mkdir "$sandbox/bin"
@@ -32,7 +32,7 @@ if [ "${1-}" = build ]; then
         if [ "$argument" = --release ]; then profile=release; fi
     done
     mkdir -p "$CARGO_TARGET_DIR/fake-host/$profile"
-    : > "$CARGO_TARGET_DIR/fake-host/$profile/liblillyframe_ui.$FAKE_EXT"
+    : > "$CARGO_TARGET_DIR/fake-host/$profile/liblilyframe_ui.$FAKE_EXT"
 fi
 EOF
 cat > "$sandbox/bin/rustc" <<'EOF'
@@ -92,7 +92,7 @@ expect_rejected() {
     rm -f "$sandbox/events"
     set +e
     PATH="$sandbox/bin:$PATH" FAKE_LOG="$sandbox/events" FAKE_EXT="$extension" \
-        LILLYFRAME_RUST_UI_TARGET_DIR="$target" "$@" > "$sandbox/output" 2>&1
+        LILYFRAME_RUST_UI_TARGET_DIR="$target" "$@" > "$sandbox/output" 2>&1
     status=$?
     set -e
     if [ "$status" -ne 2 ] || [ -e "$sandbox/events" ] || [ -e "$target" ] \
@@ -149,7 +149,7 @@ expect_valid() {
     shift 2
     rm -f "$sandbox/events"
     PATH="$sandbox/bin:$PATH" FAKE_LOG="$sandbox/events" FAKE_EXT="$extension" \
-        LILLYFRAME_RUST_UI_TARGET_DIR="$fixture/build target-é" "$@" > "$sandbox/output" 2>&1 || {
+        LILYFRAME_RUST_UI_TARGET_DIR="$fixture/build target-é" "$@" > "$sandbox/output" 2>&1 || {
             cat "$sandbox/output" >&2
             echo 'Valid space/Unicode path was rejected.' >&2
             exit 1
@@ -161,7 +161,7 @@ expect_valid() {
         exit 1
     fi
     if [ "$mode" = offline ]; then
-        if ! grep -Fxq "arg=-p:RestoreSources=$fixture/native/lillyframe-ui" "$sandbox/events"; then
+        if ! grep -Fxq "arg=-p:RestoreSources=$fixture/native/lilyframe-ui" "$sandbox/events"; then
             cat "$sandbox/events" >&2
             echo 'Offline property argument was not preserved intact.' >&2
             exit 1
@@ -172,9 +172,9 @@ expect_valid() {
     fi
 }
 
-expect_valid "$fixture/tests/LillyFrame.UI.Interop.Tests/LillyFrame.UI.Interop.Tests.csproj" normal \
+expect_valid "$fixture/tests/LilyFrame.UI.Interop.Tests/LilyFrame.UI.Interop.Tests.csproj" normal \
     "$fixture/scripts/test-rust-ui.sh"
-expect_valid "$fixture/tests/LillyFrame.UI.Interop.Tests/LillyFrame.UI.Interop.Tests.csproj" offline \
+expect_valid "$fixture/tests/LilyFrame.UI.Interop.Tests/LilyFrame.UI.Interop.Tests.csproj" offline \
     "$fixture/scripts/test-rust-ui.sh" --offline-nuget
 expect_valid "$fixture/examples/RustUiProbe/RustUiProbe.csproj" normal "$fixture/scripts/run-rust-ui-probe.sh"
 expect_valid "$fixture/examples/RustUiProbe/RustUiProbe.csproj" offline \

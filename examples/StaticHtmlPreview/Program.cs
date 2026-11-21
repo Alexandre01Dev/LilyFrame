@@ -1,7 +1,7 @@
 using System.Text;
-using LillyFrame.Model.Diagnostics;
-using LillyFrame.Model.Nodes;
-using LillyFrame.Web;
+using LilyFrame.Model.Diagnostics;
+using LilyFrame.Model.Nodes;
+using LilyFrame.Web;
 
 namespace StaticHtmlPreview;
 
@@ -91,7 +91,7 @@ public static class Program
         return new Node(NodeKind.Box).WithChildren(
             new Node(NodeKind.Heading)
                 .WithProp("level", PropValue.From(1.0))
-                .WithProp("text", PropValue.From("Static HTML from LillyFrame")),
+                .WithProp("text", PropValue.From("Static HTML from LilyFrame")),
             new Node(NodeKind.Paragraph).WithProp("text", PropValue.From(
                 "This content is a typed C# Node tree emitted by StaticHtmlEmitter, not compiled from .flet or MOSS.")),
             new Node(NodeKind.Heading)
@@ -117,7 +117,7 @@ public static class Program
         <head>
           <meta charset="utf-8">
           <meta name="viewport" content="width=device-width, initial-scale=1">
-          <title>Static HTML preview | LillyFrame</title>
+          <title>Static HTML preview | LilyFrame</title>
         </head>
         <body>
         <main>{{fragment}}</main>

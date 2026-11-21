@@ -1,7 +1,7 @@
 using System.Net;
 using System.Text;
-using LillyFrame.Model.Diagnostics;
-using LillyFrame.Style.Moss;
+using LilyFrame.Model.Diagnostics;
+using LilyFrame.Style.Moss;
 
 namespace MossPreview;
 
@@ -78,7 +78,7 @@ public static class Program
                 cssWriter.Write(emission.Css);
             }
 
-            output.WriteLine("Compiled showcase.moss with the LillyFrame MOSS compiler.");
+            output.WriteLine("Compiled showcase.moss with the LilyFrame MOSS compiler.");
             output.WriteLine("Wrote handcrafted HTML and generated CSS:");
             output.WriteLine($"  {htmlPath}");
             output.WriteLine($"  {cssPath}");
@@ -126,13 +126,13 @@ public static class Program
             <head>
               <meta charset="utf-8">
               <meta name="viewport" content="width=device-width, initial-scale=1">
-              <title>MOSS preview | LillyFrame</title>
+              <title>MOSS preview | LilyFrame</title>
               <link rel="stylesheet" href="style.css">
             </head>
             <body class="{{Classes("page")}}" id="top">
               <div class="{{Classes("shell")}}">
                 <header class="{{Classes("header")}}">
-                  <span class="{{Classes("brand")}}">LillyFrame / MOSS</span>
+                  <span class="{{Classes("brand")}}">LilyFrame / MOSS</span>
                   <nav aria-label="Page navigation">
                     <a class="{{Classes("action")}}" href="#how">Explore the example</a>
                   </nav>
@@ -151,7 +151,7 @@ public static class Program
                     </article>
                     <article class="{{Classes("card")}}">
                       <h2 class="{{Classes("heading")}}">Room to grow</h2>
-                      <p>This is an example, not a generated LillyFrame website. Web and native tooling is still
+                      <p>This is an example, not a generated LilyFrame website. Web and native tooling is still
                         in development.</p>
                     </article>
                   </section>

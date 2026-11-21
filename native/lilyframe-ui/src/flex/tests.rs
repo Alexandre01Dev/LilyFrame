@@ -1,0 +1,2156 @@
+//! The flexbox engine against L5: the shared Chromium fixtures (`flex.json`, read from the C# test project so
+//! there is one source of truth), then L5's behaviour tests (`FlexBehaviorTests.cs`, `IntrinsicAndSizingTests.cs`)
+//! ported one by one, then what only the Rust engine has to prove (limits, errors, determinism).
+
+pub(crate) mod json;
+
+use std::collections::HashMap;
+
+use json::Json;
+
+use super::*;
+
+const FIXTURES: &str = include_str!("../../../../tests/LilyFrame.Layout.Tests/Fixtures/flex.json");
+
+/// The fixture tolerance of `FixtureTests.cs`.
+const FIXTURE_TOLERANCE: f64 = 0.00001;
+
+// ───────────────────────────── shared fixtures ─────────────────────────────
+
+#[test]
+fn every_shared_fixture_matches_its_expected_boxes() {
+    let fixtures = Json::parse(FIXTURES);
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for fixture in fixtures.items() {
+        let name = fixture.get("name").expect("fixture name").text();
+        let mut tree = None;
+        let mut ids = HashMap::new();
+        build_fixture_node(
+            fixture.get("tree").expect("fixture tree"),
+            None,
+            &mut tree,
+            &mut ids,
+        );
+        let tree = tree.expect("fixture root");
+        let available = fixture
+            .get("available")
+            .map_or(Constraints::default(), |available| Constraints {
+                width: available
+                    .get("width")
+                    .filter(|value| **value != Json::Null)
+                    .map(Json::number),
+                height: available
+                    .get("height")
+                    .filter(|value| **value != Json::Null)
+                    .map(Json::number),
+            });
+        let layout = compute_layout(&tree, available, None)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        let expected = fixture.get("expected").expect("fixture expected").members();
+        if expected.len() != tree.len() {
+            failures.push(format!(
+                "{name}: {} expected boxes, {} laid out",
+                expected.len(),
+                tree.len()
+            ));
+        }
+        for (id, rect) in expected {
+            let Some(node) = ids.get(id.as_str()) else {
+                failures.push(format!("{name}: missing {id}"));
+                continue;
+            };
+            let bounds = layout.node(*node).bounds;
+            let actual = [bounds.x, bounds.y, bounds.width, bounds.height];
+            for (index, value) in rect.items().iter().map(Json::number).enumerate() {
+                if (value - actual[index]).abs() > FIXTURE_TOLERANCE {
+                    failures.push(format!(
+                        "{name}/{id}[{index}]: expected {value}, actual {}",
+                        actual[index]
+                    ));
+                }
+            }
+        }
+        checked += 1;
+    }
+    assert!(
+        failures.is_empty(),
+        "{} fixture mismatches:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    assert_eq!(
+        checked,
+        FIXTURES.matches("\"name\"").count(),
+        "every fixture of flex.json is checked"
+    );
+    assert!(
+        checked >= 29,
+        "flex.json had 29 fixtures when this test was written"
+    );
+}
+
+fn build_fixture_node<'a>(
+    json: &'a Json,
+    parent: Option<NodeId>,
+    tree: &mut Option<FlexTree>,
+    ids: &mut HashMap<&'a str, NodeId>,
+) {
+    let mut style = Style::default();
+    let mut id = None;
+    for (key, value) in json.members() {
+        match key.as_str() {
+            "id" => id = Some(value.text()),
+            "style" => style = fixture_style(value),
+            "children" => {}
+            other => panic!("unsupported fixture node key {other}"),
+        }
+    }
+    let node = match parent {
+        None => {
+            *tree = Some(FlexTree::new(style));
+            NodeId::ROOT
+        }
+        Some(parent) => tree
+            .as_mut()
+            .expect("root first")
+            .add(parent, style)
+            .expect("valid fixture tree"),
+    };
+    let id = id.expect("every fixture node has an id");
+    assert!(ids.insert(id, node).is_none(), "duplicate fixture id {id}");
+    if let Some(children) = json.get("children") {
+        for child in children.items() {
+            build_fixture_node(child, Some(node), tree, ids);
+        }
+    }
+}
+
+/// `FixtureTests.cs` reads styles with `System.Text.Json`: case-insensitive names, kebab-case enums, lengths as a
+/// number, "auto" or "N%", edge lengths as one length or an object whose missing edges are zero.
+fn fixture_style(json: &Json) -> Style {
+    let mut style = Style::default();
+    for (key, value) in json.members() {
+        match key.as_str() {
+            "display" => {
+                style.display = keyword(
+                    value,
+                    &[
+                        ("flex", Display::Flex),
+                        ("block", Display::Block),
+                        ("none", Display::None),
+                    ],
+                )
+            }
+            "direction" => {
+                style.direction = keyword(
+                    value,
+                    &[
+                        ("row", FlexDirection::Row),
+                        ("row-reverse", FlexDirection::RowReverse),
+                        ("column", FlexDirection::Column),
+                        ("column-reverse", FlexDirection::ColumnReverse),
+                    ],
+                )
+            }
+            "wrap" => {
+                style.wrap = keyword(
+                    value,
+                    &[
+                        ("no-wrap", FlexWrap::NoWrap),
+                        ("wrap", FlexWrap::Wrap),
+                        ("wrap-reverse", FlexWrap::WrapReverse),
+                    ],
+                )
+            }
+            "justifyContent" => {
+                style.justify_content = keyword(
+                    value,
+                    &[
+                        ("flex-start", JustifyContent::FlexStart),
+                        ("flex-end", JustifyContent::FlexEnd),
+                        ("center", JustifyContent::Center),
+                        ("space-between", JustifyContent::SpaceBetween),
+                        ("space-around", JustifyContent::SpaceAround),
+                        ("space-evenly", JustifyContent::SpaceEvenly),
+                    ],
+                )
+            }
+            "alignItems" => style.align_items = align(value),
+            "alignSelf" => style.align_self = align(value),
+            "alignContent" => {
+                style.align_content = keyword(
+                    value,
+                    &[
+                        ("flex-start", AlignContent::FlexStart),
+                        ("flex-end", AlignContent::FlexEnd),
+                        ("center", AlignContent::Center),
+                        ("stretch", AlignContent::Stretch),
+                        ("space-between", AlignContent::SpaceBetween),
+                        ("space-around", AlignContent::SpaceAround),
+                        ("space-evenly", AlignContent::SpaceEvenly),
+                    ],
+                )
+            }
+            "grow" => style.grow = value.number(),
+            "shrink" => style.shrink = value.number(),
+            "basis" => style.basis = length(value),
+            "width" => style.width = length(value),
+            "height" => style.height = length(value),
+            "minWidth" => style.min_width = length(value),
+            "minHeight" => style.min_height = length(value),
+            "maxWidth" => style.max_width = length(value),
+            "maxHeight" => style.max_height = length(value),
+            "padding" => style.padding = edge_lengths(value),
+            "border" => style.border = edges(value),
+            "margin" => style.margin = edge_lengths(value),
+            "rowGap" => style.row_gap = length(value),
+            "columnGap" => style.column_gap = length(value),
+            "boxSizing" => {
+                style.box_sizing = keyword(
+                    value,
+                    &[
+                        ("content-box", BoxSizing::ContentBox),
+                        ("border-box", BoxSizing::BorderBox),
+                    ],
+                )
+            }
+            "aspectRatio" => style.aspect_ratio = Some(value.number()),
+            "position" => {
+                style.position = keyword(
+                    value,
+                    &[
+                        ("relative", Position::Relative),
+                        ("absolute", Position::Absolute),
+                    ],
+                )
+            }
+            "inset" => style.inset = edge_lengths(value),
+            "overflow" => {
+                style.overflow = keyword(
+                    value,
+                    &[
+                        ("visible", Overflow::Visible),
+                        ("hidden", Overflow::Hidden),
+                        ("scroll", Overflow::Scroll),
+                        ("auto", Overflow::Auto),
+                        ("clip", Overflow::Clip),
+                    ],
+                )
+            }
+            "order" => style.order = value.number() as i32,
+            other => panic!("unsupported fixture style key {other}"),
+        }
+    }
+    style
+}
+
+fn keyword<T: Copy>(json: &Json, values: &[(&str, T)]) -> T {
+    let text = json.text();
+    values
+        .iter()
+        .find(|(name, _)| *name == text)
+        .map(|(_, value)| *value)
+        .unwrap_or_else(|| panic!("unknown keyword {text}"))
+}
+
+fn align(json: &Json) -> Align {
+    keyword(
+        json,
+        &[
+            ("auto", Align::Auto),
+            ("flex-start", Align::FlexStart),
+            ("flex-end", Align::FlexEnd),
+            ("center", Align::Center),
+            ("stretch", Align::Stretch),
+            ("baseline", Align::Baseline),
+        ],
+    )
+}
+
+fn length(json: &Json) -> Length {
+    match json {
+        Json::Number(value) => Length::Points(*value),
+        Json::String(text) if text == "auto" => Length::Auto,
+        Json::String(text) if text.ends_with('%') => Length::Percent(
+            text[..text.len() - 1]
+                .parse()
+                .unwrap_or_else(|_| panic!("bad percentage {text}")),
+        ),
+        other => panic!("unsupported length {other:?}"),
+    }
+}
+
+fn edge_lengths(json: &Json) -> EdgeLengths {
+    let Json::Object(_) = json else {
+        return EdgeLengths::all(length(json));
+    };
+    for (key, _) in json.members() {
+        assert!(
+            matches!(key.as_str(), "left" | "top" | "right" | "bottom"),
+            "unknown edge {key}"
+        );
+    }
+    let edge = |name: &str| json.get(name).map_or(Length::ZERO, length);
+    EdgeLengths {
+        left: edge("left"),
+        top: edge("top"),
+        right: edge("right"),
+        bottom: edge("bottom"),
+    }
+}
+
+fn edges(json: &Json) -> Edges {
+    for (key, _) in json.members() {
+        assert!(
+            matches!(key.as_str(), "left" | "top" | "right" | "bottom"),
+            "unknown edge {key}"
+        );
+    }
+    let edge = |name: &str| json.get(name).map_or(0.0, Json::number);
+    Edges {
+        left: edge("left"),
+        top: edge("top"),
+        right: edge("right"),
+        bottom: edge("bottom"),
+    }
+}
+
+// ───────────────────────────── helpers for the ported behaviour tests ─────────────────────────────
+
+fn p(value: f64) -> Length {
+    Length::Points(value)
+}
+
+fn container(width: f64, height: f64) -> Style {
+    Style {
+        width: p(width),
+        height: p(height),
+        ..Style::default()
+    }
+}
+
+fn leaf(width: f64, height: f64, extra: Style) -> Style {
+    Style {
+        width: p(width),
+        height: p(height),
+        ..extra
+    }
+}
+
+/// `Assert.Equal(expected, actual, 7)`: equal once rounded to seven decimals.
+fn equal(expected: f64, actual: f64) {
+    assert!(
+        (expected - actual).abs() < 5e-8,
+        "expected {expected}, actual {actual}"
+    );
+}
+
+/// A root with leaf children; returns the layout and the children's ids.
+fn flex(root: Style, children: &[Style]) -> (FlexLayout, Vec<NodeId>) {
+    let mut tree = FlexTree::new(root);
+    let ids: Vec<NodeId> = children
+        .iter()
+        .map(|style| tree.add(NodeId::ROOT, *style).unwrap())
+        .collect();
+    (
+        compute_layout(&tree, Constraints::default(), None).unwrap(),
+        ids,
+    )
+}
+
+fn bounds(layout: &FlexLayout, node: NodeId) -> Rect {
+    layout.node(node).bounds
+}
+
+/// `IntrinsicMeasurer` of `IntrinsicAndSizingTests.cs`: min- and max-content widths per node, wrapping text of
+/// 20-point lines; it records every request.
+#[derive(Default)]
+struct IntrinsicMeasurer {
+    sizes: HashMap<NodeId, (f64, f64)>,
+    requests: Vec<(NodeId, MeasureRequest)>,
+}
+
+impl ContentMeasurer for IntrinsicMeasurer {
+    fn measure(&mut self, node: NodeId, request: MeasureRequest) -> Size {
+        self.requests.push((node, request));
+        let (minimum, maximum) = self.sizes[&node];
+        let width = match request.width.mode {
+            MeasureMode::MinContent => minimum,
+            MeasureMode::Exactly => request.width.size,
+            MeasureMode::AtMost => f64::min(maximum, request.width.size),
+            MeasureMode::Undefined => maximum,
+        };
+        let height = if width > 0.0 {
+            (maximum / width).ceil() * 20.0
+        } else {
+            20.0
+        };
+        Size { width, height }
+    }
+}
+
+impl IntrinsicMeasurer {
+    fn add(
+        &mut self,
+        tree: &mut FlexTree,
+        parent: NodeId,
+        style: Style,
+        minimum: f64,
+        maximum: f64,
+    ) -> NodeId {
+        let node = tree.add_measured(parent, style).unwrap();
+        self.sizes.insert(node, (minimum, maximum));
+        node
+    }
+
+    fn lay_out(&mut self, tree: &FlexTree, available: Constraints) -> FlexLayout {
+        compute_layout(tree, available, Some(self)).unwrap()
+    }
+}
+
+// ───────────────────────────── FlexBehaviorTests.cs ─────────────────────────────
+
+#[test]
+fn justification_distributes_remaining_space() {
+    for (justify, first, second) in [
+        (JustifyContent::FlexStart, 0.0, 20.0),
+        (JustifyContent::FlexEnd, 160.0, 180.0),
+        (JustifyContent::Center, 80.0, 100.0),
+        (JustifyContent::SpaceBetween, 0.0, 180.0),
+        (JustifyContent::SpaceAround, 40.0, 140.0),
+        (
+            JustifyContent::SpaceEvenly,
+            53.33333333333333,
+            126.66666666666667,
+        ),
+    ] {
+        let root = Style {
+            justify_content: justify,
+            ..container(200.0, 100.0)
+        };
+        let (layout, ids) = flex(
+            root,
+            &[
+                leaf(20.0, 10.0, Style::default()),
+                leaf(20.0, 10.0, Style::default()),
+            ],
+        );
+        equal(first, bounds(&layout, ids[0]).x);
+        equal(second, bounds(&layout, ids[1]).x);
+    }
+}
+
+#[test]
+fn overflow_justification_uses_css_fallback() {
+    for (justify, x) in [
+        (JustifyContent::FlexStart, 0.0),
+        (JustifyContent::FlexEnd, -40.0),
+        (JustifyContent::Center, -20.0),
+        (JustifyContent::SpaceBetween, 0.0),
+        (JustifyContent::SpaceAround, -20.0),
+        (JustifyContent::SpaceEvenly, -20.0),
+    ] {
+        let root = Style {
+            justify_content: justify,
+            ..container(100.0, 100.0)
+        };
+        let (layout, ids) = flex(
+            root,
+            &[leaf(
+                140.0,
+                10.0,
+                Style {
+                    shrink: 0.0,
+                    ..Style::default()
+                },
+            )],
+        );
+        equal(x, bounds(&layout, ids[0]).x);
+    }
+}
+
+#[test]
+fn align_self_overrides_parent() {
+    for (align, y) in [
+        (Align::FlexStart, 0.0),
+        (Align::FlexEnd, 80.0),
+        (Align::Center, 40.0),
+        (Align::Stretch, 0.0),
+        (Align::Baseline, 80.0),
+    ] {
+        let root = Style {
+            align_items: Align::Center,
+            ..container(200.0, 100.0)
+        };
+        let (layout, ids) = flex(
+            root,
+            &[leaf(
+                20.0,
+                20.0,
+                Style {
+                    align_self: align,
+                    ..Style::default()
+                },
+            )],
+        );
+        equal(y, bounds(&layout, ids[0]).y);
+        equal(20.0, bounds(&layout, ids[0]).height); // Explicit sizes are never stretched.
+    }
+}
+
+#[test]
+fn align_content_positions_lines() {
+    for (align, first, second) in [
+        (AlignContent::FlexStart, 0.0, 20.0),
+        (AlignContent::FlexEnd, 60.0, 80.0),
+        (AlignContent::Center, 30.0, 50.0),
+        (AlignContent::SpaceBetween, 0.0, 80.0),
+        (AlignContent::SpaceAround, 15.0, 65.0),
+        (AlignContent::SpaceEvenly, 20.0, 60.0),
+        (AlignContent::Stretch, 0.0, 50.0),
+    ] {
+        let root = Style {
+            wrap: FlexWrap::Wrap,
+            align_content: align,
+            ..container(100.0, 100.0)
+        };
+        let (layout, ids) = flex(
+            root,
+            &[
+                leaf(60.0, 20.0, Style::default()),
+                leaf(60.0, 20.0, Style::default()),
+            ],
+        );
+        equal(first, bounds(&layout, ids[0]).y);
+        equal(second, bounds(&layout, ids[1]).y);
+    }
+}
+
+#[test]
+fn reverse_uses_physical_margins() {
+    for (direction, x, y) in [
+        (FlexDirection::Row, 20.0, 0.0),
+        (FlexDirection::RowReverse, 160.0, 0.0),
+        (FlexDirection::Column, 0.0, 20.0),
+        (FlexDirection::ColumnReverse, 0.0, 60.0),
+    ] {
+        let root = Style {
+            direction,
+            ..container(200.0, 100.0)
+        };
+        let child = leaf(
+            20.0,
+            20.0,
+            Style {
+                margin: EdgeLengths::all(p(20.0)),
+                ..Style::default()
+            },
+        );
+        let (layout, ids) = flex(root, &[child]);
+        // Both axes have 20px margins. The main-start margin is on the physical reversed side.
+        equal(if x == 0.0 { 20.0 } else { x }, bounds(&layout, ids[0]).x);
+        equal(if y == 0.0 { 20.0 } else { y }, bounds(&layout, ids[0]).y);
+    }
+}
+
+#[test]
+fn auto_margins_are_shared_and_returned_as_used_values() {
+    let auto = Style {
+        margin: EdgeLengths::AUTO,
+        ..Style::default()
+    };
+    let (layout, ids) = flex(
+        container(200.0, 100.0),
+        &[leaf(20.0, 20.0, auto), leaf(20.0, 20.0, auto)],
+    );
+    let margins = layout.node(ids[0]).margins;
+    equal(40.0, margins.left);
+    equal(40.0, margins.right);
+    equal(40.0, margins.top);
+    equal(40.0, margins.bottom);
+    equal(40.0, bounds(&layout, ids[0]).x);
+    equal(140.0, bounds(&layout, ids[1]).x);
+}
+
+#[test]
+fn cross_auto_overflow_starts_at_zero_rather_than_centering() {
+    let child = leaf(
+        20.0,
+        80.0,
+        Style {
+            margin: EdgeLengths::AUTO,
+            ..Style::default()
+        },
+    );
+    let (layout, ids) = flex(container(100.0, 50.0), &[child]);
+    equal(0.0, bounds(&layout, ids[0]).y);
+    equal(-30.0, layout.node(ids[0]).margins.bottom);
+}
+
+#[test]
+fn stretch_honors_max_cross_size_and_margins() {
+    let child = Style {
+        width: p(20.0),
+        max_height: p(40.0),
+        margin: EdgeLengths::all(p(10.0)),
+        ..Style::default()
+    };
+    let (layout, ids) = flex(container(200.0, 100.0), &[child]);
+    equal(40.0, bounds(&layout, ids[0]).height);
+    equal(10.0, bounds(&layout, ids[0]).y);
+}
+
+#[test]
+fn no_wrap_ignores_align_content_even_if_cross_size_is_larger() {
+    let root = Style {
+        align_content: AlignContent::FlexEnd,
+        ..container(200.0, 100.0)
+    };
+    let (layout, ids) = flex(root, &[leaf(20.0, 10.0, Style::default())]);
+    equal(0.0, bounds(&layout, ids[0]).y);
+}
+
+#[test]
+fn wrap_with_one_line_still_applies_align_content() {
+    let root = Style {
+        wrap: FlexWrap::Wrap,
+        align_content: AlignContent::FlexEnd,
+        ..container(200.0, 100.0)
+    };
+    let (layout, ids) = flex(root, &[leaf(20.0, 10.0, Style::default())]);
+    equal(90.0, bounds(&layout, ids[0]).y);
+}
+
+#[test]
+fn shrink_weights_use_content_base_not_padding() {
+    let (layout, ids) = flex(
+        container(180.0, 20.0),
+        &[
+            Style {
+                width: p(100.0),
+                padding: EdgeLengths::all(p(10.0)),
+                min_width: p(0.0),
+                ..Style::default()
+            },
+            Style {
+                width: p(100.0),
+                min_width: p(0.0),
+                ..Style::default()
+            },
+        ],
+    );
+    equal(100.0, bounds(&layout, ids[0]).width);
+    equal(80.0, bounds(&layout, ids[1]).width);
+}
+
+#[test]
+fn fractional_shrink_does_not_necessarily_consume_all_negative_free_space() {
+    let item = leaf(
+        100.0,
+        20.0,
+        Style {
+            shrink: 0.25,
+            min_width: p(0.0),
+            ..Style::default()
+        },
+    );
+    let (layout, ids) = flex(container(100.0, 20.0), &[item, item]);
+    equal(75.0, bounds(&layout, ids[0]).width);
+    equal(75.0, bounds(&layout, ids[1]).width);
+}
+
+#[test]
+fn oversize_first_item_gets_its_own_line_and_still_shrinks() {
+    let root = Style {
+        wrap: FlexWrap::Wrap,
+        align_content: AlignContent::FlexStart,
+        ..container(100.0, 100.0)
+    };
+    let (layout, ids) = flex(
+        root,
+        &[
+            leaf(
+                150.0,
+                20.0,
+                Style {
+                    min_width: p(0.0),
+                    ..Style::default()
+                },
+            ),
+            leaf(20.0, 20.0, Style::default()),
+        ],
+    );
+    equal(100.0, bounds(&layout, ids[0]).width);
+    equal(20.0, bounds(&layout, ids[1]).y);
+}
+
+#[test]
+fn wrapping_uses_hypothetical_size_not_unclamped_basis() {
+    let root = Style {
+        wrap: FlexWrap::Wrap,
+        align_content: AlignContent::FlexStart,
+        ..container(100.0, 100.0)
+    };
+    let (layout, ids) = flex(
+        root,
+        &[
+            leaf(
+                80.0,
+                20.0,
+                Style {
+                    max_width: p(40.0),
+                    ..Style::default()
+                },
+            ),
+            leaf(40.0, 20.0, Style::default()),
+        ],
+    );
+    equal(40.0, bounds(&layout, ids[1]).x);
+    equal(0.0, bounds(&layout, ids[1]).y);
+}
+
+#[test]
+fn percentage_gaps_resolve_against_content_box() {
+    let root = Style {
+        padding: EdgeLengths::all(p(10.0)),
+        column_gap: Length::Percent(10.0),
+        ..container(200.0, 100.0)
+    };
+    let (layout, ids) = flex(
+        root,
+        &[
+            leaf(20.0, 20.0, Style::default()),
+            leaf(20.0, 20.0, Style::default()),
+        ],
+    );
+    equal(50.0, bounds(&layout, ids[1]).x);
+}
+
+#[test]
+fn negative_margins_affect_sibling_positions() {
+    let margin = EdgeLengths {
+        left: p(-10.0),
+        top: p(0.0),
+        right: p(-5.0),
+        bottom: p(0.0),
+    };
+    let (layout, ids) = flex(
+        container(200.0, 100.0),
+        &[
+            leaf(
+                40.0,
+                20.0,
+                Style {
+                    margin,
+                    ..Style::default()
+                },
+            ),
+            leaf(20.0, 20.0, Style::default()),
+        ],
+    );
+    equal(-10.0, bounds(&layout, ids[0]).x);
+    equal(25.0, bounds(&layout, ids[1]).x);
+}
+
+#[test]
+fn empty_and_hidden_items_do_not_introduce_gaps() {
+    let root = Style {
+        column_gap: p(10.0),
+        ..container(200.0, 100.0)
+    };
+    let (layout, ids) = flex(
+        root,
+        &[
+            Style {
+                display: Display::None,
+                ..Style::default()
+            },
+            leaf(20.0, 20.0, Style::default()),
+        ],
+    );
+    equal(0.0, bounds(&layout, ids[1]).x);
+    equal(0.0, bounds(&layout, ids[0]).width);
+}
+
+#[test]
+fn zero_sized_items_still_introduce_gaps() {
+    let root = Style {
+        column_gap: p(10.0),
+        ..container(200.0, 100.0)
+    };
+    let (layout, ids) = flex(
+        root,
+        &[Style::default(), leaf(20.0, 20.0, Style::default())],
+    );
+    equal(10.0, bounds(&layout, ids[1]).x);
+}
+
+/// xorshift64*: the C# test's `new Random(5721)` sequence is .NET's own; the property is what is ported.
+pub(crate) struct Seeded(pub(crate) u64);
+
+impl Seeded {
+    pub(crate) fn next(&mut self, low: u64, high: u64) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        low + self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) % (high - low)
+    }
+}
+
+#[test]
+fn seeded_grow_and_shrink_conserve_space_without_clamps() {
+    let mut random = Seeded(5721);
+    for _ in 0..500 {
+        let count = random.next(2, 12);
+        let children: Vec<Style> = (0..count)
+            .map(|_| Style {
+                basis: p(random.next(20, 300) as f64),
+                grow: random.next(1, 5) as f64,
+                shrink: random.next(1, 5) as f64,
+                min_width: p(0.0),
+                ..Style::default()
+            })
+            .collect();
+        let available = random.next(20, 2000) as f64;
+        let (layout, ids) = flex(container(available, 20.0), &children);
+        equal(
+            available,
+            ids.iter()
+                .map(|&id| bounds(&layout, id).width)
+                .fold(0.0, |sum, width| sum + width),
+        );
+        let mut cursor = 0.0;
+        for &id in &ids {
+            let child = bounds(&layout, id);
+            assert!(child.width.is_finite() && child.width >= 0.0);
+            equal(cursor, child.x);
+            cursor += child.width;
+        }
+    }
+}
+
+// ───────────────────────────── IntrinsicAndSizingTests.cs ─────────────────────────────
+
+fn two_measured(
+    root: Style,
+    item: Style,
+    minimum: f64,
+    maximum: f64,
+) -> (FlexLayout, NodeId, NodeId) {
+    let mut tree = FlexTree::new(root);
+    let mut measurer = IntrinsicMeasurer::default();
+    let first = measurer.add(&mut tree, NodeId::ROOT, item, minimum, maximum);
+    let second = measurer.add(&mut tree, NodeId::ROOT, item, minimum, maximum);
+    (
+        measurer.lay_out(&tree, Constraints::default()),
+        first,
+        second,
+    )
+}
+
+#[test]
+fn automatic_minimum_depends_on_computed_overflow() {
+    for (overflow, expected) in [
+        (Overflow::Visible, 80.0),
+        (Overflow::Clip, 80.0),
+        (Overflow::Hidden, 50.0),
+        (Overflow::Scroll, 50.0),
+        (Overflow::Auto, 50.0),
+    ] {
+        let item = Style {
+            overflow,
+            ..Style::default()
+        };
+        let (layout, first, second) = two_measured(
+            Style {
+                width: p(100.0),
+                ..Style::default()
+            },
+            item,
+            80.0,
+            200.0,
+        );
+        equal(expected, bounds(&layout, first).width);
+        equal(expected, bounds(&layout, second).width);
+    }
+}
+
+#[test]
+fn explicit_zero_minimum_allows_content_to_shrink() {
+    let item = Style {
+        min_width: p(0.0),
+        ..Style::default()
+    };
+    let (layout, first, _) = two_measured(
+        Style {
+            width: p(100.0),
+            ..Style::default()
+        },
+        item,
+        80.0,
+        200.0,
+    );
+    equal(50.0, bounds(&layout, first).width);
+}
+
+#[test]
+fn specified_main_size_caps_automatic_minimum() {
+    let item = Style {
+        width: p(60.0),
+        ..Style::default()
+    };
+    let (layout, first, second) = two_measured(
+        Style {
+            width: p(100.0),
+            ..Style::default()
+        },
+        item,
+        80.0,
+        200.0,
+    );
+    equal(60.0, bounds(&layout, first).width);
+    equal(60.0, bounds(&layout, second).width);
+}
+
+#[test]
+fn max_main_size_caps_automatic_minimum() {
+    let item = Style {
+        max_width: p(30.0),
+        ..Style::default()
+    };
+    let (layout, first, _) = two_measured(
+        Style {
+            width: p(40.0),
+            ..Style::default()
+        },
+        item,
+        80.0,
+        200.0,
+    );
+    equal(30.0, bounds(&layout, first).width);
+}
+
+#[test]
+fn auto_basis_ignores_max_when_computing_scaled_shrink_weights() {
+    let mut tree = FlexTree::new(Style {
+        width: p(150.0),
+        ..Style::default()
+    });
+    let mut measurer = IntrinsicMeasurer::default();
+    let text = measurer.add(
+        &mut tree,
+        NodeId::ROOT,
+        Style {
+            max_width: p(100.0),
+            min_width: p(0.0),
+            ..Style::default()
+        },
+        0.0,
+        200.0,
+    );
+    let fixed = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                width: p(100.0),
+                min_width: p(0.0),
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    let layout = measurer.lay_out(&tree, Constraints::default());
+    equal(100.0, bounds(&layout, text).width);
+    equal(50.0, bounds(&layout, fixed).width);
+}
+
+#[test]
+fn text_is_remeasured_after_flexing_main_axis() {
+    let mut tree = FlexTree::new(Style {
+        width: p(150.0),
+        ..Style::default()
+    });
+    let mut measurer = IntrinsicMeasurer::default();
+    let text = measurer.add(&mut tree, NodeId::ROOT, Style::default(), 40.0, 200.0);
+    tree.add(
+        NodeId::ROOT,
+        Style {
+            width: p(50.0),
+            shrink: 0.0,
+            ..Style::default()
+        },
+    )
+    .unwrap();
+    let layout = measurer.lay_out(&tree, Constraints::default());
+    equal(100.0, bounds(&layout, text).width);
+    equal(40.0, bounds(&layout, text).height);
+    equal(40.0, bounds(&layout, NodeId::ROOT).height);
+    assert!(
+        measurer
+            .requests
+            .iter()
+            .any(|(_, request)| request.width.mode == MeasureMode::MinContent)
+    );
+    let exact = MeasureAxis::new(MeasureMode::Exactly, 100.0);
+    assert!(
+        measurer
+            .requests
+            .iter()
+            .any(|(_, request)| request.width == exact)
+    );
+}
+
+#[test]
+fn column_stretches_width_before_measuring_auto_height() {
+    let mut tree = FlexTree::new(Style {
+        width: p(100.0),
+        direction: FlexDirection::Column,
+        ..Style::default()
+    });
+    let mut measurer = IntrinsicMeasurer::default();
+    let text = measurer.add(&mut tree, NodeId::ROOT, Style::default(), 40.0, 200.0);
+    let layout = measurer.lay_out(&tree, Constraints::default());
+    equal(100.0, bounds(&layout, text).width);
+    equal(40.0, bounds(&layout, text).height);
+    equal(40.0, bounds(&layout, NodeId::ROOT).height);
+}
+
+/// A tree whose root is itself a measured leaf (`FlexTree::new` makes plain roots, so it is marked here).
+fn measured_root(style: Style, minimum: f64, maximum: f64) -> FlexLayout {
+    let tree = FlexTree::new_measured(style);
+    let mut measurer = IntrinsicMeasurer::default();
+    measurer.sizes.insert(NodeId::ROOT, (minimum, maximum));
+    measurer.lay_out(&tree, Constraints::default())
+}
+
+#[test]
+fn leaf_max_width_remeasures_wrapping_height() {
+    let layout = measured_root(
+        Style {
+            max_width: p(100.0),
+            ..Style::default()
+        },
+        40.0,
+        200.0,
+    );
+    equal(100.0, bounds(&layout, NodeId::ROOT).width);
+    equal(40.0, bounds(&layout, NodeId::ROOT).height);
+}
+
+#[test]
+fn indefinite_percent_basis_uses_content_not_preferred_width() {
+    let mut tree = FlexTree::new(Style::default());
+    let mut measurer = IntrinsicMeasurer::default();
+    let text = measurer.add(
+        &mut tree,
+        NodeId::ROOT,
+        Style {
+            width: p(10.0),
+            basis: Length::Percent(50.0),
+            ..Style::default()
+        },
+        0.0,
+        100.0,
+    );
+    let layout = measurer.lay_out(&tree, Constraints::default());
+    equal(100.0, bounds(&layout, NodeId::ROOT).width);
+    equal(100.0, bounds(&layout, text).width);
+}
+
+#[test]
+fn indefinite_percent_height_behaves_like_auto() {
+    let mut tree = FlexTree::new(Style {
+        width: p(200.0),
+        ..Style::default()
+    });
+    let mut measurer = IntrinsicMeasurer::default();
+    let text = measurer.add(
+        &mut tree,
+        NodeId::ROOT,
+        Style {
+            width: p(100.0),
+            height: Length::Percent(50.0),
+            ..Style::default()
+        },
+        40.0,
+        200.0,
+    );
+    let layout = measurer.lay_out(&tree, Constraints::default());
+    equal(40.0, bounds(&layout, text).height);
+}
+
+#[test]
+fn available_root_width_fills_but_height_fits_content() {
+    let mut tree = FlexTree::new(Style::default());
+    let child = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                width: Length::Percent(50.0),
+                height: p(20.0),
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    let layout = compute_layout(
+        &tree,
+        Constraints {
+            width: Some(300.0),
+            height: Some(500.0),
+        },
+        None,
+    )
+    .unwrap();
+    equal(300.0, bounds(&layout, NodeId::ROOT).width);
+    equal(20.0, bounds(&layout, NodeId::ROOT).height);
+    equal(150.0, bounds(&layout, child).width);
+}
+
+#[test]
+fn root_percent_sizes_use_available_dimensions() {
+    let tree = FlexTree::new(Style {
+        width: Length::Percent(50.0),
+        height: Length::Percent(25.0),
+        ..Style::default()
+    });
+    let layout = compute_layout(
+        &tree,
+        Constraints {
+            width: Some(300.0),
+            height: Some(400.0),
+        },
+        None,
+    )
+    .unwrap();
+    equal(150.0, bounds(&layout, NodeId::ROOT).width);
+    equal(100.0, bounds(&layout, NodeId::ROOT).height);
+}
+
+#[test]
+fn aspect_ratio_uses_selected_sizing_box() {
+    for (box_sizing, width, height) in [
+        (BoxSizing::ContentBox, 120.0, 70.0),
+        (BoxSizing::BorderBox, 100.0, 50.0),
+    ] {
+        let tree = FlexTree::new(Style {
+            width: p(100.0),
+            aspect_ratio: Some(2.0),
+            padding: EdgeLengths::all(p(10.0)),
+            box_sizing,
+            ..Style::default()
+        });
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        equal(width, bounds(&layout, NodeId::ROOT).width);
+        equal(height, bounds(&layout, NodeId::ROOT).height);
+    }
+}
+
+#[test]
+fn aspect_ratio_transfers_from_height_to_width() {
+    let tree = FlexTree::new(Style {
+        height: p(30.0),
+        aspect_ratio: Some(2.0),
+        ..Style::default()
+    });
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    equal(60.0, bounds(&layout, NodeId::ROOT).width);
+}
+
+#[test]
+fn explicit_both_dimensions_override_aspect_ratio() {
+    let tree = FlexTree::new(Style {
+        width: p(100.0),
+        height: p(100.0),
+        aspect_ratio: Some(2.0),
+        ..Style::default()
+    });
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    equal(100.0, bounds(&layout, NodeId::ROOT).height);
+}
+
+#[test]
+fn automatic_minimum_includes_transferred_aspect_suggestion() {
+    let mut tree = FlexTree::new(container(100.0, 30.0));
+    let mut measurer = IntrinsicMeasurer::default();
+    let text = measurer.add(
+        &mut tree,
+        NodeId::ROOT,
+        Style {
+            height: p(30.0),
+            aspect_ratio: Some(4.0),
+            ..Style::default()
+        },
+        20.0,
+        200.0,
+    );
+    tree.add(
+        NodeId::ROOT,
+        Style {
+            width: p(20.0),
+            ..Style::default()
+        },
+    )
+    .unwrap();
+    let layout = measurer.lay_out(&tree, Constraints::default());
+    equal(120.0, bounds(&layout, text).width);
+}
+
+#[test]
+fn border_box_never_becomes_smaller_than_padding_and_border() {
+    let tree = FlexTree::new(Style {
+        width: p(5.0),
+        height: p(5.0),
+        box_sizing: BoxSizing::BorderBox,
+        padding: EdgeLengths::all(p(10.0)),
+        border: Edges::all(2.0),
+        ..Style::default()
+    });
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    let root = layout.node(NodeId::ROOT);
+    equal(24.0, root.bounds.width);
+    equal(24.0, root.bounds.height);
+    equal(0.0, root.content_bounds().width);
+    equal(12.0, root.content_bounds().x);
+}
+
+#[test]
+fn min_constraint_wins_over_max_and_preferred_size() {
+    let tree = FlexTree::new(Style {
+        width: p(10.0),
+        min_width: p(80.0),
+        max_width: p(20.0),
+        ..Style::default()
+    });
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    equal(80.0, bounds(&layout, NodeId::ROOT).width);
+}
+
+#[test]
+fn auto_container_max_width_causes_wrapping() {
+    let (layout, _) = flex(
+        Style {
+            max_width: p(100.0),
+            wrap: FlexWrap::Wrap,
+            row_gap: p(5.0),
+            ..Style::default()
+        },
+        &[
+            leaf(60.0, 20.0, Style::default()),
+            leaf(60.0, 20.0, Style::default()),
+        ],
+    );
+    equal(60.0, bounds(&layout, NodeId::ROOT).width);
+    equal(45.0, bounds(&layout, NodeId::ROOT).height);
+}
+
+#[test]
+fn nested_content_minimum_propagates_through_containers() {
+    let mut tree = FlexTree::new(Style {
+        width: p(100.0),
+        ..Style::default()
+    });
+    let nested = tree.add(NodeId::ROOT, Style::default()).unwrap();
+    let mut measurer = IntrinsicMeasurer::default();
+    measurer.add(&mut tree, nested, Style::default(), 120.0, 200.0);
+    let layout = measurer.lay_out(&tree, Constraints::default());
+    equal(120.0, bounds(&layout, nested).width);
+}
+
+/// `TextAdapterForwardsTextStyleAndConstraint`: there is no text adapter in Rust; the measurer is told which node
+/// it measures and gets the definite width as an exact constraint.
+#[test]
+fn measurer_is_told_the_node_and_an_exact_width() {
+    struct Recording(Vec<(NodeId, MeasureRequest)>);
+    impl ContentMeasurer for Recording {
+        fn measure(&mut self, node: NodeId, request: MeasureRequest) -> Size {
+            self.0.push((node, request));
+            Size {
+                width: 50.0,
+                height: 20.0,
+            }
+        }
+    }
+    let mut tree = FlexTree::new(Style::default());
+    let text = tree
+        .add_measured(
+            NodeId::ROOT,
+            Style {
+                width: p(100.0),
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    let mut recording = Recording(Vec::new());
+    let layout = compute_layout(&tree, Constraints::default(), Some(&mut recording)).unwrap();
+    equal(100.0, bounds(&layout, text).width);
+    assert!(recording.0.iter().all(|(node, _)| *node == text));
+    let exact = MeasureAxis::new(MeasureMode::Exactly, 100.0);
+    assert!(
+        recording
+            .0
+            .iter()
+            .any(|(_, request)| request.width == exact)
+    );
+}
+
+// ───────────────────────────── limits, errors and determinism ─────────────────────────────
+
+fn chain(levels: usize, style: &Style) -> (FlexTree, NodeId) {
+    let mut tree = FlexTree::new(*style);
+    let mut last = NodeId::ROOT;
+    for _ in 1..levels {
+        last = tree.add(last, *style).unwrap();
+    }
+    (tree, last)
+}
+
+#[test]
+fn the_deepest_accepted_tree_lays_out_and_one_level_more_is_refused() {
+    let fixed = Style {
+        width: p(10.0),
+        height: p(10.0),
+        ..Style::default()
+    };
+    let (tree, deepest) = chain(MAX_FLEX_DEPTH + 1, &fixed);
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    equal(10.0, bounds(&layout, deepest).width);
+    let (tree, _) = chain(MAX_FLEX_DEPTH + 2, &fixed);
+    assert_eq!(
+        compute_layout(&tree, Constraints::default(), None),
+        Err(FlexError::DepthLimit)
+    );
+}
+
+#[test]
+fn the_deepest_auto_sized_tree_lays_out_on_a_two_mebibyte_stack() {
+    // The engine recurses once per tree level, as L5 does. Measured on Windows x64 (2026-11-21), the deepest
+    // auto-sized row tree used about 11 KB per level in a debug build (1.4 MB in all) and 3.8 KB in release
+    // (0.5 MB). Auto sizes take every path: base-size variants, intrinsic sizes, stretch. Two MiB is the default
+    // stack of a Rust test thread; it is set here so the bound does not depend on the harness.
+    let worker = std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(|| {
+            let padded = Style {
+                padding: EdgeLengths::all(p(1.0)),
+                ..Style::default()
+            };
+            let (tree, deepest) = chain(MAX_FLEX_DEPTH + 1, &padded);
+            let layout = compute_layout(
+                &tree,
+                Constraints {
+                    width: Some(1000.0),
+                    height: None,
+                },
+                None,
+            )
+            .unwrap();
+            (bounds(&layout, NodeId::ROOT), bounds(&layout, deepest))
+        })
+        .unwrap();
+    let (root, deepest) = worker.join().expect("no stack overflow");
+    // Each level adds its 1-point padding on both sides; a row item without grow keeps its max-content width.
+    let levels = (MAX_FLEX_DEPTH + 1) as f64;
+    equal(1000.0, root.width);
+    equal(2.0 * levels, root.height);
+    equal(1.0, deepest.x);
+    equal(2.0, deepest.width);
+    equal(2.0, deepest.height);
+}
+
+#[test]
+fn invalid_styles_name_their_node() {
+    let invalid = [
+        Style {
+            width: p(-1.0),
+            ..Style::default()
+        },
+        Style {
+            width: p(f64::NAN),
+            ..Style::default()
+        },
+        Style {
+            padding: EdgeLengths::all(Length::Percent(-5.0)),
+            ..Style::default()
+        },
+        Style {
+            margin: EdgeLengths::all(p(f64::INFINITY)),
+            ..Style::default()
+        },
+        Style {
+            inset: EdgeLengths::all(p(f64::NAN)),
+            ..Style::default()
+        },
+        Style {
+            grow: -1.0,
+            ..Style::default()
+        },
+        Style {
+            shrink: f64::NAN,
+            ..Style::default()
+        },
+        Style {
+            border: Edges::all(-1.0),
+            ..Style::default()
+        },
+        Style {
+            aspect_ratio: Some(0.0),
+            ..Style::default()
+        },
+        Style {
+            aspect_ratio: Some(f64::INFINITY),
+            ..Style::default()
+        },
+        Style {
+            align_items: Align::Auto,
+            ..Style::default()
+        },
+    ];
+    for style in invalid {
+        let mut tree = FlexTree::new(Style::default());
+        let node = tree.add(NodeId::ROOT, style).unwrap();
+        assert_eq!(
+            compute_layout(&tree, Constraints::default(), None),
+            Err(FlexError::InvalidStyle(node)),
+            "{style:?}"
+        );
+    }
+    // Negative margins and insets are valid CSS.
+    let mut tree = FlexTree::new(Style::default());
+    let negative = Style {
+        margin: EdgeLengths::all(p(-3.0)),
+        inset: EdgeLengths::all(p(-2.0)),
+        ..Style::default()
+    };
+    tree.add(NodeId::ROOT, negative).unwrap();
+    assert!(compute_layout(&tree, Constraints::default(), None).is_ok());
+}
+
+#[test]
+fn invalid_constraints_and_trees_are_refused() {
+    let tree = FlexTree::new(Style::default());
+    for available in [
+        Constraints {
+            width: Some(-1.0),
+            height: None,
+        },
+        Constraints {
+            width: None,
+            height: Some(f64::INFINITY),
+        },
+        Constraints {
+            width: Some(f64::NAN),
+            height: None,
+        },
+    ] {
+        assert_eq!(
+            compute_layout(&tree, available, None),
+            Err(FlexError::InvalidConstraint)
+        );
+    }
+    let mut tree = FlexTree::new(Style::default());
+    assert_eq!(
+        tree.add(NodeId(7), Style::default()),
+        Err(FlexError::InvalidTree)
+    );
+    let text = tree.add_measured(NodeId::ROOT, Style::default()).unwrap();
+    assert_eq!(
+        tree.add(text, Style::default()),
+        Err(FlexError::InvalidTree)
+    );
+    assert_eq!(tree.len(), 2);
+}
+
+#[test]
+fn measured_leaves_need_a_measurer_that_returns_finite_nonnegative_sizes() {
+    let mut tree = FlexTree::new(Style::default());
+    let text = tree.add_measured(NodeId::ROOT, Style::default()).unwrap();
+    assert_eq!(
+        compute_layout(&tree, Constraints::default(), None),
+        Err(FlexError::MissingMeasurer)
+    );
+
+    struct Constant(Size);
+    impl ContentMeasurer for Constant {
+        fn measure(&mut self, _: NodeId, _: MeasureRequest) -> Size {
+            self.0
+        }
+    }
+    for size in [
+        Size {
+            width: -1.0,
+            height: 0.0,
+        },
+        Size {
+            width: 0.0,
+            height: f64::NAN,
+        },
+        Size {
+            width: f64::INFINITY,
+            height: 1.0,
+        },
+    ] {
+        let result = compute_layout(&tree, Constraints::default(), Some(&mut Constant(size)));
+        assert_eq!(result, Err(FlexError::InvalidMeasurement(text)), "{size:?}");
+    }
+}
+
+#[test]
+fn arithmetic_that_leaves_the_finite_range_is_refused() {
+    let tree = FlexTree::new(Style {
+        padding: EdgeLengths::all(p(f64::MAX)),
+        ..Style::default()
+    });
+    assert_eq!(
+        compute_layout(&tree, Constraints::default(), None),
+        Err(FlexError::NotFinite)
+    );
+}
+
+#[test]
+fn display_none_hides_a_whole_subtree() {
+    let mut tree = FlexTree::new(container(100.0, 100.0));
+    let hidden = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                display: Display::None,
+                ..container(50.0, 50.0)
+            },
+        )
+        .unwrap();
+    let inner = tree.add(hidden, container(20.0, 20.0)).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(*layout.node(hidden), NodeLayout::default());
+    assert_eq!(layout.node(inner).bounds, Rect::default());
+}
+
+#[test]
+fn the_same_tree_gives_the_same_layout_every_time() {
+    let fixtures = Json::parse(FIXTURES);
+    let bits = |layout: &FlexLayout| -> Vec<u64> {
+        layout
+            .nodes()
+            .iter()
+            .flat_map(|node| {
+                [
+                    node.bounds.x,
+                    node.bounds.y,
+                    node.bounds.width,
+                    node.bounds.height,
+                ]
+            })
+            .map(f64::to_bits)
+            .collect()
+    };
+    for fixture in fixtures.items() {
+        let mut tree = None;
+        let mut ids = HashMap::new();
+        build_fixture_node(fixture.get("tree").unwrap(), None, &mut tree, &mut ids);
+        let tree = tree.unwrap();
+        let first = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let second = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bits(&first), bits(&second));
+    }
+}
+
+// ───────────────────────────── the reusable workspace ─────────────────────────────
+
+/// Every field of every node, bit for bit.
+fn layout_bits(layout: &FlexLayout) -> Vec<u64> {
+    let edges = |edges: Edges| [edges.left, edges.top, edges.right, edges.bottom];
+    layout
+        .nodes()
+        .iter()
+        .flat_map(|node| {
+            [
+                node.bounds.x,
+                node.bounds.y,
+                node.bounds.width,
+                node.bounds.height,
+            ]
+            .into_iter()
+            .chain(edges(node.padding))
+            .chain(edges(node.border))
+            .chain(edges(node.margins))
+        })
+        .map(f64::to_bits)
+        .collect()
+}
+
+/// A random style drawn from every feature the engine has, with plausible values.
+pub(crate) fn random_style(random: &mut Seeded) -> Style {
+    let mut pick = |count: u64| random.next(0, count);
+    let length = |choice: u64, value: f64| match choice {
+        0 | 1 => Length::Auto,
+        2 => Length::Percent(value / 4.0),
+        _ => Length::Points(value),
+    };
+    let width = length(pick(5), pick(120) as f64);
+    let height = length(pick(5), pick(80) as f64);
+    let direction = [
+        FlexDirection::Row,
+        FlexDirection::Column,
+        FlexDirection::RowReverse,
+        FlexDirection::ColumnReverse,
+    ][pick(4) as usize];
+    let wrap = [
+        FlexWrap::NoWrap,
+        FlexWrap::NoWrap,
+        FlexWrap::Wrap,
+        FlexWrap::WrapReverse,
+    ][pick(4) as usize];
+    let justify_content = [
+        JustifyContent::FlexStart,
+        JustifyContent::Center,
+        JustifyContent::SpaceBetween,
+        JustifyContent::SpaceEvenly,
+    ][pick(4) as usize];
+    let align_items = [
+        Align::Stretch,
+        Align::FlexStart,
+        Align::Center,
+        Align::FlexEnd,
+    ][pick(4) as usize];
+    let align_content = [
+        AlignContent::Stretch,
+        AlignContent::Center,
+        AlignContent::SpaceAround,
+    ][pick(3) as usize];
+    let grow = [0.0, 0.0, 1.0, 2.0, 0.5][pick(5) as usize];
+    let shrink = [1.0, 1.0, 0.0, 2.0][pick(4) as usize];
+    let basis = length(pick(6), pick(60) as f64);
+    let padding = EdgeLengths::all(length(2 + pick(3), pick(6) as f64));
+    let left_margin = if pick(8) == 0 {
+        Length::Auto
+    } else {
+        p(pick(5) as f64)
+    };
+    let margin = EdgeLengths {
+        left: left_margin,
+        ..EdgeLengths::all(p(pick(4) as f64))
+    };
+    let column_gap = p(pick(5) as f64);
+    let row_gap = p(pick(5) as f64);
+    let box_sizing = if pick(2) == 0 {
+        BoxSizing::ContentBox
+    } else {
+        BoxSizing::BorderBox
+    };
+    let order = pick(3) as i32 - 1;
+    let mut style = Style {
+        width,
+        height,
+        direction,
+        wrap,
+        justify_content,
+        align_items,
+        align_content,
+        grow,
+        shrink,
+        basis,
+        padding,
+        margin,
+        column_gap,
+        row_gap,
+        box_sizing,
+        order,
+        ..Style::default()
+    };
+    match pick(12) {
+        0 => style.display = Display::None,
+        1 => style.display = Display::Block,
+        2 => {
+            style.position = Position::Absolute;
+            style.inset = EdgeLengths {
+                left: p(pick(20) as f64),
+                ..EdgeLengths::AUTO
+            };
+        }
+        3 => style.aspect_ratio = Some(1.0 + pick(3) as f64),
+        4 => style.min_width = p(pick(40) as f64),
+        5 => style.max_width = p(20.0 + pick(80) as f64),
+        6 => style.overflow = Overflow::Hidden,
+        _ => {}
+    }
+    style
+}
+
+fn random_tree(random: &mut Seeded, nodes: usize) -> FlexTree {
+    let mut tree = FlexTree::new(Style {
+        width: p(400.0),
+        ..random_style(random)
+    });
+    for index in 1..nodes {
+        let parent = NodeId(random.next(0, index as u64) as u32);
+        tree.add(parent, random_style(random)).unwrap();
+    }
+    tree
+}
+
+fn invalidate_ancestry(workspace: &mut pass::Workspace, parents: &[Option<u32>], node: u32) {
+    let mut current = Some(node);
+    while let Some(index) = current {
+        workspace.invalidate(index);
+        current = parents[index as usize];
+    }
+}
+
+#[test]
+fn a_reused_workspace_lays_out_bit_for_bit_like_a_fresh_one() {
+    let mut random = Seeded(911);
+    for _ in 0..40 {
+        let count = 1 + random.next(1, 60) as usize;
+        let tree = random_tree(&mut random, count);
+        let available = Constraints {
+            width: Some(500.0),
+            height: Some(300.0),
+        };
+        let fresh = compute_layout(&tree, available, None).unwrap();
+        let mut workspace = pass::Workspace::default();
+        for _ in 0..3 {
+            let reused = compute_layout_in(&mut workspace, &tree, available, None).unwrap();
+            assert_eq!(layout_bits(&reused), layout_bits(&fresh));
+        }
+    }
+}
+
+#[test]
+fn invalidating_a_changed_node_and_its_ancestors_is_exact() {
+    let mut random = Seeded(4242);
+    let mut checked = 0;
+    for _ in 0..30 {
+        let count = 2 + random.next(1, 80) as usize;
+        let mut tree = random_tree(&mut random, count);
+        let parents = tree.parents();
+        let available = Constraints {
+            width: Some(600.0),
+            height: None,
+        };
+        let mut workspace = pass::Workspace::default();
+        compute_layout_in(&mut workspace, &tree, available, None).unwrap();
+        for _ in 0..25 {
+            let changed = random.next(0, tree.len() as u64) as u32;
+            tree.set_style(NodeId(changed), random_style(&mut random))
+                .unwrap();
+            invalidate_ancestry(&mut workspace, &parents, changed);
+            let incremental = compute_layout_in(&mut workspace, &tree, available, None).unwrap();
+            let fresh = compute_layout(&tree, available, None).unwrap();
+            assert_eq!(layout_bits(&incremental), layout_bits(&fresh));
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 750);
+}
+
+#[test]
+fn an_unchanged_tree_is_not_laid_out_again_and_a_change_recomputes_only_its_ancestry() {
+    // Panels of fixed size, each a column of fixed leaves.
+    let mut tree = FlexTree::new(container(400.0, 100.0));
+    let mut leaves = Vec::new();
+    for _ in 0..4 {
+        let panel_style = Style {
+            direction: FlexDirection::Column,
+            ..container(100.0, 100.0)
+        };
+        let panel = tree.add(NodeId::ROOT, panel_style).unwrap();
+        let column: Vec<NodeId> = (0..10)
+            .map(|_| tree.add(panel, container(10.0, 5.0)).unwrap())
+            .collect();
+        leaves.push(column);
+    }
+    let parents = tree.parents();
+    let mut workspace = pass::Workspace::default();
+    compute_layout_in(&mut workspace, &tree, Constraints::default(), None).unwrap();
+    assert_eq!(workspace.computed().len(), tree.len());
+
+    compute_layout_in(&mut workspace, &tree, Constraints::default(), None).unwrap();
+    assert!(
+        workspace.computed().is_empty(),
+        "nothing changed, nothing is computed"
+    );
+
+    let leaf = leaves[2][3];
+    tree.set_style(leaf, container(10.0, 9.0)).unwrap();
+    invalidate_ancestry(&mut workspace, &parents, leaf.0);
+    let incremental =
+        compute_layout_in(&mut workspace, &tree, Constraints::default(), None).unwrap();
+    let panel = parents[leaf.0 as usize].unwrap();
+    let mut computed = workspace.computed().to_vec();
+    computed.sort_unstable();
+    assert_eq!(computed, [0, panel, leaf.0]);
+    // The root asks every panel for its automatic minimum, a content size. Only the changed panel walks its
+    // leaves again: the others answer from the cache (they all did when content sizes were not cached, which
+    // made every incremental layout proportional to the whole tree).
+    assert_eq!(workspace.content_walks(), 1);
+    let fresh = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(layout_bits(&incremental), layout_bits(&fresh));
+    equal(5.0 * 3.0 + 9.0, bounds(&incremental, leaves[2][4]).y);
+}
+
+#[test]
+fn eras_end_and_layouts_stay_exact() {
+    let mut random = Seeded(77);
+    let mut tree = random_tree(&mut random, 40);
+    let available = Constraints {
+        width: Some(500.0),
+        height: None,
+    };
+    let mut workspace = pass::Workspace::default();
+    compute_layout_in(&mut workspace, &tree, available, None).unwrap();
+    let first_era = workspace.era();
+    let mut eras = 0;
+    for _ in 0..2000 {
+        // A new root style makes every node be computed again, which fills the pools quickly.
+        let root = Style {
+            width: p(300.0 + random.next(0, 200) as f64),
+            ..Style::default()
+        };
+        tree.set_style(NodeId::ROOT, root).unwrap();
+        workspace.invalidate(0);
+        let before = workspace.era();
+        let incremental = compute_layout_in(&mut workspace, &tree, available, None).unwrap();
+        if workspace.era() != before {
+            eras += 1;
+            let fresh = compute_layout(&tree, available, None).unwrap();
+            assert_eq!(layout_bits(&incremental), layout_bits(&fresh));
+        }
+    }
+    assert!(eras > 3, "only {eras} eras ended");
+    assert_ne!(workspace.era(), first_era);
+}
+
+#[test]
+fn a_warm_workspace_lays_out_without_allocating() {
+    let mut random = Seeded(31337);
+    let mut tree = random_tree(&mut random, 300);
+    let parents = tree.parents();
+    let available = Constraints {
+        width: Some(800.0),
+        height: None,
+    };
+    let mut workspace = pass::Workspace::default();
+    let styles: Vec<(u32, Style)> = (0..64)
+        .map(|_| {
+            let node = random.next(1, tree.len() as u64) as u32;
+            (node, random_style(&mut random))
+        })
+        .collect();
+    let run = |tree: &mut FlexTree, workspace: &mut pass::Workspace| {
+        for (node, style) in &styles {
+            tree.set_style(NodeId(*node), *style).unwrap();
+            invalidate_ancestry(workspace, &parents, *node);
+            workspace.layout(tree, 0, available, None).unwrap();
+        }
+    };
+    // Warm up through several eras so every pool reached its working size.
+    for _ in 0..20 {
+        run(&mut tree, &mut workspace);
+    }
+    let before = crate::test_alloc::allocations();
+    for _ in 0..20 {
+        run(&mut tree, &mut workspace);
+    }
+    let allocated = crate::test_alloc::allocations() - before;
+    assert_eq!(
+        allocated, 0,
+        "steady-state layouts allocated {allocated} times"
+    );
+}
+
+/// A deterministic text-like measurer: each leaf has min- and max-content widths derived from its id and wraps
+/// into 20-point lines. It allocates nothing unless `seen` is on; then it counts the requests asked twice.
+#[derive(Default)]
+struct Text {
+    calls: usize,
+    seen: Option<Vec<(NodeId, MeasureRequest)>>,
+    repeats: usize,
+}
+
+impl ContentMeasurer for Text {
+    fn measure(&mut self, node: NodeId, request: MeasureRequest) -> Size {
+        self.calls += 1;
+        if let Some(seen) = self.seen.as_mut() {
+            if seen.contains(&(node, request)) {
+                self.repeats += 1;
+            } else {
+                seen.push((node, request));
+            }
+        }
+        let minimum = 20.0 + f64::from(node.0 % 5) * 10.0;
+        let maximum = 100.0 + f64::from(node.0 % 7) * 30.0;
+        let width = match request.width.mode {
+            MeasureMode::MinContent => minimum,
+            MeasureMode::Exactly => request.width.size,
+            MeasureMode::AtMost => f64::min(maximum, request.width.size),
+            MeasureMode::Undefined => maximum,
+        };
+        let lines = if width > 0.0 {
+            (maximum / width).ceil()
+        } else {
+            1.0
+        };
+        Size {
+            width,
+            height: lines * 20.0,
+        }
+    }
+}
+
+/// A wrapping row of panels, each a wrapping row of measured leaves and a fixed box.
+fn text_tree(root_width: f64) -> FlexTree {
+    let mut tree = FlexTree::new(Style {
+        width: p(root_width),
+        wrap: FlexWrap::Wrap,
+        ..Style::default()
+    });
+    for _ in 0..3 {
+        let panel = tree
+            .add(
+                NodeId::ROOT,
+                Style {
+                    wrap: FlexWrap::Wrap,
+                    column_gap: p(4.0),
+                    ..Style::default()
+                },
+            )
+            .unwrap();
+        for _ in 0..6 {
+            tree.add_measured(panel, Style::default()).unwrap();
+        }
+        tree.add(panel, container(30.0, 10.0)).unwrap();
+    }
+    tree
+}
+
+#[test]
+fn a_workspace_asks_the_measurer_each_request_once_even_across_eras() {
+    let mut tree = text_tree(300.0);
+    let parents = tree.parents();
+    let mut workspace = pass::Workspace::default();
+    let mut text = Text {
+        seen: Some(Vec::new()),
+        ..Text::default()
+    };
+    let fresh = |tree: &FlexTree| {
+        layout_bits(
+            &compute_layout(tree, Constraints::default(), Some(&mut Text::default())).unwrap(),
+        )
+    };
+    let first = compute_layout_in(
+        &mut workspace,
+        &tree,
+        Constraints::default(),
+        Some(&mut text),
+    )
+    .unwrap();
+    assert_eq!(layout_bits(&first), fresh(&tree));
+    let asked = text.calls;
+    assert!(asked > 0);
+    assert_eq!(text.repeats, 0, "one layout asks each request once");
+
+    // The root is laid out again, so every panel and leaf is asked for its contributions: all from the cache.
+    invalidate_ancestry(&mut workspace, &parents, 0);
+    let again = compute_layout_in(
+        &mut workspace,
+        &tree,
+        Constraints::default(),
+        Some(&mut text),
+    )
+    .unwrap();
+    assert_eq!(layout_bits(&again), fresh(&tree));
+    assert_eq!(text.calls, asked, "no request is asked twice");
+
+    // A new era lays out everything again, still without asking anything already answered.
+    workspace.clear();
+    let after_era = compute_layout_in(
+        &mut workspace,
+        &tree,
+        Constraints::default(),
+        Some(&mut text),
+    )
+    .unwrap();
+    assert_eq!(layout_bits(&after_era), fresh(&tree));
+    assert_eq!(text.calls, asked, "answers outlive eras");
+
+    // A changed leaf forgets its answers and is asked again; its siblings are asked only what is new to them
+    // (the padding moves them to other lines, with other constraints).
+    let leaf = NodeId(2);
+    assert!(tree.nodes[2].measured);
+    tree.set_style(
+        leaf,
+        Style {
+            padding: EdgeLengths::all(p(3.0)),
+            ..Style::default()
+        },
+    )
+    .unwrap();
+    invalidate_ancestry(&mut workspace, &parents, leaf.0);
+    if let Some(seen) = text.seen.as_mut() {
+        seen.retain(|&(node, _)| node != leaf);
+    }
+    let before = text.calls;
+    let changed = compute_layout_in(
+        &mut workspace,
+        &tree,
+        Constraints::default(),
+        Some(&mut text),
+    )
+    .unwrap();
+    assert_eq!(layout_bits(&changed), fresh(&tree));
+    assert!(text.calls > before);
+    assert_eq!(
+        text.repeats, 0,
+        "no unchanged leaf is asked a request it answered"
+    );
+
+    // New constraints are new requests; the results stay those of a fresh layout.
+    tree.set_style(
+        NodeId::ROOT,
+        Style {
+            width: p(170.0),
+            wrap: FlexWrap::Wrap,
+            ..Style::default()
+        },
+    )
+    .unwrap();
+    invalidate_ancestry(&mut workspace, &parents, 0);
+    let narrower = compute_layout_in(
+        &mut workspace,
+        &tree,
+        Constraints::default(),
+        Some(&mut text),
+    )
+    .unwrap();
+    assert_eq!(layout_bits(&narrower), fresh(&tree));
+    assert_eq!(text.repeats, 0);
+}
+
+#[test]
+fn a_warm_workspace_with_measured_leaves_lays_out_without_allocating() {
+    let mut tree = text_tree(300.0);
+    let parents = tree.parents();
+    let mut workspace = pass::Workspace::default();
+    let mut text = Text::default();
+    let widths = [300.0, 220.0, 260.0];
+    let run = |tree: &mut FlexTree, workspace: &mut pass::Workspace, text: &mut Text| {
+        for width in widths {
+            let root = Style {
+                width: p(width),
+                wrap: FlexWrap::Wrap,
+                ..Style::default()
+            };
+            tree.set_style(NodeId::ROOT, root).unwrap();
+            invalidate_ancestry(workspace, &parents, 0);
+            workspace
+                .layout(tree, 0, Constraints::default(), Some(text))
+                .unwrap();
+        }
+    };
+    // Warm up through several eras, so every pool and every leaf's answers reached their working size.
+    for _ in 0..200 {
+        run(&mut tree, &mut workspace, &mut text);
+    }
+    let first_era = workspace.era();
+    let calls = text.calls;
+    let before = crate::test_alloc::allocations();
+    for _ in 0..200 {
+        run(&mut tree, &mut workspace, &mut text);
+    }
+    let allocated = crate::test_alloc::allocations() - before;
+    assert_eq!(
+        allocated, 0,
+        "steady-state layouts allocated {allocated} times"
+    );
+    assert_eq!(
+        text.calls, calls,
+        "every request was answered from the cache"
+    );
+    assert!(
+        workspace.era() > first_era,
+        "eras ended during the measured run"
+    );
+}
+
+/// A `flex.json` fixture, flattened for other test suites (the retained document and its C ABI).
+pub(crate) struct FixtureCase {
+    pub name: String,
+    /// Nodes in preorder: parent index (none for the root), fixture id, style.
+    pub nodes: Vec<(Option<usize>, String, Style)>,
+    /// Expected border boxes by id, relative to the parent's border box, as in the fixture.
+    pub expected: Vec<(String, [f64; 4])>,
+}
+
+impl FixtureCase {
+    /// The expected box of every node in preorder, made absolute, and the fixture tolerance.
+    pub(crate) fn absolute_expected(&self) -> (Vec<[f64; 4]>, f64) {
+        let mut absolute: Vec<[f64; 4]> = Vec::with_capacity(self.nodes.len());
+        for (parent, id, _) in &self.nodes {
+            let relative = self
+                .expected
+                .iter()
+                .find(|(expected, _)| expected == id)
+                .unwrap_or_else(|| panic!("{}: no expected box for {id}", self.name))
+                .1;
+            let origin = parent.map_or([0.0; 4], |parent| absolute[parent]);
+            absolute.push([
+                origin[0] + relative[0],
+                origin[1] + relative[1],
+                relative[2],
+                relative[3],
+            ]);
+        }
+        (absolute, FIXTURE_TOLERANCE)
+    }
+}
+
+pub(crate) fn fixture_cases() -> Vec<FixtureCase> {
+    fn flatten(
+        json: &Json,
+        parent: Option<usize>,
+        nodes: &mut Vec<(Option<usize>, String, Style)>,
+    ) {
+        let index = nodes.len();
+        let id = json.get("id").expect("fixture node id").text().to_string();
+        let style = json.get("style").map_or(Style::default(), fixture_style);
+        nodes.push((parent, id, style));
+        if let Some(children) = json.get("children") {
+            for child in children.items() {
+                flatten(child, Some(index), nodes);
+            }
+        }
+    }
+    let fixtures = Json::parse(FIXTURES);
+    let cases: Vec<FixtureCase> = fixtures
+        .items()
+        .iter()
+        .map(|fixture| {
+            assert!(
+                fixture.get("available").is_none(),
+                "the retained document has no available size yet"
+            );
+            let mut nodes = Vec::new();
+            flatten(fixture.get("tree").expect("fixture tree"), None, &mut nodes);
+            let expected = fixture
+                .get("expected")
+                .expect("fixture expected")
+                .members()
+                .iter()
+                .map(|(id, rect)| {
+                    let values: Vec<f64> = rect.items().iter().map(Json::number).collect();
+                    (id.clone(), [values[0], values[1], values[2], values[3]])
+                })
+                .collect();
+            FixtureCase {
+                name: fixture
+                    .get("name")
+                    .expect("fixture name")
+                    .text()
+                    .to_string(),
+                nodes,
+                expected,
+            }
+        })
+        .collect();
+    assert_eq!(cases.len(), FIXTURES.matches("\"name\"").count());
+    cases
+}

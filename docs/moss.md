@@ -1,8 +1,8 @@
 # MOSS — Modular Object Style Sheet
 
-MOSS uses the **`.moss`** extension and has two deliberately separate modes. Typed MOSS is LillyFrame's historical
+MOSS uses the **`.moss`** extension and has two deliberately separate modes. Typed MOSS is LilyFrame's historical
 named-value style language. Standard CSS web mode preserves ordinary CSS as an external browser stylesheet. The host
-must choose the mode explicitly; LillyFrame never guesses from the source text or mixes the syntaxes. A valid CSS custom
+must choose the mode explicitly; LilyFrame never guesses from the source text or mixes the syntaxes. A valid CSS custom
 function named `style()` or `tokens()` is still CSS when the host selects standard CSS mode.
 
 A page or component pairs Froglet structure and logic in `app.flet` with a selected style source. The L1 implementation
@@ -117,8 +117,8 @@ element, so the host must account for stylesheet isolation and security.
 
 For frameworks, already-generated Tailwind CSS can be passed through unchanged. An entry such as
 `@import "tailwindcss";` is not automatically usable by a browser: it normally needs the project's Tailwind build step
-(e.g. Vite/PostCSS) to resolve the package and generate CSS. LillyFrame does not run that build, add imports, inline
-assets, provide a CLI, or connect this mode to LillyFrame Studio or `.flet` components yet. End-to-end external CSS and
+(e.g. Vite/PostCSS) to resolve the package and generate CSS. LilyFrame does not run that build, add imports, inline
+assets, provide a CLI, or connect this mode to LilyFrame Studio or `.flet` components yet. End-to-end external CSS and
 framework integration in projects and Studio remains future work; this API is only the preservation primitive. Any
 future build plugin or script execution must be explicitly consented to by the project owner; it must not be silently run
 as part of pass-through.
@@ -137,13 +137,13 @@ idempotent.
 
 ## Public API
 
-- `LillyFrame.Style.Moss.Syntax.MossLexer`, `MossToken`, and `MossTokenKind`
-- `LillyFrame.Style.Moss.Syntax.MossParser` and the immutable `MossFile` syntax tree
-- `LillyFrame.Style.Moss.MossCompiler`, `MossCompilation`, and `MossFormatter` for typed MOSS
-- `LillyFrame.Style.Moss.MossCssWebCompiler`, `MossCssWebDocument`, and `MossCssWebProcessing` for explicit CSS
+- `LilyFrame.Style.Moss.Syntax.MossLexer`, `MossToken`, and `MossTokenKind`
+- `LilyFrame.Style.Moss.Syntax.MossParser` and the immutable `MossFile` syntax tree
+- `LilyFrame.Style.Moss.MossCompiler`, `MossCompilation`, and `MossFormatter` for typed MOSS
+- `LilyFrame.Style.Moss.MossCssWebCompiler`, `MossCssWebDocument`, and `MossCssWebProcessing` for explicit CSS
   pass-through
-- `LillyFrame.Style.Moss.Semantics.MossResolver`, `ResolvedStyleSheet`, `ResolvedStyle`, and typed values
-- `LillyFrame.Style.Moss.AtomicCssEmitter` and `CssEmission` for typed MOSS only
+- `LilyFrame.Style.Moss.Semantics.MossResolver`, `ResolvedStyleSheet`, `ResolvedStyle`, and typed values
+- `LilyFrame.Style.Moss.AtomicCssEmitter` and `CssEmission` for typed MOSS only
 
 A10's source-module mechanism remains extension-generic. The later Froglet hook must register `.moss`; L1 does not add
 that Froglet integration or editor syntax highlighting.

@@ -66,7 +66,7 @@ Omit `--offline-nuget` to use the normal NuGet configuration. The standalone scr
 host explicitly with `--target`, regardless of Cargo's configured default, and resolves the platform extension
 and target-triple output path. It stops before running the benchmark if either Rust or .NET build fails, even
 when older artifacts exist. The script runs in its own shell; it does not change or exit the caller's shell.
-It ignores inherited `CARGO_TARGET_DIR`; set `LILLYFRAME_RUST_UI_TARGET_DIR` to an absolute, dedicated build
+It ignores inherited `CARGO_TARGET_DIR`; set `LILYFRAME_RUST_UI_TARGET_DIR` to an absolute, dedicated build
 directory to override its default. As in the test and probe scripts, a shared preflight rejects control
 characters and MSBuild-special or ambiguous characters in repository/target paths in both normal and offline
 modes; see [path policy](rust-ui-spike.md#validation-and-platforms). Spaces and Unicode remain allowed. This

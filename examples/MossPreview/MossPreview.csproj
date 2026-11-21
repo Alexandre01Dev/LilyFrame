@@ -4,8 +4,8 @@
     <UseAppHost>false</UseAppHost>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/LillyFrame.Style/LillyFrame.Style.csproj" />
-    <InternalsVisibleTo Include="LillyFrame.Tests" />
+    <ProjectReference Include="../../src/LilyFrame.Style/LilyFrame.Style.csproj" />
+    <InternalsVisibleTo Include="LilyFrame.Tests" />
     <None Update="showcase.moss" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

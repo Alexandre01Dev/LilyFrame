@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 
-using LillyFrame.UI.Interop;
+using LilyFrame.UI.Interop;
 
 namespace RustPaintScene;
 

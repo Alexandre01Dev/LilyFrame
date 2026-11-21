@@ -1,14 +1,14 @@
 # Static HTML emitter first slice
 
-`LillyFrame.Web` contains a deliberately constrained serializer for a subset of the existing
-`LillyFrame.Model.Nodes.Node` tree. It emits an HTML **fragment**, not a complete page. The subset is intentionally
+`LilyFrame.Web` contains a deliberately constrained serializer for a subset of the existing
+`LilyFrame.Model.Nodes.Node` tree. It emits an HTML **fragment**, not a complete page. The subset is intentionally
 small: when a kind, property, tree shape, or value does not have a directly tested HTML mapping, emission returns
 errors and no HTML.
 
 This is not a shared UI IR, general HTML or CSS import, `.flet` compiler, Froglet integration, application CLI,
-DOM reconciler, event system, or native renderer. `Node` is LillyFrame's existing typed model; it is not claimed to be
-a complete common IR or a raw HTML parser. This project references `LillyFrame.Model` only. It does not depend on
-`LillyFrame.Style` and does not add styling.
+DOM reconciler, event system, or native renderer. `Node` is LilyFrame's existing typed model; it is not claimed to be
+a complete common IR or a raw HTML parser. This project references `LilyFrame.Model` only. It does not depend on
+`LilyFrame.Style` and does not add styling.
 
 ## API and error contract
 
@@ -29,7 +29,7 @@ else
 ```
 
 `StaticHtmlEmitter.Emit(Node)` returns `HtmlEmissionResult`. Success has a complete `Html` fragment and an empty
-`Diagnostics` array. Failure has one or more `LillyFrame.Model.Diagnostics.LfDiagnostic` errors and `Html == null`;
+`Diagnostics` array. Failure has one or more `LilyFrame.Model.Diagnostics.LfDiagnostic` errors and `Html == null`;
 partial markup is never returned. User/model errors are diagnostics, not exceptions. Passing a null `Node` is programmer
 error and throws `ArgumentNullException`. Diagnostics use a placeholder source location because the current node model
 does not retain source spans; each message includes the path to the offending node within the tree.
@@ -37,8 +37,8 @@ does not retain source spans; each message includes the path to the offending no
 Example:
 
 ```csharp
-using LillyFrame.Model.Nodes;
-using LillyFrame.Web;
+using LilyFrame.Model.Nodes;
+using LilyFrame.Web;
 
 Node page = new Node(NodeKind.Box).WithChildren(
     new Node(NodeKind.Heading)
@@ -52,7 +52,7 @@ HtmlEmissionResult result = StaticHtmlEmitter.Emit(page);
 
 ## Supported kinds and props
 
-| LillyFrame kind | HTML | Supported kind-specific props |
+| LilyFrame kind | HTML | Supported kind-specific props |
 |---|---|---|
 | `Box` | `div` | — |
 | `Text` | `span` | `text` |

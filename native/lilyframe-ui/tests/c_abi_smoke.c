@@ -1,0 +1,351 @@
+#include "lilyframe_ui.h"
+
+#include <dlfcn.h>
+#include <stddef.h>
+#include <stdio.h>
+
+_Static_assert(sizeof(lf_ui_node) == 48 && _Alignof(lf_ui_node) == 8, "node size/alignment");
+_Static_assert(offsetof(lf_ui_node, parent_index) == 0, "parent_index offset");
+_Static_assert(offsetof(lf_ui_node, direction) == 4, "direction offset");
+_Static_assert(offsetof(lf_ui_node, width) == 8, "node width offset");
+_Static_assert(offsetof(lf_ui_node, height) == 16, "node height offset");
+_Static_assert(offsetof(lf_ui_node, padding) == 24, "padding offset");
+_Static_assert(offsetof(lf_ui_node, gap) == 32, "gap offset");
+_Static_assert(offsetof(lf_ui_node, rgba) == 40, "node rgba offset");
+_Static_assert(offsetof(lf_ui_node, reserved) == 44, "reserved offset");
+_Static_assert(sizeof(lf_ui_rect) == 40 && _Alignof(lf_ui_rect) == 8, "rect size/alignment");
+_Static_assert(offsetof(lf_ui_rect, x) == 0, "x offset");
+_Static_assert(offsetof(lf_ui_rect, y) == 8, "y offset");
+_Static_assert(offsetof(lf_ui_rect, width) == 16, "rect width offset");
+_Static_assert(offsetof(lf_ui_rect, height) == 24, "rect height offset");
+_Static_assert(offsetof(lf_ui_rect, rgba) == 32, "rect rgba offset");
+_Static_assert(offsetof(lf_ui_rect, node_index) == 36, "node_index offset");
+_Static_assert(sizeof(lf_ui_node_id) == 16 && _Alignof(lf_ui_node_id) == 8, "node id size/alignment");
+_Static_assert(offsetof(lf_ui_node_id, slot) == 8 && offsetof(lf_ui_node_id, generation) == 12, "node id fields");
+_Static_assert(sizeof(lf_ui_node_ref) == 24 && offsetof(lf_ui_node_ref, id) == 8, "node ref layout");
+_Static_assert(sizeof(lf_ui_length) == 16 && offsetof(lf_ui_length, value) == 8, "length layout");
+_Static_assert(sizeof(lf_ui_edge_lengths) == 64 && sizeof(lf_ui_edges) == 32, "edges layout");
+_Static_assert(sizeof(lf_ui_style) == 456 && _Alignof(lf_ui_style) == 8, "style size/alignment");
+_Static_assert(offsetof(lf_ui_style, rgba) == 44 && offsetof(lf_ui_style, grow) == 48, "style scalars");
+_Static_assert(offsetof(lf_ui_style, basis) == 72 && offsetof(lf_ui_style, column_gap) == 200, "style lengths");
+_Static_assert(offsetof(lf_ui_style, padding) == 216 && offsetof(lf_ui_style, inset) == 344, "style edges");
+_Static_assert(offsetof(lf_ui_style, border) == 408, "style border offset");
+_Static_assert(offsetof(lf_ui_style, content_kind) == 440 && offsetof(lf_ui_style, content) == 448, "style content");
+_Static_assert(sizeof(lf_ui_measure_axis) == 16 && offsetof(lf_ui_measure_axis, size) == 8, "measure axis layout");
+_Static_assert(sizeof(lf_ui_measure_request) == 56 && offsetof(lf_ui_measure_request, width) == 24, "measure request layout");
+_Static_assert(offsetof(lf_ui_measure_request, content) == 16 && offsetof(lf_ui_measure_request, height) == 40, "measure request tail");
+_Static_assert(sizeof(lf_ui_size) == 16, "size layout");
+_Static_assert(sizeof(lf_ui_op) == 536 && _Alignof(lf_ui_op) == 8, "op size/alignment");
+_Static_assert(offsetof(lf_ui_op, target) == 8 && offsetof(lf_ui_op, parent) == 32, "op refs");
+_Static_assert(offsetof(lf_ui_op, before) == 56 && offsetof(lf_ui_op, style) == 80, "op before/style");
+_Static_assert(sizeof(lf_ui_scene_command) == 88 && offsetof(lf_ui_scene_command, x) == 56, "command layout");
+_Static_assert(offsetof(lf_ui_scene_command, last) == 24 && offsetof(lf_ui_scene_command, after) == 40, "command ids");
+_Static_assert(sizeof(lf_ui_scene_item) == 56 && offsetof(lf_ui_scene_item, rgba) == 48, "scene item layout");
+_Static_assert(sizeof(lf_ui_batch_result) == 48 && offsetof(lf_ui_batch_result, inserted_count) == 32, "result layout");
+_Static_assert(offsetof(lf_ui_batch_result, placed_count) == 44, "result placed offset");
+_Static_assert(sizeof(lf_ui_scene_info) == 24 && offsetof(lf_ui_scene_info, item_count) == 16, "info layout");
+_Static_assert(sizeof(lf_ui_pointer_input) == 32 && offsetof(lf_ui_pointer_input, x) == 16, "input layout");
+_Static_assert(sizeof(lf_ui_pointer_event) == 72 && offsetof(lf_ui_pointer_event, target) == 16, "event layout");
+_Static_assert(offsetof(lf_ui_pointer_event, local_x) == 48 && offsetof(lf_ui_pointer_event, flags) == 64, "event tail");
+_Static_assert(sizeof(lf_ui_point) == 16 && sizeof(lf_ui_pointer_result) == 16, "point/result layout");
+_Static_assert(offsetof(lf_ui_pointer_result, count) == 8, "pointer result count offset");
+
+static int same_rect(lf_ui_rect a, lf_ui_rect b)
+{
+    return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height
+        && a.rgba == b.rgba && a.node_index == b.node_index;
+}
+
+static int check_batch(void *module)
+{
+    // POSIX dlsym loads the exact library path supplied by the script. Clang/GCC __typeof__ derives
+    // pointer types from the real C header rather than duplicating the function declarations here.
+    __typeof__(&lf_ui_abi_version) abi_version =
+        (__typeof__(&lf_ui_abi_version))dlsym(module, "lf_ui_abi_version");
+    __typeof__(&lf_ui_layout_batch) layout_batch =
+        (__typeof__(&lf_ui_layout_batch))dlsym(module, "lf_ui_layout_batch");
+    if (abi_version == NULL || layout_batch == NULL || abi_version() != LF_UI_ABI_VERSION) {
+        fputs("C11 smoke: missing export or incompatible ABI version\n", stderr);
+        return 1;
+    }
+
+    const lf_ui_node nodes[] = {
+        { .parent_index = LF_UI_ROOT, .direction = LF_UI_ROW, .width = 40, .height = 30,
+          .padding = 2, .gap = 3, .rgba = 0x11223344u },
+        { .parent_index = 0, .direction = LF_UI_COLUMN, .width = 8, .height = 10,
+          .rgba = 0x55667788u },
+        { .parent_index = 0, .direction = LF_UI_ROW, .width = 4, .height = 6,
+          .rgba = 0x99aabbccu },
+    };
+    const lf_ui_rect sentinel = { -1, -2, -3, -4, 0xdeadbeefu, UINT32_MAX };
+    lf_ui_rect rects[] = { sentinel, sentinel, sentinel, sentinel };
+    uint32_t count = 0;
+    if (layout_batch(nodes, 3, rects, 2, &count) != LF_UI_BUFFER_TOO_SMALL || count != 3
+        || !same_rect(rects[0], sentinel) || !same_rect(rects[1], sentinel)
+        || !same_rect(rects[2], sentinel) || !same_rect(rects[3], sentinel)) {
+        fputs("C11 smoke: insufficient capacity did not preserve the output or report the required count\n", stderr);
+        return 1;
+    }
+    if (layout_batch(nodes, 3, rects, 4, &count) != LF_UI_OK || count != 3
+        || !same_rect(rects[0], (lf_ui_rect){ 0, 0, 40, 30, 0x11223344u, 0 })
+        || !same_rect(rects[1], (lf_ui_rect){ 2, 2, 8, 10, 0x55667788u, 1 })
+        || !same_rect(rects[2], (lf_ui_rect){ 13, 2, 4, 6, 0x99aabbccu, 2 })
+        || !same_rect(rects[3], sentinel)) {
+        fputs("C11 smoke: unexpected rectangle, count or unused tail\n", stderr);
+        return 1;
+    }
+    return 0;
+}
+
+static int check_context(void *module)
+{
+    __typeof__(&lf_ui_context_create) create =
+        (__typeof__(&lf_ui_context_create))dlsym(module, "lf_ui_context_create");
+    __typeof__(&lf_ui_context_layout_batch) layout =
+        (__typeof__(&lf_ui_context_layout_batch))dlsym(module, "lf_ui_context_layout_batch");
+    __typeof__(&lf_ui_context_destroy) destroy =
+        (__typeof__(&lf_ui_context_destroy))dlsym(module, "lf_ui_context_destroy");
+    if (create == NULL || layout == NULL || destroy == NULL) {
+        fputs("C11 smoke: missing context export\n", stderr);
+        return 1;
+    }
+
+    lf_ui_context *context = NULL;
+    if (create(LF_UI_MAX_NODES + 1u, &context) != LF_UI_INVALID_COUNT || context != NULL
+        || create(1, &context) != LF_UI_OK || context == NULL) {
+        fputs("C11 smoke: context creation failed\n", stderr);
+        return 1;
+    }
+
+    lf_ui_node nodes[] = {
+        { .parent_index = LF_UI_ROOT, .direction = LF_UI_ROW, .width = 40, .height = 30,
+          .padding = 2, .gap = 3, .rgba = 0x11223344u },
+        { .parent_index = 0, .direction = LF_UI_COLUMN, .width = 8, .height = 10,
+          .rgba = 0x55667788u },
+        { .parent_index = 0, .direction = LF_UI_ROW, .width = 4, .height = 6,
+          .rgba = 0x99aabbccu },
+    };
+    const lf_ui_rect sentinel = { -1, -2, -3, -4, 0xdeadbeefu, UINT32_MAX };
+    lf_ui_rect rects[] = { sentinel, sentinel, sentinel, sentinel };
+    uint32_t count = 0;
+    int result = 1;
+    if (layout(context, nodes, 3, rects, 2, &count) != LF_UI_BUFFER_TOO_SMALL || count != 3
+        || !same_rect(rects[0], sentinel) || !same_rect(rects[1], sentinel)
+        || !same_rect(rects[2], sentinel) || !same_rect(rects[3], sentinel)) {
+        fputs("C11 smoke: context capacity error modified output or count\n", stderr);
+        goto done;
+    }
+    nodes[2].parent_index = 2;
+    if (layout(context, nodes, 3, rects, 4, &count) != LF_UI_INVALID_TREE || count != 0
+        || !same_rect(rects[0], sentinel) || !same_rect(rects[1], sentinel)
+        || !same_rect(rects[2], sentinel) || !same_rect(rects[3], sentinel)) {
+        fputs("C11 smoke: context validation error modified output or count\n", stderr);
+        goto done;
+    }
+    nodes[2].parent_index = 0;
+    if (layout(context, nodes, 3, rects, 4, &count) != LF_UI_OK || count != 3
+        || !same_rect(rects[0], (lf_ui_rect){ 0, 0, 40, 30, 0x11223344u, 0 })
+        || !same_rect(rects[1], (lf_ui_rect){ 2, 2, 8, 10, 0x55667788u, 1 })
+        || !same_rect(rects[2], (lf_ui_rect){ 13, 2, 4, 6, 0x99aabbccu, 2 })
+        || !same_rect(rects[3], sentinel)) {
+        fputs("C11 smoke: context failed after errors or modified the unused tail\n", stderr);
+        goto done;
+    }
+    result = 0;
+done:
+    destroy(context);
+    return result;
+}
+
+static lf_ui_length points(double value)
+{
+    lf_ui_length length = { .unit = LF_UI_LENGTH_POINTS, .value = value };
+    return length;
+}
+
+/* A box of exactly width by height (border box, no shrink, no stretch) with zero margins. */
+static lf_ui_op insert_op(lf_ui_node_ref parent, double width, double height, uint32_t rgba)
+{
+    lf_ui_op op = { .kind = LF_UI_OP_INSERT, .fields = LF_UI_FIELD_ALL, .parent = parent };
+    op.style.align_items = LF_UI_ALIGN_FLEX_START;
+    op.style.box_sizing = LF_UI_BOX_SIZING_BORDER_BOX;
+    op.style.rgba = rgba;
+    op.style.width = points(width);
+    op.style.height = points(height);
+    op.style.row_gap = points(0);
+    op.style.column_gap = points(0);
+    op.style.padding.left = op.style.padding.top = op.style.padding.right = op.style.padding.bottom = points(0);
+    op.style.margin.left = op.style.margin.top = op.style.margin.right = op.style.margin.bottom = points(0);
+    return op;
+}
+
+static int same_id(lf_ui_node_id a, lf_ui_node_id b)
+{
+    return a.document == b.document && a.slot == b.slot && a.generation == b.generation;
+}
+
+/* A one-line text 6 points wide (whatever its key) and 12 tall; counts its calls in *context. */
+static uint32_t smoke_measure(void *context, const lf_ui_measure_request *requests, uint32_t count,
+                              lf_ui_size *sizes)
+{
+    for (uint32_t index = 0; index < count; index++) {
+        const lf_ui_measure_axis width = requests[index].width;
+        sizes[index].width = width.mode == LF_UI_MEASURE_EXACTLY ? width.size : 6.0;
+        sizes[index].height = 12.0;
+        *(uint32_t *)context += 1u;
+    }
+    return count;
+}
+
+static int check_document(void *module)
+{
+    __typeof__(&lf_ui_document_abi_version) version =
+        (__typeof__(&lf_ui_document_abi_version))dlsym(module, "lf_ui_document_abi_version");
+    __typeof__(&lf_ui_document_create) create =
+        (__typeof__(&lf_ui_document_create))dlsym(module, "lf_ui_document_create");
+    __typeof__(&lf_ui_document_apply) apply =
+        (__typeof__(&lf_ui_document_apply))dlsym(module, "lf_ui_document_apply");
+    __typeof__(&lf_ui_document_read_scene) read_scene =
+        (__typeof__(&lf_ui_document_read_scene))dlsym(module, "lf_ui_document_read_scene");
+    __typeof__(&lf_ui_document_destroy) destroy =
+        (__typeof__(&lf_ui_document_destroy))dlsym(module, "lf_ui_document_destroy");
+    if (version == NULL || create == NULL || apply == NULL || read_scene == NULL || destroy == NULL
+        || version() != LF_UI_DOCUMENT_ABI_VERSION) {
+        fputs("C11 smoke: missing document export or incompatible document ABI version\n", stderr);
+        return 1;
+    }
+    lf_ui_document *document = NULL;
+    if (create(LF_UI_DOCUMENT_ABI_VERSION + 1u, 0, &document) != LF_UI_ABI_MISMATCH || document != NULL
+        || create(1u, 0, &document) != LF_UI_ABI_MISMATCH || document != NULL
+        || create(2u, 0, &document) != LF_UI_ABI_MISMATCH || document != NULL
+        || create(LF_UI_DOCUMENT_ABI_VERSION, 4, &document) != LF_UI_OK || document == NULL) {
+        fputs("C11 smoke: document creation did not check the ABI version\n", stderr);
+        return 1;
+    }
+
+    const lf_ui_node_ref none = { 0 };
+    const lf_ui_node_ref first_insert = { .kind = LF_UI_REF_INSERTED, .operation = 0 };
+    lf_ui_op ops[] = {
+        insert_op(none, 40, 30, 0x11223344u),
+        insert_op(first_insert, 8, 10, 0x55667788u),
+        insert_op(first_insert, 4, 6, 0x99aabbccu),
+    };
+    lf_ui_node_id ids[3];
+    lf_ui_scene_command commands[6];
+    lf_ui_scene_item items[3];
+    lf_ui_batch_result result;
+    lf_ui_scene_info info;
+    int status = 1;
+    if (apply(document, 0, ops, 3, ids, 3, commands, 5, NULL, NULL, &result) != LF_UI_BUFFER_TOO_SMALL
+        || result.inserted_count != 3 || result.command_count != 6 || result.document_revision != 0) {
+        fputs("C11 smoke: a too-small command buffer committed or misreported sizes\n", stderr);
+        goto done;
+    }
+    if (apply(document, 0, ops, 3, ids, 3, commands, 6, NULL, NULL, &result) != LF_UI_OK
+        || result.document_revision != 1 || result.command_count != 6
+        || commands[0].kind != LF_UI_SCENE_INSERT || commands[3].kind != LF_UI_SCENE_UPDATE
+        || !same_id(commands[2].after, ids[1]) || commands[5].x != 8 || commands[5].y != 0) {
+        fputs("C11 smoke: unexpected batch result or commands\n", stderr);
+        goto done;
+    }
+    if (read_scene(document, items, 3, &info) != LF_UI_OK || info.item_count != 3
+        || !same_id(items[2].id, ids[2]) || items[2].x != 8 || items[1].rgba != 0x55667788u) {
+        fputs("C11 smoke: unexpected committed scene\n", stderr);
+        goto done;
+    }
+    lf_ui_op patch = { .kind = LF_UI_OP_PATCH, .fields = LF_UI_FIELD_RGBA, .style = { .rgba = 0xffffffffu },
+                       .target = { .kind = LF_UI_REF_EXISTING, .id = ids[2] } };
+    if (apply(document, 0, &patch, 1, NULL, 0, commands, 6, NULL, NULL, &result) != LF_UI_STALE_REVISION
+        || apply(document, 1, &patch, 1, NULL, 0, commands, 6, NULL, NULL, &result) != LF_UI_OK
+        || result.command_count != 1 || commands[0].kind != LF_UI_SCENE_UPDATE
+        || !same_id(commands[0].node, ids[2]) || commands[0].rgba != 0xffffffffu) {
+        fputs("C11 smoke: patch did not produce exactly one update\n", stderr);
+        goto done;
+    }
+    patch.kind = 99u;
+    if (apply(document, 2, &patch, 1, NULL, 0, commands, 6, NULL, NULL, &result) != LF_UI_MALFORMED_OPERATION
+        || result.error_operation != 0 || result.document_revision != 2) {
+        fputs("C11 smoke: malformed operation was not rejected\n", stderr);
+        goto done;
+    }
+    __typeof__(&lf_ui_document_pointer_events) pointer_events =
+        (__typeof__(&lf_ui_document_pointer_events))dlsym(module, "lf_ui_document_pointer_events");
+    __typeof__(&lf_ui_document_hit_test) hit_test =
+        (__typeof__(&lf_ui_document_hit_test))dlsym(module, "lf_ui_document_hit_test");
+    if (pointer_events == NULL || hit_test == NULL) {
+        fputs("C11 smoke: missing pointer export\n", stderr);
+        goto done;
+    }
+    /* Root 40x30 holds ids[1] at (0,0) 8x10 and ids[2] at (8,0) 4x6. */
+    const lf_ui_pointer_input inputs[] = {
+        { .kind = LF_UI_POINTER_MOVE, .pointer = 7, .x = 9, .y = 1 },
+        { .kind = LF_UI_POINTER_DOWN, .pointer = 7, .button = 0, .x = 9, .y = 1 },
+    };
+    lf_ui_pointer_event events[4];
+    lf_ui_pointer_result pointer_result;
+    if (pointer_events(document, inputs, 2, events, 4, &pointer_result) != LF_UI_OK
+        || pointer_result.count != 4 || events[0].kind != LF_UI_EVENT_ENTER
+        || !same_id(events[1].target, ids[2]) || events[2].kind != LF_UI_EVENT_MOVE
+        || events[3].kind != LF_UI_EVENT_DOWN || events[3].buttons != 1u || events[3].local_x != 1) {
+        fputs("C11 smoke: unexpected pointer events\n", stderr);
+        goto done;
+    }
+    const lf_ui_point points[] = { { 1, 1 }, { 50, 1 } };
+    lf_ui_node_id hits[2];
+    if (hit_test(document, points, 2, hits, 2, &pointer_result) != LF_UI_OK || pointer_result.count != 2
+        || !same_id(hits[0], ids[1]) || hits[1].document != 0) {
+        fputs("C11 smoke: unexpected hit test\n", stderr);
+        goto done;
+    }
+    /* A measured leaf: refused without a callback, then sized by one (after the two boxes, 6x12). */
+    lf_ui_op text = insert_op(none, 0, 0, 0x01020304u);
+    text.parent.kind = LF_UI_REF_EXISTING;
+    text.parent.id = ids[0];
+    text.style.width.unit = text.style.height.unit = LF_UI_LENGTH_AUTO;
+    text.style.width.value = text.style.height.value = 0;
+    text.style.content_kind = LF_UI_CONTENT_MEASURED;
+    text.style.content = 42u;
+    uint32_t calls = 0;
+    lf_ui_node_id text_id;
+    if (apply(document, 2, &text, 1, &text_id, 1, commands, 6, NULL, NULL, &result)
+            != LF_UI_MEASUREMENT_FAILED
+        || apply(document, 2, &text, 1, &text_id, 1, commands, 6, smoke_measure, &calls, &result)
+            != LF_UI_OK
+        || calls == 0 || result.command_count != 2 || commands[1].kind != LF_UI_SCENE_UPDATE
+        || commands[1].x != 12 || commands[1].width != 6 || commands[1].height != 12) {
+        fputs("C11 smoke: the measured leaf was not sized by the callback\n", stderr);
+        goto done;
+    }
+    status = 0;
+done:
+    destroy(document);
+    return status;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 2 || argv[1][0] != '/') {
+        fputs("C11 smoke: supply the absolute path of the compiled host library\n", stderr);
+        return 2;
+    }
+    void *module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    if (module == NULL) {
+        fprintf(stderr, "C11 smoke: could not load %s: %s\n", argv[1], dlerror());
+        return 1;
+    }
+    int result = check_batch(module);
+    if (result == 0) {
+        result = check_context(module);
+    }
+    if (result == 0) {
+        result = check_document(module);
+    }
+    if (dlclose(module) != 0) {
+        fputs("C11 smoke: dlclose failed\n", stderr);
+        return 1;
+    }
+    if (result == 0) {
+        printf("C11 ABI smoke passed against %s\n", argv[1]);
+    }
+    return result;
+}

@@ -9,7 +9,7 @@
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <Authors>Alexandre</Authors>
-    <Product>LillyFrame</Product>
+    <Product>LilyFrame</Product>
     <Version>0.1.0-dev</Version>
   </PropertyGroup>
 </Project>

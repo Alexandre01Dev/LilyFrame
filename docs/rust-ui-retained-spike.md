@@ -4,11 +4,11 @@
 > [rust-ui-retained-abi.md](rust-ui-retained-abi.md). The text below describes the original pure-Rust step.
 
 This is a bounded next step after the stateless fixed-box layout and reusable `Workspace` scratch. It adds a
-pure-Rust retained tree and transactional mutation API in `native/lillyframe-ui/src/retained.rs`. It does **not**
-add a C ABI export, C# wrapper, renderer, or a complete LillyFrame UI runtime. The Rust API is safe Rust only and
+pure-Rust retained tree and transactional mutation API in `native/lilyframe-ui/src/retained.rs`. It does **not**
+add a C ABI export, C# wrapper, renderer, or a complete LilyFrame UI runtime. The Rust API is safe Rust only and
 uses the existing fixed-box layout algorithm for final geometry validation and rectangle computation.
 
-FrogUI remains FrogEngine's game UI; it is not the LillyFrame web-design core. This work adds no FrogUI UI logic.
+FrogUI remains FrogEngine's game UI; it is not the LilyFrame web-design core. This work adds no FrogUI UI logic.
 It does not implement CSS, DOM, browser behavior, HTML, focus, events, input, fonts, text, images, WebView, or
 rendering. Standard browser HTML/CSS remains a separate path. There is no performance claim or benchmark here.
 
@@ -90,9 +90,9 @@ rather than per-element calls.
 On the tested macOS arm64 host (`aarch64-apple-darwin`):
 
 ```sh
-cargo test --manifest-path native/lillyframe-ui/Cargo.toml --offline --locked --target aarch64-apple-darwin
-cargo fmt --manifest-path native/lillyframe-ui/Cargo.toml -- --check
-cargo clippy --manifest-path native/lillyframe-ui/Cargo.toml --offline --locked --target aarch64-apple-darwin --all-targets -- -D warnings
+cargo test --manifest-path native/lilyframe-ui/Cargo.toml --offline --locked --target aarch64-apple-darwin
+cargo fmt --manifest-path native/lilyframe-ui/Cargo.toml -- --check
+cargo clippy --manifest-path native/lilyframe-ui/Cargo.toml --offline --locked --target aarch64-apple-darwin --all-targets -- -D warnings
 ./scripts/test-rust-ui.sh --offline-nuget
 ```
 

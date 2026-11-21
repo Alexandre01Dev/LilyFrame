@@ -36,7 +36,7 @@ done
 [ "$CARGO_TARGET_DIR" = "$FAKE_TARGET" ] && [ "$host_target" = true ] || exit 11
 [ "${FAKE_NO_ARTIFACT:-0}" = 0 ] || exit 0
 mkdir -p "$CARGO_TARGET_DIR/unit-test-host/debug"
-printf 'fresh fake library\n' > "$CARGO_TARGET_DIR/unit-test-host/debug/liblillyframe_ui.$FAKE_EXT"
+printf 'fresh fake library\n' > "$CARGO_TARGET_DIR/unit-test-host/debug/liblilyframe_ui.$FAKE_EXT"
 EOF
 cat > "$sandbox/bin/dotnet" <<'EOF'
 set -eu
@@ -54,7 +54,7 @@ esac
 export FAKE_EXT
 
 make_checkout() {
-    mkdir -p "$1/scripts" "$1/native/lillyframe-ui"
+    mkdir -p "$1/scripts" "$1/native/lilyframe-ui"
     cp "$root/scripts/run-rust-paint-scene.sh" "$1/scripts/"
     cp "$root/scripts/rust-ui-host.sh" "$1/scripts/"
 }
@@ -108,11 +108,11 @@ mkdir "$guard"
 
 # -------------------------------------------------- destination already exists
 mkdir -p "$ext_target/unit-test-host/debug"
-existing_library="$ext_target/unit-test-host/debug/liblillyframe_ui.$FAKE_EXT"
+existing_library="$ext_target/unit-test-host/debug/liblilyframe_ui.$FAKE_EXT"
 printf 'prebuilt library sentinel\n' > "$existing_library"
 cp "$existing_library" "$guard/library-sentinel"
 begin_case existing-library
-LILLYFRAME_RUST_UI_TARGET_DIR="$ext_target" \
+LILYFRAME_RUST_UI_TARGET_DIR="$ext_target" \
     "$checkout/scripts/run-rust-paint-scene.sh" --offline-nuget "$existing_library" \
     >"$FAKE_LOG.stdout" 2>"$FAKE_LOG.stderr" || status=$?
 expect_refusal 2 'already exists and is never overwritten'
@@ -131,28 +131,28 @@ expect_identical "$user_file/scene.json" "$guard/user-sentinel"
 # --------------------------------------- destination inside a build/source tree
 mkdir -p "$ext_target/scene-inside"
 begin_case inside-external-target
-LILLYFRAME_RUST_UI_TARGET_DIR="$ext_target" \
+LILYFRAME_RUST_UI_TARGET_DIR="$ext_target" \
     "$checkout/scripts/run-rust-paint-scene.sh" --offline-nuget "$ext_target/scene-inside/scene.json" \
     >"$FAKE_LOG.stdout" 2>"$FAKE_LOG.stderr" || status=$?
 expect_refusal 2 'overlaps the checkout or the Rust build output directory'
 [ ! -e "$ext_target/scene-inside/scene.json" ] || fail "$case_name: an output file was created"
 
-mkdir -p "$checkout/native/lillyframe-ui/target/unit-test-host/debug"
+mkdir -p "$checkout/native/lilyframe-ui/target/unit-test-host/debug"
 begin_case inside-default-target
 "$checkout/scripts/run-rust-paint-scene.sh" --offline-nuget \
-    "$checkout/native/lillyframe-ui/target/unit-test-host/debug/liblillyframe_ui.$FAKE_EXT" \
+    "$checkout/native/lilyframe-ui/target/unit-test-host/debug/liblilyframe_ui.$FAKE_EXT" \
     >"$FAKE_LOG.stdout" 2>"$FAKE_LOG.stderr" || status=$?
 expect_refusal 2 'overlaps the checkout or the Rust build output directory'
 
 mkdir "$checkout/scene-out"
 begin_case inside-checkout
-LILLYFRAME_RUST_UI_TARGET_DIR="$ext_target" \
+LILYFRAME_RUST_UI_TARGET_DIR="$ext_target" \
     "$checkout/scripts/run-rust-paint-scene.sh" --offline-nuget "$checkout/scene-out/scene.json" \
     >"$FAKE_LOG.stdout" 2>"$FAKE_LOG.stderr" || status=$?
 expect_refusal 2 'overlaps the checkout or the Rust build output directory'
 
 begin_case contains-checkout
-LILLYFRAME_RUST_UI_TARGET_DIR="$ext_target" \
+LILYFRAME_RUST_UI_TARGET_DIR="$ext_target" \
     "$checkout/scripts/run-rust-paint-scene.sh" --offline-nuget /scene.json \
     >"$FAKE_LOG.stdout" 2>"$FAKE_LOG.stderr" || status=$?
 expect_refusal 2 'overlaps the checkout or the Rust build output directory'
@@ -160,14 +160,14 @@ expect_refusal 2 'overlaps the checkout or the Rust build output directory'
 # -------------------------------------------------------- symlinked parentage
 ln -s "$checkout/scene-out" "$sandbox/symlinked-parent"
 begin_case symlinked-parent
-LILLYFRAME_RUST_UI_TARGET_DIR="$ext_target" \
+LILYFRAME_RUST_UI_TARGET_DIR="$ext_target" \
     "$checkout/scripts/run-rust-paint-scene.sh" --offline-nuget "$sandbox/symlinked-parent/scene.json" \
     >"$FAKE_LOG.stdout" 2>"$FAKE_LOG.stderr" || status=$?
 expect_refusal 2 'must not be a symlink'
 
 ln -s "$checkout" "$sandbox/symlinked-checkout"
 begin_case symlinked-ancestor
-LILLYFRAME_RUST_UI_TARGET_DIR="$ext_target" \
+LILYFRAME_RUST_UI_TARGET_DIR="$ext_target" \
     "$checkout/scripts/run-rust-paint-scene.sh" --offline-nuget "$sandbox/symlinked-checkout/scene-out/scene.json" \
     >"$FAKE_LOG.stdout" 2>"$FAKE_LOG.stderr" || status=$?
 expect_refusal 2 'overlaps the checkout or the Rust build output directory'
@@ -178,27 +178,27 @@ busy_dir=$(fresh_dir scene-busy)
 printf 'neighbour sentinel\n' > "$busy_dir/other.txt"
 cp "$busy_dir/other.txt" "$guard/neighbour-sentinel"
 begin_case non-empty-parent
-LILLYFRAME_RUST_UI_TARGET_DIR="$ext_target" \
+LILYFRAME_RUST_UI_TARGET_DIR="$ext_target" \
     "$checkout/scripts/run-rust-paint-scene.sh" --offline-nuget "$busy_dir/scene.json" \
     >"$FAKE_LOG.stdout" 2>"$FAKE_LOG.stderr" || status=$?
 expect_refusal 2 'must be empty and dedicated to this scene'
 expect_identical "$busy_dir/other.txt" "$guard/neighbour-sentinel"
 
 begin_case missing-parent
-LILLYFRAME_RUST_UI_TARGET_DIR="$ext_target" \
+LILYFRAME_RUST_UI_TARGET_DIR="$ext_target" \
     "$checkout/scripts/run-rust-paint-scene.sh" --offline-nuget "$sandbox/absent-dir/scene.json" \
     >"$FAKE_LOG.stdout" 2>"$FAKE_LOG.stderr" || status=$?
 expect_refusal 2 'must already exist'
 
 dotted_dir=$(fresh_dir scene-dotted)
 begin_case dot-dot-component
-LILLYFRAME_RUST_UI_TARGET_DIR="$ext_target" \
+LILYFRAME_RUST_UI_TARGET_DIR="$ext_target" \
     "$checkout/scripts/run-rust-paint-scene.sh" --offline-nuget "$dotted_dir/../scene-dotted/scene.json" \
     >"$FAKE_LOG.stdout" 2>"$FAKE_LOG.stderr" || status=$?
 expect_refusal 2 "without empty, '.' or '..' components"
 
 begin_case trailing-slash
-LILLYFRAME_RUST_UI_TARGET_DIR="$ext_target" \
+LILYFRAME_RUST_UI_TARGET_DIR="$ext_target" \
     "$checkout/scripts/run-rust-paint-scene.sh" --offline-nuget "$dotted_dir/" \
     >"$FAKE_LOG.stdout" 2>"$FAKE_LOG.stderr" || status=$?
 expect_refusal 2 'must be a file, not a directory path'
@@ -219,10 +219,10 @@ begin_case extra-argument
 expect_refusal 2 'Usage: scripts/run-rust-paint-scene.sh'
 
 begin_case relative-target-dir
-LILLYFRAME_RUST_UI_TARGET_DIR=relative/target \
+LILYFRAME_RUST_UI_TARGET_DIR=relative/target \
     "$checkout/scripts/run-rust-paint-scene.sh" --offline-nuget "$dotted_dir/scene.json" \
     >"$FAKE_LOG.stdout" 2>"$FAKE_LOG.stderr" || status=$?
-expect_refusal 2 'LILLYFRAME_RUST_UI_TARGET_DIR must be absolute.'
+expect_refusal 2 'LILYFRAME_RUST_UI_TARGET_DIR must be absolute.'
 
 # ------------------------------------- accepted destination outside those trees
 success_dir=$(fresh_dir scene-success)
@@ -231,13 +231,13 @@ FAKE_TARGET="$ext_target"
 export FAKE_TARGET
 rm -f "$existing_library"
 CARGO_TARGET_DIR="$sandbox/inherited-target" CARGO_BUILD_TARGET=not-a-host \
-    LILLYFRAME_RUST_UI_TARGET_DIR="$ext_target" LILLYFRAME_RUST_UI_LIBRARY="$sandbox/stale-lib" \
+    LILYFRAME_RUST_UI_TARGET_DIR="$ext_target" LILYFRAME_RUST_UI_LIBRARY="$sandbox/stale-lib" \
     "$checkout/scripts/run-rust-paint-scene.sh" --offline-nuget "$success_dir/scene.json" \
     >"$FAKE_LOG.stdout" 2>"$FAKE_LOG.stderr" || fail 'safe spaced/Unicode checkout failed'
-expected="$ext_target/unit-test-host/debug/liblillyframe_ui.$FAKE_EXT"
+expected="$ext_target/unit-test-host/debug/liblilyframe_ui.$FAKE_EXT"
 [ -f "$expected" ] || fail 'custom host library not built'
 grep -Fxq 'cargo-arg=unit-test-host' "$FAKE_LOG" || fail 'cargo did not receive the rustc host triple'
-grep -Fxq "dotnet-arg=-p:RestoreSources=$checkout/native/lillyframe-ui" "$FAKE_LOG" || fail 'restore path changed'
+grep -Fxq "dotnet-arg=-p:RestoreSources=$checkout/native/lilyframe-ui" "$FAKE_LOG" || fail 'restore path changed'
 grep -Fxq "dotnet-arg=$expected" "$FAKE_LOG" || fail 'dotnet did not receive the exact host library'
 grep -Fxq "dotnet-arg=$success_dir/scene.json" "$FAKE_LOG" || fail 'output argument changed'
 
@@ -247,15 +247,15 @@ fresh_scene=$(fresh_dir scene-fresh-target)
 begin_case fresh-external-target
 FAKE_TARGET="$fresh_target"
 export FAKE_TARGET
-LILLYFRAME_RUST_UI_TARGET_DIR="$fresh_target" \
+LILYFRAME_RUST_UI_TARGET_DIR="$fresh_target" \
     "$checkout/scripts/run-rust-paint-scene.sh" --offline-nuget "$fresh_scene/scene.json" \
     >"$FAKE_LOG.stdout" 2>"$FAKE_LOG.stderr" || fail 'missing external target directory rejected'
-grep -Fxq "dotnet-arg=$fresh_target/unit-test-host/debug/liblillyframe_ui.$FAKE_EXT" "$FAKE_LOG" ||
+grep -Fxq "dotnet-arg=$fresh_target/unit-test-host/debug/liblilyframe_ui.$FAKE_EXT" "$FAKE_LOG" ||
     fail 'library path under the fresh external target changed'
 
 begin_case fresh-external-target-overlap
-LILLYFRAME_RUST_UI_TARGET_DIR="$fresh_target" \
-    "$checkout/scripts/run-rust-paint-scene.sh" --offline-nuget "$fresh_target/unit-test-host/debug/liblillyframe_ui.$FAKE_EXT" \
+LILYFRAME_RUST_UI_TARGET_DIR="$fresh_target" \
+    "$checkout/scripts/run-rust-paint-scene.sh" --offline-nuget "$fresh_target/unit-test-host/debug/liblilyframe_ui.$FAKE_EXT" \
     >"$FAKE_LOG.stdout" 2>"$FAKE_LOG.stderr" || status=$?
 expect_refusal 2 'already exists and is never overwritten'
 
@@ -266,7 +266,7 @@ printf 'stale sentinel\n' > "$expected"
 cp "$expected" "$guard/stale-sentinel"
 failure_dir=$(fresh_dir scene-failure)
 begin_case cargo-failure
-FAKE_CARGO_FAIL=1 LILLYFRAME_RUST_UI_TARGET_DIR="$ext_target" \
+FAKE_CARGO_FAIL=1 LILYFRAME_RUST_UI_TARGET_DIR="$ext_target" \
     "$checkout/scripts/run-rust-paint-scene.sh" --offline-nuget "$failure_dir/scene.json" \
     >"$FAKE_LOG.stdout" 2>"$FAKE_LOG.stderr" || status=$?
 [ "$status" -eq 19 ] || fail "failed build returned $status instead of 19"
@@ -276,18 +276,18 @@ expect_identical "$expected" "$guard/stale-sentinel"
 
 missing_target="$sandbox/missing-host-artifact"
 mkdir -p "$missing_target/debug"
-printf 'stale other artifact\n' > "$missing_target/debug/liblillyframe_ui.$FAKE_EXT"
-cp "$missing_target/debug/liblillyframe_ui.$FAKE_EXT" "$guard/other-sentinel"
+printf 'stale other artifact\n' > "$missing_target/debug/liblilyframe_ui.$FAKE_EXT"
+cp "$missing_target/debug/liblilyframe_ui.$FAKE_EXT" "$guard/other-sentinel"
 missing_dir=$(fresh_dir scene-missing)
 begin_case missing-artifact
 FAKE_TARGET="$missing_target"
 export FAKE_TARGET
-FAKE_NO_ARTIFACT=1 LILLYFRAME_RUST_UI_TARGET_DIR="$missing_target" \
+FAKE_NO_ARTIFACT=1 LILYFRAME_RUST_UI_TARGET_DIR="$missing_target" \
     "$checkout/scripts/run-rust-paint-scene.sh" --offline-nuget "$missing_dir/scene.json" \
     >"$FAKE_LOG.stdout" 2>"$FAKE_LOG.stderr" || status=$?
 [ "$status" -eq 1 ] || fail "missing host artifact returned $status instead of 1"
 ! grep -Fxq 'dotnet' "$FAKE_LOG" || fail 'dotnet ran without the host artifact'
-expect_identical "$missing_target/debug/liblillyframe_ui.$FAKE_EXT" "$guard/other-sentinel"
+expect_identical "$missing_target/debug/liblilyframe_ui.$FAKE_EXT" "$guard/other-sentinel"
 [ ! -e "$missing_dir/scene.json" ] || fail 'an output file was created without the host artifact'
 
 # ------------------------------------------------- nothing of the user's is gone

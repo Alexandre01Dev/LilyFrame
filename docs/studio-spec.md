@@ -1,17 +1,17 @@
 > **Historical specification, not an implementation status report.** This document originated as FrogWeb Studio;
-> its architecture and examples include superseded proposals. For the current direction see `LILLYFRAME_PROMPT.md`
-> and `LILLYFRAME_WEB_MIGRATION.md` in the FrogEngine integration worktree.
+> its architecture and examples include superseded proposals. For the current direction see `LILYFRAME_PROMPT.md`
+> and `LILYFRAME_WEB_MIGRATION.md` in the FrogEngine integration worktree.
 > In particular:
 > - **No SkiaSharp renderer is planned for FrogLight.** Native integration is intended to reuse FrogEngine's existing
 >   renderer, but its host and bridge are not yet implemented.
-> - Froglet and LillyFrame live in separate repositories. An eventual native integration needs an explicit public
->   interface; LillyFrame does not directly reference Core or FrogUI projects.
-> - LillyFrame Studio is not implemented. The existing FrogStudio editor and operation log are separate projects;
+> - Froglet and LilyFrame live in separate repositories. An eventual native integration needs an explicit public
+>   interface; LilyFrame does not directly reference Core or FrogUI projects.
+> - LilyFrame Studio is not implemented. The existing FrogStudio editor and operation log are separate projects;
 >   cross-target UI editing, MOSS/CSS integration, AI and plugin panels remain future work.
 
-# LillyFrame Studio Specification
+# LilyFrame Studio Specification
 
-LillyFrame Studio is the visual builder for LillyFrame documents: a set of panels in the existing FrogStudio shell that
+LilyFrame Studio is the visual builder for LilyFrame documents: a set of panels in the existing FrogStudio shell that
 edit a web page directly, on desktop and in the browser, with an AI agent participating as an author rather than
 as a code generator.
 
@@ -26,11 +26,11 @@ A visual website builder is hard for one reason: its output is HTML and CSS, whi
 The builder cannot know what a given stylesheet will do, so it either restricts the user to templates it has
 tested, or it lets them produce pages it cannot reason about. Every such product ends up on one side of that line.
 
-LillyFrame removes the cause. Its document model is a **closed, typed, finite** tree: a fixed set of node kinds
+LilyFrame removes the cause. Its document model is a **closed, typed, finite** tree: a fixed set of node kinds
 (`docs/spec.md` section 3.1), a fixed set of properties with resolved values, no cascade, no selectors, no
 specificity (section 4). Three things follow, and none of them is available to a builder that emits CSS:
 
-1. **The canvas is the renderer.** The editing canvas is the native LillyFrame backend rendering the same model the
+1. **The canvas is the renderer.** The editing canvas is the native LilyFrame backend rendering the same model the
    production page renders, and layout parity between the two is already a build gate (section 13.2). What you see
    is not an approximation of the result; it is the result, computed by the implementation whose agreement with the
    browser is tested per property.
@@ -40,7 +40,7 @@ specificity (section 4). Three things follow, and none of them is available to a
    review, and AI edits are therefore one mechanism, not four.
 3. **Generated output is mechanically validatable.** A tree either satisfies the closed schema or it does not, and
    the property registry of the conformance suite says which properties exist at all. An AI cannot produce a
-   LillyFrame document that "looks fine but renders wrong", because a document that would render wrong does not type
+   LilyFrame document that "looks fine but renders wrong", because a document that would render wrong does not type
    check. This is the difference between a model writing CSS and a model editing a typed tree.
 
 The ambition in one line: **a builder whose visual output is reviewable source, whose canvas is the renderer, and
@@ -65,8 +65,8 @@ The builder is mostly assembly, not invention. From this repository:
 | Screenshot capture | `RenderGolden`, `shot.sh` | `Tools/`, repository root |
 | Theme, tokens, materials | `StudioTheme`, `StudioPalette`, `MaterialStyle` | `Shell/`, `FrogUI/Styling/` |
 
-What has to be built is the document-specific part: a canvas panel, a LillyFrame tree panel, a property panel driven
-by the LillyFrame property registry, a token panel, the operation set for document edits, the source round-trip of
+What has to be built is the document-specific part: a canvas panel, a LilyFrame tree panel, a property panel driven
+by the LilyFrame property registry, a token panel, the operation set for document edits, the source round-trip of
 section 4, and the AI layer of section 5.
 
 Because the shell already runs in `browser-wasm`, the browser version of the builder is the same code, not a
@@ -78,7 +78,7 @@ second implementation. That is what makes "a Wix, in the browser" a port rather 
 
 | Panel | Role |
 |---|---|
-| **Canvas** | the document, rendered by `LillyFrame.Native`, with selection, hover, drag, resize handles, and snapping; renders several declared breakpoints side by side (`docs/spec.md` section 4.7) |
+| **Canvas** | the document, rendered by `LilyFrame.Native`, with selection, hover, drag, resize handles, and snapping; renders several declared breakpoints side by side (`docs/spec.md` section 4.7) |
 | **Tree** | the node tree, with drag reparenting, keys shown, and dynamic nodes marked (section 4.3) |
 | **Properties** | the selected node's style and props, generated from the property registry, so an unsupported property cannot be set |
 | **Tokens** | the theme: colours, spacing, fonts, breakpoints — editing a token updates every usage live |
@@ -86,7 +86,7 @@ second implementation. That is what makes "a Wix, in the browser" a port rather 
 | **Code** | the existing editor on the page source, two-way with the canvas (section 4) |
 | **Agent** | the AI conversation, its plan, and its pending proposals (section 5) |
 | **Diagnostics** | the existing panel; compile diagnostics and accessibility failures |
-| **Preview** | the real emitted page in a browser view, served by `lillyframe serve` |
+| **Preview** | the real emitted page in a browser view, served by `lilyframe serve` |
 
 The Canvas has three modes: **Design** (edit), **Preview** (interactive, handlers live, native backend), and
 **Browser** (the emitted page in a real browser, which is the only mode that proves the output).
@@ -107,7 +107,7 @@ This is the decision that determines whether the product is a toy, and it has to
 
 ### 4.2 The Decision: Source Is the Truth, over a Restricted Declarative Form
 
-A LillyFrame page file is ordinary Froglet source. A **page expression** is the restricted form the visual editor can
+A LilyFrame page file is ordinary Froglet source. A **page expression** is the restricted form the visual editor can
 round-trip losslessly:
 
 - node constructor calls from the closed kind set;
@@ -134,7 +134,7 @@ is not — the tree shows exactly which parts the visual editor owns.
 
 Visual edits produce diffs. A page lives in git, is reviewed in a pull request, merges, and conflicts in the
 normal way. Nothing about the builder requires a proprietary project format, and `DocumentFingerprint` already
-gives the LillyFrame Studio a way to verify that two collaborators hold the same document.
+gives the LilyFrame Studio a way to verify that two collaborators hold the same document.
 
 ---
 
@@ -149,7 +149,7 @@ the same entry point. Therefore, with no new mechanism: every AI change is a dif
 the existing per-user undo, is replicated to collaborators, and appears in the same history as human edits.
 
 The product that "describes a site and gets a site" is a demonstration, not a tool: its output cannot be steered,
-cannot be reviewed hunk by hunk, and overwrites work. LillyFrame Studio's agent is specified to be the opposite on
+cannot be reviewed hunk by hunk, and overwrites work. LilyFrame Studio's agent is specified to be the opposite on
 all three counts.
 
 ### 5.2 The Edit Protocol
@@ -222,7 +222,7 @@ An AI provider is an interface with one implementation per backend: a remote API
 manifest authorizes it through the existing feature mechanism, consistent with `docs/spec.md` section 11:
 
 ```text
-feature lillyframe.ai runtime
+feature lilyframe.ai runtime
 ```
 
 Three rules, specified rather than left to implementation:
@@ -248,17 +248,17 @@ presence, named remote cursors, reconnection policy, and session invitations; `O
 `ApplyRemote` and `IOperationSink` for replication, per-author undo, `RefuseEdits(reason)` for the offline case,
 and `DocumentFingerprint` to verify that two clients agree.
 
-What LillyFrame Studio adds is document-specific: selection presence on the canvas (who has which node selected), and
+What LilyFrame Studio adds is document-specific: selection presence on the canvas (who has which node selected), and
 the agent as a visible participant so that a collaborator sees the AI's proposals as they see each other's.
 
 ---
 
 ## 7. Publishing
 
-`lillyframe build --target web` emits `dist/` — static files, no server runtime (`docs/spec.md` section 7). The
-LillyFrame Studio adds a Publish action that runs the build, shows the per-route report (HTML size, class count, inline-style
+`lilyframe build --target web` emits `dist/` — static files, no server runtime (`docs/spec.md` section 7). The
+LilyFrame Studio adds a Publish action that runs the build, shows the per-route report (HTML size, class count, inline-style
 count, JavaScript size), runs the accessibility checks, and writes the output directory. Deployment is the user's
-hosting of choice; the LillyFrame Studio does not host and does not lock the output to an account.
+hosting of choice; the LilyFrame Studio does not host and does not lock the output to an account.
 
 That is also the strongest practical answer to "better than Wix": the output is a directory of static files that
 belongs to the user, and the source is theirs in git.
@@ -267,7 +267,7 @@ belongs to the user, and the source is theirs in git.
 
 ## 8. MVP Acceptance Criteria
 
-LillyFrame Studio 0.1 is functional when it can:
+LilyFrame Studio 0.1 is functional when it can:
 
 1. open a `.flet` page, show its tree, and render it on the canvas with the native backend;
 2. select a node on the canvas and in the tree, with the two kept in sync;
@@ -279,7 +279,7 @@ LillyFrame Studio 0.1 is functional when it can:
 8. undo and redo every document edit through the existing `OperationLog`;
 9. edit a token and see every usage update across the canvas;
 10. show the three declared breakpoints side by side and edit per breakpoint;
-11. preview the page in Design, Preview, and Browser modes, the last served by `lillyframe serve`;
+11. preview the page in Design, Preview, and Browser modes, the last served by `lilyframe serve`;
 12. accept an agent proposal at Selection and Page scope, rendered as a ghost overlay with per-hunk accept and
     reject, committed as one undoable `CompositeOperation` attributed to the agent;
 13. reject an invalid agent batch whole, with the diagnostic returned to the model and nothing applied;

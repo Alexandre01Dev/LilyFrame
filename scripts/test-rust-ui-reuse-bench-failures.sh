@@ -14,7 +14,7 @@ rust_ui_init_host || exit $?
 # mktemp creates an exclusive directory under this worktree's build tree. Cleanup only known files.
 mkdir -p "$rust_ui_native/target"
 sandbox=$(mktemp -d "$rust_ui_native/target/reuse-bench-failures.XXXXXXXX")
-old="$sandbox/target/$rust_ui_host/release/liblillyframe_ui.$rust_ui_extension"
+old="$sandbox/target/$rust_ui_host/release/liblilyframe_ui.$rust_ui_extension"
 cleanup() {
     rm -f "$old" "$sandbox/sentinel" "$sandbox/bin/cargo" "$sandbox/bin/dotnet" \
         "$sandbox/cargo.log" "$sandbox/helper.log" "$sandbox/cargo-fail.log" \
@@ -53,7 +53,7 @@ chmod +x "$sandbox/bin/cargo" "$sandbox/bin/dotnet"
 
 # Explicitly disable errexit: a sourced helper must return cargo's status, clear its old result and
 # return control to the caller rather than inspect the stale file or exit the caller's shell.
-if ! env PATH="$sandbox/bin:$PATH" TEST_ROOT="$root" LILLYFRAME_RUST_UI_TARGET_DIR="$sandbox/target" \
+if ! env PATH="$sandbox/bin:$PATH" TEST_ROOT="$root" LILYFRAME_RUST_UI_TARGET_DIR="$sandbox/target" \
     FAKE_CARGO_LOG="$sandbox/cargo.log" FAKE_CARGO_STATUS=42 sh -c '
         set +e
         root=$TEST_ROOT
@@ -83,7 +83,7 @@ if grep -Fq 'Using Rust host library:' "$sandbox/helper.log" \
 fi
 
 set +e
-env PATH="$sandbox/bin:$PATH" LILLYFRAME_RUST_UI_TARGET_DIR="$sandbox/target" \
+env PATH="$sandbox/bin:$PATH" LILYFRAME_RUST_UI_TARGET_DIR="$sandbox/target" \
     FAKE_CARGO_LOG="$sandbox/cargo.log" FAKE_CARGO_STATUS=42 \
     FAKE_DOTNET_LOG="$sandbox/dotnet-cargo.log" FAKE_DOTNET_BUILD_STATUS=0 \
     "$root/scripts/run-rust-ui-reuse-bench.sh" --offline-nuget 1 2 > "$sandbox/cargo-fail.log" 2>&1
@@ -98,7 +98,7 @@ fi
 
 # Pretend cargo succeeded, then make the fake .NET build fail; the fake dotnet records any run.
 set +e
-env PATH="$sandbox/bin:$PATH" LILLYFRAME_RUST_UI_TARGET_DIR="$sandbox/target" \
+env PATH="$sandbox/bin:$PATH" LILYFRAME_RUST_UI_TARGET_DIR="$sandbox/target" \
     FAKE_CARGO_LOG="$sandbox/cargo.log" FAKE_CARGO_STATUS=0 \
     FAKE_DOTNET_LOG="$sandbox/dotnet-build.log" FAKE_DOTNET_BUILD_STATUS=43 \
     "$root/scripts/run-rust-ui-reuse-bench.sh" --offline-nuget 1 2 > "$sandbox/dotnet-fail.log" 2>&1
@@ -111,7 +111,7 @@ if [ "$status" -ne 43 ] || [ "$(cat "$sandbox/dotnet-build.log")" != build ]; th
 fi
 
 # Positive control: this fake detector must see both build and run when neither fake build fails.
-env PATH="$sandbox/bin:$PATH" LILLYFRAME_RUST_UI_TARGET_DIR="$sandbox/target" \
+env PATH="$sandbox/bin:$PATH" LILYFRAME_RUST_UI_TARGET_DIR="$sandbox/target" \
     FAKE_CARGO_LOG="$sandbox/cargo.log" FAKE_CARGO_STATUS=0 \
     FAKE_DOTNET_LOG="$sandbox/dotnet-positive.log" FAKE_DOTNET_BUILD_STATUS=0 \
     "$root/scripts/run-rust-ui-reuse-bench.sh" --offline-nuget 1 2 > "$sandbox/positive.log" 2>&1
@@ -124,7 +124,7 @@ fi
 
 # The retained-document benchmark uses the same helper and must fail closed in the same three ways.
 set +e
-env PATH="$sandbox/bin:$PATH" LILLYFRAME_RUST_UI_TARGET_DIR="$sandbox/target" \
+env PATH="$sandbox/bin:$PATH" LILYFRAME_RUST_UI_TARGET_DIR="$sandbox/target" \
     FAKE_CARGO_LOG="$sandbox/cargo.log" FAKE_CARGO_STATUS=42 \
     FAKE_DOTNET_LOG="$sandbox/retained-dotnet-cargo.log" FAKE_DOTNET_BUILD_STATUS=0 \
     "$root/scripts/run-rust-ui-retained-bench.sh" --offline-nuget 1 2 > "$sandbox/retained-cargo-fail.log" 2>&1
@@ -137,7 +137,7 @@ if [ "$status" -ne 42 ] || [ -e "$sandbox/retained-dotnet-cargo.log" ] \
     exit 1
 fi
 set +e
-env PATH="$sandbox/bin:$PATH" LILLYFRAME_RUST_UI_TARGET_DIR="$sandbox/target" \
+env PATH="$sandbox/bin:$PATH" LILYFRAME_RUST_UI_TARGET_DIR="$sandbox/target" \
     FAKE_CARGO_LOG="$sandbox/cargo.log" FAKE_CARGO_STATUS=0 \
     FAKE_DOTNET_LOG="$sandbox/retained-dotnet-build.log" FAKE_DOTNET_BUILD_STATUS=43 \
     "$root/scripts/run-rust-ui-retained-bench.sh" --offline-nuget 1 2 > "$sandbox/retained-dotnet-fail.log" 2>&1
@@ -148,7 +148,7 @@ if [ "$status" -ne 43 ] || [ "$(cat "$sandbox/retained-dotnet-build.log")" != bu
     echo 'Failed .NET build did not stop before launching the retained benchmark.' >&2
     exit 1
 fi
-env PATH="$sandbox/bin:$PATH" LILLYFRAME_RUST_UI_TARGET_DIR="$sandbox/target" \
+env PATH="$sandbox/bin:$PATH" LILYFRAME_RUST_UI_TARGET_DIR="$sandbox/target" \
     FAKE_CARGO_LOG="$sandbox/cargo.log" FAKE_CARGO_STATUS=0 \
     FAKE_DOTNET_LOG="$sandbox/retained-dotnet-positive.log" FAKE_DOTNET_BUILD_STATUS=0 \
     "$root/scripts/run-rust-ui-retained-bench.sh" --offline-nuget 1 2 > "$sandbox/retained-positive.log" 2>&1

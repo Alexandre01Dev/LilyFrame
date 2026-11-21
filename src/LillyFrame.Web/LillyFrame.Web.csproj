@@ -1,8 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <RootNamespace>LillyFrame.Web</RootNamespace>
-  </PropertyGroup>
-  <ItemGroup>
-    <ProjectReference Include="..\LillyFrame.Model\LillyFrame.Model.csproj" />
-  </ItemGroup>
-</Project>

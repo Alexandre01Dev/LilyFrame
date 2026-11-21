@@ -1,14 +1,14 @@
 # Flexbox in the Rust UI core
 
 The Rust core placed fixed boxes only: every node carried its own size, and children were stacked in a row or a
-column with a gap. Real flexbox lived only in C#, in `LillyFrame.Layout` (L5), which is checked against Chromium. This
-step ports L5 into the crate as `lillyframe_ui::flex`, so that the UI core the plan asks for (one Rust core for layout,
+column with a gap. Real flexbox lived only in C#, in `LilyFrame.Layout` (L5), which is checked against Chromium. This
+step ports L5 into the crate as `lilyframe_ui::flex`, so that the UI core the plan asks for (one Rust core for layout,
 style, state and events) starts from a layout that already agrees with the browser. It is the first step of N1.
 
 ## What is ported
 
-`native/lillyframe-ui/src/flex.rs` (the API), `flex/style.rs` (the resolved style) and `flex/pass.rs` (the layout pass)
-are a step-by-step port of `src/LillyFrame.Layout/{LayoutEngine,IntrinsicSizing,FlexLayout,Positioning}.cs`:
+`native/lilyframe-ui/src/flex.rs` (the API), `flex/style.rs` (the resolved style) and `flex/pass.rs` (the layout pass)
+are a step-by-step port of `src/LilyFrame.Layout/{LayoutEngine,IntrinsicSizing,FlexLayout,Positioning}.cs`:
 
 - CSS Flexbox §9: line collection and wrap, flex base sizes without main-axis min/max (§9.2), flexible lengths with
   freezing (§9.7, scaled shrink weights on the content box), `justify-content` and `align-content` with their
@@ -32,10 +32,10 @@ the border box relative to the parent's border-box origin, and the used padding,
 
 ## Evidence of parity
 
-`cargo test --locked --offline` in `native/lillyframe-ui` (51 tests for this module when it was ported, 56 since the
+`cargo test --locked --offline` in `native/lilyframe-ui` (51 tests for this module when it was ported, 56 since the
 workspace below):
 
-- **The shared fixtures.** The test reads `tests/LillyFrame.Layout.Tests/Fixtures/flex.json`, the very file L5's
+- **The shared fixtures.** The test reads `tests/LilyFrame.Layout.Tests/Fixtures/flex.json`, the very file L5's
   `FixtureTests.cs` reads and whose expected boxes `oracle.mjs` checks in headless Chromium (all but one, marked
   `"oracle": false`: block stacking without margin collapse, a deliberate difference from CSS). It converts styles
   as `FixtureTests.cs` does (kebab-case keywords, lengths as a number, `"auto"` or `"N%"`, edge objects whose missing

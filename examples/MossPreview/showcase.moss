@@ -1,4 +1,4 @@
-// An opt-in example, not a LillyFrame framework theme.
+// An opt-in example, not a LilyFrame framework theme.
 tokens {
     color.ink: #19332E
     color.muted: #49635C

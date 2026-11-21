@@ -10,7 +10,7 @@ From the repository root on macOS, with matching 64-bit Rust and .NET 10 toolcha
 ```
 
 The launcher uses `rustc -vV` to select the exact host triple, builds with `--locked --offline --target`, and
-passes the resulting absolute path under `native/lillyframe-ui/target/<host>/debug/` to .NET. It does not
+passes the resulting absolute path under `native/lilyframe-ui/target/<host>/debug/` to .NET. It does not
 use inherited `CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET`, or an old `target/debug` library. It selects `.dylib`
 on macOS and `.so` on Linux (not verified on Linux). Use `--offline-nuget` for cached, local-only .NET restore.
 This is native code loaded into the process, **not** a sandbox.

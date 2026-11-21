@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
 
-using LillyFrame.UI.Interop;
+using LilyFrame.UI.Interop;
 
 const int WARMUP_ITERATIONS = 2000;
 int iterations = 0;

@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\LilyFrame.Model\LilyFrame.Model.csproj" />
+    <ProjectReference Include="..\..\src\LilyFrame.Style\LilyFrame.Style.csproj" />
+    <ProjectReference Include="..\..\src\LilyFrame.Layout\LilyFrame.Layout.csproj" />
+    <ProjectReference Include="..\..\src\LilyFrame.Web\LilyFrame.Web.csproj" />
+    <ProjectReference Include="..\..\src\LilyFrame.UI.Interop\LilyFrame.UI.Interop.csproj" />
+  </ItemGroup>
+</Project>

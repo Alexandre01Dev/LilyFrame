@@ -2,9 +2,9 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 
-using LillyFrame.UI.Interop;
+using LilyFrame.UI.Interop;
 
-using static LillyFrame.UI.Interop.UiStyle;
+using static LilyFrame.UI.Interop.UiStyle;
 
 // Measures the real C#→Rust path of the retained document: one RustUiDocument call per batch, reused buffers.
 // Kernels form a ladder (each adds one kind of work to the cheapest round trip) so a regression points at one step.

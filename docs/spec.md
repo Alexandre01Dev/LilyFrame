@@ -1,17 +1,17 @@
 > **Historical specification, not an implementation status report.** This document originated as FrogWeb; its
-> architecture and examples include superseded proposals. For the current plan see `LILLYFRAME_PROMPT.md` and
-> `LILLYFRAME_WEB_MIGRATION.md` in the FrogEngine integration worktree, and check code/tests for delivered features.
+> architecture and examples include superseded proposals. For the current plan see `LILYFRAME_PROMPT.md` and
+> `LILYFRAME_WEB_MIGRATION.md` in the FrogEngine integration worktree, and check code/tests for delivered features.
 > In particular:
 > - **No SkiaSharp renderer is planned for FrogLight.** The intended native direction is integration with FrogEngine's
 >   existing custom renderer; its host and bridge are not yet implemented. Rust/native profiles remain to be prototyped.
-> - Froglet and LillyFrame live in separate repositories. Native integration will need an explicit public interface;
->   LillyFrame does not directly reference Core or FrogUI projects.
+> - Froglet and LilyFrame live in separate repositories. Native integration will need an explicit public interface;
+>   LilyFrame does not directly reference Core or FrogUI projects.
 > - MOSS includes its original typed style syntax and a separate CSS-preservation API for web assets. General CSS/native
 >   parity, HTML/CSS + Froglet compilation, and the shared UI IR are goals, not delivered features.
 
-# LillyFrame Specification
+# LilyFrame Specification
 
-LillyFrame is the FrogEngine module for building interfaces in Froglet that run as a real web page on the web and as
+LilyFrame is the FrogEngine module for building interfaces in Froglet that run as a real web page on the web and as
 native FrogUI on desktop and mobile, from a single source.
 
 This document specifies version 0.1. It is written against the code that exists today: Froglet's compilation
@@ -19,8 +19,8 @@ pipeline (`Froglet/`), the retained widget tree of FrogUI (`FrogUI/`), and the W
 repository (`Web/`). Every claim about current behaviour in section 6 and section 7 is a reading of that code, and
 each one names the file it comes from.
 
-All LillyFrame code, public APIs, diagnostics, comments, and documentation are written in English. Strings shown to
-the user of a LillyFrame application are the application's own concern.
+All LilyFrame code, public APIs, diagnostics, comments, and documentation are written in English. Strings shown to
+the user of a LilyFrame application are the application's own concern.
 
 ---
 
@@ -28,13 +28,13 @@ the user of a LillyFrame application are the application's own concern.
 
 > One declarative tree. Two renderers. Identical boxes, proven by test.
 
-LillyFrame is not a browser engine, and it is not a wrapper around one. It is a **chosen subset of the web platform
+LilyFrame is not a browser engine, and it is not a wrapper around one. It is a **chosen subset of the web platform
 with one semantics and two implementations**: on the web the subset is emitted as HTML and CSS and the browser
-renders it; on desktop and mobile the same subset is rendered by FrogUI. A property belongs to LillyFrame only once
+renders it; on desktop and mobile the same subset is rendered by FrogUI. A property belongs to LilyFrame only once
 both implementations agree on it under test.
 
 That inversion is the whole design. The usual approach — reproduce CSS, then hope the native side matches — is the
-work of Blink or Servo and never finishes. LillyFrame instead starts from what FrogUI can already do, which is a
+work of Blink or Servo and never finishes. LilyFrame instead starts from what FrogUI can already do, which is a
 surprising amount (section 6), defines each property so that it maps onto real CSS without a translation layer,
 and refuses to ship a property that fails a parity test.
 
@@ -42,7 +42,7 @@ and refuses to ship a property that fails a parity test.
 
 These are excluded permanently, not postponed:
 
-- the CSS cascade, selectors, and specificity — LillyFrame styles are resolved values, not rules to be matched;
+- the CSS cascade, selectors, and specificity — LilyFrame styles are resolved values, not rules to be matched;
 - a CSS parser, a CSS-in-text format, or a preprocessor;
 - executing third-party JavaScript on the native backend, which would require embedding a JavaScript engine;
 - rendering arbitrary third-party HTML on the native backend;
@@ -52,8 +52,8 @@ These are excluded permanently, not postponed:
 ### 1.2 Relationship to the Existing WebAssembly Target
 
 `Web/FrogStudioWeb` compiles the engine to `browser-wasm` and renders to a canvas with WebGL2. That target is kept
-and is **not** a LillyFrame page backend: a canvas is not a document, it has no accessibility tree, and it is not
-indexable. LillyFrame instead treats it as an embeddable surface — a `Canvas` node in a LillyFrame document hands a
+and is **not** a LilyFrame page backend: a canvas is not a document, it has no accessibility tree, and it is not
+indexable. LilyFrame instead treats it as an embeddable surface — a `Canvas` node in a LilyFrame document hands a
 rectangle to the engine, so a page can hold a game, a shader, or a 3D view inside ordinary document layout.
 
 ---
@@ -66,16 +66,16 @@ rectangle to the engine, so a page can hold a game, a shader, or a 3D view insid
 FrogEngine.sln
 |-- Froglet/                        (unchanged, except section 8.1)
 |   `-- Backend/Js/                 JavaScript emitter, sibling of Compilation/Il
-|-- LillyFrame/
-|   |-- LillyFrame.Model/              the declarative tree and resolved styles
-|   |-- LillyFrame.Layout/             the flex layout engine, shared by both backends
-|   |-- LillyFrame.Style/              the style value model, tokens, transitions
-|   |-- LillyFrame.Dom/                web backend: emits HTML, CSS, JS
-|   |-- LillyFrame.Native/             native backend: drives FrogUI widgets
-|   `-- LillyFrame.Froglet/            the IFletModule exposing the above to Froglet
+|-- LilyFrame/
+|   |-- LilyFrame.Model/              the declarative tree and resolved styles
+|   |-- LilyFrame.Layout/             the flex layout engine, shared by both backends
+|   |-- LilyFrame.Style/              the style value model, tokens, transitions
+|   |-- LilyFrame.Dom/                web backend: emits HTML, CSS, JS
+|   |-- LilyFrame.Native/             native backend: drives FrogUI widgets
+|   `-- LilyFrame.Froglet/            the IFletModule exposing the above to Froglet
 |-- FrogUI/                         extended per section 6.3
-|-- Tools/LillyFrameCli/               build and serve
-`-- Tests/LillyFrame.Conformance/      native-vs-browser parity gate
+|-- Tools/LilyFrameCli/               build and serve
+`-- Tests/LilyFrame.Conformance/      native-vs-browser parity gate
 ```
 
 ### 2.2 Dependency Direction
@@ -87,18 +87,18 @@ Core ----------> Froglet
 Froglet --X----> Core
 ```
 
-LillyFrame extends it:
+LilyFrame extends it:
 
 ```text
-LillyFrame.Model  --X--> FrogUI        the model knows nothing about any renderer
-LillyFrame.Layout --X--> FrogUI
-LillyFrame.Native ----->  FrogUI, LillyFrame.Model, LillyFrame.Layout
-LillyFrame.Dom    ----->  LillyFrame.Model, LillyFrame.Layout   (layout for tests only)
-LillyFrame.*      --X--> Core          a document is not a game
-LillyFrame.Froglet ----> Froglet       as an IFletModule, like Core.Scripting.FrogletBindings
+LilyFrame.Model  --X--> FrogUI        the model knows nothing about any renderer
+LilyFrame.Layout --X--> FrogUI
+LilyFrame.Native ----->  FrogUI, LilyFrame.Model, LilyFrame.Layout
+LilyFrame.Dom    ----->  LilyFrame.Model, LilyFrame.Layout   (layout for tests only)
+LilyFrame.*      --X--> Core          a document is not a game
+LilyFrame.Froglet ----> Froglet       as an IFletModule, like Core.Scripting.FrogletBindings
 ```
 
-`LillyFrame.Model` and `LillyFrame.Layout` must compile with no reference to FrogUI, to the browser, or to Core. That is
+`LilyFrame.Model` and `LilyFrame.Layout` must compile with no reference to FrogUI, to the browser, or to Core. That is
 what makes the shared layout engine testable in isolation and keeps it honest.
 
 ### 2.3 Pipeline
@@ -114,12 +114,12 @@ what makes the shared layout engine testable in isolation and keeps it honest.
                    Bytecode + VM / IL                   Backend/Js
                    (desktop, mobile)                    (web)
                             |                                |
-                   LillyFrame.Froglet module            emitted JavaScript
+                   LilyFrame.Froglet module            emitted JavaScript
                             |                                |
-                     LillyFrame.Model tree  <-------------------+
+                     LilyFrame.Model tree  <-------------------+
                        (same structure on both sides)
                        /                              \
-              LillyFrame.Native                    LillyFrame.Dom
+              LilyFrame.Native                    LilyFrame.Dom
             FrogUI Widget tree                HTML + CSS + event wiring
                     |                                   |
             FrogUI.Rendering / GL                  the browser
@@ -133,7 +133,7 @@ input and changes nothing upstream of it.
 
 ## 3. The Document Model
 
-A LillyFrame document is a tree of **nodes**. A node is a kind, a resolved style, a set of typed props, an optional
+A LilyFrame document is a tree of **nodes**. A node is a kind, a resolved style, a set of typed props, an optional
 key, and children. Nodes are immutable values; a new tree is produced on each state change and reconciled against
 the previous one (section 10).
 
@@ -144,7 +144,7 @@ author never chooses a tag and never chooses a widget.
 
 | Kind | Web element | Native widget | Notes |
 |---|---|---|---|
-| `Box` | `div` | `Widget` subclass `LillyFrame.Native.BoxWidget` | the layout and paint primitive |
+| `Box` | `div` | `Widget` subclass `LilyFrame.Native.BoxWidget` | the layout and paint primitive |
 | `Row`, `Column` | `div` with `display:flex` | `FrogUI.Layout.LinearLayout` | sugar over `Box` with a fixed axis |
 | `Text` | `span` | `FrogUI.Widgets.Label` | inline text run |
 | `Heading(level)` | `h1`..`h6` | `Label` | `level` is 1..6, checked at compile time |
@@ -215,15 +215,15 @@ fontFamily, fontSize, fontWeight, lineHeight, color
 ```
 
 Nothing else inherits. On the web these are the CSS properties that inherit natively, so emission is a no-op. On
-native, `LillyFrame.Native` resolves them down the tree during the model-to-widget pass. Any other property found to
-differ between a browser's inheritance and LillyFrame's is a bug in this list, not in a backend.
+native, `LilyFrame.Native` resolves them down the tree during the model-to-widget pass. Any other property found to
+differ between a browser's inheritance and LilyFrame's is a bug in this list, not in a backend.
 
 ### 4.3 Lengths and Units
 
 The Froglet lexer has no unit literals today — `Froglet/Lexing/Lexer.cs` produces no unit token, and `UNIT_NUMBER`
-in the grammar is reserved for a later version. LillyFrame therefore does not depend on them:
+in the grammar is reserved for a later version. LilyFrame therefore does not depend on them:
 
-| LillyFrame value | Meaning | CSS |
+| LilyFrame value | Meaning | CSS |
 |---|---|---|
 | `12` (a plain number) | logical pixels | `12px` |
 | `percent(50)` | percentage of the containing block | `50%` |
@@ -240,7 +240,7 @@ native backend on the existing FrogUI logical-pixel coordinate space.
 This is the one place where web and native diverge structurally and the specification must be explicit.
 
 On the web, `fontWeight: 700` selects a face from a family. On native, `FrogUI.Widgets.Label` takes a `FontPath` —
-a file — and has no weight property at all. A LillyFrame font family is therefore a mapping declared in the project manifest, whose line format already exists
+a file — and has no weight property at all. A LilyFrame font family is therefore a mapping declared in the project manifest, whose line format already exists
 (section 11):
 
 ```text
@@ -259,7 +259,7 @@ prevent.
 ### 4.5 Composition and Themes
 
 A theme is a map of tokens — a Froglet value like any other. Style composition is a function, `merge`, because
-Froglet has no spread operator and LillyFrame adds no syntax (section 9):
+Froglet has no spread operator and LilyFrame adds no syntax (section 9):
 
 ```flet
 const dark = {surface: rgb(0x1E1E22), text: rgb(0xE8E8EA), accent: rgb(0x4CC2FF)}
@@ -270,7 +270,7 @@ fun cardStyle(theme) {
 ```
 
 `merge(a, b, ...)` returns a new style with later entries winning, one level deep, and nested maps such as `border`
-or `hover` replaced whole rather than merged. The LillyFrame module also supplies `str(value)`, because the standard
+or `hover` replaced whole rather than merged. The LilyFrame module also supplies `str(value)`, because the standard
 library of `Froglet/StandardLibrary/StandardFletModule.cs` registers only `print` today and string interpolation is
 listed as planned work in `FROGLET_SPEC.md` section 8. Both are library functions, not language changes.
 
@@ -379,13 +379,13 @@ painter's order, with hit testing, clipping, child-space transforms, and pointer
 font, and padding. `Animation/` already contains `ValueTransition` and `Easing`.
 
 That is a box model, a layout protocol, a display list, an event model, and a transition system. The native
-backend of LillyFrame is a mapping onto an architecture that already matches, not a new renderer.
+backend of LilyFrame is a mapping onto an architecture that already matches, not a new renderer.
 
 ### 6.2 Mapping
 
-`LillyFrame.Native` walks a `LillyFrame.Model` tree and maintains a parallel FrogUI widget tree, reconciled by key and
+`LilyFrame.Native` walks a `LilyFrame.Model` tree and maintains a parallel FrogUI widget tree, reconciled by key and
 kind (section 10). One node kind maps to one widget type per the table in section 3.1. A `Box` becomes a
-`BoxWidget` whose `MeasureContent` and `ArrangeContent` delegate to `LillyFrame.Layout` rather than reimplementing
+`BoxWidget` whose `MeasureContent` and `ArrangeContent` delegate to `LilyFrame.Layout` rather than reimplementing
 layout, which is what keeps the two backends honest.
 
 ### 6.3 Required FrogUI Work
@@ -396,7 +396,7 @@ These are additions to FrogUI, each independently useful to the Studio:
    mentions one). A Gaussian-approximated rounded-rect shadow, outer and inset, in the existing shader pipeline.
 2. **Full flex in one widget** — `LinearLayout` implements grow factors, spacing, and padding; it has no
    `justify-content`, no cross-axis alignment other than stretch, no shrink, and no basis, and wrapping lives in a
-   separate `WrapLayout`. `LillyFrame.Layout` supersedes both for LillyFrame nodes; `LinearLayout` stays for the Studio.
+   separate `WrapLayout`. `LilyFrame.Layout` supersedes both for LilyFrame nodes; `LinearLayout` stays for the Studio.
 3. **Per-corner radii** — the `cornerRadius` argument threaded through `DrawList` is a single float.
 4. **Rotation and skew in the transform stack** — `PushTransform(pivot, offset, scale, opacity)` is translation,
    uniform scale, and opacity only.
@@ -408,12 +408,12 @@ Items 1, 2, and 6 are Tier 1 and therefore block 0.1. Items 3 to 5 are Tier 2.
 
 ### 6.4 Mobile
 
-Desktop native works today. Mobile does not, and LillyFrame does not change that: the native layer is built on GLFW,
-which has no iOS or Android backend. A mobile LillyFrame target needs a window and surface backend for those
+Desktop native works today. Mobile does not, and LilyFrame does not change that: the native layer is built on GLFW,
+which has no iOS or Android backend. A mobile LilyFrame target needs a window and surface backend for those
 platforms — the Vulkan work already under way in `VULKAN_BACKEND_HANDOFF.md` is the relevant path. **This is a
-prerequisite in the C++ repository, tracked separately, and it is not in scope for LillyFrame 0.1.** LillyFrame 0.1
+prerequisite in the C++ repository, tracked separately, and it is not in scope for LilyFrame 0.1.** LilyFrame 0.1
 targets the web and desktop. The model and the layout engine are platform-agnostic, so mobile is a backend host
-question, not a LillyFrame question.
+question, not a LilyFrame question.
 
 ---
 
@@ -421,12 +421,12 @@ question, not a LillyFrame question.
 
 ### 7.1 The Governing Decision
 
-**The browser does the layout.** `LillyFrame.Dom` emits CSS that the browser computes; it does not ship the layout
+**The browser does the layout.** `LilyFrame.Dom` emits CSS that the browser computes; it does not ship the layout
 engine to the client and position elements absolutely. The reasons are decisive: a JavaScript layout engine costs
 page weight, defeats the accessibility tree, breaks text selection and find-in-page, and makes server-rendered
 output useless.
 
-`LillyFrame.Layout` therefore has two jobs, and rendering a web page is neither of them: it is the native
+`LilyFrame.Layout` therefore has two jobs, and rendering a web page is neither of them: it is the native
 implementation, and it is the test oracle of section 13.2.
 
 ### 7.2 Output Modes
@@ -437,7 +437,7 @@ implementation, and it is the test oracle of section 13.2.
 | `hydrate` | handlers and state only | a page that is correct before JavaScript, interactive after |
 | `app` | the full emitted program | an application behind a login, where indexing is irrelevant |
 
-`static` and `hydrate` emit the real content as HTML — which is what makes a LillyFrame page a web page rather than a
+`static` and `hydrate` emit the real content as HTML — which is what makes a LilyFrame page a web page rather than a
 canvas. Mode is per route, declared in the manifest.
 
 ### 7.3 Emission
@@ -493,16 +493,16 @@ backend.
 
 Native bindings exist only where their host provides them. `std` is reimplemented in JavaScript and is available
 everywhere. `core` (the engine bindings of `Core/Scripting/FrogletBindings/CoreFletModule.cs`) is available on the
-web only through the WebAssembly target, so a LillyFrame document that calls it is restricted to a `Canvas` node.
+web only through the WebAssembly target, so a LilyFrame document that calls it is restricted to a `Canvas` node.
 Calling an unavailable native symbol is a **compile-time** error per target, not a runtime failure — the module
 system already carries the information needed to decide this, since every module declares its symbols.
 
 ### 8.4 Asynchrony
 
 `async`, `await`, and `task` are reserved words and out of scope for Froglet 0.1 (`FROGLET_SPEC.md` section 17).
-The web is asynchronous, so LillyFrame cannot wait for the language.
+The web is asynchronous, so LilyFrame cannot wait for the language.
 
-Decision: every LillyFrame asynchronous API takes a continuation and delivers a `Result`.
+Decision: every LilyFrame asynchronous API takes a continuation and delivers a `Result`.
 
 ```flet
 http.get("/api/items", fun(result) {
@@ -515,18 +515,18 @@ http.get("/api/items", fun(result) {
 
 This works today in the VM, in IL, and in emitted JavaScript, where it compiles to a promise callback. When
 `async`/`await` arrives in Froglet 0.2, these APIs gain an awaitable form and the callback form stays valid. No
-LillyFrame API may be designed in a way that would make the awaitable form impossible — in particular, a continuation
+LilyFrame API may be designed in a way that would make the awaitable form impossible — in particular, a continuation
 is called exactly once and never synchronously.
 
 ---
 
 ## 9. Surface Syntax
 
-LillyFrame needs no new syntax. The grammar of `FROGLET_SPEC.md` section 16 already provides calls, map literals with
+LilyFrame needs no new syntax. The grammar of `FROGLET_SPEC.md` section 16 already provides calls, map literals with
 identifier keys, list literals, and anonymous functions, which is exactly a declarative tree:
 
 ```flet
-include lillyframe
+include lilyframe
 
 fun counter(count, onIncrement) {
     return Column({style: {gap: 12, padding: 24, align: "center"}}, [
@@ -546,12 +546,12 @@ on web.render() {
 }
 ```
 
-`on web.render()` is a native event declared by the LillyFrame module, in the same shape as `on game.update(dt)` in
+`on web.render()` is a native event declared by the LilyFrame module, in the same shape as `on game.update(dt)` in
 `Examples/Froglet/events.flet`. Two reasons not to invent syntax: the three editor integrations that already exist
 (`Editors/JetBrains`, `Editors/Neovim`, and the LSP in `Tools/FrogletLanguageServer`) keep working unchanged, and a
 JSX-like syntax would have to be designed, parsed, highlighted, and completed in all of them.
 
-The full API surface is declared once in `lillyframe.fleti`. `Froglet.Generators` (`FrogletNativeSourceGenerator.cs`,
+The full API surface is declared once in `lilyframe.fleti`. `Froglet.Generators` (`FrogletNativeSourceGenerator.cs`,
 `FletBindingWriter.cs`) then produces the C# bindings, and the interface file drives LSP completion and the editor
 plugins. The API is written once and is documented, completed, and bound everywhere.
 
@@ -574,8 +574,8 @@ focus, scroll position, text selection, and in-flight transitions, and on native
 ### 10.3 Patching
 
 Both backends implement the same reconciliation: same kind and same key means patch in place; otherwise replace.
-`LillyFrame.Dom` patches attributes, classes, and text nodes on the live DOM. `LillyFrame.Native` patches widget
-properties and children. The reconciler lives in `LillyFrame.Model` as a backend-agnostic diff producing a list of
+`LilyFrame.Dom` patches attributes, classes, and text nodes on the live DOM. `LilyFrame.Native` patches widget
+properties and children. The reconciler lives in `LilyFrame.Model` as a backend-agnostic diff producing a list of
 edits, so the algorithm is shared and tested once.
 
 ---
@@ -583,14 +583,14 @@ edits, so the algorithm is shared and tested once.
 ## 11. Project Manifest
 
 `froglet.fletproj` is extended; its loader already accepts `include`, `startup`, `feature`, and `package` lines
-(`Froglet/ProjectSystem/FletProjectManifestLoader.cs`). LillyFrame adds:
+(`Froglet/ProjectSystem/FletProjectManifestLoader.cs`). LilyFrame adds:
 
 ```text
 include std
-include lillyframe
+include lilyframe
 
-feature lillyframe.net runtime
-feature lillyframe.storage runtime
+feature lilyframe.net runtime
+feature lilyframe.storage runtime
 
 web target web desktop
 web route / app.flet static
@@ -606,29 +606,29 @@ web font Inter 700 normal Assets/Fonts/Inter-Bold.ttf
 ```
 
 Fonts and breakpoints live here rather than in source because both are needed at build time — breakpoints to emit
-`@media` blocks, fonts to emit `@font-face` — and because this keeps the promise of section 9 that LillyFrame adds no
+`@media` blocks, fonts to emit `@font-face` — and because this keeps the promise of section 9 that LilyFrame adds no
 syntax to Froglet.
 
 Network and storage are declared features going through the existing `FletFeaturePermission` authorisation, so a
-document cannot reach the network unless its project says it may. That mechanism exists; LillyFrame uses it rather
+document cannot reach the network unless its project says it may. That mechanism exists; LilyFrame uses it rather
 than inventing an allowance of its own.
 
 ---
 
 ## 12. Tooling
 
-`Tools/LillyFrameCli` — a new tool, because the existing `Tools/FrogletCli` takes a flat argument list rather than
+`Tools/LilyFrameCli` — a new tool, because the existing `Tools/FrogletCli` takes a flat argument list rather than
 subcommands and that contract is not worth breaking:
 
 ```bash
-lillyframe build   --target web      # emits dist/
-lillyframe build   --target desktop  # a FrogUI application
-lillyframe serve                     # dev server, rebuild on change
-lillyframe check                     # diagnostics only
-lillyframe conform                   # the parity suite of section 13
+lilyframe build   --target web      # emits dist/
+lilyframe build   --target desktop  # a FrogUI application
+lilyframe serve                     # dev server, rebuild on change
+lilyframe check                     # diagnostics only
+lilyframe conform                   # the parity suite of section 13
 ```
 
-`lillyframe serve` reuses `Web/serve.mjs`, which already serves static files and has a dev-only file API.
+`lilyframe serve` reuses `Web/serve.mjs`, which already serves static files and has a dev-only file API.
 
 ---
 
@@ -639,13 +639,13 @@ This is the section that makes the promise of section 1 something other than an 
 
 ### 13.1 Fixtures
 
-`Tests/LillyFrame.Conformance/Cases/<property>/<case>.flet` — one small document per case, with a declared tolerance.
-A property with no case cannot be referenced from a style; `LillyFrame.Style` validates property names against the
+`Tests/LilyFrame.Conformance/Cases/<property>/<case>.flet` — one small document per case, with a declared tolerance.
+A property with no case cannot be referenced from a style; `LilyFrame.Style` validates property names against the
 case registry at build time, so an unproven property is a compile error rather than a surprise at runtime.
 
 ### 13.2 Layout Parity — the Decisive Test
 
-For each case: run `LillyFrame.Layout` to produce every node's box, then load the emitted page in headless Chromium
+For each case: run `LilyFrame.Layout` to produce every node's box, then load the emitted page in headless Chromium
 and read every element's `getBoundingClientRect()`. Compare numerically, tolerance 0.5 logical pixels.
 
 This is cheap, exact, and it catches the failures that matter. The CDP harnesses in
@@ -665,15 +665,15 @@ ignored.
 
 ### 13.4 Gate
 
-`lillyframe conform` is required to pass before a property moves from Tier 2 to Tier 1, and in CI on every change to
-`LillyFrame.Layout`, `LillyFrame.Style`, or the FrogUI paint path. `dotnet run --project Tools/RenderGolden -- --check`
+`lilyframe conform` is required to pass before a property moves from Tier 2 to Tier 1, and in CI on every change to
+`LilyFrame.Layout`, `LilyFrame.Style`, or the FrogUI paint path. `dotnet run --project Tools/RenderGolden -- --check`
 stays the engine's own net, unchanged.
 
 ---
 
 ## 14. MVP Acceptance Criteria
 
-LillyFrame 0.1 is functional when it can:
+LilyFrame 0.1 is functional when it can:
 
 1. compile a `.flet` document and report diagnostics for an unknown node kind, an unknown style property, an
    undeclared font weight, an `Image` with no `alt`, and an unkeyed reordered list;
@@ -689,20 +689,20 @@ LillyFrame 0.1 is functional when it can:
 10. reconcile a state change by patching, preserving focus, scroll position, and text selection on the web;
 11. run a transition on `background` and `opacity` with matching duration and easing on both backends;
 12. respond to the three declared breakpoints, with the web respecting them before hydration;
-13. perform an HTTP GET through a declared `lillyframe.net` feature and refuse it when undeclared;
+13. perform an HTTP GET through a declared `lilyframe.net` feature and refuse it when undeclared;
 14. embed a `Canvas` node running the existing WebGL2 engine inside document layout;
 15. report per route the HTML size, the class count, the inline-style count, and the JavaScript size;
-16. build, serve, and conform through `Tools/LillyFrameCli`.
+16. build, serve, and conform through `Tools/LilyFrameCli`.
 
 ---
 
-## 15. Out of Scope for LillyFrame 0.1
+## 15. Out of Scope for LilyFrame 0.1
 
 - every Tier 2 property of section 5.2;
 - mobile targets, which wait on the native window backend of section 6.4;
 - routing beyond a static route table, and any form of data loading convention;
 - server-side rendering at request time; `static` and `hydrate` are build-time emission;
-- a component library — LillyFrame 0.1 ships node kinds, not a design system;
+- a component library — LilyFrame 0.1 ships node kinds, not a design system;
 - hot reload of a running document;
 - `async`/`await` surface syntax, per section 8.4;
 - unit literals, per section 4.3;

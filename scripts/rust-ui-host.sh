@@ -15,12 +15,12 @@ rust_ui_check_path() {
 
 rust_ui_preflight_paths() {
     rust_ui_check_path 'repository path' "$root" || return $?
-    if [ -n "${LILLYFRAME_RUST_UI_TARGET_DIR-}" ]; then
-        case "$LILLYFRAME_RUST_UI_TARGET_DIR" in
+    if [ -n "${LILYFRAME_RUST_UI_TARGET_DIR-}" ]; then
+        case "$LILYFRAME_RUST_UI_TARGET_DIR" in
             /*) ;;
-            *) echo 'LILLYFRAME_RUST_UI_TARGET_DIR must be absolute.' >&2; return 2 ;;
+            *) echo 'LILYFRAME_RUST_UI_TARGET_DIR must be absolute.' >&2; return 2 ;;
         esac
-        rust_ui_check_path 'target directory' "$LILLYFRAME_RUST_UI_TARGET_DIR" || return $?
+        rust_ui_check_path 'target directory' "$LILYFRAME_RUST_UI_TARGET_DIR" || return $?
     fi
 }
 
@@ -47,14 +47,14 @@ rust_ui_init_host() {
     case "$rust_ui_host" in
         ''|*[!A-Za-z0-9._-]*) echo 'Invalid or missing Rust host triple in rustc -vV.' >&2; return 1 ;;
     esac
-    rust_ui_native="$root/native/lillyframe-ui"
+    rust_ui_native="$root/native/lilyframe-ui"
     rust_ui_manifest="$rust_ui_native/Cargo.toml"
 
     # Deliberately ignore inherited Cargo target directories. The explicit override is useful for isolated tests.
-    rust_ui_target_dir=${LILLYFRAME_RUST_UI_TARGET_DIR:-"$rust_ui_native/target"}
+    rust_ui_target_dir=${LILYFRAME_RUST_UI_TARGET_DIR:-"$rust_ui_native/target"}
     case "$rust_ui_target_dir" in
         /*) export CARGO_TARGET_DIR="$rust_ui_target_dir" ;;
-        *) echo 'LILLYFRAME_RUST_UI_TARGET_DIR must be absolute.' >&2; return 2 ;;
+        *) echo 'LILYFRAME_RUST_UI_TARGET_DIR must be absolute.' >&2; return 2 ;;
     esac
 }
 
@@ -72,7 +72,7 @@ rust_ui_build_library() {
     echo "== Rust host library ($rust_ui_host, $rust_ui_profile, locked, offline) =="
     # Do not inspect or report a stale artifact even when the caller has not enabled errexit.
     cargo build --manifest-path "$rust_ui_manifest" --target "$rust_ui_host" --lib --locked --offline "$@" || return $?
-    rust_ui_candidate="$CARGO_TARGET_DIR/$rust_ui_host/$rust_ui_profile/liblillyframe_ui.$rust_ui_extension"
+    rust_ui_candidate="$CARGO_TARGET_DIR/$rust_ui_host/$rust_ui_profile/liblilyframe_ui.$rust_ui_extension"
     if [ ! -f "$rust_ui_candidate" ] || [ ! -r "$rust_ui_candidate" ]; then
         echo "Missing or unreadable compiled Rust host library: $rust_ui_candidate" >&2
         return 1
