@@ -1,47 +1,354 @@
 //! The layout pass: a step-by-step port of `LillyFrame.Layout`'s `LayoutPass` (`LayoutEngine.cs`,
 //! `IntrinsicSizing.cs`, `FlexLayout.cs`, `Positioning.cs`). Operations and sums keep the C# order so both engines
 //! round the same way; any change here must keep `flex.json` and the ported L5 behaviour tests green.
+//!
+//! Memory. Everything a pass creates lives in a [`Workspace`] its caller keeps: boxes are records in an arena (a
+//! box's children are a range of indices), the lists C# allocates per call are stacks the pass pushes and pops, and
+//! the caches are linked lists in pools. A workspace reused from call to call allocates nothing once its buffers
+//! have reached their working size.
+//!
+//! Caches outlive the call. A node's result depends only on its own subtree and on the constraints it is laid out
+//! with, so a result cached by an earlier call is exactly what a new computation would return as long as that
+//! subtree did not change. A caller that changes a tree calls [`Workspace::invalidate`] on every node whose subtree
+//! changed (the changed node and each of its ancestors) before the next [`Workspace::layout`]. Records are never
+//! freed one by one: when the pools outgrow what the full layout that opened the era needed by a fixed factor, the
+//! whole workspace is cleared (a new era) and the next layout computes everything again.
 
-use std::collections::HashMap;
-use std::rc::Rc;
+use std::borrow::Cow;
 
 use super::style::{
     Align, AlignContent, BoxSizing, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
     JustifyContent, Length, Overflow, Position, Style,
 };
 use super::{
-    Constraints, ContentMeasurer, FlexError, FlexLayout, FlexTree, MeasureAxis, MeasureMode,
-    MeasureRequest, NodeId, NodeLayout, Rect, Size,
+    Constraints, ContentMeasurer, FlexError, MAX_FLEX_DEPTH, MeasureAxis, MeasureMode,
+    MeasureRequest, NodeId, Size,
 };
 
 const EPSILON: f64 = 1e-8;
 const INFINITY: f64 = f64::INFINITY;
+/// No record, cache entry or variant.
+pub(crate) const NONE: u32 = u32::MAX;
+/// A base-size variant identical to its node: the node itself is used.
+const SAME: u32 = u32::MAX - 1;
+/// Pass nodes with this bit are base-size variants (C# `BasisNode`); the others are the source's own nodes.
+const VARIANT: u32 = 1 << 31;
+/// Intrinsic cache entries with this flag hold a content size (`intrinsic_content`), not a contribution.
+const CONTENT: u8 = 1 << 2;
 
-/// A node as the pass sees it. The tree's nodes come first, with the same indices; the flex base-size variants
-/// (`basis_node`, C# `BasisNode`) are appended after them and share their source node's children and content.
-struct PassNode {
-    style: Rc<Style>,
-    source: usize,
+/// The tree a pass lays out. Node identifiers are below `capacity()`.
+pub(crate) trait LayoutSource {
+    fn capacity(&self) -> usize;
+    fn style(&self, node: u32) -> &Style;
+    fn first_child(&self, node: u32) -> Option<u32>;
+    fn next_sibling(&self, node: u32) -> Option<u32>;
+    fn is_measured(&self, node: u32) -> bool;
 }
 
-/// C# `LayoutBox`: bounds relative to the parent's border-box origin. Children are shared, so the copies made by
-/// placement (C# `box with { … }`) and by the caches are cheap.
-#[derive(Clone)]
-struct LayoutBox {
-    node: usize,
-    bounds: Rect,
-    padding: Edges,
-    border: Edges,
-    margins: Edges,
-    children: Rc<Vec<LayoutBox>>,
+/// A laid-out box (C# `LayoutBox`). Bounds are relative to the parent's border-box origin; the children are
+/// [`Workspace::children_of`]. A record never changes once made: placing a box makes a copy.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BoxRecord {
+    /// The pass node: a source node, or a base-size variant (see [`Workspace::source_of`]).
+    pub node: u32,
+    pub children: u32,
+    pub child_count: u32,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub padding: Edges,
+    pub margins: Edges,
 }
 
-type LayoutKey = (usize, [Option<u64>; 6]);
-type IntrinsicKey = (usize, bool, bool, Option<u64>, Option<u64>);
+/// A failed pass: the error and the source node being laid out, when there is one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PassError {
+    pub error: FlexError,
+    pub node: Option<u32>,
+}
 
-/// The cache key of an optional length: equal doubles give equal keys, as C# record equality does (0 and -0 too).
-fn key(value: Option<f64>) -> Option<u64> {
-    value.map(|value| if value == 0.0 { 0 } else { value.to_bits() })
+fn allocation_failed() -> PassError {
+    PassError {
+        error: FlexError::AllocationFailed,
+        node: None,
+    }
+}
+
+/// Push without aborting on allocation failure.
+fn push<T>(vec: &mut Vec<T>, value: T) -> Result<(), PassError> {
+    if vec.len() == vec.capacity() {
+        vec.try_reserve(1).map_err(|_| allocation_failed())?;
+    }
+    vec.push(value);
+    Ok(())
+}
+
+/// Heads of a pass node's two cache lists.
+#[derive(Clone, Copy, Debug)]
+struct Heads {
+    layout: u32,
+    intrinsic: u32,
+}
+
+impl Heads {
+    const EMPTY: Heads = Heads {
+        layout: NONE,
+        intrinsic: NONE,
+    };
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SourceSlots {
+    heads: Heads,
+    /// Base-size variants by `(row, ignore_preferred)`: `NONE` (not made yet), `SAME`, or a variant index.
+    variants: [u32; 4],
+}
+
+impl SourceSlots {
+    const EMPTY: SourceSlots = SourceSlots {
+        heads: Heads::EMPTY,
+        variants: [NONE; 4],
+    };
+}
+
+#[derive(Clone, Debug)]
+struct VariantRecord {
+    source: u32,
+    heads: Heads,
+    style: Style,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LayoutEntry {
+    key: [u64; 6],
+    present: u8,
+    record: u32,
+    next: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct IntrinsicEntry {
+    key: [u64; 2],
+    present: u8,
+    flags: u8,
+    value: f64,
+    next: u32,
+}
+
+/// Sizes of the pools right after the full layout that opened the current era.
+#[derive(Clone, Copy, Debug)]
+struct Baseline {
+    records: usize,
+    record_children: usize,
+    variants: usize,
+    layout_entries: usize,
+    intrinsic_entries: usize,
+}
+
+/// An era ends when a pool outgrows its baseline by this factor (plus some slack for small trees).
+const ERA_FACTOR: usize = 3;
+const ERA_SLACK: usize = 1024;
+
+/// Everything a layout pass creates; see the module documentation.
+#[derive(Default)]
+pub(crate) struct Workspace {
+    records: Vec<BoxRecord>,
+    record_children: Vec<u32>,
+    sources: Vec<SourceSlots>,
+    variants: Vec<VariantRecord>,
+    layout_entries: Vec<LayoutEntry>,
+    intrinsic_entries: Vec<IntrinsicEntry>,
+    items: Vec<FlexItem>,
+    lines: Vec<FlexLine>,
+    line_items: Vec<u32>,
+    flow: Vec<(u32, u32)>,
+    children: Vec<u32>,
+    results: Vec<u32>,
+    unfrozen: Vec<u32>,
+    era: u64,
+    baseline: Option<Baseline>,
+    pass: u64,
+    computed_stamp: Vec<u64>,
+    computed: Vec<u32>,
+    /// Containers whose children the last pass walked for a content size (test instrumentation).
+    #[cfg(test)]
+    content_walks: usize,
+}
+
+impl Workspace {
+    /// Reserve per-node storage and scratch for trees of up to `nodes` nodes.
+    pub(crate) fn reserve(&mut self, nodes: usize) -> Result<(), FlexError> {
+        let failed = |_| FlexError::AllocationFailed;
+        let more = |len: usize| nodes.saturating_sub(len);
+        self.sources
+            .try_reserve(more(self.sources.len()))
+            .map_err(failed)?;
+        self.computed_stamp
+            .try_reserve(more(self.computed_stamp.len()))
+            .map_err(failed)?;
+        self.computed.try_reserve(nodes).map_err(failed)?;
+        self.items.try_reserve(nodes).map_err(failed)?;
+        self.lines.try_reserve(nodes).map_err(failed)?;
+        self.line_items.try_reserve(nodes).map_err(failed)?;
+        self.flow.try_reserve(nodes).map_err(failed)?;
+        self.children.try_reserve(nodes).map_err(failed)?;
+        self.results.try_reserve(nodes).map_err(failed)?;
+        self.unfrozen.try_reserve(nodes).map_err(failed)
+    }
+
+    /// Forget what is cached for `node`: its results and its base-size variants.
+    pub(crate) fn invalidate(&mut self, node: u32) {
+        if let Some(slots) = self.sources.get_mut(node as usize) {
+            *slots = SourceSlots::EMPTY;
+        }
+    }
+
+    /// End the era: drop every record and cached result. The next layout computes everything.
+    pub(crate) fn clear(&mut self) {
+        self.records.clear();
+        self.record_children.clear();
+        self.variants.clear();
+        self.layout_entries.clear();
+        self.intrinsic_entries.clear();
+        self.sources.fill(SourceSlots::EMPTY);
+        self.era = self.era.wrapping_add(1);
+        self.baseline = None;
+    }
+
+    /// Changes whenever records are dropped: a record index means something only within one era.
+    pub(crate) fn era(&self) -> u64 {
+        self.era
+    }
+
+    pub(crate) fn record(&self, index: u32) -> &BoxRecord {
+        &self.records[index as usize]
+    }
+
+    pub(crate) fn children_of(&self, record: &BoxRecord) -> &[u32] {
+        let start = record.children as usize;
+        &self.record_children[start..start + record.child_count as usize]
+    }
+
+    /// The source node of a pass node.
+    pub(crate) fn source_of(&self, node: u32) -> u32 {
+        if node & VARIANT == 0 {
+            node
+        } else {
+            self.variants[(node & !VARIANT) as usize].source
+        }
+    }
+
+    /// Source nodes whose layout the last pass computed (cache misses), each once, in first-computed order.
+    pub(crate) fn computed(&self) -> &[u32] {
+        &self.computed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn content_walks(&self) -> usize {
+        self.content_walks
+    }
+
+    /// Lay out the tree below `root` and return the record of its placed box.
+    pub(crate) fn layout<S: LayoutSource>(
+        &mut self,
+        source: &S,
+        root: u32,
+        available: Constraints,
+        measurer: Option<&mut dyn ContentMeasurer>,
+    ) -> Result<u32, PassError> {
+        self.prepare(source.capacity())?;
+        let result = Pass {
+            source,
+            ws: &mut *self,
+            measurer,
+        }
+        .run(root, available);
+        // Scratch is empty after a successful pass; an error leaves whatever the failed call had pushed.
+        self.items.clear();
+        self.lines.clear();
+        self.line_items.clear();
+        self.flow.clear();
+        self.children.clear();
+        self.results.clear();
+        self.unfrozen.clear();
+        if result.is_ok() && self.baseline.is_none() {
+            self.settle();
+        }
+        result
+    }
+
+    fn prepare(&mut self, capacity: usize) -> Result<(), PassError> {
+        if let Some(baseline) = self.baseline {
+            let outgrown = |len: usize, base: usize| len > ERA_FACTOR * base + ERA_SLACK;
+            if outgrown(self.records.len(), baseline.records)
+                || outgrown(self.record_children.len(), baseline.record_children)
+                || outgrown(self.variants.len(), baseline.variants)
+                || outgrown(self.layout_entries.len(), baseline.layout_entries)
+                || outgrown(self.intrinsic_entries.len(), baseline.intrinsic_entries)
+            {
+                self.clear();
+            }
+        }
+        if self.sources.len() < capacity {
+            self.sources
+                .try_reserve(capacity - self.sources.len())
+                .map_err(|_| allocation_failed())?;
+            self.sources.resize(capacity, SourceSlots::EMPTY);
+        }
+        if self.computed_stamp.len() < capacity {
+            self.computed_stamp
+                .try_reserve(capacity - self.computed_stamp.len())
+                .map_err(|_| allocation_failed())?;
+            self.computed_stamp.resize(capacity, 0);
+        }
+        self.pass += 1;
+        self.computed.clear();
+        #[cfg(test)]
+        {
+            self.content_walks = 0;
+        }
+        Ok(())
+    }
+
+    /// After the full layout that opens an era, record its size and reserve the whole era's worth of storage, so
+    /// that the incremental layouts until the next era allocate nothing.
+    fn settle(&mut self) {
+        let baseline = Baseline {
+            records: self.records.len(),
+            record_children: self.record_children.len(),
+            variants: self.variants.len(),
+            layout_entries: self.layout_entries.len(),
+            intrinsic_entries: self.intrinsic_entries.len(),
+        };
+        self.baseline = Some(baseline);
+        // An era holds at most its threshold plus one more full layout.
+        fn ensure<T>(vec: &mut Vec<T>, base: usize) {
+            let needed = (ERA_FACTOR + 1) * base + 2 * ERA_SLACK;
+            if vec.capacity() < needed {
+                let generous = (ERA_FACTOR + 2) * base + 4 * ERA_SLACK;
+                let _ = vec.try_reserve(generous.saturating_sub(vec.len()));
+            }
+        }
+        ensure(&mut self.records, baseline.records);
+        ensure(&mut self.record_children, baseline.record_children);
+        ensure(&mut self.variants, baseline.variants);
+        ensure(&mut self.layout_entries, baseline.layout_entries);
+        ensure(&mut self.intrinsic_entries, baseline.intrinsic_entries);
+    }
+}
+
+/// The cache key of optional lengths: equal doubles give equal keys, as C# record equality does (0 and -0 too).
+fn key<const N: usize>(values: [Option<f64>; N]) -> ([u64; N], u8) {
+    let mut bits = [0u64; N];
+    let mut present = 0u8;
+    for (index, value) in values.into_iter().enumerate() {
+        if let Some(value) = value {
+            present |= 1 << index;
+            bits[index] = if value == 0.0 { 0 } else { value.to_bits() };
+        }
+    }
+    (bits, present)
 }
 
 /// A left-to-right sum starting at +0, as `Enumerable.Sum` does.
@@ -49,164 +356,236 @@ fn total(values: impl Iterator<Item = f64>) -> f64 {
     values.fold(0.0, |sum, value| sum + value)
 }
 
-pub(super) fn calculate(
-    tree: &FlexTree,
-    available: Constraints,
-    measurer: Option<&mut dyn ContentMeasurer>,
-) -> Result<FlexLayout, FlexError> {
-    let mut pass = Pass {
-        tree,
-        measurer,
-        nodes: tree
-            .nodes
-            .iter()
-            .enumerate()
-            .map(|(index, node)| PassNode {
-                style: Rc::new(node.style.clone()),
-                source: index,
-            })
-            .collect(),
-        cache: HashMap::new(),
-        intrinsic_cache: HashMap::new(),
-        basis_nodes: HashMap::new(),
-    };
-    let root_style = pass.style(0);
-    let margins = root_style.margin.resolve(available.width);
-    let fill_width = match available.width {
-        Some(width) if root_style.width.is_auto() => Some((width - margins.horizontal()).max(0.0)),
-        _ => None,
-    };
-    let mut root = pass.compute(
-        0,
-        available.width,
-        available.height,
-        fill_width,
-        None,
-        None,
-        None,
-    )?;
-    root.bounds.x = margins.left;
-    root.bounds.y = margins.top;
-    let mut nodes = vec![NodeLayout::default(); tree.len()];
-    pass.flatten(&root, &mut nodes);
-    Ok(FlexLayout { nodes })
-}
-
-struct Pass<'t, 'm> {
-    tree: &'t FlexTree,
+struct Pass<'s, 'w, 'm, S: LayoutSource> {
+    source: &'s S,
+    ws: &'w mut Workspace,
     measurer: Option<&'m mut dyn ContentMeasurer>,
-    nodes: Vec<PassNode>,
-    cache: HashMap<LayoutKey, LayoutBox>,
-    intrinsic_cache: HashMap<IntrinsicKey, f64>,
-    basis_nodes: HashMap<(usize, bool, bool), usize>,
 }
 
-impl<'t> Pass<'t, '_> {
-    fn style(&self, node: usize) -> Rc<Style> {
-        Rc::clone(&self.nodes[node].style)
+impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
+    fn source_of(&self, node: u32) -> u32 {
+        self.ws.source_of(node)
     }
 
-    fn children(&self, node: usize) -> &'t [usize] {
-        let tree: &'t FlexTree = self.tree;
-        &tree.nodes[self.nodes[node].source].children
-    }
-
-    fn is_measured(&self, node: usize) -> bool {
-        self.tree.nodes[self.nodes[node].source].measured
-    }
-
-    fn flatten(&self, layout: &LayoutBox, nodes: &mut [NodeLayout]) {
-        nodes[self.nodes[layout.node].source] = NodeLayout {
-            bounds: layout.bounds,
-            padding: layout.padding,
-            border: layout.border,
-            margins: layout.margins,
-        };
-        for child in layout.children.iter() {
-            self.flatten(child, nodes);
+    /// The style of a pass node: borrowed from the source, or a copy of a base-size variant's.
+    fn style(&self, node: u32) -> Cow<'s, Style> {
+        if node & VARIANT == 0 {
+            let source: &'s S = self.source;
+            Cow::Borrowed(source.style(node))
+        } else {
+            Cow::Owned(self.ws.variants[(node & !VARIANT) as usize].style)
         }
     }
 
+    fn is_measured(&self, node: u32) -> bool {
+        self.source.is_measured(self.source_of(node))
+    }
+
+    fn in_flow(&self, node: u32) -> bool {
+        let style = self.source.style(node);
+        style.position != Position::Absolute && style.display != Display::None
+    }
+
+    fn fail(&self, node: u32, error: FlexError) -> PassError {
+        PassError {
+            error,
+            node: Some(self.source_of(node)),
+        }
+    }
+
+    fn heads(&self, node: u32) -> Heads {
+        if node & VARIANT == 0 {
+            self.ws.sources[node as usize].heads
+        } else {
+            self.ws.variants[(node & !VARIANT) as usize].heads
+        }
+    }
+
+    fn heads_mut(&mut self, node: u32) -> &mut Heads {
+        if node & VARIANT == 0 {
+            &mut self.ws.sources[node as usize].heads
+        } else {
+            &mut self.ws.variants[(node & !VARIANT) as usize].heads
+        }
+    }
+
+    /// Push `node`'s children on the children stack; returns where they start and how many there are.
+    fn push_children(&mut self, node: u32) -> Result<(usize, usize), PassError> {
+        let base = self.ws.children.len();
+        let source = self.source;
+        let mut child = source.first_child(self.source_of(node));
+        let mut budget = source.capacity();
+        while let Some(index) = child {
+            if budget == 0 {
+                return Err(self.fail(node, FlexError::InvalidTree));
+            }
+            budget -= 1;
+            push(&mut self.ws.children, index)?;
+            child = source.next_sibling(index);
+        }
+        Ok((base, self.ws.children.len() - base))
+    }
+
+    fn note_computed(&mut self, node: u32) {
+        let source = self.source_of(node) as usize;
+        if self.ws.computed_stamp[source] != self.ws.pass {
+            self.ws.computed_stamp[source] = self.ws.pass;
+            // Bookkeeping only: an entry lost to an allocation failure cannot change a layout.
+            let _ = push(&mut self.ws.computed, source as u32);
+        }
+    }
+
+    fn push_record(&mut self, record: BoxRecord) -> Result<u32, PassError> {
+        let index = self.ws.records.len();
+        if index >= NONE as usize - 1 {
+            return Err(allocation_failed());
+        }
+        push(&mut self.ws.records, record)?;
+        Ok(index as u32)
+    }
+
+    /// A new box whose children are the records `results[base..base + count]`.
     fn new_box(
-        &self,
-        node: usize,
+        &mut self,
+        node: u32,
         size: Size,
         padding: Edges,
         margins: Edges,
-        children: Vec<LayoutBox>,
-    ) -> LayoutBox {
-        let style = &self.nodes[node].style;
-        LayoutBox {
-            node,
-            bounds: Rect {
-                x: 0.0,
-                y: 0.0,
-                width: size.width,
-                height: size.height,
-            },
-            padding,
-            border: if style.display == Display::None {
-                Edges::default()
-            } else {
-                style.border
-            },
-            margins,
-            children: Rc::new(children),
+        base: usize,
+        count: usize,
+    ) -> Result<u32, PassError> {
+        let start = self.ws.record_children.len();
+        if start + count >= NONE as usize {
+            return Err(allocation_failed());
         }
+        for index in base..base + count {
+            let child = self.ws.results[index];
+            push(&mut self.ws.record_children, child)?;
+        }
+        self.push_record(BoxRecord {
+            node,
+            children: start as u32,
+            child_count: count as u32,
+            x: 0.0,
+            y: 0.0,
+            width: size.width,
+            height: size.height,
+            padding,
+            margins,
+        })
+    }
+
+    fn run(&mut self, root: u32, available: Constraints) -> Result<u32, PassError> {
+        let root_style = self.style(root);
+        let margins = root_style.margin.resolve(available.width);
+        let fill_width = match available.width {
+            Some(width) if root_style.width.is_auto() => {
+                Some((width - margins.horizontal()).max(0.0))
+            }
+            _ => None,
+        };
+        let record = self.compute(
+            root,
+            0,
+            available.width,
+            available.height,
+            fill_width,
+            None,
+            None,
+            None,
+        )?;
+        let placed = BoxRecord {
+            x: margins.left,
+            y: margins.top,
+            ..self.ws.records[record as usize]
+        };
+        self.push_record(placed)
     }
 
     /// C# `Hidden`: an empty box at the origin, and the same for every descendant.
-    fn hidden(&self, node: usize) -> LayoutBox {
-        let children = self
-            .children(node)
-            .iter()
-            .map(|&child| self.hidden(child))
-            .collect();
-        self.new_box(
+    fn hidden(&mut self, node: u32, depth: usize) -> Result<u32, PassError> {
+        if depth > MAX_FLEX_DEPTH {
+            return Err(self.fail(node, FlexError::DepthLimit));
+        }
+        let (child_base, count) = self.push_children(node)?;
+        let result_base = self.ws.results.len();
+        for index in 0..count {
+            let child = self.ws.children[child_base + index];
+            let record = self.hidden(child, depth + 1)?;
+            push(&mut self.ws.results, record)?;
+        }
+        let record = self.new_box(
             node,
             Size::default(),
             Edges::default(),
             Edges::default(),
-            children,
-        )
+            result_base,
+            count,
+        )?;
+        self.ws.results.truncate(result_base);
+        self.ws.children.truncate(child_base);
+        Ok(record)
     }
 
     /// The children boxes in document order: laid-out ones where the pass placed them, hidden ones elsewhere.
-    fn finish(&self, node: usize, results: Vec<Option<LayoutBox>>) -> Vec<LayoutBox> {
-        self.children(node)
-            .iter()
-            .zip(results)
-            .map(|(&child, result)| result.unwrap_or_else(|| self.hidden(child)))
-            .collect()
+    fn finish(
+        &mut self,
+        depth: usize,
+        child_base: usize,
+        count: usize,
+        result_base: usize,
+    ) -> Result<(), PassError> {
+        for index in 0..count {
+            if self.ws.results[result_base + index] == NONE {
+                let child = self.ws.children[child_base + index];
+                let record = self.hidden(child, depth + 1)?;
+                self.ws.results[result_base + index] = record;
+            }
+        }
+        Ok(())
+    }
+
+    fn lookup_layout(&self, node: u32, key: [u64; 6], present: u8) -> Option<u32> {
+        let mut entry = self.heads(node).layout;
+        while entry != NONE {
+            let candidate = &self.ws.layout_entries[entry as usize];
+            if candidate.present == present && candidate.key == key {
+                return Some(candidate.record);
+            }
+            entry = candidate.next;
+        }
+        None
     }
 
     #[allow(clippy::too_many_arguments)]
     fn compute(
         &mut self,
-        node: usize,
+        node: u32,
+        depth: usize,
         cb_width: Option<f64>,
         cb_height: Option<f64>,
         forced_width: Option<f64>,
         forced_height: Option<f64>,
         limit_width: Option<f64>,
         limit_height: Option<f64>,
-    ) -> Result<LayoutBox, FlexError> {
-        let cache_key = (
-            node,
-            [
-                key(cb_width),
-                key(cb_height),
-                key(forced_width),
-                key(forced_height),
-                key(limit_width),
-                key(limit_height),
-            ],
-        );
-        if let Some(cached) = self.cache.get(&cache_key) {
-            return Ok(cached.clone());
+    ) -> Result<u32, PassError> {
+        if depth > MAX_FLEX_DEPTH {
+            return Err(self.fail(node, FlexError::DepthLimit));
         }
-        let result = self.compute_core(
+        let (bits, present) = key([
+            cb_width,
+            cb_height,
+            forced_width,
+            forced_height,
+            limit_width,
+            limit_height,
+        ]);
+        if let Some(cached) = self.lookup_layout(node, bits, present) {
+            return Ok(cached);
+        }
+        let record = self.compute_core(
             node,
+            depth,
             cb_width,
             cb_height,
             forced_width,
@@ -214,27 +593,44 @@ impl<'t> Pass<'t, '_> {
             limit_width,
             limit_height,
         )?;
-        if !result.bounds.width.is_finite() || !result.bounds.height.is_finite() {
-            return Err(FlexError::NotFinite);
+        let result = self.ws.records[record as usize];
+        if !result.width.is_finite() || !result.height.is_finite() {
+            return Err(self.fail(node, FlexError::NotFinite));
         }
-        self.cache.insert(cache_key, result.clone());
-        Ok(result)
+        let next = self.heads(node).layout;
+        let index = self.ws.layout_entries.len();
+        if index >= NONE as usize {
+            return Err(allocation_failed());
+        }
+        push(
+            &mut self.ws.layout_entries,
+            LayoutEntry {
+                key: bits,
+                present,
+                record,
+                next,
+            },
+        )?;
+        self.heads_mut(node).layout = index as u32;
+        Ok(record)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn compute_core(
         &mut self,
-        node: usize,
+        node: u32,
+        depth: usize,
         cb_width: Option<f64>,
         cb_height: Option<f64>,
         forced_width: Option<f64>,
         forced_height: Option<f64>,
         limit_width: Option<f64>,
         limit_height: Option<f64>,
-    ) -> Result<LayoutBox, FlexError> {
+    ) -> Result<u32, PassError> {
+        self.note_computed(node);
         let style = self.style(node);
         if style.display == Display::None {
-            return Ok(self.hidden(node));
+            return self.hidden(node, depth);
         }
         let padding = style.padding.resolve(cb_width);
         let margin = style.margin.resolve(cb_width);
@@ -332,7 +728,8 @@ impl<'t> Pass<'t, '_> {
                 width: measured_width,
                 height: measured_height,
             };
-            return Ok(self.new_box(node, size, padding, margin, Vec::new()));
+            let base = self.ws.results.len();
+            return self.new_box(node, size, padding, margin, base, 0);
         }
         let sizes = Sizing {
             cb_width,
@@ -345,22 +742,24 @@ impl<'t> Pass<'t, '_> {
             extra_height,
         };
         if style.display == Display::Block {
-            self.block(node, sizes, limit_width)
+            self.block(node, depth, sizes, limit_width)
         } else {
-            self.flex(node, sizes, limit_width)
+            self.flex(node, depth, sizes, limit_width)
         }
     }
 
-    fn measure(&mut self, node: usize, request: MeasureRequest) -> Result<Size, FlexError> {
-        let id = NodeId(self.nodes[node].source as u32);
-        let measurer = self.measurer.as_mut().ok_or(FlexError::MissingMeasurer)?;
-        let size = measurer.measure(id, request);
+    fn measure(&mut self, node: u32, request: MeasureRequest) -> Result<Size, PassError> {
+        let id = NodeId(self.source_of(node));
+        let size = match self.measurer.as_mut() {
+            Some(measurer) => measurer.measure(id, request),
+            None => return Err(self.fail(node, FlexError::MissingMeasurer)),
+        };
         if !size.width.is_finite()
             || !size.height.is_finite()
             || size.width < 0.0
             || size.height < 0.0
         {
-            return Err(FlexError::InvalidMeasurement(id));
+            return Err(self.fail(node, FlexError::InvalidMeasurement(id)));
         }
         Ok(Size {
             width: constrain(size.width, request.width),
@@ -368,16 +767,18 @@ impl<'t> Pass<'t, '_> {
         })
     }
 
+    /// C# `Place`: a copy of the box at (x, y) with the used margins; relative insets shift it.
     fn place(
-        &self,
-        mut layout: LayoutBox,
+        &mut self,
+        record: u32,
         mut x: f64,
         mut y: f64,
         margins: Edges,
         cb_width: Option<f64>,
         cb_height: Option<f64>,
-    ) -> LayoutBox {
-        let style = &self.nodes[layout.node].style;
+    ) -> Result<u32, PassError> {
+        let placed = self.ws.records[record as usize];
+        let style = self.style(placed.node);
         if style.position == Position::Relative {
             x += style
                 .inset
@@ -390,10 +791,12 @@ impl<'t> Pass<'t, '_> {
                 .resolve(cb_height)
                 .unwrap_or_else(|| -style.inset.bottom.resolve(cb_height).unwrap_or(0.0));
         }
-        layout.bounds.x = x;
-        layout.bounds.y = y;
-        layout.margins = margins;
-        layout
+        self.push_record(BoxRecord {
+            x,
+            y,
+            margins,
+            ..placed
+        })
     }
 
     // ───────────────────────────── intrinsic sizing (IntrinsicSizing.cs) ─────────────────────────────
@@ -402,15 +805,20 @@ impl<'t> Pass<'t, '_> {
     /// because a max-content measurement happened to produce a number.
     fn intrinsic(
         &mut self,
-        node: usize,
+        node: u32,
+        depth: usize,
         row: bool,
         minimum: bool,
         cb_width: Option<f64>,
         cb_height: Option<f64>,
-    ) -> Result<f64, FlexError> {
-        let cache_key = (node, row, minimum, key(cb_width), key(cb_height));
-        if let Some(&cached) = self.intrinsic_cache.get(&cache_key) {
-            return Ok(cached);
+    ) -> Result<f64, PassError> {
+        if depth > MAX_FLEX_DEPTH {
+            return Err(self.fail(node, FlexError::DepthLimit));
+        }
+        let (bits, present) = key([cb_width, cb_height]);
+        let flags = u8::from(row) | (u8::from(minimum) << 1);
+        if let Some(value) = self.lookup_intrinsic(node, flags, bits, present) {
+            return Ok(value);
         }
         let style = self.style(node);
         if style.display == Display::None {
@@ -424,7 +832,8 @@ impl<'t> Pass<'t, '_> {
             extra,
             &style,
         );
-        let mut result = self.intrinsic_content(node, row, minimum, cb_width, cb_height)? + extra;
+        let mut result =
+            self.intrinsic_content(node, depth, row, minimum, cb_width, cb_height)? + extra;
         if let Some(specified) = specified {
             result = specified;
         } else if let Some(ratio) = style.aspect_ratio {
@@ -440,18 +849,58 @@ impl<'t> Pass<'t, '_> {
             }
         }
         result = clamp_dimension(result, &style, row, reference, extra);
-        self.intrinsic_cache.insert(cache_key, result);
+        self.store_intrinsic(node, flags, bits, present, result)?;
         Ok(result)
+    }
+
+    fn lookup_intrinsic(&self, node: u32, flags: u8, bits: [u64; 2], present: u8) -> Option<f64> {
+        let mut entry = self.heads(node).intrinsic;
+        while entry != NONE {
+            let candidate = &self.ws.intrinsic_entries[entry as usize];
+            if candidate.flags == flags && candidate.present == present && candidate.key == bits {
+                return Some(candidate.value);
+            }
+            entry = candidate.next;
+        }
+        None
+    }
+
+    fn store_intrinsic(
+        &mut self,
+        node: u32,
+        flags: u8,
+        bits: [u64; 2],
+        present: u8,
+        value: f64,
+    ) -> Result<(), PassError> {
+        let next = self.heads(node).intrinsic;
+        let index = self.ws.intrinsic_entries.len();
+        if index >= NONE as usize {
+            return Err(allocation_failed());
+        }
+        push(
+            &mut self.ws.intrinsic_entries,
+            IntrinsicEntry {
+                key: bits,
+                present,
+                flags,
+                value,
+                next,
+            },
+        )?;
+        self.heads_mut(node).intrinsic = index as u32;
+        Ok(())
     }
 
     fn intrinsic_content(
         &mut self,
-        node: usize,
+        node: u32,
+        depth: usize,
         row: bool,
         minimum: bool,
         cb_width: Option<f64>,
         cb_height: Option<f64>,
-    ) -> Result<f64, FlexError> {
+    ) -> Result<f64, PassError> {
         let style = self.style(node);
         if self.is_measured(node) {
             let along = MeasureAxis::new(
@@ -484,18 +933,20 @@ impl<'t> Pass<'t, '_> {
             let size = self.measure(node, request)?;
             return Ok(if row { size.width } else { size.height });
         }
+        // The content size of a container, cached apart from its contribution: an item's automatic minimum
+        // asks for it on every layout of its parent, and recomputing it would walk all the item's children.
+        // Measured leaves are not cached here, so measurer calls stay exactly those L5 makes.
+        let (bits, present) = key([cb_width, cb_height]);
+        let flags = CONTENT | u8::from(row) | (u8::from(minimum) << 1);
+        if let Some(value) = self.lookup_intrinsic(node, flags, bits, present) {
+            return Ok(value);
+        }
         let extra_width = extra_of(&style, true, cb_width);
         let extra_height = extra_of(&style, false, cb_width);
         let inner_width =
             dimension(style.width, cb_width, extra_width, &style).map(|width| width - extra_width);
         let inner_height = dimension(style.height, cb_height, extra_height, &style)
             .map(|height| height - extra_height);
-        let children: Vec<usize> = self
-            .children(node)
-            .iter()
-            .copied()
-            .filter(|&child| self.in_flow(child))
-            .collect();
         let mut sum_up = if style.display == Display::Block {
             !row
         } else {
@@ -508,33 +959,50 @@ impl<'t> Pass<'t, '_> {
         {
             sum_up = false;
         }
+        let (child_base, count) = self.push_children(node)?;
+        let source = self.source;
         let mut value = 0.0;
-        for &child in &children {
-            let contribution = self.intrinsic(child, row, minimum, inner_width, inner_height)?
-                + sum(self.nodes[child].style.margin.resolve(inner_width), row);
+        #[cfg(test)]
+        if count > 0 {
+            self.ws.content_walks += 1;
+        }
+        let mut in_flow = 0usize;
+        for index in 0..count {
+            let child = self.ws.children[child_base + index];
+            if !self.in_flow(child) {
+                continue;
+            }
+            in_flow += 1;
+            let contribution =
+                self.intrinsic(child, depth + 1, row, minimum, inner_width, inner_height)?
+                    + sum(source.style(child).margin.resolve(inner_width), row);
             value = if sum_up {
                 value + contribution
             } else {
                 f64::max(value, contribution)
             };
         }
-        if sum_up && children.len() > 1 && style.display == Display::Flex {
+        self.ws.children.truncate(child_base);
+        if sum_up && in_flow > 1 && style.display == Display::Flex {
             let gap = if row { style.column_gap } else { style.row_gap };
-            value += (children.len() - 1) as f64
+            value += (in_flow - 1) as f64
                 * gap
                     .resolve(if row { inner_width } else { inner_height })
                     .unwrap_or(0.0);
         }
-        Ok(value.max(0.0))
+        let value = value.max(0.0);
+        self.store_intrinsic(node, flags, bits, present, value)?;
+        Ok(value)
     }
 
     fn minimum_main(
         &mut self,
-        child: usize,
+        child: u32,
+        depth: usize,
         row: bool,
         cb_width: Option<f64>,
         cb_height: Option<f64>,
-    ) -> Result<f64, FlexError> {
+    ) -> Result<f64, PassError> {
         let style = self.style(child);
         let extra = extra_of(&style, row, cb_width);
         let reference = if row { cb_width } else { cb_height };
@@ -556,7 +1024,8 @@ impl<'t> Pass<'t, '_> {
         {
             return Ok(extra);
         }
-        let mut content = self.intrinsic_content(child, row, true, cb_width, cb_height)? + extra;
+        let mut content =
+            self.intrinsic_content(child, depth, row, true, cb_width, cb_height)? + extra;
         let specified = dimension(
             if row { style.width } else { style.height },
             reference,
@@ -603,21 +1072,25 @@ impl<'t> Pass<'t, '_> {
         ))
     }
 
-    fn in_flow(&self, node: usize) -> bool {
-        let style = &self.nodes[node].style;
-        style.position != Position::Absolute && style.display != Display::None
-    }
-
     // ───────────────────────────── flex layout (FlexLayout.cs) ─────────────────────────────
 
     /// C# `BasisNode`: the item without its main-axis min/max (flex base size, §9.2) and, for a definite
-    /// non-auto basis that did not resolve, without its preferred size. The same node when nothing changes.
-    fn basis_node(&mut self, node: usize, row: bool, ignore_preferred: bool) -> usize {
-        if let Some(&cached) = self.basis_nodes.get(&(node, row, ignore_preferred)) {
-            return cached;
+    /// non-auto basis that did not resolve, without its preferred size. The node itself when nothing changes.
+    fn basis_node(
+        &mut self,
+        node: u32,
+        row: bool,
+        ignore_preferred: bool,
+    ) -> Result<u32, PassError> {
+        let slot = usize::from(row) * 2 + usize::from(ignore_preferred);
+        match self.ws.sources[node as usize].variants[slot] {
+            SAME => return Ok(node),
+            NONE => {}
+            variant => return Ok(VARIANT | variant),
         }
-        let original = self.style(node);
-        let mut style = (*original).clone();
+        let source = self.source;
+        let original = source.style(node);
+        let mut style = *original;
         if row {
             style.min_width = Length::Auto;
             style.max_width = Length::Auto;
@@ -631,26 +1104,33 @@ impl<'t> Pass<'t, '_> {
                 style.height = Length::Auto;
             }
         }
-        let result = if style == *original {
-            node
-        } else {
-            self.nodes.push(PassNode {
-                style: Rc::new(style),
-                source: self.nodes[node].source,
-            });
-            self.nodes.len() - 1
-        };
-        self.basis_nodes
-            .insert((node, row, ignore_preferred), result);
-        result
+        if style == *original {
+            self.ws.sources[node as usize].variants[slot] = SAME;
+            return Ok(node);
+        }
+        let index = self.ws.variants.len();
+        if index >= (VARIANT - 2) as usize {
+            return Err(allocation_failed());
+        }
+        push(
+            &mut self.ws.variants,
+            VariantRecord {
+                source: node,
+                heads: Heads::EMPTY,
+                style,
+            },
+        )?;
+        self.ws.sources[node as usize].variants[slot] = index as u32;
+        Ok(VARIANT | index as u32)
     }
 
     fn flex(
         &mut self,
-        node: usize,
+        node: u32,
+        depth: usize,
         sizes: Sizing,
         limit_width: Option<f64>,
-    ) -> Result<LayoutBox, FlexError> {
+    ) -> Result<u32, PassError> {
         let Sizing {
             cb_width,
             cb_height,
@@ -676,17 +1156,20 @@ impl<'t> Pass<'t, '_> {
             .resolve(definite_cross)
             .unwrap_or(0.0);
 
-        let children = self.children(node);
-        let mut flow: Vec<(usize, usize)> = children
-            .iter()
-            .enumerate()
-            .filter(|&(_, &child)| self.in_flow(child))
-            .map(|(index, &child)| (child, index))
-            .collect();
-        flow.sort_by_key(|&(child, _)| self.nodes[child].style.order); // Stable, as LINQ's OrderBy.
+        let (child_base, child_count) = self.push_children(node)?;
+        let flow_base = self.ws.flow.len();
+        for index in 0..child_count {
+            let child = self.ws.children[child_base + index];
+            if self.in_flow(child) {
+                push(&mut self.ws.flow, (child, index as u32))?;
+            }
+        }
+        self.sort_flow(flow_base); // Stable, as LINQ's OrderBy.
+        let flow_end = self.ws.flow.len();
 
-        let mut items: Vec<FlexItem> = Vec::with_capacity(flow.len());
-        for (child, index) in flow {
+        let item_base = self.ws.items.len();
+        for flow_index in flow_base..flow_end {
+            let (child, index) = self.ws.flow[flow_index];
             let child_style = self.style(child);
             let child_margins = child_style.margin.resolve(inner_width);
             let child_extra = extra_of(&child_style, row, inner_width);
@@ -703,20 +1186,14 @@ impl<'t> Pass<'t, '_> {
                 initial_cross(&style, &child_style, definite_cross, child_margins, row);
             // Flex base size ignores the item's main-axis min/max (§9.2). Using an already-clamped natural layout
             // here changes scaled shrink weights and produces incorrect redistribution.
-            let mut layout = self.new_box(
-                child,
-                Size::default(),
-                Edges::default(),
-                Edges::default(),
-                Vec::new(),
-            );
             let basis = match basis {
                 Some(basis) => basis,
                 None => {
-                    let base = self.basis_node(child, row, !child_style.basis.is_auto());
-                    layout = if row {
+                    let base = self.basis_node(child, row, !child_style.basis.is_auto())?;
+                    let natural = if row {
                         self.compute(
                             base,
+                            depth + 1,
                             inner_width,
                             inner_height,
                             None,
@@ -727,6 +1204,7 @@ impl<'t> Pass<'t, '_> {
                     } else {
                         self.compute(
                             base,
+                            depth + 1,
                             inner_width,
                             inner_height,
                             cross_force,
@@ -735,10 +1213,10 @@ impl<'t> Pass<'t, '_> {
                             None,
                         )?
                     };
-                    main(&layout, row)
+                    main_of(&self.ws.records[natural as usize], row)
                 }
             };
-            let minimum = self.minimum_main(child, row, inner_width, inner_height)?;
+            let minimum = self.minimum_main(child, depth + 1, row, inner_width, inner_height)?;
             let maximum = dimension(
                 if row {
                     child_style.max_width
@@ -750,19 +1228,24 @@ impl<'t> Pass<'t, '_> {
                 &child_style,
             )
             .unwrap_or(INFINITY);
-            items.push(FlexItem {
-                node: child,
-                index,
-                basis,
-                minimum,
-                maximum,
-                target: basis,
-                frozen: false,
-                violation: 0.0,
-                layout,
-                margins: child_margins,
-            });
+            push(
+                &mut self.ws.items,
+                FlexItem {
+                    node: child,
+                    index,
+                    basis,
+                    minimum,
+                    maximum,
+                    target: basis,
+                    frozen: false,
+                    violation: 0.0,
+                    record: NONE,
+                    margins: child_margins,
+                },
+            )?;
         }
+        self.ws.flow.truncate(flow_base);
+        let item_count = self.ws.items.len() - item_base;
 
         let main_extra = if row { extra_width } else { extra_height };
         let main_reference = if row { cb_width } else { cb_height };
@@ -786,14 +1269,15 @@ impl<'t> Pass<'t, '_> {
                 ));
             }
         }
-        let lines = collect_lines(&items, style.wrap, main_cap, main_gap, row);
-        let natural_main = lines
-            .iter()
-            .map(|line| line.outer_hypothetical(&items, row, main_gap))
-            .fold(None, |best: Option<f64>, value| {
-                Some(best.map_or(value, |best| f64::max(best, value)))
-            })
-            .unwrap_or(0.0);
+        let (line_base, line_count) =
+            self.collect_lines(item_base, item_count, style.wrap, main_cap, main_gap, row)?;
+        let mut natural_main: Option<f64> = None;
+        for line in line_base..line_base + line_count {
+            let value = self.outer_hypothetical(line, row, main_gap);
+            natural_main = Some(natural_main.map_or(value, |best| f64::max(best, value)));
+        }
+        let natural_main = natural_main.unwrap_or(0.0);
+        self.drop_lines(line_base);
         let mut main_size = match definite_main {
             Some(main) => main,
             None => (clamp_dimension(
@@ -816,46 +1300,65 @@ impl<'t> Pass<'t, '_> {
             ) - main_extra)
                 .max(0.0);
         }
-        let mut lines = collect_lines(&items, style.wrap, Some(main_size), main_gap, row);
-        for line in &mut lines {
-            self.resolve_flexible_lengths(&mut items, line, main_size, main_gap, row, inner_width)?;
-            for &item_index in &line.items {
-                let item = &items[item_index];
+        let (line_base, line_count) = self.collect_lines(
+            item_base,
+            item_count,
+            style.wrap,
+            Some(main_size),
+            main_gap,
+            row,
+        )?;
+        for line in line_base..line_base + line_count {
+            self.resolve_flexible_lengths(line, main_size, main_gap, row, inner_width)?;
+            let FlexLine { start, count, .. } = self.ws.lines[line];
+            for position in start as usize..(start + count) as usize {
+                let item_index = self.ws.line_items[position] as usize;
+                let item = self.ws.items[item_index];
                 let item_style = self.style(item.node);
                 let cross_force =
                     initial_cross(&style, &item_style, definite_cross, item.margins, row);
-                let (item_node, target, margins) = (item.node, item.target, item.margins);
-                let layout = if row {
+                let record = if row {
                     self.compute(
-                        item_node,
+                        item.node,
+                        depth + 1,
                         inner_width,
                         inner_height,
-                        Some(target),
+                        Some(item.target),
                         cross_force,
                         None,
                         None,
                     )?
                 } else {
                     self.compute(
-                        item_node,
+                        item.node,
+                        depth + 1,
                         inner_width,
                         inner_height,
                         cross_force,
-                        Some(target),
+                        Some(item.target),
                         definite_cross,
                         None,
                     )?
                 };
-                line.cross_size =
-                    f64::max(line.cross_size, cross(&layout, row) + sum(margins, !row));
-                items[item_index].layout = layout;
+                let outer_cross =
+                    cross_of(&self.ws.records[record as usize], row) + sum(item.margins, !row);
+                let line_cross = &mut self.ws.lines[line].cross_size;
+                *line_cross = f64::max(*line_cross, outer_cross);
+                self.ws.items[item_index].record = record;
             }
         }
 
         let cross_extra = if row { extra_height } else { extra_width };
         let cross_reference = if row { cb_height } else { cb_width };
-        let line_gaps = lines.len().saturating_sub(1) as f64 * cross_gap;
-        let natural_cross = total(lines.iter().map(|line| line.cross_size)) + line_gaps;
+        let line_gaps = line_count.saturating_sub(1) as f64 * cross_gap;
+        let lines_cross = |ws: &Workspace| {
+            total(
+                ws.lines[line_base..line_base + line_count]
+                    .iter()
+                    .map(|line| line.cross_size),
+            )
+        };
+        let natural_cross = lines_cross(self.ws) + line_gaps;
         let cross_size = match definite_cross {
             Some(cross) => cross,
             None => (clamp_dimension(
@@ -867,18 +1370,17 @@ impl<'t> Pass<'t, '_> {
             ) - cross_extra)
                 .max(0.0),
         };
-        if style.wrap == FlexWrap::NoWrap && !lines.is_empty() {
-            lines[0].cross_size = cross_size;
+        if style.wrap == FlexWrap::NoWrap && line_count != 0 {
+            self.ws.lines[line_base].cross_size = cross_size;
         }
-        let mut cross_free =
-            cross_size - total(lines.iter().map(|line| line.cross_size)) - line_gaps;
+        let mut cross_free = cross_size - lines_cross(self.ws) - line_gaps;
         if style.wrap != FlexWrap::NoWrap
             && style.align_content == AlignContent::Stretch
             && cross_free > 0.0
-            && !lines.is_empty()
+            && line_count != 0
         {
-            let count = lines.len() as f64;
-            for line in &mut lines {
+            let count = line_count as f64;
+            for line in &mut self.ws.lines[line_base..line_base + line_count] {
                 line.cross_size += cross_free / count;
             }
             cross_free = 0.0;
@@ -889,10 +1391,13 @@ impl<'t> Pass<'t, '_> {
             distribution(
                 Distribute::from_content(style.align_content),
                 cross_free,
-                lines.len(),
+                line_count,
             )
         };
-        let mut results: Vec<Option<LayoutBox>> = vec![None; children.len()];
+        let result_base = self.ws.results.len();
+        for _ in 0..child_count {
+            push(&mut self.ws.results, NONE)?;
+        }
         let mut line_cursor = line_start;
         let frame = LineFrame {
             row,
@@ -905,11 +1410,14 @@ impl<'t> Pass<'t, '_> {
             origin_y: style.border.top + padding.top,
             cb_width: inner_width,
             cb_height: inner_height,
+            depth: depth + 1,
         };
-        for line in &lines {
-            self.place_line(&mut items, line, &style, &frame, line_cursor, &mut results)?;
-            line_cursor += line.cross_size + cross_gap + line_between;
+        for line in line_base..line_base + line_count {
+            self.place_line(line, &style, &frame, line_cursor, result_base)?;
+            line_cursor += self.ws.lines[line].cross_size + cross_gap + line_between;
         }
+        self.drop_lines(line_base);
+        self.ws.items.truncate(item_base);
         let final_width = if row {
             main_size + extra_width
         } else {
@@ -920,9 +1428,18 @@ impl<'t> Pass<'t, '_> {
         } else {
             main_size + extra_height
         };
-        self.position_absolute(node, &mut results, final_width, final_height, padding)?;
-        let children = self.finish(node, results);
-        Ok(self.new_box(
+        self.position_absolute(
+            node,
+            depth,
+            child_base,
+            child_count,
+            result_base,
+            final_width,
+            final_height,
+            padding,
+        )?;
+        self.finish(depth, child_base, child_count, result_base)?;
+        let record = self.new_box(
             node,
             Size {
                 width: final_width,
@@ -930,35 +1447,133 @@ impl<'t> Pass<'t, '_> {
             },
             padding,
             margin,
-            children,
-        ))
+            result_base,
+            child_count,
+        )?;
+        self.ws.results.truncate(result_base);
+        self.ws.children.truncate(child_base);
+        Ok(record)
+    }
+
+    /// Stable sort of the flow by `order`, without allocating: most trees use no `order`, and insertion sort is
+    /// stable and in place.
+    fn sort_flow(&mut self, base: usize) {
+        let source = self.source;
+        let order = |entry: &(u32, u32)| source.style(entry.0).order;
+        let flow = &mut self.ws.flow[base..];
+        if flow
+            .windows(2)
+            .all(|pair| order(&pair[0]) <= order(&pair[1]))
+        {
+            return;
+        }
+        for index in 1..flow.len() {
+            let mut position = index;
+            while position > 0 && order(&flow[position - 1]) > order(&flow[position]) {
+                flow.swap(position - 1, position);
+                position -= 1;
+            }
+        }
+    }
+
+    fn collect_lines(
+        &mut self,
+        item_base: usize,
+        item_count: usize,
+        wrap: FlexWrap,
+        available: Option<f64>,
+        gap: f64,
+        row: bool,
+    ) -> Result<(usize, usize), PassError> {
+        let line_base = self.ws.lines.len();
+        let mut occupied = 0.0;
+        for item_index in item_base..item_base + item_count {
+            let item = self.ws.items[item_index];
+            let size = item.hypothetical() + sum(item.margins, row);
+            let breaks = if self.ws.lines.len() == line_base {
+                true
+            } else {
+                let current = self.ws.lines[self.ws.lines.len() - 1];
+                wrap != FlexWrap::NoWrap
+                    && current.count != 0
+                    && available
+                        .is_some_and(|available| occupied + gap + size > available + EPSILON)
+            };
+            if breaks {
+                let start = self.ws.line_items.len() as u32;
+                push(
+                    &mut self.ws.lines,
+                    FlexLine {
+                        start,
+                        count: 0,
+                        cross_size: 0.0,
+                    },
+                )?;
+                occupied = 0.0;
+            }
+            let last = self.ws.lines.len() - 1;
+            if self.ws.lines[last].count != 0 {
+                occupied += gap;
+            }
+            push(&mut self.ws.line_items, item_index as u32)?;
+            self.ws.lines[last].count += 1;
+            occupied += size;
+        }
+        Ok((line_base, self.ws.lines.len() - line_base))
+    }
+
+    fn drop_lines(&mut self, line_base: usize) {
+        if let Some(first) = self.ws.lines.get(line_base) {
+            self.ws.line_items.truncate(first.start as usize);
+        }
+        self.ws.lines.truncate(line_base);
+    }
+
+    fn outer_hypothetical(&self, line: usize, row: bool, gap: f64) -> f64 {
+        let FlexLine { start, count, .. } = self.ws.lines[line];
+        let items = &self.ws.line_items[start as usize..(start + count) as usize];
+        total(items.iter().map(|&index| {
+            let item = &self.ws.items[index as usize];
+            item.hypothetical() + sum(item.margins, row)
+        })) + (count as usize).saturating_sub(1) as f64 * gap
     }
 
     /// CSS Flexbox §9.7. Base sizes are never overwritten by clamping. Each round freezes at least one item, so
     /// this terminates even with contradictory min/max constraints.
     fn resolve_flexible_lengths(
-        &self,
-        items: &mut [FlexItem],
-        line: &FlexLine,
+        &mut self,
+        line: usize,
         available: f64,
         gap: f64,
         row: bool,
         cb_width: Option<f64>,
-    ) -> Result<(), FlexError> {
-        let grow = line.outer_hypothetical(items, row, gap) < available;
-        let fixed_space = line.items.len().saturating_sub(1) as f64 * gap
+    ) -> Result<(), PassError> {
+        let FlexLine { start, count, .. } = self.ws.lines[line];
+        let positions = start as usize..(start + count) as usize;
+        let grow = self.outer_hypothetical(line, row, gap) < available;
+        let fixed_space = (count as usize).saturating_sub(1) as f64 * gap
             + total(
-                line.items
+                self.ws.line_items[positions.clone()]
                     .iter()
-                    .map(|&index| sum(items[index].margins, row)),
+                    .map(|&index| sum(self.ws.items[index as usize].margins, row)),
             );
+        let source = self.source;
         let factor = |item: &FlexItem| {
-            let style = &self.nodes[item.node].style;
+            let style = source.style(item.node);
             if grow { style.grow } else { style.shrink }
         };
-        for &index in &line.items {
-            let item_factor = factor(&items[index]);
-            let item = &mut items[index];
+        let weight = |item: &FlexItem| {
+            let style = source.style(item.node);
+            if grow {
+                style.grow
+            } else {
+                style.shrink * (item.basis - extra_of(style, row, cb_width)).max(0.0)
+            }
+        };
+        for position in positions.clone() {
+            let index = self.ws.line_items[position] as usize;
+            let item_factor = factor(&self.ws.items[index]);
+            let item = &mut self.ws.items[index];
             let hypothetical = item.hypothetical();
             item.frozen = item_factor == 0.0
                 || if grow {
@@ -972,41 +1587,45 @@ impl<'t> Pass<'t, '_> {
                 item.basis
             };
         }
-        let occupied = |items: &[FlexItem]| {
-            total(line.items.iter().map(|&index| {
-                let item = &items[index];
+        let occupied = |ws: &Workspace| {
+            total(ws.line_items[positions.clone()].iter().map(|&index| {
+                let item = &ws.items[index as usize];
                 if item.frozen { item.target } else { item.basis }
             }))
         };
-        let initial_free = available - fixed_space - occupied(items);
-        for _ in 0..=line.items.len() {
-            let unfrozen: Vec<usize> = line
-                .items
-                .iter()
-                .copied()
-                .filter(|&index| !items[index].frozen)
-                .collect();
-            if unfrozen.is_empty() {
+        let initial_free = available - fixed_space - occupied(self.ws);
+        for _ in 0..=count {
+            self.ws.unfrozen.clear();
+            for position in positions.clone() {
+                let index = self.ws.line_items[position];
+                if !self.ws.items[index as usize].frozen {
+                    push(&mut self.ws.unfrozen, index)?;
+                }
+            }
+            if self.ws.unfrozen.is_empty() {
                 return Ok(());
             }
-            let mut free = available - fixed_space - occupied(items);
-            let factor_sum = total(unfrozen.iter().map(|&index| factor(&items[index])));
+            let mut free = available - fixed_space - occupied(self.ws);
+            let factor_sum = total(
+                self.ws
+                    .unfrozen
+                    .iter()
+                    .map(|&index| factor(&self.ws.items[index as usize])),
+            );
             if factor_sum < 1.0 && (initial_free * factor_sum).abs() < free.abs() {
                 free = initial_free * factor_sum;
             }
-            let weight = |item: &FlexItem| {
-                let style = &self.nodes[item.node].style;
-                if grow {
-                    style.grow
-                } else {
-                    style.shrink * (item.basis - extra_of(style, row, cb_width)).max(0.0)
-                }
-            };
-            let weight_sum = total(unfrozen.iter().map(|&index| weight(&items[index])));
+            let weight_sum = total(
+                self.ws
+                    .unfrozen
+                    .iter()
+                    .map(|&index| weight(&self.ws.items[index as usize])),
+            );
             let mut total_violation = 0.0;
-            for &index in &unfrozen {
-                let item_weight = weight(&items[index]);
-                let item = &mut items[index];
+            for position in 0..self.ws.unfrozen.len() {
+                let index = self.ws.unfrozen[position] as usize;
+                let item_weight = weight(&self.ws.items[index]);
+                let item = &mut self.ws.items[index];
                 let proposed = item.basis
                     + if weight_sum > 0.0 {
                         free * item_weight / weight_sum
@@ -1017,8 +1636,9 @@ impl<'t> Pass<'t, '_> {
                 item.violation = item.target - proposed;
                 total_violation += item.violation;
             }
-            for &index in &unfrozen {
-                let item = &mut items[index];
+            for position in 0..self.ws.unfrozen.len() {
+                let index = self.ws.unfrozen[position] as usize;
+                let item = &mut self.ws.items[index];
                 if total_violation.abs() < EPSILON
                     || if total_violation > 0.0 {
                         item.violation > 0.0
@@ -1030,18 +1650,20 @@ impl<'t> Pass<'t, '_> {
                 }
             }
         }
-        Err(FlexError::NotConverged)
+        Err(PassError {
+            error: FlexError::NotConverged,
+            node: None,
+        })
     }
 
     fn place_line(
         &mut self,
-        items: &mut [FlexItem],
-        line: &FlexLine,
+        line: usize,
         parent: &Style,
         frame: &LineFrame,
         line_offset: f64,
-        results: &mut [Option<LayoutBox>],
-    ) -> Result<(), FlexError> {
+        result_base: usize,
+    ) -> Result<(), PassError> {
         let LineFrame {
             row,
             reverse,
@@ -1051,87 +1673,97 @@ impl<'t> Pass<'t, '_> {
             gap,
             ..
         } = *frame;
+        let FlexLine {
+            start,
+            count,
+            cross_size: line_cross,
+        } = self.ws.lines[line];
+        let positions = start as usize..(start + count) as usize;
+        let source = self.source;
         let mut free = main_size
-            - total(
-                line.items
-                    .iter()
-                    .map(|&index| items[index].target + sum(items[index].margins, row)),
-            )
-            - line.items.len().saturating_sub(1) as f64 * gap;
-        let auto_total: usize = line
-            .items
+            - total(self.ws.line_items[positions.clone()].iter().map(|&index| {
+                let item = &self.ws.items[index as usize];
+                item.target + sum(item.margins, row)
+            }))
+            - (count as usize).saturating_sub(1) as f64 * gap;
+        let auto_total: usize = self.ws.line_items[positions.clone()]
             .iter()
-            .map(|&index| auto_count(&self.nodes[items[index].node].style.margin, row))
+            .map(|&index| {
+                auto_count(
+                    &source.style(self.ws.items[index as usize].node).margin,
+                    row,
+                )
+            })
             .sum();
         if auto_total > 0 && free > 0.0 {
-            for &index in &line.items {
-                let specified = self.nodes[items[index].node].style.margin;
-                items[index].margins = auto_margins(
-                    items[index].margins,
-                    &specified,
-                    row,
-                    free / auto_total as f64,
-                );
+            for position in positions.clone() {
+                let index = self.ws.line_items[position] as usize;
+                let item = &mut self.ws.items[index];
+                let specified = source.style(item.node).margin;
+                item.margins =
+                    auto_margins(item.margins, &specified, row, free / auto_total as f64);
             }
             free = 0.0;
         }
-        let (start, between) = distribution(
+        let (start_offset, between) = distribution(
             Distribute::from_justify(parent.justify_content),
             free,
-            line.items.len(),
+            count as usize,
         );
-        let mut cursor = start;
-        for &index in &line.items {
-            let style = self.style(items[index].node);
-            let align = alignment(parent, &style);
-            let mut layout = items[index].layout.clone();
-            let mut item_cross = cross(&layout, row);
-            let mut cross_free = line.cross_size - item_cross - sum(items[index].margins, !row);
+        let mut cursor = start_offset;
+        for position in positions {
+            let index = self.ws.line_items[position] as usize;
+            let item = self.ws.items[index];
+            let style = source.style(item.node);
+            let align = alignment(parent, style);
+            let mut record = item.record;
+            let mut item_cross = cross_of(&self.ws.records[record as usize], row);
+            let mut cross_free = line_cross - item_cross - sum(item.margins, !row);
             let auto_cross = has_auto_margins(&style.margin, !row);
             if align == Align::Stretch
                 && !auto_cross
                 && (if row { style.height } else { style.width }).is_auto()
             {
-                let stretched = (line.cross_size - sum(items[index].margins, !row)).max(0.0);
-                let (node, target) = (items[index].node, items[index].target);
-                layout = if row {
+                let stretched = (line_cross - sum(item.margins, !row)).max(0.0);
+                record = if row {
                     self.compute(
-                        node,
+                        item.node,
+                        frame.depth,
                         frame.cb_width,
                         frame.cb_height,
-                        Some(target),
+                        Some(item.target),
                         Some(stretched),
                         None,
                         None,
                     )?
                 } else {
                     self.compute(
-                        node,
+                        item.node,
+                        frame.depth,
                         frame.cb_width,
                         frame.cb_height,
                         Some(stretched),
-                        Some(target),
+                        Some(item.target),
                         None,
                         None,
                     )?
                 };
-                item_cross = cross(&layout, row);
-                cross_free = line.cross_size - item_cross - sum(items[index].margins, !row);
+                item_cross = cross_of(&self.ws.records[record as usize], row);
+                cross_free = line_cross - item_cross - sum(item.margins, !row);
             }
+            let mut margins = item.margins;
             let mut cross_offset = 0.0;
             if auto_cross {
                 if cross_free >= 0.0 {
                     let share = cross_free / auto_count(&style.margin, !row) as f64;
-                    items[index].margins =
-                        auto_margins(items[index].margins, &style.margin, !row, share);
+                    margins = auto_margins(margins, &style.margin, !row, share);
                 } else {
                     // Oversized auto-margin items overflow at cross-end, not equally on both sides.
-                    let used = items[index].margins;
-                    items[index].margins = set_end(
-                        used,
+                    margins = set_end(
+                        margins,
                         !row,
                         cross_reverse,
-                        end_edge(used, !row, cross_reverse) + cross_free,
+                        end_edge(margins, !row, cross_reverse) + cross_free,
                     );
                 }
             } else {
@@ -1141,13 +1773,13 @@ impl<'t> Pass<'t, '_> {
                     _ => 0.0,
                 };
             }
-            let margins = items[index].margins;
-            let target = items[index].target;
+            self.ws.items[index].margins = margins;
+            self.ws.items[index].record = record;
             cursor += start_edge(margins, row, reverse);
             let logical_cross =
                 line_offset + cross_offset + start_edge(margins, !row, cross_reverse);
             let physical_main = if reverse {
-                main_size - cursor - target
+                main_size - cursor - item.target
             } else {
                 cursor
             };
@@ -1158,16 +1790,9 @@ impl<'t> Pass<'t, '_> {
             };
             let x = frame.origin_x + if row { physical_main } else { physical_cross };
             let y = frame.origin_y + if row { physical_cross } else { physical_main };
-            results[items[index].index] = Some(self.place(
-                layout.clone(),
-                x,
-                y,
-                margins,
-                frame.cb_width,
-                frame.cb_height,
-            ));
-            items[index].layout = layout;
-            cursor += target + end_edge(margins, row, reverse) + gap + between;
+            let placed = self.place(record, x, y, margins, frame.cb_width, frame.cb_height)?;
+            self.ws.results[result_base + item.index as usize] = placed;
+            cursor += item.target + end_edge(margins, row, reverse) + gap + between;
         }
         Ok(())
     }
@@ -1176,10 +1801,11 @@ impl<'t> Pass<'t, '_> {
 
     fn block(
         &mut self,
-        node: usize,
+        node: u32,
+        depth: usize,
         sizes: Sizing,
         limit_width: Option<f64>,
-    ) -> Result<LayoutBox, FlexError> {
+    ) -> Result<u32, PassError> {
         let Sizing {
             cb_width,
             cb_height,
@@ -1194,8 +1820,9 @@ impl<'t> Pass<'t, '_> {
         let width = match width {
             Some(width) => width,
             None => {
-                let natural =
-                    self.intrinsic_content(node, true, false, cb_width, cb_height)? + extra_width;
+                let natural = self
+                    .intrinsic_content(node, depth, true, false, cb_width, cb_height)?
+                    + extra_width;
                 clamp_dimension(
                     f64::min(natural, limit_width.unwrap_or(INFINITY)),
                     &style,
@@ -1207,22 +1834,28 @@ impl<'t> Pass<'t, '_> {
         };
         let inner_width = (width - extra_width).max(0.0);
         let inner_height = height.map(|height| (height - extra_height).max(0.0));
-        let children = self.children(node);
-        let mut results: Vec<Option<LayoutBox>> = vec![None; children.len()];
+        let (child_base, child_count) = self.push_children(node)?;
+        let result_base = self.ws.results.len();
+        for _ in 0..child_count {
+            push(&mut self.ws.results, NONE)?;
+        }
+        let source = self.source;
         let mut cursor = style.border.top + padding.top;
-        for (index, &child) in children.iter().enumerate() {
+        for index in 0..child_count {
+            let child = self.ws.children[child_base + index];
             if !self.in_flow(child) {
                 continue;
             }
-            let child_style = self.style(child);
+            let child_style = source.style(child);
             let mut child_margin = child_style.margin.resolve(Some(inner_width));
             let fill_width = if child_style.width.is_auto() {
                 Some((inner_width - child_margin.horizontal()).max(0.0))
             } else {
                 None
             };
-            let layout = self.compute(
+            let record = self.compute(
                 child,
+                depth + 1,
                 Some(inner_width),
                 inner_height,
                 fill_width,
@@ -1230,24 +1863,25 @@ impl<'t> Pass<'t, '_> {
                 Some(inner_width),
                 None,
             )?;
-            let free = inner_width - layout.bounds.width - child_margin.horizontal();
+            let laid_out = self.ws.records[record as usize];
+            let free = inner_width - laid_out.width - child_margin.horizontal();
             let auto = auto_count(&child_style.margin, true);
             if auto > 0 && free > 0.0 {
                 child_margin =
                     auto_margins(child_margin, &child_style.margin, true, free / auto as f64);
             }
             cursor += child_margin.top;
-            let child_height = layout.bounds.height;
             let x = style.border.left + padding.left + child_margin.left;
-            results[index] = Some(self.place(
-                layout,
+            let placed = self.place(
+                record,
                 x,
                 cursor,
                 child_margin,
                 Some(inner_width),
                 inner_height,
-            ));
-            cursor += child_height + child_margin.bottom;
+            )?;
+            self.ws.results[result_base + index] = placed;
+            cursor += laid_out.height + child_margin.bottom;
         }
         let height = match height {
             Some(height) => height,
@@ -1259,26 +1893,51 @@ impl<'t> Pass<'t, '_> {
                 extra_height,
             ),
         };
-        self.position_absolute(node, &mut results, width, height, padding)?;
-        let children = self.finish(node, results);
-        Ok(self.new_box(node, Size { width, height }, padding, margin, children))
+        self.position_absolute(
+            node,
+            depth,
+            child_base,
+            child_count,
+            result_base,
+            width,
+            height,
+            padding,
+        )?;
+        self.finish(depth, child_base, child_count, result_base)?;
+        let record = self.new_box(
+            node,
+            Size { width, height },
+            padding,
+            margin,
+            result_base,
+            child_count,
+        )?;
+        self.ws.results.truncate(result_base);
+        self.ws.children.truncate(child_base);
+        Ok(record)
     }
 
     /// Every layout node establishes a containing block. Absolute percentages and insets refer to its padding box;
     /// normal-flow children use the content box. There is no viewport or global containing block.
+    #[allow(clippy::too_many_arguments)]
     fn position_absolute(
         &mut self,
-        parent: usize,
-        results: &mut [Option<LayoutBox>],
+        parent: u32,
+        depth: usize,
+        child_base: usize,
+        child_count: usize,
+        result_base: usize,
         width: f64,
         height: f64,
         padding: Edges,
-    ) -> Result<(), FlexError> {
+    ) -> Result<(), PassError> {
         let parent_style = self.style(parent);
         let cb_width = (width - parent_style.border.horizontal()).max(0.0);
         let cb_height = (height - parent_style.border.vertical()).max(0.0);
-        for (index, &child) in self.children(parent).iter().enumerate() {
-            let style = self.style(child);
+        let source = self.source;
+        for index in 0..child_count {
+            let child = self.ws.children[child_base + index];
+            let style = source.style(child);
             if style.position != Position::Absolute || style.display == Display::None {
                 continue;
             }
@@ -1303,13 +1962,27 @@ impl<'t> Pass<'t, '_> {
                 let available =
                     (cb_width - left.unwrap_or(0.0) - right.unwrap_or(0.0) - margins.horizontal())
                         .max(0.0);
-                let minimum = self.intrinsic(child, true, true, Some(cb_width), Some(cb_height))?;
-                let maximum =
-                    self.intrinsic(child, true, false, Some(cb_width), Some(cb_height))?;
+                let minimum = self.intrinsic(
+                    child,
+                    depth + 1,
+                    true,
+                    true,
+                    Some(cb_width),
+                    Some(cb_height),
+                )?;
+                let maximum = self.intrinsic(
+                    child,
+                    depth + 1,
+                    true,
+                    false,
+                    Some(cb_width),
+                    Some(cb_height),
+                )?;
                 forced_width = Some(f64::min(maximum, f64::max(minimum, available)));
             }
-            let mut layout = self.compute(
+            let record = self.compute(
                 child,
+                depth + 1,
                 Some(cb_width),
                 Some(cb_height),
                 forced_width,
@@ -1317,48 +1990,52 @@ impl<'t> Pass<'t, '_> {
                 None,
                 None,
             )?;
+            let laid_out = self.ws.records[record as usize];
             if let (Some(left), Some(right)) = (left, right) {
-                let free = cb_width - left - right - layout.bounds.width - margins.horizontal();
+                let free = cb_width - left - right - laid_out.width - margins.horizontal();
                 margins = absolute_margins(margins, &style.margin, true, free);
             }
             if let (Some(top), Some(bottom)) = (top, bottom) {
-                let free = cb_height - top - bottom - layout.bounds.height - margins.vertical();
+                let free = cb_height - top - bottom - laid_out.height - margins.vertical();
                 margins = absolute_margins(margins, &style.margin, false, free);
             }
             let x = match (left, right) {
                 (Some(left), _) => left + margins.left,
-                (None, Some(right)) => cb_width - right - layout.bounds.width - margins.right,
+                (None, Some(right)) => cb_width - right - laid_out.width - margins.right,
                 (None, None) => {
                     let available = cb_width - padding.horizontal();
                     static_position(
                         &parent_style,
-                        &style,
+                        style,
                         true,
                         available,
-                        layout.bounds.width,
+                        laid_out.width,
                         margins,
                     ) + padding.left
                 }
             };
             let y = match (top, bottom) {
                 (Some(top), _) => top + margins.top,
-                (None, Some(bottom)) => cb_height - bottom - layout.bounds.height - margins.bottom,
+                (None, Some(bottom)) => cb_height - bottom - laid_out.height - margins.bottom,
                 (None, None) => {
                     let available = cb_height - padding.vertical();
                     static_position(
                         &parent_style,
-                        &style,
+                        style,
                         false,
                         available,
-                        layout.bounds.height,
+                        laid_out.height,
                         margins,
                     ) + padding.top
                 }
             };
-            layout.bounds.x = x + parent_style.border.left;
-            layout.bounds.y = y + parent_style.border.top;
-            layout.margins = margins;
-            results[index] = Some(layout);
+            let placed = self.push_record(BoxRecord {
+                x: x + parent_style.border.left,
+                y: y + parent_style.border.top,
+                margins,
+                ..laid_out
+            })?;
+            self.ws.results[result_base + index] = placed;
         }
         Ok(())
     }
@@ -1389,19 +2066,22 @@ struct LineFrame {
     origin_y: f64,
     cb_width: Option<f64>,
     cb_height: Option<f64>,
+    /// Depth of the items.
+    depth: usize,
 }
 
+#[derive(Clone, Copy, Debug)]
 struct FlexItem {
-    node: usize,
+    node: u32,
     /// The item's position among its parent's children (its result slot).
-    index: usize,
+    index: u32,
     basis: f64,
     minimum: f64,
     maximum: f64,
     target: f64,
     frozen: bool,
     violation: f64,
-    layout: LayoutBox,
+    record: u32,
     margins: Edges,
 }
 
@@ -1415,55 +2095,12 @@ impl FlexItem {
     }
 }
 
-#[derive(Default)]
+/// A line: `count` item indices from `Workspace::line_items[start..]`.
+#[derive(Clone, Copy, Debug)]
 struct FlexLine {
-    items: Vec<usize>,
+    start: u32,
+    count: u32,
     cross_size: f64,
-}
-
-impl FlexLine {
-    fn outer_hypothetical(&self, items: &[FlexItem], row: bool, gap: f64) -> f64 {
-        total(
-            self.items
-                .iter()
-                .map(|&index| items[index].hypothetical() + sum(items[index].margins, row)),
-        ) + self.items.len().saturating_sub(1) as f64 * gap
-    }
-}
-
-fn collect_lines(
-    items: &[FlexItem],
-    wrap: FlexWrap,
-    available: Option<f64>,
-    gap: f64,
-    row: bool,
-) -> Vec<FlexLine> {
-    let mut lines: Vec<FlexLine> = Vec::new();
-    let mut occupied = 0.0;
-    for (index, item) in items.iter().enumerate() {
-        let size = item.hypothetical() + sum(item.margins, row);
-        let breaks = match lines.last() {
-            None => true,
-            Some(current) => {
-                wrap != FlexWrap::NoWrap
-                    && !current.items.is_empty()
-                    && available
-                        .is_some_and(|available| occupied + gap + size > available + EPSILON)
-            }
-        };
-        if breaks {
-            lines.push(FlexLine::default());
-            occupied = 0.0;
-        }
-        let last = lines.len() - 1;
-        let current = &mut lines[last];
-        if !current.items.is_empty() {
-            occupied += gap;
-        }
-        current.items.push(index);
-        occupied += size;
-    }
-    lines
 }
 
 #[derive(Clone, Copy)]
@@ -1689,20 +2326,12 @@ fn is_reverse(style: &Style) -> bool {
     )
 }
 
-fn main(layout: &LayoutBox, row: bool) -> f64 {
-    if row {
-        layout.bounds.width
-    } else {
-        layout.bounds.height
-    }
+fn main_of(record: &BoxRecord, row: bool) -> f64 {
+    if row { record.width } else { record.height }
 }
 
-fn cross(layout: &LayoutBox, row: bool) -> f64 {
-    if row {
-        layout.bounds.height
-    } else {
-        layout.bounds.width
-    }
+fn cross_of(record: &BoxRecord, row: bool) -> f64 {
+    if row { record.height } else { record.width }
 }
 
 fn sum(edges: Edges, row: bool) -> f64 {

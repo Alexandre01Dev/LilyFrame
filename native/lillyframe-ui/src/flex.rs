@@ -5,11 +5,11 @@
 //! and absolute positioning. It is checked against the very fixtures L5 is checked against
 //! (`tests/LillyFrame.Layout.Tests/Fixtures/flex.json`, verified in Chromium) and against L5's behaviour tests.
 //!
-//! This is the stateless engine: one call lays out a whole tree. The retained document and the C ABI still
-//! place fixed boxes (`layout.rs`); moving them onto this engine is the next step.
+//! [`compute_layout`] lays out a whole tree in one call. The retained document (`retained.rs`) runs the same pass
+//! through a [`pass::Workspace`] it keeps, which reuses results across commits and allocates nothing in steady state.
 #![forbid(unsafe_code)]
 
-mod pass;
+pub(crate) mod pass;
 mod style;
 
 pub use style::{
@@ -32,7 +32,7 @@ impl NodeId {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FlexError {
     /// A parent that does not exist, or a node added under a measured leaf.
     InvalidTree,
@@ -52,6 +52,8 @@ pub enum FlexError {
     NotFinite,
     /// Flexible-length resolution did not freeze every item (it always should: each round freezes one).
     NotConverged,
+    /// Memory for the layout could not be reserved.
+    AllocationFailed,
 }
 
 /// How a leaf's content is asked to size itself along one axis.
@@ -99,6 +101,7 @@ pub trait ContentMeasurer {
 struct TreeNode {
     style: Style,
     children: Vec<usize>,
+    next_sibling: Option<u32>,
     measured: bool,
 }
 
@@ -114,9 +117,32 @@ impl FlexTree {
             nodes: vec![TreeNode {
                 style: root,
                 children: Vec::new(),
+                next_sibling: None,
                 measured: false,
             }],
         }
+    }
+
+    /// Replace a node's style.
+    pub fn set_style(&mut self, node: NodeId, style: Style) -> Result<(), FlexError> {
+        let node = self
+            .nodes
+            .get_mut(node.index())
+            .ok_or(FlexError::InvalidTree)?;
+        node.style = style;
+        Ok(())
+    }
+
+    /// The parent of every node; the root's is `None`.
+    #[cfg(test)]
+    pub(crate) fn parents(&self) -> Vec<Option<u32>> {
+        let mut parents = vec![None; self.nodes.len()];
+        for (index, node) in self.nodes.iter().enumerate() {
+            for &child in &node.children {
+                parents[child] = Some(index as u32);
+            }
+        }
+        parents
     }
 
     pub fn len(&self) -> usize {
@@ -163,10 +189,39 @@ impl FlexTree {
         self.nodes.push(TreeNode {
             style,
             children: Vec::new(),
+            next_sibling: None,
             measured,
         });
+        if let Some(&last) = self.nodes[parent_index].children.last() {
+            self.nodes[last].next_sibling = Some(id);
+        }
         self.nodes[parent_index].children.push(index);
         Ok(NodeId(id))
+    }
+}
+
+impl pass::LayoutSource for FlexTree {
+    fn capacity(&self) -> usize {
+        self.nodes.len()
+    }
+
+    fn style(&self, node: u32) -> &Style {
+        &self.nodes[node as usize].style
+    }
+
+    fn first_child(&self, node: u32) -> Option<u32> {
+        self.nodes[node as usize]
+            .children
+            .first()
+            .map(|&child| child as u32)
+    }
+
+    fn next_sibling(&self, node: u32) -> Option<u32> {
+        self.nodes[node as usize].next_sibling
+    }
+
+    fn is_measured(&self, node: u32) -> bool {
+        self.nodes[node as usize].measured
     }
 }
 
@@ -234,10 +289,54 @@ pub fn compute_layout(
     available: Constraints,
     measurer: Option<&mut dyn ContentMeasurer>,
 ) -> Result<FlexLayout, FlexError> {
+    compute_layout_in(&mut pass::Workspace::default(), tree, available, measurer)
+}
+
+/// [`compute_layout`] in a caller-kept workspace, whose cached results are reused: the caller must have invalidated
+/// every node whose subtree changed since the workspace last laid this tree out.
+pub(crate) fn compute_layout_in(
+    workspace: &mut pass::Workspace,
+    tree: &FlexTree,
+    available: Constraints,
+    measurer: Option<&mut dyn ContentMeasurer>,
+) -> Result<FlexLayout, FlexError> {
     validate_constraint(available.width)?;
     validate_constraint(available.height)?;
     validate(tree, measurer.is_some())?;
-    pass::calculate(tree, available, measurer)
+    let root = workspace
+        .layout(tree, 0, available, measurer)
+        .map_err(|failure| failure.error)?;
+    let mut nodes = Vec::new();
+    nodes
+        .try_reserve_exact(tree.len())
+        .map_err(|_| FlexError::AllocationFailed)?;
+    nodes.resize(tree.len(), NodeLayout::default());
+    flatten(workspace, tree, root, &mut nodes);
+    Ok(FlexLayout { nodes })
+}
+
+fn flatten(workspace: &pass::Workspace, tree: &FlexTree, record: u32, nodes: &mut [NodeLayout]) {
+    let laid_out = *workspace.record(record);
+    let node = workspace.source_of(laid_out.node) as usize;
+    let style = &tree.nodes[node].style;
+    nodes[node] = NodeLayout {
+        bounds: Rect {
+            x: laid_out.x,
+            y: laid_out.y,
+            width: laid_out.width,
+            height: laid_out.height,
+        },
+        padding: laid_out.padding,
+        border: if style.display == Display::None {
+            Edges::default()
+        } else {
+            style.border
+        },
+        margins: laid_out.margins,
+    };
+    for &child in workspace.children_of(&laid_out) {
+        flatten(workspace, tree, child, nodes);
+    }
 }
 
 fn validate_constraint(value: Option<f64>) -> Result<(), FlexError> {
@@ -271,7 +370,8 @@ fn validate(tree: &FlexTree, has_measurer: bool) -> Result<(), FlexError> {
     Ok(())
 }
 
-fn valid_style(style: &Style) -> bool {
+/// What [`compute_layout`] accepts in one style; see `FlexError::InvalidStyle`.
+pub(crate) fn valid_style(style: &Style) -> bool {
     let nonnegative = |value: f64| value.is_finite() && value >= 0.0;
     let border = style.border;
     let nonnegative_lengths = [
@@ -310,4 +410,4 @@ fn valid_style(style: &Style) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -112,15 +112,23 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * edits. Native retains no caller pointer and never calls back. A document is not thread-safe:
  * callers MUST serialize every call and destroy on one document; independent documents may run
  * concurrently. Destroy each document exactly once, before unloading the module.
+ *
+ * Document ABI 2: each node carries a flexbox style (lf_ui_style) and the document is laid out by
+ * the library's flex engine, a port of LillyFrame.Layout (CSS Flexbox, block stacking without
+ * margin collapse, relative and absolute positioning), with the same results. The root is laid out
+ * with an indefinite available size (an auto root fits its content); boxes are absolute scene
+ * coordinates. Children may overflow their parent. Document ABI 1 (fixed boxes) is refused.
+ * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
+ * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 1u
+#define LF_UI_DOCUMENT_ABI_VERSION 2u
 #define LF_UI_MAX_OPERATIONS 10000u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
- * INVALID_TREE, INVALID_NODE for an invalid final style, DEPTH_LIMIT, GEOMETRY_LIMIT,
- * BUFFER_TOO_SMALL, PANIC and ALLOCATION_FAILED from above). */
+ * INVALID_TREE, INVALID_NODE for an invalid final style, DEPTH_LIMIT, GEOMETRY_LIMIT for a box
+ * beyond +-LF_UI_MAX_COORDINATE, BUFFER_TOO_SMALL, PANIC and ALLOCATION_FAILED from above). */
 #define LF_UI_ABI_MISMATCH 10u
-#define LF_UI_MALFORMED_OPERATION 11u   /* unknown tag, missing/extra reference, nonzero unused field */
+#define LF_UI_MALFORMED_OPERATION 11u   /* unknown tag, missing/extra reference, nonzero unused or reserved field */
 #define LF_UI_STALE_REVISION 12u        /* expected_revision is not the committed revision */
 #define LF_UI_REVISION_EXHAUSTED 13u
 #define LF_UI_DOCUMENT_EPOCH_EXHAUSTED 14u
@@ -145,13 +153,80 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_REF_EXISTING 1u
 #define LF_UI_REF_INSERTED 2u
 
-#define LF_UI_FIELD_WIDTH 1u
-#define LF_UI_FIELD_HEIGHT 2u
-#define LF_UI_FIELD_PADDING 4u
-#define LF_UI_FIELD_GAP 8u
-#define LF_UI_FIELD_DIRECTION 16u
-#define LF_UI_FIELD_RGBA 32u
-#define LF_UI_FIELD_ALL 63u
+/* lf_ui_style fields, one bit each (lf_ui_op.fields). */
+#define LF_UI_FIELD_DISPLAY (1u << 0)
+#define LF_UI_FIELD_DIRECTION (1u << 1)
+#define LF_UI_FIELD_WRAP (1u << 2)
+#define LF_UI_FIELD_JUSTIFY_CONTENT (1u << 3)
+#define LF_UI_FIELD_ALIGN_ITEMS (1u << 4)
+#define LF_UI_FIELD_ALIGN_SELF (1u << 5)
+#define LF_UI_FIELD_ALIGN_CONTENT (1u << 6)
+#define LF_UI_FIELD_POSITION (1u << 7)
+#define LF_UI_FIELD_OVERFLOW (1u << 8)
+#define LF_UI_FIELD_BOX_SIZING (1u << 9)
+#define LF_UI_FIELD_ORDER (1u << 10)
+#define LF_UI_FIELD_RGBA (1u << 11)         /* the only field that never affects layout */
+#define LF_UI_FIELD_GROW (1u << 12)
+#define LF_UI_FIELD_SHRINK (1u << 13)
+#define LF_UI_FIELD_ASPECT_RATIO (1u << 14)
+#define LF_UI_FIELD_BASIS (1u << 15)
+#define LF_UI_FIELD_WIDTH (1u << 16)
+#define LF_UI_FIELD_HEIGHT (1u << 17)
+#define LF_UI_FIELD_MIN_WIDTH (1u << 18)
+#define LF_UI_FIELD_MIN_HEIGHT (1u << 19)
+#define LF_UI_FIELD_MAX_WIDTH (1u << 20)
+#define LF_UI_FIELD_MAX_HEIGHT (1u << 21)
+#define LF_UI_FIELD_ROW_GAP (1u << 22)
+#define LF_UI_FIELD_COLUMN_GAP (1u << 23)
+#define LF_UI_FIELD_PADDING (1u << 24)
+#define LF_UI_FIELD_MARGIN (1u << 25)
+#define LF_UI_FIELD_INSET (1u << 26)
+#define LF_UI_FIELD_BORDER (1u << 27)
+#define LF_UI_FIELD_ALL ((1u << 28) - 1u)
+
+/* Style tags, numbered as LillyFrame.Layout declares its enumerations. Any other value is
+ * LF_UI_MALFORMED_OPERATION. */
+#define LF_UI_DISPLAY_FLEX 0u
+#define LF_UI_DISPLAY_BLOCK 1u
+#define LF_UI_DISPLAY_NONE 2u
+#define LF_UI_DIRECTION_ROW 0u
+#define LF_UI_DIRECTION_ROW_REVERSE 1u
+#define LF_UI_DIRECTION_COLUMN 2u
+#define LF_UI_DIRECTION_COLUMN_REVERSE 3u
+#define LF_UI_WRAP_NO_WRAP 0u
+#define LF_UI_WRAP_WRAP 1u
+#define LF_UI_WRAP_WRAP_REVERSE 2u
+#define LF_UI_JUSTIFY_FLEX_START 0u
+#define LF_UI_JUSTIFY_FLEX_END 1u
+#define LF_UI_JUSTIFY_CENTER 2u
+#define LF_UI_JUSTIFY_SPACE_BETWEEN 3u
+#define LF_UI_JUSTIFY_SPACE_AROUND 4u
+#define LF_UI_JUSTIFY_SPACE_EVENLY 5u
+#define LF_UI_ALIGN_AUTO 0u             /* align_self only: align_items AUTO is LF_UI_INVALID_NODE */
+#define LF_UI_ALIGN_FLEX_START 1u
+#define LF_UI_ALIGN_FLEX_END 2u
+#define LF_UI_ALIGN_CENTER 3u
+#define LF_UI_ALIGN_STRETCH 4u
+#define LF_UI_ALIGN_BASELINE 5u         /* laid out as FLEX_END: there is no text baseline yet */
+#define LF_UI_ALIGN_CONTENT_FLEX_START 0u
+#define LF_UI_ALIGN_CONTENT_FLEX_END 1u
+#define LF_UI_ALIGN_CONTENT_CENTER 2u
+#define LF_UI_ALIGN_CONTENT_STRETCH 3u
+#define LF_UI_ALIGN_CONTENT_SPACE_BETWEEN 4u
+#define LF_UI_ALIGN_CONTENT_SPACE_AROUND 5u
+#define LF_UI_ALIGN_CONTENT_SPACE_EVENLY 6u
+#define LF_UI_POSITION_RELATIVE 0u
+#define LF_UI_POSITION_ABSOLUTE 1u
+#define LF_UI_OVERFLOW_VISIBLE 0u
+#define LF_UI_OVERFLOW_HIDDEN 1u
+#define LF_UI_OVERFLOW_SCROLL 2u
+#define LF_UI_OVERFLOW_AUTO 3u
+#define LF_UI_OVERFLOW_CLIP 4u
+#define LF_UI_BOX_SIZING_CONTENT_BOX 0u
+#define LF_UI_BOX_SIZING_BORDER_BOX 1u
+#define LF_UI_LENGTH_AUTO 0u
+#define LF_UI_LENGTH_POINTS 1u
+#define LF_UI_LENGTH_PERCENT 2u         /* 0..100, of the containing block (margins and padding: its width) */
 
 #define LF_UI_SCENE_INSERT 1u
 #define LF_UI_SCENE_REMOVE 2u
@@ -174,28 +249,89 @@ typedef struct lf_ui_node_ref {
     lf_ui_node_id id;      /* offset 8: REF_EXISTING: a committed node; else all zero */
 } lf_ui_node_ref;          /* size 24 */
 
+/* A CSS length. AUTO: value and reserved zero. POINTS or PERCENT: reserved zero. */
+typedef struct lf_ui_length {
+    uint32_t unit;          /* offset 0: LF_UI_LENGTH_* */
+    uint32_t reserved;      /* offset 4: zero */
+    double value;           /* offset 8 */
+} lf_ui_length;             /* size 16 */
+
+typedef struct lf_ui_edge_lengths {
+    lf_ui_length left;      /* offset 0 */
+    lf_ui_length top;       /* offset 16 */
+    lf_ui_length right;     /* offset 32 */
+    lf_ui_length bottom;    /* offset 48 */
+} lf_ui_edge_lengths;       /* size 64 */
+
+typedef struct lf_ui_edges {
+    double left;            /* offset 0 */
+    double top;             /* offset 8 */
+    double right;           /* offset 16 */
+    double bottom;          /* offset 24 */
+} lf_ui_edges;              /* size 32 */
+
+/*
+ * A node's resolved flexbox style and color: the fields of LillyFrame.Layout's LayoutStyle. A
+ * zero-filled record is NOT the initial style (a zeroed length is AUTO, so its margins are auto,
+ * its shrink 0 and its align_items AUTO, which is invalid). The CSS initial style is: display
+ * FLEX, direction ROW, wrap NO_WRAP, justify FLEX_START, align_items STRETCH, align_self AUTO,
+ * align_content STRETCH, position RELATIVE, overflow VISIBLE, box_sizing CONTENT_BOX, order 0,
+ * grow 0, shrink 1, aspect_ratio none (0), basis/width/height/min/max AUTO, gaps 0, padding 0,
+ * margin 0, inset AUTO, border 0.
+ * Validity, checked on the final tree of the batch as L5 checks it (LF_UI_INVALID_NODE otherwise):
+ * every double is finite; grow, shrink, border, padding, gaps and every size are nonnegative
+ * (margins and insets may be negative); aspect_ratio is 0 (none) or positive; align_items is not
+ * AUTO.
+ */
+typedef struct lf_ui_style {
+    uint32_t display;           /* offset 0: LF_UI_DISPLAY_* */
+    uint32_t direction;         /* offset 4: LF_UI_DIRECTION_* */
+    uint32_t wrap;              /* offset 8: LF_UI_WRAP_* */
+    uint32_t justify_content;   /* offset 12: LF_UI_JUSTIFY_* */
+    uint32_t align_items;       /* offset 16: LF_UI_ALIGN_* */
+    uint32_t align_self;        /* offset 20: LF_UI_ALIGN_* */
+    uint32_t align_content;     /* offset 24: LF_UI_ALIGN_CONTENT_* */
+    uint32_t position;          /* offset 28: LF_UI_POSITION_* */
+    uint32_t overflow;          /* offset 32: LF_UI_OVERFLOW_* */
+    uint32_t box_sizing;        /* offset 36: LF_UI_BOX_SIZING_* */
+    int32_t order;              /* offset 40 */
+    uint32_t rgba;              /* offset 44: straight 0xRRGGBBAA; never affects layout */
+    double grow;                /* offset 48 */
+    double shrink;              /* offset 56 */
+    double aspect_ratio;        /* offset 64: width / height; the +0.0 bit pattern means none */
+    lf_ui_length basis;         /* offset 72 */
+    lf_ui_length width;         /* offset 88 */
+    lf_ui_length height;        /* offset 104 */
+    lf_ui_length min_width;     /* offset 120 */
+    lf_ui_length min_height;    /* offset 136 */
+    lf_ui_length max_width;     /* offset 152 */
+    lf_ui_length max_height;    /* offset 168 */
+    lf_ui_length row_gap;       /* offset 184 */
+    lf_ui_length column_gap;    /* offset 200 */
+    lf_ui_edge_lengths padding; /* offset 216 */
+    lf_ui_edge_lengths margin;  /* offset 280 */
+    lf_ui_edge_lengths inset;   /* offset 344 */
+    lf_ui_edges border;         /* offset 408 */
+} lf_ui_style;                  /* size 440 */
+
 /*
  * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).
- * INSERT: fields = LF_UI_FIELD_ALL and every style value; target NONE; parent NONE only for the
+ * INSERT: fields = LF_UI_FIELD_ALL and a complete style; target NONE; parent NONE only for the
  *         root of an empty document; before NONE (append) or a direct child of parent.
- * PATCH:  target; fields = any subset (0 is a no-op); values outside fields zero.
- * MOVE:   target, parent, optional before; no style. The root cannot move; no cycles.
+ * PATCH:  target; fields = any subset (0 is a no-op); style members outside fields zero.
+ * MOVE:   target, parent, optional before; fields 0 and a zero style. The root cannot move; no cycles.
  * REMOVE_SUBTREE: target only. Removing the root empties the document.
- * Style values are validated against the final tree of the batch, not per operation.
+ * Tags and reserved fields are checked per operation (LF_UI_MALFORMED_OPERATION); style values
+ * are validated against the final tree of the batch, not per operation (LF_UI_INVALID_NODE).
  */
 typedef struct lf_ui_op {
     uint32_t kind;          /* offset 0: LF_UI_OP_* */
     uint32_t fields;        /* offset 4: LF_UI_FIELD_* mask */
-    uint32_t direction;     /* offset 8: LF_UI_ROW or LF_UI_COLUMN */
-    uint32_t rgba;          /* offset 12: straight 0xRRGGBBAA */
-    lf_ui_node_ref target;  /* offset 16 */
-    lf_ui_node_ref parent;  /* offset 40 */
-    lf_ui_node_ref before;  /* offset 64 */
-    double width;           /* offset 88 */
-    double height;          /* offset 96 */
-    double padding;         /* offset 104 */
-    double gap;             /* offset 112 */
-} lf_ui_op;                 /* size 120 */
+    lf_ui_node_ref target;  /* offset 8 */
+    lf_ui_node_ref parent;  /* offset 32 */
+    lf_ui_node_ref before;  /* offset 56 */
+    lf_ui_style style;      /* offset 80 */
+} lf_ui_op;                 /* size 520 */
 
 /*
  * One display-list edit. Replaying a batch's commands in order onto the previous painter-ordered
@@ -237,7 +373,8 @@ typedef struct lf_ui_batch_result {
     uint32_t inserted_count;     /* offset 32: OK: ids written; BUFFER_TOO_SMALL: required */
     uint32_t command_count;      /* offset 36: OK: commands written; BUFFER_TOO_SMALL: required */
     uint32_t error_operation;    /* offset 40: failing op index, or LF_UI_NO_OPERATION */
-    uint32_t placed_count;       /* offset 44: nodes whose box this batch computed */
+    uint32_t placed_count;       /* offset 44: nodes whose layout this batch computed (results reused
+                                    from earlier batches are not counted; a color change computes none) */
 } lf_ui_batch_result;            /* size 48 */
 
 typedef struct lf_ui_scene_info {
@@ -283,15 +420,16 @@ uint32_t lf_ui_document_read_scene(lf_ui_document *document, lf_ui_scene_item *i
                                    uint32_t item_capacity, lf_ui_scene_info *out_info);
 
 /*
- * Hit-testing and batched pointer events (document ABI 1). Hit-testing reads the committed scene: a
+ * Hit-testing and batched pointer events (document ABI 2). Hit-testing reads the committed scene: a
  * box contains (x, y) when x <= px < x + width and y <= py < y + height (half-open). The topmost
- * node is found by descending from the root into the last child, in painter order, containing the
- * point; every node on that path is hovered. Non-finite coordinates are LF_UI_MALFORMED_INPUT.
+ * node is the last one in painter order whose box contains the point; children may overflow their
+ * parent, so a node can be hit outside its parent's box. The target and all its ancestors are
+ * hovered, as in the DOM. Non-finite coordinates are LF_UI_MALFORMED_INPUT.
  *
  * Each pointer (any host id, at most LF_UI_MAX_POINTERS at once) keeps its hover chain and pressed
  * buttons. Each input diffs the old and new chains by tree position: LEAVE for the old tail,
  * deepest first, then ENTER for the new tail, outermost first, then the input's own MOVE/DOWN/UP on
- * the new target (none when the point is outside the root). A LEAVE input leaves the whole chain
+ * the new target (none when no box contains the point). A LEAVE input leaves the whole chain
  * and releases every button; a LEAVE for an unknown pointer is a no-op. Hover changes only on
  * inputs: after a batch of mutations, a host may resend the last position. A pointer with no
  * hovered node and no pressed button is forgotten. Events for a removed node carry

@@ -1,9 +1,16 @@
 use std::ptr::{null, null_mut};
 
 use super::*;
+use crate::layout::MAX_COORDINATE;
 use crate::test_alloc::allocations;
 
 const ROOT_STYLE: (f64, f64) = (2000.0, 200.0);
+/// The fixed-box directions of document ABI 1, still used to describe test boxes (`fixed_raw`).
+const ROW: u32 = 0;
+const COLUMN: u32 = 1;
+const FIELD_ALL: u32 = fields::ALL;
+const FIELD_RGBA: u32 = fields::RGBA;
+const FIELD_WIDTH: u32 = fields::WIDTH;
 
 fn existing(id: RawNodeId) -> RawNodeRef {
     RawNodeRef {
@@ -31,11 +38,8 @@ fn insert_op(
     RawOperation {
         kind: OP_INSERT,
         fields: FIELD_ALL,
-        direction,
-        rgba,
         parent,
-        width,
-        height,
+        style: fixed_raw(width, height, 0.0, 0.0, direction == COLUMN, rgba),
         ..RawOperation::default()
     }
 }
@@ -44,8 +48,11 @@ fn color_op(target: RawNodeRef, rgba: u32) -> RawOperation {
     RawOperation {
         kind: OP_PATCH,
         fields: FIELD_RGBA,
-        rgba,
         target,
+        style: RawStyle {
+            rgba,
+            ..RawStyle::default()
+        },
         ..RawOperation::default()
     }
 }
@@ -54,8 +61,15 @@ fn width_op(target: RawNodeRef, width: f64) -> RawOperation {
     RawOperation {
         kind: OP_PATCH,
         fields: FIELD_WIDTH,
-        width,
         target,
+        style: RawStyle {
+            width: RawLength {
+                unit: LENGTH_POINTS,
+                reserved: 0,
+                value: width,
+            },
+            ..RawStyle::default()
+        },
         ..RawOperation::default()
     }
 }
@@ -320,7 +334,14 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 1);
+    assert_eq!(lf_ui_document_abi_version(), 2);
+    // The fixed-box document ABI 1 is refused explicitly, never misread as version 2.
+    // SAFETY: live writable slot; the error must not write it.
+    assert_eq!(
+        unsafe { lf_ui_document_create(1, 0, &mut handle) },
+        ABI_MISMATCH
+    );
+    assert_eq!(handle.addr(), 0x10);
     // SAFETY: null destroy is documented as harmless.
     unsafe { lf_ui_document_destroy(null_mut()) };
 }
@@ -403,38 +424,28 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
         doc.inserted[0]
     };
     let valid = color_op(existing(root), 2);
+    let child = insert_op(existing(root), 1.0, 1.0, ROW, 0);
+    let length = |unit: u32, reserved: u32, value: f64| RawLength {
+        unit,
+        reserved,
+        value,
+    };
+    // A full style whose every field is valid except the one a case breaks.
+    let with_style = |style: RawStyle| RawOperation { style, ..child };
     let cases = vec![
+        // Operation kinds, masks and references.
         RawOperation { kind: 0, ..valid },
         RawOperation { kind: 9, ..valid },
         RawOperation {
             fields: FIELD_ALL - 1,
-            ..insert_op(existing(root), 1.0, 1.0, ROW, 0)
-        },
-        RawOperation {
-            direction: 2,
-            ..insert_op(existing(root), 1.0, 1.0, ROW, 0)
+            ..child
         },
         RawOperation {
             target: existing(root),
-            ..insert_op(existing(root), 1.0, 1.0, ROW, 0)
+            ..child
         },
         RawOperation {
-            fields: 64,
-            ..valid
-        },
-        RawOperation {
-            width: -0.0,
-            ..valid
-        },
-        RawOperation { gap: 1.0, ..valid },
-        RawOperation {
-            direction: 1,
-            ..valid
-        },
-        RawOperation {
-            fields: FIELD_DIRECTION,
-            direction: 7,
-            rgba: 0,
+            fields: 1 << 28,
             ..valid
         },
         RawOperation {
@@ -485,11 +496,7 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
                 operation: 1,
                 ..RawNodeRef::default()
             },
-            ..insert_op(existing(root), 1.0, 1.0, ROW, 0)
-        },
-        RawOperation {
-            rgba: 1,
-            ..remove_op(existing(root))
+            ..child
         },
         RawOperation {
             parent: existing(root),
@@ -500,6 +507,129 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
             ..move_op(existing(root), existing(root), RawNodeRef::default())
         },
         move_op(existing(root), RawNodeRef::default(), RawNodeRef::default()),
+        // A MOVE or REMOVE carries no style: any nonzero style field is malformed.
+        RawOperation {
+            style: RawStyle {
+                rgba: 1,
+                ..RawStyle::default()
+            },
+            ..remove_op(existing(root))
+        },
+        RawOperation {
+            style: RawStyle {
+                grow: -0.0,
+                ..RawStyle::default()
+            },
+            ..move_op(existing(root), existing(root), RawNodeRef::default())
+        },
+        // A PATCH: fields outside its mask must be zero (-0.0 is not zero).
+        RawOperation {
+            style: RawStyle {
+                width: length(LENGTH_POINTS, 0, 1.0),
+                ..valid.style
+            },
+            ..valid
+        },
+        RawOperation {
+            style: RawStyle {
+                shrink: -0.0,
+                ..valid.style
+            },
+            ..valid
+        },
+        RawOperation {
+            style: RawStyle {
+                aspect_ratio: 2.0,
+                ..valid.style
+            },
+            ..valid
+        },
+        RawOperation {
+            style: RawStyle {
+                direction: 1,
+                ..valid.style
+            },
+            ..valid
+        },
+        RawOperation {
+            style: RawStyle {
+                margin: RawEdgeLengths {
+                    top: length(LENGTH_AUTO, 0, 0.0),
+                    bottom: length(0, 1, 0.0),
+                    ..RawEdgeLengths::default()
+                },
+                ..valid.style
+            },
+            ..valid
+        },
+        // Unknown enumeration tags, one per enumeration.
+        with_style(RawStyle {
+            display: 3,
+            ..child.style
+        }),
+        with_style(RawStyle {
+            direction: 4,
+            ..child.style
+        }),
+        with_style(RawStyle {
+            wrap: 3,
+            ..child.style
+        }),
+        with_style(RawStyle {
+            justify_content: 6,
+            ..child.style
+        }),
+        with_style(RawStyle {
+            align_items: 6,
+            ..child.style
+        }),
+        with_style(RawStyle {
+            align_self: u32::MAX,
+            ..child.style
+        }),
+        with_style(RawStyle {
+            align_content: 7,
+            ..child.style
+        }),
+        with_style(RawStyle {
+            position: 2,
+            ..child.style
+        }),
+        with_style(RawStyle {
+            overflow: 5,
+            ..child.style
+        }),
+        with_style(RawStyle {
+            box_sizing: 2,
+            ..child.style
+        }),
+        // Lengths: an unknown unit, a nonzero reserved field, an auto length with a value.
+        with_style(RawStyle {
+            width: length(3, 0, 1.0),
+            ..child.style
+        }),
+        with_style(RawStyle {
+            basis: length(LENGTH_PERCENT, 7, 10.0),
+            ..child.style
+        }),
+        with_style(RawStyle {
+            min_height: length(LENGTH_AUTO, 0, 1.0),
+            ..child.style
+        }),
+        with_style(RawStyle {
+            padding: RawEdgeLengths {
+                right: length(LENGTH_AUTO, 0, -0.0),
+                ..child.style.padding
+            },
+            ..child.style
+        }),
+        with_style(RawStyle {
+            inset: RawEdgeLengths {
+                left: length(LENGTH_POINTS, 1, 0.0),
+                ..child.style.inset
+            },
+            ..child.style
+        }),
     ];
 
     let before = doc.scene();
@@ -514,6 +644,154 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
     }
     assert_eq!(doc.scene(), before);
     assert_eq!(doc.info(), info);
+}
+
+#[test]
+fn well_formed_values_l5_refuses_are_invalid_styles_that_name_the_node() {
+    let mut doc = Doc::new(0);
+    let (_, _, leaves) = build_panels(&mut doc, 1, 2);
+    let leaf = leaves[0][1];
+    let info = doc.info();
+    let before = doc.scene();
+    let full = |style: RawStyle| RawOperation {
+        kind: OP_PATCH,
+        fields: FIELD_ALL,
+        target: existing(leaf),
+        style,
+        ..RawOperation::default()
+    };
+    let base = fixed_raw(10.0, 1.0, 0.0, 0.0, false, 3);
+    let points = |value: f64| RawLength {
+        unit: LENGTH_POINTS,
+        reserved: 0,
+        value,
+    };
+    let cases = [
+        RawStyle {
+            width: points(-1.0),
+            ..base
+        },
+        RawStyle {
+            height: points(f64::INFINITY),
+            ..base
+        },
+        RawStyle {
+            max_width: RawLength {
+                unit: LENGTH_PERCENT,
+                reserved: 0,
+                value: -5.0,
+            },
+            ..base
+        },
+        RawStyle {
+            grow: f64::NAN,
+            ..base
+        },
+        RawStyle {
+            shrink: -1.0,
+            ..base
+        },
+        RawStyle {
+            aspect_ratio: -2.0,
+            ..base
+        },
+        RawStyle {
+            aspect_ratio: f64::INFINITY,
+            ..base
+        },
+        RawStyle {
+            border: RawEdges {
+                top: -1.0,
+                ..base.border
+            },
+            ..base
+        },
+        RawStyle {
+            margin: RawEdgeLengths {
+                left: points(f64::NAN),
+                ..base.margin
+            },
+            ..base
+        },
+        // `align-items: auto` is a known tag but not a valid value, as in L5.
+        RawStyle {
+            align_items: 0,
+            ..base
+        },
+    ];
+    for (index, style) in cases.into_iter().enumerate() {
+        let (status, result) = doc.apply(&[color_op(existing(leaf), 7), full(style)]);
+        assert_eq!(status, INVALID_STYLE, "case {index}");
+        assert_eq!(result.error_node, leaf, "case {index}");
+        assert_eq!(result.error_operation, NO_OPERATION, "case {index}");
+    }
+    // Negative margins and insets, zero sizes and percentages are valid CSS.
+    let accepted = RawStyle {
+        width: points(0.0),
+        margin: RawEdgeLengths {
+            left: points(-3.0),
+            ..base.margin
+        },
+        inset: RawEdgeLengths {
+            top: points(-2.0),
+            ..base.inset
+        },
+        min_width: RawLength {
+            unit: LENGTH_PERCENT,
+            reserved: 0,
+            value: 50.0,
+        },
+        ..base
+    };
+    assert_eq!(doc.apply(&[full(accepted)]).0, OK);
+    assert_ne!(doc.scene(), before);
+    let _ = info;
+}
+
+#[test]
+fn every_decoded_style_round_trips_through_the_raw_record() {
+    let mut random = Random(0x0dd_ba11);
+    for _ in 0..500 {
+        let mut style = Style::default();
+        let layout = &mut style.layout;
+        let length = |random: &mut Random| match random.below(3) {
+            0 => Length::Auto,
+            1 => Length::Points(random.below(500) as f64 - 100.0),
+            _ => Length::Percent(random.below(200) as f64 / 2.0),
+        };
+        let edges = |random: &mut Random| EdgeLengths {
+            left: length(random),
+            top: length(random),
+            right: length(random),
+            bottom: length(random),
+        };
+        layout.display = [Display::Flex, Display::Block, Display::None][random.below(3)];
+        layout.direction = [
+            FlexDirection::Row,
+            FlexDirection::RowReverse,
+            FlexDirection::Column,
+            FlexDirection::ColumnReverse,
+        ][random.below(4)];
+        layout.wrap = [FlexWrap::NoWrap, FlexWrap::Wrap, FlexWrap::WrapReverse][random.below(3)];
+        layout.align_self = [Align::Auto, Align::Center, Align::Baseline][random.below(3)];
+        layout.align_content = [AlignContent::SpaceEvenly, AlignContent::Stretch][random.below(2)];
+        layout.overflow = [Overflow::Clip, Overflow::Auto, Overflow::Visible][random.below(3)];
+        layout.position = [Position::Relative, Position::Absolute][random.below(2)];
+        layout.order = random.below(7) as i32 - 3;
+        layout.grow = random.below(4) as f64 / 2.0;
+        layout.aspect_ratio = (random.below(2) == 0).then(|| 0.5 + random.below(4) as f64);
+        layout.basis = length(&mut random);
+        layout.width = length(&mut random);
+        layout.max_height = length(&mut random);
+        layout.column_gap = length(&mut random);
+        layout.padding = edges(&mut random);
+        layout.margin = edges(&mut random);
+        layout.inset = edges(&mut random);
+        layout.border = Edges::all(random.below(4) as f64);
+        style.rgba = random.next() as u32;
+        let decoded = decode_style(&raw_style(&style), FIELD_ALL).unwrap();
+        assert_eq!(decoded, style);
+    }
 }
 
 #[test]
@@ -554,7 +832,7 @@ fn semantic_errors_report_the_operation_or_node_and_roll_back() {
     // Geometry is only validated on the final tree, and the failing node is named.
     let (status, result) = doc.apply(&[
         color_op(existing(root), 9),
-        width_op(existing(leaves[1][2]), 500.0),
+        width_op(existing(leaves[1][2]), MAX_COORDINATE * 2.0),
     ]);
     assert_eq!(status, GEOMETRY_LIMIT);
     assert_eq!(result.error_operation, NO_OPERATION);
@@ -645,7 +923,7 @@ fn invalid_arguments_are_rejected_before_any_write() {
     let mut result = sentinel;
     let mut shared = vec![RawSceneCommand::default(); 4];
     let operation = color_op(existing(root), 3);
-    let mut bytes = vec![0u64; 64];
+    let mut bytes = vec![0u64; 128];
     let operations_in_shared = bytes.as_mut_ptr().cast::<RawOperation>();
     // SAFETY: the u64 buffer is large and aligned enough for one operation.
     unsafe { operations_in_shared.write(operation) };
@@ -967,7 +1245,8 @@ fn steady_state_batches_and_reads_allocate_nothing_natively() {
         );
         assert_eq!(doc.apply(&[RawOperation::default()]).0, MALFORMED_OPERATION);
         assert_eq!(
-            doc.apply(&[width_op(existing(leaf), 1e6)]).0,
+            doc.apply(&[width_op(existing(leaf), MAX_COORDINATE * 2.0)])
+                .0,
             GEOMETRY_LIMIT
         );
         doc.read_scene_into();
@@ -1047,4 +1326,53 @@ fn doc_revision(doc: &mut Doc) -> u64 {
     let status = unsafe { lf_ui_document_read_scene(doc.handle, null_mut(), 0, &mut info) };
     assert!(status == OK || status == BUFFER_TOO_SMALL);
     info.document_revision
+}
+
+#[test]
+fn every_shared_fixture_lays_out_through_the_abi() {
+    for case in crate::flex::tests::fixture_cases() {
+        let (expected, tolerance) = case.absolute_expected();
+        let mut doc = Doc::new(0);
+        let operations: Vec<RawOperation> = case
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(index, (parent, _, layout))| RawOperation {
+                kind: OP_INSERT,
+                fields: FIELD_ALL,
+                parent: parent.map_or(RawNodeRef::default(), |parent| inserted_ref(parent as u32)),
+                style: raw_style(&Style {
+                    layout: *layout,
+                    rgba: index as u32,
+                }),
+                ..RawOperation::default()
+            })
+            .collect();
+        let result = doc.apply_ok(&operations);
+        // Every node is laid out except those in a `display: none` subtree, which get empty boxes.
+        let mut shown = vec![false; case.nodes.len()];
+        for (index, (parent, _, layout)) in case.nodes.iter().enumerate() {
+            shown[index] =
+                layout.display != Display::None && parent.is_none_or(|parent| shown[parent]);
+        }
+        let laid_out = shown.iter().filter(|&&shown| shown).count();
+        assert_eq!(result.placed_count as usize, laid_out, "{}", case.name);
+        let scene = doc.scene();
+        assert_eq!(scene.len(), expected.len(), "{}", case.name);
+        for (index, item) in scene.iter().enumerate() {
+            assert_eq!(item.rgba, index as u32, "{}: painter order", case.name);
+            let actual = [item.x, item.y, item.width, item.height];
+            for axis in 0..4 {
+                assert!(
+                    (actual[axis] - expected[index][axis]).abs() <= tolerance,
+                    "{}/{}[{axis}]: expected {}, actual {}",
+                    case.name,
+                    case.nodes[index].1,
+                    expected[index][axis],
+                    actual[axis]
+                );
+            }
+        }
+        doc.assert_mirror();
+    }
 }

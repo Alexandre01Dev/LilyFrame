@@ -1,27 +1,24 @@
 use std::ptr::{null, null_mut};
 
 use super::super::{
-    DOCUMENT_ABI_VERSION, FIELD_ALL, OP_INSERT, REF_INSERTED, RawBatchResult, RawNodeRef,
-    RawOperation, RawSceneCommand, lf_ui_document_apply, lf_ui_document_create,
+    DOCUMENT_ABI_VERSION, OP_INSERT, REF_INSERTED, RawBatchResult, RawNodeRef, RawOperation,
+    RawSceneCommand, fixed_raw, lf_ui_document_apply, lf_ui_document_create,
     lf_ui_document_destroy,
 };
 use super::*;
-use crate::layout::ROW;
+use crate::retained::fields;
 use crate::test_alloc::allocations;
 
 fn insert(parent: Option<u32>, width: f64, height: f64, padding: f64) -> RawOperation {
     RawOperation {
         kind: OP_INSERT,
-        fields: FIELD_ALL,
-        direction: ROW,
+        fields: fields::ALL,
         parent: parent.map_or(RawNodeRef::default(), |operation| RawNodeRef {
             kind: REF_INSERTED,
             operation,
             id: RawNodeId::default(),
         }),
-        width,
-        height,
-        padding,
+        style: fixed_raw(width, height, padding, 0.0, false, 0),
         ..RawOperation::default()
     }
 }

@@ -1,18 +1,17 @@
-//! Pure-Rust retained fixed-box model, transactional mutation core and selective layout.
+//! Pure-Rust retained document: a transactional mutation core over flexbox-styled nodes, laid out
+//! by the flex engine (`flex`) with results reused across commits.
 //!
 //! This module has no FFI (see `ffi/document.rs`), renderer, DOM, CSS, focus or input surface.
-//! Boxes are placed with the same rule as the stateless layout (`layout::place_child`), but only
-//! where a batch can have changed them; see `UiDocument`.
+//! The committed boxes are bit for bit those of `flex::compute_layout` on the same tree; see
+//! `UiDocument` for how a batch recomputes only what it can have changed.
 #![forbid(unsafe_code)]
 
 use std::cell::OnceCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::layout::{COLUMN, MAX_DEPTH, MAX_NODES, ROW, check_box, place_child, validate_node};
-use crate::{LayoutError, UiNode, UiRect};
-// Only the test-only consistency check (and the tests, through `super::*`) flatten trees.
-#[cfg(test)]
-use crate::layout::ROOT;
+use crate::flex::pass::{LayoutSource, PassError, Workspace};
+use crate::flex::{self, Constraints, FlexError};
+use crate::layout::{MAX_COORDINATE, MAX_DEPTH, MAX_NODES};
 
 pub(crate) const MAX_OPERATIONS: usize = 10_000;
 /// Bound cumulative removed-node visits and move ancestry checks in one transaction.
@@ -54,85 +53,154 @@ impl NodeId {
     }
 }
 
-/// Fixed-box direction, matching the existing layout algorithm's row/column subset.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Direction {
-    Row,
-    Column,
-}
-
-/// Explicit style supported by this retained fixed-box model.
-#[derive(Clone, Copy, Debug)]
+/// A node's style: its flexbox layout style, and its color.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Style {
-    pub width: f64,
-    pub height: f64,
-    pub padding: f64,
-    pub gap: f64,
-    pub direction: Direction,
-    /// Packed RGBA exactly as consumed by the existing stateless layout API.
+    pub layout: flex::Style,
+    /// Packed RGBA, carried to the display list; it never affects layout.
     pub rgba: u32,
 }
 
 impl Style {
-    fn canonicalized(mut self) -> Self {
-        // Padding and gap permit signed zero numerically; store only positive zero.
-        if self.padding == 0.0 {
-            self.padding = 0.0;
-        }
-        if self.gap == 0.0 {
-            self.gap = 0.0;
-        }
-        self
-    }
-
-    fn as_node(self, parent_index: u32) -> UiNode {
-        UiNode {
-            parent_index,
-            direction: match self.direction {
-                Direction::Row => ROW,
-                Direction::Column => COLUMN,
-            },
-            width: self.width,
-            height: self.height,
-            padding: self.padding,
-            gap: self.gap,
+    fn canonicalized(self) -> Self {
+        Self {
+            layout: self.layout.canonical(),
             rgba: self.rgba,
-            reserved: 0,
         }
     }
 }
 
-/// A field-wise patch. `None` means leave that field unchanged; an empty patch is a no-op.
+/// Style fields a patch can set, one bit each (`StylePatch::fields`).
+pub mod fields {
+    pub const DISPLAY: u32 = 1 << 0;
+    pub const DIRECTION: u32 = 1 << 1;
+    pub const WRAP: u32 = 1 << 2;
+    pub const JUSTIFY_CONTENT: u32 = 1 << 3;
+    pub const ALIGN_ITEMS: u32 = 1 << 4;
+    pub const ALIGN_SELF: u32 = 1 << 5;
+    pub const ALIGN_CONTENT: u32 = 1 << 6;
+    pub const POSITION: u32 = 1 << 7;
+    pub const OVERFLOW: u32 = 1 << 8;
+    pub const BOX_SIZING: u32 = 1 << 9;
+    pub const ORDER: u32 = 1 << 10;
+    pub const RGBA: u32 = 1 << 11;
+    pub const GROW: u32 = 1 << 12;
+    pub const SHRINK: u32 = 1 << 13;
+    pub const ASPECT_RATIO: u32 = 1 << 14;
+    pub const BASIS: u32 = 1 << 15;
+    pub const WIDTH: u32 = 1 << 16;
+    pub const HEIGHT: u32 = 1 << 17;
+    pub const MIN_WIDTH: u32 = 1 << 18;
+    pub const MIN_HEIGHT: u32 = 1 << 19;
+    pub const MAX_WIDTH: u32 = 1 << 20;
+    pub const MAX_HEIGHT: u32 = 1 << 21;
+    pub const ROW_GAP: u32 = 1 << 22;
+    pub const COLUMN_GAP: u32 = 1 << 23;
+    pub const PADDING: u32 = 1 << 24;
+    pub const MARGIN: u32 = 1 << 25;
+    pub const INSET: u32 = 1 << 26;
+    pub const BORDER: u32 = 1 << 27;
+    /// Every field.
+    pub const ALL: u32 = (1 << 28) - 1;
+}
+
+/// A field-wise patch: the fields named by `fields` are taken from `style`, the others are left
+/// unchanged. An empty patch is a no-op.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StylePatch {
-    pub width: Option<f64>,
-    pub height: Option<f64>,
-    pub padding: Option<f64>,
-    pub gap: Option<f64>,
-    pub direction: Option<Direction>,
-    pub rgba: Option<u32>,
+    pub fields: u32,
+    pub style: Style,
 }
 
 impl StylePatch {
     fn apply(self, style: &mut Style) {
-        if let Some(value) = self.width {
-            style.width = value;
+        let has = |bit: u32| self.fields & bit != 0;
+        let (from, to) = (&self.style.layout, &mut style.layout);
+        if has(fields::DISPLAY) {
+            to.display = from.display;
         }
-        if let Some(value) = self.height {
-            style.height = value;
+        if has(fields::DIRECTION) {
+            to.direction = from.direction;
         }
-        if let Some(value) = self.padding {
-            style.padding = if value == 0.0 { 0.0 } else { value };
+        if has(fields::WRAP) {
+            to.wrap = from.wrap;
         }
-        if let Some(value) = self.gap {
-            style.gap = if value == 0.0 { 0.0 } else { value };
+        if has(fields::JUSTIFY_CONTENT) {
+            to.justify_content = from.justify_content;
         }
-        if let Some(value) = self.direction {
-            style.direction = value;
+        if has(fields::ALIGN_ITEMS) {
+            to.align_items = from.align_items;
         }
-        if let Some(value) = self.rgba {
-            style.rgba = value;
+        if has(fields::ALIGN_SELF) {
+            to.align_self = from.align_self;
         }
+        if has(fields::ALIGN_CONTENT) {
+            to.align_content = from.align_content;
+        }
+        if has(fields::POSITION) {
+            to.position = from.position;
+        }
+        if has(fields::OVERFLOW) {
+            to.overflow = from.overflow;
+        }
+        if has(fields::BOX_SIZING) {
+            to.box_sizing = from.box_sizing;
+        }
+        if has(fields::ORDER) {
+            to.order = from.order;
+        }
+        if has(fields::GROW) {
+            to.grow = from.grow;
+        }
+        if has(fields::SHRINK) {
+            to.shrink = from.shrink;
+        }
+        if has(fields::ASPECT_RATIO) {
+            to.aspect_ratio = from.aspect_ratio;
+        }
+        if has(fields::BASIS) {
+            to.basis = from.basis;
+        }
+        if has(fields::WIDTH) {
+            to.width = from.width;
+        }
+        if has(fields::HEIGHT) {
+            to.height = from.height;
+        }
+        if has(fields::MIN_WIDTH) {
+            to.min_width = from.min_width;
+        }
+        if has(fields::MIN_HEIGHT) {
+            to.min_height = from.min_height;
+        }
+        if has(fields::MAX_WIDTH) {
+            to.max_width = from.max_width;
+        }
+        if has(fields::MAX_HEIGHT) {
+            to.max_height = from.max_height;
+        }
+        if has(fields::ROW_GAP) {
+            to.row_gap = from.row_gap;
+        }
+        if has(fields::COLUMN_GAP) {
+            to.column_gap = from.column_gap;
+        }
+        if has(fields::PADDING) {
+            to.padding = from.padding;
+        }
+        if has(fields::MARGIN) {
+            to.margin = from.margin;
+        }
+        if has(fields::INSET) {
+            to.inset = from.inset;
+        }
+        if has(fields::BORDER) {
+            to.border = from.border;
+        }
+        if has(fields::RGBA) {
+            style.rgba = self.style.rgba;
+        }
+        *style = style.canonicalized();
     }
 }
 
@@ -313,6 +381,53 @@ impl Rect {
     }
 }
 
+impl Rect {
+    const EMPTY: Rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 0.0,
+        height: 0.0,
+    };
+
+    fn is_empty(self) -> bool {
+        !(self.width > 0.0 && self.height > 0.0)
+    }
+
+    /// Half-open containment: `x <= px < x + width`, and the same vertically.
+    pub(crate) fn contains(self, x: f64, y: f64) -> bool {
+        x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
+    }
+
+    /// The smallest box holding both; empty boxes hold nothing and are ignored.
+    fn union(self, other: Rect) -> Rect {
+        if other.is_empty() {
+            return self;
+        }
+        if self.is_empty() {
+            return other;
+        }
+        let left = self.x.min(other.x);
+        let top = self.y.min(other.y);
+        let right = (self.x + self.width).max(other.x + other.width);
+        let bottom = (self.y + self.height).max(other.y + other.height);
+        Rect {
+            x: left,
+            y: top,
+            width: right - left,
+            height: bottom - top,
+        }
+    }
+}
+
+/// Which arena box laid out a node's children at its last placement: an era of the layout
+/// workspace and a range of its child records. Equal identities mean an identical subtree layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LayoutIdentity {
+    era: u64,
+    children: u32,
+    child_count: u32,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Node {
     style: Style,
@@ -323,8 +438,11 @@ struct Node {
     next_sibling: Option<u32>,
     /// Absolute box; `None` only for a node inserted by the batch being staged, until it is placed.
     rect: Option<Rect>,
+    /// The union of the subtree's non-empty boxes (children may overflow their parent).
+    bounds: Rect,
     /// Depth including the root (1), valid whenever `rect` is.
     depth: u32,
+    layout: Option<LayoutIdentity>,
 }
 
 impl Node {
@@ -337,13 +455,9 @@ impl Node {
     }
 }
 
+/// Styles are stored canonically (every zero is +0), so equal styles are equal field by field.
 fn same_style(left: &Style, right: &Style) -> bool {
-    left.width.to_bits() == right.width.to_bits()
-        && left.height.to_bits() == right.height.to_bits()
-        && left.padding.to_bits() == right.padding.to_bits()
-        && left.gap.to_bits() == right.gap.to_bits()
-        && left.direction == right.direction
-        && left.rgba == right.rgba
+    left == right
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -357,8 +471,45 @@ struct Slot {
 #[derive(Clone, Copy, Debug, Default)]
 struct Marks {
     touched: u64,
-    dirty: u64,
-    placed: u64,
+    invalidated: u64,
+}
+
+/// The staged arena as the layout pass sees it.
+struct StagedTree<'a> {
+    slots: &'a [Slot],
+}
+
+impl LayoutSource for StagedTree<'_> {
+    fn capacity(&self) -> usize {
+        self.slots.len()
+    }
+
+    fn style(&self, node: u32) -> &flex::Style {
+        // The pass follows validated links from the root, so every node it names is live; a dead
+        // slot can only come from a corrupted arena, whose layout is then simply wrong.
+        self.slots[node as usize]
+            .node
+            .as_ref()
+            .map_or(&flex::Style::DEFAULT, |node| &node.style.layout)
+    }
+
+    fn first_child(&self, node: u32) -> Option<u32> {
+        self.slots[node as usize]
+            .node
+            .as_ref()
+            .and_then(|node| node.first_child)
+    }
+
+    fn next_sibling(&self, node: u32) -> Option<u32> {
+        self.slots[node as usize]
+            .node
+            .as_ref()
+            .and_then(|node| node.next_sibling)
+    }
+
+    fn is_measured(&self, _: u32) -> bool {
+        false
+    }
 }
 
 /// Bounded retained document.
@@ -368,12 +519,16 @@ struct Marks {
 /// committing copies, and rolling back restores, just those slots: the cost of a batch is
 /// proportional to what it changes, not to the size of the document.
 ///
-/// Layout is selective. Mutations mark *dirty parents*, whose direct children must be placed
-/// again (a child was inserted, removed or moved, a child or the parent itself was resized, or the
-/// parent's padding, gap or direction changed). The pass visits dirty parents top-down and places
-/// their children with the same rule as the stateless layout; it descends into a child's subtree
-/// only when that child's box or depth actually changed. Subtrees whose boxes cannot change are
-/// neither visited nor emitted.
+/// Layout is selective. The flex engine keeps, across commits, every result it computed: a node's
+/// result depends only on its subtree and on the constraints it is laid out with. A batch
+/// *invalidates* the nodes whose subtree it changed — a node whose layout style changed, the
+/// parents that gained, lost or reordered children, and every ancestor of these — and nothing else
+/// (a color change invalidates nothing and runs no layout). The pass then computes again only the
+/// invalidated nodes and whatever their new constraints reach; every other node's result comes
+/// from the cache. Placing the result descends into a subtree only when its box, depth or layout
+/// identity changed, so subtrees whose boxes cannot change are neither visited nor emitted. The
+/// committed boxes are bit for bit those of `flex::compute_layout` on the same tree, which the
+/// tests check after every commit.
 pub struct UiDocument {
     epoch: u64,
     document_revision: u64,
@@ -396,11 +551,11 @@ pub struct UiDocument {
     free_low_water: usize,
     staging: bool,
 
-    // Selective layout scratch.
-    dirty: Vec<u32>,
-    root_dirty: bool,
-    order: Vec<(u32, u32)>,
-    stack: Vec<u32>,
+    // Selective layout: the flex workspace, the nodes this batch invalidated, and scratch.
+    engine: Workspace,
+    invalidated: Vec<u32>,
+    layout_needed: bool,
+    placement: Vec<Placement>,
     walk: Vec<usize>,
 
     /// Lazily materialized committed scene for the borrowed Rust `snapshot()` API only. The C ABI
@@ -456,10 +611,10 @@ impl UiDocument {
             touched: Vec::new(),
             free_low_water: 0,
             staging: false,
-            dirty: Vec::new(),
-            root_dirty: false,
-            order: Vec::new(),
-            stack: Vec::new(),
+            engine: Workspace::default(),
+            invalidated: Vec::new(),
+            layout_needed: false,
+            placement: Vec::new(),
             walk: Vec::new(),
             snapshot_cache: OnceCell::new(),
             inserted_by_op: Vec::new(),
@@ -494,10 +649,14 @@ impl UiDocument {
         self.staged_free.try_reserve(nodes).map_err(failed)?;
         self.marks.try_reserve(nodes).map_err(failed)?;
         self.touched.try_reserve(nodes).map_err(failed)?;
-        self.dirty.try_reserve(nodes).map_err(failed)?;
-        self.order.try_reserve(nodes).map_err(failed)?;
-        self.stack.try_reserve(nodes).map_err(failed)?;
+        self.invalidated.try_reserve(nodes).map_err(failed)?;
+        self.placement
+            .try_reserve(MAX_DEPTH as usize + 1)
+            .map_err(failed)?;
         self.walk.try_reserve(nodes).map_err(failed)?;
+        self.engine
+            .reserve(nodes)
+            .map_err(|_| RetainedError::AllocationFailed)?;
         self.commands.try_reserve(nodes).map_err(failed)
     }
 
@@ -660,7 +819,9 @@ impl UiDocument {
                 .document_revision
                 .checked_add(1)
                 .ok_or(Failure::of(RetainedError::RevisionExhausted))?;
-            self.layout_dirty()?;
+            if self.layout_needed {
+                self.layout_staged()?;
+            }
             let updates = self.emit_updates()?;
             scene_changed = structure_changed || updates;
             if scene_changed {
@@ -709,8 +870,8 @@ impl UiDocument {
             .ok_or(RetainedError::RevisionExhausted)?;
         self.staging = true;
         self.touched.clear();
-        self.dirty.clear();
-        self.root_dirty = false;
+        self.invalidated.clear();
+        self.layout_needed = false;
         self.free_low_water = self.free.len();
         #[cfg(test)]
         self.placed_log.clear();
@@ -739,9 +900,10 @@ impl UiDocument {
                     None => None,
                 };
                 let slot = self.insert_staged(parent_slot, before_slot, style, work)?;
-                match parent_slot {
-                    Some(parent) => self.mark_dirty(parent)?,
-                    None => self.root_dirty = true,
+                // A reused slot must not answer with its previous occupant's results.
+                self.invalidate(slot)?;
+                if let Some(parent) = parent_slot {
+                    self.invalidate_ancestry(parent)?;
                 }
                 let id = self.id_for_staged(slot);
                 self.inserted_by_op[operation_index] = Some(id);
@@ -756,21 +918,9 @@ impl UiDocument {
                 fields.apply(&mut style);
                 if !same_style(&node.style, &style) {
                     self.node_mut(slot)?.style = style;
-                    let resized = node.style.width.to_bits() != style.width.to_bits()
-                        || node.style.height.to_bits() != style.height.to_bits();
-                    let children_moved = node.style.padding.to_bits() != style.padding.to_bits()
-                        || node.style.gap.to_bits() != style.gap.to_bits()
-                        || node.style.direction != style.direction;
-                    if resized {
-                        // Later siblings may shift, and the node must still fit its parent.
-                        match node.parent {
-                            Some(parent) => self.mark_dirty(parent)?,
-                            None => self.root_dirty = true,
-                        }
-                    }
-                    if resized || children_moved {
-                        // Children must be re-placed, or at least re-checked against the new box.
-                        self.mark_dirty(slot)?;
+                    // A color is not layout: only a layout style change invalidates anything.
+                    if node.style.layout != style.layout {
+                        self.invalidate_ancestry(slot)?;
                     }
                 }
             }
@@ -795,8 +945,7 @@ impl UiDocument {
         Ok(())
     }
 
-    /// Record that a staged slot differs, or may differ, from its committed copy.
-    fn touch(&mut self, slot: u32) -> Result<(), RetainedError> {
+    fn ensure_marks(&mut self, slot: u32) -> Result<(), RetainedError> {
         let index = slot as usize;
         if self.marks.len() <= index {
             self.marks
@@ -804,6 +953,13 @@ impl UiDocument {
                 .map_err(|_| RetainedError::AllocationFailed)?;
             self.marks.resize(index + 1, Marks::default());
         }
+        Ok(())
+    }
+
+    /// Record that a staged slot differs, or may differ, from its committed copy.
+    fn touch(&mut self, slot: u32) -> Result<(), RetainedError> {
+        self.ensure_marks(slot)?;
+        let index = slot as usize;
         if self.marks[index].touched != self.batch {
             self.touched
                 .try_reserve(1)
@@ -823,15 +979,40 @@ impl UiDocument {
             .ok_or(RetainedError::InvalidTree)
     }
 
-    fn mark_dirty(&mut self, slot: u32) -> Result<(), RetainedError> {
-        self.touch(slot)?;
-        let mark = &mut self.marks[slot as usize];
-        if mark.dirty != self.batch {
-            mark.dirty = self.batch;
-            self.dirty
+    /// Forget the layout results cached for `slot`, once per batch, and remember it: a rollback
+    /// forgets again whatever the staged pass computed for it.
+    fn invalidate(&mut self, slot: u32) -> Result<(), RetainedError> {
+        self.ensure_marks(slot)?;
+        self.layout_needed = true;
+        if self.marks[slot as usize].invalidated != self.batch {
+            self.invalidated
                 .try_reserve(1)
                 .map_err(|_| RetainedError::AllocationFailed)?;
-            self.dirty.push(slot);
+            self.marks[slot as usize].invalidated = self.batch;
+            self.invalidated.push(slot);
+            self.engine.invalidate(slot);
+        }
+        Ok(())
+    }
+
+    /// Invalidate `slot` and every staged ancestor. The walk stops at a node invalidated earlier in
+    /// the batch: its ancestors were invalidated with it, and a move invalidates the new parent's
+    /// ancestry, so "invalidated implies every current ancestor invalidated" always holds.
+    fn invalidate_ancestry(&mut self, slot: u32) -> Result<(), RetainedError> {
+        let mut current = Some(slot);
+        // Bounded even on a corrupted arena: a chain cannot be longer than the arena.
+        let mut budget = self.staged_slots.len() + 1;
+        while let Some(index) = current {
+            self.ensure_marks(index)?;
+            if self.marks[index as usize].invalidated == self.batch || budget == 0 {
+                break;
+            }
+            budget -= 1;
+            self.invalidate(index)?;
+            current = self.staged_slots[index as usize]
+                .node
+                .as_ref()
+                .and_then(|node| node.parent);
         }
         Ok(())
     }
@@ -861,11 +1042,13 @@ impl UiDocument {
                 continue;
             };
             validate_tree_links(&self.staged_slots, root, slot, node).map_err(Failure::of)?;
-            validate_node(&node.style.as_node(0)).map_err(|error| Failure {
-                error: map_layout_error(error),
-                operation: None,
-                node: Some(self.id_for_staged(slot)),
-            })?;
+            if !flex::valid_style(&node.style.layout) {
+                return Err(Failure {
+                    error: RetainedError::InvalidStyle,
+                    operation: None,
+                    node: Some(self.id_for_staged(slot)),
+                });
+            }
         }
         Ok(())
     }
@@ -891,9 +1074,9 @@ impl UiDocument {
         (model, false)
     }
 
-    /// Place what the batch made dirty, top-down. Nodes whose box this computes are counted in
-    /// `placed`; a child's subtree is entered only when the child's box or depth changed.
-    fn layout_dirty(&mut self) -> Result<(), Failure> {
+    /// Lay out the staged tree, reusing every cached result the batch did not invalidate, then
+    /// place the result. `placed` counts the nodes whose layout the pass computed.
+    fn layout_staged(&mut self) -> Result<(), Failure> {
         #[cfg(test)]
         {
             self.layout_invocations = self.layout_invocations.saturating_add(1);
@@ -901,126 +1084,148 @@ impl UiDocument {
         let Some(root) = self.staged_root else {
             return Ok(());
         };
-        if self.root_dirty {
-            let node = self.staged_node(root)?;
-            let rect = Rect {
-                x: 0.0,
-                y: 0.0,
-                width: node.style.width,
-                height: node.style.height,
-            };
-            check_box(rect.x, rect.y, rect.width, rect.height)
-                .map_err(|error| self.failure_at(root, error))?;
-            self.count_placed(root);
-            self.set_placement(root, node, rect, 1)?;
-        }
-
-        // Exact current depth of every live dirty parent; process shallow ones first so that a
-        // parent's own box is final before its children are placed.
-        self.order.clear();
-        self.order
-            .try_reserve(self.dirty.len())
-            .map_err(|_| Failure::of(RetainedError::AllocationFailed))?;
-        for index in 0..self.dirty.len() {
-            let slot = self.dirty[index];
-            if self.staged_slots[slot as usize].node.is_some() {
-                let depth = self.staged_depth(slot)?;
-                self.order.push((depth, slot));
-            }
-        }
-        self.order.sort_unstable();
-        for index in 0..self.order.len() {
-            let (_, slot) = self.order[index];
-            if self.marks[slot as usize].placed != self.batch {
-                self.place_below(slot)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn place_below(&mut self, start: u32) -> Result<(), Failure> {
-        let failed = |_| Failure::of(RetainedError::AllocationFailed);
-        self.stack.clear();
-        self.stack.try_reserve(1).map_err(failed)?;
-        self.stack.push(start);
-        while let Some(parent) = self.stack.pop() {
-            self.marks[parent as usize].placed = self.batch;
-            let node = self.staged_node(parent)?;
-            let Some(mut child) = node.first_child else {
-                continue;
-            };
-            let parent_rect = node.rect.ok_or(Failure::of(RetainedError::InvalidTree))?;
-            let parent_box = UiRect {
-                x: parent_rect.x,
-                y: parent_rect.y,
-                width: parent_rect.width,
-                height: parent_rect.height,
-                rgba: 0,
-                node_index: 0,
-            };
-            let parent_style = node.style.as_node(0);
-            let depth = node.depth + 1;
-            let mut end = None;
-            loop {
-                if depth > MAX_DEPTH {
-                    return Err(self.failure_at(child, LayoutError::DepthLimit));
-                }
-                let child_node = self.staged_node(child)?;
-                let (width, height) = (child_node.style.width, child_node.style.height);
-                let (x, y, child_end) = place_child(&parent_box, &parent_style, end, width, height)
-                    .map_err(|error| self.failure_at(child, error))?;
-                check_box(x, y, width, height).map_err(|error| self.failure_at(child, error))?;
-                end = Some(child_end);
-                self.count_placed(child);
-                let rect = Rect {
-                    x,
-                    y,
-                    width,
-                    height,
-                };
-                let changed = child_node.depth != depth
-                    || child_node.rect.is_none_or(|old| !old.same_bits(rect));
-                if changed {
-                    self.set_placement(child, child_node, rect, depth)?;
-                    if child_node.first_child.is_some() {
-                        self.stack.try_reserve(1).map_err(failed)?;
-                        self.stack.push(child);
-                    }
-                }
-                match child_node.next_sibling {
-                    Some(next) => child = next,
-                    None => break,
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn count_placed(&mut self, slot: u32) {
-        self.placed += 1;
-        #[cfg(test)]
+        let tree = StagedTree {
+            slots: &self.staged_slots,
+        };
+        let record = match self
+            .engine
+            .layout(&tree, root, Constraints::default(), None)
         {
-            let id = self.id_for_staged(slot);
+            Ok(record) => record,
+            Err(failure) => return Err(self.pass_failure(failure)),
+        };
+        self.placed = self.engine.computed().len();
+        #[cfg(test)]
+        for index in 0..self.engine.computed().len() {
+            let id = self.id_for_staged(self.engine.computed()[index]);
             self.placed_log.push(id);
         }
-        #[cfg(not(test))]
-        let _ = slot;
+        self.place_tree(root, record)
     }
 
-    fn set_placement(
+    fn pass_failure(&self, failure: PassError) -> Failure {
+        let error = match failure.error {
+            FlexError::DepthLimit => RetainedError::DepthLimit,
+            FlexError::AllocationFailed => RetainedError::AllocationFailed,
+            FlexError::InvalidStyle(_) => RetainedError::InvalidStyle,
+            FlexError::NotFinite | FlexError::NotConverged => RetainedError::GeometryLimit,
+            _ => RetainedError::InvalidTree,
+        };
+        Failure {
+            error,
+            operation: None,
+            node: failure
+                .node
+                .filter(|&slot| (slot as usize) < self.staged_slots.len())
+                .map(|slot| self.id_for_staged(slot)),
+        }
+    }
+
+    /// Write the pass's boxes into the staged nodes, top-down. A subtree is entered only when its
+    /// root's absolute box, depth or layout identity changed: otherwise every box in it is
+    /// unchanged too, and it is neither visited nor emitted. Bounds are recomputed on the way up.
+    fn place_tree(&mut self, root: u32, record: u32) -> Result<(), Failure> {
+        self.placement.clear();
+        if let Some(frame) = self.enter(root, record, 0.0, 0.0, 1)? {
+            self.push_placement(frame)?;
+        }
+        while let Some(&top) = self.placement.last() {
+            let last = self.placement.len() - 1;
+            match top.child {
+                Some(child) => {
+                    let child_record = self
+                        .engine
+                        .children_of(self.engine.record(top.record))
+                        .get(top.index as usize)
+                        .copied()
+                        .ok_or(Failure::of(RetainedError::InvalidTree))?;
+                    let next = self.staged_node(child)?.next_sibling;
+                    self.placement[last].child = next;
+                    self.placement[last].index += 1;
+                    match self.enter(child, child_record, top.rect.x, top.rect.y, top.depth + 1)? {
+                        Some(frame) => self.push_placement(frame)?,
+                        None => {
+                            let bounds = self.staged_node(child)?.bounds;
+                            self.placement[last].bounds = self.placement[last].bounds.union(bounds);
+                        }
+                    }
+                }
+                None => {
+                    self.placement.pop();
+                    if !self.staged_node(top.slot)?.bounds.same_bits(top.bounds) {
+                        self.node_mut(top.slot).map_err(Failure::of)?.bounds = top.bounds;
+                    }
+                    if let Some(parent) = self.placement.last_mut() {
+                        parent.bounds = parent.bounds.union(top.bounds);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn push_placement(&mut self, frame: Placement) -> Result<(), Failure> {
+        self.placement
+            .try_reserve(1)
+            .map_err(|_| Failure::of(RetainedError::AllocationFailed))?;
+        self.placement.push(frame);
+        Ok(())
+    }
+
+    /// Place one node at `record`, relative to its parent's absolute origin. `None` when its box,
+    /// depth and layout identity are those already committed, so that its subtree is unchanged.
+    fn enter(
         &mut self,
         slot: u32,
-        node: Node,
-        rect: Rect,
+        record: u32,
+        origin_x: f64,
+        origin_y: f64,
         depth: u32,
-    ) -> Result<(), Failure> {
-        if node.depth == depth && node.rect.is_some_and(|old| old.same_bits(rect)) {
-            return Ok(());
+    ) -> Result<Option<Placement>, Failure> {
+        let laid_out = *self.engine.record(record);
+        if depth > MAX_DEPTH {
+            return Err(self.failure_at(slot, RetainedError::DepthLimit));
         }
+        let rect = Rect {
+            x: origin_x + laid_out.x,
+            y: origin_y + laid_out.y,
+            width: laid_out.width,
+            height: laid_out.height,
+        };
+        let within = |value: f64| value.is_finite() && value.abs() <= MAX_COORDINATE;
+        if !(within(rect.x)
+            && within(rect.y)
+            && within(rect.x + rect.width)
+            && within(rect.y + rect.height))
+        {
+            return Err(self.failure_at(slot, RetainedError::GeometryLimit));
+        }
+        let identity = LayoutIdentity {
+            era: self.engine.era(),
+            children: laid_out.children,
+            child_count: laid_out.child_count,
+        };
+        let node = self.staged_node(slot)?;
+        if node.depth == depth
+            && node.rect.is_some_and(|old| old.same_bits(rect))
+            && node.layout == Some(identity)
+        {
+            return Ok(None);
+        }
+        let first_child = node.first_child;
         let staged = self.node_mut(slot).map_err(Failure::of)?;
         staged.rect = Some(rect);
         staged.depth = depth;
-        Ok(())
+        staged.layout = Some(identity);
+        Ok(Some(Placement {
+            slot,
+            record,
+            rect,
+            depth,
+            child: first_child,
+            index: 0,
+            bounds: Rect::EMPTY.union(rect),
+        }))
     }
 
     /// One `Update` per live touched node whose box or color differs from its committed copy, or
@@ -1029,13 +1234,14 @@ impl UiDocument {
         let mut emitted = false;
         for index in 0..self.touched.len() {
             let slot = self.touched[index];
-            let Some(node) = self.staged_slots[slot as usize].node else {
+            let Some(node) = self.staged_slots[slot as usize].node.as_ref() else {
                 continue;
             };
+            let (rect, rgba) = (node.rect, node.style.rgba);
             let id = self.id_for_staged(slot);
-            let rect = node.rect.ok_or(Failure::of(RetainedError::InvalidTree))?;
+            let rect = rect.ok_or(Failure::of(RetainedError::InvalidTree))?;
             let unchanged = committed_node(&self.slots, self.epoch, id).is_some_and(|old| {
-                old.style.rgba == node.style.rgba && old.rect.is_some_and(|old| old.same_bits(rect))
+                old.style.rgba == rgba && old.rect.is_some_and(|old| old.same_bits(rect))
             });
             if !unchanged {
                 self.push_command(SceneCommand::Update {
@@ -1044,7 +1250,7 @@ impl UiDocument {
                     y: rect.y,
                     width: rect.width,
                     height: rect.height,
-                    rgba: node.style.rgba,
+                    rgba,
                 })
                 .map_err(Failure::of)?;
                 emitted = true;
@@ -1053,29 +1259,17 @@ impl UiDocument {
         Ok(emitted)
     }
 
-    fn staged_node(&self, slot: u32) -> Result<Node, Failure> {
+    /// A staged node, borrowed: a node carries its whole style, too large to copy on the placement path.
+    fn staged_node(&self, slot: u32) -> Result<&Node, Failure> {
         self.staged_slots[slot as usize]
             .node
+            .as_ref()
             .ok_or(Failure::of(RetainedError::InvalidTree))
     }
 
-    /// Depth of a live staged node in the final tree, by walking to the root.
-    fn staged_depth(&self, slot: u32) -> Result<u32, Failure> {
-        let mut depth = 1u32;
-        let mut current = self.staged_node(slot)?;
-        while let Some(parent) = current.parent {
-            depth += 1;
-            if depth > MAX_DEPTH {
-                return Err(self.failure_at(slot, LayoutError::DepthLimit));
-            }
-            current = self.staged_node(parent)?;
-        }
-        Ok(depth)
-    }
-
-    fn failure_at(&self, slot: u32, error: LayoutError) -> Failure {
+    fn failure_at(&self, slot: u32, error: RetainedError) -> Failure {
         Failure {
-            error: map_layout_error(error),
+            error,
             operation: None,
             node: Some(self.id_for_staged(slot)),
         }
@@ -1123,6 +1317,11 @@ impl UiDocument {
     /// committed document is unchanged and outputs are cleared.
     pub(crate) fn discard_staged(&mut self) {
         if self.staging {
+            // Whatever the staged pass cached for an invalidated node describes the staged tree.
+            for &slot in &self.invalidated {
+                self.engine.invalidate(slot);
+            }
+            self.invalidated.clear();
             let committed_len = self.slots.len();
             for &slot in &self.touched {
                 if (slot as usize) < committed_len {
@@ -1181,11 +1380,10 @@ impl UiDocument {
     }
 
     fn id_for_staged(&self, slot_index: u32) -> NodeId {
-        let slot = self.staged_slots[slot_index as usize];
         NodeId {
             epoch: self.epoch,
             slot: slot_index,
-            generation: slot.generation,
+            generation: self.staged_slots[slot_index as usize].generation,
         }
     }
 
@@ -1282,7 +1480,9 @@ impl UiDocument {
             previous_sibling: None,
             next_sibling: None,
             rect: None,
+            bounds: Rect::EMPTY,
             depth: 0,
+            layout: None,
         };
         if self.staged_free.last().is_some() {
             self.free_low_water = self.free_low_water.min(self.staged_free.len() - 1);
@@ -1406,10 +1606,11 @@ impl UiDocument {
 
         let last = self.staged_last_descendant(target, work)?;
         let old_parent = target_node.parent.ok_or(RetainedError::RootOperation)?;
-        self.mark_dirty(old_parent)?;
-        self.mark_dirty(parent)?;
+        // Both parents' subtrees change; the moved subtree itself does not, and keeps its results.
+        self.invalidate_ancestry(old_parent)?;
         self.detach_staged(target)?;
         self.insert_child_link(target, parent, before)?;
+        self.invalidate_ancestry(parent)?;
         let after = self.staged_predecessor(target, work)?;
         let first = self.id_for_staged(target);
         let last = self.id_for_staged(last);
@@ -1482,12 +1683,14 @@ impl UiDocument {
                 .node
                 .and_then(|node| node.parent)
                 .ok_or(RetainedError::InvalidTree)?;
-            self.mark_dirty(parent)?;
+            self.invalidate_ancestry(parent)?;
             self.detach_staged(target)?;
         }
         for index in 0..self.walk.len() {
             let slot_index = self.walk[index];
             self.touch(slot_index as u32)?;
+            // The slot may be reused: its previous occupant's results must never answer.
+            self.invalidate(slot_index as u32)?;
             let slot = &mut self.staged_slots[slot_index];
             slot.node = None;
             if slot.generation == u32::MAX {
@@ -1530,39 +1733,81 @@ impl UiDocument {
         assert_eq!(self.root, self.staged_root);
         assert_eq!(self.live_count, self.staged_live_count);
 
-        let mut nodes = Vec::new();
-        let mut preorder = vec![usize::MAX; self.slots.len()];
-        let mut current = self.root;
+        let Some(root) = self.root else {
+            assert_eq!(self.live_count, 0);
+            return;
+        };
+        // The committed tree, in preorder, as a stateless flex tree.
+        let mut order = Vec::new();
+        let mut tree_ids = vec![u32::MAX; self.slots.len()];
+        let mut tree: Option<flex::FlexTree> = None;
+        let mut current = Some(root);
         while let Some(slot) = current {
             let node = self.slots[slot as usize]
                 .node
                 .expect("reachable node is live");
-            validate_tree_links(&self.slots, self.root.unwrap(), slot, node).unwrap();
-            let parent_index = node.parent.map_or(ROOT, |parent| {
-                let index = preorder[parent as usize];
-                assert_ne!(index, usize::MAX, "parent precedes child");
-                index as u32
-            });
+            validate_tree_links(&self.slots, root, slot, node).unwrap();
             let expected_depth = node.parent.map_or(1, |parent| {
                 self.slots[parent as usize].node.unwrap().depth + 1
             });
             assert_eq!(node.depth, expected_depth);
-            preorder[slot as usize] = nodes.len();
-            nodes.push(node.style.as_node(parent_index));
-            current = next_in_tree(&self.slots, self.root.unwrap(), slot).unwrap();
+            let id = match (node.parent, tree.as_mut()) {
+                (None, None) => {
+                    tree = Some(flex::FlexTree::new(node.style.layout));
+                    flex::NodeId::ROOT
+                }
+                (Some(parent), Some(tree)) => {
+                    let parent = tree_ids[parent as usize];
+                    assert_ne!(parent, u32::MAX, "parent precedes child");
+                    tree.add(flex::NodeId(parent), node.style.layout).unwrap()
+                }
+                _ => panic!("the root comes first and only once"),
+            };
+            tree_ids[slot as usize] = id.0;
+            order.push(slot);
+            current = next_in_tree(&self.slots, root, slot).unwrap();
         }
-        assert_eq!(nodes.len(), self.live_count);
-        if nodes.is_empty() {
-            return;
+        assert_eq!(order.len(), self.live_count);
+        let tree = tree.unwrap();
+        let layout = flex::compute_layout(&tree, Constraints::default(), None)
+            .expect("the committed tree lays out");
+        // Absolute boxes, bit for bit, and the subtree bounds the hit test relies on.
+        let mut absolute = vec![Rect::EMPTY; self.slots.len()];
+        for &slot in &order {
+            let node = self.slots[slot as usize].node.unwrap();
+            let relative = layout.node(flex::NodeId(tree_ids[slot as usize])).bounds;
+            let origin = node
+                .parent
+                .map_or(Rect::EMPTY, |parent| absolute[parent as usize]);
+            let expected = Rect {
+                x: origin.x + relative.x,
+                y: origin.y + relative.y,
+                width: relative.width,
+                height: relative.height,
+            };
+            assert!(
+                node.rect.is_some_and(|rect| rect.same_bits(expected)),
+                "slot {slot}: committed {:?}, stateless layout {expected:?}",
+                node.rect
+            );
+            absolute[slot as usize] = expected;
         }
-        let scene = crate::layout::layout(&nodes).expect("committed tree is valid");
-        for (rect, item) in scene.rects().zip(self.committed_scene()) {
-            assert_eq!(rect.x.to_bits(), item.x.to_bits());
-            assert_eq!(rect.y.to_bits(), item.y.to_bits());
-            assert_eq!(rect.width.to_bits(), item.width.to_bits());
-            assert_eq!(rect.height.to_bits(), item.height.to_bits());
-            assert_eq!(rect.rgba, item.rgba);
+        fn bounds(slots: &[Slot], absolute: &[Rect], slot: u32) -> Rect {
+            let node = slots[slot as usize].node.unwrap();
+            let mut result = Rect::EMPTY.union(absolute[slot as usize]);
+            let mut child = node.first_child;
+            while let Some(index) = child {
+                result = result.union(bounds(slots, absolute, index));
+                child = slots[index as usize].node.unwrap().next_sibling;
+            }
+            assert!(
+                node.bounds.same_bits(result),
+                "slot {slot}: bounds {:?}, expected {result:?}",
+                node.bounds
+            );
+            result
         }
+        bounds(&self.slots, &absolute, root);
     }
 }
 
@@ -1790,14 +2035,14 @@ fn staged_id_is_live(slots: &[Slot], epoch: u64, id: NodeId) -> bool {
 }
 
 /// The committed node named by `id`, if it is live in `slots`.
-fn committed_node(slots: &[Slot], epoch: u64, id: NodeId) -> Option<Node> {
+fn committed_node(slots: &[Slot], epoch: u64, id: NodeId) -> Option<&Node> {
     if id.epoch != epoch {
         return None;
     }
     slots
         .get(id.slot as usize)
         .filter(|slot| slot.generation == id.generation)
-        .and_then(|slot| slot.node)
+        .and_then(|slot| slot.node.as_ref())
 }
 
 fn charge_work(work: &mut usize, amount: usize) -> Result<(), RetainedError> {
@@ -1808,15 +2053,18 @@ fn charge_work(work: &mut usize, amount: usize) -> Result<(), RetainedError> {
     Ok(())
 }
 
-fn map_layout_error(error: LayoutError) -> RetainedError {
-    match error {
-        LayoutError::InvalidCount => RetainedError::NodeLimit,
-        LayoutError::InvalidTree => RetainedError::InvalidTree,
-        LayoutError::InvalidNode => RetainedError::InvalidStyle,
-        LayoutError::DepthLimit => RetainedError::DepthLimit,
-        LayoutError::GeometryLimit => RetainedError::GeometryLimit,
-        LayoutError::AllocationFailed => RetainedError::AllocationFailed,
-    }
+/// One node on the placement walk's stack.
+#[derive(Clone, Copy, Debug)]
+struct Placement {
+    slot: u32,
+    record: u32,
+    rect: Rect,
+    depth: u32,
+    /// The next child to place, and its position among the record's children.
+    child: Option<u32>,
+    index: u32,
+    /// Union of the boxes placed so far in this subtree.
+    bounds: Rect,
 }
 
 mod pointer;
@@ -1825,5 +2073,7 @@ pub use pointer::{
     PointerEventKind, PointerFailure, PointerInput,
 };
 
+#[cfg(test)]
+pub(crate) mod test_styles;
 #[cfg(test)]
 mod tests;

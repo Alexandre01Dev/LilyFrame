@@ -1,9 +1,11 @@
 //! Hit-testing and batched pointer events over the committed scene.
 //!
 //! A box contains a point when `x <= px < x + width` and `y <= py < y + height` (half-open, so two
-//! boxes that share an edge never both contain it). Children always fit inside their parent's
-//! padded box, so the topmost node at a point is found by descending from the root into the last
-//! child (in painter order) that contains it. Every node on that path is *hovered*.
+//! boxes that share an edge never both contain it). The topmost node at a point is the last one in
+//! painter order whose box contains it. Children may overflow their parent under flexbox, so the
+//! search is pruned by each node's subtree bounds (the union of every box below it), not by the
+//! parent's own box: children are searched from the last, and a node is the answer only when none of
+//! its children's subtrees has one. The target and all its ancestors are *hovered*, as in the DOM.
 //!
 //! Each pointer keeps its hover chain (root to target). An input moves the pointer and diffs the
 //! chains by tree position: `Leave` for the old chain's tail, deepest first, then `Enter` for the
@@ -125,59 +127,77 @@ impl UiDocument {
         len.checked_sub(1).map(|last| path[last])
     }
 
-    /// Root-to-target path of committed nodes containing the point; returns its length.
+    /// Root-to-target path of the topmost committed node containing the point; returns its length
+    /// (zero when no box contains it).
     fn hit_path(&self, x: f64, y: f64, path: &mut [NodeId; DEPTH]) -> usize {
-        let contains = |slot: u32| {
+        let node = |slot: u32| {
             self.slots
                 .get(slot as usize)
-                .and_then(|entry| entry.node)
+                .and_then(|entry| entry.node.as_ref())
+        };
+        let in_box = |slot: u32| {
+            node(slot)
                 .and_then(|node| node.rect)
-                .is_some_and(|rect| {
-                    x >= rect.x
-                        && x < rect.x + rect.width
-                        && y >= rect.y
-                        && y < rect.y + rect.height
-                })
+                .is_some_and(|rect| rect.contains(x, y))
         };
-        let id = |slot: u32| NodeId {
-            epoch: self.epoch,
-            slot,
-            generation: self.slots[slot as usize].generation,
-        };
-        let Some(root) = self.root.filter(|&root| contains(root)) else {
+        let in_subtree = |slot: u32| node(slot).is_some_and(|node| node.bounds.contains(x, y));
+        let Some(root) = self.root.filter(|&root| in_subtree(root)) else {
             return 0;
         };
-        path[0] = id(root);
+        // Depth-first from the last child: (node, next child to try). A node is the answer once
+        // every child subtree failed and its own box contains the point.
+        let mut stack = [(0u32, None::<u32>); DEPTH];
+        stack[0] = (root, node(root).and_then(|node| node.last_child));
         let mut len = 1;
-        let mut cursor = root;
-        // Bounded even on a corrupted arena: siblings visited are limited by the arena size.
-        let mut budget = self.slots.len();
-        while len < DEPTH {
-            let mut child = self.slots[cursor as usize]
-                .node
-                .and_then(|node| node.last_child);
-            let mut found = None;
-            while let Some(candidate) = child {
-                if budget == 0 {
-                    return len;
+        let mut target = None;
+        // Bounded even on a corrupted arena: each slot is entered and left at most once per walk.
+        let mut budget = 2 * self.slots.len() + 2;
+        while len > 0 && budget > 0 {
+            budget -= 1;
+            let (slot, next) = stack[len - 1];
+            match next {
+                Some(child) => {
+                    stack[len - 1].1 = node(child).and_then(|node| node.previous_sibling);
+                    if in_subtree(child) && len < DEPTH {
+                        stack[len] = (child, node(child).and_then(|node| node.last_child));
+                        len += 1;
+                    }
                 }
-                budget -= 1;
-                if contains(candidate) {
-                    found = Some(candidate);
-                    break;
+                None => {
+                    if in_box(slot) {
+                        target = Some(slot);
+                        break;
+                    }
+                    len -= 1;
                 }
-                child = self.slots[candidate as usize]
-                    .node
-                    .and_then(|node| node.previous_sibling);
             }
-            let Some(next) = found else {
+        }
+        let Some(target) = target else {
+            return 0;
+        };
+        // The chain is the target's ancestry, root first.
+        let mut depth = 0;
+        let mut current = Some(target);
+        while let Some(slot) = current {
+            if depth == DEPTH {
+                break;
+            }
+            depth += 1;
+            current = node(slot).and_then(|node| node.parent);
+        }
+        let mut current = Some(target);
+        for position in (0..depth).rev() {
+            let Some(slot) = current else {
                 break;
             };
-            path[len] = id(next);
-            len += 1;
-            cursor = next;
+            path[position] = NodeId {
+                epoch: self.epoch,
+                slot,
+                generation: self.slots[slot as usize].generation,
+            };
+            current = node(slot).and_then(|node| node.parent);
         }
-        len
+        depth
     }
 
     /// Apply pointer inputs in order against the committed scene and return their events.

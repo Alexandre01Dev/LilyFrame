@@ -1,12 +1,26 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
+using static LillyFrame.UI.Interop.Tests.TestStyles;
+
 namespace LillyFrame.UI.Interop.Tests;
 
 /// <summary>Real C#→Rust tests of the retained-document ABI through <see cref="RustUiDocument"/>.</summary>
 [Collection(NativeLifetimeCollection.NAME)]
 public sealed class RustUiDocumentTests
 {
+    private const double MAX_COORDINATE = 1e9; // LF_UI_MAX_COORDINATE
+    private const int STYLE = 80; // Offset of the style inside an operation.
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate uint Version();
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate UiDocumentStatus CreateDocument(uint abiVersion, uint reserve, ref IntPtr document);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void DestroyDocument(IntPtr document);
+
     internal static string Library => Environment.GetEnvironmentVariable("LILLYFRAME_RUST_UI_LIBRARY")
         ?? throw new InvalidOperationException("Run scripts/test-rust-ui.sh.");
 
@@ -15,21 +29,43 @@ public sealed class RustUiDocumentTests
     {
         Assert.Equal(16, Unsafe.SizeOf<UiNodeId>());
         Assert.Equal(24, Unsafe.SizeOf<UiNodeRef>());
-        Assert.Equal(120, Unsafe.SizeOf<UiOperation>());
+        Assert.Equal(16, Unsafe.SizeOf<UiLength>());
+        Assert.Equal(64, Unsafe.SizeOf<UiEdgeLengths>());
+        Assert.Equal(32, Unsafe.SizeOf<UiEdges>());
+        Assert.Equal(440, Unsafe.SizeOf<UiStyle>());
+        Assert.Equal(520, Unsafe.SizeOf<UiOperation>());
         Assert.Equal(88, Unsafe.SizeOf<UiSceneCommand>());
         Assert.Equal(56, Unsafe.SizeOf<UiSceneItem>());
         Assert.Equal(48, Unsafe.SizeOf<UiBatchResult>());
         Assert.Equal(24, Unsafe.SizeOf<UiSceneInfo>());
         AssertOffsets<UiNodeId>(("Document", 0), ("Slot", 8), ("Generation", 12));
         AssertOffsets<UiNodeRef>(("Kind", 0), ("Operation", 4), ("Id", 8));
-        AssertOffsets<UiOperation>(("Kind", 0), ("Fields", 4), ("Direction", 8), ("Rgba", 12), ("Target", 16),
-            ("Parent", 40), ("Before", 64), ("Width", 88), ("Height", 96), ("Padding", 104), ("Gap", 112));
+        AssertOffsets<UiLength>(("Unit", 0), ("_reserved", 4), ("Value", 8));
+        AssertOffsets<UiEdgeLengths>(("Left", 0), ("Top", 16), ("Right", 32), ("Bottom", 48));
+        AssertOffsets<UiEdges>(("Left", 0), ("Top", 8), ("Right", 16), ("Bottom", 24));
+        AssertOffsets<UiStyle>(("Display", 0), ("Direction", 4), ("Wrap", 8), ("JustifyContent", 12),
+            ("AlignItems", 16), ("AlignSelf", 20), ("AlignContent", 24), ("Position", 28), ("Overflow", 32),
+            ("BoxSizing", 36), ("Order", 40), ("Rgba", 44), ("Grow", 48), ("Shrink", 56), ("AspectRatio", 64),
+            ("Basis", 72), ("Width", 88), ("Height", 104), ("MinWidth", 120), ("MinHeight", 136),
+            ("MaxWidth", 152), ("MaxHeight", 168), ("RowGap", 184), ("ColumnGap", 200), ("Padding", 216),
+            ("Margin", 280), ("Inset", 344), ("Border", 408));
+        AssertOffsets<UiOperation>(("Kind", 0), ("Fields", 4), ("Target", 8), ("Parent", 32), ("Before", 56),
+            ("Style", STYLE));
         AssertOffsets<UiSceneCommand>(("Kind", 0), ("Rgba", 4), ("Node", 8), ("Last", 24), ("After", 40),
             ("X", 56), ("Y", 64), ("Width", 72), ("Height", 80));
         AssertOffsets<UiSceneItem>(("Id", 0), ("X", 16), ("Y", 24), ("Width", 32), ("Height", 40), ("Rgba", 48));
         AssertOffsets<UiBatchResult>(("DocumentRevision", 0), ("SceneRevision", 8), ("ErrorNode", 16),
             ("InsertedCount", 32), ("CommandCount", 36), ("ErrorOperation", 40), ("PlacedCount", 44));
         AssertOffsets<UiSceneInfo>(("DocumentRevision", 0), ("SceneRevision", 8), ("ItemCount", 16));
+
+        // A sample of LF_UI_FIELD_* and tag values, spelled as the header spells them.
+        Assert.Equal((1u << 11, 1u << 16, 1u << 27, (1u << 28) - 1),
+            ((uint)UiStyleFields.Rgba, (uint)UiStyleFields.Width, (uint)UiStyleFields.Border,
+                (uint)UiStyleFields.All));
+        Assert.Equal((2u, 3u, 5u, 6u, 4u, 1u, 2u),
+            ((uint)UiFlexDirection.Column, (uint)UiFlexDirection.ColumnReverse, (uint)UiAlign.Baseline,
+                (uint)UiAlignContent.SpaceEvenly, (uint)UiOverflow.Clip, (uint)UiBoxSizing.BorderBox,
+                (uint)UiLengthUnit.Percent));
     }
 
     [Fact]
@@ -37,9 +73,61 @@ public sealed class RustUiDocumentTests
     {
         using RustUiDocument document = new(Library);
         Assert.Equal(1u, document.AbiVersion);
-        Assert.Equal(1u, document.DocumentAbiVersion);
+        Assert.Equal(2u, document.DocumentAbiVersion);
         Assert.Throws<ArgumentOutOfRangeException>(() => new RustUiDocument(Library, 10_001));
         Assert.Throws<ArgumentException>(() => new RustUiDocument("relative/library.dylib"));
+    }
+
+    [Fact]
+    public void NativeCreationRefusesTheFixedBoxDocumentAbiAndUnknownVersions()
+    {
+        IntPtr module = NativeLibrary.Load(Library);
+        try
+        {
+            Version version = Marshal.GetDelegateForFunctionPointer<Version>(
+                NativeLibrary.GetExport(module, "lf_ui_document_abi_version"));
+            CreateDocument create = Marshal.GetDelegateForFunctionPointer<CreateDocument>(
+                NativeLibrary.GetExport(module, "lf_ui_document_create"));
+            DestroyDocument destroy = Marshal.GetDelegateForFunctionPointer<DestroyDocument>(
+                NativeLibrary.GetExport(module, "lf_ui_document_destroy"));
+            Assert.Equal(2u, version());
+            IntPtr sentinel = 0x5a5a;
+            foreach (uint refused in new uint[] { 0, 1, 3, uint.MaxValue })
+            {
+                IntPtr document = sentinel;
+                Assert.Equal(UiDocumentStatus.AbiMismatch, create(refused, 0, ref document));
+                Assert.Equal(sentinel, document); // Nothing is written on a refusal.
+            }
+            IntPtr created = IntPtr.Zero;
+            Assert.Equal(UiDocumentStatus.Ok, create(2, 0, ref created));
+            Assert.NotEqual(IntPtr.Zero, created);
+            destroy(created);
+        }
+        finally
+        {
+            NativeLibrary.Free(module);
+        }
+    }
+
+    [Fact]
+    public void TheInitialStyleIsTheCssInitialStyleAndPatchesCarryOnlyTheirFields()
+    {
+        UiStyle initial = UiStyle.Initial;
+        Assert.Equal((UiAlign.Stretch, UiAlign.Auto, UiAlignContent.Stretch, 1.0, 0.0),
+            (initial.AlignItems, initial.AlignSelf, initial.AlignContent, initial.Shrink, initial.Grow));
+        Assert.Equal((UiLength.Auto, UiLength.Zero, UiEdgeLengths.Zero, UiEdgeLengths.Zero, UiEdgeLengths.Auto),
+            (initial.Width, initial.RowGap, initial.Padding, initial.Margin, initial.Inset));
+        Assert.NotEqual(default, initial); // A zeroed record is not the initial style.
+
+        UiStyle style = Fixed(40, 30, padding: 2, gap: 3, column: true, rgba: 9);
+        UiOperation patch = UiOperation.Patch(UiNodeRef.Inserted(0), UiStyleFields.Height | UiStyleFields.Rgba,
+            style);
+        Assert.Equal(default(UiStyle) with { Height = UiLength.Points(30), Rgba = 9 }, patch.Style);
+        Assert.Equal(UiStyleFields.All, UiOperation.Insert(UiNodeRef.None, style).Fields);
+        Assert.Equal(style, UiOperation.Insert(UiNodeRef.None, style).Style);
+        Assert.Equal(default, UiOperation.Move(UiNodeRef.Inserted(0), UiNodeRef.Inserted(1)).Style);
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            UiOperation.Patch(UiNodeRef.Inserted(0), (UiStyleFields)(1u << 28), style));
     }
 
     [Fact]
@@ -48,11 +136,10 @@ public sealed class RustUiDocumentTests
         using Harness harness = new();
         UiOperation[] build =
         [
-            UiOperation.Insert(UiNodeRef.None, new UiStyle(40, 30, Padding: 2, Gap: 3, Rgba: 0x11223344)),
-            UiOperation.Insert(UiNodeRef.Inserted(0), new UiStyle(8, 10, Direction: UiDirection.Column,
-                Rgba: 0x55667788)),
-            UiOperation.Insert(UiNodeRef.Inserted(0), new UiStyle(4, 6, Rgba: 0x99aabbcc)),
-            UiOperation.Insert(UiNodeRef.Inserted(1), new UiStyle(2, 2, Rgba: 0x01020304)),
+            Insert(UiNodeRef.None, 40, 30, padding: 2, gap: 3, rgba: 0x11223344),
+            Insert(UiNodeRef.Inserted(0), 8, 10, column: true, rgba: 0x55667788),
+            Insert(UiNodeRef.Inserted(0), 4, 6, rgba: 0x99aabbcc),
+            Insert(UiNodeRef.Inserted(1), 2, 2, rgba: 0x01020304),
         ];
         UiBatchResult result = harness.ApplyOk(build);
         Assert.Equal(4u, result.InsertedCount);
@@ -81,9 +168,9 @@ public sealed class RustUiDocumentTests
             new(0, UiDirection.Row, 4, 6, rgba: 0x99aabbcc),
         ]);
 
-        // Color only: exactly one update.
-        result = harness.ApplyOk([UiOperation.Patch(UiNodeRef.Existing(leaf), rgba: 0xffffffff)]);
-        Assert.Equal(1u, result.CommandCount);
+        // Color only: exactly one update, and no layout.
+        result = harness.ApplyOk([PatchRgba(leaf, 0xffffffff)]);
+        Assert.Equal((1u, 0u), (result.CommandCount, result.PlacedCount));
         Assert.Equal(UiSceneCommandKind.Update, harness.Commands[0].Kind);
         Assert.Equal(leaf, harness.Commands[0].Node);
         harness.AssertMirror();
@@ -97,9 +184,9 @@ public sealed class RustUiDocumentTests
         Assert.Equal(4u, result.CommandCount);
         harness.AssertMirror();
 
-        // A padding-only change on a leaf advances the document but not the scene, and emits nothing.
+        // A padding-only change on a fixed leaf advances the document but not the scene, and emits nothing.
         ulong sceneRevision = result.SceneRevision;
-        result = harness.ApplyOk([UiOperation.Patch(UiNodeRef.Existing(leaf), padding: 1)]);
+        result = harness.ApplyOk([PatchPadding(leaf, 1)]);
         Assert.Equal(0u, result.CommandCount);
         Assert.Equal(sceneRevision, result.SceneRevision);
 
@@ -111,39 +198,81 @@ public sealed class RustUiDocumentTests
     }
 
     [Fact]
+    public void FlexboxStylesLayOutThroughTheBinding()
+    {
+        using Harness harness = new();
+        // A 300×100 row; children grow 1:2 after a 30-point fixed item, centred on the cross axis, with gaps.
+        UiStyle row = UiStyle.Initial with
+        {
+            Width = UiLength.Points(300),
+            Height = UiLength.Points(100),
+            BoxSizing = UiBoxSizing.BorderBox,
+            Padding = UiEdgeLengths.All(UiLength.Points(10)),
+            ColumnGap = UiLength.Points(5),
+            AlignItems = UiAlign.Center,
+            JustifyContent = UiJustifyContent.SpaceBetween,
+        };
+        UiStyle item = UiStyle.Initial with { Height = UiLength.Points(20) };
+        UiBatchResult result = harness.ApplyOk(
+        [
+            UiOperation.Insert(UiNodeRef.None, row),
+            UiOperation.Insert(UiNodeRef.Inserted(0), item with { Width = UiLength.Points(30) }),
+            UiOperation.Insert(UiNodeRef.Inserted(0), item with { Grow = 1, Basis = UiLength.Zero }),
+            UiOperation.Insert(UiNodeRef.Inserted(0), item with { Grow = 2, Basis = UiLength.Zero, Rgba = 5 }),
+        ]);
+        Assert.Equal(4u, result.PlacedCount);
+        UiSceneItem[] scene = harness.Scene();
+        // Content box 280 wide; free space 280 - 30 - 2×5 = 240, split 80 / 160.
+        Assert.Equal((10.0, 40.0, 30.0, 20.0), (scene[1].X, scene[1].Y, scene[1].Width, scene[1].Height));
+        Assert.Equal((45.0, 80.0), (scene[2].X, scene[2].Width));
+        Assert.Equal((130.0, 160.0, 5u), (scene[3].X, scene[3].Width, scene[3].Rgba));
+
+        // Turning the root into a column, from a patch carrying one field: the fixed item is centred across, and
+        // the growing ones share the 60 points left below it (there is no row gap).
+        harness.ApplyOk([UiOperation.Patch(UiNodeRef.Existing(scene[0].Id), UiStyleFields.Direction,
+            UiStyle.Initial with { Direction = UiFlexDirection.Column })]);
+        harness.AssertMirror();
+        scene = harness.Scene();
+        Assert.Equal((135.0, 10.0, 30.0, 20.0), (scene[1].X, scene[1].Y, scene[1].Width, scene[1].Height));
+        Assert.Equal((30.0, 20.0, 40.0), (scene[2].Y, scene[2].Height, scene[3].Height));
+        Assert.Equal(90.0, scene[3].Y + scene[3].Height); // The last item ends at the content box's bottom.
+    }
+
+    [Fact]
     public void FailuresCommitNothingAndWriteNoOutput()
     {
         using Harness harness = new();
-        harness.ApplyOk([UiOperation.Insert(UiNodeRef.None, new UiStyle(20, 20))]);
+        harness.ApplyOk([Insert(UiNodeRef.None, 20, 20)]);
         UiNodeId root = harness.Inserted[0];
         UiSceneItem[] before = harness.Scene();
         harness.Document.ReadScene([], out UiSceneInfo info);
 
-        UiOperation[] stale = [UiOperation.Patch(UiNodeRef.Existing(root), rgba: 5)];
+        UiOperation[] stale = [PatchRgba(root, 5)];
         Assert.Equal(UiDocumentStatus.StaleRevision,
             harness.Apply(info.DocumentRevision + 1, stale, out UiBatchResult result));
         Assert.Equal(info.DocumentRevision, result.DocumentRevision);
 
         UiOperation[] cycleAfterInsert =
         [
-            UiOperation.Insert(UiNodeRef.Existing(root), new UiStyle(5, 5)),
+            Insert(UiNodeRef.Existing(root), 5, 5),
             UiOperation.Move(UiNodeRef.Existing(root), UiNodeRef.Inserted(0)),
         ];
         Assert.Equal(UiDocumentStatus.RootOperation, harness.Apply(info.DocumentRevision, cycleAfterInsert,
             out result));
         Assert.Equal(1u, result.ErrorOperation);
 
-        UiOperation[] overflow = [UiOperation.Insert(UiNodeRef.Existing(root), new UiStyle(50, 5))];
-        Assert.Equal(UiDocumentStatus.GeometryLimit, harness.Apply(info.DocumentRevision, overflow, out result));
+        // Overflowing a parent is legal flexbox; leaving the coordinate range is not.
+        UiOperation[] tooFar = [Insert(UiNodeRef.Existing(root), MAX_COORDINATE * 2, 5)];
+        Assert.Equal(UiDocumentStatus.GeometryLimit, harness.Apply(info.DocumentRevision, tooFar, out result));
         Assert.Equal(UiBatchResult.NO_OPERATION, result.ErrorOperation);
         Assert.False(result.ErrorNode.IsNone);
 
-        UiOperation[] nan = [UiOperation.Patch(UiNodeRef.Existing(root), width: double.NaN)];
+        UiOperation[] nan = [PatchWidth(root, double.NaN)];
         Assert.Equal(UiDocumentStatus.InvalidStyle, harness.Apply(info.DocumentRevision, nan, out result));
         Assert.Equal(root, result.ErrorNode);
 
         // A raw operation C# factories cannot produce: an unknown kind, written as bytes.
-        UiOperation[] malformed = [UiOperation.Patch(UiNodeRef.Existing(root), rgba: 1), default];
+        UiOperation[] malformed = [PatchRgba(root, 1), default];
         MemoryMarshal.AsBytes(malformed.AsSpan(1))[0] = 9;
         Assert.Equal(UiDocumentStatus.MalformedOperation, harness.Apply(info.DocumentRevision, malformed,
             out result));
@@ -152,6 +281,123 @@ public sealed class RustUiDocumentTests
         Assert.Equal(before, harness.Scene());
         harness.Document.ReadScene([], out UiSceneInfo after);
         Assert.Equal(info, after);
+
+        UiOperation[] fine = [Insert(UiNodeRef.Existing(root), 50, 5)];
+        Assert.Equal(UiDocumentStatus.Ok, harness.Apply(info.DocumentRevision, fine, out result));
+    }
+
+    [Fact]
+    public void MalformedStyleRecordsAreRefusedAndNameTheOperation()
+    {
+        using Harness harness = new();
+        harness.ApplyOk([Insert(UiNodeRef.None, 20, 20)]);
+        UiNodeId root = harness.Inserted[0];
+        UiNodeRef parent = UiNodeRef.Existing(root);
+        UiStyle box = Fixed(5, 5);
+        UiOperation color = PatchRgba(root, 1);
+        UiOperation[] cases =
+        [
+            // Unknown tags, one per enumeration.
+            UiOperation.Insert(parent, box with { Display = (UiDisplay)3 }),
+            UiOperation.Insert(parent, box with { Direction = (UiFlexDirection)4 }),
+            UiOperation.Insert(parent, box with { Wrap = (UiFlexWrap)3 }),
+            UiOperation.Insert(parent, box with { JustifyContent = (UiJustifyContent)6 }),
+            UiOperation.Insert(parent, box with { AlignItems = (UiAlign)6 }),
+            UiOperation.Insert(parent, box with { AlignSelf = (UiAlign)uint.MaxValue }),
+            UiOperation.Insert(parent, box with { AlignContent = (UiAlignContent)7 }),
+            UiOperation.Insert(parent, box with { Position = (UiPosition)2 }),
+            UiOperation.Insert(parent, box with { Overflow = (UiOverflow)5 }),
+            UiOperation.Insert(parent, box with { BoxSizing = (UiBoxSizing)2 }),
+            UiOperation.Insert(parent, Poke(box, STYLE + 88, (uint)3)), // width unit
+            UiOperation.Insert(parent, Poke(box, STYLE + 216 + 48, (uint)7)), // padding.bottom unit
+            // A nonzero reserved word, and an automatic length with a value.
+            UiOperation.Insert(parent, Poke(box, STYLE + 104 + 4, (uint)1)), // height.reserved
+            UiOperation.Insert(parent, Poke(box, STYLE + 72 + 8, 1.0)), // auto basis with a value
+            UiOperation.Insert(parent, Poke(box, STYLE + 344 + 8, -0.0)), // auto inset.left with -0.0
+        ];
+        UiOperation[] raw =
+        [
+            // An insert must carry every field; masks name known fields only.
+            Poke(UiOperation.Insert(parent, box), 4, (uint)UiStyleFields.All & ~(uint)UiStyleFields.Rgba),
+            Poke(color, 4, (uint)UiStyleFields.Rgba | 1u << 28),
+            // A patch's unmasked members are zero, as bit patterns: -0.0 is not zero.
+            Poke(color, STYLE + 48, 1.0), // grow
+            Poke(color, STYLE + 56, -0.0), // shrink
+            Poke(color, STYLE + 88, (uint)UiLengthUnit.Points), // width unit, value 0
+            Poke(color, STYLE + 4, (uint)UiFlexDirection.Column), // direction
+            // Move and remove carry no style at all.
+            Poke(UiOperation.Move(UiNodeRef.Inserted(1), parent), STYLE + 44, (uint)1),
+            Poke(UiOperation.RemoveSubtree(parent), STYLE + 408, 1.0),
+        ];
+        harness.Document.ReadScene([], out UiSceneInfo info);
+        UiSceneItem[] before = harness.Scene();
+        foreach (UiOperation operation in cases.Concat(raw))
+        {
+            // The first operation of each batch is well formed; the error names the second.
+            UiOperation[] batch = operation.Kind == UiOperationKind.Move
+                ? [color, Insert(parent, 5, 5), operation]
+                : [color, operation];
+            Assert.Equal(UiDocumentStatus.MalformedOperation,
+                harness.Apply(info.DocumentRevision, batch, out UiBatchResult result));
+            Assert.Equal((uint)batch.Length - 1, result.ErrorOperation);
+            Assert.Equal((0u, 0u), (result.InsertedCount, result.CommandCount));
+            Assert.All(harness.Commands, command => Assert.Equal(default, command));
+        }
+        Assert.Equal(before, harness.Scene());
+        harness.Document.ReadScene([], out UiSceneInfo after);
+        Assert.Equal(info, after);
+    }
+
+    [Fact]
+    public void StyleValuesL5RefusesAreInvalidStylesThatNameTheNode()
+    {
+        using Harness harness = new();
+        harness.ApplyOk([Insert(UiNodeRef.None, 100, 100), Insert(UiNodeRef.Inserted(0), 10, 10)]);
+        UiNodeId leaf = harness.Inserted[1];
+        UiStyle box = Fixed(10, 10);
+        UiStyle[] refused =
+        [
+            box with { Width = UiLength.Points(-1) },
+            box with { Height = UiLength.Points(double.PositiveInfinity) },
+            box with { MaxWidth = UiLength.Percent(-5) },
+            box with { Basis = UiLength.Points(double.NaN) },
+            box with { Grow = double.NaN },
+            box with { Shrink = -1 },
+            box with { AspectRatio = -2 },
+            box with { AspectRatio = double.PositiveInfinity },
+            box with { RowGap = UiLength.Points(-1) },
+            box with { Padding = UiEdgeLengths.All(UiLength.Points(-0.5)) },
+            box with { Border = new UiEdges(0, -1, 0, 0) },
+            box with { Margin = new UiEdgeLengths(UiLength.Points(double.NaN), UiLength.Zero, UiLength.Zero,
+                UiLength.Zero) },
+            box with { Inset = UiEdgeLengths.All(UiLength.Points(double.NegativeInfinity)) },
+            box with { AlignItems = UiAlign.Auto }, // A known tag, but not a valid value, as in L5.
+        ];
+        harness.Document.ReadScene([], out UiSceneInfo info);
+        UiSceneItem[] before = harness.Scene();
+        foreach (UiStyle style in refused)
+        {
+            UiOperation[] batch =
+                [PatchRgba(leaf, 7), UiOperation.Patch(UiNodeRef.Existing(leaf), UiStyleFields.All, style)];
+            Assert.Equal(UiDocumentStatus.InvalidStyle,
+                harness.Apply(info.DocumentRevision, batch, out UiBatchResult result));
+            Assert.Equal(leaf, result.ErrorNode);
+            Assert.Equal(UiBatchResult.NO_OPERATION, result.ErrorOperation);
+            Assert.Equal(info.DocumentRevision, result.DocumentRevision);
+        }
+        Assert.Equal(before, harness.Scene());
+
+        // Negative margins and insets, zero sizes and percentages are valid CSS.
+        UiStyle accepted = box with
+        {
+            Width = UiLength.Zero,
+            Margin = new UiEdgeLengths(UiLength.Points(-3), UiLength.Zero, UiLength.Zero, UiLength.Zero),
+            Inset = new UiEdgeLengths(UiLength.Auto, UiLength.Points(-2), UiLength.Auto, UiLength.Auto),
+            MinWidth = UiLength.Percent(50),
+        };
+        harness.ApplyOk([UiOperation.Patch(UiNodeRef.Existing(leaf), UiStyleFields.All, accepted)]);
+        UiSceneItem moved = harness.Scene()[1];
+        Assert.Equal((-3.0, -2.0, 50.0, 10.0), (moved.X, moved.Y, moved.Width, moved.Height));
     }
 
     [Fact]
@@ -160,9 +406,9 @@ public sealed class RustUiDocumentTests
         using RustUiDocument document = new(Library);
         UiOperation[] operations =
         [
-            UiOperation.Insert(UiNodeRef.None, new UiStyle(100, 10)),
-            UiOperation.Insert(UiNodeRef.Inserted(0), new UiStyle(10, 10)),
-            UiOperation.Insert(UiNodeRef.Inserted(0), new UiStyle(10, 10)),
+            Insert(UiNodeRef.None, 100, 10),
+            Insert(UiNodeRef.Inserted(0), 10, 10),
+            Insert(UiNodeRef.Inserted(0), 10, 10),
         ];
         UiNodeId sentinel = new(7, 7, 7);
         UiNodeId[] ids = [sentinel, sentinel, sentinel];
@@ -188,17 +434,17 @@ public sealed class RustUiDocumentTests
     public void OverlappingSpansThrowBeforeTheNativeCall()
     {
         using RustUiDocument document = new(Library);
-        byte[] shared = new byte[512];
-        Span<UiOperation> operations = MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 120));
-        operations[0] = UiOperation.Insert(UiNodeRef.None, new UiStyle(4, 4));
+        byte[] shared = new byte[1024];
+        Span<UiOperation> operations = MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 520));
+        operations[0] = Insert(UiNodeRef.None, 4, 4);
         byte[] before = (byte[])shared.Clone();
         Assert.Throws<ArgumentException>(() => document.Apply(0,
-            MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 120)), new UiNodeId[1],
-            MemoryMarshal.Cast<byte, UiSceneCommand>(shared.AsSpan(112, 176)), out _));
+            MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 520)), new UiNodeId[1],
+            MemoryMarshal.Cast<byte, UiSceneCommand>(shared.AsSpan(512, 176)), out _));
         Assert.Throws<ArgumentException>(() => document.Apply(0,
-            MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 120)),
-            MemoryMarshal.Cast<byte, UiNodeId>(shared.AsSpan(296, 16)),
-            MemoryMarshal.Cast<byte, UiSceneCommand>(shared.AsSpan(128, 176)), out _));
+            MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 520)),
+            MemoryMarshal.Cast<byte, UiNodeId>(shared.AsSpan(696, 16)),
+            MemoryMarshal.Cast<byte, UiSceneCommand>(shared.AsSpan(528, 176)), out _));
         Assert.Equal(before, shared);
         Assert.Equal(UiDocumentStatus.Ok, document.ReadScene([], out UiSceneInfo info));
         Assert.Equal(0ul, info.DocumentRevision);
@@ -226,15 +472,15 @@ public sealed class RustUiDocumentTests
                 {
                     case 0:
                     case 1:
-                        operations.Add(UiOperation.Insert(UiNodeRef.Existing(target), new UiStyle(
-                            1 + Next(ref state, 3), 1 + Next(ref state, 3), Direction: (UiDirection)Next(ref state, 2),
-                            Rgba: (uint)Next(ref state, int.MaxValue))));
+                        operations.Add(Insert(UiNodeRef.Existing(target), 1 + Next(ref state, 3),
+                            1 + Next(ref state, 3), column: Next(ref state, 2) == 1,
+                            rgba: (uint)Next(ref state, int.MaxValue)));
                         break;
                     case 2:
-                        operations.Add(UiOperation.Patch(UiNodeRef.Existing(target), rgba: (uint)step));
+                        operations.Add(PatchRgba(target, (uint)step));
                         break;
                     case 3:
-                        operations.Add(UiOperation.Patch(UiNodeRef.Existing(target), width: 1 + Next(ref state, 40)));
+                        operations.Add(PatchWidth(target, 1 + Next(ref state, 40)));
                         break;
                     case 4 when target != root:
                         operations.Add(UiOperation.Move(UiNodeRef.Existing(target), UiNodeRef.Existing(other)));
@@ -262,7 +508,7 @@ public sealed class RustUiDocumentTests
     }
 
     [Fact]
-    public void SelectiveLayoutPlacesAndEmitsOnlyWhatABatchCanChange()
+    public void SelectiveLayoutComputesAndEmitsOnlyWhatABatchCanChange()
     {
         using Harness harness = new();
         harness.ApplyOk(Panels(10, 99));
@@ -271,24 +517,27 @@ public sealed class RustUiDocumentTests
         UiNodeId panel5 = ids[1 + 5 * 100];
         UiNodeId[] panel5Leaves = ids[(1 + 5 * 100 + 1)..(1 + 6 * 100)];
 
-        UiBatchResult result = harness.ApplyOk([UiOperation.Patch(UiNodeRef.Existing(panel3Leaves[^1]), rgba: 9)]);
+        // A color change runs no layout.
+        UiBatchResult result = harness.ApplyOk([PatchRgba(panel3Leaves[^1], 9)]);
         Assert.Equal((0u, 1u), (result.PlacedCount, result.CommandCount));
         harness.AssertMirror();
 
-        // Growing the first leaf of a column places its 99 siblings and moves all of them; nothing else.
-        result = harness.ApplyOk([UiOperation.Patch(UiNodeRef.Existing(panel3Leaves[0]), height: 2)]);
-        Assert.Equal((99u, 99u), (result.PlacedCount, result.CommandCount));
+        // Growing the first leaf of a column computes it and its two ancestors; every other layout is reused.
+        // The leaf and its 98 shifted siblings are emitted; nothing else.
+        result = harness.ApplyOk([PatchHeight(panel3Leaves[0], 2)]);
+        Assert.Equal((3u, 99u), (result.PlacedCount, result.CommandCount));
         Assert.All(harness.Commands.AsSpan(0, 99).ToArray(), command => Assert.Contains(command.Node, panel3Leaves));
         harness.AssertMirror();
 
-        result = harness.ApplyOk([UiOperation.Patch(UiNodeRef.Existing(panel5), padding: 1)]);
-        Assert.Equal((99u, 99u), (result.PlacedCount, result.CommandCount));
+        // New padding changes the leaves' containing block, so the panel's leaves are computed again.
+        result = harness.ApplyOk([PatchPadding(panel5, 1)]);
+        Assert.Equal((2u + 99u, 99u), (result.PlacedCount, result.CommandCount));
         Assert.All(harness.Commands.AsSpan(0, 99).ToArray(), command => Assert.Contains(command.Node, panel5Leaves));
         harness.AssertMirror();
 
-        // A padding change on a leaf has nothing to place and nothing to show.
-        result = harness.ApplyOk([UiOperation.Patch(UiNodeRef.Existing(panel5Leaves[3]), padding: 0.25)]);
-        Assert.Equal((0u, 0u), (result.PlacedCount, result.CommandCount));
+        // Padding on a fixed leaf is computed (the leaf and its ancestors) but changes no box.
+        result = harness.ApplyOk([PatchPadding(panel5Leaves[3], 0.25)]);
+        Assert.Equal((3u, 0u), (result.PlacedCount, result.CommandCount));
     }
 
     [Fact]
@@ -307,15 +556,18 @@ public sealed class RustUiDocumentTests
         UiNodeId panel4 = ids[1 + 4 * 100];
         UiOperation[][] batches =
         [
-            [UiOperation.Patch(UiNodeRef.Existing(leaf), rgba: 0xdeadbeef)],
-            [UiOperation.Patch(UiNodeRef.Existing(leaf), rgba: 0x0badf00d)],
-            [UiOperation.Patch(UiNodeRef.Existing(panel0), width: 90)],
-            [UiOperation.Patch(UiNodeRef.Existing(panel0), width: 100)],
+            [PatchRgba(leaf, 0xdeadbeef)],
+            [PatchRgba(leaf, 0x0badf00d)],
+            [PatchWidth(panel0, 90)],
+            [PatchWidth(panel0, 100)],
             [UiOperation.Move(UiNodeRef.Existing(leaf), UiNodeRef.Existing(panel4))],
             [UiOperation.Move(UiNodeRef.Existing(leaf), UiNodeRef.Existing(panel3))],
+            [UiOperation.Patch(UiNodeRef.Existing(panel3), UiStyleFields.JustifyContent,
+                UiStyle.Initial with { JustifyContent = UiJustifyContent.Center })],
+            [UiOperation.Patch(UiNodeRef.Existing(panel3), UiStyleFields.JustifyContent, UiStyle.Initial)],
             [],
         ];
-        UiOperation[] insert = [UiOperation.Insert(UiNodeRef.Existing(panel4), new UiStyle(10, 1))];
+        UiOperation[] insert = [Insert(UiNodeRef.Existing(panel4), 10, 1)];
         UiOperation[] remove = new UiOperation[1];
         ulong revision = result.DocumentRevision;
         Run(10);
@@ -357,16 +609,14 @@ public sealed class RustUiDocumentTests
     /// <summary>Root row of <paramref name="panels"/> columns, each with <paramref name="leaves"/> leaves.</summary>
     internal static UiOperation[] Panels(int panels, int leaves)
     {
-        List<UiOperation> operations = [UiOperation.Insert(UiNodeRef.None, new UiStyle(2000, 200, Rgba: 0xff))];
+        List<UiOperation> operations = [Insert(UiNodeRef.None, 2000, 200, rgba: 0xff)];
         for (int panel = 0; panel < panels; panel++)
         {
             int panelOperation = operations.Count;
-            operations.Add(UiOperation.Insert(UiNodeRef.Inserted(0), new UiStyle(100, 150,
-                Direction: UiDirection.Column, Rgba: 0x10000000u + (uint)panel)));
+            operations.Add(Insert(UiNodeRef.Inserted(0), 100, 150, column: true, rgba: 0x10000000u + (uint)panel));
             for (int leaf = 0; leaf < leaves; leaf++)
             {
-                operations.Add(UiOperation.Insert(UiNodeRef.Inserted(panelOperation), new UiStyle(10, 1,
-                    Rgba: (uint)leaf)));
+                operations.Add(Insert(UiNodeRef.Inserted(panelOperation), 10, 1, rgba: (uint)leaf));
             }
         }
         return [.. operations];
@@ -378,6 +628,19 @@ public sealed class RustUiDocumentTests
         state ^= state >> 7;
         state ^= state << 17;
         return (int)(state % (ulong)bound);
+    }
+
+    /// <summary>Writes a raw value at a byte offset of a style or an operation, as a C caller could.</summary>
+    private static UiStyle Poke<T>(UiStyle style, int operationOffset, T value) where T : unmanaged
+    {
+        MemoryMarshal.Write(MemoryMarshal.AsBytes(new Span<UiStyle>(ref style))[(operationOffset - STYLE)..], value);
+        return style;
+    }
+
+    private static UiOperation Poke<T>(UiOperation operation, int offset, T value) where T : unmanaged
+    {
+        MemoryMarshal.Write(MemoryMarshal.AsBytes(new Span<UiOperation>(ref operation))[offset..], value);
+        return operation;
     }
 
     private static void AssertMatchesStatelessLayout(UiSceneItem[] scene, UiNode[] nodes)
@@ -402,7 +665,7 @@ public sealed class RustUiDocumentTests
     }
 
     /// <summary>A document, reusable buffers, and a renderer-side list that only replays commands.</summary>
-    private sealed class Harness : IDisposable
+    internal sealed class Harness : IDisposable
     {
         private readonly List<(UiNodeId Id, UiSceneItem? Item)> _mirror = [];
 

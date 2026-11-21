@@ -12,7 +12,7 @@ The exports are declared in `native/lillyframe-ui/include/lillyframe_ui.h` and i
 
 | Export | Role |
 |---|---|
-| `lf_ui_document_abi_version()` | Version of the document structures and exports (currently 1), separate from the stateless ABI 1. |
+| `lf_ui_document_abi_version()` | Version of the document structures and exports (currently 2, flexbox styles; see [Document ABI 2](#document-abi-2-flexbox-styles-n1)), separate from the stateless ABI 1. |
 | `lf_ui_document_create(abi_version, reserve, &doc)` | Refuses any `abi_version` but its own (`LF_UI_ABI_MISMATCH`); reserves up to 10,000 nodes. |
 | `lf_ui_document_apply(doc, expected_revision, ops, n, ids, ids_cap, commands, commands_cap, &result)` | One whole batch, one call. |
 | `lf_ui_document_read_scene(doc, items, cap, &info)` | Full committed scene in painter order, for a first frame or a resynchronization. |
@@ -22,7 +22,8 @@ The exports are declared in `native/lillyframe-ui/include/lillyframe_ui.h` and i
 (`lf_ui_document_abi_version`) after loading, then passes its own expected version to `create`, so a C caller that
 skipped the check is refused too. A test fixture library reporting document ABI 98 is rejected and unloaded.
 
-**Operations** are fixed-size 120-byte `lf_ui_op` records (`INSERT`, `PATCH`, `MOVE`, `REMOVE_SUBTREE`). A node is
+**Operations** are fixed-size `lf_ui_op` records (`INSERT`, `PATCH`, `MOVE`, `REMOVE_SUBTREE`): 520 bytes in ABI 2,
+each carrying a 440-byte `lf_ui_style` (120 bytes with a fixed-box style in ABI 1). A node is
 named by an `lf_ui_node_ref`: none, an existing `lf_ui_node_id` (document epoch, slot, generation), or the index of an
 earlier insert in the same batch. Decoding is strict: unknown tags, missing or extra references, a zero epoch or
 generation, and any nonzero unused field (including `-0.0`) are `LF_UI_MALFORMED_OPERATION` with the operation index.
@@ -41,7 +42,8 @@ Style values are validated later against the batch's final tree, exactly as the 
   `read_scene` after every batch, including 400 (Rust) and 300 (C#) seeded random batches;
 - `lf_ui_batch_result`: committed revisions, required or written counts, the failing operation index
   (`LF_UI_NO_OPERATION` when none) and, for final style or geometry errors, the failing node, and `placed_count`
-  (nodes whose box the batch computed).
+  (ABI 1: nodes whose box the batch computed; ABI 2: nodes whose layout the batch computed, reused layouts not
+  counted).
 
 **All or nothing.** The core now stages a batch, reports the sizes of its outputs, and only then commits
 (`UiDocument::stage_batch` / `commit_staged` / `discard_staged`). On any status other than `LF_UI_OK` nothing is
@@ -72,7 +74,8 @@ Calls go through unmanaged function pointers (`delegate* unmanaged[Cdecl]`), not
 pinned with `fixed` only for the duration of the one native call; the result is written through a stack local, so it
 cannot alias a pinned span. Overlapping spans throw `ArgumentException` before the call. A single `SafeHandle`
 destroys the document before freeing the module, including when the wrapper is abandoned and finalized. Operations
-are built with `UiOperation.Insert/Patch/Move/RemoveSubtree`; user-input errors are statuses, never exceptions.
+are built with `UiOperation.Insert/Patch/Move/RemoveSubtree` (in ABI 2 from a `UiStyle`, see below); user-input
+errors are statuses, never exceptions.
 Exception messages stay in English, like the existing binding: they are programmer-facing, not user-visible strings.
 
 ## Zero allocation in steady state
@@ -148,7 +151,8 @@ resynchronization path, not the per-frame path.
 
 ## Hit-testing and batched pointer events (increment 3)
 
-Two more document-ABI-1 exports, implemented in `src/retained/pointer.rs` (core) and `src/ffi/document/pointer.rs`:
+Two more document-ABI-1 exports, implemented in `src/retained/pointer.rs` (core) and `src/ffi/document/pointer.rs`
+(the search below is the ABI 1 one; ABI 2, where children may overflow, changed it, see the last section):
 
 - `lf_ui_document_hit_test(doc, points, n, hits, cap, &result)`: one identity per point against the committed scene,
   all-zero where nothing is hit. A box contains a point when `x <= px < x + width` and `y <= py < y + height`
@@ -188,3 +192,162 @@ Hit-testing scans siblings from the last one at each level, so the 9,901-node tr
 costs more than the small ones; there is no spatial index yet. Other kernels re-measured in the same run were 2–20×
 noisier than the increment-2 run on some sizes (for example resize first leaf at 1,001 nodes: 50 µs median, 7.5 µs
 best), which is machine load, not a code change: these kernels share no code with the pointer path.
+
+## Document ABI 2: flexbox styles (N1)
+
+Nodes now carry a flexbox style and the document is laid out by `lillyframe_ui::flex`, the Rust port of L5
+([rust-ui-flex.md](rust-ui-flex.md)), instead of the fixed boxes of ABI 1. `lf_ui_document_abi_version()` returns 2;
+`lf_ui_document_create` refuses 1, like any other version, with `LF_UI_ABI_MISMATCH` and writes nothing; the C# binding
+expects 2 and refuses anything else when it opens the module.
+
+### The style record
+
+`lf_ui_style` (440 bytes) holds every field of L5's `LayoutStyle` and the color: ten `uint32` tags (display, direction,
+wrap, justify-content, align-items, align-self, align-content, position, overflow, box-sizing), `order`, `rgba`, grow,
+shrink, aspect ratio (0 means none), nine `lf_ui_length` (basis, width, height, min and max width and height, row and
+column gaps; each a unit tag, a reserved word and a value), and four edge sets (padding, margin and inset as lengths,
+border as numbers). Tags are L5's enumeration members in declaration order (`LF_UI_DIRECTION_COLUMN` is 2); the C# test
+`StyleEnumerationsListTheLayoutMembersInDeclarationOrder` checks every name and number against `LillyFrame.Layout`.
+`lf_ui_op` (520 bytes) is the kind, a field mask, three node references and the style. `LF_UI_FIELD_*` has one bit per
+style member (28 bits; `RGBA`, bit 11, is the only one that never runs layout): an insert carries all of them, a patch
+any subset.
+
+A zero-filled record is not the CSS initial style: a zero length is `AUTO`, so its margins are auto, its shrink is 0 and
+its `align_items` is `AUTO`, which is invalid. The header spells the initial style out; C# has `UiStyle.Initial`, equal
+field for field to `new LayoutStyle()` (tested).
+
+Validation fails closed, at two levels:
+
+- decoding, per operation: `LF_UI_MALFORMED_OPERATION` with the operation index for an unknown tag in any of the ten
+  enumerations or a length unit, a nonzero reserved word, an `AUTO` length with a value (compared as bits, so `-0.0`
+  too), an unknown mask bit, an insert without every bit, any nonzero bit outside a patch's mask, any style on a move or
+  a remove;
+- values, on the final tree of the batch, as L5 checks them: `LF_UI_INVALID_NODE` (C# `UiDocumentStatus.InvalidStyle`)
+  naming the node, for a non-finite number, a negative grow, shrink, size (points or percent), gap, padding or border,
+  a negative or infinite aspect ratio, or `align_items` `AUTO`. Negative margins and insets, zero sizes and percentages
+  are valid.
+
+C#: `UiStyle` is a 440-byte blittable record struct with public fields, so a style is written
+`UiStyle.Initial with { Width = UiLength.Points(40), Grow = 1 }`; `UiLength`, `UiEdgeLengths`, `UiEdges` and the
+enumerations (`UiDisplay`, `UiFlexDirection`, ...) mirror the header. `UiOperation.Patch(target, fields, style)` copies
+only the members named by `fields` and zeroes the others, as the ABI requires; an unknown field bit throws. Pinning,
+lifetime and the overlap checks are unchanged.
+
+### Layout semantics
+
+- The root is laid out with an indefinite available size, like `LayoutEngine.Calculate(root)` without constraints;
+  boxes are absolute scene coordinates.
+- Overflow is legal: a child may extend beyond its parent and siblings may overlap. ABI 1 refused a child that overflowed
+  its parent's content box with `LF_UI_GEOMETRY_LIMIT`; ABI 2 uses that status only for a box beyond
+  `LF_UI_MAX_COORDINATE` (1e9) or a non-finite one, and names the node.
+- `display: none` nodes keep their place in painter order with empty boxes, as in L5, and are not laid out.
+- Depth: 128 levels including the root, as before (`LF_UI_DEPTH_LIMIT`). The pass recurses once per level: about
+  0.5 MB of stack for 128 levels in a release library, 1.4 MB in a debug one (stated in the header).
+- Hit-testing: the topmost node is the last one in painter order whose box contains the point (half-open boxes, as
+  before). Since children may lie outside their parent, the search walks children from the last one and prunes by each
+  subtree's bounds (the union of its boxes, kept current by placement) instead of by the parent's box. A hit's hover
+  chain is its ancestry, whether or not the ancestors contain the point.
+
+### Incremental layout and transactions
+
+The pass keeps its results in a `flex::pass::Workspace` owned by the document: box records in an arena, layout and
+intrinsic-size caches per node keyed by the constraints, and L5's base-size variants (`BasisNode`). A result depends
+only on its subtree and its constraints, so a batch invalidates a node and all its ancestors when it changes the node's
+layout style or its children (insert, remove, move source and destination), and every other result is reused. A color
+change runs no layout. Placement then walks down from the root and enters a subtree only when its root's absolute box,
+depth or layout record changed. `placed_count` counts the nodes whose layout the pass computed.
+
+Transactions are unchanged: a batch is staged, validated and laid out, then committed only on success. After any error
+the nodes the batch invalidated are invalidated again, so nothing the staged pass cached outlives the rollback.
+
+Records are not freed one by one. When a pool grows past three times what the full layout that opened the current era
+used (plus 1,024 entries), the workspace is cleared, a new era starts and the next layout computes everything; that
+layout then reserves the whole era's growth, which is what keeps the steady state free of allocations.
+
+Evidence:
+
+- `random_flexbox_batches_lay_out_bit_for_bit_like_the_stateless_engine` (Rust): 400 seeded batches of random flexbox
+  styles (inserts, patches of random field subsets, moves, removes) on random trees; after each one, every committed box
+  is bit-identical to a fresh stateless `compute_layout` of the same tree. It requires more than 250 accepted and 10
+  rejected batches, more than 100 selective layouts and at least one era change. The test-only commit verifier also
+  compares every commit of every Rust test with the stateless engine.
+- `every_shared_fixture_lays_out_in_the_document_whole_or_node_by_node` and
+  `every_shared_fixture_lays_out_through_the_abi` (Rust): all 29 `flex.json` fixtures, inserted at once or node by node,
+  through the Rust API and through the C ABI.
+- `DocumentLayoutOracleTests` (C#): every fixture goes through `UiStyle` and the ABI, and the scene is compared with the
+  actual `LayoutEngine` (tolerance 1e-5, as in L5's tests) and with the fixture; then 12 random trees take 25 random
+  batches each, compared with `LayoutEngine` after every commit.
+- ABI tests, on both sides: version mismatch (0, 1, 3 and `UINT32_MAX` refused at creation, nothing written), malformed
+  style records (every enumeration, units, reserved words, auto with a value, masks), values L5 refuses, buffers too
+  small. Workspace tests (`flex/tests.rs`): exact invalidation, the computed set of an incremental layout, eras, zero
+  allocations once warm, and that only changed containers walk their children for a content size.
+
+### Changed test expectations
+
+No test was removed. These expectations changed with the semantics:
+
+- `untouched_subtrees_are_neither_placed_nor_emitted` is now `..._computed_nor_emitted`: "placed" means "laid out"
+  (a changed node, its ancestors, and children whose constraints changed), and a color change runs no layout. The
+  emitted sets are unchanged.
+- `an_invalid_resize_found_by_the_selective_pass_rolls_back_and_names_the_node` is now
+  `a_final_geometry_error_found_by_the_layout_rolls_back_and_names_the_node`: the error is a box beyond the coordinate
+  range, since overflowing a parent is legal; rollback and the named node are checked as before.
+- `random_batches_place_only_below_dirty_or_changed_parents_and_emit_exact_diffs` is now
+  `random_batches_compute_only_invalidated_nodes_or_children_of_computed_ones_and_emit_exact_diffs`.
+- A zero width is valid (L5 accepts it); tests that provoked `GEOMETRY_LIMIT` with an oversized box use twice
+  `LF_UI_MAX_COORDINATE`.
+- C#: `SelectiveLayoutPlacesAndEmitsOnlyWhatABatchCanChange` is now
+  `SelectiveLayoutComputesAndEmitsOnlyWhatABatchCanChange`, with the new counts (a leaf resize computes 3 nodes; a
+  panel's padding 2 + 99, since its leaves' containing block changed; a leaf's padding 3, with no command); the failure
+  test uses a box beyond the coordinate range instead of an overflowing child; `NativeLifetimeTests` expects
+  "document ABI 2" in its message (macOS and Linux only).
+
+### Zero allocation
+
+The guarantees are unchanged: `steady_state_batches_and_reads_allocate_nothing_natively` (Rust, counting allocator, now
+with flexbox and geometry-error batches) and `SteadyStateBatchesAllocateNoManagedMemory` (C#, 200 rounds, now with a
+`justify-content` change) assert 0 native allocations and 0 managed bytes, and so do the pointer tests. The workspace is
+what makes it hold: the pass's stacks are reused and each era reserves its storage when it opens. A batch that grows the
+tree past what was reserved may allocate; steady batches do not.
+
+### Measured costs
+
+`examples/RustUiRetainedBench`, 7 samples × 1,000 calls, medians in µs per call (a pair counts as one call), on
+Windows 11 x64, AMD Ryzen 7 5700X3D, .NET 10.0.2. The `.sh` wrapper is macOS/Linux only, so the release library and the
+bench were built directly. The machine was a desktop in use (CPU load 17–39 % around the runs: audio, browser, Docker),
+so these are indicative. ABI 1 is the previous commit (abd0ed0), built from `git archive` and run in the same session.
+Managed bytes per call are 0 in every kernel, on both.
+
+| Kernel | ABI 1: 100 / 1,001 / 9,901 nodes | ABI 2: 100 / 1,001 / 9,901 nodes | computed (ABI 2) |
+|---|---|---|---:|
+| 2 empty batch | 0.10 / 0.10 / 0.05 | 0.13 / 0.05 / 0.05 | 0 |
+| 3 recolor one leaf | 0.39 / 0.40 / 0.23 | 0.87 / 0.78 / 0.71 | 0 |
+| 4 resize first leaf (pair) | 4.0 / 4.1 / 4.3 | 35 / 60 / 117 | 3 |
+| 5 resize first panel (pair; every later box moves) | 1.2 / 40 / 404 | 39 / 156 / 1,198 | 2 |
+| 6 insert + remove a leaf (pair) | 1.4 / 1.1 / 1.1 | 29 / 49 / 106 | 2 |
+| 7 move a leaf to the front and back (pair) | 4.1 / 4.1 / 4.1 | 36 / 58 / 111 | 2 |
+| 8 read the full scene | 0.86 / 9.1 / 88 | 0.87 / 11.5 / 110 | — |
+| 9 hit-test one point | 0.29 / 0.35 / 0.60 | 0.46 / 0.52 / 0.88 | — |
+| 10 two pointer moves | 0.88 / 0.89 / 1.5 | 1.2 / 1.3 / 1.9 | — |
+| 12 centre a panel's leaves and back (pair, new) | — | 35 / 56 / 114 | 2 |
+
+What the numbers say:
+
+- Flexbox costs more per box than fixed boxes, and edits now pay for it. Re-laying out a container runs L5's algorithm
+  over all its children (base sizes, automatic minimums, flexible lengths, alignment): about 120 ns per child here,
+  against about 20 ns for the fixed-box placement. Changing a leaf re-lays out its parent (98 or 99 children) and the
+  root (1, 10 or 99 panels): 35 µs per pair at 100 nodes instead of 4.
+- A first version was proportional to the whole tree (412 µs per pair at 9,901 nodes for kernel 4): an item's automatic
+  minimum size asks for its content size, which was not cached, so each root layout walked every panel's leaves again.
+  Content sizes are now cached like contributions (not for measured nodes, so measurer calls are unchanged), and a
+  regression test counts those walks. What remains at 9,901 nodes is about 30 µs of steady work per batch plus the eras:
+  there an era ends about every 100 batches (each root layout appends about 200 records) and its full layout costs
+  8–10 ms, about 25 µs per batch amortized.
+- Kernel 5 moves and emits 9,801 boxes, as in ABI 1, but a slot is now 576 bytes instead of about 136 (a node carries
+  its 416-byte flexbox style), and commit copies every touched slot: about 5.6 MB per batch instead of 1.3 MB. That is
+  the likely main cause of the 3× (not profiled further).
+- Reads, hit-tests and pointer events cost about the same; hit-testing pays for a bounds check per subtree.
+
+Next for cost, by expected gain: keep styles out of the slot (an arena journaled only when a style changes), so that
+placement and commit copy small nodes again; compact the workspace pools when an era ends instead of laying everything
+out again; reuse a container's previous child records when their boxes did not change.

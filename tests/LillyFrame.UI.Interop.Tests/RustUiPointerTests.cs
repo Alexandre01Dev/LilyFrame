@@ -103,6 +103,44 @@ public sealed class RustUiPointerTests
     }
 
     [Fact]
+    public void HitTestingFollowsFlexGeometryOverlapAndOverflow()
+    {
+        // Root 100×100; A 60×60; B 60×60 pulled 30 points left over A by a negative margin; C 10×10 inside A,
+        // pushed 120 points down, out of both A and the root. Painter order: root, A, C, B.
+        using RustUiDocument document = new(RustUiDocumentTests.Library);
+        UiLength zero = UiLength.Zero;
+        UiNodeId[] ids = new UiNodeId[4];
+        Assert.Equal(UiDocumentStatus.Ok, document.Apply(0,
+        [
+            TestStyles.Insert(UiNodeRef.None, 100, 100),
+            TestStyles.Insert(UiNodeRef.Inserted(0), 60, 60),
+            UiOperation.Insert(UiNodeRef.Inserted(0), TestStyles.Fixed(60, 60) with
+            {
+                Margin = new UiEdgeLengths(UiLength.Points(-30), zero, zero, zero),
+            }),
+            UiOperation.Insert(UiNodeRef.Inserted(1), TestStyles.Fixed(10, 10) with
+            {
+                Margin = new UiEdgeLengths(zero, UiLength.Points(120), zero, zero),
+            }),
+        ], ids, new UiSceneCommand[8], out _));
+        (UiNodeId root, UiNodeId a, UiNodeId b, UiNodeId c) = (ids[0], ids[1], ids[2], ids[3]);
+        UiNodeId[] hits = new UiNodeId[5];
+        Assert.Equal(UiDocumentStatus.Ok, document.HitTest(
+            [new(15, 30), new(45, 30), new(5, 125), new(95, 95), new(5, 135)], hits, out _));
+        // The later sibling is on top where they overlap; an overflowing child is hit outside its ancestors.
+        Assert.Equal([a, b, c, root, UiNodeId.None], hits);
+
+        // Hovering the overflowing child enters its whole ancestry, which does not contain the point.
+        UiPointerEvent[] events = new UiPointerEvent[8];
+        Assert.Equal(UiDocumentStatus.Ok, document.DispatchPointer([UiPointerInput.Move(1, 5, 125)], events,
+            out UiPointerResult result));
+        AssertEvents(events, result,
+            (UiPointerEventKind.Enter, root), (UiPointerEventKind.Enter, a), (UiPointerEventKind.Enter, c),
+            (UiPointerEventKind.Move, c));
+        Assert.Equal((5.0, 5.0), (events[3].LocalX, events[3].LocalY));
+    }
+
+    [Fact]
     public void SteadyStatePointerBatchesAndHitTestsAllocateNoManagedMemory()
     {
         using RustUiDocument document = new(RustUiDocumentTests.Library, 1024);
@@ -147,10 +185,10 @@ public sealed class RustUiPointerTests
         UiNodeId[] ids = new UiNodeId[4];
         Assert.Equal(UiDocumentStatus.Ok, document.Apply(0,
         [
-            UiOperation.Insert(UiNodeRef.None, new UiStyle(100, 100, Padding: 10)),
-            UiOperation.Insert(UiNodeRef.Inserted(0), new UiStyle(30, 30)),
-            UiOperation.Insert(UiNodeRef.Inserted(0), new UiStyle(30, 30)),
-            UiOperation.Insert(UiNodeRef.Inserted(1), new UiStyle(10, 10)),
+            TestStyles.Insert(UiNodeRef.None, 100, 100, padding: 10),
+            TestStyles.Insert(UiNodeRef.Inserted(0), 30, 30),
+            TestStyles.Insert(UiNodeRef.Inserted(0), 30, 30),
+            TestStyles.Insert(UiNodeRef.Inserted(1), 10, 10),
         ], ids, new UiSceneCommand[8], out _));
         return (ids[0], ids[1], ids[2], ids[3]);
     }

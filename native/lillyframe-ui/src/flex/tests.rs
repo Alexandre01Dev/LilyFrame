@@ -2,7 +2,7 @@
 //! there is one source of truth), then L5's behaviour tests (`FlexBehaviorTests.cs`, `IntrinsicAndSizingTests.cs`)
 //! ported one by one, then what only the Rust engine has to prove (limits, errors, determinism).
 
-mod json;
+pub(crate) mod json;
 
 use std::collections::HashMap;
 
@@ -351,7 +351,7 @@ fn flex(root: Style, children: &[Style]) -> (FlexLayout, Vec<NodeId>) {
     let mut tree = FlexTree::new(root);
     let ids: Vec<NodeId> = children
         .iter()
-        .map(|style| tree.add(NodeId::ROOT, style.clone()).unwrap())
+        .map(|style| tree.add(NodeId::ROOT, *style).unwrap())
         .collect();
     (
         compute_layout(&tree, Constraints::default(), None).unwrap(),
@@ -562,7 +562,7 @@ fn auto_margins_are_shared_and_returned_as_used_values() {
     };
     let (layout, ids) = flex(
         container(200.0, 100.0),
-        &[leaf(20.0, 20.0, auto.clone()), leaf(20.0, 20.0, auto)],
+        &[leaf(20.0, 20.0, auto), leaf(20.0, 20.0, auto)],
     );
     let margins = layout.node(ids[0]).margins;
     equal(40.0, margins.left);
@@ -655,7 +655,7 @@ fn fractional_shrink_does_not_necessarily_consume_all_negative_free_space() {
             ..Style::default()
         },
     );
-    let (layout, ids) = flex(container(100.0, 20.0), &[item.clone(), item]);
+    let (layout, ids) = flex(container(100.0, 20.0), &[item, item]);
     equal(75.0, bounds(&layout, ids[0]).width);
     equal(75.0, bounds(&layout, ids[1]).width);
 }
@@ -787,10 +787,10 @@ fn zero_sized_items_still_introduce_gaps() {
 }
 
 /// xorshift64*: the C# test's `new Random(5721)` sequence is .NET's own; the property is what is ported.
-struct Seeded(u64);
+pub(crate) struct Seeded(pub(crate) u64);
 
 impl Seeded {
-    fn next(&mut self, low: u64, high: u64) -> u64 {
+    pub(crate) fn next(&mut self, low: u64, high: u64) -> u64 {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;
@@ -840,7 +840,7 @@ fn two_measured(
 ) -> (FlexLayout, NodeId, NodeId) {
     let mut tree = FlexTree::new(root);
     let mut measurer = IntrinsicMeasurer::default();
-    let first = measurer.add(&mut tree, NodeId::ROOT, item.clone(), minimum, maximum);
+    let first = measurer.add(&mut tree, NodeId::ROOT, item, minimum, maximum);
     let second = measurer.add(&mut tree, NodeId::ROOT, item, minimum, maximum);
     (
         measurer.lay_out(&tree, Constraints::default()),
@@ -1297,10 +1297,10 @@ fn measurer_is_told_the_node_and_an_exact_width() {
 // ───────────────────────────── limits, errors and determinism ─────────────────────────────
 
 fn chain(levels: usize, style: &Style) -> (FlexTree, NodeId) {
-    let mut tree = FlexTree::new(style.clone());
+    let mut tree = FlexTree::new(*style);
     let mut last = NodeId::ROOT;
     for _ in 1..levels {
-        last = tree.add(last, style.clone()).unwrap();
+        last = tree.add(last, *style).unwrap();
     }
     (tree, last)
 }
@@ -1408,7 +1408,7 @@ fn invalid_styles_name_their_node() {
     ];
     for style in invalid {
         let mut tree = FlexTree::new(Style::default());
-        let node = tree.add(NodeId::ROOT, style.clone()).unwrap();
+        let node = tree.add(NodeId::ROOT, style).unwrap();
         assert_eq!(
             compute_layout(&tree, Constraints::default(), None),
             Err(FlexError::InvalidStyle(node)),
@@ -1552,4 +1552,392 @@ fn the_same_tree_gives_the_same_layout_every_time() {
         let second = compute_layout(&tree, Constraints::default(), None).unwrap();
         assert_eq!(bits(&first), bits(&second));
     }
+}
+
+// ───────────────────────────── the reusable workspace ─────────────────────────────
+
+/// Every field of every node, bit for bit.
+fn layout_bits(layout: &FlexLayout) -> Vec<u64> {
+    let edges = |edges: Edges| [edges.left, edges.top, edges.right, edges.bottom];
+    layout
+        .nodes()
+        .iter()
+        .flat_map(|node| {
+            [
+                node.bounds.x,
+                node.bounds.y,
+                node.bounds.width,
+                node.bounds.height,
+            ]
+            .into_iter()
+            .chain(edges(node.padding))
+            .chain(edges(node.border))
+            .chain(edges(node.margins))
+        })
+        .map(f64::to_bits)
+        .collect()
+}
+
+/// A random style drawn from every feature the engine has, with plausible values.
+pub(crate) fn random_style(random: &mut Seeded) -> Style {
+    let mut pick = |count: u64| random.next(0, count);
+    let length = |choice: u64, value: f64| match choice {
+        0 | 1 => Length::Auto,
+        2 => Length::Percent(value / 4.0),
+        _ => Length::Points(value),
+    };
+    let width = length(pick(5), pick(120) as f64);
+    let height = length(pick(5), pick(80) as f64);
+    let direction = [
+        FlexDirection::Row,
+        FlexDirection::Column,
+        FlexDirection::RowReverse,
+        FlexDirection::ColumnReverse,
+    ][pick(4) as usize];
+    let wrap = [
+        FlexWrap::NoWrap,
+        FlexWrap::NoWrap,
+        FlexWrap::Wrap,
+        FlexWrap::WrapReverse,
+    ][pick(4) as usize];
+    let justify_content = [
+        JustifyContent::FlexStart,
+        JustifyContent::Center,
+        JustifyContent::SpaceBetween,
+        JustifyContent::SpaceEvenly,
+    ][pick(4) as usize];
+    let align_items = [
+        Align::Stretch,
+        Align::FlexStart,
+        Align::Center,
+        Align::FlexEnd,
+    ][pick(4) as usize];
+    let align_content = [
+        AlignContent::Stretch,
+        AlignContent::Center,
+        AlignContent::SpaceAround,
+    ][pick(3) as usize];
+    let grow = [0.0, 0.0, 1.0, 2.0, 0.5][pick(5) as usize];
+    let shrink = [1.0, 1.0, 0.0, 2.0][pick(4) as usize];
+    let basis = length(pick(6), pick(60) as f64);
+    let padding = EdgeLengths::all(length(2 + pick(3), pick(6) as f64));
+    let left_margin = if pick(8) == 0 {
+        Length::Auto
+    } else {
+        p(pick(5) as f64)
+    };
+    let margin = EdgeLengths {
+        left: left_margin,
+        ..EdgeLengths::all(p(pick(4) as f64))
+    };
+    let column_gap = p(pick(5) as f64);
+    let row_gap = p(pick(5) as f64);
+    let box_sizing = if pick(2) == 0 {
+        BoxSizing::ContentBox
+    } else {
+        BoxSizing::BorderBox
+    };
+    let order = pick(3) as i32 - 1;
+    let mut style = Style {
+        width,
+        height,
+        direction,
+        wrap,
+        justify_content,
+        align_items,
+        align_content,
+        grow,
+        shrink,
+        basis,
+        padding,
+        margin,
+        column_gap,
+        row_gap,
+        box_sizing,
+        order,
+        ..Style::default()
+    };
+    match pick(12) {
+        0 => style.display = Display::None,
+        1 => style.display = Display::Block,
+        2 => {
+            style.position = Position::Absolute;
+            style.inset = EdgeLengths {
+                left: p(pick(20) as f64),
+                ..EdgeLengths::AUTO
+            };
+        }
+        3 => style.aspect_ratio = Some(1.0 + pick(3) as f64),
+        4 => style.min_width = p(pick(40) as f64),
+        5 => style.max_width = p(20.0 + pick(80) as f64),
+        6 => style.overflow = Overflow::Hidden,
+        _ => {}
+    }
+    style
+}
+
+fn random_tree(random: &mut Seeded, nodes: usize) -> FlexTree {
+    let mut tree = FlexTree::new(Style {
+        width: p(400.0),
+        ..random_style(random)
+    });
+    for index in 1..nodes {
+        let parent = NodeId(random.next(0, index as u64) as u32);
+        tree.add(parent, random_style(random)).unwrap();
+    }
+    tree
+}
+
+fn invalidate_ancestry(workspace: &mut pass::Workspace, parents: &[Option<u32>], node: u32) {
+    let mut current = Some(node);
+    while let Some(index) = current {
+        workspace.invalidate(index);
+        current = parents[index as usize];
+    }
+}
+
+#[test]
+fn a_reused_workspace_lays_out_bit_for_bit_like_a_fresh_one() {
+    let mut random = Seeded(911);
+    for _ in 0..40 {
+        let count = 1 + random.next(1, 60) as usize;
+        let tree = random_tree(&mut random, count);
+        let available = Constraints {
+            width: Some(500.0),
+            height: Some(300.0),
+        };
+        let fresh = compute_layout(&tree, available, None).unwrap();
+        let mut workspace = pass::Workspace::default();
+        for _ in 0..3 {
+            let reused = compute_layout_in(&mut workspace, &tree, available, None).unwrap();
+            assert_eq!(layout_bits(&reused), layout_bits(&fresh));
+        }
+    }
+}
+
+#[test]
+fn invalidating_a_changed_node_and_its_ancestors_is_exact() {
+    let mut random = Seeded(4242);
+    let mut checked = 0;
+    for _ in 0..30 {
+        let count = 2 + random.next(1, 80) as usize;
+        let mut tree = random_tree(&mut random, count);
+        let parents = tree.parents();
+        let available = Constraints {
+            width: Some(600.0),
+            height: None,
+        };
+        let mut workspace = pass::Workspace::default();
+        compute_layout_in(&mut workspace, &tree, available, None).unwrap();
+        for _ in 0..25 {
+            let changed = random.next(0, tree.len() as u64) as u32;
+            tree.set_style(NodeId(changed), random_style(&mut random))
+                .unwrap();
+            invalidate_ancestry(&mut workspace, &parents, changed);
+            let incremental = compute_layout_in(&mut workspace, &tree, available, None).unwrap();
+            let fresh = compute_layout(&tree, available, None).unwrap();
+            assert_eq!(layout_bits(&incremental), layout_bits(&fresh));
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 750);
+}
+
+#[test]
+fn an_unchanged_tree_is_not_laid_out_again_and_a_change_recomputes_only_its_ancestry() {
+    // Panels of fixed size, each a column of fixed leaves.
+    let mut tree = FlexTree::new(container(400.0, 100.0));
+    let mut leaves = Vec::new();
+    for _ in 0..4 {
+        let panel_style = Style {
+            direction: FlexDirection::Column,
+            ..container(100.0, 100.0)
+        };
+        let panel = tree.add(NodeId::ROOT, panel_style).unwrap();
+        let column: Vec<NodeId> = (0..10)
+            .map(|_| tree.add(panel, container(10.0, 5.0)).unwrap())
+            .collect();
+        leaves.push(column);
+    }
+    let parents = tree.parents();
+    let mut workspace = pass::Workspace::default();
+    compute_layout_in(&mut workspace, &tree, Constraints::default(), None).unwrap();
+    assert_eq!(workspace.computed().len(), tree.len());
+
+    compute_layout_in(&mut workspace, &tree, Constraints::default(), None).unwrap();
+    assert!(
+        workspace.computed().is_empty(),
+        "nothing changed, nothing is computed"
+    );
+
+    let leaf = leaves[2][3];
+    tree.set_style(leaf, container(10.0, 9.0)).unwrap();
+    invalidate_ancestry(&mut workspace, &parents, leaf.0);
+    let incremental =
+        compute_layout_in(&mut workspace, &tree, Constraints::default(), None).unwrap();
+    let panel = parents[leaf.0 as usize].unwrap();
+    let mut computed = workspace.computed().to_vec();
+    computed.sort_unstable();
+    assert_eq!(computed, [0, panel, leaf.0]);
+    // The root asks every panel for its automatic minimum, a content size. Only the changed panel walks its
+    // leaves again: the others answer from the cache (they all did when content sizes were not cached, which
+    // made every incremental layout proportional to the whole tree).
+    assert_eq!(workspace.content_walks(), 1);
+    let fresh = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(layout_bits(&incremental), layout_bits(&fresh));
+    equal(5.0 * 3.0 + 9.0, bounds(&incremental, leaves[2][4]).y);
+}
+
+#[test]
+fn eras_end_and_layouts_stay_exact() {
+    let mut random = Seeded(77);
+    let mut tree = random_tree(&mut random, 40);
+    let available = Constraints {
+        width: Some(500.0),
+        height: None,
+    };
+    let mut workspace = pass::Workspace::default();
+    compute_layout_in(&mut workspace, &tree, available, None).unwrap();
+    let first_era = workspace.era();
+    let mut eras = 0;
+    for _ in 0..2000 {
+        // A new root style makes every node be computed again, which fills the pools quickly.
+        let root = Style {
+            width: p(300.0 + random.next(0, 200) as f64),
+            ..Style::default()
+        };
+        tree.set_style(NodeId::ROOT, root).unwrap();
+        workspace.invalidate(0);
+        let before = workspace.era();
+        let incremental = compute_layout_in(&mut workspace, &tree, available, None).unwrap();
+        if workspace.era() != before {
+            eras += 1;
+            let fresh = compute_layout(&tree, available, None).unwrap();
+            assert_eq!(layout_bits(&incremental), layout_bits(&fresh));
+        }
+    }
+    assert!(eras > 3, "only {eras} eras ended");
+    assert_ne!(workspace.era(), first_era);
+}
+
+#[test]
+fn a_warm_workspace_lays_out_without_allocating() {
+    let mut random = Seeded(31337);
+    let mut tree = random_tree(&mut random, 300);
+    let parents = tree.parents();
+    let available = Constraints {
+        width: Some(800.0),
+        height: None,
+    };
+    let mut workspace = pass::Workspace::default();
+    let styles: Vec<(u32, Style)> = (0..64)
+        .map(|_| {
+            let node = random.next(1, tree.len() as u64) as u32;
+            (node, random_style(&mut random))
+        })
+        .collect();
+    let run = |tree: &mut FlexTree, workspace: &mut pass::Workspace| {
+        for (node, style) in &styles {
+            tree.set_style(NodeId(*node), *style).unwrap();
+            invalidate_ancestry(workspace, &parents, *node);
+            workspace.layout(tree, 0, available, None).unwrap();
+        }
+    };
+    // Warm up through several eras so every pool reached its working size.
+    for _ in 0..20 {
+        run(&mut tree, &mut workspace);
+    }
+    let before = crate::test_alloc::allocations();
+    for _ in 0..20 {
+        run(&mut tree, &mut workspace);
+    }
+    let allocated = crate::test_alloc::allocations() - before;
+    assert_eq!(
+        allocated, 0,
+        "steady-state layouts allocated {allocated} times"
+    );
+}
+
+/// A `flex.json` fixture, flattened for other test suites (the retained document and its C ABI).
+pub(crate) struct FixtureCase {
+    pub name: String,
+    /// Nodes in preorder: parent index (none for the root), fixture id, style.
+    pub nodes: Vec<(Option<usize>, String, Style)>,
+    /// Expected border boxes by id, relative to the parent's border box, as in the fixture.
+    pub expected: Vec<(String, [f64; 4])>,
+}
+
+impl FixtureCase {
+    /// The expected box of every node in preorder, made absolute, and the fixture tolerance.
+    pub(crate) fn absolute_expected(&self) -> (Vec<[f64; 4]>, f64) {
+        let mut absolute: Vec<[f64; 4]> = Vec::with_capacity(self.nodes.len());
+        for (parent, id, _) in &self.nodes {
+            let relative = self
+                .expected
+                .iter()
+                .find(|(expected, _)| expected == id)
+                .unwrap_or_else(|| panic!("{}: no expected box for {id}", self.name))
+                .1;
+            let origin = parent.map_or([0.0; 4], |parent| absolute[parent]);
+            absolute.push([
+                origin[0] + relative[0],
+                origin[1] + relative[1],
+                relative[2],
+                relative[3],
+            ]);
+        }
+        (absolute, FIXTURE_TOLERANCE)
+    }
+}
+
+pub(crate) fn fixture_cases() -> Vec<FixtureCase> {
+    fn flatten(
+        json: &Json,
+        parent: Option<usize>,
+        nodes: &mut Vec<(Option<usize>, String, Style)>,
+    ) {
+        let index = nodes.len();
+        let id = json.get("id").expect("fixture node id").text().to_string();
+        let style = json.get("style").map_or(Style::default(), fixture_style);
+        nodes.push((parent, id, style));
+        if let Some(children) = json.get("children") {
+            for child in children.items() {
+                flatten(child, Some(index), nodes);
+            }
+        }
+    }
+    let fixtures = Json::parse(FIXTURES);
+    let cases: Vec<FixtureCase> = fixtures
+        .items()
+        .iter()
+        .map(|fixture| {
+            assert!(
+                fixture.get("available").is_none(),
+                "the retained document has no available size yet"
+            );
+            let mut nodes = Vec::new();
+            flatten(fixture.get("tree").expect("fixture tree"), None, &mut nodes);
+            let expected = fixture
+                .get("expected")
+                .expect("fixture expected")
+                .members()
+                .iter()
+                .map(|(id, rect)| {
+                    let values: Vec<f64> = rect.items().iter().map(Json::number).collect();
+                    (id.clone(), [values[0], values[1], values[2], values[3]])
+                })
+                .collect();
+            FixtureCase {
+                name: fixture
+                    .get("name")
+                    .expect("fixture name")
+                    .text()
+                    .to_string(),
+                nodes,
+                expected,
+            }
+        })
+        .collect();
+    assert_eq!(cases.len(), FIXTURES.matches("\"name\"").count());
+    cases
 }

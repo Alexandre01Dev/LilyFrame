@@ -1,22 +1,19 @@
-use super::super::{Direction, Mutation, NodeRef, Style, StylePatch};
+use super::super::test_styles::{Direction, Fixed, Patch};
+use super::super::{Mutation, NodeRef, Style};
 use super::*;
 
-fn style(width: f64, height: f64) -> Style {
-    Style {
-        width,
-        height,
-        padding: 0.0,
-        gap: 0.0,
-        direction: Direction::Row,
+fn style(width: f64, height: f64) -> Fixed {
+    Fixed {
         rgba: 0,
+        ..super::super::test_styles::style(width, height)
     }
 }
 
-fn insert(parent: Option<NodeRef>, style: Style) -> Mutation {
+fn insert(parent: Option<NodeRef>, style: impl Into<Style>) -> Mutation {
     Mutation::Insert {
         parent,
         before: None,
-        style,
+        style: style.into(),
     }
 }
 
@@ -29,7 +26,7 @@ fn scene() -> (UiDocument, [NodeId; 4]) {
             &[
                 insert(
                     None,
-                    Style {
+                    Fixed {
                         padding: 10.0,
                         ..style(100.0, 100.0)
                     },
@@ -124,7 +121,7 @@ fn hit_testing_matches_a_brute_force_scan_of_the_painter_order() {
     let mut document = UiDocument::new().unwrap();
     let mut operations = vec![insert(
         None,
-        Style {
+        Fixed {
             padding: 3.0,
             gap: 2.0,
             ..style(400.0, 300.0)
@@ -134,7 +131,7 @@ fn hit_testing_matches_a_brute_force_scan_of_the_painter_order() {
         let index = operations.len();
         operations.push(insert(
             Some(NodeRef::Inserted(0)),
-            Style {
+            Fixed {
                 direction: Direction::Column,
                 padding: (panel % 3) as f64,
                 gap: 1.0,
@@ -430,10 +427,11 @@ fn a_discarded_pointer_batch_leaves_committed_state_unchanged() {
             document.document_revision(),
             &[Mutation::Patch {
                 target: NodeRef::Existing(a1),
-                fields: StylePatch {
+                fields: Patch {
                     width: Some(4.0),
-                    ..StylePatch::default()
-                },
+                    ..Patch::default()
+                }
+                .into(),
             }],
         )
         .unwrap();

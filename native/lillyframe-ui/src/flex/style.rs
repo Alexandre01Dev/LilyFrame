@@ -181,7 +181,7 @@ pub enum BoxSizing {
 }
 
 /// Immutable, resolved style. Widths, heights and basis follow `box_sizing`; results always describe border boxes.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Style {
     pub display: Display,
     pub direction: FlexDirection,
@@ -214,36 +214,89 @@ pub struct Style {
     pub order: i32,
 }
 
+impl Style {
+    /// The initial style: a CSS flex container in horizontal LTR.
+    pub const DEFAULT: Style = Style {
+        display: Display::Flex,
+        direction: FlexDirection::Row,
+        wrap: FlexWrap::NoWrap,
+        justify_content: JustifyContent::FlexStart,
+        align_items: Align::Stretch,
+        align_self: Align::Auto,
+        align_content: AlignContent::Stretch,
+        grow: 0.0,
+        shrink: 1.0,
+        basis: Length::Auto,
+        width: Length::Auto,
+        height: Length::Auto,
+        min_width: Length::Auto,
+        min_height: Length::Auto,
+        max_width: Length::Auto,
+        max_height: Length::Auto,
+        padding: EdgeLengths::ZERO,
+        border: Edges::all(0.0),
+        margin: EdgeLengths::ZERO,
+        row_gap: Length::ZERO,
+        column_gap: Length::ZERO,
+        box_sizing: BoxSizing::ContentBox,
+        aspect_ratio: None,
+        position: Position::Relative,
+        inset: EdgeLengths::AUTO,
+        overflow: Overflow::Visible,
+        order: 0,
+    };
+
+    /// The same style with every zero stored as +0, so that equal styles have equal bits.
+    pub(crate) fn canonical(mut self) -> Style {
+        fn zero(value: f64) -> f64 {
+            if value == 0.0 { 0.0 } else { value }
+        }
+        fn length(value: Length) -> Length {
+            match value {
+                Length::Points(value) => Length::Points(zero(value)),
+                Length::Percent(value) => Length::Percent(zero(value)),
+                Length::Auto => Length::Auto,
+            }
+        }
+        fn edges(value: EdgeLengths) -> EdgeLengths {
+            EdgeLengths {
+                left: length(value.left),
+                top: length(value.top),
+                right: length(value.right),
+                bottom: length(value.bottom),
+            }
+        }
+        self.grow = zero(self.grow);
+        self.shrink = zero(self.shrink);
+        for value in [
+            &mut self.basis,
+            &mut self.width,
+            &mut self.height,
+            &mut self.min_width,
+            &mut self.min_height,
+            &mut self.max_width,
+            &mut self.max_height,
+            &mut self.row_gap,
+            &mut self.column_gap,
+        ] {
+            *value = length(*value);
+        }
+        self.padding = edges(self.padding);
+        self.margin = edges(self.margin);
+        self.inset = edges(self.inset);
+        self.border = Edges {
+            left: zero(self.border.left),
+            top: zero(self.border.top),
+            right: zero(self.border.right),
+            bottom: zero(self.border.bottom),
+        };
+        self.aspect_ratio = self.aspect_ratio.map(zero);
+        self
+    }
+}
+
 impl Default for Style {
     fn default() -> Style {
-        Style {
-            display: Display::Flex,
-            direction: FlexDirection::Row,
-            wrap: FlexWrap::NoWrap,
-            justify_content: JustifyContent::FlexStart,
-            align_items: Align::Stretch,
-            align_self: Align::Auto,
-            align_content: AlignContent::Stretch,
-            grow: 0.0,
-            shrink: 1.0,
-            basis: Length::Auto,
-            width: Length::Auto,
-            height: Length::Auto,
-            min_width: Length::Auto,
-            min_height: Length::Auto,
-            max_width: Length::Auto,
-            max_height: Length::Auto,
-            padding: EdgeLengths::ZERO,
-            border: Edges::default(),
-            margin: EdgeLengths::ZERO,
-            row_gap: Length::ZERO,
-            column_gap: Length::ZERO,
-            box_sizing: BoxSizing::ContentBox,
-            aspect_ratio: None,
-            position: Position::Relative,
-            inset: EdgeLengths::AUTO,
-            overflow: Overflow::Visible,
-            order: 0,
-        }
+        Style::DEFAULT
     }
 }

@@ -23,10 +23,16 @@ _Static_assert(offsetof(lf_ui_rect, node_index) == 36, "node_index offset");
 _Static_assert(sizeof(lf_ui_node_id) == 16 && _Alignof(lf_ui_node_id) == 8, "node id size/alignment");
 _Static_assert(offsetof(lf_ui_node_id, slot) == 8 && offsetof(lf_ui_node_id, generation) == 12, "node id fields");
 _Static_assert(sizeof(lf_ui_node_ref) == 24 && offsetof(lf_ui_node_ref, id) == 8, "node ref layout");
-_Static_assert(sizeof(lf_ui_op) == 120 && _Alignof(lf_ui_op) == 8, "op size/alignment");
-_Static_assert(offsetof(lf_ui_op, target) == 16 && offsetof(lf_ui_op, parent) == 40, "op refs");
-_Static_assert(offsetof(lf_ui_op, before) == 64 && offsetof(lf_ui_op, width) == 88, "op before/width");
-_Static_assert(offsetof(lf_ui_op, gap) == 112, "op gap offset");
+_Static_assert(sizeof(lf_ui_length) == 16 && offsetof(lf_ui_length, value) == 8, "length layout");
+_Static_assert(sizeof(lf_ui_edge_lengths) == 64 && sizeof(lf_ui_edges) == 32, "edges layout");
+_Static_assert(sizeof(lf_ui_style) == 440 && _Alignof(lf_ui_style) == 8, "style size/alignment");
+_Static_assert(offsetof(lf_ui_style, rgba) == 44 && offsetof(lf_ui_style, grow) == 48, "style scalars");
+_Static_assert(offsetof(lf_ui_style, basis) == 72 && offsetof(lf_ui_style, column_gap) == 200, "style lengths");
+_Static_assert(offsetof(lf_ui_style, padding) == 216 && offsetof(lf_ui_style, inset) == 344, "style edges");
+_Static_assert(offsetof(lf_ui_style, border) == 408, "style border offset");
+_Static_assert(sizeof(lf_ui_op) == 520 && _Alignof(lf_ui_op) == 8, "op size/alignment");
+_Static_assert(offsetof(lf_ui_op, target) == 8 && offsetof(lf_ui_op, parent) == 32, "op refs");
+_Static_assert(offsetof(lf_ui_op, before) == 56 && offsetof(lf_ui_op, style) == 80, "op before/style");
 _Static_assert(sizeof(lf_ui_scene_command) == 88 && offsetof(lf_ui_scene_command, x) == 56, "command layout");
 _Static_assert(offsetof(lf_ui_scene_command, last) == 24 && offsetof(lf_ui_scene_command, after) == 40, "command ids");
 _Static_assert(sizeof(lf_ui_scene_item) == 56 && offsetof(lf_ui_scene_item, rgba) == 48, "scene item layout");
@@ -146,10 +152,25 @@ done:
     return result;
 }
 
+static lf_ui_length points(double value)
+{
+    lf_ui_length length = { .unit = LF_UI_LENGTH_POINTS, .value = value };
+    return length;
+}
+
+/* A box of exactly width by height (border box, no shrink, no stretch) with zero margins. */
 static lf_ui_op insert_op(lf_ui_node_ref parent, double width, double height, uint32_t rgba)
 {
-    lf_ui_op op = { .kind = LF_UI_OP_INSERT, .fields = LF_UI_FIELD_ALL, .direction = LF_UI_ROW,
-                    .rgba = rgba, .parent = parent, .width = width, .height = height };
+    lf_ui_op op = { .kind = LF_UI_OP_INSERT, .fields = LF_UI_FIELD_ALL, .parent = parent };
+    op.style.align_items = LF_UI_ALIGN_FLEX_START;
+    op.style.box_sizing = LF_UI_BOX_SIZING_BORDER_BOX;
+    op.style.rgba = rgba;
+    op.style.width = points(width);
+    op.style.height = points(height);
+    op.style.row_gap = points(0);
+    op.style.column_gap = points(0);
+    op.style.padding.left = op.style.padding.top = op.style.padding.right = op.style.padding.bottom = points(0);
+    op.style.margin.left = op.style.margin.top = op.style.margin.right = op.style.margin.bottom = points(0);
     return op;
 }
 
@@ -177,6 +198,7 @@ static int check_document(void *module)
     }
     lf_ui_document *document = NULL;
     if (create(LF_UI_DOCUMENT_ABI_VERSION + 1u, 0, &document) != LF_UI_ABI_MISMATCH || document != NULL
+        || create(1u, 0, &document) != LF_UI_ABI_MISMATCH || document != NULL
         || create(LF_UI_DOCUMENT_ABI_VERSION, 4, &document) != LF_UI_OK || document == NULL) {
         fputs("C11 smoke: document creation did not check the ABI version\n", stderr);
         return 1;
@@ -212,7 +234,7 @@ static int check_document(void *module)
         fputs("C11 smoke: unexpected committed scene\n", stderr);
         goto done;
     }
-    lf_ui_op patch = { .kind = LF_UI_OP_PATCH, .fields = LF_UI_FIELD_RGBA, .rgba = 0xffffffffu,
+    lf_ui_op patch = { .kind = LF_UI_OP_PATCH, .fields = LF_UI_FIELD_RGBA, .style = { .rgba = 0xffffffffu },
                        .target = { .kind = LF_UI_REF_EXISTING, .id = ids[2] } };
     if (apply(document, 0, &patch, 1, NULL, 0, commands, 6, &result) != LF_UI_STALE_REVISION
         || apply(document, 1, &patch, 1, NULL, 0, commands, 6, &result) != LF_UI_OK

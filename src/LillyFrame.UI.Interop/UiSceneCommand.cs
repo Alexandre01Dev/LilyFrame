@@ -94,7 +94,10 @@ public readonly struct UiBatchResult
     public readonly uint CommandCount;
     /// <summary>Index of the failing operation, or <see cref="NO_OPERATION"/>.</summary>
     public readonly uint ErrorOperation;
-    /// <summary>Number of nodes whose box this batch computed.</summary>
+    /// <summary>
+    /// Nodes whose layout this batch computed: layouts reused from earlier batches are not counted, and a color
+    /// change computes none.
+    /// </summary>
     public readonly uint PlacedCount;
 }
 
@@ -123,11 +126,15 @@ public enum UiDocumentStatus : uint
     InvalidCount = 2,
     /// <summary>Internal tree corruption was detected.</summary>
     InvalidTree = 3,
-    /// <summary>A final style value is out of range (non-finite, nonpositive size, oversized padding).</summary>
+    /// <summary>
+    /// A final style value is one L5 refuses: non-finite, negative where it must not be, a negative aspect ratio,
+    /// or <see cref="UiAlign.Auto"/> as <see cref="UiStyle.AlignItems"/>. <see cref="UiBatchResult.ErrorNode"/>
+    /// names the node.
+    /// </summary>
     InvalidStyle = 4,
     /// <summary>The final tree is deeper than 128 levels.</summary>
     DepthLimit = 5,
-    /// <summary>A final box overflows its parent's padded content box or the coordinate range.</summary>
+    /// <summary>A final box lies beyond the coordinate range (1e9 from the origin); overflowing is legal.</summary>
     GeometryLimit = 6,
     /// <summary>An output buffer is too small; required sizes are reported and nothing was committed.</summary>
     BufferTooSmall = 7,
@@ -137,7 +144,10 @@ public enum UiDocumentStatus : uint
     AllocationFailed = 9,
     /// <summary>The library and the caller disagree on the document ABI version.</summary>
     AbiMismatch = 10,
-    /// <summary>An operation has an unknown tag, a missing or extra reference, or a nonzero unused field.</summary>
+    /// <summary>
+    /// An operation has an unknown kind or style tag, a missing or extra reference, or a nonzero unused or reserved
+    /// field (an automatic length with a value included).
+    /// </summary>
     MalformedOperation = 11,
     /// <summary>The expected revision is not the committed one.</summary>
     StaleRevision = 12,

@@ -4,8 +4,9 @@ namespace LillyFrame.UI.Interop;
 
 /// <summary>
 /// Experimental binding to a retained Rust UI document: one native call per batch of mutations, writing inserted
-/// identities and display-list edits into caller-provided, reusable buffers. Loads executable code: only supply an
-/// explicit absolute path to a trusted native library.
+/// identities and display-list edits into caller-provided, reusable buffers. Nodes carry flexbox styles
+/// (<see cref="UiStyle"/>) laid out by the library's port of LillyFrame.Layout (document ABI 2). Loads executable
+/// code: only supply an explicit absolute path to a trusted native library.
 /// </summary>
 /// <remarks>
 /// Both the module's base ABI and its document ABI are checked when it is opened, and the document ABI version is
@@ -16,7 +17,7 @@ namespace LillyFrame.UI.Interop;
 public sealed unsafe class RustUiDocument : IDisposable
 {
     private const uint EXPECTED_ABI_VERSION = 1;
-    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 1;
+    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 2;
     private const uint MAX_RESERVE = 10_000;
 
     private readonly Lock _lifetime = new();

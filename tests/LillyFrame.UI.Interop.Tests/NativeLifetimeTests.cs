@@ -117,7 +117,7 @@ public sealed class NativeLifetimeTests
         for (int attempt = 0; attempt < 3; attempt++)
         {
             NotSupportedException error = Assert.Throws<NotSupportedException>(() => new RustUiDocument(path));
-            Assert.Contains("document ABI 1", error.Message, StringComparison.Ordinal);
+            Assert.Contains("document ABI 2", error.Message, StringComparison.Ordinal);
             Assert.Contains("reported 98", error.Message, StringComparison.Ordinal);
             Assert.False(IsLoaded(path));
         }
@@ -151,7 +151,7 @@ public sealed class NativeLifetimeTests
     {
         RustUiDocument document = new(path);
         Assert.Equal(UiDocumentStatus.Ok,
-            document.Apply(0, [UiOperation.Insert(UiNodeRef.None, new UiStyle(4, 4))], new UiNodeId[1],
+            document.Apply(0, [TestStyles.Insert(UiNodeRef.None, 4, 4)], new UiNodeId[1],
                 new UiSceneCommand[2], out _));
         return new WeakReference<RustUiDocument>(document);
     }

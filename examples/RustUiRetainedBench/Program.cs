@@ -4,6 +4,8 @@ using System.Runtime.InteropServices;
 
 using LillyFrame.UI.Interop;
 
+using static LillyFrame.UI.Interop.UiStyle;
+
 // Measures the real C#→Rust path of the retained document: one RustUiDocument call per batch, reused buffers.
 // Kernels form a ladder (each adds one kind of work to the cheapest round trip) so a regression points at one step.
 // Managed bytes are exact; timings are wall-clock medians on an unpinned, shared machine and only indicative.
@@ -23,7 +25,7 @@ Console.WriteLine($"Single thread; {WARMUP} warmup calls per kernel, {rounds} sa
 Console.WriteLine("Times are per call (a pair counts as one call) and include lock, pinning, overlap checks, the");
 Console.WriteLine("native call, decoding, staging, layout, commit and output copies.");
 Console.WriteLine("Bytes are managed bytes per call.");
-Console.WriteLine("placed = nodes whose box the batch computed; commands = display-list edits it wrote.");
+Console.WriteLine("placed = nodes whose layout the batch computed (reused layouts are not counted); commands = edits written.");
 
 // 100, 1,001 and 9,901 nodes; the largest stays below the 10,000-node cap so the insert kernel fits.
 foreach ((int panels, int leaves) in new[] { (1, 98), (10, 99), (99, 99) })
@@ -44,13 +46,16 @@ foreach ((int panels, int leaves) in new[] { (1, 98), (10, 99), (99, 99) })
     Console.WriteLine($"-- tree: {nodes} nodes ({panels} column panel(s) of {leaves} leaves under a row root)");
 
     UiOperation[] empty = [];
-    UiOperation[] colorA = [UiOperation.Patch(UiNodeRef.Existing(lastLeaf), rgba: 0xff0000ff)];
-    UiOperation[] colorB = [UiOperation.Patch(UiNodeRef.Existing(lastLeaf), rgba: 0x00ff00ff)];
-    UiOperation[] leafTall = [UiOperation.Patch(UiNodeRef.Existing(firstLeaf), height: 2)];
-    UiOperation[] leafShort = [UiOperation.Patch(UiNodeRef.Existing(firstLeaf), height: 1)];
-    UiOperation[] panelNarrow = [UiOperation.Patch(UiNodeRef.Existing(firstPanel), width: 90)];
-    UiOperation[] panelWide = [UiOperation.Patch(UiNodeRef.Existing(firstPanel), width: 100)];
-    UiOperation[] insert = [UiOperation.Insert(UiNodeRef.Existing(lastPanel), new UiStyle(10, 1, Rgba: 7))];
+    UiOperation[] colorA = [Patch(lastLeaf, UiStyleFields.Rgba, Initial with { Rgba = 0xff0000ff })];
+    UiOperation[] colorB = [Patch(lastLeaf, UiStyleFields.Rgba, Initial with { Rgba = 0x00ff00ff })];
+    UiOperation[] leafTall = [Patch(firstLeaf, UiStyleFields.Height, Initial with { Height = UiLength.Points(2) })];
+    UiOperation[] leafShort = [Patch(firstLeaf, UiStyleFields.Height, Initial with { Height = UiLength.Points(1) })];
+    UiOperation[] panelNarrow = [Patch(firstPanel, UiStyleFields.Width, Initial with { Width = UiLength.Points(90) })];
+    UiOperation[] panelWide = [Patch(firstPanel, UiStyleFields.Width, Initial with { Width = UiLength.Points(100) })];
+    UiOperation[] panelCenter = [Patch(firstPanel, UiStyleFields.JustifyContent,
+        Initial with { JustifyContent = UiJustifyContent.Center })];
+    UiOperation[] panelStart = [Patch(firstPanel, UiStyleFields.JustifyContent, Initial)];
+    UiOperation[] insert = [UiOperation.Insert(UiNodeRef.Existing(lastPanel), Box(10, 1, false, 7))];
     UiOperation[] remove = new UiOperation[1];
     UiOperation[] moveFront = [UiOperation.Move(UiNodeRef.Existing(lastLeaf), UiNodeRef.Existing(lastPanel),
         UiNodeRef.Existing(lastPanelFirstLeaf))];
@@ -103,6 +108,7 @@ foreach ((int panels, int leaves) in new[] { (1, 98), (10, 99), (99, 99) })
         Check(document.DispatchPointer(clickPair, events, out UiPointerResult pointer), "click");
         return (int)pointer.Count;
     });
+    Kernel("12 centre the first panel's leaves + back (flexbox)", () => Pair(panelCenter, panelStart));
     Check(document.DispatchPointer([UiPointerInput.Leave(1)], events, out _), "leave");
     continue;
 
@@ -164,22 +170,37 @@ static void Check(UiDocumentStatus status, string what)
     }
 }
 
+static UiOperation Patch(UiNodeId target, UiStyleFields fields, in UiStyle style) =>
+    UiOperation.Patch(UiNodeRef.Existing(target), fields, style);
+
+// A fixed box: exactly its border-box size (no shrink, no stretch, no margins); children start at its corner.
+static UiStyle Box(double width, double height, bool column, uint rgba) => Initial with
+{
+    Width = UiLength.Points(width),
+    Height = UiLength.Points(height),
+    Direction = column ? UiFlexDirection.Column : UiFlexDirection.Row,
+    BoxSizing = UiBoxSizing.BorderBox,
+    Shrink = 0,
+    AlignItems = UiAlign.FlexStart,
+    Rgba = rgba,
+};
+
 // Row root of column panels, each 100 wide; leaves are 10×1 and fit in every panel.
 static UiOperation[] Tree(int panels, int leaves)
 {
     List<UiOperation> operations =
     [
-        UiOperation.Insert(UiNodeRef.None, new UiStyle(100.0 * panels + 100, leaves + 20.0, Rgba: 0xff)),
+        UiOperation.Insert(UiNodeRef.None, Box(100.0 * panels + 100, leaves + 20.0, false, 0xff)),
     ];
     for (int panel = 0; panel < panels; panel++)
     {
         int panelOperation = operations.Count;
-        operations.Add(UiOperation.Insert(UiNodeRef.Inserted(0), new UiStyle(100, leaves + 10.0,
-            Direction: UiDirection.Column, Rgba: 0x10000000u + (uint)panel)));
+        operations.Add(UiOperation.Insert(UiNodeRef.Inserted(0), Box(100, leaves + 10.0, true,
+            0x10000000u + (uint)panel)));
         for (int leaf = 0; leaf < leaves; leaf++)
         {
-            operations.Add(UiOperation.Insert(UiNodeRef.Inserted(panelOperation), new UiStyle(10, 1,
-                Rgba: (uint)leaf)));
+            operations.Add(UiOperation.Insert(UiNodeRef.Inserted(panelOperation), Box(10, 1, false,
+                (uint)leaf)));
         }
     }
     return [.. operations];

@@ -32,7 +32,8 @@ the border box relative to the parent's border-box origin, and the used padding,
 
 ## Evidence of parity
 
-`cargo test --locked --offline` in `native/lillyframe-ui` (51 tests for this module):
+`cargo test --locked --offline` in `native/lillyframe-ui` (51 tests for this module when it was ported, 56 since the
+workspace below):
 
 - **The shared fixtures.** The test reads `tests/LillyFrame.Layout.Tests/Fixtures/flex.json`, the very file L5's
   `FixtureTests.cs` reads and whose expected boxes `oracle.mjs` checks in headless Chromium (all but one, marked
@@ -50,25 +51,48 @@ the border box relative to the parent's border-box origin, and the used padding,
 - **What only Rust has to show**: validation errors name their node; 129 levels lay out and 130 are refused; a
   measurer that misbehaves is an error; the same tree gives bit-identical results twice.
 
-On Windows x64 the whole crate passes in debug and release (118 tests; 67 for the existing modules, unchanged).
+On Windows x64 the whole crate passed in debug and release when the engine was ported (118 tests; 67 for the existing
+modules, unchanged), and passes with the retained document on it (128 tests).
+
+## The workspace: incremental layout without allocation
+
+The retained document lays itself out with this engine (document ABI 2, see
+[rust-ui-retained-abi.md](rust-ui-retained-abi.md#document-abi-2-flexbox-styles-n1)), so the pass no longer
+allocates per call. Everything it creates lives in a `flex::pass::Workspace` the caller keeps:
+
+- boxes are `BoxRecord`s in an arena, a box's children a range of record indices (no `Rc`); the lists C# allocates per
+  call are stacks the pass pushes and pops;
+- the caches outlive the call: per node, layout results keyed by its six constraints (containing block, forced and
+  limit sizes, each optional), intrinsic contributions and, separately, content sizes (an item's automatic minimum
+  asks for its content size on every layout of its parent; without that cache, each layout of a container walked all
+  its items' children again), and L5's base-size variants. A node's result depends only on its subtree and its
+  constraints, so a caller that changes a node invalidates it and its ancestors (`Workspace::invalidate`) and every
+  other result stays valid;
+- records are freed by era: when a pool outgrows three times what the full layout that opened the era used (plus 1,024
+  entries), the workspace is cleared and the next layout computes everything, then reserves the whole era's growth.
+
+`compute_layout` is `compute_layout_in` with a fresh workspace, and stays the reference: a reused workspace gives
+bit-identical results (tested on random trees and mutations, with eras), an unchanged tree computes nothing, a change
+recomputes exactly the node and its ancestors (and the children whose constraints changed), and a warm workspace lays
+out without allocating (counting allocator). The measured costs are in the document's ABI notes.
 
 ## Known limits
 
 - **Stack.** Like L5, the pass recurses once per tree level. Measured on Windows x64 with the deepest auto-sized tree
   (129 levels): about 11 KB per level in a debug build (1.4 MB in all) and 3.8 KB in release (0.5 MB) for flex
   containers, 6.9 KB and 1.6 KB for block ones. A release build fits a 1 MiB thread; a debug build needs about 2 MiB,
-  which the test sets explicitly. Making the pass iterative, or bounding its stack, belongs to the step that puts it
-  behind the C ABI, where the host's thread is not ours to size.
-- **Allocation.** The port keeps L5's per-call caches and shares child boxes with `Rc`; it allocates on every call. The
-  zero-allocation steady state of the retained document is not claimed for it.
+  which the test sets explicitly. The C header now states this for the document ABI (the host's thread is not ours to
+  size); making the pass iterative is still open.
+- **Cost per box.** Re-laying out a container runs the whole algorithm over its children, about 120 ns per child on the
+  machine measured, several times the fixed-box placement it replaced; see the document's ABI notes.
 - **Baseline** alignment is treated as `flex-end`, as in L5; there is no text baseline yet.
 
 ## What is next
 
-1. Put the retained document and the C ABI on this engine: style fields in the batch format (an ABI version bump),
-   incremental layout that reuses the existing selective invalidation, and the C# binding with oracle tests against
-   L5 on the same fixtures.
-2. Text: a measurer backed by the FrogEngine font metrics, with the same shaping on every host.
+1. Done: the retained document and the C ABI on this engine (document ABI 2), with the C# binding and oracle tests
+   against L5.
+2. Text: measurement across the ABI (the document has no measured nodes yet), backed by the FrogEngine font metrics,
+   with the same shaping on every host.
 3. Resolved styles and the CSS subset (see `lilly/ui-rust-css`, not merged), then focus, keyboard, click synthesis and
    pointer capture, then the accessibility tree.
 4. The FrogEngine renderer: the display list submitted through the existing batching (L6), first from the C# host
