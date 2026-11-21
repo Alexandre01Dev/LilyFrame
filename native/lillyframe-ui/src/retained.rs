@@ -92,6 +92,7 @@ pub trait Measurer {
 /// answer becomes a non-finite size (which stops the pass) with `failed` set, so it is reported as the host's.
 struct Measuring<'a> {
     slots: &'a [Slot],
+    styles: &'a [Style],
     epoch: u64,
     host: &'a mut dyn Measurer,
     failed: bool,
@@ -105,11 +106,7 @@ impl flex::ContentMeasurer for Measuring<'_> {
             slot: node.0,
             generation: slot.generation,
         };
-        let content = slot
-            .node
-            .as_ref()
-            .and_then(|node| node.style.content)
-            .unwrap_or(0);
+        let content = self.styles[node.0 as usize].content.unwrap_or(0);
         self.host.measure(id, content, request).unwrap_or_else(|| {
             self.failed = true;
             flex::Size {
@@ -494,7 +491,6 @@ struct LayoutIdentity {
 
 #[derive(Clone, Copy, Debug)]
 struct Node {
-    style: Style,
     parent: Option<u32>,
     first_child: Option<u32>,
     last_child: Option<u32>,
@@ -536,11 +532,13 @@ struct Slot {
 struct Marks {
     touched: u64,
     invalidated: u64,
+    restyled: u64,
 }
 
 /// The staged arena as the layout pass sees it.
 struct StagedTree<'a> {
     slots: &'a [Slot],
+    styles: &'a [Style],
 }
 
 impl LayoutSource for StagedTree<'_> {
@@ -551,10 +549,11 @@ impl LayoutSource for StagedTree<'_> {
     fn style(&self, node: u32) -> &flex::Style {
         // The pass follows validated links from the root, so every node it names is live; a dead
         // slot can only come from a corrupted arena, whose layout is then simply wrong.
-        self.slots[node as usize]
-            .node
-            .as_ref()
-            .map_or(&flex::Style::DEFAULT, |node| &node.style.layout)
+        if self.slots[node as usize].node.is_some() {
+            &self.styles[node as usize].layout
+        } else {
+            &flex::Style::DEFAULT
+        }
     }
 
     fn first_child(&self, node: u32) -> Option<u32> {
@@ -572,10 +571,7 @@ impl LayoutSource for StagedTree<'_> {
     }
 
     fn is_measured(&self, node: u32) -> bool {
-        self.slots[node as usize]
-            .node
-            .as_ref()
-            .is_some_and(|node| node.style.content.is_some())
+        self.slots[node as usize].node.is_some() && self.styles[node as usize].content.is_some()
     }
 }
 
@@ -603,17 +599,23 @@ pub struct UiDocument {
     root: Option<u32>,
     live_count: usize,
     slots: Vec<Slot>,
+    /// Each slot's style, beside the arena so that moving or re-placing a node copies a small node, not
+    /// its style. `styles.len() == slots.len()` and `staged_styles.len() == staged_slots.len()`.
+    styles: Vec<Style>,
     free: Vec<u32>,
 
     staged_root: Option<u32>,
     staged_live_count: usize,
     staged_slots: Vec<Slot>,
+    staged_styles: Vec<Style>,
     staged_free: Vec<u32>,
 
     // Per-batch journal. `marks.len() >= staged_slots.len()` always holds.
     batch: u64,
     marks: Vec<Marks>,
     touched: Vec<u32>,
+    /// Slots whose staged style the batch set; commit and rollback copy only these styles.
+    restyled: Vec<u32>,
     /// Committed and staged free lists agree on `..free_low_water` during a batch.
     free_low_water: usize,
     staging: bool,
@@ -672,14 +674,17 @@ impl UiDocument {
             root: None,
             live_count: 0,
             slots: Vec::new(),
+            styles: Vec::new(),
             free: Vec::new(),
             staged_root: None,
             staged_live_count: 0,
             staged_slots: Vec::new(),
+            staged_styles: Vec::new(),
             staged_free: Vec::new(),
             batch: 0,
             marks: Vec::new(),
             touched: Vec::new(),
+            restyled: Vec::new(),
             free_low_water: 0,
             staging: false,
             engine: Workspace::default(),
@@ -718,6 +723,9 @@ impl UiDocument {
         let failed = |_| RetainedError::AllocationFailed;
         self.slots.try_reserve(nodes).map_err(failed)?;
         self.staged_slots.try_reserve(nodes).map_err(failed)?;
+        self.styles.try_reserve(nodes).map_err(failed)?;
+        self.staged_styles.try_reserve(nodes).map_err(failed)?;
+        self.restyled.try_reserve(nodes).map_err(failed)?;
         self.free.try_reserve(nodes).map_err(failed)?;
         self.staged_free.try_reserve(nodes).map_err(failed)?;
         self.marks.try_reserve(nodes).map_err(failed)?;
@@ -762,6 +770,7 @@ impl UiDocument {
     pub(crate) fn committed_scene(&self) -> CommittedScene<'_> {
         CommittedScene {
             slots: &self.slots,
+            styles: &self.styles,
             epoch: self.epoch,
             root: self.root,
             current: self.root,
@@ -938,6 +947,9 @@ impl UiDocument {
         self.slots
             .try_reserve(self.staged_slots.len() - self.slots.len())
             .map_err(failed)?;
+        self.styles
+            .try_reserve(self.staged_styles.len() - self.styles.len())
+            .map_err(failed)?;
         self.free
             .try_reserve(self.staged_free.len().saturating_sub(self.free.len()))
             .map_err(failed)?;
@@ -960,6 +972,7 @@ impl UiDocument {
             .ok_or(RetainedError::RevisionExhausted)?;
         self.staging = true;
         self.touched.clear();
+        self.restyled.clear();
         self.invalidated.clear();
         self.layout_needed = false;
         self.free_low_water = self.free.len();
@@ -1001,16 +1014,17 @@ impl UiDocument {
             }
             Mutation::Patch { target, fields } => {
                 let slot = self.resolve_staged(target, operation_index)?;
-                let node = self.staged_slots[slot as usize]
-                    .node
-                    .ok_or(RetainedError::StaleId)?;
-                let mut style = node.style;
+                if self.staged_slots[slot as usize].node.is_none() {
+                    return Err(RetainedError::StaleId);
+                }
+                let old = self.staged_styles[slot as usize];
+                let mut style = old;
                 fields.apply(&mut style);
-                if !same_style(&node.style, &style) {
-                    self.node_mut(slot)?.style = style;
+                if !same_style(&old, &style) {
+                    self.restyle(slot, style)?;
                     // A color is not layout: only a layout style or content change invalidates anything
                     // (a new content key also forgets the measurer's answers for the old one).
-                    if node.style.layout != style.layout || node.style.content != style.content {
+                    if old.layout != style.layout || old.content != style.content {
                         self.invalidate_ancestry(slot)?;
                     }
                 }
@@ -1068,6 +1082,22 @@ impl UiDocument {
             .node
             .as_mut()
             .ok_or(RetainedError::InvalidTree)
+    }
+
+    /// Set a staged style, journaled: the slot is touched (its color may need an update) and
+    /// recorded once per batch, so that commit and rollback copy only the styles that changed.
+    fn restyle(&mut self, slot: u32, style: Style) -> Result<(), RetainedError> {
+        self.touch(slot)?;
+        let index = slot as usize;
+        if self.marks[index].restyled != self.batch {
+            self.restyled
+                .try_reserve(1)
+                .map_err(|_| RetainedError::AllocationFailed)?;
+            self.marks[index].restyled = self.batch;
+            self.restyled.push(slot);
+        }
+        self.staged_styles[index] = style;
+        Ok(())
     }
 
     /// Forget the layout results cached for `slot`, once per batch, and remember it: a rollback
@@ -1134,8 +1164,9 @@ impl UiDocument {
             };
             validate_tree_links(&self.staged_slots, root, slot, node).map_err(Failure::of)?;
             // L5: a measured node must be a leaf. Adding a child touches the parent, so this sees it.
-            let measured_parent = node.style.content.is_some() && node.first_child.is_some();
-            if measured_parent || !flex::valid_style(&node.style.layout) {
+            let style = &self.staged_styles[slot as usize];
+            let measured_parent = style.content.is_some() && node.first_child.is_some();
+            if measured_parent || !flex::valid_style(&style.layout) {
                 return Err(Failure {
                     error: RetainedError::InvalidStyle,
                     operation: None,
@@ -1159,7 +1190,10 @@ impl UiDocument {
                         .is_some_and(|old_slot| old_slot.generation == staged.generation)
                         && old.same_links(&new) =>
                 {
-                    model |= !same_style(&old.style, &new.style);
+                    model |= !same_style(
+                        &self.styles[slot as usize],
+                        &self.staged_styles[slot as usize],
+                    );
                 }
                 _ => return (true, true),
             }
@@ -1179,9 +1213,11 @@ impl UiDocument {
         };
         let tree = StagedTree {
             slots: &self.staged_slots,
+            styles: &self.staged_styles,
         };
         let mut measuring = measurer.map(|host| Measuring {
             slots: &self.staged_slots,
+            styles: &self.staged_styles,
             epoch: self.epoch,
             host,
             failed: false,
@@ -1345,11 +1381,12 @@ impl UiDocument {
             let Some(node) = self.staged_slots[slot as usize].node.as_ref() else {
                 continue;
             };
-            let (rect, rgba) = (node.rect, node.style.rgba);
+            let (rect, rgba) = (node.rect, self.staged_styles[slot as usize].rgba);
             let id = self.id_for_staged(slot);
             let rect = rect.ok_or(Failure::of(RetainedError::InvalidTree))?;
             let unchanged = committed_node(&self.slots, self.epoch, id).is_some_and(|old| {
-                old.style.rgba == rgba && old.rect.is_some_and(|old| old.same_bits(rect))
+                self.styles[slot as usize].rgba == rgba
+                    && old.rect.is_some_and(|old| old.same_bits(rect))
             });
             if !unchanged {
                 self.push_command(SceneCommand::Update {
@@ -1391,9 +1428,16 @@ impl UiDocument {
                 // Capacity was reserved while staging.
                 self.slots
                     .extend_from_slice(&self.staged_slots[committed_len..]);
+                self.styles
+                    .extend_from_slice(&self.staged_styles[committed_len..]);
                 for &slot in &self.touched {
                     if (slot as usize) < committed_len {
                         self.slots[slot as usize] = self.staged_slots[slot as usize];
+                    }
+                }
+                for &slot in &self.restyled {
+                    if (slot as usize) < committed_len {
+                        self.styles[slot as usize] = self.staged_styles[slot as usize];
                     }
                 }
                 self.free.truncate(self.free_low_water);
@@ -1409,6 +1453,7 @@ impl UiDocument {
             self.scene_revision = pending.scene_revision;
             self.staging = false;
             self.touched.clear();
+            self.restyled.clear();
             #[cfg(test)]
             if self.verify_commits {
                 self.verify_consistency();
@@ -1436,7 +1481,14 @@ impl UiDocument {
                     self.staged_slots[slot as usize] = self.slots[slot as usize];
                 }
             }
+            for &slot in &self.restyled {
+                if (slot as usize) < committed_len {
+                    self.staged_styles[slot as usize] = self.styles[slot as usize];
+                }
+            }
+            self.restyled.clear();
             self.staged_slots.truncate(committed_len);
+            self.staged_styles.truncate(committed_len);
             self.staged_free.truncate(self.free_low_water);
             // The staged list held the committed one at batch start, so its capacity suffices.
             self.staged_free
@@ -1581,7 +1633,6 @@ impl UiDocument {
         };
 
         let node = Node {
-            style,
             parent,
             first_child: None,
             last_child: None,
@@ -1601,12 +1652,17 @@ impl UiDocument {
             slot.generation += 1;
             slot.retired = false;
             slot.node = Some(node);
+            self.restyle(new_slot, style)?;
         } else {
+            self.staged_styles
+                .try_reserve(1)
+                .map_err(|_| RetainedError::AllocationFailed)?;
             self.staged_slots.push(Slot {
                 generation: 1,
                 retired: false,
                 node: Some(node),
             });
+            self.staged_styles.push(style);
             self.touch(new_slot)?;
         }
         if let Some(parent_index) = parent {
@@ -1824,13 +1880,17 @@ impl UiDocument {
     #[cfg(test)]
     fn verify_consistency(&self) {
         assert_eq!(self.slots.len(), self.staged_slots.len());
-        for (committed, staged) in self.slots.iter().zip(&self.staged_slots) {
+        assert_eq!(self.styles.len(), self.slots.len());
+        assert_eq!(self.staged_styles.len(), self.staged_slots.len());
+        assert!(self.restyled.is_empty());
+        for (index, (committed, staged)) in self.slots.iter().zip(&self.staged_slots).enumerate() {
             assert_eq!(committed.generation, staged.generation);
             assert_eq!(committed.retired, staged.retired);
             match (committed.node, staged.node) {
                 (None, None) => {}
                 (Some(a), Some(b)) => {
-                    assert!(a.same_links(&b) && same_style(&a.style, &b.style));
+                    assert!(a.same_links(&b));
+                    assert!(same_style(&self.styles[index], &self.staged_styles[index]));
                     assert_eq!(a.depth, b.depth);
                     assert!(a.rect.zip(b.rect).is_some_and(|(a, b)| a.same_bits(b)));
                 }
@@ -1861,13 +1921,14 @@ impl UiDocument {
                 self.slots[parent as usize].node.unwrap().depth + 1
             });
             assert_eq!(node.depth, expected_depth);
-            let measured = node.style.content.is_some();
+            let style = self.styles[slot as usize];
+            let measured = style.content.is_some();
             let id = match (node.parent, tree.as_mut()) {
                 (None, None) => {
                     tree = Some(if measured {
-                        flex::FlexTree::new_measured(node.style.layout)
+                        flex::FlexTree::new_measured(style.layout)
                     } else {
-                        flex::FlexTree::new(node.style.layout)
+                        flex::FlexTree::new(style.layout)
                     });
                     flex::NodeId::ROOT
                 }
@@ -1875,15 +1936,15 @@ impl UiDocument {
                     let parent = flex::NodeId(tree_ids[parent as usize]);
                     assert_ne!(parent.0, u32::MAX, "parent precedes child");
                     if measured {
-                        tree.add_measured(parent, node.style.layout).unwrap()
+                        tree.add_measured(parent, style.layout).unwrap()
                     } else {
-                        tree.add(parent, node.style.layout).unwrap()
+                        tree.add(parent, style.layout).unwrap()
                     }
                 }
                 _ => panic!("the root comes first and only once"),
             };
             assert_eq!(id.0 as usize, contents.len());
-            contents.push(node.style.content);
+            contents.push(style.content);
             tree_ids[slot as usize] = id.0;
             order.push(slot);
             current = next_in_tree(&self.slots, root, slot).unwrap();
@@ -1954,6 +2015,7 @@ impl UiDocument {
 /// Iterator over the committed scene in painter (pre)order, without allocation.
 pub(crate) struct CommittedScene<'a> {
     slots: &'a [Slot],
+    styles: &'a [Style],
     epoch: u64,
     root: Option<u32>,
     current: Option<u32>,
@@ -2012,7 +2074,7 @@ impl Iterator for CommittedScene<'_> {
             y: rect.y,
             width: rect.width,
             height: rect.height,
-            rgba: node.style.rgba,
+            rgba: self.styles[slot as usize].rgba,
         })
     }
 }

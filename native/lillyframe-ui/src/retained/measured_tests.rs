@@ -757,10 +757,10 @@ fn random_batches_with_measured_leaves_match_the_stateless_engine_and_never_ask_
         "only {measured_layouts} batches measured anything"
     );
     assert_eq!(repeats, 0, "the document asked an answered request again");
-    let measured = document
-        .slots
-        .iter()
-        .filter(|slot| slot.node.is_some_and(|node| node.style.content.is_some()))
+    let measured = (0..document.slots.len())
+        .filter(|&index| {
+            document.slots[index].node.is_some() && document.styles[index].content.is_some()
+        })
         .count();
     assert!(measured > 10, "only {measured} measured leaves at the end");
 }

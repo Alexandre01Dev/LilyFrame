@@ -1953,13 +1953,16 @@ fn stateless_boxes(document: &UiDocument) -> Vec<(NodeId, [u64; 4])> {
         let node = document.slots[slot as usize].node.unwrap();
         let id = match node.parent {
             None => {
-                tree = Some(flex::FlexTree::new(node.style.layout));
+                tree = Some(flex::FlexTree::new(document.styles[slot as usize].layout));
                 flex::NodeId::ROOT
             }
             Some(parent) => tree
                 .as_mut()
                 .unwrap()
-                .add(flex::NodeId(tree_ids[parent as usize]), node.style.layout)
+                .add(
+                    flex::NodeId(tree_ids[parent as usize]),
+                    document.styles[slot as usize].layout,
+                )
                 .unwrap(),
         };
         tree_ids[slot as usize] = id.0;
@@ -2163,4 +2166,16 @@ fn every_shared_fixture_lays_out_in_the_document_whole_or_node_by_node() {
             }
         }
     }
+}
+
+#[test]
+fn a_slot_does_not_carry_its_style() {
+    // Moving or re-placing a node copies its slot at commit; the style, the largest part of a node, sits
+    // beside the arena and is copied only when it changes.
+    let (slot, style) = (std::mem::size_of::<Slot>(), std::mem::size_of::<Style>());
+    println!("slot {slot} bytes, style {style} bytes");
+    assert!(
+        slot < style,
+        "a slot ({slot} bytes) is larger than a style ({style} bytes)"
+    );
 }

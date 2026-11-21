@@ -489,3 +489,29 @@ callback. Medians per pair; 0 managed bytes per call in every kernel.
 The fixed-box kernels did not move (resize a leaf: 37 / 56 / 111 µs per pair). Kernel 14 makes no host call; at 9,901
 nodes it costs what kernel 5 costs, for the same reason: the first row changes height, so the 98 rows below it move,
 and every moved slot (576 bytes, the node carries its style) is copied at commit.
+
+### Styles beside the arena (a performance fix)
+
+The first fix listed after document ABI 2: a node no longer carries its style. Styles sit in two arrays beside the
+staged and committed arenas, journaled by their own list (`restyled`): commit and rollback copy a style only when a
+batch set it, while every node a batch moves or re-places is still copied whole, now 152 bytes instead of 576. A full
+scene read walks the smaller slots too. Nothing else changed (the commit verifier checks every commit and rollback of
+every test against the stateless engine, styles included), and `a_slot_does_not_carry_its_style` keeps the slot smaller
+than a style.
+
+Same bench, same binary, the previous commit's library and this one run back to back, twice in opposite orders
+(CPU 16–57 %, so the order matters; both orders agree). Medians per call, µs:
+
+| Kernel | before → after (first run) | before → after (second run) |
+|---|---|---|
+| 5 resize the first panel, 9,901 nodes (every later box moves) | 1,492 → 1,136 | 1,483 → 1,148 |
+| 5 resize the first panel, 1,001 nodes | 150 → 128 | 154 → 128 |
+| 14 resize the first text row, 9,901 nodes (answers kept) | 1,535 → 1,229 | 1,513 → 1,078 |
+| 8 read the full scene, 9,901 items | 186 → 94 | 137 → 90 |
+| 4 resize a leaf, 9,901 nodes | 116 → 112 | 125 → 111 |
+| 15 change a text, 9,901 nodes | 197 → 197 | 233 → 226 |
+
+A batch that moves thousands of boxes is 20–30 % cheaper, and a full read 35–50 %; batches that move few boxes do not
+change. What remains in kernel 5 is the placement walk and the 9,801 updates themselves. Next for cost: compact the
+workspace pools when an era ends instead of laying everything out again, and reuse a container's previous child records
+when their boxes did not change.
