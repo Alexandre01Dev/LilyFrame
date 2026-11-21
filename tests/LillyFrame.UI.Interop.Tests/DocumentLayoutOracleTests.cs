@@ -40,6 +40,7 @@ public sealed class DocumentLayoutOracleTests
         AssertSameMembers<Overflow, UiOverflow>();
         AssertSameMembers<BoxSizing, UiBoxSizing>();
         AssertSameMembers<LengthUnit, UiLengthUnit>();
+        AssertSameMembers<MeasureMode, UiMeasureMode>();
         Assert.Equal(ToUi(new LayoutStyle(), 0), UiStyle.Initial);
     }
 
@@ -136,7 +137,7 @@ public sealed class DocumentLayoutOracleTests
                         continue;
                     }
                     UiStyle style = RandomStyle(random, node == 0);
-                    var fields = (UiStyleFields)((uint)random.NextInt64(1, 1L << 28) & (uint)UiStyleFields.All);
+                    var fields = (UiStyleFields)((uint)random.NextInt64(1, 1L << 29) & (uint)UiStyleFields.All);
                     operations.Add(UiOperation.Patch(UiNodeRef.Existing(model.Id(node)), fields, style));
                     model.Patch(node, fields, style);
                 }
@@ -203,7 +204,7 @@ public sealed class DocumentLayoutOracleTests
             : style;
     }
 
-    private static UiStyle ToUi(LayoutStyle style, uint rgba) => new()
+    internal static UiStyle ToUi(LayoutStyle style, uint rgba) => new()
     {
         Display = (UiDisplay)style.Display,
         Direction = (UiFlexDirection)style.Direction,
@@ -304,7 +305,7 @@ public sealed class DocumentLayoutOracleTests
         }
     }
 
-    private static IEnumerable<LayoutRect> Absolute(LayoutBox box, double x = 0, double y = 0)
+    internal static IEnumerable<LayoutRect> Absolute(LayoutBox box, double x = 0, double y = 0)
     {
         LayoutRect rect = box.Bounds with { X = x + box.Bounds.X, Y = y + box.Bounds.Y };
         yield return rect;

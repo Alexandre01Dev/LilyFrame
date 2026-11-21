@@ -129,6 +129,15 @@ public enum UiBoxSizing : uint
     BorderBox = 1,
 }
 
+/// <summary>How a node is sized (<c>LF_UI_CONTENT_*</c>).</summary>
+public enum UiContentKind : uint
+{
+    /// <summary>By its style, as a box.</summary>
+    None = 0,
+    /// <summary>A leaf (text, an image) whose content box <see cref="IUiMeasurer"/> sizes; it has no children.</summary>
+    Measured = 1,
+}
+
 /// <summary>Unit of a <see cref="UiLength"/> (<c>LF_UI_LENGTH_*</c>).</summary>
 public enum UiLengthUnit : uint
 {
@@ -229,8 +238,9 @@ public readonly record struct UiEdges
 }
 
 /// <summary>
-/// A node's resolved flexbox style and color (<c>lf_ui_style</c>, 440 bytes): the fields of
-/// LillyFrame.Layout's <c>LayoutStyle</c>, plus <see cref="Rgba"/>. Start from <see cref="Initial"/>:
+/// A node's resolved flexbox style, color and content (<c>lf_ui_style</c>, 456 bytes, document ABI 3): the fields of
+/// LillyFrame.Layout's <c>LayoutStyle</c>, plus <see cref="Rgba"/>, and <see cref="ContentKind"/> and
+/// <see cref="Content"/> for a measured leaf. Start from <see cref="Initial"/>:
 /// a zeroed record is not the initial style (its margins are auto, its shrink is 0 and its
 /// <see cref="AlignItems"/> is <see cref="UiAlign.Auto"/>, which is invalid).
 /// </summary>
@@ -299,6 +309,17 @@ public record struct UiStyle
     public UiEdgeLengths Inset;
     /// <summary>Border widths.</summary>
     public UiEdges Border;
+    /// <summary>Whether the node is a measured leaf (<see cref="UiContentKind.Measured"/>) sized by the measurer.</summary>
+    public UiContentKind ContentKind;
+#pragma warning disable CS0649 // Reserved: always zero, as the ABI requires.
+    private readonly uint _contentReserved;
+#pragma warning restore CS0649
+    /// <summary>
+    /// The host's key for a measured leaf's content, passed back to <see cref="IUiMeasurer"/>; zero otherwise. The
+    /// document keeps the measurer's answers for a leaf until its style or this key changes: give changed content a
+    /// new key.
+    /// </summary>
+    public ulong Content;
 
     private static readonly UiStyle INITIAL = new()
     {
@@ -349,6 +370,11 @@ public record struct UiStyle
         if ((fields & UiStyleFields.Margin) != 0) masked.Margin = Margin;
         if ((fields & UiStyleFields.Inset) != 0) masked.Inset = Inset;
         if ((fields & UiStyleFields.Border) != 0) masked.Border = Border;
+        if ((fields & UiStyleFields.Content) != 0)
+        {
+            masked.ContentKind = ContentKind;
+            masked.Content = Content;
+        }
         return masked;
     }
 }

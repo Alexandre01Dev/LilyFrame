@@ -80,6 +80,7 @@ impl From<Fixed> for Style {
                 ..flex::Style::DEFAULT
             },
             rgba: fixed.rgba,
+            content: None,
         }
         .canonicalized()
     }

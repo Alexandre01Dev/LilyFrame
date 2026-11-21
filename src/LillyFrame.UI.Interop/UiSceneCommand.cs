@@ -183,4 +183,14 @@ public enum UiDocumentStatus : uint
     PointerLimit = 27,
     /// <summary>A button was pressed twice or released while up.</summary>
     PointerSequence = 28,
+    /// <summary>
+    /// A measured leaf had to be laid out and no measurer was given, or the measurer threw (the exception is
+    /// rethrown by <see cref="RustUiDocument.Apply(ulong, ReadOnlySpan{UiOperation}, Span{UiNodeId}, Span{UiSceneCommand}, IUiMeasurer, out UiBatchResult)"/>).
+    /// <see cref="UiBatchResult.ErrorNode"/> names the leaf.
+    /// </summary>
+    MeasurementFailed = 29,
+    /// <summary>The measurer answered a non-finite or negative size; <see cref="UiBatchResult.ErrorNode"/> names the leaf.</summary>
+    InvalidMeasurement = 30,
+    /// <summary>A native call on this document from inside its own measure callback.</summary>
+    ReentrantCall = 31,
 }

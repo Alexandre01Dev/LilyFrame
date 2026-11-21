@@ -123,6 +123,13 @@ impl FlexTree {
         }
     }
 
+    /// A tree whose root is a measured leaf (a lone text, as L5 allows); it can have no children.
+    pub fn new_measured(root: Style) -> FlexTree {
+        let mut tree = FlexTree::new(root);
+        tree.nodes[0].measured = true;
+        tree
+    }
+
     /// Replace a node's style.
     pub fn set_style(&mut self, node: NodeId, style: Style) -> Result<(), FlexError> {
         let node = self

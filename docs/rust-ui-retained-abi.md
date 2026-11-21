@@ -12,7 +12,7 @@ The exports are declared in `native/lillyframe-ui/include/lillyframe_ui.h` and i
 
 | Export | Role |
 |---|---|
-| `lf_ui_document_abi_version()` | Version of the document structures and exports (currently 2, flexbox styles; see [Document ABI 2](#document-abi-2-flexbox-styles-n1)), separate from the stateless ABI 1. |
+| `lf_ui_document_abi_version()` | Version of the document structures and exports (currently 3, measured leaves; see [Document ABI 2](#document-abi-2-flexbox-styles-n1) and [Document ABI 3](#document-abi-3-measured-leaves-and-the-measure-callback-n1)), separate from the stateless ABI 1. |
 | `lf_ui_document_create(abi_version, reserve, &doc)` | Refuses any `abi_version` but its own (`LF_UI_ABI_MISMATCH`); reserves up to 10,000 nodes. |
 | `lf_ui_document_apply(doc, expected_revision, ops, n, ids, ids_cap, commands, commands_cap, &result)` | One whole batch, one call. |
 | `lf_ui_document_read_scene(doc, items, cap, &info)` | Full committed scene in painter order, for a first frame or a resynchronization. |
@@ -50,7 +50,8 @@ Style values are validated later against the batch's final tree, exactly as the 
 committed and no identity or command is written. `LF_UI_BUFFER_TOO_SMALL` reports both required capacities; retrying
 the same batch with them succeeds.
 
-**Memory and threads.** Native retains no caller pointer and never calls back. Every used range is checked for null,
+**Memory and threads.** Native retains no caller pointer, and calls back only into the measure callback an `apply`
+is given, during that call (document ABI 3, below). Every used range is checked for null,
 alignment, size overflow and pairwise overlap (operations, identities, commands, result, and the document object)
 before anything is read or written; these checks cannot prove a pointer valid. Zero-capacity buffers may be null.
 A document is not thread-safe: calls on one document are serialized (the C# binding holds a lock); separate documents
@@ -351,3 +352,140 @@ What the numbers say:
 Next for cost, by expected gain: keep styles out of the slot (an arena journaled only when a style changes), so that
 placement and commit copy small nodes again; compact the workspace pools when an era ends instead of laying everything
 out again; reuse a container's previous child records when their boxes did not change.
+
+## Document ABI 3: measured leaves and the measure callback (N1)
+
+A node can now be a measured leaf, text or an image, whose content box the host sizes, as L5's `IContentMeasurer`
+sizes a `LayoutNode` with a measurer: the same requests (`MeasureRequest`: an `Undefined`, `Exactly`, `AtMost` or
+`MinContent` axis each way), measured again after flexing and after a max-width, and the same validation (finite,
+nonnegative). `lf_ui_document_abi_version()` returns 3; creation refuses 1, 2 and anything else with
+`LF_UI_ABI_MISMATCH` and writes nothing.
+
+### The decision: a callback, measured against pending requests
+
+The brief asked for two designs to be measured before choosing:
+
+- **callback**: the host passes a function to `apply`, and the pass calls it when it needs an answer;
+- **pending requests**: `apply` stops with the requests it needs, the host answers them, and the batch is applied again
+  until it needs nothing new.
+
+The second one was built in-process, without FFI, with every advantage: each round answers what it knows and gives a
+placeholder (0 × 0) for the rest so that it collects every request it can reach, then everything a placeholder may have
+touched is forgotten (the nodes the round computed, and each asked leaf with its ancestors, whose cached content sizes a
+placeholder can reach without a layout), the round is rolled back, and the host's answers are kept in a map with no
+size limit. Both strategies commit the same boxes on every step. `measurement_strategies`
+(`cargo test --release --lib measurement_strategies -- --ignored --nocapture`, in `retained/measured_tests.rs`) runs
+both on the same documents: a column page of wrapping rows of texts that is built, narrowed six times (every text gets
+new widths), then has one text changed five times. Windows 11 x64, Ryzen 7 5700X3D, release, a desktop at 12–18 % CPU.
+
+| Step | 211 nodes: callback | pending requests | 2,051 nodes: callback | pending requests |
+|---|---|---|---|---|
+| build | 1,000 calls, 689 µs | 4 rounds, 1,800 requests, 2,512 µs | 10,000 calls, 6.1 ms | 4 rounds, 18,000, 19.1 ms |
+| narrow the page (median of 6) | 400 calls, 273 µs | 3 rounds, 800, 857 µs | 3,994 calls, 2.3 ms | 3 rounds, 7,775, 9.2 ms |
+| change one text (median of 5) | 5 calls, 15.5 µs | 4 rounds, 10, 114 µs | 5 calls, 33.7 µs | 4 rounds, 10, 406 µs |
+
+The callback wins on every step, and the reasons are structural, not tuning:
+
+- **Answers depend on answers.** L5 asks max-content, then min-content (the automatic minimum), then an exact width
+  once the line is flexed, then a height for it. Pending requests needs one round per link of that chain: 3 or 4
+  rounds, each a full staging and layout of what the batch touched.
+- **Placeholders invent work.** A round laid out with placeholders reaches constraints the real answers never produce:
+  the build asked the host 80 % more requests than the callback (1,800 against 1,000), all of them text shaping that is
+  thrown away.
+- **No call per node per layout either way.** The document keeps the answers (below), so a batch asks only what is
+  new: 5 requests for a changed text, none for a resize it has seen. The per-call FFI cost is therefore paid only on
+  real measurements, where the host's text shaping dominates.
+
+Pending requests would only win for a host that cannot answer synchronously (a measurer on another thread or in
+another process); such a host can still drive the callback ABI by measuring ahead of `apply`.
+
+### Contract
+
+- `lf_ui_style` gains `content_kind` (`LF_UI_CONTENT_NONE` or `_MEASURED`), a reserved word and a 64-bit `content`
+  key (456 bytes in all; `lf_ui_op` is 536). `LF_UI_FIELD_CONTENT` (bit 28) sets both; `LF_UI_FIELD_ALL` is
+  `(1 << 29) - 1`. The key names the content for the host: the document keeps the answers for a leaf until its style or
+  its key changes, so changed content gets a new key (a revision counter in some bits, for example).
+- `lf_ui_document_apply(..., lf_ui_measure_fn measure, void *measure_context, lf_ui_batch_result *out)`. The callback
+  receives `count` 56-byte `lf_ui_measure_request` (node identity, content key, width and height axes: mode, reserved,
+  size of the content box) and writes as many 16-byte `lf_ui_size`; it returns how many it wrote. `count` is 1 today;
+  the array form lets a later version batch independent requests without changing the signature.
+- It is called only during `apply`, synchronously, on the calling thread, and only for requests the document has not
+  answered for that content. It must be deterministic for a key and return normally.
+- Validation fails closed: an unknown content tag, a nonzero reserved word (checked whatever the mask), a key with
+  `CONTENT_NONE`, content bits outside a patch's mask are `LF_UI_MALFORMED_OPERATION`. A measured node with children
+  in the final tree is `LF_UI_INVALID_NODE` (L5: a measured node must be a leaf). A batch that has to measure a leaf
+  without a callback, or whose callback returns another count than asked, is `LF_UI_MEASUREMENT_FAILED` (29); a
+  non-finite or negative size is `LF_UI_INVALID_MEASUREMENT` (30). Both name the leaf in `error_node` and commit
+  nothing.
+- Re-entrancy: every call on the same document from inside its callback returns `LF_UI_REENTRANT_CALL` (31) with an
+  empty result, and a destroy is ignored. The handle keeps a `busy` flag beside its state, which sits in an
+  `UnsafeCell`, so the refused call never forms a second reference to the state.
+
+### The document side
+
+- `retained::Style` gains `content: Option<u64>`; `UiDocument::apply_batch_with(revision, operations, measurer)` takes a
+  `retained::Measurer` (`measure(node, content, request) -> Option<Size>`), which the pass sees as a
+  `flex::ContentMeasurer`. A content or layout-style change invalidates the leaf and its ancestors; a color does not.
+- The flex workspace keeps the measurer's answers per leaf, keyed by the request (both modes and sizes as bits), most
+  recently used first, eight at most. They outlive eras: an era copies the live ones into a spare pool and swaps, so
+  laying everything out again asks the host nothing it answered. A cache hit is what L5 would have computed: a measurer
+  is deterministic by contract, and L5's own caches only skip calls the same way.
+- The commit verifier lays the committed tree out again with a test measurer (a pure function of the key), so every
+  commit and rollback of every test with measured leaves is still checked against the stateless engine.
+
+C#: `UiStyle.ContentKind` and `UiStyle.Content`, `UiStyleFields.Content`, `UiMeasureRequest`, `UiMeasureAxis`,
+`UiSize`, and `IUiMeasurer { UiSize Measure(in UiMeasureRequest request); }`. `RustUiDocument.Apply(..., IUiMeasurer?,
+out UiBatchResult)` passes an `[UnmanagedCallersOnly]` trampoline (a function pointer, no delegate, no `GCHandle`); the
+measurer of the running `Apply` is found through a thread-static field that is saved and restored, so a measurer may
+apply another document. An exception thrown by the measurer is caught in the trampoline (it cannot cross into native
+code), the batch rolls back with `MeasurementFailed`, and `Apply` rethrows it. While a measurer runs, every member of
+that document, `Dispose` included, throws `InvalidOperationException`. Pinning and lifetime are unchanged.
+
+### Tests
+
+- Rust (`retained/measured_tests.rs`): every measurer test of `IntrinsicAndSizingTests.cs` through the document
+  (automatic minimums and overflow, zero minimum, specified and max sizes, shrink weights, remeasuring after flexing,
+  column stretch, a measured root with a max-width, percentages, the transferred aspect suggestion, nested minimums, the
+  host told the node, key and constraint); answers reused until the content changes, and a batch that needs none needs
+  no measurer; the leaf rule; a host that fails or answers NaN, infinity or negative sizes; 400 seeded random batches
+  with measured leaves (random keys, patches of random field subsets including content, moves, removes), each commit
+  checked against the stateless engine, and the host never asked a request it already answered (checked for every
+  leaf that never exceeded eight distinct requests).
+- Rust (`flex/tests.rs`): a workspace asks each request once, answers outlive eras, a changed leaf alone is asked
+  again; a warm workspace with measured leaves allocates nothing.
+- Rust FFI (`ffi/document/measure_tests.rs`): a real `extern "C"` callback with a context, one request per call, the
+  same boxes as the Rust API; no answer and a wrong count (`MEASUREMENT_FAILED`), NaN and negative sizes
+  (`INVALID_MEASUREMENT`), nothing written; every export called from inside the callback refused, the destroy ignored,
+  the document intact; malformed content records; versions 1 and 2 refused; zero native allocations in steady state
+  with the callback still called for changed text.
+- C# (`DocumentMeasurementTests`): each L5 measurer behaviour through the binding, compared box by box with the actual
+  `LayoutEngine` on the same `LayoutNode` tree (16 trees), the host asked the same distinct requests as L5's measurer,
+  L5's `TextContent` behind a content key; a real text measurer (monospace, greedy word wrapping, through L5's
+  `ITextMeasurer`) on a card that is built, narrowed, widened (no host call) and edited (only the edited leaf asked),
+  matching `LayoutEngine` each time; NaN, infinite and negative answers, no measurer, a throwing measurer (rethrown,
+  nothing committed), every member called from inside the measurer, another document used from it; wrong answer
+  counts through the raw ABI; zero managed allocations over 200 rounds of resizes and text changes.
+- The header compiles with MSVC (`/std:c11 /W4 /WX`) with all 45 static asserts of `c_abi_smoke.c`, which also sizes
+  a measured leaf through a C callback (that program runs on macOS and Linux only).
+
+### Zero allocation
+
+Kept, and extended to measured leaves: the native steady-state test (resizes and text changes, the callback still
+called) counts 0 allocations, and the C# one 0 managed bytes. The answers' pool is reserved with the other pools when
+an era opens; the spare pool used by the era's copy is reserved to the same capacity.
+
+### Measured costs
+
+The bench (`examples/RustUiRetainedBench`, same machine and settings as above, CPU 12–18 % during the run) gains three
+kernels on text pages (a column of wrapping rows of paragraphs that grow), with a managed measurer behind the
+callback. Medians per pair; 0 managed bytes per call in every kernel.
+
+| Kernel | 100 nodes | 1,001 nodes | 9,901 nodes | host calls per pair |
+|---|---:|---:|---:|---:|
+| 13 recolor a paragraph | 0.78 µs | 0.75 µs | 0.78 µs | 0 |
+| 14 resize the first row and back (answers kept) | 99 µs | 231 µs | 1,313 µs | 0 |
+| 15 change a paragraph's text and back | 75 µs | 119 µs | 190 µs | 10 |
+
+The fixed-box kernels did not move (resize a leaf: 37 / 56 / 111 µs per pair). Kernel 14 makes no host call; at 9,901
+nodes it costs what kernel 5 costs, for the same reason: the first row changes height, so the 98 rows below it move,
+and every moved slot (576 bytes, the node carries its style) is copied at commit.

@@ -1716,6 +1716,7 @@ fn a_final_geometry_error_found_by_the_layout_rolls_back_and_names_the_node() {
                 }
                 .into(),
             )],
+            None,
         )
         .unwrap_err();
     assert_eq!(failure.error, RetainedError::GeometryLimit);
@@ -1732,6 +1733,7 @@ fn a_final_geometry_error_found_by_the_layout_rolls_back_and_names_the_node() {
                 }
                 .into(),
             )],
+            None,
         )
         .unwrap_err();
     assert_eq!(failure.error, RetainedError::GeometryLimit);
@@ -1779,6 +1781,7 @@ fn a_final_geometry_error_found_by_the_layout_rolls_back_and_names_the_node() {
                 parent: NodeRef::Existing(deepest),
                 before: None,
             }],
+            None,
         )
         .unwrap_err();
     assert_eq!(failure.error, RetainedError::DepthLimit);
@@ -2012,6 +2015,7 @@ fn random_flexbox_batches_lay_out_bit_for_bit_like_the_stateless_engine() {
             ..random_style(&mut random)
         },
         rgba: 1,
+        content: None,
     };
     let root = only_id(&apply(&mut document, &[insert(None, None, root_style)]));
     let (mut accepted, mut rejected, mut selective, mut eras) = (0, 0, 0, 0);
@@ -2036,6 +2040,7 @@ fn random_flexbox_batches_lay_out_bit_for_bit_like_the_stateless_engine() {
                         Style {
                             layout: random_style(&mut random),
                             rgba: random.next(0, 1 << 32) as u32,
+                            content: None,
                         },
                     )
                 }
@@ -2046,6 +2051,7 @@ fn random_flexbox_batches_lay_out_bit_for_bit_like_the_stateless_engine() {
                         style: Style {
                             layout: random_style(&mut random),
                             rgba: random.next(0, 1 << 32) as u32,
+                            content: None,
                         },
                     },
                 },
@@ -2067,6 +2073,7 @@ fn random_flexbox_batches_lay_out_bit_for_bit_like_the_stateless_engine() {
                                 ..flex::Style::DEFAULT
                             },
                             rgba: 0,
+                            content: None,
                         },
                     },
                 },
@@ -2111,6 +2118,7 @@ fn every_shared_fixture_lays_out_in_the_document_whole_or_node_by_node() {
         let style = |index: usize| Style {
             layout: case.nodes[index].2,
             rgba: index as u32,
+            content: None,
         };
         // In one batch, with references to earlier inserts.
         let mut whole = UiDocument::new().unwrap();

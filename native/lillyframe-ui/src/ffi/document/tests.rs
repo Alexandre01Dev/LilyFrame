@@ -209,6 +209,8 @@ impl Doc {
                 self.inserted.len() as u32,
                 self.commands.as_mut_ptr(),
                 self.commands.len() as u32,
+                None,
+                null_mut(),
                 &mut result,
             )
         };
@@ -334,13 +336,16 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 2);
-    // The fixed-box document ABI 1 is refused explicitly, never misread as version 2.
-    // SAFETY: live writable slot; the error must not write it.
-    assert_eq!(
-        unsafe { lf_ui_document_create(1, 0, &mut handle) },
-        ABI_MISMATCH
-    );
+    assert_eq!(lf_ui_document_abi_version(), 3);
+    // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves, whose records
+    // are 16 bytes shorter) are refused explicitly, never misread as version 3.
+    for refused in [1, 2] {
+        // SAFETY: live writable slot; the error must not write it.
+        assert_eq!(
+            unsafe { lf_ui_document_create(refused, 0, &mut handle) },
+            ABI_MISMATCH
+        );
+    }
     assert_eq!(handle.addr(), 0x10);
     // SAFETY: null destroy is documented as harmless.
     unsafe { lf_ui_document_destroy(null_mut()) };
@@ -789,6 +794,7 @@ fn every_decoded_style_round_trips_through_the_raw_record() {
         layout.inset = edges(&mut random);
         layout.border = Edges::all(random.below(4) as f64);
         style.rgba = random.next() as u32;
+        style.content = (random.below(2) == 0).then(|| random.next());
         let decoded = decode_style(&raw_style(&style), FIELD_ALL).unwrap();
         assert_eq!(decoded, style);
     }
@@ -891,6 +897,8 @@ fn too_small_outputs_report_both_requirements_and_never_commit() {
                     commands.as_mut_ptr()
                 },
                 command_capacity,
+                None,
+                null_mut(),
                 &mut result,
             )
         };
@@ -940,6 +948,8 @@ fn invalid_arguments_are_rejected_before_any_write() {
                 0,
                 null_mut(),
                 0,
+                None,
+                null_mut(),
                 null_mut()
             ),
             INVALID_ARGUMENT
@@ -954,6 +964,8 @@ fn invalid_arguments_are_rejected_before_any_write() {
                 0,
                 null_mut(),
                 0,
+                None,
+                null_mut(),
                 &mut result
             ),
             INVALID_ARGUMENT
@@ -973,6 +985,8 @@ fn invalid_arguments_are_rejected_before_any_write() {
                 0,
                 null_mut(),
                 0,
+                None,
+                null_mut(),
                 misaligned
             ),
             INVALID_ARGUMENT
@@ -988,6 +1002,8 @@ fn invalid_arguments_are_rejected_before_any_write() {
                 0,
                 null_mut(),
                 0,
+                None,
+                null_mut(),
                 &mut result
             ),
             INVALID_ARGUMENT
@@ -1002,6 +1018,8 @@ fn invalid_arguments_are_rejected_before_any_write() {
                 1,
                 null_mut(),
                 0,
+                None,
+                null_mut(),
                 &mut result
             ),
             INVALID_ARGUMENT
@@ -1017,6 +1035,8 @@ fn invalid_arguments_are_rejected_before_any_write() {
                 0,
                 bytes.as_mut_ptr().add(8).cast(),
                 2,
+                None,
+                null_mut(),
                 &mut result
             ),
             INVALID_ARGUMENT
@@ -1031,6 +1051,8 @@ fn invalid_arguments_are_rejected_before_any_write() {
                 0,
                 shared.as_mut_ptr(),
                 4,
+                None,
+                null_mut(),
                 shared.as_mut_ptr().cast::<u8>().add(88).cast()
             ),
             INVALID_ARGUMENT
@@ -1046,6 +1068,8 @@ fn invalid_arguments_are_rejected_before_any_write() {
                 0,
                 null_mut(),
                 0,
+                None,
+                null_mut(),
                 doc.handle.cast()
             ),
             INVALID_ARGUMENT
@@ -1064,6 +1088,8 @@ fn invalid_arguments_are_rejected_before_any_write() {
             0,
             null_mut(),
             0,
+            None,
+            null_mut(),
             &mut result,
         )
     };
@@ -1081,6 +1107,8 @@ fn invalid_arguments_are_rejected_before_any_write() {
             0,
             null_mut(),
             0,
+            None,
+            null_mut(),
             &mut result,
         )
     };
@@ -1115,7 +1143,7 @@ fn an_unexpected_panic_poisons_the_document_and_keeps_the_committed_state() {
     let root = doc.inserted[0];
     let info = doc.info();
     // SAFETY: the test owns the handle exclusively.
-    unsafe { (*doc.handle).panic_while_staging = true };
+    unsafe { (*doc.handle).state_mut().panic_while_staging = true };
     let (status, result) = doc.apply(&[color_op(existing(root), 2)]);
     assert_eq!(status, PANIC);
     assert_eq!(result.document_revision, info.document_revision);
@@ -1211,7 +1239,7 @@ fn steady_state_batches_and_reads_allocate_nothing_natively() {
     let mut doc = Doc::new(1000);
     // The test-only commit verifier allocates (it rebuilds the stateless layout); turn it off.
     // SAFETY: the test owns the handle exclusively.
-    unsafe { (*doc.handle).document.verify_commits = false };
+    unsafe { (*doc.handle).state_mut().document.verify_commits = false };
     let (root, panels, leaves) = build_panels(&mut doc, 10, 99);
     let leaf = leaves[3][50];
     let batches: Vec<Vec<RawOperation>> = vec![
@@ -1273,6 +1301,8 @@ fn steady_state_batches_and_reads_allocate_nothing_natively() {
                     doc.inserted.len() as u32,
                     doc.commands.as_mut_ptr(),
                     commands_before as u32,
+                    None,
+                    null_mut(),
                     &mut result,
                 )
             };
@@ -1291,6 +1321,8 @@ fn steady_state_batches_and_reads_allocate_nothing_natively() {
                 doc.inserted.len() as u32,
                 doc.commands.as_mut_ptr(),
                 commands_before as u32,
+                None,
+                null_mut(),
                 &mut result,
             )
         };
@@ -1307,6 +1339,8 @@ fn steady_state_batches_and_reads_allocate_nothing_natively() {
                 doc.inserted.len() as u32,
                 doc.commands.as_mut_ptr(),
                 commands_before as u32,
+                None,
+                null_mut(),
                 &mut result,
             )
         };
@@ -1344,6 +1378,7 @@ fn every_shared_fixture_lays_out_through_the_abi() {
                 style: raw_style(&Style {
                     layout: *layout,
                     rgba: index as u32,
+                    content: None,
                 }),
                 ..RawOperation::default()
             })

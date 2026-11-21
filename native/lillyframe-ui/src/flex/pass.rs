@@ -103,14 +103,31 @@ struct SourceSlots {
     heads: Heads,
     /// Base-size variants by `(row, ignore_preferred)`: `NONE` (not made yet), `SAME`, or a variant index.
     variants: [u32; 4],
+    /// The measurer's answers for this leaf, newest first, and how many there are.
+    measures: u32,
+    measure_count: u32,
 }
 
 impl SourceSlots {
     const EMPTY: SourceSlots = SourceSlots {
         heads: Heads::EMPTY,
         variants: [NONE; 4],
+        measures: NONE,
+        measure_count: 0,
     };
 }
+
+/// A measurer's answer to one request. Requests are compared as their mode tags and the bits of their sizes.
+#[derive(Clone, Copy, Debug)]
+struct MeasureEntry {
+    modes: u8,
+    sizes: [u64; 2],
+    size: Size,
+    next: u32,
+}
+
+/// Answers kept per leaf; past this, the least recently used one is dropped (it becomes garbage until the next era).
+const MEASURES_PER_LEAF: u32 = 8;
 
 #[derive(Clone, Debug)]
 struct VariantRecord {
@@ -144,6 +161,7 @@ struct Baseline {
     variants: usize,
     layout_entries: usize,
     intrinsic_entries: usize,
+    measures: usize,
 }
 
 /// An era ends when a pool outgrows its baseline by this factor (plus some slack for small trees).
@@ -159,6 +177,9 @@ pub(crate) struct Workspace {
     variants: Vec<VariantRecord>,
     layout_entries: Vec<LayoutEntry>,
     intrinsic_entries: Vec<IntrinsicEntry>,
+    /// The measurer's answers. They outlive eras: an era copies the live ones into `spare_measures` and swaps.
+    measures: Vec<MeasureEntry>,
+    spare_measures: Vec<MeasureEntry>,
     items: Vec<FlexItem>,
     lines: Vec<FlexLine>,
     line_items: Vec<u32>,
@@ -197,23 +218,71 @@ impl Workspace {
         self.unfrozen.try_reserve(nodes).map_err(failed)
     }
 
-    /// Forget what is cached for `node`: its results and its base-size variants.
+    /// Forget what is cached for `node`: its results, its base-size variants and its measurer's answers.
     pub(crate) fn invalidate(&mut self, node: u32) {
         if let Some(slots) = self.sources.get_mut(node as usize) {
             *slots = SourceSlots::EMPTY;
         }
     }
 
-    /// End the era: drop every record and cached result. The next layout computes everything.
+    /// End the era: drop every record and cached result. The next layout computes everything, but asks the
+    /// measurer nothing it already answered: measurements depend only on a leaf's content, not on the era.
     pub(crate) fn clear(&mut self) {
         self.records.clear();
         self.record_children.clear();
         self.variants.clear();
         self.layout_entries.clear();
         self.intrinsic_entries.clear();
-        self.sources.fill(SourceSlots::EMPTY);
+        let kept = self.compact_measures();
+        for slots in &mut self.sources {
+            let (measures, measure_count) = if kept {
+                (slots.measures, slots.measure_count)
+            } else {
+                (NONE, 0)
+            };
+            *slots = SourceSlots {
+                measures,
+                measure_count,
+                ..SourceSlots::EMPTY
+            };
+        }
         self.era = self.era.wrapping_add(1);
         self.baseline = None;
+    }
+
+    /// Copy every live answer into the spare pool, relink the lists there, and swap the pools. Returns false, with
+    /// every answer dropped (they are only a cache), when the spare pool cannot grow.
+    fn compact_measures(&mut self) -> bool {
+        self.spare_measures.clear();
+        let live: usize = self
+            .sources
+            .iter()
+            .map(|slots| slots.measure_count as usize)
+            .sum();
+        if self.spare_measures.try_reserve(live).is_err() {
+            self.measures.clear();
+            return false;
+        }
+        for slots in &mut self.sources {
+            let mut entry = slots.measures;
+            let mut previous = NONE;
+            while entry != NONE {
+                let copy = self.measures[entry as usize];
+                let index = self.spare_measures.len() as u32;
+                self.spare_measures
+                    .push(MeasureEntry { next: NONE, ..copy });
+                if previous == NONE {
+                    slots.measures = index;
+                } else {
+                    self.spare_measures[previous as usize].next = index;
+                }
+                previous = index;
+                entry = copy.next;
+            }
+        }
+        std::mem::swap(&mut self.measures, &mut self.spare_measures);
+        self.spare_measures.clear();
+        true
     }
 
     /// Changes whenever records are dropped: a record index means something only within one era.
@@ -286,6 +355,7 @@ impl Workspace {
                 || outgrown(self.variants.len(), baseline.variants)
                 || outgrown(self.layout_entries.len(), baseline.layout_entries)
                 || outgrown(self.intrinsic_entries.len(), baseline.intrinsic_entries)
+                || outgrown(self.measures.len(), baseline.measures)
             {
                 self.clear();
             }
@@ -320,6 +390,7 @@ impl Workspace {
             variants: self.variants.len(),
             layout_entries: self.layout_entries.len(),
             intrinsic_entries: self.intrinsic_entries.len(),
+            measures: self.measures.len(),
         };
         self.baseline = Some(baseline);
         // An era holds at most its threshold plus one more full layout.
@@ -335,6 +406,10 @@ impl Workspace {
         ensure(&mut self.variants, baseline.variants);
         ensure(&mut self.layout_entries, baseline.layout_entries);
         ensure(&mut self.intrinsic_entries, baseline.intrinsic_entries);
+        ensure(&mut self.measures, baseline.measures);
+        // The next era's compaction copies at most the pool it compacts.
+        let spare = self.measures.capacity();
+        let _ = self.spare_measures.try_reserve(spare);
     }
 }
 
@@ -748,8 +823,28 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
     }
 
+    /// Ask the measurer, or answer from the leaf's cache: a measurer is deterministic, so a request it answered for
+    /// this content is answered again without calling it (L5 calls it whenever its own caches miss). The list is
+    /// kept most recently used first, so the answers every layout asks for (max- and min-content) stay in it.
     fn measure(&mut self, node: u32, request: MeasureRequest) -> Result<Size, PassError> {
-        let id = NodeId(self.source_of(node));
+        let source = self.source_of(node);
+        let (modes, sizes) = measure_key(request);
+        let head = self.ws.sources[source as usize].measures;
+        let (mut previous, mut entry) = (NONE, head);
+        while entry != NONE {
+            let candidate = self.ws.measures[entry as usize];
+            if candidate.modes == modes && candidate.sizes == sizes {
+                if previous != NONE {
+                    self.ws.measures[previous as usize].next = candidate.next;
+                    self.ws.measures[entry as usize].next = head;
+                    self.ws.sources[source as usize].measures = entry;
+                }
+                return Ok(candidate.size);
+            }
+            previous = entry;
+            entry = candidate.next;
+        }
+        let id = NodeId(source);
         let size = match self.measurer.as_mut() {
             Some(measurer) => measurer.measure(id, request),
             None => return Err(self.fail(node, FlexError::MissingMeasurer)),
@@ -761,10 +856,39 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         {
             return Err(self.fail(node, FlexError::InvalidMeasurement(id)));
         }
-        Ok(Size {
+        let size = Size {
             width: constrain(size.width, request.width),
             height: constrain(size.height, request.height),
-        })
+        };
+        let slots = self.ws.sources[source as usize];
+        let mut count = slots.measure_count;
+        if count >= MEASURES_PER_LEAF {
+            // Drop the least recently used answer, the last one (it becomes garbage until the next era).
+            let mut entry = slots.measures;
+            for _ in 2..count {
+                entry = self.ws.measures[entry as usize].next;
+            }
+            self.ws.measures[entry as usize].next = NONE;
+            count -= 1;
+        }
+        let next = slots.measures;
+        let index = self.ws.measures.len();
+        if index >= NONE as usize {
+            return Err(allocation_failed());
+        }
+        push(
+            &mut self.ws.measures,
+            MeasureEntry {
+                modes,
+                sizes,
+                size,
+                next,
+            },
+        )?;
+        let slots = &mut self.ws.sources[source as usize];
+        slots.measures = index as u32;
+        slots.measure_count = count + 1;
+        Ok(size)
     }
 
     /// C# `Place`: a copy of the box at (x, y) with the used margins; relative insets shift it.
@@ -2246,6 +2370,21 @@ fn constrain(value: f64, axis: MeasureAxis) -> f64 {
         MeasureMode::AtMost => f64::min(value, axis.size),
         MeasureMode::Undefined | MeasureMode::MinContent => value,
     }
+}
+
+/// A measure request as cache-key bits: both mode tags in one byte, and both sizes (0 and -0 alike).
+fn measure_key(request: MeasureRequest) -> (u8, [u64; 2]) {
+    let tag = |mode: MeasureMode| match mode {
+        MeasureMode::Undefined => 0u8,
+        MeasureMode::Exactly => 1,
+        MeasureMode::AtMost => 2,
+        MeasureMode::MinContent => 3,
+    };
+    let bits = |size: f64| if size == 0.0 { 0 } else { size.to_bits() };
+    (
+        tag(request.width.mode) | (tag(request.height.mode) << 2),
+        [bits(request.width.size), bits(request.height.size)],
+    )
 }
 
 fn dimension(length: Length, reference: Option<f64>, extra: f64, style: &Style) -> Option<f64> {

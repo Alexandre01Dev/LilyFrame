@@ -77,12 +77,14 @@ public enum UiStyleFields : uint
     Inset = 1u << 26,
     /// <summary><see cref="UiStyle.Border"/>, all four edges.</summary>
     Border = 1u << 27,
+    /// <summary><see cref="UiStyle.ContentKind"/> and <see cref="UiStyle.Content"/> together.</summary>
+    Content = 1u << 28,
     /// <summary>Every field; required by inserts.</summary>
-    All = (1u << 28) - 1,
+    All = (1u << 29) - 1,
 }
 
 /// <summary>
-/// One mutation of a batch (<c>lf_ui_op</c>, 520 bytes, document ABI 2). Build values with the factory methods,
+/// One mutation of a batch (<c>lf_ui_op</c>, 536 bytes, document ABI 3). Build values with the factory methods,
 /// which zero every member the kind does not use; Rust validates every raw field and rejects anything malformed.
 /// Style values are validated against the batch's final tree.
 /// </summary>

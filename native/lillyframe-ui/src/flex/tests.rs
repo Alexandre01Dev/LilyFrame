@@ -1017,8 +1017,7 @@ fn column_stretches_width_before_measuring_auto_height() {
 
 /// A tree whose root is itself a measured leaf (`FlexTree::new` makes plain roots, so it is marked here).
 fn measured_root(style: Style, minimum: f64, maximum: f64) -> FlexLayout {
-    let mut tree = FlexTree::new(style);
-    tree.nodes[0].measured = true;
+    let tree = FlexTree::new_measured(style);
     let mut measurer = IntrinsicMeasurer::default();
     measurer.sizes.insert(NodeId::ROOT, (minimum, maximum));
     measurer.lay_out(&tree, Constraints::default())
@@ -1855,6 +1854,220 @@ fn a_warm_workspace_lays_out_without_allocating() {
     assert_eq!(
         allocated, 0,
         "steady-state layouts allocated {allocated} times"
+    );
+}
+
+/// A deterministic text-like measurer: each leaf has min- and max-content widths derived from its id and wraps
+/// into 20-point lines. It allocates nothing unless `seen` is on; then it counts the requests asked twice.
+#[derive(Default)]
+struct Text {
+    calls: usize,
+    seen: Option<Vec<(NodeId, MeasureRequest)>>,
+    repeats: usize,
+}
+
+impl ContentMeasurer for Text {
+    fn measure(&mut self, node: NodeId, request: MeasureRequest) -> Size {
+        self.calls += 1;
+        if let Some(seen) = self.seen.as_mut() {
+            if seen.contains(&(node, request)) {
+                self.repeats += 1;
+            } else {
+                seen.push((node, request));
+            }
+        }
+        let minimum = 20.0 + f64::from(node.0 % 5) * 10.0;
+        let maximum = 100.0 + f64::from(node.0 % 7) * 30.0;
+        let width = match request.width.mode {
+            MeasureMode::MinContent => minimum,
+            MeasureMode::Exactly => request.width.size,
+            MeasureMode::AtMost => f64::min(maximum, request.width.size),
+            MeasureMode::Undefined => maximum,
+        };
+        let lines = if width > 0.0 {
+            (maximum / width).ceil()
+        } else {
+            1.0
+        };
+        Size {
+            width,
+            height: lines * 20.0,
+        }
+    }
+}
+
+/// A wrapping row of panels, each a wrapping row of measured leaves and a fixed box.
+fn text_tree(root_width: f64) -> FlexTree {
+    let mut tree = FlexTree::new(Style {
+        width: p(root_width),
+        wrap: FlexWrap::Wrap,
+        ..Style::default()
+    });
+    for _ in 0..3 {
+        let panel = tree
+            .add(
+                NodeId::ROOT,
+                Style {
+                    wrap: FlexWrap::Wrap,
+                    column_gap: p(4.0),
+                    ..Style::default()
+                },
+            )
+            .unwrap();
+        for _ in 0..6 {
+            tree.add_measured(panel, Style::default()).unwrap();
+        }
+        tree.add(panel, container(30.0, 10.0)).unwrap();
+    }
+    tree
+}
+
+#[test]
+fn a_workspace_asks_the_measurer_each_request_once_even_across_eras() {
+    let mut tree = text_tree(300.0);
+    let parents = tree.parents();
+    let mut workspace = pass::Workspace::default();
+    let mut text = Text {
+        seen: Some(Vec::new()),
+        ..Text::default()
+    };
+    let fresh = |tree: &FlexTree| {
+        layout_bits(
+            &compute_layout(tree, Constraints::default(), Some(&mut Text::default())).unwrap(),
+        )
+    };
+    let first = compute_layout_in(
+        &mut workspace,
+        &tree,
+        Constraints::default(),
+        Some(&mut text),
+    )
+    .unwrap();
+    assert_eq!(layout_bits(&first), fresh(&tree));
+    let asked = text.calls;
+    assert!(asked > 0);
+    assert_eq!(text.repeats, 0, "one layout asks each request once");
+
+    // The root is laid out again, so every panel and leaf is asked for its contributions: all from the cache.
+    invalidate_ancestry(&mut workspace, &parents, 0);
+    let again = compute_layout_in(
+        &mut workspace,
+        &tree,
+        Constraints::default(),
+        Some(&mut text),
+    )
+    .unwrap();
+    assert_eq!(layout_bits(&again), fresh(&tree));
+    assert_eq!(text.calls, asked, "no request is asked twice");
+
+    // A new era lays out everything again, still without asking anything already answered.
+    workspace.clear();
+    let after_era = compute_layout_in(
+        &mut workspace,
+        &tree,
+        Constraints::default(),
+        Some(&mut text),
+    )
+    .unwrap();
+    assert_eq!(layout_bits(&after_era), fresh(&tree));
+    assert_eq!(text.calls, asked, "answers outlive eras");
+
+    // A changed leaf forgets its answers and is asked again; its siblings are asked only what is new to them
+    // (the padding moves them to other lines, with other constraints).
+    let leaf = NodeId(2);
+    assert!(tree.nodes[2].measured);
+    tree.set_style(
+        leaf,
+        Style {
+            padding: EdgeLengths::all(p(3.0)),
+            ..Style::default()
+        },
+    )
+    .unwrap();
+    invalidate_ancestry(&mut workspace, &parents, leaf.0);
+    if let Some(seen) = text.seen.as_mut() {
+        seen.retain(|&(node, _)| node != leaf);
+    }
+    let before = text.calls;
+    let changed = compute_layout_in(
+        &mut workspace,
+        &tree,
+        Constraints::default(),
+        Some(&mut text),
+    )
+    .unwrap();
+    assert_eq!(layout_bits(&changed), fresh(&tree));
+    assert!(text.calls > before);
+    assert_eq!(
+        text.repeats, 0,
+        "no unchanged leaf is asked a request it answered"
+    );
+
+    // New constraints are new requests; the results stay those of a fresh layout.
+    tree.set_style(
+        NodeId::ROOT,
+        Style {
+            width: p(170.0),
+            wrap: FlexWrap::Wrap,
+            ..Style::default()
+        },
+    )
+    .unwrap();
+    invalidate_ancestry(&mut workspace, &parents, 0);
+    let narrower = compute_layout_in(
+        &mut workspace,
+        &tree,
+        Constraints::default(),
+        Some(&mut text),
+    )
+    .unwrap();
+    assert_eq!(layout_bits(&narrower), fresh(&tree));
+    assert_eq!(text.repeats, 0);
+}
+
+#[test]
+fn a_warm_workspace_with_measured_leaves_lays_out_without_allocating() {
+    let mut tree = text_tree(300.0);
+    let parents = tree.parents();
+    let mut workspace = pass::Workspace::default();
+    let mut text = Text::default();
+    let widths = [300.0, 220.0, 260.0];
+    let run = |tree: &mut FlexTree, workspace: &mut pass::Workspace, text: &mut Text| {
+        for width in widths {
+            let root = Style {
+                width: p(width),
+                wrap: FlexWrap::Wrap,
+                ..Style::default()
+            };
+            tree.set_style(NodeId::ROOT, root).unwrap();
+            invalidate_ancestry(workspace, &parents, 0);
+            workspace
+                .layout(tree, 0, Constraints::default(), Some(text))
+                .unwrap();
+        }
+    };
+    // Warm up through several eras, so every pool and every leaf's answers reached their working size.
+    for _ in 0..200 {
+        run(&mut tree, &mut workspace, &mut text);
+    }
+    let first_era = workspace.era();
+    let calls = text.calls;
+    let before = crate::test_alloc::allocations();
+    for _ in 0..200 {
+        run(&mut tree, &mut workspace, &mut text);
+    }
+    let allocated = crate::test_alloc::allocations() - before;
+    assert_eq!(
+        allocated, 0,
+        "steady-state layouts allocated {allocated} times"
+    );
+    assert_eq!(
+        text.calls, calls,
+        "every request was answered from the cache"
+    );
+    assert!(
+        workspace.era() > first_era,
+        "eras ended during the measured run"
     );
 }
 

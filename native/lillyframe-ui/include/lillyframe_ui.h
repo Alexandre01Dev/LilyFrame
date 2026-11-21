@@ -109,7 +109,8 @@ void lf_ui_context_destroy(lf_ui_context *context);
  *
  * One call applies one whole batch of mutations and writes everything a renderer needs into
  * caller-owned, reusable buffers: the identifiers of inserted nodes and a stream of display-list
- * edits. Native retains no caller pointer and never calls back. A document is not thread-safe:
+ * edits. Native retains no caller pointer, and calls back only into the measure callback passed to
+ * lf_ui_document_apply, during that call (see lf_ui_measure_fn). A document is not thread-safe:
  * callers MUST serialize every call and destroy on one document; independent documents may run
  * concurrently. Destroy each document exactly once, before unloading the module.
  *
@@ -117,11 +118,15 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * the library's flex engine, a port of LillyFrame.Layout (CSS Flexbox, block stacking without
  * margin collapse, relative and absolute positioning), with the same results. The root is laid out
  * with an indefinite available size (an auto root fits its content); boxes are absolute scene
- * coordinates. Children may overflow their parent. Document ABI 1 (fixed boxes) is refused.
+ * coordinates. Children may overflow their parent.
+ * Document ABI 3: a node can be a measured leaf (text, an image) whose content box the host sizes
+ * through a measure callback, as LillyFrame.Layout's IContentMeasurer: lf_ui_style gains its
+ * content kind and key (16 bytes), so lf_ui_op is 536 bytes. Document ABIs 1 (fixed boxes) and 2
+ * (flexbox without measured leaves) are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 2u
+#define LF_UI_DOCUMENT_ABI_VERSION 3u
 #define LF_UI_MAX_OPERATIONS 10000u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
@@ -143,6 +148,11 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_CYCLE 23u                 /* moving a node below itself */
 #define LF_UI_GENERATION_EXHAUSTED 24u
 #define LF_UI_DOCUMENT_POISONED 25u     /* an earlier PANIC; only destroy remains valid */
+/* 26..28 are the pointer statuses below. */
+#define LF_UI_MEASUREMENT_FAILED 29u    /* a measured leaf had to be laid out and no callback was given,
+                                           or the callback did not answer every request; error_node */
+#define LF_UI_INVALID_MEASUREMENT 30u   /* the callback answered a non-finite or negative size; error_node */
+#define LF_UI_REENTRANT_CALL 31u        /* a call on this document from inside its own measure callback */
 
 #define LF_UI_OP_INSERT 1u
 #define LF_UI_OP_PATCH 2u
@@ -182,7 +192,8 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_FIELD_MARGIN (1u << 25)
 #define LF_UI_FIELD_INSET (1u << 26)
 #define LF_UI_FIELD_BORDER (1u << 27)
-#define LF_UI_FIELD_ALL ((1u << 28) - 1u)
+#define LF_UI_FIELD_CONTENT (1u << 28)      /* content_kind and content together */
+#define LF_UI_FIELD_ALL ((1u << 29) - 1u)
 
 /* Style tags, numbered as LillyFrame.Layout declares its enumerations. Any other value is
  * LF_UI_MALFORMED_OPERATION. */
@@ -227,6 +238,12 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_LENGTH_AUTO 0u
 #define LF_UI_LENGTH_POINTS 1u
 #define LF_UI_LENGTH_PERCENT 2u         /* 0..100, of the containing block (margins and padding: its width) */
+#define LF_UI_CONTENT_NONE 0u           /* laid out by its style */
+#define LF_UI_CONTENT_MEASURED 1u       /* a leaf the measure callback sizes; content is the host's key */
+#define LF_UI_MEASURE_UNDEFINED 0u      /* max-content */
+#define LF_UI_MEASURE_EXACTLY 1u        /* exactly size */
+#define LF_UI_MEASURE_AT_MOST 2u        /* at most size */
+#define LF_UI_MEASURE_MIN_CONTENT 3u    /* the smallest unbreakable contribution */
 
 #define LF_UI_SCENE_INSERT 1u
 #define LF_UI_SCENE_REMOVE 2u
@@ -281,7 +298,10 @@ typedef struct lf_ui_edges {
  * Validity, checked on the final tree of the batch as L5 checks it (LF_UI_INVALID_NODE otherwise):
  * every double is finite; grow, shrink, border, padding, gaps and every size are nonnegative
  * (margins and insets may be negative); aspect_ratio is 0 (none) or positive; align_items is not
- * AUTO.
+ * AUTO; a MEASURED node has no children (L5: a measured node must be a leaf).
+ * Content: NONE (content 0) or MEASURED with any 64-bit key naming the content for the host. The
+ * document keeps the callback's answers for a leaf until its style or key changes: give changed
+ * content a new key (a revision counter in some bits, for example).
  */
 typedef struct lf_ui_style {
     uint32_t display;           /* offset 0: LF_UI_DISPLAY_* */
@@ -312,7 +332,10 @@ typedef struct lf_ui_style {
     lf_ui_edge_lengths margin;  /* offset 280 */
     lf_ui_edge_lengths inset;   /* offset 344 */
     lf_ui_edges border;         /* offset 408 */
-} lf_ui_style;                  /* size 440 */
+    uint32_t content_kind;      /* offset 440: LF_UI_CONTENT_* */
+    uint32_t content_reserved;  /* offset 444: zero, whatever the mask */
+    uint64_t content;           /* offset 448: the host's key for a MEASURED leaf; zero for NONE */
+} lf_ui_style;                  /* size 456 */
 
 /*
  * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).
@@ -331,7 +354,41 @@ typedef struct lf_ui_op {
     lf_ui_node_ref parent;  /* offset 32 */
     lf_ui_node_ref before;  /* offset 56 */
     lf_ui_style style;      /* offset 80 */
-} lf_ui_op;                 /* size 520 */
+} lf_ui_op;                 /* size 536 */
+
+/* One axis of a measure request: LF_UI_MEASURE_*; size is set for EXACTLY and AT_MOST, else 0. */
+typedef struct lf_ui_measure_axis {
+    uint32_t mode;          /* offset 0: LF_UI_MEASURE_* */
+    uint32_t reserved;      /* offset 4: zero */
+    double size;            /* offset 8: the content-box size (padding and border excluded) */
+} lf_ui_measure_axis;       /* size 16 */
+
+/* What the document asks of its host: the content box of a measured leaf, for one constraint. */
+typedef struct lf_ui_measure_request {
+    lf_ui_node_id node;     /* offset 0: the measured leaf */
+    uint64_t content;       /* offset 16: its content key */
+    lf_ui_measure_axis width;  /* offset 24 */
+    lf_ui_measure_axis height; /* offset 40 */
+} lf_ui_measure_request;    /* size 56 */
+
+typedef struct lf_ui_size {
+    double width;           /* offset 0 */
+    double height;          /* offset 8 */
+} lf_ui_size;               /* size 16 */
+
+/*
+ * The host's measurer, passed to lf_ui_document_apply with an opaque context. Called only during
+ * that call, synchronously on the calling thread, zero or more times, each time for the requests
+ * the document has not answered before for that content (answers are kept). It writes `count`
+ * content-box sizes (finite, nonnegative; EXACTLY and AT_MOST are enforced by the document, as L5
+ * does) and returns how many it wrote: anything but `count` is LF_UI_MEASUREMENT_FAILED. The
+ * pointers are valid for the call only. It must be deterministic for a content key, return
+ * normally (no longjmp or unwinding across it), and not call this document: every such call
+ * returns LF_UI_REENTRANT_CALL with an empty result (destroy is ignored). count is 1 today; the
+ * array form lets a later version batch independent requests without changing this signature.
+ */
+typedef uint32_t (*lf_ui_measure_fn)(void *context, const lf_ui_measure_request *requests,
+                                     uint32_t count, lf_ui_size *sizes);
 
 /*
  * One display-list edit. Replaying a batch's commands in order onto the previous painter-ordered
@@ -404,7 +461,11 @@ uint32_t lf_ui_document_create(uint32_t abi_version, uint32_t reserve, lf_ui_doc
  * dereferencing; these checks cannot prove a pointer valid.
  * out_result is written for every status except INVALID_ARGUMENT, which writes nothing. Status
  * precedence: INVALID_ARGUMENT, DOCUMENT_POISONED, INVALID_COUNT, MALFORMED_OPERATION,
- * STALE_REVISION, operation errors (in order), final validation errors, BUFFER_TOO_SMALL.
+ * STALE_REVISION, operation errors (in order), final validation errors (MEASUREMENT_FAILED and
+ * INVALID_MEASUREMENT among them, found while laying out), BUFFER_TOO_SMALL.
+ * measure (NULL when the batch needs no measurement) and measure_context: see lf_ui_measure_fn.
+ * A batch that has to lay out a measured leaf without an answer it can reuse calls measure;
+ * without one it fails with MEASUREMENT_FAILED. A call from inside measure returns REENTRANT_CALL.
  * BUFFER_TOO_SMALL reports both required capacities; retrying the same batch with them succeeds.
  * PANIC poisons the document (committed state is kept but every later call but destroy fails).
  */
@@ -412,6 +473,7 @@ uint32_t lf_ui_document_apply(lf_ui_document *document, uint64_t expected_revisi
                               const lf_ui_op *operations, uint32_t operation_count,
                               lf_ui_node_id *inserted, uint32_t inserted_capacity,
                               lf_ui_scene_command *commands, uint32_t command_capacity,
+                              lf_ui_measure_fn measure, void *measure_context,
                               lf_ui_batch_result *out_result);
 
 /* Copies the committed painter-ordered scene (for a first frame or a resynchronization). Writes

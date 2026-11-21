@@ -160,7 +160,100 @@ foreach ((int panels, int leaves) in new[] { (1, 98), (10, 99), (99, 99) })
             string.Create(invariant, $"last batch placed {placed}, commands {emitted}"));
     }
 }
+
+// Measured leaves (document ABI 3): column pages of wrapping rows of paragraphs, sized by a managed measurer through
+// the callback. Answers are kept per leaf, so a resize already seen asks nothing; a changed text is measured again.
+Console.WriteLine("Text kernels: host calls = measurer calls per call (a pair counts as one call).");
+foreach ((int panels, int paragraphs) in new[] { (1, 98), (10, 99), (99, 99) })
+{
+    using RustUiDocument document = new(library, 10_000);
+    UiNodeId[] ids = new UiNodeId[10_000];
+    UiSceneCommand[] commands = new UiSceneCommand[20_000];
+    KeyedText measurer = new();
+    List<UiOperation> build =
+    [
+        UiOperation.Insert(UiNodeRef.None, Initial with { Width = UiLength.Points(800), Direction = UiFlexDirection.Column }),
+    ];
+    for (int panel = 0; panel < panels; panel++)
+    {
+        int panelOperation = build.Count;
+        build.Add(UiOperation.Insert(UiNodeRef.Inserted(0), Initial with
+        {
+            Wrap = UiFlexWrap.Wrap,
+            ColumnGap = UiLength.Points(6),
+        }));
+        for (int paragraph = 0; paragraph < paragraphs; paragraph++)
+        {
+            build.Add(UiOperation.Insert(UiNodeRef.Inserted(panelOperation), Initial with
+            {
+                Grow = 1,
+                ContentKind = UiContentKind.Measured,
+                Content = Text(20 + (paragraph % 40), 60 + (paragraph * 37 % 400)),
+            }));
+        }
+    }
+    Check(document.Apply(0, build.ToArray(), ids, commands, measurer, out UiBatchResult result), "text build");
+    ulong revision = result.DocumentRevision;
+    int nodes = build.Count;
+    Console.WriteLine($"-- text: {nodes} nodes ({panels} wrapping row(s) of {paragraphs} paragraphs in a column)");
+    UiNodeId firstPanel = ids[1];
+    UiNodeId paragraph0 = ids[2];
+    UiOperation[] narrow = [Patch(firstPanel, UiStyleFields.Width, Initial with { Width = UiLength.Points(700) })];
+    UiOperation[] wide = [Patch(firstPanel, UiStyleFields.Width, Initial with { Width = UiLength.Points(800) })];
+    UiOperation[] textA = [Patch(paragraph0, UiStyleFields.Content,
+        Initial with { ContentKind = UiContentKind.Measured, Content = Text(25, 300) })];
+    UiOperation[] textB = [Patch(paragraph0, UiStyleFields.Content,
+        Initial with { ContentKind = UiContentKind.Measured, Content = Text(25, 340) })];
+    UiOperation[] recolorA = [Patch(paragraph0, UiStyleFields.Rgba, Initial with { Rgba = 1 })];
+    UiOperation[] recolorB = [Patch(paragraph0, UiStyleFields.Rgba, Initial with { Rgba = 2 })];
+    TextKernel("13 recolor a paragraph (pair)", () => Pair(recolorA, recolorB));
+    TextKernel("14 resize the first row + back (pair; answers kept)", () => Pair(narrow, wide));
+    TextKernel("15 change a paragraph's text + back (pair; measured again)", () => Pair(textA, textB));
+    continue;
+
+    int Pair(UiOperation[] first, UiOperation[] second)
+    {
+        Check(document.Apply(revision, first, ids, commands, measurer, out result), "text apply");
+        Check(document.Apply(result.DocumentRevision, second, ids, commands, measurer, out result), "text apply");
+        revision = result.DocumentRevision;
+        return (int)result.CommandCount;
+    }
+
+    void TextKernel(string name, Func<int> call)
+    {
+        for (int i = 0; i < WARMUP; i++)
+        {
+            call();
+        }
+        double[] samples = new double[rounds];
+        long bytes = 0;
+        int hostCalls = measurer.Calls;
+        for (int sample = 0; sample < rounds; sample++)
+        {
+            long allocated = GC.GetAllocatedBytesForCurrentThread();
+            long start = Stopwatch.GetTimestamp();
+            for (int i = 0; i < calls; i++)
+            {
+                call();
+            }
+            long elapsed = Stopwatch.GetTimestamp() - start;
+            bytes += GC.GetAllocatedBytesForCurrentThread() - allocated;
+            samples[sample] = elapsed * 1_000_000.0 / Stopwatch.Frequency / calls;
+        }
+        double perCall = (double)(measurer.Calls - hostCalls) / ((long)rounds * calls);
+        Array.Sort(samples);
+        double median = (samples[(samples.Length - 1) / 2] + samples[samples.Length / 2]) / 2;
+        CultureInfo invariant = CultureInfo.InvariantCulture;
+        Console.WriteLine(string.Create(invariant, $"{name}: median {median:F3} us; ") +
+            string.Create(invariant, $"range {samples[0]:F3}-{samples[^1]:F3} us; ") +
+            string.Create(invariant, $"managed bytes/call {(double)bytes / ((long)rounds * calls):F1}; ") +
+            string.Create(invariant, $"host calls/call {perCall:F2}; last batch placed {result.PlacedCount}"));
+    }
+}
 return 0;
+
+// A text's key: min-content width in the high 32 bits, max-content width in the low 32.
+static ulong Text(int minimum, int maximum) => ((ulong)minimum << 32) | (uint)maximum;
 
 static void Check(UiDocumentStatus status, string what)
 {
@@ -204,4 +297,25 @@ static UiOperation[] Tree(int panels, int leaves)
         }
     }
     return [.. operations];
+}
+
+/// <summary>A pure, allocation-free text measurer over keys from <c>Text</c>: 20-point lines, greedy width.</summary>
+sealed class KeyedText : IUiMeasurer
+{
+    public int Calls { get; private set; }
+
+    public UiSize Measure(in UiMeasureRequest request)
+    {
+        Calls++;
+        double minimum = request.Content >> 32;
+        double maximum = request.Content & 0xffff_ffff;
+        double width = request.Width.Mode switch
+        {
+            UiMeasureMode.MinContent => minimum,
+            UiMeasureMode.Exactly => request.Width.Size,
+            UiMeasureMode.AtMost => Math.Min(maximum, request.Width.Size),
+            _ => maximum,
+        };
+        return new UiSize(width, width > 0 ? Math.Ceiling(maximum / width) * 20 : 20);
+    }
 }

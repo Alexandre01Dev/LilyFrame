@@ -53,20 +53,70 @@ impl NodeId {
     }
 }
 
-/// A node's style: its flexbox layout style, and its color.
+/// A node's style: its flexbox layout style, its color, and whether the host measures its content.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Style {
     pub layout: flex::Style,
     /// Packed RGBA, carried to the display list; it never affects layout.
     pub rgba: u32,
+    /// `Some(key)` for a measured leaf (text, an image): its content box is sized by the [`Measurer`] the batch is
+    /// applied with, and `key` names that content for the host. The document keeps the measurer's answers until
+    /// the node's style or key changes, so a host gives content a new key whenever it changes.
+    pub content: Option<u64>,
 }
 
 impl Style {
     fn canonicalized(self) -> Self {
         Self {
             layout: self.layout.canonical(),
-            rgba: self.rgba,
+            ..self
         }
+    }
+}
+
+/// Sizes a measured leaf's content box: L5's `IContentMeasurer`, told which node and which content it measures.
+/// It must be deterministic for a content key, since the document reuses its answers.
+pub trait Measurer {
+    /// The size of `content` for `request`, or `None` when the host cannot answer: the batch then fails with
+    /// [`RetainedError::MeasurementFailed`] and commits nothing. A non-finite or negative size is
+    /// [`RetainedError::InvalidMeasurement`].
+    fn measure(
+        &mut self,
+        node: NodeId,
+        content: u64,
+        request: flex::MeasureRequest,
+    ) -> Option<flex::Size>;
+}
+
+/// The pass's view of the batch's [`Measurer`]: slots become identities and content keys, and a missing
+/// answer becomes a non-finite size (which stops the pass) with `failed` set, so it is reported as the host's.
+struct Measuring<'a> {
+    slots: &'a [Slot],
+    epoch: u64,
+    host: &'a mut dyn Measurer,
+    failed: bool,
+}
+
+impl flex::ContentMeasurer for Measuring<'_> {
+    fn measure(&mut self, node: flex::NodeId, request: flex::MeasureRequest) -> flex::Size {
+        let slot = &self.slots[node.0 as usize];
+        let id = NodeId {
+            epoch: self.epoch,
+            slot: node.0,
+            generation: slot.generation,
+        };
+        let content = slot
+            .node
+            .as_ref()
+            .and_then(|node| node.style.content)
+            .unwrap_or(0);
+        self.host.measure(id, content, request).unwrap_or_else(|| {
+            self.failed = true;
+            flex::Size {
+                width: f64::NAN,
+                height: f64::NAN,
+            }
+        })
     }
 }
 
@@ -100,8 +150,10 @@ pub mod fields {
     pub const MARGIN: u32 = 1 << 25;
     pub const INSET: u32 = 1 << 26;
     pub const BORDER: u32 = 1 << 27;
+    /// Whether the node is a measured leaf, and its content key.
+    pub const CONTENT: u32 = 1 << 28;
     /// Every field.
-    pub const ALL: u32 = (1 << 28) - 1;
+    pub const ALL: u32 = (1 << 29) - 1;
 }
 
 /// A field-wise patch: the fields named by `fields` are taken from `style`, the others are left
@@ -200,6 +252,9 @@ impl StylePatch {
         if has(fields::RGBA) {
             style.rgba = self.style.rgba;
         }
+        if has(fields::CONTENT) {
+            style.content = self.style.content;
+        }
         *style = style.canonicalized();
     }
 }
@@ -240,7 +295,10 @@ pub enum Mutation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetainedError {
     AllocationFailed,
-    StaleRevision { expected: u64, actual: u64 },
+    StaleRevision {
+        expected: u64,
+        actual: u64,
+    },
     RevisionExhausted,
     DocumentEpochExhausted,
     InvalidOperationCount,
@@ -258,6 +316,12 @@ pub enum RetainedError {
     InvalidTree,
     InvalidStyle,
     GeometryLimit,
+    /// A measured leaf had to be laid out and the batch was applied without a measurer.
+    MissingMeasurer,
+    /// The measurer did not answer (`None`).
+    MeasurementFailed,
+    /// The measurer answered a non-finite or negative size.
+    InvalidMeasurement,
 }
 
 /// IDs returned by `Insert`, in insert-operation order. `None` means the inserted node was
@@ -507,8 +571,11 @@ impl LayoutSource for StagedTree<'_> {
             .and_then(|node| node.next_sibling)
     }
 
-    fn is_measured(&self, _: u32) -> bool {
-        false
+    fn is_measured(&self, node: u32) -> bool {
+        self.slots[node as usize]
+            .node
+            .as_ref()
+            .is_some_and(|node| node.style.content.is_some())
     }
 }
 
@@ -584,6 +651,10 @@ pub struct UiDocument {
     /// Check every commit and rollback against a full traversal and the stateless layout oracle.
     #[cfg(test)]
     pub(crate) verify_commits: bool,
+    /// The verifier's measurer for measured leaves: a pure function of the content key, as the
+    /// test's own measurer must be.
+    #[cfg(test)]
+    pub(crate) verify_measurer: Option<fn(u64, flex::MeasureRequest) -> flex::Size>,
 }
 
 impl UiDocument {
@@ -633,6 +704,8 @@ impl UiDocument {
             placed_log: Vec::new(),
             #[cfg(test)]
             verify_commits: true,
+            #[cfg(test)]
+            verify_measurer: None,
         })
     }
 
@@ -696,11 +769,23 @@ impl UiDocument {
         }
     }
 
-    /// Apply one ordered transaction against an expected base revision.
+    /// Apply one ordered transaction against an expected base revision, with no measurer: a batch
+    /// that has to lay out a measured leaf fails with [`RetainedError::MissingMeasurer`].
     pub fn apply_batch(
         &mut self,
         expected_revision: u64,
         operations: &[Mutation],
+    ) -> Result<BatchResult, RetainedError> {
+        self.apply_batch_with(expected_revision, operations, None)
+    }
+
+    /// [`Self::apply_batch`] with the measurer that sizes measured leaves. It is called during the
+    /// call only, for requests the document has not answered before for that content.
+    pub fn apply_batch_with(
+        &mut self,
+        expected_revision: u64,
+        operations: &[Mutation],
+        measurer: Option<&mut dyn Measurer>,
     ) -> Result<BatchResult, RetainedError> {
         // The result vector is the only allocation of this convenience API; reserve it before any
         // state changes so a failed reservation cannot follow a commit.
@@ -714,7 +799,7 @@ impl UiDocument {
                 .try_reserve_exact(insert_count)
                 .map_err(|_| RetainedError::AllocationFailed)?;
         }
-        self.stage_batch(expected_revision, operations)
+        self.stage_batch(expected_revision, operations, measurer)
             .map_err(|failure| failure.error)?;
         let summary = self.commit_staged();
         inserted_ids.extend_from_slice(&self.inserted);
@@ -747,6 +832,7 @@ impl UiDocument {
         &mut self,
         expected_revision: u64,
         operations: &[Mutation],
+        measurer: Option<&mut dyn Measurer>,
     ) -> Result<Staged, Failure> {
         self.discard_staged();
         if expected_revision != self.document_revision {
@@ -770,14 +856,18 @@ impl UiDocument {
                 commands: 0,
             });
         }
-        let result = self.stage_operations(operations);
+        let result = self.stage_operations(operations, measurer);
         if result.is_err() {
             self.discard_staged();
         }
         result
     }
 
-    fn stage_operations(&mut self, operations: &[Mutation]) -> Result<Staged, Failure> {
+    fn stage_operations(
+        &mut self,
+        operations: &[Mutation],
+        measurer: Option<&mut dyn Measurer>,
+    ) -> Result<Staged, Failure> {
         let insert_count = operations
             .iter()
             .filter(|operation| matches!(operation, Mutation::Insert { .. }))
@@ -820,7 +910,7 @@ impl UiDocument {
                 .checked_add(1)
                 .ok_or(Failure::of(RetainedError::RevisionExhausted))?;
             if self.layout_needed {
-                self.layout_staged()?;
+                self.layout_staged(measurer)?;
             }
             let updates = self.emit_updates()?;
             scene_changed = structure_changed || updates;
@@ -918,8 +1008,9 @@ impl UiDocument {
                 fields.apply(&mut style);
                 if !same_style(&node.style, &style) {
                     self.node_mut(slot)?.style = style;
-                    // A color is not layout: only a layout style change invalidates anything.
-                    if node.style.layout != style.layout {
+                    // A color is not layout: only a layout style or content change invalidates anything
+                    // (a new content key also forgets the measurer's answers for the old one).
+                    if node.style.layout != style.layout || node.style.content != style.content {
                         self.invalidate_ancestry(slot)?;
                     }
                 }
@@ -1042,7 +1133,9 @@ impl UiDocument {
                 continue;
             };
             validate_tree_links(&self.staged_slots, root, slot, node).map_err(Failure::of)?;
-            if !flex::valid_style(&node.style.layout) {
+            // L5: a measured node must be a leaf. Adding a child touches the parent, so this sees it.
+            let measured_parent = node.style.content.is_some() && node.first_child.is_some();
+            if measured_parent || !flex::valid_style(&node.style.layout) {
                 return Err(Failure {
                     error: RetainedError::InvalidStyle,
                     operation: None,
@@ -1076,7 +1169,7 @@ impl UiDocument {
 
     /// Lay out the staged tree, reusing every cached result the batch did not invalidate, then
     /// place the result. `placed` counts the nodes whose layout the pass computed.
-    fn layout_staged(&mut self) -> Result<(), Failure> {
+    fn layout_staged(&mut self, measurer: Option<&mut dyn Measurer>) -> Result<(), Failure> {
         #[cfg(test)]
         {
             self.layout_invocations = self.layout_invocations.saturating_add(1);
@@ -1087,12 +1180,24 @@ impl UiDocument {
         let tree = StagedTree {
             slots: &self.staged_slots,
         };
-        let record = match self
-            .engine
-            .layout(&tree, root, Constraints::default(), None)
-        {
+        let mut measuring = measurer.map(|host| Measuring {
+            slots: &self.staged_slots,
+            epoch: self.epoch,
+            host,
+            failed: false,
+        });
+        let outcome = self.engine.layout(
+            &tree,
+            root,
+            Constraints::default(),
+            measuring
+                .as_mut()
+                .map(|measuring| measuring as &mut dyn flex::ContentMeasurer),
+        );
+        let host_failed = measuring.is_some_and(|measuring| measuring.failed);
+        let record = match outcome {
             Ok(record) => record,
-            Err(failure) => return Err(self.pass_failure(failure)),
+            Err(failure) => return Err(self.pass_failure(failure, host_failed)),
         };
         self.placed = self.engine.computed().len();
         #[cfg(test)]
@@ -1103,12 +1208,15 @@ impl UiDocument {
         self.place_tree(root, record)
     }
 
-    fn pass_failure(&self, failure: PassError) -> Failure {
+    fn pass_failure(&self, failure: PassError, host_failed: bool) -> Failure {
         let error = match failure.error {
             FlexError::DepthLimit => RetainedError::DepthLimit,
             FlexError::AllocationFailed => RetainedError::AllocationFailed,
             FlexError::InvalidStyle(_) => RetainedError::InvalidStyle,
             FlexError::NotFinite | FlexError::NotConverged => RetainedError::GeometryLimit,
+            FlexError::MissingMeasurer => RetainedError::MissingMeasurer,
+            FlexError::InvalidMeasurement(_) if host_failed => RetainedError::MeasurementFailed,
+            FlexError::InvalidMeasurement(_) => RetainedError::InvalidMeasurement,
             _ => RetainedError::InvalidTree,
         };
         Failure {
@@ -1741,6 +1849,8 @@ impl UiDocument {
         let mut order = Vec::new();
         let mut tree_ids = vec![u32::MAX; self.slots.len()];
         let mut tree: Option<flex::FlexTree> = None;
+        // Content keys by stateless tree node (preorder, as the tree numbers its nodes).
+        let mut contents: Vec<Option<u64>> = Vec::new();
         let mut current = Some(root);
         while let Some(slot) = current {
             let node = self.slots[slot as usize]
@@ -1751,26 +1861,56 @@ impl UiDocument {
                 self.slots[parent as usize].node.unwrap().depth + 1
             });
             assert_eq!(node.depth, expected_depth);
+            let measured = node.style.content.is_some();
             let id = match (node.parent, tree.as_mut()) {
                 (None, None) => {
-                    tree = Some(flex::FlexTree::new(node.style.layout));
+                    tree = Some(if measured {
+                        flex::FlexTree::new_measured(node.style.layout)
+                    } else {
+                        flex::FlexTree::new(node.style.layout)
+                    });
                     flex::NodeId::ROOT
                 }
                 (Some(parent), Some(tree)) => {
-                    let parent = tree_ids[parent as usize];
-                    assert_ne!(parent, u32::MAX, "parent precedes child");
-                    tree.add(flex::NodeId(parent), node.style.layout).unwrap()
+                    let parent = flex::NodeId(tree_ids[parent as usize]);
+                    assert_ne!(parent.0, u32::MAX, "parent precedes child");
+                    if measured {
+                        tree.add_measured(parent, node.style.layout).unwrap()
+                    } else {
+                        tree.add(parent, node.style.layout).unwrap()
+                    }
                 }
                 _ => panic!("the root comes first and only once"),
             };
+            assert_eq!(id.0 as usize, contents.len());
+            contents.push(node.style.content);
             tree_ids[slot as usize] = id.0;
             order.push(slot);
             current = next_in_tree(&self.slots, root, slot).unwrap();
         }
         assert_eq!(order.len(), self.live_count);
         let tree = tree.unwrap();
-        let layout = flex::compute_layout(&tree, Constraints::default(), None)
-            .expect("the committed tree lays out");
+        struct Replay<'a> {
+            contents: &'a [Option<u64>],
+            measure: fn(u64, flex::MeasureRequest) -> flex::Size,
+        }
+        impl flex::ContentMeasurer for Replay<'_> {
+            fn measure(&mut self, node: flex::NodeId, request: flex::MeasureRequest) -> flex::Size {
+                (self.measure)(self.contents[node.0 as usize].unwrap(), request)
+            }
+        }
+        let mut replay = self.verify_measurer.map(|measure| Replay {
+            contents: &contents,
+            measure,
+        });
+        let layout = flex::compute_layout(
+            &tree,
+            Constraints::default(),
+            replay
+                .as_mut()
+                .map(|replay| replay as &mut dyn flex::ContentMeasurer),
+        )
+        .expect("the committed tree lays out (measured leaves need `verify_measurer`)");
         // Absolute boxes, bit for bit, and the subtree bounds the hit test relies on.
         let mut absolute = vec![Rect::EMPTY; self.slots.len()];
         for &slot in &order {
@@ -2073,6 +2213,8 @@ pub use pointer::{
     PointerEventKind, PointerFailure, PointerInput,
 };
 
+#[cfg(test)]
+mod measured_tests;
 #[cfg(test)]
 pub(crate) mod test_styles;
 #[cfg(test)]

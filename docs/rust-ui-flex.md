@@ -68,6 +68,10 @@ allocates per call. Everything it creates lives in a `flex::pass::Workspace` the
   its items' children again), and L5's base-size variants. A node's result depends only on its subtree and its
   constraints, so a caller that changes a node invalidates it and its ancestors (`Workspace::invalidate`) and every
   other result stays valid;
+- the measurer's answers, per measured leaf, keyed by the request (both modes and sizes as bits), most recently used
+  first and eight at most: a measurer is deterministic, so a request it answered is answered again without calling it
+  (L5 calls its measurer whenever its own caches miss, which gives the same sizes). Invalidating a leaf forgets them;
+  an era does not (it copies the live ones into a spare pool), so laying everything out again asks the host nothing;
 - records are freed by era: when a pool outgrows three times what the full layout that opened the era used (plus 1,024
   entries), the workspace is cleared and the next layout computes everything, then reserves the whole era's growth.
 
@@ -91,8 +95,10 @@ out without allocating (counting allocator). The measured costs are in the docum
 
 1. Done: the retained document and the C ABI on this engine (document ABI 2), with the C# binding and oracle tests
    against L5.
-2. Text: measurement across the ABI (the document has no measured nodes yet), backed by the FrogEngine font metrics,
-   with the same shaping on every host.
+2. Text: done across the ABI (document ABI 3: measured leaves sized by a host callback, see
+   [rust-ui-retained-abi.md](rust-ui-retained-abi.md#document-abi-3-measured-leaves-and-the-measure-callback-n1)).
+   Next: a measurer backed by the FrogEngine font metrics, with the same shaping on every host, and text runs inside a
+   leaf (inline layout), which L5 does not have either.
 3. Resolved styles and the CSS subset (see `lilly/ui-rust-css`, not merged), then focus, keyboard, click synthesis and
    pointer capture, then the accessibility tree.
 4. The FrogEngine renderer: the display list submitted through the existing batching (L6), first from the C# host

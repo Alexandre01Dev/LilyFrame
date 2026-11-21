@@ -5,8 +5,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::slice;
 
 use super::{
-    BUFFER_TOO_SMALL, DOCUMENT_POISONED, INVALID_ARGUMENT, INVALID_COUNT, NO_OPERATION, OK, PANIC,
-    RawNodeId, UiDocumentHandle, checked_range, disjoint, optional_range, overlaps, raw_id,
+    BUFFER_TOO_SMALL, DOCUMENT_POISONED, DocumentState, INVALID_ARGUMENT, INVALID_COUNT,
+    NO_OPERATION, OK, PANIC, REENTRANT_CALL, RawNodeId, UiDocumentHandle, checked_range, disjoint,
+    enter, optional_range, overlaps, raw_id,
 };
 use crate::retained::{
     MAX_POINTER_INPUTS, PointerAction, PointerError, PointerEvent, PointerEventKind, PointerInput,
@@ -103,15 +104,16 @@ pub unsafe extern "C" fn lf_ui_document_pointer_events(
         0
     };
     // SAFETY: forwarded caller contract; ranges are checked before use.
-    let Some(handle) = (unsafe {
+    let handle = match unsafe {
         checked_call(
             document,
             out_result,
             optional_range(inputs, used_input),
             optional_range(events.cast_const(), event_capacity as usize),
         )
-    }) else {
-        return INVALID_ARGUMENT;
+    } {
+        Ok(handle) => handle,
+        Err(status) => return status,
     };
     let mut report = RawPointerResult {
         scene_revision: handle.document.scene_revision(),
@@ -169,15 +171,16 @@ pub unsafe extern "C" fn lf_ui_document_hit_test(
         0
     };
     // SAFETY: forwarded caller contract; ranges are checked before use.
-    let Some(handle) = (unsafe {
+    let handle = match unsafe {
         checked_call(
             document,
             out_result,
             optional_range(points, used_input),
             optional_range(hits.cast_const(), hit_capacity as usize),
         )
-    }) else {
-        return INVALID_ARGUMENT;
+    } {
+        Ok(handle) => handle,
+        Err(status) => return status,
     };
     let mut report = RawPointerResult {
         scene_revision: handle.document.scene_revision(),
@@ -230,22 +233,39 @@ unsafe fn checked_call<'a>(
     out_result: *mut RawPointerResult,
     input: Option<Option<std::ops::Range<usize>>>,
     output: Option<Option<std::ops::Range<usize>>>,
-) -> Option<&'a mut UiDocumentHandle> {
-    let document_range = checked_range(document, 1)?;
-    let result_range = checked_range(out_result, 1)?;
+) -> Result<&'a mut DocumentState, u32> {
+    let (Some(document_range), Some(result_range)) =
+        (checked_range(document, 1), checked_range(out_result, 1))
+    else {
+        return Err(INVALID_ARGUMENT);
+    };
     if overlaps(&document_range, &result_range) {
-        return None;
+        return Err(INVALID_ARGUMENT);
     }
-    let (input, output) = (input?, output?);
+    let (Some(input), Some(output)) = (input, output) else {
+        return Err(INVALID_ARGUMENT);
+    };
     if !disjoint(&[Some(document_range), Some(result_range), input, output]) {
-        return None;
+        return Err(INVALID_ARGUMENT);
     }
     // SAFETY: shape-checked and disjoint from all caller buffers; the caller guarantees the rest.
-    Some(unsafe { &mut *document })
+    match unsafe { enter(document) } {
+        Some(state) => Ok(state),
+        None => {
+            let refused = RawPointerResult {
+                scene_revision: 0,
+                count: 0,
+                error_input: NO_OPERATION,
+            };
+            // SAFETY: shape-checked writable slot, disjoint from every other range.
+            unsafe { out_result.write(refused) };
+            Err(REENTRANT_CALL)
+        }
+    }
 }
 
 fn dispatch(
-    handle: &mut UiDocumentHandle,
+    handle: &mut DocumentState,
     input: &[RawPointerInput],
     events: *mut RawPointerEvent,
     event_capacity: usize,

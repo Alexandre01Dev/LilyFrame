@@ -57,6 +57,8 @@ impl Scene {
                 4,
                 commands.as_mut_ptr(),
                 8,
+                None,
+                null_mut(),
                 &mut result,
             )
         };

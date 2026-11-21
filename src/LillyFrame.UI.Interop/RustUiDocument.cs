@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 
 namespace LillyFrame.UI.Interop;
@@ -5,25 +7,35 @@ namespace LillyFrame.UI.Interop;
 /// <summary>
 /// Experimental binding to a retained Rust UI document: one native call per batch of mutations, writing inserted
 /// identities and display-list edits into caller-provided, reusable buffers. Nodes carry flexbox styles
-/// (<see cref="UiStyle"/>) laid out by the library's port of LillyFrame.Layout (document ABI 2). Loads executable
-/// code: only supply an explicit absolute path to a trusted native library.
+/// (<see cref="UiStyle"/>) laid out by the library's port of LillyFrame.Layout, and measured leaves (text, images) are
+/// sized by an <see cref="IUiMeasurer"/> (document ABI 3). Loads executable code: only supply an explicit absolute
+/// path to a trusted native library.
 /// </summary>
 /// <remarks>
 /// Both the module's base ABI and its document ABI are checked when it is opened, and the document ABI version is
 /// passed again to native creation, which refuses a mismatch. Buffers are pinned only for the duration of one call
 /// and no pointer is retained by either side. Calls and <see cref="Dispose"/> are serialized on this instance;
-/// separate instances may run concurrently. Steady-state calls allocate no managed memory.
+/// separate instances may run concurrently. Steady-state calls allocate no managed memory (a measurer's own
+/// allocations aside). While a measurer runs, every member of this instance throws <see cref="InvalidOperationException"/>.
 /// </remarks>
 public sealed unsafe class RustUiDocument : IDisposable
 {
     private const uint EXPECTED_ABI_VERSION = 1;
-    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 2;
+    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 3;
     private const uint MAX_RESERVE = 10_000;
+
+    // The measurer of the Apply running on this thread, for the trampoline (saved and restored, so a measurer may
+    // apply another document).
+    [ThreadStatic]
+    private static MeasureScope? t_scope;
 
     private readonly Lock _lifetime = new();
     private readonly DocumentHandle _owner;
+    private readonly MeasureScope _scope = new();
+    private bool _measuring;
     private readonly delegate* unmanaged[Cdecl]<IntPtr, ulong, UiOperation*, uint, UiNodeId*, uint, UiSceneCommand*,
-        uint, UiBatchResult*, UiDocumentStatus> _apply;
+        uint, delegate* unmanaged[Cdecl]<IntPtr, UiMeasureRequest*, uint, UiSize*, uint>, IntPtr, UiBatchResult*,
+        UiDocumentStatus> _apply;
     private readonly delegate* unmanaged[Cdecl]<IntPtr, UiSceneItem*, uint, UiSceneInfo*, UiDocumentStatus>
         _readScene;
     private readonly delegate* unmanaged[Cdecl]<IntPtr, UiPointerInput*, uint, UiPointerEvent*, uint,
@@ -70,7 +82,8 @@ public sealed unsafe class RustUiDocument : IDisposable
                 owner.Export("lf_ui_document_create", path);
             IntPtr destroy = owner.Export("lf_ui_document_destroy", path);
             _apply = (delegate* unmanaged[Cdecl]<IntPtr, ulong, UiOperation*, uint, UiNodeId*, uint, UiSceneCommand*,
-                uint, UiBatchResult*, UiDocumentStatus>)owner.Export("lf_ui_document_apply", path);
+                uint, delegate* unmanaged[Cdecl]<IntPtr, UiMeasureRequest*, uint, UiSize*, uint>, IntPtr, UiBatchResult*,
+                UiDocumentStatus>)owner.Export("lf_ui_document_apply", path);
             _readScene = (delegate* unmanaged[Cdecl]<IntPtr, UiSceneItem*, uint, UiSceneInfo*, UiDocumentStatus>)
                 owner.Export("lf_ui_document_read_scene", path);
             _pointerEvents = (delegate* unmanaged[Cdecl]<IntPtr, UiPointerInput*, uint, UiPointerEvent*, uint,
@@ -106,19 +119,33 @@ public sealed unsafe class RustUiDocument : IDisposable
     public uint DocumentAbiVersion { get; }
 
     /// <summary>
-    /// Applies one batch as a transaction against <paramref name="expectedRevision"/>. On
+    /// Applies one batch as a transaction against <paramref name="expectedRevision"/>, with no measurer: a batch that
+    /// has to measure a leaf returns <see cref="UiDocumentStatus.MeasurementFailed"/>. On
     /// <see cref="UiDocumentStatus.Ok"/> the first <see cref="UiBatchResult.InsertedCount"/> identities and
     /// <see cref="UiBatchResult.CommandCount"/> commands are written; on any other status nothing is committed and
     /// neither buffer is written.
     /// </summary>
     /// <exception cref="ArgumentException">Two of the spans overlap in memory.</exception>
     /// <exception cref="ObjectDisposedException">This document has been disposed.</exception>
+    /// <exception cref="InvalidOperationException">Called from this document's own measurer.</exception>
     public UiDocumentStatus Apply(ulong expectedRevision, ReadOnlySpan<UiOperation> operations,
-        Span<UiNodeId> insertedIds, Span<UiSceneCommand> commands, out UiBatchResult result)
+        Span<UiNodeId> insertedIds, Span<UiSceneCommand> commands, out UiBatchResult result) =>
+        Apply(expectedRevision, operations, insertedIds, commands, null, out result);
+
+    /// <summary>
+    /// Applies one batch as a transaction, with <paramref name="measurer"/> sizing the measured leaves it lays out.
+    /// The measurer is called during this call only, for requests the document has not answered before for that
+    /// content. If it throws, nothing is committed, and the exception is rethrown here.
+    /// </summary>
+    /// <exception cref="ArgumentException">Two of the spans overlap in memory.</exception>
+    /// <exception cref="ObjectDisposedException">This document has been disposed.</exception>
+    /// <exception cref="InvalidOperationException">Called from this document's own measurer.</exception>
+    public UiDocumentStatus Apply(ulong expectedRevision, ReadOnlySpan<UiOperation> operations,
+        Span<UiNodeId> insertedIds, Span<UiSceneCommand> commands, IUiMeasurer? measurer, out UiBatchResult result)
     {
         lock (_lifetime)
         {
-            ObjectDisposedException.ThrowIf(_owner.IsClosed, this);
+            Enter();
             UiBatchResult local = default;
             UiDocumentStatus status;
             fixed (UiOperation* input = operations)
@@ -134,14 +161,75 @@ public sealed unsafe class RustUiDocument : IDisposable
                 {
                     throw new ArgumentException("Operations, inserted identities and commands must not overlap.");
                 }
-                // The result goes through a stack local, so it cannot alias any pinned span.
-                status = _apply(_owner.Document, expectedRevision, input, (uint)operations.Length, ids,
-                    (uint)insertedIds.Length, edits, (uint)commands.Length, &local);
+                delegate* unmanaged[Cdecl]<IntPtr, UiMeasureRequest*, uint, UiSize*, uint> callback =
+                    measurer is null ? null : &MeasureTrampoline;
+                MeasureScope? outer = t_scope;
+                _scope.Measurer = measurer;
+                t_scope = _scope;
+                _measuring = true;
+                try
+                {
+                    // The result goes through a stack local, so it cannot alias any pinned span.
+                    status = _apply(_owner.Document, expectedRevision, input, (uint)operations.Length, ids,
+                        (uint)insertedIds.Length, edits, (uint)commands.Length, callback, IntPtr.Zero, &local);
+                }
+                finally
+                {
+                    _measuring = false;
+                    t_scope = outer;
+                    _scope.Measurer = null;
+                }
             }
             GC.KeepAlive(_owner);
             result = local;
+            if (_scope.Failure is { } failure)
+            {
+                _scope.Failure = null;
+                failure.Throw();
+            }
             return status;
         }
+    }
+
+    // Called by Rust during Apply, on the same thread. Exceptions cannot cross into native code: the first one is kept
+    // and Rust is told the request was not answered, which rolls the batch back; Apply then rethrows it.
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static uint MeasureTrampoline(IntPtr context, UiMeasureRequest* requests, uint count, UiSize* sizes)
+    {
+        MeasureScope? scope = t_scope;
+        if (scope?.Measurer is not { } measurer)
+        {
+            return 0;
+        }
+        try
+        {
+            for (uint index = 0; index < count; index++)
+            {
+                sizes[index] = measurer.Measure(in requests[index]);
+            }
+            return count;
+        }
+        catch (Exception exception)
+        {
+            scope.Failure ??= ExceptionDispatchInfo.Capture(exception);
+            return 0;
+        }
+    }
+
+    /// <summary>Inside the lock: refuse a disposed document, and any call from this document's own measurer.</summary>
+    private void Enter()
+    {
+        ObjectDisposedException.ThrowIf(_owner.IsClosed, this);
+        if (_measuring)
+        {
+            throw new InvalidOperationException("A RustUiDocument cannot be used from its own measurer.");
+        }
+    }
+
+    private sealed class MeasureScope
+    {
+        public IUiMeasurer? Measurer;
+        public ExceptionDispatchInfo? Failure;
     }
 
     /// <summary>
@@ -154,7 +242,7 @@ public sealed unsafe class RustUiDocument : IDisposable
     {
         lock (_lifetime)
         {
-            ObjectDisposedException.ThrowIf(_owner.IsClosed, this);
+            Enter();
             UiSceneInfo local = default;
             UiDocumentStatus status;
             fixed (UiSceneItem* output = items)
@@ -179,7 +267,7 @@ public sealed unsafe class RustUiDocument : IDisposable
     {
         lock (_lifetime)
         {
-            ObjectDisposedException.ThrowIf(_owner.IsClosed, this);
+            Enter();
             UiPointerResult local = default;
             UiDocumentStatus status;
             fixed (UiPointerInput* input = inputs)
@@ -209,7 +297,7 @@ public sealed unsafe class RustUiDocument : IDisposable
     {
         lock (_lifetime)
         {
-            ObjectDisposedException.ThrowIf(_owner.IsClosed, this);
+            Enter();
             UiPointerResult local = default;
             UiDocumentStatus status;
             fixed (UiPoint* input = points)
@@ -229,10 +317,15 @@ public sealed unsafe class RustUiDocument : IDisposable
     }
 
     /// <summary>Waits for any active call, destroys the document, then releases the module once.</summary>
+    /// <exception cref="InvalidOperationException">Called from this document's own measurer.</exception>
     public void Dispose()
     {
         lock (_lifetime)
         {
+            if (_measuring)
+            {
+                throw new InvalidOperationException("A RustUiDocument cannot be disposed by its own measurer.");
+            }
             _owner.Dispose();
         }
     }

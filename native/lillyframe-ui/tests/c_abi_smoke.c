@@ -25,12 +25,17 @@ _Static_assert(offsetof(lf_ui_node_id, slot) == 8 && offsetof(lf_ui_node_id, gen
 _Static_assert(sizeof(lf_ui_node_ref) == 24 && offsetof(lf_ui_node_ref, id) == 8, "node ref layout");
 _Static_assert(sizeof(lf_ui_length) == 16 && offsetof(lf_ui_length, value) == 8, "length layout");
 _Static_assert(sizeof(lf_ui_edge_lengths) == 64 && sizeof(lf_ui_edges) == 32, "edges layout");
-_Static_assert(sizeof(lf_ui_style) == 440 && _Alignof(lf_ui_style) == 8, "style size/alignment");
+_Static_assert(sizeof(lf_ui_style) == 456 && _Alignof(lf_ui_style) == 8, "style size/alignment");
 _Static_assert(offsetof(lf_ui_style, rgba) == 44 && offsetof(lf_ui_style, grow) == 48, "style scalars");
 _Static_assert(offsetof(lf_ui_style, basis) == 72 && offsetof(lf_ui_style, column_gap) == 200, "style lengths");
 _Static_assert(offsetof(lf_ui_style, padding) == 216 && offsetof(lf_ui_style, inset) == 344, "style edges");
 _Static_assert(offsetof(lf_ui_style, border) == 408, "style border offset");
-_Static_assert(sizeof(lf_ui_op) == 520 && _Alignof(lf_ui_op) == 8, "op size/alignment");
+_Static_assert(offsetof(lf_ui_style, content_kind) == 440 && offsetof(lf_ui_style, content) == 448, "style content");
+_Static_assert(sizeof(lf_ui_measure_axis) == 16 && offsetof(lf_ui_measure_axis, size) == 8, "measure axis layout");
+_Static_assert(sizeof(lf_ui_measure_request) == 56 && offsetof(lf_ui_measure_request, width) == 24, "measure request layout");
+_Static_assert(offsetof(lf_ui_measure_request, content) == 16 && offsetof(lf_ui_measure_request, height) == 40, "measure request tail");
+_Static_assert(sizeof(lf_ui_size) == 16, "size layout");
+_Static_assert(sizeof(lf_ui_op) == 536 && _Alignof(lf_ui_op) == 8, "op size/alignment");
 _Static_assert(offsetof(lf_ui_op, target) == 8 && offsetof(lf_ui_op, parent) == 32, "op refs");
 _Static_assert(offsetof(lf_ui_op, before) == 56 && offsetof(lf_ui_op, style) == 80, "op before/style");
 _Static_assert(sizeof(lf_ui_scene_command) == 88 && offsetof(lf_ui_scene_command, x) == 56, "command layout");
@@ -179,6 +184,19 @@ static int same_id(lf_ui_node_id a, lf_ui_node_id b)
     return a.document == b.document && a.slot == b.slot && a.generation == b.generation;
 }
 
+/* A one-line text 6 points wide (whatever its key) and 12 tall; counts its calls in *context. */
+static uint32_t smoke_measure(void *context, const lf_ui_measure_request *requests, uint32_t count,
+                              lf_ui_size *sizes)
+{
+    for (uint32_t index = 0; index < count; index++) {
+        const lf_ui_measure_axis width = requests[index].width;
+        sizes[index].width = width.mode == LF_UI_MEASURE_EXACTLY ? width.size : 6.0;
+        sizes[index].height = 12.0;
+        *(uint32_t *)context += 1u;
+    }
+    return count;
+}
+
 static int check_document(void *module)
 {
     __typeof__(&lf_ui_document_abi_version) version =
@@ -199,6 +217,7 @@ static int check_document(void *module)
     lf_ui_document *document = NULL;
     if (create(LF_UI_DOCUMENT_ABI_VERSION + 1u, 0, &document) != LF_UI_ABI_MISMATCH || document != NULL
         || create(1u, 0, &document) != LF_UI_ABI_MISMATCH || document != NULL
+        || create(2u, 0, &document) != LF_UI_ABI_MISMATCH || document != NULL
         || create(LF_UI_DOCUMENT_ABI_VERSION, 4, &document) != LF_UI_OK || document == NULL) {
         fputs("C11 smoke: document creation did not check the ABI version\n", stderr);
         return 1;
@@ -217,12 +236,12 @@ static int check_document(void *module)
     lf_ui_batch_result result;
     lf_ui_scene_info info;
     int status = 1;
-    if (apply(document, 0, ops, 3, ids, 3, commands, 5, &result) != LF_UI_BUFFER_TOO_SMALL
+    if (apply(document, 0, ops, 3, ids, 3, commands, 5, NULL, NULL, &result) != LF_UI_BUFFER_TOO_SMALL
         || result.inserted_count != 3 || result.command_count != 6 || result.document_revision != 0) {
         fputs("C11 smoke: a too-small command buffer committed or misreported sizes\n", stderr);
         goto done;
     }
-    if (apply(document, 0, ops, 3, ids, 3, commands, 6, &result) != LF_UI_OK
+    if (apply(document, 0, ops, 3, ids, 3, commands, 6, NULL, NULL, &result) != LF_UI_OK
         || result.document_revision != 1 || result.command_count != 6
         || commands[0].kind != LF_UI_SCENE_INSERT || commands[3].kind != LF_UI_SCENE_UPDATE
         || !same_id(commands[2].after, ids[1]) || commands[5].x != 8 || commands[5].y != 0) {
@@ -236,15 +255,15 @@ static int check_document(void *module)
     }
     lf_ui_op patch = { .kind = LF_UI_OP_PATCH, .fields = LF_UI_FIELD_RGBA, .style = { .rgba = 0xffffffffu },
                        .target = { .kind = LF_UI_REF_EXISTING, .id = ids[2] } };
-    if (apply(document, 0, &patch, 1, NULL, 0, commands, 6, &result) != LF_UI_STALE_REVISION
-        || apply(document, 1, &patch, 1, NULL, 0, commands, 6, &result) != LF_UI_OK
+    if (apply(document, 0, &patch, 1, NULL, 0, commands, 6, NULL, NULL, &result) != LF_UI_STALE_REVISION
+        || apply(document, 1, &patch, 1, NULL, 0, commands, 6, NULL, NULL, &result) != LF_UI_OK
         || result.command_count != 1 || commands[0].kind != LF_UI_SCENE_UPDATE
         || !same_id(commands[0].node, ids[2]) || commands[0].rgba != 0xffffffffu) {
         fputs("C11 smoke: patch did not produce exactly one update\n", stderr);
         goto done;
     }
     patch.kind = 99u;
-    if (apply(document, 2, &patch, 1, NULL, 0, commands, 6, &result) != LF_UI_MALFORMED_OPERATION
+    if (apply(document, 2, &patch, 1, NULL, 0, commands, 6, NULL, NULL, &result) != LF_UI_MALFORMED_OPERATION
         || result.error_operation != 0 || result.document_revision != 2) {
         fputs("C11 smoke: malformed operation was not rejected\n", stderr);
         goto done;
@@ -276,6 +295,25 @@ static int check_document(void *module)
     if (hit_test(document, points, 2, hits, 2, &pointer_result) != LF_UI_OK || pointer_result.count != 2
         || !same_id(hits[0], ids[1]) || hits[1].document != 0) {
         fputs("C11 smoke: unexpected hit test\n", stderr);
+        goto done;
+    }
+    /* A measured leaf: refused without a callback, then sized by one (after the two boxes, 6x12). */
+    lf_ui_op text = insert_op(none, 0, 0, 0x01020304u);
+    text.parent.kind = LF_UI_REF_EXISTING;
+    text.parent.id = ids[0];
+    text.style.width.unit = text.style.height.unit = LF_UI_LENGTH_AUTO;
+    text.style.width.value = text.style.height.value = 0;
+    text.style.content_kind = LF_UI_CONTENT_MEASURED;
+    text.style.content = 42u;
+    uint32_t calls = 0;
+    lf_ui_node_id text_id;
+    if (apply(document, 2, &text, 1, &text_id, 1, commands, 6, NULL, NULL, &result)
+            != LF_UI_MEASUREMENT_FAILED
+        || apply(document, 2, &text, 1, &text_id, 1, commands, 6, smoke_measure, &calls, &result)
+            != LF_UI_OK
+        || calls == 0 || result.command_count != 2 || commands[1].kind != LF_UI_SCENE_UPDATE
+        || commands[1].x != 12 || commands[1].width != 6 || commands[1].height != 12) {
+        fputs("C11 smoke: the measured leaf was not sized by the callback\n", stderr);
         goto done;
     }
     status = 0;

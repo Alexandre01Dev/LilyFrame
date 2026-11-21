@@ -4,6 +4,8 @@
 //! size overflow and numeric overlap before it is touched; those checks cannot prove that memory is
 //! live or accessible, which remains the caller's contract (see `include/lillyframe_ui.h`).
 
+use std::cell::{Cell, UnsafeCell};
+use std::ffi::c_void;
 use std::mem::{forget, size_of};
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -12,12 +14,12 @@ use std::slice;
 use super::{BUFFER_TOO_SMALL, INVALID_ARGUMENT, OK, PANIC, checked_range, overlaps};
 use crate::flex::{
     Align, AlignContent, BoxSizing, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
-    JustifyContent, Length, Overflow, Position,
+    JustifyContent, Length, MeasureAxis, MeasureMode, MeasureRequest, Overflow, Position, Size,
 };
 use crate::layout::MAX_NODES;
 use crate::retained::{
-    Failure, MAX_OPERATIONS, Mutation, NodeId, NodeRef, PointerInput, RetainedError, SceneCommand,
-    Style, StylePatch, UiDocument, fields,
+    Failure, MAX_OPERATIONS, Measurer, Mutation, NodeId, NodeRef, PointerInput, RetainedError,
+    SceneCommand, Style, StylePatch, UiDocument, fields,
 };
 
 mod pointer;
@@ -25,7 +27,8 @@ pub use pointer::{lf_ui_document_hit_test, lf_ui_document_pointer_events};
 
 /// Version of the retained-document structures and exports, checked by `lf_ui_document_create`.
 /// Version 2: nodes carry a flexbox style (`lf_ui_style`) and are laid out by the flex engine.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 2;
+/// Version 3: a style can make its node a measured leaf, sized by the host's measure callback.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 3;
 
 const INVALID_COUNT: u32 = 2;
 const INVALID_TREE: u32 = 3;
@@ -49,6 +52,20 @@ const ROOT_OPERATION: u32 = 22;
 const CYCLE: u32 = 23;
 const GENERATION_EXHAUSTED: u32 = 24;
 const DOCUMENT_POISONED: u32 = 25;
+// 26..=28 are the pointer statuses (`pointer.rs`).
+const MEASUREMENT_FAILED: u32 = 29;
+const INVALID_MEASUREMENT: u32 = 30;
+const REENTRANT_CALL: u32 = 31;
+
+/// `LF_UI_CONTENT_*`: whether a node is laid out by its style or measured by the host.
+const CONTENT_NONE: u32 = 0;
+const CONTENT_MEASURED: u32 = 1;
+
+/// `LF_UI_MEASURE_*`, in `LillyFrame.Layout`'s `MeasureMode` order.
+const MEASURE_UNDEFINED: u32 = 0;
+const MEASURE_EXACTLY: u32 = 1;
+const MEASURE_AT_MOST: u32 = 2;
+const MEASURE_MIN_CONTENT: u32 = 3;
 
 const OP_INSERT: u32 = 1;
 const OP_PATCH: u32 = 2;
@@ -152,6 +169,81 @@ pub struct RawStyle {
     pub margin: RawEdgeLengths,
     pub inset: RawEdgeLengths,
     pub border: RawEdges,
+    /// `LF_UI_CONTENT_*`: `NONE` (laid out by its style) or `MEASURED` (a leaf the host sizes).
+    pub content_kind: u32,
+    pub content_reserved: u32,
+    /// For a measured leaf, the host's key for its content; zero otherwise.
+    pub content: u64,
+}
+
+/// `lf_ui_measure_axis`: `LF_UI_MEASURE_*` and, for `EXACTLY` and `AT_MOST`, a size.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RawMeasureAxis {
+    pub mode: u32,
+    pub reserved: u32,
+    pub size: f64,
+}
+
+/// `lf_ui_measure_request`: one measurement the document asks of its host.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RawMeasureRequest {
+    pub node: RawNodeId,
+    pub content: u64,
+    pub width: RawMeasureAxis,
+    pub height: RawMeasureAxis,
+}
+
+/// `lf_ui_size`: the host's answer, the content box (no padding, border or margin).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RawSize {
+    pub width: f64,
+    pub height: f64,
+}
+
+/// `lf_ui_measure_fn`: answers `count` requests into `sizes` and returns how many it answered.
+pub type MeasureFn = unsafe extern "C" fn(
+    context: *mut c_void,
+    requests: *const RawMeasureRequest,
+    count: u32,
+    sizes: *mut RawSize,
+) -> u32;
+
+/// The host's measure callback as the document's [`Measurer`]: one request per call (see the header).
+struct HostMeasurer {
+    measure: MeasureFn,
+    context: *mut c_void,
+}
+
+impl Measurer for HostMeasurer {
+    fn measure(&mut self, node: NodeId, content: u64, request: MeasureRequest) -> Option<Size> {
+        let axis = |axis: MeasureAxis| RawMeasureAxis {
+            mode: match axis.mode {
+                MeasureMode::Undefined => MEASURE_UNDEFINED,
+                MeasureMode::Exactly => MEASURE_EXACTLY,
+                MeasureMode::AtMost => MEASURE_AT_MOST,
+                MeasureMode::MinContent => MEASURE_MIN_CONTENT,
+            },
+            reserved: 0,
+            size: if axis.size == 0.0 { 0.0 } else { axis.size },
+        };
+        let raw = RawMeasureRequest {
+            node: raw_id(Some(node)),
+            content,
+            width: axis(request.width),
+            height: axis(request.height),
+        };
+        let mut size = RawSize::default();
+        // SAFETY: the caller of `lf_ui_document_apply` passed a callable function for the call; the
+        // request and the answer are live locals, valid for this one synchronous call.
+        let answered = unsafe { (self.measure)(self.context, &raw, 1, &mut size) };
+        (answered == 1).then_some(Size {
+            width: size.width,
+            height: size.height,
+        })
+    }
 }
 
 /// `lf_ui_op`: one mutation; every field an operation does not use must be zero.
@@ -224,12 +316,18 @@ const _: () = {
     assert!(size_of::<RawLength>() == 16);
     assert!(size_of::<RawEdgeLengths>() == 64);
     assert!(size_of::<RawEdges>() == 32);
-    assert!(size_of::<RawStyle>() == 440);
+    assert!(size_of::<RawStyle>() == 456);
     assert!(std::mem::offset_of!(RawStyle, grow) == 48);
     assert!(std::mem::offset_of!(RawStyle, basis) == 72);
     assert!(std::mem::offset_of!(RawStyle, padding) == 216);
     assert!(std::mem::offset_of!(RawStyle, border) == 408);
-    assert!(size_of::<RawOperation>() == 520);
+    assert!(std::mem::offset_of!(RawStyle, content_kind) == 440);
+    assert!(std::mem::offset_of!(RawStyle, content) == 448);
+    assert!(size_of::<RawMeasureAxis>() == 16);
+    assert!(size_of::<RawMeasureRequest>() == 56);
+    assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
+    assert!(size_of::<RawSize>() == 16);
+    assert!(size_of::<RawOperation>() == 536);
     assert!(std::mem::offset_of!(RawOperation, target) == 8);
     assert!(std::mem::offset_of!(RawOperation, style) == 80);
     assert!(size_of::<RawSceneCommand>() == 88);
@@ -239,8 +337,17 @@ const _: () = {
 };
 
 /// Opaque `lf_ui_document`. C callers must serialize all use and destruction of one document.
+///
+/// The state sits in an `UnsafeCell` beside a `busy` flag so that a call arriving while `apply`
+/// runs the host's measure callback (on the same thread, through the same pointer) can read the
+/// flag and be refused without ever forming a second reference to the state.
 pub struct UiDocumentHandle {
-    document: UiDocument,
+    busy: Cell<bool>,
+    state: UnsafeCell<DocumentState>,
+}
+
+pub(crate) struct DocumentState {
+    pub(crate) document: UiDocument,
     /// Decoded operations, reused across batches.
     operations: Vec<Mutation>,
     /// Decoded pointer inputs, reused across batches.
@@ -249,6 +356,38 @@ pub struct UiDocumentHandle {
     poisoned: bool,
     #[cfg(test)]
     pub(crate) panic_while_staging: bool,
+}
+
+impl UiDocumentHandle {
+    #[cfg(test)]
+    pub(crate) fn state_mut(&mut self) -> &mut DocumentState {
+        self.state.get_mut()
+    }
+}
+
+/// The state of a document for one call, or `None` while `apply` is running its measure callback.
+///
+/// # Safety
+/// `document` is a shape-checked pointer to a live handle, and the caller of the export
+/// guarantees that no other thread uses it during the call.
+unsafe fn enter<'a>(document: *mut UiDocumentHandle) -> Option<&'a mut DocumentState> {
+    // SAFETY: a shared reference to the handle is sound even while `apply` holds the state:
+    // the state is only ever reached through the `UnsafeCell`.
+    let handle = unsafe { &*document };
+    if handle.busy.get() {
+        return None;
+    }
+    // SAFETY: not busy, so no other reference to the state exists (calls are serialized).
+    Some(unsafe { &mut *handle.state.get() })
+}
+
+/// Marks a document busy for the duration of an `apply`, panics included.
+struct Busy<'a>(&'a Cell<bool>);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
 }
 
 /// Retained-document ABI version. This export cannot panic.
@@ -278,12 +417,15 @@ pub unsafe extern "C" fn lf_ui_document_create(
         let mut document = UiDocument::new()?;
         document.reserve(reserve as usize)?;
         Ok::<_, RetainedError>(Box::into_raw(Box::new(UiDocumentHandle {
-            document,
-            operations: Vec::new(),
-            pointer_inputs: Vec::new(),
-            poisoned: false,
-            #[cfg(test)]
-            panic_while_staging: false,
+            busy: Cell::new(false),
+            state: UnsafeCell::new(DocumentState {
+                document,
+                operations: Vec::new(),
+                pointer_inputs: Vec::new(),
+                poisoned: false,
+                #[cfg(test)]
+                panic_while_staging: false,
+            }),
         })))
     });
     match result {
@@ -302,13 +444,19 @@ pub unsafe extern "C" fn lf_ui_document_create(
 
 /// # Safety
 /// Null is permitted. Otherwise pass exactly once the live pointer returned by create, with no
-/// concurrent or future use. Must complete before unloading the module.
+/// concurrent or future use. Must complete before unloading the module. A destroy from inside
+/// the document's own measure callback is ignored: the document is still in use.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lf_ui_document_destroy(document: *mut UiDocumentHandle) {
-    if !document.is_null() {
-        // SAFETY: caller guarantees unique ownership and no racing use.
-        drop(unsafe { Box::from_raw(document) });
+    if document.is_null() {
+        return;
     }
+    // SAFETY: a live handle (caller contract); a shared reference only reads the flag.
+    if unsafe { &*document }.busy.get() {
+        return;
+    }
+    // SAFETY: caller guarantees unique ownership and no racing use; not inside `apply`.
+    drop(unsafe { Box::from_raw(document) });
 }
 
 /// Apply one transaction and write its inserted identifiers and display-list edits.
@@ -327,6 +475,8 @@ pub unsafe extern "C" fn lf_ui_document_apply(
     inserted_capacity: u32,
     commands: *mut RawSceneCommand,
     command_capacity: u32,
+    measure: Option<MeasureFn>,
+    measure_context: *mut c_void,
     out_result: *mut RawBatchResult,
 ) -> u32 {
     let Some(document_range) = checked_range(document, 1) else {
@@ -359,7 +509,19 @@ pub unsafe extern "C" fn lf_ui_document_apply(
     }
 
     // SAFETY: shape-checked, disjoint from all caller buffers; the caller guarantees exclusive use.
-    let handle = unsafe { &mut *document };
+    let Some(handle) = (unsafe { enter(document) }) else {
+        // Called from this document's own measure callback: refused, and nothing else is read.
+        let refused = RawBatchResult {
+            error_operation: NO_OPERATION,
+            ..RawBatchResult::default()
+        };
+        // SAFETY: shape-checked writable slot, disjoint from every other range.
+        unsafe { out_result.write(refused) };
+        return REENTRANT_CALL;
+    };
+    // SAFETY: as for `enter`; the flag is a `Cell` outside the state.
+    let _busy = Busy(&unsafe { &*document }.busy);
+    _busy.0.set(true);
     let mut report = Report::default();
     let status = if handle.poisoned {
         DOCUMENT_POISONED
@@ -372,6 +534,10 @@ pub unsafe extern "C" fn lf_ui_document_apply(
             // SAFETY: checked shape; caller guarantees initialized, unmutated input for the call.
             unsafe { slice::from_raw_parts(operations, count) }
         };
+        let mut host = measure.map(|measure| HostMeasurer {
+            measure,
+            context: measure_context,
+        });
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             apply_checked(
                 handle,
@@ -383,6 +549,7 @@ pub unsafe extern "C" fn lf_ui_document_apply(
                     commands,
                     command_capacity: command_capacity as usize,
                 },
+                host.as_mut().map(|host| host as &mut dyn Measurer),
                 &mut report,
             )
         }));
@@ -438,7 +605,11 @@ pub unsafe extern "C" fn lf_ui_document_read_scene(
         return INVALID_ARGUMENT;
     }
     // SAFETY: shape-checked, disjoint; the caller guarantees exclusive use for the call.
-    let handle = unsafe { &*document };
+    let Some(handle) = (unsafe { enter(document) }) else {
+        // SAFETY: shape-checked writable slot, disjoint from every other range.
+        unsafe { out_info.write(RawSceneInfo::default()) };
+        return REENTRANT_CALL;
+    };
     let mut info = RawSceneInfo {
         document_revision: handle.document.document_revision(),
         scene_revision: handle.document.scene_revision(),
@@ -505,10 +676,11 @@ impl Default for Report {
 }
 
 fn apply_checked(
-    handle: &mut UiDocumentHandle,
+    handle: &mut DocumentState,
     expected_revision: u64,
     input: &[RawOperation],
     output: Output,
+    measurer: Option<&mut dyn Measurer>,
     report: &mut Report,
 ) -> u32 {
     handle.operations.clear();
@@ -525,7 +697,7 @@ fn apply_checked(
     }
 
     let document = &mut handle.document;
-    let staged = match document.stage_batch(expected_revision, &handle.operations) {
+    let staged = match document.stage_batch(expected_revision, &handle.operations, measurer) {
         Ok(staged) => staged,
         Err(failure) => {
             record_failure(report, failure);
@@ -776,6 +948,19 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32) -> Option<Style> {
         .iter()
         .all(|value| value.to_bits() == 0)
     );
+    // The reserved word is checked whatever the mask says, as in a length.
+    if raw.content_reserved != 0 {
+        return None;
+    }
+    field!(
+        fields::CONTENT,
+        style.content = match raw.content_kind {
+            CONTENT_NONE if raw.content == 0 => None,
+            CONTENT_MEASURED => Some(raw.content),
+            _ => return None,
+        },
+        raw.content_kind == 0 && raw.content == 0
+    );
     Some(style)
 }
 
@@ -999,6 +1184,8 @@ pub(crate) fn status_of(error: RetainedError) -> u32 {
         RetainedError::InvalidTree => INVALID_TREE,
         RetainedError::InvalidStyle => INVALID_STYLE,
         RetainedError::GeometryLimit => GEOMETRY_LIMIT,
+        RetainedError::MissingMeasurer | RetainedError::MeasurementFailed => MEASUREMENT_FAILED,
+        RetainedError::InvalidMeasurement => INVALID_MEASUREMENT,
     }
 }
 
@@ -1201,8 +1388,17 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             right: layout.border.right,
             bottom: layout.border.bottom,
         },
+        content_kind: if style.content.is_some() {
+            CONTENT_MEASURED
+        } else {
+            CONTENT_NONE
+        },
+        content_reserved: 0,
+        content: style.content.unwrap_or(0),
     }
 }
 
+#[cfg(test)]
+mod measure_tests;
 #[cfg(test)]
 mod tests;
