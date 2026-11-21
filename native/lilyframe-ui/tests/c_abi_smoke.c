@@ -49,6 +49,9 @@ _Static_assert(sizeof(lf_ui_pointer_event) == 72 && offsetof(lf_ui_pointer_event
 _Static_assert(offsetof(lf_ui_pointer_event, local_x) == 48 && offsetof(lf_ui_pointer_event, flags) == 64, "event tail");
 _Static_assert(sizeof(lf_ui_point) == 16 && sizeof(lf_ui_pointer_result) == 16, "point/result layout");
 _Static_assert(offsetof(lf_ui_pointer_result, count) == 8, "pointer result count offset");
+_Static_assert(sizeof(lf_ui_font_metrics) == 40 && offsetof(lf_ui_font_metrics, missing_advance) == 32, "font metrics layout");
+_Static_assert(sizeof(lf_ui_glyph_advance) == 16 && offsetof(lf_ui_glyph_advance, advance) == 8, "glyph advance layout");
+_Static_assert(sizeof(lf_ui_text_style) == 24 && offsetof(lf_ui_text_style, letter_spacing) == 16, "text style layout");
 
 static int same_rect(lf_ui_rect a, lf_ui_rect b)
 {
@@ -314,6 +317,39 @@ static int check_document(void *module)
         || calls == 0 || result.command_count != 2 || commands[1].kind != LF_UI_SCENE_UPDATE
         || commands[1].x != 12 || commands[1].width != 6 || commands[1].height != 12) {
         fputs("C11 smoke: the measured leaf was not sized by the callback\n", stderr);
+        goto done;
+    }
+    /* Text measurement: a font of 6-point letters and 3-point spaces, "ab cd" on one line. */
+    __typeof__(&lf_ui_text_abi_version) text_version =
+        (__typeof__(&lf_ui_text_abi_version))dlsym(module, "lf_ui_text_abi_version");
+    __typeof__(&lf_ui_text_font_create) font_create =
+        (__typeof__(&lf_ui_text_font_create))dlsym(module, "lf_ui_text_font_create");
+    __typeof__(&lf_ui_text_measure) text_measure =
+        (__typeof__(&lf_ui_text_measure))dlsym(module, "lf_ui_text_measure");
+    __typeof__(&lf_ui_text_font_destroy) font_destroy =
+        (__typeof__(&lf_ui_text_font_destroy))dlsym(module, "lf_ui_text_font_destroy");
+    if (text_version == NULL || font_create == NULL || text_measure == NULL || font_destroy == NULL
+        || text_version() != LF_UI_TEXT_ABI_VERSION) {
+        fputs("C11 smoke: missing text export or incompatible text ABI version\n", stderr);
+        goto done;
+    }
+    const lf_ui_font_metrics metrics = { .pixel_size = 12, .ascent = 9, .descent = -3, .line_gap = 1 };
+    const lf_ui_glyph_advance glyphs[] = {
+        { .codepoint = ' ', .advance = 3 }, { .codepoint = 'a', .advance = 6 }, { .codepoint = 'b', .advance = 6 },
+        { .codepoint = 'c', .advance = 6 }, { .codepoint = 'd', .advance = 6 },
+    };
+    lf_ui_text_font *font = NULL;
+    const lf_ui_text_style text_style = { .font_size = 12 };
+    const lf_ui_measure_request max_content = { .width = { .mode = LF_UI_MEASURE_UNDEFINED } };
+    lf_ui_size size = { 0 };
+    if (font_create(LF_UI_TEXT_ABI_VERSION, &metrics, glyphs, 5, &font) != LF_UI_OK || font == NULL) {
+        fputs("C11 smoke: could not create a font\n", stderr);
+        goto done;
+    }
+    const uint32_t measured = text_measure(font, (const uint8_t *)"ab cd", 5, &text_style, &max_content, &size);
+    font_destroy(font);
+    if (measured != LF_UI_OK || size.width != 27 || size.height != 13) {
+        fputs("C11 smoke: unexpected text measurement\n", stderr);
         goto done;
     }
     status = 0;

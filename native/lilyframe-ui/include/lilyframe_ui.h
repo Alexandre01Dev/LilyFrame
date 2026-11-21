@@ -563,6 +563,71 @@ uint32_t lf_ui_document_hit_test(lf_ui_document *document, const lf_ui_point *po
 
 void lf_ui_document_destroy(lf_ui_document *document);
 
+/*
+ * Experimental text-measurement ABI, versioned separately (lf_ui_text_abi_version); these additive
+ * exports may be absent from older libraries. A host describes each font once (its line metrics
+ * and glyph advances at a pixel size, as its rasterizer reports them: FrogEngine's FreeType gives
+ * integer advances, ascent, descent and line gap) and measures text with it, typically from the
+ * document's measure callback. The rules are the library's, the same on every host:
+ * white-space: normal (spaces, tabs, line feeds, carriage returns and form feeds collapse into one
+ * space; a space at a line's start or end takes no room), breaks at those spaces only (a word wider
+ * than the line overflows it), greedy lines, advances scaled from the font's pixel size to the
+ * style's font size plus the letter spacing after every character, and lines of line_height times
+ * the font size, or of the font's ascent - descent + line gap (scaled) when line_height is 0
+ * (normal). For one line at the font's own size without letter spacing, the width is the sum of the
+ * advances, as FrogEngine's font_measure_text computes it. Requests: UNDEFINED (max-content) is one
+ * line; MIN_CONTENT is the widest word, with the lines that width needs; EXACTLY and AT_MOST wrap
+ * at their size (AT_MOST reports the widest line). The height axis is ignored. Text with no word is
+ * 0 x 0. A font is immutable: measuring with one font from several threads at once is safe.
+ */
+#define LF_UI_TEXT_ABI_VERSION 1u
+#define LF_UI_INVALID_FONT 32u          /* a metric or glyph out of range, unsorted glyphs, nonzero reserved */
+#define LF_UI_INVALID_TEXT 33u          /* the text is not well-formed UTF-8 */
+#define LF_UI_INVALID_TEXT_STYLE 34u    /* font_size not positive, a negative line height or letter spacing, NaN/Inf */
+#define LF_UI_MALFORMED_REQUEST 35u     /* unknown mode, nonzero reserved, a size on UNDEFINED or MIN_CONTENT, NaN/Inf/negative */
+#define LF_UI_MAX_TEXT_BYTES (1u << 24)
+
+typedef struct lf_ui_text_font lf_ui_text_font;
+
+/* A font's line metrics at pixel_size, FreeType's signs: descent is zero or negative. */
+typedef struct lf_ui_font_metrics {
+    double pixel_size;      /* offset 0: > 0 */
+    double ascent;          /* offset 8: >= 0 */
+    double descent;         /* offset 16: <= 0 */
+    double line_gap;        /* offset 24: >= 0 */
+    double missing_advance; /* offset 32: >= 0, for a character with no glyph (0: FrogEngine skips it) */
+} lf_ui_font_metrics;       /* size 40 */
+
+typedef struct lf_ui_glyph_advance {
+    uint32_t codepoint;     /* offset 0: a Unicode scalar value, strictly increasing along the table */
+    uint32_t reserved;      /* offset 4: zero */
+    double advance;         /* offset 8: >= 0, at the font's pixel size */
+} lf_ui_glyph_advance;      /* size 16 */
+
+typedef struct lf_ui_text_style {
+    double font_size;       /* offset 0: > 0 */
+    double line_height;     /* offset 8: a multiple of font_size, or 0 for normal */
+    double letter_spacing;  /* offset 16: >= 0 (negative spacing is not supported yet) */
+} lf_ui_text_style;         /* size 24 */
+
+uint32_t lf_ui_text_abi_version(void);
+
+/* abi_version must equal LF_UI_TEXT_ABI_VERSION (else LF_UI_ABI_MISMATCH). glyphs may be NULL when
+ * glyph_count is 0; at most 0x110000 glyphs. Writes *out_font only on OK. */
+uint32_t lf_ui_text_font_create(uint32_t abi_version, const lf_ui_font_metrics *metrics,
+                                const lf_ui_glyph_advance *glyphs, uint32_t glyph_count,
+                                lf_ui_text_font **out_font);
+
+/* Destroy each font exactly once, after its last use and before unloading the module; NULL is a no-op. */
+void lf_ui_text_font_destroy(lf_ui_text_font *font);
+
+/* The content box of length bytes of UTF-8 (at most LF_UI_MAX_TEXT_BYTES; text may be NULL when
+ * length is 0) for request, whose node and content are ignored (pass the document's request as is).
+ * Writes *out_size only on OK; out_size must not overlap an input. */
+uint32_t lf_ui_text_measure(const lf_ui_text_font *font, const uint8_t *text, uint32_t length,
+                            const lf_ui_text_style *style, const lf_ui_measure_request *request,
+                            lf_ui_size *out_size);
+
 #ifdef __cplusplus
 }
 #endif

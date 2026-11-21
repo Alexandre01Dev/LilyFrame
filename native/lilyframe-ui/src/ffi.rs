@@ -7,6 +7,7 @@ use crate::{LayoutError, MAX_NODES, UiNode, UiRect, layout};
 
 mod document;
 mod reuse;
+mod text;
 pub use document::{
     UiDocumentHandle, lf_ui_document_abi_version, lf_ui_document_apply, lf_ui_document_create,
     lf_ui_document_destroy, lf_ui_document_hit_test, lf_ui_document_pointer_events,
@@ -14,6 +15,10 @@ pub use document::{
 };
 pub use reuse::{
     UiContext, lf_ui_context_create, lf_ui_context_destroy, lf_ui_context_layout_batch,
+};
+pub use text::{
+    UiTextFont, lf_ui_text_abi_version, lf_ui_text_font_create, lf_ui_text_font_destroy,
+    lf_ui_text_measure,
 };
 
 const ABI_VERSION: u32 = 1;

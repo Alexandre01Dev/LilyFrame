@@ -1,0 +1,104 @@
+# Text measurement in the Rust UI core
+
+Document ABI 3 lets a host size measured leaves through a callback
+([rust-ui-retained-abi.md](rust-ui-retained-abi.md#document-abi-3-measured-leaves-and-the-measure-callback-n1)). This
+step gives hosts the measurer itself, so that the rules that turn a string into a content box live in the core and are
+the same on every host: `lilyframe_ui::text` and its C ABI, over glyph metrics the host supplies.
+
+## Who owns what
+
+- **The host owns fonts and their rasterizer.** FrogEngine loads fonts with FreeType in its native engine and exposes,
+  per font and pixel size, integer glyph advances (`Font.GetGlyphInfo(c).Advance`), and ascent, descent and line gap
+  (`Font.GetMetrics()`). It does no shaping: no kerning, no ligatures, no HarfBuzz (the plan rules HarfBuzz out).
+- **The core owns the rules.** Line breaking, white space, min- and max-content, letter spacing and line height are
+  decided once, in Rust, and are not reimplemented per host.
+
+LilyFrame does not reference FrogEngine (AGENTS.md). The FrogEngine side is a short adapter that reads its font into
+the description below; it lives in FrogEngine and is the next step (see the end).
+
+## The rules
+
+`white-space: normal` and `overflow-wrap: normal`, in short:
+
+- runs of spaces, tabs, line feeds, carriage returns and form feeds collapse into one space, and a space at the start
+  or end of a line takes no room;
+- lines break only at those spaces (no hyphenation, no break inside a word: a word wider than the line overflows it);
+- lines fill greedily, word after word, while they fit;
+- a character's advance is the font's advance scaled from the font's pixel size to the style's font size, plus the
+  letter spacing after every character (spaces included, as browsers add it); a character the font has no glyph for
+  counts the font's `missing_advance`;
+- a line is `line_height × font_size` tall, or, for `normal` (0), the font's `ascent − descent + line_gap`, scaled.
+
+Requests follow L5's measurer contract: `Undefined` (max-content) is one line; `MinContent` is the widest word, with
+the lines that width needs; `Exactly` and `AtMost` wrap at their size, and `AtMost` reports the widest line. The height
+axis is ignored: text takes the height its lines need. A text with no word is 0 × 0.
+
+For one line at the font's own size without letter spacing, the width is the sum of the advances: exactly what
+FrogEngine's `font_measure_text` returns (with `missing_advance` 0, since it skips a glyph it lacks). The height is a
+deliberate difference: FrogEngine's `MeasureText` reports the tallest glyph bitmap, which is not a line box; layout
+needs line boxes, so the core uses the font's line metrics, as CSS does.
+
+Not yet: shaping (kerning, ligatures, complex scripts), bidirectional text, UAX #14 line breaking beyond spaces
+(CJK, hyphens, `overflow-wrap: anywhere`), negative letter spacing, `white-space` other than `normal`, several fonts or
+styles inside one leaf (inline runs), and baselines (`align-items: baseline` is laid out as `flex-end`, as in L5).
+
+## C ABI (text ABI 1)
+
+Additive exports with their own version (`lf_ui_text_abi_version`), so document ABI 3 is unchanged:
+
+| Export | Role |
+|---|---|
+| `lf_ui_text_font_create(abi_version, metrics, glyphs, count, &font)` | A font from `lf_ui_font_metrics` (pixel size, ascent, descent, line gap, missing advance) and `lf_ui_glyph_advance` records (codepoint, reserved, advance) in strictly increasing codepoint order. |
+| `lf_ui_text_measure(font, utf8, length, style, request, &size)` | The content box of the text for an `lf_ui_measure_request` (the document's, as the callback receives it: node and content are ignored), with an `lf_ui_text_style` (font size, line height, letter spacing). |
+| `lf_ui_text_font_destroy(font)` | Exactly once, after the last use, before unloading. |
+
+A font is immutable, so measuring with one font from several threads at once is safe. Validation fails closed and
+writes nothing on error: another text ABI version is `LF_UI_ABI_MISMATCH`; a metric out of range, a glyph out of range
+(a surrogate, beyond U+10FFFF, a negative or non-finite advance), glyphs out of order, a nonzero reserved word are
+`LF_UI_INVALID_FONT` (32); text that is not UTF-8 is `LF_UI_INVALID_TEXT` (33); a style out of range is
+`LF_UI_INVALID_TEXT_STYLE` (34); an unknown mode, a size on `Undefined` or `MinContent`, a reserved word, NaN or a
+negative size is `LF_UI_MALFORMED_REQUEST` (35). Over 0x110000 glyphs or 16 MiB of text is `LF_UI_INVALID_COUNT`.
+
+C#: `RustTextEngine` (loads the module, checks both versions, owns every font it creates and destroys them before
+releasing the module), `RustTextFont`, `UiFontMetrics`, `UiGlyphAdvance`, `UiTextStyle`, `UiTextStatus`, and
+`RustTextMeasurer`, an `IUiMeasurer` whose content keys name a text, a font and a style. Texts are encoded to UTF-8
+once, strictly (a lone surrogate throws instead of becoming U+FFFD); measuring allocates nothing.
+
+## Tests
+
+- Rust (`text/tests.rs`): FrogEngine's one-line width (the sum of advances, a missing glyph skipped); collapsing and
+  line-end spaces; greedy wrapping and an overflowing word; min-content; scaling, letter spacing and line heights;
+  every invalid font, style and request; 300 seeded texts measured at every width from min- to max-content (lines
+  never exceed the width unless a word does, never increase as the width grows, `Exactly` and `AtMost` agree on the
+  lines); zero allocations; a document of paragraphs laid out with this measurer, every commit checked against the
+  stateless engine by the commit verifier, through four resizes.
+- Rust FFI (`ffi/text/tests.rs`): version refusal, strict fonts, text, styles and requests, nothing written on error,
+  an output overlapping an input; a host that measures its document from the measure callback through
+  `lf_ui_text_measure`, with zero native allocations over 400 resize batches and 1,000 direct measures.
+- C# (`RustTextTests`): structure layouts; FrogEngine's one-line width; 200 seeded sentences measured in every mode at
+  31 widths, equal to an independent C# implementation of the rules written with `string.Split`; a document of real
+  text through `RustTextMeasurer`, box for box equal to `LayoutEngine` on the same tree (whose `ITextMeasurer` calls
+  the same measure) through resizes and an edit, and a missing key rolled back and rethrown; invalid input; disposal;
+  zero managed allocations.
+- The C header compiles with MSVC (`/std:c11 /W4 /WX`) with the 48 static asserts of `c_abi_smoke.c`, which also
+  measures a string through `dlsym` (it runs on macOS and Linux only).
+
+## Next: the FrogEngine adapter
+
+In FrogEngine, for a loaded `Core.Graphics.Fonts.Font` (FreeType, at its pixel size):
+
+```csharp
+FontMetrics m = font.GetMetrics();
+UiFontMetrics metrics = new(font.FontSize, m.Ascent, m.Descent, m.LineGap, MissingAdvance: 0);
+UiGlyphAdvance[] glyphs = codepoints // the characters the UI uses, in increasing order
+    .Select(c => font.GetGlyphInfo(c) is { } glyph ? new UiGlyphAdvance(c, glyph.Advance) : (UiGlyphAdvance?)null)
+    .OfType<UiGlyphAdvance>()
+    .ToArray();
+engine.CreateFont(metrics, glyphs, out RustTextFont? rustFont);
+```
+
+`GetGlyphInfo` needs the font loaded in a window's GL context, so this runs in the host, once per font and size; the
+glyph table covers the characters the UI can show (the printable ASCII FrogEngine caches, plus what the content uses).
+Then a `RustTextMeasurer` maps the document's content keys to the texts, and FrogEngine's `TextRenderer` draws the
+lines the measurer laid out. Drawing text at the measured positions (line boxes in the display list) is part of the
+renderer step (L6).
