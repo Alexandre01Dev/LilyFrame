@@ -73,10 +73,17 @@ that axis; else fit-content in its area's width. Auto margins take the free room
 falls back to the start). A grid's first baseline is its first row's first item's (its border box's bottom without
 one), its last baseline its last row's last item's.
 
+## Absolutely positioned children
+
+A grid that is their containing block gives each the area its lines name (§9): the lines resolve as an item's (names,
+spans, negative numbers) against the grid with its implicit tracks; an `auto` line, or one past the grid's lines, is
+the padding edge. A start line is where its track starts, an end line where the track before it ends (the gutters stay
+out). The child is laid out in that area as in any containing block; with `auto` insets it sits where its
+`justify-self` and `align-self` put it in the area. A grid that does not contain them leaves them to its containing
+block.
+
 ## Not yet
 
-- Absolutely positioned children: their containing block is the grid container's padding box, not the grid area
-  their lines name (§9).
 - Baseline alignment of grid items (`align-self: baseline`) and the baseline shims of the track sizing; a grid's
   baseline from its baseline-aligned items.
 - Re-running the column sizing when the rows change items' min-content contributions (§11.1 step 3), and rows when
@@ -88,6 +95,8 @@ one), its last baseline its last row's last item's.
 `src/grid/tests.rs`: the strings' parser (track lists, refusals as CSS's, auto tracks, template areas as rectangles,
 names). `src/retained/paint/tests.rs`: `1fr 4fr 1fr` with gaps and an item spanning three columns, template areas,
 `auto-fill`, a grid's max-content width as a flex item, thirty items laid out again at three widths with no
-allocation. The conformance bench (`rust-ui-layout-conformance.md`) runs Taffy's grid fixtures against Edge 158: grid
+allocation, a `0.5fr` row sized again in its grid's height, absolutely positioned children in their area and in the
+padding box. The conformance bench (`rust-ui-layout-conformance.md`) runs Taffy's grid fixtures against Edge 158: grid
 453 of 539 compiled, block-in-grid 14 of 14, grid-in-flex 10 of 11 at the first commit (46, 7 and 1 before, the grid
-laid out as a block); 489 of 539 with the sizing fixes after it.
+laid out as a block); 489 of 539 with the sizing fixes after it, 514 with absolutely positioned children in their
+areas.

@@ -3586,3 +3586,65 @@ fn a_grid_sizes_its_rows_again_in_its_height() {
         ]
     );
 }
+
+/// An absolutely positioned child of a grid is positioned in the area its lines name (CSS Grid 1 §9): `2 / 3` and row
+/// `2` of 100 px columns and 50 px rows, in a grid with 10 of padding, put its insets 5 from (110, 60); with `auto`
+/// lines its containing block is the padding box.
+#[test]
+fn an_absolute_child_of_a_grid_sits_in_its_area() {
+    use crate::flex::{GridLine, Position};
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(
+        &mut text,
+        320.0,
+        (0.0, 0.0),
+        &[
+            (grid_part::TEMPLATE_COLUMNS, "100px 100px 100px"),
+            (grid_part::TEMPLATE_ROWS, "50px 50px"),
+        ],
+    );
+    grid.layout.padding = padding(Length::Points(10.0));
+    grid.layout.box_sizing = flex::BoxSizing::ContentBox;
+    grid.layout.width = Length::Points(300.0);
+    let absolute = |columns: (GridLine, GridLine), rows: (GridLine, GridLine)| {
+        let mut item = sized(20.0, 20.0);
+        item.layout.position = Position::Absolute;
+        item.layout.inset.left = Length::Points(5.0);
+        item.layout.inset.top = Length::Points(5.0);
+        (item.layout.grid.column_start, item.layout.grid.column_end) = columns;
+        (item.layout.grid.row_start, item.layout.grid.row_end) = rows;
+        item
+    };
+    let line = |number| GridLine::Line {
+        number,
+        named: false,
+    };
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(
+                Some(0),
+                absolute((line(2), line(3)), (line(2), GridLine::Auto)),
+            ),
+            insert(
+                Some(0),
+                absolute(
+                    (GridLine::Auto, GridLine::Auto),
+                    (GridLine::Auto, GridLine::Auto),
+                ),
+            ),
+        ],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids),
+        [
+            (0.0, 0.0, 320.0, 120.0),
+            (115.0, 65.0, 20.0, 20.0),
+            (5.0, 5.0, 20.0, 20.0)
+        ]
+    );
+}

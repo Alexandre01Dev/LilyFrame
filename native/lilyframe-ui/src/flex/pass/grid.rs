@@ -483,19 +483,31 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 last = Some((entry.lines[0].0, baseline));
             }
         }
+        // Absolutely positioned children: in the areas their lines name when the grid contains them (§9).
+        if self.contains_absolutes(node, &style) {
+            self.grid_absolute(
+                &frame,
+                depth,
+                (child_base, child_count, result_base),
+                (used_width, used_height),
+                padding,
+                (gutter_width, gutter_height),
+            )?;
+        } else {
+            self.position_absolute(
+                node,
+                depth,
+                child_base,
+                child_count,
+                result_base,
+                used_width,
+                used_height,
+                padding,
+                None,
+                (gutter_width, gutter_height),
+            )?;
+        }
         self.end_grid_frame(&frame);
-        self.position_absolute(
-            node,
-            depth,
-            child_base,
-            child_count,
-            result_base,
-            used_width,
-            used_height,
-            padding,
-            None,
-            (gutter_width, gutter_height),
-        )?;
         self.finish(depth, child_base, child_count, result_base)?;
         if self.contains_absolutes(node, &style) {
             self.resolve_escaping(
@@ -1821,6 +1833,119 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         self.ws.grid_items[item].contributions[axis][kind] = value;
         Ok(value)
+    }
+
+    /// Where line `line` (a track index; `count` is past the last track) starts a span and where it ends one, in the
+    /// content box: the start of its track after it, the end of its track before it (the gutters stay out).
+    fn line_start(&self, first: usize, count: usize, line: usize) -> f64 {
+        match self.ws.grid_tracks[first..first + count].get(line) {
+            Some(track) => track.position,
+            None => count.checked_sub(1).map_or(0.0, |last| {
+                let track = self.ws.grid_tracks[first + last];
+                track.position + track.base
+            }),
+        }
+    }
+
+    fn line_end(&self, first: usize, count: usize, line: usize) -> f64 {
+        match line.checked_sub(1) {
+            Some(before) if before < count => {
+                let track = self.ws.grid_tracks[first + before];
+                track.position + track.base
+            }
+            _ => self.ws.grid_tracks[first..first + count]
+                .first()
+                .map_or(0.0, |track| track.position),
+        }
+    }
+
+    /// The absolutely positioned children of a grid that contains them (CSS Grid 1 §9): each in the area its lines
+    /// name, an `auto` line (or one past the grid's lines) the padding edge; its static position in that area, as
+    /// its self-alignment places it.
+    fn grid_absolute(
+        &mut self,
+        frame: &GridFrame<'s>,
+        depth: usize,
+        (child_base, child_count, result_base): (usize, usize, usize),
+        (width, height): (f64, f64),
+        padding: Edges,
+        gutters: (f64, f64),
+    ) -> Result<(), PassError> {
+        let style = self.style(frame.node);
+        let padding_box = [
+            (width - style.border.horizontal() - gutters.0).max(0.0),
+            (height - style.border.vertical() - gutters.1).max(0.0),
+        ];
+        for index in 0..child_count {
+            let child = self.ws.children[child_base + index];
+            let child_style = self.style(child);
+            if child_style.position != Position::Absolute || child_style.display == Display::None {
+                continue;
+            }
+            let names = parts(self.grid_text(child));
+            let grid = child_style.grid;
+            let mut area = [(0.0, padding_box[0]), (0.0, padding_box[1])];
+            for (axis, (lines, line_names)) in [
+                ((grid.column_start, grid.column_end), (names[7], names[8])),
+                ((grid.row_start, grid.row_end), (names[5], names[6])),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let start = self.grid_end(frame, axis, lines.0, line_names.0, false);
+                let end = self.grid_end(frame, axis, lines.1, line_names.1, true);
+                let (a, b) = match (start, end) {
+                    (End::Line(a), End::Line(b)) if a == b => (Some(a), Some(a + 1)),
+                    (End::Line(a), End::Line(b)) => (Some(a.min(b)), Some(a.max(b))),
+                    (End::Line(a), End::Span(count, false)) => (Some(a), Some(a + count)),
+                    (End::Line(a), End::Span(count, true)) => (
+                        Some(a),
+                        Some(self.span_named(frame, axis, line_names.1, a, count, true)),
+                    ),
+                    (End::Span(count, false), End::Line(b)) => (Some(b - count), Some(b)),
+                    (End::Span(count, true), End::Line(b)) => (
+                        Some(self.span_named(frame, axis, line_names.0, b, count, false)),
+                        Some(b),
+                    ),
+                    (End::Line(a), _) => (Some(a), None),
+                    (_, End::Line(b)) => (None, Some(b)),
+                    _ => (None, None),
+                };
+                let (first, count) = frame.axis(axis);
+                let leading = frame.leading[axis];
+                let line = |line: Option<i32>| {
+                    line.map(|line| line + leading)
+                        .filter(|line| (0..=count as i32).contains(line))
+                        .map(|line| line as usize)
+                };
+                let start_padding = if axis == 0 { padding.left } else { padding.top };
+                let from = line(a).map_or(0.0, |line| {
+                    start_padding + self.line_start(first, count, line)
+                });
+                let to = line(b).map_or(padding_box[axis], |line| {
+                    start_padding + self.line_end(first, count, line)
+                });
+                area[axis] = (from, (to - from).max(0.0));
+            }
+            let static_frame = StaticFrame {
+                x: 0.0,
+                y: 0.0,
+                width: area[0].1,
+                height: area[1].1,
+                block_y: None,
+            };
+            let (record, x, y, margins) =
+                self.absolute_box(child, depth, area[0].1, area[1].1, &style, static_frame)?;
+            let laid_out = self.ws.records[record as usize];
+            let placed = self.push_record(BoxRecord {
+                x: style.border.left + area[0].0 + x,
+                y: style.border.top + area[1].0 + y,
+                margins,
+                ..laid_out
+            })?;
+            self.ws.results[result_base + index] = placed;
+        }
+        Ok(())
     }
 
     // ───────────────────────────── alignment and the items ─────────────────────────────

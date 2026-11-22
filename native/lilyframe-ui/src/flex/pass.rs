@@ -3983,6 +3983,23 @@ fn static_position(
     if parent.display.is_block() {
         return start_edge(margins, horizontal, false);
     }
+    // In a grid, the box's own alignment in its area.
+    if parent.display == Display::Grid {
+        let offset = if horizontal {
+            match justification(parent, child).value {
+                Justify::End => free,
+                Justify::Center => free / 2.0,
+                _ => 0.0,
+            }
+        } else {
+            match alignment(parent, child) {
+                Align::FlexEnd => free,
+                Align::Center => free / 2.0,
+                _ => 0.0,
+            }
+        };
+        return offset + start_edge(margins, horizontal, false);
+    }
     let (mut start, reverse) = if main_axis {
         (
             distribution(Distribute::from_justify(parent.justify_content), free, 1).0,
