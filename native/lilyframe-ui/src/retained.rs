@@ -87,6 +87,17 @@ pub struct Style {
     pub role: Role,
     /// Accessibility states, [`access`] bits. `DISABLED` also keeps the node from taking focus.
     pub access: u32,
+    /// The accessible name, when the host gives one; like a text leaf's string, it comes from the batch's text and
+    /// the document holds it.
+    pub label: Option<Label>,
+}
+
+/// An accessible name: in a mutation, its UTF-8 bytes in the batch's text; in a committed style, `start` counts
+/// the node's name changes and `length` is its length (as [`Text`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Label {
+    pub start: u32,
+    pub length: u32,
 }
 
 /// Accessibility roles (`LF_UI_ROLE_*`), a subset of ARIA's.
@@ -355,8 +366,10 @@ pub mod semantic_fields {
     pub const FOCUS: u32 = 1 << 0;
     /// [`super::Style::role`] and [`super::Style::access`].
     pub const ROLE: u32 = 1 << 1;
+    /// [`super::Style::label`].
+    pub const LABEL: u32 = 1 << 2;
     /// Every semantic field.
-    pub const ALL: u32 = (1 << 2) - 1;
+    pub const ALL: u32 = (1 << 3) - 1;
 }
 
 /// A field-wise patch: the fields named by `fields` and `semantics` are taken from `style`, the others are left
@@ -475,6 +488,9 @@ impl StylePatch {
         if self.semantics & semantic_fields::ROLE != 0 {
             style.role = self.style.role;
             style.access = self.style.access;
+        }
+        if self.semantics & semantic_fields::LABEL != 0 {
+            style.label = self.style.label;
         }
         *style = style.canonicalized();
     }
@@ -780,7 +796,6 @@ struct Marks {
     touched: u64,
     invalidated: u64,
     restyled: u64,
-    retexted: u64,
 }
 
 /// The staged arena as the layout pass sees it.
@@ -857,10 +872,9 @@ pub struct UiDocument {
     staged_slots: Vec<Slot>,
     staged_styles: Vec<Style>,
     staged_free: Vec<u32>,
-    /// Each slot's text-leaf string, beside the styles and staged the same way (`retexted` journals the staged
-    /// changes); a slot keeps its string's capacity, so steady-state text changes allocate nothing.
-    texts: Vec<String>,
-    staged_texts: Vec<String>,
+    /// Each slot's text-leaf string and accessible name, beside the styles and staged the same way.
+    texts: strings::SlotStrings,
+    labels: strings::SlotStrings,
     /// The fonts text leaves are set in, numbered from 1; never removed before the document.
     fonts: Vec<Arc<Font>>,
 
@@ -870,8 +884,6 @@ pub struct UiDocument {
     touched: Vec<u32>,
     /// Slots whose staged style the batch set; commit and rollback copy only these styles.
     restyled: Vec<u32>,
-    /// Slots whose staged text the batch set; commit and rollback copy only these strings.
-    retexted: Vec<u32>,
     /// Committed and staged free lists agree on `..free_low_water` during a batch.
     free_low_water: usize,
     staging: bool,
@@ -946,14 +958,13 @@ impl UiDocument {
             staged_slots: Vec::new(),
             staged_styles: Vec::new(),
             staged_free: Vec::new(),
-            texts: Vec::new(),
-            staged_texts: Vec::new(),
+            texts: strings::SlotStrings::default(),
+            labels: strings::SlotStrings::default(),
             fonts: Vec::new(),
             batch: 0,
             marks: Vec::new(),
             touched: Vec::new(),
             restyled: Vec::new(),
-            retexted: Vec::new(),
             free_low_water: 0,
             staging: false,
             engine: Workspace::default(),
@@ -1001,10 +1012,9 @@ impl UiDocument {
         self.staged_slots.try_reserve(nodes).map_err(failed)?;
         self.styles.try_reserve(nodes).map_err(failed)?;
         self.staged_styles.try_reserve(nodes).map_err(failed)?;
-        self.texts.try_reserve(nodes).map_err(failed)?;
-        self.staged_texts.try_reserve(nodes).map_err(failed)?;
+        self.texts.reserve(nodes).map_err(failed)?;
+        self.labels.reserve(nodes).map_err(failed)?;
         self.restyled.try_reserve(nodes).map_err(failed)?;
-        self.retexted.try_reserve(nodes).map_err(failed)?;
         self.free.try_reserve(nodes).map_err(failed)?;
         self.staged_free.try_reserve(nodes).map_err(failed)?;
         self.marks.try_reserve(nodes).map_err(failed)?;
@@ -1093,6 +1103,13 @@ impl UiDocument {
     /// The font numbered `font` (from 1).
     pub fn font(&self, font: u32) -> Option<&Arc<Font>> {
         self.fonts.get((font as usize).wrapping_sub(1))
+    }
+
+    /// The committed accessible name of a node, when it has one.
+    pub fn label_of(&self, id: NodeId) -> Option<&str> {
+        committed_node(&self.slots, self.epoch, id)?;
+        self.styles[id.slot as usize].label?;
+        Some(&self.labels[id.slot as usize])
     }
 
     /// The committed string of a text leaf.
@@ -1289,30 +1306,10 @@ impl UiDocument {
         self.free
             .try_reserve(self.staged_free.len().saturating_sub(self.free.len()))
             .map_err(failed)?;
-        // Committed strings get, now, the room their new text needs; new slots get their committed strings, which
-        // the commit fills (`texts` runs ahead of `slots` until then, and a rollback truncates it).
+        // Committed strings get, now, the room their new text or name needs.
         let committed_len = self.slots.len();
-        self.texts.truncate(committed_len);
-        self.texts
-            .try_reserve(self.staged_texts.len() - committed_len)
-            .map_err(failed)?;
-        for index in committed_len..self.staged_texts.len() {
-            let mut string = String::new();
-            string
-                .try_reserve_exact(self.staged_texts[index].len())
-                .map_err(failed)?;
-            self.texts.push(string);
-        }
-        for &slot in &self.retexted {
-            let index = slot as usize;
-            if index < committed_len {
-                let needed = self.staged_texts[index].len();
-                let committed = &mut self.texts[index];
-                committed
-                    .try_reserve(needed.saturating_sub(committed.len()))
-                    .map_err(failed)?;
-            }
-        }
+        self.texts.prepare_commit(committed_len).map_err(failed)?;
+        self.labels.prepare_commit(committed_len).map_err(failed)?;
         self.pending = Some(Pending {
             arena_changed: true,
             scene_changed,
@@ -1356,9 +1353,13 @@ impl UiDocument {
             } => {
                 let mut style = style.canonicalized();
                 let source = text_source(&style, text)?;
+                let name = label_source(&style, text)?;
                 if let Some(text) = style.text.as_mut() {
                     // A new node: its string's serial starts anywhere, since nothing compares it with an older one.
                     text.start = 0;
+                }
+                if let Some(label) = style.label.as_mut() {
+                    label.start = 0;
                 }
                 let parent_slot = match parent {
                     Some(parent_ref) => Some(self.resolve_staged(parent_ref, operation_index)?),
@@ -1371,6 +1372,9 @@ impl UiDocument {
                 let slot = self.insert_staged(parent_slot, before_slot, style, work)?;
                 if let Some(source) = source {
                     self.stage_text(slot, source)?;
+                }
+                if let Some(name) = name {
+                    self.stage_label(slot, name)?;
                 }
                 // A reused slot must not answer with its previous occupant's results.
                 self.invalidate(slot)?;
@@ -1395,7 +1399,7 @@ impl UiDocument {
                 }
                 let mut new_string = false;
                 if let (Some(source), Some(new)) = (source, style.text.as_mut()) {
-                    let same = old.text.is_some() && self.staged_texts[slot as usize] == source;
+                    let same = old.text.is_some() && self.texts.staged(slot as usize) == source;
                     // The same string keeps its serial; a new one takes the next, so the style differs.
                     new.start = match old.text {
                         Some(old) if same => old.start,
@@ -1405,10 +1409,28 @@ impl UiDocument {
                     new.length = source.len() as u32;
                     new_string = !same;
                 }
+                let mut name = None;
+                if fields.semantics & semantic_fields::LABEL != 0 {
+                    name = label_source(&style, text)?;
+                }
+                let mut new_name = false;
+                if let (Some(name), Some(new)) = (name, style.label.as_mut()) {
+                    let same = old.label.is_some() && self.labels.staged(slot as usize) == name;
+                    new.start = match old.label {
+                        Some(old) if same => old.start,
+                        Some(old) => old.start.wrapping_add(1),
+                        None => 0,
+                    };
+                    new.length = name.len() as u32;
+                    new_name = !same;
+                }
                 if !same_style(&old, &style) {
                     self.restyle(slot, style)?;
                     if new_string && let Some(source) = source {
                         self.stage_text(slot, source)?;
+                    }
+                    if new_name && let Some(name) = name {
+                        self.stage_label(slot, name)?;
                     }
                     // Paint is not layout: only a layout style or content change invalidates anything (new
                     // content also forgets the measurements of the old).
@@ -1494,22 +1516,16 @@ impl UiDocument {
     /// Set a staged text leaf's string, journaled once per batch like a style. Its storage is kept across
     /// changes, so a string no longer than the slot's longest one allocates nothing.
     fn stage_text(&mut self, slot: u32, source: &str) -> Result<(), RetainedError> {
-        self.ensure_marks(slot)?;
-        let index = slot as usize;
-        if self.marks[index].retexted != self.batch {
-            self.retexted
-                .try_reserve(1)
-                .map_err(|_| RetainedError::AllocationFailed)?;
-            self.marks[index].retexted = self.batch;
-            self.retexted.push(slot);
-        }
-        let staged = &mut self.staged_texts[index];
-        staged.clear();
-        staged
-            .try_reserve(source.len())
-            .map_err(|_| RetainedError::AllocationFailed)?;
-        staged.push_str(source);
-        Ok(())
+        self.texts
+            .set(slot, source, self.batch)
+            .map_err(|_| RetainedError::AllocationFailed)
+    }
+
+    /// Set a staged accessible name, as [`Self::stage_text`] sets a string.
+    fn stage_label(&mut self, slot: u32, source: &str) -> Result<(), RetainedError> {
+        self.labels
+            .set(slot, source, self.batch)
+            .map_err(|_| RetainedError::AllocationFailed)
     }
 
     /// Forget the layout results cached for `slot`, once per batch, and remember it: a rollback
@@ -1651,7 +1667,7 @@ impl UiDocument {
         let mut measuring = Measuring {
             slots: &self.staged_slots,
             styles: &self.staged_styles,
-            texts: &self.staged_texts,
+            texts: self.texts.staged_all(),
             fonts: &self.fonts,
             epoch: self.epoch,
             host: measurer,
@@ -1880,14 +1896,8 @@ impl UiDocument {
                     }
                 }
                 // Room was reserved while staging: these copies allocate nothing.
-                for index in committed_len..self.staged_texts.len() {
-                    self.texts[index].clone_from(&self.staged_texts[index]);
-                }
-                for &slot in &self.retexted {
-                    if (slot as usize) < committed_len {
-                        self.texts[slot as usize].clone_from(&self.staged_texts[slot as usize]);
-                    }
-                }
+                self.texts.commit(committed_len);
+                self.labels.commit(committed_len);
                 self.free.truncate(self.free_low_water);
                 self.free
                     .extend_from_slice(&self.staged_free[self.free_low_water..]);
@@ -1902,7 +1912,6 @@ impl UiDocument {
             self.staging = false;
             self.touched.clear();
             self.restyled.clear();
-            self.retexted.clear();
             #[cfg(test)]
             if self.verify_commits {
                 self.verify_consistency();
@@ -1936,17 +1945,10 @@ impl UiDocument {
                 }
             }
             self.restyled.clear();
-            // A staged string never shrinks its storage, so restoring the committed one allocates nothing.
-            for &slot in &self.retexted {
-                if (slot as usize) < committed_len {
-                    self.staged_texts[slot as usize].clone_from(&self.texts[slot as usize]);
-                }
-            }
-            self.retexted.clear();
+            self.texts.discard(committed_len);
+            self.labels.discard(committed_len);
             self.staged_slots.truncate(committed_len);
             self.staged_styles.truncate(committed_len);
-            self.staged_texts.truncate(committed_len);
-            self.texts.truncate(committed_len);
             self.staged_free.truncate(self.free_low_water);
             // The staged list held the committed one at batch start, so its capacity suffices.
             self.staged_free
@@ -2115,10 +2117,12 @@ impl UiDocument {
             self.staged_styles
                 .try_reserve(1)
                 .map_err(|_| RetainedError::AllocationFailed)?;
-            self.staged_texts
-                .try_reserve(1)
+            self.texts
+                .push_slot()
                 .map_err(|_| RetainedError::AllocationFailed)?;
-            self.staged_texts.push(String::new());
+            self.labels
+                .push_slot()
+                .map_err(|_| RetainedError::AllocationFailed)?;
             self.staged_slots.push(Slot {
                 generation: 1,
                 retired: false,
@@ -2344,10 +2348,9 @@ impl UiDocument {
         assert_eq!(self.slots.len(), self.staged_slots.len());
         assert_eq!(self.styles.len(), self.slots.len());
         assert_eq!(self.staged_styles.len(), self.staged_slots.len());
-        assert_eq!(self.texts.len(), self.slots.len());
-        assert_eq!(self.staged_texts.len(), self.staged_slots.len());
+        self.texts.verify(self.slots.len());
+        self.labels.verify(self.slots.len());
         assert!(self.restyled.is_empty());
-        assert!(self.retexted.is_empty());
         for (index, (committed, staged)) in self.slots.iter().zip(&self.staged_slots).enumerate() {
             assert_eq!(committed.generation, staged.generation);
             assert_eq!(committed.retired, staged.retired);
@@ -2357,8 +2360,12 @@ impl UiDocument {
                     assert!(a.same_links(&b));
                     assert!(same_style(&self.styles[index], &self.staged_styles[index]));
                     if let Some(text) = self.styles[index].text {
-                        assert_eq!(self.texts[index], self.staged_texts[index]);
+                        assert!(self.texts.same(index));
                         assert_eq!(self.texts[index].len(), text.length as usize);
+                    }
+                    if let Some(label) = self.styles[index].label {
+                        assert!(self.labels.same(index));
+                        assert_eq!(self.labels[index].len(), label.length as usize);
                     }
                     assert_eq!(a.depth, b.depth);
                     assert!(a.rect.zip(b.rect).is_some_and(|(a, b)| a.same_bits(b)));
@@ -2733,6 +2740,21 @@ fn committed_node(slots: &[Slot], epoch: u64, id: NodeId) -> Option<&Node> {
         .and_then(|slot| slot.node.as_ref())
 }
 
+/// The accessible name a style's label names in the batch's text, if it has one.
+fn label_source<'t>(style: &Style, text: &'t str) -> Result<Option<&'t str>, RetainedError> {
+    let Some(label) = style.label else {
+        return Ok(None);
+    };
+    let start = label.start as usize;
+    let end = start
+        .checked_add(label.length as usize)
+        .ok_or(RetainedError::InvalidText)?;
+    if end > text.len() || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+        return Err(RetainedError::InvalidText);
+    }
+    Ok(Some(&text[start..end]))
+}
+
 /// The string a style's text names in the batch's text, if it is a text leaf.
 fn text_source<'t>(style: &Style, text: &'t str) -> Result<Option<&'t str>, RetainedError> {
     let Some(leaf) = style.text else {
@@ -2772,6 +2794,11 @@ struct Placement {
 
 mod paint;
 pub use paint::{DisplayList, PaintCommand, PaintCounts, PaintGlyph, PaintRect, PaintSink};
+
+mod strings;
+
+mod accessibility;
+pub use accessibility::{AccessCounts, AccessNode, AccessSink, AccessTree, access_states};
 
 mod focus;
 pub use focus::{

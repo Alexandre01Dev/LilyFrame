@@ -137,11 +137,12 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * and accessibility states, a label range reserved for ABI 7) under its own mask, lf_ui_op.semantics:
  * lf_ui_style is 560 bytes and lf_ui_op 648. Pointer batches report focus changes (a first button
  * down focuses); key batches (lf_ui_document_key_events) move focus and route keys to it.
- * Document ABIs 1 to 5 are refused.
+ * Document ABI 7: accessibility. The label range names the node (LF_UI_SEMANTIC_LABEL) and
+ * lf_ui_document_read_accessibility exports the accessibility tree. Document ABIs 1 to 6 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 6u
+#define LF_UI_DOCUMENT_ABI_VERSION 7u
 #define LF_UI_MAX_OPERATIONS 10000u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
@@ -219,7 +220,8 @@ void lf_ui_context_destroy(lf_ui_context *context);
 /* Semantic fields (lf_ui_op.semantics), one bit each. */
 #define LF_UI_SEMANTIC_FOCUS (1u << 0)      /* focus and tab_index */
 #define LF_UI_SEMANTIC_ROLE (1u << 1)       /* role and access */
-#define LF_UI_SEMANTIC_ALL 3u
+#define LF_UI_SEMANTIC_LABEL (1u << 2)      /* label_offset and label_length */
+#define LF_UI_SEMANTIC_ALL 7u
 
 /* lf_ui_style.focus. */
 #define LF_UI_FOCUS_NONE 0u                 /* takes no focus; tab_index 0 */
@@ -387,7 +389,8 @@ typedef struct lf_ui_corners {
  * Semantics (lf_ui_op.semantics, not lf_ui_op.fields): focus (LF_UI_FOCUS_*) with tab_index, as
  * HTML's tabindex (negative: focusable but skipped by Tab; 0: in tree order after the positives;
  * positive: first, by value then tree order); role (LF_UI_ROLE_*) and access (LF_UI_ACCESS_*).
- * label_offset and label_length are reserved (document ABI 7) and must be zero.
+ * label (LF_UI_SEMANTIC_LABEL): the accessible name, label_length bytes at label_offset in the
+ * batch's text (on character boundaries; the document copies it); length 0 (and offset 0) is none.
  */
 typedef struct lf_ui_style {
     uint32_t display;           /* offset 0: LF_UI_DISPLAY_* */
@@ -435,8 +438,8 @@ typedef struct lf_ui_style {
     int32_t tab_index;          /* offset 540: FOCUSABLE: the sequential index; NONE: 0 */
     uint32_t role;              /* offset 544: LF_UI_ROLE_* */
     uint32_t access;            /* offset 548: LF_UI_ACCESS_* bits */
-    uint32_t label_offset;      /* offset 552: reserved, zero */
-    uint32_t label_length;      /* offset 556: reserved, zero */
+    uint32_t label_offset;      /* offset 552: LABEL: the name's first byte in the batch's text */
+    uint32_t label_length;      /* offset 556: LABEL: its length; 0 is no label */
 } lf_ui_style;                  /* size 560 */
 
 /*
@@ -944,6 +947,46 @@ uint32_t lf_ui_document_add_font(lf_ui_document *document, const lf_ui_text_font
 uint32_t lf_ui_document_read_paint(lf_ui_document *document, lf_ui_paint_command *commands,
                                    uint32_t command_capacity, lf_ui_paint_glyph *glyphs,
                                    uint32_t glyph_capacity, lf_ui_paint_info *out_info);
+
+/*
+ * Accessibility tree (document ABI 7): what a host hands to the platform. It holds the root, every
+ * node with a role, every node that takes focus and every text leaf (role TEXT when it has none);
+ * generic containers are left out (their children attach to the nearest node that is in), and so
+ * are DISPLAY_NONE and LF_UI_ACCESS_HIDDEN subtrees and the descendants of roles whose children are
+ * presentational (button, check box, radio, switch, image, slider, progress bar, tab). Names: the
+ * label, a text leaf's string, or, for roles named from content (button, check box, radio, switch,
+ * link, heading, tab, menu item, list item, text), the names of the descendants in tree order; white
+ * space collapsed into single spaces and trimmed. States: the LF_UI_ACCESS_* bits plus FOCUSABLE and
+ * FOCUSED. Entries are in tree order, each naming its parent's entry. One call writes entries and
+ * name bytes while the buffers have room and out_info always (except INVALID_ARGUMENT);
+ * BUFFER_TOO_SMALL: the counts needed, contents unspecified. Nothing is allocated. Re-read it when
+ * the document revision changes or the focus moves.
+ */
+#define LF_UI_ACCESS_FOCUSABLE (1u << 16)
+#define LF_UI_ACCESS_FOCUSED (1u << 17)
+
+typedef struct lf_ui_access_node {
+    lf_ui_node_id node;     /* offset 0 */
+    uint32_t parent;        /* offset 16: the parent's entry, UINT32_MAX for the root */
+    uint32_t depth;         /* offset 20: 0 for the root */
+    uint32_t role;          /* offset 24: LF_UI_ROLE_* */
+    uint32_t states;        /* offset 28: LF_UI_ACCESS_* */
+    uint32_t name_start;    /* offset 32: UTF-8 bytes in the names buffer */
+    uint32_t name_length;   /* offset 36 */
+    lf_ui_paint_rect bounds; /* offset 40: the border box, scene coordinates */
+} lf_ui_access_node;        /* size 56 */
+
+typedef struct lf_ui_access_info {
+    uint64_t document_revision; /* offset 0 */
+    uint32_t node_count;        /* offset 8: written, or required */
+    uint32_t name_bytes;        /* offset 12: written, or required */
+    uint32_t focused;           /* offset 16: the focused node's entry, or UINT32_MAX */
+    uint32_t reserved;          /* offset 20 */
+} lf_ui_access_info;            /* size 24 */
+
+uint32_t lf_ui_document_read_accessibility(lf_ui_document *document, lf_ui_access_node *nodes,
+                                           uint32_t node_capacity, uint8_t *names, uint32_t name_capacity,
+                                           lf_ui_access_info *out_info);
 
 #ifdef __cplusplus
 }

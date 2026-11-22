@@ -29,6 +29,8 @@ _Static_assert(sizeof(lf_ui_style) == 560 && _Alignof(lf_ui_style) == 8, "style 
 _Static_assert(offsetof(lf_ui_style, focus) == 536 && offsetof(lf_ui_style, label_length) == 556, "style semantics");
 _Static_assert(sizeof(lf_ui_key_input) == 40 && offsetof(lf_ui_key_input, node) == 24, "key input layout");
 _Static_assert(sizeof(lf_ui_key_event) == 48 && offsetof(lf_ui_key_event, target) == 24, "key event layout");
+_Static_assert(sizeof(lf_ui_access_node) == 56 && offsetof(lf_ui_access_node, bounds) == 40, "access node layout");
+_Static_assert(sizeof(lf_ui_access_info) == 24 && offsetof(lf_ui_access_info, focused) == 16, "access info layout");
 _Static_assert(offsetof(lf_ui_style, border_rgba) == 456 && offsetof(lf_ui_style, radii) == 464, "style paint");
 _Static_assert(offsetof(lf_ui_style, font) == 496 && offsetof(lf_ui_style, text_reserved) == 508, "style text");
 _Static_assert(offsetof(lf_ui_style, font_size) == 512 && offsetof(lf_ui_style, letter_spacing) == 528, "style text style");

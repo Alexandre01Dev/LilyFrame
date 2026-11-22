@@ -19,14 +19,16 @@ use crate::flex::{
 };
 use crate::layout::MAX_NODES;
 use crate::retained::{
-    Corners, Failure, KeyInput, MAX_OPERATIONS, MAX_TEXT_BYTES, Measurer, Mutation, NodeId,
+    Corners, Failure, KeyInput, Label, MAX_OPERATIONS, MAX_TEXT_BYTES, Measurer, Mutation, NodeId,
     NodeRef, PaintCommand, PaintGlyph, PaintSink, PointerInput, RetainedError, Role, SceneCommand,
     Style, StylePatch, Text, UiDocument, access, fields, semantic_fields,
 };
 use crate::text::TextStyle;
 
+mod accessibility;
 mod keys;
 mod pointer;
+pub use accessibility::lf_ui_document_read_accessibility;
 pub use keys::{lf_ui_document_focused, lf_ui_document_key_events};
 pub use pointer::{
     lf_ui_document_hit_test, lf_ui_document_node_states, lf_ui_document_pointer_events,
@@ -43,7 +45,9 @@ pub use pointer::{
 /// Version 6: focus and keyboard. Styles gain a semantic block (focus and tab index, role and accessibility
 /// states, a reserved label range; `lf_ui_style` 560 bytes) and operations a semantic field mask (`lf_ui_op` 648);
 /// pointer batches report focus changes; key batches (`lf_ui_document_key_events`) route keys to the focus.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 6;
+/// Version 7: accessibility. The label range of the semantic block names the node (`LF_UI_SEMANTIC_LABEL`), and
+/// `lf_ui_document_read_accessibility` exports the accessibility tree.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 7;
 
 const INVALID_COUNT: u32 = 2;
 const INVALID_TREE: u32 = 3;
@@ -234,7 +238,7 @@ pub struct RawStyle {
     /// `LF_UI_ROLE_*` and `LF_UI_ACCESS_*` bits.
     pub role: u32,
     pub access: u32,
-    /// Reserved for the accessible name (document ABI 7): zero.
+    /// The accessible name's bytes in the batch's text (length 0: none).
     pub label_offset: u32,
     pub label_length: u32,
 }
@@ -1472,8 +1476,14 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         style.text_rgba = raw.text_rgba,
         raw.text_rgba == 0
     );
-    // The semantic fields, under their own mask; the label range is reserved (document ABI 7).
-    if raw.label_offset != 0 || raw.label_length != 0 {
+    // The semantic fields, under their own mask.
+    if semantics & semantic_fields::LABEL != 0 {
+        style.label = match (raw.label_offset, raw.label_length) {
+            (0, 0) => None,
+            (_, 0) => return None,
+            (start, length) => Some(Label { start, length }),
+        };
+    } else if raw.label_offset != 0 || raw.label_length != 0 {
         return None;
     }
     if semantics & semantic_fields::FOCUS != 0 {
@@ -1955,8 +1965,8 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         tab_index: style.focus.unwrap_or(0),
         role: style.role as u32,
         access: style.access,
-        label_offset: 0,
-        label_length: 0,
+        label_offset: style.label.map_or(0, |label| label.start),
+        label_length: style.label.map_or(0, |label| label.length),
     }
 }
 

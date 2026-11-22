@@ -536,3 +536,10 @@ Styles gain a semantic block under its own mask (`lf_ui_op.semantics`): focus an
 states, a label range reserved for ABI 7 (`lf_ui_style` 560 bytes, `lf_ui_op` 648). The document focuses one node:
 Tab order as HTML's, a first button down focuses, key batches (`lf_ui_document_key_events`) route keys to the focus
 with bubbling paths. ABIs 1 to 5 are refused. See [rust-ui-focus.md](rust-ui-focus.md).
+
+## Document ABI 7: the accessibility tree (N1)
+
+The label range of the semantic block names a node (`LF_UI_SEMANTIC_LABEL`), and
+`lf_ui_document_read_accessibility` writes the accessibility tree (roles, names, states, bounds, parents) a host hands
+to the platform. Structures of ABI 6 are unchanged; ABIs 1 to 6 are refused. See
+[rust-ui-accessibility.md](rust-ui-accessibility.md).

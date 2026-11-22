@@ -22,7 +22,7 @@ namespace LilyFrame.UI.Interop;
 public sealed unsafe class RustUiDocument : IDisposable
 {
     private const uint EXPECTED_ABI_VERSION = 1;
-    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 6;
+    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 7;
     private const uint MAX_RESERVE = 10_000;
 
     // The measurer of the Apply running on this thread, for the trampoline (saved and restored, so a measurer may
@@ -49,6 +49,8 @@ public sealed unsafe class RustUiDocument : IDisposable
     private readonly delegate* unmanaged[Cdecl]<IntPtr, UiKeyInput*, uint, UiKeyEvent*, uint, UiNodeId*, uint,
         UiPointerResult*, UiDocumentStatus> _keyEvents;
     private readonly delegate* unmanaged[Cdecl]<IntPtr, UiNodeId*, uint*, UiDocumentStatus> _focused;
+    private readonly delegate* unmanaged[Cdecl]<IntPtr, UiAccessNode*, uint, byte*, uint, UiAccessInfo*,
+        UiDocumentStatus> _readAccessibility;
     // Paths for the overload that does not return them, grown when a batch outgrows it.
     private UiNodeId[] _scratchPaths = new UiNodeId[256];
     private readonly delegate* unmanaged[Cdecl]<IntPtr, UiPoint*, uint, UiNodeId*, uint, UiPointerResult*,
@@ -110,6 +112,8 @@ public sealed unsafe class RustUiDocument : IDisposable
                 UiPointerResult*, UiDocumentStatus>)owner.Export("lf_ui_document_key_events", path);
             _focused = (delegate* unmanaged[Cdecl]<IntPtr, UiNodeId*, uint*, UiDocumentStatus>)
                 owner.Export("lf_ui_document_focused", path);
+            _readAccessibility = (delegate* unmanaged[Cdecl]<IntPtr, UiAccessNode*, uint, byte*, uint, UiAccessInfo*,
+                UiDocumentStatus>)owner.Export("lf_ui_document_read_accessibility", path);
             _hitTest = (delegate* unmanaged[Cdecl]<IntPtr, UiPoint*, uint, UiNodeId*, uint, UiPointerResult*,
                 UiDocumentStatus>)owner.Export("lf_ui_document_hit_test", path);
             // Install the destructor before creating the document; the single SafeHandle owns both resources.
@@ -394,6 +398,37 @@ public sealed unsafe class RustUiDocument : IDisposable
             }
             GC.KeepAlive(_owner);
             result = local;
+            return status;
+        }
+    }
+
+    /// <summary>
+    /// Writes the accessibility tree: entries and name bytes while the spans have room. On
+    /// <see cref="UiDocumentStatus.BufferTooSmall"/> <paramref name="info"/> holds the counts needed and the contents
+    /// are unspecified. Allocates nothing. <see cref="UiAccessibilityTree"/> manages the buffers.
+    /// </summary>
+    /// <exception cref="ArgumentException">The spans overlap in memory.</exception>
+    /// <exception cref="ObjectDisposedException">This document has been disposed.</exception>
+    public UiDocumentStatus ReadAccessibility(Span<UiAccessNode> nodes, Span<byte> names, out UiAccessInfo info)
+    {
+        lock (_lifetime)
+        {
+            Enter();
+            UiAccessInfo local = default;
+            UiDocumentStatus status;
+            fixed (UiAccessNode* output = nodes)
+            fixed (byte* text = names)
+            {
+                if (Overlaps((nuint)output, (nuint)nodes.Length * (nuint)sizeof(UiAccessNode), (nuint)text,
+                    (nuint)names.Length))
+                {
+                    throw new ArgumentException("Accessibility nodes and names must not overlap.");
+                }
+                status = _readAccessibility(_owner.Document, output, (uint)nodes.Length, text, (uint)names.Length,
+                    &local);
+            }
+            GC.KeepAlive(_owner);
+            info = local;
             return status;
         }
     }

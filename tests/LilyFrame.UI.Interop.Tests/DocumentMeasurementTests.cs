@@ -321,7 +321,7 @@ public sealed class DocumentMeasurementTests
             Create create = Export<Create>(module, "lf_ui_document_create");
             Destroy destroy = Export<Destroy>(module, "lf_ui_document_destroy");
             RawApply apply = Export<RawApply>(module, "lf_ui_document_apply");
-            Assert.Equal(UiDocumentStatus.Ok, create(6, 0, out IntPtr document));
+            Assert.Equal(UiDocumentStatus.Ok, create(7, 0, out IntPtr document));
             try
             {
                 UiNodeId[] ids = new UiNodeId[2];

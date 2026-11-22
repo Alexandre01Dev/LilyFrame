@@ -225,6 +225,10 @@ public enum UiAccess : uint
     ReadOnly = 1 << 7,
     /// <summary>Required.</summary>
     Required = 1 << 8,
+    /// <summary>Reported by the accessibility tree only: the node takes focus. A style with it is malformed.</summary>
+    Focusable = 1 << 16,
+    /// <summary>Reported by the accessibility tree only: the node is focused. A style with it is malformed.</summary>
+    Focused = 1 << 17,
 }
 
 /// <summary>Corner radii of the border box in points (<c>lf_ui_corners</c>, 32 bytes): circular corners.</summary>
@@ -335,7 +339,7 @@ public readonly record struct UiEdges
 }
 
 /// <summary>
-/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 560 bytes, document ABI 6): the fields of
+/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 560 bytes, document ABI 7): the fields of
 /// LilyFrame.Layout's <c>LayoutStyle</c>; the paint (<see cref="Rgba"/>, <see cref="BorderRgba"/>,
 /// <see cref="Radii"/>, <see cref="TextRgba"/>), which never affects layout; and the content: none, a measured leaf
 /// (<see cref="ContentKind"/> and <see cref="Content"/>), or a text leaf (<see cref="SetText"/>). Start from
@@ -451,10 +455,20 @@ public record struct UiStyle
     public UiRole Role;
     /// <summary>Accessibility states; <see cref="UiAccess.Disabled"/> also keeps the node from taking focus.</summary>
     public UiAccess Access;
-#pragma warning disable CS0649 // Reserved for the accessible name (document ABI 7): always zero.
-    private readonly uint _labelOffset;
-    private readonly uint _labelLength;
-#pragma warning restore CS0649
+    /// <summary>The accessible name: its first byte in the batch's text (<see cref="SetLabel"/>).</summary>
+    public uint LabelOffset;
+    /// <summary>The accessible name's length in bytes; 0 is no name of its own.</summary>
+    public uint LabelLength;
+
+    /// <summary>
+    /// Names the node for assistive technologies: <paramref name="label"/>, a range of the batch's text (from
+    /// <see cref="UiBatchText.Append(string)"/>); patch <see cref="UiSemanticFields.Label"/> to change it.
+    /// </summary>
+    public void SetLabel(UiTextRange label)
+    {
+        LabelOffset = label.Length == 0 ? 0 : label.Offset;
+        LabelLength = label.Length;
+    }
 
     /// <summary>Makes the node take focus with <paramref name="tabIndex"/> (see <see cref="TabIndex"/>).</summary>
     public void SetFocusable(int tabIndex = 0)
@@ -552,6 +566,11 @@ public record struct UiStyle
         {
             masked.Role = Role;
             masked.Access = Access;
+        }
+        if ((semantics & UiSemanticFields.Label) != 0)
+        {
+            masked.LabelOffset = LabelOffset;
+            masked.LabelLength = LabelLength;
         }
         return masked;
     }

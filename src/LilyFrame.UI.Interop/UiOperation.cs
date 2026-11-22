@@ -102,12 +102,14 @@ public enum UiSemanticFields : uint
     Focus = 1,
     /// <summary><see cref="UiStyle.Role"/> and <see cref="UiStyle.Access"/>.</summary>
     Role = 2,
+    /// <summary><see cref="UiStyle.LabelOffset"/> and <see cref="UiStyle.LabelLength"/>: the accessible name.</summary>
+    Label = 4,
     /// <summary>Every semantic field; required by inserts.</summary>
-    All = 3,
+    All = 7,
 }
 
 /// <summary>
-/// One mutation of a batch (<c>lf_ui_op</c>, 648 bytes, document ABI 6). Build values with the factory methods,
+/// One mutation of a batch (<c>lf_ui_op</c>, 648 bytes, document ABI 7). Build values with the factory methods,
 /// which zero every member the kind does not use; Rust validates every raw field and rejects anything malformed.
 /// Style values are validated against the batch's final tree.
 /// </summary>
