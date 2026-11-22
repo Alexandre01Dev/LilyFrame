@@ -2041,3 +2041,36 @@ fn an_inline_box_paints_its_fragments_and_its_text_once() {
     // "ab", "cd", "ef" and "gh".
     assert_eq!(texts, 4);
 }
+
+/// Patching a block-level box's alignment (`fields::ALIGN_SELF`) changes its `justify-self` too, and a block
+/// container's (`fields::ALIGN_ITEMS`) its `justify-items`.
+#[test]
+fn patches_carry_justify_self_and_justify_items() {
+    use crate::flex::{Justify, JustifyAlign};
+    let (mut document, _) = document();
+    let mut block = sized(100.0, 100.0);
+    block.layout.display = Display::Block;
+    let ids = apply(
+        &mut document,
+        &[insert(None, block), insert(Some(0), sized(40.0, 10.0))],
+        "",
+    );
+    let x_of = |document: &UiDocument| {
+        let rects = document.snapshot().rects.to_vec();
+        rects.iter().find(|rect| rect.id == ids[1]).unwrap().x
+    };
+    assert_eq!(x_of(&document), 0.0);
+    let center = |value: Justify| JustifyAlign { value, safe: false };
+    let mut items = sized(100.0, 100.0);
+    items.layout.justify_items = center(Justify::End);
+    apply(
+        &mut document,
+        &[patch(ids[0], fields::ALIGN_ITEMS, items)],
+        "",
+    );
+    assert_eq!(x_of(&document), 60.0);
+    let mut own = sized(40.0, 10.0);
+    own.layout.justify_self = center(Justify::Center);
+    apply(&mut document, &[patch(ids[1], fields::ALIGN_SELF, own)], "");
+    assert_eq!(x_of(&document), 30.0);
+}

@@ -476,11 +476,14 @@ impl StylePatch {
         if has(fields::JUSTIFY_CONTENT) {
             to.justify_content = from.justify_content;
         }
+        // A block container's justify-items and a block-level box's justify-self go with the flex alignments.
         if has(fields::ALIGN_ITEMS) {
             to.align_items = from.align_items;
+            to.justify_items = from.justify_items;
         }
         if has(fields::ALIGN_SELF) {
             to.align_self = from.align_self;
+            to.justify_self = from.justify_self;
         }
         if has(fields::ALIGN_CONTENT) {
             to.align_content = from.align_content;
