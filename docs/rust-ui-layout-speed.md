@@ -1,0 +1,79 @@
+# Rust UI core: layout speed against Taffy
+
+How fast the core lays a document out, against Taffy 0.15 on the same commit and the same documents, and what made
+it faster. No result changed: every Rust test, the shared fixtures and the Chromium bench (Taffy fixtures 816 of 848
+compiled, WPT css-flexbox 302 of 328) give the same boxes before and after, and a warm workspace still allocates
+nothing.
+
+## The timing
+
+`src/retained/perf_tests.rs`, ignored by default:
+
+```sh
+cargo test --offline --release perf_tests -- --ignored --nocapture --test-threads=1
+cargo test --offline --release --features taffy perf_tests -- --ignored --nocapture --test-threads=1
+```
+
+Six documents of 9,000 to 9,800 nodes, each timed as a whole batch (staging, layout, placement, commit; the parts
+other than layout are the same code for both engines) and reported as the median of seven runs:
+
+- **page**: the study's 1,500 wrapping rows of five cells (fixed and growing widths, gaps, padding, margins, borders);
+- **text**: 1,500 cards of a title and four paragraphs that wrap (7,500 measured text leaves);
+- **deep**: 90 chains of 100 nested auto-sized boxes, rows and columns in turn;
+- **blocks**: 1,500 sections of five blocks whose vertical margins collapse;
+- **wrapping**: 300 rows of 30 growing items that wrap at the page's width;
+- **absolute**: 1,400 rows whose badge, inside a static wrapper, is laid out in its row.
+
+Each gives three times: **first**, building the document and its first layout; **whole**, a relayout where the root's
+width changes (every box can move); **one**, a leaf's size changes.
+
+Taffy runs behind the `taffy` feature (`src/retained/taffy_layout.rs`, Taffy vendored in `native/vendor/taffy`, MIT,
+not in the default build). Its view outlives the batch, as the core's workspace does: converted styles, children and
+Taffy's per-node caches are kept, and a batch converts again and clears only the slots it invalidated. Its times
+include that conversion, and a write-back that visits every node (Taffy does not say which boxes moved).
+
+## Results
+
+Windows, release, ms (medians of 7). The core at `lily/ui-rust-positioning` (`eb972ae`, the start) and at the end of
+`lily/ui-rust-layout-perf`; Taffy on the same commit:
+
+| scenario | first: start | end | Taffy | whole: start | end | Taffy | one: start | end | Taffy |
+|---|---|---|---|---|---|---|---|---|---|
+| page | 19.14 | **12.25** | 12.45 | 6.367 | **4.058** | 4.677 | 0.314 | **0.340** | 0.599 |
+| text | 41.50 | **30.45** | 40.48 | 7.005 | **0.538** | 4.321 | 0.717 | 0.889 | 0.800 |
+| deep | 77.03 | **27.32** | 51.49 | 0.244 | **0.125** | 0.453 | 0.524 | **0.260** | 0.834 |
+| blocks | 11.91 | **9.14** | 10.09 | 1.618 | **1.751** | 1.964 | 0.561 | 0.569 | 0.482 |
+| wrapping | 21.46 | **12.12** | 13.60 | 7.745 | **4.227** | 4.670 | 0.088 | **0.079** | 0.424 |
+| absolute | 33.46 | **17.41** | 21.89 | 14.713 | **6.321** | 9.309 | 0.325 | **0.339** | 0.682 |
+
+In bold, the core's end time where it is ahead of Taffy: 16 of the 18 times. Runs vary by about 5 % on this machine (two rounds of each engine
+were within it). Behind: **one change in text** (0.89 against 0.80) and **in blocks** (0.57 against 0.48). In both,
+the change moves most of the page: in blocks, placing the 9,000 shifted boxes takes 0.27 ms of the core's 0.41 ms
+(its pass alone 0.14 ms), where Taffy's whole layout and write-back take 0.32 ms; in text, the line breaks after the
+changed card move, and every card whose line height changes is laid out again at its stretched height.
+
+## What changed, one commit each
+
+| commit | change | effect |
+|---|---|---|
+| `3605a15` | the timing and the `taffy` comparison build | the core unchanged |
+| `350cff0` | a given size drops its limit from the layout cache's key | a stretched item reuses the layout its line was sized with: rows of a column laid out twice, not three times (whole relayouts −20 %) |
+| `a88d027` | no content size under a definite contribution | a cell with a height no longer walks its subtree for its contribution |
+| `1d36174` | a layout keyed by its containing block only when it reads it | a box without percentages has one cache entry for every containing block: deep 70 → 40 ms, text's whole relayout 5.9 → 0.58 ms |
+| `c734a95` | intrinsic caches keyed by what they read | the same for contributions and content sizes (in the block axis, the inline space counts for boxes without a fixed width) |
+| `0e3d5f6` | records and cache entries in chunks that never move | growing during the first layout and reserving the era (5×) no longer copy: first layouts −15 to −30 % |
+| `5b16d7a` | box records of 128 bytes instead of 168 | a NaN baseline, margin sets in their own pool: every placement writes 40 bytes less |
+
+Each commit's message holds the core's six times before and after it.
+
+## What remains
+
+- **One change that moves most of the page.** Placement visits every moved box and reads its record again; a pure
+  translation cannot shift absolute boxes by a delta without changing their last bits, so the exact path stays. The
+  next step is relative positions in the retained nodes (absolute ones computed when read), which is a change to the
+  document, the display list and hit-testing.
+- **Stretched items laid out again.** An item stretched to its line is laid out again even when the stretched size
+  equals its natural one, because its children's percentages become definite (Flexbox §9.8); skipping it needs the
+  knowledge that no descendant reads that size.
+- Taffy's caches return a layout computed without a known size when the known size equals its result; the core does
+  not, since its definite and indefinite layouts can differ.

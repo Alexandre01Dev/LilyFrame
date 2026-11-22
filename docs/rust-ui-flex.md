@@ -109,7 +109,8 @@ out without allocating (counting allocator). The measured costs are in the docum
    [rust-ui-input.md](rust-ui-input.md)); focus and keyboard: done (document ABI 6, [rust-ui-focus.md](rust-ui-focus.md));
    the accessibility tree: done (document ABI 7, [rust-ui-accessibility.md](rust-ui-accessibility.md)).
    Layout conformance against Chromium: done ([rust-ui-layout-conformance.md](rust-ui-layout-conformance.md));
-   positioning, `position: static` and the nearest positioned ancestor as containing block: done (document ABI 8).
+   positioning, `position: static` and the nearest positioned ancestor as containing block: done (document ABI 8);
+   layout speed against Taffy: [rust-ui-layout-speed.md](rust-ui-layout-speed.md).
 4. Resolved styles and the CSS subset (see `lilly/ui-rust-css`, not merged), then pointer capture.
 5. The FrogEngine renderer: the display list submitted through the existing batching (L6), first from the C# host
    (`desktop-managed`, L7).

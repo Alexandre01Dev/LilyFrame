@@ -115,6 +115,10 @@ its random comparisons with the core do not use baseline alignment.
 Intrinsic block sizes of block containers still add their children's margins without collapsing them; no fixture
 shows it yet.
 
+## Speed
+
+What these rules cost, and the core against Taffy on the same documents: [rust-ui-layout-speed.md](rust-ui-layout-speed.md).
+
 ## Next: positioning (`lily/ui-rust-positioning`, document ABI 8)
 
 The bench's compiler refuses an absolute box whose parent is static (135 WPT pages) because, until ABI 7, every box
