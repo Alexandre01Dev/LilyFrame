@@ -1,0 +1,9 @@
+[package]
+name = "lilyframe_webview"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "LilyFrame's web view module, native: the lazy life cycle of an off-screen platform web view (created when first shown, suspended and unloaded when hidden, its last picture kept) behind a C ABI, for any host (FrogEngine's C# host, FrogLight without .NET). The platform backends come later."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
