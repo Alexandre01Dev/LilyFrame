@@ -28,7 +28,7 @@ internal sealed partial class LayoutPass
 {
     private LayoutBox Block(LayoutNode node, double? cbWidth, double? cbHeight, double? width, double? height,
         Edges padding, Edges margin, double extraWidth, double extraHeight, double? limitWidth, bool collapse,
-        bool ratioHeight) {
+        bool ratioHeight, bool indefiniteHeight) {
         LayoutStyle style = node.Style;
         if (!width.HasValue) {
             double natural = IntrinsicContent(node, true, false, cbWidth, cbHeight) + extraWidth;
@@ -39,7 +39,8 @@ internal sealed partial class LayoutPass
             width = ClampDimension(limited, style, true, cbWidth, extraWidth);
         }
         double innerWidth = Math.Max(0, width.Value - extraWidth);
-        double? innerHeight = height.HasValue ? Math.Max(0, height.Value - extraHeight) : null;
+        // Children resolve their percentages against it, unless it is indefinite for them (§9.8).
+        double? innerHeight = height.HasValue && !indefiniteHeight ? Math.Max(0, height.Value - extraHeight) : null;
         LayoutBox[] results = node.Children.Select(Hidden).ToArray();
         // Margin collapsing (CSS 2.1 §8.3.1). A block box in its parent's formatting context shares its top margin
         // with its first child's when no border or padding separates them, and its bottom margin with its last

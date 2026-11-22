@@ -3,8 +3,11 @@ namespace LilyFrame.Layout;
 internal sealed partial class LayoutPass
 {
     private sealed class FlexItem(LayoutNode node, int index, double basis, double minimum, double maximum,
-        LayoutBox box, Edges margins)
+        LayoutBox box, Edges margins, bool definiteBasis)
     {
+        /// <summary>The flex basis is a definite size (§9.8: in a column of indefinite height, an item's flexed
+        /// height is definite only then).</summary>
+        internal bool DefiniteBasis { get; } = definiteBasis;
         internal LayoutNode Node { get; } = node;
         internal int Index { get; } = index;
         internal double Basis { get; } = basis;
@@ -45,17 +48,21 @@ internal sealed partial class LayoutPass
     }
 
     private LayoutBox Flex(LayoutNode node, double? cbWidth, double? cbHeight, double? width, double? height,
-        Edges padding, Edges margin, double extraWidth, double extraHeight, double? limitWidth) {
+        Edges padding, Edges margin, double extraWidth, double extraHeight, double? limitWidth,
+        bool indefiniteHeight) {
         LayoutStyle style = node.Style;
         bool row = IsRow(style);
         bool reverse = IsReverse(style);
         bool crossReverse = style.Wrap == FlexWrap.WrapReverse;
         double? innerW = width.HasValue ? Math.Max(0, width.Value - extraWidth) : null;
         double? innerH = height.HasValue ? Math.Max(0, height.Value - extraHeight) : null;
+        // The children's percentages refer to the inner height, unless it is indefinite for them (§9.8).
+        double? percentH = indefiniteHeight ? null : innerH;
         double? definiteMain = row ? innerW : innerH;
         double? definiteCross = row ? innerH : innerW;
-        double mainGap = (row ? style.ColumnGap : style.RowGap).Resolve(definiteMain) ?? 0;
-        double crossGap = (row ? style.RowGap : style.ColumnGap).Resolve(definiteCross) ?? 0;
+        double? percentMain = row ? innerW : percentH;
+        double mainGap = (row ? style.ColumnGap : style.RowGap).Resolve(row ? innerW : percentH) ?? 0;
+        double crossGap = (row ? style.RowGap : style.ColumnGap).Resolve(row ? percentH : innerW) ?? 0;
         List<FlexItem> items = [];
         foreach ((LayoutNode child, int index) in node.Children.Select((child, index) => (child, index))
             .Where(pair => pair.child.Style.Position != Position.Absolute && pair.child.Style.Display != Display.None)
@@ -63,27 +70,31 @@ internal sealed partial class LayoutPass
             LayoutStyle childStyle = child.Style;
             Edges childMargins = childStyle.Margin.Resolve(innerW);
             double childExtra = Extra(child, row, innerW);
-            double? basis = Dimension(childStyle.Basis, definiteMain, childExtra, childStyle);
+            double? basis = Dimension(childStyle.Basis, percentMain, childExtra, childStyle);
             if (childStyle.Basis.Unit == LengthUnit.Auto) {
-                basis = Dimension(row ? childStyle.Width : childStyle.Height, definiteMain, childExtra, childStyle);
+                basis = Dimension(row ? childStyle.Width : childStyle.Height, percentMain, childExtra, childStyle);
             }
             double? crossForce = InitialCross(style, childStyle, definiteCross, childMargins, row);
+            // A definite flex basis: a definite size, or one a ratio gives from a definite cross size (§9.2.3.B).
+            bool definiteBasis = basis.HasValue || (childStyle.AspectRatio.HasValue && (crossForce.HasValue
+                || Dimension(row ? childStyle.Height : childStyle.Width, definiteCross, Extra(child, !row, innerW),
+                    childStyle).HasValue));
             // Flex base size ignores the item's main-axis min/max (§9.2). Using an already-clamped
             // natural layout here changes scaled shrink weights and produces incorrect redistribution.
             LayoutBox natural = Hidden(child);
             if (!basis.HasValue) {
                 LayoutNode baseNode = BasisNode(child, row, childStyle.Basis.Unit != LengthUnit.Auto);
                 natural = row
-                    ? Compute(baseNode, innerW, innerH, null, crossForce)
-                    : Compute(baseNode, innerW, innerH, crossForce, null, definiteCross);
+                    ? Compute(baseNode, innerW, percentH, null, crossForce)
+                    : Compute(baseNode, innerW, percentH, crossForce, null, definiteCross);
                 basis = Main(natural, row);
             }
-            double minimum = MinimumMain(child, row, innerW, innerH);
-            double maximum = Dimension(row ? childStyle.MaxWidth : childStyle.MaxHeight, definiteMain,
+            double minimum = MinimumMain(child, row, innerW, percentH);
+            double maximum = Dimension(row ? childStyle.MaxWidth : childStyle.MaxHeight, percentMain,
                 childExtra, childStyle) ?? double.PositiveInfinity;
             // An item with a ratio and an indefinite cross size: its cross limits, through the ratio, bound the main
             // size before its own limits do.
-            double? itemCrossReference = row ? innerH : innerW;
+            double? itemCrossReference = row ? percentH : innerW;
             double itemCrossExtra = Extra(child, !row, innerW);
             if (childStyle.AspectRatio is double itemRatio && !crossForce.HasValue
                 && !Dimension(row ? childStyle.Height : childStyle.Width, itemCrossReference, itemCrossExtra,
@@ -94,7 +105,7 @@ internal sealed partial class LayoutPass
                 double upper = Math.Max(minimum, Math.Min(limits.Maximum, maximum));
                 (minimum, maximum) = (lower, upper);
             }
-            items.Add(new FlexItem(child, index, basis.Value, minimum, maximum, natural, childMargins));
+            items.Add(new FlexItem(child, index, basis.Value, minimum, maximum, natural, childMargins, definiteBasis));
         }
         double mainExtra = row ? extraWidth : extraHeight;
         double? mainCap = definiteMain;
@@ -130,8 +141,9 @@ internal sealed partial class LayoutPass
             foreach (FlexItem item in line.Items) {
                 double? crossForce = InitialCross(style, item.Node.Style, definiteCross, item.Margins, row);
                 item.Box = row
-                    ? Compute(item.Node, innerW, innerH, item.Target, crossForce)
-                    : Compute(item.Node, innerW, innerH, crossForce, item.Target, definiteCross);
+                    ? Compute(item.Node, innerW, percentH, item.Target, crossForce)
+                    : Compute(item.Node, innerW, percentH, crossForce, item.Target, definiteCross, null, false,
+                        !definiteMain.HasValue && !item.DefiniteBasis);
                 line.CrossSize = Math.Max(line.CrossSize, Cross(item.Box, row) + Sum(item.Margins, !row));
             }
         }
@@ -157,7 +169,7 @@ internal sealed partial class LayoutPass
         double originY = style.Border.Top + padding.Top;
         foreach (FlexLine line in lines) {
             PlaceLine(line, style, row, reverse, crossReverse, mainSize, crossSize, mainGap,
-                lineCursor, originX, originY, innerW, innerH, results);
+                lineCursor, originX, originY, innerW, percentH, results, !row && !definiteMain.HasValue);
             lineCursor += line.CrossSize + crossGap + lineBetween;
         }
         double finalWidth = row ? mainSize + extraWidth : crossSize + extraWidth;
@@ -240,7 +252,7 @@ internal sealed partial class LayoutPass
 
     private void PlaceLine(FlexLine line, LayoutStyle parent, bool row, bool reverse, bool crossReverse,
         double mainSize, double crossSize, double gap, double lineOffset, double originX, double originY,
-        double? cbWidth, double? cbHeight, LayoutBox[] results) {
+        double? cbWidth, double? cbHeight, LayoutBox[] results, bool indefiniteMain) {
         double free = mainSize - line.Items.Sum(item => item.Target + Sum(item.Margins, row))
             - Math.Max(0, line.Items.Count - 1) * gap;
         int autoCount = line.Items.Sum(item => AutoCount(item.Node.Style.Margin, row));
@@ -261,7 +273,8 @@ internal sealed partial class LayoutPass
             if (align == Align.Stretch && !autoCross && (row ? style.Height : style.Width).Unit == LengthUnit.Auto) {
                 double stretched = Math.Max(0, line.CrossSize - Sum(item.Margins, !row));
                 item.Box = row ? Compute(item.Node, cbWidth, cbHeight, item.Target, stretched)
-                    : Compute(item.Node, cbWidth, cbHeight, stretched, item.Target);
+                    : Compute(item.Node, cbWidth, cbHeight, stretched, item.Target, null, null, false,
+                        indefiniteMain && !item.DefiniteBasis);
                 itemCross = Cross(item.Box, row);
                 crossFree = line.CrossSize - itemCross - Sum(item.Margins, !row);
             }
