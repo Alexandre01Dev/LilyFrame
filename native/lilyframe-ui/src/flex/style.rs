@@ -257,6 +257,11 @@ pub struct Style {
     pub scrollbar_width: f64,
     /// Stable ascending order; results keep the original child order.
     pub order: i32,
+    /// The outer display is inline (CSS Display 3): in a block container, the box is laid out in line boxes with
+    /// its inline-level siblings. With `display` (the inner display) `Block` it is an inline box whose content joins
+    /// the line (a text run when it is a text leaf), with `FlowRoot` an `inline-block` and with `Flex` an
+    /// `inline-flex` (one unbreakable box). A flex container's items are blockified: it changes nothing there.
+    pub inline: bool,
 }
 
 impl Style {
@@ -297,6 +302,7 @@ impl Style {
         inset: EdgeLengths::AUTO,
         overflow: Overflow::Visible,
         scrollbar_width: 0.0,
+        inline: false,
         order: 0,
     };
 

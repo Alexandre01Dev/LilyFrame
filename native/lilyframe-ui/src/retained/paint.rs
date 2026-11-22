@@ -37,8 +37,9 @@
 
 use super::{Corners, NodeId, Rect, Slot, Style, UiDocument};
 use crate::flex::{Display, Edges, Overflow, Position};
+use crate::inline::{self, Breaker, Item, Run};
 use crate::layout::MAX_DEPTH;
-use crate::text::{self, LineSink};
+use crate::text::{self, LineSink, TextAlign};
 
 /// An absolute rectangle, in points.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -434,6 +435,7 @@ impl UiDocument {
         }
         if let Some(leaf) = style.text
             && visible(style.text_rgba)
+            && !self.in_lines(slot)
             && let Some(font) = self.font(leaf.font)
         {
             let metrics = text::line_metrics(font, &leaf.style);
@@ -464,7 +466,103 @@ impl UiDocument {
                 key,
             });
         }
+        if style.layout.display.is_block() {
+            self.paint_runs(slot, content_box, out);
+        }
         (frame, true)
+    }
+
+    /// A text run set in its block container's lines (not on its own).
+    fn in_lines(&self, slot: u32) -> bool {
+        let style = &self.styles[slot as usize];
+        // `display: inline` (an inline-flex or inline-block text leaf is one box that sets its own text).
+        style.layout.inline
+            && style.layout.display == Display::Block
+            && style.layout.position != Position::Absolute
+            && self.slots[slot as usize]
+                .node
+                .and_then(|node| node.parent)
+                .is_some_and(|parent| self.styles[parent as usize].layout.display.is_block())
+    }
+
+    /// The text of a block container's runs of inline-level children, set as its lines put it (`inline`).
+    fn paint_runs<S: PaintSink>(
+        &self,
+        slot: u32,
+        content_box: PaintRect,
+        out: &mut Counting<'_, S>,
+    ) {
+        let level = |child: u32| {
+            let layout = &self.styles[child as usize].layout;
+            layout.inline
+                && layout.position != Position::Absolute
+                && layout.display != Display::None
+        };
+        let flowing = |child: u32| {
+            let layout = &self.styles[child as usize].layout;
+            layout.position != Position::Absolute && layout.display != Display::None
+        };
+        let next = |child: u32| {
+            self.slots[child as usize]
+                .node
+                .and_then(|node| node.next_sibling)
+        };
+        let strut = self.styles[slot as usize].strut;
+        let metrics = strut.and_then(|strut| {
+            self.font(strut.font)
+                .map(|font| text::line_metrics(font, &strut.style))
+        });
+        let align = strut.map_or(TextAlign::Start, |strut| strut.style.align);
+        let source = PaintSource {
+            document: self,
+            containing: content_box.width,
+        };
+        let mut child = self.slots[slot as usize]
+            .node
+            .and_then(|node| node.first_child);
+        let mut steps = self.live_count;
+        while let Some(first) = child {
+            if !level(first) {
+                child = next(first);
+                steps = steps.saturating_sub(1);
+                if steps == 0 {
+                    return;
+                }
+                continue;
+            }
+            // The run: inline-level children, with out-of-flow ones between them.
+            let mut end = next(first);
+            while let Some(current) = end
+                && (level(current) || !flowing(current))
+            {
+                end = next(current);
+                steps = steps.saturating_sub(1);
+                if steps == 0 {
+                    return;
+                }
+            }
+            let breaker = Breaker {
+                source: &source,
+                run: Run {
+                    container: slot,
+                    first,
+                    end,
+                },
+                width: content_box.width,
+                strut: metrics,
+                align,
+            };
+            let mut sink = RunPainter {
+                document: self,
+                out: &mut *out,
+                left: content_box.x,
+                anchor: None,
+                current: None,
+            };
+            breaker.lay_out(&mut sink);
+            sink.flush();
+            child = end;
+        }
     }
 }
 
@@ -477,6 +575,181 @@ struct Geometry {
     content_box: PaintRect,
     radii: Corners,
     clips: bool,
+}
+
+/// A block container's runs as the committed boxes give them: atomic inlines' margin boxes and baselines from their
+/// boxes, text from the document.
+struct PaintSource<'d> {
+    document: &'d UiDocument,
+    /// The container's content box width, which inline-level margins refer to.
+    containing: f64,
+}
+
+impl inline::Source for PaintSource<'_> {
+    fn item(&self, node: u32) -> Item<'_> {
+        let document = self.document;
+        let style = &document.styles[node as usize];
+        let Some(entry) = document.slots[node as usize].node else {
+            return Item::Skip;
+        };
+        let layout = &style.layout;
+        if layout.display == Display::None || layout.position == Position::Absolute {
+            return Item::Skip;
+        }
+        let atomic = || {
+            let rect = entry.rect.unwrap_or(Rect::EMPTY);
+            let margins = layout.margin.resolve(Some(self.containing));
+            let height = rect.height + margins.vertical();
+            let baseline = if entry.baseline.is_nan() || layout.overflow != Overflow::Visible {
+                height
+            } else {
+                margins.top + entry.baseline
+            };
+            Item::Atomic {
+                width: rect.width + margins.horizontal(),
+                height,
+                baseline,
+            }
+        };
+        if !layout.inline || layout.display != Display::Block {
+            return atomic();
+        }
+        if entry.first_child.is_some() {
+            return Item::Inline;
+        }
+        if style.line_break {
+            return Item::Break;
+        }
+        if let Some(leaf) = style.text.as_ref()
+            && let Some(font) = document.font(leaf.font)
+        {
+            return Item::Text {
+                font,
+                text: &document.texts[node as usize],
+                style: &leaf.style,
+            };
+        }
+        if style.content.is_some() {
+            atomic()
+        } else {
+            Item::Skip
+        }
+    }
+
+    fn first_child(&self, node: u32) -> Option<u32> {
+        self.document.slots[node as usize]
+            .node
+            .and_then(|node| node.first_child)
+    }
+
+    fn next_sibling(&self, node: u32) -> Option<u32> {
+        self.document.slots[node as usize]
+            .node
+            .and_then(|node| node.next_sibling)
+    }
+
+    fn parent(&self, node: u32) -> Option<u32> {
+        self.document.slots[node as usize]
+            .node
+            .and_then(|node| node.parent)
+    }
+}
+
+/// Sets a run's words as `Text` commands: consecutive words of one text run on one line make one.
+struct RunPainter<'d, 'a, 'b, S: PaintSink> {
+    document: &'d UiDocument,
+    out: &'a mut Counting<'b, S>,
+    /// The container's content box's left.
+    left: f64,
+    /// From the run's coordinates to absolute ones, vertically: found from the first word's run, whose box knows its
+    /// first baseline.
+    anchor: Option<f64>,
+    /// The line being set: (node, baseline, its first word's x, its end, its first glyph).
+    current: Option<(u32, f64, f64, f64, usize)>,
+}
+
+impl<S: PaintSink> RunPainter<'_, '_, '_, S> {
+    fn flush(&mut self) {
+        let Some((slot, baseline, start, end, first_glyph)) = self.current.take() else {
+            return;
+        };
+        let document = self.document;
+        let style = &document.styles[slot as usize];
+        let (Some(leaf), Some(anchor)) = (style.text, self.anchor) else {
+            return;
+        };
+        let Some(font) = document.font(leaf.font) else {
+            return;
+        };
+        if !visible(style.text_rgba) {
+            return;
+        }
+        let metrics = text::line_metrics(font, &leaf.style);
+        let baseline = baseline + anchor;
+        let glyphs = self.out.counts.glyphs;
+        self.out.command(PaintCommand::Text {
+            node: document.id_of(slot),
+            line: PaintRect {
+                x: self.left + start,
+                y: baseline - metrics.baseline,
+                width: end - start,
+                height: metrics.height,
+            },
+            baseline,
+            font: leaf.font,
+            font_size: leaf.style.font_size,
+            rgba: style.text_rgba,
+            first_glyph: saturate(first_glyph),
+            glyph_count: saturate(glyphs - first_glyph),
+        });
+    }
+}
+
+/// Forwards a word's glyphs.
+struct GlyphsOut<'a, 'b, S: PaintSink>(&'a mut Counting<'b, S>);
+
+impl<S: PaintSink> LineSink for GlyphsOut<'_, '_, S> {
+    fn glyph(&mut self, character: char, x: f64) {
+        self.0.counts.glyphs += 1;
+        self.0.sink.glyph(PaintGlyph { character, x });
+    }
+
+    fn end_line(&mut self, _x: f64, _width: f64) {}
+}
+
+impl<S: PaintSink> inline::Sink for RunPainter<'_, '_, '_, S> {
+    fn word(&mut self, node: u32, word: &str, x: f64, width: f64, baseline: f64) {
+        let document = self.document;
+        if self.anchor.is_none() {
+            let entry = document.slots[node as usize].node;
+            let first = entry.and_then(|entry| Some(entry.rect?.y + entry.baseline));
+            self.anchor = first
+                .filter(|first| first.is_finite())
+                .map(|first| first - baseline);
+        }
+        match self.current {
+            Some((slot, line, _, ref mut end, _)) if slot == node && line == baseline => {
+                *end = x + width;
+            }
+            _ => {
+                self.flush();
+                self.current = Some((node, baseline, x, x + width, self.out.counts.glyphs));
+            }
+        }
+        let style = &document.styles[node as usize];
+        if let Some(leaf) = style.text
+            && visible(style.text_rgba)
+            && let Some(font) = document.font(leaf.font)
+        {
+            text::place_word(
+                font,
+                &leaf.style,
+                word,
+                self.left + x,
+                &mut GlyphsOut(&mut *self.out),
+            );
+        }
+    }
 }
 
 /// Frames and clip stacks follow the tree's depth.

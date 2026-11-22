@@ -32,7 +32,8 @@ _Static_assert(sizeof(lf_ui_key_input) == 40 && offsetof(lf_ui_key_input, node) 
 _Static_assert(sizeof(lf_ui_key_event) == 48 && offsetof(lf_ui_key_event, target) == 24, "key event layout");
 _Static_assert(sizeof(lf_ui_access_node) == 56 && offsetof(lf_ui_access_node, bounds) == 40, "access node layout");
 _Static_assert(sizeof(lf_ui_access_info) == 24 && offsetof(lf_ui_access_info, focused) == 16, "access info layout");
-_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 12u, "static position (document ABI 8)");
+_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 13u, "static position (document ABI 8)");
+_Static_assert(LF_UI_DISPLAY_INLINE == 4u && LF_UI_DISPLAY_INLINE_BLOCK == 5u && LF_UI_DISPLAY_INLINE_FLEX == 6u && LF_UI_CONTENT_BREAK == 3u && sizeof(lf_ui_style) == 592, "inline formatting (document ABI 13)");
 _Static_assert(offsetof(lf_ui_style, z_index_kind) == 580 && offsetof(lf_ui_style, z_index) == 584 && offsetof(lf_ui_style, reserved) == 588 && LF_UI_Z_INDEX_INTEGER == 1u, "paint order (document ABI 12)");
 _Static_assert(offsetof(lf_ui_style, white_space) == 568 && offsetof(lf_ui_style, text_align) == 572 && offsetof(lf_ui_style, line_height_unit) == 576 && LF_UI_WHITE_SPACE_NOWRAP == 1u && LF_UI_TEXT_ALIGN_JUSTIFY == 3u && LF_UI_LINE_HEIGHT_LENGTH == 2u, "text (document ABI 11)");
 _Static_assert(offsetof(lf_ui_style, justify_items) == 444 && LF_UI_JUSTIFY_SELF_CENTER == 5u && LF_UI_JUSTIFY_SELF_SAFE == 0x100u && LF_UI_DISPLAY_FLOW_ROOT == 3u, "block alignment (document ABI 10)");

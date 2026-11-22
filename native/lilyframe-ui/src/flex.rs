@@ -109,6 +109,36 @@ pub trait ContentMeasurer {
     fn overflow_width(&mut self, _node: NodeId, _width: f64) -> Option<f64> {
         None
     }
+
+    /// An inline-level leaf's content in a line: a text run or a forced break (`None` for content the measurer
+    /// sizes, which is one atomic box).
+    fn inline_content(&self, _node: NodeId) -> Option<InlineContent<'_>> {
+        None
+    }
+
+    /// A block container's strut (its own font's line box, on every line it lays out) and the alignment of its
+    /// lines; `None` without a font of its own.
+    fn strut(&self, _node: NodeId) -> Option<Strut> {
+        None
+    }
+}
+
+/// What an inline-level leaf holds, for line layout.
+#[derive(Clone, Copy, Debug)]
+pub enum InlineContent<'a> {
+    Text {
+        font: &'a crate::text::Font,
+        text: &'a str,
+        style: &'a crate::text::TextStyle,
+    },
+    Break,
+}
+
+/// A block container's line boxes' strut and alignment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Strut {
+    pub metrics: Option<crate::text::LineMetrics>,
+    pub align: crate::text::TextAlign,
 }
 
 #[derive(Clone, Debug)]
@@ -116,6 +146,7 @@ struct TreeNode {
     style: Style,
     children: Vec<usize>,
     next_sibling: Option<u32>,
+    parent: Option<u32>,
     measured: bool,
 }
 
@@ -132,6 +163,7 @@ impl FlexTree {
                 style: root,
                 children: Vec::new(),
                 next_sibling: None,
+                parent: None,
                 measured: false,
             }],
         }
@@ -211,6 +243,7 @@ impl FlexTree {
             style,
             children: Vec::new(),
             next_sibling: None,
+            parent: Some(parent_index as u32),
             measured,
         });
         if let Some(&last) = self.nodes[parent_index].children.last() {
@@ -239,6 +272,10 @@ impl pass::LayoutSource for FlexTree {
 
     fn next_sibling(&self, node: u32) -> Option<u32> {
         self.nodes[node as usize].next_sibling
+    }
+
+    fn parent(&self, node: u32) -> Option<u32> {
+        self.nodes[node as usize].parent
     }
 
     fn is_measured(&self, node: u32) -> bool {

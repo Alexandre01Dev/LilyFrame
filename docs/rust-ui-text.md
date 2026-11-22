@@ -4,6 +4,8 @@ Document ABI 3 lets a host size measured leaves through a callback
 ([rust-ui-retained-abi.md](rust-ui-retained-abi.md#document-abi-3-measured-leaves-and-the-measure-callback-n1)). This
 step gives hosts the measurer itself, so that the rules that turn a string into a content box live in the core and are
 the same on every host: `lilyframe_ui::text` and its C ABI, over glyph metrics the host supplies.
+A block container that mixes text runs with other inline-level boxes sets them in shared line boxes with the same
+rules ([rust-ui-inline.md](rust-ui-inline.md), document ABI 13).
 
 ## Who owns what
 

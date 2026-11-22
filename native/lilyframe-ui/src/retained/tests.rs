@@ -2222,7 +2222,7 @@ fn a_small_document_holds_little_memory() {
     }
     let used = crate::test_alloc::allocated_bytes() - before;
     assert!(
-        used < 32 * 1024,
+        used < 48 * 1024,
         "a document of six boxes allocated {used} bytes"
     );
 }

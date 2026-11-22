@@ -33,6 +33,12 @@ impl SlotStrings {
         &self.staged[slot]
     }
 
+    /// Every committed string, by slot.
+    #[cfg(test)]
+    pub(super) fn committed_all(&self) -> &[String] {
+        &self.committed
+    }
+
     /// Every staged string, by slot.
     pub(super) fn staged_all(&self) -> &[String] {
         &self.staged

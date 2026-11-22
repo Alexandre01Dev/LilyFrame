@@ -248,6 +248,65 @@ public sealed class RustUiPaintTests
     }
 
     [Fact]
+    public void ABlockLaysItsInlineChildrenOutInLines()
+    {
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle block = Box(300, 0);
+        block.Height = UiLength.Auto;
+        block.Display = UiDisplay.Block;
+        block.SetStrut(fixture.FontNumber, new UiTextStyle(16));
+        UiStyle Run(string words)
+        {
+            UiStyle style = UiStyle.Initial;
+            style.Display = UiDisplay.Inline;
+            style.SetText(fixture.FontNumber, text.Append(words), new UiTextStyle(16));
+            style.TextRgba = 0x0000_00ff;
+            return style;
+        }
+        UiStyle inlineBlock = Box(20, 30, 0x0000_ffff);
+        inlineBlock.Display = UiDisplay.InlineBlock;
+        UiStyle lineBreak = UiStyle.Initial;
+        lineBreak.Display = UiDisplay.Inline;
+        lineBreak.ContentKind = UiContentKind.Break;
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+        [
+            UiOperation.Insert(UiNodeRef.None, block),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Run("ab cd")),
+            UiOperation.Insert(UiNodeRef.Inserted(0), inlineBlock),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Run(" ef")),
+            UiOperation.Insert(UiNodeRef.Inserted(0), lineBreak),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Run("gh")),
+        ], text, out _));
+        UiSceneItem[] scene = new UiSceneItem[6];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        (double, double, double, double) Box4(int index) =>
+            (scene[index].X, scene[index].Y, scene[index].Width, scene[index].Height);
+        // Line 1: the inline-block rises 30 above the baseline, the text and the strut 13: baseline 30, 35 tall. The
+        // break ends it; line 2 is the strut's 18.
+        Assert.Equal((0.0, 0.0, 300.0, 53.0), Box4(0));
+        Assert.Equal((0.0, 18.0, 36.0, 16.0), Box4(1));
+        Assert.Equal((36.0, 0.0, 20.0, 30.0), Box4(2));
+        Assert.Equal((60.0, 18.0, 16.0, 16.0), Box4(3));
+        Assert.Equal((0.0, 36.0, 16.0, 16.0), Box4(5));
+
+        UiDisplayList list = new();
+        list.Read(fixture.Document);
+        UiPaintCommand[] lines = list.Commands.ToArray().Where(command => command.Kind == UiPaintKind.Text).ToArray();
+        Assert.Equal([fixture.Inserted[1], fixture.Inserted[3], fixture.Inserted[5]], lines.Select(line => line.Node));
+        Assert.Equal([30f, 30f, 48f], lines.Select(line => line.Baseline));
+        Assert.Equal([0f, 8f, 20f, 28f, 60f, 68f, 0f, 8f], list.Glyphs.ToArray().Select(glyph => glyph.X));
+
+        // Centered lines (the container's alignment, patched with its content).
+        block.TextAlign = UiTextAlign.Center;
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+            [UiOperation.Patch(UiNodeRef.Existing(fixture.Inserted[0]), UiStyleFields.Content, block)], text, out _));
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        Assert.Equal((112.0, 18.0, 36.0, 16.0), Box4(1));
+        Assert.Equal((142.0, 36.0, 16.0, 16.0), Box4(5));
+    }
+
+    [Fact]
     public void SeededSentencesAreSetLikeAnIndependentCSharpSetter()
     {
         using Fixture fixture = new();

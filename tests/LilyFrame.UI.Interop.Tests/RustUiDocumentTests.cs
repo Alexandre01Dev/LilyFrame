@@ -90,7 +90,7 @@ public sealed class RustUiDocumentTests
     {
         using RustUiDocument document = new(Library);
         Assert.Equal(1u, document.AbiVersion);
-        Assert.Equal(12u, document.DocumentAbiVersion);
+        Assert.Equal(13u, document.DocumentAbiVersion);
         Assert.Throws<ArgumentOutOfRangeException>(() => new RustUiDocument(Library, 10_001));
         Assert.Throws<ArgumentException>(() => new RustUiDocument("relative/library.dylib"));
     }
@@ -107,16 +107,16 @@ public sealed class RustUiDocumentTests
                 NativeLibrary.GetExport(module, "lf_ui_document_create"));
             DestroyDocument destroy = Marshal.GetDelegateForFunctionPointer<DestroyDocument>(
                 NativeLibrary.GetExport(module, "lf_ui_document_destroy"));
-            Assert.Equal(12u, version());
+            Assert.Equal(13u, version());
             IntPtr sentinel = 0x5a5a;
-            foreach (uint refused in new uint[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, uint.MaxValue })
+            foreach (uint refused in new uint[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, uint.MaxValue })
             {
                 IntPtr document = sentinel;
                 Assert.Equal(UiDocumentStatus.AbiMismatch, create(refused, 0, ref document));
                 Assert.Equal(sentinel, document); // Nothing is written on a refusal.
             }
             IntPtr created = IntPtr.Zero;
-            Assert.Equal(UiDocumentStatus.Ok, create(12, 0, ref created));
+            Assert.Equal(UiDocumentStatus.Ok, create(13, 0, ref created));
             Assert.NotEqual(IntPtr.Zero, created);
             destroy(created);
         }
@@ -325,7 +325,7 @@ public sealed class RustUiDocumentTests
         UiOperation[] cases =
         [
             // Unknown tags, one per enumeration.
-            UiOperation.Insert(parent, box with { Display = (UiDisplay)4 }),
+            UiOperation.Insert(parent, box with { Display = (UiDisplay)7 }),
             UiOperation.Insert(parent, box with { Direction = (UiFlexDirection)4 }),
             UiOperation.Insert(parent, box with { Wrap = (UiFlexWrap)3 }),
             UiOperation.Insert(parent, box with { JustifyContent = (UiJustifyContent)6 }),

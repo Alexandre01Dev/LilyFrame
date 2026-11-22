@@ -1600,3 +1600,295 @@ fn documents_without_mixed_positions_paint_in_tree_order() {
         );
     }
 }
+
+/// An inline formatting context: a block with its font's strut holds a text run, an inline-block, another run, a
+/// forced break and a last run. They share line boxes on one baseline; the runs' text is set in the lines.
+#[test]
+fn a_block_lays_inline_boxes_out_in_lines() {
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let inline = |style: Style| {
+        let mut style = style;
+        style.layout.display = Display::Block;
+        style.layout.inline = true;
+        style.layout.shrink = 1.0;
+        style
+    };
+    let mut block = sized(300.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let first = inline(text_leaf(Style::default(), font, &mut text, "ab cd"));
+    let mut boxed = sized(20.0, 30.0);
+    boxed.layout.display = Display::FlowRoot;
+    boxed.layout.inline = true;
+    boxed.rgba = 0x0000_ffff;
+    let second = inline(text_leaf(Style::default(), font, &mut text, " ef"));
+    let mut line_break = inline(Style::default());
+    line_break.line_break = true;
+    let last = inline(text_leaf(Style::default(), font, &mut text, "gh"));
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block),
+            insert(Some(0), first),
+            insert(Some(0), boxed),
+            insert(Some(0), second),
+            insert(Some(0), line_break),
+            insert(Some(0), last),
+        ],
+        &text,
+    );
+    let rects = document.snapshot().rects.to_vec();
+    let rect_of = |index: usize| {
+        let rect = rects.iter().find(|rect| rect.id == ids[index]).unwrap();
+        (rect.x, rect.y, rect.width, rect.height)
+    };
+    // Line 1: the box rises 30 above the baseline, the text and the strut 13 (and go 5 below): 35 tall, baseline 30.
+    // "ab cd" (36), the box right after it (no space between), then a space and "ef". Line 2 is the strut's 18.
+    assert_eq!(rect_of(0), (0.0, 0.0, 300.0, 53.0));
+    assert_eq!(rect_of(1), (0.0, 18.0, 36.0, 16.0));
+    assert_eq!(rect_of(2), (36.0, 0.0, 20.0, 30.0));
+    assert_eq!(rect_of(3), (60.0, 18.0, 16.0, 16.0));
+    assert_eq!(rect_of(5), (0.0, 36.0, 16.0, 16.0));
+    let list = document.display_list();
+    let lines: Vec<(NodeId, PaintRect, f64)> = list
+        .commands
+        .iter()
+        .filter_map(|command| match *command {
+            PaintCommand::Text {
+                node,
+                line,
+                baseline,
+                ..
+            } => Some((node, line, baseline)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            (ids[1], rect(0.0, 17.0, 36.0, 18.0), 30.0),
+            (ids[3], rect(60.0, 17.0, 16.0, 18.0), 30.0),
+            (ids[5], rect(0.0, 35.0, 16.0, 18.0), 48.0),
+        ]
+    );
+    let xs: Vec<f64> = list.glyphs.iter().map(|glyph| glyph.x).collect();
+    assert_eq!(xs, [0.0, 8.0, 20.0, 28.0, 60.0, 68.0, 0.0, 8.0]);
+    // The inline-block is painted as a box.
+    assert!(list.commands.iter().any(|command| matches!(
+        command,
+        PaintCommand::Fill { node, rect: area, .. } if *node == ids[2] && *area == rect(36.0, 0.0, 20.0, 30.0)
+    )));
+    // A narrower block breaks the first line before the box and after it.
+    let mut narrow = Style::default();
+    narrow.layout.width = Length::Points(40.0);
+    apply(&mut document, &[patch(ids[0], fields::WIDTH, narrow)], "");
+    let rects = document.snapshot().rects.to_vec();
+    let rect_of = |index: usize| {
+        let rect = rects.iter().find(|rect| rect.id == ids[index]).unwrap();
+        (rect.x, rect.y, rect.width, rect.height)
+    };
+    // "ab cd" (36) alone; the box with " ef" would be 40 wide: "ef" goes on, overflowing? No: 20 + 4 + 16 = 40 fits.
+    assert_eq!(rect_of(2), (0.0, 18.0, 20.0, 30.0));
+    assert_eq!(rect_of(3), (24.0, 36.0, 16.0, 16.0));
+}
+
+/// An inline-level copy of `style`: `display: inline`, or `inline-block` over `FlowRoot`.
+fn inline_level(style: Style) -> Style {
+    let mut style = style;
+    if style.layout.display == Display::Flex {
+        style.layout.display = Display::Block;
+    }
+    style.layout.inline = true;
+    style
+}
+
+/// A paragraph: "ab cd", a 20 x 30 inline-block right after it, " ef", a break and "gh".
+fn paragraph(
+    operations: &mut Vec<Mutation>,
+    parent: usize,
+    font: u32,
+    text: &mut String,
+    strut: bool,
+) {
+    use crate::retained::Strut;
+    let mut block = Style::default();
+    block.layout.display = Display::Block;
+    block.layout.align_items = Align::FlexStart;
+    block.strut = strut.then_some(Strut { font, style: SET });
+    operations.push(insert(Some(parent), block));
+    let at = operations.len() - 1;
+    operations.push(insert(
+        Some(at),
+        inline_level(text_leaf(Style::default(), font, text, "ab cd")),
+    ));
+    let mut boxed = sized(20.0, 30.0);
+    boxed.layout.display = Display::FlowRoot;
+    boxed.rgba = 0x0000_ffff;
+    operations.push(insert(Some(at), inline_level(boxed)));
+    operations.push(insert(
+        Some(at),
+        inline_level(text_leaf(Style::default(), font, text, " ef")),
+    ));
+    let mut line_break = inline_level(Style::default());
+    line_break.line_break = true;
+    operations.push(insert(Some(at), line_break));
+    operations.push(insert(
+        Some(at),
+        inline_level(text_leaf(Style::default(), font, text, "gh")),
+    ));
+}
+
+/// A block's intrinsic sizes come from its lines: its max-content width is its longest line, its min-content width
+/// its widest unbreakable piece (a word, or the inline-block: a line may break on either side of it).
+#[test]
+fn a_block_of_inline_content_sizes_to_its_lines() {
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut row = sized(400.0, 400.0);
+    row.layout.align_items = Align::FlexStart;
+    let mut operations = vec![insert(None, row)];
+    paragraph(&mut operations, 0, font, &mut text, false);
+    let ids = apply(&mut document, &operations, &text);
+    let size_of = |document: &UiDocument| {
+        let rects = document.snapshot().rects.to_vec();
+        let rect = rects.iter().find(|rect| rect.id == ids[1]).unwrap();
+        (rect.width, rect.height)
+    };
+    // Max-content: "ab cd" (36), the box (20), " ef" (20); then "gh". No strut: line 1 is the box's 30 above the
+    // baseline and the text's 5 below, line 2 the text's 18.
+    assert_eq!(size_of(&document), (76.0, 53.0));
+    // In a row too narrow for anything, the flex item keeps its automatic minimum size, the min-content width: the
+    // box (20) is the widest piece; one word, the box or "ef" per line.
+    let mut narrow = Style::default();
+    narrow.layout.width = Length::Points(10.0);
+    let mut shrinking = Style::default();
+    shrinking.layout.shrink = 1.0;
+    apply(
+        &mut document,
+        &[
+            patch(ids[0], fields::WIDTH, narrow),
+            patch(ids[1], fields::SHRINK, shrinking),
+        ],
+        "",
+    );
+    assert_eq!(size_of(&document), (20.0, 18.0 + 18.0 + 30.0 + 18.0 + 18.0));
+}
+
+/// The new style rules: a break is a bare leaf, and a strut's font is one of the document's.
+#[test]
+fn breaks_and_struts_are_validated() {
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let root = apply(&mut document, &[insert(None, sized(100.0, 100.0))], "")[0];
+    let revision = document.document_revision();
+    let mut line_break = inline_level(Style::default());
+    line_break.line_break = true;
+    let mut text = String::new();
+    let failure = document
+        .apply_batch_text(
+            revision,
+            &[
+                Mutation::Insert {
+                    parent: Some(NodeRef::Existing(root)),
+                    before: None,
+                    style: line_break,
+                },
+                insert(
+                    Some(0),
+                    inline_level(text_leaf(Style::default(), font, &mut text, "a")),
+                ),
+            ],
+            &text,
+            Some(&mut Host),
+        )
+        .unwrap_err();
+    assert_eq!(failure, RetainedError::InvalidStyle);
+    let mut block = Style::default();
+    block.layout.display = Display::Block;
+    block.strut = Some(Strut {
+        font: font + 1,
+        style: SET,
+    });
+    let failure = document
+        .apply_batch_text(
+            revision,
+            &[Mutation::Insert {
+                parent: Some(NodeRef::Existing(root)),
+                before: None,
+                style: block,
+            }],
+            "",
+            Some(&mut Host),
+        )
+        .unwrap_err();
+    assert_eq!(failure, RetainedError::InvalidFont);
+    // Alignment alone (font 0) needs no font.
+    block.strut = Some(Strut {
+        font: 0,
+        style: TextStyle {
+            align: crate::text::TextAlign::Center,
+            ..TextStyle::default()
+        },
+    });
+    apply(
+        &mut document,
+        &[Mutation::Insert {
+            parent: Some(NodeRef::Existing(root)),
+            before: None,
+            style: block,
+        }],
+        "",
+    );
+}
+
+/// Laying lines out again (at three widths) and painting them allocate nothing once warm.
+#[test]
+fn inline_content_lays_out_and_paints_without_allocating() {
+    let (mut document, font) = document();
+    // The test-only commit verifier allocates (it lays the document out again from scratch).
+    document.verify_commits = false;
+    let mut text = String::new();
+    let mut root = sized(300.0, 4000.0);
+    root.layout.display = Display::Block;
+    let mut operations = vec![insert(None, root)];
+    for index in 0..60 {
+        paragraph(&mut operations, 0, font, &mut text, index % 2 == 0);
+    }
+    let root = apply(&mut document, &operations, &text)[0];
+    let widths = [300.0, 50.0, 25.0];
+    let mut bounded = Bounded {
+        commands: Vec::with_capacity(4096),
+        glyphs: Vec::with_capacity(8192),
+    };
+    let run = |document: &mut UiDocument, bounded: &mut Bounded| {
+        for width in widths {
+            let mut style = Style::default();
+            style.layout.width = Length::Points(width);
+            let revision = document.document_revision();
+            document
+                .apply_batch_text(
+                    revision,
+                    &[patch(root, fields::WIDTH, style)],
+                    "",
+                    Some(&mut Host),
+                )
+                .unwrap();
+            bounded.commands.clear();
+            bounded.glyphs.clear();
+            document.paint(bounded);
+        }
+    };
+    for _ in 0..4 {
+        run(&mut document, &mut bounded);
+    }
+    let before = allocations();
+    for _ in 0..10 {
+        run(&mut document, &mut bounded);
+    }
+    assert_eq!(allocations(), before);
+    // 60 paragraphs of 8 letters, set at the last width (25: a word per line).
+    assert_eq!(bounded.glyphs.len(), 60 * 8);
+}

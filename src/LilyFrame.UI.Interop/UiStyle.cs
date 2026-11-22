@@ -16,6 +16,16 @@ public enum UiDisplay : uint
     None = 2,
     /// <summary>A block container that starts a formatting context of its own (<c>flow-root</c>, document ABI 10).</summary>
     FlowRoot = 3,
+    /// <summary>
+    /// <c>inline</c> (document ABI 13): in a block container, a text leaf's words flow in its lines, and a box's own
+    /// inline-level children flow with them; a leaf that is neither is one unbreakable box. A flex item is
+    /// <see cref="Block"/>.
+    /// </summary>
+    Inline = 4,
+    /// <summary><c>inline-block</c> (document ABI 13): a <see cref="FlowRoot"/> that is one unbreakable box in a line.</summary>
+    InlineBlock = 5,
+    /// <summary><c>inline-flex</c> (document ABI 13): a <see cref="Flex"/> container that is one unbreakable box in a line.</summary>
+    InlineFlex = 6,
 }
 
 /// <summary>
@@ -167,6 +177,8 @@ public enum UiContentKind : uint
     /// range in the batch's text and the text style; it has no children.
     /// </summary>
     Text = 2,
+    /// <summary>A forced line break (<c>&lt;br&gt;</c>, document ABI 13): an inline leaf with no content or text.</summary>
+    Break = 3,
 }
 
 /// <summary>A text leaf's CSS <c>white-space</c> (<c>LF_UI_WHITE_SPACE_*</c>, document ABI 11); spaces collapse in both.</summary>
@@ -410,7 +422,7 @@ public readonly record struct UiEdges
 }
 
 /// <summary>
-/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 592 bytes, document ABI 12): the fields of
+/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 592 bytes, document ABI 13): the fields of
 /// LilyFrame.Layout's <c>LayoutStyle</c>; the paint (<see cref="Rgba"/>, <see cref="BorderRgba"/>,
 /// <see cref="Radii"/>, <see cref="TextRgba"/>), which never affects layout; and the content: none, a measured leaf
 /// (<see cref="ContentKind"/> and <see cref="Content"/>), or a text leaf (<see cref="SetText"/>). Start from
@@ -575,6 +587,25 @@ public record struct UiStyle
     {
         Focus = UiFocus.Focusable;
         TabIndex = tabIndex;
+    }
+
+    /// <summary>
+    /// Gives this block container a strut (document ABI 13): every line it lays out starts as tall as an empty line
+    /// of <paramref name="font"/> set with <paramref name="style"/>, as CSS's line boxes do; <see cref="TextAlign"/>
+    /// places its lines. Font 0 is no strut (only the alignment). Patch <see cref="UiStyleFields.Content"/> to change
+    /// it. A line height of 0 in <paramref name="style"/> is <c>normal</c>, as in <see cref="SetText"/>.
+    /// </summary>
+    public void SetStrut(uint font, in UiTextStyle style)
+    {
+        ContentKind = UiContentKind.None;
+        Content = 0;
+        Font = font;
+        TextOffset = 0;
+        TextLength = 0;
+        FontSize = style.FontSize;
+        LineHeight = style.LineHeight == 0 ? 0 : style.LineHeight;
+        LineHeightUnit = style.LineHeight == 0 ? UiLineHeightUnit.Normal : UiLineHeightUnit.Number;
+        LetterSpacing = style.LetterSpacing;
     }
 
     /// <summary>

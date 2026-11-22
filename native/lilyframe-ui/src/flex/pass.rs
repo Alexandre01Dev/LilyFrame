@@ -25,6 +25,8 @@ use super::{
     MeasureRequest, NodeId, Size,
 };
 
+mod inline_run;
+
 const EPSILON: f64 = 1e-8;
 const INFINITY: f64 = f64::INFINITY;
 /// No record, cache entry or variant.
@@ -52,6 +54,7 @@ pub(crate) trait LayoutSource {
     fn style(&self, node: u32) -> &Style;
     fn first_child(&self, node: u32) -> Option<u32>;
     fn next_sibling(&self, node: u32) -> Option<u32>;
+    fn parent(&self, node: u32) -> Option<u32>;
     fn is_measured(&self, node: u32) -> bool;
 }
 
@@ -477,6 +480,13 @@ pub(crate) struct Workspace {
     pass: u64,
     computed_stamp: Vec<u64>,
     computed: Vec<u32>,
+    /// The runs of inline-level boxes being laid out (`inline_run`), nested ones above: their nodes in tree order,
+    /// where the lines put them and their boxes (by entry), and each node's entry (by source node, `NONE` when in
+    /// no run).
+    inline_entries: Vec<inline_run::InlineEntry>,
+    inline_extents: Vec<inline_run::InlineExtent>,
+    inline_rects: Vec<inline_run::Rect4>,
+    inline_slot: Vec<u32>,
     /// Containers whose children the last pass walked for a content size (test instrumentation).
     #[cfg(test)]
     content_walks: usize,
@@ -631,6 +641,11 @@ impl Workspace {
         self.results.clear();
         self.statics.clear();
         self.unfrozen.clear();
+        if !self.inline_entries.is_empty() {
+            // A failed pass left a run open: no node is in a run any more.
+            self.inline_entries.clear();
+            self.inline_slot.fill(NONE);
+        }
         if result.is_ok() && self.baseline.is_none() {
             self.settle();
         }
@@ -807,6 +822,25 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             child = source.next_sibling(index);
         }
         Ok((base, self.ws.children.len() - base))
+    }
+
+    /// The end of the run of inline-level children that starts at `index`: the inline-level ones after it, with
+    /// the out-of-flow ones between them.
+    fn run_end(&self, base: usize, index: usize, count: usize) -> usize {
+        let mut end = index + 1;
+        let mut last = index + 1;
+        while end < count {
+            let child = self.ws.children[base + end];
+            if self.inline_level(child) {
+                end += 1;
+                last = end;
+            } else if !self.in_flow(child) {
+                end += 1;
+            } else {
+                break;
+            }
+        }
+        last
     }
 
     fn note_computed(&mut self, node: u32) {
@@ -1797,12 +1831,44 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.ws.content_walks += 1;
         }
         let mut in_flow = 0usize;
+        let mut run_end = 0usize;
         for index in 0..count {
             let child = self.ws.children[child_base + index];
-            if !self.in_flow(child) {
+            if index < run_end || !self.in_flow(child) {
                 continue;
             }
             in_flow += 1;
+            if style.display.is_block() && self.inline_level(child) {
+                // A run of inline-level boxes: its widest unbreakable piece, its one line, or its lines' height.
+                let end = self.run_end(child_base, index, count);
+                run_end = end;
+                let contribution = if row {
+                    self.run_inline_size(
+                        node,
+                        depth,
+                        (child_base, index, end),
+                        (inner_width, inner_height),
+                        minimum,
+                    )?
+                } else {
+                    self.lay_out_run(
+                        node,
+                        depth,
+                        (child_base, index, end),
+                        0,
+                        (inner_width, inner_height),
+                        (0.0, 0.0),
+                        false,
+                    )?
+                    .height
+                };
+                value = if sum_up {
+                    value + contribution
+                } else {
+                    f64::max(value, contribution)
+                };
+                continue;
+            }
             let contribution =
                 self.intrinsic(child, depth + 1, row, minimum, inner_width, inner_height)?
                     + sum(source.style(child).margin.resolve(inner_width), row);
@@ -2922,10 +2988,44 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut static_y = committed;
         // A block container's first baseline is its first in-flow child's that has one.
         let mut first_baseline: Option<f64> = None;
+        // Children before this index were laid out with a run of inline-level boxes.
+        let mut run_end = 0usize;
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
             push(&mut self.ws.statics, static_y)?;
-            if !self.in_flow(child) {
+            if index < run_end || !self.in_flow(child) {
+                continue;
+            }
+            if self.inline_level(child) {
+                // This child, and the inline-level (or out-of-flow) ones after it, in line boxes: an anonymous block
+                // box, without margins; one with lines ends the margins collapsing before it.
+                let end = self.run_end(child_base, index, child_count);
+                run_end = end;
+                let offset = if collapsing_first && own_top {
+                    0.0
+                } else {
+                    active.resolve()
+                };
+                let run_top = committed + offset;
+                let lines = self.lay_out_run(
+                    node,
+                    depth,
+                    (child_base, index, end),
+                    result_base,
+                    (Some(inner_width), inner_height),
+                    (style.border.left + padding.left, run_top),
+                    true,
+                )?;
+                if lines.count > 0 {
+                    if first_baseline.is_none() {
+                        first_baseline = lines.first_baseline.map(|baseline| run_top + baseline);
+                    }
+                    collapsing_first = false;
+                    all_through = false;
+                    committed = run_top + lines.height;
+                    active = MarginSet::ZERO;
+                    static_y = committed;
+                }
                 continue;
             }
             let child_style = source.style(child);

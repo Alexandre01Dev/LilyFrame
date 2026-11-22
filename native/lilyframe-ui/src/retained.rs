@@ -93,6 +93,19 @@ pub struct Style {
     /// The accessible name, when the host gives one; like a text leaf's string, it comes from the batch's text and
     /// the document holds it.
     pub label: Option<Label>,
+    /// A block container's line boxes: the strut of its own font (on every line it lays out, as CSS's), and the
+    /// alignment of its lines (`style.align`). Without it, lines are as tall as what they hold and at the start.
+    pub strut: Option<Strut>,
+    /// A forced line break (`<br>`): an inline-level leaf with no content.
+    pub line_break: bool,
+}
+
+/// A block container's font for its line boxes: `font` (a document font, or 0 for none: only the alignment) set
+/// with `style`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Strut {
+    pub font: u32,
+    pub style: TextStyle,
 }
 
 /// An accessible name: in a mutation, its UTF-8 bytes in the batch's text; in a committed style, `start` counts
@@ -240,21 +253,26 @@ pub struct Text {
 impl Style {
     fn canonicalized(self) -> Self {
         let zero = |value: f64| if value == 0.0 { 0.0 } else { value };
+        let canonical = |style: TextStyle| TextStyle {
+            font_size: zero(style.font_size),
+            line_height: match style.line_height {
+                LineHeight::Normal => LineHeight::Normal,
+                LineHeight::Number(value) => LineHeight::Number(zero(value)),
+                LineHeight::Length(value) => LineHeight::Length(zero(value)),
+            },
+            letter_spacing: zero(style.letter_spacing),
+            ..style
+        };
         Self {
             layout: self.layout.canonical(),
             radii: self.radii.canonical(),
             text: self.text.map(|text| Text {
-                style: TextStyle {
-                    font_size: zero(text.style.font_size),
-                    line_height: match text.style.line_height {
-                        LineHeight::Normal => LineHeight::Normal,
-                        LineHeight::Number(value) => LineHeight::Number(zero(value)),
-                        LineHeight::Length(value) => LineHeight::Length(zero(value)),
-                    },
-                    letter_spacing: zero(text.style.letter_spacing),
-                    ..text.style
-                },
+                style: canonical(text.style),
                 ..text
+            }),
+            strut: self.strut.map(|strut| Strut {
+                style: canonical(strut.style),
+                ..strut
             }),
             ..self
         }
@@ -340,6 +358,46 @@ impl flex::ContentMeasurer for Measuring<'_, '_> {
         let font = self.fonts.get((text.font as usize).wrapping_sub(1))?;
         text::overflow_width(font, &self.texts[index], &text.style, width)
     }
+
+    fn inline_content(&self, node: flex::NodeId) -> Option<flex::InlineContent<'_>> {
+        inline_content(self.styles, self.texts, self.fonts, node.0 as usize)
+    }
+
+    fn strut(&self, node: flex::NodeId) -> Option<flex::Strut> {
+        strut(&self.styles[node.0 as usize], self.fonts)
+    }
+}
+
+/// A leaf's content in a line: its text run, or a forced break.
+fn inline_content<'a>(
+    styles: &'a [Style],
+    texts: &'a [String],
+    fonts: &'a [Arc<Font>],
+    index: usize,
+) -> Option<flex::InlineContent<'a>> {
+    let style = styles.get(index)?;
+    if style.line_break {
+        return Some(flex::InlineContent::Break);
+    }
+    let text = style.text.as_ref()?;
+    let font = fonts.get((text.font as usize).wrapping_sub(1))?;
+    Some(flex::InlineContent::Text {
+        font,
+        text: &texts[index],
+        style: &text.style,
+    })
+}
+
+/// A container's strut and line alignment.
+fn strut(style: &Style, fonts: &[Arc<Font>]) -> Option<flex::Strut> {
+    let strut = style.strut?;
+    let metrics = fonts
+        .get((strut.font as usize).wrapping_sub(1))
+        .map(|font| text::line_metrics(font, &strut.style));
+    Some(flex::Strut {
+        metrics,
+        align: strut.style.align,
+    })
 }
 
 /// Style fields a patch can set, one bit each (`StylePatch::fields`).
@@ -408,6 +466,7 @@ impl StylePatch {
         let (from, to) = (&self.style.layout, &mut style.layout);
         if has(fields::DISPLAY) {
             to.display = from.display;
+            to.inline = from.inline;
         }
         if has(fields::DIRECTION) {
             to.direction = from.direction;
@@ -497,6 +556,8 @@ impl StylePatch {
         if has(fields::CONTENT) {
             style.content = self.style.content;
             style.text = self.style.text;
+            style.strut = self.style.strut;
+            style.line_break = self.style.line_break;
         }
         if has(fields::BORDER_RGBA) {
             style.border_rgba = self.style.border_rgba;
@@ -779,6 +840,9 @@ struct Node {
     /// Depth including the root (1), valid whenever `rect` is.
     depth: u32,
     layout: Option<LayoutIdentity>,
+    /// The first baseline, from the top of `rect` (NaN when the box has none): the painter sets a line of inline
+    /// boxes again from it.
+    baseline: f64,
 }
 
 impl Node {
@@ -815,6 +879,8 @@ fn same_text_layout(left: Option<Text>, right: Option<Text>) -> bool {
 /// which versions the display list.
 fn same_paint(left: &Style, right: &Style) -> bool {
     left.z_index == right.z_index
+        && left.strut == right.strut
+        && left.line_break == right.line_break
         && left.rgba == right.rgba
         && left.border_rgba == right.border_rgba
         && left.text_rgba == right.text_rgba
@@ -871,6 +937,13 @@ impl LayoutSource for StagedTree<'_> {
             .node
             .as_ref()
             .and_then(|node| node.next_sibling)
+    }
+
+    fn parent(&self, node: u32) -> Option<u32> {
+        self.slots[node as usize]
+            .node
+            .as_ref()
+            .and_then(|node| node.parent)
     }
 
     fn is_measured(&self, node: u32) -> bool {
@@ -1486,6 +1559,8 @@ impl UiDocument {
                     if old.layout != style.layout
                         || old.content != style.content
                         || !same_text_layout(old.text, style.text)
+                        || old.strut != style.strut
+                        || old.line_break != style.line_break
                     {
                         self.invalidate_ancestry(slot)?;
                     }
@@ -1643,13 +1718,19 @@ impl UiDocument {
             // L5: a measured node must be a leaf. Adding a child touches the parent, so this sees it.
             let style = &self.staged_styles[slot as usize];
             let measured_parent = style.is_measured() && node.first_child.is_some();
-            let text_valid = style.text.is_none_or(|text| {
-                style.content.is_none()
-                    && text.style.is_valid()
-                    && text.style.font_size <= MAX_COORDINATE
-                    && text.style.line_height_value() <= MAX_COORDINATE
-                    && text.style.letter_spacing.abs() <= MAX_COORDINATE
-            });
+            let in_range = |style: &TextStyle| {
+                style.is_valid()
+                    && style.font_size <= MAX_COORDINATE
+                    && style.line_height_value() <= MAX_COORDINATE
+                    && style.letter_spacing.abs() <= MAX_COORDINATE
+            };
+            let text_valid = style
+                .text
+                .is_none_or(|text| style.content.is_none() && in_range(&text.style))
+                && style.strut.is_none_or(|strut| strut.font == 0 || in_range(&strut.style))
+                // A break is a leaf with nothing else in it.
+                && (!style.line_break
+                    || (style.text.is_none() && style.content.is_none() && node.first_child.is_none()));
             if measured_parent
                 || !flex::valid_style(&style.layout)
                 || !style.radii.is_valid()
@@ -1662,8 +1743,11 @@ impl UiDocument {
                     node: Some(self.id_for_staged(slot)),
                 });
             }
-            if let Some(text) = style.text
-                && self.font(text.font).is_none()
+            let strut_font = style.strut.map_or(0, |strut| strut.font);
+            if style
+                .text
+                .is_some_and(|text| self.font(text.font).is_none())
+                || (strut_font != 0 && self.font(strut_font).is_none())
             {
                 return Err(Failure {
                     error: RetainedError::InvalidFont,
@@ -1860,6 +1944,7 @@ impl UiDocument {
         if node.depth == depth
             && node.rect.is_some_and(|old| old.same_bits(rect))
             && node.layout == Some(identity)
+            && node.baseline.to_bits() == laid_out.baseline.to_bits()
         {
             return Ok(None);
         }
@@ -1868,6 +1953,7 @@ impl UiDocument {
         staged.rect = Some(rect);
         staged.depth = depth;
         staged.layout = Some(identity);
+        staged.baseline = laid_out.baseline;
         Ok(Some(Placement {
             slot,
             record,
@@ -2169,6 +2255,7 @@ impl UiDocument {
             bounds: Rect::EMPTY,
             depth: 0,
             layout: None,
+            baseline: f64::NAN,
         };
         if self.staged_free.last().is_some() {
             self.free_low_water = self.free_low_water.min(self.staged_free.len() - 1);
@@ -2506,6 +2593,8 @@ impl UiDocument {
             contents: &'a [Option<Result<u64, u32>>],
             measure: Option<fn(u64, flex::MeasureRequest) -> flex::Size>,
             document: &'a UiDocument,
+            /// Each tree node's slot.
+            slots: &'a [u32],
         }
         impl flex::ContentMeasurer for Replay<'_> {
             fn measure(&mut self, node: flex::NodeId, request: flex::MeasureRequest) -> flex::Size {
@@ -2551,11 +2640,27 @@ impl UiDocument {
                     width,
                 )
             }
+
+            fn inline_content(&self, node: flex::NodeId) -> Option<flex::InlineContent<'_>> {
+                let slot = *self.slots.get(node.0 as usize)? as usize;
+                inline_content(
+                    &self.document.styles,
+                    self.document.texts.committed_all(),
+                    &self.document.fonts,
+                    slot,
+                )
+            }
+
+            fn strut(&self, node: flex::NodeId) -> Option<flex::Strut> {
+                let slot = *self.slots.get(node.0 as usize)? as usize;
+                strut(&self.document.styles[slot], &self.document.fonts)
+            }
         }
         let mut replay = Replay {
             contents: &contents,
             measure: self.verify_measurer,
             document: self,
+            slots: &order,
         };
         let layout = flex::compute_layout(&tree, Constraints::default(), Some(&mut replay))
             .expect("the committed tree lays out (measured leaves need `verify_measurer`)");

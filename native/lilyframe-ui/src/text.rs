@@ -386,25 +386,25 @@ pub fn set(
 }
 
 #[derive(Clone, Copy)]
-struct Setter<'a> {
+pub(crate) struct Setter<'a> {
     font: &'a Font,
     style: &'a TextStyle,
 }
 
 /// A word: the text between break opportunities.
-struct Word<'t> {
-    text: &'t str,
-    width: f64,
+pub(crate) struct Word<'t> {
+    pub(crate) text: &'t str,
+    pub(crate) width: f64,
     /// The room it takes after the previous word on the same line: a space's advance when collapsible white space
     /// came between them, nothing when only zero-width spaces did.
     joiner: f64,
     /// Collapsible white space came before it (a justification opportunity).
-    spaced: bool,
+    pub(crate) spaced: bool,
 }
 
 /// The words of a text, in order.
 #[derive(Clone)]
-struct Words<'a, 't> {
+pub(crate) struct Words<'a, 't> {
     setter: Setter<'a>,
     text: &'t str,
     characters: std::str::CharIndices<'t>,
@@ -457,6 +457,33 @@ impl<'t> Iterator for Words<'_, 't> {
             spaced,
         })
     }
+}
+
+/// The words of a text run in an inline formatting context; `spaced` on the first one is white space before it.
+pub(crate) fn run_words<'a>(font: &'a Font, style: &'a TextStyle, text: &'a str) -> Words<'a, 'a> {
+    Setter { font, style }.words(text)
+}
+
+/// A collapsed space's advance in `font` with `style`.
+pub(crate) fn space_advance(font: &Font, style: &TextStyle) -> f64 {
+    Setter { font, style }.character(' ')
+}
+
+/// Whether `text` ends with collapsible white space.
+pub(crate) fn ends_spaced(text: &str) -> bool {
+    text.chars().next_back().is_some_and(collapsible)
+}
+
+/// Draws `word`'s glyphs from `x` (an inline formatting context sets runs word by word).
+pub(crate) fn place_word(
+    font: &Font,
+    style: &TextStyle,
+    word: &str,
+    x: f64,
+    sink: &mut impl LineSink,
+) {
+    let mut x = x;
+    Setter { font, style }.place(word, &mut x, sink);
 }
 
 /// U+200B ZERO WIDTH SPACE: a line break opportunity (UAX #14 class ZW) that takes no room and draws nothing.
