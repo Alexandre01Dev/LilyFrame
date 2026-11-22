@@ -349,6 +349,41 @@ public sealed class RustUiPaintTests
     }
 
     [Fact]
+    public void APreWrapValueKeepsItsNewlinesSpacesAndEmptyLines()
+    {
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle area = Box(200, 0);
+        area.Height = UiLength.Auto;
+        UiStyle Value(string value)
+        {
+            UiStyle style = Box(200, 0);
+            style.Height = UiLength.Auto;
+            style.SetText(fixture.FontNumber, text.Append(value), new UiTextStyle(16));
+            style.WhiteSpace = UiWhiteSpace.PreWrap;
+            style.TextRgba = 0x0000_00ff;
+            return style;
+        }
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+        [
+            UiOperation.Insert(UiNodeRef.None, area),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Value("ab\n\n  cd")),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Value("")),
+        ], text, out _));
+        UiSceneItem[] scene = new UiSceneItem[3];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        // Three lines of 18 (the empty one too); an empty value is one empty line.
+        Assert.Equal(54, scene[1].Height);
+        Assert.Equal(18, scene[2].Height);
+        UiDisplayList list = new();
+        list.Read(fixture.Document);
+        UiPaintCommand[] lines = list.Commands.ToArray().Where(command => command.Kind == UiPaintKind.Text).ToArray();
+        Assert.Equal([2u, 0u, 2u, 0u], lines.Select(line => line.GlyphCount));
+        // "cd" is indented by its two kept spaces (4 each).
+        Assert.Equal([0f, 8f, 8f, 16f], list.Glyphs.ToArray().Select(glyph => glyph.X));
+    }
+
+    [Fact]
     public void SeededSentencesAreSetLikeAnIndependentCSharpSetter()
     {
         using Fixture fixture = new();

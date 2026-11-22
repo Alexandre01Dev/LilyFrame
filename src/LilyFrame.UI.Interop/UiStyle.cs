@@ -181,13 +181,26 @@ public enum UiContentKind : uint
     Break = 3,
 }
 
-/// <summary>A text leaf's CSS <c>white-space</c> (<c>LF_UI_WHITE_SPACE_*</c>, document ABI 11); spaces collapse in both.</summary>
+/// <summary>
+/// A text leaf's CSS <c>white-space</c> (<c>LF_UI_WHITE_SPACE_*</c>; <see cref="Normal"/> and <see cref="NoWrap"/>
+/// since document ABI 11, the others since 14). Where newlines are kept, each (<c>\n</c>, <c>\r\n</c>, <c>\r</c>) is a
+/// forced break, a newline at the very end starts no line, and an empty text is one empty line (a text field's); a tab
+/// is one space's advance for now.
+/// </summary>
 public enum UiWhiteSpace : uint
 {
-    /// <summary>Lines break at spaces.</summary>
+    /// <summary>Spaces, tabs and newlines collapse into one space; lines break at spaces.</summary>
     Normal = 0,
-    /// <summary>One line: no break.</summary>
+    /// <summary>Collapsed as <see cref="Normal"/>; one line: no break.</summary>
     NoWrap = 1,
+    /// <summary>Spaces and tabs kept, newlines break lines; no other break (<c>&lt;pre&gt;</c>, a one-line field).</summary>
+    Pre = 2,
+    /// <summary>Kept as <see cref="Pre"/>, lines wrap after spaces, and spaces at a line's end hang (a text area).</summary>
+    PreWrap = 3,
+    /// <summary>Spaces and tabs collapse, newlines break lines, lines wrap.</summary>
+    PreLine = 4,
+    /// <summary>Kept as <see cref="PreWrap"/>, but spaces at a line's end take room.</summary>
+    BreakSpaces = 5,
 }
 
 /// <summary>

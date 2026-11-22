@@ -638,7 +638,7 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
             ..child.style
         }),
         with_style(RawStyle {
-            white_space: 2,
+            white_space: 6,
             ..child.style
         }),
         with_style(RawStyle {
@@ -661,7 +661,7 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
         }),
         // A text leaf's unknown white space, alignment or line height unit, and a normal line height with a value.
         with_style(RawStyle {
-            white_space: 2,
+            white_space: 6,
             ..text_leaf
         }),
         with_style(RawStyle {

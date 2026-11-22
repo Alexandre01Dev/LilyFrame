@@ -35,7 +35,11 @@ links, `<br>`s, badges and buttons into lines instead of a column of blocks. Doc
 The layout pass and the painter each implement both, so the same code decides lines in both places.
 
 - White space collapses across item boundaries: a space after a space takes no room, nor does one at the start or the
-  end of a line (it hangs). `white-space: nowrap` is per text run: its spaces join what is around them.
+  end of a line (it hangs). `white-space` is per text run: a `nowrap` or `pre` run's spaces and inner breaks join
+  what is around them; a run that keeps spaces (`pre`, `pre-wrap`, `break-spaces`) gives them as kept spaces, which
+  never collapse, indent a line at the run's start or after a forced break, and hang at a line's end; a run that keeps
+  newlines makes each a forced break, and an empty line in it (or the run, when it is empty) holds an empty word with
+  the run's height.
 - Opportunities: each text run's own (spaces, zero-width spaces, after a hyphen or a slash before a letter, UAX #14's
   rules of `crate::text`), before and after an atomic inline, and after a forced break. Words of two runs with
   nothing between them are one word (`<b>bold</b>er` does not break). An inline box's start edge is glued to what
@@ -137,7 +141,8 @@ bench's pages have none yet, so its results and timings are those above.
   their content, a box that starts with a space spanning lines, atomic inlines and empty boxes with edges, edges of no
   width that make no line; every `vertical-align` value on an atomic inline (its top, the line's height and
   baseline, worked out by hand), top- and bottom-aligned boxes taller than the line, a superscript inline box moving
-  its text.
+  its text; kept spaces and newlines in `pre-wrap` and `pre` runs, a newline ending a run's line, a `nowrap` run not
+  breaking after a hyphen, empty lines of a run keeping their height.
 - `src/retained/paint/tests.rs`: a block of text, an inline-block and a break laid out and painted end to end (boxes,
   `Text` commands, glyph positions, then a narrower block); intrinsic sizes of a block of inline content (max-content
   76, min-content the inline-block's 20); breaks and struts validated; an inline box with margins, borders, padding,

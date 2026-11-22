@@ -701,5 +701,12 @@ ABI, so it is half the font size, CSS's fallback (Arial's is 0.519 em, Times's 0
 is 0.15 px (Arial) or 0.42 px (Times) from where a browser using the font's own x-height puts it). A box's own line height (for percentages) is its strut's, zero without
 one. An inline box moves its content with it; text runs align on their own (a text leaf's `vertical_align` is its
 element's). In a flex container it changes nothing (items are blockified). Keywords take `vertical_align_value`
-+0.0 (malformed otherwise); a length or percentage must be finite (`LF_UI_INVALID_STYLE`). Document ABIs 1 to 13 are
-refused. The header compiles with MSVC (`/std:c11 /W4 /WX`) with the 74 static asserts of `c_abi_smoke.c`.
++0.0 (malformed otherwise); a length or percentage must be finite (`LF_UI_INVALID_STYLE`).
+
+ABI 14 also gives `white_space` four values (C# `UiWhiteSpace`): `LF_UI_WHITE_SPACE_PRE` (2), `_PRE_WRAP` (3),
+`_PRE_LINE` (4) and `_BREAK_SPACES` (5), CSS Text 3's (`rust-ui-text.md`): spaces and tabs kept (`PRE`,
+`PRE_WRAP`, `BREAK_SPACES`) or collapsed (`PRE_LINE`), every newline a forced break, an empty text one empty line
+(a text field's), and lines that wrap except in `PRE`. A text leaf's display list still has one `TEXT` command a
+line, empty lines included (no glyph); kept spaces have no glyph. On a container (its strut) the value changes
+nothing. Document ABIs 1 to 13 are refused. The header compiles with MSVC (`/std:c11 /W4 /WX`) with the 75 static
+asserts of `c_abi_smoke.c`.

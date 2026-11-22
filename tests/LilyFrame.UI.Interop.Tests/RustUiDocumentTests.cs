@@ -60,6 +60,8 @@ public sealed class RustUiDocumentTests
             ("TextAlign", 572), ("LineHeightUnit", 576), ("ZIndexKind", 580), ("ZIndex", 584), ("VerticalAlign", 588),
             ("VerticalAlignValue", 592));
         Assert.Equal((1u, 3u, 2u), ((uint)UiWhiteSpace.NoWrap, (uint)UiTextAlign.Justify, (uint)UiLineHeightUnit.Length));
+        Assert.Equal((2u, 3u, 4u, 5u), ((uint)UiWhiteSpace.Pre, (uint)UiWhiteSpace.PreWrap, (uint)UiWhiteSpace.PreLine,
+            (uint)UiWhiteSpace.BreakSpaces));
         AssertOffsets<UiMeasureAxis>(("Mode", 0), ("_reserved", 4), ("Size", 8));
         AssertOffsets<UiMeasureRequest>(("Node", 0), ("Content", 16), ("Width", 24), ("Height", 40));
         AssertOffsets<UiOperation>(("Kind", 0), ("Fields", 4), ("Target", 8), ("Parent", 32), ("Before", 56),

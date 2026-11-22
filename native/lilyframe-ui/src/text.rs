@@ -5,6 +5,11 @@
 //!
 //! - `white-space: normal`: runs of spaces, tabs, line feeds, carriage returns and form feeds collapse into one space,
 //!   and a space at the start or end of a line takes no room; `nowrap` collapses them the same way but never breaks;
+//!   `pre`, `pre-wrap` and `break-spaces` keep spaces and tabs (a tab is one space's advance for now) and
+//!   `pre-line` collapses them; those four keep newlines (`\n`, `\r\n`, `\r`) as forced breaks, each segment
+//!   between them a paragraph of its own lines (a newline at the very end starts no line; an empty text is one empty
+//!   line); `pre` never wraps, the others wrap; kept spaces at the end of a line hang in `pre-wrap` (they take no
+//!   room) and take room in `pre` and `break-spaces`;
 //! - break opportunities are those spaces, zero-width spaces, and two of UAX #14's inside a word: after a hyphen or
 //!   a slash that does not start the word, before a letter (`well-known`, `and/or`, a URL's path), as browsers
 //!   break; no hyphenation, and no other break inside a word (a word wider than the line overflows it, as
@@ -161,14 +166,48 @@ pub enum LineHeight {
     Length(f64),
 }
 
-/// CSS `white-space`, of the values that collapse white space.
+/// CSS `white-space` (CSS Text 3): whether spaces and tabs collapse, whether newlines are forced breaks, and whether
+/// lines wrap.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WhiteSpace {
-    /// Lines break at collapsed spaces.
+    /// Spaces, tabs and newlines collapse into one space; lines break at them.
     #[default]
     Normal,
-    /// One line: no break.
+    /// Collapsed as `normal`; one line.
     NoWrap,
+    /// Spaces and tabs kept, newlines are forced breaks; no other break.
+    Pre,
+    /// Kept as `pre`, and lines wrap after spaces; spaces at the end of a line hang (take no room).
+    PreWrap,
+    /// Spaces and tabs collapse, newlines are forced breaks, lines wrap.
+    PreLine,
+    /// Kept as `pre-wrap`, but spaces at the end of a line take room.
+    BreakSpaces,
+}
+
+impl WhiteSpace {
+    /// Lines break at spaces (and the other soft wrap opportunities).
+    pub fn wraps(self) -> bool {
+        !matches!(self, WhiteSpace::NoWrap | WhiteSpace::Pre)
+    }
+
+    /// Spaces and tabs are kept, each taking a space's advance.
+    pub fn keeps_spaces(self) -> bool {
+        matches!(
+            self,
+            WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces
+        )
+    }
+
+    /// Newlines are forced line breaks.
+    pub fn keeps_newlines(self) -> bool {
+        !matches!(self, WhiteSpace::Normal | WhiteSpace::NoWrap)
+    }
+
+    /// Kept spaces at the end of a line take room (they hang in `pre-wrap`).
+    fn counts_trailing(self) -> bool {
+        matches!(self, WhiteSpace::Pre | WhiteSpace::BreakSpaces)
+    }
 }
 
 /// CSS `text-align` (left to right: start is left).
@@ -240,22 +279,27 @@ pub fn measure(
         return Err(TextError::InvalidRequest);
     }
     let setter = Setter { font, style };
-    let (one_line, widest_word, words) = setter.scan(text);
-    if words == 0 {
+    let (one_line, widest_word, paragraphs) = setter.scan(text);
+    if paragraphs == 0 {
         // Only collapsible white space: no line box at all.
         return Ok(Size::default());
     }
     // Negative letter spacing can make a word or a line narrower than nothing: it takes no room.
     let (one_line, widest_word) = (one_line.max(0.0), widest_word.max(0.0));
-    let wraps = style.white_space == WhiteSpace::Normal;
+    let wraps = style.white_space.wraps();
     let (width, lines) = match request.width.mode {
-        // No break: min-content, max-content and fit-content are all the one line.
-        MeasureMode::Exactly if !wraps => (request.width.size, 1),
-        _ if !wraps => (one_line, 1),
-        MeasureMode::Undefined => (one_line, 1),
+        // No soft break: min-content, max-content and fit-content are all its paragraphs' lines.
+        MeasureMode::Exactly if !wraps => (request.width.size, paragraphs),
+        _ if !wraps => (one_line, paragraphs),
+        MeasureMode::Undefined => (one_line, paragraphs),
         MeasureMode::MinContent => {
-            let (_, lines) = setter.wrap(text, widest_word);
-            (widest_word, lines)
+            let (widest, lines) = setter.wrap(text, widest_word);
+            // Kept spaces that indent a paragraph go with its first word.
+            if style.white_space.keeps_spaces() {
+                (widest_word.max(widest), lines)
+            } else {
+                (widest_word, lines)
+            }
         }
         MeasureMode::Exactly => {
             let (_, lines) = setter.wrap(text, request.width.size);
@@ -307,11 +351,13 @@ pub fn line_metrics(font: &Font, style: &TextStyle) -> LineMetrics {
 /// The first baseline of `text` set in `font` with `style`, from the top of its content box: its first line's, or
 /// `None` when it has no word (no line box). The style must be valid.
 pub fn first_baseline(font: &Font, text: &str, style: &TextStyle) -> Option<f64> {
-    let mut words = Setter { font, style }.words(text);
-    words
-        .next()
-        .is_some()
-        .then(|| line_metrics(font, style).baseline)
+    let setter = Setter { font, style };
+    let lines = if style.white_space.keeps_newlines() {
+        setter.paragraphs(text).next().is_some()
+    } else {
+        setter.words(text).next().is_some()
+    };
+    lines.then(|| line_metrics(font, style).baseline)
 }
 
 /// Receives the lines of a set text: each line's glyphs, in order, then the end of that line.
@@ -337,52 +383,74 @@ pub fn set(
     sink: &mut impl LineSink,
 ) -> usize {
     let setter = Setter { font, style };
-    let wraps = style.white_space == WhiteSpace::Normal;
-    let mut words = setter.words(text);
-    let Some(mut first) = words.next() else {
-        return 0;
-    };
     let mut lines = 0;
-    loop {
-        // The line: its first word, then those that fit after it.
-        let rest = words.clone();
-        let (mut width, mut count, mut spaces) = (first.width, 0usize, 0usize);
-        let mut next = None;
-        for word in words.by_ref() {
-            if wraps && width + word.joiner + word.width > limit + FIT_EPSILON {
-                next = Some(word);
-                break;
-            }
-            width += word.joiner + word.width;
-            count += 1;
-            spaces += usize::from(word.spaced);
+    for paragraph in setter.paragraphs(text) {
+        lines += setter.set_paragraph(paragraph, limit, sink);
+    }
+    lines
+}
+
+/// The paragraphs of a text that make lines (`Setter::paragraphs`).
+#[derive(Clone)]
+pub(crate) struct Paragraphs<'a, 't> {
+    setter: Setter<'a>,
+    text: &'t str,
+    segments: Segments<'t>,
+    first: bool,
+}
+
+impl<'t> Iterator for Paragraphs<'_, 't> {
+    type Item = &'t str;
+
+    fn next(&mut self) -> Option<&'t str> {
+        let white_space = self.setter.style.white_space;
+        let first = std::mem::replace(&mut self.first, false);
+        if !white_space.keeps_newlines() {
+            // The whole text (without a word, it makes no line: each reader finds that out as it reads it).
+            return first.then_some(self.text);
         }
-        let width = width.max(0.0);
-        let room = limit - width;
-        let (offset, share) = match style.align {
-            _ if room <= 0.0 => (0.0, 0.0),
-            TextAlign::Start => (0.0, 0.0),
-            TextAlign::End => (room, 0.0),
-            TextAlign::Center => (room / 2.0, 0.0),
-            TextAlign::Justify if next.is_some() && spaces > 0 => (0.0, room / spaces as f64),
-            TextAlign::Justify => (0.0, 0.0),
-        };
-        let mut x = offset;
-        setter.place(first.text, &mut x, sink);
-        for word in rest.take(count) {
-            x += word.joiner;
-            if word.spaced {
-                x += share;
+        let (segment, broken) = self.segments.next()?;
+        // After a final newline, nothing starts; in `pre-line`, collapsed white space after the last one neither.
+        let last_empty = !broken
+            && !first
+            && (segment.is_empty()
+                || (!white_space.keeps_spaces() && self.setter.words(segment).next().is_none()));
+        (!last_empty).then_some(segment)
+    }
+}
+
+/// A text split at its newlines (`\n`, `\r\n`, `\r`): each segment, and whether a newline ends it.
+#[derive(Clone)]
+pub(crate) struct Segments<'t> {
+    rest: Option<&'t str>,
+}
+
+impl<'t> Iterator for Segments<'t> {
+    type Item = (&'t str, bool);
+
+    fn next(&mut self) -> Option<(&'t str, bool)> {
+        let rest = self.rest?;
+        match rest.find(['\n', '\r']) {
+            Some(index) => {
+                let newline = if rest[index..].starts_with("\r\n") {
+                    2
+                } else {
+                    1
+                };
+                self.rest = Some(&rest[index + newline..]);
+                Some((&rest[..index], true))
             }
-            setter.place(word.text, &mut x, sink);
-        }
-        sink.end_line(offset, if share > 0.0 { limit } else { width });
-        lines += 1;
-        match next {
-            Some(word) => first = word,
-            None => return lines,
+            None => {
+                self.rest = None;
+                Some((rest, false))
+            }
         }
     }
+}
+
+/// `text` split at its newlines.
+pub(crate) fn segments(text: &str) -> Segments<'_> {
+    Segments { rest: Some(text) }
 }
 
 #[derive(Clone, Copy)]
@@ -396,8 +464,9 @@ pub(crate) struct Word<'t> {
     pub(crate) text: &'t str,
     pub(crate) width: f64,
     /// The room it takes after the previous word on the same line: a space's advance when collapsible white space
-    /// came between them, nothing when only zero-width spaces did.
-    joiner: f64,
+    /// came between them, nothing when only zero-width spaces did; the kept spaces' advances when spaces are kept
+    /// (before a paragraph's first word, its indentation).
+    pub(crate) joiner: f64,
     /// Collapsible white space came before it (a justification opportunity).
     pub(crate) spaced: bool,
 }
@@ -410,7 +479,17 @@ pub(crate) struct Words<'a, 't> {
     characters: std::str::CharIndices<'t>,
     /// The character that ended the previous word was collapsible white space.
     spaced: bool,
+    /// The style keeps spaces: each takes a space's advance (`gap`, since the previous word).
+    keeps: bool,
+    gap: f64,
     space: f64,
+}
+
+impl Words<'_, '_> {
+    /// Once every word is read: the kept spaces after the last one (none when spaces collapse).
+    pub(crate) fn trailing(&self) -> f64 {
+        if self.keeps { self.gap } else { 0.0 }
+    }
 }
 
 impl<'t> Iterator for Words<'_, 't> {
@@ -418,13 +497,21 @@ impl<'t> Iterator for Words<'_, 't> {
 
     fn next(&mut self) -> Option<Word<'t>> {
         let mut spaced = std::mem::take(&mut self.spaced);
+        let mut gap = std::mem::take(&mut self.gap);
         let (start, first) = loop {
-            let (index, character) = self.characters.next()?;
+            let Some((index, character)) = self.characters.next() else {
+                // Kept spaces after the last word stay for `trailing`.
+                (self.spaced, self.gap) = (spaced, gap);
+                return None;
+            };
             let collapses = collapsible(character);
             if !collapses && character != ZERO_WIDTH_SPACE {
                 break (index, character);
             }
             spaced |= collapses;
+            if collapses {
+                gap += self.space;
+            }
         };
         let mut width = self.setter.character(first);
         let mut end = self.text.len();
@@ -444,6 +531,7 @@ impl<'t> Iterator for Words<'_, 't> {
             let collapses = collapsible(character);
             if collapses || character == ZERO_WIDTH_SPACE {
                 self.spaced = collapses;
+                self.gap = if collapses { self.space } else { 0.0 };
                 end = index;
                 break;
             }
@@ -453,7 +541,14 @@ impl<'t> Iterator for Words<'_, 't> {
         Some(Word {
             text: &self.text[start..end],
             width,
-            joiner: if spaced { self.space } else { 0.0 },
+            // Kept spaces take their advances; collapsed ones one space's.
+            joiner: if self.keeps {
+                gap
+            } else if spaced {
+                self.space
+            } else {
+                0.0
+            },
             spaced,
         })
     }
@@ -534,7 +629,101 @@ impl<'a> Setter<'a> {
             text,
             characters: text.char_indices(),
             spaced: false,
+            keeps: self.style.white_space.keeps_spaces(),
+            gap: 0.0,
             space: self.character(' '),
+        }
+    }
+
+    /// The paragraphs of `text` that make lines: the whole text when it has a word, when newlines collapse; else its
+    /// segments between newlines, but the empty one after a final newline (an empty text is one empty line) and, in
+    /// `pre-line`, a last one of white space only.
+    pub(crate) fn paragraphs<'t>(self, text: &'t str) -> Paragraphs<'a, 't> {
+        Paragraphs {
+            setter: self,
+            text,
+            segments: segments(text),
+            first: true,
+        }
+    }
+
+    /// Where a line `room` narrower than its width goes, and the room each of its `spaces` takes when justified
+    /// (`justifiable`: not a paragraph's last line).
+    fn align(&self, room: f64, justifiable: bool, spaces: usize) -> (f64, f64) {
+        match self.style.align {
+            _ if room <= 0.0 => (0.0, 0.0),
+            TextAlign::Start => (0.0, 0.0),
+            TextAlign::End => (room, 0.0),
+            TextAlign::Center => (room / 2.0, 0.0),
+            TextAlign::Justify if justifiable && spaces > 0 => (0.0, room / spaces as f64),
+            TextAlign::Justify => (0.0, 0.0),
+        }
+    }
+
+    /// Sets one paragraph's lines within `limit` (`set`); returns how many.
+    fn set_paragraph(&self, text: &str, limit: f64, sink: &mut impl LineSink) -> usize {
+        let white_space = self.style.white_space;
+        let wraps = white_space.wraps();
+        let mut words = self.words(text);
+        let Some(mut first) = words.next() else {
+            if !white_space.keeps_newlines() {
+                // Collapsible white space only: no line.
+                return 0;
+            }
+            // A line of white space only: kept spaces, or nothing between two newlines.
+            let width = if white_space.counts_trailing() {
+                words.trailing().max(0.0)
+            } else {
+                0.0
+            };
+            let (offset, _) = self.align(limit - width, false, 0);
+            sink.end_line(offset, width);
+            return 1;
+        };
+        // Kept spaces before a paragraph's first word indent it; a wrapped line starts at its first word.
+        let mut indent = if white_space.keeps_spaces() {
+            first.joiner
+        } else {
+            0.0
+        };
+        let mut lines = 0;
+        loop {
+            // The line: its first word, then those that fit after it.
+            let rest = words.clone();
+            let (mut width, mut count, mut spaces) = (indent + first.width, 0usize, 0usize);
+            let mut next = None;
+            for word in words.by_ref() {
+                if wraps && width + word.joiner + word.width > limit + FIT_EPSILON {
+                    next = Some(word);
+                    break;
+                }
+                width += word.joiner + word.width;
+                count += 1;
+                spaces += usize::from(word.spaced);
+            }
+            if next.is_none() && white_space.counts_trailing() {
+                width += words.trailing();
+            }
+            let width = width.max(0.0);
+            let (offset, share) = self.align(limit - width, next.is_some(), spaces);
+            let mut x = offset + indent;
+            self.place(first.text, &mut x, sink);
+            for word in rest.take(count) {
+                x += word.joiner;
+                if word.spaced {
+                    x += share;
+                }
+                self.place(word.text, &mut x, sink);
+            }
+            sink.end_line(offset, if share > 0.0 { limit } else { width });
+            lines += 1;
+            match next {
+                Some(word) => {
+                    first = word;
+                    indent = 0.0;
+                }
+                None => return lines,
+            }
         }
     }
 
@@ -546,38 +735,86 @@ impl<'a> Setter<'a> {
         }
     }
 
-    /// (one-line width, widest word, word count).
+    /// (widest paragraph on one line, widest word, paragraph count).
     fn scan(&self, text: &str) -> (f64, f64, usize) {
-        let (mut line, mut widest, mut words) = (0.0, f64::NEG_INFINITY, 0usize);
-        for word in self.words(text) {
-            line = if words == 0 {
-                word.width
-            } else {
-                line + word.joiner + word.width
-            };
-            widest = widest.max(word.width);
-            words += 1;
+        let white_space = self.style.white_space;
+        let (mut one_line, mut widest, mut paragraphs) =
+            (f64::NEG_INFINITY, f64::NEG_INFINITY, 0usize);
+        for paragraph in self.paragraphs(text) {
+            let mut words = self.words(paragraph);
+            let mut line = 0.0;
+            for (count, word) in words.by_ref().enumerate() {
+                line = if count == 0 {
+                    if white_space.keeps_spaces() {
+                        word.joiner + word.width
+                    } else {
+                        word.width
+                    }
+                } else {
+                    line + word.joiner + word.width
+                };
+                widest = widest.max(word.width);
+            }
+            if white_space.counts_trailing() {
+                line += words.trailing();
+            }
+            if !white_space.keeps_newlines() && widest == f64::NEG_INFINITY {
+                // Collapsible white space only: no line.
+                continue;
+            }
+            one_line = one_line.max(line);
+            paragraphs += 1;
         }
-        (line, widest, words)
+        (one_line, widest, paragraphs)
     }
 
-    /// Greedy lines within `limit`: (widest line, line count). A word wider than `limit` has a line of its own.
+    /// Greedy lines within `limit`, paragraph by paragraph: (widest line, line count). A word wider than `limit` has
+    /// a line of its own.
     fn wrap(&self, text: &str, limit: f64) -> (f64, usize) {
-        let mut words = self.words(text);
-        let Some(first) = words.next() else {
-            return (0.0, 0);
-        };
-        let (mut line, mut widest, mut lines) = (first.width, f64::NEG_INFINITY, 1usize);
-        for word in words {
-            if line + word.joiner + word.width <= limit + FIT_EPSILON {
-                line += word.joiner + word.width;
-            } else {
-                widest = widest.max(line);
+        let white_space = self.style.white_space;
+        let (mut widest, mut lines) = (f64::NEG_INFINITY, 0usize);
+        for paragraph in self.paragraphs(text) {
+            let mut words = self.words(paragraph);
+            let Some(first) = words.next() else {
+                if !white_space.keeps_newlines() {
+                    // Collapsible white space only: no line.
+                    continue;
+                }
                 lines += 1;
-                line = word.width;
+                let width = if white_space.counts_trailing() {
+                    words.trailing()
+                } else {
+                    0.0
+                };
+                widest = widest.max(width);
+                continue;
+            };
+            let indent = if white_space.keeps_spaces() {
+                first.joiner
+            } else {
+                0.0
+            };
+            let mut line = indent + first.width;
+            lines += 1;
+            for word in words.by_ref() {
+                if line + word.joiner + word.width <= limit + FIT_EPSILON {
+                    line += word.joiner + word.width;
+                } else {
+                    widest = widest.max(line);
+                    lines += 1;
+                    line = word.width;
+                }
             }
+            if white_space.counts_trailing() {
+                line += words.trailing();
+            }
+            widest = widest.max(line);
         }
-        (widest.max(line), lines)
+        if lines == 0 {
+            (0.0, 0)
+        } else {
+            (widest, lines)
+        }
     }
 }
 

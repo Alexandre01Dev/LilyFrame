@@ -186,7 +186,13 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * line box's top (bottom) after the rest has set the line's height, growing the line if it is taller.
  * An inline box moves what it holds with it. The parent's font is its strut (the container's, or an
  * inline box's own; an inline box without one aligns its children to its parent's). Keywords take
- * vertical_align_value +0.0; a length or percentage is finite. Document ABIs 1 to 13 are refused.
+ * vertical_align_value +0.0; a length or percentage is finite. white_space gains LF_UI_WHITE_SPACE_PRE,
+ * _PRE_WRAP, _PRE_LINE and _BREAK_SPACES (CSS Text 3): PRE, PRE_WRAP and BREAK_SPACES keep spaces and
+ * tabs (a tab is one space's advance for now), PRE_LINE collapses them; all four make each newline
+ * (\n, \r\n, \r) a forced break, a newline at the very end starting no line, and give an empty text
+ * one empty line (a text field's); PRE never wraps; kept spaces at a line's end hang in PRE_WRAP and
+ * take room in PRE and BREAK_SPACES. A text leaf's display list still has one TEXT command a line,
+ * empty lines included (no glyph); kept spaces have no glyph. Document ABIs 1 to 13 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
@@ -373,6 +379,10 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_CONTENT_BREAK 3u          /* a forced line break (ABI 13): a leaf; content and text fields zero */
 #define LF_UI_WHITE_SPACE_NORMAL 0u     /* spaces collapse; lines break at them */
 #define LF_UI_WHITE_SPACE_NOWRAP 1u     /* spaces collapse; one line */
+#define LF_UI_WHITE_SPACE_PRE 2u        /* ABI 14: spaces and tabs kept, newlines break lines; no wrapping */
+#define LF_UI_WHITE_SPACE_PRE_WRAP 3u   /* kept as PRE, lines wrap; spaces at a line's end hang */
+#define LF_UI_WHITE_SPACE_PRE_LINE 4u   /* spaces collapse, newlines break lines, lines wrap */
+#define LF_UI_WHITE_SPACE_BREAK_SPACES 5u /* kept as PRE_WRAP, spaces at a line's end take room */
 #define LF_UI_TEXT_ALIGN_START 0u       /* paint only: lines at the start (left) of the content box */
 #define LF_UI_TEXT_ALIGN_END 1u
 #define LF_UI_TEXT_ALIGN_CENTER 2u

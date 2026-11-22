@@ -39,6 +39,31 @@ the description below; it lives in FrogEngine and is the next step (see the end)
   lines but the last fill it at their collapsed spaces; a line wider than the width is at the start. Alignment is
   paint: it never changes a measurement.
 
+`white-space: pre`, `pre-wrap`, `pre-line` and `break-spaces` (document ABI 14, CSS Text 3), for `<pre>`, text
+areas and one-line fields:
+
+| value | spaces and tabs | newlines | lines wrap | kept spaces at a line's end |
+|---|---|---|---|---|
+| `normal` | collapse | collapse (a space) | yes | — |
+| `nowrap` | collapse | collapse | no | — |
+| `pre` | kept | forced breaks | no | take room |
+| `pre-wrap` | kept | forced breaks | yes, after spaces | hang (no room) |
+| `pre-line` | collapse | forced breaks | yes | — |
+| `break-spaces` | kept | forced breaks | yes | take room |
+
+- A kept space or tab takes a space's advance (a tab is one space for now, not a tab stop); kept spaces before a
+  paragraph's first word indent it, and a line that wraps starts at its next word, the spaces before it hanging on
+  the line before.
+- Newlines (`\n`, `\r\n`, `\r`) split the text into paragraphs, each with lines of its own. A newline at the very end
+  starts no line (`"a\n"` is one line, `"a\n\n"` two); an empty text is one empty line, as a text field or a text
+  area shows one; in `pre-line`, collapsed white space after the last newline makes no line either. A justified
+  paragraph's last line is not justified.
+- An empty line is a line: `set` ends it (one `TEXT` command, no glyph), at the line's height. Kept spaces have no
+  glyph, so a host that maps glyphs to characters does so per line, skipping white space.
+- In a block container's lines (`rust-ui-inline.md`), a run keeps its spaces and newlines the same way: kept spaces
+  never collapse and indent a line at the run's start or after a forced break; a newline is a forced break; an empty
+  line holds the run (an empty word: the run's height, and a `TEXT` command for it).
+
 Requests follow L5's measurer contract: `Undefined` (max-content) is one line; `MinContent` is the widest word, with
 the lines that width needs; `Exactly` and `AtMost` wrap at their size, and `AtMost` reports the widest line. The height
 axis is ignored: text takes the height its lines need. A text with no word is 0 × 0.
@@ -49,8 +74,9 @@ deliberate difference: FrogEngine's `MeasureText` reports the tallest glyph bitm
 needs line boxes, so the core uses the font's line metrics, as CSS does.
 
 Not yet: shaping (kerning, ligatures, complex scripts), bidirectional text, UAX #14 line breaking beyond spaces
-(CJK, hyphens, `overflow-wrap: anywhere`), `white-space` that preserves spaces or line feeds (`pre`, `pre-wrap`,
-`pre-line`), right-to-left start and end, `text-align-last`, several fonts or styles inside one leaf (inline runs).
+(CJK, hyphens, `overflow-wrap: anywhere`), tab stops (`tab-size`), `break-spaces` spaces at a soft wrap (they are
+dropped there, as in `pre-wrap`, rather than taking room and wrapping), right-to-left start and end, `text-align-last`, several fonts or styles inside one leaf
+(inline runs, `rust-ui-inline.md`).
 
 ## C ABI (text ABI 1)
 

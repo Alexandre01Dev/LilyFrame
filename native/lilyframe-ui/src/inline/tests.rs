@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 
 use super::*;
 use crate::flex::VerticalAlign;
-use crate::text::{FontMetrics, LineHeight};
+use crate::text::{FontMetrics, LineHeight, WhiteSpace};
 
 /// The text tests' font at 16 px: letters 8, digits 7, space 4; ascent 12, descent -4, line gap 2, so `normal` lines
 /// are 18 tall with their baseline 13 below their top.
@@ -632,4 +632,122 @@ fn an_inline_box_raises_its_content() {
         collect.edges,
         [(boxed, true, 0.0, 13.0), (boxed, false, 16.0, 13.0)]
     );
+}
+
+fn kept(white_space: WhiteSpace) -> TextStyle {
+    TextStyle {
+        white_space,
+        ..STYLE
+    }
+}
+
+/// A `pre-wrap` run keeps its spaces (two before "cd") and breaks at its newline; the next line starts with its kept
+/// spaces (its indentation); a soft wrap starts at the next word, the spaces before it hanging.
+#[test]
+fn kept_spaces_and_newlines_in_a_run() {
+    let mut tree = Tree::new();
+    let run = tree.add(0, Node::Text("ab  cd\n  ef", kept(WhiteSpace::PreWrap)));
+    let (lines, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(
+        collect.words,
+        [
+            word(run, "ab", 0.0, 13.0),
+            word(run, "cd", 24.0, 13.0),
+            word(run, "ef", 8.0, 31.0)
+        ]
+    );
+    assert_eq!(lines.count, 2);
+    // At 30, "cd" wraps without its spaces.
+    let (_, collect) = lay_out(&tree, 30.0, None, TextAlign::Start);
+    assert_eq!(
+        collect.words,
+        [
+            word(run, "ab", 0.0, 13.0),
+            word(run, "cd", 0.0, 31.0),
+            word(run, "ef", 8.0, 49.0)
+        ]
+    );
+    // `pre` does not wrap.
+    let mut tree = Tree::new();
+    let run = tree.add(0, Node::Text("ab cd", kept(WhiteSpace::Pre)));
+    let (lines, collect) = lay_out(&tree, 20.0, None, TextAlign::Start);
+    assert_eq!(
+        collect.words,
+        [word(run, "ab", 0.0, 13.0), word(run, "cd", 20.0, 13.0)]
+    );
+    assert_eq!(lines.count, 1);
+}
+
+/// A newline at the end of a run ends its line: what follows starts the next one. Kept spaces after a collapsible one
+/// take their room after it.
+#[test]
+fn a_newline_ends_the_line_for_what_follows() {
+    let mut tree = Tree::new();
+    let a = tree.add(0, Node::Text("a\n", kept(WhiteSpace::PreLine)));
+    let b = tree.add(0, Node::Text("b", STYLE));
+    let (lines, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(
+        collect.words,
+        [word(a, "a", 0.0, 13.0), word(b, "b", 0.0, 31.0)]
+    );
+    assert_eq!(lines.count, 2);
+
+    let mut tree = Tree::new();
+    let x = tree.add(0, Node::Text("x ", STYLE));
+    let y = tree.add(0, Node::Text("  y", kept(WhiteSpace::Pre)));
+    let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(
+        collect.words,
+        [word(x, "x", 0.0, 13.0), word(y, "y", 20.0, 13.0)]
+    );
+}
+
+/// A `nowrap` run never breaks inside its words either (after a hyphen).
+#[test]
+fn a_nowrap_run_does_not_break_after_a_hyphen() {
+    let mut tree = Tree::new();
+    let run = tree.add(0, Node::Text("well-known", NOWRAP));
+    let (lines, collect) = lay_out(&tree, 30.0, None, TextAlign::Start);
+    assert_eq!(lines.count, 1);
+    assert_eq!(
+        collect.words,
+        [
+            word(run, "well-", 0.0, 13.0),
+            word(run, "known", 32.0, 13.0)
+        ]
+    );
+}
+
+/// An empty line between two newlines holds the run (an empty word: its height, a place for a caret); so does an empty
+/// text that keeps newlines (an empty field); after a final newline, nothing starts.
+#[test]
+fn empty_lines_of_a_run_keep_their_height() {
+    let mut tree = Tree::new();
+    let run = tree.add(0, Node::Text("a\n\nb", kept(WhiteSpace::PreWrap)));
+    let (lines, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(
+        collect.words,
+        [
+            word(run, "a", 0.0, 13.0),
+            word(run, "", 0.0, 31.0),
+            word(run, "b", 0.0, 49.0)
+        ]
+    );
+    assert_eq!((lines.count, lines.height), (3, 54.0));
+
+    let mut tree = Tree::new();
+    let run = tree.add(0, Node::Text("", kept(WhiteSpace::PreWrap)));
+    let (lines, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(collect.words, [word(run, "", 0.0, 13.0)]);
+    assert_eq!((lines.count, lines.height), (1, 18.0));
+
+    let mut tree = Tree::new();
+    tree.add(0, Node::Text("a\n", kept(WhiteSpace::PreWrap)));
+    let (lines, _) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(lines.count, 1);
+    // Collapsing white space: an empty text makes no line.
+    let mut tree = Tree::new();
+    tree.add(0, Node::Text("", STYLE));
+    let (lines, _) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(lines.count, 0);
 }

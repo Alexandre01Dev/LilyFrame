@@ -66,7 +66,8 @@ pub use pointer::{
 /// fields (content `LF_UI_CONTENT_NONE`) are its strut and the alignment of its lines.
 /// Version 14: `vertical-align`. The style's reserved word becomes `vertical_align` (`LF_UI_VERTICAL_ALIGN_*`) and
 /// gains `vertical_align_value` (a length or a percentage), both under the align-self mask (`lf_ui_style` 600
-/// bytes, `lf_ui_op` 688).
+/// bytes, `lf_ui_op` 688). `LF_UI_WHITE_SPACE_PRE`, `_PRE_WRAP`, `_PRE_LINE` and `_BREAK_SPACES`: spaces kept
+/// or collapsed, newlines as forced breaks.
 pub(crate) const DOCUMENT_ABI_VERSION: u32 = 14;
 
 const INVALID_COUNT: u32 = 2;
@@ -106,9 +107,15 @@ const CONTENT_MEASURED: u32 = 1;
 const CONTENT_TEXT: u32 = 2;
 const CONTENT_BREAK: u32 = 3;
 
-/// `LF_UI_WHITE_SPACE_*`.
-const WHITE_SPACE_NORMAL: u32 = 0;
-const WHITE_SPACE_NOWRAP: u32 = 1;
+/// `LF_UI_WHITE_SPACE_*`, in this order (`PRE` to `BREAK_SPACES` since document ABI 14).
+const WHITE_SPACES: [WhiteSpace; 6] = [
+    WhiteSpace::Normal,
+    WhiteSpace::NoWrap,
+    WhiteSpace::Pre,
+    WhiteSpace::PreWrap,
+    WhiteSpace::PreLine,
+    WhiteSpace::BreakSpaces,
+];
 
 /// `LF_UI_TEXT_ALIGN_*`.
 const TEXT_ALIGN_START: u32 = 0;
@@ -1540,11 +1547,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             font_size: raw.font_size,
             line_height: line_height(raw.line_height_unit, raw.line_height)?,
             letter_spacing: raw.letter_spacing,
-            white_space: match raw.white_space {
-                WHITE_SPACE_NORMAL => WhiteSpace::Normal,
-                WHITE_SPACE_NOWRAP => WhiteSpace::NoWrap,
-                _ => return None,
-            },
+            white_space: tag(raw.white_space, &WHITE_SPACES)?,
             align: match raw.text_align {
                 TEXT_ALIGN_START => TextAlign::Start,
                 TEXT_ALIGN_END => TextAlign::End,
@@ -2152,9 +2155,11 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         label_offset: style.label.map_or(0, |label| label.start),
         label_length: style.label.map_or(0, |label| label.length),
         scrollbar_width: layout.scrollbar_width,
-        white_space: text.map_or(0, |(_, text)| match text.white_space {
-            WhiteSpace::Normal => WHITE_SPACE_NORMAL,
-            WhiteSpace::NoWrap => WHITE_SPACE_NOWRAP,
+        white_space: text.map_or(0, |(_, text)| {
+            WHITE_SPACES
+                .iter()
+                .position(|entry| *entry == text.white_space)
+                .unwrap() as u32
         }),
         text_align: text.map_or(0, |(_, text)| match text.align {
             TextAlign::Start => TEXT_ALIGN_START,

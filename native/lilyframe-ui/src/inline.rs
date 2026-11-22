@@ -6,7 +6,9 @@
 //! one unbreakable box), and forced breaks (`<br>`).
 //!
 //! - White space collapses across item boundaries: a collapsible space after another one takes no room, nor does one
-//!   at the start or the end of a line.
+//!   at the start or the end of a line. A text run whose `white-space` keeps spaces (`pre`, `pre-wrap`,
+//!   `break-spaces`) gives them as kept spaces: they never collapse, indent a line at the run's start or after a
+//!   forced break, and hang at the end of a line; one that keeps newlines makes each a forced break.
 //! - Lines break at the opportunities of each text run (spaces, zero-width spaces, after a hyphen or a slash before a
 //!   letter), before and after an atomic inline, and after a forced break; words of two runs with nothing between
 //!   them are one word. Lines fill greedily; what is wider than the line overflows it on a line of its own.
@@ -28,7 +30,7 @@
 #![forbid(unsafe_code)]
 
 use crate::flex::VerticalAlign;
-use crate::text::{self, Font, LineMetrics, TextAlign, TextStyle, WhiteSpace, Words};
+use crate::text::{self, Font, LineMetrics, Segments, TextAlign, TextStyle, Words};
 
 /// A line accepts another piece while it stays within this much of its width (rounding of sums).
 const FIT_EPSILON: f64 = 1e-7;
@@ -223,10 +225,12 @@ enum Piece<'s> {
         descent: f64,
         place: Place,
     },
-    /// Collapsible white space (`breaks` false in a `nowrap` run, where it joins what is around it).
+    /// White space (`breaks` false in a run that does not wrap, where it joins what is around it): collapsible, or
+    /// `kept` (never collapsing, all its spaces' advances).
     Space {
         width: f64,
         breaks: bool,
+        kept: bool,
     },
     /// A break opportunity that takes no room (a zero-width space, after a hyphen).
     Opportunity,
@@ -267,13 +271,38 @@ fn strut_extent(strut: Option<LineMetrics>) -> (f64, f64) {
 #[derive(Clone)]
 struct Reading<'s> {
     node: u32,
+    font: &'s Font,
+    style: &'s TextStyle,
+    /// The words of the segment being read (the whole text when newlines collapse), and the segments after it.
     words: Words<'s, 's>,
+    segments: Option<Segments<'s>>,
     space: f64,
+    /// Its lines wrap at its spaces and opportunities.
     breaks: bool,
+    /// Its spaces are kept.
+    keeps: bool,
     metrics: LineMetrics,
     place: Place,
     first: bool,
     trailing: bool,
+    /// A word came from the segment being read.
+    worded: bool,
+    /// The text is empty and keeps newlines: one empty line.
+    empty: bool,
+}
+
+impl<'s> Reading<'s> {
+    /// An empty word in the run's line box, for a line of no word: it gives the line the run's height and a place.
+    fn empty_word(&self) -> Piece<'s> {
+        Piece::Word {
+            node: self.node,
+            text: "",
+            width: 0.0,
+            ascent: self.metrics.baseline,
+            descent: self.metrics.height - self.metrics.baseline,
+            place: self.place,
+        }
+    }
 }
 
 /// The run's pieces, in order.
@@ -283,7 +312,8 @@ struct Cursor<'s, S: Source> {
     /// The next node to read, or `None` at the run's end.
     node: Option<u32>,
     reading: Option<Reading<'s>>,
-    queued: Option<Piece<'s>>,
+    /// Pieces read ahead, the first one next.
+    queued: [Option<Piece<'s>>; 2],
     /// The last piece given was collapsible white space (the next one collapses).
     spaced: bool,
     /// An inline box whose content was all read: its end edge comes next.
@@ -320,7 +350,7 @@ impl<'s, S: Source> Cursor<'s, S> {
             run,
             node: Some(run.first),
             reading: None,
-            queued: None,
+            queued: [None, None],
             spaced: false,
             closing: None,
             root,
@@ -382,6 +412,8 @@ impl<'s, S: Source> Cursor<'s, S> {
         loop {
             let piece = self.next_raw()?;
             match piece {
+                // Kept spaces never collapse, nor make what follows collapse.
+                Piece::Space { kept: true, .. } => self.spaced = false,
                 // Collapsible white space after white space takes no room.
                 Piece::Space { .. } => {
                     if self.spaced {
@@ -397,14 +429,21 @@ impl<'s, S: Source> Cursor<'s, S> {
         }
     }
 
+    fn unqueue(&mut self) -> Option<Piece<'s>> {
+        let piece = self.queued[0].take()?;
+        self.queued[0] = self.queued[1].take();
+        Some(piece)
+    }
+
     fn next_raw(&mut self) -> Option<Piece<'s>> {
-        if let Some(piece) = self.queued.take() {
+        if let Some(piece) = self.unqueue() {
             return Some(piece);
         }
         loop {
             if let Some(reading) = self.reading.as_mut() {
                 if let Some(word) = reading.words.next() {
                     let first = std::mem::replace(&mut reading.first, false);
+                    reading.worded = true;
                     let piece = Piece::Word {
                         node: reading.node,
                         text: word.text,
@@ -413,27 +452,64 @@ impl<'s, S: Source> Cursor<'s, S> {
                         descent: reading.metrics.height - reading.metrics.baseline,
                         place: reading.place,
                     };
-                    if word.spaced {
-                        self.queued = Some(piece);
+                    if reading.keeps {
+                        if word.joiner > 0.0 {
+                            queue(&mut self.queued, piece);
+                            return Some(Piece::Space {
+                                width: word.joiner,
+                                breaks: reading.breaks,
+                                kept: true,
+                            });
+                        }
+                    } else if word.spaced {
+                        queue(&mut self.queued, piece);
                         return Some(Piece::Space {
                             width: reading.space,
                             breaks: reading.breaks,
+                            kept: false,
                         });
                     }
-                    if !first {
-                        self.queued = Some(piece);
+                    // A break inside the word (a zero-width space, after a hyphen), where lines wrap.
+                    if !first && reading.breaks {
+                        queue(&mut self.queued, piece);
                         return Some(Piece::Opportunity);
                     }
                     return Some(piece);
                 }
+                // The segment's words are read: its kept spaces after them.
+                let kept = reading.words.trailing();
+                let kept_space = (kept > 0.0).then_some(Piece::Space {
+                    width: kept,
+                    breaks: reading.breaks,
+                    kept: true,
+                });
+                if let Some((segment, _)) = reading
+                    .segments
+                    .as_mut()
+                    .and_then(|segments| segments.next())
+                {
+                    // A newline ended it: a line of no word still holds the run (an empty word), then the forced
+                    // break, then the next segment.
+                    let empty = (!reading.worded).then(|| reading.empty_word());
+                    reading.words = text::run_words(reading.font, reading.style, segment);
+                    reading.first = true;
+                    reading.worded = false;
+                    return give(&mut self.queued, [kept_space, empty, Some(Piece::Break)]);
+                }
                 let (trailing, space, breaks) = (reading.trailing, reading.space, reading.breaks);
+                // An empty text that keeps newlines is one empty line (an empty text field).
+                let empty = reading.empty.then(|| reading.empty_word());
                 let node = reading.node;
                 self.reading = None;
                 self.finish(node);
+                if kept_space.is_some() || empty.is_some() {
+                    return give(&mut self.queued, [kept_space, empty, None]);
+                }
                 if trailing {
                     return Some(Piece::Space {
                         width: space,
                         breaks,
+                        kept: false,
                     });
                 }
                 continue;
@@ -461,9 +537,17 @@ impl<'s, S: Source> Cursor<'s, S> {
             let node = self.node?;
             match self.source.item(node) {
                 Item::Text { font, text, style } => {
-                    // A text run with nothing but white space is one collapsible space.
-                    let words = text::run_words(font, style, text);
-                    let blank = words.clone().next().is_none() && !text.is_empty();
+                    // Its segments between newlines when it keeps them, else the whole text.
+                    let white_space = style.white_space;
+                    let mut segments = white_space.keeps_newlines().then(|| text::segments(text));
+                    let first_segment = segments
+                        .as_mut()
+                        .and_then(|segments| segments.next())
+                        .map_or(text, |(segment, _)| segment);
+                    let words = text::run_words(font, style, first_segment);
+                    let keeps = white_space.keeps_spaces();
+                    // A text run with nothing but collapsible white space is one collapsible space.
+                    let blank = !keeps && words.clone().next().is_none() && !text.is_empty();
                     let metrics = text::line_metrics(font, style);
                     let place = align(
                         self.context,
@@ -474,13 +558,19 @@ impl<'s, S: Source> Cursor<'s, S> {
                     );
                     self.reading = Some(Reading {
                         node,
+                        font,
+                        style,
                         words,
+                        segments,
                         space: text::space_advance(font, style),
-                        breaks: style.white_space == WhiteSpace::Normal,
+                        breaks: white_space.wraps(),
+                        keeps,
                         metrics,
                         place,
                         first: true,
-                        trailing: text::ends_spaced(text) || blank,
+                        trailing: !keeps && (text::ends_spaced(text) || blank),
+                        worded: false,
+                        empty: text.is_empty() && white_space.keeps_newlines(),
                     });
                 }
                 Item::Atomic {
@@ -533,6 +623,28 @@ impl<'s, S: Source> Cursor<'s, S> {
             }
         }
     }
+}
+
+/// Read `piece` ahead.
+fn queue<'s>(queued: &mut [Option<Piece<'s>>; 2], piece: Piece<'s>) {
+    let slot = usize::from(queued[0].is_some());
+    queued[slot] = Some(piece);
+}
+
+/// Give `pieces` in order: the first now, the others read ahead.
+fn give<'s>(
+    queued: &mut [Option<Piece<'s>>; 2],
+    pieces: [Option<Piece<'s>>; 3],
+) -> Option<Piece<'s>> {
+    let mut given = None;
+    for piece in pieces.into_iter().flatten() {
+        if given.is_none() {
+            given = Some(piece);
+        } else {
+            queue(queued, piece);
+        }
+    }
+    given
 }
 
 /// One line, as measured: where it starts, how many pieces it takes, and what it holds.
@@ -710,6 +822,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                 Some(Piece::Space {
                     width,
                     breaks: false,
+                    ..
                 }) if word => (width, Extent::NONE, false),
                 _ => {
                     cursor = before;
@@ -746,12 +859,18 @@ impl<'s, S: Source> Breaker<'s, S> {
         &self,
         from: &Cursor<'s, S>,
         place: Option<(&mut dyn Sink, f64, f64, LineBox)>,
+        forced_start: bool,
     ) -> Option<Line<'s, S>> {
         let mut cursor = from.clone();
-        // White space and opportunities at a line's start take no room.
+        // White space and opportunities at a line's start take no room, but kept spaces after a forced break (or at
+        // the run's start) indent it.
         loop {
             let before = cursor.clone();
             match cursor.next() {
+                Some(Piece::Space { kept: true, .. }) if forced_start => {
+                    cursor = before;
+                    break;
+                }
                 Some(Piece::Space { .. } | Piece::Opportunity) => {}
                 Some(_) => {
                     cursor = before;
@@ -772,8 +891,20 @@ impl<'s, S: Source> Breaker<'s, S> {
             let before = cursor.clone();
             match cursor.next() {
                 None => break,
-                Some(Piece::Space { width: space, .. }) => {
-                    pending = pending.or(Some(space));
+                Some(Piece::Space {
+                    width: space, kept, ..
+                }) => {
+                    if kept && !placed {
+                        // Kept spaces that start the line indent it.
+                        width += space;
+                        placed = true;
+                        continue;
+                    }
+                    pending = Some(match pending {
+                        Some(before) if kept => before + space,
+                        Some(before) => before,
+                        None => space,
+                    });
                 }
                 Some(Piece::Opportunity) => {}
                 Some(Piece::Break) => {
@@ -894,9 +1025,10 @@ impl<'s, S: Source> Breaker<'s, S> {
     /// Lay the run out in lines into `sink`.
     pub(crate) fn lay_out(&self, sink: &mut dyn Sink) -> Lines {
         let mut lines = Lines::default();
-        let mut next = self.walk(&Cursor::new(self.source, self.run, self.em), None);
+        let mut forced_start = true;
+        let mut next = self.walk(&Cursor::new(self.source, self.run, self.em), None, true);
         while let Some(line) = next {
-            next = self.walk(&line.end, None);
+            next = self.walk(&line.end, None, line.forced);
             let room = self.width - line.width;
             let last = next.is_none() || line.forced;
             let (offset, share) = match self.align {
@@ -915,7 +1047,12 @@ impl<'s, S: Source> Breaker<'s, S> {
                 baseline,
                 bottom: top + height,
             };
-            self.walk(&line.start, Some((sink, offset, share, line_box)));
+            self.walk(
+                &line.start,
+                Some((sink, offset, share, line_box)),
+                forced_start,
+            );
+            forced_start = line.forced;
             sink.line(top, height, baseline);
             lines.first_baseline.get_or_insert(baseline);
             lines.height += height;
