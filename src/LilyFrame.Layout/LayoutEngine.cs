@@ -71,9 +71,21 @@ internal sealed partial class LayoutPass
         if (height.HasValue) {
             height = ClampDimension(height.Value, style, false, cbHeight, extraHeight);
         }
+        bool ratioHeight = false;
         if (style.AspectRatio is double ratio) {
+            // A size the parent gave (stretch, fill, shrink-to-fit, flexing) to an axis whose own size is auto, with
+            // the other axis indefinite: the other axis's limits, through the ratio, bound it first.
+            if (width.HasValue && !height.HasValue && !Dimension(style.Width, cbWidth, extraWidth, style).HasValue) {
+                width = ClampDimension(TransferredLimits(style, true, ratio, cbHeight, extraHeight, extraWidth)
+                    .Clamp(width.Value), style, true, cbWidth, extraWidth);
+            } else if (height.HasValue && !width.HasValue
+                && !Dimension(style.Height, cbHeight, extraHeight, style).HasValue) {
+                height = ClampDimension(TransferredLimits(style, false, ratio, cbWidth, extraWidth, extraHeight)
+                    .Clamp(height.Value), style, false, cbHeight, extraHeight);
+            }
             if (width.HasValue && !height.HasValue) {
                 height = Transfer(width.Value, extraWidth, extraHeight, ratio, true, style.BoxSizing);
+                ratioHeight = style.MinHeight.Unit == LengthUnit.Auto && !ScrollContainer(style);
             } else if (height.HasValue && !width.HasValue) {
                 width = Transfer(height.Value, extraHeight, extraWidth, ratio, false, style.BoxSizing);
             }
@@ -90,6 +102,10 @@ internal sealed partial class LayoutPass
             double measuredWidth = width ?? content.Width + extraWidth;
             double measuredHeight = height ?? content.Height + extraHeight;
             measuredWidth = ClampDimension(measuredWidth, style, true, cbWidth, extraWidth);
+            if (style.AspectRatio is double leafRatio && !width.HasValue && !height.HasValue) {
+                Limits limits = TransferredLimits(style, true, leafRatio, cbHeight, extraHeight, extraWidth);
+                measuredWidth = ClampDimension(limits.Clamp(measuredWidth), style, true, cbWidth, extraWidth);
+            }
             measuredHeight = ClampDimension(measuredHeight, style, false, cbHeight, extraHeight);
             // Max-width can constrain an initially unbounded leaf. Remeasure wrapping text at that width.
             if (!width.HasValue && measuredWidth < content.Width + extraWidth - EPSILON) {
@@ -109,7 +125,7 @@ internal sealed partial class LayoutPass
         }
         return style.Display == Display.Block
             ? Block(node, cbWidth, cbHeight, width, height, padding, margin, extraWidth, extraHeight, limitWidth,
-                collapse)
+                collapse, ratioHeight)
             : Flex(node, cbWidth, cbHeight, width, height, padding, margin, extraWidth, extraHeight, limitWidth);
     }
 
@@ -143,6 +159,25 @@ internal sealed partial class LayoutPass
         double minimum = Dimension(row ? style.MinWidth : style.MinHeight, reference, extra, style) ?? extra;
         double maximum = Dimension(row ? style.MaxWidth : style.MaxHeight, reference, extra, style) ?? double.PositiveInfinity;
         return Math.Max(minimum, Math.Min(value, maximum));
+    }
+
+    /// <summary>Bounds on a size, as border-box lengths.</summary>
+    private readonly record struct Limits(double Minimum, double Maximum)
+    {
+        public double Clamp(double value) => Math.Max(Minimum, Math.Min(value, Maximum));
+    }
+
+    /// <summary>
+    /// CSS Sizing 4 §5.2.1, transferred minimum and maximum sizes: with a preferred aspect ratio and an indefinite
+    /// size in the other axis, the other axis's minimum and maximum, converted through the ratio, bound a size in axis
+    /// <paramref name="row"/>. Chromium applies them before the box's own limits, so those win.
+    /// </summary>
+    private static Limits TransferredLimits(LayoutStyle style, bool row, double ratio, double? otherReference,
+        double otherExtra, double extra) {
+        double? Convert(Length length) => Dimension(length, otherReference, otherExtra, style) is double other
+            ? Transfer(other, otherExtra, extra, ratio, !row, style.BoxSizing) : null;
+        return new Limits(Convert(row ? style.MinHeight : style.MinWidth) ?? double.NegativeInfinity,
+            Convert(row ? style.MaxHeight : style.MaxWidth) ?? double.PositiveInfinity);
     }
 
     private static double Transfer(double size, double fromExtra, double toExtra, double ratio,

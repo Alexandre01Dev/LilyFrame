@@ -201,6 +201,26 @@
     "expected": { "root": [0,0,50,30], "a": [0,0,50,10], "abs": [0,25,10,10], "b": [0,20,50,10] }
   },
   {
+    "name": "aspect ratio with the other axis definite or limited",
+    "tree": { "id": "root", "style": { "display": "block", "width": 100, "overflow": "hidden" }, "children": [
+      { "id": "a", "style": { "display": "block", "height": 40, "aspectRatio": 2 } },
+      { "id": "b", "style": { "display": "block", "maxHeight": 20, "aspectRatio": 2 } },
+      { "id": "c", "style": { "position": "absolute", "inset": 10, "aspectRatio": 2 } }
+    ] },
+    "expected": { "root": [0,0,100,60], "a": [0,0,80,40], "b": [0,40,40,20], "c": [10,10,80,40] }
+  },
+  {
+    "name": "aspect ratio height grows to fit block content",
+    "tree": { "id": "root", "style": { "display": "block", "width": 100, "overflow": "hidden" }, "children": [
+      { "id": "r", "style": { "display": "block", "maxWidth": 40, "aspectRatio": 2 }, "children": [
+        { "id": "k1", "style": { "display": "block", "height": 10 } },
+        { "id": "k2", "style": { "display": "block", "height": 10 } },
+        { "id": "k3", "style": { "display": "block", "height": 10 } }
+      ] }
+    ] },
+    "expected": { "root": [0,0,100,30], "r": [0,0,40,30], "k1": [0,0,40,10], "k2": [0,10,40,10], "k3": [0,20,40,10] }
+  },
+  {
     "name": "column wrapping",
     "tree": { "id": "root", "style": { "direction": "column", "width": 100, "height": 100, "wrap": "wrap", "rowGap": 10, "columnGap": 5, "alignContent": "flex-start" }, "children": [
       { "id": "a", "style": { "width": 20, "height": 40 } },

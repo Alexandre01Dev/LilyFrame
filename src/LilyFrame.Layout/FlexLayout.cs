@@ -81,6 +81,19 @@ internal sealed partial class LayoutPass
             double minimum = MinimumMain(child, row, innerW, innerH);
             double maximum = Dimension(row ? childStyle.MaxWidth : childStyle.MaxHeight, definiteMain,
                 childExtra, childStyle) ?? double.PositiveInfinity;
+            // An item with a ratio and an indefinite cross size: its cross limits, through the ratio, bound the main
+            // size before its own limits do.
+            double? itemCrossReference = row ? innerH : innerW;
+            double itemCrossExtra = Extra(child, !row, innerW);
+            if (childStyle.AspectRatio is double itemRatio && !crossForce.HasValue
+                && !Dimension(row ? childStyle.Height : childStyle.Width, itemCrossReference, itemCrossExtra,
+                    childStyle).HasValue) {
+                Limits limits = TransferredLimits(childStyle, row, itemRatio, itemCrossReference, itemCrossExtra,
+                    childExtra);
+                double lower = Math.Max(minimum, Math.Min(limits.Minimum, maximum));
+                double upper = Math.Max(minimum, Math.Min(limits.Maximum, maximum));
+                (minimum, maximum) = (lower, upper);
+            }
             items.Add(new FlexItem(child, index, basis.Value, minimum, maximum, natural, childMargins));
         }
         double mainExtra = row ? extraWidth : extraHeight;

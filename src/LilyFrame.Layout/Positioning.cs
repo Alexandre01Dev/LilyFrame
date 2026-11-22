@@ -27,11 +27,16 @@ internal readonly record struct MarginCollapse(MarginSet Top, MarginSet Bottom, 
 internal sealed partial class LayoutPass
 {
     private LayoutBox Block(LayoutNode node, double? cbWidth, double? cbHeight, double? width, double? height,
-        Edges padding, Edges margin, double extraWidth, double extraHeight, double? limitWidth, bool collapse) {
+        Edges padding, Edges margin, double extraWidth, double extraHeight, double? limitWidth, bool collapse,
+        bool ratioHeight) {
         LayoutStyle style = node.Style;
         if (!width.HasValue) {
             double natural = IntrinsicContent(node, true, false, cbWidth, cbHeight) + extraWidth;
-            width = ClampDimension(Math.Min(natural, limitWidth ?? double.PositiveInfinity), style, true, cbWidth, extraWidth);
+            double limited = Math.Min(natural, limitWidth ?? double.PositiveInfinity);
+            if (style.AspectRatio is double ratio && !height.HasValue) {
+                limited = TransferredLimits(style, true, ratio, cbHeight, extraHeight, extraWidth).Clamp(limited);
+            }
+            width = ClampDimension(limited, style, true, cbWidth, extraWidth);
         }
         double innerWidth = Math.Max(0, width.Value - extraWidth);
         double? innerHeight = height.HasValue ? Math.Max(0, height.Value - extraHeight) : null;
@@ -56,7 +61,10 @@ internal sealed partial class LayoutPass
                 continue;
             }
             Edges childMargin = child.Style.Margin.Resolve(innerWidth);
-            double? fillWidth = child.Style.Width.Unit == LengthUnit.Auto
+            // An auto width fills the line, unless a ratio and a definite height give it.
+            bool ratioWidth = child.Style.AspectRatio.HasValue
+                && Dimension(child.Style.Height, innerHeight, Extra(child, false, innerWidth), child.Style).HasValue;
+            double? fillWidth = child.Style.Width.Unit == LengthUnit.Auto && !ratioWidth
                 ? Math.Max(0, innerWidth - childMargin.Horizontal) : null;
             LayoutBox box = Compute(child, innerWidth, innerHeight, fillWidth, null, innerWidth, null,
                 child.Style.Display == Display.Block);
@@ -105,6 +113,11 @@ internal sealed partial class LayoutPass
                 used = ClampDimension(ContentEnd(trailing.Resolve()), style, false, cbHeight, extraHeight);
             }
             height = used;
+        } else if (ratioHeight) {
+            // The automatic minimum height of a box whose height comes from its ratio is its content's height,
+            // within its maximum.
+            height = Math.Max(height.Value,
+                ClampDimension(ContentEnd(trailing.Resolve()), style, false, cbHeight, extraHeight));
         }
         MarginCollapse collapsed = new(ownTop ? first : MarginSet.Of(margin.Top),
             ownBottom ? trailing : MarginSet.Of(margin.Bottom),
@@ -154,6 +167,11 @@ internal sealed partial class LayoutPass
             }
             if (style.Height.Unit == LengthUnit.Auto && top.HasValue && bottom.HasValue) {
                 forcedHeight = Math.Max(0, cbHeight - top.Value - bottom.Value - margins.Vertical);
+            }
+            // With both pairs of insets and both sizes auto, the insets give the width and the ratio the height.
+            if (style.AspectRatio.HasValue && style.Width.Unit == LengthUnit.Auto && forcedWidth.HasValue
+                && forcedHeight.HasValue) {
+                forcedHeight = null;
             }
             if (style.Width.Unit == LengthUnit.Auto && !forcedWidth.HasValue
                 && !(style.AspectRatio.HasValue && (forcedHeight.HasValue || style.Height.Unit != LengthUnit.Auto))) {

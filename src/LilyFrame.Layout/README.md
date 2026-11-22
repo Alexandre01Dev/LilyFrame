@@ -93,16 +93,18 @@ an isolated temporary browser profile, never a user's signed-in profile.
   fidelity debt.
 - `Overflow` participates in flex automatic minimum-size behavior. Clipping, scroll containers, scrollbars,
   paint overflow, and hit-testing are not implemented here.
-- Aspect ratio covers the common preferred/transferred-size path, not every replaced-element/content-box
-  corner case. Intrinsic measurement is only as faithful as the host's measurer. Percentages in indefinite
+- Aspect ratio covers the common preferred/transferred-size path, transferred minimum and maximum sizes (the
+  other axis's limits through the ratio bound an automatic size first), a block box's ratio height growing to
+  fit its content, and the ratio giving an absolute box's height between four insets; not every
+  replaced-element/content-box corner case, nor a ratio on a flex container sized by its content. Intrinsic measurement is only as faithful as the host's measurer. Percentages in indefinite
   dimensions use the documented auto-like fallback rather than a full browser layout dependency algorithm.
 - Coordinates are doubles; there is no device-scale rounding. Grid is not implemented. Transforms, min/max
   content sizing edge cases, and full CSS Flexbox/Web Platform Test coverage remain future work.
 
 The supplied Chromium run (Chrome 157 on macOS, Nov 2026) compared 27 shared fixtures / 80 boxes with 0.5 px
 tolerance: **27 passed, 0 failed, max difference 0 px; 1 deliberate block-margin-collapse deviation skipped**.
-Block margins now collapse, so that fixture is checked too: Edge 158 on Windows (Nov 2026) compared 31 shared
-fixtures / 97 boxes: **31 passed, 0 failed, max difference 0 px, none skipped**.
+Block margins now collapse, so that fixture is checked too: Edge 158 on Windows (Nov 2026) compared 33 shared
+fixtures / 106 boxes: **33 passed, 0 failed, max difference 0 px, none skipped**.
 The 96 native xUnit tests include the fixture table, sizing/measurement validation, alignment distribution,
 flex freeze/re-distribution and 500 seeded grow/shrink conservation cases. Oracle agreement is limited to these
 fixtures; it is not a claim of browser conformance.

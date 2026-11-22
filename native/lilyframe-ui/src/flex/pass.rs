@@ -811,7 +811,51 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 extra_height,
             ));
         }
+        let mut ratio_height = false;
         if let Some(ratio) = style.aspect_ratio {
+            // A size the parent gave (stretch, fill, shrink-to-fit, flexing) to an axis whose own size is auto,
+            // with the other axis indefinite: the other axis's limits, through the ratio, bound it first.
+            match (width, height) {
+                (Some(value), None)
+                    if dimension(style.width, cb_width, extra_width, &style).is_none() =>
+                {
+                    let limits = transferred_limits(
+                        &style,
+                        true,
+                        ratio,
+                        cb_height,
+                        extra_height,
+                        extra_width,
+                    );
+                    width = Some(clamp_dimension(
+                        limits.clamp(value),
+                        &style,
+                        true,
+                        cb_width,
+                        extra_width,
+                    ));
+                }
+                (None, Some(value))
+                    if dimension(style.height, cb_height, extra_height, &style).is_none() =>
+                {
+                    let limits = transferred_limits(
+                        &style,
+                        false,
+                        ratio,
+                        cb_width,
+                        extra_width,
+                        extra_height,
+                    );
+                    height = Some(clamp_dimension(
+                        limits.clamp(value),
+                        &style,
+                        false,
+                        cb_height,
+                        extra_height,
+                    ));
+                }
+                _ => {}
+            }
             match (width, height) {
                 (Some(value), None) => {
                     height = Some(transfer(
@@ -822,6 +866,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         true,
                         style.box_sizing,
                     ));
+                    ratio_height = style.min_height.is_auto() && !scroll_container(&style);
                 }
                 (None, Some(value)) => {
                     width = Some(transfer(
@@ -856,8 +901,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let mut content = self.measure(node, request)?;
             let measured_width = width.unwrap_or(content.width + extra_width);
             let mut measured_height = height.unwrap_or(content.height + extra_height);
-            let measured_width =
+            let mut measured_width =
                 clamp_dimension(measured_width, &style, true, cb_width, extra_width);
+            if let (Some(ratio), None, None) = (style.aspect_ratio, width, height) {
+                let limits =
+                    transferred_limits(&style, true, ratio, cb_height, extra_height, extra_width);
+                measured_width = clamp_dimension(
+                    limits.clamp(measured_width),
+                    &style,
+                    true,
+                    cb_width,
+                    extra_width,
+                );
+            }
             measured_height =
                 clamp_dimension(measured_height, &style, false, cb_height, extra_height);
             // Max-width can constrain an initially unbounded leaf. Remeasure wrapping text at that width.
@@ -911,6 +967,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             margin,
             extra_width,
             extra_height,
+            ratio_height,
         };
         if style.display == Display::Block {
             self.block(node, depth, sizes, limit_width, collapse)
@@ -1404,6 +1461,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             margin,
             extra_width,
             extra_height,
+            ratio_height: _,
         } = sizes;
         let style = self.style(node);
         let row = is_row(&style);
@@ -1494,6 +1552,38 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 &child_style,
             )
             .unwrap_or(INFINITY);
+            // An item with a ratio and an indefinite cross size: its cross limits, through the ratio, bound the
+            // main size before its own limits do.
+            let cross_reference = if row { inner_height } else { inner_width };
+            let cross_extra = extra_of(&child_style, !row, inner_width);
+            let (minimum, maximum) = match child_style.aspect_ratio {
+                Some(ratio)
+                    if cross_force.is_none()
+                        && dimension(
+                            if row {
+                                child_style.height
+                            } else {
+                                child_style.width
+                            },
+                            cross_reference,
+                            cross_extra,
+                            &child_style,
+                        )
+                        .is_none() =>
+                {
+                    let limits = transferred_limits(
+                        &child_style,
+                        row,
+                        ratio,
+                        cross_reference,
+                        cross_extra,
+                        child_extra,
+                    );
+                    let own = |value: f64| f64::max(minimum, f64::min(value, maximum));
+                    (own(limits.minimum), own(limits.maximum))
+                }
+                _ => (minimum, maximum),
+            };
             push(
                 &mut self.ws.items,
                 FlexItem {
@@ -2181,6 +2271,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             margin,
             extra_width,
             extra_height,
+            ratio_height,
         } = sizes;
         let style = self.style(node);
         let width = match width {
@@ -2189,13 +2280,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let natural = self
                     .intrinsic_content(node, depth, true, false, cb_width, cb_height)?
                     + extra_width;
-                clamp_dimension(
-                    f64::min(natural, limit_width.unwrap_or(INFINITY)),
-                    &style,
-                    true,
-                    cb_width,
-                    extra_width,
-                )
+                let mut natural = f64::min(natural, limit_width.unwrap_or(INFINITY));
+                if let (Some(ratio), None) = (style.aspect_ratio, height) {
+                    natural = transferred_limits(
+                        &style,
+                        true,
+                        ratio,
+                        cb_height,
+                        extra_height,
+                        extra_width,
+                    )
+                    .clamp(natural);
+                }
+                clamp_dimension(natural, &style, true, cb_width, extra_width)
             }
         };
         let inner_width = (width - extra_width).max(0.0);
@@ -2231,7 +2328,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             let child_style = source.style(child);
             let mut child_margin = child_style.margin.resolve(Some(inner_width));
-            let fill_width = if child_style.width.is_auto() {
+            // An auto width fills the line, unless a ratio and a definite height give it.
+            let ratio_width = child_style.aspect_ratio.is_some()
+                && dimension(
+                    child_style.height,
+                    inner_height,
+                    extra_of(child_style, false, Some(inner_width)),
+                    child_style,
+                )
+                .is_some();
+            let fill_width = if child_style.width.is_auto() && !ratio_width {
                 Some((inner_width - child_margin.horizontal()).max(0.0))
             } else {
                 None
@@ -2310,6 +2416,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         let mut own_bottom = own_bottom;
         let height = match height {
+            // The automatic minimum height of a box whose height comes from its ratio is its content's height,
+            // within its maximum.
+            Some(height) if ratio_height => f64::max(
+                height,
+                clamp_dimension(
+                    content_end(trailing.resolve()),
+                    &style,
+                    false,
+                    cb_height,
+                    extra_height,
+                ),
+            ),
             Some(height) => height,
             None => {
                 let offset = if own_bottom { 0.0 } else { trailing.resolve() };
@@ -2412,6 +2530,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             if let (true, Some(top), Some(bottom)) = (style.height.is_auto(), top, bottom) {
                 forced_height = Some((cb_height - top - bottom - margins.vertical()).max(0.0));
+            }
+            // With both pairs of insets and both sizes auto, the insets give the width and the ratio the height.
+            if style.aspect_ratio.is_some()
+                && style.width.is_auto()
+                && forced_width.is_some()
+                && forced_height.is_some()
+            {
+                forced_height = None;
             }
             if style.width.is_auto()
                 && forced_width.is_none()
@@ -2518,6 +2644,9 @@ struct Sizing {
     margin: Edges,
     extra_width: f64,
     extra_height: f64,
+    /// The height came from the aspect ratio and the box's automatic minimum height is its content's: a block
+    /// container grows to fit its content (CSS Sizing 4 §5.2.2).
+    ratio_height: bool,
 }
 
 /// What every line of a flex container shares when it is placed.
@@ -2834,6 +2963,45 @@ fn transfer(
         input * ratio
     };
     f64::max(to_extra, output + if content_box { to_extra } else { 0.0 })
+}
+
+/// Bounds on a size, as border-box lengths.
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    minimum: f64,
+    maximum: f64,
+}
+
+impl Limits {
+    fn clamp(self, value: f64) -> f64 {
+        f64::max(self.minimum, f64::min(value, self.maximum))
+    }
+}
+
+/// CSS Sizing 4 §5.2.1, transferred minimum and maximum sizes: with a preferred aspect ratio and an indefinite size
+/// in the other axis, the other axis's minimum and maximum, converted through the ratio, bound a size in axis `row`.
+/// Chromium applies them before the box's own limits, so those win.
+fn transferred_limits(
+    style: &Style,
+    row: bool,
+    ratio: f64,
+    other_reference: Option<f64>,
+    other_extra: f64,
+    extra: f64,
+) -> Limits {
+    let convert = |length: Length| {
+        dimension(length, other_reference, other_extra, style)
+            .map(|other| transfer(other, other_extra, extra, ratio, !row, style.box_sizing))
+    };
+    let (minimum, maximum) = if row {
+        (style.min_height, style.max_height)
+    } else {
+        (style.min_width, style.max_width)
+    };
+    Limits {
+        minimum: convert(minimum).unwrap_or(f64::NEG_INFINITY),
+        maximum: convert(maximum).unwrap_or(INFINITY),
+    }
 }
 
 fn is_row(style: &Style) -> bool {
