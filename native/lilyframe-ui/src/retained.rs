@@ -391,12 +391,11 @@ fn inline_content<'a>(
 /// A container's strut and line alignment.
 fn strut(style: &Style, fonts: &[Arc<Font>]) -> Option<flex::Strut> {
     let strut = style.strut?;
-    let metrics = fonts
-        .get((strut.font as usize).wrapping_sub(1))
-        .map(|font| text::line_metrics(font, &strut.style));
+    let font = fonts.get((strut.font as usize).wrapping_sub(1));
     Some(flex::Strut {
-        metrics,
+        metrics: font.map(|font| text::line_metrics(font, &strut.style)),
         align: strut.style.align,
+        area: font.map_or((0.0, 0.0), |font| text::content_area(font, &strut.style)),
     })
 }
 

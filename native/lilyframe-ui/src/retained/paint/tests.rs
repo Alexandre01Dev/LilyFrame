@@ -1855,7 +1855,18 @@ fn inline_content_lays_out_and_paints_without_allocating() {
     root.layout.display = Display::Block;
     let mut operations = vec![insert(None, root)];
     for index in 0..60 {
+        let at = operations.len();
         paragraph(&mut operations, 0, font, &mut text, index % 2 == 0);
+        // And an inline box with padding and a background around "ij", whose fragments are painted.
+        let mut boxed = inline_level(Style::default());
+        boxed.layout.padding = padding(Length::Points(2.0));
+        boxed.rgba = 0xff00_00ff;
+        operations.push(insert(Some(at), boxed));
+        let boxed = operations.len() - 1;
+        operations.push(insert(
+            Some(boxed),
+            inline_level(text_leaf(Style::default(), font, &mut text, "ij")),
+        ));
     }
     let root = apply(&mut document, &operations, &text)[0];
     let widths = [300.0, 50.0, 25.0];
@@ -1889,6 +1900,144 @@ fn inline_content_lays_out_and_paints_without_allocating() {
         run(&mut document, &mut bounded);
     }
     assert_eq!(allocations(), before);
-    // 60 paragraphs of 8 letters, set at the last width (25: a word per line).
-    assert_eq!(bounded.glyphs.len(), 60 * 8);
+    // 60 paragraphs of 10 letters, set at the last width (25: a word per line).
+    assert_eq!(bounded.glyphs.len(), 60 * 10);
+    // Each paragraph's box paints one fragment.
+    let fills = bounded
+        .commands
+        .iter()
+        .filter(|command| {
+            matches!(
+                command,
+                PaintCommand::Fill {
+                    rgba: 0xff00_00ff,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(fills, 60);
+}
+
+/// An inline box with margins (3), borders (1) and padding (2) left and right, a background and its own font: its edges
+/// take room on the lines it starts and ends on, its fragments are painted before the text with the borders of the
+/// edges they hold, and its text is set once (by its container's lines, not by the box).
+#[test]
+fn an_inline_box_paints_its_fragments_and_its_text_once() {
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut block = sized(300.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let mut boxed = inline_level(Style::default());
+    boxed.layout.margin = EdgeLengths {
+        left: Length::Points(3.0),
+        right: Length::Points(3.0),
+        ..padding(Length::Points(0.0))
+    };
+    boxed.layout.border = edges(1.0);
+    boxed.layout.padding = padding(Length::Points(2.0));
+    boxed.rgba = 0xff00_00ff;
+    boxed.border_rgba = INK;
+    boxed.strut = Some(Strut { font, style: SET });
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block),
+            insert(
+                Some(0),
+                inline_level(text_leaf(Style::default(), font, &mut text, "ab ")),
+            ),
+            insert(Some(0), boxed),
+            insert(
+                Some(2),
+                inline_level(text_leaf(Style::default(), font, &mut text, "cd ef")),
+            ),
+            insert(
+                Some(0),
+                inline_level(text_leaf(Style::default(), font, &mut text, "gh")),
+            ),
+        ],
+        &text,
+    );
+    let rect_of = |document: &UiDocument, index: usize| {
+        let rects = document.snapshot().rects.to_vec();
+        let rect = rects.iter().find(|rect| rect.id == ids[index]).unwrap();
+        (rect.x, rect.y, rect.width, rect.height)
+    };
+    let fragments = |document: &UiDocument| {
+        let list = document.display_list();
+        let fills: Vec<PaintRect> = list
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Fill { node, rect, .. } if node == ids[2] => Some(rect),
+                _ => None,
+            })
+            .collect();
+        let borders: Vec<(PaintRect, Edges)> = list
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Border {
+                    node, rect, widths, ..
+                } if node == ids[2] => Some((rect, widths)),
+                _ => None,
+            })
+            .collect();
+        let texts = list
+            .commands
+            .iter()
+            .filter(|command| matches!(command, PaintCommand::Text { .. }))
+            .count();
+        (fills, borders, texts)
+    };
+    // "ab" (16), a space (4), the start edge (6: its border box from 23), "cd" (26), a space, "ef" (46), the end edge
+    // (6: its border box to 65), "gh" (68). The box's content area (16, baseline 13) within its padding and borders
+    // rises above the line's top.
+    assert_eq!(rect_of(&document, 0), (0.0, 0.0, 300.0, 18.0));
+    assert_eq!(rect_of(&document, 2), (23.0, -2.0, 42.0, 22.0));
+    assert_eq!(rect_of(&document, 3), (26.0, 1.0, 36.0, 16.0));
+    assert_eq!(rect_of(&document, 4), (68.0, 1.0, 16.0, 16.0));
+    let (fills, borders, texts) = fragments(&document);
+    assert_eq!(fills, [rect(23.0, -2.0, 42.0, 22.0)]);
+    assert_eq!(borders, [(rect(23.0, -2.0, 42.0, 22.0), edges(1.0))]);
+    assert_eq!(texts, 3);
+
+    // At 50, "ef", the end edge and "gh" go to the next line: two fragments, the first with the left border, the
+    // second with the right one.
+    let mut narrow = Style::default();
+    narrow.layout.width = Length::Points(50.0);
+    apply(&mut document, &[patch(ids[0], fields::WIDTH, narrow)], "");
+    assert_eq!(rect_of(&document, 0), (0.0, 0.0, 50.0, 36.0));
+    assert_eq!(rect_of(&document, 2), (0.0, -2.0, 42.0, 40.0));
+    assert_eq!(rect_of(&document, 4), (22.0, 19.0, 16.0, 16.0));
+    let (fills, borders, texts) = fragments(&document);
+    assert_eq!(
+        fills,
+        [rect(23.0, -2.0, 19.0, 22.0), rect(0.0, 16.0, 19.0, 22.0)]
+    );
+    assert_eq!(
+        borders,
+        [
+            (
+                rect(23.0, -2.0, 19.0, 22.0),
+                Edges {
+                    right: 0.0,
+                    ..edges(1.0)
+                }
+            ),
+            (
+                rect(0.0, 16.0, 19.0, 22.0),
+                Edges {
+                    left: 0.0,
+                    ..edges(1.0)
+                }
+            ),
+        ]
+    );
+    // "ab", "cd", "ef" and "gh".
+    assert_eq!(texts, 4);
 }

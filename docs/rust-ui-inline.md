@@ -22,6 +22,12 @@ links, `<br>`s, badges and buttons into lines instead of a column of blocks. Doc
 - **The strut.** A container's own font (`Style.strut`: font, size, line height) starts every line it lays out at the
   height of an empty line in that font, half-leading included, as CSS's line boxes do. Without one, a line is as tall
   as what it holds. The strut's `align` is the container's `text-align` for its lines.
+- **An inline box's own box.** Its left margin, border and padding make its *start edge*, its right ones its *end
+  edge* (`box-decoration-break: slice`): they take room on the lines the box starts and ends on. Its own font (the
+  same `Style.strut` fields) gives the lines its edges are on its line box, and its *content area* (the font's ascent
+  and descent): its background and borders go around that area, within its padding, on every line it is on. Vertical
+  margins, borders and padding do not change the line's height, as in CSS (they overflow it). An empty inline box with
+  horizontal edges is on the line too; one without them takes no room.
 
 ## Line breaking
 
@@ -32,7 +38,9 @@ The layout pass and the painter each implement both, so the same code decides li
   end of a line (it hangs). `white-space: nowrap` is per text run: its spaces join what is around them.
 - Opportunities: each text run's own (spaces, zero-width spaces, after a hyphen or a slash before a letter, UAX #14's
   rules of `crate::text`), before and after an atomic inline, and after a forced break. Words of two runs with
-  nothing between them are one word (`<b>bold</b>er` does not break).
+  nothing between them are one word (`<b>bold</b>er` does not break). An inline box's start edge is glued to what
+  follows it and its end edge to what precedes it; a start edge followed by white space stays where it opens, so a
+  box that starts with a space can begin at the end of one line and go on on the next.
 - Lines fill greedily. A piece wider than the line overflows it on a line of its own, at the start.
 - Vertical: every piece sits on the line's baseline (`vertical-align: baseline`). A text run gives its line box
   (its line height with the glyphs centered in it); an atomic inline its margin box, its baseline its first baseline
@@ -54,8 +62,9 @@ state, and the pieces of a line are found again rather than stored.
    `fit-content` width, as CSS's shrink-to-fit); in intrinsic sizing, from their intrinsic sizes.
 3. The breaker lays the run out; its sink records where each word, atomic inline and line goes.
 4. Each node gets a box: a text run the union of its words' content areas (ascent to descent of its font), an inline
-   box the union of its content, an atomic inline its border box from its margin box. They are stored relative to
-   their parents like every other record, so the scene, the cache and hit-testing need nothing new.
+   box the union of its fragments' border boxes and of its content (its first baseline its first fragment's), an
+   atomic inline its border box from its margin box. They are stored relative to their parents like every other
+   record, so the scene, the cache and hit-testing need nothing new.
 
 Intrinsic sizes: in a row (inline axis), a run's max-content contribution is its longest line (forced breaks
 included) and its min-content contribution its widest unbreakable piece; in a column, its height at the given width.
@@ -66,15 +75,26 @@ A block of inline content therefore shrinks to fit its lines in a flex row, an a
 The display list keeps one `Text` command per text node and line, with its glyphs. The painter does not store the
 lines: when it reaches a block container it runs the breaker again over each run (`paint_runs`), with the committed
 boxes as its source (atomic inlines' sizes and baselines from their committed rects and `Node.baseline`), and anchors
-the run vertically on its first word's node (its box's top plus its first baseline). A text leaf set in its
-container's lines does not paint itself. An inline-block, inline-flex or measured leaf paints as the box it is, where
-the layout put it, and stacks as an in-flow box (CSS 2 Appendix E step 5 and 6 are not told apart yet).
+the run vertically on its first word's node (its box's top plus its first baseline). An inline box or a text run set
+in its container's lines paints nothing itself: an inline box's children are set by the container's lines, not by the
+box (a block container that is not in a line, such as an inline-block, sets its own). An inline-block, inline-flex
+or measured leaf paints as the box it is, where the layout put it, and stacks as an in-flow box (CSS 2 Appendix E
+step 5 and 6 are not told apart yet).
+
+A run with an inline box (or a text run with a background or borders) is walked once more before its text, by
+`FragmentPainter`: each line's fragments are painted in tree order, outer boxes under inner ones. A fragment is its
+box's border box on that line, from its left border edge where the box starts (else the line's first content) to its
+right border edge where it ends (else the line's last content), around its content area; it has the background, the
+top and bottom borders, the left border and left corner radii on the line the box starts on and the right ones on the
+line it ends on. The painter keeps up to 32 nested open boxes and 64 fragments a line on its stack (beyond them,
+deeper boxes are not painted and a line's further fragments are painted as they come), so painting still allocates
+nothing.
 
 ## Not yet
 
-- An inline box's own margins, borders, padding and background (its fragments on each line) are not in the lines;
-  its children are laid out as if it had none.
 - `vertical-align` other than `baseline`; an `inline-block`'s baseline is its first line's (CSS: its last line's).
+- An inline box without a font of its own has a content area of no height: its background covers its padding only
+  (hosts give inline boxes their font).
 - Floats, `::first-line`, bidirectional text, hyphenation, `white-space: pre*`, `word-break`, `overflow-wrap`.
 - Text runs are placed by words: a word wider than the line overflows rather than breaking inside it.
 
@@ -93,13 +113,23 @@ Before is `0ebc8ae` (document ABI 12). The differences go both ways and stay wit
 have no inline content yet (the host's compiler does not emit it), so these time the check only; a page of
 paragraphs is laid out and painted again with no allocation (the tests below).
 
+## Inline boxes' own boxes (a later commit)
+
+The edges and fragments came after the first commit of this page, with no ABI change (the styles already carried
+margins, borders, padding, background and the strut fields). They cost a document without inline boxes nothing: the
+breaker meets no edge, and the painter's extra pass runs only for runs with an inline box or a painted text run. The
+bench's pages have none yet, so its results and timings are those above.
+
 ## Tests
 
-- `src/inline/tests.rs` (8): runs across items, words glued across runs, atomic inlines on the baseline, breaks and
-  the strut, the four alignments, inline boxes, `nowrap` and blank runs, line height 0.
+- `src/inline/tests.rs` (11): runs across items, words glued across runs, atomic inlines on the baseline, breaks and
+  the strut, the four alignments, inline boxes, `nowrap` and blank runs, line height 0; inline boxes' edges glued to
+  their content, a box that starts with a space spanning lines, atomic inlines and empty boxes with edges, edges of no
+  width that make no line.
 - `src/retained/paint/tests.rs`: a block of text, an inline-block and a break laid out and painted end to end (boxes,
   `Text` commands, glyph positions, then a narrower block); intrinsic sizes of a block of inline content (max-content
-  76, min-content the inline-block's 20); breaks and struts validated; 60 paragraphs laid out again at three widths
-  and painted with no allocation.
+  76, min-content the inline-block's 20); breaks and struts validated; an inline box with margins, borders, padding,
+  a background and its own font on one line then on two (its boxes, its fragments' fills and borders, its text set
+  once); 60 paragraphs with a painted inline box laid out again at three widths and painted with no allocation.
 - The C# binding (`RustUiPaintTests.ABlockLaysItsInlineChildrenOutInLines`) builds the same paragraph through the ABI
   and centers it with a `CONTENT` patch.

@@ -164,9 +164,11 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * inline-level: a block container (BLOCK or FLOW_ROOT) lays each run of its consecutive inline-level
  * children (out-of-flow ones may sit between them) out in line boxes, as an anonymous block box. In a
  * line, an INLINE text leaf's words flow and break; an INLINE box with children flows its own
- * inline-level children with them (its own margins, borders, padding and background are not set in
- * the lines yet); an INLINE_BLOCK, an INLINE_FLEX, a MEASURED leaf or an INLINE box that is neither is
- * one unbreakable box on the baseline, its margin box in the line. LF_UI_CONTENT_BREAK is a forced
+ * inline-level children with them, its left and right margins, borders and padding taking room where
+ * it starts and ends and its background and borders painted on each line it is on (its text fields
+ * are its own font: its content area and its line box); an INLINE_BLOCK, an INLINE_FLEX, a MEASURED
+ * leaf or an INLINE leaf that is neither is one unbreakable box on the baseline, its margin box in the
+ * line. LF_UI_CONTENT_BREAK is a forced
  * line break (<br>). A container's text fields (content NONE) are its strut and the alignment of its
  * lines: font (0 for no strut), font_size, line_height and its unit start every line it lays out
  * at the height of an empty line in that font, as CSS does, and text_align places its lines. A flex

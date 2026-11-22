@@ -402,6 +402,11 @@ impl UiDocument {
         let border = style.layout.border;
         frame.content_width = content_box.width;
         frame.padding_width = padding_box.width;
+        // An inline box or a text run in its container's lines: its fragments are painted with the lines.
+        let lined = self.in_lines(slot) && style.content.is_none();
+        if lined {
+            return (frame, true);
+        }
         if visible(style.rgba) && !border_box.is_empty() {
             out.command(PaintCommand::Fill {
                 node,
@@ -435,7 +440,6 @@ impl UiDocument {
         }
         if let Some(leaf) = style.text
             && visible(style.text_rgba)
-            && !self.in_lines(slot)
             && let Some(font) = self.font(leaf.font)
         {
             let metrics = text::line_metrics(font, &leaf.style);
@@ -472,7 +476,7 @@ impl UiDocument {
         (frame, true)
     }
 
-    /// A text run set in its block container's lines (not on its own).
+    /// An inline box or a text run set in its block container's lines (not on its own).
     fn in_lines(&self, slot: u32) -> bool {
         let style = &self.styles[slot as usize];
         // `display: inline` (an inline-flex or inline-block text leaf is one box that sets its own text).
@@ -530,11 +534,14 @@ impl UiDocument {
                 }
                 continue;
             }
-            // The run: inline-level children, with out-of-flow ones between them.
+            // The run: inline-level children, with out-of-flow ones between them; whether it has inline boxes or
+            // text runs with a background or borders, whose fragments are painted before the text.
+            let mut fragments = self.has_fragments(first);
             let mut end = next(first);
             while let Some(current) = end
                 && (level(current) || !flowing(current))
             {
+                fragments |= level(current) && self.has_fragments(current);
                 end = next(current);
                 steps = steps.saturating_sub(1);
                 if steps == 0 {
@@ -552,6 +559,27 @@ impl UiDocument {
                 strut: metrics,
                 align,
             };
+            if fragments {
+                let mut sink = FragmentPainter {
+                    document: self,
+                    out: &mut *out,
+                    left: content_box.x,
+                    containing: content_box.width,
+                    anchor: None,
+                    open: [OpenBox::NONE; MAX_OPEN],
+                    depth: 0,
+                    lost: 0,
+                    order: 0,
+                    fragments: [Fragment::NONE; MAX_FRAGMENTS],
+                    count: 0,
+                    line_left: f64::INFINITY,
+                    line_right: f64::NEG_INFINITY,
+                    text: None,
+                    text_started: None,
+                };
+                breaker.lay_out(&mut sink);
+                sink.end();
+            }
             let mut sink = RunPainter {
                 document: self,
                 out: &mut *out,
@@ -564,6 +592,43 @@ impl UiDocument {
             child = end;
         }
     }
+
+    /// Whether an inline-level child of a block container may have fragments to paint: an inline box, or a text
+    /// run with a background or borders.
+    fn has_fragments(&self, child: u32) -> bool {
+        let style = &self.styles[child as usize];
+        let layout = &style.layout;
+        if !layout.inline || layout.display != Display::Block || style.content.is_some() {
+            return false;
+        }
+        let boxed = self.slots[child as usize]
+            .node
+            .is_some_and(|node| node.first_child.is_some())
+            || (style.text.is_none() && !style.line_break && layout.has_horizontal_edges());
+        boxed || has_paint(style)
+    }
+
+    /// An inline box's own font's line box and content area (its strut), as the pass reads them.
+    fn inline_font(&self, slot: u32) -> (Option<text::LineMetrics>, (f64, f64)) {
+        let Some(strut) = self.styles[slot as usize].strut else {
+            return (None, (0.0, 0.0));
+        };
+        match self.font(strut.font) {
+            Some(font) => (
+                Some(text::line_metrics(font, &strut.style)),
+                text::content_area(font, &strut.style),
+            ),
+            None => (None, (0.0, 0.0)),
+        }
+    }
+}
+
+/// Whether a box paints a background or borders.
+fn has_paint(style: &Style) -> bool {
+    let border = style.layout.border;
+    visible(style.rgba)
+        || (visible(style.border_rgba)
+            && (border.left > 0.0 || border.top > 0.0 || border.right > 0.0 || border.bottom > 0.0))
 }
 
 /// A node's boxes for painting: border, padding and content boxes, the border box's radii, and whether it clips what
@@ -614,8 +679,17 @@ impl inline::Source for PaintSource<'_> {
         if !layout.inline || layout.display != Display::Block {
             return atomic();
         }
+        let boxed = || {
+            let margins = layout.margin.resolve(Some(self.containing));
+            let padding = layout.padding.resolve(Some(self.containing));
+            Item::Inline {
+                start: margins.left + layout.border.left + padding.left,
+                end: padding.right + layout.border.right + margins.right,
+                strut: document.inline_font(node).0,
+            }
+        };
         if entry.first_child.is_some() {
-            return Item::Inline;
+            return boxed();
         }
         if style.line_break {
             return Item::Break;
@@ -631,6 +705,9 @@ impl inline::Source for PaintSource<'_> {
         }
         if style.content.is_some() {
             atomic()
+        } else if layout.has_horizontal_edges() {
+            // An empty inline box that still takes room.
+            boxed()
         } else {
             Item::Skip
         }
@@ -652,6 +729,347 @@ impl inline::Source for PaintSource<'_> {
         self.document.slots[node as usize]
             .node
             .and_then(|node| node.parent)
+    }
+}
+
+/// How deep inline boxes nest for their fragments to be painted, and how many fragments a line holds before they are
+/// painted as they come rather than in tree order.
+const MAX_OPEN: usize = 32;
+const MAX_FRAGMENTS: usize = 64;
+
+/// An inline box open on the line being painted.
+#[derive(Clone, Copy)]
+struct OpenBox {
+    node: u32,
+    /// Its place in tree order: a line's fragments are painted in it.
+    order: u32,
+    /// Its left border edge, on the line its start edge is on (`first`).
+    left: f64,
+    first: bool,
+}
+
+impl OpenBox {
+    const NONE: OpenBox = OpenBox {
+        node: u32::MAX,
+        order: 0,
+        left: 0.0,
+        first: false,
+    };
+}
+
+/// An inline box's (or a painted text run's) part on one line: its border box between `left` and `right` (from
+/// the content box's left), around its content area on `baseline` (in the run); `first` and `last` when its start
+/// and end edges are on the line.
+#[derive(Clone, Copy)]
+struct Fragment {
+    node: u32,
+    order: u32,
+    left: f64,
+    right: f64,
+    baseline: f64,
+    first: bool,
+    last: bool,
+}
+
+impl Fragment {
+    const NONE: Fragment = Fragment {
+        node: u32::MAX,
+        order: 0,
+        left: 0.0,
+        right: 0.0,
+        baseline: 0.0,
+        first: false,
+        last: false,
+    };
+}
+
+/// Paints a run's inline boxes' fragments (and those of text runs with a background or borders), line by line in tree
+/// order, before its text: a fragment has its box's background and its top and bottom borders, its left border and
+/// left corners on the line the box starts on, its right ones on the line it ends on (`box-decoration-break: slice`).
+struct FragmentPainter<'d, 'a, 'b, S: PaintSink> {
+    document: &'d UiDocument,
+    out: &'a mut Counting<'b, S>,
+    /// The container's content box's left and width.
+    left: f64,
+    containing: f64,
+    /// From the run's coordinates to absolute ones, vertically (as `RunPainter`'s).
+    anchor: Option<f64>,
+    open: [OpenBox; MAX_OPEN],
+    depth: usize,
+    /// Boxes open beyond `MAX_OPEN` (not painted).
+    lost: usize,
+    order: u32,
+    fragments: [Fragment; MAX_FRAGMENTS],
+    count: usize,
+    /// What the line holds so far, from its left to its right.
+    line_left: f64,
+    line_right: f64,
+    /// A painted text run's fragment on this line, and the last such run that had one.
+    text: Option<Fragment>,
+    text_started: Option<u32>,
+}
+
+impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
+    fn hold(&mut self, from: f64, to: f64) {
+        self.line_left = self.line_left.min(from);
+        self.line_right = self.line_right.max(to);
+    }
+
+    fn anchor_at(&mut self, node: u32, baseline: f64) {
+        if self.anchor.is_none() {
+            let entry = self.document.slots[node as usize].node;
+            let first = entry.and_then(|entry| Some(entry.rect?.y + entry.baseline));
+            self.anchor = first
+                .filter(|first| first.is_finite())
+                .map(|first| first - baseline);
+        }
+    }
+
+    fn push(&mut self, fragment: Fragment) {
+        if self.count == MAX_FRAGMENTS {
+            // Too many on one line to order: paint it now.
+            self.paint(fragment);
+            return;
+        }
+        self.fragments[self.count] = fragment;
+        self.count += 1;
+    }
+
+    fn flush_text(&mut self, last: bool) {
+        if let Some(mut fragment) = self.text.take() {
+            fragment.last = last;
+            self.push(fragment);
+        }
+    }
+
+    /// Paint the line's fragments in tree order.
+    fn paint_line(&mut self) {
+        let fragments = &mut self.fragments[..self.count];
+        fragments.sort_unstable_by_key(|fragment| fragment.order);
+        for index in 0..self.count {
+            let fragment = self.fragments[index];
+            self.paint(fragment);
+        }
+        self.count = 0;
+    }
+
+    fn paint(&mut self, fragment: Fragment) {
+        let Some(anchor) = self.anchor else {
+            return;
+        };
+        let document = self.document;
+        let style = &document.styles[fragment.node as usize];
+        let layout = &style.layout;
+        let (area, inset) = match style.text {
+            Some(leaf) => (
+                document
+                    .font(leaf.font)
+                    .map_or((0.0, 0.0), |font| text::content_area(font, &leaf.style)),
+                Edges::default(),
+            ),
+            None => {
+                let padding = layout.padding.resolve(Some(self.containing));
+                (
+                    document.inline_font(fragment.node).1,
+                    Edges {
+                        left: layout.border.left + padding.left,
+                        top: layout.border.top + padding.top,
+                        right: layout.border.right + padding.right,
+                        bottom: layout.border.bottom + padding.bottom,
+                    },
+                )
+            }
+        };
+        let baseline = anchor + fragment.baseline;
+        let top = baseline - area.0 - inset.top;
+        let rect = PaintRect {
+            x: self.left + fragment.left,
+            y: top,
+            width: fragment.right - fragment.left,
+            height: baseline + area.1 + inset.bottom - top,
+        };
+        if rect.is_empty() {
+            return;
+        }
+        let node = document.id_of(fragment.node);
+        let corners = style.radii;
+        let radii = clamped(
+            Corners {
+                top_left: if fragment.first {
+                    corners.top_left
+                } else {
+                    0.0
+                },
+                bottom_left: if fragment.first {
+                    corners.bottom_left
+                } else {
+                    0.0
+                },
+                top_right: if fragment.last {
+                    corners.top_right
+                } else {
+                    0.0
+                },
+                bottom_right: if fragment.last {
+                    corners.bottom_right
+                } else {
+                    0.0
+                },
+            },
+            rect,
+        );
+        if visible(style.rgba) {
+            self.out.command(PaintCommand::Fill {
+                node,
+                rect,
+                radii,
+                rgba: style.rgba,
+            });
+        }
+        let border = layout.border;
+        let widths = Edges {
+            left: if fragment.first { border.left } else { 0.0 },
+            top: border.top,
+            right: if fragment.last { border.right } else { 0.0 },
+            bottom: border.bottom,
+        };
+        let bordered =
+            widths.left > 0.0 || widths.top > 0.0 || widths.right > 0.0 || widths.bottom > 0.0;
+        if bordered && visible(style.border_rgba) {
+            self.out.command(PaintCommand::Border {
+                node,
+                rect,
+                radii,
+                widths,
+                rgba: style.border_rgba,
+            });
+        }
+    }
+
+    /// The run is set: paint what is left.
+    fn end(&mut self) {
+        self.flush_text(true);
+        self.paint_line();
+    }
+}
+
+impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
+    fn word(&mut self, node: u32, _text: &str, x: f64, width: f64, baseline: f64) {
+        self.anchor_at(node, baseline);
+        self.hold(x, x + width);
+        if !has_paint(&self.document.styles[node as usize]) {
+            return;
+        }
+        match self.text.as_mut() {
+            Some(fragment) if fragment.node == node => fragment.right = x + width,
+            _ => {
+                self.flush_text(true);
+                let first = self.text_started != Some(node);
+                self.text_started = Some(node);
+                self.text = Some(Fragment {
+                    node,
+                    order: self.order,
+                    left: x,
+                    right: x + width,
+                    baseline,
+                    first,
+                    last: false,
+                });
+                self.order += 1;
+            }
+        }
+    }
+
+    fn atomic(&mut self, node: u32, x: f64, top: f64) {
+        let document = self.document;
+        let Some(rect) = document.slots[node as usize]
+            .node
+            .and_then(|entry| entry.rect)
+        else {
+            return;
+        };
+        let margins = document.styles[node as usize]
+            .layout
+            .margin
+            .resolve(Some(self.containing));
+        if self.anchor.is_none() {
+            self.anchor = Some(rect.y - margins.top - top);
+        }
+        self.hold(x, x + rect.width + margins.horizontal());
+    }
+
+    fn open(&mut self, node: u32, x: f64, baseline: f64) {
+        self.anchor_at(node, baseline);
+        self.flush_text(true);
+        let layout = &self.document.styles[node as usize].layout;
+        let margin = layout.margin.resolve(Some(self.containing)).left;
+        self.hold(x, x);
+        if self.depth == MAX_OPEN {
+            self.lost += 1;
+            return;
+        }
+        self.open[self.depth] = OpenBox {
+            node,
+            order: self.order,
+            left: x + margin,
+            first: true,
+        };
+        self.depth += 1;
+        self.order += 1;
+    }
+
+    fn close(&mut self, node: u32, x: f64, baseline: f64) {
+        self.flush_text(true);
+        let layout = &self.document.styles[node as usize].layout;
+        let padding = layout.padding.resolve(Some(self.containing));
+        let right = x + padding.right + layout.border.right;
+        self.hold(x, right);
+        if self.depth == 0 || self.open[self.depth - 1].node != node {
+            self.lost = self.lost.saturating_sub(1);
+            return;
+        }
+        self.depth -= 1;
+        let open = self.open[self.depth];
+        self.push(Fragment {
+            node,
+            order: open.order,
+            left: if open.first {
+                open.left
+            } else {
+                self.line_left
+            },
+            right,
+            baseline,
+            first: open.first,
+            last: true,
+        });
+    }
+
+    fn line(&mut self, _top: f64, _height: f64, baseline: f64) {
+        self.flush_text(false);
+        // The boxes still open go on to the next line: their fragments here end with what the line holds.
+        for index in 0..self.depth {
+            let open = self.open[index];
+            if self.line_left <= self.line_right {
+                self.push(Fragment {
+                    node: open.node,
+                    order: open.order,
+                    left: if open.first {
+                        open.left
+                    } else {
+                        self.line_left
+                    },
+                    right: self.line_right,
+                    baseline,
+                    first: open.first,
+                    last: false,
+                });
+            }
+            self.open[index].first = false;
+        }
+        self.paint_line();
+        self.line_left = f64::INFINITY;
+        self.line_right = f64::NEG_INFINITY;
     }
 }
 

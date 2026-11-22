@@ -134,11 +134,14 @@ pub enum InlineContent<'a> {
     Break,
 }
 
-/// A block container's line boxes' strut and alignment.
+/// A block container's line boxes' strut and alignment; an inline box's own font in its lines.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Strut {
     pub metrics: Option<crate::text::LineMetrics>,
     pub align: crate::text::TextAlign,
+    /// The font's content area (ascent above the baseline, descent below; zero without a font): an inline box's
+    /// background and borders go around it.
+    pub area: (f64, f64),
 }
 
 #[derive(Clone, Debug)]

@@ -10,9 +10,12 @@
 //! - Lines break at the opportunities of each text run (spaces, zero-width spaces, after a hyphen or a slash before a
 //!   letter), before and after an atomic inline, and after a forced break; words of two runs with nothing between
 //!   them are one word. Lines fill greedily; what is wider than the line overflows it on a line of its own.
+//! - An inline box's start edge (its left margin, border and padding) and end edge (right) take room on the lines
+//!   it starts and ends on, glued to the content after and before them (`box-decoration-break: slice`).
 //! - A line box is as tall as what it holds, on a common baseline: each text run's line box (its line height, the
-//!   glyphs centered in it), each atomic inline's margin box (its baseline, or its bottom margin edge), and the
-//!   container's strut (its own font's line box) when it has one.
+//!   glyphs centered in it), each atomic inline's margin box (its baseline, or its bottom margin edge), the line box
+//!   of an inline box's own font on the lines its edges are on, and the container's strut (its own font's line box)
+//!   when it has one.
 //! - The container's `text-align` places each line; justified lines but the last (and those a forced break ends)
 //!   share their room among their collapsed spaces.
 //!
@@ -42,8 +45,13 @@ pub(crate) enum Item<'a> {
     },
     /// A forced line break.
     Break,
-    /// An inline box: its children are items in its place.
-    Inline,
+    /// An inline box: its children are items in its place, after its start edge (its left margin, border and padding)
+    /// and before its end edge (right); `strut` is its own font's line box, which the lines its edges are on hold.
+    Inline {
+        start: f64,
+        end: f64,
+        strut: Option<LineMetrics>,
+    },
     /// Not on the line (out of flow, not displayed, empty).
     Skip,
 }
@@ -70,6 +78,10 @@ pub(crate) trait Sink {
     fn word(&mut self, _node: u32, _text: &str, _x: f64, _width: f64, _baseline: f64) {}
     /// An atomic inline's margin box, its top-left corner at (`x`, `top`).
     fn atomic(&mut self, _node: u32, _x: f64, _top: f64) {}
+    /// An inline box starts: its start edge (from its left margin edge) at `x`, on `baseline`.
+    fn open(&mut self, _node: u32, _x: f64, _baseline: f64) {}
+    /// An inline box ends: its end edge (from its right padding edge) at `x`, on `baseline`.
+    fn close(&mut self, _node: u32, _x: f64, _baseline: f64) {}
     /// A line box: its top, height and baseline (from the run's top).
     fn line(&mut self, _top: f64, _height: f64, _baseline: f64) {}
 }
@@ -108,7 +120,28 @@ enum Piece<'s> {
         height: f64,
         baseline: f64,
     },
+    /// An inline box's start edge, glued to what follows it, with its own font's extent.
+    Open {
+        node: u32,
+        width: f64,
+        ascent: f64,
+        descent: f64,
+    },
+    /// An inline box's end edge, glued to what precedes it.
+    Close {
+        node: u32,
+        width: f64,
+        ascent: f64,
+        descent: f64,
+    },
     Break,
+}
+
+/// An inline box's font's extent above and below the baseline (none without a font).
+fn strut_extent(strut: Option<LineMetrics>) -> (f64, f64) {
+    strut.map_or((f64::NEG_INFINITY, f64::NEG_INFINITY), |strut| {
+        (strut.baseline, strut.height - strut.baseline)
+    })
 }
 
 /// A text run being read.
@@ -133,6 +166,8 @@ struct Cursor<'s, S: Source> {
     queued: Option<Piece<'s>>,
     /// The last piece given was collapsible white space (the next one collapses).
     spaced: bool,
+    /// An inline box whose content was all read: its end edge comes next.
+    closing: Option<u32>,
 }
 
 impl<S: Source> Clone for Cursor<'_, S> {
@@ -144,6 +179,7 @@ impl<S: Source> Clone for Cursor<'_, S> {
             reading: self.reading.clone(),
             queued: self.queued,
             spaced: self.spaced,
+            closing: self.closing,
         }
     }
 }
@@ -157,35 +193,37 @@ impl<'s, S: Source> Cursor<'s, S> {
             reading: None,
             queued: None,
             spaced: false,
+            closing: None,
         }
     }
 
-    /// The next node after `node` in tree order within the run, not entering `node`.
-    fn after(&self, node: u32) -> Option<u32> {
-        let mut current = node;
-        loop {
-            if let Some(next) = self.source.next_sibling(current) {
-                return (Some(next) != self.run.end).then_some(next);
-            }
-            let parent = self.source.parent(current)?;
-            if parent == self.run.container {
-                return None;
-            }
-            current = parent;
+    /// Move past `node` (not entering it): to its next sibling within the run, or to its inline box's end edge.
+    fn finish(&mut self, node: u32) {
+        if let Some(next) = self.source.next_sibling(node) {
+            self.node = (Some(next) != self.run.end).then_some(next);
+            return;
         }
+        self.node = None;
+        self.closing = self
+            .source
+            .parent(node)
+            .filter(|&parent| parent != self.run.container);
     }
 
     fn next(&mut self) -> Option<Piece<'s>> {
         loop {
             let piece = self.next_raw()?;
-            // Collapsible white space after white space takes no room.
-            if let Piece::Space { .. } = piece {
-                if self.spaced {
-                    continue;
+            match piece {
+                // Collapsible white space after white space takes no room.
+                Piece::Space { .. } => {
+                    if self.spaced {
+                        continue;
+                    }
+                    self.spaced = true;
                 }
-                self.spaced = true;
-            } else if !matches!(piece, Piece::Opportunity) {
-                self.spaced = false;
+                // White space collapses across opportunities and inline boxes' edges.
+                Piece::Opportunity | Piece::Open { .. } | Piece::Close { .. } => {}
+                _ => self.spaced = false,
             }
             return Some(piece);
         }
@@ -222,11 +260,24 @@ impl<'s, S: Source> Cursor<'s, S> {
                 let (trailing, space, breaks) = (reading.trailing, reading.space, reading.breaks);
                 let node = reading.node;
                 self.reading = None;
-                self.node = self.after(node);
+                self.finish(node);
                 if trailing {
                     return Some(Piece::Space {
                         width: space,
                         breaks,
+                    });
+                }
+                continue;
+            }
+            if let Some(boxed) = self.closing.take() {
+                self.finish(boxed);
+                if let Item::Inline { end, strut, .. } = self.source.item(boxed) {
+                    let (ascent, descent) = strut_extent(strut);
+                    return Some(Piece::Close {
+                        node: boxed,
+                        width: end,
+                        ascent,
+                        descent,
                     });
                 }
                 continue;
@@ -252,7 +303,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                     height,
                     baseline,
                 } => {
-                    self.node = self.after(node);
+                    self.finish(node);
                     return Some(Piece::Atomic {
                         node,
                         width,
@@ -261,13 +312,26 @@ impl<'s, S: Source> Cursor<'s, S> {
                     });
                 }
                 Item::Break => {
-                    self.node = self.after(node);
+                    self.finish(node);
                     return Some(Piece::Break);
                 }
-                Item::Inline => {
-                    self.node = self.source.first_child(node).or_else(|| self.after(node));
+                Item::Inline { start, strut, .. } => {
+                    match self.source.first_child(node) {
+                        Some(child) => self.node = Some(child),
+                        None => {
+                            self.node = None;
+                            self.closing = Some(node);
+                        }
+                    }
+                    let (ascent, descent) = strut_extent(strut);
+                    return Some(Piece::Open {
+                        node,
+                        width: start,
+                        ascent,
+                        descent,
+                    });
                 }
-                Item::Skip => self.node = self.after(node),
+                Item::Skip => self.finish(node),
             }
         }
     }
@@ -323,6 +387,25 @@ impl Extent {
     }
 }
 
+/// Pieces that cannot be broken apart (`Breaker::segment`): their width and extent, the cursor after them, how many
+/// they are and whether they take room.
+struct Segment<'s, S: Source> {
+    width: f64,
+    extent: Extent,
+    after: Cursor<'s, S>,
+    pieces: usize,
+    content: bool,
+}
+
+/// A segment's measure so far.
+#[derive(Clone, Copy)]
+struct Measure {
+    width: f64,
+    extent: Extent,
+    pieces: usize,
+    content: bool,
+}
+
 /// A run's line breaker over `width`.
 pub(crate) struct Breaker<'s, S: Source> {
     pub source: &'s S,
@@ -333,49 +416,92 @@ pub(crate) struct Breaker<'s, S: Source> {
 }
 
 impl<'s, S: Source> Breaker<'s, S> {
-    /// The pieces from `from` that cannot be broken apart: a word (with the words of other runs it touches), or an
-    /// atomic inline. Returns its width, its extent and the cursor after it.
-    fn segment(&self, from: &Cursor<'s, S>) -> (f64, Extent, Cursor<'s, S>, usize) {
+    /// The pieces from `from` that cannot be broken apart: a word (with the words of other runs it touches and the
+    /// edges of the inline boxes between them), or an atomic inline (with the edges around it). Start edges after the
+    /// last of them go with what follows. Returns its width, its extent, the cursor after it, its pieces and whether it
+    /// holds anything (a word, an atomic inline or an edge that takes room): edges of no width alone take no room.
+    fn segment(&self, from: &Cursor<'s, S>) -> Segment<'s, S> {
         let mut cursor = from.clone();
-        let mut width = 0.0;
-        let mut extent = Extent::NONE;
-        let mut pieces = 0;
+        let mut at = Measure {
+            width: 0.0,
+            extent: Extent::NONE,
+            pieces: 0,
+            content: false,
+        };
+        // Before the start edges that end the segment so far (they may go with what follows).
+        let mut opened: Option<(Measure, Cursor<'s, S>)> = None;
+        let (mut word, mut atomic) = (false, false);
         loop {
             let before = cursor.clone();
-            match cursor.next() {
-                Some(Piece::Word {
-                    width: word,
+            let (width, extent, opening) = match cursor.next() {
+                Some(Piece::Open {
+                    width,
                     ascent,
                     descent,
                     ..
-                }) => {
-                    width += word;
-                    extent = extent.with(ascent, descent);
+                }) if !atomic => (width, Extent { ascent, descent }, true),
+                Some(Piece::Close {
+                    width,
+                    ascent,
+                    descent,
+                    ..
+                }) => (width, Extent { ascent, descent }, false),
+                Some(Piece::Word {
+                    width,
+                    ascent,
+                    descent,
+                    ..
+                }) if !atomic => {
+                    word = true;
+                    at.content = true;
+                    (width, Extent { ascent, descent }, false)
                 }
                 Some(Piece::Atomic {
-                    width: atomic,
+                    width,
                     height,
                     baseline,
                     ..
-                }) if pieces == 0 => {
-                    width += atomic;
-                    extent = extent.with(baseline, height - baseline);
-                    pieces += 1;
-                    break;
+                }) if !word && !atomic => {
+                    atomic = true;
+                    at.content = true;
+                    let extent = Extent {
+                        ascent: baseline,
+                        descent: height - baseline,
+                    };
+                    (width, extent, false)
                 }
                 // A nowrap run's space joins what is around it.
                 Some(Piece::Space {
-                    width: space,
+                    width,
                     breaks: false,
-                }) if pieces > 0 => width += space,
+                }) if word => (width, Extent::NONE, false),
                 _ => {
                     cursor = before;
                     break;
                 }
+            };
+            if !opening {
+                opened = None;
+            } else if opened.is_none() {
+                opened = Some((at, before));
             }
-            pieces += 1;
+            at.width += width;
+            at.extent = at.extent.with(extent.ascent, extent.descent);
+            // An edge takes room when it has a width (a word or an atomic inline always holds something).
+            at.content |= width > 0.0;
+            at.pieces += 1;
         }
-        (width, extent, cursor, pieces)
+        let (measure, after) = match opened {
+            Some((measure, start)) if measure.content => (measure, start),
+            _ => (at, cursor),
+        };
+        Segment {
+            width: measure.width,
+            extent: measure.extent,
+            after,
+            pieces: measure.pieces,
+            content: measure.content,
+        }
     }
 
     /// Measure the line from `from`, or with `place`, put its pieces in `sink` from `offset`, `share` added at each
@@ -418,8 +544,29 @@ impl<'s, S: Source> Breaker<'s, S> {
                     forced = true;
                     break;
                 }
-                Some(Piece::Word { .. } | Piece::Atomic { .. }) => {
-                    let (segment, piece_extent, after, pieces) = self.segment(&before);
+                Some(
+                    Piece::Word { .. }
+                    | Piece::Atomic { .. }
+                    | Piece::Open { .. }
+                    | Piece::Close { .. },
+                ) => {
+                    let Segment {
+                        width: segment,
+                        extent: piece_extent,
+                        after,
+                        pieces,
+                        content,
+                    } = self.segment(&before);
+                    if !content {
+                        // Edges of no width: where they are (before a pending space), taking no room.
+                        if let Some((sink, offset, share, baseline)) = place.as_mut() {
+                            let x = *offset + width + *share * spaces as f64;
+                            self.emit(&before, pieces, x, *baseline, &mut **sink);
+                        }
+                        extent = extent.with(piece_extent.ascent, piece_extent.descent);
+                        cursor = after;
+                        continue;
+                    }
                     let space = if placed { pending.unwrap_or(0.0) } else { 0.0 };
                     if placed && width + space + segment > self.width + FIT_EPSILON {
                         cursor = before;
@@ -440,6 +587,10 @@ impl<'s, S: Source> Breaker<'s, S> {
                     cursor = after;
                 }
             }
+        }
+        if !placed && !forced {
+            // Nothing but white space and edges of no width.
+            return None;
         }
         let (ascent, descent) = extent.finish();
         Some(Line {
@@ -479,6 +630,14 @@ impl<'s, S: Source> Breaker<'s, S> {
                     ..
                 }) => {
                     sink.atomic(node, x, baseline - own);
+                    x += width;
+                }
+                Some(Piece::Open { node, width, .. }) => {
+                    sink.open(node, x, baseline);
+                    x += width;
+                }
+                Some(Piece::Close { node, width, .. }) => {
+                    sink.close(node, x, baseline);
                     x += width;
                 }
                 Some(Piece::Space { width, .. }) => x += width,
@@ -524,10 +683,15 @@ impl<'s, S: Source> Breaker<'s, S> {
             let before = cursor.clone();
             match cursor.next() {
                 None => return widest,
-                Some(Piece::Word { .. } | Piece::Atomic { .. }) => {
-                    let (width, _, after, _) = self.segment(&before);
-                    widest = widest.max(width);
-                    cursor = after;
+                Some(
+                    Piece::Word { .. }
+                    | Piece::Atomic { .. }
+                    | Piece::Open { .. }
+                    | Piece::Close { .. },
+                ) => {
+                    let segment = self.segment(&before);
+                    widest = widest.max(segment.width);
+                    cursor = segment.after;
                 }
                 Some(_) => {}
             }

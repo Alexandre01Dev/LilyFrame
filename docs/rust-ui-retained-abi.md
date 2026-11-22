@@ -662,7 +662,9 @@ its lines: `font` (a document font, or 0 for no strut), `font_size`, `line_heigh
 line it lays out at the height of an empty line in that font, as CSS's line boxes do (C#: `UiStyle.SetStrut`), and
 `text_align` places its lines (a text leaf's own `text_align` places the lines of its own box only, when it is not in
 a line). `letter_spacing` and `white_space` are kept but change nothing there. All zero, the usual case, is no strut,
-as before. Unlike a text leaf's alignment, a container's is layout: it moves the inline boxes of its lines.
+as before. Unlike a text leaf's alignment, a container's is layout: it moves the inline boxes of its lines. An inline
+box's text fields are its own font the same way: the lines its edges are on hold its line box, and its background and
+borders go around its content area.
 
 Validation: a strut's font must be one of the document's (`LF_UI_INVALID_FONT`) and its text style valid as a text
 leaf's when its font is not 0; a break has no children (`LF_UI_INVALID_STYLE`). Malformed: a text range on a node that
@@ -671,6 +673,7 @@ is not a text leaf, an unknown display, content kind, white space, alignment or 
 
 The display list keeps one `TEXT` command per text leaf and line, its glyphs where the line put them; the scene and
 hit-testing use the boxes the lines gave each node (a text leaf's box is the union of its words' content areas, an
-inline box's the union of its content). Not yet: an inline box's own margins, borders, padding and background in the
-lines, `vertical-align` other than `baseline`, an inline-block's last-line baseline. The header compiles with MSVC
-(`/std:c11 /W4 /WX`) with the 73 static asserts of `c_abi_smoke.c`.
+inline box's the union of its fragments and content). An inline box's left and right margins, borders and padding
+take room where it starts and ends, and its background and borders are painted per line (`box-decoration-break:
+slice`; `rust-ui-inline.md`). Not yet: `vertical-align` other than `baseline`, an inline-block's last-line
+baseline. The header compiles with MSVC (`/std:c11 /W4 /WX`) with the 73 static asserts of `c_abi_smoke.c`.

@@ -464,6 +464,13 @@ pub(crate) fn run_words<'a>(font: &'a Font, style: &'a TextStyle, text: &'a str)
     Setter { font, style }.words(text)
 }
 
+/// The content area of `font` set with `style`: its ascent above the baseline and its descent below, scaled.
+pub(crate) fn content_area(font: &Font, style: &TextStyle) -> (f64, f64) {
+    let metrics = font.metrics;
+    let scale = style.font_size / metrics.pixel_size;
+    (metrics.ascent * scale, -metrics.descent * scale)
+}
+
 /// A collapsed space's advance in `font` with `style`.
 pub(crate) fn space_advance(font: &Font, style: &TextStyle) -> f64 {
     Setter { font, style }.character(' ')

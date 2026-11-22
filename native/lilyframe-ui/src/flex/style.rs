@@ -265,6 +265,17 @@ pub struct Style {
 }
 
 impl Style {
+    /// Whether an inline box's start or end edge can take room: a margin, border or padding on its left or right.
+    pub(crate) fn has_horizontal_edges(&self) -> bool {
+        let nonzero = |length: Length| matches!(length, Length::Points(value) | Length::Percent(value) if value != 0.0);
+        self.border.left > 0.0
+            || self.border.right > 0.0
+            || nonzero(self.padding.left)
+            || nonzero(self.padding.right)
+            || nonzero(self.margin.left)
+            || nonzero(self.margin.right)
+    }
+
     /// The initial style: a CSS flex container in horizontal LTR.
     pub const DEFAULT: Style = Style {
         display: Display::Flex,

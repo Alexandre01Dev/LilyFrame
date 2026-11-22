@@ -1,8 +1,8 @@
 //! Inline formatting contexts in block containers: each run of consecutive inline-level children is laid out in
 //! line boxes ([`crate::inline`]), as CSS's anonymous block boxes. Text runs and inline boxes get the box that bounds
-//! what they put on the lines (a text run's content area on each line it is on); atomic inlines are laid out at their
-//! shrink-to-fit width and placed where the line puts them. An inline box's own margins, borders, padding and
-//! background are not laid out yet.
+//! what they put on the lines (a text run's content area on each line it is on; an inline box's fragments, its own
+//! font's content area within its padding and borders, and its content); atomic inlines are laid out at their
+//! shrink-to-fit width and placed where the line puts them.
 
 use super::*;
 use crate::flex::{InlineContent, Strut};
@@ -14,7 +14,7 @@ use crate::text::{LineMetrics, TextAlign};
 pub(super) enum InlineKind {
     /// A text run or a forced break (the measurer's inline content).
     Text,
-    /// An inline box: its children are in the run.
+    /// An inline box: its children are in the run (an empty one with horizontal margins, borders or padding too).
     Box,
     /// One unbreakable box: an `inline-block`, an `inline-flex`, measured content, a block inside an inline box.
     Atomic,
@@ -37,6 +37,10 @@ pub(super) struct InlineEntry {
     width: f64,
     height: f64,
     baseline: f64,
+    /// An inline box's borders and padding (its margins are `margins`), its own font's line box and content area.
+    inset: Edges,
+    strut: Option<LineMetrics>,
+    area: (f64, f64),
 }
 
 /// Where the lines put a node, in the run's coordinates (from the container's content box's left and the run's top).
@@ -85,7 +89,11 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
                 Some(InlineContent::Break) => Item::Break,
                 None => Item::Skip,
             },
-            InlineKind::Box => Item::Inline,
+            InlineKind::Box => Item::Inline {
+                start: entry.margins.left + entry.inset.left,
+                end: entry.inset.right + entry.margins.right,
+                strut: entry.strut,
+            },
             InlineKind::Atomic => Item::Atomic {
                 width: entry.width,
                 height: entry.height,
@@ -111,6 +119,7 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
 /// Collects where the lines put each node.
 struct RunSink<'a> {
     slot: &'a [u32],
+    entries: &'a [InlineEntry],
     extents: &'a mut [InlineExtent],
 }
 
@@ -118,6 +127,24 @@ impl RunSink<'_> {
     fn extent(&mut self, node: u32) -> Option<&mut InlineExtent> {
         let index = *self.slot.get(node as usize)?;
         self.extents.get_mut(index as usize)
+    }
+
+    /// An inline box's edge on a line: its border box's `side` there, on `baseline`.
+    fn edge(&mut self, node: u32, side: f64, baseline: f64) {
+        if let Some(extent) = self.extent(node) {
+            if !extent.placed {
+                extent.first = baseline;
+            }
+            extent.placed = true;
+            extent.left = extent.left.min(side);
+            extent.right = extent.right.max(side);
+            extent.low = extent.low.min(baseline);
+            extent.high = extent.high.max(baseline);
+        }
+    }
+
+    fn entry(&self, node: u32) -> Option<&InlineEntry> {
+        self.entries.get(*self.slot.get(node as usize)? as usize)
     }
 }
 
@@ -141,6 +168,20 @@ impl inline::Sink for RunSink<'_> {
             extent.left = x;
             extent.first = top;
         }
+    }
+
+    fn open(&mut self, node: u32, x: f64, baseline: f64) {
+        let Some(margin) = self.entry(node).map(|entry| entry.margins.left) else {
+            return;
+        };
+        self.edge(node, x + margin, baseline);
+    }
+
+    fn close(&mut self, node: u32, x: f64, baseline: f64) {
+        let Some(inset) = self.entry(node).map(|entry| entry.inset.right) else {
+            return;
+        };
+        self.edge(node, x + inset, baseline);
     }
 }
 
@@ -180,6 +221,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
         if self.source.is_measured(node) {
             InlineKind::Atomic
+        } else if style.has_horizontal_edges() {
+            // An empty inline box that still takes room.
+            InlineKind::Box
         } else {
             InlineKind::Other
         }
@@ -207,6 +251,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 width: 0.0,
                 height: 0.0,
                 baseline: 0.0,
+                inset: Edges::default(),
+                strut: None,
+                area: (0.0, 0.0),
             },
         )?;
         if kind == InlineKind::Box {
@@ -270,6 +317,27 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let entry = self.ws.inline_entries[index];
             self.ws.inline_slot[entry.node as usize] = index as u32;
             self.ws.inline_extents[index] = InlineExtent::EMPTY;
+            if entry.kind == InlineKind::Box {
+                // Its edges (auto margins are 0; percentages of the container's width) and its own font.
+                let style = self.source.style(entry.node);
+                let padding = style.padding.resolve(inner_width);
+                let border = style.border;
+                let strut = self
+                    .measurer
+                    .as_deref()
+                    .and_then(|measurer| measurer.strut(NodeId(entry.node)));
+                let entry = &mut self.ws.inline_entries[index];
+                entry.margins = style.margin.resolve(inner_width);
+                entry.inset = Edges {
+                    left: border.left + padding.left,
+                    top: border.top + padding.top,
+                    right: border.right + padding.right,
+                    bottom: border.bottom + padding.bottom,
+                };
+                entry.strut = strut.and_then(|strut| strut.metrics);
+                entry.area = strut.map_or((0.0, 0.0), |strut| strut.area);
+                continue;
+            }
             if entry.kind != InlineKind::Atomic {
                 continue;
             }
@@ -361,6 +429,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let len = ws.inline_entries.len();
         let mut sink = RunSink {
             slot: &ws.inline_slot,
+            entries: &ws.inline_entries,
             extents: &mut ws.inline_extents[..len],
         };
         breaker.lay_out(&mut sink)
@@ -477,8 +546,23 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     }
                 }
                 InlineKind::Box => {
-                    // What it holds, bounded.
-                    let mut bounds: Option<Rect4> = None;
+                    // Its fragments (its own font's content area within its padding and borders, between its edges)
+                    // and what it holds, bounded; its first baseline is its first fragment's.
+                    let mut bounds: Option<Rect4> = extent.placed.then(|| {
+                        let (ascent, descent) = entry.area;
+                        let y = top + extent.low - ascent - entry.inset.top;
+                        let bottom = top + extent.high + descent + entry.inset.bottom;
+                        let (from, to) =
+                            (extent.left.min(extent.right), extent.left.max(extent.right));
+                        Rect4 {
+                            x: left + from,
+                            y,
+                            width: to - from,
+                            height: bottom - y,
+                            baseline: top + extent.first - y,
+                            placed: true,
+                        }
+                    });
                     let mut child = index + 1;
                     while child < entry.end as usize {
                         let inner = self.ws.inline_rects[child];
@@ -547,7 +631,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                             height: rect.height,
                             padding: Edges::default(),
                             margins: Edges::default(),
-                            baseline: f64::NAN,
+                            baseline: rect.baseline,
                             collapse: NONE,
                             flags: 0,
                         },
@@ -603,11 +687,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             .as_deref()
             .and_then(|measurer| measurer.inline_content(NodeId(node)))
         {
-            Some(InlineContent::Text { font, style, .. }) => {
-                let metrics = font.metrics();
-                let scale = style.font_size / metrics.pixel_size;
-                (metrics.ascent * scale, -metrics.descent * scale)
-            }
+            Some(InlineContent::Text { font, style, .. }) => crate::text::content_area(font, style),
             _ => (0.0, 0.0),
         }
     }

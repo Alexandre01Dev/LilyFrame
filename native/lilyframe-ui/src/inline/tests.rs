@@ -42,6 +42,8 @@ enum Node {
     Atomic(f64, f64, f64),
     Break,
     Inline,
+    /// An inline box with start and end edges.
+    Boxed(f64, f64),
     Skip,
 }
 
@@ -81,7 +83,16 @@ impl Source for Tree {
                 baseline,
             },
             Node::Break => Item::Break,
-            Node::Inline => Item::Inline,
+            Node::Inline => Item::Inline {
+                start: 0.0,
+                end: 0.0,
+                strut: None,
+            },
+            &Node::Boxed(start, end) => Item::Inline {
+                start,
+                end,
+                strut: None,
+            },
             Node::Container | Node::Skip => Item::Skip,
         }
     }
@@ -107,6 +118,8 @@ struct Collect {
     words: Vec<(u32, String, f64, f64)>,
     atomics: Vec<(u32, f64, f64)>,
     lines: Vec<(f64, f64, f64)>,
+    /// Inline boxes' edges: (node, opens, x, baseline).
+    edges: Vec<(u32, bool, f64, f64)>,
 }
 
 impl Sink for Collect {
@@ -118,6 +131,12 @@ impl Sink for Collect {
     }
     fn line(&mut self, top: f64, height: f64, baseline: f64) {
         self.lines.push((top, height, baseline));
+    }
+    fn open(&mut self, node: u32, x: f64, baseline: f64) {
+        self.edges.push((node, true, x, baseline));
+    }
+    fn close(&mut self, node: u32, x: f64, baseline: f64) {
+        self.edges.push((node, false, x, baseline));
     }
 }
 
@@ -349,4 +368,118 @@ fn line_height_zero_and_a_strut_of_its_own_font() {
     let strut = text::line_metrics(font(), &STYLE);
     let (lines, _) = lay_out(&tree, 100.0, Some(strut), TextAlign::Start);
     assert_eq!(lines.height, 18.0);
+}
+
+/// An inline box's start edge (5) and end edge (7) take room, glued to the content after and before them: "ab ",
+/// then [5 "cd" 7]"ef" with no space between the box's end and "ef".
+#[test]
+fn inline_box_edges_take_room_glued_to_their_content() {
+    let mut tree = Tree::new();
+    let ab = tree.add(0, Node::Text("ab ", STYLE));
+    let boxed = tree.add(0, Node::Boxed(5.0, 7.0));
+    let cd = tree.add(boxed, Node::Text("cd", STYLE));
+    let ef = tree.add(0, Node::Text("ef", STYLE));
+    let (lines, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(
+        collect.words,
+        [
+            word(ab, "ab", 0.0, 13.0),
+            word(cd, "cd", 25.0, 13.0),
+            word(ef, "ef", 48.0, 13.0)
+        ]
+    );
+    assert_eq!(
+        collect.edges,
+        [(boxed, true, 20.0, 13.0), (boxed, false, 41.0, 13.0)]
+    );
+    assert_eq!(lines.widest, 64.0);
+    // The box and "ef" (44) cannot be broken apart: at 40 they overflow a line of their own.
+    let (_, collect) = lay_out(&tree, 40.0, None, TextAlign::Start);
+    assert_eq!(
+        collect.words,
+        [
+            word(ab, "ab", 0.0, 13.0),
+            word(cd, "cd", 5.0, 31.0),
+            word(ef, "ef", 28.0, 31.0)
+        ]
+    );
+    assert_eq!(
+        collect.edges,
+        [(boxed, true, 0.0, 31.0), (boxed, false, 21.0, 31.0)]
+    );
+    let breaker = Breaker {
+        source: &tree,
+        run: Run {
+            container: 0,
+            first: ab,
+            end: None,
+        },
+        width: 0.0,
+        strut: None,
+        align: TextAlign::Start,
+    };
+    assert_eq!(breaker.widest_segment(), 44.0);
+}
+
+/// A line may break before an inline box that starts with white space: its start edge stays where it opens, on the
+/// first line, and the box goes on on the next. Its end edge ends the line it closes on.
+#[test]
+fn an_inline_box_spans_lines_from_its_start_edge_to_its_end_edge() {
+    let mut tree = Tree::new();
+    let ab = tree.add(0, Node::Text("ab", STYLE));
+    let boxed = tree.add(0, Node::Boxed(5.0, 3.0));
+    let cd = tree.add(boxed, Node::Text(" cd ef", STYLE));
+    let (_, collect) = lay_out(&tree, 40.0, None, TextAlign::Start);
+    // "ab" (16) and the start edge (5) fit; " cd" would not (16 + 5 + 4 + 16).
+    assert_eq!(
+        collect.words,
+        [
+            word(ab, "ab", 0.0, 13.0),
+            word(cd, "cd", 0.0, 31.0),
+            word(cd, "ef", 20.0, 31.0)
+        ]
+    );
+    assert_eq!(
+        collect.edges,
+        [(boxed, true, 16.0, 13.0), (boxed, false, 36.0, 31.0)]
+    );
+}
+
+/// An atomic inline inside an inline box breaks from the text before the box (the start edge goes with it); an empty
+/// inline box with edges takes their room, glued to what is around it.
+#[test]
+fn atomic_inlines_and_empty_boxes_keep_their_edges() {
+    let mut tree = Tree::new();
+    let ab = tree.add(0, Node::Text("ab", STYLE));
+    let boxed = tree.add(0, Node::Boxed(3.0, 3.0));
+    let image = tree.add(boxed, Node::Atomic(20.0, 10.0, 10.0));
+    let (_, collect) = lay_out(&tree, 30.0, None, TextAlign::Start);
+    assert_eq!(collect.words, [word(ab, "ab", 0.0, 13.0)]);
+    // Line 2 holds only the image: its baseline is the image's, 10 below the line's top.
+    assert_eq!(collect.atomics, [(image, 3.0, 18.0)]);
+    assert_eq!(
+        collect.edges,
+        [(boxed, true, 0.0, 28.0), (boxed, false, 23.0, 28.0)]
+    );
+
+    let mut tree = Tree::new();
+    let a = tree.add(0, Node::Text("a", STYLE));
+    let empty = tree.add(0, Node::Boxed(4.0, 4.0));
+    let b = tree.add(0, Node::Text("b", STYLE));
+    let (lines, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(
+        collect.words,
+        [word(a, "a", 0.0, 13.0), word(b, "b", 16.0, 13.0)]
+    );
+    assert_eq!(
+        collect.edges,
+        [(empty, true, 8.0, 13.0), (empty, false, 12.0, 13.0)]
+    );
+    assert_eq!(lines.widest, 24.0);
+    // Edges of no width take no room, and alone make no line.
+    let mut tree = Tree::new();
+    let blank = tree.add(0, Node::Inline);
+    tree.add(blank, Node::Text(" ", STYLE));
+    let (lines, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!((lines.count, collect.edges.len()), (0, 0));
 }

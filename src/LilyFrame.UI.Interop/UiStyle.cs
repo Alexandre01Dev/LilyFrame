@@ -592,8 +592,10 @@ public record struct UiStyle
     /// <summary>
     /// Gives this block container a strut (document ABI 13): every line it lays out starts as tall as an empty line
     /// of <paramref name="font"/> set with <paramref name="style"/>, as CSS's line boxes do; <see cref="TextAlign"/>
-    /// places its lines. Font 0 is no strut (only the alignment). Patch <see cref="UiStyleFields.Content"/> to change
-    /// it. A line height of 0 in <paramref name="style"/> is <c>normal</c>, as in <see cref="SetText"/>.
+    /// places its lines. On an inline box (<see cref="UiDisplay.Inline"/>), it is the box's own font: its background
+    /// and borders go around that font's content area. Font 0 is no strut (only the alignment). Patch
+    /// <see cref="UiStyleFields.Content"/> to change it. A line height of 0 in <paramref name="style"/> is
+    /// <c>normal</c>, as in <see cref="SetText"/>.
     /// </summary>
     public void SetStrut(uint font, in UiTextStyle style)
     {
