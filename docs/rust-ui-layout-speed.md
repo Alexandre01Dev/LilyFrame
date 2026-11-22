@@ -102,6 +102,8 @@ documents still hold a third more than Taffy's (an era's room is about four time
 | `c734a95` | intrinsic caches keyed by what they read | the same for contributions and content sizes (in the block axis, the inline space counts for boxes without a fixed width) |
 | `0e3d5f6` | records and cache entries in chunks that never move | growing during the first layout and reserving the era (5×) no longer copy: first layouts −15 to −30 % |
 | `5b16d7a` | box records of 128 bytes instead of 168 | a NaN baseline, margin sets in their own pool: every placement writes 40 bytes less |
+| `335a7de` | the bench's pages recorded and replayed | the core unchanged; it showed 3.2 MB a document |
+| `4926de5` | a small document holds little memory | first chunks that double, an era slack that follows the tree: 3,239 → 104 KB a WPT page, first layout of the Taffy fixtures 33.4 → 12.5 ms |
 
 Each commit's message holds the core's six times before and after it.
 
