@@ -15,6 +15,8 @@ use crate::grid::{self as strings, Breadth, Repeat, TrackSink, TrackSize};
 /// A track of the grid being laid out (CSS Grid 1 §11.4).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct GridTrack {
+    /// Its sizing function as the template gives it, and as this sizing resolves it (percentages).
+    template: TrackSize,
     min: Breadth,
     max: Breadth,
     base: f64,
@@ -25,6 +27,8 @@ pub(super) struct GridTrack {
     increase: f64,
     /// Its growth limit was infinite until the current group's intrinsic maximums gave it one (§11.5.1).
     growable: bool,
+    /// An item of the current group affects it (§11.5.1: an infinite growth limit then becomes its base size).
+    touched: bool,
     /// An empty track of an `auto-fit` repeat (§7.2.3.2): no size, no gutter.
     collapsed: bool,
     /// Its start in the content box, once sized and aligned.
@@ -34,6 +38,7 @@ pub(super) struct GridTrack {
 impl GridTrack {
     fn new(size: TrackSize) -> GridTrack {
         GridTrack {
+            template: size,
             min: size.min,
             max: size.max,
             base: 0.0,
@@ -41,6 +46,7 @@ impl GridTrack {
             planned: 0.0,
             increase: 0.0,
             growable: false,
+            touched: false,
             collapsed: false,
             position: 0.0,
         }
@@ -406,11 +412,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     cb_height,
                     extra_height,
                 );
-                // A minimum height the rows do not fill: they are sized again in it.
-                if used - inset_height > rows_height + EPSILON {
-                    let space = Space::Definite(used - inset_height);
-                    self.size_axis(&frame, 1, space, gaps, None, depth)?;
-                }
+                // The rows are sized again in the height they give (or a minimum height they do not fill), their
+                // percentages resolved against it (§7.2.1), their fractions in it.
+                let inner = (used - inset_height).max(0.0);
+                self.size_axis(&frame, 1, Space::Definite(inner), gaps, Some(inner), depth)?;
                 used
             }
         };
@@ -1303,8 +1308,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 }),
                 other => other,
             };
-            track.min = resolve(track.min);
-            track.max = resolve(track.max);
+            track.min = resolve(track.template.min);
+            track.max = resolve(track.template.max);
             track.planned = 0.0;
             track.growable = false;
             if track.collapsed {
@@ -1362,7 +1367,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         track.growable = false;
                     }
                 }
-                self.distribute(frame, axis, (group, group_end), step, false, gaps, depth)?;
+                self.distribute(
+                    frame,
+                    axis,
+                    (group, group_end),
+                    (step, space),
+                    false,
+                    gaps,
+                    depth,
+                )?;
             }
             group = group_end;
         }
@@ -1380,7 +1393,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 Step::ContentMinimums,
                 Step::MaxContentMinimums,
             ] {
-                self.distribute(frame, axis, (order, end), step, true, gaps, depth)?;
+                self.distribute(frame, axis, (order, end), (step, space), true, gaps, depth)?;
             }
         }
         // 5. Growth limits still infinite are the base sizes.
@@ -1526,7 +1539,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         frame: &GridFrame<'s>,
         axis: usize,
         group: (usize, usize),
-        step: Step,
+        (step, space_kind): (Step, Space),
         flex: bool,
         gaps: [f64; 2],
         depth: usize,
@@ -1536,6 +1549,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let limits = step.limits();
         for track in &mut self.ws.grid_tracks[first..first + count] {
             track.planned = 0.0;
+            track.touched = false;
         }
         let affected = |track: &GridTrack| {
             !track.collapsed && step.affects(track) && (!flex || track.flex().is_some())
@@ -1548,8 +1562,40 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if !self.ws.grid_tracks[span.0..span.1].iter().any(affected) {
                 continue;
             }
-            let contribution =
+            for track in &mut self.ws.grid_tracks[span.0..span.1] {
+                track.touched |= affected(track);
+            }
+            let scroller = scroll_container(&self.style(self.ws.grid_items[item].node));
+            let mut contribution =
                 self.contribution(frame, item, axis, step.contribution(), gaps, depth)?;
+            // Under a min- or max-content constraint, an intrinsic minimum takes the item's limited min-content
+            // contribution: its min-content one within the fixed maximums it spans, at least its minimum one; across
+            // flexible tracks, the part beyond its inflexible tracks scaled by their factors (at most 1). Browsers keep
+            // a scroll container's minimum (CSS Grid 1 §11.5, as Chromium).
+            if step == Step::IntrinsicMinimums
+                && !matches!(space_kind, Space::Definite(_))
+                && !scroller
+            {
+                let min_content = self.contribution(frame, item, axis, 1, gaps, depth)?;
+                let limited = match self.fixed_limit(first, range, gap) {
+                    Some(limit) => min_content.min(limit),
+                    None => min_content,
+                }
+                .max(contribution);
+                contribution = if flex {
+                    let tracks = &self.ws.grid_tracks[span.0..span.1];
+                    let inflexible: f64 = tracks
+                        .iter()
+                        .filter(|track| track.flex().is_none())
+                        .map(|track| track.base)
+                        .sum();
+                    let factors: f64 = tracks.iter().filter_map(GridTrack::flex).sum();
+                    let excess = (limited - inflexible).max(0.0);
+                    contribution.max(inflexible + excess * factors.min(1.0))
+                } else {
+                    limited
+                };
+            }
             let sizes: f64 = self.ws.grid_tracks[span.0..span.1]
                 .iter()
                 .map(|track| {
@@ -1586,8 +1632,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         0.0
                     }
                 } else {
+                    // A fit-content track's argument caps it only for a scroll container (as Chromium).
                     let cap = match track.max {
-                        Breadth::FitContentLength(argument) => {
+                        Breadth::FitContentLength(argument) if scroller => {
                             track.limit.min(argument.max(track.base))
                         }
                         _ => track.limit,
@@ -1656,13 +1703,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         for track in &mut self.ws.grid_tracks[first..first + count] {
             if limits {
-                if track.planned > 0.0 {
-                    if track.limit.is_infinite() {
-                        track.limit = track.base + track.planned;
-                        track.growable = step == Step::IntrinsicMaximums;
-                    } else {
-                        track.limit += track.planned;
-                    }
+                if track.touched && track.limit.is_infinite() {
+                    track.limit = track.base + track.planned;
+                    track.growable = step == Step::IntrinsicMaximums;
+                } else if track.planned > 0.0 {
+                    track.limit += track.planned;
                 }
                 if let Breadth::FitContentLength(argument) = track.max
                     && track.limit.is_finite()
@@ -1677,6 +1722,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
         }
         Ok(())
+    }
+
+    /// The tracks `range`'s fixed maximums and the gutters between them, when they all have one.
+    fn fixed_limit(&self, first: usize, range: (usize, usize), gap: f64) -> Option<f64> {
+        let mut limit = 0.0;
+        for track in &self.ws.grid_tracks[first + range.0..first + range.1] {
+            match track.max {
+                Breadth::Length(value) => limit += value,
+                _ => return None,
+            }
+        }
+        Some(limit + self.gutters(first, range, gap))
     }
 
     /// An item's area in an axis from its tracks' sizes (before they are placed): its tracks' sizes and the gutters
@@ -1709,7 +1766,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             return Ok(cached);
         }
         let style = self.style(entry.node);
-        let value = if kind == 0 {
+        let preferred = if axis == 0 { style.width } else { style.height };
+        let value = if kind == 0 && matches!(preferred, Length::Points(_)) {
+            // A definite preferred size: the minimum contribution is the min-content one (§6.6).
+            self.contribution(frame, item, axis, 1, gaps, depth)?
+        } else if kind == 0 {
             // The minimum contribution: its minimum size; with an automatic one (not a scroll container), its
             // content's, when it spans an auto-minimum track and no flexible one beside others (§6.6).
             let minimum = if axis == 0 {
@@ -1739,7 +1800,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 if !spans_auto || (tracks.len() > 1 && spans_flex) {
                     outer
                 } else {
-                    self.contribution(frame, item, axis, 1, gaps, depth)?
+                    // Its content-based minimum, within the fixed maximums it spans (§6.6).
+                    let range = (lines.0 as usize, lines.1 as usize);
+                    let limit = self.fixed_limit(first, range, gaps[axis]);
+                    let content = self.contribution(frame, item, axis, 1, gaps, depth)?;
+                    // Never below its own padding and border.
+                    let floor = outer + extra_of(&style, axis == 0, reference);
+                    limit.map_or(content, |limit| content.min(limit.max(floor)))
                 }
             }
         } else if axis == 0 {

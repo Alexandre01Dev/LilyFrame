@@ -3541,3 +3541,48 @@ fn grids_lay_out_without_allocating() {
     }
     assert_eq!(allocations(), before);
 }
+
+/// A grid whose height is automatic sizes its rows again in the height they give it: a `0.5fr` row holding an item of
+/// no minimum height with 100 of content makes the grid 50 high (its fraction a max-content one: the content's 100,
+/// half of it), then takes half of that, 25 (CSS Grid 1 §7.2.1, §11.7, as Chromium).
+#[test]
+fn a_grid_sizes_its_rows_again_in_its_height() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let grid = grid_container(
+        &mut text,
+        20.0,
+        (0.0, 0.0),
+        &[
+            (grid_part::TEMPLATE_COLUMNS, "20px"),
+            (grid_part::TEMPLATE_ROWS, "0.5fr"),
+        ],
+    );
+    let mut item = grid_item(
+        0.0,
+        (GridLine::Auto, GridLine::Auto),
+        (GridLine::Auto, GridLine::Auto),
+    );
+    item.layout.height = Length::Auto;
+    item.layout.min_height = Length::Points(0.0);
+    item.layout.display = Display::Block;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), item),
+            insert(Some(1), sized(20.0, 100.0)),
+        ],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids),
+        [
+            (0.0, 0.0, 20.0, 50.0),
+            (0.0, 0.0, 20.0, 25.0),
+            (0.0, 0.0, 20.0, 100.0)
+        ]
+    );
+}

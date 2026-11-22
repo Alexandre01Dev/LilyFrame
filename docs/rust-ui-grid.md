@@ -53,10 +53,16 @@ indefinite, as large as their content (max-content). Percentages refer to the co
    inflexible; under a max-content constraint, the largest fraction a track or an item needs); auto tracks share what
    is left when `justify-content` (`align-content`) is `normal` (`LF_UI_JUSTIFY_STRETCH`, `ALIGN_CONTENT_STRETCH`).
 
-An item's minimum contribution is its minimum size, or, with an automatic one and not a scroll container, its
-min-content contribution when it spans an `auto`-minimum track (and no flexible one, beside others); its row
-contributions are its height laid out at its columns' width. A grid whose height is automatic but whose minimum height
-its rows do not fill sizes its rows again in that height.
+An item's minimum contribution is its min-content one when its preferred size is definite; else its minimum size,
+or, with an automatic one and not a scroll container, its min-content contribution when it spans an `auto`-minimum
+track (and no flexible one, beside others), within the fixed maximums it spans (never below its padding and border,
+§6.6). Its row contributions are its height laid out at its columns' width. Under a min- or max-content constraint, the
+intrinsic minimums take an item's limited min-content contribution (its min-content one within the fixed maximums it
+spans, at least its minimum one; across flexible tracks, what exceeds its inflexible tracks scaled by their factors, at
+most 1), except a scroll container's, as Chromium. A `fit-content` argument caps a base size only for a scroll
+container. A growth-limit step makes every affected infinite limit finite, even with nothing to add. A grid whose height
+is automatic sizes its rows again in the height they give it (or its minimum height), its percentages resolved and its
+fractions shared in it (§7.2.1: so `0.5fr` takes half).
 
 ## Alignment and the items
 
@@ -75,8 +81,6 @@ one), its last baseline its last row's last item's.
   baseline from its baseline-aligned items.
 - Re-running the column sizing when the rows change items' min-content contributions (§11.1 step 3), and rows when
   that changes them.
-- `fr` factors summing below 1 under intrinsic sizing in a few spanning cases, items spanning flexible tracks under a
-  min-content constraint, and percentage tracks resolved once the container's indefinite size is known.
 - Subgrid, masonry, `direction: rtl`, writing modes.
 
 ## Tests and the bench
@@ -86,4 +90,4 @@ names). `src/retained/paint/tests.rs`: `1fr 4fr 1fr` with gaps and an item spann
 `auto-fill`, a grid's max-content width as a flex item, thirty items laid out again at three widths with no
 allocation. The conformance bench (`rust-ui-layout-conformance.md`) runs Taffy's grid fixtures against Edge 158: grid
 453 of 539 compiled, block-in-grid 14 of 14, grid-in-flex 10 of 11 at the first commit (46, 7 and 1 before, the grid
-laid out as a block).
+laid out as a block); 489 of 539 with the sizing fixes after it.
