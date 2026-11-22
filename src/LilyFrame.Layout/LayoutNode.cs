@@ -68,6 +68,8 @@ public sealed record LayoutBox
     public Edges Border { get; }
     public Edges Margins { get; init; }
     public IReadOnlyList<LayoutBox> Children { get; }
+    /// <summary>What the box's vertical margins do in its block parent's formatting context.</summary>
+    internal MarginCollapse Collapse { get; init; }
     public LayoutRect ContentBounds => new(Border.Left + Padding.Left, Border.Top + Padding.Top,
         Math.Max(0, Bounds.Width - Border.Horizontal - Padding.Horizontal),
         Math.Max(0, Bounds.Height - Border.Vertical - Padding.Vertical));

@@ -32,16 +32,20 @@ internal sealed partial class LayoutPass
     private readonly Dictionary<LayoutKey, LayoutBox> _cache = [];
     private readonly Dictionary<IntrinsicKey, double> _intrinsicCache = [];
     private readonly record struct LayoutKey(LayoutNode Node, double? Width, double? Height,
-        double? ForcedWidth, double? ForcedHeight, double? LimitWidth, double? LimitHeight);
+        double? ForcedWidth, double? ForcedHeight, double? LimitWidth, double? LimitHeight, bool Collapse);
     private readonly record struct IntrinsicKey(LayoutNode Node, bool Row, bool Minimum, double? Width, double? Height);
 
+    /// <param name="collapse">The node is a block box in its parent's block formatting context: its vertical
+    /// margins may collapse with its children's.</param>
     internal LayoutBox Compute(LayoutNode node, double? cbWidth, double? cbHeight,
-        double? forcedWidth, double? forcedHeight, double? limitWidth = null, double? limitHeight = null) {
-        LayoutKey key = new(node, cbWidth, cbHeight, forcedWidth, forcedHeight, limitWidth, limitHeight);
+        double? forcedWidth, double? forcedHeight, double? limitWidth = null, double? limitHeight = null,
+        bool collapse = false) {
+        LayoutKey key = new(node, cbWidth, cbHeight, forcedWidth, forcedHeight, limitWidth, limitHeight, collapse);
         if (_cache.TryGetValue(key, out LayoutBox? cached)) {
             return cached;
         }
-        LayoutBox result = ComputeCore(node, cbWidth, cbHeight, forcedWidth, forcedHeight, limitWidth, limitHeight);
+        LayoutBox result = ComputeCore(node, cbWidth, cbHeight, forcedWidth, forcedHeight, limitWidth, limitHeight,
+            collapse);
         if (!double.IsFinite(result.Bounds.Width) || !double.IsFinite(result.Bounds.Height)) {
             throw new InvalidOperationException("Layout arithmetic exceeded the finite coordinate range.");
         }
@@ -50,7 +54,7 @@ internal sealed partial class LayoutPass
     }
 
     private LayoutBox ComputeCore(LayoutNode node, double? cbWidth, double? cbHeight,
-        double? forcedWidth, double? forcedHeight, double? limitWidth, double? limitHeight) {
+        double? forcedWidth, double? forcedHeight, double? limitWidth, double? limitHeight, bool collapse) {
         LayoutStyle style = node.Style;
         if (style.Display == Display.None) {
             return Hidden(node);
@@ -96,10 +100,16 @@ internal sealed partial class LayoutPass
                     measuredHeight = ClampDimension(content.Height + extraHeight, style, false, cbHeight, extraHeight);
                 }
             }
-            return new LayoutBox(node, new LayoutSize(measuredWidth, measuredHeight), padding, margin, []);
+            // An empty block leaf lets margins collapse through it; content (a line box) does not.
+            bool through = style.Display == Display.Block && !BlocksCollapseThrough(style, padding, height, cbHeight)
+                && measuredHeight == 0 && content.Height == 0;
+            return new LayoutBox(node, new LayoutSize(measuredWidth, measuredHeight), padding, margin, []) {
+                Collapse = new MarginCollapse(default, default, through)
+            };
         }
         return style.Display == Display.Block
-            ? Block(node, cbWidth, cbHeight, width, height, padding, margin, extraWidth, extraHeight, limitWidth)
+            ? Block(node, cbWidth, cbHeight, width, height, padding, margin, extraWidth, extraHeight, limitWidth,
+                collapse)
             : Flex(node, cbWidth, cbHeight, width, height, padding, margin, extraWidth, extraHeight, limitWidth);
     }
 

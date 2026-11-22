@@ -2377,3 +2377,178 @@ fn wrap_reverse_baselines_and_scroll_containers() {
     equal(50.0, bounds(&layout, clipped).y);
     equal(0.0, bounds(&layout, tall).y);
 }
+
+/// A 50-wide block root (a formatting context of its own) whose children are block boxes.
+fn block_root() -> FlexTree {
+    FlexTree::new(Style {
+        display: Display::Block,
+        width: p(50.0),
+        ..Style::default()
+    })
+}
+
+fn block(extra: Style) -> Style {
+    Style {
+        display: Display::Block,
+        ..extra
+    }
+}
+
+fn vertical(top: f64, bottom: f64) -> EdgeLengths {
+    EdgeLengths {
+        top: p(top),
+        bottom: p(bottom),
+        ..EdgeLengths::ZERO
+    }
+}
+
+/// Chromium's boxes for Taffy's `block_margin_y_*` fixtures (Edge 158): a minimum height that makes a box taller
+/// than its content keeps its last child's bottom margin inside it, and margins that collapsed through every child
+/// into a box's top margin are not counted again at its bottom.
+#[test]
+fn block_margins_collapse_around_minimum_heights_and_borders() {
+    // last_child_collapse_blocked_by_min_height
+    let mut tree = block_root();
+    let parent = tree
+        .add(
+            NodeId::ROOT,
+            block(Style {
+                min_height: p(40.0),
+                margin: vertical(0.0, 10.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    let child = tree
+        .add(
+            parent,
+            block(Style {
+                height: p(10.0),
+                margin: vertical(0.0, 20.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    let next = tree
+        .add(
+            NodeId::ROOT,
+            block(Style {
+                height: p(10.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(bounds(&layout, parent).y, 0.0);
+    assert_eq!(bounds(&layout, parent).height, 40.0);
+    assert_eq!(bounds(&layout, child).y, 0.0);
+    assert_eq!(bounds(&layout, next).y, 50.0);
+    assert_eq!(bounds(&layout, NodeId::ROOT).height, 60.0);
+
+    // collapse_through_child_blocked_by_parent_min_height
+    let mut tree = block_root();
+    let parent = tree
+        .add(
+            NodeId::ROOT,
+            block(Style {
+                min_height: p(30.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    let empty = tree
+        .add(
+            parent,
+            block(Style {
+                margin: vertical(0.0, 20.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    let next = tree
+        .add(
+            NodeId::ROOT,
+            block(Style {
+                height: p(10.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(bounds(&layout, parent).y, 20.0);
+    assert_eq!(bounds(&layout, parent).height, 30.0);
+    assert_eq!(bounds(&layout, empty).y, 0.0);
+    assert_eq!(bounds(&layout, next).y, 50.0);
+    assert_eq!(bounds(&layout, NodeId::ROOT).height, 60.0);
+
+    // first_child_collapse_through_with_border_bottom
+    let mut tree = block_root();
+    let parent = tree
+        .add(
+            NodeId::ROOT,
+            block(Style {
+                border: Edges {
+                    bottom: 10.0,
+                    ..Edges::all(0.0)
+                },
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    tree.add(
+        parent,
+        block(Style {
+            margin: vertical(10.0, 10.0),
+            ..Style::default()
+        }),
+    )
+    .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(bounds(&layout, parent).y, 10.0);
+    assert_eq!(bounds(&layout, parent).height, 10.0);
+    assert_eq!(bounds(&layout, NodeId::ROOT).height, 20.0);
+}
+
+/// An absolute box without insets in a block container sits where it would have been in the flow: after the
+/// in-flow boxes before it and the margins they leave pending, plus its own margin.
+#[test]
+fn an_absolute_box_in_a_block_takes_its_static_position_from_the_flow() {
+    let mut tree = block_root();
+    let first = tree
+        .add(
+            NodeId::ROOT,
+            block(Style {
+                height: p(10.0),
+                margin: vertical(0.0, 10.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    let absolute = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                position: Position::Absolute,
+                width: p(10.0),
+                height: p(10.0),
+                margin: vertical(5.0, 0.0),
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    let second = tree
+        .add(
+            NodeId::ROOT,
+            block(Style {
+                height: p(10.0),
+                margin: vertical(4.0, 0.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(bounds(&layout, first).y, 0.0);
+    assert_eq!(bounds(&layout, absolute).y, 25.0);
+    assert_eq!(bounds(&layout, second).y, 20.0);
+    assert_eq!(bounds(&layout, NodeId::ROOT).height, 30.0);
+}

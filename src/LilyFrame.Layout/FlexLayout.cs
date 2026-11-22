@@ -149,7 +149,7 @@ internal sealed partial class LayoutPass
         }
         double finalWidth = row ? mainSize + extraWidth : crossSize + extraWidth;
         double finalHeight = row ? crossSize + extraHeight : mainSize + extraHeight;
-        PositionAbsolute(node, results, finalWidth, finalHeight, padding);
+        PositionAbsolute(node, results, finalWidth, finalHeight, padding, null);
         return new LayoutBox(node, new LayoutSize(finalWidth, finalHeight), padding, margin, results);
     }
 

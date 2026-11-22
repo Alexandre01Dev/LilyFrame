@@ -1,8 +1,8 @@
 //! Flexbox layout in Rust: a port of `LilyFrame.Layout` (L5), the C# engine checked against Chromium.
 //!
 //! Same algorithm and the same answers: CSS Flexbox §9 (lines, flexible lengths §9.7, auto margins, wrap,
-//! `align-content`, percentages, intrinsic sizes, aspect ratio), block stacking without margin collapse, relative
-//! and absolute positioning. It is checked against the very fixtures L5 is checked against
+//! `align-content`, percentages, intrinsic sizes, aspect ratio, baseline alignment), block flow with vertical
+//! margin collapsing (CSS 2.1 §8.3.1), relative and absolute positioning. It is checked against the very fixtures L5 is checked against
 //! (`tests/LilyFrame.Layout.Tests/Fixtures/flex.json`, verified in Chromium) and against L5's behaviour tests.
 //!
 //! [`compute_layout`] lays out a whole tree in one call. The retained document (`retained.rs`) runs the same pass

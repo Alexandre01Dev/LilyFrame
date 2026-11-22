@@ -17,8 +17,9 @@ are a step-by-step port of `src/LilyFrame.Layout/{LayoutEngine,IntrinsicSizing,F
 - sizing: `box-sizing`, min/max (min wins), percentages, `aspect-ratio` in the selected sizing box, the automatic
   minimum size (content-based unless overflow is hidden, scroll or auto, capped by the specified and max sizes, raised
   by a transferred aspect-ratio suggestion), intrinsic min- and max-content contributions;
-- `display: block` stacking (no margin collapse), `display: none` (empty boxes for the whole subtree), relative
-  insets, absolute positioning in the padding box with static positions from the flex alignment;
+- `display: block` flow with vertical margin collapsing (see `rust-ui-layout-conformance.md`), `display: none`
+  (empty boxes for the whole subtree), relative insets, absolute positioning in the padding box with static
+  positions from the flex alignment (in a block container, from the flow);
 - measured leaves through a `ContentMeasurer` (text, images), measured again after flexing and after a max-width.
 
 The operations and sums keep L5's order, so both engines round alike. What C# rejects when a value is built (a length
@@ -37,7 +38,8 @@ workspace below):
 
 - **The shared fixtures.** The test reads `tests/LilyFrame.Layout.Tests/Fixtures/flex.json`, the very file L5's
   `FixtureTests.cs` reads and whose expected boxes `oracle.mjs` checks in headless Chromium (all but one, marked
-  `"oracle": false`: block stacking without margin collapse, a deliberate difference from CSS). It converts styles
+  `"oracle": false` then: block stacking without margin collapse; block margins collapse since, and it is checked
+  too). It converts styles
   as `FixtureTests.cs` does (kebab-case keywords, lengths as a number, `"auto"` or `"N%"`, edge objects whose missing
   edges are zero) and uses the same tolerance (0.00001). All 29 fixtures pass, every box of every fixture, and the
   test fails if a fixture is skipped or a style key is unknown. The Chromium oracle itself was not re-run for this

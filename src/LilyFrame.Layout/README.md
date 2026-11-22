@@ -57,7 +57,13 @@ can resolve against the supplied dimensions. A result's `Bounds` is relative to 
   auto width/height/min/max; content-box and border-box; padding and borders; negative margins; aspect ratio;
   deterministic intrinsic requests and final-width remeasurement.
 - Relative offsets that do not affect flow, absolute positioning with padding-box containing blocks, insets,
-  percentages, auto size/shrink-to-fit and two-inset sizing, and flex/block static positions; display:none.
+  percentages, auto size/shrink-to-fit and two-inset sizing, and flex/block static positions (in a block
+  container, where the box would have been in the flow); display:none.
+- Block flow with vertical margin collapsing (CSS 2.1 §8.3.1): adjoining sibling margins, a box's top and bottom
+  margins with its first and last child's (unless border, padding, a height or a scroll container separates
+  them), and margins collapsing through empty boxes. As in Chromium, a minimum height that makes a box taller
+  than its content keeps its last child's bottom margin inside it. The root, flex items and scroll containers
+  start formatting contexts of their own.
 
 An optional shared fixture runner and dependency-free Chromium CDP oracle are in
 `tests/LilyFrame.Layout.Tests/`. From the repository root:
@@ -69,18 +75,18 @@ node tests/LilyFrame.Layout.Tests/oracle.mjs
 ```
 
 The oracle requires Node 22+ and a local Chromium, Chrome, or Brave. Set `CHROMIUM_PATH` to select one. It uses
-an isolated temporary browser profile, never a user's signed-in profile. The `block stacking without margin
-collapse` fixture is deliberately excluded from the oracle because its specified behavior differs from CSS.
+an isolated temporary browser profile, never a user's signed-in profile.
 
 ## Deliberate deviations and remaining work
 
 - This is a useful L5 native baseline, **not all of CSS Flexbox §9**. It uses physical edges and horizontal LTR;
   writing modes, RTL/direction-sensitive margin resolution, floats, anonymous flex items, fragmentation, and
   browser-specific rounding are not modeled.
-- Baseline alignment is approximated as cross-end alignment. There is no font baseline/first-line baseline
-  metric in the measurement contract yet, and no multi-baseline groups.
-- Block flow is simple vertical stacking with horizontal auto-fill/centering. It does not collapse adjacent
-  vertical margins; this is intentionally a LilyFrame extension and not browser block formatting behavior.
+- Baseline alignment is approximated as cross-end alignment here. There is no font baseline/first-line baseline
+  metric in the measurement contract yet, and no multi-baseline groups. (The Rust core aligns baselines; its
+  random comparisons with this engine do not use baseline alignment.)
+- Block flow has no floats, clearance, inline formatting or line boxes (text is a measured leaf). Intrinsic
+  block sizes of block containers still add their children's margins without collapsing them.
 - Absolute nodes use their direct parent as containing block (the native tree establishes one for every node);
   viewport/root containing-block rules, static-position corner cases, direction-dependent overconstraint,
   and all CSS 10.1/10.3 details remain incomplete. Negative free space with absolute auto margins is a known
@@ -95,6 +101,8 @@ collapse` fixture is deliberately excluded from the oracle because its specified
 
 The supplied Chromium run (Chrome 157 on macOS, Nov 2026) compared 27 shared fixtures / 80 boxes with 0.5 px
 tolerance: **27 passed, 0 failed, max difference 0 px; 1 deliberate block-margin-collapse deviation skipped**.
+Block margins now collapse, so that fixture is checked too: Edge 158 on Windows (Nov 2026) compared 31 shared
+fixtures / 97 boxes: **31 passed, 0 failed, max difference 0 px, none skipped**.
 The 96 native xUnit tests include the fixture table, sizing/measurement validation, alignment distribution,
 flex freeze/re-distribution and 500 seeded grow/shrink conservation cases. Oracle agreement is limited to these
 fixtures; it is not a claim of browser conformance.

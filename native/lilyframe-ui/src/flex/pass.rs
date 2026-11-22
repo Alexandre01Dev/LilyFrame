@@ -35,6 +35,8 @@ const SAME: u32 = u32::MAX - 1;
 const VARIANT: u32 = 1 << 31;
 /// Intrinsic cache entries with this flag hold a content size (`intrinsic_content`), not a contribution.
 const CONTENT: u8 = 1 << 2;
+/// Layout cache keys with this bit are for a block box whose vertical margins may collapse with its children's.
+const COLLAPSE: u8 = 1 << 6;
 
 /// The tree a pass lays out. Node identifiers are below `capacity()`.
 pub(crate) trait LayoutSource {
@@ -62,6 +64,63 @@ pub(crate) struct BoxRecord {
     /// The first baseline, from the top of the border box: a text leaf's first line, or a container's first item's
     /// (or first in-flow child's); `None` when the box has none.
     pub baseline: Option<f64>,
+    /// What the box's vertical margins do in a block formatting context (CSS 2.1 §8.3.1).
+    pub collapse: Collapse,
+}
+
+/// Adjoining vertical margins: they collapse into the largest positive one plus the most negative one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct MarginSet {
+    positive: f64,
+    negative: f64,
+}
+
+impl MarginSet {
+    const ZERO: MarginSet = MarginSet {
+        positive: 0.0,
+        negative: 0.0,
+    };
+
+    fn of(margin: f64) -> MarginSet {
+        MarginSet::ZERO.with(margin)
+    }
+
+    fn with(self, margin: f64) -> MarginSet {
+        if margin >= 0.0 {
+            MarginSet {
+                positive: f64::max(self.positive, margin),
+                ..self
+            }
+        } else {
+            MarginSet {
+                negative: f64::min(self.negative, margin),
+                ..self
+            }
+        }
+    }
+
+    fn join(self, other: MarginSet) -> MarginSet {
+        MarginSet {
+            positive: f64::max(self.positive, other.positive),
+            negative: f64::min(self.negative, other.negative),
+        }
+    }
+
+    /// The collapsed margin.
+    fn resolve(self) -> f64 {
+        self.positive + self.negative
+    }
+}
+
+/// A box's margins as its block parent sees them: the set its top margin belongs to (with its first child's when
+/// they adjoin), the set its bottom margin belongs to (with its last child's), and whether its own top and bottom
+/// margins adjoin (an empty box: margins collapse through it). Boxes other than block containers bring only their
+/// own margins, which the parent adds.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Collapse {
+    pub top: MarginSet,
+    pub bottom: MarginSet,
+    pub through: bool,
 }
 
 /// A failed pass: the error and the source node being laid out, when there is one.
@@ -189,6 +248,8 @@ pub(crate) struct Workspace {
     flow: Vec<(u32, u32)>,
     children: Vec<u32>,
     results: Vec<u32>,
+    /// A block container's static block positions for its absolute children, one per child.
+    statics: Vec<f64>,
     unfrozen: Vec<u32>,
     era: u64,
     baseline: Option<Baseline>,
@@ -218,6 +279,7 @@ impl Workspace {
         self.flow.try_reserve(nodes).map_err(failed)?;
         self.children.try_reserve(nodes).map_err(failed)?;
         self.results.try_reserve(nodes).map_err(failed)?;
+        self.statics.try_reserve(nodes).map_err(failed)?;
         self.unfrozen.try_reserve(nodes).map_err(failed)
     }
 
@@ -343,6 +405,7 @@ impl Workspace {
         self.flow.clear();
         self.children.clear();
         self.results.clear();
+        self.statics.clear();
         self.unfrozen.clear();
         if result.is_ok() && self.baseline.is_none() {
             self.settle();
@@ -551,6 +614,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             padding,
             margins,
             baseline: None,
+            collapse: Collapse::default(),
         })
     }
 
@@ -581,6 +645,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             None,
             None,
             None,
+            false,
         )?;
         let placed = BoxRecord {
             x: margins.left,
@@ -656,11 +721,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         forced_height: Option<f64>,
         limit_width: Option<f64>,
         limit_height: Option<f64>,
+        collapse: bool,
     ) -> Result<u32, PassError> {
         if depth > MAX_FLEX_DEPTH {
             return Err(self.fail(node, FlexError::DepthLimit));
         }
-        let (bits, present) = key([
+        let (bits, mut present) = key([
             cb_width,
             cb_height,
             forced_width,
@@ -668,6 +734,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             limit_width,
             limit_height,
         ]);
+        if collapse {
+            present |= COLLAPSE;
+        }
         if let Some(cached) = self.lookup_layout(node, bits, present) {
             return Ok(cached);
         }
@@ -680,6 +749,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             forced_height,
             limit_width,
             limit_height,
+            collapse,
         )?;
         let result = self.ws.records[record as usize];
         if !result.width.is_finite() || !result.height.is_finite() {
@@ -714,6 +784,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         forced_height: Option<f64>,
         limit_width: Option<f64>,
         limit_height: Option<f64>,
+        collapse: bool,
     ) -> Result<u32, PassError> {
         self.note_computed(node);
         let style = self.style(node);
@@ -821,7 +892,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let baseline = self
                 .leaf_baseline(node)
                 .map(|baseline| baseline + style.border.top + padding.top);
-            self.ws.records[record as usize].baseline = baseline;
+            // An empty block leaf lets margins collapse through it; content (a line box) does not.
+            let through = style.display == Display::Block
+                && !blocks_collapse_through(&style, padding, height, cb_height)
+                && measured_height == 0.0
+                && content.height == 0.0;
+            let record_mut = &mut self.ws.records[record as usize];
+            record_mut.baseline = baseline;
+            record_mut.collapse.through = through;
             return Ok(record);
         }
         let sizes = Sizing {
@@ -835,7 +913,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             extra_height,
         };
         if style.display == Display::Block {
-            self.block(node, depth, sizes, limit_width)
+            self.block(node, depth, sizes, limit_width, collapse)
         } else {
             self.flex(node, depth, sizes, limit_width)
         }
@@ -1386,6 +1464,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                             cross_force,
                             None,
                             None,
+                            false,
                         )?
                     } else {
                         self.compute(
@@ -1397,6 +1476,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                             None,
                             definite_cross,
                             None,
+                            false,
                         )?
                     };
                     main_of(&self.ws.records[natural as usize], row)
@@ -1534,6 +1614,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         cross_force,
                         None,
                         None,
+                        false,
                     )?
                 } else {
                     self.compute(
@@ -1545,6 +1626,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         Some(item.target),
                         definite_cross,
                         None,
+                        false,
                     )?
                 };
                 let outer_cross =
@@ -1670,6 +1752,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             final_width,
             final_height,
             padding,
+            None,
         )?;
         self.finish(depth, child_base, child_count, result_base)?;
         let record = self.new_box(
@@ -1990,6 +2073,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         Some(stretched),
                         None,
                         None,
+                        false,
                     )?
                 } else {
                     self.compute(
@@ -2001,6 +2085,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         Some(item.target),
                         None,
                         None,
+                        false,
                     )?
                 };
                 item_cross = cross_of(&self.ws.records[record as usize], row);
@@ -2085,6 +2170,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         depth: usize,
         sizes: Sizing,
         limit_width: Option<f64>,
+        collapse: bool,
     ) -> Result<u32, PassError> {
         let Sizing {
             cb_width,
@@ -2120,11 +2206,26 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             push(&mut self.ws.results, NONE)?;
         }
         let source = self.source;
-        let mut cursor = style.border.top + padding.top;
+        // Margin collapsing (CSS 2.1 §8.3.1). A block box in its parent's formatting context shares its top margin
+        // with its first child's when no border or padding separates them, and its bottom margin with its last
+        // child's when its height is also auto; a scroll container starts a formatting context of its own.
+        let own = collapse && !scroll_container(&style) && style.position == Position::Relative;
+        let own_top = own && padding.top == 0.0 && style.border.top == 0.0;
+        let own_bottom =
+            own && padding.bottom == 0.0 && style.border.bottom == 0.0 && height.is_none();
+        // `committed` is where the next box would start without the margins still pending in `active`.
+        let mut committed = style.border.top + padding.top;
+        let mut active = MarginSet::ZERO;
+        let mut first = MarginSet::ZERO;
+        let mut collapsing_first = true;
+        let mut all_through = true;
+        let statics = self.ws.statics.len();
+        let mut static_y = committed;
         // A block container's first baseline is its first in-flow child's that has one.
         let mut first_baseline: Option<f64> = None;
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
+            push(&mut self.ws.statics, static_y)?;
             if !self.in_flow(child) {
                 continue;
             }
@@ -2144,6 +2245,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 None,
                 Some(inner_width),
                 None,
+                child_style.display == Display::Block,
             )?;
             let laid_out = self.ws.records[record as usize];
             let free = inner_width - laid_out.width - child_margin.horizontal();
@@ -2152,12 +2254,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 child_margin =
                     auto_margins(child_margin, &child_style.margin, true, free / auto as f64);
             }
-            cursor += child_margin.top;
+            let top = laid_out.collapse.top.with(child_margin.top);
+            let bottom = laid_out.collapse.bottom.with(child_margin.bottom);
+            let through = laid_out.collapse.through;
+            // Margins that collapse with this box's own top margin are outside it.
+            let offset = if collapsing_first && own_top {
+                0.0
+            } else {
+                active.join(top).resolve()
+            };
             let x = style.border.left + padding.left + child_margin.left;
             let placed = self.place(
                 record,
                 x,
-                cursor,
+                committed + offset,
                 child_margin,
                 Some(inner_width),
                 inner_height,
@@ -2167,17 +2277,70 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let placed = &self.ws.records[placed as usize];
                 first_baseline = placed.baseline.map(|baseline| placed.y + baseline);
             }
-            cursor += laid_out.height + child_margin.bottom;
+            if collapsing_first {
+                first = first.join(top);
+                if through {
+                    first = first.join(bottom);
+                } else {
+                    collapsing_first = false;
+                }
+            }
+            if through {
+                // Its top and bottom margins adjoin: they join the pending ones and nothing is committed.
+                active = active.join(top).join(bottom);
+                static_y = committed + laid_out.height + offset;
+            } else {
+                all_through = false;
+                committed += laid_out.height + offset;
+                active = bottom;
+                static_y = committed + active.resolve();
+            }
         }
+        // Margins that collapsed through every child into this box's top margin are not counted again below.
+        let trailing = if collapsing_first && own_top {
+            MarginSet::ZERO
+        } else {
+            active
+        };
+        let content_end = |offset: f64| {
+            f64::max(
+                0.0,
+                committed + offset + padding.bottom + style.border.bottom,
+            )
+        };
+        let mut own_bottom = own_bottom;
         let height = match height {
             Some(height) => height,
-            None => clamp_dimension(
-                cursor + padding.bottom + style.border.bottom,
-                &style,
-                false,
-                cb_height,
-                extra_height,
-            ),
+            None => {
+                let offset = if own_bottom { 0.0 } else { trailing.resolve() };
+                let used =
+                    clamp_dimension(content_end(offset), &style, false, cb_height, extra_height);
+                if own_bottom && used != content_end(0.0) {
+                    // A minimum height that makes the box taller than its content keeps the last child's bottom
+                    // margin inside it (Chromium), so the margins no longer adjoin.
+                    own_bottom = false;
+                    let offset = trailing.resolve();
+                    clamp_dimension(content_end(offset), &style, false, cb_height, extra_height)
+                } else {
+                    used
+                }
+            }
+        };
+        let collapse = Collapse {
+            top: if own_top {
+                first
+            } else {
+                MarginSet::of(margin.top)
+            },
+            bottom: if own_bottom {
+                trailing
+            } else {
+                MarginSet::of(margin.bottom)
+            },
+            through: all_through
+                && !scroll_container(&style)
+                && style.position == Position::Relative
+                && !blocks_collapse_through(&style, padding, sizes.height, cb_height),
         };
         self.position_absolute(
             node,
@@ -2188,7 +2351,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             width,
             height,
             padding,
+            Some(statics),
         )?;
+        self.ws.statics.truncate(statics);
         self.finish(depth, child_base, child_count, result_base)?;
         let record = self.new_box(
             node,
@@ -2202,7 +2367,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // A scroll container's baseline does not leave its box (Chromium clamps it).
             first_baseline = first_baseline.map(|baseline| f64::min(baseline, height));
         }
-        self.ws.records[record as usize].baseline = first_baseline;
+        let record_mut = &mut self.ws.records[record as usize];
+        record_mut.baseline = first_baseline;
+        record_mut.collapse = collapse;
         self.ws.results.truncate(result_base);
         self.ws.children.truncate(child_base);
         Ok(record)
@@ -2221,6 +2388,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         width: f64,
         height: f64,
         padding: Edges,
+        statics: Option<usize>,
     ) -> Result<(), PassError> {
         let parent_style = self.style(parent);
         let cb_width = (width - parent_style.border.horizontal()).max(0.0);
@@ -2280,6 +2448,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 forced_height,
                 None,
                 None,
+                false,
             )?;
             let laid_out = self.ws.records[record as usize];
             if let (Some(left), Some(right)) = (left, right) {
@@ -2308,6 +2477,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let y = match (top, bottom) {
                 (Some(top), _) => top + margins.top,
                 (None, Some(bottom)) => cb_height - bottom - laid_out.height - margins.bottom,
+                // In a block container: where the box would have been in the flow, after the in-flow boxes
+                // before it and the margins they leave pending.
+                (None, None) if statics.is_some() => {
+                    self.ws.statics[statics.unwrap_or(0) + index] - parent_style.border.top
+                        + margins.top
+                }
                 (None, None) => {
                     let available = cb_height - padding.vertical();
                     static_position(
@@ -2537,6 +2712,33 @@ fn static_position(
     } else {
         start
     }
+}
+
+/// Overflow other than visible or clip makes a scroll container, a formatting context of its own.
+fn scroll_container(style: &Style) -> bool {
+    matches!(
+        style.overflow,
+        Overflow::Hidden | Overflow::Scroll | Overflow::Auto
+    )
+}
+
+/// Styles that keep a block box's top and bottom margins apart: vertical padding or border, or a height or
+/// minimum height above zero (`height` is the used border-box height, when definite).
+fn blocks_collapse_through(
+    style: &Style,
+    padding: Edges,
+    height: Option<f64>,
+    cb_height: Option<f64>,
+) -> bool {
+    padding.top > 0.0
+        || padding.bottom > 0.0
+        || style.border.top > 0.0
+        || style.border.bottom > 0.0
+        || height.is_some_and(|height| height > 0.0)
+        || style
+            .min_height
+            .resolve(cb_height)
+            .is_some_and(|minimum| minimum > 0.0)
 }
 
 fn axis(exact: Option<f64>, limit: Option<f64>, extra: f64) -> MeasureAxis {
