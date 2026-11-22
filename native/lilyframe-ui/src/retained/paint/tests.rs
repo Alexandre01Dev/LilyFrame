@@ -2565,15 +2565,32 @@ fn a_table_has_intrinsic_sizes() {
 /// Laying a table out again at three widths allocates nothing once warm.
 #[test]
 fn tables_lay_out_without_allocating() {
+    for collapse in [false, true] {
+        tables_lay_out_without_allocating_with(collapse);
+    }
+}
+
+fn tables_lay_out_without_allocating_with(collapse: bool) {
     let (_, font) = document();
     let mut tables = Tables::new(font, 400.0);
     let table = tables.table(0, 2.0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+        style.layout.table.collapse = collapse;
+        style.layout.border = edges(2.0);
+    }
     let body = tables.part(table, Display::TableRowGroup);
     for row in 0..20 {
         let row_node = tables.part(body, Display::TableRow);
-        tables.cell(row_node, "ab cd ef", if row % 5 == 0 { 2 } else { 0 }, 0);
+        let mut cells =
+            vec![tables.cell(row_node, "ab cd ef", if row % 5 == 0 { 2 } else { 0 }, 0)];
         if row % 5 != 0 {
-            tables.cell(row_node, "gh", 0, if row % 7 == 1 { 2 } else { 0 });
+            cells.push(tables.cell(row_node, "gh", 0, if row % 7 == 1 { 2 } else { 0 }));
+        }
+        for (index, cell) in cells.into_iter().enumerate() {
+            if let Mutation::Insert { style, .. } = &mut tables.operations[cell] {
+                style.layout.border = edges(1.0 + ((row + index) % 3) as f64);
+                style.border_rgba = INK;
+            }
         }
     }
     let (mut document, ids) = table_rects(&tables);
@@ -2687,4 +2704,99 @@ fn the_fixed_table_layout() {
     auto.cell(row, "abcd", 0, 0);
     let (document, ids) = table_rects(&auto);
     assert_eq!(rect_in(&document, &ids, table).2, 32.0);
+}
+
+/// `border-collapse: collapse`: no spacing, each edge as wide as the widest border on it, a cell laid out with half
+/// of each of its edges and the table with half its widest outer edges; a cell draws its whole border centred on its
+/// edges.
+#[test]
+fn collapsed_borders_share_the_grid_lines() {
+    let (_, font) = document();
+    let build = |table_border: f64, wide: f64| {
+        let mut tables = Tables::new(font, 400.0);
+        let table = tables.table(0, 2.0);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+            style.layout.table.collapse = true;
+            style.layout.border = edges(table_border);
+        }
+        let first = tables.part(table, Display::TableRow);
+        let mut cells = vec![
+            tables.cell(first, "ab", 0, 0),
+            tables.cell(first, "cdef", 0, 0),
+        ];
+        let second = tables.part(table, Display::TableRow);
+        cells.push(tables.cell(second, "g", 0, 0));
+        cells.push(tables.cell(second, "hi", 0, 0));
+        for (index, &cell) in cells.iter().enumerate() {
+            if let Mutation::Insert { style, .. } = &mut tables.operations[cell] {
+                style.layout.border = edges(if index == 1 { wide } else { 1.0 });
+                style.border_rgba = INK;
+            }
+        }
+        (tables, table, cells)
+    };
+    // Every edge 1 wide: cells with 0.5 inside each edge, the table with 0.5, no spacing.
+    let (tables, table, cells) = build(0.0, 1.0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table), (0.0, 0.0, 51.0, 39.0));
+    assert_eq!(at(cells[0]), (0.5, 0.5, 17.0, 19.0));
+    assert_eq!(at(cells[1]), (17.5, 0.5, 33.0, 19.0));
+    assert_eq!(at(cells[2]), (0.5, 19.5, 17.0, 19.0));
+    assert_eq!(at(cells[3]), (17.5, 19.5, 33.0, 19.0));
+    // "ab" inside its half border.
+    assert_eq!(at(cells[0] + 1), (1.0, 1.0, 16.0, 18.0));
+    let borders: Vec<PaintRect> = document
+        .display_list()
+        .commands
+        .iter()
+        .filter_map(|command| match *command {
+            PaintCommand::Border {
+                node, rect, widths, ..
+            } if node == ids[cells[0]] => {
+                assert_eq!(widths, edges(1.0));
+                Some(rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(borders, [rect(0.0, 0.0, 18.0, 20.0)]);
+
+    // The table's 2 wide border wins its outer edges: the table has 1 of it, the outer cells 1 inside those edges.
+    let (tables, table, cells) = build(2.0, 1.0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table), (0.0, 0.0, 53.0, 41.0));
+    assert_eq!(at(cells[0]), (1.0, 1.0, 17.5, 19.5));
+    assert_eq!(at(cells[1]), (18.5, 1.0, 33.5, 19.5));
+    assert_eq!(at(cells[0] + 1), (2.0, 2.0, 16.0, 18.0));
+
+    // The top right cell's 3 wide border wins every edge it is on: its column is 32 + 3 wide, the first column
+    // 16 + 0.5 + 1.5, the first row 18 + 3 high, the second row 18 + 1.5 + 0.5; the table has 1.5 on its top and
+    // right, 0.5 on its left and bottom.
+    let (tables, table, cells) = build(0.0, 3.0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table), (0.0, 0.0, 55.0, 43.0));
+    assert_eq!(at(cells[0]), (0.5, 1.5, 18.0, 21.0));
+    assert_eq!(at(cells[1]), (18.5, 1.5, 35.0, 21.0));
+    assert_eq!(at(cells[2]), (0.5, 22.5, 18.0, 20.0));
+    assert_eq!(at(cells[3]), (18.5, 22.5, 35.0, 20.0));
+    // "cdef" 1.5 inside its cell, "hi" 1.5 below its top edge.
+    assert_eq!(at(cells[1] + 1), (20.0, 3.0, 32.0, 18.0));
+    assert_eq!(at(cells[3] + 1).0, 19.0);
+    // Each cell draws its own border, centred on the cell's edges.
+    let border_of = |cell: usize| {
+        document
+            .display_list()
+            .commands
+            .iter()
+            .find_map(|command| match *command {
+                PaintCommand::Border { node, rect, .. } if node == ids[cell] => Some(rect),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert_eq!(border_of(cells[1]), rect(17.0, 0.0, 38.0, 24.0));
+    assert_eq!(border_of(cells[0]), rect(0.0, 1.0, 19.0, 22.0));
 }

@@ -102,7 +102,7 @@ typedef struct lf_ui_paint_info {
 | Kind | Value | Uses | Draw |
 |---|---|---|---|
 | `FILL` | 1 | `rect` (border box), `radii`, `rgba` | a rounded rectangle |
-| `BORDER` | 2 | `rect` (border box), `radii`, `border`, `rgba` | the band between `rect` and `rect` moved in by `border`; outer corners `radii`, inner curves following from them (CSS) |
+| `BORDER` | 2 | `rect` (border box; a collapsing table's cell: grown by half `border` on each side), `radii`, `border`, `rgba` | the band between `rect` and `rect` moved in by `border`; outer corners `radii`, inner curves following from them (CSS) |
 | `TEXT` | 3 | `rect` (line box), `baseline`, `font`, `font_size`, `rgba`, `first_glyph`, `glyph_count` | each glyph of the range with its origin at (`x`, `baseline`) |
 | `CONTENT` | 4 | `rect` (content box), `content` | the host's own content for that key (an image) |
 | `PUSH_CLIP` | 5 | `rect` (padding box), `radii` (inner) | clip what follows to it, within the clips already pushed |

@@ -4,6 +4,10 @@
 //! columns), rows as tall as their cells (baseline-aligned cells on a common baseline, spanning cells spread over
 //! their rows), border spacing, captions above or below, and cells' vertical alignment in their rows; and the fixed
 //! table layout (CSS 2.1 §17.5.2.1) of a table with a width: its columns' widths and its first row's.
+//!
+//! Collapsed borders (CSS 2.1 §17.6.2): each edge of the grid is as wide as the widest border on it (the cells on
+//! either side, the table's on the outside); a cell is laid out with half of each of its edges as its border (a
+//! variant of it), and the table with half of its widest outer edges, no padding and no spacing.
 
 use super::*;
 use crate::flex::VerticalAlign;
@@ -109,6 +113,8 @@ struct Grid {
     column_count: usize,
     min: f64,
     max: f64,
+    /// A collapsing table's own border (half its widest outer edges); `None` when borders are separate.
+    collapsed: Option<Edges>,
 }
 
 /// The larger of two values when the second may be NaN (none).
@@ -126,7 +132,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// Collect `node`'s grid and size its columns' min- and max-content widths.
     fn table_grid(&mut self, node: u32, depth: usize) -> Result<Grid, PassError> {
         let style = self.style(node);
-        let spacing = style.table.spacing_x;
+        // Collapsed borders have no spacing.
+        let spacing = if style.table.collapse {
+            0.0
+        } else {
+            style.table.spacing_x
+        };
         let mut grid = Grid {
             groups: self.ws.table_groups.len(),
             group_count: 0,
@@ -138,6 +149,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             column_count: 0,
             min: 0.0,
             max: 0.0,
+            collapsed: None,
         };
         let (child_base, child_count) = self.push_children(node)?;
         // The first header group goes first and the first footer group last (CSS 2.1 §17.2).
@@ -257,6 +269,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             column += span;
         }
         self.ws.children.truncate(child_base);
+        if style.table.collapse {
+            grid.collapsed = Some(self.collapse_borders(&grid, style.border)?);
+        }
         // Each cell's min- and max-content widths, as its content gives them and its own width raises them (CSS 2.1
         // §17.5.2.2); single-column cells size their columns first, then spanning ones spread what they need more
         // over their columns, the narrowest spans first.
@@ -357,6 +372,171 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         grid.min = grid.min.max(captions_min);
         grid.max = grid.max.max(grid.min);
         Ok(grid)
+    }
+
+    /// Collapse the grid's borders: each cell becomes a variant laid out with half of each of its edges (the widest
+    /// border on it: its own, its neighbours' across it, the table's on the outside); returns the table's own border,
+    /// half its widest outer edges (half its own when it has no cell).
+    fn collapse_borders(&mut self, grid: &Grid, table: Edges) -> Result<Edges, PassError> {
+        let (rows, columns) = (grid.row_count, grid.column_count);
+        let slots = self.ws.table_slots.len();
+        for _ in 0..rows * columns {
+            push(&mut self.ws.table_slots, NONE)?;
+        }
+        for cell in grid.cells..grid.cells + grid.cell_count {
+            let entry = self.ws.table_cells[cell];
+            let row = entry.row as usize - grid.rows;
+            for r in row..(row + entry.rows as usize).min(rows) {
+                for c in entry.column as usize..(entry.column + entry.columns) as usize {
+                    if c < columns {
+                        self.ws.table_slots[slots + r * columns + c] = cell as u32;
+                    }
+                }
+            }
+        }
+        // A neighbour already made a variant has its own border in its source.
+        let border_of = |pass: &Self, cell: u32| {
+            let node = pass.source_of(pass.ws.table_cells[cell as usize].node);
+            pass.source.style(node).border
+        };
+        let mut outer = Edges {
+            left: f64::NAN,
+            top: f64::NAN,
+            right: f64::NAN,
+            bottom: f64::NAN,
+        };
+        for cell in grid.cells..grid.cells + grid.cell_count {
+            let entry = self.ws.table_cells[cell];
+            let own = self.source.style(entry.node).border;
+            let (row, column) = (entry.row as usize - grid.rows, entry.column as usize);
+            let (last_row, last_column) = (
+                (row + entry.rows as usize).min(rows),
+                (column + entry.columns as usize).min(columns),
+            );
+            let slot =
+                |pass: &Self, r: usize, c: usize| pass.ws.table_slots[slots + r * columns + c];
+            let mut edges = own;
+            for c in column..last_column {
+                edges.top = f64::max(
+                    edges.top,
+                    if row == 0 {
+                        table.top
+                    } else {
+                        let above = slot(self, row - 1, c);
+                        if above == NONE {
+                            0.0
+                        } else {
+                            border_of(self, above).bottom
+                        }
+                    },
+                );
+                edges.bottom = f64::max(
+                    edges.bottom,
+                    if last_row == rows {
+                        table.bottom
+                    } else {
+                        let below = slot(self, last_row, c);
+                        if below == NONE {
+                            0.0
+                        } else {
+                            border_of(self, below).top
+                        }
+                    },
+                );
+            }
+            for r in row..last_row {
+                edges.left = f64::max(
+                    edges.left,
+                    if column == 0 {
+                        table.left
+                    } else {
+                        let before = slot(self, r, column - 1);
+                        if before == NONE {
+                            0.0
+                        } else {
+                            border_of(self, before).right
+                        }
+                    },
+                );
+                edges.right = f64::max(
+                    edges.right,
+                    if last_column == columns {
+                        table.right
+                    } else {
+                        let after = slot(self, r, last_column);
+                        if after == NONE {
+                            0.0
+                        } else {
+                            border_of(self, after).left
+                        }
+                    },
+                );
+            }
+            if row == 0 {
+                outer.top = max_of(outer.top, edges.top);
+            }
+            if last_row == rows {
+                outer.bottom = max_of(outer.bottom, edges.bottom);
+            }
+            if column == 0 {
+                outer.left = max_of(outer.left, edges.left);
+            }
+            if last_column == columns {
+                outer.right = max_of(outer.right, edges.right);
+            }
+            let half = Edges {
+                left: edges.left / 2.0,
+                top: edges.top / 2.0,
+                right: edges.right / 2.0,
+                bottom: edges.bottom / 2.0,
+            };
+            let variant = self.collapse_variant(entry.node, half)?;
+            self.ws.table_cells[cell].node = variant;
+        }
+        self.ws.table_slots.truncate(slots);
+        let half = |value: f64, own: f64| {
+            if value.is_nan() {
+                own / 2.0
+            } else {
+                value / 2.0
+            }
+        };
+        Ok(Edges {
+            left: half(outer.left, table.left),
+            top: half(outer.top, table.top),
+            right: half(outer.right, table.right),
+            bottom: half(outer.bottom, table.bottom),
+        })
+    }
+
+    /// A cell laid out with `border` in place of its own: a variant, kept while its border stays the same.
+    fn collapse_variant(&mut self, node: u32, border: Edges) -> Result<u32, PassError> {
+        let original = self.source.style(node);
+        if original.border == border {
+            return Ok(node);
+        }
+        let style = Style {
+            border,
+            ..*original
+        };
+        let kept = self.ws.sources[node as usize].collapse;
+        if kept != NONE && self.ws.variants[kept as usize].style == style {
+            return Ok(VARIANT | kept);
+        }
+        let index = self.ws.variants.len();
+        if index >= (VARIANT - 2) as usize {
+            return Err(allocation_failed());
+        }
+        push(
+            &mut self.ws.variants,
+            VariantRecord {
+                source: node,
+                heads: Heads::EMPTY,
+                style,
+            },
+        )?;
+        self.ws.sources[node as usize].collapse = index as u32;
+        Ok(VARIANT | index as u32)
     }
 
     /// A row group's rows.
@@ -712,7 +892,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if row {
             let grid = self.table_grid(node, depth)?;
             self.end_grid(grid);
-            return Ok(if minimum { grid.min } else { grid.max });
+            let value = if minimum { grid.min } else { grid.max };
+            // `intrinsic` adds the style's border and padding; a collapsing table has its collapsed border instead.
+            return Ok(match grid.collapsed {
+                Some(border) => {
+                    let style = self.style(node);
+                    (value + border.horizontal() - extra_of(&style, true, cb_width)).max(0.0)
+                }
+                None => value,
+            });
         }
         let style = self.style(node);
         let record = self.compute(
@@ -770,8 +958,22 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             ..
         } = sizes;
         let style = self.style(node);
-        let (spacing_x, spacing_y) = (style.table.spacing_x, style.table.spacing_y);
         let grid = self.table_grid(node, depth)?;
+        // Collapsed borders: the table's own border is half its widest outer edges, with no padding or spacing.
+        let (spacing_x, spacing_y) = if grid.collapsed.is_some() {
+            (0.0, 0.0)
+        } else {
+            (style.table.spacing_x, style.table.spacing_y)
+        };
+        let (border, padding, extra_width, extra_height) = match grid.collapsed {
+            Some(border) => (
+                border,
+                Edges::default(),
+                border.horizontal(),
+                border.vertical(),
+            ),
+            None => (style.border, padding, extra_width, extra_height),
+        };
         // Its width: its own, never narrower than its columns' minimum; else as wide as its content, within the
         // line it is in (fit-content).
         let outer_min = grid.min + extra_width + gutter_width;
@@ -802,7 +1004,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         } else {
             self.distribute_columns(grid, (inner_width - spacing_total).max(0.0));
         }
-        let content_left = style.border.left + padding.left;
+        let content_left = border.left + padding.left;
         let mut x = content_left + spacing_x;
         for column in grid.columns..grid.columns + column_count {
             self.ws.table_columns[column].x = x;
@@ -926,7 +1128,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 extra_height,
             ),
         };
-        let grid_top = style.border.top + padding.top + top_captions;
+        let grid_top = border.top + padding.top + top_captions;
         let mut y = grid_top + spacing_y;
         for row in grid.rows..grid.rows + row_count {
             self.ws.table_rows[row].y = y;
@@ -954,7 +1156,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         } else {
             grid_top
         };
-        let (mut caption_top, mut caption_bottom) = (style.border.top + padding.top, grid_bottom);
+        let (mut caption_top, mut caption_bottom) = (border.top + padding.top, grid_bottom);
         let mut column_cursor = grid.columns;
         let mut first_baseline: Option<f64> = None;
         for index in 0..child_count {

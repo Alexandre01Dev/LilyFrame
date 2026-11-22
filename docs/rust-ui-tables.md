@@ -2,7 +2,8 @@
 
 CSS 2.1 §17 tables, laid out by the core (`src/flex/pass/table.rs`): what turns `<table>`, `<thead>`, `<tr>`, `<td>`
 into a grid instead of a line of blocks. Document ABI 15 carries them (`rust-ui-retained-abi.md`: display values 7 to
-16 and the table fields). This page is how the auto table layout works and what it does not do yet.
+16 and the table fields). This page is how the auto and fixed table layouts and collapsed borders work, and what they
+do not do yet.
 
 ## The parts
 
@@ -64,6 +65,27 @@ baseline has its content box's bottom as one.
 Every cell is then laid out again at its rows' height (and the spacing between them) and its content moved in it:
 top, middle, bottom, or so that its baseline is the row's. The table's baseline is its first row's.
 
+## Collapsed borders
+
+`border-collapse: collapse` (`LF_UI_BORDER_COLLAPSE`, CSS 2.1 §17.6.2): neighbouring cells share the line between
+them instead of each having its own border with spacing between.
+
+1. There is no border spacing, and the table has no padding.
+2. Each edge of the grid between two slots is as wide as the widest border on it: the cells on either side (the right
+   border of the one before and the left border of the one after, and so on), and on the outside of the grid the
+   table's own. A cell spanning several slots takes, on each side, the widest of the edges along it. An empty slot
+   has no border.
+3. Each cell is laid out with half of each of its edges as its border (the other half is in its neighbour, or in the
+   table): its min- and max-content widths, its columns and its rows count those halves. A column is as wide as its
+   widest cell, so cells of one column whose borders differ have the same box but not the same content width, as in
+   Chromium.
+4. The table's border is half the widest edge along each of its sides (half its own when it has no cell), and its
+   boxes, captions and grid go inside that.
+5. Each cell draws its own whole border, centred on its box's edges: the `BORDER` command's rect is its box grown by
+   half its widths on each side, its band those widths. Neighbours with the same border draw the same line; a wider
+   border painted later covers a narrower one; the table draws its own border around the grid at half its outer
+   edges. The cell's background, clip and content stay in its box, inside half of its own border.
+
 ## Boxes
 
 The table's children keep their order: captions above (or below, `caption_bottom`) the grid at the table's inner
@@ -74,7 +96,11 @@ row groups, rows and cells in that order (the layers of CSS 2.1 §17.5.1).
 
 ## Not yet
 
-- `border-collapse: collapse` (laid out as `separate`): next.
+- Collapsed borders: rows', row groups', columns' and column groups' borders are not candidates for the grid's edges
+  (CSS counts them); there are no border styles (`hidden` winning, `none` losing, wider wins then style), so on an
+  edge where two cells differ in color, the one painted last shows; a cell paints its own border, not the edge's
+  resolved one (a narrower one is covered, not widened), and its clip and content use half its own border, not half
+  the edges'.
 - Percentage heights of rows and cells; `visibility: collapse`; a row group's or a row's own height spread over a
   rowspan.
 - Captions outside the table's border; a table's min-content including its columns' percentages as Chromium does.
@@ -86,6 +112,9 @@ hand); a cell spanning two columns, a 200 px table sharing the rest among its au
 taking the slot below it; a cell's content in the middle of a taller row and a caption above the grid; a table as a
 flex item at its max- and min-content widths; twenty rows with spans laid out again at three widths with no
 allocation; the fixed layout (first-row widths and auto columns sharing the rest, a long word overflowing, column
-widths, fixed columns growing in proportion, columns wider than the table, no width laid out as auto).
+widths, fixed columns growing in proportion, columns wider than the table, no width laid out as auto); collapsed
+borders (a 2 × 2 table of 1 px borders with its spacing ignored, a table's 2 px border winning its outer edges, a
+cell's 3 px border winning every edge it is on, the painted border centred on the cell's edges), and the twenty rows
+laid out again collapsed with no allocation.
 `src/ffi/document/tests.rs`: the ABI 15 fields decoded, encoded back and refused when malformed. C#
 (`RustUiPaintTests.ATableSizesItsColumnsToItsCells`): a table with a spanning cell through the ABI.

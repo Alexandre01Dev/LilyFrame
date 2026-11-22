@@ -741,5 +741,6 @@ unknown tag, a span past its limit, a nonzero reserved word, or any of these out
 
 The table layout (`rust-ui-tables.md`): the grid from rows, cells and spans, column widths from the cells' min- and
 max-content as Chromium's auto layout shares them, rows from the cells laid out at their columns' widths, border
-spacing, captions and cells' vertical alignment. `table-layout: fixed` and collapsed borders are laid out as `auto`
-and `separate` until they land.
+spacing, captions and cells' vertical alignment; `table-layout: fixed` (a table with a width); collapsed borders,
+each edge as wide as the widest border on it, a cell laid out with half of it and drawing its own border centred on its
+edges (its `BORDER` rect its box grown by half its widths).

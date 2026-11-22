@@ -353,7 +353,14 @@ impl UiDocument {
             width,
             height,
         };
-        let border = style.layout.border;
+        // A cell of a collapsing table is laid out with half its border inside it (the other half is across its
+        // edges, `table`).
+        let collapsed = self.collapsed_cell(slot);
+        let border = if collapsed {
+            half(style.layout.border)
+        } else {
+            style.layout.border
+        };
         let padding = style.layout.padding.resolve(containing);
         let padding_box = PaintRect {
             x: x + border.left,
@@ -418,9 +425,22 @@ impl UiDocument {
         let bordered =
             border.left > 0.0 || border.top > 0.0 || border.right > 0.0 || border.bottom > 0.0;
         if bordered && visible(style.border_rgba) && !border_box.is_empty() {
+            // A collapsing table's cell draws its whole border centred on its edges: neighbours with the same border
+            // draw the same line, and a wider one covers a narrower one.
+            let rect = if self.collapsed_cell(slot) {
+                let half = half(border);
+                PaintRect {
+                    x: border_box.x - half.left,
+                    y: border_box.y - half.top,
+                    width: border_box.width + half.horizontal(),
+                    height: border_box.height + half.vertical(),
+                }
+            } else {
+                border_box
+            };
             out.command(PaintCommand::Border {
                 node,
-                rect: border_box,
+                rect,
                 radii,
                 widths: border,
                 rgba: style.border_rgba,
@@ -474,6 +494,32 @@ impl UiDocument {
             self.paint_runs(slot, content_box, out);
         }
         (frame, true)
+    }
+
+    /// A cell in a row of a table whose borders collapse (the row in the table or in one of its row groups): the
+    /// cells the layout puts in the grid. A cell anywhere else is not in a grid (`table`).
+    fn collapsed_cell(&self, slot: u32) -> bool {
+        let display = |slot: u32| self.styles[slot as usize].layout.display;
+        let parent = |slot: u32| self.slots[slot as usize].node.and_then(|node| node.parent);
+        if display(slot) != Display::TableCell {
+            return false;
+        }
+        let Some(row) = parent(slot).filter(|&row| display(row) == Display::TableRow) else {
+            return false;
+        };
+        let mut table = parent(row);
+        if let Some(group) = table.filter(|&group| {
+            matches!(
+                display(group),
+                Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup
+            )
+        }) {
+            table = parent(group);
+        }
+        table.is_some_and(|table| {
+            let layout = &self.styles[table as usize].layout;
+            layout.display == Display::Table && layout.table.collapse
+        })
     }
 
     /// An inline box or a text run set in its block container's lines (not on its own).
@@ -638,6 +684,16 @@ impl UiDocument {
             ),
             None => (None, (0.0, 0.0)),
         }
+    }
+}
+
+/// Half of each border.
+fn half(border: Edges) -> Edges {
+    Edges {
+        left: border.left / 2.0,
+        top: border.top / 2.0,
+        right: border.right / 2.0,
+        bottom: border.bottom / 2.0,
     }
 }
 

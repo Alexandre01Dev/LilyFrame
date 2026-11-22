@@ -1036,7 +1036,8 @@ uint32_t lf_ui_text_measure(const lf_ui_text_font *font, const uint8_t *text, ui
  *   FILL its border box with rgba when rgba's alpha is nonzero and the box is not empty;
  *   BORDER when a border width is positive and border_rgba visible: the band between the border box
  *     and the box moved in by border (left, top, right, bottom), outer corners rounded by radii, the
- *     inner curves following from them as in CSS;
+ *     inner curves following from them as in CSS (a cell of a table whose borders collapse: its box
+ *     grown by half its border on each side, the border centred on its edges);
  *   PUSH_CLIP its padding box (radii: each corner less the wider adjacent border) when its overflow
  *     is not VISIBLE and it has children or content; everything up to the matching POP_CLIP is clipped
  *     to it, within the clips already pushed. An empty padding box hides everything inside, which is
@@ -1085,7 +1086,8 @@ typedef struct lf_ui_paint_command {
     uint32_t kind;              /* offset 0: LF_UI_PAINT_* */
     uint32_t rgba;              /* offset 4: FILL, BORDER, TEXT: straight 0xRRGGBBAA */
     lf_ui_node_id node;         /* offset 8: the node that painted it */
-    lf_ui_paint_rect rect;      /* offset 24: FILL, BORDER: border box; TEXT: line box; CONTENT: content
+    lf_ui_paint_rect rect;      /* offset 24: FILL, BORDER: border box (BORDER of a collapsing table's
+                                   cell: grown by half its border); TEXT: line box; CONTENT: content
                                    box; PUSH_CLIP: padding box */
     lf_ui_paint_corners radii;  /* offset 40: FILL, BORDER, PUSH_CLIP */
     lf_ui_paint_edges border;   /* offset 56: BORDER: widths */

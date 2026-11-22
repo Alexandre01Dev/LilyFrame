@@ -348,6 +348,8 @@ struct SourceSlots {
     heads: Heads,
     /// Base-size variants by `(row, ignore_preferred)`: `NONE` (not made yet), `SAME`, or a variant index.
     variants: [u32; 4],
+    /// A table cell's variant with its collapsed borders (`table`), or `NONE`.
+    collapse: u32,
     /// The measurer's answers for this leaf, newest first, and how many there are.
     measures: u32,
     measure_count: u32,
@@ -360,6 +362,7 @@ impl SourceSlots {
     const EMPTY: SourceSlots = SourceSlots {
         heads: Heads::EMPTY,
         variants: [NONE; 4],
+        collapse: NONE,
         measures: NONE,
         measure_count: 0,
         percent_height: 0,
@@ -495,6 +498,8 @@ pub(crate) struct Workspace {
     table_cells: Vec<table::Cell>,
     table_columns: Vec<table::Column>,
     table_spans: Vec<u32>,
+    /// A collapsing table's grid, each slot's cell (by index in `table_cells`), row after row.
+    table_slots: Vec<u32>,
     /// Containers whose children the last pass walked for a content size (test instrumentation).
     #[cfg(test)]
     content_walks: usize,
@@ -660,6 +665,7 @@ impl Workspace {
         self.table_cells.clear();
         self.table_columns.clear();
         self.table_spans.clear();
+        self.table_slots.clear();
         if result.is_ok() && self.baseline.is_none() {
             self.settle();
         }
