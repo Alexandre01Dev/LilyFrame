@@ -355,8 +355,8 @@ struct SourceSlots {
     heads: Heads,
     /// Base-size variants by `(row, ignore_preferred)`: `NONE` (not made yet), `SAME`, or a variant index.
     variants: [u32; 4],
-    /// A table cell's variant with its collapsed borders (`table`), or `NONE`.
-    collapse: u32,
+    /// A table cell's variant (`table`: its collapsed borders, no height of its own), or `NONE`.
+    cell: u32,
     /// The measurer's answers for this leaf, newest first, and how many there are.
     measures: u32,
     measure_count: u32,
@@ -369,7 +369,7 @@ impl SourceSlots {
     const EMPTY: SourceSlots = SourceSlots {
         heads: Heads::EMPTY,
         variants: [NONE; 4],
-        collapse: NONE,
+        cell: NONE,
         measures: NONE,
         measure_count: 0,
         percent_height: 0,

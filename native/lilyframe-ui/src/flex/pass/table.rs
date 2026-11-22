@@ -8,6 +8,9 @@
 //! Collapsed borders (CSS 2.1 §17.6.2): each edge of the grid is as wide as the widest border on it (the cells on
 //! either side, the table's on the outside); a cell is laid out with half of each of its edges as its border (a
 //! variant of it), and the table with half of its widest outer edges, no padding and no spacing.
+//!
+//! A cell's own height is the least its rows get (CSS 2.1 §17.5.3): it is measured without it (a variant), and its
+//! content is aligned in its rows by the height that content takes, as Chromium does.
 
 use super::*;
 use crate::flex::VerticalAlign;
@@ -58,8 +61,10 @@ pub(super) struct Cell {
     max: f64,
     fixed: f64,
     percent: f64,
-    /// Its height and baseline (from its top) laid out at its columns' width.
+    /// Its height for its rows (its content's at its columns' width, at least its own height), its content's height
+    /// (what `vertical-align` moves in its rows) and its baseline (from its top).
     height: f64,
+    content: f64,
     baseline: f64,
     align: CellAlign,
 }
@@ -271,6 +276,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         self.ws.children.truncate(child_base);
         if style.table.collapse {
             grid.collapsed = Some(self.collapse_borders(&grid, style.border)?);
+        } else {
+            for cell in grid.cells..grid.cells + grid.cell_count {
+                let node = self.ws.table_cells[cell].node;
+                if !self.source.style(node).height.is_auto() {
+                    self.ws.table_cells[cell].node = self.cell_variant(node, None)?;
+                }
+            }
         }
         // Each cell's min- and max-content widths, as its content gives them and its own width raises them (CSS 2.1
         // §17.5.2.2); single-column cells size their columns first, then spanning ones spread what they need more
@@ -490,7 +502,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 right: edges.right / 2.0,
                 bottom: edges.bottom / 2.0,
             };
-            let variant = self.collapse_variant(entry.node, half)?;
+            let variant = self.cell_variant(entry.node, Some(half))?;
             self.ws.table_cells[cell].node = variant;
         }
         self.ws.table_slots.truncate(slots);
@@ -509,17 +521,19 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         })
     }
 
-    /// A cell laid out with `border` in place of its own: a variant, kept while its border stays the same.
-    fn collapse_variant(&mut self, node: u32, border: Edges) -> Result<u32, PassError> {
+    /// A cell laid out with `border` (its collapsed border) in place of its own and without a height of its own (the
+    /// least its rows get): a variant, kept while its style stays the same; the cell itself when it needs neither.
+    fn cell_variant(&mut self, node: u32, border: Option<Edges>) -> Result<u32, PassError> {
         let original = self.source.style(node);
-        if original.border == border {
-            return Ok(node);
-        }
         let style = Style {
-            border,
+            border: border.unwrap_or(original.border),
+            height: Length::Auto,
             ..*original
         };
-        let kept = self.ws.sources[node as usize].collapse;
+        if style == *original {
+            return Ok(node);
+        }
+        let kept = self.ws.sources[node as usize].cell;
         if kept != NONE && self.ws.variants[kept as usize].style == style {
             return Ok(VARIANT | kept);
         }
@@ -535,7 +549,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 style,
             },
         )?;
-        self.ws.sources[node as usize].collapse = index as u32;
+        self.ws.sources[node as usize].cell = index as u32;
         Ok(VARIANT | index as u32)
     }
 
@@ -604,6 +618,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     fixed: f64::NAN,
                     percent: f64::NAN,
                     height: 0.0,
+                    content: 0.0,
                     baseline: 0.0,
                     align,
                 },
@@ -1060,8 +1075,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let baseline = laid
                 .first_baseline()
                 .unwrap_or(laid.height - cell_padding.bottom - cell_style.border.bottom);
+            // Its own height (its source's; a percentage is not resolved yet), with its border and padding.
+            let own_height = self.source.style(self.source_of(entry.node)).height;
+            let extra = cell_style.border.vertical() + cell_padding.vertical();
+            let own = dimension(own_height, None, extra, &cell_style).unwrap_or(0.0);
             let entry = &mut self.ws.table_cells[cell];
-            entry.height = laid.height;
+            entry.height = laid.height.max(own);
+            entry.content = laid.height;
             entry.baseline = baseline;
             if entry.rows == 1 {
                 let (height, align) = (entry.height, entry.align);
@@ -1374,8 +1394,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             )?;
             let offset = match cell_entry.align {
                 CellAlign::Top => 0.0,
-                CellAlign::Middle => (height - cell_entry.height) / 2.0,
-                CellAlign::Bottom => height - cell_entry.height,
+                CellAlign::Middle => (height - cell_entry.content) / 2.0,
+                CellAlign::Bottom => height - cell_entry.content,
                 CellAlign::Baseline => {
                     let first = &self.ws.table_rows[cell_entry.row as usize];
                     if cell_entry.rows == 1 {

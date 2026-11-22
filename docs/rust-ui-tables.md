@@ -62,8 +62,12 @@ others count their height. A cell spanning rows then spreads what it needs more 
 heights. A table given a height taller than its content gives its rows the rest the same way. A cell without a
 baseline has its content box's bottom as one.
 
+A cell's own height is the least its rows get (CSS 2.1 §17.5.3): the cell is measured without it (a variant of it,
+with its collapsed borders if any), and counts the larger of the two in its rows.
+
 Every cell is then laid out again at its rows' height (and the spacing between them) and its content moved in it:
-top, middle, bottom, or so that its baseline is the row's. The table's baseline is its first row's.
+top, middle, bottom (by the height its content takes, not its own height, as Chromium), or so that its baseline is
+the row's. The table's baseline is its first row's.
 
 ## Collapsed borders
 
@@ -115,6 +119,7 @@ allocation; the fixed layout (first-row widths and auto columns sharing the rest
 widths, fixed columns growing in proportion, columns wider than the table, no width laid out as auto); collapsed
 borders (a 2 × 2 table of 1 px borders with its spacing ignored, a table's 2 px border winning its outer edges, a
 cell's 3 px border winning every edge it is on, the painted border centred on the cell's edges), and the twenty rows
-laid out again collapsed with no allocation.
+laid out again collapsed with no allocation; cells 60 high aligning one line top, middle and bottom, with separate
+and with collapsed borders.
 `src/ffi/document/tests.rs`: the ABI 15 fields decoded, encoded back and refused when malformed. C#
 (`RustUiPaintTests.ATableSizesItsColumnsToItsCells`): a table with a spanning cell through the ABI.

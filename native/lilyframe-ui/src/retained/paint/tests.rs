@@ -2948,3 +2948,55 @@ fn an_inline_block_sits_on_its_last_line() {
     assert_eq!(ab, (0.0, 19.0, 16.0, 16.0));
     assert_eq!(boxed, (16.0, 0.0, 20.0, 36.0));
 }
+
+/// A cell's own height is the least its row gets, and its content is aligned in the row by the height that content
+/// takes (CSS 2.1 §17.5.3, as Chromium): three cells 60 high holding one 18 px line, top, middle and bottom aligned,
+/// put it at 0, 21 and 42; collapsed 1 px borders make them 61 high (60 and half of each edge) with the text 1 down
+/// from where it would be, past half a border of the table and half of the cell's.
+#[test]
+fn a_cell_with_a_height_aligns_its_content_in_it() {
+    use crate::flex::VerticalAlign;
+    let (_, font) = document();
+    let build = |collapse: bool| {
+        let mut tables = Tables::new(font, 400.0);
+        let table = tables.table(0, 0.0);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+            style.layout.table.collapse = collapse;
+        }
+        let row = tables.part(table, Display::TableRow);
+        let mut cells = Vec::new();
+        for align in [
+            VerticalAlign::Top,
+            VerticalAlign::Middle,
+            VerticalAlign::Bottom,
+        ] {
+            let cell = tables.cell(row, "ab", 0, 0);
+            if let Mutation::Insert { style, .. } = &mut tables.operations[cell] {
+                style.layout.height = Length::Points(60.0);
+                style.layout.vertical_align = align;
+                if collapse {
+                    style.layout.border = edges(1.0);
+                }
+            }
+            cells.push(cell);
+        }
+        (tables, table, cells)
+    };
+    let (tables, table, cells) = build(false);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table), (0.0, 0.0, 48.0, 60.0));
+    assert_eq!(at(cells[0]), (0.0, 0.0, 16.0, 60.0));
+    assert_eq!(at(cells[0] + 1), (0.0, 0.0, 16.0, 18.0));
+    assert_eq!(at(cells[1] + 1), (16.0, 21.0, 16.0, 18.0));
+    assert_eq!(at(cells[2] + 1), (32.0, 42.0, 16.0, 18.0));
+
+    let (tables, table, cells) = build(true);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table), (0.0, 0.0, 52.0, 62.0));
+    assert_eq!(at(cells[1]), (17.5, 0.5, 17.0, 61.0));
+    assert_eq!(at(cells[0] + 1), (1.0, 1.0, 16.0, 18.0));
+    assert_eq!(at(cells[1] + 1), (18.0, 22.0, 16.0, 18.0));
+    assert_eq!(at(cells[2] + 1), (35.0, 43.0, 16.0, 18.0));
+}
