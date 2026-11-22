@@ -37,7 +37,7 @@
 
 use super::{Corners, NodeId, Rect, Slot, Style, UiDocument};
 use crate::flex::{Display, Edges, Overflow, Position};
-use crate::inline::{self, Breaker, Item, Run};
+use crate::inline::{self, Breaker, Em, Item, Run};
 use crate::layout::MAX_DEPTH;
 use crate::text::{self, LineSink, TextAlign};
 
@@ -517,6 +517,7 @@ impl UiDocument {
                 .map(|font| text::line_metrics(font, &strut.style))
         });
         let align = strut.map_or(TextAlign::Start, |strut| strut.style.align);
+        let em = self.em_of(slot);
         let source = PaintSource {
             document: self,
             containing: content_box.width,
@@ -558,6 +559,7 @@ impl UiDocument {
                 width: content_box.width,
                 strut: metrics,
                 align,
+                em,
             };
             if fragments {
                 let mut sink = FragmentPainter {
@@ -606,6 +608,22 @@ impl UiDocument {
             .is_some_and(|node| node.first_child.is_some())
             || (style.text.is_none() && !style.line_break && layout.has_horizontal_edges());
         boxed || has_paint(style)
+    }
+
+    /// The font a box's inline-level children align to (its strut's), as the pass reads it; `None` without a font.
+    fn em(&self, slot: u32) -> Option<Em> {
+        let strut = self.styles[slot as usize].strut?;
+        let font = self.font(strut.font)?;
+        let (ascent, descent) = text::content_area(font, &strut.style);
+        Some(Em {
+            size: strut.style.font_size,
+            ascent,
+            descent,
+        })
+    }
+
+    fn em_of(&self, slot: u32) -> Em {
+        self.em(slot).unwrap_or_default()
     }
 
     /// An inline box's own font's line box and content area (its strut), as the pass reads them.
@@ -674,6 +692,10 @@ impl inline::Source for PaintSource<'_> {
                 width: rect.width + margins.horizontal(),
                 height,
                 baseline,
+                line_height: document
+                    .inline_font(node)
+                    .0
+                    .map_or(0.0, |strut| strut.height),
             }
         };
         if !layout.inline || layout.display != Display::Block {
@@ -686,6 +708,7 @@ impl inline::Source for PaintSource<'_> {
                 start: margins.left + layout.border.left + padding.left,
                 end: padding.right + layout.border.right + margins.right,
                 strut: document.inline_font(node).0,
+                em: document.em(node),
             }
         };
         if entry.first_child.is_some() {
@@ -729,6 +752,10 @@ impl inline::Source for PaintSource<'_> {
         self.document.slots[node as usize]
             .node
             .and_then(|node| node.parent)
+    }
+
+    fn vertical_align(&self, node: u32) -> crate::flex::VerticalAlign {
+        self.document.styles[node as usize].layout.vertical_align
     }
 }
 

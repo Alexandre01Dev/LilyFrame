@@ -48,6 +48,12 @@ The layout pass and the painter each implement both, so the same code decides li
   as the highest ascent plus the deepest descent; line height 0 is honoured (lines of no height).
 - Alignment: the container's `text-align` places each line; a justified line but the last (and one a forced break
   ends) shares its room among its collapsed spaces. A line wider than the content box starts at its left.
+- `vertical-align` (document ABI 14): each piece has a place, a shift above its parent's baseline or an anchor to
+  the line box's top or bottom. The cursor keeps the context of the innermost open inline box (its place and the font
+  its children align to) and finds its parent's again when the box ends, walking up the tree, so it stays a few words
+  of state. A line's height is set by the pieces on its baseline first; then a piece aligned to its top that reaches
+  below its bottom grows it down, and one aligned to its bottom that reaches above its top grows it up (the baseline
+  moves down with it), as Blink does. The x-height is half the font size.
 
 Each line is walked twice, once to measure it and once to place it, without allocating: the cursor is a few words of
 state, and the pieces of a line are found again rather than stored.
@@ -92,7 +98,11 @@ nothing.
 
 ## Not yet
 
-- `vertical-align` other than `baseline`; an `inline-block`'s baseline is its first line's (CSS: its last line's).
+- An `inline-block`'s baseline is its first line's (CSS: its last line's).
+- `vertical-align: top` or `bottom` on an inline box aligns its own line box to the line's edge; what it holds is
+  placed from it, and what reaches beyond that edge (above a top-aligned box, below a bottom-aligned one) does not
+  grow the line.
+- Fonts carry no x-height: `middle` uses half the font size.
 - An inline box without a font of its own has a content area of no height: its background covers its padding only
   (hosts give inline boxes their font).
 - Floats, `::first-line`, bidirectional text, hyphenation, `white-space: pre*`, `word-break`, `overflow-wrap`.
@@ -122,14 +132,21 @@ bench's pages have none yet, so its results and timings are those above.
 
 ## Tests
 
-- `src/inline/tests.rs` (11): runs across items, words glued across runs, atomic inlines on the baseline, breaks and
+- `src/inline/tests.rs` (14): runs across items, words glued across runs, atomic inlines on the baseline, breaks and
   the strut, the four alignments, inline boxes, `nowrap` and blank runs, line height 0; inline boxes' edges glued to
   their content, a box that starts with a space spanning lines, atomic inlines and empty boxes with edges, edges of no
-  width that make no line.
+  width that make no line; every `vertical-align` value on an atomic inline (its top, the line's height and
+  baseline, worked out by hand), top- and bottom-aligned boxes taller than the line, a superscript inline box moving
+  its text.
 - `src/retained/paint/tests.rs`: a block of text, an inline-block and a break laid out and painted end to end (boxes,
   `Text` commands, glyph positions, then a narrower block); intrinsic sizes of a block of inline content (max-content
   76, min-content the inline-block's 20); breaks and struts validated; an inline box with margins, borders, padding,
   a background and its own font on one line then on two (its boxes, its fragments' fills and borders, its text set
-  once); 60 paragraphs with a painted inline box laid out again at three widths and painted with no allocation.
+  once); a middle-aligned inline-block and a superscript in a paragraph, then patched back to the baseline (boxes and
+  painted baselines agree); 60 paragraphs with a painted inline box laid out again at three widths and painted with no
+  allocation.
+- `src/ffi/document/tests.rs`: every `LF_UI_VERTICAL_ALIGN_*` decoded and encoded back, refused outside its mask, a
+  keyword with a value malformed, an infinite length invalid.
 - The C# binding (`RustUiPaintTests.ABlockLaysItsInlineChildrenOutInLines`) builds the same paragraph through the ABI
-  and centers it with a `CONTENT` patch.
+  and centers it with a `CONTENT` patch; `VerticalAlignRaisesASuperscriptAndPatchesWithAlignSelf` raises a
+  superscript, then lowers it by a length with an `ALIGN_SELF` patch.

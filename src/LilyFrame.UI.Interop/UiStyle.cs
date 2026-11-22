@@ -215,6 +215,35 @@ public enum UiZIndexKind : uint
     Integer = 1,
 }
 
+/// <summary>
+/// CSS <c>vertical-align</c> of an inline-level box (<c>LF_UI_VERTICAL_ALIGN_*</c>, document ABI 14): where it sits in
+/// its line, from its parent's baseline (the inline box it is in, or its block container); an inline box moves what it
+/// holds with it.
+/// </summary>
+public enum UiVerticalAlign : uint
+{
+    /// <summary>On the parent's baseline.</summary>
+    Baseline = 0,
+    /// <summary>Lowered by a fifth of the parent's font size and a pixel.</summary>
+    Sub = 1,
+    /// <summary>Raised by a third of the parent's font size and a pixel.</summary>
+    Super = 2,
+    /// <summary>Its top at the top of the parent's content area.</summary>
+    TextTop = 3,
+    /// <summary>Its bottom at the bottom of the parent's content area.</summary>
+    TextBottom = 4,
+    /// <summary>Its middle at the parent's baseline plus half its x-height (half its font size).</summary>
+    Middle = 5,
+    /// <summary>Its top (with what it holds) at the line box's top, once the rest has set the line's height.</summary>
+    Top = 6,
+    /// <summary>Its bottom at the line box's bottom.</summary>
+    Bottom = 7,
+    /// <summary>Raised by <see cref="UiStyle.VerticalAlignValue"/>.</summary>
+    Length = 8,
+    /// <summary>Raised by <see cref="UiStyle.VerticalAlignValue"/> percent of its own line height (its strut's).</summary>
+    Percent = 9,
+}
+
 /// <summary>What a text leaf's <see cref="UiStyle.LineHeight"/> is (<c>LF_UI_LINE_HEIGHT_*</c>, document ABI 11).</summary>
 public enum UiLineHeightUnit : uint
 {
@@ -422,7 +451,7 @@ public readonly record struct UiEdges
 }
 
 /// <summary>
-/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 592 bytes, document ABI 13): the fields of
+/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 600 bytes, document ABI 14): the fields of
 /// LilyFrame.Layout's <c>LayoutStyle</c>; the paint (<see cref="Rgba"/>, <see cref="BorderRgba"/>,
 /// <see cref="Radii"/>, <see cref="TextRgba"/>), which never affects layout; and the content: none, a measured leaf
 /// (<see cref="ContentKind"/> and <see cref="Content"/>), or a text leaf (<see cref="SetText"/>). Start from
@@ -563,7 +592,12 @@ public record struct UiStyle
     /// <summary>CSS <c>z-index</c> when <see cref="ZIndexKind"/> is <see cref="UiZIndexKind.Integer"/>, else 0: the
     /// layer of the stacking context a positioned box or a flex item makes (CSS 2 Appendix E).</summary>
     public int ZIndex;
-    private uint _reserved;
+    /// <summary>CSS <c>vertical-align</c> of an inline-level box (document ABI 14), patched with
+    /// <see cref="UiStyleFields.AlignSelf"/> (<see cref="SetVerticalAlign"/>).</summary>
+    public UiVerticalAlign VerticalAlign;
+    /// <summary>The length (<see cref="UiVerticalAlign.Length"/>) or percentage (<see cref="UiVerticalAlign.Percent"/>)
+    /// of <see cref="VerticalAlign"/>; 0 for the keywords.</summary>
+    public double VerticalAlignValue;
 
     /// <summary>
     /// Names the node for assistive technologies: <paramref name="label"/>, a range of the batch's text (from
@@ -573,6 +607,13 @@ public record struct UiStyle
     {
         LabelOffset = label.Length == 0 ? 0 : label.Offset;
         LabelLength = label.Length;
+    }
+
+    /// <summary>Sets CSS <c>vertical-align</c>: a keyword, or a length or percentage with its value.</summary>
+    public void SetVerticalAlign(UiVerticalAlign align, double value = 0)
+    {
+        VerticalAlign = align;
+        VerticalAlignValue = align is UiVerticalAlign.Length or UiVerticalAlign.Percent ? value : 0;
     }
 
     /// <summary>Sets CSS <c>z-index</c>: <c>null</c> is <c>auto</c>.</summary>
@@ -663,6 +704,8 @@ public record struct UiStyle
         if ((fields & UiStyleFields.AlignSelf) != 0) {
             masked.AlignSelf = AlignSelf;
             masked.JustifySelf = JustifySelf;
+            masked.VerticalAlign = VerticalAlign;
+            masked.VerticalAlignValue = VerticalAlignValue;
         }
         if ((fields & UiStyleFields.AlignContent) != 0) masked.AlignContent = AlignContent;
         if ((fields & UiStyleFields.Position) != 0) {
@@ -706,7 +749,6 @@ public record struct UiStyle
             masked.WhiteSpace = WhiteSpace;
             masked.TextAlign = TextAlign;
             masked.LineHeightUnit = LineHeightUnit;
-            masked._reserved = _reserved;
         }
         if ((fields & UiStyleFields.BorderRgba) != 0) masked.BorderRgba = BorderRgba;
         if ((fields & UiStyleFields.Radii) != 0) masked.Radii = Radii;

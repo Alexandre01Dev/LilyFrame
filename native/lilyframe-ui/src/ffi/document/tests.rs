@@ -339,14 +339,14 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 13);
+    assert_eq!(lf_ui_document_abi_version(), 14);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
     // 80 bytes shorter; 4: pointer events without paths; 5: no semantic block, records 32 bytes shorter) are refused
     // explicitly, never misread as version 9; 6 had the label range reserved, 7 every box a containing block, 8
     // styles 8 bytes shorter, 9 reserved words where the justification is, 10 styles 16 bytes shorter and a line
     // height of 0 for normal, 11 styles 8 bytes shorter and tree-order painting, 12 no line boxes (a container's text
-    // fields had to be zero).
-    for refused in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] {
+    // fields had to be zero), 13 styles 8 bytes shorter.
+    for refused in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(
             unsafe { lf_ui_document_create(refused, 0, &mut handle) },
@@ -649,8 +649,14 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
             line_height_unit: 3,
             ..child.style
         }),
+        // An unknown vertical alignment, and a keyword with a value.
         with_style(RawStyle {
-            reserved: 1,
+            vertical_align: 10,
+            ..child.style
+        }),
+        with_style(RawStyle {
+            vertical_align: 5,
+            vertical_align_value: 1.0,
             ..child.style
         }),
         // A text leaf's unknown white space, alignment or line height unit, and a normal line height with a value.
@@ -672,7 +678,8 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
             ..text_leaf
         }),
         with_style(RawStyle {
-            reserved: 1,
+            vertical_align: 0,
+            vertical_align_value: -0.0,
             ..text_leaf
         }),
         // Lengths: an unknown unit, a nonzero reserved field, an auto length with a value.
@@ -1529,4 +1536,50 @@ fn every_shared_fixture_lays_out_through_the_abi() {
         }
         doc.assert_mirror();
     }
+}
+
+/// Every `LF_UI_VERTICAL_ALIGN_*` decodes under the align-self mask and encodes back to its tag and value; outside
+/// the mask they must be zero.
+#[test]
+fn vertical_align_round_trips_through_the_abi() {
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    for (tag, value) in [
+        (0, 0.0),
+        (1, 0.0),
+        (2, 0.0),
+        (3, 0.0),
+        (4, 0.0),
+        (5, 0.0),
+        (6, 0.0),
+        (7, 0.0),
+        (8, -3.5),
+        (9, 50.0),
+    ] {
+        let raw = RawStyle {
+            vertical_align: tag,
+            vertical_align_value: value,
+            ..base
+        };
+        let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+        let back = raw_style(&style);
+        assert_eq!(
+            (back.vertical_align, back.vertical_align_value),
+            (tag, value),
+            "tag {tag}"
+        );
+        // Not under the mask: refused unless zero.
+        let unmasked = FIELD_ALL & !fields::ALIGN_SELF;
+        assert_eq!(
+            decode_style(&raw, unmasked, semantic_fields::ALL).is_some(),
+            tag == 0 && value == 0.0
+        );
+    }
+    // A finite value only: the style's validation refuses the rest.
+    let infinite = RawStyle {
+        vertical_align: 8,
+        vertical_align_value: f64::INFINITY,
+        ..base
+    };
+    let style = decode_style(&infinite, FIELD_ALL, semantic_fields::ALL).unwrap();
+    assert!(!crate::flex::valid_style(&style.layout));
 }

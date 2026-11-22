@@ -396,6 +396,11 @@ fn strut(style: &Style, fonts: &[Arc<Font>]) -> Option<flex::Strut> {
         metrics: font.map(|font| text::line_metrics(font, &strut.style)),
         align: strut.style.align,
         area: font.map_or((0.0, 0.0), |font| text::content_area(font, &strut.style)),
+        size: if font.is_some() {
+            strut.style.font_size
+        } else {
+            0.0
+        },
     })
 }
 
@@ -484,6 +489,7 @@ impl StylePatch {
         if has(fields::ALIGN_SELF) {
             to.align_self = from.align_self;
             to.justify_self = from.justify_self;
+            to.vertical_align = from.vertical_align;
         }
         if has(fields::ALIGN_CONTENT) {
             to.align_content = from.align_content;

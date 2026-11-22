@@ -16,7 +16,7 @@ use super::{BUFFER_TOO_SMALL, INVALID_ARGUMENT, OK, PANIC, checked_range, overla
 use crate::flex::{
     Align, AlignContent, BoxSizing, Display, EdgeLengths, Edges, FlexDirection, FlexWrap, Justify,
     JustifyAlign, JustifyContent, Length, MeasureAxis, MeasureMode, MeasureRequest, Overflow,
-    Position, Size,
+    Position, Size, VerticalAlign,
 };
 use crate::layout::MAX_NODES;
 use crate::retained::{
@@ -64,7 +64,10 @@ pub use pointer::{
 /// Version 13: inline formatting. `LF_UI_DISPLAY_INLINE`, `_INLINE_BLOCK` and `_INLINE_FLEX`; a block container lays
 /// its inline-level children out in line boxes. `LF_UI_CONTENT_BREAK` is a forced line break; a container's text
 /// fields (content `LF_UI_CONTENT_NONE`) are its strut and the alignment of its lines.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 13;
+/// Version 14: `vertical-align`. The style's reserved word becomes `vertical_align` (`LF_UI_VERTICAL_ALIGN_*`) and
+/// gains `vertical_align_value` (a length or a percentage), both under the align-self mask (`lf_ui_style` 600
+/// bytes, `lf_ui_op` 688).
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 14;
 
 const INVALID_COUNT: u32 = 2;
 const INVALID_TREE: u32 = 3;
@@ -116,6 +119,20 @@ const TEXT_ALIGN_JUSTIFY: u32 = 3;
 /// `LF_UI_Z_INDEX_*`: whether `z_index` is `auto` or an integer.
 const Z_INDEX_AUTO: u32 = 0;
 const Z_INDEX_INTEGER: u32 = 1;
+
+/// `LF_UI_VERTICAL_ALIGN_*`, in `VERTICAL_ALIGNS` order; `LENGTH` and `PERCENT` take `vertical_align_value`.
+const VERTICAL_ALIGN_LENGTH: u32 = 8;
+const VERTICAL_ALIGN_PERCENT: u32 = 9;
+const VERTICAL_ALIGNS: [VerticalAlign; 8] = [
+    VerticalAlign::Baseline,
+    VerticalAlign::Sub,
+    VerticalAlign::Super,
+    VerticalAlign::TextTop,
+    VerticalAlign::TextBottom,
+    VerticalAlign::Middle,
+    VerticalAlign::Top,
+    VerticalAlign::Bottom,
+];
 
 /// `LF_UI_LINE_HEIGHT_*`: what `line_height` is.
 const LINE_HEIGHT_NORMAL: u32 = 0;
@@ -287,7 +304,9 @@ pub struct RawStyle {
     /// `LF_UI_Z_INDEX_*` and, for an integer, `z_index` (zero for `auto`).
     pub z_index_kind: u32,
     pub z_index: i32,
-    pub reserved: u32,
+    /// `LF_UI_VERTICAL_ALIGN_*` and, for a length or a percentage, its value (+0.0 for the keywords).
+    pub vertical_align: u32,
+    pub vertical_align_value: f64,
 }
 
 /// `lf_ui_paint_rect`: an absolute rectangle.
@@ -502,7 +521,9 @@ const _: () = {
     assert!(size_of::<RawLength>() == 16);
     assert!(size_of::<RawEdgeLengths>() == 64);
     assert!(size_of::<RawEdges>() == 32);
-    assert!(size_of::<RawStyle>() == 592);
+    assert!(size_of::<RawStyle>() == 600);
+    assert!(std::mem::offset_of!(RawStyle, vertical_align) == 588);
+    assert!(std::mem::offset_of!(RawStyle, vertical_align_value) == 592);
     assert!(std::mem::offset_of!(RawStyle, z_index_kind) == 580);
     assert!(std::mem::offset_of!(RawStyle, z_index) == 584);
     assert!(std::mem::offset_of!(RawStyle, scrollbar_width) == 560);
@@ -531,8 +552,8 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 680);
-    assert!(std::mem::offset_of!(RawOperation, semantics) == 672);
+    assert!(size_of::<RawOperation>() == 688);
+    assert!(std::mem::offset_of!(RawOperation, semantics) == 680);
     assert!(std::mem::offset_of!(RawOperation, target) == 8);
     assert!(std::mem::offset_of!(RawOperation, style) == 80);
     assert!(size_of::<RawSceneCommand>() == 88);
@@ -1373,8 +1394,12 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         {
             layout.align_self = align(raw.align_self)?;
             layout.justify_self = justification(raw.justify_self)?;
+            layout.vertical_align = vertical_align(raw.vertical_align, raw.vertical_align_value)?;
         },
-        raw.align_self == 0 && raw.justify_self == 0
+        raw.align_self == 0
+            && raw.justify_self == 0
+            && raw.vertical_align == 0
+            && raw.vertical_align_value.to_bits() == 0
     );
     field!(
         fields::ALIGN_CONTENT,
@@ -1554,9 +1579,6 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         },
         raw.content_kind == 0 && raw.content == 0 && no_text
     );
-    if raw.reserved != 0 {
-        return None;
-    }
     field!(
         fields::BORDER_RGBA,
         style.border_rgba = raw.border_rgba,
@@ -2151,7 +2173,25 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             Z_INDEX_AUTO
         },
         z_index: style.z_index.unwrap_or(0),
-        reserved: 0,
+        vertical_align: match layout.vertical_align {
+            VerticalAlign::Length(_) => VERTICAL_ALIGN_LENGTH,
+            VerticalAlign::Percent(_) => VERTICAL_ALIGN_PERCENT,
+            keyword => VERTICAL_ALIGNS
+                .iter()
+                .position(|entry| *entry == keyword)
+                .unwrap() as u32,
+        },
+        vertical_align_value: layout.vertical_align.value(),
+    }
+}
+
+/// `vertical-align` from its tag and value: a keyword takes none (+0.0).
+fn vertical_align(tag: u32, value: f64) -> Option<VerticalAlign> {
+    match tag {
+        VERTICAL_ALIGN_LENGTH => Some(VerticalAlign::Length(value)),
+        VERTICAL_ALIGN_PERCENT => Some(VerticalAlign::Percent(value)),
+        _ if value.to_bits() == 0 => VERTICAL_ALIGNS.get(tag as usize).copied(),
+        _ => None,
     }
 }
 

@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::flex::{InlineContent, Strut};
-use crate::inline::{self, Breaker, Item, Run};
+use crate::inline::{self, Breaker, Em, Item, Run};
 use crate::text::{LineMetrics, TextAlign};
 
 /// What an inline-level node is in its run.
@@ -37,10 +37,12 @@ pub(super) struct InlineEntry {
     width: f64,
     height: f64,
     baseline: f64,
-    /// An inline box's borders and padding (its margins are `margins`), its own font's line box and content area.
+    /// An inline box's borders and padding (its margins are `margins`), its own font's line box, content area and
+    /// size (an atomic inline's line box too, for a percentage `vertical-align`).
     inset: Edges,
     strut: Option<LineMetrics>,
     area: (f64, f64),
+    size: f64,
 }
 
 /// Where the lines put a node, in the run's coordinates (from the container's content box's left and the run's top).
@@ -93,11 +95,17 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
                 start: entry.margins.left + entry.inset.left,
                 end: entry.inset.right + entry.margins.right,
                 strut: entry.strut,
+                em: entry.strut.map(|_| Em {
+                    size: entry.size,
+                    ascent: entry.area.0,
+                    descent: entry.area.1,
+                }),
             },
             InlineKind::Atomic => Item::Atomic {
                 width: entry.width,
                 height: entry.height,
                 baseline: entry.baseline,
+                line_height: entry.strut.map_or(0.0, |strut| strut.height),
             },
             InlineKind::Other => Item::Skip,
         }
@@ -113,6 +121,10 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
 
     fn parent(&self, node: u32) -> Option<u32> {
         self.source.parent(node)
+    }
+
+    fn vertical_align(&self, node: u32) -> crate::flex::VerticalAlign {
+        self.source.style(node).vertical_align
     }
 }
 
@@ -254,6 +266,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 inset: Edges::default(),
                 strut: None,
                 area: (0.0, 0.0),
+                size: 0.0,
             },
         )?;
         if kind == InlineKind::Box {
@@ -336,11 +349,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 };
                 entry.strut = strut.and_then(|strut| strut.metrics);
                 entry.area = strut.map_or((0.0, 0.0), |strut| strut.area);
+                entry.size = strut.map_or(0.0, |strut| strut.size);
                 continue;
             }
             if entry.kind != InlineKind::Atomic {
                 continue;
             }
+            // Its own line height, for a percentage `vertical-align`.
+            self.ws.inline_entries[index].strut = self
+                .measurer
+                .as_deref()
+                .and_then(|measurer| measurer.strut(NodeId(entry.node)))
+                .and_then(|strut| strut.metrics);
             let style = self.source.style(entry.node);
             // Auto margins of an inline-level box are 0.
             let margins = style.margin.resolve(inner_width);
@@ -412,6 +432,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             .map_or((None, TextAlign::Start), |strut| {
                 (strut.metrics, strut.align)
             });
+        let em = em_of(strut);
         let ws = &mut *self.ws;
         let source = RunSource {
             source: self.source,
@@ -425,6 +446,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             width,
             strut: metrics,
             align,
+            em,
         };
         let len = ws.inline_entries.len();
         let mut sink = RunSink {
@@ -477,6 +499,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 width: 0.0,
                 strut: None,
                 align: TextAlign::Start,
+                em: Em::default(),
             }
             .widest_segment()
         } else {
@@ -691,6 +714,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             _ => (0.0, 0.0),
         }
     }
+}
+
+/// The font a container's (or an inline box's) children align to, from its strut.
+pub(crate) fn em_of(strut: Option<Strut>) -> Em {
+    strut
+        .filter(|strut| strut.metrics.is_some())
+        .map_or(Em::default(), |strut| Em {
+            size: strut.size,
+            ascent: strut.area.0,
+            descent: strut.area.1,
+        })
 }
 
 /// A box in the run's container's coordinates, with its first baseline from its top.

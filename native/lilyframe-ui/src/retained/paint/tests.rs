@@ -2074,3 +2074,87 @@ fn patches_carry_justify_self_and_justify_items() {
     apply(&mut document, &[patch(ids[1], fields::ALIGN_SELF, own)], "");
     assert_eq!(x_of(&document), 30.0);
 }
+
+/// `vertical-align` through the document: an inline-block in the middle and superscript text grow the line, the
+/// layout's boxes and the painted baselines agree, and patching the alignment (with the align-self mask) lays the line
+/// out again.
+#[test]
+fn vertical_align_moves_inline_boxes_in_the_document() {
+    use crate::flex::VerticalAlign;
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut block = sized(300.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let mut middle = sized(20.0, 10.0);
+    middle.layout.display = Display::FlowRoot;
+    middle.layout.vertical_align = VerticalAlign::Middle;
+    let mut sup = inline_level(text_leaf(Style::default(), font, &mut text, "cd"));
+    sup.layout.vertical_align = VerticalAlign::Super;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block),
+            insert(
+                Some(0),
+                inline_level(text_leaf(Style::default(), font, &mut text, "ab")),
+            ),
+            insert(Some(0), inline_level(middle)),
+            insert(Some(0), sup),
+        ],
+        &text,
+    );
+    let round = |value: f64| (value * 1e9).round() / 1e9;
+    let rect_of = |document: &UiDocument, index: usize| {
+        let rects = document.snapshot().rects.to_vec();
+        let rect = rects.iter().find(|rect| rect.id == ids[index]).unwrap();
+        (
+            round(rect.x),
+            round(rect.y),
+            round(rect.width),
+            round(rect.height),
+        )
+    };
+    let baselines = |document: &UiDocument| -> Vec<f64> {
+        document
+            .display_list()
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Text { baseline, .. } => Some(round(baseline)),
+                _ => None,
+            })
+            .collect()
+    };
+    // The superscript (raised 16 / 3 + 1) sets the line's ascent; the inline-block's middle sits 4 above the
+    // baseline (its baseline 1 below it).
+    let raise = 16.0 / 3.0 + 1.0;
+    let baseline = 13.0 + raise;
+    assert_eq!(
+        rect_of(&document, 0),
+        (0.0, 0.0, 300.0, round(baseline + 5.0))
+    );
+    assert_eq!(
+        rect_of(&document, 1),
+        (0.0, round(baseline - 12.0), 16.0, 16.0)
+    );
+    assert_eq!(
+        rect_of(&document, 2),
+        (16.0, round(baseline + 1.0 - 10.0), 20.0, 10.0)
+    );
+    assert_eq!(rect_of(&document, 3), (36.0, 1.0, 16.0, 16.0));
+    assert_eq!(baselines(&document), [round(baseline), 13.0]);
+    // Back on the baseline: the line is the strut's 18 again.
+    let mut plain = Style::default();
+    plain.layout.vertical_align = VerticalAlign::Baseline;
+    apply(
+        &mut document,
+        &[patch(ids[3], fields::ALIGN_SELF, plain)],
+        "",
+    );
+    assert_eq!(rect_of(&document, 0), (0.0, 0.0, 300.0, 18.0));
+    assert_eq!(rect_of(&document, 2), (16.0, 4.0, 20.0, 10.0));
+    assert_eq!(baselines(&document), [13.0, 13.0]);
+}

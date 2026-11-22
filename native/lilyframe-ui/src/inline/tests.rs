@@ -1,6 +1,7 @@
 use std::sync::OnceLock;
 
 use super::*;
+use crate::flex::VerticalAlign;
 use crate::text::{FontMetrics, LineHeight};
 
 /// The text tests' font at 16 px: letters 8, digits 7, space 4; ascent 12, descent -4, line gap 2, so `normal` lines
@@ -49,18 +50,31 @@ enum Node {
 
 struct Tree {
     nodes: Vec<(Node, Option<u32>)>,
+    aligns: Vec<VerticalAlign>,
+    /// Inline boxes given the test font as their own.
+    fonts: Vec<bool>,
 }
 
 impl Tree {
     fn new() -> Tree {
         Tree {
             nodes: vec![(Node::Container, None)],
+            aligns: vec![VerticalAlign::Baseline],
+            fonts: vec![false],
         }
     }
 
     fn add(&mut self, parent: u32, node: Node) -> u32 {
         self.nodes.push((node, Some(parent)));
+        self.aligns.push(VerticalAlign::Baseline);
+        self.fonts.push(false);
         (self.nodes.len() - 1) as u32
+    }
+
+    fn aligned(&mut self, parent: u32, node: Node, align: VerticalAlign) -> u32 {
+        let node = self.add(parent, node);
+        self.aligns[node as usize] = align;
+        node
     }
 
     fn children(&self, node: u32) -> impl Iterator<Item = u32> + '_ {
@@ -81,17 +95,26 @@ impl Source for Tree {
                 width,
                 height,
                 baseline,
+                line_height: 0.0,
             },
             Node::Break => Item::Break,
+            Node::Inline if self.fonts[node as usize] => Item::Inline {
+                start: 0.0,
+                end: 0.0,
+                strut: Some(text::line_metrics(font(), &STYLE)),
+                em: Some(EM),
+            },
             Node::Inline => Item::Inline {
                 start: 0.0,
                 end: 0.0,
                 strut: None,
+                em: None,
             },
             &Node::Boxed(start, end) => Item::Inline {
                 start,
                 end,
                 strut: None,
+                em: None,
             },
             Node::Container | Node::Skip => Item::Skip,
         }
@@ -109,6 +132,35 @@ impl Source for Tree {
     fn parent(&self, node: u32) -> Option<u32> {
         self.nodes[node as usize].1
     }
+
+    fn vertical_align(&self, node: u32) -> VerticalAlign {
+        self.aligns[node as usize]
+    }
+}
+
+/// The test font at 16 px as its children align to it: content area 12 above the baseline and 4 below.
+const EM: Em = Em {
+    size: 16.0,
+    ascent: 12.0,
+    descent: 4.0,
+};
+
+fn lay_out_in(tree: &Tree, width: f64, em: Em) -> (Lines, Collect) {
+    let breaker = Breaker {
+        source: tree,
+        run: Run {
+            container: 0,
+            first: tree.first_child(0).unwrap(),
+            end: None,
+        },
+        width,
+        strut: None,
+        align: TextAlign::Start,
+        em,
+    };
+    let mut collect = Collect::default();
+    let lines = breaker.lay_out(&mut collect);
+    (lines, collect)
 }
 
 /// What a run's layout put where: words as (node, text, x, baseline), atomics as (node, x, top), lines as (top,
@@ -156,6 +208,7 @@ fn lay_out(
         width,
         strut,
         align,
+        em: Em::default(),
     };
     let mut collect = Collect::default();
     let lines = breaker.lay_out(&mut collect);
@@ -228,6 +281,7 @@ fn words_of_runs_that_touch_are_one_word() {
         width: 50.0,
         strut: None,
         align: TextAlign::Start,
+        em: Em::default(),
     };
     assert_eq!(breaker.widest_segment(), 96.0);
 }
@@ -417,6 +471,7 @@ fn inline_box_edges_take_room_glued_to_their_content() {
         width: 0.0,
         strut: None,
         align: TextAlign::Start,
+        em: Em::default(),
     };
     assert_eq!(breaker.widest_segment(), 44.0);
 }
@@ -482,4 +537,99 @@ fn atomic_inlines_and_empty_boxes_keep_their_edges() {
     tree.add(blank, Node::Text(" ", STYLE));
     let (lines, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
     assert_eq!((lines.count, collect.edges.len()), (0, 0));
+}
+
+/// A 20 x 10 atomic inline (its baseline its bottom) after "ab" (13 above the baseline, 5 below, its content area 12
+/// and 4) in a container whose font is the text's: where each `vertical-align` puts it, and the line's height and
+/// baseline.
+#[test]
+fn vertical_align_places_an_atomic_inline_in_its_line() {
+    let cases = [
+        (VerticalAlign::Baseline, 3.0, 18.0, 13.0),
+        // Its middle (5 above its baseline) at the baseline plus half the x-height (4): its baseline 1 lower.
+        (VerticalAlign::Middle, 4.0, 18.0, 13.0),
+        // Raised by 16 / 3 + 1: it reaches above the text, the line grows.
+        (
+            VerticalAlign::Super,
+            0.0,
+            18.0 + 16.0 / 3.0 + 1.0 - 3.0,
+            13.0 + 16.0 / 3.0 + 1.0 - 3.0,
+        ),
+        // Lowered by 16 / 5 + 1 (4.2): still within the text's 5 below the baseline.
+        (VerticalAlign::Sub, 7.2, 18.0, 13.0),
+        // Its top at the content area's top (1), its bottom at its bottom (17).
+        (VerticalAlign::TextTop, 1.0, 18.0, 13.0),
+        (VerticalAlign::TextBottom, 7.0, 18.0, 13.0),
+        (VerticalAlign::Top, 0.0, 18.0, 13.0),
+        (VerticalAlign::Bottom, 8.0, 18.0, 13.0),
+        // Raised by 5: 15 above the baseline.
+        (VerticalAlign::Length(5.0), 0.0, 20.0, 15.0),
+        // A percentage of its own line height, which it does not have here.
+        (VerticalAlign::Percent(50.0), 3.0, 18.0, 13.0),
+    ];
+    for (align, top, height, baseline) in cases {
+        let mut tree = Tree::new();
+        let ab = tree.add(0, Node::Text("ab", STYLE));
+        let image = tree.aligned(0, Node::Atomic(20.0, 10.0, 10.0), align);
+        let (lines, collect) = lay_out_in(&tree, 1000.0, EM);
+        let at = |value: f64| (value * 1e9).round() / 1e9;
+        assert_eq!(
+            (collect.atomics[0].0, at(collect.atomics[0].2)),
+            (image, at(top)),
+            "{align:?}"
+        );
+        assert_eq!(
+            (at(lines.height), at(lines.first_baseline.unwrap())),
+            (at(height), at(baseline)),
+            "{align:?}"
+        );
+        assert_eq!(at(collect.words[0].3), at(baseline), "{align:?}");
+        assert_eq!(collect.words[0].0, ab);
+    }
+}
+
+/// A box taller than the line aligned to its top grows the line down; one aligned to its bottom grows it up, the
+/// baseline with it.
+#[test]
+fn top_and_bottom_aligned_boxes_grow_the_line() {
+    let mut tree = Tree::new();
+    tree.add(0, Node::Text("ab", STYLE));
+    let tall = tree.aligned(0, Node::Atomic(20.0, 40.0, 40.0), VerticalAlign::Top);
+    let (lines, collect) = lay_out_in(&tree, 1000.0, EM);
+    assert_eq!((lines.height, lines.first_baseline), (40.0, Some(13.0)));
+    assert_eq!(collect.atomics, [(tall, 16.0, 0.0)]);
+
+    let mut tree = Tree::new();
+    tree.add(0, Node::Text("ab", STYLE));
+    let tall = tree.aligned(0, Node::Atomic(20.0, 40.0, 40.0), VerticalAlign::Bottom);
+    let (lines, collect) = lay_out_in(&tree, 1000.0, EM);
+    assert_eq!((lines.height, lines.first_baseline), (40.0, Some(35.0)));
+    assert_eq!(collect.atomics, [(tall, 16.0, 0.0)]);
+    assert_eq!(collect.words[0].3, 35.0);
+}
+
+/// An inline box's `vertical-align` moves what it holds: a superscript box's text sits 16 / 3 + 1 above the
+/// line's baseline, its edges with it; text after the box is back on the baseline.
+#[test]
+fn an_inline_box_raises_its_content() {
+    let mut tree = Tree::new();
+    let boxed = tree.aligned(0, Node::Inline, VerticalAlign::Super);
+    tree.fonts[boxed as usize] = true;
+    let ab = tree.add(boxed, Node::Text("ab", STYLE));
+    let cd = tree.add(0, Node::Text("cd", STYLE));
+    let (lines, collect) = lay_out_in(&tree, 1000.0, EM);
+    let raise = 16.0 / 3.0 + 1.0;
+    assert_eq!(lines.first_baseline, Some(13.0 + raise));
+    assert_eq!(lines.height, 18.0 + raise);
+    assert_eq!(
+        collect.words,
+        [
+            word(ab, "ab", 0.0, 13.0),
+            word(cd, "cd", 16.0, 13.0 + raise)
+        ]
+    );
+    assert_eq!(
+        collect.edges,
+        [(boxed, true, 0.0, 13.0), (boxed, false, 16.0, 13.0)]
+    );
 }

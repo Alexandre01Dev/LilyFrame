@@ -14,7 +14,7 @@ mod style;
 
 pub use style::{
     Align, AlignContent, BoxSizing, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
-    JustifyContent, Length, Overflow, Position, Style,
+    JustifyContent, Length, Overflow, Position, Style, VerticalAlign,
 };
 pub use style::{Justify, JustifyAlign};
 
@@ -142,6 +142,8 @@ pub struct Strut {
     /// The font's content area (ascent above the baseline, descent below; zero without a font): an inline box's
     /// background and borders go around it.
     pub area: (f64, f64),
+    /// The font's size (zero without a font): sub- and superscripts and `middle` refer to it.
+    pub size: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -469,6 +471,7 @@ pub(crate) fn valid_style(style: &Style) -> bool {
             .into_iter()
             .all(|length| length.value().is_finite())
         && style.align_items != Align::Auto
+        && style.vertical_align.value().is_finite()
 }
 
 #[cfg(test)]

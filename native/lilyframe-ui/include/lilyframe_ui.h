@@ -173,11 +173,24 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * lines: font (0 for no strut), font_size, line_height and its unit start every line it lays out
  * at the height of an empty line in that font, as CSS does, and text_align places its lines. A flex
  * container blockifies its items: INLINE, INLINE_BLOCK and INLINE_FLEX lay out there as BLOCK,
- * FLOW_ROOT and FLEX. Structures are unchanged. Document ABIs 1 to 12 are refused.
+ * FLOW_ROOT and FLEX. Structures are unchanged.
+ * Document ABI 14: vertical-align. lf_ui_style's reserved word becomes vertical_align (offset 588:
+ * LF_UI_VERTICAL_ALIGN_*) and gains vertical_align_value (592, a double), both under
+ * LF_UI_FIELD_ALIGN_SELF (600 bytes; lf_ui_op 688, its semantics mask at 680): an inline-level box's
+ * place in its line (CSS 2.1 10.8.1). BASELINE (0, the initial value) puts its baseline on its parent's
+ * (the inline box it is in, or the container); SUB and SUPER lower and raise it by a fifth and a
+ * third of the parent's font size and a pixel; TEXT_TOP and TEXT_BOTTOM put its top (bottom) at the
+ * top (bottom) of the parent's content area; MIDDLE puts its middle at the parent's baseline plus half
+ * its x-height (half its font size); LENGTH raises it by vertical_align_value, PERCENT by that
+ * percentage of its own line height (its strut's); TOP and BOTTOM put it, with what it holds, at its
+ * line box's top (bottom) after the rest has set the line's height, growing the line if it is taller.
+ * An inline box moves what it holds with it. The parent's font is its strut (the container's, or an
+ * inline box's own; an inline box without one aligns its children to its parent's). Keywords take
+ * vertical_align_value +0.0; a length or percentage is finite. Document ABIs 1 to 13 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 13u
+#define LF_UI_DOCUMENT_ABI_VERSION 14u
 #define LF_UI_MAX_OPERATIONS 10000u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
@@ -366,6 +379,16 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_TEXT_ALIGN_JUSTIFY 3u     /* every line but the last fills the width at its spaces */
 #define LF_UI_Z_INDEX_AUTO 0u           /* z_index zero */
 #define LF_UI_Z_INDEX_INTEGER 1u        /* z_index: a stacking context's layer (positioned boxes, flex items) */
+#define LF_UI_VERTICAL_ALIGN_BASELINE 0u    /* ABI 14: on the parent's baseline */
+#define LF_UI_VERTICAL_ALIGN_SUB 1u
+#define LF_UI_VERTICAL_ALIGN_SUPER 2u
+#define LF_UI_VERTICAL_ALIGN_TEXT_TOP 3u
+#define LF_UI_VERTICAL_ALIGN_TEXT_BOTTOM 4u
+#define LF_UI_VERTICAL_ALIGN_MIDDLE 5u
+#define LF_UI_VERTICAL_ALIGN_TOP 6u         /* the line box's top */
+#define LF_UI_VERTICAL_ALIGN_BOTTOM 7u      /* the line box's bottom */
+#define LF_UI_VERTICAL_ALIGN_LENGTH 8u      /* raised by vertical_align_value */
+#define LF_UI_VERTICAL_ALIGN_PERCENT 9u     /* raised by vertical_align_value percent of its line height */
 #define LF_UI_LINE_HEIGHT_NORMAL 0u     /* the font's ascent - descent + line gap; line_height +0.0 */
 #define LF_UI_LINE_HEIGHT_NUMBER 1u     /* line_height times font_size (0: lines of no height) */
 #define LF_UI_LINE_HEIGHT_LENGTH 2u     /* line_height itself */
@@ -514,8 +537,9 @@ typedef struct lf_ui_style {
     uint32_t line_height_unit;  /* offset 576: TEXT, NONE strut: LF_UI_LINE_HEIGHT_* */
     uint32_t z_index_kind;      /* offset 580: POSITION: LF_UI_Z_INDEX_*; paint and hit-testing only */
     int32_t z_index;            /* offset 584: POSITION: the layer of an INTEGER z-index; zero for AUTO */
-    uint32_t reserved;          /* offset 588: zero */
-} lf_ui_style;                  /* size 592 */
+    uint32_t vertical_align;    /* offset 588: ALIGN_SELF: LF_UI_VERTICAL_ALIGN_* */
+    double vertical_align_value; /* offset 592: ALIGN_SELF: LENGTH or PERCENT; +0.0 for the keywords */
+} lf_ui_style;                  /* size 600 */
 
 /*
  * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).

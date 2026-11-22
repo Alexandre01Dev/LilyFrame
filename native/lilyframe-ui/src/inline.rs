@@ -16,6 +16,10 @@
 //!   glyphs centered in it), each atomic inline's margin box (its baseline, or its bottom margin edge), the line box
 //!   of an inline box's own font on the lines its edges are on, and the container's strut (its own font's line box)
 //!   when it has one.
+//! - `vertical-align` (CSS 2.1 §10.8.1) raises or lowers a box from its parent's baseline (`sub`, `super`,
+//!   `text-top`, `text-bottom`, `middle`, lengths, percentages of its line height), its content with it, or puts it
+//!   at the line box's top or bottom once the rest has set the line's height (`top`, `bottom`). A parent's x-height
+//!   is half its font size (CSS's fallback when a font does not give one).
 //! - The container's `text-align` places each line; justified lines but the last (and those a forced break ends)
 //!   share their room among their collapsed spaces.
 //!
@@ -23,6 +27,7 @@
 //! once to measure it and once to place it.
 #![forbid(unsafe_code)]
 
+use crate::flex::VerticalAlign;
 use crate::text::{self, Font, LineMetrics, TextAlign, TextStyle, WhiteSpace, Words};
 
 /// A line accepts another piece while it stays within this much of its width (rounding of sums).
@@ -37,20 +42,24 @@ pub(crate) enum Item<'a> {
         text: &'a str,
         style: &'a TextStyle,
     },
-    /// One unbreakable box: its margin box's size, and its baseline from its margin box's top.
+    /// One unbreakable box: its margin box's size, its baseline from its margin box's top, and its own line height
+    /// (what a percentage `vertical-align` refers to).
     Atomic {
         width: f64,
         height: f64,
         baseline: f64,
+        line_height: f64,
     },
     /// A forced line break.
     Break,
     /// An inline box: its children are items in its place, after its start edge (its left margin, border and padding)
-    /// and before its end edge (right); `strut` is its own font's line box, which the lines its edges are on hold.
+    /// and before its end edge (right); `strut` is its own font's line box, which the lines its edges are on hold, and
+    /// `em` that font, which its children align to (its parent's without one).
     Inline {
         start: f64,
         end: f64,
         strut: Option<LineMetrics>,
+        em: Option<Em>,
     },
     /// Not on the line (out of flow, not displayed, empty).
     Skip,
@@ -62,6 +71,112 @@ pub(crate) trait Source {
     fn first_child(&self, node: u32) -> Option<u32>;
     fn next_sibling(&self, node: u32) -> Option<u32>;
     fn parent(&self, node: u32) -> Option<u32>;
+    /// An inline-level node's `vertical-align`.
+    fn vertical_align(&self, _node: u32) -> VerticalAlign {
+        VerticalAlign::Baseline
+    }
+}
+
+/// A font as an inline box's children align to it: its size and its content area (ascent above the baseline,
+/// descent below).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Em {
+    pub size: f64,
+    pub ascent: f64,
+    pub descent: f64,
+}
+
+/// What a piece's baseline is relative to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Anchor {
+    /// The line's baseline.
+    Line,
+    /// A subtree aligned to the line box's top, its baseline this far below it.
+    Top(f64),
+    /// A subtree aligned to the line box's bottom, its baseline this far above it.
+    Bottom(f64),
+}
+
+/// Where a piece's baseline is: `shift` above its anchor's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    shift: f64,
+    anchor: Anchor,
+}
+
+impl Place {
+    const LINE: Place = Place {
+        shift: 0.0,
+        anchor: Anchor::Line,
+    };
+}
+
+/// Inside an inline box (or the container): where its baseline is, and the font its children align to.
+#[derive(Clone, Copy, Debug)]
+struct Context {
+    place: Place,
+    em: Em,
+}
+
+/// Where a box whose extent above and below its baseline is `ascent` and `descent`, and whose line height is
+/// `line_height`, goes with `align` in `parent`.
+fn align(
+    parent: Context,
+    align: VerticalAlign,
+    ascent: f64,
+    descent: f64,
+    line_height: f64,
+) -> Place {
+    let finite = |value: f64| if value.is_finite() { value } else { 0.0 };
+    let (ascent, descent) = (finite(ascent), finite(descent));
+    let em = parent.em;
+    let raise = match align {
+        VerticalAlign::Baseline => 0.0,
+        // Blink's: a fifth (sub) or a third (super) of the parent's font size, and a pixel.
+        VerticalAlign::Sub => -(em.size / 5.0 + 1.0),
+        VerticalAlign::Super => em.size / 3.0 + 1.0,
+        VerticalAlign::TextTop => em.ascent - ascent,
+        VerticalAlign::TextBottom => descent - em.descent,
+        // Its middle at the parent's baseline plus half its x-height (half its font size).
+        VerticalAlign::Middle => em.size / 4.0 - (ascent - descent) / 2.0,
+        VerticalAlign::Length(length) => length,
+        VerticalAlign::Percent(percent) => percent / 100.0 * line_height,
+        VerticalAlign::Top => {
+            return Place {
+                shift: 0.0,
+                anchor: Anchor::Top(ascent),
+            };
+        }
+        VerticalAlign::Bottom => {
+            return Place {
+                shift: 0.0,
+                anchor: Anchor::Bottom(descent),
+            };
+        }
+    };
+    Place {
+        shift: parent.place.shift + raise,
+        anchor: parent.place.anchor,
+    }
+}
+
+/// A line box being placed: its top, baseline and bottom (from the run's top).
+#[derive(Clone, Copy)]
+struct LineBox {
+    top: f64,
+    baseline: f64,
+    bottom: f64,
+}
+
+impl LineBox {
+    /// Where a piece placed at `place` has its baseline.
+    fn baseline_of(self, place: Place) -> f64 {
+        match place.anchor {
+            Anchor::Line => self.baseline - place.shift,
+            Anchor::Top(ascent) => self.top + ascent - place.shift,
+            Anchor::Bottom(descent) => self.bottom - descent - place.shift,
+        }
+    }
 }
 
 /// A run: the children of `container` from `first` up to `end` (exclusive; `None` is its last child).
@@ -106,6 +221,7 @@ enum Piece<'s> {
         width: f64,
         ascent: f64,
         descent: f64,
+        place: Place,
     },
     /// Collapsible white space (`breaks` false in a `nowrap` run, where it joins what is around it).
     Space {
@@ -119,6 +235,7 @@ enum Piece<'s> {
         width: f64,
         height: f64,
         baseline: f64,
+        place: Place,
     },
     /// An inline box's start edge, glued to what follows it, with its own font's extent.
     Open {
@@ -126,6 +243,7 @@ enum Piece<'s> {
         width: f64,
         ascent: f64,
         descent: f64,
+        place: Place,
     },
     /// An inline box's end edge, glued to what precedes it.
     Close {
@@ -133,6 +251,7 @@ enum Piece<'s> {
         width: f64,
         ascent: f64,
         descent: f64,
+        place: Place,
     },
     Break,
 }
@@ -152,6 +271,7 @@ struct Reading<'s> {
     space: f64,
     breaks: bool,
     metrics: LineMetrics,
+    place: Place,
     first: bool,
     trailing: bool,
 }
@@ -168,6 +288,9 @@ struct Cursor<'s, S: Source> {
     spaced: bool,
     /// An inline box whose content was all read: its end edge comes next.
     closing: Option<u32>,
+    /// The container's context, and the innermost open inline box's.
+    root: Context,
+    context: Context,
 }
 
 impl<S: Source> Clone for Cursor<'_, S> {
@@ -180,12 +303,18 @@ impl<S: Source> Clone for Cursor<'_, S> {
             queued: self.queued,
             spaced: self.spaced,
             closing: self.closing,
+            root: self.root,
+            context: self.context,
         }
     }
 }
 
 impl<'s, S: Source> Cursor<'s, S> {
-    fn new(source: &'s S, run: Run) -> Self {
+    fn new(source: &'s S, run: Run, em: Em) -> Self {
+        let root = Context {
+            place: Place::LINE,
+            em,
+        };
         Cursor {
             source,
             run,
@@ -194,6 +323,45 @@ impl<'s, S: Source> Cursor<'s, S> {
             queued: None,
             spaced: false,
             closing: None,
+            root,
+            context: root,
+        }
+    }
+
+    /// The context inside `node`: the container's, or an inline box's within its parent's.
+    fn context_of(&self, node: u32) -> Context {
+        if node == self.run.container {
+            return self.root;
+        }
+        let Some(parent) = self.source.parent(node) else {
+            return self.root;
+        };
+        let outer = self.context_of(parent);
+        match self.source.item(node) {
+            Item::Inline { strut, em, .. } => self.inside(outer, node, strut, em),
+            _ => outer,
+        }
+    }
+
+    /// The context inside the inline box `node` in `outer`.
+    fn inside(
+        &self,
+        outer: Context,
+        node: u32,
+        strut: Option<LineMetrics>,
+        em: Option<Em>,
+    ) -> Context {
+        let (ascent, descent) = strut_extent(strut);
+        let line_height = strut.map_or(0.0, |strut| strut.height);
+        Context {
+            place: align(
+                outer,
+                self.source.vertical_align(node),
+                ascent,
+                descent,
+                line_height,
+            ),
+            em: em.unwrap_or(outer.em),
         }
     }
 
@@ -243,6 +411,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                         width: word.width,
                         ascent: reading.metrics.baseline,
                         descent: reading.metrics.height - reading.metrics.baseline,
+                        place: reading.place,
                     };
                     if word.spaced {
                         self.queued = Some(piece);
@@ -271,6 +440,12 @@ impl<'s, S: Source> Cursor<'s, S> {
             }
             if let Some(boxed) = self.closing.take() {
                 self.finish(boxed);
+                // The box's end edge where the box is; what follows is in its parent's context.
+                let place = self.context.place;
+                self.context = match self.source.parent(boxed) {
+                    Some(parent) => self.context_of(parent),
+                    None => self.root,
+                };
                 if let Item::Inline { end, strut, .. } = self.source.item(boxed) {
                     let (ascent, descent) = strut_extent(strut);
                     return Some(Piece::Close {
@@ -278,6 +453,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                         width: end,
                         ascent,
                         descent,
+                        place,
                     });
                 }
                 continue;
@@ -288,12 +464,21 @@ impl<'s, S: Source> Cursor<'s, S> {
                     // A text run with nothing but white space is one collapsible space.
                     let words = text::run_words(font, style, text);
                     let blank = words.clone().next().is_none() && !text.is_empty();
+                    let metrics = text::line_metrics(font, style);
+                    let place = align(
+                        self.context,
+                        self.source.vertical_align(node),
+                        metrics.baseline,
+                        metrics.height - metrics.baseline,
+                        metrics.height,
+                    );
                     self.reading = Some(Reading {
                         node,
                         words,
                         space: text::space_advance(font, style),
                         breaks: style.white_space == WhiteSpace::Normal,
-                        metrics: text::line_metrics(font, style),
+                        metrics,
+                        place,
                         first: true,
                         trailing: text::ends_spaced(text) || blank,
                     });
@@ -302,20 +487,31 @@ impl<'s, S: Source> Cursor<'s, S> {
                     width,
                     height,
                     baseline,
+                    line_height,
                 } => {
                     self.finish(node);
+                    let place = align(
+                        self.context,
+                        self.source.vertical_align(node),
+                        baseline,
+                        height - baseline,
+                        line_height,
+                    );
                     return Some(Piece::Atomic {
                         node,
                         width,
                         height,
                         baseline,
+                        place,
                     });
                 }
                 Item::Break => {
                     self.finish(node);
                     return Some(Piece::Break);
                 }
-                Item::Inline { start, strut, .. } => {
+                Item::Inline {
+                    start, strut, em, ..
+                } => {
                     match self.source.first_child(node) {
                         Some(child) => self.node = Some(child),
                         None => {
@@ -323,12 +519,14 @@ impl<'s, S: Source> Cursor<'s, S> {
                             self.closing = Some(node);
                         }
                     }
+                    self.context = self.inside(self.context, node, strut, em);
                     let (ascent, descent) = strut_extent(strut);
                     return Some(Piece::Open {
                         node,
                         width: start,
                         ascent,
                         descent,
+                        place: self.context.place,
                     });
                 }
                 Item::Skip => self.finish(node),
@@ -350,40 +548,75 @@ struct Line<'s, S: Source> {
     forced: bool,
 }
 
-/// The vertical extent a line's pieces give it.
+/// The vertical extent a line's pieces give it: above and below its baseline, and how far below its top (above its
+/// bottom) the pieces aligned to its top (bottom) reach.
 #[derive(Clone, Copy)]
 struct Extent {
     ascent: f64,
     descent: f64,
+    below_top: f64,
+    above_bottom: f64,
 }
 
 impl Extent {
     const NONE: Extent = Extent {
         ascent: f64::NEG_INFINITY,
         descent: f64::NEG_INFINITY,
+        below_top: f64::NEG_INFINITY,
+        above_bottom: f64::NEG_INFINITY,
     };
 
     fn of(strut: Option<LineMetrics>) -> Extent {
-        strut.map_or(Extent::NONE, |strut| Extent {
-            ascent: strut.baseline,
-            descent: strut.height - strut.baseline,
-        })
-    }
-
-    fn with(self, ascent: f64, descent: f64) -> Extent {
-        Extent {
-            ascent: self.ascent.max(ascent),
-            descent: self.descent.max(descent),
+        match strut {
+            Some(strut) => {
+                Extent::NONE.with(strut.baseline, strut.height - strut.baseline, Place::LINE)
+            }
+            None => Extent::NONE,
         }
     }
 
-    /// (ascent, descent), zero when nothing gave any.
+    /// With a piece `ascent` above and `descent` below its baseline, placed at `place`.
+    fn with(self, ascent: f64, descent: f64, place: Place) -> Extent {
+        let mut extent = self;
+        match place.anchor {
+            Anchor::Line => {
+                extent.ascent = extent.ascent.max(ascent + place.shift);
+                extent.descent = extent.descent.max(descent - place.shift);
+            }
+            Anchor::Top(below) => {
+                extent.below_top = extent.below_top.max(below - place.shift + descent);
+            }
+            Anchor::Bottom(above) => {
+                extent.above_bottom = extent.above_bottom.max(above + place.shift + ascent);
+            }
+        }
+        extent
+    }
+
+    fn join(self, other: Extent) -> Extent {
+        Extent {
+            ascent: self.ascent.max(other.ascent),
+            descent: self.descent.max(other.descent),
+            below_top: self.below_top.max(other.below_top),
+            above_bottom: self.above_bottom.max(other.above_bottom),
+        }
+    }
+
+    /// (ascent, descent), zero when nothing gave any: the pieces on the baseline set them, then a line too short for
+    /// what is aligned to its top grows down, and one too short for what is aligned to its bottom grows up.
     fn finish(self) -> (f64, f64) {
-        if self.ascent == f64::NEG_INFINITY {
+        let (mut ascent, mut descent) = if self.ascent == f64::NEG_INFINITY {
             (0.0, 0.0)
         } else {
             (self.ascent, self.descent)
+        };
+        if self.below_top > ascent + descent {
+            descent = self.below_top - ascent;
         }
+        if self.above_bottom > ascent + descent {
+            ascent = self.above_bottom - descent;
+        }
+        (ascent, descent)
     }
 }
 
@@ -413,6 +646,8 @@ pub(crate) struct Breaker<'s, S: Source> {
     pub width: f64,
     pub strut: Option<LineMetrics>,
     pub align: TextAlign,
+    /// The container's font, which its inline-level children align to.
+    pub em: Em,
 }
 
 impl<'s, S: Source> Breaker<'s, S> {
@@ -438,36 +673,37 @@ impl<'s, S: Source> Breaker<'s, S> {
                     width,
                     ascent,
                     descent,
+                    place,
                     ..
-                }) if !atomic => (width, Extent { ascent, descent }, true),
+                }) if !atomic => (width, Extent::NONE.with(ascent, descent, place), true),
                 Some(Piece::Close {
                     width,
                     ascent,
                     descent,
+                    place,
                     ..
-                }) => (width, Extent { ascent, descent }, false),
+                }) => (width, Extent::NONE.with(ascent, descent, place), false),
                 Some(Piece::Word {
                     width,
                     ascent,
                     descent,
+                    place,
                     ..
                 }) if !atomic => {
                     word = true;
                     at.content = true;
-                    (width, Extent { ascent, descent }, false)
+                    (width, Extent::NONE.with(ascent, descent, place), false)
                 }
                 Some(Piece::Atomic {
                     width,
                     height,
                     baseline,
+                    place,
                     ..
                 }) if !word && !atomic => {
                     atomic = true;
                     at.content = true;
-                    let extent = Extent {
-                        ascent: baseline,
-                        descent: height - baseline,
-                    };
+                    let extent = Extent::NONE.with(baseline, height - baseline, place);
                     (width, extent, false)
                 }
                 // A nowrap run's space joins what is around it.
@@ -486,7 +722,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                 opened = Some((at, before));
             }
             at.width += width;
-            at.extent = at.extent.with(extent.ascent, extent.descent);
+            at.extent = at.extent.join(extent);
             // An edge takes room when it has a width (a word or an atomic inline always holds something).
             at.content |= width > 0.0;
             at.pieces += 1;
@@ -505,11 +741,11 @@ impl<'s, S: Source> Breaker<'s, S> {
     }
 
     /// Measure the line from `from`, or with `place`, put its pieces in `sink` from `offset`, `share` added at each
-    /// collapsed space, on `baseline`. `None` when nothing is left but white space.
+    /// collapsed space, in its line box. `None` when nothing is left but white space.
     fn walk(
         &self,
         from: &Cursor<'s, S>,
-        place: Option<(&mut dyn Sink, f64, f64, f64)>,
+        place: Option<(&mut dyn Sink, f64, f64, LineBox)>,
     ) -> Option<Line<'s, S>> {
         let mut cursor = from.clone();
         // White space and opportunities at a line's start take no room.
@@ -559,11 +795,11 @@ impl<'s, S: Source> Breaker<'s, S> {
                     } = self.segment(&before);
                     if !content {
                         // Edges of no width: where they are (before a pending space), taking no room.
-                        if let Some((sink, offset, share, baseline)) = place.as_mut() {
+                        if let Some((sink, offset, share, line)) = place.as_mut() {
                             let x = *offset + width + *share * spaces as f64;
-                            self.emit(&before, pieces, x, *baseline, &mut **sink);
+                            self.emit(&before, pieces, x, *line, &mut **sink);
                         }
-                        extent = extent.with(piece_extent.ascent, piece_extent.descent);
+                        extent = extent.join(piece_extent);
                         cursor = after;
                         continue;
                     }
@@ -573,15 +809,15 @@ impl<'s, S: Source> Breaker<'s, S> {
                         break;
                     }
                     let spaced = placed && pending.is_some();
-                    if let Some((sink, offset, share, baseline)) = place.as_mut() {
+                    if let Some((sink, offset, share, line)) = place.as_mut() {
                         // Each collapsed space so far, this one's included, takes its share of a justified line.
                         let shares = (spaces + usize::from(spaced)) as f64;
                         let x = *offset + width + space + *share * shares;
-                        self.emit(&before, pieces, x, *baseline, &mut **sink);
+                        self.emit(&before, pieces, x, *line, &mut **sink);
                     }
                     width += space + segment;
                     spaces += usize::from(spaced);
-                    extent = extent.with(piece_extent.ascent, piece_extent.descent);
+                    extent = extent.join(piece_extent);
                     placed = true;
                     pending = None;
                     cursor = after;
@@ -604,13 +840,13 @@ impl<'s, S: Source> Breaker<'s, S> {
         })
     }
 
-    /// Put `pieces` pieces from `from` at `x` on `baseline`.
+    /// Put `pieces` pieces from `from` at `x` in `line`.
     fn emit(
         &self,
         from: &Cursor<'s, S>,
         pieces: usize,
         x: f64,
-        baseline: f64,
+        line: LineBox,
         sink: &mut dyn Sink,
     ) {
         let mut cursor = from.clone();
@@ -618,26 +854,35 @@ impl<'s, S: Source> Breaker<'s, S> {
         for _ in 0..pieces {
             match cursor.next() {
                 Some(Piece::Word {
-                    node, text, width, ..
+                    node,
+                    text,
+                    width,
+                    place,
+                    ..
                 }) => {
-                    sink.word(node, text, x, width, baseline);
+                    sink.word(node, text, x, width, line.baseline_of(place));
                     x += width;
                 }
                 Some(Piece::Atomic {
                     node,
                     width,
                     baseline: own,
+                    place,
                     ..
                 }) => {
-                    sink.atomic(node, x, baseline - own);
+                    sink.atomic(node, x, line.baseline_of(place) - own);
                     x += width;
                 }
-                Some(Piece::Open { node, width, .. }) => {
-                    sink.open(node, x, baseline);
+                Some(Piece::Open {
+                    node, width, place, ..
+                }) => {
+                    sink.open(node, x, line.baseline_of(place));
                     x += width;
                 }
-                Some(Piece::Close { node, width, .. }) => {
-                    sink.close(node, x, baseline);
+                Some(Piece::Close {
+                    node, width, place, ..
+                }) => {
+                    sink.close(node, x, line.baseline_of(place));
                     x += width;
                 }
                 Some(Piece::Space { width, .. }) => x += width,
@@ -649,7 +894,7 @@ impl<'s, S: Source> Breaker<'s, S> {
     /// Lay the run out in lines into `sink`.
     pub(crate) fn lay_out(&self, sink: &mut dyn Sink) -> Lines {
         let mut lines = Lines::default();
-        let mut next = self.walk(&Cursor::new(self.source, self.run), None);
+        let mut next = self.walk(&Cursor::new(self.source, self.run, self.em), None);
         while let Some(line) = next {
             next = self.walk(&line.end, None);
             let room = self.width - line.width;
@@ -664,8 +909,13 @@ impl<'s, S: Source> Breaker<'s, S> {
             };
             let top = lines.height;
             let baseline = top + line.ascent;
-            self.walk(&line.start, Some((sink, offset, share, baseline)));
             let height = line.ascent + line.descent;
+            let line_box = LineBox {
+                top,
+                baseline,
+                bottom: top + height,
+            };
+            self.walk(&line.start, Some((sink, offset, share, line_box)));
             sink.line(top, height, baseline);
             lines.first_baseline.get_or_insert(baseline);
             lines.height += height;
@@ -677,7 +927,7 @@ impl<'s, S: Source> Breaker<'s, S> {
 
     /// The widest piece that cannot be broken (the run's min-content width).
     pub(crate) fn widest_segment(&self) -> f64 {
-        let mut cursor = Cursor::new(self.source, self.run);
+        let mut cursor = Cursor::new(self.source, self.run, self.em);
         let mut widest = 0.0f64;
         loop {
             let before = cursor.clone();
