@@ -17,5 +17,6 @@
     <ProjectReference Include="..\..\src\LilyFrame.Layout\LilyFrame.Layout.csproj" />
     <ProjectReference Include="..\..\src\LilyFrame.Web\LilyFrame.Web.csproj" />
     <ProjectReference Include="..\..\src\LilyFrame.UI.Interop\LilyFrame.UI.Interop.csproj" />
+    <ProjectReference Include="..\..\src\LilyFrame.Style.Native\LilyFrame.Style.Native.csproj" />
   </ItemGroup>
 </Project>

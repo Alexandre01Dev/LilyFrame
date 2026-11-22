@@ -83,6 +83,13 @@ forms: `linear-gradient`, `cubic-bezier`, `steps`, transform/filter functions, `
 up to the next declaration. `extends` and token references are cycle-checked. Animations must refer to a declared
 `@keyframes`; transition and animation properties are rejected inside keyframe blocks.
 
+A value a browser would drop is a build error (`LF1102`), because a dropped declaration silently lets a lower one
+apply on the web, which no native target can reproduce: `fr` outside grid tracks; negative paddings, gaps, sizes,
+bases, radii, font sizes, stroke widths and shadow blurs (margins, letter spacing, shadow offsets and spreads, outline
+offsets and gradient stops may be negative); percentages in stroke widths, outline offsets, shadows and letter
+spacing. The registry records the per-property part of this (`PropertyDefinition.NegativeLengths`,
+`PercentLengths`).
+
 ## Resolution and CSS output
 
 `MossCompiler.Compile(text, filePath)` runs lexer, parser, and resolver and returns a `MossCompilation` with recovered
@@ -93,6 +100,23 @@ produce informational `LF1118` diagnostics because the native 0.1 renderer does 
 content-addressed property atom under one condition; identical atoms under the same condition are shared. Tokens become
 `--lf-*` custom properties, states become pseudo-class selectors, breakpoints become media queries, and keyframes are
 emitted in stable order. Call `CssEmission.ClassesFor(styleName)` to get the class tokens for a named style.
+`max-width`/`max-height: auto` is emitted as `none` (CSS has no `auto` maximum). One CSS declaration can come from two
+registry properties (`overflow: hidden` from `overflow` and from `ellipsis: true`); within a condition the shared atom
+is ordered by the later registry property, so `ellipsis` wins over `overflow` in the same block whichever style
+registered the atom first.
+
+## Native target and styled pages
+
+The same typed source also has a native meaning. `LilyFrame.Style.Native` resolves each node's style, at a viewport
+width and a set of states, to the `LayoutStyle` that `LayoutEngine` and the Rust core lay out and to the paint a host
+draws, applying declarations in the order the browser applies the atomic CSS and inheriting exactly the five MOSS
+properties. Lengths resolve as CSS computes them: `em` against the node's font size (the parent's in `font-size`),
+`rem` against `PageDefaults.FontSize`, `vw`/`vh` against the viewport, `%` against the containing block in layout and
+against the font in `font-size` and `line-height`, `ch` through host font metrics. On the web,
+`StaticHtmlEmitter.EmitPage` writes the node tree with each node's classes and links one external stylesheet whose
+base rules (`PageBaseStylesheet`) give every element the defaults the native resolver starts from. Declarations
+without an equal native meaning are `LF12xx` errors, never dropped. The mapping, its rules, its diagnostics and the
+browser evidence are in [moss-native.md](moss-native.md).
 
 ## Standard CSS web mode — first slice
 
@@ -144,6 +168,9 @@ idempotent.
   pass-through
 - `LilyFrame.Style.Moss.Semantics.MossResolver`, `ResolvedStyleSheet`, `ResolvedStyle`, and typed values
 - `LilyFrame.Style.Moss.AtomicCssEmitter` and `CssEmission` for typed MOSS only
+- `LilyFrame.Style.Page.PageDefaults`, `NodeRoles`, and `PageBaseStylesheet`, shared by both targets
+- `LilyFrame.Style.Native.NativeStyleResolver`, `NativeStyleTree`, `NativeNode`, `NativeStyle`, `NativeLayoutTree`,
+  and `NativePropertyMap` (project `LilyFrame.Style.Native`, see [moss-native.md](moss-native.md))
 
 A10's source-module mechanism remains extension-generic. The later Froglet hook must register `.moss`; L1 does not add
 that Froglet integration or editor syntax highlighting.
@@ -158,13 +185,15 @@ mechanical. The catalogue lives in `MossDiagnostics.All` and each code has a uni
 | `LF1001`–`LF1006` | Unexpected character, unterminated string/comment, invalid hex colour/unit, number out of range |
 | `LF1010`–`LF1014` | Expected token, unexpected top-level form, missing value, invalid nesting, unknown state |
 | `LF1101`–`LF1119` | Unknown property, wrong value type, unknown/cyclic token, unit/arithmetic errors, unknown/duplicate style or token, invalid extends/breakpoints/keyframes, duplicate property, unknown function/breakpoint, non-animatable property |
+| `LF1201`–`LF1206` | Native mapping (`NativeStyleDiagnostics.All`): web-only property, property on an inline run, flex text node, value without a native equivalent, `ch` without font metrics, block margins that would collapse |
 
 ## Current scope
 
 L1 supplies the model, registry, typed MOSS syntax/semantics, formatter, typed atomic CSS output, and this explicit CSS
-web pass-through API. It does not emit HTML or JS, connect styles to Froglet A10 or `.flet` components, provide CLI or
-Studio integration, or claim browser/native parity. Tier 2 typed properties are represented in the shared registry but
-remain web-first. The supported typed `grid` value is currently a grid column track list (`grid-template-columns`), not
+web pass-through API. The native mapping and styled static pages (see [moss-native.md](moss-native.md)) give typed
+MOSS one meaning on both targets, checked against Chromium layout and an independent CSS cascade model; they do not
+emit JS, connect styles to Froglet A10 or `.flet` components, or provide CLI or Studio integration, and text shaping
+and painting remain the host's. Tier 2 typed properties are represented in the shared registry but remain web-first. The supported typed `grid` value is currently a grid column track list (`grid-template-columns`), not
 the full CSS Grid specification. Standard CSS support in FrogLight native remains a future goal and must be assessed
 property/rule by property/rule. Unsupported rules must produce an explicit diagnostic in that future implementation,
 not be silently discarded. The intended native integration reuses FrogEngine's custom renderer; FrogLight and that

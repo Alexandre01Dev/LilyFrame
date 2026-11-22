@@ -1,0 +1,58 @@
+using System.Globalization;
+using System.Text;
+using LilyFrame.Style.Values;
+
+namespace LilyFrame.Style.Page;
+
+/// <summary>
+/// The CSS a styled LilyFrame page starts with, before the atomic MOSS classes. It replaces the browser's own
+/// defaults (user-agent stylesheet) with the defaults the native resolver uses, so that a node without a style means
+/// the same thing on both targets:
+/// <list type="bullet">
+/// <item>the five inherited properties start from <see cref="PageDefaults"/> on <c>html</c>;</item>
+/// <item><c>body</c> is the page box, a block container without margin, as natively;</item>
+/// <item>every emitted element loses its user-agent margin, padding, border, heading size and weight, list markers
+/// and link colour, and starts from its <see cref="NodeRole"/>'s display;</item>
+/// <item>CSS properties that inherit in browsers but not in MOSS (<c>letter-spacing</c>, <c>text-align</c>,
+/// <c>white-space</c>, <c>cursor</c>) are reset on every element, so only the five MOSS properties inherit;</item>
+/// <item>every element is <c>position: relative</c>, because every native node is a containing block.</item>
+/// </list>
+/// Every selector is wrapped in <c>:where()</c>, so the rules have zero specificity and any MOSS class wins.
+/// </summary>
+public static class PageBaseStylesheet
+{
+    /// <summary>Returns the base CSS for <paramref name="defaults"/>, deterministic and on one line.</summary>
+    /// <exception cref="ArgumentException">The defaults are invalid (<see cref="PageDefaults.Validate"/>).</exception>
+    public static string Css(PageDefaults defaults)
+    {
+        ArgumentNullException.ThrowIfNull(defaults);
+        defaults.Validate();
+        string[] elements = NodeRoles.All.SelectMany(info => info.WebElements).Distinct().ToArray();
+        string TagsOf(Func<NodeRoleInfo, bool> predicate) => string.Join(",",
+            NodeRoles.All.Where(predicate).SelectMany(info => info.WebElements).Distinct());
+
+        StringBuilder css = new StringBuilder();
+        css.Append(":where(html){font-family:").Append(new FontFamilyValue(defaults.FontFamily).ToCss())
+            .Append(";font-size:").Append(CssNumber.Format(defaults.FontSize)).Append("px")
+            .Append(";line-height:").Append(CssNumber.Format(defaults.LineHeight))
+            .Append(";font-weight:").Append(defaults.FontWeight.ToString(CultureInfo.InvariantCulture))
+            .Append(";color:").Append(defaults.Color.ToCss())
+            .Append(";-webkit-text-size-adjust:100%;text-size-adjust:100%}");
+        css.Append(":where(body){margin:0;display:block}");
+        css.Append(":where(").Append(string.Join(",", elements)).Append("){box-sizing:content-box;")
+            .Append("position:relative;margin:0;padding:0;border:0 none;font-size:inherit;font-weight:inherit;")
+            .Append("color:inherit;letter-spacing:normal;text-align:start;white-space:normal;cursor:auto;")
+            .Append("overflow:visible;list-style:none}");
+        foreach (NodeRole role in new[] { NodeRole.Box, NodeRole.TextBlock, NodeRole.Image })
+        {
+            css.Append(":where(").Append(TagsOf(info => info.Role == role)).Append("){display:")
+                .Append(NodeRoles.CssDisplay(role)).Append('}');
+        }
+
+        css.Append(":where(").Append(TagsOf(info => info.Role == NodeRole.TextBlock)).Append(")>:where(")
+            .Append(TagsOf(info => info.InlineInText)).Append("){display:")
+            .Append(NodeRoles.CssDisplay(NodeRole.InlineRun)).Append(";white-space:inherit}");
+        css.Append(":where(a){cursor:pointer;text-decoration:underline}");
+        return css.ToString();
+    }
+}

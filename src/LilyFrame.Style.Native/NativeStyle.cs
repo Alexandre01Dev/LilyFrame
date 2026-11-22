@@ -1,0 +1,261 @@
+using System.Collections.Immutable;
+using LilyFrame.Layout;
+using LilyFrame.Model.Nodes;
+using LilyFrame.Style.Page;
+using LilyFrame.Style.Values;
+
+namespace LilyFrame.Style.Native;
+
+/// <summary>The window a page is resolved for, in CSS pixels: <c>vw</c>, <c>vh</c> and breakpoints refer to it.
+/// </summary>
+public readonly record struct NativeViewport
+{
+    /// <summary>Creates a viewport.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">A size is negative or not finite.</exception>
+    public NativeViewport(double width, double height)
+    {
+        if (!double.IsFinite(width) || width < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(width), width, "Viewport sizes must be finite and >= 0.");
+        }
+
+        if (!double.IsFinite(height) || height < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(height), height, "Viewport sizes must be finite and >= 0.");
+        }
+
+        Width = width;
+        Height = height;
+    }
+
+    /// <summary>Width: the reference of <c>vw</c> and of breakpoints.</summary>
+    public double Width { get; }
+
+    /// <summary>Height: the reference of <c>vh</c>.</summary>
+    public double Height { get; }
+}
+
+/// <summary>The interaction states active on a node, supplied by the host (the browser tracks them on the web).
+/// </summary>
+[Flags]
+public enum NativeStates
+{
+    /// <summary>No state: only base and breakpoint declarations apply.</summary>
+    None = 0,
+
+    /// <summary>The pointer is over the node (<c>:hover</c>).</summary>
+    Hover = 1,
+
+    /// <summary>The node has keyboard focus (<c>:focus</c>, emitted as <c>:focus-visible</c>).</summary>
+    Focus = 2,
+
+    /// <summary>The node is being pressed (<c>:active</c>).</summary>
+    Active = 4,
+
+    /// <summary>The node is disabled (<c>:disabled</c>).</summary>
+    Disabled = 8,
+}
+
+/// <summary>Line style of a border or outline.</summary>
+public enum NativeLineStyle
+{
+    /// <summary>No line; its width is zero, as CSS computes it.</summary>
+    None,
+
+    /// <summary>Solid.</summary>
+    Solid,
+
+    /// <summary>Dashed.</summary>
+    Dashed,
+
+    /// <summary>Dotted.</summary>
+    Dotted,
+
+    /// <summary>Two lines.</summary>
+    Double,
+}
+
+/// <summary>Horizontal alignment of text lines. LilyFrame 0.1 is left-to-right: <c>start</c> is left.</summary>
+public enum NativeTextAlign
+{
+    /// <summary>Left (<c>left</c>, <c>start</c>).</summary>
+    Left,
+
+    /// <summary>Right (<c>right</c>, <c>end</c>).</summary>
+    Right,
+
+    /// <summary>Centered.</summary>
+    Center,
+
+    /// <summary>Justified; the last line is left-aligned.</summary>
+    Justify,
+}
+
+/// <summary>Pointer cursor. <see cref="Auto"/> lets the host choose by content (an I-beam over text).</summary>
+public enum NativeCursor
+{
+    /// <summary>No cursor declared (CSS <c>auto</c>).</summary>
+    Auto,
+
+    /// <summary><c>default</c>.</summary>
+    Default,
+
+    /// <summary><c>pointer</c>.</summary>
+    Pointer,
+
+    /// <summary><c>text</c>.</summary>
+    Text,
+
+    /// <summary><c>move</c>.</summary>
+    Move,
+
+    /// <summary><c>grab</c>.</summary>
+    Grab,
+
+    /// <summary><c>grabbing</c>.</summary>
+    Grabbing,
+
+    /// <summary><c>not-allowed</c>.</summary>
+    NotAllowed,
+
+    /// <summary><c>wait</c>.</summary>
+    Wait,
+
+    /// <summary><c>crosshair</c>.</summary>
+    Crosshair,
+
+    /// <summary><c>ew-resize</c>.</summary>
+    EwResize,
+
+    /// <summary><c>ns-resize</c>.</summary>
+    NsResize,
+
+    /// <summary><c>help</c>.</summary>
+    Help,
+}
+
+/// <summary>
+/// A computed line height: a factor of the font size (unitless MOSS value, inherited as a factor) or an absolute
+/// size in points (a length or percentage, inherited as that size), exactly as CSS computes it.
+/// </summary>
+public readonly record struct NativeLineHeight(bool IsFactor, double Value)
+{
+    /// <summary>A factor of the font size.</summary>
+    public static NativeLineHeight Factor(double factor) => new NativeLineHeight(true, factor);
+
+    /// <summary>An absolute line height in points.</summary>
+    public static NativeLineHeight Points(double points) => new NativeLineHeight(false, points);
+
+    /// <summary>The line height in points for a font size.</summary>
+    public double ToPoints(double fontSize) => IsFactor ? Value * fontSize : Value;
+}
+
+/// <summary>A gradient colour stop at a fraction of the gradient line (0 start, 1 end; may be outside).</summary>
+public sealed record NativeGradientStop(Color Color, double Offset);
+
+/// <summary>
+/// A CSS <c>linear-gradient</c>: the angle uses the CSS convention (0deg points up, clockwise), and stop offsets are
+/// already fixed up as CSS Images 3 §3.5.3 specifies (missing positions filled, positions never decreasing).
+/// </summary>
+public sealed record NativeLinearGradient(double AngleDegrees, ImmutableArray<NativeGradientStop> Stops);
+
+/// <summary>A background: exactly one of a solid colour or a gradient.</summary>
+public sealed record NativeBackground(Color? Color, NativeLinearGradient? Gradient);
+
+/// <summary>Corner radii in points, CSS order. The host scales them down when adjacent radii overlap the box
+/// (CSS Backgrounds 3 §5.5), as browsers do.</summary>
+public readonly record struct NativeCorners(double TopLeft, double TopRight, double BottomRight, double BottomLeft)
+{
+    /// <summary>Square corners.</summary>
+    public static NativeCorners Zero => default;
+}
+
+/// <summary>The paint of the border on all four sides; the widths are <see cref="LayoutStyle.Border"/>.</summary>
+public sealed record NativeBorder(NativeLineStyle Style, Color Color);
+
+/// <summary>A focus ring outside the border box; it never affects layout.</summary>
+public sealed record NativeOutline(double Width, NativeLineStyle Style, Color Color, double Offset);
+
+/// <summary>One box-shadow layer in points.</summary>
+public sealed record NativeShadow(double X, double Y, double Blur, double Spread, Color Color, bool Inset);
+
+/// <summary>One transition: the MOSS target (<c>background</c>, <c>border-color</c>…), its CSS name, timing.</summary>
+public sealed record NativeTransition(string Property, string CssProperty, double DurationMs, Easing Easing,
+    double DelayMs);
+
+/// <summary>Box paint a host draws for a node, in painter's order: shadows, background, border, then children, and
+/// the outline. <see cref="Opacity"/> applies to the node and its subtree as one group.</summary>
+public sealed record NativeBoxPaint(
+    NativeBackground? Background,
+    NativeBorder Border,
+    NativeCorners Radius,
+    ImmutableArray<NativeShadow> Shadows,
+    double Opacity,
+    NativeOutline? Outline);
+
+/// <summary>
+/// Text paint and metrics of a node. The five MOSS inherited properties (family, size, weight, line height, colour)
+/// are already resolved down the tree; the others belong to the node.
+/// </summary>
+public sealed record NativeTextStyle(
+    ImmutableArray<string> FontFamily,
+    double FontSize,
+    int FontWeight,
+    NativeLineHeight LineHeight,
+    double LetterSpacing,
+    NativeTextAlign Align,
+    Color Color,
+    bool NoWrap,
+    bool Ellipsis,
+    bool Underline)
+{
+    /// <summary>The line height in points.</summary>
+    public double LineHeightPoints => LineHeight.ToPoints(FontSize);
+
+    /// <summary>The text style <see cref="LilyFrame.Layout"/>'s <see cref="ITextMeasurer"/> receives; the family is
+    /// the CSS list text and the line height a factor of the font size.</summary>
+    public TextStyle ToTextStyle() => new TextStyle(
+        string.Join(", ", FontFamily),
+        FontSize,
+        FontSize > 0 ? LineHeightPoints / FontSize : 0,
+        FontWeight,
+        LetterSpacing);
+}
+
+/// <summary>
+/// The native meaning of a node's MOSS style at one viewport and state set: the layout style
+/// <see cref="LayoutEngine"/> (and the Rust core through <c>UiStyle</c>) consumes, the box and text paint, the
+/// cursor and the transitions.
+/// </summary>
+public sealed record NativeStyle(
+    LayoutStyle Layout,
+    NativeBoxPaint Box,
+    NativeTextStyle Text,
+    NativeCursor Cursor,
+    ImmutableArray<NativeTransition> Transitions);
+
+/// <summary>One node of a resolved tree, parallel to the <see cref="LilyFrame.Model.Nodes.Node"/> tree.</summary>
+/// <param name="Node">The model node.</param>
+/// <param name="Path">Its path from the root: <c>$</c>, <c>$[0]</c>, <c>$[0][2]</c>…</param>
+/// <param name="Role">How it takes part in layout; an <see cref="NodeRole.InlineRun"/> has no layout box.</param>
+/// <param name="StyleName">The MOSS style it references, or null.</param>
+/// <param name="Style">The resolved native style.</param>
+/// <param name="Children">Resolved children, in model order.</param>
+public sealed record NativeNode(
+    Node Node,
+    string Path,
+    NodeRole Role,
+    string? StyleName,
+    NativeStyle Style,
+    ImmutableArray<NativeNode> Children);
+
+/// <summary>Packs colours for hosts and the Rust document ABI.</summary>
+public static class NativeColors
+{
+    /// <summary>Straight 0xRRGGBBAA, alpha rounded to 8 bits as browsers do (<c>UiStyle.Rgba</c>).</summary>
+    public static uint ToRgba(Color color)
+    {
+        uint alpha = (uint)Math.Round(Math.Clamp(color.A, 0, 1) * 255, MidpointRounding.AwayFromZero);
+        return ((uint)color.R << 24) | ((uint)color.G << 16) | ((uint)color.B << 8) | alpha;
+    }
+}

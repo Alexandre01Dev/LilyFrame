@@ -26,7 +26,8 @@ public static class PropertyRegistry
             "nowrap", "wrap", "wrap-reverse"),
         Tier1("gap", StyleValueKind.Gap, Css("gap"), "Space between flex items (row gap, column gap)."),
         Tier1("padding", StyleValueKind.Edges, Css("padding"), "Inner spacing, CSS order.", transition: "padding"),
-        Tier1("margin", StyleValueKind.EdgesOrAuto, Css("margin"), "Outer spacing, CSS order.", transition: "margin"),
+        Tier1("margin", StyleValueKind.EdgesOrAuto, Css("margin"), "Outer spacing, CSS order.", transition: "margin")
+            with { NegativeLengths = true },
         Tier1("justify", StyleValueKind.Keyword, Css("justify-content"), "Main-axis distribution of flex items.",
             "flex-start", "flex-end", "center", "space-between", "space-around", "space-evenly", "start", "end"),
         Tier1("align", StyleValueKind.Keyword, Css("align-items"), "Cross-axis alignment of flex items.",
@@ -39,9 +40,9 @@ public static class PropertyRegistry
         Tier1("width", StyleValueKind.LengthOrAuto, Css("width"), "Width.", transition: "width"),
         Tier1("height", StyleValueKind.LengthOrAuto, Css("height"), "Height.", transition: "height"),
         Tier1("minWidth", StyleValueKind.LengthOrAuto, Css("min-width"), "Minimum width."),
-        Tier1("maxWidth", StyleValueKind.LengthOrNone, Css("max-width"), "Maximum width."),
+        Tier1("maxWidth", StyleValueKind.LengthOrNone, MaxSize("max-width"), "Maximum width (auto means none)."),
         Tier1("minHeight", StyleValueKind.LengthOrAuto, Css("min-height"), "Minimum height."),
-        Tier1("maxHeight", StyleValueKind.LengthOrNone, Css("max-height"), "Maximum height."),
+        Tier1("maxHeight", StyleValueKind.LengthOrNone, MaxSize("max-height"), "Maximum height (auto means none)."),
         Tier1("background", StyleValueKind.Background, Css("background"),
             "Background: a colour or a linear-gradient().", transition: "background"),
         Tier1("border", StyleValueKind.Border, Css("border"), "Border on all sides: width [style] colour.",
@@ -64,7 +65,7 @@ public static class PropertyRegistry
         Tier1("lineHeight", StyleValueKind.LineHeight, Css("line-height"), "Line height (number or length).",
             inherited: true),
         Tier1("letterSpacing", StyleValueKind.Length, Css("letter-spacing"), "Letter spacing.",
-            transition: "letter-spacing"),
+            transition: "letter-spacing") with { NegativeLengths = true, PercentLengths = false },
         Tier1("textAlign", StyleValueKind.Keyword, Css("text-align"), "Horizontal text alignment.",
             "left", "right", "center", "justify", "start", "end"),
         Tier1("color", StyleValueKind.Color, Css("color"), "Text colour.", inherited: true, transition: "color"),
@@ -179,6 +180,12 @@ public static class PropertyRegistry
 
     private static CssEmitter Css(string cssName) =>
         (value, _) => ImmutableArray.Create(new CssDeclaration(cssName, value.ToCss()));
+
+    // CSS max-width/max-height have no `auto`; a browser would drop that declaration and keep a lower one. MOSS
+    // accepts `auto` as a synonym of `none` (no maximum), so it is emitted as `none`.
+    private static CssEmitter MaxSize(string cssName) =>
+        (value, _) => ImmutableArray.Create(new CssDeclaration(cssName,
+            value is LengthValue { Length.IsAuto: true } ? "none" : value.ToCss()));
 
     private static ImmutableArray<CssDeclaration> EmitEllipsis(StyleValue value, CssEmitContext context)
     {
