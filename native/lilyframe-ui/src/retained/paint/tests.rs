@@ -3250,3 +3250,294 @@ fn a_table_given_a_height_shares_it_with_its_captions() {
     let (document, ids) = table_rects(&tables);
     assert_eq!(rect_in(&document, &ids, table), (0.0, 0.0, 16.0, 18.0));
 }
+
+/// A grid's strings in the batch's text: `parts` by `grid_part` (empty for none).
+fn grid_text(text: &mut String, parts: &[(usize, &str)]) -> Option<crate::retained::GridText> {
+    use crate::retained::{GridText, Label, grid_part};
+    let mut labels = [Label::default(); grid_part::COUNT];
+    for &(part, string) in parts {
+        let start = text.len() as u32;
+        text.push_str(string);
+        labels[part] = Label {
+            start,
+            length: string.len() as u32,
+        };
+    }
+    Some(GridText { parts: labels })
+}
+
+/// A grid container `width` wide (its height automatic) with `parts` and gaps.
+fn grid_container(
+    text: &mut String,
+    width: f64,
+    gaps: (f64, f64),
+    parts: &[(usize, &str)],
+) -> Style {
+    let mut grid = sized(width, 0.0);
+    grid.layout.display = Display::Grid;
+    grid.layout.height = Length::Auto;
+    grid.layout.align_items = Align::Stretch;
+    grid.layout.justify_content = flex::JustifyContent::Stretch;
+    grid.layout.column_gap = Length::Points(gaps.0);
+    grid.layout.row_gap = Length::Points(gaps.1);
+    grid.grid = grid_text(text, parts);
+    grid
+}
+
+/// A grid item `height` high, its width automatic (stretched), at `columns` and `rows`.
+fn grid_item(
+    height: f64,
+    columns: (flex::GridLine, flex::GridLine),
+    rows: (flex::GridLine, flex::GridLine),
+) -> Style {
+    let mut item = sized(0.0, height);
+    item.layout.width = Length::Auto;
+    item.layout.align_self = Align::Auto;
+    (item.layout.grid.column_start, item.layout.grid.column_end) = columns;
+    (item.layout.grid.row_start, item.layout.grid.row_end) = rows;
+    item
+}
+
+fn rects_of(document: &UiDocument, ids: &[NodeId]) -> Vec<(f64, f64, f64, f64)> {
+    let rects = document.snapshot().rects.to_vec();
+    ids.iter()
+        .map(|id| {
+            let rect = rects.iter().find(|rect| rect.id == *id).unwrap();
+            (rect.x, rect.y, rect.width, rect.height)
+        })
+        .collect()
+}
+
+/// `grid-template-columns: 1fr 4fr 1fr` in 620 with gaps of 10 and 5 (the cheatsheet's wide layout): columns 100,
+/// 400 and 100; an item across the three columns on the first row, the others auto-placed in the second.
+#[test]
+fn a_grid_shares_its_width_among_fr_columns() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let grid = grid_container(
+        &mut text,
+        620.0,
+        (10.0, 5.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "1fr 4fr 1fr")],
+    );
+    let auto = (GridLine::Auto, GridLine::Auto);
+    let wide = (
+        GridLine::Line {
+            number: 1,
+            named: false,
+        },
+        GridLine::Span {
+            count: 3,
+            named: false,
+        },
+    );
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), grid_item(20.0, wide, auto)),
+            insert(Some(0), grid_item(20.0, auto, auto)),
+            insert(Some(0), grid_item(20.0, auto, auto)),
+            insert(Some(0), grid_item(20.0, auto, auto)),
+        ],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids),
+        [
+            (0.0, 0.0, 620.0, 45.0),
+            (0.0, 0.0, 620.0, 20.0),
+            (0.0, 25.0, 100.0, 20.0),
+            (110.0, 25.0, 400.0, 20.0),
+            (520.0, 25.0, 100.0, 20.0),
+        ]
+    );
+}
+
+/// Template areas name lines: `grid-area: main` is the area `main`; the explicit grid is as large as the areas.
+#[test]
+fn grid_areas_place_their_items() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let grid = grid_container(
+        &mut text,
+        300.0,
+        (0.0, 0.0),
+        &[
+            (grid_part::TEMPLATE_COLUMNS, "100px 1fr"),
+            (grid_part::TEMPLATE_AREAS, "\"head head\" \"nav main\""),
+        ],
+    );
+    let named = GridLine::Line {
+        number: 0,
+        named: true,
+    };
+    let area = |text: &mut String, name: &str| {
+        let mut item = grid_item(10.0, (named, named), (named, named));
+        item.grid = grid_text(
+            text,
+            &[
+                (grid_part::ROW_START, name),
+                (grid_part::ROW_END, name),
+                (grid_part::COLUMN_START, name),
+                (grid_part::COLUMN_END, name),
+            ],
+        );
+        item
+    };
+    let main = area(&mut text, "main");
+    let nav = area(&mut text, "nav");
+    let head = area(&mut text, "head");
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), main),
+            insert(Some(0), nav),
+            insert(Some(0), head),
+        ],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids[1..]),
+        [
+            (100.0, 10.0, 200.0, 10.0),
+            (0.0, 10.0, 100.0, 10.0),
+            (0.0, 0.0, 300.0, 10.0)
+        ]
+    );
+}
+
+/// `repeat(auto-fill, 100px)` in 350: three columns; five items fill two rows.
+#[test]
+fn auto_fill_repeats_as_many_tracks_as_fit() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let grid = grid_container(
+        &mut text,
+        350.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "repeat(auto-fill, 100px)")],
+    );
+    let auto = (GridLine::Auto, GridLine::Auto);
+    let mut operations = vec![insert(None, grid)];
+    for _ in 0..5 {
+        operations.push(insert(Some(0), grid_item(10.0, auto, auto)));
+    }
+    let ids = apply(&mut document, &operations, &text);
+    assert_eq!(
+        rects_of(&document, &ids),
+        [
+            (0.0, 0.0, 350.0, 20.0),
+            (0.0, 0.0, 100.0, 10.0),
+            (100.0, 0.0, 100.0, 10.0),
+            (200.0, 0.0, 100.0, 10.0),
+            (0.0, 10.0, 100.0, 10.0),
+            (100.0, 10.0, 100.0, 10.0),
+        ]
+    );
+}
+
+/// A grid flex item of two `auto` columns holding "ab" (16) and "cdef" (32), 4 apart, is its max-content wide (52).
+#[test]
+fn a_grid_has_intrinsic_widths() {
+    use crate::retained::grid_part;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut row = sized(400.0, 100.0);
+    row.layout.align_items = Align::FlexStart;
+    let mut grid = grid_container(
+        &mut text,
+        0.0,
+        (4.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "auto auto")],
+    );
+    grid.layout.width = Length::Auto;
+    grid.layout.justify_content = flex::JustifyContent::FlexStart;
+    let mut ab = text_leaf(Style::default(), font, &mut text, "ab");
+    ab.layout.display = Display::Block;
+    let mut cdef = text_leaf(Style::default(), font, &mut text, "cdef");
+    cdef.layout.display = Display::Block;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, row),
+            insert(Some(0), grid),
+            insert(Some(1), ab),
+            insert(Some(1), cdef),
+        ],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids[1..]),
+        [
+            (0.0, 0.0, 52.0, 18.0),
+            (0.0, 0.0, 16.0, 18.0),
+            (20.0, 0.0, 32.0, 18.0)
+        ]
+    );
+}
+
+/// A grid of 30 items laid out again at three widths allocates nothing once warm.
+#[test]
+fn grids_lay_out_without_allocating() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    document.verify_commits = false;
+    let mut text = String::new();
+    let grid = grid_container(
+        &mut text,
+        400.0,
+        (4.0, 4.0),
+        &[
+            (
+                grid_part::TEMPLATE_COLUMNS,
+                "[a] minmax(20px, 1fr) repeat(auto-fill, minmax(30px, 1fr)) [b]",
+            ),
+            (grid_part::AUTO_ROWS, "minmax(10px, auto)"),
+        ],
+    );
+    let auto = (GridLine::Auto, GridLine::Auto);
+    let mut operations = vec![insert(None, grid)];
+    for index in 0..30 {
+        let span = (
+            GridLine::Auto,
+            GridLine::Span {
+                count: 1 + index % 3,
+                named: false,
+            },
+        );
+        operations.push(insert(Some(0), grid_item(5.0 + index as f64, span, auto)));
+    }
+    let root = apply(&mut document, &operations, &text)[0];
+    let run = |document: &mut UiDocument| {
+        for width in [400.0, 180.0, 90.0] {
+            let mut style = Style::default();
+            style.layout.width = Length::Points(width);
+            let revision = document.document_revision();
+            document
+                .apply_batch_text(
+                    revision,
+                    &[patch(root, fields::WIDTH, style)],
+                    "",
+                    Some(&mut Host),
+                )
+                .unwrap();
+        }
+    };
+    for _ in 0..4 {
+        run(&mut document);
+    }
+    let before = allocations();
+    for _ in 0..10 {
+        run(&mut document);
+    }
+    assert_eq!(allocations(), before);
+}

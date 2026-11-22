@@ -159,6 +159,8 @@ struct TreeNode {
     next_sibling: Option<u32>,
     parent: Option<u32>,
     measured: bool,
+    /// Its grid strings (`pass::LayoutSource::grid_text`).
+    grid: Option<String>,
 }
 
 /// The input tree: styles, children in document order, and which leaves have measured content.
@@ -176,8 +178,19 @@ impl FlexTree {
                 next_sibling: None,
                 parent: None,
                 measured: false,
+                grid: None,
             }],
         }
+    }
+
+    /// Give a node its grid strings (`crate::grid`'s syntax, by part, NUL between them).
+    pub fn set_grid_text(&mut self, node: NodeId, text: &str) -> Result<(), FlexError> {
+        let node = self
+            .nodes
+            .get_mut(node.index())
+            .ok_or(FlexError::InvalidTree)?;
+        node.grid = Some(text.to_owned());
+        Ok(())
     }
 
     /// A tree whose root is a measured leaf (a lone text, as L5 allows); it can have no children.
@@ -256,6 +269,7 @@ impl FlexTree {
             next_sibling: None,
             parent: Some(parent_index as u32),
             measured,
+            grid: None,
         });
         if let Some(&last) = self.nodes[parent_index].children.last() {
             self.nodes[last].next_sibling = Some(id);
@@ -291,6 +305,10 @@ impl pass::LayoutSource for FlexTree {
 
     fn is_measured(&self, node: u32) -> bool {
         self.nodes[node as usize].measured
+    }
+
+    fn grid_text(&self, node: u32) -> Option<&str> {
+        self.nodes[node as usize].grid.as_deref()
     }
 }
 

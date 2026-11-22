@@ -414,7 +414,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     let height = laid.height + margins.vertical();
                     // An inline-block's last line box's baseline (CSS 2.1 §10.8.1), an inline-flex's or inline-table's
                     // first baseline; its bottom margin edge when it has none or clips its content.
-                    let own = if style.display == Display::Flex || style.display == Display::Table {
+                    let own = if matches!(
+                        style.display,
+                        Display::Flex | Display::Table | Display::Grid
+                    ) {
                         laid.first_baseline()
                     } else {
                         self.ws.last_baseline(&laid)

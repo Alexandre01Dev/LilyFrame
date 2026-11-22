@@ -954,6 +954,7 @@ struct Marks {
 struct StagedTree<'a> {
     slots: &'a [Slot],
     styles: &'a [Style],
+    grids: &'a [String],
 }
 
 impl LayoutSource for StagedTree<'_> {
@@ -994,6 +995,12 @@ impl LayoutSource for StagedTree<'_> {
 
     fn is_measured(&self, node: u32) -> bool {
         self.slots[node as usize].node.is_some() && self.styles[node as usize].is_measured()
+    }
+
+    fn grid_text(&self, node: u32) -> Option<&str> {
+        let index = node as usize;
+        (self.slots[index].node.is_some() && self.styles[index].grid.is_some())
+            .then(|| self.grids[index].as_str())
     }
 }
 
@@ -1947,6 +1954,7 @@ impl UiDocument {
         let tree = StagedTree {
             slots: &self.staged_slots,
             styles: &self.staged_styles,
+            grids: self.grids.staged_all(),
         };
         let mut measuring = Measuring {
             slots: &self.staged_slots,
@@ -2090,8 +2098,10 @@ impl UiDocument {
         // inline-table on their first), as the layout set its line.
         let layout = &self.staged_styles[slot as usize].layout;
         let baseline = if layout.inline
-            && !matches!(layout.display, flex::Display::Flex | flex::Display::Table)
-        {
+            && !matches!(
+                layout.display,
+                flex::Display::Flex | flex::Display::Table | flex::Display::Grid
+            ) {
             self.engine.last_baseline(&laid_out).unwrap_or(f64::NAN)
         } else {
             laid_out.baseline
@@ -2745,6 +2755,11 @@ impl UiDocument {
                 }
                 _ => panic!("the root comes first and only once"),
             };
+            if style.grid.is_some()
+                && let Some(tree) = tree.as_mut()
+            {
+                tree.set_grid_text(id, &self.grids[slot as usize]).unwrap();
+            }
             assert_eq!(id.0 as usize, contents.len());
             contents.push(match (style.content, style.text) {
                 (Some(key), _) => Some(Ok(key)),
