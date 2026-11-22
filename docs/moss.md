@@ -66,17 +66,31 @@ blocks may contain states; states may not contain breakpoints. Comments use `//`
 
 ### Platforms
 
-A style can single out platforms as it singles out widths, with a block of its own: , , ,
-, , , . One stylesheet then serves every platform, and an element shown on
-some only takes  elsewhere: no markup or style is written twice.
+A style can single out platforms as it singles out widths, with a block of its own: `@windows`, `@macos`, `@linux`,
+`@windows10`, `@windows11`, `@web`, `@native`. One stylesheet then serves every platform, and an element shown on
+some only takes `display: none` elsewhere: no markup or style is written twice.
 
-\
-A platform block holds declarations and states. Natively the host names its platform (,
-); on the web the page's root carries it in  and ,
-set by one inline script the page emitter adds only when a stylesheet has platform blocks
-(), and the blocks become attribute selectors (). Their
-precedence is the web's: a platform's base after the breakpoints and before the states it ties with (a wins over ), a platform's states over both. The platform names are reserved: no breakpoint may take one
-(LF1113).
+```moss
+style toolbar {
+    height: 40px
+    @macos { height: 52px }
+    @windows11 {
+        height: 48px
+        :hover { background: #F3F3F3 }
+    }
+}
+
+// Shown on the web only.
+style install { @native { display: none } }
+```
+
+A platform block holds declarations and states. Natively the host names its platform (`NativeViewport.Platform`, such
+as `"windows windows11 native"`); on the web the page's root carries it in `data-lily-platform` and
+`data-lily-target`, set by one inline script the page emitter adds only when a stylesheet has platform blocks
+(`MossPlatforms.WebScript`), and the blocks become attribute selectors (`[data-lily-platform~=macos] .c`). Their
+precedence is the web's on both targets: a platform's base after the breakpoints and before the states it ties with
+(a `:hover` wins over `@macos`), a platform's states over both. The platform names are reserved: no breakpoint may
+take one (LF1113).
 
 Identifiers can contain dots for token names (`color.text`), inner hyphens, and camelCase property names. Both the
 registry's camelCase name and its CSS-style kebab-case name are accepted for properties. Newlines and semicolons end
