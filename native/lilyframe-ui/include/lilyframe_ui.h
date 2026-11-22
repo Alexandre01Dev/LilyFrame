@@ -231,11 +231,17 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * pointer-events: none keeps a node from being hit (hit-testing, pointer events, cursors); its
  * children still can be. Grids as large as Chromium's: repeat() takes any positive count and a grid
  * line any integer, clamped as Chromium (LF_UI_MAX_GRID_LINE, now 10000000; ABI 16 refused past 10000).
- * Document ABIs 1 to 16 are refused.
+ * Document ABI 18: scrolling. lf_ui_document_set_scroll scrolls a scroll container (overflow hidden,
+ * scroll or auto) to an offset, clamped to its scrollable overflow as Chromium clamps it; its
+ * descendants are drawn moved up and left by it, its own box and clip stay. Hit-testing, cursors,
+ * pointer events (their local positions), the display list and the accessibility tree's bounds see
+ * the boxes where they are drawn; the scene keeps them where they are laid out. A batch clamps the
+ * offsets again; a removed node's goes. lf_ui_document_scroll_states reads them. No structure changes.
+ * Document ABIs 1 to 17 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 17u
+#define LF_UI_DOCUMENT_ABI_VERSION 18u
 #define LF_UI_MAX_OPERATIONS 10000u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
@@ -997,6 +1003,33 @@ uint32_t lf_ui_document_cursor_at(lf_ui_document *document, const lf_ui_point *p
 uint32_t lf_ui_document_hit_test(lf_ui_document *document, const lf_ui_point *points,
                                  uint32_t point_count, lf_ui_node_id *hits, uint32_t hit_capacity,
                                  lf_ui_pointer_result *out_result);
+
+/* A node's scroll position (ABI 18): where to scroll it (max_x and max_y ignored), or where it is
+ * scrolled and how far it scrolls: its scrollable overflow (its children's border boxes, the in-flow
+ * ones with its end padding after them, and what their descendants reach while no box clips them)
+ * past its scrollport (its padding box less its scrollbars), right and down; 0 for a box that is not
+ * a scroll container. */
+typedef struct lf_ui_scroll {
+    lf_ui_node_id node;     /* offset 0 */
+    double x;               /* offset 16 */
+    double y;               /* offset 24 */
+    double max_x;           /* offset 32 */
+    double max_y;           /* offset 40 */
+} lf_ui_scroll;             /* size 48 */
+
+/* Scroll each entry's node to its x and y, each clamped between 0 and how far it scrolls, in order,
+ * and write one state per entry (all zero for an identifier naming no live node, which changes
+ * nothing); state_capacity must be at least scroll_count. A non-finite offset is
+ * LF_UI_MALFORMED_INPUT at its entry (out_result->error_input) and changes nothing. The host draws
+ * the display list again. Buffer and status rules as for hit-testing. */
+uint32_t lf_ui_document_set_scroll(lf_ui_document *document, const lf_ui_scroll *scrolls,
+                                   uint32_t scroll_count, lf_ui_scroll *states, uint32_t state_capacity,
+                                   lf_ui_pointer_result *out_result);
+
+/* Each node's scroll state, all zero for an identifier naming no live node. */
+uint32_t lf_ui_document_scroll_states(lf_ui_document *document, const lf_ui_node_id *nodes,
+                                      uint32_t node_count, lf_ui_scroll *states, uint32_t state_capacity,
+                                      lf_ui_pointer_result *out_result);
 
 /*
  * Focus and keyboard (document ABI 6). A node takes focus when its focus is FOCUSABLE, it is not

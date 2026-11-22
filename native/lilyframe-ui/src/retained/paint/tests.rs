@@ -4282,6 +4282,167 @@ fn grid_timings() {
     time("42,000 columns written out, 300 items", &long, 300, true, 5);
 }
 
+/// Scroll offsets (document ABI 18), as Chromium scrolls: a scroll container draws its descendants moved by its
+/// offset, its own box and clip staying; offsets are clamped to its scrollable overflow (its children, the in-flow ones
+/// with its end padding, less its scrollport: its padding box less its scrollbars); hit-testing, cursors, pointer
+/// events, the display list and the accessibility tree see the boxes where they are drawn; a batch that shrinks the
+/// content clamps the offset again; removed nodes forget theirs.
+#[test]
+fn scroll_containers_draw_and_hit_their_content_where_it_scrolls() {
+    use crate::flex::{FlexDirection, Overflow};
+    use crate::retained::{PaintCommand, PointerAction, PointerInput, ScrollState, cursor};
+    let (mut document, font) = document();
+    let mut text = String::new();
+    // A 300 × 200 page with 10 of padding scrolling a column: a, b (text), then c scrolling d.
+    let mut page = sized(300.0, 200.0);
+    page.layout.direction = FlexDirection::Column;
+    page.layout.overflow = Overflow::Auto;
+    page.layout.padding = padding(Length::Points(10.0));
+    page.rgba = 0x0102_03ff;
+    let mut a = sized(200.0, 150.0);
+    a.rgba = INK;
+    let b = text_leaf(sized(200.0, 150.0), font, &mut text, "b");
+    let mut c = sized(100.0, 100.0);
+    c.layout.overflow = Overflow::Hidden;
+    c.rgba = INK;
+    let mut d = sized(100.0, 300.0);
+    d.rgba = INK;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, page),
+            insert(Some(0), a),
+            insert(Some(0), b),
+            insert(Some(0), c),
+            insert(Some(3), d),
+        ],
+        &text,
+    );
+    let state = |x: f64, y: f64, max_x: f64, max_y: f64| Some(ScrollState { x, y, max_x, max_y });
+    // c ends at 410, the page's end padding 10 after it: 220 past the scrollport's 200; nothing across.
+    assert_eq!(document.scroll(ids[0]), state(0.0, 0.0, 0.0, 220.0));
+    assert_eq!(
+        document.set_scroll(ids[0], 50.0, 1000.0),
+        Ok(state(0.0, 220.0, 0.0, 220.0))
+    );
+    // d is 200 taller than c, which has no padding.
+    assert_eq!(
+        document.set_scroll(ids[3], 0.0, 50.0),
+        Ok(state(0.0, 50.0, 0.0, 200.0))
+    );
+    // A box that does not scroll stays at 0; a non-finite offset is refused.
+    assert_eq!(
+        document.set_scroll(ids[1], 10.0, 10.0),
+        Ok(state(0.0, 0.0, 0.0, 0.0))
+    );
+    assert_eq!(
+        document.set_scroll(ids[0], f64::NAN, 0.0),
+        Err(crate::retained::ScrollError::Malformed)
+    );
+    // Drawn: a at -210, b at -60, c at 90 (its clip there), d at 310 - 220 - 50 = 40; the page and its clip stay.
+    let list = document.display_list();
+    let fill = |node: NodeId| {
+        list.commands.iter().find_map(|command| match command {
+            PaintCommand::Fill { node: of, rect, .. } if *of == node => Some((rect.x, rect.y)),
+            _ => None,
+        })
+    };
+    let clip = |node: NodeId| {
+        list.commands.iter().find_map(|command| match command {
+            PaintCommand::PushClip { node: of, rect, .. } if *of == node => Some((rect.x, rect.y)),
+            _ => None,
+        })
+    };
+    assert_eq!(fill(ids[0]), Some((0.0, 0.0)));
+    assert_eq!(clip(ids[0]), Some((0.0, 0.0)));
+    assert_eq!(fill(ids[1]), Some((10.0, -210.0)));
+    assert_eq!(fill(ids[3]), Some((10.0, 90.0)));
+    assert_eq!(clip(ids[3]), Some((10.0, 90.0)));
+    assert_eq!(fill(ids[4]), Some((10.0, 40.0)));
+    let line = list.commands.iter().find_map(|command| match command {
+        PaintCommand::Text {
+            node,
+            line,
+            baseline,
+            ..
+        } if *node == ids[2] => Some((line.y, *baseline)),
+        _ => None,
+    });
+    let (line_y, baseline) = line.unwrap();
+    assert!(
+        line_y == -60.0 && baseline > -60.0 && baseline < 90.0,
+        "{line_y} {baseline}"
+    );
+    // Hit where drawn: b at y 20, d inside c's clip, the page past c's clip.
+    assert_eq!(document.hit_test(20.0, 20.0), Some(ids[2]));
+    assert_eq!(document.hit_test(20.0, 150.0), Some(ids[4]));
+    assert_eq!(document.hit_test(20.0, 195.0), Some(ids[0]));
+    assert_eq!(document.cursor_at(20.0, 20.0).keyword, cursor::TEXT);
+    // A pointer's position in its target where the target is drawn.
+    let events = document
+        .dispatch_pointer(&[PointerInput {
+            action: PointerAction::Down,
+            pointer: 0,
+            button: 0,
+            x: 20.0,
+            y: 100.0,
+        }])
+        .unwrap()
+        .to_vec();
+    let down = events
+        .iter()
+        .find(|event| event.kind == crate::retained::PointerEventKind::Down)
+        .unwrap();
+    assert_eq!(
+        (down.target, down.local_x, down.local_y),
+        (ids[4], 10.0, 60.0)
+    );
+    // The accessibility tree's bounds, where drawn.
+    let tree = document.accessibility_tree();
+    let bounds = tree
+        .nodes
+        .iter()
+        .find(|entry| entry.node == ids[2])
+        .unwrap()
+        .bounds;
+    assert_eq!((bounds.x, bounds.y), (10.0, -60.0));
+    // A shorter a: the page scrolls 100 less, and its offset follows.
+    let mut short = sized(200.0, 50.0);
+    short.rgba = INK;
+    apply(
+        &mut document,
+        &[patch(ids[1], fields::HEIGHT, short)],
+        &text,
+    );
+    assert_eq!(document.scroll(ids[0]), state(0.0, 120.0, 0.0, 120.0));
+    // Scrollbars take from the scrollport: 15 more to scroll down, still nothing across.
+    let mut barred = sized(300.0, 200.0);
+    barred.layout.overflow = Overflow::Scroll;
+    barred.layout.scrollbar_width = 15.0;
+    apply(
+        &mut document,
+        &[patch(ids[0], fields::OVERFLOW, barred)],
+        &text,
+    );
+    assert_eq!(document.scroll(ids[0]).unwrap().max_y, 135.0);
+    // Back to 0: nothing moves.
+    assert_eq!(
+        document.set_scroll(ids[0], 0.0, 0.0),
+        Ok(state(0.0, 0.0, 0.0, 135.0))
+    );
+    assert_eq!(document.hit_test(20.0, 20.0), Some(ids[1]));
+    // A removed node forgets its offset.
+    apply(
+        &mut document,
+        &[Mutation::RemoveSubtree {
+            target: NodeRef::Existing(ids[3]),
+        }],
+        &text,
+    );
+    assert_eq!(document.scroll(ids[3]), None);
+    assert_eq!(document.set_scroll(ids[3], 0.0, 10.0), Ok(None));
+}
+
 /// A patch of the overflow carries the scrollbars' width, which document ABI 9 put under that mask: a box patched to
 /// `overflow: scroll` with 15-point scrollbars gives its child 15 less.
 #[test]
@@ -4302,6 +4463,10 @@ fn overflow_patches_carry_the_scrollbar_width() {
     let mut scrolling = column;
     scrolling.layout.overflow = Overflow::Scroll;
     scrolling.layout.scrollbar_width = 15.0;
-    apply(&mut document, &[patch(ids[0], fields::OVERFLOW, scrolling)], "");
+    apply(
+        &mut document,
+        &[patch(ids[0], fields::OVERFLOW, scrolling)],
+        "",
+    );
     assert_eq!(rects_of(&document, &ids[1..])[0].2, 85.0);
 }

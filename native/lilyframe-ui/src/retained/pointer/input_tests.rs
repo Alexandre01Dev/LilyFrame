@@ -110,7 +110,8 @@ fn clips_rounded_corners_and_hidden_nodes_are_not_hit() {
 }
 
 /// An independent hit test: every node in painter order (the reference painter's, CSS 2 Appendix E), the last
-/// that contains the point and is not clipped away or hidden by an ancestor.
+/// that contains the point and is not clipped away or hidden by an ancestor, each box where it is drawn (moved by the
+/// scroll offsets of the boxes it is inside, summed along its ancestors).
 fn brute_force(document: &UiDocument, x: f64, y: f64) -> Option<NodeId> {
     let mut found = None;
     for slot in crate::retained::paint::tests::reference_order(document) {
@@ -121,7 +122,20 @@ fn brute_force(document: &UiDocument, x: f64, y: f64) -> Option<NodeId> {
         while let Some(index) = current {
             let style = &document.styles[index as usize];
             let node = document.slots[index as usize].node.unwrap();
-            let area = node.rect.unwrap();
+            let laid = node.rect.unwrap();
+            let mut shift = (0.0, 0.0);
+            let mut above = node.parent;
+            while let Some(ancestor) = above {
+                let ancestor_id = document.id_of(ancestor);
+                let state = document.scroll(ancestor_id).unwrap();
+                shift = (shift.0 + state.x, shift.1 + state.y);
+                above = document.slots[ancestor as usize].node.unwrap().parent;
+            }
+            let area = Rect {
+                x: laid.x - shift.0,
+                y: laid.y - shift.1,
+                ..laid
+            };
             if style.layout.display == Display::None {
                 visible = false;
             }
@@ -150,13 +164,27 @@ fn brute_force(document: &UiDocument, x: f64, y: f64) -> Option<NodeId> {
 
 #[test]
 fn seeded_hit_tests_match_an_independent_scan_with_clips_and_corners() {
-    let mut random = Seeded(0x00c1_1c4e);
+    seeded_hit_tests(0x00c1_1c4e, false);
+}
+
+/// The same, with every scroll container (`overflow: hidden` here) scrolled by a random offset, which the document
+/// clamps to how far it scrolls (document ABI 18).
+#[test]
+fn seeded_hit_tests_match_an_independent_scan_while_scrolled() {
+    seeded_hit_tests(0x5c20_11ed, true);
+}
+
+fn seeded_hit_tests(seed: u64, scrolled: bool) {
+    let mut random = Seeded(seed);
     let mut hits = 0;
+    let mut moved = 0;
     for _document in 0..20 {
         let count = random.next(2, 40) as usize;
         let mut operations = vec![insert(None, sized(400.0, 400.0))];
         for index in 1..count {
             let mut style = sized(random.next(5, 200) as f64, random.next(5, 200) as f64);
+            // Painted, so that the display list shows every box.
+            style.rgba = 0x0000_00ff;
             style.layout.direction =
                 [FlexDirection::Row, FlexDirection::Column][random.next(0, 2) as usize];
             let edge = random.next(0, 4) as f64;
@@ -189,7 +217,39 @@ fn seeded_hit_tests_match_an_independent_scan_with_clips_and_corners() {
             }
             operations.push(insert(Some(random.next(0, index as u64) as usize), style));
         }
-        let (document, _) = build(&operations);
+        let (mut document, ids) = build(&operations);
+        if scrolled {
+            for &id in &ids {
+                let (x, y) = (random.next(0, 120) as f64, random.next(0, 120) as f64);
+                let state = document.set_scroll(id, x, y).unwrap().unwrap();
+                moved += usize::from(state.x > 0.0 || state.y > 0.0);
+            }
+        }
+        // The display list draws each box, and pushes each clip, where hit-testing finds it.
+        for command in document.display_list().commands {
+            let (node, rect, clip) = match command {
+                crate::retained::PaintCommand::Fill { node, rect, .. } => (node, rect, false),
+                crate::retained::PaintCommand::PushClip { node, rect, .. } => (node, rect, true),
+                _ => continue,
+            };
+            let laid = document.slots[node.slot as usize]
+                .node
+                .unwrap()
+                .rect
+                .unwrap();
+            let border = document.styles[node.slot as usize].layout.border;
+            let (inset_x, inset_y) = if clip {
+                (border.left, border.top)
+            } else {
+                (0.0, 0.0)
+            };
+            let (shift_x, shift_y) = document.scrolled_by(node.slot);
+            assert_eq!(
+                (rect.x, rect.y),
+                (laid.x + inset_x - shift_x, laid.y + inset_y - shift_y),
+                "{command:?}"
+            );
+        }
         for _ in 0..400 {
             let (x, y) = (
                 random.next(0, 4400) as f64 / 10.0 - 20.0,
@@ -201,6 +261,7 @@ fn seeded_hit_tests_match_an_independent_scan_with_clips_and_corners() {
         }
     }
     assert!(hits > 4000, "{hits}");
+    assert!(!scrolled || moved > 20, "{moved}");
 }
 
 /// Root 200x100; panel A (100x100) holds A1 (40x40); B (100x100) beside A.

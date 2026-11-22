@@ -39,7 +39,7 @@ pub use accessibility::lf_ui_document_read_accessibility;
 pub use keys::{lf_ui_document_focused, lf_ui_document_key_events};
 pub use pointer::{
     lf_ui_document_cursor_at, lf_ui_document_hit_test, lf_ui_document_node_states,
-    lf_ui_document_pointer_events,
+    lf_ui_document_pointer_events, lf_ui_document_scroll_states, lf_ui_document_set_scroll,
 };
 
 /// Version of the retained-document structures and exports, checked by `lf_ui_document_create`.
@@ -84,7 +84,10 @@ pub use pointer::{
 /// image), `user_select` (`LF_UI_USER_SELECT_*`) and `pointer` (`LF_UI_POINTER_*`: editable, `pointer-events:
 /// none`) under the new semantics bit `LF_UI_SEMANTIC_POINTER` (`lf_ui_style` 768 bytes, `lf_ui_op` 856);
 /// `lf_ui_document_cursor_at`.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 17;
+/// Version 18: scrolling. `lf_ui_document_set_scroll` and `lf_ui_document_scroll_states` (`lf_ui_scroll`): a scroll
+/// container's offset, clamped to its scrollable overflow; hit-testing, cursors, pointer events, the display list and
+/// the accessibility tree see the boxes where they are drawn.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 18;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;

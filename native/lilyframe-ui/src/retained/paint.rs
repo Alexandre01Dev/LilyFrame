@@ -153,6 +153,9 @@ struct Frame {
     /// box), against which their percentage paddings resolve, as the layout resolved them.
     content_width: f64,
     padding_width: f64,
+    /// How far its children are drawn up and left of where they are laid out: its own scroll offset and its
+    /// ancestors'.
+    inner: (f64, f64),
 }
 
 const NO_FRAME: Frame = Frame {
@@ -160,13 +163,25 @@ const NO_FRAME: Frame = Frame {
     clipped: false,
     content_width: 0.0,
     padding_width: 0.0,
+    inner: (0.0, 0.0),
 };
 
-/// Counts what goes to the sink.
+/// Counts what goes to the sink, moved up and left by `shift` (the scroll offsets of the boxes it is inside).
 struct Counting<'a, S: PaintSink> {
     sink: &'a mut S,
     counts: PaintCounts,
     clips: usize,
+    shift: (f64, f64),
+}
+
+impl PaintRect {
+    fn less(self, (x, y): (f64, f64)) -> PaintRect {
+        PaintRect {
+            x: self.x - x,
+            y: self.y - y,
+            ..self
+        }
+    }
 }
 
 impl<S: PaintSink> Counting<'_, S> {
@@ -180,7 +195,76 @@ impl<S: PaintSink> Counting<'_, S> {
             _ => {}
         }
         self.counts.commands += 1;
+        let shift = self.shift;
+        let command = if shift == (0.0, 0.0) {
+            command
+        } else {
+            match command {
+                PaintCommand::Fill {
+                    node,
+                    rect,
+                    radii,
+                    rgba,
+                } => PaintCommand::Fill {
+                    node,
+                    rect: rect.less(shift),
+                    radii,
+                    rgba,
+                },
+                PaintCommand::Border {
+                    node,
+                    rect,
+                    radii,
+                    widths,
+                    rgba,
+                } => PaintCommand::Border {
+                    node,
+                    rect: rect.less(shift),
+                    radii,
+                    widths,
+                    rgba,
+                },
+                PaintCommand::Text {
+                    node,
+                    line,
+                    baseline,
+                    font,
+                    font_size,
+                    rgba,
+                    first_glyph,
+                    glyph_count,
+                } => PaintCommand::Text {
+                    node,
+                    line: line.less(shift),
+                    baseline: baseline - shift.1,
+                    font,
+                    font_size,
+                    rgba,
+                    first_glyph,
+                    glyph_count,
+                },
+                PaintCommand::Content { node, rect, key } => PaintCommand::Content {
+                    node,
+                    rect: rect.less(shift),
+                    key,
+                },
+                PaintCommand::PushClip { node, rect, radii } => PaintCommand::PushClip {
+                    node,
+                    rect: rect.less(shift),
+                    radii,
+                },
+                PaintCommand::PopClip { node } => PaintCommand::PopClip { node },
+            }
+        };
         self.sink.command(command);
+    }
+
+    fn glyph(&mut self, glyph: PaintGlyph) {
+        self.counts.glyphs += 1;
+        self.sink.glyph(PaintGlyph {
+            x: glyph.x - self.shift.0,
+            ..glyph
+        });
     }
 }
 
@@ -200,8 +284,7 @@ struct Lines<'a, 'b, S: PaintSink> {
 
 impl<S: PaintSink> LineSink for Lines<'_, '_, S> {
     fn glyph(&mut self, character: char, x: f64) {
-        self.out.counts.glyphs += 1;
-        self.out.sink.glyph(PaintGlyph {
+        self.out.glyph(PaintGlyph {
             character,
             x: self.content.x + x,
         });
@@ -284,9 +367,10 @@ impl UiDocument {
                 sink,
                 counts: PaintCounts::default(),
                 clips: 0,
+                shift: (0.0, 0.0),
             },
             frames: [NO_FRAME; DEPTH],
-            pending: [(0, false); DEPTH],
+            pending: [(0, false, (0.0, 0.0)); DEPTH],
             pending_len: 0,
             layers: self.z_indexed > 0,
         };
@@ -391,7 +475,8 @@ impl UiDocument {
         })
     }
 
-    /// Paint one node's own commands; returns its frame and whether what is inside it is painted.
+    /// Paint one node's own commands, `out` moved by its ancestors' scroll offsets; returns its frame and whether
+    /// what is inside it is painted. Its content (its text, its lines) moves with its own offset too.
     fn paint_node<S: PaintSink>(
         &self,
         slot: u32,
@@ -399,7 +484,13 @@ impl UiDocument {
         out: &mut Counting<'_, S>,
     ) -> (Frame, bool) {
         let style: &Style = &self.styles[slot as usize];
-        let mut frame = Frame { slot, ..NO_FRAME };
+        let (own_x, own_y) = self.scroll_of(slot);
+        let outer = out.shift;
+        let mut frame = Frame {
+            slot,
+            inner: (outer.0 + own_x, outer.1 + own_y),
+            ..NO_FRAME
+        };
         let Some(Geometry {
             border_box,
             padding_box,
@@ -463,6 +554,7 @@ impl UiDocument {
             });
             frame.clipped = true;
         }
+        out.shift = frame.inner;
         if let Some(leaf) = style.text
             && visible(style.text_rgba)
             && let Some(font) = self.font(leaf.font)
@@ -489,6 +581,8 @@ impl UiDocument {
                 &mut lines,
             );
         } else if let Some(key) = style.content {
+            // What the host draws is the box's, not content it scrolls.
+            out.shift = outer;
             out.command(PaintCommand::Content {
                 node,
                 rect: content_box,
@@ -496,8 +590,10 @@ impl UiDocument {
             });
         }
         if style.layout.display.is_block() {
+            out.shift = frame.inner;
             self.paint_runs(slot, content_box, out);
         }
+        out.shift = outer;
         (frame, true)
     }
 
@@ -1247,8 +1343,7 @@ struct GlyphsOut<'a, 'b, S: PaintSink>(&'a mut Counting<'b, S>);
 
 impl<S: PaintSink> LineSink for GlyphsOut<'_, '_, S> {
     fn glyph(&mut self, character: char, x: f64) {
-        self.0.counts.glyphs += 1;
-        self.0.sink.glyph(PaintGlyph { character, x });
+        self.0.glyph(PaintGlyph { character, x });
     }
 
     fn end_line(&mut self, _x: f64, _width: f64) {}
@@ -1352,8 +1447,8 @@ struct Painter<'d, 'a, S: PaintSink> {
     document: &'d UiDocument,
     out: Counting<'a, S>,
     frames: [Frame; DEPTH],
-    /// (slot, pushed) for each clipping ancestor entered without painting it.
-    pending: [(u32, bool); DEPTH],
+    /// (slot, pushed, its scroll shift) for each clipping ancestor entered without painting it.
+    pending: [(u32, bool, (f64, f64)); DEPTH],
     pending_len: usize,
     /// The document holds a `z-index`: layers other than 0 can exist.
     layers: bool,
@@ -1382,6 +1477,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
     /// A stacking context at `depth`: its own box, then its layers.
     fn context(&mut self, slot: u32, depth: usize, parent: Option<usize>) {
         let containing = self.containing(slot, parent);
+        self.out.shift = parent.map_or((0.0, 0.0), |parent| self.frames[parent].inner);
         let (frame, enter) = self.document.paint_node(slot, containing, &mut self.out);
         self.frames[depth] = frame;
         if enter && depth + 1 < DEPTH {
@@ -1410,6 +1506,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         while let Some(current) = child {
             if self.document.layer(current) == Layer::Flow {
                 let containing = self.containing(current, Some(depth));
+                self.out.shift = self.frames[depth].inner;
                 let (frame, enter) = self.document.paint_node(current, containing, &mut self.out);
                 self.frames[depth + 1] = frame;
                 if enter && depth + 2 < DEPTH {
@@ -1439,6 +1536,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
                 Layer::Positioned => {
                     self.flush();
                     let containing = self.containing(current, Some(depth));
+                    self.out.shift = self.frames[depth].inner;
                     let (frame, enter) =
                         self.document.paint_node(current, containing, &mut self.out);
                     self.frames[depth + 1] = frame;
@@ -1547,14 +1645,17 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             return None;
         }
         let mark = self.pending_len;
+        let outer = self.frames[depth].inner;
+        let (own_x, own_y) = self.document.scroll_of(slot);
         self.frames[depth + 1] = Frame {
             slot,
             clipped: false,
             content_width: geometry.content_box.width,
             padding_width: geometry.padding_box.width,
+            inner: (outer.0 + own_x, outer.1 + own_y),
         };
         if geometry.clips {
-            self.pending[self.pending_len] = (slot, false);
+            self.pending[self.pending_len] = (slot, false, outer);
             self.pending_len += 1;
         }
         Some(mark)
@@ -1563,13 +1664,14 @@ impl<S: PaintSink> Painter<'_, '_, S> {
     /// Push every pending clip not pushed yet, outermost first: something inside them is about to be painted.
     fn flush(&mut self) {
         for index in 0..self.pending_len {
-            let (slot, pushed) = self.pending[index];
+            let (slot, pushed, shift) = self.pending[index];
             if pushed {
                 continue;
             }
             self.pending[index].1 = true;
             if let Some(geometry) = self.document.geometry(slot, None) {
                 let border = self.document.styles[slot as usize].layout.border;
+                self.out.shift = shift;
                 self.out.command(PaintCommand::PushClip {
                     node: self.document.id_of(slot),
                     rect: geometry.padding_box,
@@ -1583,7 +1685,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
     fn leave(&mut self, mark: usize) {
         while self.pending_len > mark {
             self.pending_len -= 1;
-            let (slot, pushed) = self.pending[self.pending_len];
+            let (slot, pushed, _) = self.pending[self.pending_len];
             if pushed {
                 self.out.command(PaintCommand::PopClip {
                     node: self.document.id_of(slot),

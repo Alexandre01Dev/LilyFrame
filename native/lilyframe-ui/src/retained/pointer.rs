@@ -331,11 +331,9 @@ impl UiDocument {
         };
         let hit = Hit {
             document: self,
-            x,
-            y,
             layers: self.z_indexed > 0,
         };
-        let target = self.root.and_then(|root| hit.context(root, 0));
+        let target = self.root.and_then(|root| hit.context(root, 0, (x, y)));
         let Some(target) = target else {
             return 0;
         };
@@ -671,7 +669,11 @@ impl UiDocument {
             return Ok(());
         };
         let rect = committed_node(&self.slots, self.epoch, target).and_then(|node| node.rect);
-        let (local_x, local_y) = rect.map_or((0.0, 0.0), |rect| (x - rect.x, y - rect.y));
+        // From the target's box where it is drawn (its scrolling ancestors move it).
+        let (local_x, local_y) = rect.map_or((0.0, 0.0), |rect| {
+            let (scrolled_x, scrolled_y) = self.scrolled_by(target.slot);
+            (x - rect.x + scrolled_x, y - rect.y + scrolled_y)
+        });
         let failed = |_| PointerError::AllocationFailed;
         self.events.try_reserve(1).map_err(failed)?;
         // Bounded: MAX_POINTER_INPUTS inputs of at most three bubbling events of MAX_DEPTH nodes.
@@ -710,14 +712,16 @@ impl UiDocument {
     }
 }
 
-/// The painter's walks, backwards, for one point: each returns the topmost node it paints at the point.
+/// The painter's walks, backwards, for one point: each returns the topmost node it paints at the point. The point
+/// is in layout coordinates of the boxes a walk looks at: past a scroll container, moved by its scroll offset.
 struct Hit<'d> {
     document: &'d UiDocument,
-    x: f64,
-    y: f64,
     /// The document holds a `z-index`: layers other than 0 can exist.
     layers: bool,
 }
+
+/// A point, in some boxes' layout coordinates.
+type Point = (f64, f64);
 
 /// Which stacking contexts a layer walk looks for.
 #[derive(Clone, Copy)]
@@ -734,20 +738,26 @@ impl Hit<'_> {
             .and_then(|entry| entry.node.as_ref())
     }
 
+    /// `at`, in `slot`'s coordinates, in its children's: moved by its scroll offset.
+    fn into(&self, slot: u32, at: Point) -> Point {
+        let (x, y) = self.document.scroll_of(slot);
+        (at.0 + x, at.1 + y)
+    }
+
     /// Shown, and its subtree's bounds hold the point.
-    fn reaches(&self, slot: u32) -> bool {
+    fn reaches(&self, slot: u32, at: Point) -> bool {
         self.document
             .styles
             .get(slot as usize)
             .is_some_and(|style| style.layout.display != Display::None)
             && self
                 .node(slot)
-                .is_some_and(|node| node.bounds.contains(self.x, self.y))
+                .is_some_and(|node| node.bounds.contains(at.0, at.1))
     }
 
     /// Its own box holds the point, outside its rounded corners, and it takes pointers (`pointer-events` not
     /// `none`).
-    fn in_box(&self, slot: u32) -> bool {
+    fn in_box(&self, slot: u32, at: Point) -> bool {
         let takes = self
             .document
             .styles
@@ -758,17 +768,12 @@ impl Hit<'_> {
                 .node(slot)
                 .and_then(|node| node.rect)
                 .is_some_and(|rect| {
-                    contains_rounded(
-                        rect,
-                        clamped_radii(self.document, slot, rect),
-                        self.x,
-                        self.y,
-                    )
+                    contains_rounded(rect, clamped_radii(self.document, slot, rect), at.0, at.1)
                 })
     }
 
     /// What is inside it can hold the point: it does not clip, or its clip holds the point.
-    fn inside(&self, slot: u32) -> bool {
+    fn inside(&self, slot: u32, at: Point) -> bool {
         let Some(style) = self.document.styles.get(slot as usize) else {
             return false;
         };
@@ -786,7 +791,7 @@ impl Hit<'_> {
             height: (rect.height - border.vertical()).max(0.0),
         };
         let radii = inner(clamped_radii(self.document, slot, rect), border);
-        contains_rounded(padding_box, radii, self.x, self.y)
+        contains_rounded(padding_box, radii, at.0, at.1)
     }
 
     /// Children from the last, the walk's `depth` permitting (the tree is at most `MAX_DEPTH` deep).
@@ -802,43 +807,44 @@ impl Hit<'_> {
     }
 
     /// A stacking context: its layers from the top, then its own box.
-    fn context(&self, slot: u32, depth: usize) -> Option<u32> {
-        if !self.reaches(slot) {
+    fn context(&self, slot: u32, depth: usize, at: Point) -> Option<u32> {
+        if !self.reaches(slot, at) {
             return None;
         }
-        if self.inside(slot) {
+        if self.inside(slot, at) {
+            let within = self.into(slot, at);
             if self.layers
-                && let Some(found) = self.layers_of(slot, depth, Sign::Positive)
+                && let Some(found) = self.layers_of(slot, depth, Sign::Positive, within)
             {
                 return Some(found);
             }
-            if let Some(found) = self.positioned(slot, depth) {
+            if let Some(found) = self.positioned(slot, depth, within) {
                 return Some(found);
             }
-            if let Some(found) = self.flow(slot, depth) {
+            if let Some(found) = self.flow(slot, depth, within) {
                 return Some(found);
             }
             if self.layers
-                && let Some(found) = self.layers_of(slot, depth, Sign::Negative)
+                && let Some(found) = self.layers_of(slot, depth, Sign::Negative, within)
             {
                 return Some(found);
             }
         }
-        self.in_box(slot).then_some(slot)
+        self.in_box(slot, at).then_some(slot)
     }
 
-    /// The in-flow boxes inside `slot` that are not positioned, from the last.
-    fn flow(&self, slot: u32, depth: usize) -> Option<u32> {
+    /// The in-flow boxes inside `slot` that are not positioned, from the last (`at` in its children's coordinates).
+    fn flow(&self, slot: u32, depth: usize, at: Point) -> Option<u32> {
         let mut steps = self.document.live_count;
         let mut child = self.last_child(slot, depth);
         while let Some(current) = child {
-            if self.document.layer(current) == Layer::Flow && self.reaches(current) {
-                if self.inside(current)
-                    && let Some(found) = self.flow(current, depth + 1)
+            if self.document.layer(current) == Layer::Flow && self.reaches(current, at) {
+                if self.inside(current, at)
+                    && let Some(found) = self.flow(current, depth + 1, self.into(current, at))
                 {
                     return Some(found);
                 }
-                if self.in_box(current) {
+                if self.in_box(current, at) {
                     return Some(current);
                 }
             }
@@ -848,34 +854,36 @@ impl Hit<'_> {
     }
 
     /// The positioned boxes inside `slot` (z-index auto) and its contexts at 0, from the last.
-    fn positioned(&self, slot: u32, depth: usize) -> Option<u32> {
+    fn positioned(&self, slot: u32, depth: usize, at: Point) -> Option<u32> {
         let mut steps = self.document.live_count;
         let mut child = self.last_child(slot, depth);
         while let Some(current) = child {
-            if self.reaches(current) {
+            if self.reaches(current, at) {
                 match self.document.layer(current) {
                     Layer::Context(0) => {
-                        if let Some(found) = self.context(current, depth + 1) {
+                        if let Some(found) = self.context(current, depth + 1, at) {
                             return Some(found);
                         }
                     }
                     Layer::Context(_) => {}
                     Layer::Positioned => {
-                        if self.inside(current) {
-                            if let Some(found) = self.positioned(current, depth + 1) {
+                        if self.inside(current, at) {
+                            let within = self.into(current, at);
+                            if let Some(found) = self.positioned(current, depth + 1, within) {
                                 return Some(found);
                             }
-                            if let Some(found) = self.flow(current, depth + 1) {
+                            if let Some(found) = self.flow(current, depth + 1, within) {
                                 return Some(found);
                             }
                         }
-                        if self.in_box(current) {
+                        if self.in_box(current, at) {
                             return Some(current);
                         }
                     }
                     Layer::Flow => {
-                        if self.inside(current)
-                            && let Some(found) = self.positioned(current, depth + 1)
+                        if self.inside(current, at)
+                            && let Some(found) =
+                                self.positioned(current, depth + 1, self.into(current, at))
                         {
                             return Some(found);
                         }
@@ -888,10 +896,10 @@ impl Hit<'_> {
     }
 
     /// The layers of one sign of `slot`'s stacking context, from the highest.
-    fn layers_of(&self, slot: u32, depth: usize, sign: Sign) -> Option<u32> {
+    fn layers_of(&self, slot: u32, depth: usize, sign: Sign, at: Point) -> Option<u32> {
         let mut below = None;
-        while let Some(z) = self.next_layer(slot, depth, sign, below) {
-            if let Some(found) = self.layer(slot, depth, z) {
+        while let Some(z) = self.next_layer(slot, depth, sign, below, at) {
+            if let Some(found) = self.layer(slot, depth, z, at) {
                 return Some(found);
             }
             below = Some(z);
@@ -900,12 +908,19 @@ impl Hit<'_> {
     }
 
     /// The highest z-index of `sign` below `below` among the contexts inside `slot` the point can reach.
-    fn next_layer(&self, slot: u32, depth: usize, sign: Sign, below: Option<i32>) -> Option<i32> {
+    fn next_layer(
+        &self,
+        slot: u32,
+        depth: usize,
+        sign: Sign,
+        below: Option<i32>,
+        at: Point,
+    ) -> Option<i32> {
         let mut highest: Option<i32> = None;
         let mut steps = self.document.live_count;
         let mut child = self.last_child(slot, depth);
         while let Some(current) = child {
-            if self.reaches(current) {
+            if self.reaches(current, at) {
                 let found = match self.document.layer(current) {
                     Layer::Context(z) => {
                         let holds = match sign {
@@ -914,7 +929,9 @@ impl Hit<'_> {
                         };
                         (holds && below.is_none_or(|below| z < below)).then_some(z)
                     }
-                    _ if self.inside(current) => self.next_layer(current, depth + 1, sign, below),
+                    _ if self.inside(current, at) => {
+                        self.next_layer(current, depth + 1, sign, below, self.into(current, at))
+                    }
                     _ => None,
                 };
                 if let Some(z) = found {
@@ -927,22 +944,23 @@ impl Hit<'_> {
     }
 
     /// The contexts at `z` inside `slot` that are its stacking context's own, from the last.
-    fn layer(&self, slot: u32, depth: usize, z: i32) -> Option<u32> {
+    fn layer(&self, slot: u32, depth: usize, z: i32, at: Point) -> Option<u32> {
         let mut steps = self.document.live_count;
         let mut child = self.last_child(slot, depth);
         while let Some(current) = child {
-            if self.reaches(current) {
+            if self.reaches(current, at) {
                 match self.document.layer(current) {
                     Layer::Context(layer) => {
                         if layer == z
-                            && let Some(found) = self.context(current, depth + 1)
+                            && let Some(found) = self.context(current, depth + 1, at)
                         {
                             return Some(found);
                         }
                     }
                     _ => {
-                        if self.inside(current)
-                            && let Some(found) = self.layer(current, depth + 1, z)
+                        if self.inside(current, at)
+                            && let Some(found) =
+                                self.layer(current, depth + 1, z, self.into(current, at))
                         {
                             return Some(found);
                         }

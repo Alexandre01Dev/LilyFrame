@@ -421,6 +421,40 @@ public sealed class RustUiPaintTests
     }
 
     [Fact]
+    public void SetScrollClampsMovesWhatIsDrawnAndReadsBack()
+    {
+        // Document ABI 18: a 100 × 100 column with overflow auto holding 60 then 240 scrolls 200 down; scrolled 50, the
+        // second child is under (50, 20) and the display list draws the first from -50; a box that does not scroll
+        // stays at 0.
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle page = Box(100, 100);
+        page.Direction = UiFlexDirection.Column;
+        page.Overflow = UiOverflow.Auto;
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+        [
+            UiOperation.Insert(UiNodeRef.None, page),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Box(100, 60, 0x1122_33ffu)),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Box(100, 240, 0x4455_66ffu)),
+        ], text, out _));
+        UiNodeId root = fixture.Inserted[0], first = fixture.Inserted[1], second = fixture.Inserted[2];
+        UiScroll[] states = new UiScroll[2];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.SetScroll(
+            [new UiScroll(root, 30, 50), new UiScroll(first, 5, 5)], states, out _));
+        Assert.Equal(new UiScroll(root, 0, 50, 0, 200), states[0]);
+        Assert.Equal(new UiScroll(first, 0, 0), states[1]);
+        UiScroll[] read = new UiScroll[1];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ScrollStates([root], read, out _));
+        Assert.Equal(states[0], read[0]);
+        UiNodeId[] hits = new UiNodeId[1];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.HitTest([new UiPoint(50, 20)], hits, out _));
+        Assert.Equal(second, hits[0]);
+        Assert.Equal(UiDocumentStatus.MalformedInput, fixture.Document.SetScroll(
+            [new UiScroll(root, double.NaN, 0)], states, out UiPointerResult malformed));
+        Assert.Equal(0u, malformed.ErrorInput);
+    }
+
+    [Fact]
     public void GridStringsGoThroughTheAbi()
     {
         // Document ABI 16: a grid container's track lists and areas and an item's named line, as ranges of the

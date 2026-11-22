@@ -978,6 +978,10 @@ struct Node {
     /// The baseline it sits on in a line, from the top of `rect` (NaN when the box has none): an inline-block's
     /// last (CSS 2.1 §10.8.1), any other box's first. The painter sets a line of inline boxes again from it.
     baseline: f64,
+    /// A scroll container's end padding (right, bottom: its in-flow children's scrollable overflow reaches past them)
+    /// and the scrollbars the layout gave it (the vertical bar's width, the horizontal bar's height); zero for any
+    /// other box.
+    scroller: [f64; 4],
 }
 
 impl Node {
@@ -1181,6 +1185,8 @@ pub struct UiDocument {
     staged_focus_visible: bool,
     key_events: Vec<focus::KeyEvent>,
     key_paths: Vec<NodeId>,
+    /// The committed nodes the host scrolled away from their origin (`scroll`).
+    scrolls: Vec<scroll::ScrollOffset>,
 
     #[cfg(test)]
     layout_invocations: u64,
@@ -1258,6 +1264,7 @@ impl UiDocument {
             staged_focus_visible: false,
             key_events: Vec::new(),
             key_paths: Vec::new(),
+            scrolls: Vec::new(),
             #[cfg(test)]
             layout_invocations: 0,
             #[cfg(test)]
@@ -2197,11 +2204,30 @@ impl UiDocument {
         } else {
             laid_out.baseline
         };
+        // A scroll container keeps what its scrollable overflow needs: its end padding and its scrollbars.
+        let scroller = if scroll::scrolls(layout.overflow) {
+            let bar = |flag: u8| {
+                if laid_out.flags & flag != 0 {
+                    layout.scrollbar_width
+                } else {
+                    0.0
+                }
+            };
+            [
+                laid_out.padding.right,
+                laid_out.padding.bottom,
+                bar(crate::flex::pass::VERTICAL_BAR),
+                bar(crate::flex::pass::HORIZONTAL_BAR),
+            ]
+        } else {
+            [0.0; 4]
+        };
         let node = self.staged_node(slot)?;
         if node.depth == depth
             && node.rect.is_some_and(|old| old.same_bits(rect))
             && node.layout == Some(identity)
             && node.baseline.to_bits() == baseline.to_bits()
+            && node.scroller == scroller
         {
             return Ok(None);
         }
@@ -2211,6 +2237,7 @@ impl UiDocument {
         staged.depth = depth;
         staged.layout = Some(identity);
         staged.baseline = baseline;
+        staged.scroller = scroller;
         Ok(Some(Placement {
             slot,
             record,
@@ -2317,6 +2344,8 @@ impl UiDocument {
             self.document_revision = pending.document_revision;
             self.scene_revision = pending.scene_revision;
             self.staging = false;
+            // Offsets past how far their nodes scroll now come back; removed nodes' go.
+            self.clamp_scrolls();
             self.touched.clear();
             self.restyled.clear();
             #[cfg(test)]
@@ -2515,6 +2544,7 @@ impl UiDocument {
             depth: 0,
             layout: None,
             baseline: f64::NAN,
+            scroller: [0.0; 4],
         };
         if self.staged_free.last().is_some() {
             self.free_low_water = self.free_low_water.min(self.staged_free.len() - 1);
@@ -3290,6 +3320,9 @@ mod focus;
 pub use focus::{
     KeyAction, KeyError, KeyEvent, KeyEventKind, KeyFailure, KeyInput, MAX_KEY_INPUTS,
 };
+
+mod scroll;
+pub use scroll::{ScrollError, ScrollState};
 
 mod pointer;
 pub use pointer::{
