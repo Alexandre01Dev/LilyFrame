@@ -651,9 +651,11 @@ inline-level children out in line boxes (`rust-ui-inline.md`):
 | `LF_UI_DISPLAY_INLINE` | 4 | `UiDisplay.Inline` | `display: inline`: a text leaf's words flow and break in the line; a box with children is an inline box whose own inline-level children flow in its place |
 | `LF_UI_DISPLAY_INLINE_BLOCK` | 5 | `UiDisplay.InlineBlock` | a `FLOW_ROOT` that is one unbreakable box in the line, its margin box on the baseline |
 | `LF_UI_DISPLAY_INLINE_FLEX` | 6 | `UiDisplay.InlineFlex` | a `FLEX` container that is one unbreakable box in the line |
-| `LF_UI_CONTENT_BREAK` | 3 | `UiContentKind.Break` | a forced line break (`<br>`): a leaf, `content` and its text fields zero |
+| `LF_UI_CONTENT_BREAK` | 3 | `UiContentKind.Break` | a forced line break (`<br>`): a leaf, `content` zero and its text range empty; its other text fields, when set, are its font (its line holds that font's line box; its box is that font's content area at the end of its line's text) |
 
-A measured leaf, or an `INLINE` leaf that is neither text nor a break, is one unbreakable box too. A flex container
+A measured leaf, or an `INLINE` leaf with a size of its own (a width, a height or an aspect ratio: a replaced
+element), is one unbreakable box too; an `INLINE` leaf without one is an empty inline box, placed where its line puts
+it (on no line, where an empty line would start: the middle of a centered container). A flex container
 blockifies its items: `INLINE`, `INLINE_BLOCK` and `INLINE_FLEX` lay out there as `BLOCK`, `FLOW_ROOT` and `FLEX`.
 Absolutely positioned boxes are out of flow, and may sit between inline-level siblings without ending their run.
 

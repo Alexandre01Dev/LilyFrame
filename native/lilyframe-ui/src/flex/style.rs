@@ -304,15 +304,10 @@ impl VerticalAlign {
 }
 
 impl Style {
-    /// Whether an inline box's start or end edge can take room: a margin, border or padding on its left or right.
-    pub(crate) fn has_horizontal_edges(&self) -> bool {
-        let nonzero = |length: Length| matches!(length, Length::Points(value) | Length::Percent(value) if value != 0.0);
-        self.border.left > 0.0
-            || self.border.right > 0.0
-            || nonzero(self.padding.left)
-            || nonzero(self.padding.right)
-            || nonzero(self.margin.left)
-            || nonzero(self.margin.right)
+    /// Whether a box has a size of its own (a width, a height or an aspect ratio): an inline leaf with one is laid out
+    /// as one unbreakable box, as a replaced element is.
+    pub(crate) fn has_size(&self) -> bool {
+        self.width != Length::Auto || self.height != Length::Auto || self.aspect_ratio.is_some()
     }
 
     /// The initial style: a CSS flex container in horizontal LTR.

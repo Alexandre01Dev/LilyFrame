@@ -2270,3 +2270,83 @@ fn an_inline_box_is_as_tall_as_its_font() {
     // The link: from "ab" to the image's right, its font's content area (12 above the baseline, 4 below).
     assert_eq!(rect_of(1), (0.0, 38.0, 120.0, 16.0));
 }
+
+/// Empty pieces where Chromium puts them: an empty inline box on no line at the aligned start of an empty line, one
+/// between words where the line puts it (its font's height), a `<br>`'s box at the end of its line's text, and an
+/// inline leaf with a size of its own laid out as one box (a replaced element).
+#[test]
+fn empty_boxes_breaks_and_sized_leaves_in_lines() {
+    use crate::retained::Strut;
+    use crate::text::TextAlign;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let with_font = |style: Style| Style {
+        strut: Some(Strut { font, style: SET }),
+        ..style
+    };
+    let block = |align: TextAlign| {
+        let mut block = sized(300.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut {
+            font,
+            style: TextStyle { align, ..SET },
+        });
+        block
+    };
+    let mut line_break = with_font(inline_level(Style::default()));
+    line_break.line_break = true;
+    let mut root = sized(400.0, 400.0);
+    root.layout.display = Display::Block;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            // 1, 2: a centered block with only an empty span.
+            insert(Some(0), block(TextAlign::Center)),
+            insert(Some(1), with_font(inline_level(Style::default()))),
+            // 3 to 6: "ab", an empty span, "cd", then a sized leaf.
+            insert(Some(0), block(TextAlign::Start)),
+            insert(
+                Some(3),
+                inline_level(text_leaf(Style::default(), font, &mut text, "ab")),
+            ),
+            insert(Some(3), with_font(inline_level(Style::default()))),
+            insert(
+                Some(3),
+                inline_level(text_leaf(Style::default(), font, &mut text, "cd")),
+            ),
+            insert(Some(3), inline_level(sized(30.0, 10.0))),
+            // 8 to 10: "one", a break, "two".
+            insert(Some(0), block(TextAlign::Start)),
+            insert(
+                Some(8),
+                inline_level(text_leaf(Style::default(), font, &mut text, "one")),
+            ),
+            insert(Some(8), line_break),
+            insert(
+                Some(8),
+                inline_level(text_leaf(Style::default(), font, &mut text, "two")),
+            ),
+        ],
+        &text,
+    );
+    let rects = document.snapshot().rects.to_vec();
+    let rect_of = |index: usize| {
+        let rect = rects.iter().find(|rect| rect.id == ids[index]).unwrap();
+        (rect.x, rect.y, rect.width, rect.height)
+    };
+    // No line: the block is empty, the span at its middle, its font's content area tall.
+    assert_eq!(rect_of(1), (0.0, 0.0, 300.0, 0.0));
+    assert_eq!(rect_of(2), (150.0, 0.0, 0.0, 16.0));
+    // Between "ab" and "cd" (glued): at 16, on the baseline (13).
+    assert_eq!(rect_of(3), (0.0, 0.0, 300.0, 18.0));
+    assert_eq!(rect_of(5), (16.0, 1.0, 0.0, 16.0));
+    assert_eq!(rect_of(6), (16.0, 1.0, 16.0, 16.0));
+    // The sized leaf: one box on the baseline (its bottom), right after "cd".
+    assert_eq!(rect_of(7), (32.0, 3.0, 30.0, 10.0));
+    // The break: after "one" (24), its font's content area; "two" on the next line.
+    assert_eq!(rect_of(8), (0.0, 18.0, 300.0, 36.0));
+    assert_eq!(rect_of(10), (24.0, 19.0, 0.0, 16.0));
+    assert_eq!(rect_of(11), (0.0, 37.0, 24.0, 16.0));
+}

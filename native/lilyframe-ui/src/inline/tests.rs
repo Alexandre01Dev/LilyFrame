@@ -97,7 +97,7 @@ impl Source for Tree {
                 baseline,
                 line_height: 0.0,
             },
-            Node::Break => Item::Break,
+            Node::Break => Item::Break { strut: None },
             Node::Inline if self.fonts[node as usize] => Item::Inline {
                 start: 0.0,
                 end: 0.0,
