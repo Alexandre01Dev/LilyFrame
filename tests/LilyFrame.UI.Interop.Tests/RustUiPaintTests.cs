@@ -307,6 +307,83 @@ public sealed class RustUiPaintTests
     }
 
     [Fact]
+    public void VerticalAlignRaisesASuperscriptAndPatchesWithAlignSelf()
+    {
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle block = Box(300, 0);
+        block.Height = UiLength.Auto;
+        block.Display = UiDisplay.Block;
+        block.SetStrut(fixture.FontNumber, new UiTextStyle(16));
+        UiStyle Run(string words)
+        {
+            UiStyle style = UiStyle.Initial;
+            style.Display = UiDisplay.Inline;
+            style.SetText(fixture.FontNumber, text.Append(words), new UiTextStyle(16));
+            return style;
+        }
+        UiStyle sup = Run("cd");
+        sup.SetVerticalAlign(UiVerticalAlign.Super);
+        Assert.Equal((UiVerticalAlign.Super, 0.0), (sup.VerticalAlign, sup.VerticalAlignValue));
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+        [
+            UiOperation.Insert(UiNodeRef.None, block),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Run("ab")),
+            UiOperation.Insert(UiNodeRef.Inserted(0), sup),
+        ], text, out _));
+        UiSceneItem[] scene = new UiSceneItem[3];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        // Raised by 16 / 3 + 1: the line grows by it, "ab" goes down with the baseline, "cd" stays at the top.
+        double raise = 16.0 / 3 + 1;
+        Assert.Equal(18 + raise, scene[0].Height, 9);
+        Assert.Equal(1 + raise, scene[1].Y, 9);
+        Assert.Equal(1, scene[2].Y, 9);
+
+        sup.SetVerticalAlign(UiVerticalAlign.Length, -2);
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+            [UiOperation.Patch(UiNodeRef.Existing(fixture.Inserted[2]), UiStyleFields.AlignSelf, sup)], text, out _));
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        // Lowered by 2: the line is 2 deeper (20), "cd" 2 lower.
+        Assert.Equal(20, scene[0].Height, 9);
+        Assert.Equal(3, scene[2].Y, 9);
+    }
+
+    [Fact]
+    public void APreWrapValueKeepsItsNewlinesSpacesAndEmptyLines()
+    {
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle area = Box(200, 0);
+        area.Height = UiLength.Auto;
+        UiStyle Value(string value)
+        {
+            UiStyle style = Box(200, 0);
+            style.Height = UiLength.Auto;
+            style.SetText(fixture.FontNumber, text.Append(value), new UiTextStyle(16));
+            style.WhiteSpace = UiWhiteSpace.PreWrap;
+            style.TextRgba = 0x0000_00ff;
+            return style;
+        }
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+        [
+            UiOperation.Insert(UiNodeRef.None, area),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Value("ab\n\n  cd")),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Value("")),
+        ], text, out _));
+        UiSceneItem[] scene = new UiSceneItem[3];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        // Three lines of 18 (the empty one too); an empty value is one empty line.
+        Assert.Equal(54, scene[1].Height);
+        Assert.Equal(18, scene[2].Height);
+        UiDisplayList list = new();
+        list.Read(fixture.Document);
+        UiPaintCommand[] lines = list.Commands.ToArray().Where(command => command.Kind == UiPaintKind.Text).ToArray();
+        Assert.Equal([2u, 0u, 2u, 0u], lines.Select(line => line.GlyphCount));
+        // "cd" is indented by its two kept spaces (4 each).
+        Assert.Equal([0f, 8f, 8f, 16f], list.Glyphs.ToArray().Select(glyph => glyph.X));
+    }
+
+    [Fact]
     public void SeededSentencesAreSetLikeAnIndependentCSharpSetter()
     {
         using Fixture fixture = new();

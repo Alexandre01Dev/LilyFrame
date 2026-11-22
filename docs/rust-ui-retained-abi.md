@@ -675,5 +675,38 @@ The display list keeps one `TEXT` command per text leaf and line, its glyphs whe
 hit-testing use the boxes the lines gave each node (a text leaf's box is the union of its words' content areas, an
 inline box's the union of its fragments and content). An inline box's left and right margins, borders and padding
 take room where it starts and ends, and its background and borders are painted per line (`box-decoration-break:
-slice`; `rust-ui-inline.md`). Not yet: `vertical-align` other than `baseline`, an inline-block's last-line
-baseline. The header compiles with MSVC (`/std:c11 /W4 /WX`) with the 73 static asserts of `c_abi_smoke.c`.
+slice`; `rust-ui-inline.md`). Not yet: an inline-block's last-line baseline (`vertical-align` came with ABI 14).
+The header compiles with MSVC (`/std:c11 /W4 /WX`) with the 73 static asserts of `c_abi_smoke.c`.
+
+## Document ABI 14: vertical-align
+
+`lf_ui_style` grows by 8 bytes (600; `lf_ui_op` 688, its semantics mask at 680): its reserved word becomes
+`vertical_align` (offset 588) and it gains `vertical_align_value` (592, a double), both under
+`LF_UI_FIELD_ALIGN_SELF` with `align_self` and `justify_self` (the box's own alignment). C#: `UiStyle.VerticalAlign`
+(`UiVerticalAlign`), `UiStyle.VerticalAlignValue`, `UiStyle.SetVerticalAlign(align, value)`.
+
+| Tag | Value | Where an inline-level box goes (CSS 2.1 §10.8.1) |
+|---|---|---|
+| `LF_UI_VERTICAL_ALIGN_BASELINE` | 0 | its baseline on its parent's (the initial value) |
+| `_SUB` / `_SUPER` | 1 / 2 | lowered / raised by a fifth / a third of the parent's font size and a pixel (Blink's) |
+| `_TEXT_TOP` / `_TEXT_BOTTOM` | 3 / 4 | its top / bottom at the top / bottom of the parent's content area |
+| `_MIDDLE` | 5 | its middle at the parent's baseline plus half the parent's x-height |
+| `_TOP` / `_BOTTOM` | 6 / 7 | with what it holds, at the line box's top / bottom, once the rest has set the line's height (a taller one grows the line) |
+| `_LENGTH` | 8 | raised by `vertical_align_value` |
+| `_PERCENT` | 9 | raised by `vertical_align_value` percent of its own line height |
+
+The parent is the inline box it is in, or its block container; the parent's font is its strut (`text` fields of a
+NONE node; an inline box without one aligns its children to its own parent's). Fonts carry no x-height in the text
+ABI, so it is half the font size, CSS's fallback (Arial's is 0.519 em, Times's 0.448: at 16 px a middle-aligned box
+is 0.15 px (Arial) or 0.42 px (Times) from where a browser using the font's own x-height puts it). A box's own line height (for percentages) is its strut's, zero without
+one. An inline box moves its content with it; text runs align on their own (a text leaf's `vertical_align` is its
+element's). In a flex container it changes nothing (items are blockified). Keywords take `vertical_align_value`
++0.0 (malformed otherwise); a length or percentage must be finite (`LF_UI_INVALID_STYLE`).
+
+ABI 14 also gives `white_space` four values (C# `UiWhiteSpace`): `LF_UI_WHITE_SPACE_PRE` (2), `_PRE_WRAP` (3),
+`_PRE_LINE` (4) and `_BREAK_SPACES` (5), CSS Text 3's (`rust-ui-text.md`): spaces and tabs kept (`PRE`,
+`PRE_WRAP`, `BREAK_SPACES`) or collapsed (`PRE_LINE`), every newline a forced break, an empty text one empty line
+(a text field's), and lines that wrap except in `PRE`. A text leaf's display list still has one `TEXT` command a
+line, empty lines included (no glyph); kept spaces have no glyph. On a container (its strut) the value changes
+nothing. Document ABIs 1 to 13 are refused. The header compiles with MSVC (`/std:c11 /W4 /WX`) with the 75 static
+asserts of `c_abi_smoke.c`.

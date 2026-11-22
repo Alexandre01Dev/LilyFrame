@@ -262,6 +262,45 @@ pub struct Style {
     /// the line (a text run when it is a text leaf), with `FlowRoot` an `inline-block` and with `Flex` an
     /// `inline-flex` (one unbreakable box). A flex container's items are blockified: it changes nothing there.
     pub inline: bool,
+    /// CSS `vertical-align` of an inline-level box: where it sits in its line (CSS 2.1 §10.8.1).
+    pub vertical_align: VerticalAlign,
+}
+
+/// CSS `vertical-align` (CSS 2.1 §10.8.1): an inline-level box's baseline raised (positive) or lowered from its
+/// parent's, or the box put at its line box's top or bottom.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum VerticalAlign {
+    /// On the parent's baseline.
+    #[default]
+    Baseline,
+    /// Lowered for a subscript (a fifth of the parent's font size and a pixel, as Blink).
+    Sub,
+    /// Raised for a superscript (a third of the parent's font size and a pixel).
+    Super,
+    /// Its top at the top of the parent's content area.
+    TextTop,
+    /// Its bottom at the bottom of the parent's content area.
+    TextBottom,
+    /// Its middle at the parent's baseline plus half the parent's x-height (half its font size).
+    Middle,
+    /// Its top at the line box's top.
+    Top,
+    /// Its bottom at the line box's bottom.
+    Bottom,
+    /// Raised by this length.
+    Length(f64),
+    /// Raised by this percentage of its own line height.
+    Percent(f64),
+}
+
+impl VerticalAlign {
+    /// Its length or percentage, 0 for the keywords.
+    pub fn value(self) -> f64 {
+        match self {
+            VerticalAlign::Length(value) | VerticalAlign::Percent(value) => value,
+            _ => 0.0,
+        }
+    }
 }
 
 impl Style {
@@ -314,6 +353,7 @@ impl Style {
         overflow: Overflow::Visible,
         scrollbar_width: 0.0,
         inline: false,
+        vertical_align: VerticalAlign::Baseline,
         order: 0,
     };
 
@@ -363,6 +403,11 @@ impl Style {
         };
         self.aspect_ratio = self.aspect_ratio.map(zero);
         self.scrollbar_width = zero(self.scrollbar_width);
+        self.vertical_align = match self.vertical_align {
+            VerticalAlign::Length(value) => VerticalAlign::Length(zero(value)),
+            VerticalAlign::Percent(value) => VerticalAlign::Percent(zero(value)),
+            keyword => keyword,
+        };
         self
     }
 }

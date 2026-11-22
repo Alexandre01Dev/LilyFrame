@@ -725,3 +725,160 @@ fn lines_break_after_a_hyphen_or_a_slash_before_a_letter() {
     .unwrap();
     assert_eq!((size.width, size.height), (72.0, 18.0));
 }
+
+fn styled(white_space: WhiteSpace) -> TextStyle {
+    TextStyle {
+        white_space,
+        ..STYLE
+    }
+}
+
+fn measured_in(text: &str, white_space: WhiteSpace, mode: MeasureMode, size: f64) -> (f64, f64) {
+    let size = measure(font(), text, &styled(white_space), request(mode, size)).unwrap();
+    (size.width, size.height)
+}
+
+/// `pre` keeps spaces (each a space's advance, trailing ones too) and breaks lines at newlines only; a newline at the
+/// very end starts no line.
+#[test]
+fn pre_keeps_spaces_and_newlines_and_never_wraps() {
+    let text = "ab  cd\n  ef \n";
+    // "ab  cd": 16 + 8 + 16; "  ef ": 8 + 16 + 4.
+    assert_eq!(
+        measured_in(text, WhiteSpace::Pre, MeasureMode::Undefined, 0.0),
+        (40.0, 36.0)
+    );
+    assert_eq!(
+        measured_in(text, WhiteSpace::Pre, MeasureMode::AtMost, 20.0),
+        (40.0, 36.0)
+    );
+    assert_eq!(
+        measured_in(text, WhiteSpace::Pre, MeasureMode::MinContent, 0.0),
+        (40.0, 36.0)
+    );
+    let (glyphs, lines) = set_lines(text, &styled(WhiteSpace::Pre), 20.0);
+    assert_eq!(xs(&glyphs), [0.0, 8.0, 24.0, 32.0, 8.0, 16.0]);
+    assert_eq!(lines, [(0.0, 40.0), (0.0, 28.0)]);
+    // A tab is one space's advance for now; \r\n and \r are newlines.
+    assert_eq!(
+        measured_in("a\tb", WhiteSpace::Pre, MeasureMode::Undefined, 0.0),
+        (20.0, 18.0)
+    );
+    assert_eq!(
+        measured_in("ab\r\ncd\re", WhiteSpace::Pre, MeasureMode::Undefined, 0.0),
+        (16.0, 54.0)
+    );
+}
+
+/// `pre-wrap` wraps after spaces, and the spaces at a line's end hang; an empty line between two newlines is a
+/// line of its own.
+#[test]
+fn pre_wrap_wraps_lets_trailing_spaces_hang_and_keeps_empty_lines() {
+    let text = "ab  cd  \n\nef";
+    // One line each: "ab  cd" (40, its trailing spaces hang), an empty line, "ef".
+    assert_eq!(
+        measured_in(text, WhiteSpace::PreWrap, MeasureMode::Undefined, 0.0),
+        (40.0, 54.0)
+    );
+    // At 30, "cd" wraps: four lines.
+    assert_eq!(
+        measured_in(text, WhiteSpace::PreWrap, MeasureMode::AtMost, 30.0),
+        (16.0, 72.0)
+    );
+    let (glyphs, lines) = set_lines(text, &styled(WhiteSpace::PreWrap), 30.0);
+    assert_eq!(xs(&glyphs), [0.0, 8.0, 0.0, 8.0, 0.0, 8.0]);
+    assert_eq!(lines, [(0.0, 16.0), (0.0, 16.0), (0.0, 0.0), (0.0, 16.0)]);
+    // Kept spaces at a paragraph's start indent it.
+    let (glyphs, _) = set_lines("  ab", &styled(WhiteSpace::PreWrap), 100.0);
+    assert_eq!(xs(&glyphs), [8.0, 16.0]);
+    // A justified paragraph's last line, before its newline, is not justified.
+    let justified = TextStyle {
+        align: TextAlign::Justify,
+        ..styled(WhiteSpace::PreWrap)
+    };
+    let (_, lines) = set_lines("ab cd ef\ngh", &justified, 40.0);
+    assert_eq!(lines, [(0.0, 40.0), (0.0, 16.0), (0.0, 16.0)]);
+}
+
+/// `pre-line` collapses spaces as `normal` but keeps newlines; `break-spaces` keeps spaces, the trailing ones
+/// taking room.
+#[test]
+fn pre_line_collapses_spaces_and_break_spaces_counts_them() {
+    let text = "  ab   cd  \n  ef";
+    assert_eq!(
+        measured_in(text, WhiteSpace::PreLine, MeasureMode::Undefined, 0.0),
+        (36.0, 36.0)
+    );
+    let (glyphs, lines) = set_lines(text, &styled(WhiteSpace::PreLine), 100.0);
+    assert_eq!(xs(&glyphs), [0.0, 8.0, 20.0, 28.0, 0.0, 8.0]);
+    assert_eq!(lines, [(0.0, 36.0), (0.0, 16.0)]);
+    // Collapsed white space after the last newline makes no line in pre-line.
+    assert_eq!(
+        measured_in("ab\n   ", WhiteSpace::PreLine, MeasureMode::Undefined, 0.0),
+        (16.0, 18.0)
+    );
+    assert_eq!(
+        measured_in("ab  ", WhiteSpace::BreakSpaces, MeasureMode::Undefined, 0.0),
+        (24.0, 18.0)
+    );
+    assert_eq!(
+        measured_in("ab  ", WhiteSpace::PreWrap, MeasureMode::Undefined, 0.0),
+        (16.0, 18.0)
+    );
+    // A line of kept spaces only is a line (its spaces taking room in pre).
+    assert_eq!(
+        measured_in("ab\n   ", WhiteSpace::Pre, MeasureMode::Undefined, 0.0),
+        (16.0, 36.0)
+    );
+    assert_eq!(
+        measured_in("   ", WhiteSpace::Pre, MeasureMode::Undefined, 0.0),
+        (12.0, 18.0)
+    );
+}
+
+/// In the modes that keep newlines, an empty text is one empty line (an empty text field still has a line); a lone
+/// newline is one line, two are two; in `normal` an empty text has none.
+#[test]
+fn an_empty_text_kept_as_pre_has_one_line() {
+    for white_space in [
+        WhiteSpace::Pre,
+        WhiteSpace::PreWrap,
+        WhiteSpace::PreLine,
+        WhiteSpace::BreakSpaces,
+    ] {
+        assert_eq!(
+            measured_in("", white_space, MeasureMode::Undefined, 0.0),
+            (0.0, 18.0),
+            "{white_space:?}"
+        );
+        assert_eq!(
+            measured_in("\n", white_space, MeasureMode::Undefined, 0.0),
+            (0.0, 18.0),
+            "{white_space:?}"
+        );
+        assert_eq!(
+            measured_in("a\n", white_space, MeasureMode::Undefined, 0.0),
+            (8.0, 18.0),
+            "{white_space:?}"
+        );
+        assert_eq!(
+            measured_in("a\n\n", white_space, MeasureMode::Undefined, 0.0),
+            (8.0, 36.0),
+            "{white_space:?}"
+        );
+        assert_eq!(first_baseline(font(), "", &styled(white_space)), Some(13.0));
+    }
+    assert_eq!(
+        measured_in("", WhiteSpace::Normal, MeasureMode::Undefined, 0.0),
+        (0.0, 0.0)
+    );
+    assert_eq!(first_baseline(font(), "", &STYLE), None);
+    // An empty line is set as a line (one TEXT command, no glyph), centered where it is.
+    let centered = TextStyle {
+        align: TextAlign::Center,
+        ..styled(WhiteSpace::PreWrap)
+    };
+    let (glyphs, lines) = set_lines("", &centered, 40.0);
+    assert!(glyphs.is_empty());
+    assert_eq!(lines, [(20.0, 0.0)]);
+}

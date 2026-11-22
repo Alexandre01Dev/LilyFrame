@@ -2074,3 +2074,159 @@ fn patches_carry_justify_self_and_justify_items() {
     apply(&mut document, &[patch(ids[1], fields::ALIGN_SELF, own)], "");
     assert_eq!(x_of(&document), 30.0);
 }
+
+/// `vertical-align` through the document: an inline-block in the middle and superscript text grow the line, the
+/// layout's boxes and the painted baselines agree, and patching the alignment (with the align-self mask) lays the line
+/// out again.
+#[test]
+fn vertical_align_moves_inline_boxes_in_the_document() {
+    use crate::flex::VerticalAlign;
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut block = sized(300.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let mut middle = sized(20.0, 10.0);
+    middle.layout.display = Display::FlowRoot;
+    middle.layout.vertical_align = VerticalAlign::Middle;
+    let mut sup = inline_level(text_leaf(Style::default(), font, &mut text, "cd"));
+    sup.layout.vertical_align = VerticalAlign::Super;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block),
+            insert(
+                Some(0),
+                inline_level(text_leaf(Style::default(), font, &mut text, "ab")),
+            ),
+            insert(Some(0), inline_level(middle)),
+            insert(Some(0), sup),
+        ],
+        &text,
+    );
+    let round = |value: f64| (value * 1e9).round() / 1e9;
+    let rect_of = |document: &UiDocument, index: usize| {
+        let rects = document.snapshot().rects.to_vec();
+        let rect = rects.iter().find(|rect| rect.id == ids[index]).unwrap();
+        (
+            round(rect.x),
+            round(rect.y),
+            round(rect.width),
+            round(rect.height),
+        )
+    };
+    let baselines = |document: &UiDocument| -> Vec<f64> {
+        document
+            .display_list()
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Text { baseline, .. } => Some(round(baseline)),
+                _ => None,
+            })
+            .collect()
+    };
+    // The superscript (raised 16 / 3 + 1) sets the line's ascent; the inline-block's middle sits 4 above the
+    // baseline (its baseline 1 below it).
+    let raise = 16.0 / 3.0 + 1.0;
+    let baseline = 13.0 + raise;
+    assert_eq!(
+        rect_of(&document, 0),
+        (0.0, 0.0, 300.0, round(baseline + 5.0))
+    );
+    assert_eq!(
+        rect_of(&document, 1),
+        (0.0, round(baseline - 12.0), 16.0, 16.0)
+    );
+    assert_eq!(
+        rect_of(&document, 2),
+        (16.0, round(baseline + 1.0 - 10.0), 20.0, 10.0)
+    );
+    assert_eq!(rect_of(&document, 3), (36.0, 1.0, 16.0, 16.0));
+    assert_eq!(baselines(&document), [round(baseline), 13.0]);
+    // Back on the baseline: the line is the strut's 18 again.
+    let mut plain = Style::default();
+    plain.layout.vertical_align = VerticalAlign::Baseline;
+    apply(
+        &mut document,
+        &[patch(ids[3], fields::ALIGN_SELF, plain)],
+        "",
+    );
+    assert_eq!(rect_of(&document, 0), (0.0, 0.0, 300.0, 18.0));
+    assert_eq!(rect_of(&document, 2), (16.0, 4.0, 20.0, 10.0));
+    assert_eq!(baselines(&document), [13.0, 13.0]);
+}
+
+/// A text area's value, `pre-wrap`, set by its container's lines and on its own: one `Text` command a line, its
+/// empty line included, each at its line's height.
+#[test]
+fn a_pre_wrap_value_keeps_its_lines_in_the_document() {
+    use crate::retained::Strut;
+    use crate::text::WhiteSpace;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let pre_wrap = |style: Style| {
+        let mut style = style;
+        style.text.as_mut().unwrap().style.white_space = WhiteSpace::PreWrap;
+        style
+    };
+    let mut field = sized(200.0, 0.0);
+    field.layout.display = Display::Block;
+    field.layout.height = Length::Auto;
+    field.strut = Some(Strut { font, style: SET });
+    let mut alone = sized(200.0, 0.0);
+    alone.layout.height = Length::Auto;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, sized(400.0, 400.0)),
+            insert(Some(0), field),
+            insert(
+                Some(1),
+                inline_level(pre_wrap(text_leaf(
+                    Style::default(),
+                    font,
+                    &mut text,
+                    "ab\n\n  cd",
+                ))),
+            ),
+            insert(
+                Some(0),
+                pre_wrap(text_leaf(alone, font, &mut text, "ab\n\n  cd")),
+            ),
+        ],
+        &text,
+    );
+    let height_of = |index: usize| {
+        let rects = document.snapshot().rects.to_vec();
+        rects
+            .iter()
+            .find(|rect| rect.id == ids[index])
+            .unwrap()
+            .height
+    };
+    assert_eq!(height_of(1), 54.0);
+    assert_eq!(height_of(3), 54.0);
+    let list = document.display_list();
+    let lines = |node: NodeId| -> Vec<(f64, u32)> {
+        list.commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Text {
+                    node: of,
+                    baseline,
+                    glyph_count,
+                    ..
+                } if of == node => Some((baseline, glyph_count)),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(lines(ids[2]), [(13.0, 2), (31.0, 0), (49.0, 2)]);
+    assert_eq!(lines(ids[3]), [(13.0, 2), (31.0, 0), (49.0, 2)]);
+    // "cd" is indented by its two kept spaces in both.
+    let xs: Vec<f64> = list.glyphs.iter().map(|glyph| glyph.x).collect();
+    assert_eq!(xs, [0.0, 8.0, 8.0, 16.0, 200.0, 208.0, 208.0, 216.0]);
+}
