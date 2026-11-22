@@ -18,11 +18,12 @@ pub mod text;
 pub use ffi::{
     UiContext, UiDocumentHandle, UiTextFont, lf_ui_abi_version, lf_ui_context_create,
     lf_ui_context_destroy, lf_ui_context_layout_batch, lf_ui_document_abi_version,
-    lf_ui_document_add_font, lf_ui_document_apply, lf_ui_document_create, lf_ui_document_destroy,
-    lf_ui_document_focused, lf_ui_document_hit_test, lf_ui_document_key_events,
-    lf_ui_document_node_states, lf_ui_document_pointer_events, lf_ui_document_read_accessibility,
-    lf_ui_document_read_paint, lf_ui_document_read_scene, lf_ui_layout_batch,
-    lf_ui_text_abi_version, lf_ui_text_font_create, lf_ui_text_font_destroy, lf_ui_text_measure,
+    lf_ui_document_add_font, lf_ui_document_apply, lf_ui_document_create, lf_ui_document_cursor_at,
+    lf_ui_document_destroy, lf_ui_document_focused, lf_ui_document_hit_test,
+    lf_ui_document_key_events, lf_ui_document_node_states, lf_ui_document_pointer_events,
+    lf_ui_document_read_accessibility, lf_ui_document_read_paint, lf_ui_document_read_scene,
+    lf_ui_layout_batch, lf_ui_text_abi_version, lf_ui_text_font_create, lf_ui_text_font_destroy,
+    lf_ui_text_measure,
 };
 pub use layout::{
     COLUMN, LayoutError, MAX_COORDINATE, MAX_DEPTH, MAX_NODES, ROOT, ROW, Scene, UiNode, UiRect,

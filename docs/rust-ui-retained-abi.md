@@ -797,3 +797,34 @@ unknown flow bit or line kind, an integer out of range, a `LINE` 0 or a `SPAN` b
 an offset but no length, a nonzero reserved word, or any of these outside the display mask. The grid layout is
 `rust-ui-grid.md`. Document ABIs 1 to 15 are refused. The
 header compiles with MSVC (`/std:c11 /W4 /WX`) with the 78 static asserts of `c_abi_smoke.c`.
+
+## Document ABI 17: cursors
+
+`lf_ui_style` grows by 16 bytes (768; `lf_ui_op` 856, its semantics mask at 848) with four fields under the new
+`LF_UI_SEMANTIC_POINTER` (8; `LF_UI_SEMANTIC_ALL` is 15): the cursor is the core's to decide, so that every host
+(FrogEngine's C#, FrogLight's Rust) only asks its system for the one it is given.
+
+| Offset | Field | C# | Values |
+|---|---|---|---|
+| 752 | `cursor` | `UiStyle.Cursor` | `LF_UI_CURSOR_INHERIT` (0, its parent's; the root's is `AUTO`), then CSS UI 4's keywords in its order: `AUTO` (1), `DEFAULT`, `NONE`, `CONTEXT_MENU`, `HELP`, `POINTER` (6), `PROGRESS`, `WAIT`, `CELL`, `CROSSHAIR`, `TEXT` (11), `VERTICAL_TEXT`, `ALIAS`, `COPY`, `MOVE`, `NO_DROP`, `NOT_ALLOWED`, `GRAB`, `GRABBING`, `ALL_SCROLL`, `COL_RESIZE`, `ROW_RESIZE`, `N_RESIZE`, `E_RESIZE`, `S_RESIZE`, `W_RESIZE`, `NE_RESIZE`, `NW_RESIZE`, `SE_RESIZE`, `SW_RESIZE`, `EW_RESIZE`, `NS_RESIZE`, `NESW_RESIZE`, `NWSE_RESIZE`, `ZOOM_IN`, `ZOOM_OUT` (36) |
+| 756 | `cursor_image` | `UiStyle.CursorImage` | an image the host registered (its URL, its hot spot), 0 for none; the core keeps it and gives it back; it needs a keyword, which stands in for it |
+| 760 | `user_select` | `UiStyle.UserSelect` | `LF_UI_USER_SELECT_AUTO` (0), `_NONE`, `_TEXT`, `_ALL`, `_CONTAIN` (4) |
+| 764 | `pointer` | `UiStyle.Pointer` | `LF_UI_POINTER_EDITABLE` (1: editable content with its subtree), `_NONE` (2: `pointer-events: none`) |
+
+A node's computed cursor is its own, else its nearest ancestor's, else `auto`, with that node's image (CSS inherits
+`cursor`; the core does it, so the host sends each node's own value or `INHERIT`). `lf_ui_document_cursor_at`
+(C# `RustUiDocument.CursorAt`) takes points, as `lf_ui_document_hit_test`, and writes one `lf_ui_cursor` (24
+bytes: `node`, all zero for none; `cursor`, never `INHERIT` nor `AUTO`; `image`) per point: the node hit-testing
+finds there and its computed cursor, `auto` resolved as Chromium's `EventHandler::SelectCursor`: `TEXT` over
+editable content (`EDITABLE` on the node or an ancestor) or over a text leaf whose used `user-select` is not
+`none`, else `DEFAULT`; over nothing, `DEFAULT`. The used `user-select` is CSS UI 4's: `auto` is `contain` on
+editable content, else its nearest ancestor's `none` or `all`, else `text`. A node with `pointer-events: none` is
+never hit (hit-testing, pointer events, cursors), its children still can be. Malformed: a keyword past `ZOOM_OUT`, an
+image with `INHERIT`, an unknown `user-select` or pointer bit, or any of these outside the mask. Document ABIs 1 to 16
+are refused. The header compiles with MSVC (`/std:c11 /W4 /WX`) with the 79 static asserts of `c_abi_smoke.c`.
+
+Not yet: `visibility: hidden` (the core has no visibility), the cursor over a scrollbar (`default`, as Chromium) and
+over a link's text (the host's style gives a link `pointer`).
+
+The host bench, rebuilt against this ABI, is unchanged: Taffy 1404 of 1422 (grid 533 of 539), WPT 571; nothing
+broken. Rust tests 293, C# 137 of 153 (the 16 known POSIX failures).

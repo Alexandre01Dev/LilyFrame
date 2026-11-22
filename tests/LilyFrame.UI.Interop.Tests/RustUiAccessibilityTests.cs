@@ -30,7 +30,7 @@ public sealed class RustUiAccessibilityTests
         Assert.Equal(32, Marshal.OffsetOf<UiAccessNode>(nameof(UiAccessNode.NameStart)).ToInt32());
         Assert.Equal(40, Marshal.OffsetOf<UiAccessNode>(nameof(UiAccessNode.Bounds)).ToInt32());
         Assert.Equal(16, Marshal.OffsetOf<UiAccessInfo>(nameof(UiAccessInfo.Focused)).ToInt32());
-        Assert.Equal((4u, 7u), ((uint)UiSemanticFields.Label, (uint)UiSemanticFields.All));
+        Assert.Equal((4u, 15u), ((uint)UiSemanticFields.Label, (uint)UiSemanticFields.All));
         Assert.Equal((1u << 16, 1u << 17), ((uint)UiAccess.Focusable, (uint)UiAccess.Focused));
     }
 

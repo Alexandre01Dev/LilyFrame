@@ -339,14 +339,14 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 16);
+    assert_eq!(lf_ui_document_abi_version(), 17);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
     // 80 bytes shorter; 4: pointer events without paths; 5: no semantic block, records 32 bytes shorter) are refused
     // explicitly, never misread as version 9; 6 had the label range reserved, 7 every box a containing block, 8
     // styles 8 bytes shorter, 9 reserved words where the justification is, 10 styles 16 bytes shorter and a line
     // height of 0 for normal, 11 styles 8 bytes shorter and tree-order painting, 12 no line boxes (a container's text
-    // fields had to be zero), 13 styles 8 bytes shorter, 14 styles 40 bytes shorter, 15 styles 112 bytes shorter.
-    for refused in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] {
+    // fields had to be zero), 13 styles 8 bytes shorter, 14 styles 40 bytes shorter, 15 styles 112 bytes shorter, 16 styles 16 bytes shorter.
+    for refused in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(
             unsafe { lf_ui_document_create(refused, 0, &mut handle) },
@@ -1872,4 +1872,58 @@ fn grid_fields_round_trip_through_the_abi() {
     assert!(decode_style(&raw, FIELD_ALL & !fields::DISPLAY, semantic_fields::ALL).is_none());
     // Outside the mask, a zero grid is fine.
     assert!(decode_style(&base, FIELD_ALL & !fields::DISPLAY, semantic_fields::ALL).is_some());
+}
+
+/// The pointer fields (document ABI 17) decode under `LF_UI_SEMANTIC_POINTER` and encode back; a keyword past the
+/// last, an image without a keyword, an unknown user-select or pointer bit are malformed, and outside the mask they
+/// must be zero.
+#[test]
+fn pointer_fields_round_trip_through_the_abi() {
+    use crate::retained::{cursor, pointer_flags, user_select};
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let raw = RawStyle {
+        cursor: u32::from(cursor::POINTER),
+        cursor_image: 7,
+        user_select: u32::from(user_select::NONE),
+        pointer: pointer_flags::EDITABLE | pointer_flags::NONE,
+        ..base
+    };
+    let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+    assert_eq!(
+        (
+            style.cursor,
+            style.cursor_image,
+            style.user_select,
+            style.pointer
+        ),
+        (cursor::POINTER, 7, user_select::NONE, 3)
+    );
+    assert_eq!(raw_style(&style), raw);
+    for malformed in [
+        RawStyle { cursor: 37, ..raw },
+        RawStyle { cursor: 0, ..raw },
+        RawStyle {
+            user_select: 5,
+            ..raw
+        },
+        RawStyle { pointer: 4, ..raw },
+    ] {
+        assert!(decode_style(&malformed, FIELD_ALL, semantic_fields::ALL).is_none());
+    }
+    assert!(
+        decode_style(
+            &raw,
+            FIELD_ALL,
+            semantic_fields::ALL & !semantic_fields::POINTER
+        )
+        .is_none()
+    );
+    assert!(
+        decode_style(
+            &base,
+            FIELD_ALL,
+            semantic_fields::ALL & !semantic_fields::POINTER
+        )
+        .is_some()
+    );
 }

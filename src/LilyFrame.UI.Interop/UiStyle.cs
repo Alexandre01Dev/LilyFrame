@@ -53,6 +53,123 @@ public enum UiDisplay : uint
     InlineGrid = 18,
 }
 
+/// <summary>
+/// CSS <c>cursor</c> (<c>LF_UI_CURSOR_*</c>, document ABI 17): <see cref="Inherit"/> takes the parent's (the root's is
+/// <see cref="Auto"/>); then CSS UI 4's keywords, in its order.
+/// </summary>
+public enum UiCursor : uint
+{
+    /// <summary>No value of its own: its parent's.</summary>
+    Inherit = 0,
+    /// <summary><c>auto</c>.</summary>
+    Auto = 1,
+    /// <summary><c>default</c>.</summary>
+    Default = 2,
+    /// <summary><c>none</c>.</summary>
+    None = 3,
+    /// <summary><c>context-menu</c>.</summary>
+    ContextMenu = 4,
+    /// <summary><c>help</c>.</summary>
+    Help = 5,
+    /// <summary><c>pointer</c>.</summary>
+    Pointer = 6,
+    /// <summary><c>progress</c>.</summary>
+    Progress = 7,
+    /// <summary><c>wait</c>.</summary>
+    Wait = 8,
+    /// <summary><c>cell</c>.</summary>
+    Cell = 9,
+    /// <summary><c>crosshair</c>.</summary>
+    Crosshair = 10,
+    /// <summary><c>text</c>.</summary>
+    Text = 11,
+    /// <summary><c>vertical-text</c>.</summary>
+    VerticalText = 12,
+    /// <summary><c>alias</c>.</summary>
+    Alias = 13,
+    /// <summary><c>copy</c>.</summary>
+    Copy = 14,
+    /// <summary><c>move</c>.</summary>
+    Move = 15,
+    /// <summary><c>no-drop</c>.</summary>
+    NoDrop = 16,
+    /// <summary><c>not-allowed</c>.</summary>
+    NotAllowed = 17,
+    /// <summary><c>grab</c>.</summary>
+    Grab = 18,
+    /// <summary><c>grabbing</c>.</summary>
+    Grabbing = 19,
+    /// <summary><c>all-scroll</c>.</summary>
+    AllScroll = 20,
+    /// <summary><c>col-resize</c>.</summary>
+    ColResize = 21,
+    /// <summary><c>row-resize</c>.</summary>
+    RowResize = 22,
+    /// <summary><c>nresize</c>.</summary>
+    NResize = 23,
+    /// <summary><c>eresize</c>.</summary>
+    EResize = 24,
+    /// <summary><c>sresize</c>.</summary>
+    SResize = 25,
+    /// <summary><c>wresize</c>.</summary>
+    WResize = 26,
+    /// <summary><c>ne-resize</c>.</summary>
+    NeResize = 27,
+    /// <summary><c>nw-resize</c>.</summary>
+    NwResize = 28,
+    /// <summary><c>se-resize</c>.</summary>
+    SeResize = 29,
+    /// <summary><c>sw-resize</c>.</summary>
+    SwResize = 30,
+    /// <summary><c>ew-resize</c>.</summary>
+    EwResize = 31,
+    /// <summary><c>ns-resize</c>.</summary>
+    NsResize = 32,
+    /// <summary><c>nesw-resize</c>.</summary>
+    NeswResize = 33,
+    /// <summary><c>nwse-resize</c>.</summary>
+    NwseResize = 34,
+    /// <summary><c>zoom-in</c>.</summary>
+    ZoomIn = 35,
+    /// <summary><c>zoom-out</c>.</summary>
+    ZoomOut = 36,
+}
+
+/// <summary>CSS <c>user-select</c> (<c>LF_UI_USER_SELECT_*</c>, document ABI 17).</summary>
+public enum UiUserSelect : uint
+{
+    /// <summary>As CSS UI 4 resolves it: contain on editable content, else the parent's none or all, else text.</summary>
+    Auto = 0,
+    /// <summary>Not selectable.</summary>
+    None = 1,
+    /// <summary>Selectable text.</summary>
+    Text = 2,
+    /// <summary>Selected as a whole.</summary>
+    All = 3,
+    /// <summary>A selection starting inside stays inside.</summary>
+    Contain = 4,
+}
+
+/// <summary>How a node takes the pointer (<c>LF_UI_POINTER_*</c>, document ABI 17).</summary>
+[Flags]
+public enum UiPointerFlags : uint
+{
+    /// <summary>Nothing special.</summary>
+    None = 0,
+    /// <summary>Editable content (a text field, <c>contenteditable</c>), with its subtree: its <c>auto</c> cursor is
+    /// <c>text</c>.</summary>
+    Editable = 1,
+    /// <summary><c>pointer-events: none</c>: never hit (its children still can be).</summary>
+    PointerEventsNone = 2,
+}
+
+/// <summary>
+/// The cursor at a point (<c>lf_ui_cursor</c>, 24 bytes, document ABI 17): the node hit (<see cref="UiNodeId.None"/>
+/// for none), its cursor with <c>auto</c> resolved, and the host's image for it (0 for none).
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public readonly record struct UiCursorHit(UiNodeId Node, UiCursor Cursor, uint Image);
+
 /// <summary>A grid container's CSS <c>grid-auto-flow</c> (<c>LF_UI_GRID_FLOW_*</c>, document ABI 16).</summary>
 [Flags]
 public enum UiGridFlow : uint
@@ -589,7 +706,7 @@ public readonly record struct UiEdges
 }
 
 /// <summary>
-/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 752 bytes, document ABI 16): the fields of
+/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 768 bytes, document ABI 17): the fields of
 /// LilyFrame.Layout's <c>LayoutStyle</c>; the paint (<see cref="Rgba"/>, <see cref="BorderRgba"/>,
 /// <see cref="Radii"/>, <see cref="TextRgba"/>), which never affects layout; and the content: none, a measured leaf
 /// (<see cref="ContentKind"/> and <see cref="Content"/>), or a text leaf (<see cref="SetText"/>). Start from
@@ -784,6 +901,16 @@ public record struct UiStyle
     public UiGridLine GridColumnStart;
     /// <summary>Its <c>grid-column-end</c>.</summary>
     public UiGridLine GridColumnEnd;
+    /// <summary>CSS <c>cursor</c> (document ABI 17), patched with <see cref="UiSemanticFields.Pointer"/> as the three
+    /// fields after it; the core inherits it and resolves <c>auto</c> (<see cref="RustUiDocument.CursorAt"/>).</summary>
+    public UiCursor Cursor;
+    /// <summary>An image the host registered for the cursor, 0 for none; <see cref="Cursor"/> stands in for it (it needs
+    /// one).</summary>
+    public uint CursorImage;
+    /// <summary>CSS <c>user-select</c>.</summary>
+    public UiUserSelect UserSelect;
+    /// <summary>Editable content, <c>pointer-events: none</c>.</summary>
+    public UiPointerFlags Pointer;
 
     /// <summary>
     /// Sets a grid container's strings, ranges of the batch's text (from <see cref="UiBatchText.Append(string)"/>; an
@@ -996,6 +1123,13 @@ public record struct UiStyle
         {
             masked.LabelOffset = LabelOffset;
             masked.LabelLength = LabelLength;
+        }
+        if ((semantics & UiSemanticFields.Pointer) != 0)
+        {
+            masked.Cursor = Cursor;
+            masked.CursorImage = CursorImage;
+            masked.UserSelect = UserSelect;
+            masked.Pointer = Pointer;
         }
         return masked;
     }

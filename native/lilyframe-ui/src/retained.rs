@@ -100,6 +100,85 @@ pub struct Style {
     pub line_break: bool,
     /// A grid container's track lists and template areas, a grid item's line names (`None` without any).
     pub grid: Option<GridText>,
+    /// CSS `cursor` (document ABI 17): a [`cursor`] keyword (`INHERIT`, the parent's) and an image the host
+    /// registered (0 for none), which the keyword stands in for when the host cannot show it.
+    pub cursor: u8,
+    pub cursor_image: u32,
+    /// CSS `user-select`, a [`user_select`] value.
+    pub user_select: u8,
+    /// [`pointer_flags`] bits: editable, `pointer-events: none`.
+    pub pointer: u32,
+}
+
+/// CSS `cursor` keywords (CSS UI 4 §5.1), in its order, after `INHERIT` (no value of its own: its parent's; the
+/// root's is `AUTO`).
+pub mod cursor {
+    pub const INHERIT: u8 = 0;
+    pub const AUTO: u8 = 1;
+    pub const DEFAULT: u8 = 2;
+    pub const NONE: u8 = 3;
+    pub const CONTEXT_MENU: u8 = 4;
+    pub const HELP: u8 = 5;
+    pub const POINTER: u8 = 6;
+    pub const PROGRESS: u8 = 7;
+    pub const WAIT: u8 = 8;
+    pub const CELL: u8 = 9;
+    pub const CROSSHAIR: u8 = 10;
+    pub const TEXT: u8 = 11;
+    pub const VERTICAL_TEXT: u8 = 12;
+    pub const ALIAS: u8 = 13;
+    pub const COPY: u8 = 14;
+    pub const MOVE: u8 = 15;
+    pub const NO_DROP: u8 = 16;
+    pub const NOT_ALLOWED: u8 = 17;
+    pub const GRAB: u8 = 18;
+    pub const GRABBING: u8 = 19;
+    pub const ALL_SCROLL: u8 = 20;
+    pub const COL_RESIZE: u8 = 21;
+    pub const ROW_RESIZE: u8 = 22;
+    pub const N_RESIZE: u8 = 23;
+    pub const E_RESIZE: u8 = 24;
+    pub const S_RESIZE: u8 = 25;
+    pub const W_RESIZE: u8 = 26;
+    pub const NE_RESIZE: u8 = 27;
+    pub const NW_RESIZE: u8 = 28;
+    pub const SE_RESIZE: u8 = 29;
+    pub const SW_RESIZE: u8 = 30;
+    pub const EW_RESIZE: u8 = 31;
+    pub const NS_RESIZE: u8 = 32;
+    pub const NESW_RESIZE: u8 = 33;
+    pub const NWSE_RESIZE: u8 = 34;
+    pub const ZOOM_IN: u8 = 35;
+    pub const ZOOM_OUT: u8 = 36;
+    /// The last keyword.
+    pub const LAST: u8 = ZOOM_OUT;
+}
+
+/// CSS `user-select` values (CSS UI 4 §6.1).
+pub mod user_select {
+    pub const AUTO: u8 = 0;
+    pub const NONE: u8 = 1;
+    pub const TEXT: u8 = 2;
+    pub const ALL: u8 = 3;
+    pub const CONTAIN: u8 = 4;
+}
+
+/// [`super::Style::pointer`] bits.
+pub mod pointer_flags {
+    /// Editable content (a text field, `contenteditable`), with its subtree: its `auto` cursor is `text`.
+    pub const EDITABLE: u32 = 1 << 0;
+    /// `pointer-events: none`: never the target of a pointer (its children still can be).
+    pub const NONE: u32 = 1 << 1;
+    pub const ALL: u32 = (1 << 2) - 1;
+}
+
+/// The cursor at a point (`UiDocument::cursor_at`): the node hit, if any, and its computed cursor, `auto`
+/// resolved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CursorAt {
+    pub node: Option<NodeId>,
+    pub keyword: u8,
+    pub image: u32,
 }
 
 /// A grid container's track lists and template areas and a grid item's line names (document ABI 16, the syntax of
@@ -485,8 +564,10 @@ pub mod semantic_fields {
     pub const ROLE: u32 = 1 << 1;
     /// [`super::Style::label`].
     pub const LABEL: u32 = 1 << 2;
+    /// [`super::Style::cursor`], `cursor_image`, `user_select` and `pointer` (document ABI 17).
+    pub const POINTER: u32 = 1 << 3;
     /// Every semantic field.
-    pub const ALL: u32 = (1 << 3) - 1;
+    pub const ALL: u32 = (1 << 4) - 1;
 }
 
 /// A field-wise patch: the fields named by `fields` and `semantics` are taken from `style`, the others are left
@@ -623,6 +704,12 @@ impl StylePatch {
         }
         if self.semantics & semantic_fields::LABEL != 0 {
             style.label = self.style.label;
+        }
+        if self.semantics & semantic_fields::POINTER != 0 {
+            style.cursor = self.style.cursor;
+            style.cursor_image = self.style.cursor_image;
+            style.user_select = self.style.user_select;
+            style.pointer = self.style.pointer;
         }
         *style = style.canonicalized();
     }

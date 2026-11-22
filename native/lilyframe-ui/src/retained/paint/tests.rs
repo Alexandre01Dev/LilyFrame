@@ -3753,3 +3753,65 @@ fn a_grid_sizes_its_columns_again_for_ratios() {
         ]
     );
 }
+
+/// The cursor at a point (document ABI 17): the node hit there and its computed cursor, inherited from its nearest
+/// ancestor with one (the root's default `auto`), `auto` resolved as Chromium: `text` over selectable text or
+/// editable content, else `default`; an image comes with its keyword; `pointer-events: none` lets the point through.
+#[test]
+fn the_cursor_at_a_point_is_inherited_and_resolved() {
+    use crate::retained::{cursor, pointer_flags, user_select};
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut row = sized(500.0, 50.0);
+    row.layout.align_items = Align::FlexStart;
+    let plain = sized(50.0, 50.0);
+    let words = text_leaf(sized(50.0, 50.0), font, &mut text, "ab");
+    let mut unselectable = text_leaf(sized(50.0, 50.0), font, &mut text, "cd");
+    unselectable.user_select = user_select::NONE;
+    let mut editable = sized(50.0, 50.0);
+    editable.pointer = pointer_flags::EDITABLE;
+    let mut link = sized(50.0, 50.0);
+    link.cursor = cursor::POINTER;
+    link.cursor_image = 9;
+    let inside = text_leaf(sized(20.0, 20.0), font, &mut text, "ef");
+    let mut wrapper = sized(50.0, 50.0);
+    wrapper.user_select = user_select::NONE;
+    let nested = text_leaf(sized(20.0, 20.0), font, &mut text, "gh");
+    let mut ghost = sized(50.0, 50.0);
+    ghost.pointer = pointer_flags::NONE;
+    ghost.cursor = cursor::WAIT;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, row),
+            insert(Some(0), plain),
+            insert(Some(0), words),
+            insert(Some(0), unselectable),
+            insert(Some(0), editable),
+            insert(Some(0), link),
+            insert(Some(5), inside),
+            insert(Some(0), wrapper),
+            insert(Some(7), nested),
+            insert(Some(0), ghost),
+        ],
+        &text,
+    );
+    let at = |x: f64, y: f64| {
+        let found = document.cursor_at(x, y);
+        (found.node, found.keyword, found.image)
+    };
+    assert_eq!(at(10.0, 10.0), (Some(ids[1]), cursor::DEFAULT, 0));
+    assert_eq!(at(60.0, 10.0), (Some(ids[2]), cursor::TEXT, 0));
+    assert_eq!(at(110.0, 10.0), (Some(ids[3]), cursor::DEFAULT, 0));
+    assert_eq!(at(160.0, 10.0), (Some(ids[4]), cursor::TEXT, 0));
+    // The link's own cursor and image, and its text's, inherited.
+    assert_eq!(at(240.0, 40.0), (Some(ids[5]), cursor::POINTER, 9));
+    assert_eq!(at(210.0, 10.0), (Some(ids[6]), cursor::POINTER, 9));
+    // Text in a user-select: none box: not selectable.
+    assert_eq!(at(260.0, 10.0), (Some(ids[8]), cursor::DEFAULT, 0));
+    // pointer-events: none: the row beneath, its cursor auto over no text.
+    assert_eq!(at(310.0, 10.0), (Some(ids[0]), cursor::DEFAULT, 0));
+    assert_eq!(document.hit_test(310.0, 10.0), Some(ids[0]));
+    // Over nothing.
+    assert_eq!(at(600.0, 10.0), (None, cursor::DEFAULT, 0));
+}
