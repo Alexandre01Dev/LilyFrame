@@ -64,6 +64,10 @@ container. A growth-limit step makes every affected infinite limit finite, even 
 is automatic sizes its rows again in the height they give it (or its minimum height), its percentages resolved and its
 fractions shared in it (§7.2.1: so `0.5fr` takes half).
 
+Items whose widths follow their rows' height (an aspect ratio and a percentage height) have their column
+contributions asked again once the rows are sized, with that height; the columns are sized again, then the rows (CSS
+Grid 2 §12.1, as Chromium; the grid's intrinsic widths do the same).
+
 ## Alignment and the items
 
 `justify-content` and `align-content` place the tracks in what they leave (start, end, center, `space-*` widening the
@@ -93,8 +97,6 @@ block.
 
 - Baseline alignment in columns (`justify-self: baseline`), last-baseline alignment, an item's auto margins with
   baseline alignment, a shim's clamp floored at the item's padding and border in two cases.
-- Re-running the column sizing when the rows change items' min-content contributions (§11.1 step 3), and rows when
-  that changes them.
 - Subgrid, masonry, `direction: rtl`, writing modes.
 
 ## Tests and the bench
@@ -106,4 +108,5 @@ allocation, a `0.5fr` row sized again in its grid's height, absolutely positione
 padding box. The conformance bench (`rust-ui-layout-conformance.md`) runs Taffy's grid fixtures against Edge 158: grid
 453 of 539 compiled, block-in-grid 14 of 14, grid-in-flex 10 of 11 at the first commit (46, 7 and 1 before, the grid
 laid out as a block); 489 of 539 with the sizing fixes after it, 514 with absolutely positioned children in their
-areas, 524 with baseline alignment (grid-in-flex 11 of 11).
+areas, 524 with baseline alignment (grid-in-flex 11 of 11), 528 with the
+columns and rows sized again.

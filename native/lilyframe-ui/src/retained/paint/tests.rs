@@ -3699,3 +3699,57 @@ fn grid_items_share_their_row_baseline() {
         ]
     );
 }
+
+/// Items whose widths follow their rows' height (a ratio and a percentage height) make the columns sized again once
+/// the rows are (CSS Grid 2 §12.1, as Chromium): `auto auto auto` holding a 10 × 100 item, one 50% high of ratio 1 and
+/// one 100% high of ratio 2 are 10, 50 and 200 wide, so the grid is 260 at its max-content width.
+#[test]
+fn a_grid_sizes_its_columns_again_for_ratios() {
+    use crate::flex::{GridLine, Justify, JustifyAlign};
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut row = sized(400.0, 300.0);
+    row.layout.align_items = Align::FlexStart;
+    let mut grid = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "auto auto auto")],
+    );
+    grid.layout.width = Length::Auto;
+    grid.layout.justify_content = flex::JustifyContent::FlexStart;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    let ratio = |height: f64, ratio: f64| {
+        let mut item = grid_item(0.0, auto, auto);
+        item.layout.height = Length::Percent(height);
+        item.layout.aspect_ratio = Some(ratio);
+        item.layout.justify_self = JustifyAlign {
+            value: Justify::Start,
+            safe: false,
+        };
+        item
+    };
+    let mut fixed = grid_item(100.0, auto, auto);
+    fixed.layout.width = Length::Points(10.0);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, row),
+            insert(Some(0), grid),
+            insert(Some(1), fixed),
+            insert(Some(1), ratio(50.0, 1.0)),
+            insert(Some(1), ratio(100.0, 2.0)),
+        ],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids[1..]),
+        [
+            (0.0, 0.0, 260.0, 100.0),
+            (0.0, 0.0, 10.0, 100.0),
+            (10.0, 0.0, 50.0, 50.0),
+            (60.0, 0.0, 200.0, 100.0),
+        ]
+    );
+}

@@ -101,6 +101,8 @@ pub(super) struct GridItem {
     /// Per axis, what clamps its automatic minimum (the fixed maximums it spans, at least its padding and border),
     /// NaN when nothing does: applied once the shim is added.
     clamp: [f64; 2],
+    /// Its rows' height once they are sized, for the columns sized again (NaN before).
+    row_height: f64,
 }
 
 /// A name of a line of the explicit grid: its axis, its line (from 0) and its byte range in the container's string.
@@ -409,6 +411,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         self.baseline_shims(&frame, gaps, depth)?;
         let row_space = inner_height.map_or(Space::MaxContent, Space::Definite);
         self.size_axis(&frame, 1, row_space, gaps, percent_height, depth)?;
+        // Items whose widths follow their rows' height: the columns again, then the rows (CSS Grid 2 §12.1).
+        if self.rows_known(&frame, gaps) {
+            let space = Space::Definite(inner_width);
+            self.size_axis(&frame, 0, space, gaps, Some(inner_width), depth)?;
+            self.forget_rows(&frame);
+            self.baseline_shims(&frame, gaps, depth)?;
+            self.size_axis(&frame, 1, row_space, gaps, percent_height, depth)?;
+        }
         let rows_height = self.axis_size(&frame, 1, gaps[1]);
         let used_height = match height {
             Some(height) => height,
@@ -598,6 +608,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             Space::MaxContent
         };
         self.size_axis(&frame, 0, space, gaps, None, depth)?;
+        // Items whose widths follow their rows' height: the rows, then the columns again (CSS Grid 2 §12.1).
+        if self.width_follows_rows(&frame) {
+            self.size_axis(&frame, 1, Space::MaxContent, gaps, None, depth)?;
+            if self.rows_known(&frame, gaps) {
+                self.size_axis(&frame, 0, space, gaps, None, depth)?;
+            }
+        }
         let width = self.axis_size(&frame, 0, gaps[0]);
         self.end_grid_frame(&frame);
         self.ws.children.truncate(child_base);
@@ -965,6 +982,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     ascent: f64::NAN,
                     shim: 0.0,
                     clamp: [f64::NAN; 2],
+                    row_height: f64::NAN,
                 },
             )?;
         }
@@ -1866,7 +1884,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
         } else if axis == 0 {
             let margins = style.margin.resolve(None);
-            self.intrinsic(entry.node, depth + 1, true, kind == 1, None, None)?
+            let height = (!entry.row_height.is_nan()).then_some(entry.row_height);
+            self.intrinsic(entry.node, depth + 1, true, kind == 1, None, height)?
                 + margins.horizontal()
         } else {
             let width = self.area_size(frame, entry, 0, gaps[0]);
@@ -1989,6 +2008,47 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.ws.results[result_base + index] = placed;
         }
         Ok(())
+    }
+
+    /// Whether an item's width follows its rows' height: a ratio and a percentage height.
+    fn width_follows_rows(&self, frame: &GridFrame<'s>) -> bool {
+        let (items, count) = frame.items;
+        self.ws.grid_items[items..items + count]
+            .iter()
+            .any(|entry| {
+                let style = self.style(entry.node);
+                style.aspect_ratio.is_some() && percent_of_height(&style)
+            })
+    }
+
+    /// Give the items whose widths follow their rows' height that height, forgetting their column contributions;
+    /// whether there is any.
+    fn rows_known(&mut self, frame: &GridFrame<'s>, gaps: [f64; 2]) -> bool {
+        let (items, count) = frame.items;
+        let mut any = false;
+        for item in items..items + count {
+            let entry = self.ws.grid_items[item];
+            let style = self.style(entry.node);
+            if style.aspect_ratio.is_some() && percent_of_height(&style) {
+                let height = self.area_size(frame, entry, 1, gaps[1]);
+                let entry = &mut self.ws.grid_items[item];
+                entry.row_height = height;
+                entry.contributions[0] = [f64::NAN; 3];
+                any = true;
+            }
+        }
+        any
+    }
+
+    /// Forget every item's row contributions and baseline (their widths changed).
+    fn forget_rows(&mut self, frame: &GridFrame<'s>) {
+        let (items, count) = frame.items;
+        for entry in &mut self.ws.grid_items[items..items + count] {
+            entry.contributions[1] = [f64::NAN; 3];
+            entry.ascent = f64::NAN;
+            entry.shim = 0.0;
+            entry.clamp[1] = f64::NAN;
+        }
     }
 
     /// Baseline alignment (CSS Grid 1 §10.6, §11.5 step 1): the items `align-self: baseline` aligns, laid out at
