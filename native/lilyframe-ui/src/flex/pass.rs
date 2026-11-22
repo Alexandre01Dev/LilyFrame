@@ -196,13 +196,20 @@ fn push<T>(vec: &mut Vec<T>, value: T) -> Result<(), PassError> {
 /// Elements per chunk of a [`Pool`].
 const CHUNK_SHIFT: usize = 12;
 const CHUNK: usize = 1 << CHUNK_SHIFT;
+/// The first chunk's room when it is made: it doubles, as a `Vec` does, up to a whole chunk.
+const FIRST_CHUNK: usize = 16;
 
-/// An array that grows by whole chunks and never moves what it holds: growing during a layout, and reserving an era's
-/// worth of room after the first one, copy nothing (a `Vec` copies its contents each time it grows). Cleared chunks
-/// are kept for the next era, so a warm pool allocates nothing.
+/// An array that grows by whole chunks and never moves what they hold: growing during a layout, and reserving an
+/// era's worth of room after the first one, copy at most the first chunk (a `Vec` copies all of its contents each
+/// time it grows). The first chunk starts small and doubles up to a whole one, so a small tree holds a small pool
+/// (whole chunks of every pool made a document of six boxes take 3 MB). Cleared chunks are kept for the next era, so
+/// a warm pool allocates nothing.
 pub(crate) struct Pool<T> {
     chunks: Vec<Vec<T>>,
     len: usize,
+    /// How many elements fit without growing: every chunk but the first is whole, and the first is whole when there
+    /// are others.
+    room: usize,
 }
 
 impl<T> Default for Pool<T> {
@@ -210,6 +217,7 @@ impl<T> Default for Pool<T> {
         Pool {
             chunks: Vec::new(),
             len: 0,
+            room: 0,
         }
     }
 }
@@ -219,37 +227,73 @@ impl<T: Copy> Pool<T> {
         self.len
     }
 
-    fn capacity(&self) -> usize {
-        self.chunks.len() << CHUNK_SHIFT
-    }
-
     fn push(&mut self, value: T) -> Result<(), PassError> {
-        let chunk = self.len >> CHUNK_SHIFT;
-        if chunk == self.chunks.len() {
-            self.grow()?;
+        if self.len == self.room {
+            self.make_room()?;
         }
-        self.chunks[chunk].push(value);
+        self.chunks[self.len >> CHUNK_SHIFT].push(value);
         self.len += 1;
         Ok(())
     }
 
-    /// One more chunk, its room allocated at once.
-    fn grow(&mut self) -> Result<(), PassError> {
+    /// Room for one more element: a first chunk with a little room, which doubles up to a whole chunk, then whole
+    /// chunks allocated at once.
+    #[cold]
+    #[inline(never)]
+    fn make_room(&mut self) -> Result<(), PassError> {
+        match self.chunks.len() {
+            0 => self.add_chunk(FIRST_CHUNK),
+            1 if self.room < CHUNK => {
+                let first = &mut self.chunks[0];
+                let room = (2 * self.room).clamp(FIRST_CHUNK, CHUNK);
+                first
+                    .try_reserve_exact(room - first.len())
+                    .map_err(|_| allocation_failed())?;
+                self.room = first.capacity().min(CHUNK);
+                Ok(())
+            }
+            _ => self.add_chunk(CHUNK),
+        }
+    }
+
+    fn add_chunk(&mut self, room: usize) -> Result<(), PassError> {
         let mut chunk = Vec::new();
         chunk
-            .try_reserve_exact(CHUNK)
+            .try_reserve_exact(room)
             .map_err(|_| allocation_failed())?;
         self.chunks
             .try_reserve(1)
             .map_err(|_| allocation_failed())?;
         self.chunks.push(chunk);
+        self.room = if self.chunks.len() == 1 {
+            self.chunks[0].capacity().min(CHUNK)
+        } else {
+            self.chunks.len() << CHUNK_SHIFT
+        };
         Ok(())
     }
 
     /// Room for `total` elements; best effort, as `Vec::try_reserve` after a layout.
     fn reserve(&mut self, total: usize) {
-        while self.capacity() < total {
-            if self.grow().is_err() {
+        if self.room >= total {
+            return;
+        }
+        // The first chunk takes what fits in a whole one; whole chunks follow.
+        if self.chunks.is_empty() && self.add_chunk(total.min(CHUNK)).is_err() {
+            return;
+        }
+        if self.chunks.len() == 1 && self.room < total.min(CHUNK) {
+            let first = &mut self.chunks[0];
+            if first
+                .try_reserve_exact(total.min(CHUNK) - first.len())
+                .is_err()
+            {
+                return;
+            }
+            self.room = first.capacity().min(CHUNK);
+        }
+        while self.room < total {
+            if self.add_chunk(CHUNK).is_err() {
                 return;
             }
         }
@@ -326,11 +370,34 @@ struct MeasureEntry {
 /// Answers kept per leaf; past this, the least recently used one is dropped (it becomes garbage until the next era).
 const MEASURES_PER_LEAF: u32 = 8;
 
+/// A base-size variant of a source node, with its own style ([`variant_style`]). The style is kept, not made again
+/// when read: variants are read on every layout of a flex item's base size, and making it from the source's style
+/// made whole relayouts of wrapping rows 17 % slower. Variants are large, so their pool's era slack is smaller.
 #[derive(Clone, Debug)]
 struct VariantRecord {
     source: u32,
     heads: Heads,
     style: Style,
+}
+
+/// The style of a base-size variant (C# `BasisNode`): the item without its main-axis min/max and, with
+/// `ignore_preferred`, without its preferred size.
+fn variant_style(original: &Style, row: bool, ignore_preferred: bool) -> Style {
+    let mut style = *original;
+    if row {
+        style.min_width = Length::Auto;
+        style.max_width = Length::Auto;
+        if ignore_preferred {
+            style.width = Length::Auto;
+        }
+    } else {
+        style.min_height = Length::Auto;
+        style.max_height = Length::Auto;
+        if ignore_preferred {
+            style.height = Length::Auto;
+        }
+    }
+    style
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -350,7 +417,7 @@ struct IntrinsicEntry {
     next: u32,
 }
 
-/// Sizes of the pools right after the full layout that opened the current era.
+/// Sizes of the pools right after the full layout that opened the current era, and its slack.
 #[derive(Clone, Copy, Debug)]
 struct Baseline {
     records: usize,
@@ -360,11 +427,23 @@ struct Baseline {
     intrinsic_entries: usize,
     collapses: usize,
     measures: usize,
+    /// The era's slack (see `ERA_SLACK_MIN`).
+    slack: usize,
 }
 
-/// An era ends when a pool outgrows its baseline by this factor (plus some slack for small trees).
+/// An era ends when a pool outgrows its baseline by this factor plus a slack for small trees (and for pools that were
+/// nearly empty when it began): as many entries as the tree has nodes, from `ERA_SLACK_MIN` to `ERA_SLACK_MAX`. Each
+/// pool reserves room for its era once it begins, slack included, so the slack follows the tree: one batch adds about
+/// as many entries as the tree has nodes, and a fixed slack of 1,024 made a document of six boxes hold 3 MB.
 const ERA_FACTOR: usize = 3;
-const ERA_SLACK: usize = 1024;
+const ERA_SLACK_MIN: usize = 4;
+const ERA_SLACK_MAX: usize = 1024;
+
+/// The variants' slack: an eighth of the era's, at least 2 (a variant holds a whole style, 448 bytes; most items
+/// need none, and an item at most four).
+fn variant_slack(slack: usize) -> usize {
+    (slack / 8).max(2)
+}
 
 /// Everything a layout pass creates; see the module documentation.
 #[derive(Default)]
@@ -556,10 +635,11 @@ impl Workspace {
 
     fn prepare(&mut self, capacity: usize) -> Result<(), PassError> {
         if let Some(baseline) = self.baseline {
-            let outgrown = |len: usize, base: usize| len > ERA_FACTOR * base + ERA_SLACK;
+            let outgrown = |len: usize, base: usize| len > ERA_FACTOR * base + baseline.slack;
             if outgrown(self.records.len(), baseline.records)
                 || outgrown(self.record_children.len(), baseline.record_children)
-                || outgrown(self.variants.len(), baseline.variants)
+                || self.variants.len()
+                    > ERA_FACTOR * baseline.variants + variant_slack(baseline.slack)
                 || outgrown(self.layout_entries.len(), baseline.layout_entries)
                 || outgrown(self.intrinsic_entries.len(), baseline.intrinsic_entries)
                 || outgrown(self.collapses.len(), baseline.collapses)
@@ -600,26 +680,32 @@ impl Workspace {
             intrinsic_entries: self.intrinsic_entries.len(),
             collapses: self.collapses.len(),
             measures: self.measures.len(),
+            slack: self.sources.len().clamp(ERA_SLACK_MIN, ERA_SLACK_MAX),
         };
         self.baseline = Some(baseline);
+        let slack = baseline.slack;
         // An era holds at most its threshold plus one more full layout.
-        fn ensure<T>(vec: &mut Vec<T>, base: usize) {
-            let needed = (ERA_FACTOR + 1) * base + 2 * ERA_SLACK;
+        fn ensure<T>(vec: &mut Vec<T>, base: usize, slack: usize) {
+            let needed = (ERA_FACTOR + 1) * base + 2 * slack;
             if vec.capacity() < needed {
-                let generous = (ERA_FACTOR + 2) * base + 4 * ERA_SLACK;
+                let generous = (ERA_FACTOR + 2) * base + 4 * slack;
                 let _ = vec.try_reserve(generous.saturating_sub(vec.len()));
             }
         }
-        fn ensure_pool<T: Copy>(pool: &mut Pool<T>, base: usize) {
-            pool.reserve((ERA_FACTOR + 1) * base + 2 * ERA_SLACK);
+        fn ensure_pool<T: Copy>(pool: &mut Pool<T>, base: usize, slack: usize) {
+            pool.reserve((ERA_FACTOR + 1) * base + 2 * slack);
         }
-        ensure_pool(&mut self.records, baseline.records);
-        ensure(&mut self.record_children, baseline.record_children);
-        ensure(&mut self.variants, baseline.variants);
-        ensure_pool(&mut self.layout_entries, baseline.layout_entries);
-        ensure_pool(&mut self.intrinsic_entries, baseline.intrinsic_entries);
-        ensure_pool(&mut self.collapses, baseline.collapses);
-        ensure(&mut self.measures, baseline.measures);
+        ensure_pool(&mut self.records, baseline.records, slack);
+        ensure(&mut self.record_children, baseline.record_children, slack);
+        ensure(&mut self.variants, baseline.variants, variant_slack(slack));
+        ensure_pool(&mut self.layout_entries, baseline.layout_entries, slack);
+        ensure_pool(
+            &mut self.intrinsic_entries,
+            baseline.intrinsic_entries,
+            slack,
+        );
+        ensure_pool(&mut self.collapses, baseline.collapses, slack);
+        ensure(&mut self.measures, baseline.measures, slack);
         // The next era's compaction copies at most the pool it compacts.
         let spare = self.measures.capacity();
         let _ = self.spare_measures.try_reserve(spare);
@@ -1807,22 +1893,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             NONE => {}
             variant => return Ok(VARIANT | variant),
         }
-        let source = self.source;
-        let original = source.style(node);
-        let mut style = *original;
-        if row {
-            style.min_width = Length::Auto;
-            style.max_width = Length::Auto;
-            if ignore_preferred {
-                style.width = Length::Auto;
-            }
-        } else {
-            style.min_height = Length::Auto;
-            style.max_height = Length::Auto;
-            if ignore_preferred {
-                style.height = Length::Auto;
-            }
-        }
+        let original = self.source.style(node);
+        let style = variant_style(original, row, ignore_preferred);
         if style == *original {
             self.ws.sources[node as usize].variants[slot] = SAME;
             return Ok(node);
