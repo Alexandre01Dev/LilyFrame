@@ -138,11 +138,14 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * lf_ui_style is 560 bytes and lf_ui_op 648. Pointer batches report focus changes (a first button
  * down focuses); key batches (lf_ui_document_key_events) move focus and route keys to it.
  * Document ABI 7: accessibility. The label range names the node (LF_UI_SEMANTIC_LABEL) and
- * lf_ui_document_read_accessibility exports the accessibility tree. Document ABIs 1 to 6 are refused.
+ * lf_ui_document_read_accessibility exports the accessibility tree.
+ * Document ABI 8: positioning. LF_UI_POSITION_STATIC is in flow with its insets ignored and is not a
+ * containing block: an absolute box is laid out in the padding box of its nearest ancestor that is not
+ * static, or of the root. Structures are unchanged; document ABIs 1 to 7 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 7u
+#define LF_UI_DOCUMENT_ABI_VERSION 8u
 #define LF_UI_MAX_OPERATIONS 10000u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
@@ -294,8 +297,9 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_ALIGN_CONTENT_SPACE_BETWEEN 4u
 #define LF_UI_ALIGN_CONTENT_SPACE_AROUND 5u
 #define LF_UI_ALIGN_CONTENT_SPACE_EVENLY 6u
-#define LF_UI_POSITION_RELATIVE 0u
-#define LF_UI_POSITION_ABSOLUTE 1u
+#define LF_UI_POSITION_RELATIVE 0u /* in flow, offset by its insets; a containing block */
+#define LF_UI_POSITION_ABSOLUTE 1u /* out of flow, in its containing block's padding box */
+#define LF_UI_POSITION_STATIC 2u   /* in flow, insets ignored; not a containing block (ABI 8) */
 #define LF_UI_OVERFLOW_VISIBLE 0u
 #define LF_UI_OVERFLOW_HIDDEN 1u
 #define LF_UI_OVERFLOW_SCROLL 2u

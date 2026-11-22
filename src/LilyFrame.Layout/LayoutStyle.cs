@@ -6,7 +6,7 @@ public enum FlexWrap { NoWrap, Wrap, WrapReverse }
 public enum JustifyContent { FlexStart, FlexEnd, Center, SpaceBetween, SpaceAround, SpaceEvenly }
 public enum Align { Auto, FlexStart, FlexEnd, Center, Stretch, Baseline }
 public enum AlignContent { FlexStart, FlexEnd, Center, Stretch, SpaceBetween, SpaceAround, SpaceEvenly }
-public enum Position { Relative, Absolute }
+public enum Position { Relative, Absolute, Static }
 public enum Overflow { Visible, Hidden, Scroll, Auto, Clip }
 public enum BoxSizing { ContentBox, BorderBox }
 

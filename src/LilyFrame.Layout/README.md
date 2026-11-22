@@ -56,9 +56,10 @@ can resolve against the supplied dimensions. A result's `Bounds` is relative to 
 - Main/cross-axis auto margins (including negative cross overflow); definite/indefinite points, percent and
   auto width/height/min/max; content-box and border-box; padding and borders; negative margins; aspect ratio;
   deterministic intrinsic requests and final-width remeasurement.
-- Relative offsets that do not affect flow, absolute positioning with padding-box containing blocks, insets,
-  percentages, auto size/shrink-to-fit and two-inset sizing, and flex/block static positions (in a block
-  container, where the box would have been in the flow); display:none.
+- Relative offsets that do not affect flow; `Position.Static` (in flow, insets ignored, not a containing block);
+  absolute positioning in the padding box of the nearest ancestor that is not static (or the root), insets,
+  percentages, auto size/shrink-to-fit and two-inset sizing, and flex/block static positions measured in the
+  parent (in a block container, where the box would have been in the flow); display:none.
 - Block flow with vertical margin collapsing (CSS 2.1 §8.3.1): adjoining sibling margins, a box's top and bottom
   margins with its first and last child's (unless border, padding, a height or a scroll container separates
   them), and margins collapsing through empty boxes. As in Chromium, a minimum height that makes a box taller
@@ -89,9 +90,9 @@ an isolated temporary browser profile, never a user's signed-in profile.
   random comparisons with this engine do not use baseline alignment.)
 - Block flow has no floats, clearance, inline formatting or line boxes (text is a measured leaf). Intrinsic
   block sizes of block containers still add their children's margins without collapsing them.
-- Absolute nodes use their direct parent as containing block (the native tree establishes one for every node);
-  viewport/root containing-block rules, static-position corner cases, direction-dependent overconstraint,
-  and all CSS 10.1/10.3 details remain incomplete. Negative free space with absolute auto margins is a known
+- An absolute box without a positioned ancestor uses the root's padding box, not a viewport; relative boxes (the
+  initial value) are containing blocks, as before. Static-position corner cases, direction-dependent
+  overconstraint, and all CSS 10.1/10.3 details remain incomplete. Negative free space with absolute auto margins is a known
   fidelity debt.
 - `Overflow` participates in flex automatic minimum-size behavior. Clipping, scroll containers, scrollbars,
   paint overflow, and hit-testing are not implemented here.
@@ -105,8 +106,8 @@ an isolated temporary browser profile, never a user's signed-in profile.
 
 The supplied Chromium run (Chrome 157 on macOS, Nov 2026) compared 27 shared fixtures / 80 boxes with 0.5 px
 tolerance: **27 passed, 0 failed, max difference 0 px; 1 deliberate block-margin-collapse deviation skipped**.
-Block margins now collapse, so that fixture is checked too: Edge 158 on Windows (Nov 2026) compared 34 shared
-fixtures / 109 boxes: **34 passed, 0 failed, max difference 0 px, none skipped**.
+Block margins now collapse, so that fixture is checked too: Edge 158 on Windows (Nov 2026) compared 36 shared
+fixtures / 120 boxes: **36 passed, 0 failed, max difference 0 px, none skipped**.
 The 96 native xUnit tests include the fixture table, sizing/measurement validation, alignment distribution,
 flex freeze/re-distribution and 500 seeded grow/shrink conservation cases. Oracle agreement is limited to these
 fixtures; it is not a claim of browser conformance.

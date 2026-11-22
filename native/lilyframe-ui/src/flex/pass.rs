@@ -37,6 +37,8 @@ const VARIANT: u32 = 1 << 31;
 const CONTENT: u8 = 1 << 2;
 /// Layout cache keys with this bit are for a block box whose vertical margins may collapse with its children's.
 const COLLAPSE: u8 = 1 << 6;
+/// Layout cache keys with this bit are for the layout root, the containing block of last resort.
+const ROOT: u8 = 1 << 7;
 
 /// The tree a pass lays out. Node identifiers are below `capacity()`.
 pub(crate) trait LayoutSource {
@@ -66,6 +68,35 @@ pub(crate) struct BoxRecord {
     pub baseline: Option<f64>,
     /// What the box's vertical margins do in a block formatting context (CSS 2.1 §8.3.1).
     pub collapse: Collapse,
+    /// [`PENDING`] and [`ESCAPING`].
+    pub flags: u8,
+}
+
+/// The record stands for an absolute box whose containing block is an ancestor of its parent (a static box): the
+/// containing block lays it out once its own size is known. Its `y` is the box's static block position in a block
+/// parent, from the parent's border-box top.
+pub(crate) const PENDING: u8 = 1;
+/// Some record below this one is [`PENDING`].
+pub(crate) const ESCAPING: u8 = 2;
+
+/// A containing block's padding box, and where it starts in its border box.
+#[derive(Clone, Copy, Debug)]
+struct ContainingBlock {
+    width: f64,
+    height: f64,
+    left: f64,
+    top: f64,
+}
+
+/// Where an absolute box's static position is measured: its parent's content box, in the containing block's
+/// padding-box coordinates; in a block parent, also where its margin box would have started in the flow.
+#[derive(Clone, Copy, Debug)]
+struct StaticFrame {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    block_y: Option<f64>,
 }
 
 /// Adjoining vertical margins: they collapse into the largest positive one plus the most negative one.
@@ -396,6 +427,7 @@ impl Workspace {
             source,
             ws: &mut *self,
             measurer,
+            root,
         }
         .run(root, available);
         // Scratch is empty after a successful pass; an error leaves whatever the failed call had pushed.
@@ -501,6 +533,8 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     source: &'s S,
     ws: &'w mut Workspace,
     measurer: Option<&'m mut dyn ContentMeasurer>,
+    /// The layout root: it contains every absolute box that has no positioned ancestor.
+    root: u32,
 }
 
 impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
@@ -595,27 +629,55 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         base: usize,
         count: usize,
     ) -> Result<u32, PassError> {
+        self.with_children(
+            BoxRecord {
+                node,
+                children: 0,
+                child_count: 0,
+                x: 0.0,
+                y: 0.0,
+                width: size.width,
+                height: size.height,
+                padding,
+                margins,
+                baseline: None,
+                collapse: Collapse::default(),
+                flags: 0,
+            },
+            base,
+            count,
+        )
+    }
+
+    /// A new record like `template` whose children are the records `results[base..base + count]`; it is
+    /// [`ESCAPING`] when one of them is pending or escaping.
+    fn with_children(
+        &mut self,
+        template: BoxRecord,
+        base: usize,
+        count: usize,
+    ) -> Result<u32, PassError> {
         let start = self.ws.record_children.len();
         if start + count >= NONE as usize {
             return Err(allocation_failed());
         }
+        let mut escaping = false;
         for index in base..base + count {
             let child = self.ws.results[index];
+            escaping |= self.ws.records[child as usize].flags & (PENDING | ESCAPING) != 0;
             push(&mut self.ws.record_children, child)?;
         }
         self.push_record(BoxRecord {
-            node,
             children: start as u32,
             child_count: count as u32,
-            x: 0.0,
-            y: 0.0,
-            width: size.width,
-            height: size.height,
-            padding,
-            margins,
-            baseline: None,
-            collapse: Collapse::default(),
+            flags: if escaping { ESCAPING } else { 0 },
+            ..template
         })
+    }
+
+    /// Whether `node` is the containing block of its absolute descendants: a positioned box, or the root.
+    fn contains_absolutes(&self, node: u32, style: &Style) -> bool {
+        style.position != Position::Static || node == self.root
     }
 
     /// The measurer's baseline for a measured leaf, from its content box's top.
@@ -736,6 +798,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         ]);
         if collapse {
             present |= COLLAPSE;
+        }
+        if node == self.root {
+            present |= ROOT;
         }
         if let Some(cached) = self.lookup_layout(node, bits, present) {
             return Ok(cached);
@@ -1845,6 +1910,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             None,
         )?;
         self.finish(depth, child_base, child_count, result_base)?;
+        if self.contains_absolutes(node, &style) {
+            self.resolve_escaping(
+                node,
+                depth,
+                result_base,
+                child_count,
+                final_width,
+                final_height,
+            )?;
+        }
         let record = self.new_box(
             node,
             Size {
@@ -2307,7 +2382,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // with its first child's when no border or padding separates them, and its bottom margin with its last
         // child's when its height is also auto; a scroll container, or a block whose content is aligned, starts a
         // formatting context of its own.
-        let own = collapse && !independent_context(&style) && style.position == Position::Relative;
+        let own = collapse && !independent_context(&style) && style.position != Position::Absolute;
         let own_top = own && padding.top == 0.0 && style.border.top == 0.0;
         let own_bottom =
             own && padding.bottom == 0.0 && style.border.bottom == 0.0 && height.is_none();
@@ -2458,7 +2533,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             },
             through: all_through
                 && !independent_context(&style)
-                && style.position == Position::Relative
+                && style.position != Position::Absolute
                 && !blocks_collapse_through(&style, padding, sizes.height, cb_height),
         };
         // align-content on a block container (CSS Box Alignment §5.4) moves the content as a whole within the free
@@ -2496,6 +2571,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         )?;
         self.ws.statics.truncate(statics);
         self.finish(depth, child_base, child_count, result_base)?;
+        if self.contains_absolutes(node, &style) {
+            self.resolve_escaping(node, depth, result_base, child_count, width, height)?;
+        }
         let record = self.new_box(
             node,
             Size { width, height },
@@ -2516,8 +2594,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(record)
     }
 
-    /// Every layout node establishes a containing block. Absolute percentages and insets refer to its padding box;
-    /// normal-flow children use the content box. There is no viewport or global containing block.
+    /// The absolute children of `parent`. A positioned box (or the root) is their containing block: insets and
+    /// percentages refer to its padding box, and they are laid out here. A static box only records them as
+    /// [`PENDING`]; its containing block, an ancestor, lays them out (`resolve_escaping`).
     #[allow(clippy::too_many_arguments)]
     fn position_absolute(
         &mut self,
@@ -2532,6 +2611,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         statics: Option<usize>,
     ) -> Result<(), PassError> {
         let parent_style = self.style(parent);
+        let contains = self.contains_absolutes(parent, &parent_style);
         let cb_width = (width - parent_style.border.horizontal()).max(0.0);
         let cb_height = (height - parent_style.border.vertical()).max(0.0);
         let source = self.source;
@@ -2541,109 +2621,36 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if style.position != Position::Absolute || style.display == Display::None {
                 continue;
             }
-            let mut margins = style.margin.resolve(Some(cb_width));
-            let left = style.inset.left.resolve(Some(cb_width));
-            let right = style.inset.right.resolve(Some(cb_width));
-            let top = style.inset.top.resolve(Some(cb_height));
-            let bottom = style.inset.bottom.resolve(Some(cb_height));
-            let mut forced_width = None;
-            let mut forced_height = None;
-            if let (true, Some(left), Some(right)) = (style.width.is_auto(), left, right) {
-                forced_width = Some((cb_width - left - right - margins.horizontal()).max(0.0));
+            let block_y = statics.map(|base| self.ws.statics[base + index]);
+            if !contains {
+                let children = self.ws.record_children.len() as u32;
+                let pending = self.push_record(BoxRecord {
+                    node: child,
+                    children,
+                    child_count: 0,
+                    x: 0.0,
+                    y: block_y.unwrap_or(0.0),
+                    width: 0.0,
+                    height: 0.0,
+                    padding: Edges::default(),
+                    margins: Edges::default(),
+                    baseline: None,
+                    collapse: Collapse::default(),
+                    flags: PENDING,
+                })?;
+                self.ws.results[result_base + index] = pending;
+                continue;
             }
-            if let (true, Some(top), Some(bottom)) = (style.height.is_auto(), top, bottom) {
-                forced_height = Some((cb_height - top - bottom - margins.vertical()).max(0.0));
-            }
-            // With both pairs of insets and both sizes auto, the insets give the width and the ratio the height.
-            if style.aspect_ratio.is_some()
-                && style.width.is_auto()
-                && forced_width.is_some()
-                && forced_height.is_some()
-            {
-                forced_height = None;
-            }
-            if style.width.is_auto()
-                && forced_width.is_none()
-                && !(style.aspect_ratio.is_some()
-                    && (forced_height.is_some() || !style.height.is_auto()))
-            {
-                let available =
-                    (cb_width - left.unwrap_or(0.0) - right.unwrap_or(0.0) - margins.horizontal())
-                        .max(0.0);
-                let minimum = self.intrinsic(
-                    child,
-                    depth + 1,
-                    true,
-                    true,
-                    Some(cb_width),
-                    Some(cb_height),
-                )?;
-                let maximum = self.intrinsic(
-                    child,
-                    depth + 1,
-                    true,
-                    false,
-                    Some(cb_width),
-                    Some(cb_height),
-                )?;
-                forced_width = Some(f64::min(maximum, f64::max(minimum, available)));
-            }
-            let record = self.compute(
-                child,
-                depth + 1,
-                Some(cb_width),
-                Some(cb_height),
-                forced_width,
-                forced_height,
-                None,
-                None,
-                false,
-            )?;
+            let frame = StaticFrame {
+                x: padding.left,
+                y: padding.top,
+                width: cb_width - padding.horizontal(),
+                height: cb_height - padding.vertical(),
+                block_y: block_y.map(|y| y - parent_style.border.top),
+            };
+            let (record, x, y, margins) =
+                self.absolute_box(child, depth, cb_width, cb_height, &parent_style, frame)?;
             let laid_out = self.ws.records[record as usize];
-            if let (Some(left), Some(right)) = (left, right) {
-                let free = cb_width - left - right - laid_out.width - margins.horizontal();
-                margins = absolute_margins(margins, &style.margin, true, free);
-            }
-            if let (Some(top), Some(bottom)) = (top, bottom) {
-                let free = cb_height - top - bottom - laid_out.height - margins.vertical();
-                margins = absolute_margins(margins, &style.margin, false, free);
-            }
-            let x = match (left, right) {
-                (Some(left), _) => left + margins.left,
-                (None, Some(right)) => cb_width - right - laid_out.width - margins.right,
-                (None, None) => {
-                    let available = cb_width - padding.horizontal();
-                    static_position(
-                        &parent_style,
-                        style,
-                        true,
-                        available,
-                        laid_out.width,
-                        margins,
-                    ) + padding.left
-                }
-            };
-            let y = match (top, bottom) {
-                (Some(top), _) => top + margins.top,
-                (None, Some(bottom)) => cb_height - bottom - laid_out.height - margins.bottom,
-                // In a block container: where the box would have been in the flow, after the in-flow boxes
-                // before it and the margins they leave pending.
-                (None, None) if statics.is_some() => {
-                    self.ws.statics[statics.unwrap_or(0) + index] - parent_style.border.top
-                        + margins.top
-                }
-                (None, None) => {
-                    let available = cb_height - padding.vertical();
-                    static_position(
-                        &parent_style,
-                        style,
-                        false,
-                        available,
-                        laid_out.height,
-                        margins,
-                    ) + padding.top
-                }
-            };
             let placed = self.push_record(BoxRecord {
                 x: x + parent_style.border.left,
                 y: y + parent_style.border.top,
@@ -2653,6 +2660,221 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.ws.results[result_base + index] = placed;
         }
         Ok(())
+    }
+
+    /// Lay out the absolute box `child` (whose parent is at `depth`) in a containing block whose padding box is
+    /// `cb_width` × `cb_height`. Returns its record, its border box's position in the padding box, and its used
+    /// margins. Without insets, its static position comes from `frame` and its parent's style.
+    fn absolute_box(
+        &mut self,
+        child: u32,
+        depth: usize,
+        cb_width: f64,
+        cb_height: f64,
+        parent_style: &Style,
+        frame: StaticFrame,
+    ) -> Result<(u32, f64, f64, Edges), PassError> {
+        let source = self.source;
+        let style = source.style(child);
+        let mut margins = style.margin.resolve(Some(cb_width));
+        let left = style.inset.left.resolve(Some(cb_width));
+        let right = style.inset.right.resolve(Some(cb_width));
+        let top = style.inset.top.resolve(Some(cb_height));
+        let bottom = style.inset.bottom.resolve(Some(cb_height));
+        let mut forced_width = None;
+        let mut forced_height = None;
+        if let (true, Some(left), Some(right)) = (style.width.is_auto(), left, right) {
+            forced_width = Some((cb_width - left - right - margins.horizontal()).max(0.0));
+        }
+        if let (true, Some(top), Some(bottom)) = (style.height.is_auto(), top, bottom) {
+            forced_height = Some((cb_height - top - bottom - margins.vertical()).max(0.0));
+        }
+        // With both pairs of insets and both sizes auto, the insets give the width and the ratio the height.
+        if style.aspect_ratio.is_some()
+            && style.width.is_auto()
+            && forced_width.is_some()
+            && forced_height.is_some()
+        {
+            forced_height = None;
+        }
+        if style.width.is_auto()
+            && forced_width.is_none()
+            && !(style.aspect_ratio.is_some()
+                && (forced_height.is_some() || !style.height.is_auto()))
+        {
+            let available =
+                (cb_width - left.unwrap_or(0.0) - right.unwrap_or(0.0) - margins.horizontal())
+                    .max(0.0);
+            let minimum = self.intrinsic(
+                child,
+                depth + 1,
+                true,
+                true,
+                Some(cb_width),
+                Some(cb_height),
+            )?;
+            let maximum = self.intrinsic(
+                child,
+                depth + 1,
+                true,
+                false,
+                Some(cb_width),
+                Some(cb_height),
+            )?;
+            forced_width = Some(f64::min(maximum, f64::max(minimum, available)));
+        }
+        let record = self.compute(
+            child,
+            depth + 1,
+            Some(cb_width),
+            Some(cb_height),
+            forced_width,
+            forced_height,
+            None,
+            None,
+            false,
+        )?;
+        let laid_out = self.ws.records[record as usize];
+        if let (Some(left), Some(right)) = (left, right) {
+            let free = cb_width - left - right - laid_out.width - margins.horizontal();
+            margins = absolute_margins(margins, &style.margin, true, free);
+        }
+        if let (Some(top), Some(bottom)) = (top, bottom) {
+            let free = cb_height - top - bottom - laid_out.height - margins.vertical();
+            margins = absolute_margins(margins, &style.margin, false, free);
+        }
+        let x = match (left, right) {
+            (Some(left), _) => left + margins.left,
+            (None, Some(right)) => cb_width - right - laid_out.width - margins.right,
+            (None, None) => {
+                frame.x
+                    + static_position(
+                        parent_style,
+                        style,
+                        true,
+                        frame.width,
+                        laid_out.width,
+                        margins,
+                    )
+            }
+        };
+        let y = match (top, bottom, frame.block_y) {
+            (Some(top), _, _) => top + margins.top,
+            (None, Some(bottom), _) => cb_height - bottom - laid_out.height - margins.bottom,
+            // In a block container: where the box would have been in the flow, after the in-flow boxes before
+            // it and the margins they leave pending.
+            (None, None, Some(block_y)) => block_y + margins.top,
+            (None, None, None) => {
+                frame.y
+                    + static_position(
+                        parent_style,
+                        style,
+                        false,
+                        frame.height,
+                        laid_out.height,
+                        margins,
+                    )
+            }
+        };
+        Ok((record, x, y, margins))
+    }
+
+    /// A containing block (`node`, laid out `width` × `height`) lays out the absolute boxes its static
+    /// descendants left [`PENDING`]: each child record that is [`ESCAPING`] is replaced by a copy without them.
+    fn resolve_escaping(
+        &mut self,
+        node: u32,
+        depth: usize,
+        result_base: usize,
+        count: usize,
+        width: f64,
+        height: f64,
+    ) -> Result<(), PassError> {
+        let style = self.style(node);
+        let cb = ContainingBlock {
+            width: (width - style.border.horizontal()).max(0.0),
+            height: (height - style.border.vertical()).max(0.0),
+            left: style.border.left,
+            top: style.border.top,
+        };
+        for index in 0..count {
+            let child = self.ws.results[result_base + index];
+            let record = self.ws.records[child as usize];
+            if record.flags & ESCAPING != 0 {
+                let resolved = self.resolve_below(child, depth + 1, cb, record.x, record.y)?;
+                self.ws.results[result_base + index] = resolved;
+            }
+        }
+        Ok(())
+    }
+
+    /// A copy of the static box `record` (at `depth`, its border box at `x`, `y` of its containing block's
+    /// border box) whose pending absolute children are laid out in `cb`, and whose escaping children are resolved
+    /// the same way. Only the boxes on the way down are copied; the others are shared.
+    fn resolve_below(
+        &mut self,
+        record: u32,
+        depth: usize,
+        cb: ContainingBlock,
+        x: f64,
+        y: f64,
+    ) -> Result<u32, PassError> {
+        let parent = self.ws.records[record as usize];
+        if depth > MAX_FLEX_DEPTH {
+            return Err(self.fail(parent.node, FlexError::DepthLimit));
+        }
+        let parent_style = self.style(parent.node);
+        let base = self.ws.results.len();
+        let start = parent.children as usize;
+        let count = parent.child_count as usize;
+        for index in 0..count {
+            let child = self.ws.record_children[start + index];
+            push(&mut self.ws.results, child)?;
+        }
+        let border = parent_style.border;
+        let padding = parent.padding;
+        for index in 0..count {
+            let child = self.ws.results[base + index];
+            let child_record = self.ws.records[child as usize];
+            if child_record.flags & PENDING != 0 {
+                let frame = StaticFrame {
+                    x: x + border.left + padding.left - cb.left,
+                    y: y + border.top + padding.top - cb.top,
+                    width: (parent.width - border.horizontal()).max(0.0) - padding.horizontal(),
+                    height: (parent.height - border.vertical()).max(0.0) - padding.vertical(),
+                    block_y: (parent_style.display == Display::Block)
+                        .then_some(y + child_record.y - cb.top),
+                };
+                let (laid, box_x, box_y, margins) = self.absolute_box(
+                    child_record.node,
+                    depth,
+                    cb.width,
+                    cb.height,
+                    &parent_style,
+                    frame,
+                )?;
+                let laid_out = self.ws.records[laid as usize];
+                let placed = self.push_record(BoxRecord {
+                    x: box_x + cb.left - x,
+                    y: box_y + cb.top - y,
+                    margins,
+                    ..laid_out
+                })?;
+                self.ws.results[base + index] = placed;
+            } else if child_record.flags & ESCAPING != 0 {
+                let resolved = self.resolve_below(
+                    child,
+                    depth + 1,
+                    cb,
+                    x + child_record.x,
+                    y + child_record.y,
+                )?;
+                self.ws.results[base + index] = resolved;
+            }
+        }
+        let copy = self.with_children(parent, base, count)?;
+        self.ws.results.truncate(base);
+        Ok(copy)
     }
 }
 

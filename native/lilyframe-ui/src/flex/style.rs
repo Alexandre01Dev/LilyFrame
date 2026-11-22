@@ -158,9 +158,13 @@ pub enum AlignContent {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Position {
+    /// In flow, offset by its insets; a containing block for absolute descendants.
     #[default]
     Relative,
+    /// Out of flow, placed in its containing block's padding box (the nearest positioned ancestor's, or the root's).
     Absolute,
+    /// In flow, insets ignored; not a containing block: absolute descendants belong to an ancestor.
+    Static,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

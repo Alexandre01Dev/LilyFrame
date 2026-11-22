@@ -181,6 +181,8 @@ fn seeded_hit_tests_match_an_independent_scan_with_clips_and_corners() {
                 style.layout.position = flex::Position::Absolute;
                 style.layout.inset.left = Length::Points(random.next(0, 300) as f64 - 50.0);
                 style.layout.inset.top = Length::Points(random.next(0, 300) as f64 - 50.0);
+            } else if random.next(0, 4) == 0 {
+                style.layout.position = flex::Position::Static;
             }
             operations.push(insert(Some(random.next(0, index as u64) as usize), style));
         }

@@ -15,7 +15,7 @@ public static class LayoutEngine
         Edges margins = root.Style.Margin.Resolve(available.Width);
         double? fillWidth = root.Style.Width.Unit == LengthUnit.Auto && available.Width.HasValue
             ? Math.Max(0, available.Width.Value - margins.Horizontal) : null;
-        LayoutBox result = new LayoutPass().Compute(root, available.Width, available.Height, fillWidth, null);
+        LayoutBox result = new LayoutPass(root).Compute(root, available.Width, available.Height, fillWidth, null);
         return result with { Bounds = result.Bounds with { X = margins.Left, Y = margins.Top } };
     }
 
@@ -29,6 +29,11 @@ public static class LayoutEngine
 internal sealed partial class LayoutPass
 {
     private const double EPSILON = 1e-8;
+    /// <summary>The layout root: it contains every absolute box that has no positioned ancestor.</summary>
+    private readonly LayoutNode _root;
+
+    internal LayoutPass(LayoutNode root) => _root = root;
+
     private readonly Dictionary<LayoutKey, LayoutBox> _cache = [];
     private readonly Dictionary<IntrinsicKey, double> _intrinsicCache = [];
     private readonly record struct LayoutKey(LayoutNode Node, double? Width, double? Height,

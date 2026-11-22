@@ -18,8 +18,9 @@ are a step-by-step port of `src/LilyFrame.Layout/{LayoutEngine,IntrinsicSizing,F
   minimum size (content-based unless overflow is hidden, scroll or auto, capped by the specified and max sizes, raised
   by a transferred aspect-ratio suggestion), intrinsic min- and max-content contributions;
 - `display: block` flow with vertical margin collapsing (see `rust-ui-layout-conformance.md`), `display: none`
-  (empty boxes for the whole subtree), relative insets, absolute positioning in the padding box with static
-  positions from the flex alignment (in a block container, from the flow);
+  (empty boxes for the whole subtree), relative insets, absolute positioning in the padding box of the nearest
+  ancestor that is not static (or the root; document ABI 8), with static positions from the parent's flex
+  alignment (in a block container, from the flow);
 - measured leaves through a `ContentMeasurer` (text, images), measured again after flexing and after a max-width.
 
 The operations and sums keep L5's order, so both engines round alike. What C# rejects when a value is built (a length
@@ -107,6 +108,8 @@ out without allocating (counting allocator). The measured costs are in the docum
    Input: done, hit-testing as the list draws, press, click and bubbling paths (document ABI 5,
    [rust-ui-input.md](rust-ui-input.md)); focus and keyboard: done (document ABI 6, [rust-ui-focus.md](rust-ui-focus.md));
    the accessibility tree: done (document ABI 7, [rust-ui-accessibility.md](rust-ui-accessibility.md)).
+   Layout conformance against Chromium: done ([rust-ui-layout-conformance.md](rust-ui-layout-conformance.md));
+   positioning, `position: static` and the nearest positioned ancestor as containing block: done (document ABI 8).
 4. Resolved styles and the CSS subset (see `lilly/ui-rust-css`, not merged), then pointer capture.
 5. The FrogEngine renderer: the display list submitted through the existing batching (L6), first from the C# host
    (`desktop-managed`, L7).

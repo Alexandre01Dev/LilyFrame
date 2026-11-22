@@ -114,3 +114,16 @@ its random comparisons with the core do not use baseline alignment.
 
 Intrinsic block sizes of block containers still add their children's margins without collapsing them; no fixture
 shows it yet.
+
+## Next: positioning (`lily/ui-rust-positioning`, document ABI 8)
+
+The bench's compiler refuses an absolute box whose parent is static (135 WPT pages) because, until ABI 7, every box
+was a containing block. ABI 8 adds `position: static` and lays an absolute box out in the nearest ancestor that is
+not static (or the root), with its static position measured in its parent; see
+[rust-ui-retained-abi.md](rust-ui-retained-abi.md). Three shared fixtures check it in both engines and in Edge (36
+of 36). The bench gains from it once its compiler maps `static` to `LF_UI_POSITION_STATIC` and stops refusing
+those pages.
+
+On WPT css-flexbox, the bench with this branch's core matches 298 of the 337 compiled pages (62 with ABI 4). Most of
+the 38 differences are scrollbars (15 px on Windows), `body { overflow: hidden }` (Chromium propagates it to the
+viewport, so the body stays `visible` and its margins collapse) and quirks mode; the last two are the compiler's.

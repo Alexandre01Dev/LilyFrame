@@ -914,9 +914,11 @@ fn random_style(random: &mut Seeded, leaf: bool, font: u32, text: &mut String) -
     if random.next(0, 12) == 0 {
         layout.display = Display::None;
     }
-    if random.next(0, 10) == 0 {
-        layout.position = Position::Absolute;
-    }
+    layout.position = match random.next(0, 10) {
+        0 => Position::Absolute,
+        1 | 2 => Position::Static,
+        _ => Position::Relative,
+    };
     style.rgba = [0, 0x1122_33ff, 0x8899_aa80][random.next(0, 3) as usize];
     style.border_rgba = [0, 0x0000_00ff][random.next(0, 2) as usize];
     style.radii = Corners {

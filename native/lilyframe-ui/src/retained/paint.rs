@@ -287,7 +287,7 @@ impl UiDocument {
             {
                 depth += 1;
                 current = child;
-                containing = Some(self.containing_width(child, &frame));
+                containing = Some(self.containing_width(child, &frames, depth - 1));
                 continue;
             }
             // Leave this node and every ancestor that has no next sibling.
@@ -306,7 +306,7 @@ impl UiDocument {
                     .and_then(|node| node.next_sibling);
                 if let Some(next) = next {
                     current = next;
-                    containing = Some(self.containing_width(next, &frames[depth - 1]));
+                    containing = Some(self.containing_width(next, &frames, depth - 1));
                     break;
                 }
                 depth -= 1;
@@ -336,12 +336,19 @@ impl UiDocument {
         }
     }
 
-    fn containing_width(&self, child: u32, parent: &Frame) -> f64 {
-        if self.styles[child as usize].layout.position == Position::Absolute {
-            parent.padding_width
-        } else {
-            parent.content_width
+    /// The width a child's percentages refer to: its parent's content box, or for an absolute box its containing
+    /// block's padding box (the nearest ancestor that is not static, or the root); `parent` indexes `frames`.
+    fn containing_width(&self, child: u32, frames: &[Frame], parent: usize) -> f64 {
+        if self.styles[child as usize].layout.position != Position::Absolute {
+            return frames[parent].content_width;
         }
+        let mut depth = parent;
+        while depth > 0
+            && self.styles[frames[depth].slot as usize].layout.position == Position::Static
+        {
+            depth -= 1;
+        }
+        frames[depth].padding_width
     }
 
     /// Paint one node's own commands; returns its frame and whether its children are painted.

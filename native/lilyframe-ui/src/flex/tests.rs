@@ -222,6 +222,7 @@ fn fixture_style(json: &Json) -> Style {
                     &[
                         ("relative", Position::Relative),
                         ("absolute", Position::Absolute),
+                        ("static", Position::Static),
                     ],
                 )
             }
@@ -1675,6 +1676,11 @@ pub(crate) fn random_style(random: &mut Seeded) -> Style {
         4 => style.min_width = p(pick(40) as f64),
         5 => style.max_width = p(20.0 + pick(80) as f64),
         6 => style.overflow = Overflow::Hidden,
+        7 => style.position = Position::Static,
+        8 => {
+            style.display = Display::Block;
+            style.position = Position::Static;
+        }
         _ => {}
     }
     style
@@ -2551,4 +2557,110 @@ fn an_absolute_box_in_a_block_takes_its_static_position_from_the_flow() {
     assert_eq!(bounds(&layout, absolute).y, 25.0);
     assert_eq!(bounds(&layout, second).y, 20.0);
     assert_eq!(bounds(&layout, NodeId::ROOT).height, 30.0);
+}
+
+/// An absolute box escapes its static ancestors to the nearest positioned one: its insets and percentages refer to
+/// that box's padding box, its bounds stay relative to its parent, and without insets it keeps the static position
+/// its static parent gives it (here a flex container's `justify-content: flex-end`).
+#[test]
+fn absolute_boxes_escape_static_ancestors_to_the_nearest_positioned_one() {
+    let mut tree = FlexTree::new(container(300.0, 300.0));
+    let positioned = tree
+        .add(
+            NodeId::ROOT,
+            block(Style {
+                width: p(200.0),
+                height: p(200.0),
+                padding: EdgeLengths::all(p(5.0)),
+                margin: EdgeLengths {
+                    left: p(10.0),
+                    ..EdgeLengths::ZERO
+                },
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    let outer = tree
+        .add(
+            positioned,
+            block(Style {
+                position: Position::Static,
+                width: p(100.0),
+                height: p(100.0),
+                margin: EdgeLengths {
+                    left: p(20.0),
+                    ..EdgeLengths::ZERO
+                },
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    let inner = tree
+        .add(
+            outer,
+            Style {
+                position: Position::Static,
+                width: p(50.0),
+                height: p(50.0),
+                justify_content: JustifyContent::FlexEnd,
+                align_items: Align::FlexStart,
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    let pinned = tree
+        .add(
+            inner,
+            Style {
+                position: Position::Absolute,
+                inset: EdgeLengths {
+                    right: p(0.0),
+                    top: p(0.0),
+                    ..EdgeLengths::AUTO
+                },
+                width: Length::Percent(10.0),
+                height: p(10.0),
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    let static_box = tree
+        .add(
+            inner,
+            Style {
+                position: Position::Absolute,
+                width: p(10.0),
+                height: p(10.0),
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    // The positioned box's padding box is 210 × 210 at its border box's origin; `inner` is at (25, 5) in it.
+    let pinned_box = bounds(&layout, pinned);
+    assert_eq!(pinned_box.width, 21.0);
+    assert_eq!((pinned_box.x, pinned_box.y), (210.0 - 21.0 - 25.0, -5.0));
+    let static_bounds = bounds(&layout, static_box);
+    assert_eq!((static_bounds.x, static_bounds.y), (40.0, 0.0));
+
+    // The containing block's size drives the escaped box; the static boxes between them do not change.
+    tree.set_style(
+        positioned,
+        block(Style {
+            width: p(150.0),
+            height: p(200.0),
+            padding: EdgeLengths::all(p(5.0)),
+            margin: EdgeLengths {
+                left: p(10.0),
+                ..EdgeLengths::ZERO
+            },
+            ..Style::default()
+        }),
+    )
+    .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    let pinned_box = bounds(&layout, pinned);
+    assert_eq!(pinned_box.width, 16.0);
+    assert_eq!(pinned_box.x, 160.0 - 16.0 - 25.0);
+    assert_eq!(bounds(&layout, inner).x, 0.0);
 }

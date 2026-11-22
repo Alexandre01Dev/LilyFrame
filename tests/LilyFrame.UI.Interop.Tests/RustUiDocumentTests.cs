@@ -88,7 +88,7 @@ public sealed class RustUiDocumentTests
     {
         using RustUiDocument document = new(Library);
         Assert.Equal(1u, document.AbiVersion);
-        Assert.Equal(7u, document.DocumentAbiVersion);
+        Assert.Equal(8u, document.DocumentAbiVersion);
         Assert.Throws<ArgumentOutOfRangeException>(() => new RustUiDocument(Library, 10_001));
         Assert.Throws<ArgumentException>(() => new RustUiDocument("relative/library.dylib"));
     }
@@ -105,16 +105,16 @@ public sealed class RustUiDocumentTests
                 NativeLibrary.GetExport(module, "lf_ui_document_create"));
             DestroyDocument destroy = Marshal.GetDelegateForFunctionPointer<DestroyDocument>(
                 NativeLibrary.GetExport(module, "lf_ui_document_destroy"));
-            Assert.Equal(7u, version());
+            Assert.Equal(8u, version());
             IntPtr sentinel = 0x5a5a;
-            foreach (uint refused in new uint[] { 0, 1, 2, 3, 4, 5, 6, 8, uint.MaxValue })
+            foreach (uint refused in new uint[] { 0, 1, 2, 3, 4, 5, 6, 7, 9, uint.MaxValue })
             {
                 IntPtr document = sentinel;
                 Assert.Equal(UiDocumentStatus.AbiMismatch, create(refused, 0, ref document));
                 Assert.Equal(sentinel, document); // Nothing is written on a refusal.
             }
             IntPtr created = IntPtr.Zero;
-            Assert.Equal(UiDocumentStatus.Ok, create(7, 0, ref created));
+            Assert.Equal(UiDocumentStatus.Ok, create(8, 0, ref created));
             Assert.NotEqual(IntPtr.Zero, created);
             destroy(created);
         }
@@ -330,7 +330,7 @@ public sealed class RustUiDocumentTests
             UiOperation.Insert(parent, box with { AlignItems = (UiAlign)6 }),
             UiOperation.Insert(parent, box with { AlignSelf = (UiAlign)uint.MaxValue }),
             UiOperation.Insert(parent, box with { AlignContent = (UiAlignContent)7 }),
-            UiOperation.Insert(parent, box with { Position = (UiPosition)2 }),
+            UiOperation.Insert(parent, box with { Position = (UiPosition)3 }),
             UiOperation.Insert(parent, box with { Overflow = (UiOverflow)5 }),
             UiOperation.Insert(parent, box with { BoxSizing = (UiBoxSizing)2 }),
             UiOperation.Insert(parent, Poke(box, STYLE + 88, (uint)3)), // width unit

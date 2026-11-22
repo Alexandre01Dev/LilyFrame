@@ -198,7 +198,21 @@ public sealed class DocumentLayoutOracleTests
             Margin = new UiEdgeLengths(Small(), random.Next(6) == 0 ? UiLength.Auto : Small(), Small(), Small()),
             Border = new UiEdges(random.Next(2), 0, random.Next(2), 0),
         };
-        // A definite root keeps percentages meaningful; positioning is left to the fixtures.
+        // Static boxes leave their absolute descendants to the nearest positioned ancestor (or the root).
+        style = random.Next(6) switch
+        {
+            0 or 1 => style with { Position = UiPosition.Static },
+            2 => style with
+            {
+                Position = UiPosition.Absolute,
+                Inset = random.Next(2) == 0
+                    ? new UiEdgeLengths(UiLength.Auto, UiLength.Auto, UiLength.Auto, UiLength.Auto)
+                    : new UiEdgeLengths(UiLength.Points(random.Next(0, 20)), UiLength.Auto, UiLength.Auto,
+                        UiLength.Points(random.Next(0, 20)))
+            },
+            _ => style,
+        };
+        // A definite root keeps percentages meaningful.
         return root
             ? style with { Width = UiLength.Points(400), Height = UiLength.Points(300), Display = UiDisplay.Flex }
             : style;

@@ -543,3 +543,20 @@ The label range of the semantic block names a node (`LF_UI_SEMANTIC_LABEL`), and
 `lf_ui_document_read_accessibility` writes the accessibility tree (roles, names, states, bounds, parents) a host hands
 to the platform. Structures of ABI 6 are unchanged; ABIs 1 to 6 are refused. See
 [rust-ui-accessibility.md](rust-ui-accessibility.md).
+
+## Document ABI 8: positioning
+
+`LF_UI_POSITION_STATIC` (2) is CSS's `position: static`: in flow, insets ignored, and not a containing block. An
+absolute box is laid out in the padding box of its containing block, the nearest ancestor that is not static, or the
+root when there is none (the containing block of last resort; a host that wants the viewport makes the root its
+size). Its insets and percentages refer to that box; its bounds stay relative to its parent's border box, as every
+box's do. Without insets it keeps its static position, measured in its parent: where it would have been in a block
+flow, or from a flex parent's alignment. Relative (0, still the initial value) and absolute (1) boxes are containing
+blocks as before, so a document that never says static lays out as with ABI 7. Structures are unchanged; ABIs 1 to 7
+are refused (in 7 every box was a containing block).
+
+The pass keeps its invariant that a result depends only on its subtree and constraints: a static box leaves its
+absolute children as pending records (with their static block position), marks itself as holding some, and the
+containing block, once laid out, replaces the records on the way down with copies in which those boxes are laid out
+(the others are shared). Caches, eras, the incremental document and its exact diffs are unchanged; the random
+documents of the workspace, retained-document, paint, hit-testing and FFI tests draw static and absolute boxes.

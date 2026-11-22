@@ -67,9 +67,18 @@ public sealed record LayoutBox
     public Edges Padding { get; }
     public Edges Border { get; }
     public Edges Margins { get; init; }
-    public IReadOnlyList<LayoutBox> Children { get; }
+    public IReadOnlyList<LayoutBox> Children { get; private init; }
     /// <summary>What the box's vertical margins do in its block parent's formatting context.</summary>
     internal MarginCollapse Collapse { get; init; }
+    /// <summary>
+    /// The box stands for an absolute box whose containing block is an ancestor of its parent (a static box): the
+    /// containing block lays it out once its own size is known. <see cref="StaticY"/> is its static block position
+    /// in a block parent, from the parent's border-box top.
+    /// </summary>
+    internal bool Pending { get; init; }
+    internal double StaticY { get; init; }
+    /// <summary>Some box below this one is <see cref="Pending"/>.</summary>
+    internal bool Escaping { get; private init; }
     public LayoutRect ContentBounds => new(Border.Left + Padding.Left, Border.Top + Padding.Top,
         Math.Max(0, Bounds.Width - Border.Horizontal - Padding.Horizontal),
         Math.Max(0, Bounds.Height - Border.Vertical - Padding.Vertical));
@@ -81,5 +90,12 @@ public sealed record LayoutBox
         Border = node.Style.Display == Display.None ? default : node.Style.Border;
         Margins = margin;
         Children = new ReadOnlyCollection<LayoutBox>(children);
+        Escaping = children.Any(child => child.Pending || child.Escaping);
     }
+
+    /// <summary>A copy with other children (and the escaping mark they give).</summary>
+    internal LayoutBox WithChildren(LayoutBox[] children) => this with {
+        Children = new ReadOnlyCollection<LayoutBox>(children),
+        Escaping = children.Any(child => child.Pending || child.Escaping)
+    };
 }

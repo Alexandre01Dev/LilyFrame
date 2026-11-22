@@ -339,11 +339,11 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 7);
+    assert_eq!(lf_ui_document_abi_version(), 8);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
     // 80 bytes shorter; 4: pointer events without paths; 5: no semantic block, records 32 bytes shorter) are refused
-    // explicitly, never misread as version 7; 6 had the label range reserved.
-    for refused in [1, 2, 3, 4, 5, 6] {
+    // explicitly, never misread as version 8; 6 had the label range reserved, 7 every box a containing block.
+    for refused in [1, 2, 3, 4, 5, 6, 7] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(
             unsafe { lf_ui_document_create(refused, 0, &mut handle) },
@@ -601,7 +601,7 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
             ..child.style
         }),
         with_style(RawStyle {
-            position: 2,
+            position: 3,
             ..child.style
         }),
         with_style(RawStyle {
@@ -786,7 +786,8 @@ fn every_decoded_style_round_trips_through_the_raw_record() {
         layout.align_self = [Align::Auto, Align::Center, Align::Baseline][random.below(3)];
         layout.align_content = [AlignContent::SpaceEvenly, AlignContent::Stretch][random.below(2)];
         layout.overflow = [Overflow::Clip, Overflow::Auto, Overflow::Visible][random.below(3)];
-        layout.position = [Position::Relative, Position::Absolute][random.below(2)];
+        layout.position =
+            [Position::Relative, Position::Absolute, Position::Static][random.below(3)];
         layout.order = random.below(7) as i32 - 3;
         layout.grow = random.below(4) as f64 / 2.0;
         layout.aspect_ratio = (random.below(2) == 0).then(|| 0.5 + random.below(4) as f64);

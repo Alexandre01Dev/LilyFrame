@@ -47,7 +47,9 @@ pub use pointer::{
 /// pointer batches report focus changes; key batches (`lf_ui_document_key_events`) route keys to the focus.
 /// Version 7: accessibility. The label range of the semantic block names the node (`LF_UI_SEMANTIC_LABEL`), and
 /// `lf_ui_document_read_accessibility` exports the accessibility tree.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 7;
+/// Version 8: positioning. `LF_UI_POSITION_STATIC`: in flow, insets ignored, not a containing block; an absolute
+/// box is laid out in its nearest positioned ancestor's padding box (or the root's).
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 8;
 
 const INVALID_COUNT: u32 = 2;
 const INVALID_TREE: u32 = 3;
@@ -1610,7 +1612,10 @@ fn align_content(value: u32) -> Option<AlignContent> {
 }
 
 fn position(value: u32) -> Option<Position> {
-    tag(value, &[Position::Relative, Position::Absolute])
+    tag(
+        value,
+        &[Position::Relative, Position::Absolute, Position::Static],
+    )
 }
 
 fn overflow(value: u32) -> Option<Overflow> {
@@ -1895,7 +1900,10 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 AlignContent::SpaceEvenly,
             ],
         ),
-        position: index(layout.position, &[Position::Relative, Position::Absolute]),
+        position: index(
+            layout.position,
+            &[Position::Relative, Position::Absolute, Position::Static],
+        ),
         overflow: index(
             layout.overflow,
             &[

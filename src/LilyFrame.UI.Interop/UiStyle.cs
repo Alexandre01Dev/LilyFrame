@@ -96,10 +96,15 @@ public enum UiAlignContent : uint
 /// <summary>Positioning scheme (<c>LF_UI_POSITION_*</c>).</summary>
 public enum UiPosition : uint
 {
-    /// <summary>In flow, offset by its insets.</summary>
+    /// <summary>In flow, offset by its insets; the containing block of its absolute descendants.</summary>
     Relative = 0,
-    /// <summary>Out of flow, placed in the parent's padding box by its insets.</summary>
+    /// <summary>
+    /// Out of flow, placed by its insets in its containing block's padding box: the nearest ancestor that is not
+    /// static, or the root.
+    /// </summary>
     Absolute = 1,
+    /// <summary>In flow, insets ignored; not a containing block (document ABI 8).</summary>
+    Static = 2,
 }
 
 /// <summary>
@@ -339,7 +344,7 @@ public readonly record struct UiEdges
 }
 
 /// <summary>
-/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 560 bytes, document ABI 7): the fields of
+/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 560 bytes, document ABI 8): the fields of
 /// LilyFrame.Layout's <c>LayoutStyle</c>; the paint (<see cref="Rgba"/>, <see cref="BorderRgba"/>,
 /// <see cref="Radii"/>, <see cref="TextRgba"/>), which never affects layout; and the content: none, a measured leaf
 /// (<see cref="ContentKind"/> and <see cref="Content"/>), or a text leaf (<see cref="SetText"/>). Start from
