@@ -1629,7 +1629,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             record
         } else if style.display == Display::Table {
             self.table(node, depth, sizes, limit_width)?
-        } else if style.display.is_block() || style.display.is_table_part() {
+        } else if style.display.is_block()
+            || style.display.is_table_part()
+            || style.display == Display::Grid
+        {
+            // A grid container is laid out as a block that starts a formatting context until the grid layout lands.
             self.block(node, depth, sizes, limit_width, collapse)?
         } else {
             self.flex(node, depth, sizes, limit_width)?
@@ -1938,7 +1942,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.store_intrinsic(node, flags, bits, present, value)?;
             return Ok(value);
         }
-        let mut sum_up = if style.display.is_block() {
+        let mut sum_up = if style.display.is_block() || style.display == Display::Grid {
             !row
         } else {
             is_row(&style) == row
@@ -3840,7 +3844,7 @@ enum Distribute {
 impl Distribute {
     fn from_justify(justify: JustifyContent) -> Distribute {
         match justify {
-            JustifyContent::FlexStart => Distribute::Start,
+            JustifyContent::FlexStart | JustifyContent::Stretch => Distribute::Start,
             JustifyContent::FlexEnd => Distribute::End,
             JustifyContent::Center => Distribute::Center,
             JustifyContent::SpaceBetween => Distribute::Between,
@@ -4011,7 +4015,11 @@ fn independent_context(style: &Style) -> bool {
         || style.align_content != AlignContent::Stretch
         || matches!(
             style.display,
-            Display::FlowRoot | Display::Table | Display::TableCell | Display::TableCaption
+            Display::FlowRoot
+                | Display::Table
+                | Display::TableCell
+                | Display::TableCaption
+                | Display::Grid
         )
 }
 

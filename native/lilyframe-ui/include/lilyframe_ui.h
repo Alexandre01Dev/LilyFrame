@@ -202,11 +202,31 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * (LF_UI_CAPTION_*); a cell's column_span and row_span (colspan and rowspan; a column's or column
  * group's span), 0 meaning 1, at most 1000 and 65534; and a reserved word. A cell's vertical_align
  * places its content in its row (BASELINE, TOP, MIDDLE, BOTTOM). Anonymous table boxes are the host's:
- * cells go in rows, rows in a table or a row group. Document ABIs 1 to 14 are refused.
+ * cells go in rows, rows in a table or a row group.
+ * Document ABI 16: grids (CSS Grid 1). LF_UI_DISPLAY_GRID and _INLINE_GRID (17, 18); lf_ui_style grows
+ * by 112 bytes (752; lf_ui_op 840, its semantics mask at 832) with the grid fields, under
+ * LF_UI_FIELD_DISPLAY: a grid container's grid-template-columns, -rows, grid-template-areas,
+ * grid-auto-columns and -rows as strings of the batch's text (offset and length, 0 and 0 for none;
+ * the syntax below), its grid_auto_flow (LF_UI_GRID_FLOW_*), a reserved word, and a grid item's
+ * grid-row-start, -end, grid-column-start and -end (lf_ui_grid_line). LF_UI_JUSTIFY_STRETCH: a
+ * grid's justify-content: normal (its auto tracks share the free room); FLEX_START is start. The
+ * strings, lengths resolved to pixels (a string the syntax refuses is LF_UI_INVALID_NODE; one outside
+ * the batch's text, LF_UI_INVALID_TEXT):
+ *   track list: none (or empty), else line names ([a b]), track sizes and repeat()s separated by
+ *     white space; a track size is a breadth (<n>px, <n>%, <n>fr, auto, min-content, max-content; 0
+ *     is 0px), minmax(<min>, <max>) (the minimum not in fr) or fit-content(<n>px or <n>%);
+ *     repeat(<count>, <names and sizes>) with a positive count, auto-fill or auto-fit: at most one
+ *     automatic repeat, and then every size of the list fixed (a length or a percentage at one end);
+ *   auto tracks: one or more track sizes (empty: auto);
+ *   template areas: none (or empty), else double-quoted rows of the same number of cells, a cell a
+ *     name or a run of dots, each name covering a rectangle: "head head" "nav main";
+ *   a name: a CSS identifier, not span nor auto. Numbers are decimal (12, 1.5, .5), never negative,
+ *     never with an exponent. Grid containers are laid out as blocks until the grid layout lands.
+ * Document ABIs 1 to 15 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 15u
+#define LF_UI_DOCUMENT_ABI_VERSION 16u
 #define LF_UI_MAX_OPERATIONS 10000u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
@@ -346,12 +366,26 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_DISPLAY_TABLE_CAPTION 14u
 #define LF_UI_DISPLAY_TABLE_COLUMN 15u
 #define LF_UI_DISPLAY_TABLE_COLUMN_GROUP 16u
+#define LF_UI_DISPLAY_GRID 17u                /* ABI 16: a grid container (CSS Grid 1) */
+#define LF_UI_DISPLAY_INLINE_GRID 18u         /* an inline-level grid: one unbreakable box in a line */
 #define LF_UI_TABLE_LAYOUT_AUTO 0u
 #define LF_UI_TABLE_LAYOUT_FIXED 1u
 #define LF_UI_BORDER_SEPARATE 0u
 #define LF_UI_BORDER_COLLAPSE 1u
 #define LF_UI_CAPTION_TOP 0u
 #define LF_UI_CAPTION_BOTTOM 1u
+/* grid-auto-flow (ABI 16): ROW or COLUMN, DENSE or-ed */
+#define LF_UI_GRID_FLOW_ROW 0u
+#define LF_UI_GRID_FLOW_COLUMN 1u
+#define LF_UI_GRID_FLOW_DENSE 2u
+/* A grid item's line (lf_ui_grid_line.kind): AUTO (integer 0, no name); LINE, the integer-th line,
+ * negative from the end, never 0 without a name (with a name: the integer-th line so named, 0 the name
+ * alone); SPAN, integer tracks, at least 1 without a name (with a name: up to the integer-th line so
+ * named, 0 meaning 1). |integer| <= LF_UI_MAX_GRID_LINE. */
+#define LF_UI_GRID_LINE_AUTO 0u
+#define LF_UI_GRID_LINE_LINE 1u
+#define LF_UI_GRID_LINE_SPAN 2u
+#define LF_UI_MAX_GRID_LINE 10000
 /* justify-self / justify-items of a block-level box in block layout (ABI 10), with LF_UI_JUSTIFY_SAFE */
 #define LF_UI_JUSTIFY_SELF_AUTO 0u   /* justify-self: the parent's justify-items; justify-items: normal */
 #define LF_UI_JUSTIFY_SELF_NORMAL 1u /* fill the line */
@@ -373,6 +407,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_JUSTIFY_SPACE_BETWEEN 3u
 #define LF_UI_JUSTIFY_SPACE_AROUND 4u
 #define LF_UI_JUSTIFY_SPACE_EVENLY 5u
+#define LF_UI_JUSTIFY_STRETCH 6u        /* ABI 16: a grid's normal; in a flex container, as FLEX_START */
 #define LF_UI_ALIGN_AUTO 0u             /* align_self only: align_items AUTO is LF_UI_INVALID_NODE */
 #define LF_UI_ALIGN_FLEX_START 1u
 #define LF_UI_ALIGN_FLEX_END 2u
@@ -519,6 +554,15 @@ typedef struct lf_ui_corners {
  * label (LF_UI_SEMANTIC_LABEL): the accessible name, label_length bytes at label_offset in the
  * batch's text (on character boundaries; the document copies it); length 0 (and offset 0) is none.
  */
+/* One end of a grid item's placement (ABI 16): LF_UI_GRID_LINE_*, an integer and a name in the
+ * batch's text (offset and length; 0 and 0 for none). */
+typedef struct lf_ui_grid_line {
+    uint32_t kind;          /* offset 0: LF_UI_GRID_LINE_* */
+    int32_t integer;        /* offset 4 */
+    uint32_t name_offset;   /* offset 8 */
+    uint32_t name_length;   /* offset 12 */
+} lf_ui_grid_line;          /* size 16 */
+
 typedef struct lf_ui_style {
     uint32_t display;           /* offset 0: LF_UI_DISPLAY_* */
     uint32_t direction;         /* offset 4: LF_UI_DIRECTION_* */
@@ -585,7 +629,24 @@ typedef struct lf_ui_style {
     uint32_t column_span;       /* offset 628: DISPLAY: a cell's colspan, a column's span; 0 is 1, <= 1000 */
     uint32_t row_span;          /* offset 632: DISPLAY: a cell's rowspan; 0 is 1, <= 65534 */
     uint32_t reserved;          /* offset 636: zero */
-} lf_ui_style;                  /* size 640 */
+    /* ABI 16, DISPLAY: a grid container's strings in the batch's text (offset, length; 0, 0 for none) */
+    uint32_t grid_template_columns_offset; /* offset 640 */
+    uint32_t grid_template_columns_length; /* offset 644 */
+    uint32_t grid_template_rows_offset;    /* offset 648 */
+    uint32_t grid_template_rows_length;    /* offset 652 */
+    uint32_t grid_template_areas_offset;   /* offset 656 */
+    uint32_t grid_template_areas_length;   /* offset 660 */
+    uint32_t grid_auto_columns_offset;     /* offset 664 */
+    uint32_t grid_auto_columns_length;     /* offset 668 */
+    uint32_t grid_auto_rows_offset;        /* offset 672 */
+    uint32_t grid_auto_rows_length;        /* offset 676 */
+    uint32_t grid_auto_flow;               /* offset 680: LF_UI_GRID_FLOW_* */
+    uint32_t grid_reserved;                /* offset 684: zero */
+    lf_ui_grid_line grid_row_start;        /* offset 688: a grid item's lines */
+    lf_ui_grid_line grid_row_end;          /* offset 704 */
+    lf_ui_grid_line grid_column_start;     /* offset 720 */
+    lf_ui_grid_line grid_column_end;       /* offset 736 */
+} lf_ui_style;                  /* size 752 */
 
 /*
  * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).
@@ -604,9 +665,9 @@ typedef struct lf_ui_op {
     lf_ui_node_ref parent;  /* offset 32 */
     lf_ui_node_ref before;  /* offset 56 */
     lf_ui_style style;      /* offset 80 */
-    uint32_t semantics;     /* offset 648: LF_UI_SEMANTIC_* mask */
-    uint32_t reserved;      /* offset 652: zero */
-} lf_ui_op;                 /* size 656 */
+    uint32_t semantics;     /* offset 832: LF_UI_SEMANTIC_* mask */
+    uint32_t reserved;      /* offset 836: zero */
+} lf_ui_op;                 /* size 840 */
 
 /* One axis of a measure request: LF_UI_MEASURE_*; size is set for EXACTLY and AT_MOST, else 0. */
 typedef struct lf_ui_measure_axis {

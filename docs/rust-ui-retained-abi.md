@@ -744,3 +744,56 @@ max-content as Chromium's auto layout shares them, rows from the cells laid out 
 spacing, captions and cells' vertical alignment; `table-layout: fixed` (a table with a width); collapsed borders,
 each edge as wide as the widest border on it, a cell laid out with half of it and drawing its own border centred on its
 edges (its `BORDER` rect its box grown by half its widths).
+
+## Document ABI 16: grids
+
+`lf_ui_style` grows by 112 bytes (752; `lf_ui_op` 840, its semantics mask at 832) with the grid fields at its end,
+all under `LF_UI_FIELD_DISPLAY`. A grid container's track lists and areas are strings of the batch's text, as a text
+leaf's string or a label: an offset and a length (0 and 0 for none); the document holds them.
+
+| Offset | Field | C# | Values |
+|---|---|---|---|
+| 640, 644 | `grid_template_columns_offset`, `_length` | `UiStyle.GridTemplateColumnsOffset`, `Length` | a track list |
+| 648, 652 | `grid_template_rows_offset`, `_length` | `UiStyle.GridTemplateRowsOffset`, `Length` | a track list |
+| 656, 660 | `grid_template_areas_offset`, `_length` | `UiStyle.GridTemplateAreasOffset`, `Length` | template areas |
+| 664, 668 | `grid_auto_columns_offset`, `_length` | `UiStyle.GridAutoColumnsOffset`, `Length` | auto tracks (none: `auto`) |
+| 672, 676 | `grid_auto_rows_offset`, `_length` | `UiStyle.GridAutoRowsOffset`, `Length` | auto tracks |
+| 680 | `grid_auto_flow` | `UiStyle.GridAutoFlow` | `LF_UI_GRID_FLOW_ROW` (0) or `_COLUMN` (1), `_DENSE` (2) or-ed |
+| 684 | `grid_reserved` | private | zero |
+| 688, 704 | `grid_row_start`, `_end` | `UiStyle.GridRowStart`, `End` | a grid item's lines (`lf_ui_grid_line`) |
+| 720, 736 | `grid_column_start`, `_end` | `UiStyle.GridColumnStart`, `End` | |
+
+`lf_ui_grid_line` (16 bytes, C# `UiGridLine`): `kind` (`LF_UI_GRID_LINE_AUTO` 0, `_LINE` 1, `_SPAN` 2), `integer`
+(int32), `name_offset` and `name_length` (a name in the batch's text; 0 and 0 for none). `AUTO` has integer 0 and no
+name; `LINE` is the integer-th line (negative from the end), never 0 without a name, and with a name the integer-th
+line so named (0 the name alone, CSS's `<custom-ident>`); `SPAN` spans integer tracks (at least 1), and with a name
+up to the integer-th line so named (0 meaning 1). The integer's magnitude is at most `LF_UI_MAX_GRID_LINE` (10000).
+A host sends `grid-row: 2 / span 3` as a `LINE` 2 and a `SPAN` 3, `grid-area: main` as four `LINE`s named `main`
+with integer 0, as CSS expands it.
+
+Display tags 17 and 18: `LF_UI_DISPLAY_GRID` and `_INLINE_GRID` (C# `UiDisplay.Grid`, `InlineGrid`).
+`LF_UI_JUSTIFY_STRETCH` (6, `UiJustifyContent.Stretch`): a grid's `justify-content: normal`, its auto tracks
+sharing the free room; in a grid, `FLEX_START` is `start` and `FLEX_END` `end`; in a flex container `STRETCH` is
+`FLEX_START`, as CSS says. A grid's `align-content: normal` is `LF_UI_ALIGN_CONTENT_STRETCH`, its items'
+`align-items` and `justify-items` `normal` `STRETCH` and `LF_UI_JUSTIFY_SELF_NORMAL`, as for flex and block.
+
+The strings, CSS's syntax with lengths resolved to pixels (`crate::grid`):
+
+- a track list: `none` (or nothing), else line names (`[a b]`), track sizes and `repeat()`s, separated by white space;
+  a track size is a breadth (`<n>px`, `<n>%`, `<n>fr`, `auto`, `min-content`, `max-content`; a bare `0` is `0px`),
+  `minmax(<min>, <max>)` (the minimum not in `fr`) or `fit-content(<n>px | <n>%)`; `repeat(<count>, <names and
+  sizes>)` with a positive count (at most 10000), `auto-fill` or `auto-fit`, at most one automatic repeat in a list,
+  and then every size of the list fixed (a length or a percentage at least at one end, never `fr` as the minimum):
+  `[full-start] minmax(100px, 1fr) repeat(auto-fill, [col] 200px) 25% [full-end]`;
+- auto tracks: one or more track sizes, no names, no repeat;
+- template areas: `none` (or nothing), else double-quoted rows of the same number of cells, a cell a name or a run of
+  dots (no area), each name covering a rectangle: `"head head side" "main main side"` (at most 10000 cells);
+- a name: a CSS identifier (a letter, `_`, a non-ASCII character, or `-` followed by one of those or by `-`; then
+  letters, digits, `_`, `-`, non-ASCII), not `span` nor `auto`.
+
+Numbers are decimal (`12`, `1.5`, `.5`), never negative, never in exponent form. A string the syntax refuses makes
+the batch `LF_UI_INVALID_NODE` with the node; a range outside the batch's text, `LF_UI_INVALID_TEXT`. Malformed: an
+unknown flow bit or line kind, an integer out of range, a `LINE` 0 or a `SPAN` below 1 without a name, a range with
+an offset but no length, a nonzero reserved word, or any of these outside the display mask. A grid container is laid
+out as a block that starts a formatting context until the grid layout lands. Document ABIs 1 to 15 are refused. The
+header compiles with MSVC (`/std:c11 /W4 /WX`) with the 78 static asserts of `c_abi_smoke.c`.

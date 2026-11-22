@@ -367,6 +367,7 @@ fn convert(style: &flex::Style) -> taffy::Style {
         flex::JustifyContent::SpaceBetween => JustifyContent::SPACE_BETWEEN,
         flex::JustifyContent::SpaceAround => JustifyContent::SPACE_AROUND,
         flex::JustifyContent::SpaceEvenly => JustifyContent::SPACE_EVENLY,
+        flex::JustifyContent::Stretch => JustifyContent::STRETCH,
     };
     converted.align_items = align(style.align_items).unwrap_or(AlignItems::STRETCH);
     converted.align_self = align(style.align_self);
