@@ -788,6 +788,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if depth > MAX_FLEX_DEPTH {
             return Err(self.fail(node, FlexError::DepthLimit));
         }
+        // A limit bounds a size the box finds for itself: with the size given, it changes nothing, and leaving it out
+        // of the key lets a stretched item reuse the layout its line was sized with.
+        let limit_width = limit_width.filter(|_| forced_width.is_none());
+        let limit_height = limit_height.filter(|_| forced_height.is_none());
         let (bits, mut present) = key([
             cb_width,
             cb_height,
