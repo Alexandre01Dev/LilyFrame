@@ -606,7 +606,7 @@ impl UiDocument {
         let boxed = self.slots[child as usize]
             .node
             .is_some_and(|node| node.first_child.is_some())
-            || (style.text.is_none() && !style.line_break && layout.has_horizontal_edges());
+            || (style.text.is_none() && !style.line_break && !layout.has_size());
         boxed || has_paint(style)
     }
 
@@ -715,7 +715,9 @@ impl inline::Source for PaintSource<'_> {
             return boxed();
         }
         if style.line_break {
-            return Item::Break;
+            return Item::Break {
+                strut: document.inline_font(node).0,
+            };
         }
         if let Some(leaf) = style.text.as_ref()
             && let Some(font) = document.font(leaf.font)
@@ -726,13 +728,12 @@ impl inline::Source for PaintSource<'_> {
                 style: &leaf.style,
             };
         }
-        if style.content.is_some() {
+        if style.content.is_some() || layout.has_size() {
+            // Measured content, or a leaf with a size of its own (a replaced element).
             atomic()
-        } else if layout.has_horizontal_edges() {
-            // An empty inline box that still takes room.
-            boxed()
         } else {
-            Item::Skip
+            // An empty inline box: its edges, where the line puts it.
+            boxed()
         }
     }
 

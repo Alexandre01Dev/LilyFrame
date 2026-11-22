@@ -1577,7 +1577,16 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
                     length: raw.text_length,
                 })
             }
-            CONTENT_BREAK if raw.content == 0 && no_text => style.line_break = true,
+            // A forced break; its text fields, when it has any, are its font (as an inline box's).
+            CONTENT_BREAK if raw.content == 0 && raw.text_offset == 0 && raw.text_length == 0 => {
+                style.line_break = true;
+                if !no_text {
+                    style.strut = Some(Strut {
+                        font: raw.font,
+                        style: text_style()?,
+                    });
+                }
+            }
             _ => return None,
         },
         raw.content_kind == 0 && raw.content == 0 && no_text

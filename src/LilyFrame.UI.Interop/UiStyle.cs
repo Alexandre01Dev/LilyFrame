@@ -177,7 +177,10 @@ public enum UiContentKind : uint
     /// range in the batch's text and the text style; it has no children.
     /// </summary>
     Text = 2,
-    /// <summary>A forced line break (<c>&lt;br&gt;</c>, document ABI 13): an inline leaf with no content or text.</summary>
+    /// <summary>
+    /// A forced line break (<c>&lt;br&gt;</c>, document ABI 13): an inline leaf with no content or text range; its font
+    /// (<see cref="UiStyle.SetStrut"/>), when set, is on its line, and its box is at the end of its line's text.
+    /// </summary>
     Break = 3,
 }
 

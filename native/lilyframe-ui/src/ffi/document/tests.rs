@@ -1583,3 +1583,35 @@ fn vertical_align_round_trips_through_the_abi() {
     let style = decode_style(&infinite, FIELD_ALL, semantic_fields::ALL).unwrap();
     assert!(!crate::flex::valid_style(&style.layout));
 }
+
+/// A break may carry text fields (a host compiling every element's font and alignment the same way): they are its
+/// font, and encode back; a text range on it is still malformed.
+#[test]
+fn a_break_takes_text_fields_as_its_font() {
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let raw = RawStyle {
+        content_kind: 3,
+        font: 1,
+        font_size: 16.0,
+        text_align: 2,
+        ..base
+    };
+    let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+    assert!(style.line_break);
+    assert_eq!(style.strut.map(|strut| strut.font), Some(1));
+    let back = raw_style(&style);
+    assert_eq!(
+        (
+            back.content_kind,
+            back.font,
+            back.font_size,
+            back.text_align
+        ),
+        (3, 1, 16.0, 2)
+    );
+    let ranged = RawStyle {
+        text_length: 1,
+        ..raw
+    };
+    assert!(decode_style(&ranged, FIELD_ALL, semantic_fields::ALL).is_none());
+}

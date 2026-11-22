@@ -167,8 +167,9 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * inline-level children with them, its left and right margins, borders and padding taking room where
  * it starts and ends and its background and borders painted on each line it is on (its text fields
  * are its own font: its content area and its line box); an INLINE_BLOCK, an INLINE_FLEX, a MEASURED
- * leaf or an INLINE leaf that is neither is one unbreakable box on the baseline, its margin box in the
- * line. LF_UI_CONTENT_BREAK is a forced
+ * leaf or an INLINE leaf with a size of its own (a width, a height or an aspect ratio: a replaced
+ * element) is one unbreakable box on the baseline, its margin box in the line; an INLINE leaf without
+ * one is an empty inline box, where the line puts it (on no line, where an empty line would start). LF_UI_CONTENT_BREAK is a forced
  * line break (<br>). A container's text fields (content NONE) are its strut and the alignment of its
  * lines: font (0 for no strut), font_size, line_height and its unit start every line it lays out
  * at the height of an empty line in that font, as CSS does, and text_align places its lines. A flex
@@ -376,7 +377,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_CONTENT_NONE 0u           /* laid out by its style */
 #define LF_UI_CONTENT_MEASURED 1u       /* a leaf the measure callback sizes; content is the host's key */
 #define LF_UI_CONTENT_TEXT 2u           /* a text leaf: font, text range and text style; content zero */
-#define LF_UI_CONTENT_BREAK 3u          /* a forced line break (ABI 13): a leaf; content and text fields zero */
+#define LF_UI_CONTENT_BREAK 3u          /* a forced line break (ABI 13): a leaf; content zero, text fields its font */
 #define LF_UI_WHITE_SPACE_NORMAL 0u     /* spaces collapse; lines break at them */
 #define LF_UI_WHITE_SPACE_NOWRAP 1u     /* spaces collapse; one line */
 #define LF_UI_WHITE_SPACE_PRE 2u        /* ABI 14: spaces and tabs kept, newlines break lines; no wrapping */
@@ -478,7 +479,9 @@ typedef struct lf_ui_corners {
  * letter_spacing (any sign), all at most LF_UI_MAX_COORDINATE in magnitude, white_space and
  * text_align (paint only: changing it alone lays nothing out again; in a line, its container's
  * alignment places it). A TEXT node has no children. Patching CONTENT with the same string changes
- * nothing. Or BREAK (ABI 13): a forced line break, a leaf with content and text fields zero. The text
+ * nothing. Or BREAK (ABI 13): a forced line break, a leaf with content zero and an empty text range; its
+ * other text fields, when set, are its font (its line holds that font's line box, and its box is that
+ * font's content area at the end of its line's text), as an inline box's. The text
  * fields are zero for MEASURED. For NONE, the text range is empty (offset and length 0) and the other
  * text fields are the container's strut and line alignment (ABI 13): font 0 (with every other field
  * zero, the usual case) is no strut, else a document font set with font_size (> 0) and line_height

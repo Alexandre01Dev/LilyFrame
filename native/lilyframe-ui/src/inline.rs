@@ -52,8 +52,8 @@ pub(crate) enum Item<'a> {
         baseline: f64,
         line_height: f64,
     },
-    /// A forced line break.
-    Break,
+    /// A forced line break (`<br>`), with its own font's line box, which its line holds.
+    Break { strut: Option<LineMetrics> },
     /// An inline box: its children are items in its place, after its start edge (its left margin, border and padding)
     /// and before its end edge (right); `strut` is its own font's line box, which the lines its edges are on hold, and
     /// `em` that font, which its children align to (its parent's without one).
@@ -199,6 +199,8 @@ pub(crate) trait Sink {
     fn open(&mut self, _node: u32, _x: f64, _baseline: f64) {}
     /// An inline box ends: its end edge (from its right padding edge) at `x`, on `baseline`.
     fn close(&mut self, _node: u32, _x: f64, _baseline: f64) {}
+    /// A forced break (`<br>`) ends its line at `x`, after what the line holds, on `baseline`.
+    fn line_break(&mut self, _node: u32, _x: f64, _baseline: f64) {}
     /// A line box: its top, height and baseline (from the run's top).
     fn line(&mut self, _top: f64, _height: f64, _baseline: f64) {}
 }
@@ -257,7 +259,23 @@ enum Piece<'s> {
         descent: f64,
         place: Place,
     },
-    Break,
+    /// A forced break: a `<br>` (its node, its font's extent), or a text run's newline (no node, no extent).
+    Break {
+        node: Option<u32>,
+        ascent: f64,
+        descent: f64,
+        place: Place,
+    },
+}
+
+impl Piece<'_> {
+    /// A text run's newline.
+    const NEWLINE: Piece<'static> = Piece::Break {
+        node: None,
+        ascent: f64::NEG_INFINITY,
+        descent: f64::NEG_INFINITY,
+        place: Place::LINE,
+    };
 }
 
 /// An inline box's font's extent above and below the baseline (none without a font).
@@ -494,7 +512,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                     reading.words = text::run_words(reading.font, reading.style, segment);
                     reading.first = true;
                     reading.worded = false;
-                    return give(&mut self.queued, [kept_space, empty, Some(Piece::Break)]);
+                    return give(&mut self.queued, [kept_space, empty, Some(Piece::NEWLINE)]);
                 }
                 let (trailing, space, breaks) = (reading.trailing, reading.space, reading.breaks);
                 // An empty text that keeps newlines is one empty line (an empty text field).
@@ -595,9 +613,22 @@ impl<'s, S: Source> Cursor<'s, S> {
                         place,
                     });
                 }
-                Item::Break => {
+                Item::Break { strut } => {
                     self.finish(node);
-                    return Some(Piece::Break);
+                    let (ascent, descent) = strut_extent(strut);
+                    let place = align(
+                        self.context,
+                        self.source.vertical_align(node),
+                        ascent,
+                        descent,
+                        strut.map_or(0.0, |strut| strut.height),
+                    );
+                    return Some(Piece::Break {
+                        node: Some(node),
+                        ascent,
+                        descent,
+                        place,
+                    });
                 }
                 Item::Inline {
                     start, strut, em, ..
@@ -907,7 +938,19 @@ impl<'s, S: Source> Breaker<'s, S> {
                     });
                 }
                 Some(Piece::Opportunity) => {}
-                Some(Piece::Break) => {
+                Some(Piece::Break {
+                    node,
+                    ascent,
+                    descent,
+                    place: at,
+                }) => {
+                    // A `<br>`'s font is on its line; its box ends what the line holds.
+                    extent = extent.with(ascent, descent, at);
+                    if let (Some(node), Some((sink, offset, share, line))) = (node, place.as_mut())
+                    {
+                        let x = *offset + width + *share * spaces as f64;
+                        sink.line_break(node, x, line.baseline_of(at));
+                    }
                     forced = true;
                     break;
                 }

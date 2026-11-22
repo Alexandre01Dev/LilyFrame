@@ -88,7 +88,7 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
                 .and_then(|measurer| measurer.inline_content(NodeId(node)))
             {
                 Some(InlineContent::Text { font, text, style }) => Item::Text { font, text, style },
-                Some(InlineContent::Break) => Item::Break,
+                Some(InlineContent::Break) => Item::Break { strut: entry.strut },
                 None => Item::Skip,
             },
             InlineKind::Box => Item::Inline {
@@ -182,6 +182,10 @@ impl inline::Sink for RunSink<'_> {
         }
     }
 
+    fn line_break(&mut self, node: u32, x: f64, baseline: f64) {
+        self.edge(node, x, baseline);
+    }
+
     fn open(&mut self, node: u32, x: f64, baseline: f64) {
         let Some(margin) = self.entry(node).map(|entry| entry.margins.left) else {
             return;
@@ -231,13 +235,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         {
             return InlineKind::Text;
         }
-        if self.source.is_measured(node) {
+        if self.source.is_measured(node) || style.has_size() {
+            // Measured content, or a leaf with a size of its own (a replaced element): one unbreakable box.
             InlineKind::Atomic
-        } else if style.has_horizontal_edges() {
-            // An empty inline box that still takes room.
-            InlineKind::Box
         } else {
-            InlineKind::Other
+            // An empty inline box: its edges, where the line puts it.
+            InlineKind::Box
         }
     }
 
@@ -350,6 +353,23 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 entry.strut = strut.and_then(|strut| strut.metrics);
                 entry.area = strut.map_or((0.0, 0.0), |strut| strut.area);
                 entry.size = strut.map_or(0.0, |strut| strut.size);
+                continue;
+            }
+            if entry.kind == InlineKind::Text {
+                // A break's font: its line box and content area.
+                let strut = self
+                    .measurer
+                    .as_deref()
+                    .filter(|measurer| {
+                        matches!(
+                            measurer.inline_content(NodeId(entry.node)),
+                            Some(InlineContent::Break)
+                        )
+                    })
+                    .and_then(|measurer| measurer.strut(NodeId(entry.node)));
+                let entry = &mut self.ws.inline_entries[index];
+                entry.strut = strut.and_then(|strut| strut.metrics);
+                entry.area = strut.map_or((0.0, 0.0), |strut| strut.area);
                 continue;
             }
             if entry.kind != InlineKind::Atomic {
@@ -538,6 +558,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             self.end_run(start);
             return Ok(lines);
         }
+        // Where an empty line would start (its alignment's offset): an empty inline box on no line is there.
+        let align = self
+            .measurer
+            .as_deref()
+            .and_then(|measurer| measurer.strut(NodeId(self.source_of(container))))
+            .map_or(TextAlign::Start, |strut| strut.align);
+        let empty_line = match align {
+            TextAlign::Start | TextAlign::Justify => 0.0,
+            TextAlign::End => inner_width.unwrap_or(0.0),
+            TextAlign::Center => inner_width.unwrap_or(0.0) / 2.0,
+        };
         // Each node's box in the container's coordinates, from the last entry up (an inline box after what is
         // inside it): x, y, width, height and its first baseline from its top.
         let len = self.ws.inline_entries.len();
@@ -569,9 +600,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     }
                 }
                 InlineKind::Box => {
-                    // Its fragments (its own font's content area within its padding and borders, between its edges)
-                    // and what it holds, bounded; its first baseline is its first fragment's.
-                    let mut bounds: Option<Rect4> = extent.placed.then(|| {
+                    // Its fragments: its own font's content area within its padding and borders, between its edges,
+                    // across what it holds; its first baseline is its first fragment's. As Chromium's bounding box of
+                    // an inline box, what it holds widens it but does not make it taller (an image in a link); without
+                    // a font of its own, what it holds bounds it both ways.
+                    let own: Option<Rect4> = extent.placed.then(|| {
                         let (ascent, descent) = entry.area;
                         let y = top + extent.low - ascent - entry.inset.top;
                         let bottom = top + extent.high + descent + entry.inset.bottom;
@@ -586,18 +619,44 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                             placed: true,
                         }
                     });
+                    let mut content: Option<Rect4> = None;
                     let mut child = index + 1;
                     while child < entry.end as usize {
                         let inner = self.ws.inline_rects[child];
                         if inner.placed {
-                            bounds = Some(match bounds {
+                            content = Some(match content {
                                 None => inner,
                                 Some(outer) => outer.union(inner),
                             });
                         }
                         child = self.ws.inline_entries[child].end as usize;
                     }
-                    bounds.unwrap_or(Rect4::at(left, top))
+                    match (own, content) {
+                        (Some(own), Some(content)) if entry.strut.is_some() => {
+                            let x = own.x.min(content.x);
+                            let right = (own.x + own.width).max(content.x + content.width);
+                            Rect4 {
+                                x,
+                                width: right - x,
+                                ..own
+                            }
+                        }
+                        (Some(own), Some(content)) => own.union(content),
+                        (Some(bounds), None) | (None, Some(bounds)) => bounds,
+                        (None, None) => {
+                            // On no line: where an empty line would start, its content area within its padding and
+                            // borders.
+                            let (ascent, descent) = entry.area;
+                            Rect4 {
+                                x: left + empty_line,
+                                y: top,
+                                width: 0.0,
+                                height: ascent + descent + entry.inset.top + entry.inset.bottom,
+                                baseline: ascent + entry.inset.top,
+                                placed: false,
+                            }
+                        }
+                    }
                 }
                 _ => Rect4::at(left, top),
             };
@@ -711,6 +770,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             .and_then(|measurer| measurer.inline_content(NodeId(node)))
         {
             Some(InlineContent::Text { font, style, .. }) => crate::text::content_area(font, style),
+            // A break's: its font's.
+            Some(InlineContent::Break) => {
+                self.ws
+                    .inline_slot
+                    .get(node as usize)
+                    .map_or((0.0, 0.0), |&index| {
+                        self.ws
+                            .inline_entries
+                            .get(index as usize)
+                            .map_or((0.0, 0.0), |entry| entry.area)
+                    })
+            }
             _ => (0.0, 0.0),
         }
     }

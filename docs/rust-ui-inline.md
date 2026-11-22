@@ -10,8 +10,12 @@ links, `<br>`s, badges and buttons into lines instead of a column of blocks. Doc
 - **Outer and inner display.** `flex::Style.inline` is the outer display; `display` stays the inner one. Inline with
   `Block` is `display: inline`: a text leaf is a *text run*, a box with children an *inline box* whose children join
   the line in its place. Inline with `FlowRoot` is `inline-block`, with `Flex` `inline-flex`: one unbreakable
-  *atomic inline*, laid out as its inner display says. A measured leaf (an image) or an inline leaf that is neither
-  text nor a break is atomic too. A forced break (`Style.line_break`, `<br>`) is an inline leaf with nothing in it.
+  *atomic inline*, laid out as its inner display says. A measured leaf (an image) or an inline leaf with a size of
+  its own (a width, a height or an aspect ratio: a replaced element) is atomic too; an inline leaf without one is an
+  empty inline box, placed where its line puts it (on no line, at the aligned start of an empty line, as Chromium
+  places an empty span). A forced break (`Style.line_break`, `<br>`) is an inline leaf with nothing in it; its font
+  (its strut fields), when it has one, is on its line, and its box is that font's content area at the end of its
+  line's text.
 - **Where it applies.** Only in a block container. A flex container blockifies its items: `inline` changes nothing
   there, so an inline text leaf in a flex row is a flex item as before. An absolutely positioned box is out of flow
   wherever it is; out-of-flow boxes between inline-level siblings do not end their run.
@@ -72,8 +76,10 @@ state, and the pieces of a line are found again rather than stored.
    `fit-content` width, as CSS's shrink-to-fit); in intrinsic sizing, from their intrinsic sizes.
 3. The breaker lays the run out; its sink records where each word, atomic inline and line goes.
 4. Each node gets a box: a text run the union of its words' content areas (ascent to descent of its font), an inline
-   box the union of its fragments' border boxes and of its content (its first baseline its first fragment's), an
-   atomic inline its border box from its margin box. They are stored relative to their parents like every other
+   box the union of its fragments' border boxes, widened to what it holds but not made taller by it (Chromium's
+   bounding box of `<a>Text <img></a>` is the text's height; an inline box without a font of its own is bounded by
+   what it holds both ways), its first baseline its first fragment's; an atomic inline its border box from its margin
+   box. They are stored relative to their parents like every other
    record, so the scene, the cache and hit-testing need nothing new.
 
 Intrinsic sizes: in a row (inline axis), a run's max-content contribution is its longest line (forced breaks
