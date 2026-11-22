@@ -792,9 +792,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // of the key lets a stretched item reuse the layout its line was sized with.
         let limit_width = limit_width.filter(|_| forced_width.is_none());
         let limit_height = limit_height.filter(|_| forced_height.is_none());
+        // The containing block's size only resolves the box's own percentages (its children see the box's inner
+        // size): a box without them has the same layout in every containing block, and one cache entry for all.
+        let style = self.style(node);
         let (bits, mut present) = key([
-            cb_width,
-            cb_height,
+            cb_width.filter(|_| percent_of_width(&style)),
+            cb_height.filter(|_| percent_of_height(&style)),
             forced_width,
             forced_height,
             limit_width,
@@ -3092,6 +3095,23 @@ fn static_position(
     } else {
         start
     }
+}
+
+/// Whether a box's layout reads its containing block's width: a percentage among the lengths resolved against it
+/// (its width and limits, margins and padding).
+fn percent_of_width(style: &Style) -> bool {
+    let percent = |length: Length| matches!(length, Length::Percent(_));
+    percent(style.width)
+        || percent(style.min_width)
+        || percent(style.max_width)
+        || style.margin.lengths().into_iter().any(percent)
+        || style.padding.lengths().into_iter().any(percent)
+}
+
+/// Whether a box's layout reads its containing block's height: a percentage height or height limit.
+fn percent_of_height(style: &Style) -> bool {
+    let percent = |length: Length| matches!(length, Length::Percent(_));
+    percent(style.height) || percent(style.min_height) || percent(style.max_height)
 }
 
 /// A block container that starts a formatting context of its own: a scroll container, or one whose content is
