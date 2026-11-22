@@ -35,6 +35,10 @@ const SAME: u32 = u32::MAX - 1;
 const VARIANT: u32 = 1 << 31;
 /// Intrinsic cache entries with this flag hold a content size (`intrinsic_content`), not a contribution.
 const CONTENT: u8 = 1 << 2;
+/// Content sizes with this flag were measured with the box's own inner height known (its key's second word) rather
+/// than from its style: a block box sized by its parent (a stretched flex item) gives it to its children's
+/// percentages.
+const KNOWN_HEIGHT: u8 = 1 << 3;
 /// Layout cache keys with this bit are for a block box whose vertical margins may collapse with its children's.
 const COLLAPSE: u16 = 1 << 6;
 /// Layout cache keys with this bit are for the layout root, the containing block of last resort.
@@ -1602,7 +1606,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut result = match specified.or(transferred) {
             Some(size) => size,
             None => {
-                self.intrinsic_content(node, depth, row, minimum, cb_width, cb_height)?
+                self.intrinsic_content(node, depth, row, minimum, cb_width, cb_height, None)?
                     + extra
                     + scroll_gutter(&style)
             }
@@ -1648,6 +1652,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(())
     }
 
+    /// `known_height`, when given, is the box's inner height for its children's percentages, in place of what its
+    /// style gives (a block box whose height its parent decided).
+    #[allow(clippy::too_many_arguments)]
     fn intrinsic_content(
         &mut self,
         node: u32,
@@ -1656,6 +1663,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         minimum: bool,
         cb_width: Option<f64>,
         cb_height: Option<f64>,
+        known_height: Option<f64>,
     ) -> Result<f64, PassError> {
         let style = self.style(node);
         if self.is_measured(node) {
@@ -1707,8 +1715,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // The content size of a container, cached apart from its contribution: an item's automatic minimum
         // asks for it on every layout of its parent, and recomputing it would walk all the item's children.
         // Measured leaves are not cached here, so measurer calls stay exactly those L5 makes.
-        let (bits, present) = intrinsic_key(&style, row, false, cb_width, cb_height);
-        let flags = CONTENT | u8::from(row) | (u8::from(minimum) << 1);
+        let (mut bits, mut present) = intrinsic_key(&style, row, false, cb_width, cb_height);
+        let mut flags = CONTENT | u8::from(row) | (u8::from(minimum) << 1);
+        if let Some(known) = known_height {
+            bits[1] = if known == 0.0 { 0 } else { known.to_bits() };
+            present |= 2;
+            flags |= KNOWN_HEIGHT;
+        }
         if let Some(value) = self.lookup_intrinsic(node, flags, bits, present) {
             return Ok(value);
         }
@@ -1728,8 +1741,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     - scroll_gutter(&style))
                 .max(0.0)
             });
-        let inner_height = dimension(style.height, cb_height, extra_height, &style)
-            .map(|height| (height - extra_height - scroll_gutter(&style)).max(0.0));
+        let inner_height = known_height.or_else(|| {
+            dimension(style.height, cb_height, extra_height, &style)
+                .map(|height| (height - extra_height - scroll_gutter(&style)).max(0.0))
+        });
         let mut sum_up = if style.display.is_block() {
             !row
         } else {
@@ -1808,7 +1823,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             return Ok(extra);
         }
         let mut content =
-            self.intrinsic_content(child, depth, row, true, cb_width, cb_height)? + extra;
+            self.intrinsic_content(child, depth, row, true, cb_width, cb_height, None)? + extra;
         let specified = dimension(
             if row { style.width } else { style.height },
             reference,
@@ -2812,9 +2827,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let width = match width {
             Some(width) => width,
             None => {
-                let natural = self
-                    .intrinsic_content(node, depth, true, false, cb_width, cb_height)?
-                    + extra_width
+                // The content's width with the children's percentage heights resolved as they will be laid out:
+                // against this box's height when it is definite (a stretched flex item's, say), so that a child's
+                // ratio can transfer it.
+                let known_height = match height {
+                    Some(height) if !indefinite_height && self.reads_percent_height(node) => {
+                        Some((height - extra_height - gutter_height).max(0.0))
+                    }
+                    _ => None,
+                };
+                let natural = self.intrinsic_content(
+                    node,
+                    depth,
+                    true,
+                    false,
+                    cb_width,
+                    cb_height,
+                    known_height,
+                )? + extra_width
                     + gutter_width;
                 let mut natural = f64::min(natural, limit_width.unwrap_or(INFINITY));
                 if let (Some(ratio), None) = (style.aspect_ratio, height) {

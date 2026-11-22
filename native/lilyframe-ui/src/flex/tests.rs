@@ -3012,3 +3012,40 @@ fn block_boxes_are_justified_and_flow_roots_keep_their_margins() {
         [[0.0, 0.0, 100.0, 60.0], [0.0, 20.0, 40.0, 10.0]]
     );
 }
+
+/// WPT `flex-basis-014`: a stretched flex item of a single-line container with a definite height has a definite
+/// height too, so a child with a percentage height and a ratio transfers it to the item's max-content width, whether
+/// the item is a flex container or a block one.
+#[test]
+fn a_stretched_item_gives_its_height_to_a_ratio_child_of_its_content_width() {
+    for display in [Display::Flex, Display::Block] {
+        let mut tree = FlexTree::new(container(984.0, 50.0));
+        let item = tree
+            .add(
+                NodeId::ROOT,
+                Style {
+                    display,
+                    direction: FlexDirection::Column,
+                    min_width: p(0.0),
+                    ..Style::default()
+                },
+            )
+            .unwrap();
+        let ratio = tree
+            .add(
+                item,
+                Style {
+                    height: Length::Percent(100.0),
+                    aspect_ratio: Some(2.0),
+                    ..Style::default()
+                },
+            )
+            .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(
+            boxes(&layout, &[item, ratio]),
+            [[0.0, 0.0, 100.0, 50.0], [0.0, 0.0, 100.0, 50.0]],
+            "{display:?}"
+        );
+    }
+}

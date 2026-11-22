@@ -91,26 +91,32 @@ others.
 `LilyFrame.Layout` still lays baseline alignment out as flex-end: it has no baseline in its measurement contract, and
 its random comparisons with the core do not use baseline alignment.
 
-## Still different from Chromium (32 fixtures)
+## Still different from Chromium (10 Taffy fixtures, 14 WPT pages)
 
-- **Scrollbar gutters** (10 `*_overflow_scrollbars_*`, and the 2 `*_absolute_resolved_insets`): Chromium on Windows
-  reserves 15 px for the scrollbars of an `overflow: scroll` box. The core has no scrollbar width; it needs a style or
-  document field, hence a new document ABI.
-- **`justify-self` / `justify-items` in block layout** (6, `block_justify_*` and the static-position case
-  `block_absolute_safe_static_outer_cb_tentative`): the style has no such property.
-- **Definite sizes after flexing** (Flexbox §9.8): a flex item's flexed main size counts as definite for its
-  children's percentages only when the container's main size is definite; the core always treats it as definite
-  (`flex_percent_child_of_indefinite_basis_item_is_auto`, `flex_min_height_percent_of_indefinite_basis_item_is_auto`,
-  `flex_percent_propagates_through_nested_flex_container`, `blockflex_indefinite_percentage_flex_basis`).
-- **Percentages while sizing intrinsically**: an item's own height is not a percentage basis for its children in its
-  min-content contribution (`blockflex_min_content_ignores_own_height_as_percentage_basis`), and a percentage flex
-  basis in a wrapping column with an indefinite height (`wrap_column_indefinite_main_size_percent_basis`).
-- **The intrinsic width of a wrapping column** is one line's (`multiline_column_max_height`); Chromium lays the lines out.
-- **A ratio on a flex container sized by its content**, and an item's intrinsic contribution through a stretched cross
-  size (`aspect_ratio_flex_column_fill_max_width`, `intrinsic_sizing_main_size_aspect_ratio_stretched_row`, and
-  Taffy's x-prefixed `xaspect_ratio_flex_row_stretch_fill_min_width`).
-- One baseline case (`flex_container_baseline_column_reverse_wrap_reverse`), `bevy_issue_8017`, and Taffy's
-  x-prefixed `xflex_basis_zero_undefined_main_size_hidden` and `xpadding_border_overrides_size_flex_basis_0`.
+Since the table above, positioning (document ABI 8), scrollbars (9), block alignment and flow roots (10), definite
+sizes after flexing (Flexbox §9.8) and a block item's definite height in its content width brought the bench (host
+`bb8643d8`, Edge 158) to 840 of the 850 compiled Taffy fixtures and 325 of the 339 compiled WPT css-flexbox pages,
+with no regression at any step. What is left:
+
+- **Intrinsic sizes through ratios and stretched sizes**: a ratio on a flex container sized by its content, an item's
+  contribution through a stretched cross size (`aspect_ratio_flex_column_fill_max_width`,
+  `intrinsic_sizing_main_size_aspect_ratio_stretched_row`, `xaspect_ratio_flex_row_stretch_fill_min_width`; WPT
+  `aspect-ratio-transferred-max-size`), an item's own height as its children's percentage basis in its min-content
+  contribution (`blockflex_min_content_ignores_own_height_as_percentage_basis`).
+- **Automatic minimum sizes**: WPT `flex-minimum-height-flex-items-012` and `-029`,
+  `flex-minimum-size-single-axis-scroll-container`.
+- **The intrinsic width of a wrapping column** is one line's (`multiline_column_max_height`); Chromium lays the lines
+  out. WPT `align-content-wrap-002`.
+- **Baselines**: `flex_container_baseline_column_reverse_wrap_reverse`, WPT `align-baseline`.
+- **Text that overflows a scroll container**: an unbreakable word wider than its box counts in Chromium's scrollable
+  overflow, so an `overflow: auto` ancestor gets a scrollbar (WPT `position-relative-with-scrollable-with-abspos-crash`,
+  and `overflow-auto-004`, whose URL Chromium also breaks after its slashes, UAX #14).
+- **The compiler's**: `flexbox-mbp-horiz-003` and `-reverse` are XHTML whose `<style>` holds an XML comment, which
+  the XML parser drops and an HTML parser does not.
+- Small ones: `bevy_issue_8017`, `xflex_basis_zero_undefined_main_size_hidden`,
+  `xpadding_border_overrides_size_flex_basis_0`, `block_absolute_safe_static_outer_cb_tentative`; WPT
+  `align-self-015` (0.9 px), `negative-flex-margins-crash` (1.5 px), `abspos/flexbox_inline-abspos` (1.2 px),
+  `flexbox-align-self-vert-003`.
 
 Intrinsic block sizes of block containers still add their children's margins without collapsing them; no fixture
 shows it yet.

@@ -31,7 +31,10 @@ internal sealed partial class LayoutPass
         bool ratioHeight, bool indefiniteHeight) {
         LayoutStyle style = node.Style;
         if (!width.HasValue) {
-            double natural = IntrinsicContent(node, true, false, cbWidth, cbHeight) + extraWidth;
+            // The children's percentage heights resolve as they will be laid out: against this box's height when it
+            // is definite (a stretched flex item's, say), so that a child's ratio can transfer it.
+            double? knownHeight = height.HasValue && !indefiniteHeight ? Math.Max(0, height.Value - extraHeight) : null;
+            double natural = IntrinsicContent(node, true, false, cbWidth, cbHeight, knownHeight) + extraWidth;
             double limited = Math.Min(natural, limitWidth ?? double.PositiveInfinity);
             if (style.AspectRatio is double ratio && !height.HasValue) {
                 limited = TransferredLimits(style, true, ratio, cbHeight, extraHeight, extraWidth).Clamp(limited);
