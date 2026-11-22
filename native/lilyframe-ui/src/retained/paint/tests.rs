@@ -4281,3 +4281,27 @@ fn grid_timings() {
     let long = format!("[a] {}", "1px [b] 2px ".repeat(21_000));
     time("42,000 columns written out, 300 items", &long, 300, true, 5);
 }
+
+/// A patch of the overflow carries the scrollbars' width, which document ABI 9 put under that mask: a box patched to
+/// `overflow: scroll` with 15-point scrollbars gives its child 15 less.
+#[test]
+fn overflow_patches_carry_the_scrollbar_width() {
+    use crate::flex::Overflow;
+    let (mut document, _) = document();
+    let mut child = sized(0.0, 10.0);
+    child.layout.width = Length::Auto;
+    child.layout.align_self = Align::Stretch;
+    let mut column = sized(100.0, 100.0);
+    column.layout.direction = crate::flex::FlexDirection::Column;
+    let ids = apply(
+        &mut document,
+        &[insert(None, column), insert(Some(0), child)],
+        "",
+    );
+    assert_eq!(rects_of(&document, &ids[1..])[0].2, 100.0);
+    let mut scrolling = column;
+    scrolling.layout.overflow = Overflow::Scroll;
+    scrolling.layout.scrollbar_width = 15.0;
+    apply(&mut document, &[patch(ids[0], fields::OVERFLOW, scrolling)], "");
+    assert_eq!(rects_of(&document, &ids[1..])[0].2, 85.0);
+}

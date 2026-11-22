@@ -616,8 +616,10 @@ impl StylePatch {
         if has(fields::POSITION) {
             to.position = from.position;
         }
+        // The scrollbars' width goes with the overflow (document ABI 9).
         if has(fields::OVERFLOW) {
             to.overflow = from.overflow;
+            to.scrollbar_width = from.scrollbar_width;
         }
         if has(fields::BOX_SIZING) {
             to.box_sizing = from.box_sizing;
