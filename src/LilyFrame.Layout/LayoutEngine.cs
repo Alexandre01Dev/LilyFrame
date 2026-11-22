@@ -122,13 +122,13 @@ internal sealed partial class LayoutPass
                 }
             }
             // An empty block leaf lets margins collapse through it; content (a line box) does not.
-            bool through = style.Display == Display.Block && !BlocksCollapseThrough(style, padding, height, cbHeight)
+            bool through = style.Display is Display.Block or Display.FlowRoot && !BlocksCollapseThrough(style, padding, height, cbHeight)
                 && measuredHeight == 0 && content.Height == 0;
             return new LayoutBox(node, new LayoutSize(measuredWidth, measuredHeight), padding, margin, []) {
                 Collapse = new MarginCollapse(default, default, through)
             };
         }
-        return style.Display == Display.Block
+        return style.Display is Display.Block or Display.FlowRoot
             ? Block(node, cbWidth, cbHeight, width, height, padding, margin, extraWidth, extraHeight, limitWidth,
                 collapse, ratioHeight)
             : Flex(node, cbWidth, cbHeight, width, height, padding, margin, extraWidth, extraHeight, limitWidth);

@@ -143,11 +143,15 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * containing block: an absolute box is laid out in the padding box of its nearest ancestor that is not
  * static, or of the root.
  * Document ABI 9: scrollbars. lf_ui_style gains scrollbar_width at its end (568 bytes; lf_ui_op 656, its
- * semantics mask at 648), under LF_UI_FIELD_OVERFLOW. Document ABIs 1 to 8 are refused.
+ * semantics mask at 648), under LF_UI_FIELD_OVERFLOW.
+ * Document ABI 10: block alignment. lf_ui_style's two reserved words become justify_items (offset 444,
+ * under LF_UI_FIELD_ALIGN_ITEMS) and justify_self (offset 508, under LF_UI_FIELD_ALIGN_SELF);
+ * LF_UI_DISPLAY_FLOW_ROOT is a block container that starts a formatting context. Structures are
+ * unchanged; document ABIs 1 to 9 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 9u
+#define LF_UI_DOCUMENT_ABI_VERSION 10u
 #define LF_UI_MAX_OPERATIONS 10000u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
@@ -273,6 +277,15 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_DISPLAY_FLEX 0u
 #define LF_UI_DISPLAY_BLOCK 1u
 #define LF_UI_DISPLAY_NONE 2u
+#define LF_UI_DISPLAY_FLOW_ROOT 3u /* a block that starts a formatting context (ABI 10) */
+/* justify-self / justify-items of a block-level box in block layout (ABI 10), with LF_UI_JUSTIFY_SAFE */
+#define LF_UI_JUSTIFY_SELF_AUTO 0u   /* justify-self: the parent's justify-items; justify-items: normal */
+#define LF_UI_JUSTIFY_SELF_NORMAL 1u /* fill the line */
+#define LF_UI_JUSTIFY_SELF_STRETCH 2u
+#define LF_UI_JUSTIFY_SELF_START 3u  /* start, end, center: an auto width takes its content's width */
+#define LF_UI_JUSTIFY_SELF_END 4u
+#define LF_UI_JUSTIFY_SELF_CENTER 5u
+#define LF_UI_JUSTIFY_SELF_SAFE 0x100u /* or-ed: fall back to the start when the box is wider than its line */
 #define LF_UI_DIRECTION_ROW 0u
 #define LF_UI_DIRECTION_ROW_REVERSE 1u
 #define LF_UI_DIRECTION_COLUMN 2u
@@ -389,7 +402,7 @@ typedef struct lf_ui_corners {
  * character boundaries; the document copies it), set with font_size (> 0), line_height (0: normal, or
  * a multiple of font_size) and letter_spacing (>= 0), all at most LF_UI_MAX_COORDINATE. A TEXT node
  * has no children. Patching CONTENT with the same string changes nothing. The text fields are zero
- * for NONE and MEASURED, and text_reserved is zero whatever the mask.
+ * for NONE and MEASURED.
  * Paint: rgba is the background, border_rgba colors every side of the border (its widths are the
  * layout's), radii round the border box, text_rgba colors a text leaf's glyphs.
  * Semantics (lf_ui_op.semantics, not lf_ui_op.fields): focus (LF_UI_FOCUS_*) with tab_index, as
@@ -428,7 +441,7 @@ typedef struct lf_ui_style {
     lf_ui_edge_lengths inset;   /* offset 344 */
     lf_ui_edges border;         /* offset 408 */
     uint32_t content_kind;      /* offset 440: LF_UI_CONTENT_* */
-    uint32_t content_reserved;  /* offset 444: zero, whatever the mask */
+    uint32_t justify_items;     /* offset 444: ALIGN_ITEMS: LF_UI_JUSTIFY_SELF_* | _SAFE */
     uint64_t content;           /* offset 448: the host's key for a MEASURED leaf; zero otherwise */
     uint32_t border_rgba;       /* offset 456: straight 0xRRGGBBAA */
     uint32_t text_rgba;         /* offset 460 */
@@ -436,7 +449,7 @@ typedef struct lf_ui_style {
     uint32_t font;              /* offset 496: TEXT: a document font, from 1 */
     uint32_t text_offset;       /* offset 500: TEXT: the string's first byte in the batch's text */
     uint32_t text_length;       /* offset 504: TEXT: its length in bytes */
-    uint32_t text_reserved;     /* offset 508: zero, whatever the mask */
+    uint32_t justify_self;      /* offset 508: ALIGN_SELF: LF_UI_JUSTIFY_SELF_* | _SAFE */
     double font_size;           /* offset 512: TEXT */
     double line_height;         /* offset 520: TEXT */
     double letter_spacing;      /* offset 528: TEXT */

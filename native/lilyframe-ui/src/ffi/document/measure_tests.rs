@@ -523,7 +523,7 @@ fn malformed_content_records_are_refused_with_their_index() {
         insert(
             Some(0),
             RawStyle {
-                content_reserved: 1,
+                justify_items: 0x200,
                 ..measured
             },
         ),
@@ -540,7 +540,7 @@ fn malformed_content_records_are_refused_with_their_index() {
             leaf,
             fields::RGBA,
             RawStyle {
-                content_reserved: 1,
+                justify_items: 0x200,
                 ..RawStyle::default()
             },
         ),
@@ -598,7 +598,7 @@ fn malformed_content_records_are_refused_with_their_index() {
             leaf,
             fields::RGBA,
             RawStyle {
-                text_reserved: 1,
+                justify_self: 0x200,
                 ..RawStyle::default()
             },
         ),

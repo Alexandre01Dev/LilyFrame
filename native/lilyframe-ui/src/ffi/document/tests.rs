@@ -339,12 +339,12 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 9);
+    assert_eq!(lf_ui_document_abi_version(), 10);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
     // 80 bytes shorter; 4: pointer events without paths; 5: no semantic block, records 32 bytes shorter) are refused
     // explicitly, never misread as version 9; 6 had the label range reserved, 7 every box a containing block, 8
-    // styles 8 bytes shorter.
-    for refused in [1, 2, 3, 4, 5, 6, 7, 8] {
+    // styles 8 bytes shorter, 9 reserved words where the justification is.
+    for refused in [1, 2, 3, 4, 5, 6, 7, 8, 9] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(
             unsafe { lf_ui_document_create(refused, 0, &mut handle) },
@@ -574,7 +574,7 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
         },
         // Unknown enumeration tags, one per enumeration.
         with_style(RawStyle {
-            display: 3,
+            display: 4,
             ..child.style
         }),
         with_style(RawStyle {
@@ -793,6 +793,14 @@ fn every_decoded_style_round_trips_through_the_raw_record() {
             Overflow::Scroll,
         ][random.below(4)];
         layout.scrollbar_width = [0.0, 15.0, 8.5][random.below(3)];
+        layout.justify_self = JustifyAlign {
+            value: [Justify::Auto, Justify::Center, Justify::End][random.below(3)],
+            safe: random.below(2) == 0,
+        };
+        layout.justify_items = JustifyAlign {
+            value: [Justify::Auto, Justify::Start, Justify::Stretch][random.below(3)],
+            safe: false,
+        };
         layout.position =
             [Position::Relative, Position::Absolute, Position::Static][random.below(3)];
         layout.order = random.below(7) as i32 - 3;

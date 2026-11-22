@@ -17,8 +17,8 @@
 use std::borrow::Cow;
 
 use super::style::{
-    Align, AlignContent, BoxSizing, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
-    JustifyContent, Length, Overflow, Position, Style,
+    Align, AlignContent, BoxSizing, Display, EdgeLengths, Edges, FlexDirection, FlexWrap, Justify,
+    JustifyAlign, JustifyContent, Length, Overflow, Position, Style,
 };
 use super::{
     Constraints, ContentMeasurer, FlexError, MAX_FLEX_DEPTH, MeasureAxis, MeasureMode,
@@ -1298,7 +1298,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 .leaf_baseline(node)
                 .map(|baseline| baseline + style.border.top + padding.top);
             // An empty block leaf lets margins collapse through it; content (a line box) does not.
-            let through = style.display == Display::Block
+            let through = style.display.is_block()
                 && !blocks_collapse_through(&style, padding, height, cb_height)
                 && measured_height == 0.0
                 && content.height == 0.0;
@@ -1309,7 +1309,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             self.content = (content.width, content.height);
             record
-        } else if style.display == Display::Block {
+        } else if style.display.is_block() {
             self.block(node, depth, sizes, limit_width, collapse)?
         } else {
             self.flex(node, depth, sizes, limit_width)?
@@ -1602,7 +1602,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             });
         let inner_height = dimension(style.height, cb_height, extra_height, &style)
             .map(|height| (height - extra_height - scroll_gutter(&style)).max(0.0));
-        let mut sum_up = if style.display == Display::Block {
+        let mut sum_up = if style.display.is_block() {
             !row
         } else {
             is_row(&style) == row
@@ -2723,10 +2723,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     child_style,
                 )
                 .is_some();
-            let fill_width = if child_style.width.is_auto() && !ratio_width {
+            // justify-self (or the container's justify-items): start, end and center give an auto width its content's
+            // width, within the line (CSS Box Alignment 3 §6.1).
+            let justify = justification(&style, child_style);
+            let aligned = matches!(
+                justify.value,
+                Justify::Start | Justify::End | Justify::Center
+            );
+            let fill_width = if child_style.width.is_auto() && !ratio_width && !aligned {
                 Some((inner_width - child_margin.horizontal()).max(0.0))
             } else {
                 None
+            };
+            let line = if aligned {
+                (inner_width - child_margin.horizontal()).max(0.0)
+            } else {
+                inner_width
             };
             let record = self.compute(
                 child,
@@ -2735,9 +2747,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 inner_height,
                 fill_width,
                 None,
-                Some(inner_width),
+                Some(line),
                 None,
-                child_style.display == Display::Block,
+                child_style.display.is_block(),
             )?;
             let laid_out = self.ws.records[record as usize];
             let free = inner_width - laid_out.width - child_margin.horizontal();
@@ -2746,6 +2758,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 child_margin =
                     auto_margins(child_margin, &child_style.margin, true, free / auto as f64);
             }
+            // Auto margins take the free space first; otherwise the box goes where it is justified, past the
+            // line's start too unless it is safe.
+            let justified = if auto > 0 {
+                0.0
+            } else {
+                let offset = match justify.value {
+                    Justify::End => free,
+                    Justify::Center => free / 2.0,
+                    _ => 0.0,
+                };
+                if justify.safe && offset < 0.0 {
+                    0.0
+                } else {
+                    offset
+                }
+            };
             let child_collapse = self.collapse_of(&laid_out);
             let top = child_collapse.top.with(child_margin.top);
             let bottom = child_collapse.bottom.with(child_margin.bottom);
@@ -2756,7 +2784,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 active.join(top).resolve()
             };
-            let x = style.border.left + padding.left + child_margin.left;
+            let x = style.border.left + padding.left + child_margin.left + justified;
             let placed = self.place(
                 record,
                 x,
@@ -3183,7 +3211,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         - padding.horizontal(),
                     height: (parent.height - border.vertical() - gutter_height).max(0.0)
                         - padding.vertical(),
-                    block_y: (parent_style.display == Display::Block)
+                    block_y: (parent_style.display.is_block())
                         .then_some(y + child_record.y - cb.top),
                 };
                 let (laid, box_x, box_y, margins) = self.absolute_box(
@@ -3408,7 +3436,7 @@ fn static_position(
 ) -> f64 {
     let free = available - size - sum(margins, horizontal);
     let main_axis = is_row(parent) == horizontal;
-    if parent.display == Display::Block {
+    if parent.display.is_block() {
         return start_edge(margins, horizontal, false);
     }
     let (mut start, reverse) = if main_axis {
@@ -3471,7 +3499,18 @@ fn percent_of_height(style: &Style) -> bool {
 /// A block container that starts a formatting context of its own: a scroll container, or one whose content is
 /// aligned (`align-content` other than normal, which the style spells `stretch`).
 fn independent_context(style: &Style) -> bool {
-    scroll_container(style) || style.align_content != AlignContent::Stretch
+    scroll_container(style)
+        || style.align_content != AlignContent::Stretch
+        || style.display == Display::FlowRoot
+}
+
+/// A block-level box's inline alignment: its `justify-self`, or its block container's `justify-items` for `auto`.
+fn justification(parent: &Style, child: &Style) -> JustifyAlign {
+    if child.justify_self.value == Justify::Auto {
+        parent.justify_items
+    } else {
+        child.justify_self
+    }
 }
 
 /// The scrollbars' room a box always reserves (`overflow: scroll`; `auto` depends on its content).

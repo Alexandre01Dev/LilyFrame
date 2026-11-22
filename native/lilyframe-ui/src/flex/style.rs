@@ -104,6 +104,39 @@ pub enum Display {
     Flex,
     Block,
     None,
+    /// A block container that starts a formatting context of its own (`display: flow-root`): no margin collapses
+    /// through it.
+    FlowRoot,
+}
+
+impl Display {
+    /// Laid out as a block container (`block` or `flow-root`).
+    pub fn is_block(self) -> bool {
+        matches!(self, Display::Block | Display::FlowRoot)
+    }
+}
+
+/// `justify-self` / `justify-items` of a block-level box in block layout (CSS Box Alignment 3 §6.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Justify {
+    /// For `justify-self`, the parent's `justify-items`; for `justify-items`, `normal`.
+    #[default]
+    Auto,
+    /// Fill the line (a block-level box's auto width stretches).
+    Normal,
+    Stretch,
+    /// At the line's start, end or center, an auto width taking its content's width.
+    Start,
+    End,
+    Center,
+}
+
+/// A `Justify` value and its overflow alignment: `safe` falls back to the start when the box is wider than its
+/// line; otherwise (`unsafe`, the default in block layout) it overflows both ways as aligned.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JustifyAlign {
+    pub value: Justify,
+    pub safe: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -194,6 +227,10 @@ pub struct Style {
     pub align_items: Align,
     pub align_self: Align,
     pub align_content: AlignContent,
+    /// How a block container places its children in the inline axis (their `justify-self: auto`).
+    pub justify_items: JustifyAlign,
+    /// How a block-level box is placed in its block container's inline axis.
+    pub justify_self: JustifyAlign,
     pub grow: f64,
     pub shrink: f64,
     pub basis: Length,
@@ -232,6 +269,14 @@ impl Style {
         align_items: Align::Stretch,
         align_self: Align::Auto,
         align_content: AlignContent::Stretch,
+        justify_items: JustifyAlign {
+            value: Justify::Auto,
+            safe: false,
+        },
+        justify_self: JustifyAlign {
+            value: Justify::Auto,
+            safe: false,
+        },
         grow: 0.0,
         shrink: 1.0,
         basis: Length::Auto,

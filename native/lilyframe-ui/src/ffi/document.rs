@@ -14,8 +14,9 @@ use std::slice;
 use super::text::UiTextFont;
 use super::{BUFFER_TOO_SMALL, INVALID_ARGUMENT, OK, PANIC, checked_range, overlaps};
 use crate::flex::{
-    Align, AlignContent, BoxSizing, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
-    JustifyContent, Length, MeasureAxis, MeasureMode, MeasureRequest, Overflow, Position, Size,
+    Align, AlignContent, BoxSizing, Display, EdgeLengths, Edges, FlexDirection, FlexWrap, Justify,
+    JustifyAlign, JustifyContent, Length, MeasureAxis, MeasureMode, MeasureRequest, Overflow,
+    Position, Size,
 };
 use crate::layout::MAX_NODES;
 use crate::retained::{
@@ -51,7 +52,10 @@ pub use pointer::{
 /// box is laid out in its nearest positioned ancestor's padding box (or the root's).
 /// Version 9: scrollbars. `lf_ui_style` gains `scrollbar_width` (568 bytes; `lf_ui_op` 656), under the overflow
 /// mask: `overflow: scroll` reserves it on both axes, `auto` on an axis whose content overflows.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 9;
+/// Version 10: block alignment. The two reserved words of `lf_ui_style` become `justify_items` (offset 444, under the
+/// align-items mask) and `justify_self` (508, under align-self); `LF_UI_DISPLAY_FLOW_ROOT` is a block that starts a
+/// formatting context.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 10;
 
 const INVALID_COUNT: u32 = 2;
 const INVALID_TREE: u32 = 3;
@@ -221,7 +225,7 @@ pub struct RawStyle {
     pub border: RawEdges,
     /// `LF_UI_CONTENT_*`: `NONE` (laid out by its style), `MEASURED` (a leaf the host sizes) or `TEXT`.
     pub content_kind: u32,
-    pub content_reserved: u32,
+    pub justify_items: u32,
     /// For a measured leaf, the host's key for its content; zero otherwise.
     pub content: u64,
     pub border_rgba: u32,
@@ -232,7 +236,7 @@ pub struct RawStyle {
     pub font: u32,
     pub text_offset: u32,
     pub text_length: u32,
-    pub text_reserved: u32,
+    pub justify_self: u32,
     pub font_size: f64,
     pub line_height: f64,
     pub letter_spacing: f64,
@@ -1301,13 +1305,19 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     );
     field!(
         fields::ALIGN_ITEMS,
-        layout.align_items = align(raw.align_items)?,
-        raw.align_items == 0
+        {
+            layout.align_items = align(raw.align_items)?;
+            layout.justify_items = justification(raw.justify_items)?;
+        },
+        raw.align_items == 0 && raw.justify_items == 0
     );
     field!(
         fields::ALIGN_SELF,
-        layout.align_self = align(raw.align_self)?,
-        raw.align_self == 0
+        {
+            layout.align_self = align(raw.align_self)?;
+            layout.justify_self = justification(raw.justify_self)?;
+        },
+        raw.align_self == 0 && raw.justify_self == 0
     );
     field!(
         fields::ALIGN_CONTENT,
@@ -1427,10 +1437,6 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         .iter()
         .all(|value| value.to_bits() == 0)
     );
-    // The reserved words are checked whatever the mask says, as in a length.
-    if raw.content_reserved != 0 || raw.text_reserved != 0 {
-        return None;
-    }
     let no_text = raw.font == 0
         && raw.text_offset == 0
         && raw.text_length == 0
@@ -1553,7 +1559,42 @@ fn tag<T: Copy>(value: u32, table: &[T]) -> Option<T> {
 }
 
 fn display(value: u32) -> Option<Display> {
-    tag(value, &[Display::Flex, Display::Block, Display::None])
+    tag(
+        value,
+        &[
+            Display::Flex,
+            Display::Block,
+            Display::None,
+            Display::FlowRoot,
+        ],
+    )
+}
+
+/// `LF_UI_JUSTIFY_SELF_*`, with `LF_UI_JUSTIFY_SELF_SAFE`; any other bit is malformed.
+const JUSTIFY_SAFE: u32 = 0x100;
+const JUSTIFY_VALUES: [Justify; 6] = [
+    Justify::Auto,
+    Justify::Normal,
+    Justify::Stretch,
+    Justify::Start,
+    Justify::End,
+    Justify::Center,
+];
+
+fn justification(value: u32) -> Option<JustifyAlign> {
+    Some(JustifyAlign {
+        value: tag(value & !JUSTIFY_SAFE, &JUSTIFY_VALUES)?,
+        safe: value & JUSTIFY_SAFE != 0,
+    })
+}
+
+#[cfg(test)]
+fn justify_bits(value: JustifyAlign) -> u32 {
+    let index = JUSTIFY_VALUES
+        .iter()
+        .position(|entry| *entry == value.value)
+        .unwrap_or(0) as u32;
+    index | if value.safe { JUSTIFY_SAFE } else { 0 }
 }
 
 fn direction(value: u32) -> Option<FlexDirection> {
@@ -1847,7 +1888,12 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
     RawStyle {
         display: index(
             layout.display,
-            &[Display::Flex, Display::Block, Display::None],
+            &[
+                Display::Flex,
+                Display::Block,
+                Display::None,
+                Display::FlowRoot,
+            ],
         ),
         direction: index(
             layout.direction,
@@ -1955,7 +2001,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         } else {
             CONTENT_NONE
         },
-        content_reserved: 0,
+        justify_items: justify_bits(layout.justify_items),
         content: style.content.unwrap_or(0),
         border_rgba: style.border_rgba,
         text_rgba: style.text_rgba,
@@ -1968,7 +2014,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         font: style.text.map_or(0, |text| text.font),
         text_offset: style.text.map_or(0, |text| text.start),
         text_length: style.text.map_or(0, |text| text.length),
-        text_reserved: 0,
+        justify_self: justify_bits(layout.justify_self),
         font_size: style.text.map_or(0.0, |text| text.style.font_size),
         line_height: style.text.map_or(0.0, |text| text.style.line_height),
         letter_spacing: style.text.map_or(0.0, |text| text.style.letter_spacing),
