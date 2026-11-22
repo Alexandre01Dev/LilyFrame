@@ -339,13 +339,13 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 11);
+    assert_eq!(lf_ui_document_abi_version(), 12);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
     // 80 bytes shorter; 4: pointer events without paths; 5: no semantic block, records 32 bytes shorter) are refused
     // explicitly, never misread as version 9; 6 had the label range reserved, 7 every box a containing block, 8
     // styles 8 bytes shorter, 9 reserved words where the justification is, 10 styles 16 bytes shorter and a line
-    // height of 0 for normal.
-    for refused in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] {
+    // height of 0 for normal, 11 styles 8 bytes shorter and tree-order painting.
+    for refused in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(
             unsafe { lf_ui_document_create(refused, 0, &mut handle) },
@@ -619,6 +619,15 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
         }),
         with_style(RawStyle {
             box_sizing: 2,
+            ..child.style
+        }),
+        // An unknown z-index kind, an auto z-index with a value.
+        with_style(RawStyle {
+            z_index_kind: 2,
+            ..child.style
+        }),
+        with_style(RawStyle {
+            z_index: 3,
             ..child.style
         }),
         // Text fields on a box that is not a text leaf, and the reserved word.

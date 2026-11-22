@@ -194,6 +194,15 @@ public enum UiTextAlign : uint
     Justify = 3,
 }
 
+/// <summary>Whether <see cref="UiStyle.ZIndex"/> is <c>auto</c> or an integer (<c>LF_UI_Z_INDEX_*</c>, document ABI 12).</summary>
+public enum UiZIndexKind : uint
+{
+    /// <summary><c>auto</c>: no stacking context of its own; <see cref="UiStyle.ZIndex"/> is 0.</summary>
+    Auto = 0,
+    /// <summary>An integer: a positioned box, or a flex item, is a stacking context in that layer of its parent's.</summary>
+    Integer = 1,
+}
+
 /// <summary>What a text leaf's <see cref="UiStyle.LineHeight"/> is (<c>LF_UI_LINE_HEIGHT_*</c>, document ABI 11).</summary>
 public enum UiLineHeightUnit : uint
 {
@@ -401,7 +410,7 @@ public readonly record struct UiEdges
 }
 
 /// <summary>
-/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 584 bytes, document ABI 11): the fields of
+/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 592 bytes, document ABI 12): the fields of
 /// LilyFrame.Layout's <c>LayoutStyle</c>; the paint (<see cref="Rgba"/>, <see cref="BorderRgba"/>,
 /// <see cref="Radii"/>, <see cref="TextRgba"/>), which never affects layout; and the content: none, a measured leaf
 /// (<see cref="ContentKind"/> and <see cref="Content"/>), or a text leaf (<see cref="SetText"/>). Start from
@@ -536,6 +545,12 @@ public record struct UiStyle
     public UiTextAlign TextAlign;
     /// <summary>What <see cref="LineHeight"/> is (document ABI 11), patched with <see cref="UiStyleFields.Content"/>.</summary>
     public UiLineHeightUnit LineHeightUnit;
+    /// <summary>Whether <see cref="ZIndex"/> is <c>auto</c> or an integer (document ABI 12), patched with
+    /// <see cref="UiStyleFields.Position"/>; paint and hit-testing only (<see cref="SetZIndex"/>).</summary>
+    public UiZIndexKind ZIndexKind;
+    /// <summary>CSS <c>z-index</c> when <see cref="ZIndexKind"/> is <see cref="UiZIndexKind.Integer"/>, else 0: the
+    /// layer of the stacking context a positioned box or a flex item makes (CSS 2 Appendix E).</summary>
+    public int ZIndex;
     private uint _reserved;
 
     /// <summary>
@@ -546,6 +561,13 @@ public record struct UiStyle
     {
         LabelOffset = label.Length == 0 ? 0 : label.Offset;
         LabelLength = label.Length;
+    }
+
+    /// <summary>Sets CSS <c>z-index</c>: <c>null</c> is <c>auto</c>.</summary>
+    public void SetZIndex(int? zIndex)
+    {
+        ZIndexKind = zIndex.HasValue ? UiZIndexKind.Integer : UiZIndexKind.Auto;
+        ZIndex = zIndex ?? 0;
     }
 
     /// <summary>Makes the node take focus with <paramref name="tabIndex"/> (see <see cref="TabIndex"/>).</summary>
@@ -610,7 +632,11 @@ public record struct UiStyle
             masked.JustifySelf = JustifySelf;
         }
         if ((fields & UiStyleFields.AlignContent) != 0) masked.AlignContent = AlignContent;
-        if ((fields & UiStyleFields.Position) != 0) masked.Position = Position;
+        if ((fields & UiStyleFields.Position) != 0) {
+            masked.Position = Position;
+            masked.ZIndexKind = ZIndexKind;
+            masked.ZIndex = ZIndex;
+        }
         if ((fields & UiStyleFields.Overflow) != 0) {
             masked.Overflow = Overflow;
             masked.ScrollbarWidth = ScrollbarWidth;

@@ -151,11 +151,19 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * Document ABI 11: text. lf_ui_style gains white_space (offset 568: LF_UI_WHITE_SPACE_*), text_align
  * (572: LF_UI_TEXT_ALIGN_*), line_height_unit (576: LF_UI_LINE_HEIGHT_*, so line height 0 is no longer
  * normal) and a reserved word, all under LF_UI_FIELD_CONTENT (584 bytes; lf_ui_op 672, its semantics
- * mask at 664); letter_spacing may be negative. Document ABIs 1 to 10 are refused.
+ * mask at 664); letter_spacing may be negative.
+ * Document ABI 12: paint order. lf_ui_style's reserved word becomes z_index_kind (offset 580:
+ * LF_UI_Z_INDEX_AUTO or _INTEGER) and gains z_index (584, int32) and a reserved word, both under
+ * LF_UI_FIELD_POSITION (592 bytes; lf_ui_op 680, its semantics mask at 672). The display list and
+ * hit-testing follow CSS 2 Appendix E: in a stacking context (the root; a positioned box, or a flex
+ * item, with an integer z-index), its own box, then contexts with a negative z-index, then its
+ * in-flow boxes that are not positioned, then positioned boxes with z-index auto or 0 in tree order,
+ * then positive z-indexes, ascending; a box keeps every clip of its ancestors. The scene stays in
+ * tree order. Document ABIs 1 to 11 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 11u
+#define LF_UI_DOCUMENT_ABI_VERSION 12u
 #define LF_UI_MAX_OPERATIONS 10000u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
@@ -338,6 +346,8 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_TEXT_ALIGN_END 1u
 #define LF_UI_TEXT_ALIGN_CENTER 2u
 #define LF_UI_TEXT_ALIGN_JUSTIFY 3u     /* every line but the last fills the width at its spaces */
+#define LF_UI_Z_INDEX_AUTO 0u           /* z_index zero */
+#define LF_UI_Z_INDEX_INTEGER 1u        /* z_index: a stacking context's layer (positioned boxes, flex items) */
 #define LF_UI_LINE_HEIGHT_NORMAL 0u     /* the font's ascent - descent + line gap; line_height +0.0 */
 #define LF_UI_LINE_HEIGHT_NUMBER 1u     /* line_height times font_size (0: lines of no height) */
 #define LF_UI_LINE_HEIGHT_LENGTH 2u     /* line_height itself */
@@ -480,8 +490,10 @@ typedef struct lf_ui_style {
     uint32_t white_space;       /* offset 568: TEXT: LF_UI_WHITE_SPACE_* */
     uint32_t text_align;        /* offset 572: TEXT: LF_UI_TEXT_ALIGN_* */
     uint32_t line_height_unit;  /* offset 576: TEXT: LF_UI_LINE_HEIGHT_* */
-    uint32_t reserved;          /* offset 580: zero */
-} lf_ui_style;                  /* size 584 */
+    uint32_t z_index_kind;      /* offset 580: POSITION: LF_UI_Z_INDEX_*; paint and hit-testing only */
+    int32_t z_index;            /* offset 584: POSITION: the layer of an INTEGER z-index; zero for AUTO */
+    uint32_t reserved;          /* offset 588: zero */
+} lf_ui_style;                  /* size 592 */
 
 /*
  * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).
@@ -637,7 +649,7 @@ uint32_t lf_ui_document_read_scene(lf_ui_document *document, lf_ui_scene_item *i
  * Hit-testing and batched pointer events (document ABI 5). Hit-testing reads the committed scene as
  * the display list draws it: a box contains (x, y) when x <= px < x + width and y <= py < y + height
  * (half-open) and the point is not outside one of its rounded corners. The topmost node is the last
- * one in painter order whose box contains the point; children may overflow their parent, so a node
+ * one in the display list's (stacking) order whose box contains the point; children may overflow their parent, so a node
  * can be hit outside its parent's box, except that a node whose overflow is not VISIBLE clips its
  * descendants to its padding box (with the inner radii), and a DISPLAY_NONE subtree is never hit.
  * The target and all its ancestors are hovered, as in the DOM. Non-finite coordinates are
@@ -897,7 +909,15 @@ uint32_t lf_ui_text_measure(const lf_ui_text_font *font, const uint8_t *text, ui
  * Display list (document ABI 4): what a renderer draws for the committed document, in painter order,
  * written by one call into caller buffers, allocating nothing. The renderer recomputes nothing:
  * rectangles are absolute (scene coordinates, as float), text is broken into lines and every glyph
- * placed. The document is walked in tree order (the scene's and hit-testing's); for each node:
+ * placed. Boxes come in stacking order (document ABI 12, CSS 2 Appendix E; hit-testing's, backwards):
+ * a stacking context (the root; a positioned box, or a flex item, with an INTEGER z-index) paints
+ * its own box, then its contexts with a negative z-index from the lowest, then its in-flow boxes
+ * that are not positioned in tree order, then its positioned boxes with z-index auto and its
+ * contexts at 0 in tree order (each positioned box with the in-flow boxes inside it), then its
+ * positive contexts from the lowest; a context paints what is inside it. A box painted away from
+ * its ancestors keeps their clips: each clipping ancestor's PUSH_CLIP comes again around it. A
+ * document whose boxes are all positioned or all static, without z-index, is painted in tree order.
+ * For each box:
  *   FILL its border box with rgba when rgba's alpha is nonzero and the box is not empty;
  *   BORDER when a border width is positive and border_rgba visible: the band between the border box
  *     and the box moved in by border (left, top, right, bottom), outer corners rounded by radii, the
@@ -910,7 +930,7 @@ uint32_t lf_ui_text_measure(const lf_ui_text_font *font, const uint8_t *text, ui
  *     baseline: the absolute y the glyphs sit on; glyph_count glyphs from first_glyph, each drawn with
  *     its origin at (x, baseline), in font at font_size), or CONTENT for a MEASURED leaf (rect: its
  *     content box; content: the host's key; the host draws it, an image for example);
- *   its children, then POP_CLIP if it pushed one.
+ *   what is painted inside it, then POP_CLIP if it pushed one.
  * A DISPLAY_NONE node paints nothing, nor anything inside it. Radii are those of the border box,
  * scaled down together when adjacent radii overlap (CSS). Line breaking, white space and letter
  * spacing are the text ABI's rules; a missing glyph is still written (with no advance).

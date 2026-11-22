@@ -1,13 +1,31 @@
 //! The display list: what a renderer draws for the committed document, in painter order.
 //!
-//! The document is walked in tree (pre)order, the order of the scene and of hit-testing. For each node:
+//! Boxes are painted in CSS 2 Appendix E's stacking order, which hit-testing follows backwards. A stacking context is
+//! the root, or a positioned box (`position` other than static) or a flex item with an integer `z-index`. Within
+//! one, in this order:
+//!
+//! 1. its own box;
+//! 2. the stacking contexts it holds with a negative `z-index`, from the lowest, in tree order for equal ones;
+//! 3. its in-flow boxes that are not positioned, in tree order, each with the in-flow boxes inside it;
+//! 4. its positioned boxes with `z-index` auto, and its contexts with `z-index: 0`, in tree order: a positioned box
+//!    paints its own box and the in-flow boxes inside it there, and the positioned boxes inside it follow;
+//! 5. its contexts with a positive `z-index`, from the lowest.
+//!
+//! "Its" boxes are those inside it that are not inside a stacking context it holds, which paints its own. When every
+//! box is positioned (the core's initial `position` is relative) or none is, and no `z-index` is set, this is tree
+//! (pre)order. Floats and inline content do not exist yet, and a flex item is painted as an in-flow box, not as an
+//! atomic inline-block. A box's own commands:
 //!
 //! 1. `Fill`, its background, when it is visible (nonzero alpha) and its box is not empty;
 //! 2. `Border`, when a border width is positive and the border color visible;
 //! 3. `PushClip`, its padding box, when its overflow is not `visible` and it has something inside to clip;
 //! 4. its content: one `Text` per line of a text leaf (its glyphs in the glyph list), or `Content` for a leaf the host
 //!    measured and draws itself (an image);
-//! 5. its children, then `PopClip` if it pushed one.
+//! 5. what is painted inside it, then `PopClip` if it pushed one.
+//!
+//! Clips go by the tree: a box painted away from its ancestors (a positioned box after the in-flow boxes, a context in
+//! its layer) is clipped by every one of them whose overflow clips, pushed again around it (only when something there
+//! is painted). The scene (`last_scene_commands`) stays in tree order.
 //!
 //! A node with `display: none` paints nothing, nor does anything inside it; a clip with an empty padding box hides
 //! everything inside, which is then not emitted. Corner radii are those of the border box, scaled down together when
@@ -259,66 +277,28 @@ pub(super) fn inner(radii: Corners, border: Edges) -> Corners {
 impl UiDocument {
     /// Write the committed document's display list into `sink`, allocating nothing, and count it.
     pub fn paint(&self, sink: &mut impl PaintSink) -> PaintCounts {
-        let mut out = Counting {
-            sink,
-            counts: PaintCounts::default(),
-            clips: 0,
+        let mut painter = Painter {
+            document: self,
+            out: Counting {
+                sink,
+                counts: PaintCounts::default(),
+                clips: 0,
+            },
+            frames: [NO_FRAME; DEPTH],
+            pending: [(0, false); DEPTH],
+            pending_len: 0,
+            layers: self.z_indexed > 0,
         };
-        let Some(root) = self.root else {
-            return out.counts;
-        };
-        let mut frames = [NO_FRAME; MAX_DEPTH as usize + 1];
-        let mut depth = 0usize;
-        let mut current = root;
-        // The root's containing block has no width (the document is laid out unconstrained).
-        let mut containing: Option<f64> = None;
-        // Bounded even on a corrupted arena: every live node is entered at most once.
-        let mut budget = self.live_count;
-        while let Some(node) = self.slots.get(current as usize).and_then(|slot| slot.node) {
-            if budget == 0 {
-                break;
-            }
-            budget -= 1;
-            let (frame, enter) = self.paint_node(current, containing, &mut out);
-            frames[depth] = frame;
-            if enter
-                && let Some(child) = node.first_child
-                && depth + 1 < frames.len()
-            {
-                depth += 1;
-                current = child;
-                containing = Some(self.containing_width(child, &frames, depth - 1));
-                continue;
-            }
-            // Leave this node and every ancestor that has no next sibling.
-            loop {
-                let frame = frames[depth];
-                if frame.clipped {
-                    out.command(PaintCommand::PopClip {
-                        node: self.id_of(frame.slot),
-                    });
-                }
-                if depth == 0 {
-                    return out.counts;
-                }
-                let next = self.slots[frame.slot as usize]
-                    .node
-                    .and_then(|node| node.next_sibling);
-                if let Some(next) = next {
-                    current = next;
-                    containing = Some(self.containing_width(next, &frames, depth - 1));
-                    break;
-                }
-                depth -= 1;
+        if let Some(root) = self.root {
+            painter.context(root, 0, None);
+            // Only a corrupted arena leaves clips open: close them.
+            while painter.out.clips > 0 {
+                painter.out.command(PaintCommand::PopClip {
+                    node: self.id_of(root),
+                });
             }
         }
-        // Only a corrupted arena ends here: close what was opened.
-        while out.clips > 0 {
-            out.command(PaintCommand::PopClip {
-                node: self.id_of(frames[0].slot),
-            });
-        }
-        out.counts
+        painter.out.counts
     }
 
     /// The whole display list in vectors: [`Self::paint`] into a [`DisplayList`].
@@ -328,7 +308,7 @@ impl UiDocument {
         list
     }
 
-    fn id_of(&self, slot: u32) -> NodeId {
+    pub(super) fn id_of(&self, slot: u32) -> NodeId {
         NodeId {
             epoch: self.epoch,
             slot,
@@ -351,23 +331,15 @@ impl UiDocument {
         frames[depth].padding_width
     }
 
-    /// Paint one node's own commands; returns its frame and whether its children are painted.
-    fn paint_node<S: PaintSink>(
-        &self,
-        slot: u32,
-        containing: Option<f64>,
-        out: &mut Counting<'_, S>,
-    ) -> (Frame, bool) {
+    /// A placed, shown node's boxes, as the display list draws them; `None` for a node `display: none` or not
+    /// placed, which paints nothing.
+    fn geometry(&self, slot: u32, containing: Option<f64>) -> Option<Geometry> {
         let entry: &Slot = &self.slots[slot as usize];
         let style: &Style = &self.styles[slot as usize];
-        let mut frame = Frame { slot, ..NO_FRAME };
-        let Some(rect) = entry.node.and_then(|node| node.rect) else {
-            return (frame, false);
-        };
+        let rect = entry.node.and_then(|node| node.rect)?;
         if style.layout.display == Display::None {
-            return (frame, false);
+            return None;
         }
-        let node = self.id_of(slot);
         let Rect {
             x,
             y,
@@ -394,9 +366,41 @@ impl UiDocument {
             width: (width - border.horizontal() - padding.horizontal()).max(0.0),
             height: (height - border.vertical() - padding.vertical()).max(0.0),
         };
+        let has_inside = entry.node.is_some_and(|node| node.first_child.is_some())
+            || style.text.is_some()
+            || style.content.is_some();
+        Some(Geometry {
+            border_box,
+            padding_box,
+            content_box,
+            radii: clamped(style.radii, border_box),
+            clips: style.layout.overflow != Overflow::Visible && has_inside,
+        })
+    }
+
+    /// Paint one node's own commands; returns its frame and whether what is inside it is painted.
+    fn paint_node<S: PaintSink>(
+        &self,
+        slot: u32,
+        containing: Option<f64>,
+        out: &mut Counting<'_, S>,
+    ) -> (Frame, bool) {
+        let style: &Style = &self.styles[slot as usize];
+        let mut frame = Frame { slot, ..NO_FRAME };
+        let Some(Geometry {
+            border_box,
+            padding_box,
+            content_box,
+            radii,
+            clips,
+        }) = self.geometry(slot, containing)
+        else {
+            return (frame, false);
+        };
+        let node = self.id_of(slot);
+        let border = style.layout.border;
         frame.content_width = content_box.width;
         frame.padding_width = padding_box.width;
-        let radii = clamped(style.radii, border_box);
         if visible(style.rgba) && !border_box.is_empty() {
             out.command(PaintCommand::Fill {
                 node,
@@ -416,10 +420,7 @@ impl UiDocument {
                 rgba: style.border_rgba,
             });
         }
-        let has_inside = entry.node.is_some_and(|node| node.first_child.is_some())
-            || style.text.is_some()
-            || style.content.is_some();
-        if style.layout.overflow != Overflow::Visible && has_inside {
+        if clips {
             if padding_box.is_empty() {
                 // Everything inside is clipped away.
                 return (frame, false);
@@ -467,5 +468,320 @@ impl UiDocument {
     }
 }
 
+/// A node's boxes for painting: border, padding and content boxes, the border box's radii, and whether it clips what
+/// is inside it.
+#[derive(Clone, Copy, Debug)]
+struct Geometry {
+    border_box: PaintRect,
+    padding_box: PaintRect,
+    content_box: PaintRect,
+    radii: Corners,
+    clips: bool,
+}
+
+/// Frames and clip stacks follow the tree's depth.
+const DEPTH: usize = MAX_DEPTH as usize + 1;
+
+/// Where a box goes in its stacking context (CSS 2 Appendix E).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Layer {
+    /// In flow and not positioned: painted with the in-flow boxes.
+    Flow,
+    /// Positioned with `z-index` auto: painted with the positioned boxes, not a stacking context.
+    Positioned,
+    /// A stacking context in this layer of its parent context.
+    Context(i32),
+}
+
+impl UiDocument {
+    /// Where a node is painted in its stacking context: a positioned box, or a flex item, with an integer
+    /// `z-index` makes a context of its own (CSS 2 §9.9.1, Flexbox §5.4).
+    pub(super) fn layer(&self, slot: u32) -> Layer {
+        let style = &self.styles[slot as usize];
+        let positioned = style.layout.position != Position::Static;
+        if let Some(z) = style.z_index {
+            let flex_item = style.layout.position != Position::Absolute
+                && self.slots[slot as usize]
+                    .node
+                    .and_then(|node| node.parent)
+                    .is_some_and(|parent| {
+                        self.styles[parent as usize].layout.display == Display::Flex
+                    });
+            if positioned || flex_item {
+                return Layer::Context(z);
+            }
+        }
+        if positioned {
+            Layer::Positioned
+        } else {
+            Layer::Flow
+        }
+    }
+}
+
+/// Which stacking contexts a layer walk looks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sign {
+    Negative,
+    Positive,
+}
+
+impl Sign {
+    fn holds(self, z: i32) -> bool {
+        match self {
+            Sign::Negative => z < 0,
+            Sign::Positive => z > 0,
+        }
+    }
+}
+
+/// The painter's walks over one stacking context and what they share: the sink, the frame of every node on the
+/// current path (by depth, the root at 0), and the clipping ancestors a walk went through without painting, pushed
+/// only once something inside them is painted.
+struct Painter<'d, 'a, S: PaintSink> {
+    document: &'d UiDocument,
+    out: Counting<'a, S>,
+    frames: [Frame; DEPTH],
+    /// (slot, pushed) for each clipping ancestor entered without painting it.
+    pending: [(u32, bool); DEPTH],
+    pending_len: usize,
+    /// The document holds a `z-index`: layers other than 0 can exist.
+    layers: bool,
+}
+
+impl<S: PaintSink> Painter<'_, '_, S> {
+    /// The width `slot`'s percentages refer to, its parent being at `parent` in `frames` (none for the root).
+    fn containing(&self, slot: u32, parent: Option<usize>) -> Option<f64> {
+        parent.map(|parent| self.document.containing_width(slot, &self.frames, parent))
+    }
+
+    fn first_child(&self, slot: u32) -> Option<u32> {
+        self.document.slots[slot as usize]
+            .node
+            .and_then(|node| node.first_child)
+    }
+
+    /// The next sibling, while `steps` last: siblings outnumbering the document's nodes are a corrupted arena.
+    fn next_sibling(&self, slot: u32, steps: &mut usize) -> Option<u32> {
+        *steps = steps.checked_sub(1)?;
+        self.document.slots[slot as usize]
+            .node
+            .and_then(|node| node.next_sibling)
+    }
+
+    /// A stacking context at `depth`: its own box, then its layers.
+    fn context(&mut self, slot: u32, depth: usize, parent: Option<usize>) {
+        let containing = self.containing(slot, parent);
+        let (frame, enter) = self.document.paint_node(slot, containing, &mut self.out);
+        self.frames[depth] = frame;
+        if enter && depth + 1 < DEPTH {
+            let mark = self.pending_len;
+            if self.layers {
+                self.layers_of(slot, depth, Sign::Negative);
+            }
+            self.flow(slot, depth);
+            self.positioned(slot, depth);
+            if self.layers {
+                self.layers_of(slot, depth, Sign::Positive);
+            }
+            debug_assert_eq!(self.pending_len, mark);
+        }
+        if frame.clipped {
+            self.out.command(PaintCommand::PopClip {
+                node: self.document.id_of(slot),
+            });
+        }
+    }
+
+    /// The in-flow boxes inside `slot` (at `depth`) that are not positioned, with theirs, in tree order.
+    fn flow(&mut self, slot: u32, depth: usize) {
+        let mut child = self.first_child(slot);
+        let mut steps = self.document.live_count;
+        while let Some(current) = child {
+            if self.document.layer(current) == Layer::Flow {
+                let containing = self.containing(current, Some(depth));
+                let (frame, enter) = self.document.paint_node(current, containing, &mut self.out);
+                self.frames[depth + 1] = frame;
+                if enter && depth + 2 < DEPTH {
+                    self.flow(current, depth + 1);
+                }
+                if frame.clipped {
+                    self.out.command(PaintCommand::PopClip {
+                        node: self.document.id_of(current),
+                    });
+                }
+            }
+            child = self.next_sibling(current, &mut steps);
+        }
+    }
+
+    /// The positioned boxes inside `slot` with `z-index` auto, and its contexts at 0, in tree order (step 4).
+    fn positioned(&mut self, slot: u32, depth: usize) {
+        let mut child = self.first_child(slot);
+        let mut steps = self.document.live_count;
+        while let Some(current) = child {
+            match self.document.layer(current) {
+                Layer::Context(0) => {
+                    self.flush();
+                    self.context(current, depth + 1, Some(depth));
+                }
+                Layer::Context(_) => {}
+                Layer::Positioned => {
+                    self.flush();
+                    let containing = self.containing(current, Some(depth));
+                    let (frame, enter) =
+                        self.document.paint_node(current, containing, &mut self.out);
+                    self.frames[depth + 1] = frame;
+                    if enter && depth + 2 < DEPTH {
+                        self.flow(current, depth + 1);
+                        self.positioned(current, depth + 1);
+                    }
+                    if frame.clipped {
+                        self.out.command(PaintCommand::PopClip {
+                            node: self.document.id_of(current),
+                        });
+                    }
+                }
+                Layer::Flow => {
+                    if let Some(mark) = self.enter_unpainted(current, depth) {
+                        self.positioned(current, depth + 1);
+                        self.leave(mark);
+                    }
+                }
+            }
+            child = self.next_sibling(current, &mut steps);
+        }
+    }
+
+    /// The contexts of one sign inside `slot`'s stacking context, layer by layer from the lowest (steps 2 and 5).
+    fn layers_of(&mut self, slot: u32, depth: usize, sign: Sign) {
+        let mut above = None;
+        while let Some(z) = self.next_layer(slot, depth, sign, above) {
+            self.layer(slot, depth, z);
+            above = Some(z);
+        }
+    }
+
+    /// The lowest `z-index` of `sign` above `above` among the contexts inside `slot` that are its stacking
+    /// context's own.
+    fn next_layer(
+        &mut self,
+        slot: u32,
+        depth: usize,
+        sign: Sign,
+        above: Option<i32>,
+    ) -> Option<i32> {
+        let mut lowest: Option<i32> = None;
+        let mut child = self.first_child(slot);
+        let mut steps = self.document.live_count;
+        while let Some(current) = child {
+            match self.document.layer(current) {
+                Layer::Context(z) => {
+                    if sign.holds(z) && above.is_none_or(|above| z > above) {
+                        lowest = Some(lowest.map_or(z, |lowest| lowest.min(z)));
+                    }
+                }
+                _ => {
+                    if depth + 2 < DEPTH
+                        && self.visible_inside(current)
+                        && let Some(z) = self.next_layer(current, depth + 1, sign, above)
+                    {
+                        lowest = Some(lowest.map_or(z, |lowest| lowest.min(z)));
+                    }
+                }
+            }
+            child = self.next_sibling(current, &mut steps);
+        }
+        lowest
+    }
+
+    /// The contexts at `z` inside `slot` that are its stacking context's own, in tree order.
+    fn layer(&mut self, slot: u32, depth: usize, z: i32) {
+        let mut child = self.first_child(slot);
+        let mut steps = self.document.live_count;
+        while let Some(current) = child {
+            match self.document.layer(current) {
+                Layer::Context(layer) => {
+                    if layer == z {
+                        self.flush();
+                        self.context(current, depth + 1, Some(depth));
+                    }
+                }
+                _ => {
+                    if let Some(mark) = self.enter_unpainted(current, depth) {
+                        self.layer(current, depth + 1, z);
+                        self.leave(mark);
+                    }
+                }
+            }
+            child = self.next_sibling(current, &mut steps);
+        }
+    }
+
+    /// Whether anything inside `slot` can be painted: it is shown and placed, and not a clip with no room.
+    fn visible_inside(&self, slot: u32) -> bool {
+        self.document
+            .geometry(slot, None)
+            .is_some_and(|geometry| !geometry.clips || !geometry.padding_box.is_empty())
+    }
+
+    /// Enter `slot` (a child of the node at `depth`) without painting it: its frame, and its clip as pending.
+    /// Returns the pending mark to leave it with, or `None` when nothing inside it can be painted.
+    fn enter_unpainted(&mut self, slot: u32, depth: usize) -> Option<usize> {
+        if depth + 2 >= DEPTH {
+            return None;
+        }
+        let containing = self.containing(slot, Some(depth));
+        let geometry = self.document.geometry(slot, containing)?;
+        if geometry.clips && geometry.padding_box.is_empty() {
+            return None;
+        }
+        let mark = self.pending_len;
+        self.frames[depth + 1] = Frame {
+            slot,
+            clipped: false,
+            content_width: geometry.content_box.width,
+            padding_width: geometry.padding_box.width,
+        };
+        if geometry.clips {
+            self.pending[self.pending_len] = (slot, false);
+            self.pending_len += 1;
+        }
+        Some(mark)
+    }
+
+    /// Push every pending clip not pushed yet, outermost first: something inside them is about to be painted.
+    fn flush(&mut self) {
+        for index in 0..self.pending_len {
+            let (slot, pushed) = self.pending[index];
+            if pushed {
+                continue;
+            }
+            self.pending[index].1 = true;
+            if let Some(geometry) = self.document.geometry(slot, None) {
+                let border = self.document.styles[slot as usize].layout.border;
+                self.out.command(PaintCommand::PushClip {
+                    node: self.document.id_of(slot),
+                    rect: geometry.padding_box,
+                    radii: inner(geometry.radii, border),
+                });
+            }
+        }
+    }
+
+    /// Leave the pending clips above `mark`, popping those that were pushed.
+    fn leave(&mut self, mark: usize) {
+        while self.pending_len > mark {
+            self.pending_len -= 1;
+            let (slot, pushed) = self.pending[self.pending_len];
+            if pushed {
+                self.out.command(PaintCommand::PopClip {
+                    node: self.document.id_of(slot),
+                });
+            }
+        }
+    }
+}
+
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

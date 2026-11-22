@@ -14,9 +14,12 @@ A point hits what the display list draws there:
   `PUSH_CLIP` does: a child overflowing its clipping parent is not hit outside the clip;
 - a `display: none` subtree is never hit.
 
-The search is still pruned by subtree bounds, children from the last; a clipping node's children are not searched at
-all when the point is outside its clip. A seeded test compares 8,000 points over 20 random documents (clips, radii,
-borders, absolute children, hidden nodes) with an independent scan of every node in painter order.
+The search runs the display list's stacking order backwards (document ABI 12): in a stacking context, its positive
+layers from the highest, its positioned boxes, its in-flow boxes, its negative layers, then its own box. Each walk is
+still pruned by subtree bounds, children from the last; a clipping node's descendants are not searched at all when the
+point is outside its clip. A document without `z-index` does not look for layers. A seeded test compares 8,000 points
+over 20 random documents (clips, radii, borders, absolute and static boxes, z-indexes, hidden nodes) with an
+independent scan of every node in the reference painter's order.
 
 ## Press, release and click
 

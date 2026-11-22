@@ -615,3 +615,27 @@ No layout changes for a document that sets none of the new fields: the host benc
 still matches 840 of 850 Taffy fixtures and 324 of 339 WPT pages, the same ones, and the core's six timings are
 within noise of `bf29e24`'s. The bench gains from it once its compiler maps `white-space: nowrap`, `text-align`,
 negative `letter-spacing` and `line-height: 0` to these fields.
+
+## Document ABI 12: paint order
+
+`lf_ui_style` grows by 8 bytes (592; `lf_ui_op` 680, its semantics mask at 672): its reserved word becomes
+`z_index_kind` (offset 580: `LF_UI_Z_INDEX_AUTO` 0, `LF_UI_Z_INDEX_INTEGER` 1), followed by `z_index` (584, int32,
+zero for auto) and a reserved word (588), both under `LF_UI_FIELD_POSITION` (C#: `UiStyle.ZIndexKind`,
+`UiStyle.ZIndex`, `UiStyle.SetZIndex(int?)`). They are paint and hit-testing only: patching them lays nothing out.
+
+The display list and hit-testing follow CSS 2 Appendix E. A stacking context is the root, or a positioned box or a
+flex item (Flexbox §5.4) with an integer `z-index`. It paints its own box; its contexts with a negative `z-index`,
+from the lowest (tree order for equal ones); its in-flow boxes that are not positioned, in tree order; its positioned
+boxes with `z-index` auto and its contexts at 0, in tree order (a positioned box with the in-flow boxes inside it, the
+positioned ones inside it following); its positive contexts, from the lowest. A box painted away from its ancestors
+keeps their clips (each clipping ancestor's `PUSH_CLIP` comes again around it, only when something is painted there).
+Hit-testing runs the same walks backwards, still pruned by subtree bounds. A document whose boxes are all positioned
+(the core's initial `position` is relative) or all static, without `z-index`, paints and hit-tests as with ABI 11;
+the scene (`lf_ui_document_read_scene`) stays in tree order. Not yet: opacity's stacking context, floats and inline
+content in the order, flex items as atomic inline-blocks.
+
+Malformed: an unknown kind, or an auto z-index with a value. Document ABIs 1 to 11 are refused. The painter and the
+hit test allocate nothing; they skip the layer walks when no committed style has a `z-index`. A seeded test compares
+360 display lists of random documents (static, relative and absolute boxes, z-indexes from -2 to 2, clips, text) with
+an independent painter that builds each context's lists and sorts them, command by command with the clips in force;
+the header compiles with MSVC (`/std:c11 /W4 /WX`) with the 72 static asserts of `c_abi_smoke.c`.

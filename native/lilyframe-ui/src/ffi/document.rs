@@ -57,7 +57,11 @@ pub use pointer::{
 /// Version 10: block alignment. The two reserved words of `lf_ui_style` become `justify_items` (offset 444, under the
 /// align-items mask) and `justify_self` (508, under align-self); `LF_UI_DISPLAY_FLOW_ROOT` is a block that starts a
 /// formatting context.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 11;
+/// Version 11: text. `white_space`, `text_align`, `line_height_unit` (a line height of 0 is no longer normal);
+/// negative letter spacing (`lf_ui_style` 584 bytes, `lf_ui_op` 672).
+/// Version 12: paint order. `z_index_kind` and `z_index` under the position mask (`lf_ui_style` 592 bytes,
+/// `lf_ui_op` 680): the display list and hit-testing follow CSS 2 Appendix E's stacking order.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 12;
 
 const INVALID_COUNT: u32 = 2;
 const INVALID_TREE: u32 = 3;
@@ -104,6 +108,10 @@ const TEXT_ALIGN_START: u32 = 0;
 const TEXT_ALIGN_END: u32 = 1;
 const TEXT_ALIGN_CENTER: u32 = 2;
 const TEXT_ALIGN_JUSTIFY: u32 = 3;
+
+/// `LF_UI_Z_INDEX_*`: whether `z_index` is `auto` or an integer.
+const Z_INDEX_AUTO: u32 = 0;
+const Z_INDEX_INTEGER: u32 = 1;
 
 /// `LF_UI_LINE_HEIGHT_*`: what `line_height` is.
 const LINE_HEIGHT_NORMAL: u32 = 0;
@@ -272,6 +280,9 @@ pub struct RawStyle {
     pub white_space: u32,
     pub text_align: u32,
     pub line_height_unit: u32,
+    /// `LF_UI_Z_INDEX_*` and, for an integer, `z_index` (zero for `auto`).
+    pub z_index_kind: u32,
+    pub z_index: i32,
     pub reserved: u32,
 }
 
@@ -487,7 +498,9 @@ const _: () = {
     assert!(size_of::<RawLength>() == 16);
     assert!(size_of::<RawEdgeLengths>() == 64);
     assert!(size_of::<RawEdges>() == 32);
-    assert!(size_of::<RawStyle>() == 584);
+    assert!(size_of::<RawStyle>() == 592);
+    assert!(std::mem::offset_of!(RawStyle, z_index_kind) == 580);
+    assert!(std::mem::offset_of!(RawStyle, z_index) == 584);
     assert!(std::mem::offset_of!(RawStyle, scrollbar_width) == 560);
     assert!(std::mem::offset_of!(RawStyle, white_space) == 568);
     assert!(std::mem::offset_of!(RawStyle, text_align) == 572);
@@ -514,8 +527,8 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 672);
-    assert!(std::mem::offset_of!(RawOperation, semantics) == 664);
+    assert!(size_of::<RawOperation>() == 680);
+    assert!(std::mem::offset_of!(RawOperation, semantics) == 672);
     assert!(std::mem::offset_of!(RawOperation, target) == 8);
     assert!(std::mem::offset_of!(RawOperation, style) == 80);
     assert!(size_of::<RawSceneCommand>() == 88);
@@ -1366,8 +1379,15 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     );
     field!(
         fields::POSITION,
-        layout.position = position(raw.position)?,
-        raw.position == 0
+        {
+            layout.position = position(raw.position)?;
+            style.z_index = match raw.z_index_kind {
+                Z_INDEX_AUTO if raw.z_index == 0 => None,
+                Z_INDEX_INTEGER => Some(raw.z_index),
+                _ => return None,
+            };
+        },
+        raw.position == 0 && raw.z_index_kind == 0 && raw.z_index == 0
     );
     field!(
         fields::OVERFLOW,
@@ -2104,6 +2124,12 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             LineHeight::Number(_) => LINE_HEIGHT_NUMBER,
             LineHeight::Length(_) => LINE_HEIGHT_LENGTH,
         }),
+        z_index_kind: if style.z_index.is_some() {
+            Z_INDEX_INTEGER
+        } else {
+            Z_INDEX_AUTO
+        },
+        z_index: style.z_index.unwrap_or(0),
         reserved: 0,
     }
 }

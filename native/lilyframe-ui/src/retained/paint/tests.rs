@@ -824,8 +824,237 @@ impl LineSink for Collect {
     }
 }
 
-/// An independent painter: recursive, over the stateless engine's boxes, paddings and borders.
-fn reference(document: &UiDocument) -> DisplayList {
+/// CSS 2 Appendix E, written again as lists (not as the painter's walks): the committed nodes in painter order.
+/// Each stacking context lists the boxes it holds (those inside it and not inside a context it holds), with the
+/// nearest of their ancestors that is the context or a positioned box (their owner); then paints itself, its
+/// negative contexts sorted by z, the in-flow boxes it owns, its positioned boxes (each followed by the in-flow boxes
+/// it owns) and its contexts at 0 in tree order, and its positive contexts sorted by z.
+pub(crate) fn reference_order(document: &UiDocument) -> Vec<u32> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Kind {
+        Flow,
+        Positioned,
+        Context(i32),
+    }
+    let children = |slot: u32| {
+        let mut list = Vec::new();
+        let mut child = document.slots[slot as usize].node.unwrap().first_child;
+        while let Some(next) = child {
+            list.push(next);
+            child = document.slots[next as usize].node.unwrap().next_sibling;
+        }
+        list
+    };
+    let shown = |slot: u32| {
+        document.styles[slot as usize].layout.display != Display::None
+            && document.slots[slot as usize].node.unwrap().rect.is_some()
+    };
+    // A clip with no room: nothing inside it is painted.
+    let clips_away = |slot: u32| {
+        let style = &document.styles[slot as usize];
+        let node = document.slots[slot as usize].node.unwrap();
+        let area = node.rect.unwrap();
+        let border = style.layout.border;
+        let inside = node.first_child.is_some() || style.is_measured();
+        style.layout.overflow != Overflow::Visible
+            && inside
+            && !(area.width - border.horizontal() > 0.0 && area.height - border.vertical() > 0.0)
+    };
+    let kind = |slot: u32| {
+        let style = &document.styles[slot as usize];
+        let positioned = !matches!(style.layout.position, Position::Static);
+        let parent = document.slots[slot as usize].node.unwrap().parent;
+        let in_flex = parent
+            .is_some_and(|parent| document.styles[parent as usize].layout.display == Display::Flex)
+            && !matches!(style.layout.position, Position::Absolute);
+        match style.z_index {
+            Some(z) if positioned || in_flex => Kind::Context(z),
+            _ if positioned => Kind::Positioned,
+            _ => Kind::Flow,
+        }
+    };
+    fn members(
+        slot: u32,
+        owner: u32,
+        out: &mut Vec<(u32, u32)>,
+        children: &dyn Fn(u32) -> Vec<u32>,
+        shown: &dyn Fn(u32) -> bool,
+        clips_away: &dyn Fn(u32) -> bool,
+        kind: &dyn Fn(u32) -> Kind,
+    ) {
+        for child in children(slot) {
+            if !shown(child) {
+                continue;
+            }
+            out.push((child, owner));
+            match kind(child) {
+                Kind::Context(_) => {}
+                _ if clips_away(child) => {}
+                Kind::Positioned => members(child, child, out, children, shown, clips_away, kind),
+                Kind::Flow => members(child, owner, out, children, shown, clips_away, kind),
+            }
+        }
+    }
+    fn order(
+        context: u32,
+        out: &mut Vec<u32>,
+        children: &dyn Fn(u32) -> Vec<u32>,
+        shown: &dyn Fn(u32) -> bool,
+        clips_away: &dyn Fn(u32) -> bool,
+        kind: &dyn Fn(u32) -> Kind,
+    ) {
+        out.push(context);
+        if clips_away(context) {
+            return;
+        }
+        let mut held = Vec::new();
+        members(
+            context, context, &mut held, children, shown, clips_away, kind,
+        );
+        let sorted = |negative: bool| {
+            let mut layer: Vec<(i32, usize, u32)> = held
+                .iter()
+                .enumerate()
+                .filter_map(|(index, &(slot, _))| match kind(slot) {
+                    Kind::Context(z) if (negative && z < 0) || (!negative && z > 0) => {
+                        Some((z, index, slot))
+                    }
+                    _ => None,
+                })
+                .collect();
+            layer.sort();
+            layer
+        };
+        for (_, _, slot) in sorted(true) {
+            order(slot, out, children, shown, clips_away, kind);
+        }
+        let owned = |owner: u32, out: &mut Vec<u32>| {
+            for &(slot, by) in &held {
+                if by == owner && kind(slot) == Kind::Flow {
+                    out.push(slot);
+                }
+            }
+        };
+        owned(context, out);
+        for &(slot, _) in &held {
+            match kind(slot) {
+                Kind::Positioned => {
+                    out.push(slot);
+                    owned(slot, out);
+                }
+                Kind::Context(0) => order(slot, out, children, shown, clips_away, kind),
+                _ => {}
+            }
+        }
+        for (_, _, slot) in sorted(false) {
+            order(slot, out, children, shown, clips_away, kind);
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(root) = document.root
+        && shown(root)
+    {
+        order(root, &mut out, &children, &shown, &clips_away, &kind);
+    }
+    out
+}
+
+/// One drawing command of a display list, with its glyphs and the clips in force (`PushClip` commands, outermost
+/// first): how two display lists draw the same, whatever way they push their clips.
+#[derive(Clone, Debug, PartialEq)]
+struct Drawn {
+    command: PaintCommand,
+    glyphs: Vec<PaintGlyph>,
+    clips: Vec<PaintCommand>,
+}
+
+/// What a display list draws, checking that its clips nest.
+fn drawn(list: &DisplayList) -> Vec<Drawn> {
+    let mut clips: Vec<PaintCommand> = Vec::new();
+    let mut out = Vec::new();
+    for &command in &list.commands {
+        match command {
+            PaintCommand::PushClip { .. } => clips.push(command),
+            PaintCommand::PopClip { node } => match clips.pop() {
+                Some(PaintCommand::PushClip { node: pushed, .. }) => assert_eq!(pushed, node),
+                other => panic!("PopClip {node:?} closes {other:?}"),
+            },
+            PaintCommand::Text {
+                first_glyph,
+                glyph_count,
+                ..
+            } => {
+                let glyphs = list.glyphs
+                    [first_glyph as usize..(first_glyph + glyph_count) as usize]
+                    .to_vec();
+                let command = match command {
+                    PaintCommand::Text { .. } => {
+                        let PaintCommand::Text {
+                            node,
+                            line,
+                            baseline,
+                            font,
+                            font_size,
+                            rgba,
+                            glyph_count,
+                            ..
+                        } = command
+                        else {
+                            unreachable!()
+                        };
+                        PaintCommand::Text {
+                            node,
+                            line,
+                            baseline,
+                            font,
+                            font_size,
+                            rgba,
+                            first_glyph: 0,
+                            glyph_count,
+                        }
+                    }
+                    _ => unreachable!(),
+                };
+                out.push(Drawn {
+                    command,
+                    glyphs,
+                    clips: clips.clone(),
+                });
+            }
+            _ => out.push(Drawn {
+                command,
+                glyphs: Vec::new(),
+                clips: clips.clone(),
+            }),
+        }
+    }
+    assert!(clips.is_empty(), "unclosed clips {clips:?}");
+    out
+}
+
+/// An independent painter over the stateless engine's boxes, paddings and borders, in `reference_order`: what it
+/// draws, each command with the clips of its node's ancestors (and of the node itself for its content).
+fn reference(document: &UiDocument) -> Vec<Drawn> {
+    fn clip_of(document: &UiDocument, boxes: &Boxes, slot: u32) -> Option<PaintCommand> {
+        let style = &document.styles[slot as usize];
+        let node = document.slots[slot as usize].node.unwrap();
+        let inside = node.first_child.is_some() || style.is_measured();
+        if style.layout.overflow == Overflow::Visible || !inside {
+            return None;
+        }
+        let (layout, area) = boxes[&slot];
+        let border = layout.border;
+        Some(PaintCommand::PushClip {
+            node: document.id_of(slot),
+            rect: rect(
+                area.x + border.left,
+                area.y + border.top,
+                (area.width - border.horizontal()).max(0.0),
+                (area.height - border.vertical()).max(0.0),
+            ),
+            radii: inner(clamped(style.radii, area), border),
+        })
+    }
     fn visit(document: &UiDocument, boxes: &Boxes, slot: u32, list: &mut DisplayList) {
         let style = &document.styles[slot as usize];
         if style.layout.display == Display::None {
@@ -928,18 +1157,41 @@ fn reference(document: &UiDocument) -> DisplayList {
                 key,
             });
         }
-        for child in children {
-            visit(document, boxes, child, list);
-        }
+        let _ = children;
         if clips {
             list.commands.push(PaintCommand::PopClip { node: id });
         }
     }
-    let mut list = DisplayList::default();
-    if let Some(root) = document.root {
-        visit(document, &stateless(document), root, &mut list);
+    let boxes = stateless(document);
+    let mut out = Vec::new();
+    for slot in reference_order(document) {
+        let mut ancestors = Vec::new();
+        let mut current = document.slots[slot as usize].node.unwrap().parent;
+        while let Some(parent) = current {
+            ancestors.extend(clip_of(document, &boxes, parent));
+            current = document.slots[parent as usize].node.unwrap().parent;
+        }
+        ancestors.reverse();
+        // The node's own commands: its box under its ancestors' clips, its content under its own too.
+        let mut list = DisplayList::default();
+        visit(document, &boxes, slot, &mut list);
+        let mut clips = ancestors.clone();
+        for item in drawn(&list) {
+            let Drawn {
+                command,
+                glyphs,
+                clips: own,
+            } = item;
+            clips.truncate(ancestors.len());
+            clips.extend(own);
+            out.push(Drawn {
+                command,
+                glyphs,
+                clips: clips.clone(),
+            });
+        }
     }
-    list
+    out
 }
 
 const WORDS: [&str; 8] = ["a", "flex", "box", "lily", "frame", "of", "text", "1234567"];
@@ -988,6 +1240,9 @@ fn random_style(random: &mut Seeded, leaf: bool, font: u32, text: &mut String) -
         1 | 2 => Position::Static,
         _ => Position::Relative,
     };
+    if random.next(0, 5) == 0 {
+        style.z_index = Some(random.next(0, 5) as i32 - 2);
+    }
     style.rgba = [0, 0x1122_33ff, 0x8899_aa80][random.next(0, 3) as usize];
     style.border_rgba = [0, 0x0000_00ff][random.next(0, 2) as usize];
     style.radii = Corners {
@@ -1041,6 +1296,8 @@ fn random_style(random: &mut Seeded, leaf: bool, font: u32, text: &mut String) -
 fn seeded_documents_paint_like_an_independent_painter_over_the_stateless_layout() {
     let mut random = Seeded(0x5eed_9a17);
     let (mut lines, mut contents, mut clips) = (0usize, 0usize, 0usize);
+    // Steps whose painter order is not tree order, and whose document holds a context with a z-index other than 0.
+    let (mut reordered, mut layered) = (0usize, 0usize);
     for _document in 0..12 {
         let (mut document, font) = document();
         let mut text = String::new();
@@ -1066,7 +1323,23 @@ fn seeded_documents_paint_like_an_independent_painter_over_the_stateless_layout(
         let ids = apply(&mut document, &operations, &text);
         for step in 0..30 {
             let list = document.display_list();
-            assert_eq!(list, reference(&document), "step {step}");
+            assert_eq!(drawn(&list), reference(&document), "step {step}");
+            let order = reference_order(&document);
+            let mut tree = order.clone();
+            tree.sort_by_key(|&slot| {
+                document
+                    .snapshot()
+                    .rects
+                    .iter()
+                    .position(|rect| rect.id.slot() == slot)
+            });
+            reordered += usize::from(order != tree);
+            layered += usize::from(
+                document
+                    .styles
+                    .iter()
+                    .any(|style| style.z_index.is_some_and(|z| z != 0)),
+            );
             for command in &list.commands {
                 match command {
                     PaintCommand::Text { .. } => lines += 1,
@@ -1082,7 +1355,8 @@ fn seeded_documents_paint_like_an_independent_painter_over_the_stateless_layout(
             for _ in 0..random.next(1, 4) {
                 let index = random.next(1, count as u64) as usize;
                 let style = random_style(&mut random, !has_child[index], font, &mut text);
-                let fields = match random.next(0, 4) {
+                let fields = match random.next(0, 5) {
+                    4 => fields::POSITION | fields::INSET,
                     0 => fields::CONTENT,
                     1 => fields::RGBA | fields::BORDER_RGBA | fields::RADII | fields::TEXT_RGBA,
                     2 => fields::PADDING | fields::BORDER | fields::OVERFLOW,
@@ -1100,6 +1374,10 @@ fn seeded_documents_paint_like_an_independent_painter_over_the_stateless_layout(
     assert!(
         lines > 100 && contents > 50 && clips > 50,
         "{lines} {contents} {clips}"
+    );
+    assert!(
+        reordered > 150 && layered > 150,
+        "{reordered} {layered} of 360 steps"
     );
 }
 
@@ -1162,4 +1440,163 @@ fn painting_allocates_nothing() {
     assert_eq!(bounded.commands, document.display_list().commands);
     // "row", "of", "the", "list" and the row number: 12 letters per row, 490 digits in 0..200.
     assert_eq!(counts.glyphs, 200 * 12 + 490);
+}
+
+/// CSS 2 Appendix E in a document from the HTML compiler: static blocks, a fixed bar (here absolute) with
+/// `z-index: 1030` first in the tree, a positioned badge inside a clipping section, a negative layer and a flex item
+/// with a z-index.
+#[test]
+fn boxes_are_painted_in_stacking_order() {
+    use crate::flex::Position;
+    let (mut document, _) = document();
+    let block = |width: f64, height: f64, rgba: u32| {
+        let mut style = sized(width, height);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.rgba = rgba;
+        style
+    };
+    let mut bar = sized(400.0, 50.0);
+    bar.layout.position = Position::Absolute;
+    bar.z_index = Some(1030);
+    bar.rgba = 0x0000_00ff;
+    let mut clipping = block(400.0, 100.0, 0x2222_22ff);
+    clipping.layout.overflow = Overflow::Hidden;
+    let mut badge = sized(30.0, 30.0);
+    badge.layout.position = Position::Relative;
+    badge.rgba = 0x3333_33ff;
+    let mut under = sized(400.0, 300.0);
+    under.layout.position = Position::Absolute;
+    under.z_index = Some(-1);
+    under.rgba = 0x4444_44ff;
+    // A flex row whose static first item has z-index 1: a context over its static sibling, painted after it.
+    let mut row = block(400.0, 40.0, 0x5555_55ff);
+    row.layout.display = Display::Flex;
+    let mut raised = sized(20.0, 20.0);
+    raised.layout.position = Position::Static;
+    raised.z_index = Some(1);
+    raised.rgba = 0x6666_66ff;
+    let mut flat = sized(20.0, 20.0);
+    flat.layout.position = Position::Static;
+    flat.rgba = 0x7777_77ff;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block(400.0, 400.0, 0x1111_11ff)),
+            insert(Some(0), bar),
+            insert(Some(0), clipping),
+            insert(Some(2), badge),
+            insert(Some(0), under),
+            insert(Some(0), row),
+            insert(Some(5), raised),
+            insert(Some(5), flat),
+        ],
+        "",
+    );
+    let order: Vec<(NodeId, &str)> = document
+        .display_list()
+        .commands
+        .iter()
+        .map(|command| match *command {
+            PaintCommand::Fill { node, .. } => (node, "fill"),
+            PaintCommand::PushClip { node, .. } => (node, "push"),
+            PaintCommand::PopClip { node } => (node, "pop"),
+            ref other => panic!("{other:?}"),
+        })
+        .collect();
+    let [body, bar, clipping, badge, under, row, raised, flat] = ids[..] else {
+        panic!("{ids:?}");
+    };
+    assert_eq!(
+        order,
+        [
+            // The root context's own box, then its negative layer.
+            (body, "fill"),
+            (under, "fill"),
+            // Its in-flow, unpositioned boxes in tree order: the clipping section (its clip pushed, nothing in
+            // flow inside it), the flex row and its unpositioned item without a z-index.
+            (clipping, "fill"),
+            (clipping, "push"),
+            (clipping, "pop"),
+            (row, "fill"),
+            (flat, "fill"),
+            // Its positioned boxes: the badge, under its section's clip again.
+            (clipping, "push"),
+            (badge, "fill"),
+            (clipping, "pop"),
+            // Its positive layers, from the lowest: the raised flex item, then the bar.
+            (raised, "fill"),
+            (bar, "fill"),
+        ]
+    );
+    // Moving the bar to z-index auto puts it back in tree order among the positioned boxes, before the badge.
+    let mut auto = Style::default();
+    auto.layout.position = Position::Absolute;
+    apply(&mut document, &[patch(bar, fields::POSITION, auto)], "");
+    let fills: Vec<NodeId> = document
+        .display_list()
+        .commands
+        .iter()
+        .filter_map(|command| match *command {
+            PaintCommand::Fill { node, .. } => Some(node),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fills,
+        [body, under, clipping, row, flat, bar, badge, raised]
+    );
+    assert_eq!(drawn(&document.display_list()), reference(&document));
+}
+
+/// Documents that never say static, or always do, and set no z-index paint in tree order, as before.
+#[test]
+fn documents_without_mixed_positions_paint_in_tree_order() {
+    use crate::flex::Position;
+    for position in [Position::Relative, Position::Static] {
+        let (mut document, _) = document();
+        let boxed = |rgba: u32| {
+            let mut style = sized(50.0, 50.0);
+            style.layout.position = position;
+            style.rgba = rgba;
+            style.layout.overflow = Overflow::Hidden;
+            style
+        };
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, boxed(1)),
+                insert(Some(0), boxed(2)),
+                insert(Some(1), boxed(3)),
+                insert(Some(0), boxed(4)),
+            ],
+            "",
+        );
+        let nodes: Vec<(NodeId, bool)> = document
+            .display_list()
+            .commands
+            .iter()
+            .map(|command| match *command {
+                PaintCommand::Fill { node, .. } => (node, true),
+                PaintCommand::PushClip { node, .. } | PaintCommand::PopClip { node } => {
+                    (node, false)
+                }
+                ref other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            nodes,
+            [
+                (ids[0], true),
+                (ids[0], false),
+                (ids[1], true),
+                (ids[1], false),
+                (ids[2], true),
+                (ids[1], false),
+                (ids[3], true),
+                (ids[0], false),
+            ],
+            "{position:?}"
+        );
+    }
 }

@@ -205,6 +205,49 @@ public sealed class RustUiPaintTests
     }
 
     [Fact]
+    public void AZIndexPaintsAFixedBarOverTheSectionsAfterIt()
+    {
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle Block(double height, uint rgba)
+        {
+            UiStyle style = Box(200, height, rgba);
+            style.Display = UiDisplay.Block;
+            style.Position = UiPosition.Static;
+            return style;
+        }
+        UiStyle bar = Box(200, 40, 0x0000_00ff);
+        bar.Position = UiPosition.Absolute;
+        bar.SetZIndex(1030);
+        Assert.Equal((UiZIndexKind.Integer, 1030), (bar.ZIndexKind, bar.ZIndex));
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+        [
+            UiOperation.Insert(UiNodeRef.None, Block(200, 0x1111_11ff)),
+            UiOperation.Insert(UiNodeRef.Inserted(0), bar),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Block(100, 0x2222_22ff) with { Position = UiPosition.Relative }),
+        ], text, out _));
+        UiDisplayList list = new(commandCapacity: 4, glyphCapacity: 1);
+        Assert.True(list.Refresh(fixture.Document));
+        // The bar is the body's first child, before the (positioned) section, but is painted last: it is the node at
+        // its place.
+        Assert.Equal([0x1111_11ffu, 0x2222_22ffu, 0x0000_00ffu], list.Commands.ToArray().Select(command => command.Rgba));
+        UiNodeId barId = fixture.Inserted[1];
+        Assert.Equal(barId, list.Commands[2].Node);
+        UiNodeId[] hits = new UiNodeId[1];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.HitTest([new UiPoint(10, 10)], hits, out _));
+        Assert.Equal(barId, hits[0]);
+
+        // z-index auto (patched with the position): both positioned, in tree order, the section over the bar.
+        bar.SetZIndex(null);
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+            [UiOperation.Patch(UiNodeRef.Existing(barId), UiStyleFields.Position, bar)], text, out _));
+        Assert.True(list.Refresh(fixture.Document));
+        Assert.Equal([0x1111_11ffu, 0x0000_00ffu, 0x2222_22ffu], list.Commands.ToArray().Select(command => command.Rgba));
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.HitTest([new UiPoint(10, 10)], hits, out _));
+        Assert.Equal(fixture.Inserted[2], hits[0]);
+    }
+
+    [Fact]
     public void SeededSentencesAreSetLikeAnIndependentCSharpSetter()
     {
         using Fixture fixture = new();

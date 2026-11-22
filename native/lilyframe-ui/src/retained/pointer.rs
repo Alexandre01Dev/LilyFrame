@@ -2,13 +2,14 @@
 //!
 //! A box contains a point when `x <= px < x + width` and `y <= py < y + height` (half-open, so two
 //! boxes that share an edge never both contain it), outside its rounded corners. The topmost node at a
-//! point is the last one in painter order whose box contains it, as the display list draws them:
-//! `display: none` subtrees are never hit, and a node whose overflow is not `visible` clips its
-//! descendants to its padding box (with the inner radii). Children may overflow their parent under
-//! flexbox, so the search is pruned by each node's subtree bounds (the union of every box below it),
-//! not by the parent's own box: children are searched from the last, and a node is the answer only
-//! when none of its children's subtrees has one. The target and all its ancestors are *hovered*, as
-//! in the DOM.
+//! point is the last one in painter order whose box contains it, as the display list draws them
+//! (CSS 2 Appendix E, see `paint.rs`): `display: none` subtrees are never hit, and a node whose
+//! overflow is not `visible` clips its descendants to its padding box (with the inner radii). The
+//! search runs the painter's walks backwards: a stacking context's positive layers from the highest,
+//! its positioned boxes, its in-flow boxes, its negative layers, then its own box. Children may
+//! overflow their parent under flexbox, so each walk is pruned by a node's subtree bounds (the union
+//! of every box below it), not by the parent's own box. The target and all its ancestors are
+//! *hovered*, as in the DOM.
 //!
 //! Each pointer keeps its hover chain (root to target). An input moves the pointer and diffs the
 //! chains by tree position: `Leave` for the old chain's tail, deepest first, then `Enter` for the
@@ -26,7 +27,7 @@
 //! A batch of inputs is staged and committed like a mutation batch: on error, or when the caller's
 //! event or path buffer is too small, no pointer state changes.
 
-use super::paint::{clamped, inner};
+use super::paint::{Layer, clamped, inner};
 use super::{Corners, NodeId, Rect, UiDocument, committed_node};
 use crate::flex::{Display, Overflow};
 use crate::layout::MAX_DEPTH;
@@ -233,67 +234,13 @@ impl UiDocument {
                 .get(slot as usize)
                 .and_then(|entry| entry.node.as_ref())
         };
-        let shown = |slot: u32| {
-            self.styles
-                .get(slot as usize)
-                .is_some_and(|style| style.layout.display != Display::None)
+        let hit = Hit {
+            document: self,
+            x,
+            y,
+            layers: self.z_indexed > 0,
         };
-        let in_box = |slot: u32| {
-            node(slot)
-                .and_then(|node| node.rect)
-                .is_some_and(|rect| contains_rounded(rect, clamped_radii(self, slot, rect), x, y))
-        };
-        let in_subtree =
-            |slot: u32| shown(slot) && node(slot).is_some_and(|node| node.bounds.contains(x, y));
-        // The children to search: none when the node clips them and the point is outside its clip.
-        let children = |slot: u32| {
-            let last = node(slot).and_then(|node| node.last_child)?;
-            let style = self.styles.get(slot as usize)?;
-            if style.layout.overflow == Overflow::Visible {
-                return Some(last);
-            }
-            let rect = node(slot)?.rect?;
-            let border = style.layout.border;
-            let padding_box = Rect {
-                x: rect.x + border.left,
-                y: rect.y + border.top,
-                width: (rect.width - border.horizontal()).max(0.0),
-                height: (rect.height - border.vertical()).max(0.0),
-            };
-            let radii = inner(clamped_radii(self, slot, rect), border);
-            contains_rounded(padding_box, radii, x, y).then_some(last)
-        };
-        let Some(root) = self.root.filter(|&root| in_subtree(root)) else {
-            return 0;
-        };
-        // Depth-first from the last child: (node, next child to try). A node is the answer once
-        // every child subtree failed and its own box contains the point.
-        let mut stack = [(0u32, None::<u32>); DEPTH];
-        stack[0] = (root, children(root));
-        let mut len = 1;
-        let mut target = None;
-        // Bounded even on a corrupted arena: each slot is entered and left at most once per walk.
-        let mut budget = 2 * self.slots.len() + 2;
-        while len > 0 && budget > 0 {
-            budget -= 1;
-            let (slot, next) = stack[len - 1];
-            match next {
-                Some(child) => {
-                    stack[len - 1].1 = node(child).and_then(|node| node.previous_sibling);
-                    if in_subtree(child) && len < DEPTH {
-                        stack[len] = (child, children(child));
-                        len += 1;
-                    }
-                }
-                None => {
-                    if in_box(slot) {
-                        target = Some(slot);
-                        break;
-                    }
-                    len -= 1;
-                }
-            }
-        }
+        let target = self.root.and_then(|root| hit.context(root, 0));
         let Some(target) = target else {
             return 0;
         };
@@ -665,6 +612,243 @@ impl UiDocument {
             path_length,
         });
         Ok(())
+    }
+}
+
+/// The painter's walks, backwards, for one point: each returns the topmost node it paints at the point.
+struct Hit<'d> {
+    document: &'d UiDocument,
+    x: f64,
+    y: f64,
+    /// The document holds a `z-index`: layers other than 0 can exist.
+    layers: bool,
+}
+
+/// Which stacking contexts a layer walk looks for.
+#[derive(Clone, Copy)]
+enum Sign {
+    Negative,
+    Positive,
+}
+
+impl Hit<'_> {
+    fn node(&self, slot: u32) -> Option<&super::Node> {
+        self.document
+            .slots
+            .get(slot as usize)
+            .and_then(|entry| entry.node.as_ref())
+    }
+
+    /// Shown, and its subtree's bounds hold the point.
+    fn reaches(&self, slot: u32) -> bool {
+        self.document
+            .styles
+            .get(slot as usize)
+            .is_some_and(|style| style.layout.display != Display::None)
+            && self
+                .node(slot)
+                .is_some_and(|node| node.bounds.contains(self.x, self.y))
+    }
+
+    /// Its own box holds the point, outside its rounded corners.
+    fn in_box(&self, slot: u32) -> bool {
+        self.node(slot)
+            .and_then(|node| node.rect)
+            .is_some_and(|rect| {
+                contains_rounded(
+                    rect,
+                    clamped_radii(self.document, slot, rect),
+                    self.x,
+                    self.y,
+                )
+            })
+    }
+
+    /// What is inside it can hold the point: it does not clip, or its clip holds the point.
+    fn inside(&self, slot: u32) -> bool {
+        let Some(style) = self.document.styles.get(slot as usize) else {
+            return false;
+        };
+        if style.layout.overflow == Overflow::Visible {
+            return true;
+        }
+        let Some(rect) = self.node(slot).and_then(|node| node.rect) else {
+            return false;
+        };
+        let border = style.layout.border;
+        let padding_box = Rect {
+            x: rect.x + border.left,
+            y: rect.y + border.top,
+            width: (rect.width - border.horizontal()).max(0.0),
+            height: (rect.height - border.vertical()).max(0.0),
+        };
+        let radii = inner(clamped_radii(self.document, slot, rect), border);
+        contains_rounded(padding_box, radii, self.x, self.y)
+    }
+
+    /// Children from the last, the walk's `depth` permitting (the tree is at most `MAX_DEPTH` deep).
+    fn last_child(&self, slot: u32, depth: usize) -> Option<u32> {
+        (depth + 1 < DEPTH)
+            .then(|| self.node(slot).and_then(|node| node.last_child))
+            .flatten()
+    }
+
+    fn previous(&self, slot: u32, steps: &mut usize) -> Option<u32> {
+        *steps = steps.checked_sub(1)?;
+        self.node(slot).and_then(|node| node.previous_sibling)
+    }
+
+    /// A stacking context: its layers from the top, then its own box.
+    fn context(&self, slot: u32, depth: usize) -> Option<u32> {
+        if !self.reaches(slot) {
+            return None;
+        }
+        if self.inside(slot) {
+            if self.layers
+                && let Some(found) = self.layers_of(slot, depth, Sign::Positive)
+            {
+                return Some(found);
+            }
+            if let Some(found) = self.positioned(slot, depth) {
+                return Some(found);
+            }
+            if let Some(found) = self.flow(slot, depth) {
+                return Some(found);
+            }
+            if self.layers
+                && let Some(found) = self.layers_of(slot, depth, Sign::Negative)
+            {
+                return Some(found);
+            }
+        }
+        self.in_box(slot).then_some(slot)
+    }
+
+    /// The in-flow boxes inside `slot` that are not positioned, from the last.
+    fn flow(&self, slot: u32, depth: usize) -> Option<u32> {
+        let mut steps = self.document.live_count;
+        let mut child = self.last_child(slot, depth);
+        while let Some(current) = child {
+            if self.document.layer(current) == Layer::Flow && self.reaches(current) {
+                if self.inside(current)
+                    && let Some(found) = self.flow(current, depth + 1)
+                {
+                    return Some(found);
+                }
+                if self.in_box(current) {
+                    return Some(current);
+                }
+            }
+            child = self.previous(current, &mut steps);
+        }
+        None
+    }
+
+    /// The positioned boxes inside `slot` (z-index auto) and its contexts at 0, from the last.
+    fn positioned(&self, slot: u32, depth: usize) -> Option<u32> {
+        let mut steps = self.document.live_count;
+        let mut child = self.last_child(slot, depth);
+        while let Some(current) = child {
+            if self.reaches(current) {
+                match self.document.layer(current) {
+                    Layer::Context(0) => {
+                        if let Some(found) = self.context(current, depth + 1) {
+                            return Some(found);
+                        }
+                    }
+                    Layer::Context(_) => {}
+                    Layer::Positioned => {
+                        if self.inside(current) {
+                            if let Some(found) = self.positioned(current, depth + 1) {
+                                return Some(found);
+                            }
+                            if let Some(found) = self.flow(current, depth + 1) {
+                                return Some(found);
+                            }
+                        }
+                        if self.in_box(current) {
+                            return Some(current);
+                        }
+                    }
+                    Layer::Flow => {
+                        if self.inside(current)
+                            && let Some(found) = self.positioned(current, depth + 1)
+                        {
+                            return Some(found);
+                        }
+                    }
+                }
+            }
+            child = self.previous(current, &mut steps);
+        }
+        None
+    }
+
+    /// The layers of one sign of `slot`'s stacking context, from the highest.
+    fn layers_of(&self, slot: u32, depth: usize, sign: Sign) -> Option<u32> {
+        let mut below = None;
+        while let Some(z) = self.next_layer(slot, depth, sign, below) {
+            if let Some(found) = self.layer(slot, depth, z) {
+                return Some(found);
+            }
+            below = Some(z);
+        }
+        None
+    }
+
+    /// The highest z-index of `sign` below `below` among the contexts inside `slot` the point can reach.
+    fn next_layer(&self, slot: u32, depth: usize, sign: Sign, below: Option<i32>) -> Option<i32> {
+        let mut highest: Option<i32> = None;
+        let mut steps = self.document.live_count;
+        let mut child = self.last_child(slot, depth);
+        while let Some(current) = child {
+            if self.reaches(current) {
+                let found = match self.document.layer(current) {
+                    Layer::Context(z) => {
+                        let holds = match sign {
+                            Sign::Negative => z < 0,
+                            Sign::Positive => z > 0,
+                        };
+                        (holds && below.is_none_or(|below| z < below)).then_some(z)
+                    }
+                    _ if self.inside(current) => self.next_layer(current, depth + 1, sign, below),
+                    _ => None,
+                };
+                if let Some(z) = found {
+                    highest = Some(highest.map_or(z, |highest| highest.max(z)));
+                }
+            }
+            child = self.previous(current, &mut steps);
+        }
+        highest
+    }
+
+    /// The contexts at `z` inside `slot` that are its stacking context's own, from the last.
+    fn layer(&self, slot: u32, depth: usize, z: i32) -> Option<u32> {
+        let mut steps = self.document.live_count;
+        let mut child = self.last_child(slot, depth);
+        while let Some(current) = child {
+            if self.reaches(current) {
+                match self.document.layer(current) {
+                    Layer::Context(layer) => {
+                        if layer == z
+                            && let Some(found) = self.context(current, depth + 1)
+                        {
+                            return Some(found);
+                        }
+                    }
+                    _ => {
+                        if self.inside(current)
+                            && let Some(found) = self.layer(current, depth + 1, z)
+                        {
+                            return Some(found);
+                        }
+                    }
+                }
+            }
+            child = self.previous(current, &mut steps);
+        }
+        None
     }
 }
 

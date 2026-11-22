@@ -108,11 +108,18 @@ typedef struct lf_ui_paint_info {
 | `PUSH_CLIP` | 5 | `rect` (padding box), `radii` (inner) | clip what follows to it, within the clips already pushed |
 | `POP_CLIP` | 6 | (`node`) | end the innermost clip |
 
-The walk is the tree order of the scene and of hit-testing. For each node: `FILL` if the background is visible (alpha
+Boxes come in stacking order (document ABI 12, CSS 2 Appendix E), which hit-testing follows backwards. A stacking
+context is the root, or a positioned box (not static) or a flex item with an integer `z-index`; it paints its own box,
+then its contexts with a negative `z-index` from the lowest, then its in-flow boxes that are not positioned in tree
+order, then its positioned boxes with `z-index` auto and its contexts at 0 in tree order (each positioned box with the
+in-flow boxes inside it), then its positive contexts from the lowest. A box painted away from its ancestors keeps their
+clips: each clipping ancestor's `PUSH_CLIP` comes again around it, and only when something is painted there. A
+document whose boxes are all positioned (the core's initial `position` is relative) or all static, without
+`z-index`, is painted in tree order, as before ABI 12; the scene stays in tree order. For each box: `FILL` if the background is visible (alpha
 nonzero) and the box not empty; `BORDER` if a width is positive and the border color visible; `PUSH_CLIP` if its
 overflow is not `visible` and it has children or content (an empty padding box hides everything inside, which is not
-written); its content (one `TEXT` per line of a text leaf with a visible text color, or `CONTENT`); its children; then
-`POP_CLIP`. `display: none` paints nothing, nor anything inside. Radii are scaled down together when adjacent ones
+written); its content (one `TEXT` per line of a text leaf with a visible text color, or `CONTENT`); what is painted
+inside it; then `POP_CLIP`. `display: none` paints nothing, nor anything inside. Radii are scaled down together when adjacent ones
 overlap (CSS); a clip's radii are the inner ones, each radius less the wider adjacent border. Text lines follow the
 text ABI's rules at the content box's width; a line box is `line_height` tall and its baseline sits half the leading
 plus the scaled ascent below its top (CSS's inline box model). A missing glyph is still written (with no advance).
@@ -194,8 +201,9 @@ No managed byte is allocated by either. The cost is linear and dominated by sett
 
 ## Not yet
 
-Shadows, opacity, gradients, images other than host content, transforms, `z-index` and stacking contexts (painting
-is tree order), scroll offsets (an `overflow: scroll` box clips but does not scroll yet), text decorations (text
+Shadows, opacity (and the stacking context it makes), gradients, images other than host content, transforms, floats
+and inline content in the stacking order (flex items are painted as in-flow boxes, not as atomic inline-blocks),
+scroll offsets (an `overflow: scroll` box clips but does not scroll yet), text decorations (text
 alignment came with document ABI 11), several styles inside one text leaf, and deltas.
 
 ## FrogEngine host

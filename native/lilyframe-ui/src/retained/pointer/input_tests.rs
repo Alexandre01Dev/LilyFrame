@@ -109,12 +109,12 @@ fn clips_rounded_corners_and_hidden_nodes_are_not_hit() {
     assert_eq!(document.hit_test(150.0, 150.0), Some(root));
 }
 
-/// An independent hit test: every node in painter order, the last that contains the point and is not
-/// clipped away or hidden by an ancestor.
+/// An independent hit test: every node in painter order (the reference painter's, CSS 2 Appendix E), the last
+/// that contains the point and is not clipped away or hidden by an ancestor.
 fn brute_force(document: &UiDocument, x: f64, y: f64) -> Option<NodeId> {
     let mut found = None;
-    for rect in document.committed_scene() {
-        let slot = rect.id.slot();
+    for slot in crate::retained::paint::tests::reference_order(document) {
+        let id = document.id_of(slot);
         let mut visible = true;
         let mut current = Some(slot);
         let mut is_self = true;
@@ -142,7 +142,7 @@ fn brute_force(document: &UiDocument, x: f64, y: f64) -> Option<NodeId> {
             current = node.parent;
         }
         if visible {
-            found = Some(rect.id);
+            found = Some(id);
         }
     }
     found
@@ -183,6 +183,9 @@ fn seeded_hit_tests_match_an_independent_scan_with_clips_and_corners() {
                 style.layout.inset.top = Length::Points(random.next(0, 300) as f64 - 50.0);
             } else if random.next(0, 4) == 0 {
                 style.layout.position = flex::Position::Static;
+            }
+            if random.next(0, 4) == 0 {
+                style.z_index = Some(random.next(0, 5) as i32 - 2);
             }
             operations.push(insert(Some(random.next(0, index as u64) as usize), style));
         }
@@ -369,4 +372,46 @@ fn hit_testing_follows_paint_changes() {
         .unwrap();
     assert_eq!(document.hit_test(5.0, 5.0), Some(root));
     assert_eq!(document.hit_test(30.0, 30.0), Some(a1));
+}
+
+/// The Agency page's navbar: a fixed bar (here absolute) with `z-index: 1030`, the body's first child, over the
+/// static sections that follow it in the tree: it is hit where it is painted, on top; a section's positioned badge
+/// is above the sections, below the bar; a negative layer is under the sections but over the body.
+#[test]
+fn hit_testing_follows_the_stacking_order() {
+    let block = |width: f64, height: f64| {
+        let mut style = sized(width, height);
+        style.layout.display = flex::Display::Block;
+        style.layout.position = flex::Position::Static;
+        style
+    };
+    let mut bar = sized(400.0, 50.0);
+    bar.layout.position = flex::Position::Absolute;
+    bar.z_index = Some(1030);
+    let mut badge = sized(30.0, 30.0);
+    badge.layout.position = flex::Position::Relative;
+    badge.layout.inset.left = Length::Points(10.0);
+    badge.layout.inset.top = Length::Points(10.0);
+    let mut under = sized(400.0, 300.0);
+    under.layout.position = flex::Position::Absolute;
+    under.layout.inset.top = Length::Points(0.0);
+    under.z_index = Some(-1);
+    let (document, ids) = build(&[
+        insert(None, block(400.0, 400.0)),
+        insert(Some(0), bar),
+        insert(Some(0), block(400.0, 100.0)),
+        insert(Some(0), block(400.0, 100.0)),
+        insert(Some(3), badge),
+        insert(Some(0), under),
+    ]);
+    let (body, bar, first, second, badge, under) = (ids[0], ids[1], ids[2], ids[3], ids[4], ids[5]);
+    // The first section is at the top, under the bar; tree order would give the section.
+    assert_eq!(document.hit_test(20.0, 20.0), Some(bar));
+    assert_eq!(document.hit_test(20.0, 70.0), Some(first));
+    // The badge (in the second section, at y 100) is over the sections.
+    assert_eq!(document.hit_test(15.0, 115.0), Some(badge));
+    assert_eq!(document.hit_test(50.0, 150.0), Some(second));
+    // Below the sections, the negative layer is over the body; past it, the body.
+    assert_eq!(document.hit_test(50.0, 250.0), Some(under));
+    assert_eq!(document.hit_test(50.0, 350.0), Some(body));
 }

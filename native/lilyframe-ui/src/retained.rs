@@ -77,6 +77,9 @@ pub struct Style {
     pub text_rgba: u32,
     /// Corner radii of the border box, in points. Paint only.
     pub radii: Corners,
+    /// CSS `z-index`: `None` is `auto`. An integer makes a positioned box, or a flex item, a stacking context
+    /// painted in that layer of its parent context (CSS 2 Appendix E). Paint and hit-testing only.
+    pub z_index: Option<i32>,
     /// `Some` for a text leaf: the document holds its string, sets it in one of its fonts and measures it itself.
     pub text: Option<Text>,
     /// Whether the node takes focus, and its place in the sequential (Tab) order, as HTML's `tabindex`: `None`
@@ -484,6 +487,10 @@ impl StylePatch {
         if has(fields::BORDER) {
             to.border = from.border;
         }
+        // z-index goes with the position (it is the paint order of positioned boxes).
+        if has(fields::POSITION) {
+            style.z_index = self.style.z_index;
+        }
         if has(fields::RGBA) {
             style.rgba = self.style.rgba;
         }
@@ -807,7 +814,8 @@ fn same_text_layout(left: Option<Text>, right: Option<Text>) -> bool {
 /// layout fields the display list also reads (border widths, padding, overflow) advance only the document revision,
 /// which versions the display list.
 fn same_paint(left: &Style, right: &Style) -> bool {
-    left.rgba == right.rgba
+    left.z_index == right.z_index
+        && left.rgba == right.rgba
         && left.border_rgba == right.border_rgba
         && left.text_rgba == right.text_rgba
         && left.radii == right.radii
@@ -893,6 +901,9 @@ pub struct UiDocument {
     scene_revision: u64,
     root: Option<u32>,
     live_count: usize,
+    /// Committed styles with a `z-index` (removed nodes' included): none, and the painter and hit-testing skip
+    /// the layers other than 0.
+    pub(crate) z_indexed: usize,
     slots: Vec<Slot>,
     /// Each slot's style, beside the arena so that moving or re-placing a node copies a small node, not
     /// its style. `styles.len() == slots.len()` and `staged_styles.len() == staged_slots.len()`.
@@ -985,6 +996,7 @@ impl UiDocument {
             scene_revision: 0,
             root: None,
             live_count: 0,
+            z_indexed: 0,
             slots: Vec::new(),
             styles: Vec::new(),
             free: Vec::new(),
@@ -1927,6 +1939,10 @@ impl UiDocument {
                     .extend_from_slice(&self.staged_slots[committed_len..]);
                 self.styles
                     .extend_from_slice(&self.staged_styles[committed_len..]);
+                self.z_indexed += self.staged_styles[committed_len..]
+                    .iter()
+                    .filter(|style| style.z_index.is_some())
+                    .count();
                 for &slot in &self.touched {
                     if (slot as usize) < committed_len {
                         self.slots[slot as usize] = self.staged_slots[slot as usize];
@@ -1934,6 +1950,11 @@ impl UiDocument {
                 }
                 for &slot in &self.restyled {
                     if (slot as usize) < committed_len {
+                        let (old, new) = (
+                            self.styles[slot as usize].z_index.is_some(),
+                            self.staged_styles[slot as usize].z_index.is_some(),
+                        );
+                        self.z_indexed = self.z_indexed + usize::from(new) - usize::from(old);
                         self.styles[slot as usize] = self.staged_styles[slot as usize];
                     }
                 }
