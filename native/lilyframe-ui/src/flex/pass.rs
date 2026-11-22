@@ -64,12 +64,20 @@ pub(crate) struct BoxRecord {
     pub padding: Edges,
     pub margins: Edges,
     /// The first baseline, from the top of the border box: a text leaf's first line, or a container's first item's
-    /// (or first in-flow child's); `None` when the box has none.
-    pub baseline: Option<f64>,
-    /// What the box's vertical margins do in a block formatting context (CSS 2.1 §8.3.1).
-    pub collapse: Collapse,
-    /// [`PENDING`] and [`ESCAPING`].
+    /// (or first in-flow child's); NaN when the box has none (see [`BoxRecord::first_baseline`]).
+    pub baseline: f64,
+    /// What the box's vertical margins do in a block formatting context (CSS 2.1 §8.3.1): an index into the
+    /// workspace's collapse pool, or [`NONE`] for a box that brings only its own margins (it collapses through
+    /// when it is [`THROUGH`]).
+    pub collapse: u32,
+    /// [`PENDING`], [`ESCAPING`] and [`THROUGH`].
     pub flags: u8,
+}
+
+impl BoxRecord {
+    pub(crate) fn first_baseline(&self) -> Option<f64> {
+        (!self.baseline.is_nan()).then_some(self.baseline)
+    }
 }
 
 /// The record stands for an absolute box whose containing block is an ancestor of its parent (a static box): the
@@ -78,6 +86,8 @@ pub(crate) struct BoxRecord {
 pub(crate) const PENDING: u8 = 1;
 /// Some record below this one is [`PENDING`].
 pub(crate) const ESCAPING: u8 = 2;
+/// A box without a collapse entry whose top and bottom margins adjoin (an empty block leaf).
+pub(crate) const THROUGH: u8 = 4;
 
 /// A containing block's padding box, and where it starts in its border box.
 #[derive(Clone, Copy, Debug)]
@@ -338,6 +348,7 @@ struct Baseline {
     variants: usize,
     layout_entries: usize,
     intrinsic_entries: usize,
+    collapses: usize,
     measures: usize,
 }
 
@@ -354,6 +365,8 @@ pub(crate) struct Workspace {
     variants: Vec<VariantRecord>,
     layout_entries: Pool<LayoutEntry>,
     intrinsic_entries: Pool<IntrinsicEntry>,
+    /// The margin sets of block boxes (`BoxRecord::collapse`).
+    collapses: Pool<Collapse>,
     /// The measurer's answers. They outlive eras: an era copies the live ones into `spare_measures` and swaps.
     measures: Vec<MeasureEntry>,
     spare_measures: Vec<MeasureEntry>,
@@ -413,6 +426,7 @@ impl Workspace {
         self.variants.clear();
         self.layout_entries.clear();
         self.intrinsic_entries.clear();
+        self.collapses.clear();
         let kept = self.compact_measures();
         for slots in &mut self.sources {
             let (measures, measure_count) = if kept {
@@ -537,6 +551,7 @@ impl Workspace {
                 || outgrown(self.variants.len(), baseline.variants)
                 || outgrown(self.layout_entries.len(), baseline.layout_entries)
                 || outgrown(self.intrinsic_entries.len(), baseline.intrinsic_entries)
+                || outgrown(self.collapses.len(), baseline.collapses)
                 || outgrown(self.measures.len(), baseline.measures)
             {
                 self.clear();
@@ -572,6 +587,7 @@ impl Workspace {
             variants: self.variants.len(),
             layout_entries: self.layout_entries.len(),
             intrinsic_entries: self.intrinsic_entries.len(),
+            collapses: self.collapses.len(),
             measures: self.measures.len(),
         };
         self.baseline = Some(baseline);
@@ -591,6 +607,7 @@ impl Workspace {
         ensure(&mut self.variants, baseline.variants);
         ensure_pool(&mut self.layout_entries, baseline.layout_entries);
         ensure_pool(&mut self.intrinsic_entries, baseline.intrinsic_entries);
+        ensure_pool(&mut self.collapses, baseline.collapses);
         ensure(&mut self.measures, baseline.measures);
         // The next era's compaction copies at most the pool it compacts.
         let spare = self.measures.capacity();
@@ -727,8 +744,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 height: size.height,
                 padding,
                 margins,
-                baseline: None,
-                collapse: Collapse::default(),
+                baseline: f64::NAN,
+                collapse: NONE,
                 flags: 0,
             },
             base,
@@ -757,9 +774,21 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         self.push_record(BoxRecord {
             children: start as u32,
             child_count: count as u32,
-            flags: if escaping { ESCAPING } else { 0 },
+            flags: (template.flags & THROUGH) | if escaping { ESCAPING } else { 0 },
             ..template
         })
+    }
+
+    /// A record's margin sets, as its block parent reads them.
+    fn collapse_of(&self, record: &BoxRecord) -> Collapse {
+        if record.collapse == NONE {
+            Collapse {
+                through: record.flags & THROUGH != 0,
+                ..Collapse::default()
+            }
+        } else {
+            self.ws.collapses[record.collapse as usize]
+        }
     }
 
     /// Whether `node` is the containing block of its absolute descendants: a positioned box, or the root.
@@ -1110,8 +1139,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 && measured_height == 0.0
                 && content.height == 0.0;
             let record_mut = &mut self.ws.records[record as usize];
-            record_mut.baseline = baseline;
-            record_mut.collapse.through = through;
+            record_mut.baseline = baseline.unwrap_or(f64::NAN);
+            if through {
+                record_mut.flags |= THROUGH;
+            }
             return Ok(record);
         }
         let sizes = Sizing {
@@ -2026,7 +2057,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             container_baseline =
                 container_baseline.map(|baseline| f64::min(baseline, final_height));
         }
-        self.ws.records[record as usize].baseline = container_baseline;
+        self.ws.records[record as usize].baseline = container_baseline.unwrap_or(f64::NAN);
         self.ws.results.truncate(result_base);
         self.ws.children.truncate(child_base);
         Ok(record)
@@ -2397,7 +2428,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let placed = self.place(record, x, y, margins, frame.cb_width, frame.cb_height)?;
             self.ws.results[result_base + item.index as usize] = placed;
             let placed = &self.ws.records[placed as usize];
-            let baseline = placed.y + placed.baseline.unwrap_or(placed.height);
+            let baseline = placed.y + placed.first_baseline().unwrap_or(placed.height);
             if row && align == Align::Baseline && !auto_cross && shared_baseline.is_none() {
                 shared_baseline = Some(baseline);
             }
@@ -2526,9 +2557,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 child_margin =
                     auto_margins(child_margin, &child_style.margin, true, free / auto as f64);
             }
-            let top = laid_out.collapse.top.with(child_margin.top);
-            let bottom = laid_out.collapse.bottom.with(child_margin.bottom);
-            let through = laid_out.collapse.through;
+            let child_collapse = self.collapse_of(&laid_out);
+            let top = child_collapse.top.with(child_margin.top);
+            let bottom = child_collapse.bottom.with(child_margin.bottom);
+            let through = child_collapse.through;
             // Margins that collapse with this box's own top margin are outside it.
             let offset = if collapsing_first && own_top {
                 0.0
@@ -2547,7 +2579,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.ws.results[result_base + index] = placed;
             if first_baseline.is_none() {
                 let placed = &self.ws.records[placed as usize];
-                first_baseline = placed.baseline.map(|baseline| placed.y + baseline);
+                first_baseline = placed.first_baseline().map(|baseline| placed.y + baseline);
             }
             if collapsing_first {
                 first = first.join(top);
@@ -2676,8 +2708,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // A scroll container's baseline does not leave its box (Chromium clamps it).
             first_baseline = first_baseline.map(|baseline| f64::min(baseline, height));
         }
+        let collapse = if collapse == Collapse::default() {
+            NONE
+        } else {
+            let index = self.ws.collapses.len();
+            if index >= NONE as usize {
+                return Err(allocation_failed());
+            }
+            self.ws.collapses.push(collapse)?;
+            index as u32
+        };
         let record_mut = &mut self.ws.records[record as usize];
-        record_mut.baseline = first_baseline;
+        record_mut.baseline = first_baseline.unwrap_or(f64::NAN);
         record_mut.collapse = collapse;
         self.ws.results.truncate(result_base);
         self.ws.children.truncate(child_base);
@@ -2724,8 +2766,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     height: 0.0,
                     padding: Edges::default(),
                     margins: Edges::default(),
-                    baseline: None,
-                    collapse: Collapse::default(),
+                    baseline: f64::NAN,
+                    collapse: NONE,
                     flags: PENDING,
                 })?;
                 self.ws.results[result_base + index] = pending;
@@ -3093,7 +3135,7 @@ fn distribution(alignment: Distribute, free: f64, count: usize) -> (f64, f64) {
 /// How far an item's baseline is from its margin box's cross-start edge: the top, or with wrap-reverse the bottom. An
 /// item without a baseline has one synthesized from its border box's bottom.
 fn baseline_distance(record: &BoxRecord, margins: Edges, wrap_reverse: bool) -> f64 {
-    let baseline = record.baseline.unwrap_or(record.height);
+    let baseline = record.first_baseline().unwrap_or(record.height);
     if wrap_reverse {
         margins.bottom + record.height - baseline
     } else {
@@ -3501,3 +3543,6 @@ fn auto_margins(used: Edges, specified: &EdgeLengths, row: bool, value: f64) -> 
         }
     }
 }
+
+#[cfg(test)]
+const _: () = assert!(std::mem::size_of::<BoxRecord>() == 128);
