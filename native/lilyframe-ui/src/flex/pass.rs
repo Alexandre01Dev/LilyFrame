@@ -1396,6 +1396,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     gutter_width,
                     gutter_height,
                     indefinite_height,
+                    given_height: forced_height.is_some(),
                 },
                 limit_width,
                 limit_height,
@@ -1629,7 +1630,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             record
         } else if style.display == Display::Table {
             self.table(node, depth, sizes, limit_width)?
-        } else if style.display.is_block() || style.display.is_table_part() {
+        } else if style.display.is_block()
+            || style.display.is_table_part()
+            || style.display == Display::Grid
+        {
+            // A grid container is laid out as a block that starts a formatting context until the grid layout lands.
             self.block(node, depth, sizes, limit_width, collapse)?
         } else {
             self.flex(node, depth, sizes, limit_width)?
@@ -1938,7 +1943,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.store_intrinsic(node, flags, bits, present, value)?;
             return Ok(value);
         }
-        let mut sum_up = if style.display.is_block() {
+        let mut sum_up = if style.display.is_block() || style.display == Display::Grid {
             !row
         } else {
             is_row(&style) == row
@@ -2175,6 +2180,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             gutter_width,
             gutter_height,
             indefinite_height,
+            ..
         } = sizes;
         // What the content box leaves of the border box: padding, border and scrollbars.
         let (inset_width, inset_height) =
@@ -3071,6 +3077,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             gutter_width,
             gutter_height,
             indefinite_height,
+            ..
         } = sizes;
         let style = self.style(node);
         let width = match width {
@@ -3758,6 +3765,9 @@ struct Sizing {
     /// The given height sizes the box but is indefinite for its children's percentages (a flexed height in a
     /// column whose height is indefinite: CSS Flexbox §9.8).
     indefinite_height: bool,
+    /// The height is one the parent gave (stretched, flexed), not the box's own: a table's is its wrapper's, its
+    /// captions included.
+    given_height: bool,
 }
 
 /// A placed flex line's top and baselines: its first (its baseline-aligned items' shared one, else its startmost
@@ -3840,7 +3850,7 @@ enum Distribute {
 impl Distribute {
     fn from_justify(justify: JustifyContent) -> Distribute {
         match justify {
-            JustifyContent::FlexStart => Distribute::Start,
+            JustifyContent::FlexStart | JustifyContent::Stretch => Distribute::Start,
             JustifyContent::FlexEnd => Distribute::End,
             JustifyContent::Center => Distribute::Center,
             JustifyContent::SpaceBetween => Distribute::Between,
@@ -4011,7 +4021,11 @@ fn independent_context(style: &Style) -> bool {
         || style.align_content != AlignContent::Stretch
         || matches!(
             style.display,
-            Display::FlowRoot | Display::Table | Display::TableCell | Display::TableCaption
+            Display::FlowRoot
+                | Display::Table
+                | Display::TableCell
+                | Display::TableCaption
+                | Display::Grid
         )
 }
 

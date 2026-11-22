@@ -978,6 +978,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             extra_height,
             gutter_width,
             gutter_height,
+            given_height,
             ..
         } = sizes;
         let style = self.style(node);
@@ -1142,13 +1143,20 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // The table's own height (its border box's, and its limits) is its grid's, without the captions.
         let content = rows_height + spacing_rows;
         // A table taller than its content gives its rows the rest, in proportion to their heights.
+        // A height is a minimum: the grid box is never shorter than its content (CSS 2.1 §17.5.3). One the parent
+        // gave (a flex item's, stretched or flexed) is the wrapper's: the grid box has it less the captions.
         let box_height = match height {
             Some(height) => {
+                let height = if given_height {
+                    height - top_captions - bottom_captions
+                } else {
+                    height
+                };
                 let room = height - extra_height - gutter_height - content;
                 if room > 0.0 && row_count > 0 {
                     self.spread_rows(grid.rows..grid.rows + row_count, room);
                 }
-                height
+                height.max(content + extra_height + gutter_height)
             }
             None => clamp_dimension(
                 content + extra_height + gutter_height,

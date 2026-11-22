@@ -119,6 +119,9 @@ pub enum Display {
     TableCaption,
     TableColumn,
     TableColumnGroup,
+    /// A grid container (CSS Grid 1; `inline` makes it an `inline-grid`): its items placed in rows and columns
+    /// (laid out as a block until the grid layout lands).
+    Grid,
 }
 
 impl Display {
@@ -159,6 +162,43 @@ pub struct TableStyle {
     /// A cell's `colspan` (a column's or a column group's `span`) and `rowspan`; 0 is 1.
     pub column_span: u32,
     pub row_span: u32,
+}
+
+/// A grid container's `grid-auto-flow` and a grid item's placement (CSS Grid 1 §7.7, §8.3). Its track lists,
+/// template areas and line names are strings its source holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GridStyle {
+    /// `grid-auto-flow`: `column` (else `row`), and `dense`.
+    pub flow_column: bool,
+    pub dense: bool,
+    /// `grid-row-start` and `-end`, `grid-column-start` and `-end`.
+    pub row_start: GridLine,
+    pub row_end: GridLine,
+    pub column_start: GridLine,
+    pub column_end: GridLine,
+}
+
+impl GridStyle {
+    pub const DEFAULT: GridStyle = GridStyle {
+        flow_column: false,
+        dense: false,
+        row_start: GridLine::Auto,
+        row_end: GridLine::Auto,
+        column_start: GridLine::Auto,
+        column_end: GridLine::Auto,
+    };
+}
+
+/// One end of a grid item's placement on an axis (CSS Grid 1 §8.3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GridLine {
+    #[default]
+    Auto,
+    /// A line: its number, from 1 (negative from the end, never 0); with a name (`named`), the number-th line so
+    /// named (0: the name alone, CSS's `<custom-ident>`).
+    Line { number: i32, named: bool },
+    /// A span of `count` tracks (at least 1); with a name, up to the count-th line so named (0 is 1).
+    Span { count: u32, named: bool },
 }
 
 /// `justify-self` / `justify-items` of a block-level box in block layout (CSS Box Alignment 3 §6.1).
@@ -210,6 +250,8 @@ pub enum JustifyContent {
     SpaceBetween,
     SpaceAround,
     SpaceEvenly,
+    /// `stretch`: a grid's auto tracks share the free room (its `normal`); in a flex container, as `FlexStart`.
+    Stretch,
 }
 
 /// `align-items` / `align-self`. `Auto` is only meaningful for `align-self`.
@@ -312,6 +354,8 @@ pub struct Style {
     pub vertical_align: VerticalAlign,
     /// A table's and its parts' own properties.
     pub table: TableStyle,
+    /// A grid container's flow and a grid item's placement.
+    pub grid: GridStyle,
 }
 
 /// CSS `vertical-align` (CSS 2.1 §10.8.1): an inline-level box's baseline raised (positive) or lowered from its
@@ -406,6 +450,7 @@ impl Style {
             column_span: 0,
             row_span: 0,
         },
+        grid: GridStyle::DEFAULT,
         order: 0,
     };
 

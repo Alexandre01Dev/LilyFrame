@@ -98,6 +98,33 @@ pub struct Style {
     pub strut: Option<Strut>,
     /// A forced line break (`<br>`): an inline-level leaf with no content.
     pub line_break: bool,
+    /// A grid container's track lists and template areas, a grid item's line names (`None` without any).
+    pub grid: Option<GridText>,
+}
+
+/// A grid container's track lists and template areas and a grid item's line names (document ABI 16, the syntax of
+/// [`crate::grid`]): in a mutation, each string's UTF-8 bytes in the batch's text (empty for none); in a committed
+/// style, every `start` counts the node's grid string changes and each part keeps its length (as [`Label`]). The
+/// document holds the strings, one after the other with a NUL between them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GridText {
+    /// By [`grid_part`].
+    pub parts: [Label; grid_part::COUNT],
+}
+
+/// The parts of a [`GridText`].
+pub mod grid_part {
+    pub const TEMPLATE_COLUMNS: usize = 0;
+    pub const TEMPLATE_ROWS: usize = 1;
+    pub const TEMPLATE_AREAS: usize = 2;
+    pub const AUTO_COLUMNS: usize = 3;
+    pub const AUTO_ROWS: usize = 4;
+    /// The names of `grid-row-start`, `-end`, `grid-column-start` and `-end`.
+    pub const ROW_START: usize = 5;
+    pub const ROW_END: usize = 6;
+    pub const COLUMN_START: usize = 7;
+    pub const COLUMN_END: usize = 8;
+    pub const COUNT: usize = 9;
 }
 
 /// A block container's font for its line boxes: `font` (a document font, or 0 for none: only the alignment) set
@@ -475,10 +502,13 @@ impl StylePatch {
     fn apply(self, style: &mut Style) {
         let has = |bit: u32| self.fields & bit != 0;
         let (from, to) = (&self.style.layout, &mut style.layout);
+        // The table's and the grid's fields go with the display.
         if has(fields::DISPLAY) {
             to.display = from.display;
             to.inline = from.inline;
             to.table = from.table;
+            to.grid = from.grid;
+            style.grid = self.style.grid;
         }
         if has(fields::DIRECTION) {
             to.direction = from.direction;
@@ -1007,6 +1037,10 @@ pub struct UiDocument {
     /// Each slot's text-leaf string and accessible name, beside the styles and staged the same way.
     texts: strings::SlotStrings,
     labels: strings::SlotStrings,
+    /// Each slot's grid strings (`Style::grid`), joined by NULs.
+    grids: strings::SlotStrings,
+    /// Room to join a node's grid strings and check its template areas in, kept between batches.
+    grid_scratch: (String, crate::grid::AreaScratch),
     /// The fonts text leaves are set in, numbered from 1; never removed before the document.
     fonts: Vec<Arc<Font>>,
 
@@ -1096,6 +1130,8 @@ impl UiDocument {
             staged_free: Vec::new(),
             texts: strings::SlotStrings::default(),
             labels: strings::SlotStrings::default(),
+            grids: strings::SlotStrings::default(),
+            grid_scratch: (String::new(), crate::grid::AreaScratch::default()),
             fonts: Vec::new(),
             batch: 0,
             marks: Vec::new(),
@@ -1152,6 +1188,7 @@ impl UiDocument {
         self.staged_styles.try_reserve(nodes).map_err(failed)?;
         self.texts.reserve(nodes).map_err(failed)?;
         self.labels.reserve(nodes).map_err(failed)?;
+        self.grids.reserve(nodes).map_err(failed)?;
         self.restyled.try_reserve(nodes).map_err(failed)?;
         self.free.try_reserve(nodes).map_err(failed)?;
         self.staged_free.try_reserve(nodes).map_err(failed)?;
@@ -1248,6 +1285,17 @@ impl UiDocument {
         committed_node(&self.slots, self.epoch, id)?;
         self.styles[id.slot as usize].label?;
         Some(&self.labels[id.slot as usize])
+    }
+
+    /// The committed grid strings of a node, by [`grid_part`] (empty for none), when it has any.
+    pub fn grid_of(&self, id: NodeId) -> Option<[&str; grid_part::COUNT]> {
+        committed_node(&self.slots, self.epoch, id)?;
+        self.styles[id.slot as usize].grid?;
+        let mut parts = [""; grid_part::COUNT];
+        for (index, part) in self.grids[id.slot as usize].split('\0').enumerate() {
+            *parts.get_mut(index)? = part;
+        }
+        Some(parts)
     }
 
     /// The committed string of a text leaf.
@@ -1448,6 +1496,7 @@ impl UiDocument {
         let committed_len = self.slots.len();
         self.texts.prepare_commit(committed_len).map_err(failed)?;
         self.labels.prepare_commit(committed_len).map_err(failed)?;
+        self.grids.prepare_commit(committed_len).map_err(failed)?;
         self.pending = Some(Pending {
             arena_changed: true,
             scene_changed,
@@ -1492,6 +1541,12 @@ impl UiDocument {
                 let mut style = style.canonicalized();
                 let source = text_source(&style, text)?;
                 let name = label_source(&style, text)?;
+                let grid = self.join_grid(&style, text)?;
+                if let Some(grid) = style.grid.as_mut() {
+                    for part in &mut grid.parts {
+                        part.start = 0;
+                    }
+                }
                 if let Some(text) = style.text.as_mut() {
                     // A new node: its string's serial starts anywhere, since nothing compares it with an older one.
                     text.start = 0;
@@ -1513,6 +1568,9 @@ impl UiDocument {
                 }
                 if let Some(name) = name {
                     self.stage_label(slot, name)?;
+                }
+                if grid {
+                    self.stage_grid(slot)?;
                 }
                 // A reused slot must not answer with its previous occupant's results.
                 self.invalidate(slot)?;
@@ -1551,6 +1609,22 @@ impl UiDocument {
                 if fields.semantics & semantic_fields::LABEL != 0 {
                     name = label_source(&style, text)?;
                 }
+                // The grid strings come with the display.
+                let grid = fields.fields & fields::DISPLAY != 0 && self.join_grid(&style, text)?;
+                let mut new_grid = false;
+                if grid && let Some(new) = style.grid.as_mut() {
+                    let same = old.grid.is_some()
+                        && self.grids.staged(slot as usize) == self.grid_scratch.0;
+                    let serial = match old.grid {
+                        Some(old) if same => old.parts[0].start,
+                        Some(old) => old.parts[0].start.wrapping_add(1),
+                        None => 0,
+                    };
+                    for part in &mut new.parts {
+                        part.start = serial;
+                    }
+                    new_grid = !same;
+                }
                 let mut new_name = false;
                 if let (Some(name), Some(new)) = (name, style.label.as_mut()) {
                     let same = old.label.is_some() && self.labels.staged(slot as usize) == name;
@@ -1570,6 +1644,9 @@ impl UiDocument {
                     if new_name && let Some(name) = name {
                         self.stage_label(slot, name)?;
                     }
+                    if new_grid {
+                        self.stage_grid(slot)?;
+                    }
                     // Paint is not layout: only a layout style or content change invalidates anything (new
                     // content also forgets the measurements of the old; a text's alignment is paint).
                     if old.layout != style.layout
@@ -1577,6 +1654,7 @@ impl UiDocument {
                         || !same_text_layout(old.text, style.text)
                         || old.strut != style.strut
                         || old.line_break != style.line_break
+                        || old.grid != style.grid
                     {
                         self.invalidate_ancestry(slot)?;
                     }
@@ -1658,6 +1736,58 @@ impl UiDocument {
     fn stage_text(&mut self, slot: u32, source: &str) -> Result<(), RetainedError> {
         self.texts
             .set(slot, source, self.batch)
+            .map_err(|_| RetainedError::AllocationFailed)
+    }
+
+    /// Check a style's grid strings in the batch's text and join them, NUL between them, in `grid_scratch`: false
+    /// when it has none. A string outside the text is `InvalidText`; one the grammar refuses, `InvalidStyle`.
+    fn join_grid(&mut self, style: &Style, text: &str) -> Result<bool, RetainedError> {
+        use crate::grid;
+        let Some(parts) = style.grid else {
+            return Ok(false);
+        };
+        let (joined, areas) = &mut self.grid_scratch;
+        joined.clear();
+        for (index, part) in parts.parts.iter().enumerate() {
+            let start = part.start as usize;
+            let end = start
+                .checked_add(part.length as usize)
+                .ok_or(RetainedError::InvalidText)?;
+            if end > text.len() || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+                return Err(RetainedError::InvalidText);
+            }
+            let source = &text[start..end];
+            let valid = match index {
+                grid_part::TEMPLATE_COLUMNS | grid_part::TEMPLATE_ROWS => {
+                    grid::track_list(source, &mut grid::Check).is_ok()
+                }
+                grid_part::TEMPLATE_AREAS => grid::areas(source, &mut grid::Check, areas).is_ok(),
+                grid_part::AUTO_COLUMNS | grid_part::AUTO_ROWS => {
+                    grid::auto_tracks(source, &mut grid::Check).is_ok()
+                }
+                _ => source.is_empty() || grid::is_name(source),
+            };
+            if !valid || source.contains('\0') {
+                return Err(RetainedError::InvalidStyle);
+            }
+            if index > 0 {
+                joined
+                    .try_reserve(1)
+                    .map_err(|_| RetainedError::AllocationFailed)?;
+                joined.push('\0');
+            }
+            joined
+                .try_reserve(source.len())
+                .map_err(|_| RetainedError::AllocationFailed)?;
+            joined.push_str(source);
+        }
+        Ok(true)
+    }
+
+    /// Set a staged grid's strings from `grid_scratch`, as [`Self::stage_text`] sets a string.
+    fn stage_grid(&mut self, slot: u32) -> Result<(), RetainedError> {
+        self.grids
+            .set(slot, &self.grid_scratch.0, self.batch)
             .map_err(|_| RetainedError::AllocationFailed)
     }
 
@@ -2073,6 +2203,7 @@ impl UiDocument {
                 // Room was reserved while staging: these copies allocate nothing.
                 self.texts.commit(committed_len);
                 self.labels.commit(committed_len);
+                self.grids.commit(committed_len);
                 self.free.truncate(self.free_low_water);
                 self.free
                     .extend_from_slice(&self.staged_free[self.free_low_water..]);
@@ -2126,6 +2257,7 @@ impl UiDocument {
             self.restyled.clear();
             self.texts.discard(committed_len);
             self.labels.discard(committed_len);
+            self.grids.discard(committed_len);
             self.staged_slots.truncate(committed_len);
             self.staged_styles.truncate(committed_len);
             self.staged_free.truncate(self.free_low_water);
@@ -2301,6 +2433,9 @@ impl UiDocument {
                 .push_slot()
                 .map_err(|_| RetainedError::AllocationFailed)?;
             self.labels
+                .push_slot()
+                .map_err(|_| RetainedError::AllocationFailed)?;
+            self.grids
                 .push_slot()
                 .map_err(|_| RetainedError::AllocationFailed)?;
             self.staged_slots.push(Slot {
@@ -2530,6 +2665,7 @@ impl UiDocument {
         assert_eq!(self.staged_styles.len(), self.staged_slots.len());
         self.texts.verify(self.slots.len());
         self.labels.verify(self.slots.len());
+        self.grids.verify(self.slots.len());
         assert!(self.restyled.is_empty());
         for (index, (committed, staged)) in self.slots.iter().zip(&self.staged_slots).enumerate() {
             assert_eq!(committed.generation, staged.generation);
@@ -2546,6 +2682,12 @@ impl UiDocument {
                     if let Some(label) = self.styles[index].label {
                         assert!(self.labels.same(index));
                         assert_eq!(self.labels[index].len(), label.length as usize);
+                    }
+                    if let Some(grid) = self.styles[index].grid {
+                        assert!(self.grids.same(index));
+                        let joined: usize =
+                            grid.parts.iter().map(|part| part.length as usize).sum();
+                        assert_eq!(self.grids[index].len(), joined + grid_part::COUNT - 1);
                     }
                     assert_eq!(a.depth, b.depth);
                     assert!(a.rect.zip(b.rect).is_some_and(|(a, b)| a.same_bits(b)));

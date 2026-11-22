@@ -14,15 +14,19 @@ use std::slice;
 use super::text::UiTextFont;
 use super::{BUFFER_TOO_SMALL, INVALID_ARGUMENT, OK, PANIC, checked_range, overlaps};
 use crate::flex::{
-    Align, AlignContent, BoxSizing, Display, EdgeLengths, Edges, FlexDirection, FlexWrap, Justify,
-    JustifyAlign, JustifyContent, Length, MeasureAxis, MeasureMode, MeasureRequest, Overflow,
-    Position, Size, TableStyle, VerticalAlign,
+    Align, AlignContent, BoxSizing, Display, EdgeLengths, Edges, FlexDirection, FlexWrap, GridLine,
+    GridStyle, Justify, JustifyAlign, JustifyContent, Length, MeasureAxis, MeasureMode,
+    MeasureRequest, Overflow, Position, Size, TableStyle, VerticalAlign,
 };
+use crate::grid::MAX_GRID_LINE;
 use crate::layout::MAX_NODES;
+#[cfg(test)]
+use crate::retained::grid_part;
 use crate::retained::{
-    Corners, Failure, KeyInput, Label, MAX_OPERATIONS, MAX_TEXT_BYTES, Measurer, Mutation, NodeId,
-    NodeRef, PaintCommand, PaintGlyph, PaintSink, PointerInput, RetainedError, Role, SceneCommand,
-    Strut, Style, StylePatch, Text, UiDocument, access, fields, semantic_fields,
+    Corners, Failure, GridText, KeyInput, Label, MAX_OPERATIONS, MAX_TEXT_BYTES, Measurer,
+    Mutation, NodeId, NodeRef, PaintCommand, PaintGlyph, PaintSink, PointerInput, RetainedError,
+    Role, SceneCommand, Strut, Style, StylePatch, Text, UiDocument, access, fields,
+    semantic_fields,
 };
 use crate::text::{LineHeight, TextAlign, TextStyle, WhiteSpace};
 
@@ -71,7 +75,18 @@ pub use pointer::{
 /// Version 15: tables. `LF_UI_DISPLAY_TABLE` to `_TABLE_COLUMN_GROUP`, and the style's table fields at its end under
 /// the display mask: `table_layout`, `border_collapse`, `border_spacing_x`/`_y`, `caption_side`, `column_span`,
 /// `row_span` (`lf_ui_style` 640 bytes, `lf_ui_op` 728).
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 15;
+/// Version 16: grids. `LF_UI_DISPLAY_GRID` and `_INLINE_GRID`; the style's grid fields at its end under the display
+/// mask: a grid container's track lists, template areas and auto tracks as strings of the batch's text, its
+/// `grid_auto_flow`, a grid item's four lines (`lf_ui_grid_line`); `LF_UI_JUSTIFY_STRETCH` (`lf_ui_style` 752
+/// bytes, `lf_ui_op` 840).
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 16;
+
+/// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
+const GRID_FLOW_COLUMN: u32 = 1;
+const GRID_FLOW_DENSE: u32 = 2;
+const GRID_LINE_AUTO: u32 = 0;
+const GRID_LINE_LINE: u32 = 1;
+const GRID_LINE_SPAN: u32 = 2;
 
 /// `LF_UI_TABLE_LAYOUT_*`, `LF_UI_BORDER_*` and `LF_UI_CAPTION_*`.
 const TABLE_LAYOUT_AUTO: u32 = 0;
@@ -338,6 +353,37 @@ pub struct RawStyle {
     pub column_span: u32,
     pub row_span: u32,
     pub reserved: u32,
+    /// A grid container's strings in the batch's text, each an offset and a length (0 and 0 for none):
+    /// `grid-template-columns`, `-rows`, `grid-template-areas`, `grid-auto-columns`, `-rows`.
+    pub grid_template_columns_offset: u32,
+    pub grid_template_columns_length: u32,
+    pub grid_template_rows_offset: u32,
+    pub grid_template_rows_length: u32,
+    pub grid_template_areas_offset: u32,
+    pub grid_template_areas_length: u32,
+    pub grid_auto_columns_offset: u32,
+    pub grid_auto_columns_length: u32,
+    pub grid_auto_rows_offset: u32,
+    pub grid_auto_rows_length: u32,
+    /// `LF_UI_GRID_FLOW_ROW` or `_COLUMN`, `_DENSE` or-ed.
+    pub grid_auto_flow: u32,
+    pub grid_reserved: u32,
+    /// A grid item's `grid-row-start`, `-end`, `grid-column-start`, `-end`.
+    pub grid_row_start: RawGridLine,
+    pub grid_row_end: RawGridLine,
+    pub grid_column_start: RawGridLine,
+    pub grid_column_end: RawGridLine,
+}
+
+/// `lf_ui_grid_line`: one end of a grid item's placement: `LF_UI_GRID_LINE_*`, an integer and a name in the batch's
+/// text (offset and length; 0 and 0 for none).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RawGridLine {
+    pub kind: u32,
+    pub integer: i32,
+    pub name_offset: u32,
+    pub name_length: u32,
 }
 
 /// `lf_ui_paint_rect`: an absolute rectangle.
@@ -583,9 +629,16 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 728);
-    assert!(std::mem::offset_of!(RawOperation, semantics) == 720);
-    assert!(size_of::<RawStyle>() == 640);
+    assert!(size_of::<RawOperation>() == 840);
+    assert!(std::mem::offset_of!(RawOperation, semantics) == 832);
+    assert!(size_of::<RawStyle>() == 752);
+    assert!(std::mem::offset_of!(RawStyle, grid_template_columns_offset) == 640);
+    assert!(std::mem::offset_of!(RawStyle, grid_template_areas_offset) == 656);
+    assert!(std::mem::offset_of!(RawStyle, grid_auto_rows_length) == 676);
+    assert!(std::mem::offset_of!(RawStyle, grid_auto_flow) == 680);
+    assert!(std::mem::offset_of!(RawStyle, grid_row_start) == 688);
+    assert!(std::mem::offset_of!(RawStyle, grid_column_end) == 736);
+    assert!(size_of::<RawGridLine>() == 16);
     assert!(std::mem::offset_of!(RawStyle, table_layout) == 600);
     assert!(std::mem::offset_of!(RawStyle, border_spacing_x) == 608);
     assert!(std::mem::offset_of!(RawStyle, caption_side) == 624);
@@ -1406,6 +1459,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         {
             (layout.display, layout.inline) = display(raw.display)?;
             layout.table = table(raw)?;
+            (layout.grid, style.grid) = grid(raw)?;
         },
         raw.display == 0
             && raw.table_layout == 0
@@ -1415,8 +1469,9 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             && raw.caption_side == 0
             && raw.column_span == 0
             && raw.row_span == 0
+            && grid(raw) == Some((GridStyle::DEFAULT, None))
     );
-    if raw.reserved != 0 {
+    if raw.reserved != 0 || raw.grid_reserved != 0 {
         return None;
     }
     field!(
@@ -1728,7 +1783,7 @@ fn tag<T: Copy>(value: u32, table: &[T]) -> Option<T> {
 }
 
 /// `LF_UI_DISPLAY_*`: the inner display, and whether the outer one is inline.
-const DISPLAYS: [(Display, bool); 17] = [
+const DISPLAYS: [(Display, bool); 19] = [
     (Display::Flex, false),
     (Display::Block, false),
     (Display::None, false),
@@ -1746,6 +1801,8 @@ const DISPLAYS: [(Display, bool); 17] = [
     (Display::TableCaption, false),
     (Display::TableColumn, false),
     (Display::TableColumnGroup, false),
+    (Display::Grid, false),
+    (Display::Grid, true),
 ];
 
 /// A table's and its parts' fields: known tags, spans within HTML's limits (the spacing's range is the style's
@@ -1770,6 +1827,90 @@ fn table(raw: &RawStyle) -> Option<TableStyle> {
 
 fn display(value: u32) -> Option<(Display, bool)> {
     tag(value, &DISPLAYS)
+}
+
+/// A grid container's and a grid item's fields: the flow's known bits, the lines' kinds with integers in range, and
+/// the strings' ranges (a string of no length has offset 0); the strings themselves are checked against the batch's
+/// text when it is applied. `None` for the strings when there are none.
+fn grid(raw: &RawStyle) -> Option<(GridStyle, Option<GridText>)> {
+    if raw.grid_auto_flow & !(GRID_FLOW_COLUMN | GRID_FLOW_DENSE) != 0 {
+        return None;
+    }
+    let range = |offset: u32, length: u32| {
+        (length != 0 || offset == 0).then_some(Label {
+            start: offset,
+            length,
+        })
+    };
+    let line = |raw: RawGridLine| -> Option<(GridLine, Label)> {
+        let name = range(raw.name_offset, raw.name_length)?;
+        let named = name.length != 0;
+        let within = raw.integer.unsigned_abs() <= MAX_GRID_LINE;
+        let line = match raw.kind {
+            GRID_LINE_AUTO if raw.integer == 0 && !named => GridLine::Auto,
+            GRID_LINE_LINE if within && (raw.integer != 0 || named) => GridLine::Line {
+                number: raw.integer,
+                named,
+            },
+            GRID_LINE_SPAN if within && (raw.integer > 0 || named && raw.integer == 0) => {
+                GridLine::Span {
+                    count: raw.integer as u32,
+                    named,
+                }
+            }
+            _ => return None,
+        };
+        Some((line, name))
+    };
+    let (row_start, row_start_name) = line(raw.grid_row_start)?;
+    let (row_end, row_end_name) = line(raw.grid_row_end)?;
+    let (column_start, column_start_name) = line(raw.grid_column_start)?;
+    let (column_end, column_end_name) = line(raw.grid_column_end)?;
+    let text = GridText {
+        parts: [
+            range(
+                raw.grid_template_columns_offset,
+                raw.grid_template_columns_length,
+            )?,
+            range(raw.grid_template_rows_offset, raw.grid_template_rows_length)?,
+            range(
+                raw.grid_template_areas_offset,
+                raw.grid_template_areas_length,
+            )?,
+            range(raw.grid_auto_columns_offset, raw.grid_auto_columns_length)?,
+            range(raw.grid_auto_rows_offset, raw.grid_auto_rows_length)?,
+            row_start_name,
+            row_end_name,
+            column_start_name,
+            column_end_name,
+        ],
+    };
+    let style = GridStyle {
+        flow_column: raw.grid_auto_flow & GRID_FLOW_COLUMN != 0,
+        dense: raw.grid_auto_flow & GRID_FLOW_DENSE != 0,
+        row_start,
+        row_end,
+        column_start,
+        column_end,
+    };
+    let any = text.parts.iter().any(|part| part.length != 0);
+    Some((style, any.then_some(text)))
+}
+
+/// A grid item's line, encoded with its name's range.
+#[cfg(test)]
+fn raw_grid_line(line: GridLine, name: Label) -> RawGridLine {
+    let (kind, integer) = match line {
+        GridLine::Auto => (GRID_LINE_AUTO, 0),
+        GridLine::Line { number, .. } => (GRID_LINE_LINE, number),
+        GridLine::Span { count, .. } => (GRID_LINE_SPAN, count as i32),
+    };
+    RawGridLine {
+        kind,
+        integer,
+        name_offset: name.start,
+        name_length: name.length,
+    }
 }
 
 /// `LF_UI_JUSTIFY_SELF_*`, with `LF_UI_JUSTIFY_SELF_SAFE`; any other bit is malformed.
@@ -1828,6 +1969,7 @@ fn justify(value: u32) -> Option<JustifyContent> {
             JustifyContent::SpaceBetween,
             JustifyContent::SpaceAround,
             JustifyContent::SpaceEvenly,
+            JustifyContent::Stretch,
         ],
     )
 }
@@ -2060,6 +2202,9 @@ pub(crate) fn fixed_raw(
 /// Test-only: the raw form of a decoded style, the inverse of `decode_style` for every field.
 #[cfg(test)]
 pub(crate) fn raw_style(style: &Style) -> RawStyle {
+    let grid_parts = style
+        .grid
+        .map_or([Label::default(); grid_part::COUNT], |grid| grid.parts);
     fn length(value: Length) -> RawLength {
         match value {
             Length::Auto => RawLength::default(),
@@ -2122,6 +2267,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 JustifyContent::SpaceBetween,
                 JustifyContent::SpaceAround,
                 JustifyContent::SpaceEvenly,
+                JustifyContent::Stretch,
             ],
         ),
         align_items: index(
@@ -2288,6 +2434,33 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         column_span: layout.table.column_span,
         row_span: layout.table.row_span,
         reserved: 0,
+        grid_template_columns_offset: grid_parts[grid_part::TEMPLATE_COLUMNS].start,
+        grid_template_columns_length: grid_parts[grid_part::TEMPLATE_COLUMNS].length,
+        grid_template_rows_offset: grid_parts[grid_part::TEMPLATE_ROWS].start,
+        grid_template_rows_length: grid_parts[grid_part::TEMPLATE_ROWS].length,
+        grid_template_areas_offset: grid_parts[grid_part::TEMPLATE_AREAS].start,
+        grid_template_areas_length: grid_parts[grid_part::TEMPLATE_AREAS].length,
+        grid_auto_columns_offset: grid_parts[grid_part::AUTO_COLUMNS].start,
+        grid_auto_columns_length: grid_parts[grid_part::AUTO_COLUMNS].length,
+        grid_auto_rows_offset: grid_parts[grid_part::AUTO_ROWS].start,
+        grid_auto_rows_length: grid_parts[grid_part::AUTO_ROWS].length,
+        grid_auto_flow: if layout.grid.flow_column {
+            GRID_FLOW_COLUMN
+        } else {
+            0
+        } | if layout.grid.dense {
+            GRID_FLOW_DENSE
+        } else {
+            0
+        },
+        grid_reserved: 0,
+        grid_row_start: raw_grid_line(layout.grid.row_start, grid_parts[grid_part::ROW_START]),
+        grid_row_end: raw_grid_line(layout.grid.row_end, grid_parts[grid_part::ROW_END]),
+        grid_column_start: raw_grid_line(
+            layout.grid.column_start,
+            grid_parts[grid_part::COLUMN_START],
+        ),
+        grid_column_end: raw_grid_line(layout.grid.column_end, grid_parts[grid_part::COLUMN_END]),
     }
 }
 

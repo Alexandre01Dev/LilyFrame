@@ -339,14 +339,14 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 15);
+    assert_eq!(lf_ui_document_abi_version(), 16);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
     // 80 bytes shorter; 4: pointer events without paths; 5: no semantic block, records 32 bytes shorter) are refused
     // explicitly, never misread as version 9; 6 had the label range reserved, 7 every box a containing block, 8
     // styles 8 bytes shorter, 9 reserved words where the justification is, 10 styles 16 bytes shorter and a line
     // height of 0 for normal, 11 styles 8 bytes shorter and tree-order painting, 12 no line boxes (a container's text
-    // fields had to be zero), 13 styles 8 bytes shorter, 14 styles 40 bytes shorter.
-    for refused in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14] {
+    // fields had to be zero), 13 styles 8 bytes shorter, 14 styles 40 bytes shorter, 15 styles 112 bytes shorter.
+    for refused in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(
             unsafe { lf_ui_document_create(refused, 0, &mut handle) },
@@ -583,7 +583,7 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
         },
         // Unknown enumeration tags, one per enumeration.
         with_style(RawStyle {
-            display: 17,
+            display: 19,
             ..child.style
         }),
         with_style(RawStyle {
@@ -595,7 +595,7 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
             ..child.style
         }),
         with_style(RawStyle {
-            justify_content: 6,
+            justify_content: 7,
             ..child.style
         }),
         with_style(RawStyle {
@@ -1694,4 +1694,182 @@ fn table_fields_round_trip_through_the_abi() {
         assert!(decode_style(&malformed, FIELD_ALL, semantic_fields::ALL).is_none());
     }
     assert!(decode_style(&raw, FIELD_ALL & !fields::DISPLAY, semantic_fields::ALL).is_none());
+}
+
+/// The grid fields (document ABI 16) decode under the display mask and encode back: the strings' ranges, the flow
+/// and the four lines; unknown tags, integers out of range, a range with an offset but no length, a line 0 or a span
+/// of 0 without a name and the reserved word are malformed, and outside the mask they must be zero.
+#[test]
+fn grid_fields_round_trip_through_the_abi() {
+    use crate::flex::GridLine;
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let line = |kind: u32, integer: i32, name_offset: u32, name_length: u32| RawGridLine {
+        kind,
+        integer,
+        name_offset,
+        name_length,
+    };
+    let raw = RawStyle {
+        display: 17,
+        justify_content: 6,
+        grid_template_columns_offset: 0,
+        grid_template_columns_length: 11,
+        grid_template_rows_offset: 11,
+        grid_template_rows_length: 4,
+        grid_template_areas_offset: 15,
+        grid_template_areas_length: 9,
+        grid_auto_columns_offset: 24,
+        grid_auto_columns_length: 5,
+        grid_auto_flow: 3,
+        grid_row_start: line(1, -1, 0, 0),
+        grid_row_end: line(2, 2, 0, 0),
+        grid_column_start: line(1, 2, 29, 4),
+        grid_column_end: line(2, 0, 33, 4),
+        ..base
+    };
+    let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+    assert_eq!(
+        (style.layout.display, style.layout.inline),
+        (Display::Grid, false)
+    );
+    assert_eq!(style.layout.justify_content, JustifyContent::Stretch);
+    let grid = style.layout.grid;
+    assert!(grid.flow_column && grid.dense);
+    assert_eq!(
+        grid.row_start,
+        GridLine::Line {
+            number: -1,
+            named: false
+        }
+    );
+    assert_eq!(
+        grid.row_end,
+        GridLine::Span {
+            count: 2,
+            named: false
+        }
+    );
+    assert_eq!(
+        grid.column_start,
+        GridLine::Line {
+            number: 2,
+            named: true
+        }
+    );
+    assert_eq!(
+        grid.column_end,
+        GridLine::Span {
+            count: 0,
+            named: true
+        }
+    );
+    let parts = style
+        .grid
+        .unwrap()
+        .parts
+        .map(|part| (part.start, part.length));
+    assert_eq!(
+        parts,
+        [
+            (0, 11),
+            (11, 4),
+            (15, 9),
+            (24, 5),
+            (0, 0),
+            (0, 0),
+            (0, 0),
+            (29, 4),
+            (33, 4)
+        ]
+    );
+    assert_eq!(raw_style(&style), raw);
+    // An inline grid; a grid item without strings has none.
+    let inline = decode_style(
+        &RawStyle {
+            display: 18,
+            ..base
+        },
+        FIELD_ALL,
+        semantic_fields::ALL,
+    )
+    .unwrap();
+    assert!(
+        inline.layout.inline && inline.layout.display == Display::Grid && inline.grid.is_none()
+    );
+    let item = decode_style(
+        &RawStyle {
+            grid_row_start: line(1, 3, 0, 0),
+            ..base
+        },
+        FIELD_ALL,
+        semantic_fields::ALL,
+    )
+    .unwrap();
+    assert_eq!(
+        item.layout.grid.row_start,
+        GridLine::Line {
+            number: 3,
+            named: false
+        }
+    );
+    assert!(item.grid.is_none());
+    for malformed in [
+        RawStyle {
+            grid_auto_flow: 4,
+            ..raw
+        },
+        RawStyle {
+            grid_reserved: 1,
+            ..raw
+        },
+        RawStyle {
+            grid_row_start: line(3, 1, 0, 0),
+            ..raw
+        },
+        RawStyle {
+            grid_row_start: line(0, 1, 0, 0),
+            ..raw
+        },
+        RawStyle {
+            grid_row_start: line(0, 0, 0, 4),
+            ..raw
+        },
+        RawStyle {
+            grid_row_start: line(1, 0, 0, 0),
+            ..raw
+        },
+        RawStyle {
+            grid_row_start: line(1, 10_001, 0, 0),
+            ..raw
+        },
+        RawStyle {
+            grid_row_start: line(1, -10_001, 0, 0),
+            ..raw
+        },
+        RawStyle {
+            grid_row_end: line(2, 0, 0, 0),
+            ..raw
+        },
+        RawStyle {
+            grid_row_end: line(2, -1, 0, 0),
+            ..raw
+        },
+        RawStyle {
+            grid_column_start: line(1, 2, 29, 0),
+            ..raw
+        },
+        RawStyle {
+            grid_template_rows_offset: 3,
+            grid_template_rows_length: 0,
+            ..raw
+        },
+    ] {
+        assert!(
+            decode_style(&malformed, FIELD_ALL, semantic_fields::ALL).is_none(),
+            "{malformed:?}"
+        );
+    }
+    assert!(decode_style(&raw, FIELD_ALL & !fields::DISPLAY, semantic_fields::ALL).is_none());
+    // Outside the mask, a zero grid is fine.
+    assert!(decode_style(&base, FIELD_ALL & !fields::DISPLAY, semantic_fields::ALL).is_some());
 }

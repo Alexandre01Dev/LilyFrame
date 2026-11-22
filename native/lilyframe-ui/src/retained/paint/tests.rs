@@ -3067,3 +3067,186 @@ fn captions_are_outside_the_tables_border() {
     assert_eq!(at(top), (0.0, 0.0, 80.0, 18.0));
     assert_eq!(at(cell), (5.0, 23.0, 70.0, 18.0));
 }
+
+/// Grid strings (document ABI 16): the node keeps them, checked when they are applied (a string the grammar refuses
+/// is `InvalidStyle`, a range outside the batch's text `InvalidText`, and the batch changes nothing), patched
+/// with the display: the same strings change nothing, new ones change the style.
+#[test]
+fn grid_strings_are_held_checked_and_patched() {
+    use crate::retained::{GridText, Label, grid_part};
+    fn put(text: &mut String, string: &str) -> Label {
+        let start = text.len() as u32;
+        text.push_str(string);
+        Label {
+            start,
+            length: string.len() as u32,
+        }
+    }
+    fn grid(text: &mut String, columns: &str, areas: &str) -> Option<GridText> {
+        let mut parts = [Label::default(); grid_part::COUNT];
+        parts[grid_part::TEMPLATE_COLUMNS] = put(text, columns);
+        parts[grid_part::TEMPLATE_AREAS] = put(text, areas);
+        Some(GridText { parts })
+    }
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut container = sized(300.0, 100.0);
+    container.layout.display = Display::Grid;
+    container.grid = grid(&mut text, "1fr 4fr", "\"a b\"");
+    let mut item = sized(10.0, 10.0);
+    item.layout.grid.column_start = flex::GridLine::Line {
+        number: 0,
+        named: true,
+    };
+    let mut parts = [Label::default(); grid_part::COUNT];
+    parts[grid_part::COLUMN_START] = put(&mut text, "b");
+    item.grid = Some(GridText { parts });
+    let ids = apply(
+        &mut document,
+        &[insert(None, container), insert(Some(0), item)],
+        &text,
+    );
+    assert_eq!(
+        document.grid_of(ids[0]),
+        Some(["1fr 4fr", "", "\"a b\"", "", "", "", "", "", ""])
+    );
+    assert_eq!(
+        document.grid_of(ids[1]),
+        Some(["", "", "", "", "", "", "", "b", ""])
+    );
+    let patched = |text: &mut String, columns: &str| {
+        let mut style = Style::default();
+        style.layout.display = Display::Grid;
+        style.grid = grid(text, columns, "\"a b\"");
+        patch(ids[0], fields::DISPLAY, style)
+    };
+    // The same strings, elsewhere in the batch's text: nothing changes.
+    let revision = document.document_revision();
+    let mut text = String::from("xyz");
+    let same = patched(&mut text, "1fr 4fr");
+    document
+        .apply_batch_text(revision, &[same], &text, Some(&mut Host))
+        .unwrap();
+    assert_eq!(document.document_revision(), revision);
+    // New columns.
+    let mut text = String::new();
+    let new = patched(&mut text, "repeat(2, [c] minmax(10px, 1fr))");
+    document
+        .apply_batch_text(revision, &[new], &text, Some(&mut Host))
+        .unwrap();
+    assert_ne!(document.document_revision(), revision);
+    assert_eq!(
+        document.grid_of(ids[0]).unwrap()[0],
+        "repeat(2, [c] minmax(10px, 1fr))"
+    );
+    // Refused: the batch changes nothing.
+    for (columns, error) in [
+        ("1fr 4", RetainedError::InvalidStyle),
+        ("repeat(auto-fill, 1fr)", RetainedError::InvalidStyle),
+    ] {
+        let revision = document.document_revision();
+        let mut text = String::new();
+        let bad = patched(&mut text, columns);
+        assert_eq!(
+            document
+                .apply_batch_text(revision, &[bad], &text, Some(&mut Host))
+                .unwrap_err(),
+            error
+        );
+        assert_eq!(
+            document.grid_of(ids[0]).unwrap()[0],
+            "repeat(2, [c] minmax(10px, 1fr))"
+        );
+    }
+    let mut style = Style::default();
+    style.layout.display = Display::Grid;
+    let mut parts = [Label::default(); grid_part::COUNT];
+    parts[grid_part::TEMPLATE_ROWS] = Label {
+        start: 2,
+        length: 9,
+    };
+    style.grid = Some(GridText { parts });
+    let revision = document.document_revision();
+    assert_eq!(
+        document
+            .apply_batch_text(
+                revision,
+                &[patch(ids[0], fields::DISPLAY, style)],
+                "abc",
+                Some(&mut Host)
+            )
+            .unwrap_err(),
+        RetainedError::InvalidText
+    );
+    // A line name that is not a name.
+    let mut item = Style::default();
+    let mut text = String::new();
+    let mut parts = [Label::default(); grid_part::COUNT];
+    parts[grid_part::ROW_END] = put(&mut text, "1x");
+    item.layout.grid.row_end = flex::GridLine::Span {
+        count: 1,
+        named: true,
+    };
+    item.grid = Some(GridText { parts });
+    let revision = document.document_revision();
+    assert_eq!(
+        document
+            .apply_batch_text(
+                revision,
+                &[patch(ids[1], fields::DISPLAY, item)],
+                &text,
+                Some(&mut Host)
+            )
+            .unwrap_err(),
+        RetainedError::InvalidStyle
+    );
+}
+
+/// A height the parent gives a table (a flex item stretched in a 100 high row, flexed to its 100 width) is its
+/// wrapper's, captions included (CSS Tables 3: the wrapper box is the flex item): captions 10 and 20 high leave its
+/// grid 70, as Edge lays it out. A table's own height is a minimum: one shorter than its content leaves it at its
+/// content's height.
+#[test]
+fn a_table_given_a_height_shares_it_with_its_captions() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 100.0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[0] {
+        style.layout.display = Display::Flex;
+        style.layout.height = Length::Points(100.0);
+        style.layout.align_items = Align::Stretch;
+    }
+    let table = tables.table(0, 0.0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+        style.layout.grow = 1.0;
+    }
+    let caption = |tables: &mut Tables, height: f64, bottom: bool| {
+        let caption = tables.part(table, Display::TableCaption);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[caption] {
+            style.layout.height = Length::Points(height);
+            style.layout.table.caption_bottom = bottom;
+        }
+        caption
+    };
+    let top = caption(&mut tables, 10.0, false);
+    let bottom = caption(&mut tables, 20.0, true);
+    let row = tables.part(table, Display::TableRow);
+    let cell = tables.part(row, Display::TableCell);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table), (0.0, 0.0, 100.0, 100.0));
+    assert_eq!(at(top), (0.0, 0.0, 100.0, 10.0));
+    assert_eq!(at(row), (0.0, 10.0, 100.0, 70.0));
+    assert_eq!(at(cell), (0.0, 10.0, 100.0, 70.0));
+    assert_eq!(at(bottom), (0.0, 80.0, 100.0, 20.0));
+
+    // Its own height, 5, below its one line of text: 18.
+    let mut tables = Tables::new(font, 100.0);
+    let table = tables.table(0, 0.0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+        style.layout.height = Length::Points(5.0);
+    }
+    let row = tables.part(table, Display::TableRow);
+    tables.cell(row, "ab", 0, 0);
+    let (document, ids) = table_rects(&tables);
+    assert_eq!(rect_in(&document, &ids, table), (0.0, 0.0, 16.0, 18.0));
+}

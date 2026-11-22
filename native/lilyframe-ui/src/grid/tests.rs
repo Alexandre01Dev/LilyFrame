@@ -1,0 +1,191 @@
+use super::*;
+
+/// Records what a parse reports.
+#[derive(Default)]
+struct Record(Vec<String>);
+
+impl TrackSink for Record {
+    fn name(&mut self, name: &str) {
+        self.0.push(format!("name {name}"));
+    }
+    fn end_names(&mut self) {
+        self.0.push("]".into());
+    }
+    fn track(&mut self, size: TrackSize) {
+        self.0.push(format!("{:?} {:?}", size.min, size.max));
+    }
+    fn repeat(&mut self, count: Repeat) {
+        self.0.push(format!("repeat {count:?}"));
+    }
+    fn end_repeat(&mut self) {
+        self.0.push(")".into());
+    }
+}
+
+impl AreaSink for Record {
+    fn size(&mut self, rows: u32, columns: u32) {
+        self.0.push(format!("{rows} x {columns}"));
+    }
+    fn area(&mut self, name: &str, rows: (u32, u32), columns: (u32, u32)) {
+        self.0.push(format!("{name} {rows:?} {columns:?}"));
+    }
+}
+
+fn tracks(text: &str) -> Result<Vec<String>, GridError> {
+    let mut record = Record::default();
+    track_list(text, &mut record).map(|()| record.0)
+}
+
+fn area_list(text: &str) -> Result<Vec<String>, GridError> {
+    let mut record = Record::default();
+    areas(text, &mut record, &mut AreaScratch::default()).map(|()| record.0)
+}
+
+#[test]
+fn track_lists_parse_into_names_sizes_and_repeats() {
+    assert_eq!(tracks(""), Ok(vec![]));
+    assert_eq!(tracks("  none "), Ok(vec![]));
+    assert_eq!(
+        tracks("1fr 4fr 1fr").unwrap(),
+        ["Auto Fr(1.0)", "Auto Fr(4.0)", "Auto Fr(1.0)"]
+    );
+    assert_eq!(
+        tracks("[a] 100px [b c] minmax(10px, 1fr) fit-content(50%) auto min-content max-content 0 12.5% .5fr")
+            .unwrap(),
+        [
+            "name a",
+            "]",
+            "Length(100.0) Length(100.0)",
+            "name b",
+            "name c",
+            "]",
+            "Length(10.0) Fr(1.0)",
+            "Auto FitContentPercent(50.0)",
+            "Auto Auto",
+            "MinContent MinContent",
+            "MaxContent MaxContent",
+            "Length(0.0) Length(0.0)",
+            "Percent(12.5) Percent(12.5)",
+            "Auto Fr(0.5)",
+        ]
+    );
+    assert_eq!(
+        tracks("[full-start] repeat(auto-fill, [col] minmax(100px, 1fr)) 20px [full-end]").unwrap(),
+        [
+            "name full-start",
+            "]",
+            "repeat AutoFill",
+            "name col",
+            "]",
+            "Length(100.0) Fr(1.0)",
+            ")",
+            "Length(20.0) Length(20.0)",
+            "name full-end",
+            "]",
+        ]
+    );
+    assert_eq!(
+        tracks("repeat( 3 , 1fr auto )").unwrap(),
+        ["repeat Count(3)", "Auto Fr(1.0)", "Auto Auto", ")"]
+    );
+    assert!(tracks("repeat(auto-fit, 200px)").is_ok());
+    assert!(tracks("fit-content(120px) minmax(auto, 50%)").is_ok());
+}
+
+#[test]
+fn track_lists_refuse_what_css_refuses() {
+    for text in [
+        "10",
+        "-1px",
+        "1e3px",
+        "10px10px",
+        "10em",
+        "minmax(1fr, 2fr)",
+        "minmax(10px 1fr)",
+        "fit-content(1fr)",
+        "repeat(0, 1px)",
+        "repeat(10001, 1px)",
+        "repeat(2, )",
+        "repeat(2 1px)",
+        "[span] 1px",
+        "[auto]",
+        "[a 1px",
+        "[1a] 1px",
+        "none 1px",
+        "1px none",
+        "auto(",
+    ] {
+        assert_eq!(tracks(text), Err(GridError::Syntax), "{text}");
+    }
+    for text in [
+        "repeat(auto-fill, 1fr)",
+        "repeat(auto-fill, 10px) 1fr",
+        "repeat(auto-fill, 10px) repeat(auto-fit, 10px)",
+        "repeat(auto-fill, minmax(auto, 1fr))",
+        "repeat(auto-fit, 10px) repeat(2, auto)",
+    ] {
+        assert_eq!(tracks(text), Err(GridError::AutoRepeat), "{text}");
+    }
+    // A fixed size at either end will do.
+    assert!(tracks("repeat(auto-fill, minmax(10px, auto)) minmax(min-content, 50%)").is_ok());
+}
+
+#[test]
+fn auto_tracks_are_sizes_only() {
+    let mut record = Record::default();
+    auto_tracks("", &mut record).unwrap();
+    assert_eq!(record.0, ["Auto Auto"]);
+    let mut record = Record::default();
+    auto_tracks("100px minmax(10px, auto)", &mut record).unwrap();
+    assert_eq!(
+        record.0,
+        ["Length(100.0) Length(100.0)", "Length(10.0) Auto"]
+    );
+    assert_eq!(auto_tracks("[a] 1px", &mut Check), Err(GridError::Syntax));
+    assert_eq!(
+        auto_tracks("repeat(2, 1px)", &mut Check),
+        Err(GridError::Syntax)
+    );
+}
+
+#[test]
+fn template_areas_are_rectangles() {
+    assert_eq!(area_list("").unwrap(), ["0 x 0"]);
+    assert_eq!(area_list("none").unwrap(), ["0 x 0"]);
+    assert_eq!(
+        area_list("\"head head side\" \"main main side\" \". . side\"").unwrap(),
+        [
+            "3 x 3",
+            "head (0, 1) (0, 2)",
+            "side (0, 3) (2, 3)",
+            "main (1, 2) (0, 2)",
+        ]
+    );
+    // Runs of dots are one cell each; a name after dots is another cell.
+    assert_eq!(
+        area_list("\"a ... b\"\n\"a .. b\"").unwrap(),
+        ["2 x 3", "a (0, 2) (0, 1)", "b (0, 2) (2, 3)"]
+    );
+    for text in [
+        "\"a a\" \"a .\"",
+        "\"a b\" \"b a\"",
+        "\"a a\" \"b\"",
+        "\"a . a\"",
+        "\"\"",
+        "\"a\" b",
+        "\"a",
+        "\"1a\"",
+    ] {
+        assert!(area_list(text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn names_are_identifiers() {
+    for name in ["a", "full-start", "_x", "-x", "--x", "é", "a1"] {
+        assert!(is_name(name), "{name}");
+    }
+    for name in ["", "1a", "-1", "span", "auto", "a b", "a.", "-"] {
+        assert!(!is_name(name), "{name}");
+    }
+}

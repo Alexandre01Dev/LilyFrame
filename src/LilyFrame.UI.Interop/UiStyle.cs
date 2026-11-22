@@ -46,6 +46,78 @@ public enum UiDisplay : uint
     TableColumn = 15,
     /// <summary>A column group (<c>colgroup</c>).</summary>
     TableColumnGroup = 16,
+    /// <summary>A grid container (CSS Grid 1, document ABI 16): its tracks from <see cref="UiStyle.SetGridTemplate"/>,
+    /// its items placed by their <see cref="UiStyle.GridRowStart"/> and the like.</summary>
+    Grid = 17,
+    /// <summary>An inline-level grid: one unbreakable box in a line.</summary>
+    InlineGrid = 18,
+}
+
+/// <summary>A grid container's CSS <c>grid-auto-flow</c> (<c>LF_UI_GRID_FLOW_*</c>, document ABI 16).</summary>
+[Flags]
+public enum UiGridFlow : uint
+{
+    /// <summary>Auto-placed items fill rows.</summary>
+    Row = 0,
+    /// <summary>Auto-placed items fill columns.</summary>
+    Column = 1,
+    /// <summary>Or-ed: auto-placement fills the holes it left.</summary>
+    Dense = 2,
+}
+
+/// <summary>What one end of a grid item's placement is (<c>LF_UI_GRID_LINE_*</c>, document ABI 16).</summary>
+public enum UiGridLineKind : uint
+{
+    /// <summary>Placed automatically.</summary>
+    Auto = 0,
+    /// <summary>A line: its number (negative from the end), or with a name the number-th line so named.</summary>
+    Line = 1,
+    /// <summary>A span of tracks, or with a name up to the number-th line so named.</summary>
+    Span = 2,
+}
+
+/// <summary>
+/// One end of a grid item's placement (<c>lf_ui_grid_line</c>, 16 bytes, document ABI 16): CSS's
+/// <c>grid-row-start</c> and the like. Build it with <see cref="Line"/>, <see cref="Span"/>, <see cref="NamedLine"/>
+/// or <see cref="NamedSpan"/>; the default is <c>auto</c>.
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public record struct UiGridLine
+{
+    /// <summary>What it is.</summary>
+    public UiGridLineKind Kind;
+    /// <summary>The line's number (from 1; negative from the end; not 0), the span's count (at least 1), or with a name
+    /// the count of lines so named (0: the name alone, or a span of 1); at most 10000 either way.</summary>
+    public int Integer;
+    /// <summary>The name's first byte in the batch's text; 0 without a name.</summary>
+    public uint NameOffset;
+    /// <summary>The name's length; 0 without one.</summary>
+    public uint NameLength;
+
+    /// <summary>The <paramref name="number"/>-th line (negative from the end).</summary>
+    public static UiGridLine Line(int number) => new() { Kind = UiGridLineKind.Line, Integer = number };
+
+    /// <summary>A span of <paramref name="count"/> tracks.</summary>
+    public static UiGridLine Span(int count) => new() { Kind = UiGridLineKind.Span, Integer = count };
+
+    /// <summary>The <paramref name="number"/>-th line named <paramref name="name"/> (a range of the batch's text);
+    /// 0 is the name alone.</summary>
+    public static UiGridLine NamedLine(UiTextRange name, int number = 0) => new()
+    {
+        Kind = UiGridLineKind.Line,
+        Integer = number,
+        NameOffset = name.Length == 0 ? 0 : name.Offset,
+        NameLength = name.Length,
+    };
+
+    /// <summary>A span up to the <paramref name="count"/>-th line named <paramref name="name"/>.</summary>
+    public static UiGridLine NamedSpan(UiTextRange name, int count = 1) => new()
+    {
+        Kind = UiGridLineKind.Span,
+        Integer = count,
+        NameOffset = name.Length == 0 ? 0 : name.Offset,
+        NameLength = name.Length,
+    };
 }
 
 /// <summary>A table's CSS <c>table-layout</c> (<c>LF_UI_TABLE_LAYOUT_*</c>, document ABI 15).</summary>
@@ -133,6 +205,9 @@ public enum UiJustifyContent : uint
     SpaceAround = 4,
     /// <summary>Equal spaces, edges included.</summary>
     SpaceEvenly = 5,
+    /// <summary>A grid's auto tracks share the free room: its <c>normal</c> (document ABI 16); in a flex container, as
+    /// <see cref="FlexStart"/>.</summary>
+    Stretch = 6,
 }
 
 /// <summary>Cross-axis alignment of items (<c>LF_UI_ALIGN_*</c>).</summary>
@@ -514,7 +589,7 @@ public readonly record struct UiEdges
 }
 
 /// <summary>
-/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 640 bytes, document ABI 15): the fields of
+/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 752 bytes, document ABI 16): the fields of
 /// LilyFrame.Layout's <c>LayoutStyle</c>; the paint (<see cref="Rgba"/>, <see cref="BorderRgba"/>,
 /// <see cref="Radii"/>, <see cref="TextRgba"/>), which never affects layout; and the content: none, a measured leaf
 /// (<see cref="ContentKind"/> and <see cref="Content"/>), or a text leaf (<see cref="SetText"/>). Start from
@@ -676,6 +751,57 @@ public record struct UiStyle
     /// <summary>A cell's <c>rowspan</c>; 0 is 1, at most 65534.</summary>
     public uint RowSpan;
     private uint _reserved;
+    /// <summary>A grid container's <c>grid-template-columns</c> (document ABI 16): a range of the batch's text in the
+    /// syntax of <c>lilyframe_ui.h</c> (<see cref="SetGridTemplate"/>), patched with <see cref="UiStyleFields.Display"/>,
+    /// as every grid field.</summary>
+    public uint GridTemplateColumnsOffset;
+    /// <summary>Its length; 0 for none.</summary>
+    public uint GridTemplateColumnsLength;
+    /// <summary><c>grid-template-rows</c>.</summary>
+    public uint GridTemplateRowsOffset;
+    /// <summary>Its length.</summary>
+    public uint GridTemplateRowsLength;
+    /// <summary><c>grid-template-areas</c>.</summary>
+    public uint GridTemplateAreasOffset;
+    /// <summary>Its length.</summary>
+    public uint GridTemplateAreasLength;
+    /// <summary><c>grid-auto-columns</c> (none is <c>auto</c>).</summary>
+    public uint GridAutoColumnsOffset;
+    /// <summary>Its length.</summary>
+    public uint GridAutoColumnsLength;
+    /// <summary><c>grid-auto-rows</c>.</summary>
+    public uint GridAutoRowsOffset;
+    /// <summary>Its length.</summary>
+    public uint GridAutoRowsLength;
+    /// <summary>A grid container's <c>grid-auto-flow</c>.</summary>
+    public UiGridFlow GridAutoFlow;
+    private uint _gridReserved;
+    /// <summary>A grid item's <c>grid-row-start</c>.</summary>
+    public UiGridLine GridRowStart;
+    /// <summary>Its <c>grid-row-end</c>.</summary>
+    public UiGridLine GridRowEnd;
+    /// <summary>Its <c>grid-column-start</c>.</summary>
+    public UiGridLine GridColumnStart;
+    /// <summary>Its <c>grid-column-end</c>.</summary>
+    public UiGridLine GridColumnEnd;
+
+    /// <summary>
+    /// Sets a grid container's strings, ranges of the batch's text (from <see cref="UiBatchText.Append(string)"/>; an
+    /// empty range for none): its <c>grid-template-columns</c>, <c>-rows</c>, <c>grid-template-areas</c>,
+    /// <c>grid-auto-columns</c> and <c>-rows</c>, in the syntax of <c>lilyframe_ui.h</c> (lengths in pixels:
+    /// <c>"[a] 1fr repeat(auto-fill, minmax(100px, 1fr))"</c>, areas <c>"\"head head\" \"nav main\""</c>).
+    /// </summary>
+    public void SetGridTemplate(UiTextRange columns, UiTextRange rows, UiTextRange areas = default,
+        UiTextRange autoColumns = default, UiTextRange autoRows = default)
+    {
+        (GridTemplateColumnsOffset, GridTemplateColumnsLength) = Range(columns);
+        (GridTemplateRowsOffset, GridTemplateRowsLength) = Range(rows);
+        (GridTemplateAreasOffset, GridTemplateAreasLength) = Range(areas);
+        (GridAutoColumnsOffset, GridAutoColumnsLength) = Range(autoColumns);
+        (GridAutoRowsOffset, GridAutoRowsLength) = Range(autoRows);
+
+        static (uint, uint) Range(UiTextRange range) => (range.Length == 0 ? 0 : range.Offset, range.Length);
+    }
 
     /// <summary>
     /// Names the node for assistive technologies: <paramref name="label"/>, a range of the batch's text (from
@@ -781,6 +907,21 @@ public record struct UiStyle
             masked.CaptionSide = CaptionSide;
             masked.ColumnSpan = ColumnSpan;
             masked.RowSpan = RowSpan;
+            masked.GridTemplateColumnsOffset = GridTemplateColumnsOffset;
+            masked.GridTemplateColumnsLength = GridTemplateColumnsLength;
+            masked.GridTemplateRowsOffset = GridTemplateRowsOffset;
+            masked.GridTemplateRowsLength = GridTemplateRowsLength;
+            masked.GridTemplateAreasOffset = GridTemplateAreasOffset;
+            masked.GridTemplateAreasLength = GridTemplateAreasLength;
+            masked.GridAutoColumnsOffset = GridAutoColumnsOffset;
+            masked.GridAutoColumnsLength = GridAutoColumnsLength;
+            masked.GridAutoRowsOffset = GridAutoRowsOffset;
+            masked.GridAutoRowsLength = GridAutoRowsLength;
+            masked.GridAutoFlow = GridAutoFlow;
+            masked.GridRowStart = GridRowStart;
+            masked.GridRowEnd = GridRowEnd;
+            masked.GridColumnStart = GridColumnStart;
+            masked.GridColumnEnd = GridColumnEnd;
         }
         if ((fields & UiStyleFields.Direction) != 0) masked.Direction = Direction;
         if ((fields & UiStyleFields.Wrap) != 0) masked.Wrap = Wrap;

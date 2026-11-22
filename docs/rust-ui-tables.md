@@ -11,7 +11,9 @@ do not do yet.
   columns and column groups, row groups and rows. Its border and padding go around its grid; its captions are
   outside them, above or below, as wide as its border box (CSS puts them in the table's wrapper box; the core has one
   box for both, as Chromium's element box: its rect holds the captions and the grid). Its own height and height
-  limits are its grid box's (border, padding and grid), and it paints its background and border around that box.
+  limits are its grid box's (border, padding and grid), a minimum (never below its content); a height its parent
+  gives it (a flex item's, stretched or flexed) is its wrapper's, captions included. It paints its background and
+  border around its grid box.
 - **Row groups** (`TableRowGroup`, `TableHeaderGroup`, `TableFooterGroup`) hold rows. The first header group's rows go
   first and the first footer group's last, whatever their place among the children; other header and footer groups
   are ordinary groups. Consecutive rows directly in the table form one anonymous group.

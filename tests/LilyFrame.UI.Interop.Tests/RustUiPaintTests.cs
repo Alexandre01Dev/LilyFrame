@@ -384,6 +384,51 @@ public sealed class RustUiPaintTests
     }
 
     [Fact]
+    public void GridStringsGoThroughTheAbi()
+    {
+        // Document ABI 16: a grid container's track lists and areas and an item's named line, as ranges of the
+        // batch's text; a string the syntax refuses is InvalidStyle, a range outside the text InvalidText.
+        UiStyle Grid(UiBatchText text, string columns)
+        {
+            UiStyle grid = Box(300, 100);
+            grid.Display = UiDisplay.Grid;
+            grid.JustifyContent = UiJustifyContent.Stretch;
+            grid.GridAutoFlow = UiGridFlow.Column | UiGridFlow.Dense;
+            grid.SetGridTemplate(text.Append(columns), default, text.Append("\"side main\""),
+                text.Append("minmax(10px, auto)"));
+            return grid;
+        }
+        using (Fixture fixture = new())
+        {
+            UiBatchText text = new();
+            UiStyle item = Box(10, 10);
+            item.GridColumnStart = UiGridLine.NamedLine(text.Append("main"));
+            item.GridRowStart = UiGridLine.Line(-1);
+            item.GridRowEnd = UiGridLine.Span(2);
+            Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+            [
+                UiOperation.Insert(UiNodeRef.None, Grid(text, "[a] 100px repeat(auto-fill, minmax(100px, 1fr)) [b]")),
+                UiOperation.Insert(UiNodeRef.Inserted(0), item),
+            ], text, out _));
+        }
+        using (Fixture fixture = new())
+        {
+            UiBatchText text = new();
+            Assert.Equal(UiDocumentStatus.InvalidStyle, fixture.Apply(
+                [UiOperation.Insert(UiNodeRef.None, Grid(text, "1fr 4"))], text, out _));
+        }
+        using (Fixture fixture = new())
+        {
+            UiBatchText text = new();
+            UiStyle grid = Grid(text, "1fr");
+            grid.GridTemplateRowsOffset = 1000;
+            grid.GridTemplateRowsLength = 4;
+            Assert.Equal(UiDocumentStatus.InvalidText, fixture.Apply(
+                [UiOperation.Insert(UiNodeRef.None, grid)], text, out _));
+        }
+    }
+
+    [Fact]
     public void ATableSizesItsColumnsToItsCells()
     {
         using Fixture fixture = new();

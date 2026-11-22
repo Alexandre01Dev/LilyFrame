@@ -7,6 +7,7 @@ compile_error!("The experimental LilyFrame UI ABI requires a 64-bit target");
 
 mod ffi;
 pub mod flex;
+pub mod grid;
 mod inline;
 mod layout;
 pub mod retained;
