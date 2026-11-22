@@ -76,30 +76,44 @@ FrogEngine's `font_measure_text` returns (with `missing_advance` 0, since it ski
 deliberate difference: FrogEngine's `MeasureText` reports the tallest glyph bitmap, which is not a line box; layout
 needs line boxes, so the core uses the font's line metrics, as CSS does.
 
-Not yet: shaping (kerning, ligatures, complex scripts), bidirectional text, UAX #14 line breaking beyond spaces
+Not yet: shaping beyond kerning pairs (ligatures, contextual kerning, complex scripts), bidirectional text, UAX #14 line breaking beyond spaces
 (CJK, hyphens, `overflow-wrap: anywhere`), tab stops (`tab-size`), `break-spaces` spaces at a soft wrap (they are
 dropped there, as in `pre-wrap`, rather than taking room and wrapping), right-to-left start and end, `text-align-last`, several fonts or styles inside one leaf
 (inline runs, `rust-ui-inline.md`).
 
-## C ABI (text ABI 1)
+## Kerning (text ABI 2)
+
+A font may carry kerning pairs: (left codepoint, right codepoint, the advance adjustment after left when right
+follows it), at the font's pixel size like its advances, strictly increasing by left then right. The host reads them
+from the font file (its `kern` table, or GPOS pair adjustments, formats 1 and 2, expanded to codepoints through the
+`cmap`) and converts font units as `units × pixel_size ÷ units_per_em`. Text set in the font adds a pair's adjustment,
+scaled to the font size like the advances, between two characters of a word, across a collapsed space (the pairs
+with U+0020: `a A` is `a`, its pair with the space, the space, the space's pair with `A`, then `A`), across kept
+spaces likewise, and across a break after a hyphen or a slash (the two halves still touch); never across text runs
+or an inline box's edge, as Chromium shapes each item apart. Measuring, setting and inline runs all apply them, so a
+word's width and its glyphs' positions agree. Lookups stop at a 128-bit mask of the ASCII characters that start a pair,
+else binary-search the pairs; a font without pairs sets text exactly as before.
+
+## C ABI (text ABI 2)
 
 Additive exports with their own version (`lf_ui_text_abi_version`), so document ABI 3 is unchanged:
 
 | Export | Role |
 |---|---|
 | `lf_ui_text_font_create(abi_version, metrics, glyphs, count, &font)` | A font from `lf_ui_font_metrics` (pixel size, ascent, descent, line gap, missing advance) and `lf_ui_glyph_advance` records (codepoint, reserved, advance) in strictly increasing codepoint order. |
+| `lf_ui_text_font_create_kerned(abi_version, metrics, glyphs, count, pairs, pair_count, &font)` | The same with `lf_ui_kern_pair` records (left, right, adjustment; text ABI 2), at most `LF_UI_MAX_KERN_PAIRS` (2^22). |
 | `lf_ui_text_measure(font, utf8, length, style, request, &size)` | The content box of the text for an `lf_ui_measure_request` (the document's, as the callback receives it: node and content are ignored), with an `lf_ui_text_style` (font size, line height, letter spacing). |
 | `lf_ui_text_font_destroy(font)` | Exactly once, after the last use, before unloading. |
 
 A font is immutable, so measuring with one font from several threads at once is safe. Validation fails closed and
-writes nothing on error: another text ABI version is `LF_UI_ABI_MISMATCH`; a metric out of range, a glyph out of range
-(a surrogate, beyond U+10FFFF, a negative or non-finite advance), glyphs out of order, a nonzero reserved word are
-`LF_UI_INVALID_FONT` (32); text that is not UTF-8 is `LF_UI_INVALID_TEXT` (33); a style out of range is
+writes nothing on error: another text ABI version is `LF_UI_ABI_MISMATCH` (text ABI 1 since kerning); a metric out of range, a glyph out of range
+(a surrogate, beyond U+10FFFF, a negative or non-finite advance), glyphs out of order, a nonzero reserved word, kerning
+pairs out of order, with an invalid codepoint or a non-finite adjustment are `LF_UI_INVALID_FONT` (32); text that is not UTF-8 is `LF_UI_INVALID_TEXT` (33); a style out of range is
 `LF_UI_INVALID_TEXT_STYLE` (34); an unknown mode, a size on `Undefined` or `MinContent`, a reserved word, NaN or a
 negative size is `LF_UI_MALFORMED_REQUEST` (35). Over 0x110000 glyphs or 16 MiB of text is `LF_UI_INVALID_COUNT`.
 
 C#: `RustTextEngine` (loads the module, checks both versions, owns every font it creates and destroys them before
-releasing the module), `RustTextFont`, `UiFontMetrics`, `UiGlyphAdvance`, `UiTextStyle`, `UiTextStatus`, and
+releasing the module), `RustTextFont`, `UiFontMetrics`, `UiGlyphAdvance`, `UiKernPair` (`CreateFont(metrics, glyphs, kerning, out font)`), `UiTextStyle`, `UiTextStatus`, and
 `RustTextMeasurer`, an `IUiMeasurer` whose content keys name a text, a font and a style. Texts are encoded to UTF-8
 once, strictly (a lone surrogate throws instead of becoming U+FFFD); measuring allocates nothing.
 

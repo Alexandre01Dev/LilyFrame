@@ -193,11 +193,20 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * (\n, \r\n, \r) a forced break, a newline at the very end starting no line, and give an empty text
  * one empty line (a text field's); PRE never wraps; kept spaces at a line's end hang in PRE_WRAP and
  * take room in PRE and BREAK_SPACES. A text leaf's display list still has one TEXT command a line,
- * empty lines included (no glyph); kept spaces have no glyph. Document ABIs 1 to 13 are refused.
+ * empty lines included (no glyph); kept spaces have no glyph.
+ * Document ABI 15: tables (CSS 2.1 17). LF_UI_DISPLAY_TABLE, _INLINE_TABLE, _TABLE_ROW_GROUP,
+ * _TABLE_HEADER_GROUP, _TABLE_FOOTER_GROUP, _TABLE_ROW, _TABLE_CELL, _TABLE_CAPTION, _TABLE_COLUMN and
+ * _TABLE_COLUMN_GROUP (7 to 16). lf_ui_style grows by 40 bytes (640; lf_ui_op 728, its semantics mask at
+ * 720) with the table fields, under LF_UI_FIELD_DISPLAY: a table's table_layout (LF_UI_TABLE_LAYOUT_*),
+ * border_collapse (LF_UI_BORDER_*) and border_spacing_x/_y (finite, >= 0); a caption's caption_side
+ * (LF_UI_CAPTION_*); a cell's column_span and row_span (colspan and rowspan; a column's or column
+ * group's span), 0 meaning 1, at most 1000 and 65534; and a reserved word. A cell's vertical_align
+ * places its content in its row (BASELINE, TOP, MIDDLE, BOTTOM). Anonymous table boxes are the host's:
+ * cells go in rows, rows in a table or a row group. Document ABIs 1 to 14 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 14u
+#define LF_UI_DOCUMENT_ABI_VERSION 15u
 #define LF_UI_MAX_OPERATIONS 10000u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
@@ -327,6 +336,22 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_DISPLAY_INLINE 4u       /* inline-level (ABI 13): a text run, or an inline box its children flow in */
 #define LF_UI_DISPLAY_INLINE_BLOCK 5u /* inline-level FLOW_ROOT: one unbreakable box in a line */
 #define LF_UI_DISPLAY_INLINE_FLEX 6u  /* inline-level FLEX: one unbreakable box in a line */
+#define LF_UI_DISPLAY_TABLE 7u                /* ABI 15: a table (CSS 2.1 17) */
+#define LF_UI_DISPLAY_INLINE_TABLE 8u         /* an inline-level table: one unbreakable box in a line */
+#define LF_UI_DISPLAY_TABLE_ROW_GROUP 9u      /* tbody */
+#define LF_UI_DISPLAY_TABLE_HEADER_GROUP 10u  /* thead: its rows go first */
+#define LF_UI_DISPLAY_TABLE_FOOTER_GROUP 11u  /* tfoot: its rows go last */
+#define LF_UI_DISPLAY_TABLE_ROW 12u
+#define LF_UI_DISPLAY_TABLE_CELL 13u          /* a block container that starts a formatting context */
+#define LF_UI_DISPLAY_TABLE_CAPTION 14u
+#define LF_UI_DISPLAY_TABLE_COLUMN 15u
+#define LF_UI_DISPLAY_TABLE_COLUMN_GROUP 16u
+#define LF_UI_TABLE_LAYOUT_AUTO 0u
+#define LF_UI_TABLE_LAYOUT_FIXED 1u
+#define LF_UI_BORDER_SEPARATE 0u
+#define LF_UI_BORDER_COLLAPSE 1u
+#define LF_UI_CAPTION_TOP 0u
+#define LF_UI_CAPTION_BOTTOM 1u
 /* justify-self / justify-items of a block-level box in block layout (ABI 10), with LF_UI_JUSTIFY_SAFE */
 #define LF_UI_JUSTIFY_SELF_AUTO 0u   /* justify-self: the parent's justify-items; justify-items: normal */
 #define LF_UI_JUSTIFY_SELF_NORMAL 1u /* fill the line */
@@ -552,7 +577,15 @@ typedef struct lf_ui_style {
     int32_t z_index;            /* offset 584: POSITION: the layer of an INTEGER z-index; zero for AUTO */
     uint32_t vertical_align;    /* offset 588: ALIGN_SELF: LF_UI_VERTICAL_ALIGN_* */
     double vertical_align_value; /* offset 592: ALIGN_SELF: LENGTH or PERCENT; +0.0 for the keywords */
-} lf_ui_style;                  /* size 600 */
+    uint32_t table_layout;      /* offset 600: DISPLAY: a table's LF_UI_TABLE_LAYOUT_* */
+    uint32_t border_collapse;   /* offset 604: DISPLAY: a table's LF_UI_BORDER_* */
+    double border_spacing_x;    /* offset 608: DISPLAY: a table's border-spacing across, finite, >= 0 */
+    double border_spacing_y;    /* offset 616: DISPLAY: down */
+    uint32_t caption_side;      /* offset 624: DISPLAY: a caption's LF_UI_CAPTION_* */
+    uint32_t column_span;       /* offset 628: DISPLAY: a cell's colspan, a column's span; 0 is 1, <= 1000 */
+    uint32_t row_span;          /* offset 632: DISPLAY: a cell's rowspan; 0 is 1, <= 65534 */
+    uint32_t reserved;          /* offset 636: zero */
+} lf_ui_style;                  /* size 640 */
 
 /*
  * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).
@@ -915,9 +948,18 @@ void lf_ui_document_destroy(lf_ui_document *document);
  * line; MIN_CONTENT is the widest word, with the lines that width needs; EXACTLY and AT_MOST wrap
  * at their size (AT_MOST reports the widest line). The height axis is ignored. Text with no word is
  * 0 x 0. A font is immutable: measuring with one font from several threads at once is safe.
+ * Text ABI 2: kerning. lf_ui_text_font_create_kerned also takes a font's kerning pairs
+ * (lf_ui_kern_pair: left and right codepoints, strictly increasing by left then right, and the
+ * advance adjustment after left when right follows it, at the font's pixel size like the advances: a
+ * host converts its 'kern' table's or GPOS pair adjustments' font units as units * pixel_size /
+ * units_per_em). Text set in the font adds a pair's adjustment, scaled to the font size, between two
+ * characters of a word, across a collapsed space (the pairs with U+0020) and across a break after a
+ * hyphen or a slash; never across text runs or an inline box's edge. lf_ui_text_font_create is a font
+ * with no pairs, which sets text as text ABI 1 did. Text ABI 1 is refused.
  */
-#define LF_UI_TEXT_ABI_VERSION 1u
-#define LF_UI_INVALID_FONT 32u          /* a metric or glyph out of range, unsorted glyphs, nonzero reserved */
+#define LF_UI_TEXT_ABI_VERSION 2u
+#define LF_UI_MAX_KERN_PAIRS (1u << 22)
+#define LF_UI_INVALID_FONT 32u          /* a metric, glyph or kerning pair out of range, unsorted glyphs or pairs, nonzero reserved */
 #define LF_UI_INVALID_TEXT 33u          /* the text is not well-formed UTF-8 */
 #define LF_UI_INVALID_TEXT_STYLE 34u    /* font_size not positive, a negative line height, NaN/Inf */
 #define LF_UI_MALFORMED_REQUEST 35u     /* unknown mode, nonzero reserved, a size on UNDEFINED or MIN_CONTENT, NaN/Inf/negative */
@@ -940,6 +982,12 @@ typedef struct lf_ui_glyph_advance {
     double advance;         /* offset 8: >= 0, at the font's pixel size */
 } lf_ui_glyph_advance;      /* size 16 */
 
+typedef struct lf_ui_kern_pair {
+    uint32_t left;          /* offset 0: a Unicode scalar value */
+    uint32_t right;         /* offset 4: a Unicode scalar value; (left, right) strictly increasing along the table */
+    double adjustment;      /* offset 8: finite, any sign, at the font's pixel size */
+} lf_ui_kern_pair;          /* size 16 */
+
 typedef struct lf_ui_text_style {
     double font_size;       /* offset 0: > 0 */
     double line_height;     /* offset 8: a multiple of font_size, or 0 for normal */
@@ -953,6 +1001,14 @@ uint32_t lf_ui_text_abi_version(void);
 uint32_t lf_ui_text_font_create(uint32_t abi_version, const lf_ui_font_metrics *metrics,
                                 const lf_ui_glyph_advance *glyphs, uint32_t glyph_count,
                                 lf_ui_text_font **out_font);
+
+/* As lf_ui_text_font_create, with kerning pairs (text ABI 2). pairs may be NULL when pair_count is 0; at
+ * most LF_UI_MAX_KERN_PAIRS (LF_UI_INVALID_COUNT otherwise). Unsorted pairs, an invalid codepoint or a
+ * non-finite adjustment: LF_UI_INVALID_FONT. Writes *out_font only on OK. */
+uint32_t lf_ui_text_font_create_kerned(uint32_t abi_version, const lf_ui_font_metrics *metrics,
+                                       const lf_ui_glyph_advance *glyphs, uint32_t glyph_count,
+                                       const lf_ui_kern_pair *pairs, uint32_t pair_count,
+                                       lf_ui_text_font **out_font);
 
 /* Destroy each font exactly once, after its last use and before unloading the module; NULL is a no-op. */
 void lf_ui_text_font_destroy(lf_ui_text_font *font);
@@ -980,7 +1036,8 @@ uint32_t lf_ui_text_measure(const lf_ui_text_font *font, const uint8_t *text, ui
  *   FILL its border box with rgba when rgba's alpha is nonzero and the box is not empty;
  *   BORDER when a border width is positive and border_rgba visible: the band between the border box
  *     and the box moved in by border (left, top, right, bottom), outer corners rounded by radii, the
- *     inner curves following from them as in CSS;
+ *     inner curves following from them as in CSS (a cell of a table whose borders collapse: its box
+ *     grown by half its border on each side, the border centred on its edges);
  *   PUSH_CLIP its padding box (radii: each corner less the wider adjacent border) when its overflow
  *     is not VISIBLE and it has children or content; everything up to the matching POP_CLIP is clipped
  *     to it, within the clips already pushed. An empty padding box hides everything inside, which is
@@ -1029,7 +1086,8 @@ typedef struct lf_ui_paint_command {
     uint32_t kind;              /* offset 0: LF_UI_PAINT_* */
     uint32_t rgba;              /* offset 4: FILL, BORDER, TEXT: straight 0xRRGGBBAA */
     lf_ui_node_id node;         /* offset 8: the node that painted it */
-    lf_ui_paint_rect rect;      /* offset 24: FILL, BORDER: border box; TEXT: line box; CONTENT: content
+    lf_ui_paint_rect rect;      /* offset 24: FILL, BORDER: border box (BORDER of a collapsing table's
+                                   cell: grown by half its border); TEXT: line box; CONTENT: content
                                    box; PUSH_CLIP: padding box */
     lf_ui_paint_corners radii;  /* offset 40: FILL, BORDER, PUSH_CLIP */
     lf_ui_paint_edges border;   /* offset 56: BORDER: widths */

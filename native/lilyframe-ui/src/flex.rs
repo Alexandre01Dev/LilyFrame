@@ -14,7 +14,7 @@ mod style;
 
 pub use style::{
     Align, AlignContent, BoxSizing, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
-    JustifyContent, Length, Overflow, Position, Style, VerticalAlign,
+    JustifyContent, Length, Overflow, Position, Style, TableStyle, VerticalAlign,
 };
 pub use style::{Justify, JustifyAlign};
 
@@ -472,6 +472,8 @@ pub(crate) fn valid_style(style: &Style) -> bool {
             .all(|length| length.value().is_finite())
         && style.align_items != Align::Auto
         && style.vertical_align.value().is_finite()
+        && nonnegative(style.table.spacing_x)
+        && nonnegative(style.table.spacing_y)
 }
 
 #[cfg(test)]

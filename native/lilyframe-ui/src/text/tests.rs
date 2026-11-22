@@ -927,3 +927,98 @@ fn the_half_leading_above_is_floored_to_a_whole_pixel() {
         Some(12.0)
     );
 }
+
+/// The test font with kerning pairs (at 16 px): A V -2, T o -1.5, a space -0.25, space A -0.5, - V -1.
+fn kerned_font() -> &'static Font {
+    static FONT: OnceLock<Font> = OnceLock::new();
+    FONT.get_or_init(|| {
+        let mut glyphs: Vec<(u32, f64)> = vec![(' ' as u32, 4.0)];
+        glyphs.extend(('0'..='9').map(|digit| (digit as u32, 7.0)));
+        glyphs.extend(('A'..='Z').map(|letter| (letter as u32, 8.0)));
+        glyphs.extend(('a'..='z').map(|letter| (letter as u32, 8.0)));
+        glyphs.sort_unstable_by_key(|&(codepoint, _)| codepoint);
+        let pairs = [
+            (' ' as u32, 'A' as u32, -0.5),
+            ('-' as u32, 'V' as u32, -1.0),
+            ('A' as u32, 'V' as u32, -2.0),
+            ('T' as u32, 'o' as u32, -1.5),
+            ('a' as u32, ' ' as u32, -0.25),
+        ];
+        Font::kerned(METRICS, &glyphs, &pairs).unwrap()
+    })
+}
+
+fn kerned_width(text: &str, font_size: f64) -> f64 {
+    let style = TextStyle { font_size, ..STYLE };
+    measure(
+        kerned_font(),
+        text,
+        &style,
+        request(MeasureMode::Undefined, 0.0),
+    )
+    .unwrap()
+    .width
+}
+
+/// Kerning pairs adjust the advance between two characters of a word, across a collapsed space and across a break
+/// after a hyphen, scaled with the font size; glyphs are placed with them; a font without them is unchanged.
+#[test]
+fn kerning_pairs_adjust_advances_between_characters() {
+    assert_eq!(kerned_width("AV", 16.0), 14.0);
+    assert_eq!(kerned_width("To", 16.0), 14.5);
+    assert_eq!(kerned_width("VA", 16.0), 16.0);
+    // Twice the size, twice the adjustment.
+    assert_eq!(kerned_width("AV", 32.0), 28.0);
+    // "a A": a, its pair with the space, the space, the space's pair with A, A.
+    assert_eq!(kerned_width("a A", 16.0), 8.0 - 0.25 + 4.0 - 0.5 + 8.0);
+    // "a-Vb" breaks after the hyphen (no glyph here), its pair with V kept.
+    assert_eq!(kerned_width("a-Vb", 16.0), 8.0 + 0.0 - 1.0 + 8.0 + 8.0);
+    let mut glyphs = Vec::new();
+    struct Glyphs<'a>(&'a mut Vec<(char, f64)>);
+    impl LineSink for Glyphs<'_> {
+        fn glyph(&mut self, character: char, x: f64) {
+            self.0.push((character, x));
+        }
+        fn end_line(&mut self, _x: f64, _width: f64) {}
+    }
+    set(
+        kerned_font(),
+        "AVa A",
+        &STYLE,
+        1000.0,
+        &mut Glyphs(&mut glyphs),
+    );
+    assert_eq!(glyphs, [('A', 0.0), ('V', 6.0), ('a', 14.0), ('A', 25.25)]);
+    // Without pairs, nothing changes.
+    assert_eq!(measured("AV", MeasureMode::Undefined, 0.0), (16.0, 18.0));
+    assert_eq!(font().kern('A', 'V'), 0.0);
+    assert_eq!(kerned_font().kern('A', 'V'), -2.0);
+}
+
+/// Kerning pairs are refused unless strictly increasing (by left, then right), with valid codepoints and finite
+/// adjustments.
+#[test]
+fn kerning_pairs_are_validated() {
+    let glyphs = [(' ' as u32, 4.0)];
+    let kerned = |pairs: &[(u32, u32, f64)]| Font::kerned(METRICS, &glyphs, pairs).err();
+    assert_eq!(
+        kerned(&[(65, 86, -1.0), (65, 87, -1.0), (84, 111, 2.0)]),
+        None
+    );
+    assert_eq!(
+        kerned(&[(65, 87, -1.0), (65, 86, -1.0)]),
+        Some(FontError::UnsortedKerning(1))
+    );
+    assert_eq!(
+        kerned(&[(65, 86, -1.0), (65, 86, -2.0)]),
+        Some(FontError::UnsortedKerning(1))
+    );
+    assert_eq!(
+        kerned(&[(0xD800, 86, -1.0)]),
+        Some(FontError::InvalidKerning(0))
+    );
+    assert_eq!(
+        kerned(&[(65, 86, f64::NAN)]),
+        Some(FontError::InvalidKerning(0))
+    );
+}

@@ -26,6 +26,53 @@ public enum UiDisplay : uint
     InlineBlock = 5,
     /// <summary><c>inline-flex</c> (document ABI 13): a <see cref="Flex"/> container that is one unbreakable box in a line.</summary>
     InlineFlex = 6,
+    /// <summary>A table (CSS 2.1 §17, document ABI 15).</summary>
+    Table = 7,
+    /// <summary>An inline-level table: one unbreakable box in a line.</summary>
+    InlineTable = 8,
+    /// <summary>A row group (<c>tbody</c>).</summary>
+    TableRowGroup = 9,
+    /// <summary>A header group (<c>thead</c>): its rows go first.</summary>
+    TableHeaderGroup = 10,
+    /// <summary>A footer group (<c>tfoot</c>): its rows go last.</summary>
+    TableFooterGroup = 11,
+    /// <summary>A row (<c>tr</c>).</summary>
+    TableRow = 12,
+    /// <summary>A cell (<c>td</c>, <c>th</c>): a block container that starts a formatting context.</summary>
+    TableCell = 13,
+    /// <summary>A caption, above or below its table (<see cref="UiStyle.CaptionSide"/>).</summary>
+    TableCaption = 14,
+    /// <summary>A column (<c>col</c>).</summary>
+    TableColumn = 15,
+    /// <summary>A column group (<c>colgroup</c>).</summary>
+    TableColumnGroup = 16,
+}
+
+/// <summary>A table's CSS <c>table-layout</c> (<c>LF_UI_TABLE_LAYOUT_*</c>, document ABI 15).</summary>
+public enum UiTableLayout : uint
+{
+    /// <summary>Columns sized by their cells' content.</summary>
+    Auto = 0,
+    /// <summary>Columns sized by the first row and the table's width.</summary>
+    Fixed = 1,
+}
+
+/// <summary>A table's CSS <c>border-collapse</c> (<c>LF_UI_BORDER_*</c>, document ABI 15).</summary>
+public enum UiBorderCollapse : uint
+{
+    /// <summary>Each cell has its own borders, <see cref="UiStyle.BorderSpacingX"/> and Y apart.</summary>
+    Separate = 0,
+    /// <summary>Adjacent borders are one.</summary>
+    Collapse = 1,
+}
+
+/// <summary>A caption's CSS <c>caption-side</c> (<c>LF_UI_CAPTION_*</c>, document ABI 15).</summary>
+public enum UiCaptionSide : uint
+{
+    /// <summary>Above the table.</summary>
+    Top = 0,
+    /// <summary>Below it.</summary>
+    Bottom = 1,
 }
 
 /// <summary>
@@ -467,7 +514,7 @@ public readonly record struct UiEdges
 }
 
 /// <summary>
-/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 600 bytes, document ABI 14): the fields of
+/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 640 bytes, document ABI 15): the fields of
 /// LilyFrame.Layout's <c>LayoutStyle</c>; the paint (<see cref="Rgba"/>, <see cref="BorderRgba"/>,
 /// <see cref="Radii"/>, <see cref="TextRgba"/>), which never affects layout; and the content: none, a measured leaf
 /// (<see cref="ContentKind"/> and <see cref="Content"/>), or a text leaf (<see cref="SetText"/>). Start from
@@ -614,6 +661,21 @@ public record struct UiStyle
     /// <summary>The length (<see cref="UiVerticalAlign.Length"/>) or percentage (<see cref="UiVerticalAlign.Percent"/>)
     /// of <see cref="VerticalAlign"/>; 0 for the keywords.</summary>
     public double VerticalAlignValue;
+    /// <summary>A table's <c>table-layout</c> (document ABI 15), patched with <see cref="UiStyleFields.Display"/>.</summary>
+    public UiTableLayout TableLayout;
+    /// <summary>A table's <c>border-collapse</c>, patched with <see cref="UiStyleFields.Display"/>.</summary>
+    public UiBorderCollapse BorderCollapse;
+    /// <summary>A table's <c>border-spacing</c> across, finite and nonnegative, patched with <see cref="UiStyleFields.Display"/>.</summary>
+    public double BorderSpacingX;
+    /// <summary>A table's <c>border-spacing</c> down.</summary>
+    public double BorderSpacingY;
+    /// <summary>A caption's <c>caption-side</c>, patched with <see cref="UiStyleFields.Display"/>.</summary>
+    public UiCaptionSide CaptionSide;
+    /// <summary>A cell's <c>colspan</c> (a column's or column group's <c>span</c>); 0 is 1, at most 1000.</summary>
+    public uint ColumnSpan;
+    /// <summary>A cell's <c>rowspan</c>; 0 is 1, at most 65534.</summary>
+    public uint RowSpan;
+    private uint _reserved;
 
     /// <summary>
     /// Names the node for assistive technologies: <paramref name="label"/>, a range of the batch's text (from
@@ -709,7 +771,17 @@ public record struct UiStyle
     internal readonly UiStyle Masked(UiStyleFields fields, UiSemanticFields semantics = UiSemanticFields.None)
     {
         UiStyle masked = default;
-        if ((fields & UiStyleFields.Display) != 0) masked.Display = Display;
+        if ((fields & UiStyleFields.Display) != 0)
+        {
+            masked.Display = Display;
+            masked.TableLayout = TableLayout;
+            masked.BorderCollapse = BorderCollapse;
+            masked.BorderSpacingX = BorderSpacingX;
+            masked.BorderSpacingY = BorderSpacingY;
+            masked.CaptionSide = CaptionSide;
+            masked.ColumnSpan = ColumnSpan;
+            masked.RowSpan = RowSpan;
+        }
         if ((fields & UiStyleFields.Direction) != 0) masked.Direction = Direction;
         if ((fields & UiStyleFields.Wrap) != 0) masked.Wrap = Wrap;
         if ((fields & UiStyleFields.JustifyContent) != 0) masked.JustifyContent = JustifyContent;

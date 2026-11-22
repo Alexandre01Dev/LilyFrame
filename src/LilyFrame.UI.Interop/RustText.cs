@@ -55,6 +55,17 @@ public readonly record struct UiGlyphAdvance
     }
 }
 
+/// <summary>
+/// A kerning pair (<c>lf_ui_kern_pair</c>, 16 bytes, text ABI 2): the advance adjustment after <see cref="Left"/> when
+/// <see cref="Right"/> follows it, at the font's pixel size like the advances (a <c>kern</c> table's or GPOS pair
+/// adjustment's font units × pixel size ÷ units per em). Tables are strictly increasing by left, then right.
+/// </summary>
+/// <param name="Left">The first character's Unicode scalar value.</param>
+/// <param name="Right">The second character's.</param>
+/// <param name="Adjustment">Added to the first one's advance; finite, usually negative.</param>
+[StructLayout(LayoutKind.Sequential)]
+public readonly record struct UiKernPair(uint Left, uint Right, double Adjustment);
+
 /// <summary>How a text is set (<c>lf_ui_text_style</c>, 24 bytes).</summary>
 /// <param name="FontSize">The size the text is set at; the font's advances scale from its pixel size.</param>
 /// <param name="LineHeight">A multiple of the font size, or 0 for <c>normal</c> (ascent - descent + line gap).</param>
@@ -77,12 +88,12 @@ public readonly record struct UiTextStyle(double FontSize, double LineHeight = 0
 public sealed unsafe class RustTextEngine : IDisposable
 {
     private const uint EXPECTED_ABI_VERSION = 1;
-    private const uint EXPECTED_TEXT_ABI_VERSION = 1;
+    private const uint EXPECTED_TEXT_ABI_VERSION = 2;
 
     private readonly Lock _lifetime = new();
     private readonly ModuleHandle _owner;
-    private readonly delegate* unmanaged[Cdecl]<uint, UiFontMetrics*, UiGlyphAdvance*, uint, IntPtr*, UiTextStatus>
-        _create;
+    private readonly delegate* unmanaged[Cdecl]<uint, UiFontMetrics*, UiGlyphAdvance*, uint, UiKernPair*, uint,
+        IntPtr*, UiTextStatus> _create;
     private readonly delegate* unmanaged[Cdecl]<IntPtr, byte*, uint, UiTextStyle*, UiMeasureRequest*, UiSize*,
         UiTextStatus> _measure;
 
@@ -116,8 +127,8 @@ public sealed unsafe class RustTextEngine : IDisposable
                 throw new NotSupportedException("Expected experimental LilyFrame UI text ABI " +
                     $"{EXPECTED_TEXT_ABI_VERSION}, but '{path}' reported {TextAbiVersion}.");
             }
-            _create = (delegate* unmanaged[Cdecl]<uint, UiFontMetrics*, UiGlyphAdvance*, uint, IntPtr*,
-                UiTextStatus>)owner.Export("lf_ui_text_font_create", path);
+            _create = (delegate* unmanaged[Cdecl]<uint, UiFontMetrics*, UiGlyphAdvance*, uint, UiKernPair*, uint,
+                IntPtr*, UiTextStatus>)owner.Export("lf_ui_text_font_create_kerned", path);
             _measure = (delegate* unmanaged[Cdecl]<IntPtr, byte*, uint, UiTextStyle*, UiMeasureRequest*, UiSize*,
                 UiTextStatus>)owner.Export("lf_ui_text_measure", path);
             owner.SetDestroy(owner.Export("lf_ui_text_font_destroy", path));
@@ -139,7 +150,17 @@ public sealed unsafe class RustTextEngine : IDisposable
     /// </summary>
     /// <exception cref="ObjectDisposedException">This engine has been disposed.</exception>
     public UiTextStatus CreateFont(in UiFontMetrics metrics, ReadOnlySpan<UiGlyphAdvance> glyphs,
-        out RustTextFont? font)
+        out RustTextFont? font) => CreateFont(metrics, glyphs, [], out font);
+
+    /// <summary>
+    /// Creates a font from its metrics, its glyph advances (strictly increasing codepoints) and its kerning pairs
+    /// (strictly increasing by left, then right; text ABI 2): text set in it adds a pair's adjustment, scaled to the
+    /// font size, between two characters of a word, across a collapsed space and after a hyphen or slash break, never
+    /// across text runs. On any status but <see cref="UiTextStatus.Ok"/>, <paramref name="font"/> is null.
+    /// </summary>
+    /// <exception cref="ObjectDisposedException">This engine has been disposed.</exception>
+    public UiTextStatus CreateFont(in UiFontMetrics metrics, ReadOnlySpan<UiGlyphAdvance> glyphs,
+        ReadOnlySpan<UiKernPair> kerning, out RustTextFont? font)
     {
         lock (_lifetime)
         {
@@ -149,9 +170,10 @@ public sealed unsafe class RustTextEngine : IDisposable
             UiTextStatus status;
             fixed (UiFontMetrics* metricsPointer = &metrics)
             fixed (UiGlyphAdvance* glyphPointer = glyphs)
+            fixed (UiKernPair* pairPointer = kerning)
             {
                 status = _create(EXPECTED_TEXT_ABI_VERSION, metricsPointer, glyphPointer, (uint)glyphs.Length,
-                    &handle);
+                    pairPointer, (uint)kerning.Length, &handle);
             }
             if (status == UiTextStatus.Ok)
             {

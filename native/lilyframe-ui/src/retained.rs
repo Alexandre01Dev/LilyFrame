@@ -471,6 +471,7 @@ impl StylePatch {
         if has(fields::DISPLAY) {
             to.display = from.display;
             to.inline = from.inline;
+            to.table = from.table;
         }
         if has(fields::DIRECTION) {
             to.direction = from.direction;

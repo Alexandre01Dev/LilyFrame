@@ -17,7 +17,9 @@
 //! - a line is filled greedily, word after word, while it fits;
 //! - a character's advance is the font's advance scaled from the font's pixel size to the style's font size, plus the
 //!   letter spacing (after every character, spaces included, as browsers do; negative spacing narrows, and a width
-//!   that would be negative is 0);
+//!   that would be negative is 0), plus the font's kerning with the character after it (its pairs, from the host's
+//!   `kern` table or GPOS pair adjustments, scaled the same way): within a word, across a collapsed space (the pairs
+//!   with a space), and across a break after a hyphen or a slash, never across text runs;
 //! - a line's height is `normal` (the font's ascent minus its descent plus its line gap, scaled), a multiple of the
 //!   font size, or a length;
 //! - `text-align` places each line in the width it is set in ([`set`]): start, end, centered, or justified (the room
@@ -58,10 +60,14 @@ pub enum FontError {
     InvalidGlyph(usize),
     /// The glyph at this index does not have a larger codepoint than the one before it.
     UnsortedGlyphs(usize),
+    /// The kerning pair at this index has an invalid codepoint or a non-finite adjustment.
+    InvalidKerning(usize),
+    /// The kerning pair at this index does not come after the one before it (by left, then right codepoint).
+    UnsortedKerning(usize),
     AllocationFailed,
 }
 
-/// Glyph advances by codepoint: a direct table for ASCII, a sorted list for the rest.
+/// Glyph advances by codepoint: a direct table for ASCII, a sorted list for the rest; and kerning pairs.
 #[derive(Clone, Debug)]
 pub struct Font {
     metrics: FontMetrics,
@@ -69,11 +75,51 @@ pub struct Font {
     ascii: [f64; 128],
     /// Other codepoints, strictly increasing.
     others: Vec<(u32, f64)>,
+    /// Kerning adjustments at the pixel size by (left << 32 | right), strictly increasing; and the ASCII characters
+    /// that start a pair (bit per codepoint), so most lookups end there.
+    kerning: Vec<(u64, f64)>,
+    kerned_ascii: u128,
 }
 
 impl Font {
     /// A font from its metrics and its glyphs, given in strictly increasing codepoint order.
     pub fn new(metrics: FontMetrics, glyphs: &[(u32, f64)]) -> Result<Font, FontError> {
+        Font::kerned(metrics, glyphs, &[])
+    }
+
+    /// A font with kerning: `pairs` (left codepoint, right codepoint, the advance adjustment after left when right
+    /// follows it, at the font's pixel size), strictly increasing by left then right.
+    pub fn kerned(
+        metrics: FontMetrics,
+        glyphs: &[(u32, f64)],
+        pairs: &[(u32, u32, f64)],
+    ) -> Result<Font, FontError> {
+        let mut font = Font::unkerned(metrics, glyphs)?;
+        font.kerning
+            .try_reserve_exact(pairs.len())
+            .map_err(|_| FontError::AllocationFailed)?;
+        let mut previous: Option<u64> = None;
+        for (index, &(left, right, adjustment)) in pairs.iter().enumerate() {
+            if char::from_u32(left).is_none()
+                || char::from_u32(right).is_none()
+                || !adjustment.is_finite()
+            {
+                return Err(FontError::InvalidKerning(index));
+            }
+            let key = (u64::from(left) << 32) | u64::from(right);
+            if previous.is_some_and(|previous| key <= previous) {
+                return Err(FontError::UnsortedKerning(index));
+            }
+            previous = Some(key);
+            if left < 128 {
+                font.kerned_ascii |= 1u128 << left;
+            }
+            font.kerning.push((key, adjustment));
+        }
+        Ok(font)
+    }
+
+    fn unkerned(metrics: FontMetrics, glyphs: &[(u32, f64)]) -> Result<Font, FontError> {
         let finite_nonnegative = |value: f64| value.is_finite() && value >= 0.0;
         if !(metrics.pixel_size.is_finite() && metrics.pixel_size > 0.0)
             || !finite_nonnegative(metrics.ascent)
@@ -108,7 +154,35 @@ impl Font {
             metrics,
             ascii,
             others,
+            kerning: Vec::new(),
+            kerned_ascii: 0,
         })
+    }
+
+    /// Whether the font has kerning pairs.
+    pub fn kerns(&self) -> bool {
+        !self.kerning.is_empty()
+    }
+
+    /// The kerning adjustment after `left` when `right` follows it, at the font's pixel size (0 without a pair).
+    pub fn kern(&self, left: char, right: char) -> f64 {
+        let left = left as u32;
+        if self.kerning.is_empty() || (left < 128 && self.kerned_ascii & (1u128 << left) == 0) {
+            return 0.0;
+        }
+        let key = (u64::from(left) << 32) | u64::from(right as u32);
+        self.kerning
+            .binary_search_by_key(&key, |&(key, _)| key)
+            .map_or(0.0, |index| self.kerning[index].1)
+    }
+
+    /// The kerning pairs, as [`Font::kerned`] takes them.
+    #[cfg(feature = "record")]
+    pub fn kerning(&self) -> Vec<(u32, u32, f64)> {
+        self.kerning
+            .iter()
+            .map(|&(key, adjustment)| ((key >> 32) as u32, key as u32, adjustment))
+            .collect()
     }
 
     pub fn metrics(&self) -> FontMetrics {
@@ -487,6 +561,11 @@ pub(crate) struct Words<'a, 't> {
     keeps: bool,
     gap: f64,
     space: f64,
+    /// The previous word's last character, and whether it ended at a break inside a word (the next word touches it).
+    last: Option<char>,
+    joined: bool,
+    /// The font has kerning pairs.
+    kerns: bool,
 }
 
 impl Words<'_, '_> {
@@ -502,6 +581,7 @@ impl<'t> Iterator for Words<'_, 't> {
     fn next(&mut self) -> Option<Word<'t>> {
         let mut spaced = std::mem::take(&mut self.spaced);
         let mut gap = std::mem::take(&mut self.gap);
+        let joined = std::mem::take(&mut self.joined);
         let (start, first) = loop {
             let Some((index, character)) = self.characters.next() else {
                 // Kept spaces after the last word stay for `trailing`.
@@ -527,6 +607,7 @@ impl<'t> Iterator for Words<'_, 't> {
                 && breaks_after(current, next, starts_word)
             {
                 end = after;
+                self.joined = true;
                 break;
             }
             let Some((index, character)) = self.characters.next() else {
@@ -539,17 +620,31 @@ impl<'t> Iterator for Words<'_, 't> {
                 end = index;
                 break;
             }
+            if self.kerns {
+                width += self.setter.kern(current, character);
+            }
             width += self.setter.character(character);
             (current, after, starts_word) = (character, index + character.len_utf8(), false);
         }
+        let last = self.last.replace(current);
+        // Kerning with what is before it: across the space (the pairs with a space), or with the word it touches.
+        let kerning = |setter: &Setter<'_>| match last {
+            Some(last) if spaced => setter.kern(last, ' ') + setter.kern(' ', first),
+            Some(last) if joined => setter.kern(last, first),
+            _ => 0.0,
+        };
         Some(Word {
             text: &self.text[start..end],
             width,
             // Kept spaces take their advances; collapsed ones one space's.
             joiner: if self.keeps {
-                gap
-            } else if spaced {
-                self.space
+                if gap > 0.0 || joined {
+                    gap + kerning(&self.setter)
+                } else {
+                    gap
+                }
+            } else if spaced || joined {
+                (if spaced { self.space } else { 0.0 }) + kerning(&self.setter)
             } else {
                 0.0
             },
@@ -615,6 +710,16 @@ impl<'a> Setter<'a> {
         self.font.advance(character) * self.scale() + self.style.letter_spacing
     }
 
+    /// The kerning after `left` when `right` follows it, scaled.
+    fn kern(&self, left: char, right: char) -> f64 {
+        let adjustment = self.font.kern(left, right);
+        if adjustment == 0.0 {
+            0.0
+        } else {
+            adjustment * self.scale()
+        }
+    }
+
     fn line_height(&self) -> f64 {
         match self.style.line_height {
             LineHeight::Normal => {
@@ -636,6 +741,9 @@ impl<'a> Setter<'a> {
             keeps: self.style.white_space.keeps_spaces(),
             gap: 0.0,
             space: self.character(' '),
+            last: None,
+            joined: false,
+            kerns: self.font.kerns(),
         }
     }
 
@@ -733,9 +841,20 @@ impl<'a> Setter<'a> {
 
     /// Draws `word`'s glyphs from `x`, which it leaves after them.
     fn place(&self, word: &str, x: &mut f64, sink: &mut impl LineSink) {
-        for character in word.chars() {
+        if !self.font.kerns() {
+            for character in word.chars() {
+                sink.glyph(character, *x);
+                *x += self.character(character);
+            }
+            return;
+        }
+        let mut characters = word.chars().peekable();
+        while let Some(character) = characters.next() {
             sink.glyph(character, *x);
             *x += self.character(character);
+            if let Some(&next) = characters.peek() {
+                *x += self.kern(character, next);
+            }
         }
     }
 

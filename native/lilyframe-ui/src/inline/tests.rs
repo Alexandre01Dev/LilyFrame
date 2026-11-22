@@ -40,6 +40,8 @@ const NOWRAP: TextStyle = TextStyle {
 enum Node {
     Container,
     Text(&'static str, TextStyle),
+    /// A text run in the kerned font (a space A -0.5, a space -0.25).
+    Kerned(&'static str),
     Atomic(f64, f64, f64),
     Break,
     Inline,
@@ -90,6 +92,11 @@ impl Source for Tree {
                 font: font(),
                 text,
                 style,
+            },
+            Node::Kerned(text) => Item::Text {
+                font: kerned(),
+                text,
+                style: &STYLE,
             },
             &Node::Atomic(width, height, baseline) => Item::Atomic {
                 width,
@@ -750,4 +757,35 @@ fn empty_lines_of_a_run_keep_their_height() {
     tree.add(0, Node::Text("", STYLE));
     let (lines, _) = lay_out(&tree, 1000.0, None, TextAlign::Start);
     assert_eq!(lines.count, 0);
+}
+
+fn kerned() -> &'static Font {
+    static FONT: OnceLock<Font> = OnceLock::new();
+    FONT.get_or_init(|| {
+        let mut glyphs: Vec<(u32, f64)> = vec![(' ' as u32, 4.0)];
+        glyphs.extend(('A'..='Z').map(|letter| (letter as u32, 8.0)));
+        glyphs.extend(('a'..='z').map(|letter| (letter as u32, 8.0)));
+        let metrics = font().metrics();
+        let pairs = [
+            (' ' as u32, 'A' as u32, -0.5),
+            ('a' as u32, ' ' as u32, -0.25),
+        ];
+        Font::kerned(metrics, &glyphs, &pairs).unwrap()
+    })
+}
+
+/// A run's collapsed space carries the font's kerning with the characters around it.
+#[test]
+fn a_run_kerns_across_its_spaces() {
+    let mut tree = Tree::new();
+    let run = tree.add(0, Node::Kerned("a A"));
+    let (lines, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(
+        collect.words,
+        [
+            word(run, "a", 0.0, 13.0),
+            word(run, "A", 8.0 - 0.25 + 4.0 - 0.5, 13.0)
+        ]
+    );
+    assert_eq!(lines.widest, 8.0 - 0.25 + 4.0 - 0.5 + 8.0);
 }

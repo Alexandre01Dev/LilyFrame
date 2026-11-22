@@ -339,14 +339,14 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 14);
+    assert_eq!(lf_ui_document_abi_version(), 15);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
     // 80 bytes shorter; 4: pointer events without paths; 5: no semantic block, records 32 bytes shorter) are refused
     // explicitly, never misread as version 9; 6 had the label range reserved, 7 every box a containing block, 8
     // styles 8 bytes shorter, 9 reserved words where the justification is, 10 styles 16 bytes shorter and a line
     // height of 0 for normal, 11 styles 8 bytes shorter and tree-order painting, 12 no line boxes (a container's text
-    // fields had to be zero), 13 styles 8 bytes shorter.
-    for refused in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] {
+    // fields had to be zero), 13 styles 8 bytes shorter, 14 styles 40 bytes shorter.
+    for refused in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(
             unsafe { lf_ui_document_create(refused, 0, &mut handle) },
@@ -583,7 +583,7 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
         },
         // Unknown enumeration tags, one per enumeration.
         with_style(RawStyle {
-            display: 7,
+            display: 17,
             ..child.style
         }),
         with_style(RawStyle {
@@ -1614,4 +1614,84 @@ fn a_break_takes_text_fields_as_its_font() {
         ..raw
     };
     assert!(decode_style(&ranged, FIELD_ALL, semantic_fields::ALL).is_none());
+}
+
+/// The table fields (document ABI 15) decode under the display mask and encode back; unknown tags, spans past HTML's
+/// limits and the reserved word are malformed, and outside the mask they must be zero.
+#[test]
+fn table_fields_round_trip_through_the_abi() {
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let raw = RawStyle {
+        display: 7,
+        table_layout: 1,
+        border_collapse: 1,
+        border_spacing_x: 2.0,
+        border_spacing_y: 3.0,
+        caption_side: 1,
+        column_span: 3,
+        row_span: 2,
+        ..base
+    };
+    let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+    assert_eq!(style.layout.display, Display::Table);
+    let table = style.layout.table;
+    assert!(table.fixed && table.collapse && table.caption_bottom);
+    assert_eq!(
+        (
+            table.spacing_x,
+            table.spacing_y,
+            table.column_span,
+            table.row_span
+        ),
+        (2.0, 3.0, 3, 2)
+    );
+    let back = raw_style(&style);
+    assert_eq!(
+        (
+            back.display,
+            back.table_layout,
+            back.border_collapse,
+            back.border_spacing_x,
+            back.border_spacing_y
+        ),
+        (7, 1, 1, 2.0, 3.0)
+    );
+    assert_eq!(
+        (back.caption_side, back.column_span, back.row_span),
+        (1, 3, 2)
+    );
+    // An inline table.
+    let inline = decode_style(
+        &RawStyle { display: 8, ..base },
+        FIELD_ALL,
+        semantic_fields::ALL,
+    )
+    .unwrap();
+    assert!(inline.layout.inline && inline.layout.display == Display::Table);
+    for malformed in [
+        RawStyle {
+            table_layout: 2,
+            ..raw
+        },
+        RawStyle {
+            border_collapse: 2,
+            ..raw
+        },
+        RawStyle {
+            caption_side: 2,
+            ..raw
+        },
+        RawStyle {
+            column_span: 1001,
+            ..raw
+        },
+        RawStyle {
+            row_span: 65535,
+            ..raw
+        },
+        RawStyle { reserved: 1, ..raw },
+    ] {
+        assert!(decode_style(&malformed, FIELD_ALL, semantic_fields::ALL).is_none());
+    }
+    assert!(decode_style(&raw, FIELD_ALL & !fields::DISPLAY, semantic_fields::ALL).is_none());
 }

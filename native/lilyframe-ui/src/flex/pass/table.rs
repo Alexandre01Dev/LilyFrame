@@ -1,0 +1,1531 @@
+//! CSS tables (CSS 2.1 §17), separate borders: a table's grid (its row groups in display order, HTML's slots for
+//! cells and their spans), the auto table layout as Chromium sizes its columns (each column's min- and max-content
+//! widths from its cells, distributed over the table's width in stages: percentages, fixed widths, then auto
+//! columns), rows as tall as their cells (baseline-aligned cells on a common baseline, spanning cells spread over
+//! their rows), border spacing, captions above or below, and cells' vertical alignment in their rows; and the fixed
+//! table layout (CSS 2.1 §17.5.2.1) of a table with a width: its columns' widths and its first row's.
+//!
+//! Collapsed borders (CSS 2.1 §17.6.2): each edge of the grid is as wide as the widest border on it (the cells on
+//! either side, the table's on the outside); a cell is laid out with half of each of its edges as its border (a
+//! variant of it), and the table with half of its widest outer edges, no padding and no spacing.
+
+use super::*;
+use crate::flex::VerticalAlign;
+
+/// A row group in display order: a real one, or the consecutive rows directly in the table (`node` `NONE`).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Group {
+    node: u32,
+    first_row: u32,
+    row_count: u32,
+}
+
+/// A row of the grid.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Row {
+    node: u32,
+    first_cell: u32,
+    cell_count: u32,
+    /// Its own height, then its used height; its baseline-aligned cells' extents above and below the baseline; its
+    /// top in the table.
+    height: f64,
+    ascent: f64,
+    descent: f64,
+    y: f64,
+}
+
+/// Where a cell's content sits in its rows (its `vertical-align`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CellAlign {
+    Baseline,
+    Top,
+    Middle,
+    Bottom,
+}
+
+/// A cell of the grid.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Cell {
+    node: u32,
+    /// Its index among its row's children, its row (an index in the workspace's rows), its first column, its spans.
+    index: u32,
+    row: u32,
+    column: u32,
+    columns: u32,
+    rows: u32,
+    /// Its min- and max-content widths (border box), its own width (a length; NaN when it has none) and percentage.
+    min: f64,
+    max: f64,
+    fixed: f64,
+    percent: f64,
+    /// Its height and baseline (from its top) laid out at its columns' width.
+    height: f64,
+    baseline: f64,
+    align: CellAlign,
+}
+
+/// A column of the grid.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Column {
+    min: f64,
+    max: f64,
+    /// Its fixed width and percentage, NaN when it has none; those its column element gives (the fixed layout's).
+    fixed: f64,
+    percent: f64,
+    declared: f64,
+    declared_percent: f64,
+    width: f64,
+    x: f64,
+}
+
+impl Column {
+    const EMPTY: Column = Column {
+        min: 0.0,
+        max: 0.0,
+        fixed: f64::NAN,
+        percent: f64::NAN,
+        declared: f64::NAN,
+        declared_percent: f64::NAN,
+        width: 0.0,
+        x: 0.0,
+    };
+
+    /// The width it takes when the table has room for everything: its fixed width, else its max-content width.
+    fn widest(&self) -> f64 {
+        if self.fixed.is_nan() {
+            self.max
+        } else {
+            f64::max(self.fixed, self.min)
+        }
+    }
+}
+
+/// A table's grid in the workspace, from these indices, and its columns' min- and max-content widths with spacing.
+#[derive(Clone, Copy, Debug)]
+struct Grid {
+    groups: usize,
+    group_count: usize,
+    rows: usize,
+    row_count: usize,
+    cells: usize,
+    cell_count: usize,
+    columns: usize,
+    column_count: usize,
+    min: f64,
+    max: f64,
+    /// A collapsing table's own border (half its widest outer edges); `None` when borders are separate.
+    collapsed: Option<Edges>,
+}
+
+/// The larger of two values when the second may be NaN (none).
+fn max_of(value: f64, other: f64) -> f64 {
+    if value.is_nan() {
+        other
+    } else if other.is_nan() {
+        value
+    } else {
+        f64::max(value, other)
+    }
+}
+
+impl<S: LayoutSource> Pass<'_, '_, '_, S> {
+    /// Collect `node`'s grid and size its columns' min- and max-content widths.
+    fn table_grid(&mut self, node: u32, depth: usize) -> Result<Grid, PassError> {
+        let style = self.style(node);
+        // Collapsed borders have no spacing.
+        let spacing = if style.table.collapse {
+            0.0
+        } else {
+            style.table.spacing_x
+        };
+        let mut grid = Grid {
+            groups: self.ws.table_groups.len(),
+            group_count: 0,
+            rows: self.ws.table_rows.len(),
+            row_count: 0,
+            cells: self.ws.table_cells.len(),
+            cell_count: 0,
+            columns: self.ws.table_columns.len(),
+            column_count: 0,
+            min: 0.0,
+            max: 0.0,
+            collapsed: None,
+        };
+        let (child_base, child_count) = self.push_children(node)?;
+        // The first header group goes first and the first footer group last (CSS 2.1 §17.2).
+        let (mut header, mut footer) = (NONE, NONE);
+        for index in 0..child_count {
+            let child = self.ws.children[child_base + index];
+            match self.source.style(child).display {
+                Display::TableHeaderGroup if header == NONE => header = child,
+                Display::TableFooterGroup if footer == NONE => footer = child,
+                _ => {}
+            }
+        }
+        if header != NONE {
+            self.table_group(header)?;
+        }
+        let mut direct = NONE;
+        let mut captions_min = 0.0f64;
+        for index in 0..child_count {
+            let child = self.ws.children[child_base + index];
+            let display = self.source.style(child).display;
+            match display {
+                Display::TableRow => {
+                    // Rows directly in the table: one anonymous row group while they follow one another.
+                    if direct == NONE {
+                        direct = self.ws.table_groups.len() as u32;
+                        push(
+                            &mut self.ws.table_groups,
+                            Group {
+                                node: NONE,
+                                first_row: self.ws.table_rows.len() as u32,
+                                row_count: 0,
+                            },
+                        )?;
+                    }
+                    self.table_row(child)?;
+                    self.ws.table_groups[direct as usize].row_count += 1;
+                }
+                Display::None => {}
+                Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup => {
+                    direct = NONE;
+                    if child != header && child != footer {
+                        self.table_group(child)?;
+                    }
+                }
+                Display::TableCaption => {
+                    direct = NONE;
+                    // The table is at least as wide as its captions' min-content.
+                    let caption = self.intrinsic(child, depth + 1, true, true, None, None)?;
+                    let margins = self.source.style(child).margin.resolve(None);
+                    captions_min = captions_min.max(caption + margins.horizontal());
+                }
+                _ => direct = NONE,
+            }
+        }
+        if footer != NONE {
+            self.table_group(footer)?;
+        }
+        grid.group_count = self.ws.table_groups.len() - grid.groups;
+        grid.row_count = self.ws.table_rows.len() - grid.rows;
+        grid.cell_count = self.ws.table_cells.len() - grid.cells;
+        // Slots: each cell takes the first column its row has free (a cell above may span down into it), for its
+        // spans; a row span ends with its group.
+        let mut columns = 0usize;
+        for group in grid.groups..grid.groups + grid.group_count {
+            let Group {
+                first_row,
+                row_count,
+                ..
+            } = self.ws.table_groups[group];
+            let spans = self.ws.table_spans.len();
+            for row in first_row..first_row + row_count {
+                let Row {
+                    first_cell,
+                    cell_count,
+                    ..
+                } = self.ws.table_rows[row as usize];
+                let mut column = 0usize;
+                for cell in first_cell..first_cell + cell_count {
+                    while spans + column < self.ws.table_spans.len()
+                        && self.ws.table_spans[spans + column] > 0
+                    {
+                        column += 1;
+                    }
+                    let entry = &mut self.ws.table_cells[cell as usize];
+                    entry.column = column as u32;
+                    entry.rows = entry.rows.min(first_row + row_count - row);
+                    let (width, height) = (entry.columns as usize, entry.rows);
+                    while self.ws.table_spans.len() < spans + column + width {
+                        push(&mut self.ws.table_spans, 0)?;
+                    }
+                    for slot in spans + column..spans + column + width {
+                        self.ws.table_spans[slot] = self.ws.table_spans[slot].max(height);
+                    }
+                    column += width;
+                    columns = columns.max(column);
+                }
+                for slot in spans..self.ws.table_spans.len() {
+                    self.ws.table_spans[slot] = self.ws.table_spans[slot].saturating_sub(1);
+                }
+            }
+            self.ws.table_spans.truncate(spans);
+        }
+        // Columns and column groups: their spans and widths.
+        let mut declared = 0usize;
+        for index in 0..child_count {
+            let child = self.ws.children[child_base + index];
+            declared += self.declared_columns(child, None)?;
+        }
+        grid.column_count = columns.max(declared);
+        for _ in 0..grid.column_count {
+            push(&mut self.ws.table_columns, Column::EMPTY)?;
+        }
+        let mut column = grid.columns;
+        for index in 0..child_count {
+            let child = self.ws.children[child_base + index];
+            let span = self.declared_columns(child, Some(column))?;
+            column += span;
+        }
+        self.ws.children.truncate(child_base);
+        if style.table.collapse {
+            grid.collapsed = Some(self.collapse_borders(&grid, style.border)?);
+        }
+        // Each cell's min- and max-content widths, as its content gives them and its own width raises them (CSS 2.1
+        // §17.5.2.2); single-column cells size their columns first, then spanning ones spread what they need more
+        // over their columns, the narrowest spans first.
+        let mut widest_span = 1u32;
+        for cell in grid.cells..grid.cells + grid.cell_count {
+            let node = self.ws.table_cells[cell].node;
+            let cell_style = self.style(node);
+            let extra = extra_of(&cell_style, true, None);
+            let min =
+                self.intrinsic_content(node, depth + 1, true, true, None, None, None)? + extra;
+            let max =
+                self.intrinsic_content(node, depth + 1, true, false, None, None, None)? + extra;
+            let (fixed, percent) = match cell_style.width {
+                Length::Points(_) => (
+                    dimension(cell_style.width, None, extra, &cell_style).unwrap_or(f64::NAN),
+                    f64::NAN,
+                ),
+                Length::Percent(percent) => (f64::NAN, percent),
+                Length::Auto => (f64::NAN, f64::NAN),
+            };
+            let min = max_of(min, fixed);
+            let max = if fixed.is_nan() {
+                f64::max(max, min)
+            } else {
+                f64::max(fixed, min)
+            };
+            let entry = &mut self.ws.table_cells[cell];
+            (entry.min, entry.max, entry.fixed, entry.percent) = (min, max, fixed, percent);
+            widest_span = widest_span.max(entry.columns);
+        }
+        for cell in grid.cells..grid.cells + grid.cell_count {
+            let entry = self.ws.table_cells[cell];
+            if entry.columns != 1 {
+                continue;
+            }
+            let column = &mut self.ws.table_columns[grid.columns + entry.column as usize];
+            column.min = column.min.max(entry.min);
+            column.max = column.max.max(entry.max);
+            column.fixed = max_of(column.fixed, entry.fixed);
+            column.percent = max_of(column.percent, entry.percent);
+        }
+        for column in grid.columns..grid.columns + grid.column_count {
+            let column = &mut self.ws.table_columns[column];
+            column.max = column.max.max(column.min);
+            if !column.fixed.is_nan() {
+                column.min = column.min.max(0.0);
+                column.max = f64::max(column.fixed, column.min);
+            }
+        }
+        for span in 2..=widest_span {
+            for cell in grid.cells..grid.cells + grid.cell_count {
+                let entry = self.ws.table_cells[cell];
+                if entry.columns != span {
+                    continue;
+                }
+                let first = grid.columns + entry.column as usize;
+                let range = first..first + span as usize;
+                let inside = spacing * f64::from(span - 1);
+                let (mut sum_min, mut sum_max) = (0.0, 0.0);
+                for column in range.clone() {
+                    sum_min += self.ws.table_columns[column].min;
+                    sum_max += self.ws.table_columns[column].max;
+                }
+                let spread = |columns: &mut [Column], extra: f64, minimum: bool, weight: f64| {
+                    let count = columns.len() as f64;
+                    for column in columns {
+                        let share = if weight > 0.0 {
+                            extra * column.max / weight
+                        } else {
+                            extra / count
+                        };
+                        if minimum {
+                            column.min += share;
+                            column.max = column.max.max(column.min);
+                        } else {
+                            column.max += share;
+                        }
+                    }
+                };
+                let columns = &mut self.ws.table_columns[range];
+                if entry.min > sum_min + inside {
+                    spread(columns, entry.min - sum_min - inside, true, sum_max);
+                }
+                let sum_max: f64 = columns.iter().map(|column| column.max).sum();
+                if entry.max > sum_max + inside {
+                    spread(columns, entry.max - sum_max - inside, false, sum_max);
+                }
+            }
+        }
+        let spacing_total = if grid.column_count > 0 {
+            spacing * (grid.column_count + 1) as f64
+        } else {
+            0.0
+        };
+        let columns = &self.ws.table_columns[grid.columns..grid.columns + grid.column_count];
+        grid.min = columns.iter().map(|column| column.min).sum::<f64>() + spacing_total;
+        grid.max = columns.iter().map(Column::widest).sum::<f64>() + spacing_total;
+        grid.min = grid.min.max(captions_min);
+        grid.max = grid.max.max(grid.min);
+        Ok(grid)
+    }
+
+    /// Collapse the grid's borders: each cell becomes a variant laid out with half of each of its edges (the widest
+    /// border on it: its own, its neighbours' across it, the table's on the outside); returns the table's own border,
+    /// half its widest outer edges (half its own when it has no cell).
+    fn collapse_borders(&mut self, grid: &Grid, table: Edges) -> Result<Edges, PassError> {
+        let (rows, columns) = (grid.row_count, grid.column_count);
+        let slots = self.ws.table_slots.len();
+        for _ in 0..rows * columns {
+            push(&mut self.ws.table_slots, NONE)?;
+        }
+        for cell in grid.cells..grid.cells + grid.cell_count {
+            let entry = self.ws.table_cells[cell];
+            let row = entry.row as usize - grid.rows;
+            for r in row..(row + entry.rows as usize).min(rows) {
+                for c in entry.column as usize..(entry.column + entry.columns) as usize {
+                    if c < columns {
+                        self.ws.table_slots[slots + r * columns + c] = cell as u32;
+                    }
+                }
+            }
+        }
+        // A neighbour already made a variant has its own border in its source.
+        let border_of = |pass: &Self, cell: u32| {
+            let node = pass.source_of(pass.ws.table_cells[cell as usize].node);
+            pass.source.style(node).border
+        };
+        let mut outer = Edges {
+            left: f64::NAN,
+            top: f64::NAN,
+            right: f64::NAN,
+            bottom: f64::NAN,
+        };
+        for cell in grid.cells..grid.cells + grid.cell_count {
+            let entry = self.ws.table_cells[cell];
+            let own = self.source.style(entry.node).border;
+            let (row, column) = (entry.row as usize - grid.rows, entry.column as usize);
+            let (last_row, last_column) = (
+                (row + entry.rows as usize).min(rows),
+                (column + entry.columns as usize).min(columns),
+            );
+            let slot =
+                |pass: &Self, r: usize, c: usize| pass.ws.table_slots[slots + r * columns + c];
+            let mut edges = own;
+            for c in column..last_column {
+                edges.top = f64::max(
+                    edges.top,
+                    if row == 0 {
+                        table.top
+                    } else {
+                        let above = slot(self, row - 1, c);
+                        if above == NONE {
+                            0.0
+                        } else {
+                            border_of(self, above).bottom
+                        }
+                    },
+                );
+                edges.bottom = f64::max(
+                    edges.bottom,
+                    if last_row == rows {
+                        table.bottom
+                    } else {
+                        let below = slot(self, last_row, c);
+                        if below == NONE {
+                            0.0
+                        } else {
+                            border_of(self, below).top
+                        }
+                    },
+                );
+            }
+            for r in row..last_row {
+                edges.left = f64::max(
+                    edges.left,
+                    if column == 0 {
+                        table.left
+                    } else {
+                        let before = slot(self, r, column - 1);
+                        if before == NONE {
+                            0.0
+                        } else {
+                            border_of(self, before).right
+                        }
+                    },
+                );
+                edges.right = f64::max(
+                    edges.right,
+                    if last_column == columns {
+                        table.right
+                    } else {
+                        let after = slot(self, r, last_column);
+                        if after == NONE {
+                            0.0
+                        } else {
+                            border_of(self, after).left
+                        }
+                    },
+                );
+            }
+            if row == 0 {
+                outer.top = max_of(outer.top, edges.top);
+            }
+            if last_row == rows {
+                outer.bottom = max_of(outer.bottom, edges.bottom);
+            }
+            if column == 0 {
+                outer.left = max_of(outer.left, edges.left);
+            }
+            if last_column == columns {
+                outer.right = max_of(outer.right, edges.right);
+            }
+            let half = Edges {
+                left: edges.left / 2.0,
+                top: edges.top / 2.0,
+                right: edges.right / 2.0,
+                bottom: edges.bottom / 2.0,
+            };
+            let variant = self.collapse_variant(entry.node, half)?;
+            self.ws.table_cells[cell].node = variant;
+        }
+        self.ws.table_slots.truncate(slots);
+        let half = |value: f64, own: f64| {
+            if value.is_nan() {
+                own / 2.0
+            } else {
+                value / 2.0
+            }
+        };
+        Ok(Edges {
+            left: half(outer.left, table.left),
+            top: half(outer.top, table.top),
+            right: half(outer.right, table.right),
+            bottom: half(outer.bottom, table.bottom),
+        })
+    }
+
+    /// A cell laid out with `border` in place of its own: a variant, kept while its border stays the same.
+    fn collapse_variant(&mut self, node: u32, border: Edges) -> Result<u32, PassError> {
+        let original = self.source.style(node);
+        if original.border == border {
+            return Ok(node);
+        }
+        let style = Style {
+            border,
+            ..*original
+        };
+        let kept = self.ws.sources[node as usize].collapse;
+        if kept != NONE && self.ws.variants[kept as usize].style == style {
+            return Ok(VARIANT | kept);
+        }
+        let index = self.ws.variants.len();
+        if index >= (VARIANT - 2) as usize {
+            return Err(allocation_failed());
+        }
+        push(
+            &mut self.ws.variants,
+            VariantRecord {
+                source: node,
+                heads: Heads::EMPTY,
+                style,
+            },
+        )?;
+        self.ws.sources[node as usize].collapse = index as u32;
+        Ok(VARIANT | index as u32)
+    }
+
+    /// A row group's rows.
+    fn table_group(&mut self, group: u32) -> Result<(), PassError> {
+        let entry = self.ws.table_groups.len();
+        push(
+            &mut self.ws.table_groups,
+            Group {
+                node: group,
+                first_row: self.ws.table_rows.len() as u32,
+                row_count: 0,
+            },
+        )?;
+        let (child_base, child_count) = self.push_children(group)?;
+        for index in 0..child_count {
+            let child = self.ws.children[child_base + index];
+            if self.source.style(child).display == Display::TableRow {
+                self.table_row(child)?;
+                self.ws.table_groups[entry].row_count += 1;
+            }
+        }
+        self.ws.children.truncate(child_base);
+        Ok(())
+    }
+
+    /// A row's cells.
+    fn table_row(&mut self, row: u32) -> Result<(), PassError> {
+        let entry = self.ws.table_rows.len();
+        push(
+            &mut self.ws.table_rows,
+            Row {
+                node: row,
+                first_cell: self.ws.table_cells.len() as u32,
+                cell_count: 0,
+                height: 0.0,
+                ascent: 0.0,
+                descent: 0.0,
+                y: 0.0,
+            },
+        )?;
+        let (child_base, child_count) = self.push_children(row)?;
+        for index in 0..child_count {
+            let child = self.ws.children[child_base + index];
+            let style = self.source.style(child);
+            if style.display != Display::TableCell {
+                continue;
+            }
+            let align = match style.vertical_align {
+                VerticalAlign::Top | VerticalAlign::TextTop => CellAlign::Top,
+                VerticalAlign::Middle => CellAlign::Middle,
+                VerticalAlign::Bottom | VerticalAlign::TextBottom => CellAlign::Bottom,
+                _ => CellAlign::Baseline,
+            };
+            push(
+                &mut self.ws.table_cells,
+                Cell {
+                    node: child,
+                    index: index as u32,
+                    row: entry as u32,
+                    column: 0,
+                    columns: style.table.column_span.max(1),
+                    rows: style.table.row_span.max(1),
+                    min: 0.0,
+                    max: 0.0,
+                    fixed: f64::NAN,
+                    percent: f64::NAN,
+                    height: 0.0,
+                    baseline: 0.0,
+                    align,
+                },
+            )?;
+            self.ws.table_rows[entry].cell_count += 1;
+        }
+        self.ws.children.truncate(child_base);
+        Ok(())
+    }
+
+    /// How many columns a table child declares (a column's span, a column group's columns'); with `first`, give
+    /// those columns (from that index in the workspace) its widths.
+    fn declared_columns(&mut self, child: u32, first: Option<usize>) -> Result<usize, PassError> {
+        let style = self.source.style(child);
+        match style.display {
+            Display::TableColumn => {
+                let span = style.table.column_span.max(1) as usize;
+                if let Some(first) = first {
+                    self.column_widths(child, first, span, None);
+                }
+                Ok(span)
+            }
+            Display::TableColumnGroup => {
+                let (child_base, child_count) = self.push_children(child)?;
+                let mut count = 0usize;
+                for index in 0..child_count {
+                    let column = self.ws.children[child_base + index];
+                    let column_style = self.source.style(column);
+                    if column_style.display != Display::TableColumn {
+                        continue;
+                    }
+                    let span = column_style.table.column_span.max(1) as usize;
+                    if let Some(first) = first {
+                        self.column_widths(column, first + count, span, Some(child));
+                    }
+                    count += span;
+                }
+                self.ws.children.truncate(child_base);
+                if count == 0 {
+                    // A group without columns is its span's columns.
+                    count = style.table.column_span.max(1) as usize;
+                    if let Some(first) = first {
+                        self.column_widths(child, first, count, None);
+                    }
+                }
+                Ok(count)
+            }
+            _ => Ok(0),
+        }
+    }
+
+    /// Give columns `first..first + span` the width of `column` (or of its `group` when it has none).
+    fn column_widths(&mut self, column: u32, first: usize, span: usize, group: Option<u32>) {
+        let mut width = self.source.style(column).width;
+        if width == Length::Auto
+            && let Some(group) = group
+        {
+            width = self.source.style(group).width;
+        }
+        let end = (first + span).min(self.ws.table_columns.len());
+        for index in first..end {
+            let entry = &mut self.ws.table_columns[index];
+            match width {
+                Length::Points(value) => {
+                    entry.fixed = max_of(entry.fixed, value);
+                    entry.declared = max_of(entry.declared, value);
+                }
+                Length::Percent(value) => {
+                    entry.percent = max_of(entry.percent, value);
+                    entry.declared_percent = max_of(entry.declared_percent, value);
+                }
+                Length::Auto => {}
+            }
+        }
+    }
+
+    /// Forget a grid.
+    fn end_grid(&mut self, grid: Grid) {
+        self.ws.table_groups.truncate(grid.groups);
+        self.ws.table_rows.truncate(grid.rows);
+        self.ws.table_cells.truncate(grid.cells);
+        self.ws.table_columns.truncate(grid.columns);
+    }
+
+    /// The columns' widths for `room` (their area less the spacing), in Chromium's stages: up to their minimums;
+    /// then percentage columns up to their percentage of the room; then fixed ones up to their widths; then auto ones
+    /// toward their maximums, in proportion to what they lack; past every maximum, the rest to the auto columns in
+    /// proportion to their maximums (else to the fixed ones, else the percentage ones, else evenly).
+    fn distribute_columns(&mut self, grid: Grid, room: f64) {
+        let columns = &mut self.ws.table_columns[grid.columns..grid.columns + grid.column_count];
+        if columns.is_empty() {
+            return;
+        }
+        let percent_target = |column: &Column| f64::max(column.min, column.percent / 100.0 * room);
+        let percent = |column: &Column| !column.percent.is_nan();
+        let fixed = |column: &Column| column.percent.is_nan() && !column.fixed.is_nan();
+        let auto = |column: &Column| column.percent.is_nan() && column.fixed.is_nan();
+        let min_sum: f64 = columns.iter().map(|column| column.min).sum();
+        let percent_sum: f64 = columns
+            .iter()
+            .map(|column| {
+                if percent(column) {
+                    percent_target(column)
+                } else {
+                    column.min
+                }
+            })
+            .sum();
+        let fixed_sum: f64 = columns
+            .iter()
+            .map(|column| {
+                if percent(column) {
+                    percent_target(column)
+                } else if fixed(column) {
+                    column.widest()
+                } else {
+                    column.min
+                }
+            })
+            .sum();
+        let max_sum: f64 = columns
+            .iter()
+            .map(|column| {
+                if percent(column) {
+                    percent_target(column)
+                } else {
+                    column.widest()
+                }
+            })
+            .sum();
+        let between = |low: f64, high: f64| {
+            if high > low {
+                ((room - low) / (high - low)).clamp(0.0, 1.0)
+            } else {
+                1.0
+            }
+        };
+        if room <= min_sum {
+            for column in columns.iter_mut() {
+                column.width = column.min;
+            }
+        } else if room <= percent_sum {
+            let t = between(min_sum, percent_sum);
+            for column in columns.iter_mut() {
+                column.width = if percent(column) {
+                    column.min + (percent_target(column) - column.min) * t
+                } else {
+                    column.min
+                };
+            }
+        } else if room <= fixed_sum {
+            let t = between(percent_sum, fixed_sum);
+            for column in columns.iter_mut() {
+                column.width = if percent(column) {
+                    percent_target(column)
+                } else if fixed(column) {
+                    column.min + (column.widest() - column.min) * t
+                } else {
+                    column.min
+                };
+            }
+        } else if room <= max_sum {
+            let t = between(fixed_sum, max_sum);
+            for column in columns.iter_mut() {
+                column.width = if percent(column) {
+                    percent_target(column)
+                } else if fixed(column) {
+                    column.widest()
+                } else {
+                    column.min + (column.max - column.min) * t
+                };
+            }
+        } else {
+            let excess = room - max_sum;
+            for column in columns.iter_mut() {
+                column.width = if percent(column) {
+                    percent_target(column)
+                } else {
+                    column.widest()
+                };
+            }
+            // The excess goes to the auto columns, else the fixed ones, else the percentage ones, else to all:
+            // in proportion to their widths, evenly when they have none.
+            let kinds: [&dyn Fn(&Column) -> bool; 4] = [&auto, &fixed, &percent, &|_| true];
+            for kind in kinds {
+                let count = columns.iter().filter(|column| kind(column)).count();
+                if count == 0 {
+                    continue;
+                }
+                let weight: f64 = columns
+                    .iter()
+                    .filter(|column| kind(column))
+                    .map(|column| column.width)
+                    .sum();
+                for column in columns.iter_mut().filter(|column| kind(column)) {
+                    column.width += if weight > 0.0 {
+                        excess * column.width / weight
+                    } else {
+                        excess / count as f64
+                    };
+                }
+                break;
+            }
+        }
+    }
+
+    /// The fixed table layout's columns for `room` (CSS 2.1 §17.5.2.1): a column's own width (a length, or a
+    /// percentage of the room), else its share of the first row's cell over it with a width; the columns without one
+    /// share what is left evenly; when every column has one and they fall short, they grow in proportion. Returns
+    /// their total, which may pass the room (the table is then wider).
+    fn fixed_columns(&mut self, grid: Grid, room: f64) -> f64 {
+        let range = grid.columns..grid.columns + grid.column_count;
+        for column in &mut self.ws.table_columns[range.clone()] {
+            column.width = if !column.declared.is_nan() {
+                column.declared
+            } else if !column.declared_percent.is_nan() {
+                column.declared_percent / 100.0 * room
+            } else {
+                f64::NAN
+            };
+        }
+        if grid.row_count > 0 {
+            let first = self.ws.table_rows[grid.rows];
+            for cell in first.first_cell..first.first_cell + first.cell_count {
+                let entry = self.ws.table_cells[cell as usize];
+                let style = self.style(entry.node);
+                let width = match style.width {
+                    Length::Points(_) => {
+                        dimension(style.width, None, extra_of(&style, true, None), &style)
+                    }
+                    Length::Percent(percent) => Some(percent / 100.0 * room),
+                    Length::Auto => None,
+                };
+                let Some(width) = width else {
+                    continue;
+                };
+                let first_column = grid.columns + entry.column as usize;
+                let last = (first_column + entry.columns as usize).min(range.end);
+                let share = width / (last - first_column).max(1) as f64;
+                for column in &mut self.ws.table_columns[first_column..last] {
+                    if column.width.is_nan() {
+                        column.width = share;
+                    }
+                }
+            }
+        }
+        let columns = &mut self.ws.table_columns[range];
+        let auto = columns
+            .iter()
+            .filter(|column| column.width.is_nan())
+            .count();
+        let given: f64 = columns
+            .iter()
+            .filter(|column| !column.width.is_nan())
+            .map(|column| column.width)
+            .sum();
+        if auto > 0 {
+            let share = ((room - given) / auto as f64).max(0.0);
+            for column in columns.iter_mut().filter(|column| column.width.is_nan()) {
+                column.width = share;
+            }
+        } else if given < room {
+            let count = columns.len() as f64;
+            for column in columns.iter_mut() {
+                column.width = if given > 0.0 {
+                    column.width * room / given
+                } else {
+                    room / count
+                };
+            }
+        }
+        columns.iter().map(|column| column.width).sum()
+    }
+
+    /// A table's min- or max-content inline size (`row`), or its block size at the width it would take, without
+    /// its border and padding: its intrinsic content size.
+    pub(super) fn table_content(
+        &mut self,
+        node: u32,
+        depth: usize,
+        row: bool,
+        minimum: bool,
+        cb_width: Option<f64>,
+        cb_height: Option<f64>,
+    ) -> Result<f64, PassError> {
+        if row {
+            let grid = self.table_grid(node, depth)?;
+            self.end_grid(grid);
+            let value = if minimum { grid.min } else { grid.max };
+            // `intrinsic` adds the style's border and padding; a collapsing table has its collapsed border instead.
+            return Ok(match grid.collapsed {
+                Some(border) => {
+                    let style = self.style(node);
+                    (value + border.horizontal() - extra_of(&style, true, cb_width)).max(0.0)
+                }
+                None => value,
+            });
+        }
+        let style = self.style(node);
+        let record = self.compute(
+            node, depth, cb_width, cb_height, None, None, cb_width, None, false, false,
+        )?;
+        let extra = extra_of(&style, false, cb_width) + scroll_gutter(&style);
+        Ok((self.ws.records[record as usize].height - extra).max(0.0))
+    }
+
+    /// `record` with its children moved down by `dy` (a cell's content aligned in its row): a new record.
+    fn shifted(&mut self, record: u32, dy: f64) -> Result<u32, PassError> {
+        if dy == 0.0 {
+            return Ok(record);
+        }
+        let laid = self.ws.records[record as usize];
+        let base = self.ws.results.len();
+        for index in 0..laid.child_count as usize {
+            let child = self.ws.record_children[laid.children as usize + index];
+            let mut moved = self.ws.records[child as usize];
+            moved.y += dy;
+            let moved = self.push_record(moved)?;
+            push(&mut self.ws.results, moved)?;
+        }
+        let shifted = self.with_children(
+            BoxRecord {
+                baseline: laid.baseline + dy,
+                ..laid
+            },
+            base,
+            laid.child_count as usize,
+        )?;
+        self.ws.results.truncate(base);
+        Ok(shifted)
+    }
+
+    /// Lay a table out (CSS 2.1 §17.5, the auto layout, separate borders).
+    pub(super) fn table(
+        &mut self,
+        node: u32,
+        depth: usize,
+        sizes: Sizing,
+        limit_width: Option<f64>,
+    ) -> Result<u32, PassError> {
+        let Sizing {
+            cb_width,
+            cb_height,
+            width,
+            height,
+            padding,
+            margin,
+            extra_width,
+            extra_height,
+            gutter_width,
+            gutter_height,
+            ..
+        } = sizes;
+        let style = self.style(node);
+        let grid = self.table_grid(node, depth)?;
+        // Collapsed borders: the table's own border is half its widest outer edges, with no padding or spacing.
+        let (spacing_x, spacing_y) = if grid.collapsed.is_some() {
+            (0.0, 0.0)
+        } else {
+            (style.table.spacing_x, style.table.spacing_y)
+        };
+        let (border, padding, extra_width, extra_height) = match grid.collapsed {
+            Some(border) => (
+                border,
+                Edges::default(),
+                border.horizontal(),
+                border.vertical(),
+            ),
+            None => (style.border, padding, extra_width, extra_height),
+        };
+        // Its width: its own, never narrower than its columns' minimum; else as wide as its content, within the
+        // line it is in (fit-content).
+        let outer_min = grid.min + extra_width + gutter_width;
+        // The fixed layout needs the table's width; without one, the table is laid out as auto.
+        let fixed_layout = style.table.fixed && width.is_some();
+        let mut used_width = match width {
+            Some(width) if fixed_layout => width,
+            Some(width) => width.max(outer_min),
+            None => {
+                let widest = grid.max + extra_width + gutter_width;
+                let fit = limit_width.map_or(widest, |limit| widest.min(limit));
+                clamp_dimension(fit, &style, true, cb_width, extra_width).max(outer_min)
+            }
+        };
+        let mut inner_width = (used_width - extra_width - gutter_width).max(0.0);
+        let column_count = grid.column_count;
+        let spacing_total = if column_count > 0 {
+            spacing_x * (column_count + 1) as f64
+        } else {
+            0.0
+        };
+        if fixed_layout {
+            let total = self.fixed_columns(grid, (inner_width - spacing_total).max(0.0));
+            if total + spacing_total > inner_width {
+                inner_width = total + spacing_total;
+                used_width = inner_width + extra_width + gutter_width;
+            }
+        } else {
+            self.distribute_columns(grid, (inner_width - spacing_total).max(0.0));
+        }
+        let content_left = border.left + padding.left;
+        let mut x = content_left + spacing_x;
+        for column in grid.columns..grid.columns + column_count {
+            self.ws.table_columns[column].x = x;
+            x += self.ws.table_columns[column].width + spacing_x;
+        }
+        let grid_width = if column_count > 0 {
+            x - content_left
+        } else {
+            0.0
+        };
+        // Captions above the grid.
+        let (child_base, child_count) = self.push_children(node)?;
+        let mut top_captions = 0.0;
+        for index in 0..child_count {
+            let child = self.ws.children[child_base + index];
+            let child_style = self.source.style(child);
+            if child_style.display == Display::TableCaption && !child_style.table.caption_bottom {
+                let record = self.table_caption(child, depth, inner_width)?;
+                let margins = child_style.margin.resolve(Some(inner_width));
+                top_captions += self.ws.records[record as usize].height + margins.vertical();
+            }
+        }
+        // Rows: as tall as their own height and their cells laid out at their columns' width.
+        for row in grid.rows..grid.rows + grid.row_count {
+            let row_node = self.ws.table_rows[row].node;
+            let row_style = self.style(row_node);
+            self.ws.table_rows[row].height =
+                dimension(row_style.height, None, 0.0, &row_style).unwrap_or(0.0);
+        }
+        for cell in grid.cells..grid.cells + grid.cell_count {
+            let entry = self.ws.table_cells[cell];
+            let width = self.span_width(grid, entry, spacing_x);
+            let record = self.compute(
+                entry.node,
+                depth + 1,
+                Some(inner_width),
+                None,
+                Some(width),
+                None,
+                None,
+                None,
+                false,
+                false,
+            )?;
+            let laid = self.ws.records[record as usize];
+            let cell_style = self.style(entry.node);
+            let cell_padding = cell_style.padding.resolve(Some(inner_width));
+            // A cell without a baseline has its content box's bottom as one.
+            let baseline = laid
+                .first_baseline()
+                .unwrap_or(laid.height - cell_padding.bottom - cell_style.border.bottom);
+            let entry = &mut self.ws.table_cells[cell];
+            entry.height = laid.height;
+            entry.baseline = baseline;
+            if entry.rows == 1 {
+                let (height, align) = (entry.height, entry.align);
+                let row = &mut self.ws.table_rows[entry.row as usize];
+                if align == CellAlign::Baseline {
+                    row.ascent = row.ascent.max(baseline);
+                    row.descent = row.descent.max(height - baseline);
+                } else {
+                    row.height = row.height.max(height);
+                }
+            }
+        }
+        for row in grid.rows..grid.rows + grid.row_count {
+            let row = &mut self.ws.table_rows[row];
+            row.height = row.height.max(row.ascent + row.descent);
+        }
+        // Spanning cells spread what they need more over their rows, in proportion to their heights.
+        for cell in grid.cells..grid.cells + grid.cell_count {
+            let entry = self.ws.table_cells[cell];
+            if entry.rows < 2 {
+                continue;
+            }
+            let rows = entry.row as usize..(entry.row + entry.rows) as usize;
+            let available: f64 = self.ws.table_rows[rows.clone()]
+                .iter()
+                .map(|row| row.height)
+                .sum::<f64>()
+                + spacing_y * f64::from(entry.rows - 1);
+            if entry.height > available {
+                self.spread_rows(rows, entry.height - available);
+            }
+        }
+        let row_count = grid.row_count;
+        let rows_height: f64 = self.ws.table_rows[grid.rows..grid.rows + row_count]
+            .iter()
+            .map(|row| row.height)
+            .sum();
+        let spacing_rows = if row_count > 0 {
+            spacing_y * (row_count + 1) as f64
+        } else {
+            0.0
+        };
+        let mut bottom_captions = 0.0;
+        for index in 0..child_count {
+            let child = self.ws.children[child_base + index];
+            let child_style = self.source.style(child);
+            if child_style.display == Display::TableCaption && child_style.table.caption_bottom {
+                let record = self.table_caption(child, depth, inner_width)?;
+                let margins = child_style.margin.resolve(Some(inner_width));
+                bottom_captions += self.ws.records[record as usize].height + margins.vertical();
+            }
+        }
+        let content = top_captions + rows_height + spacing_rows + bottom_captions;
+        // A table taller than its content gives its rows the rest, in proportion to their heights.
+        let used_height = match height {
+            Some(height) => {
+                let room = height - extra_height - gutter_height - content;
+                if room > 0.0 && row_count > 0 {
+                    self.spread_rows(grid.rows..grid.rows + row_count, room);
+                }
+                height
+            }
+            None => clamp_dimension(
+                content + extra_height + gutter_height,
+                &style,
+                false,
+                cb_height,
+                extra_height,
+            ),
+        };
+        let grid_top = border.top + padding.top + top_captions;
+        let mut y = grid_top + spacing_y;
+        for row in grid.rows..grid.rows + row_count {
+            self.ws.table_rows[row].y = y;
+            y += self.ws.table_rows[row].height + spacing_y;
+        }
+        let rows_bottom = if row_count > 0 {
+            y - spacing_y
+        } else {
+            grid_top
+        };
+        // The records: captions, columns, row groups and rows in the table's child order.
+        let result_base = self.ws.results.len();
+        for _ in 0..child_count {
+            push(&mut self.ws.results, NONE)?;
+        }
+        let row_left = content_left + spacing_x;
+        let row_width = (grid_width - 2.0 * spacing_x).max(0.0);
+        let rows_top = if row_count > 0 {
+            grid_top + spacing_y
+        } else {
+            grid_top
+        };
+        let grid_bottom = if row_count > 0 {
+            rows_bottom + spacing_y
+        } else {
+            grid_top
+        };
+        let (mut caption_top, mut caption_bottom) = (border.top + padding.top, grid_bottom);
+        let mut column_cursor = grid.columns;
+        let mut first_baseline: Option<f64> = None;
+        for index in 0..child_count {
+            let child = self.ws.children[child_base + index];
+            let child_style = self.source.style(child);
+            let placed = match child_style.display {
+                Display::TableCaption => {
+                    let record = self.table_caption(child, depth, inner_width)?;
+                    let margins = child_style.margin.resolve(Some(inner_width));
+                    let height = self.ws.records[record as usize].height + margins.vertical();
+                    let top = if child_style.table.caption_bottom {
+                        let top = caption_bottom;
+                        caption_bottom += height;
+                        top
+                    } else {
+                        let top = caption_top;
+                        caption_top += height;
+                        top
+                    };
+                    self.place(
+                        record,
+                        content_left + margins.left,
+                        top + margins.top,
+                        margins,
+                        Some(inner_width),
+                        None,
+                    )?
+                }
+                Display::TableColumn | Display::TableColumnGroup => {
+                    let span = self.declared_columns(child, None)?;
+                    let record = self.column_record(
+                        child,
+                        depth,
+                        grid,
+                        column_cursor,
+                        span,
+                        (rows_top, rows_bottom),
+                    )?;
+                    column_cursor += span;
+                    record
+                }
+                Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup => {
+                    match (grid.groups..grid.groups + grid.group_count)
+                        .find(|&group| self.ws.table_groups[group].node == child)
+                    {
+                        Some(group) => self.group_record(
+                            group,
+                            depth,
+                            grid,
+                            (row_left, row_width),
+                            (inner_width, spacing_x),
+                        )?,
+                        None => NONE,
+                    }
+                }
+                Display::TableRow => match (grid.rows..grid.rows + row_count)
+                    .find(|&row| self.ws.table_rows[row].node == child)
+                {
+                    Some(row) => {
+                        let record =
+                            self.row_record(row, depth, grid, row_width, (inner_width, spacing_x))?;
+                        let y = self.ws.table_rows[row].y;
+                        self.place(
+                            record,
+                            row_left,
+                            y,
+                            Edges::default(),
+                            Some(inner_width),
+                            None,
+                        )?
+                    }
+                    None => NONE,
+                },
+                _ => NONE,
+            };
+            self.ws.results[result_base + index] = placed;
+        }
+        // The table's baseline is its first row's.
+        if row_count > 0 {
+            let first = self.ws.table_rows[grid.rows];
+            if first.ascent > 0.0 || first.descent > 0.0 {
+                first_baseline = Some(first.y + first.ascent);
+            }
+        }
+        self.position_absolute(
+            node,
+            depth,
+            child_base,
+            child_count,
+            result_base,
+            used_width,
+            used_height,
+            padding,
+            None,
+            (gutter_width, gutter_height),
+        )?;
+        self.finish(depth, child_base, child_count, result_base)?;
+        if self.contains_absolutes(node, &style) {
+            self.resolve_escaping(
+                node,
+                depth,
+                result_base,
+                child_count,
+                (used_width, used_height),
+                (gutter_width, gutter_height),
+            )?;
+        }
+        let record = self.new_box(
+            node,
+            Size {
+                width: used_width,
+                height: used_height,
+            },
+            padding,
+            margin,
+            result_base,
+            child_count,
+        )?;
+        self.ws.records[record as usize].baseline = first_baseline.unwrap_or(f64::NAN);
+        self.ws.results.truncate(result_base);
+        self.ws.children.truncate(child_base);
+        self.end_grid(grid);
+        Ok(record)
+    }
+
+    /// A cell's width: its columns' and the spacing between them.
+    fn span_width(&self, grid: Grid, cell: Cell, spacing: f64) -> f64 {
+        let first = grid.columns + cell.column as usize;
+        let last = (first + cell.columns as usize).min(grid.columns + grid.column_count);
+        let widths: f64 = self.ws.table_columns[first..last]
+            .iter()
+            .map(|column| column.width)
+            .sum();
+        widths + spacing * (last.saturating_sub(first + 1)) as f64
+    }
+
+    /// Give `rows` `extra` more height, in proportion to their heights (evenly when they have none).
+    fn spread_rows(&mut self, rows: std::ops::Range<usize>, extra: f64) {
+        let count = rows.len() as f64;
+        let total: f64 = self.ws.table_rows[rows.clone()]
+            .iter()
+            .map(|row| row.height)
+            .sum();
+        for row in &mut self.ws.table_rows[rows] {
+            row.height += if total > 0.0 {
+                extra * row.height / total
+            } else {
+                extra / count
+            };
+        }
+    }
+
+    /// A caption laid out at the table's inner width.
+    fn table_caption(&mut self, caption: u32, depth: usize, width: f64) -> Result<u32, PassError> {
+        let margins = self.source.style(caption).margin.resolve(Some(width));
+        self.compute(
+            caption,
+            depth + 1,
+            Some(width),
+            None,
+            Some((width - margins.horizontal()).max(0.0)),
+            None,
+            None,
+            None,
+            false,
+            false,
+        )
+    }
+
+    /// A row's record, its cells placed in it at their columns, aligned in their rows.
+    fn row_record(
+        &mut self,
+        row: usize,
+        depth: usize,
+        grid: Grid,
+        row_width: f64,
+        (inner_width, spacing_x): (f64, f64),
+    ) -> Result<u32, PassError> {
+        let entry = self.ws.table_rows[row];
+        self.note_computed(entry.node);
+        let (child_base, child_count) = self.push_children(entry.node)?;
+        let base = self.ws.results.len();
+        for _ in 0..child_count {
+            push(&mut self.ws.results, NONE)?;
+        }
+        // The row starts at the first column.
+        let row_left = self
+            .ws
+            .table_columns
+            .get(grid.columns)
+            .map_or(0.0, |column| column.x);
+        for cell in entry.first_cell..entry.first_cell + entry.cell_count {
+            let cell_entry = self.ws.table_cells[cell as usize];
+            let width = self.span_width(grid, cell_entry, spacing_x);
+            // Its height: its rows' and the spacing between them.
+            let last = (cell_entry.row + cell_entry.rows) as usize;
+            let rows = &self.ws.table_rows[cell_entry.row as usize..last];
+            let height = rows.last().map_or(0.0, |bottom| bottom.y + bottom.height) - rows[0].y;
+            let record = self.compute(
+                cell_entry.node,
+                depth + 1,
+                Some(inner_width),
+                None,
+                Some(width),
+                Some(height),
+                None,
+                None,
+                false,
+                false,
+            )?;
+            let offset = match cell_entry.align {
+                CellAlign::Top => 0.0,
+                CellAlign::Middle => (height - cell_entry.height) / 2.0,
+                CellAlign::Bottom => height - cell_entry.height,
+                CellAlign::Baseline => {
+                    let first = &self.ws.table_rows[cell_entry.row as usize];
+                    if cell_entry.rows == 1 {
+                        first.ascent - cell_entry.baseline
+                    } else {
+                        0.0
+                    }
+                }
+            };
+            let record = self.shifted(record, offset.max(0.0))?;
+            let column = &self.ws.table_columns[grid.columns + cell_entry.column as usize];
+            let x = column.x - row_left;
+            let placed = self.place(record, x, 0.0, Edges::default(), Some(inner_width), None)?;
+            self.ws.results[base + cell_entry.index as usize] = placed;
+        }
+        self.finish(depth + 1, child_base, child_count, base)?;
+        let record = self.new_box(
+            entry.node,
+            Size {
+                width: row_width,
+                height: entry.height,
+            },
+            Edges::default(),
+            Edges::default(),
+            base,
+            child_count,
+        )?;
+        if entry.ascent > 0.0 || entry.descent > 0.0 {
+            self.ws.records[record as usize].baseline = entry.ascent;
+        }
+        self.ws.results.truncate(base);
+        self.ws.children.truncate(child_base);
+        Ok(record)
+    }
+
+    /// A row group's record, its rows placed in it, at its rows' place in the table.
+    fn group_record(
+        &mut self,
+        group: usize,
+        depth: usize,
+        grid: Grid,
+        (left, width): (f64, f64),
+        (inner_width, spacing_x): (f64, f64),
+    ) -> Result<u32, PassError> {
+        let entry = self.ws.table_groups[group];
+        self.note_computed(entry.node);
+        let rows = entry.first_row as usize..(entry.first_row + entry.row_count) as usize;
+        let (top, bottom) = match (rows.clone().next(), rows.clone().last()) {
+            (Some(first), Some(last)) => {
+                let (first, last) = (self.ws.table_rows[first], self.ws.table_rows[last]);
+                (first.y, last.y + last.height)
+            }
+            _ => (0.0, 0.0),
+        };
+        let (child_base, child_count) = self.push_children(entry.node)?;
+        let base = self.ws.results.len();
+        for _ in 0..child_count {
+            push(&mut self.ws.results, NONE)?;
+        }
+        let mut row = rows.start;
+        for index in 0..child_count {
+            let child = self.ws.children[child_base + index];
+            if row < rows.end && self.ws.table_rows[row].node == child {
+                let record =
+                    self.row_record(row, depth + 1, grid, width, (inner_width, spacing_x))?;
+                let y = self.ws.table_rows[row].y - top;
+                self.ws.results[base + index] =
+                    self.place(record, 0.0, y, Edges::default(), Some(inner_width), None)?;
+                row += 1;
+            }
+        }
+        self.finish(depth + 1, child_base, child_count, base)?;
+        let record = self.new_box(
+            entry.node,
+            Size {
+                width,
+                height: (bottom - top).max(0.0),
+            },
+            Edges::default(),
+            Edges::default(),
+            base,
+            child_count,
+        )?;
+        self.ws.results.truncate(base);
+        self.ws.children.truncate(child_base);
+        self.place(record, left, top, Edges::default(), Some(inner_width), None)
+    }
+
+    /// A column's or a column group's record: its columns' box, from the rows' top to their bottom.
+    fn column_record(
+        &mut self,
+        child: u32,
+        depth: usize,
+        grid: Grid,
+        first: usize,
+        span: usize,
+        (top, bottom): (f64, f64),
+    ) -> Result<u32, PassError> {
+        self.note_computed(child);
+        let bounds = |pass: &Self, first: usize, span: usize| {
+            let end = (first + span).min(grid.columns + grid.column_count);
+            if first >= end {
+                return (0.0, 0.0);
+            }
+            let left = pass.ws.table_columns[first].x;
+            let last = &pass.ws.table_columns[end - 1];
+            (left, last.x + last.width - left)
+        };
+        let (left, width) = bounds(self, first, span);
+        let (child_base, child_count) = self.push_children(child)?;
+        let base = self.ws.results.len();
+        for _ in 0..child_count {
+            push(&mut self.ws.results, NONE)?;
+        }
+        if self.source.style(child).display == Display::TableColumnGroup {
+            let mut column = first;
+            for index in 0..child_count {
+                let inner = self.ws.children[child_base + index];
+                let inner_style = self.source.style(inner);
+                if inner_style.display != Display::TableColumn {
+                    continue;
+                }
+                let inner_span = inner_style.table.column_span.max(1) as usize;
+                let (inner_left, inner_width) = bounds(self, column, inner_span);
+                self.note_computed(inner);
+                let record = self.new_box(
+                    inner,
+                    Size {
+                        width: inner_width,
+                        height: (bottom - top).max(0.0),
+                    },
+                    Edges::default(),
+                    Edges::default(),
+                    self.ws.results.len(),
+                    0,
+                )?;
+                self.ws.results[base + index] =
+                    self.place(record, inner_left - left, 0.0, Edges::default(), None, None)?;
+                column += inner_span;
+            }
+        }
+        self.finish(depth + 1, child_base, child_count, base)?;
+        let record = self.new_box(
+            child,
+            Size {
+                width,
+                height: (bottom - top).max(0.0),
+            },
+            Edges::default(),
+            Edges::default(),
+            base,
+            child_count,
+        )?;
+        self.ws.results.truncate(base);
+        self.ws.children.truncate(child_base);
+        self.place(record, left, top, Edges::default(), None, None)
+    }
+}

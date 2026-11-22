@@ -12,8 +12,8 @@ links, `<br>`s, badges and buttons into lines instead of a column of blocks. Doc
   the line in its place. Inline with `FlowRoot` is `inline-block`, with `Flex` `inline-flex`: one unbreakable
   *atomic inline*, laid out as its inner display says. A measured leaf (an image) or an inline leaf with a size of
   its own (a width, a height or an aspect ratio: a replaced element) is atomic too; an inline leaf without one is an
-  empty inline box, placed where its line puts it (on no line, at the aligned start of an empty line, as Chromium
-  places an empty span). A forced break (`Style.line_break`, `<br>`) is an inline leaf with nothing in it; its font
+  empty inline box, placed where its line puts it (on no line, at the aligned start of an empty line with no size,
+  as Chromium places an empty span). A forced break (`Style.line_break`, `<br>`) is an inline leaf with nothing in it; its font
   (its strut fields), when it has one, is on its line, and its box is that font's content area at the end of its
   line's text.
 - **Where it applies.** Only in a block container. A flex container blockifies its items: `inline` changes nothing

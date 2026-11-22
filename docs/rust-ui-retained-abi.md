@@ -655,7 +655,7 @@ inline-level children out in line boxes (`rust-ui-inline.md`):
 
 A measured leaf, or an `INLINE` leaf with a size of its own (a width, a height or an aspect ratio: a replaced
 element), is one unbreakable box too; an `INLINE` leaf without one is an empty inline box, placed where its line puts
-it (on no line, where an empty line would start: the middle of a centered container). A flex container
+it (on no line, where an empty line would start, with no size: the middle of a centered container). A flex container
 blockifies its items: `INLINE`, `INLINE_BLOCK` and `INLINE_FLEX` lay out there as `BLOCK`, `FLOW_ROOT` and `FLEX`.
 Absolutely positioned boxes are out of flow, and may sit between inline-level siblings without ending their run.
 
@@ -713,3 +713,34 @@ ABI 14 also gives `white_space` four values (C# `UiWhiteSpace`): `LF_UI_WHITE_SP
 line, empty lines included (no glyph); kept spaces have no glyph. On a container (its strut) the value changes
 nothing. Document ABIs 1 to 13 are refused. The header compiles with MSVC (`/std:c11 /W4 /WX`) with the 75 static
 asserts of `c_abi_smoke.c`.
+
+## Document ABI 15: tables
+
+`lf_ui_style` grows by 40 bytes (640; `lf_ui_op` 728, its semantics mask at 720) with the table fields at its end, all
+under `LF_UI_FIELD_DISPLAY` (a box's table properties go with its display):
+
+| Offset | Field | C# | Values |
+|---|---|---|---|
+| 600 | `table_layout` | `UiStyle.TableLayout` | a table's `LF_UI_TABLE_LAYOUT_AUTO` (0) or `_FIXED` (1) |
+| 604 | `border_collapse` | `UiStyle.BorderCollapse` | a table's `LF_UI_BORDER_SEPARATE` (0) or `_COLLAPSE` (1) |
+| 608, 616 | `border_spacing_x`, `_y` | `UiStyle.BorderSpacingX`, `Y` | a table's `border-spacing`, finite, at least 0 |
+| 624 | `caption_side` | `UiStyle.CaptionSide` | a caption's `LF_UI_CAPTION_TOP` (0) or `_BOTTOM` (1) |
+| 628 | `column_span` | `UiStyle.ColumnSpan` | a cell's `colspan`, a column's or column group's `span`; 0 is 1, at most 1000 |
+| 632 | `row_span` | `UiStyle.RowSpan` | a cell's `rowspan`; 0 is 1, at most 65534 |
+| 636 | `reserved` | private | zero |
+
+Display tags 7 to 16: `LF_UI_DISPLAY_TABLE`, `_INLINE_TABLE` (an inline-level table), `_TABLE_ROW_GROUP`,
+`_TABLE_HEADER_GROUP`, `_TABLE_FOOTER_GROUP`, `_TABLE_ROW`, `_TABLE_CELL`, `_TABLE_CAPTION`, `_TABLE_COLUMN`,
+`_TABLE_COLUMN_GROUP` (C# `UiDisplay.Table` … `TableColumnGroup`, `UiTableLayout`, `UiBorderCollapse`,
+`UiCaptionSide`). A cell's `vertical_align` (ABI 14) places its content in its row. A cell or a caption is a block
+container that starts a formatting context; a row group, a row, a column or a column group outside a table lays out
+as a block. Anonymous table boxes are the host's: cells go in rows, rows in a row group or a table. Malformed: an
+unknown tag, a span past its limit, a nonzero reserved word, or any of these outside the display mask. Document ABIs
+1 to 14 are refused. The header compiles with MSVC (`/std:c11 /W4 /WX`) with the 77 static asserts of
+`c_abi_smoke.c`.
+
+The table layout (`rust-ui-tables.md`): the grid from rows, cells and spans, column widths from the cells' min- and
+max-content as Chromium's auto layout shares them, rows from the cells laid out at their columns' widths, border
+spacing, captions and cells' vertical alignment; `table-layout: fixed` (a table with a width); collapsed borders,
+each edge as wide as the widest border on it, a cell laid out with half of it and drawing its own border centred on its
+edges (its `BORDER` rect its box grown by half its widths).

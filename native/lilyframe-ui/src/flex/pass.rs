@@ -26,6 +26,7 @@ use super::{
 };
 
 mod inline_run;
+mod table;
 
 const EPSILON: f64 = 1e-8;
 const INFINITY: f64 = f64::INFINITY;
@@ -347,6 +348,8 @@ struct SourceSlots {
     heads: Heads,
     /// Base-size variants by `(row, ignore_preferred)`: `NONE` (not made yet), `SAME`, or a variant index.
     variants: [u32; 4],
+    /// A table cell's variant with its collapsed borders (`table`), or `NONE`.
+    collapse: u32,
     /// The measurer's answers for this leaf, newest first, and how many there are.
     measures: u32,
     measure_count: u32,
@@ -359,6 +362,7 @@ impl SourceSlots {
     const EMPTY: SourceSlots = SourceSlots {
         heads: Heads::EMPTY,
         variants: [NONE; 4],
+        collapse: NONE,
         measures: NONE,
         measure_count: 0,
         percent_height: 0,
@@ -487,6 +491,15 @@ pub(crate) struct Workspace {
     inline_extents: Vec<inline_run::InlineExtent>,
     inline_rects: Vec<inline_run::Rect4>,
     inline_slot: Vec<u32>,
+    /// The tables being laid out (`table`), nested ones above: their row groups, rows, cells and columns, and the
+    /// rows each column is still taken for by a cell above (slots).
+    table_groups: Vec<table::Group>,
+    table_rows: Vec<table::Row>,
+    table_cells: Vec<table::Cell>,
+    table_columns: Vec<table::Column>,
+    table_spans: Vec<u32>,
+    /// A collapsing table's grid, each slot's cell (by index in `table_cells`), row after row.
+    table_slots: Vec<u32>,
     /// Containers whose children the last pass walked for a content size (test instrumentation).
     #[cfg(test)]
     content_walks: usize,
@@ -646,6 +659,13 @@ impl Workspace {
             self.inline_entries.clear();
             self.inline_slot.fill(NONE);
         }
+        // Nor a table.
+        self.table_groups.clear();
+        self.table_rows.clear();
+        self.table_cells.clear();
+        self.table_columns.clear();
+        self.table_spans.clear();
+        self.table_slots.clear();
         if result.is_ok() && self.baseline.is_none() {
             self.settle();
         }
@@ -1507,7 +1527,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             self.content = (content.width, content.height);
             record
-        } else if style.display.is_block() {
+        } else if style.display == Display::Table {
+            self.table(node, depth, sizes, limit_width)?
+        } else if style.display.is_block() || style.display.is_table_part() {
             self.block(node, depth, sizes, limit_width, collapse)?
         } else {
             self.flex(node, depth, sizes, limit_width)?
@@ -1811,6 +1833,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             dimension(style.height, cb_height, extra_height, &style)
                 .map(|height| (height - extra_height - scroll_gutter(&style)).max(0.0))
         });
+        if style.display == Display::Table {
+            let value = self.table_content(node, depth, row, minimum, cb_width, cb_height)?;
+            self.store_intrinsic(node, flags, bits, present, value)?;
+            return Ok(value);
+        }
         let mut sum_up = if style.display.is_block() {
             !row
         } else {
@@ -3046,6 +3073,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 justify.value,
                 Justify::Start | Justify::End | Justify::Center
             );
+            // A table is as wide as its content, within the line (CSS 2.1 §17.5.2), as if aligned.
+            let aligned = aligned || child_style.display == Display::Table;
             let fill_width = if child_style.width.is_auto() && !ratio_width && !aligned {
                 Some((inner_width - child_margin.horizontal()).max(0.0))
             } else {
@@ -3828,7 +3857,10 @@ fn percent_of_height(style: &Style) -> bool {
 fn independent_context(style: &Style) -> bool {
     scroll_container(style)
         || style.align_content != AlignContent::Stretch
-        || style.display == Display::FlowRoot
+        || matches!(
+            style.display,
+            Display::FlowRoot | Display::Table | Display::TableCell | Display::TableCaption
+        )
 }
 
 /// A block-level box's inline alignment: its `justify-self`, or its block container's `justify-items` for `auto`.

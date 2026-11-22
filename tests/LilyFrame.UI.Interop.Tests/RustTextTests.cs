@@ -62,7 +62,23 @@ public sealed class RustTextTests
         Assert.Equal(16, Unsafe.SizeOf<UiGlyphAdvance>());
         Assert.Equal(24, Unsafe.SizeOf<UiTextStyle>());
         Assert.Equal(8, Marshal.OffsetOf<UiGlyphAdvance>("Advance").ToInt32());
+        Assert.Equal(16, Unsafe.SizeOf<UiKernPair>());
         Assert.Equal((32u, 35u), ((uint)UiTextStatus.InvalidFont, (uint)UiTextStatus.MalformedRequest));
+    }
+
+    [Fact]
+    public void AKernedFontSetsItsPairsBetweenCharactersAndAcrossSpaces()
+    {
+        using RustTextEngine engine = new(RustUiDocumentTests.Library);
+        UiKernPair[] pairs = [new(' ', 'A', -0.5), new('A', 'V', -2), new('T', 'o', -1.5)];
+        Assert.Equal(UiTextStatus.Ok, engine.CreateFont(METRICS, Glyphs(), pairs, out RustTextFont? font));
+        // "AV": 8 + 8 - 2; "To A": 8 + 8 - 1.5, a space (4) and its pair with A, A; twice the size, twice the pair.
+        Assert.Equal(14.0, Measure(engine, font!, "AV", Request(UiMeasureMode.Undefined)).Width);
+        Assert.Equal(14.5 + 4 - 0.5 + 8, Measure(engine, font!, "To A", Request(UiMeasureMode.Undefined)).Width);
+        Assert.Equal(28.0, Measure(engine, font!, "AV", Request(UiMeasureMode.Undefined), new(32)).Width);
+        // Unsorted pairs are refused.
+        Assert.Equal(UiTextStatus.InvalidFont, engine.CreateFont(METRICS, Glyphs(), [pairs[1], pairs[0]], out RustTextFont? refused));
+        Assert.Null(refused);
     }
 
     [Fact]
@@ -70,7 +86,7 @@ public sealed class RustTextTests
     {
         (RustTextEngine engine, RustTextFont font) = Open();
         using RustTextEngine owner = engine;
-        Assert.Equal(1u, engine.TextAbiVersion);
+        Assert.Equal(2u, engine.TextAbiVersion);
         // FrogEngine's font_measure_text: the sum of the glyphs' advances, no kerning, a missing glyph skipped.
         foreach (string text in new[] { "Hello", "Hello world", "2026 été", "a\U0001F438b" })
         {
