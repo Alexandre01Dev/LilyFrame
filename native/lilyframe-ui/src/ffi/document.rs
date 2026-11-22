@@ -49,7 +49,9 @@ pub use pointer::{
 /// `lf_ui_document_read_accessibility` exports the accessibility tree.
 /// Version 8: positioning. `LF_UI_POSITION_STATIC`: in flow, insets ignored, not a containing block; an absolute
 /// box is laid out in its nearest positioned ancestor's padding box (or the root's).
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 8;
+/// Version 9: scrollbars. `lf_ui_style` gains `scrollbar_width` (568 bytes; `lf_ui_op` 656), under the overflow
+/// mask: `overflow: scroll` reserves it on both axes, `auto` on an axis whose content overflows.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 9;
 
 const INVALID_COUNT: u32 = 2;
 const INVALID_TREE: u32 = 3;
@@ -243,6 +245,7 @@ pub struct RawStyle {
     /// The accessible name's bytes in the batch's text (length 0: none).
     pub label_offset: u32,
     pub label_length: u32,
+    pub scrollbar_width: f64,
 }
 
 /// `lf_ui_paint_rect`: an absolute rectangle.
@@ -457,7 +460,8 @@ const _: () = {
     assert!(size_of::<RawLength>() == 16);
     assert!(size_of::<RawEdgeLengths>() == 64);
     assert!(size_of::<RawEdges>() == 32);
-    assert!(size_of::<RawStyle>() == 560);
+    assert!(size_of::<RawStyle>() == 568);
+    assert!(std::mem::offset_of!(RawStyle, scrollbar_width) == 560);
     assert!(std::mem::offset_of!(RawStyle, focus) == 536);
     assert!(std::mem::offset_of!(RawStyle, label_offset) == 552);
     assert!(std::mem::offset_of!(RawStyle, border_rgba) == 456);
@@ -480,8 +484,8 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 648);
-    assert!(std::mem::offset_of!(RawOperation, semantics) == 640);
+    assert!(size_of::<RawOperation>() == 656);
+    assert!(std::mem::offset_of!(RawOperation, semantics) == 648);
     assert!(std::mem::offset_of!(RawOperation, target) == 8);
     assert!(std::mem::offset_of!(RawOperation, style) == 80);
     assert!(size_of::<RawSceneCommand>() == 88);
@@ -1317,8 +1321,11 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     );
     field!(
         fields::OVERFLOW,
-        layout.overflow = overflow(raw.overflow)?,
-        raw.overflow == 0
+        {
+            layout.overflow = overflow(raw.overflow)?;
+            layout.scrollbar_width = raw.scrollbar_width;
+        },
+        raw.overflow == 0 && raw.scrollbar_width.to_bits() == 0
     );
     field!(
         fields::BOX_SIZING,
@@ -1975,6 +1982,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         access: style.access,
         label_offset: style.label.map_or(0, |label| label.start),
         label_length: style.label.map_or(0, |label| label.length),
+        scrollbar_width: layout.scrollbar_width,
     }
 }
 

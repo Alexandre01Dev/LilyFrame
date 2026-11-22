@@ -2664,3 +2664,169 @@ fn absolute_boxes_escape_static_ancestors_to_the_nearest_positioned_one() {
     assert_eq!(pinned_box.x, 160.0 - 16.0 - 25.0);
     assert_eq!(bounds(&layout, inner).x, 0.0);
 }
+
+fn scrolling(overflow: Overflow, extra: Style) -> Style {
+    Style {
+        overflow,
+        scrollbar_width: 15.0,
+        ..extra
+    }
+}
+
+fn boxes(layout: &FlexLayout, nodes: &[NodeId]) -> Vec<[f64; 4]> {
+    nodes
+        .iter()
+        .map(|&node| {
+            let rect = bounds(layout, node);
+            [rect.x, rect.y, rect.width, rect.height]
+        })
+        .collect()
+}
+
+/// Edge's boxes for Taffy's `*_overflow_scrollbars_*` fixtures (15 px scrollbars): `overflow: scroll` takes the
+/// scrollbars from the content box of a box whose size is given, and adds them to a size the box finds itself; the
+/// padding box less the scrollbars contains absolute boxes. `overflow: auto` reserves a scrollbar only when the
+/// content overflows.
+#[test]
+fn scrollbars_take_room_as_chromium_lays_them_out() {
+    // overflow_scrollbars_take_up_space_both_axis
+    let (layout, ids) = flex(
+        scrolling(Overflow::Scroll, container(50.0, 50.0)),
+        &[Style {
+            grow: 1.0,
+            ..Style::default()
+        }],
+    );
+    assert_eq!(
+        boxes(&layout, &[NodeId::ROOT, ids[0]]),
+        [[0.0, 0.0, 50.0, 50.0], [0.0, 0.0, 35.0, 35.0]]
+    );
+    // overflow_scrollbars_overridden_by_size
+    let (layout, ids) = flex(
+        scrolling(Overflow::Scroll, container(2.0, 4.0)),
+        &[Style {
+            grow: 1.0,
+            ..Style::default()
+        }],
+    );
+    assert_eq!(
+        boxes(&layout, &[NodeId::ROOT, ids[0]]),
+        [[0.0, 0.0, 2.0, 4.0], [0.0; 4]]
+    );
+    // overflow_scrollbars_overridden_by_max_size
+    let (layout, ids) = flex(
+        scrolling(
+            Overflow::Scroll,
+            Style {
+                max_width: p(2.0),
+                max_height: p(4.0),
+                ..Style::default()
+            },
+        ),
+        &[Style {
+            grow: 1.0,
+            ..Style::default()
+        }],
+    );
+    assert_eq!(
+        boxes(&layout, &[NodeId::ROOT, ids[0]]),
+        [[0.0, 0.0, 2.0, 4.0], [0.0; 4]]
+    );
+    // overflow_scrollbars_overridden_by_available_space
+    let mut tree = FlexTree::new(container(2.0, 4.0));
+    let scroller = tree
+        .add(
+            NodeId::ROOT,
+            scrolling(
+                Overflow::Scroll,
+                Style {
+                    grow: 1.0,
+                    ..Style::default()
+                },
+            ),
+        )
+        .unwrap();
+    let inner = tree
+        .add(
+            scroller,
+            Style {
+                grow: 1.0,
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(
+        boxes(&layout, &[scroller, inner]),
+        [[0.0, 0.0, 2.0, 4.0], [0.0; 4]]
+    );
+
+    // block_overflow_scrollbars_take_up_space_both_axis: an absolute box with zero insets.
+    let absolute = Style {
+        position: Position::Absolute,
+        inset: EdgeLengths::ZERO,
+        ..Style::default()
+    };
+    let mut tree = FlexTree::new(scrolling(Overflow::Scroll, block(container(50.0, 50.0))));
+    let filled = tree.add(NodeId::ROOT, absolute).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(boxes(&layout, &[filled]), [[0.0, 0.0, 35.0, 35.0]]);
+    // block_overflow_scrollbars_overridden_by_available_space: the auto height holds the horizontal scrollbar.
+    let mut tree = FlexTree::new(block(container(2.0, 4.0)));
+    let scroller = tree
+        .add(
+            NodeId::ROOT,
+            scrolling(Overflow::Scroll, block(Style::default())),
+        )
+        .unwrap();
+    let filled = tree.add(scroller, absolute).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(
+        boxes(&layout, &[scroller, filled]),
+        [[0.0, 0.0, 2.0, 15.0], [0.0; 4]]
+    );
+
+    // leaf_overflow_scrollbars_take_up_space_both_axis: a measured leaf (10 x 10 here) grows by both bars.
+    let tree = {
+        let mut tree = FlexTree::new(Style::default());
+        let leaf = tree
+            .add_measured(NodeId::ROOT, scrolling(Overflow::Scroll, Style::default()))
+            .unwrap();
+        (tree, leaf)
+    };
+    let layout = compute_layout(&tree.0, Constraints::default(), Some(&mut Baselined)).unwrap();
+    assert_eq!(boxes(&layout, &[tree.1]), [[0.0, 0.0, 25.0, 25.0]]);
+
+    // overflow: auto (WPT negative-overflow): a vertical bar when the content goes past the bottom; what an item
+    // aligned to the end overflows above cannot be scrolled to, and adds none.
+    for (align, tall, expected) in [
+        (Align::FlexStart, 100.0, 35.0),
+        (Align::Center, 100.0, 35.0),
+        (Align::FlexEnd, 100.0, 50.0),
+        (Align::FlexStart, 20.0, 50.0),
+    ] {
+        let mut tree = FlexTree::new(scrolling(
+            Overflow::Auto,
+            Style {
+                align_items: align,
+                ..container(50.0, 50.0)
+            },
+        ));
+        let item = tree
+            .add(
+                NodeId::ROOT,
+                Style {
+                    width: Length::Percent(100.0),
+                    height: p(tall),
+                    ..Style::default()
+                },
+            )
+            .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(
+            bounds(&layout, item).width,
+            expected,
+            "{align:?}, content {tall}"
+        );
+    }
+}

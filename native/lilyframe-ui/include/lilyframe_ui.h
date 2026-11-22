@@ -141,11 +141,13 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * lf_ui_document_read_accessibility exports the accessibility tree.
  * Document ABI 8: positioning. LF_UI_POSITION_STATIC is in flow with its insets ignored and is not a
  * containing block: an absolute box is laid out in the padding box of its nearest ancestor that is not
- * static, or of the root. Structures are unchanged; document ABIs 1 to 7 are refused.
+ * static, or of the root.
+ * Document ABI 9: scrollbars. lf_ui_style gains scrollbar_width at its end (568 bytes; lf_ui_op 656, its
+ * semantics mask at 648), under LF_UI_FIELD_OVERFLOW. Document ABIs 1 to 8 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 8u
+#define LF_UI_DOCUMENT_ABI_VERSION 9u
 #define LF_UI_MAX_OPERATIONS 10000u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
@@ -444,7 +446,10 @@ typedef struct lf_ui_style {
     uint32_t access;            /* offset 548: LF_UI_ACCESS_* bits */
     uint32_t label_offset;      /* offset 552: LABEL: the name's first byte in the batch's text */
     uint32_t label_length;      /* offset 556: LABEL: its length; 0 is no label */
-} lf_ui_style;                  /* size 560 */
+    double scrollbar_width;     /* offset 560: OVERFLOW: finite, >= 0. The scrollbars' width: overflow: scroll
+                                   reserves it on both axes (the vertical bar's from the width, the horizontal
+                                   bar's from the height), auto on an axis whose content overflows; 0 for none */
+} lf_ui_style;                  /* size 568 */
 
 /*
  * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).
@@ -463,9 +468,9 @@ typedef struct lf_ui_op {
     lf_ui_node_ref parent;  /* offset 32 */
     lf_ui_node_ref before;  /* offset 56 */
     lf_ui_style style;      /* offset 80 */
-    uint32_t semantics;     /* offset 640: LF_UI_SEMANTIC_* mask */
-    uint32_t reserved;      /* offset 644: zero */
-} lf_ui_op;                 /* size 648 */
+    uint32_t semantics;     /* offset 648: LF_UI_SEMANTIC_* mask */
+    uint32_t reserved;      /* offset 652: zero */
+} lf_ui_op;                 /* size 656 */
 
 /* One axis of a measure request: LF_UI_MEASURE_*; size is set for EXACTLY and AT_MOST, else 0. */
 typedef struct lf_ui_measure_axis {

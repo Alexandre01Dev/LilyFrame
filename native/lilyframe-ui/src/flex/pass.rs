@@ -88,6 +88,10 @@ pub(crate) const PENDING: u8 = 1;
 pub(crate) const ESCAPING: u8 = 2;
 /// A box without a collapse entry whose top and bottom margins adjoin (an empty block leaf).
 pub(crate) const THROUGH: u8 = 4;
+/// The box has a vertical scrollbar (its width is the style's `scrollbar_width`, taken from the box's width).
+pub(crate) const VERTICAL_BAR: u8 = 8;
+/// The box has a horizontal scrollbar (taken from its height).
+pub(crate) const HORIZONTAL_BAR: u8 = 16;
 
 /// A containing block's padding box, and where it starts in its border box.
 #[derive(Clone, Copy, Debug)]
@@ -526,6 +530,7 @@ impl Workspace {
             ws: &mut *self,
             measurer,
             root,
+            content: (0.0, 0.0),
         }
         .run(root, available);
         // Scratch is empty after a successful pass; an error leaves whatever the failed call had pushed.
@@ -639,6 +644,9 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     measurer: Option<&'m mut dyn ContentMeasurer>,
     /// The layout root: it contains every absolute box that has no positioned ancestor.
     root: u32,
+    /// The content size of the last measured leaf (an `overflow: auto` leaf compares it with its content box to
+    /// know whether it needs scrollbars).
+    content: (f64, f64),
 }
 
 impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
@@ -774,7 +782,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         self.push_record(BoxRecord {
             children: start as u32,
             child_count: count as u32,
-            flags: (template.flags & THROUGH) | if escaping { ESCAPING } else { 0 },
+            flags: (template.flags & (THROUGH | VERTICAL_BAR | HORIZONTAL_BAR))
+                | if escaping { ESCAPING } else { 0 },
             ..template
         })
     }
@@ -1078,14 +1087,132 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 extra_height,
             ));
         }
-        if self.is_measured(node) {
+        // Scrollbars (CSS Overflow 3 §3): `scroll` reserves both; `auto` lays the box out without them, then again
+        // with a vertical bar when its content is taller than its content box, and a horizontal one when wider.
+        let scrollbar = style.scrollbar_width;
+        let mut gutters = if style.overflow == Overflow::Scroll {
+            (scrollbar, scrollbar)
+        } else {
+            (0.0, 0.0)
+        };
+        loop {
+            let (gutter_width, gutter_height) = gutters;
+            let record = self.lay_out_box(
+                node,
+                depth,
+                &style,
+                Sizing {
+                    cb_width,
+                    cb_height,
+                    width,
+                    height,
+                    padding,
+                    margin,
+                    extra_width,
+                    extra_height,
+                    ratio_height,
+                    gutter_width,
+                    gutter_height,
+                },
+                limit_width,
+                limit_height,
+                collapse,
+            )?;
+            if style.overflow != Overflow::Auto || scrollbar == 0.0 {
+                return Ok(record);
+            }
+            let (wider, taller) = self.overflows(record, &style, padding, gutters);
+            let next = (
+                if taller { scrollbar } else { gutter_width },
+                if wider { scrollbar } else { gutter_height },
+            );
+            if next == gutters {
+                return Ok(record);
+            }
+            gutters = next;
+        }
+    }
+
+    /// Whether a laid-out box's content goes past its scrollport, across and down: a leaf's content (as measured)
+    /// past its content box; a container's children past its padding box less its scrollbars, in-flow children
+    /// with the box's end padding after them (Chromium's scrollable overflow; what overflows above or to the left
+    /// cannot be scrolled to, and counts for nothing).
+    fn overflows(
+        &self,
+        record: u32,
+        style: &Style,
+        padding: Edges,
+        (gutter_width, gutter_height): (f64, f64),
+    ) -> (bool, bool) {
+        let laid = self.ws.records[record as usize];
+        let right_edge = laid.width - style.border.right - gutter_width + EPSILON;
+        let bottom_edge = laid.height - style.border.bottom - gutter_height + EPSILON;
+        if laid.child_count == 0 {
+            if !self.is_measured(laid.node) {
+                return (false, false);
+            }
+            let (content_width, content_height) = self.content;
+            let left = style.border.left + padding.left;
+            let top = style.border.top + padding.top;
+            return (
+                left + content_width + padding.right > right_edge,
+                top + content_height + padding.bottom > bottom_edge,
+            );
+        }
+        let (mut right, mut bottom) = (0.0f64, 0.0f64);
+        for &child in self.ws.children_of(&laid) {
+            let child = &self.ws.records[child as usize];
+            let in_flow =
+                self.source.style(self.source_of(child.node)).position != Position::Absolute;
+            let (end_x, end_y) = if in_flow {
+                (padding.right, padding.bottom)
+            } else {
+                (0.0, 0.0)
+            };
+            right = f64::max(right, child.x + child.width + end_x);
+            bottom = f64::max(bottom, child.y + child.height + end_y);
+        }
+        (right > right_edge, bottom > bottom_edge)
+    }
+
+    /// `compute_core`'s box once its sizes are known: a measured leaf, a block or a flex container, with its
+    /// scrollbars' room; a measured leaf leaves `self.content` at its content's size.
+    #[allow(clippy::too_many_arguments)]
+    fn lay_out_box(
+        &mut self,
+        node: u32,
+        depth: usize,
+        style: &Style,
+        sizes: Sizing,
+        limit_width: Option<f64>,
+        limit_height: Option<f64>,
+        collapse: bool,
+    ) -> Result<u32, PassError> {
+        let Sizing {
+            cb_width,
+            cb_height,
+            width,
+            height,
+            padding,
+            margin,
+            extra_width,
+            extra_height,
+            gutter_width,
+            gutter_height,
+            ..
+        } = sizes;
+        let style = *style;
+        let record = if self.is_measured(node) {
+            // The content box is what padding, border and scrollbars leave.
+            let (inset_width, inset_height) =
+                (extra_width + gutter_width, extra_height + gutter_height);
             let request = MeasureRequest {
-                width: axis(width, limit_width, extra_width),
-                height: axis(height, limit_height, extra_height),
+                width: axis(width, limit_width, inset_width),
+                height: axis(height, limit_height, inset_height),
             };
             let mut content = self.measure(node, request)?;
-            let measured_width = width.unwrap_or(content.width + extra_width);
-            let mut measured_height = height.unwrap_or(content.height + extra_height);
+            let measured_width = width.unwrap_or(content.width + inset_width);
+            let mut measured_height = height.unwrap_or(content.height + inset_height);
             let mut measured_width =
                 clamp_dimension(measured_width, &style, true, cb_width, extra_width);
             if let (Some(ratio), None, None) = (style.aspect_ratio, width, height) {
@@ -1102,10 +1229,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             measured_height =
                 clamp_dimension(measured_height, &style, false, cb_height, extra_height);
             // Max-width can constrain an initially unbounded leaf. Remeasure wrapping text at that width.
-            if width.is_none() && measured_width < content.width + extra_width - EPSILON {
+            if width.is_none() && measured_width < content.width + inset_width - EPSILON {
                 let exact = MeasureAxis::new(
                     MeasureMode::Exactly,
-                    (measured_width - extra_width).max(0.0),
+                    (measured_width - inset_width).max(0.0),
                 );
                 content = self.measure(
                     node,
@@ -1116,7 +1243,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 )?;
                 if height.is_none() {
                     measured_height = clamp_dimension(
-                        content.height + extra_height,
+                        content.height + inset_height,
                         &style,
                         false,
                         cb_height,
@@ -1143,24 +1270,21 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if through {
                 record_mut.flags |= THROUGH;
             }
-            return Ok(record);
-        }
-        let sizes = Sizing {
-            cb_width,
-            cb_height,
-            width,
-            height,
-            padding,
-            margin,
-            extra_width,
-            extra_height,
-            ratio_height,
-        };
-        if style.display == Display::Block {
-            self.block(node, depth, sizes, limit_width, collapse)
+            self.content = (content.width, content.height);
+            record
+        } else if style.display == Display::Block {
+            self.block(node, depth, sizes, limit_width, collapse)?
         } else {
-            self.flex(node, depth, sizes, limit_width)
+            self.flex(node, depth, sizes, limit_width)?
+        };
+        let record_mut = &mut self.ws.records[record as usize];
+        if gutter_width > 0.0 {
+            record_mut.flags |= VERTICAL_BAR;
         }
+        if gutter_height > 0.0 {
+            record_mut.flags |= HORIZONTAL_BAR;
+        }
+        Ok(record)
     }
 
     /// Ask the measurer, or answer from the leaf's cache: a measurer is deterministic, so a request it answered for
@@ -1312,7 +1436,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         let mut result = match specified.or(transferred) {
             Some(size) => size,
-            None => self.intrinsic_content(node, depth, row, minimum, cb_width, cb_height)? + extra,
+            None => {
+                self.intrinsic_content(node, depth, row, minimum, cb_width, cb_height)?
+                    + extra
+                    + scroll_gutter(&style)
+            }
         };
         result = clamp_dimension(result, &style, row, reference, extra);
         self.store_intrinsic(node, flags, bits, present, result)?;
@@ -1396,7 +1524,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     f64::min(available, maximum.unwrap_or(INFINITY)).max(0.0)
                 })
             };
-            let across = axis(other, limit, extra_other);
+            let across = axis(other, limit, extra_other + scroll_gutter(&style));
             let request = if row {
                 MeasureRequest {
                     width: along,
@@ -1429,9 +1557,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     (width - sum(style.margin.resolve(cb_width), true)).max(extra_width)
                 })
             })
-            .map(|width| clamp_dimension(width, &style, true, cb_width, extra_width) - extra_width);
+            .map(|width| {
+                (clamp_dimension(width, &style, true, cb_width, extra_width)
+                    - extra_width
+                    - scroll_gutter(&style))
+                .max(0.0)
+            });
         let inner_height = dimension(style.height, cb_height, extra_height, &style)
-            .map(|height| height - extra_height);
+            .map(|height| (height - extra_height - scroll_gutter(&style)).max(0.0));
         let mut sum_up = if style.display == Display::Block {
             !row
         } else {
@@ -1648,13 +1781,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             extra_width,
             extra_height,
             ratio_height: _,
+            gutter_width,
+            gutter_height,
         } = sizes;
+        // What the content box leaves of the border box: padding, border and scrollbars.
+        let (inset_width, inset_height) =
+            (extra_width + gutter_width, extra_height + gutter_height);
         let style = self.style(node);
         let row = is_row(&style);
         let reverse = is_reverse(&style);
         let cross_reverse = style.wrap == FlexWrap::WrapReverse;
-        let inner_width = width.map(|width| (width - extra_width).max(0.0));
-        let inner_height = height.map(|height| (height - extra_height).max(0.0));
+        let inner_width = width.map(|width| (width - inset_width).max(0.0));
+        let inner_height = height.map(|height| (height - inset_height).max(0.0));
         let definite_main = if row { inner_width } else { inner_height };
         let definite_cross = if row { inner_height } else { inner_width };
         let main_gap = (if row { style.column_gap } else { style.row_gap })
@@ -1790,6 +1928,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let item_count = self.ws.items.len() - item_base;
 
         let main_extra = if row { extra_width } else { extra_height };
+        let main_inset = if row { inset_width } else { inset_height };
         let main_reference = if row { cb_width } else { cb_height };
         let mut main_cap = definite_main;
         if main_cap.is_none() {
@@ -1803,11 +1942,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 main_extra,
                 &style,
             );
-            main_cap = maximum.map(|maximum| (maximum - main_extra).max(0.0));
+            main_cap = maximum.map(|maximum| (maximum - main_inset).max(0.0));
             if let (true, Some(limit)) = (row, limit_width) {
                 main_cap = Some(f64::min(
                     main_cap.unwrap_or(INFINITY),
-                    (limit - main_extra).max(0.0),
+                    (limit - main_inset).max(0.0),
                 ));
             }
         }
@@ -1823,23 +1962,23 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut main_size = match definite_main {
             Some(main) => main,
             None => (clamp_dimension(
-                natural_main + main_extra,
+                natural_main + main_inset,
                 &style,
                 row,
                 main_reference,
                 main_extra,
-            ) - main_extra)
+            ) - main_inset)
                 .max(0.0),
         };
         if let (None, Some(cap)) = (definite_main, main_cap) {
             // Min constraints win over a max/available cap.
             main_size = (clamp_dimension(
-                f64::min(main_size, cap) + main_extra,
+                f64::min(main_size, cap) + main_inset,
                 &style,
                 row,
                 main_reference,
                 main_extra,
-            ) - main_extra)
+            ) - main_inset)
                 .max(0.0);
         }
         if row && definite_main.is_none() && style.wrap != FlexWrap::NoWrap {
@@ -1859,8 +1998,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 None => max_content,
             };
             main_size =
-                (clamp_dimension(fit + main_extra, &style, row, main_reference, main_extra)
-                    - main_extra)
+                (clamp_dimension(fit + main_inset, &style, row, main_reference, main_extra)
+                    - main_inset)
                     .max(0.0);
         }
         let (line_base, line_count) = self.collect_lines(
@@ -1931,6 +2070,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
 
         let cross_extra = if row { extra_height } else { extra_width };
+        let cross_inset = if row { inset_height } else { inset_width };
         let cross_reference = if row { cb_height } else { cb_width };
         let line_gaps = line_count.saturating_sub(1) as f64 * cross_gap;
         let lines_cross = |ws: &Workspace| {
@@ -1944,12 +2084,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let cross_size = match definite_cross {
             Some(cross) => cross,
             None => (clamp_dimension(
-                natural_cross + cross_extra,
+                natural_cross + cross_inset,
                 &style,
                 !row,
                 cross_reference,
                 cross_extra,
-            ) - cross_extra)
+            ) - cross_inset)
                 .max(0.0),
         };
         if style.wrap == FlexWrap::NoWrap && line_count != 0 {
@@ -2009,16 +2149,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut container_baseline = container_baseline.map(|(_, baseline)| baseline);
         self.drop_lines(line_base);
         self.ws.items.truncate(item_base);
-        let final_width = if row {
-            main_size + extra_width
-        } else {
-            cross_size + extra_width
-        };
-        let final_height = if row {
-            cross_size + extra_height
-        } else {
-            main_size + extra_height
-        };
+        let (mut outer_main, mut outer_cross) = (main_size + main_inset, cross_size + cross_inset);
+        if gutter_width > 0.0 || gutter_height > 0.0 {
+            // Scrollbars wider than the room a given or bounded size leaves empty the content box; the border box
+            // keeps that size.
+            let (given_main, given_cross) = if row {
+                (width, height)
+            } else {
+                (height, width)
+            };
+            outer_main = given_main.unwrap_or_else(|| {
+                clamp_dimension(outer_main, &style, row, main_reference, main_extra)
+            });
+            outer_cross = given_cross.unwrap_or_else(|| {
+                clamp_dimension(outer_cross, &style, !row, cross_reference, cross_extra)
+            });
+        }
+        let final_width = if row { outer_main } else { outer_cross };
+        let final_height = if row { outer_cross } else { outer_main };
         self.position_absolute(
             node,
             depth,
@@ -2029,6 +2177,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             final_height,
             padding,
             None,
+            (gutter_width, gutter_height),
         )?;
         self.finish(depth, child_base, child_count, result_base)?;
         if self.contains_absolutes(node, &style) {
@@ -2037,8 +2186,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 depth,
                 result_base,
                 child_count,
-                final_width,
-                final_height,
+                (final_width, final_height),
+                (gutter_width, gutter_height),
             )?;
         }
         let record = self.new_box(
@@ -2468,6 +2617,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             extra_width,
             extra_height,
             ratio_height,
+            gutter_width,
+            gutter_height,
         } = sizes;
         let style = self.style(node);
         let width = match width {
@@ -2475,7 +2626,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             None => {
                 let natural = self
                     .intrinsic_content(node, depth, true, false, cb_width, cb_height)?
-                    + extra_width;
+                    + extra_width
+                    + gutter_width;
                 let mut natural = f64::min(natural, limit_width.unwrap_or(INFINITY));
                 if let (Some(ratio), None) = (style.aspect_ratio, height) {
                     natural = transferred_limits(
@@ -2491,8 +2643,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 clamp_dimension(natural, &style, true, cb_width, extra_width)
             }
         };
-        let inner_width = (width - extra_width).max(0.0);
-        let inner_height = height.map(|height| (height - extra_height).max(0.0));
+        let inner_width = (width - extra_width - gutter_width).max(0.0);
+        let inner_height = height.map(|height| (height - extra_height - gutter_height).max(0.0));
         let (child_base, child_count) = self.push_children(node)?;
         let result_base = self.ws.results.len();
         for _ in 0..child_count {
@@ -2609,7 +2761,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let content_end = |offset: f64| {
             f64::max(
                 0.0,
-                committed + offset + padding.bottom + style.border.bottom,
+                committed + offset + padding.bottom + style.border.bottom + gutter_height,
             )
         };
         let mut own_bottom = own_bottom;
@@ -2690,11 +2842,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             height,
             padding,
             Some(statics),
+            (gutter_width, gutter_height),
         )?;
         self.ws.statics.truncate(statics);
         self.finish(depth, child_base, child_count, result_base)?;
         if self.contains_absolutes(node, &style) {
-            self.resolve_escaping(node, depth, result_base, child_count, width, height)?;
+            self.resolve_escaping(
+                node,
+                depth,
+                result_base,
+                child_count,
+                (width, height),
+                (gutter_width, gutter_height),
+            )?;
         }
         let record = self.new_box(
             node,
@@ -2741,11 +2901,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         height: f64,
         padding: Edges,
         statics: Option<usize>,
+        gutters: (f64, f64),
     ) -> Result<(), PassError> {
         let parent_style = self.style(parent);
         let contains = self.contains_absolutes(parent, &parent_style);
-        let cb_width = (width - parent_style.border.horizontal()).max(0.0);
-        let cb_height = (height - parent_style.border.vertical()).max(0.0);
+        // The containing block is the padding box, less the scrollbars.
+        let cb_width = (width - parent_style.border.horizontal() - gutters.0).max(0.0);
+        let cb_height = (height - parent_style.border.vertical() - gutters.1).max(0.0);
         let source = self.source;
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
@@ -2919,13 +3081,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         depth: usize,
         result_base: usize,
         count: usize,
-        width: f64,
-        height: f64,
+        (width, height): (f64, f64),
+        gutters: (f64, f64),
     ) -> Result<(), PassError> {
         let style = self.style(node);
         let cb = ContainingBlock {
-            width: (width - style.border.horizontal()).max(0.0),
-            height: (height - style.border.vertical()).max(0.0),
+            width: (width - style.border.horizontal() - gutters.0).max(0.0),
+            height: (height - style.border.vertical() - gutters.1).max(0.0),
             left: style.border.left,
             top: style.border.top,
         };
@@ -2965,6 +3127,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let border = parent_style.border;
         let padding = parent.padding;
+        let bar = |flag: u8| {
+            if parent.flags & flag != 0 {
+                parent_style.scrollbar_width
+            } else {
+                0.0
+            }
+        };
+        let (gutter_width, gutter_height) = (bar(VERTICAL_BAR), bar(HORIZONTAL_BAR));
         for index in 0..count {
             let child = self.ws.results[base + index];
             let child_record = self.ws.records[child as usize];
@@ -2972,8 +3142,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let frame = StaticFrame {
                     x: x + border.left + padding.left - cb.left,
                     y: y + border.top + padding.top - cb.top,
-                    width: (parent.width - border.horizontal()).max(0.0) - padding.horizontal(),
-                    height: (parent.height - border.vertical()).max(0.0) - padding.vertical(),
+                    width: (parent.width - border.horizontal() - gutter_width).max(0.0)
+                        - padding.horizontal(),
+                    height: (parent.height - border.vertical() - gutter_height).max(0.0)
+                        - padding.vertical(),
                     block_y: (parent_style.display == Display::Block)
                         .then_some(y + child_record.y - cb.top),
                 };
@@ -3024,6 +3196,9 @@ struct Sizing {
     /// The height came from the aspect ratio and the box's automatic minimum height is its content's: a block
     /// container grows to fit its content (CSS Sizing 4 §5.2.2).
     ratio_height: bool,
+    /// The scrollbars' room: the vertical bar's, taken from the width, and the horizontal bar's, from the height.
+    gutter_width: f64,
+    gutter_height: f64,
 }
 
 /// What every line of a flex container shares when it is placed.
@@ -3260,6 +3435,15 @@ fn percent_of_height(style: &Style) -> bool {
 /// aligned (`align-content` other than normal, which the style spells `stretch`).
 fn independent_context(style: &Style) -> bool {
     scroll_container(style) || style.align_content != AlignContent::Stretch
+}
+
+/// The scrollbars' room a box always reserves (`overflow: scroll`; `auto` depends on its content).
+fn scroll_gutter(style: &Style) -> f64 {
+    if style.overflow == Overflow::Scroll {
+        style.scrollbar_width
+    } else {
+        0.0
+    }
 }
 
 /// Overflow other than visible or clip makes a scroll container, a formatting context of its own.

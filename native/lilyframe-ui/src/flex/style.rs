@@ -214,6 +214,10 @@ pub struct Style {
     pub position: Position,
     pub inset: EdgeLengths,
     pub overflow: Overflow,
+    /// The width of the box's scrollbars: `overflow: scroll` reserves it on both axes (the vertical bar's from the
+    /// width, the horizontal bar's from the height), `overflow: auto` on an axis whose content overflows. Given sizes
+    /// keep their size and the content box shrinks; automatic sizes grow by it.
+    pub scrollbar_width: f64,
     /// Stable ascending order; results keep the original child order.
     pub order: i32,
 }
@@ -247,6 +251,7 @@ impl Style {
         position: Position::Relative,
         inset: EdgeLengths::AUTO,
         overflow: Overflow::Visible,
+        scrollbar_width: 0.0,
         order: 0,
     };
 
@@ -295,6 +300,7 @@ impl Style {
             bottom: zero(self.border.bottom),
         };
         self.aspect_ratio = self.aspect_ratio.map(zero);
+        self.scrollbar_width = zero(self.scrollbar_width);
         self
     }
 }

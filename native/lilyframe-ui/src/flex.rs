@@ -407,6 +407,7 @@ pub(crate) fn valid_style(style: &Style) -> bool {
         .chain(style.inset.lengths());
     nonnegative(style.grow)
         && nonnegative(style.shrink)
+        && nonnegative(style.scrollbar_width)
         && [border.left, border.top, border.right, border.bottom]
             .into_iter()
             .all(nonnegative)

@@ -560,3 +560,14 @@ absolute children as pending records (with their static block position), marks i
 containing block, once laid out, replaces the records on the way down with copies in which those boxes are laid out
 (the others are shared). Caches, eras, the incremental document and its exact diffs are unchanged; the random
 documents of the workspace, retained-document, paint, hit-testing and FFI tests draw static and absolute boxes.
+
+## Document ABI 9: scrollbars
+
+`lf_ui_style` gains `double scrollbar_width` at offset 560 (568 bytes; `lf_ui_op` 656, its semantics mask at 648),
+under `LF_UI_FIELD_OVERFLOW` (C#: `UiStyle.ScrollbarWidth`). `overflow: scroll` reserves it on both axes (the vertical
+bar from the width, the horizontal bar from the height); `overflow: auto` lays the box out without it, then again
+with a bar when its children go past its padding box less its scrollbars (in-flow children with the end padding;
+what overflows above or to the left counts for nothing). Given sizes keep their size, automatic sizes grow by it,
+and absolute boxes are contained by the padding box less the scrollbars. 0 (the initial value) lays out as ABI 8.
+With 15 px given to every box (a local experiment): Taffy fixtures 817 -> 829 of 850, WPT css-flexbox 311 -> 318
+of 339, no regression. The C# `LilyFrame.Layout` has no scrollbars.

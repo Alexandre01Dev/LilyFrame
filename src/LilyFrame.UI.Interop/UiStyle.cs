@@ -344,7 +344,7 @@ public readonly record struct UiEdges
 }
 
 /// <summary>
-/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 560 bytes, document ABI 8): the fields of
+/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 568 bytes, document ABI 9): the fields of
 /// LilyFrame.Layout's <c>LayoutStyle</c>; the paint (<see cref="Rgba"/>, <see cref="BorderRgba"/>,
 /// <see cref="Radii"/>, <see cref="TextRgba"/>), which never affects layout; and the content: none, a measured leaf
 /// (<see cref="ContentKind"/> and <see cref="Content"/>), or a text leaf (<see cref="SetText"/>). Start from
@@ -464,6 +464,13 @@ public record struct UiStyle
     public uint LabelOffset;
     /// <summary>The accessible name's length in bytes; 0 is no name of its own.</summary>
     public uint LabelLength;
+    /// <summary>
+    /// The width of the box's scrollbars, finite and nonnegative, patched with <see cref="UiStyleFields.Overflow"/>
+    /// (document ABI 9): <see cref="UiOverflow.Scroll"/> reserves it on both axes (the vertical bar's from the width,
+    /// the horizontal bar's from the height), <see cref="UiOverflow.Auto"/> on an axis whose content overflows. Given
+    /// sizes keep their size and the content box shrinks; automatic sizes grow by it. 0 for none.
+    /// </summary>
+    public double ScrollbarWidth;
 
     /// <summary>
     /// Names the node for assistive technologies: <paramref name="label"/>, a range of the batch's text (from
@@ -528,7 +535,10 @@ public record struct UiStyle
         if ((fields & UiStyleFields.AlignSelf) != 0) masked.AlignSelf = AlignSelf;
         if ((fields & UiStyleFields.AlignContent) != 0) masked.AlignContent = AlignContent;
         if ((fields & UiStyleFields.Position) != 0) masked.Position = Position;
-        if ((fields & UiStyleFields.Overflow) != 0) masked.Overflow = Overflow;
+        if ((fields & UiStyleFields.Overflow) != 0) {
+            masked.Overflow = Overflow;
+            masked.ScrollbarWidth = ScrollbarWidth;
+        }
         if ((fields & UiStyleFields.BoxSizing) != 0) masked.BoxSizing = BoxSizing;
         if ((fields & UiStyleFields.Order) != 0) masked.Order = Order;
         if ((fields & UiStyleFields.Rgba) != 0) masked.Rgba = Rgba;
