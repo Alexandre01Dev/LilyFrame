@@ -828,3 +828,11 @@ over a link's text (the host's style gives a link `pointer`).
 
 The host bench, rebuilt against this ABI, is unchanged: Taffy 1404 of 1422 (grid 533 of 539), WPT 571; nothing
 broken. Rust tests 293, C# 137 of 153 (the 16 known POSIX failures).
+
+Grids as large as Chromium's (no structure changes): a `repeat()` takes any positive count (a count past `u32::MAX`
+is `u32::MAX`), and `lf_ui_grid_line.integer` any int32; the layout clamps the lines an item resolves to within
+`LF_UI_MAX_GRID_LINE` of the explicit grid's first line, its spans to as many tracks, and the explicit grid to as many
+tracks: Chromium's `kGridMaxTracks`, so `LF_UI_MAX_GRID_LINE` is now 10000000 (with ABI 16, counts and magnitudes
+past 10000 were refused). A host that clamped at 10000 sends the values as they are. The core holds no structure per
+track (`rust-ui-grid.md`, large grids): `repeat(10000000, 1px)` lays out as fast as `1px`. The header has 80 static
+asserts. Bench unchanged (Taffy 1404 of 1422, grid 533 of 539, WPT 571); Rust tests 295.

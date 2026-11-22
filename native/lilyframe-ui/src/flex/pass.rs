@@ -29,6 +29,9 @@ mod grid;
 mod inline_run;
 mod table;
 
+#[cfg(test)]
+pub(crate) use grid::PLACE_AGAINST_ITEMS;
+
 const EPSILON: f64 = 1e-8;
 const INFINITY: f64 = f64::INFINITY;
 /// No record, cache entry or variant.
@@ -516,10 +519,13 @@ pub(crate) struct Workspace {
     table_spans: Vec<u32>,
     /// A collapsing table's grid, each slot's cell (by index in `table_cells`), row after row.
     table_slots: Vec<u32>,
-    /// The grids being laid out (`grid`), nested ones above: their template and auto tracks, tracks, items, line
-    /// names, template areas, auto-placement cells and item orders; room to check template areas in.
+    /// The grids being laid out (`grid`), nested ones above: their template and auto tracks, the templates' runs,
+    /// tracks and their ranges, items, line names, template areas, auto-placement cells and item orders; room to check
+    /// template areas in.
     grid_templates: Vec<grid::GridTrack>,
+    grid_repeats: Vec<grid::GridRepeat>,
     grid_tracks: Vec<grid::GridTrack>,
+    grid_ranges: Vec<grid::GridRange>,
     grid_items: Vec<grid::GridItem>,
     grid_names: Vec<grid::GridName>,
     grid_areas: Vec<grid::GridArea>,
@@ -704,7 +710,9 @@ impl Workspace {
         self.table_spans.clear();
         self.table_slots.clear();
         self.grid_templates.clear();
+        self.grid_repeats.clear();
         self.grid_tracks.clear();
+        self.grid_ranges.clear();
         self.grid_items.clear();
         self.grid_names.clear();
         self.grid_areas.clear();

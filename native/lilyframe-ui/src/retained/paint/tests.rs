@@ -3815,3 +3815,469 @@ fn the_cursor_at_a_point_is_inherited_and_resolved() {
     // Over nothing.
     assert_eq!(at(600.0, 10.0), (None, cursor::DEFAULT, 0));
 }
+
+/// Grids as large as Chromium's (CSS leaves the limit to the user agent; Chromium's `kGridMaxTracks`: 10,000,000
+/// explicit tracks, lines as far on either side): repeats of any count, lines and spans far past 10,000, names in huge
+/// repeats, auto-placement in a huge explicit grid; the boxes Edge 158 gives them (measured with these strings), at no
+/// cost in the tracks' number.
+#[test]
+fn huge_grids_lay_out_as_chromium_does() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let line = |number| GridLine::Line {
+        number,
+        named: false,
+    };
+    let named = |number| GridLine::Line {
+        number,
+        named: true,
+    };
+    let span = |count| GridLine::Span {
+        count,
+        named: false,
+    };
+    let auto = GridLine::Auto;
+    // A grid `width` wide with template and auto columns, rows of 5; each item's column lines and their names; the
+    // items' x and width.
+    type Columns<'a> = ((GridLine, GridLine), (&'a str, &'a str));
+    let lay = |width: f64, columns: &str, autos: &str, items: &[Columns]| -> Vec<(f64, f64)> {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let mut parts = vec![
+            (grid_part::TEMPLATE_COLUMNS, columns),
+            (grid_part::AUTO_ROWS, "5px"),
+        ];
+        if !autos.is_empty() {
+            parts.push((grid_part::AUTO_COLUMNS, autos));
+        }
+        let grid = grid_container(&mut text, width, (0.0, 0.0), &parts);
+        let mut operations = vec![insert(None, grid)];
+        for &(lines, (start, end)) in items {
+            let mut item = grid_item(5.0, lines, (auto, auto));
+            let mut names = vec![];
+            if !start.is_empty() {
+                names.push((grid_part::COLUMN_START, start));
+            }
+            if !end.is_empty() {
+                names.push((grid_part::COLUMN_END, end));
+            }
+            if !names.is_empty() {
+                item.grid = grid_text(&mut text, &names);
+            }
+            operations.push(insert(Some(0), item));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        rects_of(&document, &ids[1..])
+            .into_iter()
+            .map(|(x, _, width, _)| (x, width))
+            .collect()
+    };
+    let none = ("", "");
+    let last = ((line(-2), line(-1)), none);
+    // Lines past 10,000, clamped at 10,000,000; a span to the limit.
+    assert_eq!(
+        lay(756.0, "", "1px", &[((line(20_000), auto), none)]),
+        [(19_999.0, 1.0)]
+    );
+    assert_eq!(
+        lay(756.0, "", "1px", &[((line(10_000_005), auto), none)]),
+        [(9_999_999.0, 1.0)]
+    );
+    assert_eq!(
+        lay(
+            756.0,
+            "1px",
+            "1px",
+            &[((line(-20_000), auto), none), ((line(1), auto), none)]
+        ),
+        [(0.0, 1.0), (19_998.0, 1.0)]
+    );
+    assert_eq!(
+        lay(756.0, "", "1px", &[((line(1), span(20_000_000)), none)]),
+        [(0.0, 10_000_000.0)]
+    );
+    // Repeats of any count; the explicit grid stops at 10,000,000 tracks.
+    for columns in [
+        "repeat(10000001, 1px)",
+        "repeat(4294967296, 1px)",
+        "repeat(99999999999999, 1px)",
+    ] {
+        assert_eq!(
+            lay(756.0, columns, "", &[last]),
+            [(9_999_999.0, 1.0)],
+            "{columns}"
+        );
+    }
+    assert_eq!(
+        lay(756.0, "repeat(3000000, 1px 2px)", "", &[last]),
+        [(8_999_998.0, 2.0)]
+    );
+    assert_eq!(
+        lay(756.0, "repeat(6000000, 1px 2px)", "", &[last]),
+        [(14_999_998.0, 2.0)]
+    );
+    assert_eq!(
+        lay(
+            756.0,
+            "repeat(10001, 1px)",
+            "",
+            &[((line(10_001), line(10_002)), none)]
+        ),
+        [(10_000.0, 1.0)]
+    );
+    // Names in huge repeats, from the start, the end, and spans.
+    assert_eq!(
+        lay(
+            756.0,
+            "repeat(100000, [a] 1px)",
+            "",
+            &[((named(50_000), auto), ("a", ""))]
+        ),
+        [(49_999.0, 1.0)]
+    );
+    let named_span = GridLine::Span {
+        count: 2,
+        named: true,
+    };
+    assert_eq!(
+        lay(
+            756.0,
+            "repeat(100000, [a] 1px [b] 2px)",
+            "",
+            &[
+                ((named(-3), auto), ("a", "")),
+                ((named(7), named_span), ("b", "b"))
+            ]
+        ),
+        [(299_991.0, 1.0), (19.0, 6.0)]
+    );
+    // Auto-placement in 10,000,000 explicit columns.
+    assert_eq!(
+        lay(
+            756.0,
+            "repeat(10000000, 1px)",
+            "",
+            &[
+                ((auto, auto), none),
+                ((auto, auto), none),
+                ((span(3), auto), none)
+            ]
+        ),
+        [(0.0, 1.0), (1.0, 1.0), (2.0, 3.0)]
+    );
+    // Automatic repeats after 10,000 tracks, and of 21,000 tracks (Taffy's `grid_overlarge_auto_repeat_*` fixtures).
+    assert_eq!(
+        lay(
+            100.0,
+            "repeat(10000, 0px) repeat(auto-fill, 1px 1px)",
+            "",
+            &[last]
+        ),
+        [(99.0, 1.0)]
+    );
+    let long = format!("repeat(auto-fill, {})", "1px ".repeat(21_000).trim_end());
+    assert_eq!(
+        lay(100.0, &long, "10px", &[((line(9_000), line(9_001)), none)]),
+        [(8_999.0, 1.0)]
+    );
+    let after = format!("repeat(10000, 0px) {long}");
+    assert_eq!(
+        lay(100.0, &after, "", &[((auto, auto), none)]),
+        [(0.0, 0.0)]
+    );
+}
+
+/// A repeat lays out as its tracks written out one by one, names included (the grid holds a repeat's tracks once per
+/// distinct size and range); placing against the items lays out as placing in an occupancy grid. Random grids.
+#[test]
+fn repeats_lay_out_as_their_tracks_written_out() {
+    use crate::flex::{GridLine, JustifyContent};
+    use crate::retained::grid_part;
+    const SIZES: [&str; 10] = [
+        "10px",
+        "auto",
+        "1fr",
+        "minmax(5px, 20px)",
+        "min-content",
+        "max-content",
+        "fit-content(30px)",
+        "20%",
+        "2fr",
+        "minmax(0px, 1fr)",
+    ];
+    const NAMES: [&str; 3] = ["a", "b", "a b"];
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut random = move |below: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % below
+    };
+    for case in 0..400 {
+        // Runs of one to three sizes repeated one to six times, lines named `a` or `b`: the list with repeats, and
+        // written out (each line's names in one list).
+        let mut compact = String::new();
+        let mut lines: Vec<String> = vec![String::new()];
+        let mut sizes: Vec<&str> = vec![];
+        for _ in 0..1 + random(4) {
+            let times = 1 + random(6);
+            let mut pattern: Vec<(&str, &str)> = vec![];
+            for _ in 0..1 + random(3) {
+                let names = if random(3) == 0 {
+                    NAMES[random(3) as usize]
+                } else {
+                    ""
+                };
+                pattern.push((names, SIZES[random(SIZES.len() as u64) as usize]));
+            }
+            let trailing = if random(4) == 0 { "a" } else { "" };
+            let bracket = |names: &str| {
+                if names.is_empty() {
+                    String::new()
+                } else {
+                    format!("[{names}] ")
+                }
+            };
+            let body: String = pattern
+                .iter()
+                .map(|(names, size)| format!("{}{size} ", bracket(names)))
+                .collect::<String>()
+                + &bracket(trailing);
+            compact += &format!("repeat({times}, {}) ", body.trim_end());
+            for _ in 0..times {
+                for (names, size) in &pattern {
+                    let at = lines.last_mut().unwrap();
+                    if !names.is_empty() {
+                        *at = format!("{at} {names}");
+                    }
+                    sizes.push(size);
+                    lines.push(String::new());
+                }
+                if !trailing.is_empty() {
+                    let at = lines.last_mut().unwrap();
+                    *at = format!("{at} {trailing}");
+                }
+            }
+        }
+        let written: String = lines
+            .iter()
+            .enumerate()
+            .map(|(index, names)| {
+                let names = names.trim();
+                let bracket = if names.is_empty() {
+                    String::new()
+                } else {
+                    format!("[{names}] ")
+                };
+                format!("{bracket}{} ", sizes.get(index).copied().unwrap_or(""))
+            })
+            .collect();
+        let tracks = sizes.len() as i64;
+        let pick_line = |random: &mut dyn FnMut(u64) -> u64| -> (GridLine, &'static str) {
+            match random(7) {
+                0 | 1 => (GridLine::Auto, ""),
+                2 | 3 => {
+                    let number = random(2 * tracks as u64 + 5) as i32 - tracks as i32 - 2;
+                    let number = if number == 0 { 1 } else { number };
+                    (
+                        GridLine::Line {
+                            number,
+                            named: false,
+                        },
+                        "",
+                    )
+                }
+                4 => (
+                    GridLine::Span {
+                        count: 1 + random(4) as u32,
+                        named: false,
+                    },
+                    "",
+                ),
+                5 => {
+                    let number = random(7) as i32 - 3;
+                    (
+                        GridLine::Line {
+                            number,
+                            named: true,
+                        },
+                        ["a", "b"][random(2) as usize],
+                    )
+                }
+                _ => (
+                    GridLine::Span {
+                        count: random(3) as u32,
+                        named: true,
+                    },
+                    ["a", "b"][random(2) as usize],
+                ),
+            }
+        };
+        let width = 100.0 + random(300) as f64;
+        let gap = [0.0, 5.0][random(2) as usize];
+        let justify = [
+            JustifyContent::Stretch,
+            JustifyContent::FlexStart,
+            JustifyContent::Center,
+            JustifyContent::SpaceBetween,
+            JustifyContent::SpaceEvenly,
+        ][random(5) as usize];
+        let (flow_column, dense) = (random(4) == 0, random(3) == 0);
+        let mut items = vec![];
+        for _ in 0..1 + random(8) {
+            let (start, start_name) = pick_line(&mut random);
+            let (end, end_name) = pick_line(&mut random);
+            let row = match random(3) {
+                0 => GridLine::Line {
+                    number: 1 + random(3) as i32,
+                    named: false,
+                },
+                _ => GridLine::Auto,
+            };
+            let item_width = if random(2) == 0 {
+                None
+            } else {
+                Some(5.0 + random(40) as f64)
+            };
+            items.push((start, start_name, end, end_name, row, item_width));
+        }
+        let lay = |columns: &str, against_items: bool| {
+            let (mut document, _) = document();
+            let mut text = String::new();
+            let mut grid = grid_container(
+                &mut text,
+                width,
+                (gap, gap),
+                &[(grid_part::TEMPLATE_COLUMNS, columns)],
+            );
+            grid.layout.justify_content = justify;
+            grid.layout.grid.flow_column = flow_column;
+            grid.layout.grid.dense = dense;
+            let mut operations = vec![insert(None, grid)];
+            for &(start, start_name, end, end_name, row, item_width) in &items {
+                let mut item = grid_item(10.0, (start, end), (row, GridLine::Auto));
+                if let Some(item_width) = item_width {
+                    item.layout.width = Length::Points(item_width);
+                }
+                let mut names = vec![];
+                if !start_name.is_empty() {
+                    names.push((grid_part::COLUMN_START, start_name));
+                }
+                if !end_name.is_empty() {
+                    names.push((grid_part::COLUMN_END, end_name));
+                }
+                if !names.is_empty() {
+                    item.grid = grid_text(&mut text, &names);
+                }
+                operations.push(insert(Some(0), item));
+            }
+            crate::flex::pass::PLACE_AGAINST_ITEMS.with(|force| force.set(against_items));
+            let ids = apply(&mut document, &operations, &text);
+            crate::flex::pass::PLACE_AGAINST_ITEMS.with(|force| force.set(false));
+            rects_of(&document, &ids)
+        };
+        let repeated = lay(&compact, false);
+        let one_by_one = lay(&written, false);
+        let close = |a: &[(f64, f64, f64, f64)], b: &[(f64, f64, f64, f64)]| {
+            a.iter().zip(b).all(|(a, b)| {
+                (a.0 - b.0).abs() < 1e-6
+                    && (a.1 - b.1).abs() < 1e-6
+                    && (a.2 - b.2).abs() < 1e-6
+                    && (a.3 - b.3).abs() < 1e-6
+            })
+        };
+        assert!(
+            close(&repeated, &one_by_one),
+            "case {case}: {compact} | {written}\n{repeated:?}\n{one_by_one:?}"
+        );
+        let placed = lay(&compact, true);
+        assert_eq!(
+            repeated, placed,
+            "case {case}: {compact} placed against the items"
+        );
+    }
+}
+
+/// Times grid layouts (release: `cargo test --release grid_timings -- --ignored --nocapture`): each case's document
+/// built and laid out, best of several rounds.
+#[test]
+#[ignore]
+fn grid_timings() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    let span = |count| {
+        (
+            GridLine::Span {
+                count,
+                named: false,
+            },
+            GridLine::Auto,
+        )
+    };
+    let time = |name: &str, columns: &str, items: usize, spans: bool, rounds: usize| {
+        let mut best = f64::INFINITY;
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            for _ in 0..rounds {
+                let (mut document, _) = document();
+                let mut text = String::new();
+                let grid = grid_container(
+                    &mut text,
+                    900.0,
+                    (10.0, 5.0),
+                    &[(grid_part::TEMPLATE_COLUMNS, columns)],
+                );
+                let mut operations = vec![insert(None, grid)];
+                for index in 0..items {
+                    let columns = if spans && index % 5 == 0 {
+                        span(2)
+                    } else {
+                        auto
+                    };
+                    let mut item = grid_item(10.0 + (index % 7) as f64, columns, auto);
+                    if index % 3 == 0 {
+                        item.layout.width = Length::Points(20.0 + (index % 11) as f64);
+                    }
+                    operations.push(insert(Some(0), item));
+                }
+                let ids = apply(&mut document, &operations, &text);
+                assert_eq!(ids.len(), items + 1);
+            }
+            best = best.min(start.elapsed().as_secs_f64() * 1e3 / rounds as f64);
+        }
+        println!("{name}: {best:.3} ms");
+    };
+    time("fr columns, 300 items", "1fr 4fr 1fr", 300, false, 20);
+    time(
+        "12 flexible columns, 300 items, spans",
+        "repeat(12, minmax(0px, 1fr))",
+        300,
+        true,
+        20,
+    );
+    time(
+        "auto-fill 100px, 300 items",
+        "repeat(auto-fill, minmax(100px, 1fr))",
+        300,
+        false,
+        20,
+    );
+    time(
+        "intrinsic columns, 300 items",
+        "auto min-content max-content fit-content(80px) 1fr",
+        300,
+        true,
+        20,
+    );
+    time("10 columns, 3000 items", "repeat(10, 50px)", 3000, false, 3);
+    time(
+        "10,000,000 columns, 300 items",
+        "repeat(10000000, 1px)",
+        300,
+        true,
+        20,
+    );
+    let long = format!("[a] {}", "1px [b] 2px ".repeat(21_000));
+    time("42,000 columns written out, 300 items", &long, 300, true, 5);
+}

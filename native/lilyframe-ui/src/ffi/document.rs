@@ -18,7 +18,7 @@ use crate::flex::{
     GridStyle, Justify, JustifyAlign, JustifyContent, Length, MeasureAxis, MeasureMode,
     MeasureRequest, Overflow, Position, Size, TableStyle, VerticalAlign,
 };
-use crate::grid::MAX_GRID_LINE;
+
 use crate::layout::MAX_NODES;
 #[cfg(test)]
 use crate::retained::grid_part;
@@ -1874,19 +1874,17 @@ fn grid(raw: &RawStyle) -> Option<(GridStyle, Option<GridText>)> {
     let line = |raw: RawGridLine| -> Option<(GridLine, Label)> {
         let name = range(raw.name_offset, raw.name_length)?;
         let named = name.length != 0;
-        let within = raw.integer.unsigned_abs() <= MAX_GRID_LINE;
+        // Any integer: the layout clamps the lines it resolves to (`LF_UI_MAX_GRID_LINE`).
         let line = match raw.kind {
             GRID_LINE_AUTO if raw.integer == 0 && !named => GridLine::Auto,
-            GRID_LINE_LINE if within && (raw.integer != 0 || named) => GridLine::Line {
+            GRID_LINE_LINE if raw.integer != 0 || named => GridLine::Line {
                 number: raw.integer,
                 named,
             },
-            GRID_LINE_SPAN if within && (raw.integer > 0 || named && raw.integer == 0) => {
-                GridLine::Span {
-                    count: raw.integer as u32,
-                    named,
-                }
-            }
+            GRID_LINE_SPAN if raw.integer > 0 || named && raw.integer == 0 => GridLine::Span {
+                count: raw.integer as u32,
+                named,
+            },
             _ => return None,
         };
         Some((line, name))

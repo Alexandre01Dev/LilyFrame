@@ -1813,6 +1813,19 @@ fn grid_fields_round_trip_through_the_abi() {
         }
     );
     assert!(item.grid.is_none());
+    // Any line number or span: the layout clamps what they resolve to.
+    for (kind, integer) in [(1, i32::MAX), (1, i32::MIN), (2, i32::MAX), (1, 10_001)] {
+        let far = decode_style(
+            &RawStyle {
+                grid_row_start: line(kind, integer, 0, 0),
+                ..base
+            },
+            FIELD_ALL,
+            semantic_fields::ALL,
+        )
+        .unwrap();
+        assert_eq!(raw_style(&far).grid_row_start, line(kind, integer, 0, 0));
+    }
     for malformed in [
         RawStyle {
             grid_auto_flow: 4,
@@ -1839,11 +1852,7 @@ fn grid_fields_round_trip_through_the_abi() {
             ..raw
         },
         RawStyle {
-            grid_row_start: line(1, 10_001, 0, 0),
-            ..raw
-        },
-        RawStyle {
-            grid_row_start: line(1, -10_001, 0, 0),
+            grid_row_start: line(2, -1, 0, 0),
             ..raw
         },
         RawStyle {
