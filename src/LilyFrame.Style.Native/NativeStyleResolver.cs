@@ -367,7 +367,6 @@ public static class NativeStyleResolver
         List<LfDiagnostic> diagnostics)
     {
         private readonly HashSet<(string Style, NodeRole Role)> _checked = new();
-        private readonly HashSet<(string Parent, string Child)> _checkedBlocks = new();
 
         public void Visit(Node node, NodeKind? parentKind, string path)
         {
@@ -386,17 +385,11 @@ public static class NativeStyleResolver
                 ValidateStyle(sheet, style, role, path, options, diagnostics);
             }
 
+            // Vertical margins inside block containers need no check: LilyFrame.Layout and the Rust core collapse
+            // them as CSS 2.1 §8.3.1 does (docs/rust-ui-layout-conformance.md).
             for (int index = 0; index < node.Children.Length; index++)
             {
-                Node child = node.Children[index];
-                string childPath = ChildPath(path, index);
-                if (style is not null && role == NodeRole.Box && NodeRoles.IsSupported(child.Kind)
-                    && NodeRoles.Of(child.Kind, node.Kind) != NodeRole.InlineRun)
-                {
-                    CheckBlockMargins(style, child, childPath);
-                }
-
-                Visit(child, node.Kind, childPath);
+                Visit(node.Children[index], node.Kind, ChildPath(path, index));
             }
         }
 
@@ -428,35 +421,6 @@ public static class NativeStyleResolver
 
             return style;
         }
-
-        private void CheckBlockMargins(ResolvedStyle parent, Node child, string childPath)
-        {
-            if (child.Styles.Length != 1 || sheet.FindStyle(child.Styles[0]) is not { } childStyle
-                || !parent.Blocks.SelectMany(block => block.Declarations).Any(IsBlockDisplay)
-                || !_checkedBlocks.Add((parent.Name, childStyle.Name)))
-            {
-                return;
-            }
-
-            foreach (ResolvedDeclaration margin in childStyle.Blocks.SelectMany(block => block.Declarations)
-                         .Where(HasVerticalMargin))
-            {
-                diagnostics.Add(NativeStyleDiagnostics.At(NativeStyleDiagnostics.BlockMarginCollapse,
-                    sheet.Source.Locate(margin.Span),
-                    $"{childPath}: `{childStyle.Name}` has vertical margins inside `{parent.Name}`, which can be " +
-                    "`display: block`",
-                    "use `gap` on a flex container, or padding, instead of vertical margins between blocks"));
-            }
-        }
-
-        private static bool IsBlockDisplay(ResolvedDeclaration declaration) =>
-            declaration.Property.Name == "display" && declaration.Value is KeywordValue { Keyword: "block" };
-
-        private static bool HasVerticalMargin(ResolvedDeclaration declaration) =>
-            declaration.Property.Name == "margin" && declaration.Value is EdgesValue edges
-            && (IsNonZero(edges.Top) || IsNonZero(edges.Bottom));
-
-        private static bool IsNonZero(MossLength length) => !length.IsAuto && length.Value != 0;
 
         /// <summary>Checks every declaration of every condition of a style for a role.</summary>
         public static void ValidateStyle(ResolvedStyleSheet sheet, ResolvedStyle style, NodeRole role, string path,

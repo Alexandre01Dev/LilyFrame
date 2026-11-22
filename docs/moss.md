@@ -189,7 +189,7 @@ mechanical. The catalogue lives in `MossDiagnostics.All` and each code has a uni
 | `LF1001`–`LF1006` | Unexpected character, unterminated string/comment, invalid hex colour/unit, number out of range |
 | `LF1010`–`LF1014` | Expected token, unexpected top-level form, missing value, invalid nesting, unknown state |
 | `LF1101`–`LF1119` | Unknown property, wrong value type, unknown/cyclic token, unit/arithmetic errors, unknown/duplicate style or token, invalid extends/breakpoints/keyframes, duplicate property, unknown function/breakpoint, non-animatable property |
-| `LF1201`–`LF1206` | Native mapping (`NativeStyleDiagnostics.All`): web-only property, property on an inline run, flex text node, value without a native equivalent, `ch` without font metrics, block margins that would collapse |
+| `LF1201`–`LF1205` | Native mapping (`NativeStyleDiagnostics.All`): web-only property, property on an inline run, flex text node, value without a native equivalent, `ch` without font metrics (`LF1206`, block margins that would collapse, is retired: both native engines now collapse them as CSS does) |
 
 ## Current scope
 

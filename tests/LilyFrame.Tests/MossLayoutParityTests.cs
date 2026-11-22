@@ -83,11 +83,17 @@ public sealed class MossLayoutParityTests
     [Fact]
     public void TheFlexFixturesMossCanExpressAreAllConverted()
     {
-        // 29 shared fixtures: 17 use only MOSS properties; the others need align-content, box-sizing,
-        // aspect-ratio, insets/absolute positioning or order (not MOSS properties), or are marked oracle:false.
-        Assert.Equal(17, ParityCases.All.Count(item => item.Source == "flex.json"));
-        Assert.Equal(12, ParityCases.SkippedFlexFixtures.Count);
-        Assert.Contains(ParityCases.SkippedFlexFixtures, item => item.Contains("oracle", StringComparison.Ordinal));
+        // 36 shared fixtures (the layout conformance and positioning steps added margin collapsing, static positions,
+        // aspect ratios and block align-content): 19 use only MOSS properties, among them the two margin-collapse
+        // fixtures; the others need align-content, box-sizing, aspect-ratio, insets/positioning or order, which MOSS
+        // does not express natively.
+        Assert.Equal(19, ParityCases.All.Count(item => item.Source == "flex.json"));
+        Assert.Equal(17, ParityCases.SkippedFlexFixtures.Count);
+        Assert.Contains(ParityCases.All, item => item.Name == "flex: block stacking with margin collapse");
+        Assert.Contains(ParityCases.All,
+            item => item.Name == "flex: block margins collapse through a parent and an empty box");
+        Assert.DoesNotContain(ParityCases.SkippedFlexFixtures, item => item.Contains("`overflow`",
+            StringComparison.Ordinal));
     }
 
     [Fact]
@@ -339,7 +345,8 @@ internal static class ParityCases
                 "width" or "height" or "minWidth" or "minHeight" or "maxWidth" or "maxHeight" or "basis" =>
                     $"{PropertyName(property.Name)}: {Length(property.Value)}",
                 "grow" or "shrink" => $"{property.Name}: {Number(property.Value.GetDouble())}",
-                "direction" or "wrap" or "display" => $"{property.Name}: {property.Value.GetString()}",
+                "direction" or "wrap" or "display" or "overflow" =>
+                    $"{property.Name}: {property.Value.GetString()}",
                 "justifyContent" => $"justify: {property.Value.GetString()}",
                 "alignItems" => $"align: {property.Value.GetString()}",
                 "alignSelf" => $"align-self: {property.Value.GetString()}",

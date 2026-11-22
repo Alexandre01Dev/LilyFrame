@@ -176,7 +176,7 @@ diagnostics name the node path.
 | `LF1203` | `display: flex` on a text node (the web would wrap its text in an anonymous flex item) |
 | `LF1204` | A value without a native equivalent: `baseline` alignment, a percentage radius, an absolute gradient stop |
 | `LF1205` | `ch` without host font metrics |
-| `LF1206` | Vertical margins on a child of a node that can be `display: block` (browsers collapse them; native does not) |
+| `LF1206` | Retired. It rejected vertical margins in block containers while native layout stacked them without collapsing; `LilyFrame.Layout` and the Rust core now collapse them as CSS 2.1 §8.3.1 does ([rust-ui-layout-conformance.md](rust-ui-layout-conformance.md)) |
 | `LF4001` | A node kind outside the shared mapping |
 | `LF4002` | A style name the sheet does not declare |
 | `LF4003` | More than one style on a node (compose them with `extends`) |
@@ -198,16 +198,16 @@ appears or disappears with the pointer or the window width.
   override or leave it at random levels, under states and breakpoints and changing font sizes, and every level must
   match. The sample table is keyed by the registry: a new property without samples, or a web-only property without
   its `LF1201` case, fails the suite.
-- `MossLayoutParityTests`: 28 pages laid out natively from their MOSS styles and compared with Chromium boxes: the
-  17 shared `flex.json` fixtures MOSS can express (padding, border, gaps, grow/shrink/basis, min/max, wrap,
-  alignment, auto margins, percentages), and `Fixtures/moss-parity.json` (units, breakpoints, the page box, user-agent
-  resets, ellipsis, start/end, block stacking, max `auto`, and two text pages: a panel whose `text-align: center`
+- `MossLayoutParityTests`: 30 pages laid out natively from their MOSS styles and compared with Chromium boxes: the
+  19 shared `flex.json` fixtures MOSS can express (padding, border, gaps, grow/shrink/basis, min/max, wrap,
+  alignment, auto margins, percentages, block margin collapsing), and `Fixtures/moss-parity.json` (units,
+  breakpoints, the page box, user-agent resets, ellipsis, start/end, block stacking, max `auto`, and two text pages: a panel whose `text-align: center`
   reaches text two levels down, and rows whose inherited `letter-spacing` and non-wrapping `white-space` decide the
   width and line count of their text). Text pages record the advance of their monospace font (Courier New) so that
   the test, playing the host, measures text as the browser does. `Fixtures/moss-parity.golden.json` holds the exact
   pages `EmitPage` writes for them.
 - `tests/LilyFrame.Tests/moss-parity-oracle.mjs` loads those golden pages in a headless Chromium (HTML as written,
-  stylesheet as an external link) and measures every box. Run with Edge 158 on Windows: 28 pages, 97 boxes, maximum
+  stylesheet as an external link) and measures every box. Run with Edge 158 on Windows: 30 pages, 105 boxes, maximum
   error 0 px (native lands within 1/64 px, Chromium's layout unit, on the text pages and exactly elsewhere). Run it
   after regenerating the golden file:
   `CHROMIUM_PATH=/path/to/chromium node tests/LilyFrame.Tests/moss-parity-oracle.mjs`.

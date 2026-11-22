@@ -42,11 +42,8 @@ public static class NativeStyleDiagnostics
         "1ch is the advance of the digit 0 in the node's font; natively only the host's font system knows it. " +
         "Pass NativeStyleOptions.ZeroAdvance, or use em/rem.");
 
-    /// <summary>A block container has a child with vertical margins.</summary>
-    public static readonly MossDiagnosticDescriptor BlockMarginCollapse = Error("LF1206",
-        "margins would collapse in a block container",
-        "Browsers collapse adjacent vertical margins of block children; LilyFrame's native block layout stacks " +
-        "them without collapsing, so the two would place the children differently.");
+    // LF1206 (vertical margins in a block container) is retired: LilyFrame.Layout and the Rust core now collapse
+    // block margins as CSS does, so the two targets agree and nothing needs rejecting. The code is not reused.
 
     /// <summary>A node kind has no shared web/native mapping yet.</summary>
     public static readonly MossDiagnosticDescriptor UnsupportedKind = Error("LF4001",
@@ -74,7 +71,7 @@ public static class NativeStyleDiagnostics
     /// <summary>The complete catalogue.</summary>
     public static ImmutableArray<MossDiagnosticDescriptor> All { get; } = ImmutableArray.Create(
         WebOnlyProperty, InlineRunProperty, TextFlexContainer, UnsupportedValue, FontMetricsRequired,
-        BlockMarginCollapse, UnsupportedKind, UnknownStyle, MultipleStyles, InvalidTree);
+        UnsupportedKind, UnknownStyle, MultipleStyles, InvalidTree);
 
     internal static LfDiagnostic At(MossDiagnosticDescriptor descriptor, SourceLocation location, string message,
         string? help) =>
