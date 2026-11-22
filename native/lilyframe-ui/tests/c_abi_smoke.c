@@ -78,6 +78,7 @@ _Static_assert(offsetof(lf_ui_pointer_result, path_count) == 16, "pointer result
 _Static_assert(offsetof(lf_ui_pointer_result, count) == 8, "pointer result count offset");
 _Static_assert(sizeof(lf_ui_font_metrics) == 40 && offsetof(lf_ui_font_metrics, missing_advance) == 32, "font metrics layout");
 _Static_assert(sizeof(lf_ui_glyph_advance) == 16 && offsetof(lf_ui_glyph_advance, advance) == 8, "glyph advance layout");
+_Static_assert(sizeof(lf_ui_kern_pair) == 16 && offsetof(lf_ui_kern_pair, right) == 4 && offsetof(lf_ui_kern_pair, adjustment) == 8 && LF_UI_TEXT_ABI_VERSION == 2u, "kerning pair layout (text ABI 2)");
 _Static_assert(sizeof(lf_ui_text_style) == 24 && offsetof(lf_ui_text_style, letter_spacing) == 16, "text style layout");
 
 static int same_rect(lf_ui_rect a, lf_ui_rect b)

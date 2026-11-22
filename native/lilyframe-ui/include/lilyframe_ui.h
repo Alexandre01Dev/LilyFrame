@@ -915,9 +915,18 @@ void lf_ui_document_destroy(lf_ui_document *document);
  * line; MIN_CONTENT is the widest word, with the lines that width needs; EXACTLY and AT_MOST wrap
  * at their size (AT_MOST reports the widest line). The height axis is ignored. Text with no word is
  * 0 x 0. A font is immutable: measuring with one font from several threads at once is safe.
+ * Text ABI 2: kerning. lf_ui_text_font_create_kerned also takes a font's kerning pairs
+ * (lf_ui_kern_pair: left and right codepoints, strictly increasing by left then right, and the
+ * advance adjustment after left when right follows it, at the font's pixel size like the advances: a
+ * host converts its 'kern' table's or GPOS pair adjustments' font units as units * pixel_size /
+ * units_per_em). Text set in the font adds a pair's adjustment, scaled to the font size, between two
+ * characters of a word, across a collapsed space (the pairs with U+0020) and across a break after a
+ * hyphen or a slash; never across text runs or an inline box's edge. lf_ui_text_font_create is a font
+ * with no pairs, which sets text as text ABI 1 did. Text ABI 1 is refused.
  */
-#define LF_UI_TEXT_ABI_VERSION 1u
-#define LF_UI_INVALID_FONT 32u          /* a metric or glyph out of range, unsorted glyphs, nonzero reserved */
+#define LF_UI_TEXT_ABI_VERSION 2u
+#define LF_UI_MAX_KERN_PAIRS (1u << 22)
+#define LF_UI_INVALID_FONT 32u          /* a metric, glyph or kerning pair out of range, unsorted glyphs or pairs, nonzero reserved */
 #define LF_UI_INVALID_TEXT 33u          /* the text is not well-formed UTF-8 */
 #define LF_UI_INVALID_TEXT_STYLE 34u    /* font_size not positive, a negative line height, NaN/Inf */
 #define LF_UI_MALFORMED_REQUEST 35u     /* unknown mode, nonzero reserved, a size on UNDEFINED or MIN_CONTENT, NaN/Inf/negative */
@@ -940,6 +949,12 @@ typedef struct lf_ui_glyph_advance {
     double advance;         /* offset 8: >= 0, at the font's pixel size */
 } lf_ui_glyph_advance;      /* size 16 */
 
+typedef struct lf_ui_kern_pair {
+    uint32_t left;          /* offset 0: a Unicode scalar value */
+    uint32_t right;         /* offset 4: a Unicode scalar value; (left, right) strictly increasing along the table */
+    double adjustment;      /* offset 8: finite, any sign, at the font's pixel size */
+} lf_ui_kern_pair;          /* size 16 */
+
 typedef struct lf_ui_text_style {
     double font_size;       /* offset 0: > 0 */
     double line_height;     /* offset 8: a multiple of font_size, or 0 for normal */
@@ -953,6 +968,14 @@ uint32_t lf_ui_text_abi_version(void);
 uint32_t lf_ui_text_font_create(uint32_t abi_version, const lf_ui_font_metrics *metrics,
                                 const lf_ui_glyph_advance *glyphs, uint32_t glyph_count,
                                 lf_ui_text_font **out_font);
+
+/* As lf_ui_text_font_create, with kerning pairs (text ABI 2). pairs may be NULL when pair_count is 0; at
+ * most LF_UI_MAX_KERN_PAIRS (LF_UI_INVALID_COUNT otherwise). Unsorted pairs, an invalid codepoint or a
+ * non-finite adjustment: LF_UI_INVALID_FONT. Writes *out_font only on OK. */
+uint32_t lf_ui_text_font_create_kerned(uint32_t abi_version, const lf_ui_font_metrics *metrics,
+                                       const lf_ui_glyph_advance *glyphs, uint32_t glyph_count,
+                                       const lf_ui_kern_pair *pairs, uint32_t pair_count,
+                                       lf_ui_text_font **out_font);
 
 /* Destroy each font exactly once, after its last use and before unloading the module; NULL is a no-op. */
 void lf_ui_text_font_destroy(lf_ui_text_font *font);

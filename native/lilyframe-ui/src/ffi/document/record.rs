@@ -5,7 +5,8 @@
 //!
 //! Records, little-endian, each a tag byte then the document's handle address (u64):
 //! - `D`: created;
-//! - `F`: a font added: its five metrics (f64), a glyph count (u32), then (codepoint u32, advance f64) per glyph;
+//! - `F`: a font added: its five metrics (f64), a glyph count (u32), then (codepoint u32, advance f64) per glyph,
+//!   then a kerning pair count (u32) and (left u32, right u32, adjustment f64) per pair;
 //! - `A`: a committed batch: an operation count (u32) and the raw operations, then a text length (u32) and its
 //!   bytes;
 //! - `X`: destroyed.
@@ -77,6 +78,13 @@ pub(super) fn font(document: usize, font: &Font) {
     for (codepoint, advance) in glyphs {
         record.extend_from_slice(&codepoint.to_le_bytes());
         record.extend_from_slice(&advance.to_le_bytes());
+    }
+    let pairs = font.kerning();
+    record.extend_from_slice(&(pairs.len() as u32).to_le_bytes());
+    for (left, right, adjustment) in pairs {
+        record.extend_from_slice(&left.to_le_bytes());
+        record.extend_from_slice(&right.to_le_bytes());
+        record.extend_from_slice(&adjustment.to_le_bytes());
     }
     write(&record);
 }

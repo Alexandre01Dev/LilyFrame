@@ -480,9 +480,10 @@ impl<'s, S: Source> Cursor<'s, S> {
                             });
                         }
                     } else if word.spaced {
+                        // A space's advance, with the font's kerning across it.
                         queue(&mut self.queued, piece);
                         return Some(Piece::Space {
-                            width: reading.space,
+                            width: word.joiner,
                             breaks: reading.breaks,
                             kept: false,
                         });

@@ -82,10 +82,14 @@ fn read(path: &str) -> Vec<Recorded> {
                 let count = reader.u32() as usize;
                 let glyphs: Vec<(u32, f64)> =
                     (0..count).map(|_| (reader.u32(), reader.f64())).collect();
+                let count = reader.u32() as usize;
+                let pairs: Vec<(u32, u32, f64)> = (0..count)
+                    .map(|_| (reader.u32(), reader.u32(), reader.f64()))
+                    .collect();
                 open.entry(handle)
                     .or_default()
                     .fonts
-                    .push(Arc::new(Font::new(metrics, &glyphs).unwrap()));
+                    .push(Arc::new(Font::kerned(metrics, &glyphs, &pairs).unwrap()));
             }
             b'A' => {
                 let count = reader.u32() as usize;

@@ -113,9 +113,9 @@ const UNWRITTEN: RawSize = RawSize {
 
 #[test]
 fn fonts_are_created_strictly_and_measure_as_frogengine_does_on_one_line() {
-    assert_eq!(lf_ui_text_abi_version(), 1);
-    // Another text ABI version is refused, and nothing is written.
-    for version in [0, 2] {
+    assert_eq!(lf_ui_text_abi_version(), 2);
+    // Another text ABI version (1: no kerning) is refused, and nothing is written.
+    for version in [0, 1, 3] {
         let mut font = 0x10 as *mut UiTextFont;
         // SAFETY: live local buffers.
         let status = unsafe { lf_ui_text_font_create(version, &METRICS, null(), 0, &mut font) };
@@ -477,4 +477,44 @@ fn a_host_measures_its_document_through_the_text_export_without_allocating() {
     assert_eq!(allocations() - before, 0);
     // SAFETY: created above, not used afterwards.
     unsafe { lf_ui_document_destroy(document) };
+}
+
+/// `lf_ui_text_font_create_kerned`: a font with its pairs measures with them; unsorted or invalid pairs are refused.
+#[test]
+fn a_kerned_font_measures_with_its_pairs() {
+    let create_kerned = |pairs: &[RawKernPair]| {
+        let mut font = 0x10 as *mut UiTextFont;
+        let glyphs = glyphs();
+        // SAFETY: live local buffers.
+        let status = unsafe {
+            lf_ui_text_font_create_kerned(
+                TEXT_ABI_VERSION,
+                &METRICS,
+                glyphs.as_ptr(),
+                glyphs.len() as u32,
+                pairs.as_ptr(),
+                pairs.len() as u32,
+                &mut font,
+            )
+        };
+        (status, font)
+    };
+    let pair = |left: char, right: char, adjustment: f64| RawKernPair {
+        left: left as u32,
+        right: right as u32,
+        adjustment,
+    };
+    let (status, font) = create_kerned(&[pair('a', 'v', -2.0), pair('t', 'o', -1.5)]);
+    assert_eq!(status, OK);
+    let font = Font(font);
+    let (status, size) = measure(&font, b"av to", &STYLE, &request(0, 0.0));
+    assert_eq!((status, size.width), (OK, 14.0 + 4.0 + 14.5));
+    // Unsorted, or a NaN adjustment: refused, nothing written.
+    for pairs in [
+        vec![pair('t', 'o', -1.5), pair('a', 'v', -2.0)],
+        vec![pair('a', 'v', f64::NAN)],
+    ] {
+        let (status, font) = create_kerned(&pairs);
+        assert_eq!((status, font.addr()), (INVALID_FONT, 0x10));
+    }
 }

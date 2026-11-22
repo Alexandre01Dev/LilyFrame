@@ -14,7 +14,9 @@ use crate::flex::{MeasureAxis, MeasureMode, MeasureRequest};
 use crate::text::{self, Font, FontError, FontMetrics, LineHeight, TextError, TextStyle};
 
 /// Version of the text structures and exports, checked by `lf_ui_text_font_create`.
-pub(crate) const TEXT_ABI_VERSION: u32 = 1;
+/// Version 2: kerning. `lf_ui_text_font_create_kerned` takes a font's kerning pairs (`lf_ui_kern_pair`) with its
+/// glyphs; version 1 is refused.
+pub(crate) const TEXT_ABI_VERSION: u32 = 2;
 
 const INVALID_COUNT: u32 = 2;
 const ALLOCATION_FAILED: u32 = 9;
@@ -26,6 +28,8 @@ const MALFORMED_REQUEST: u32 = 35;
 
 /// Every Unicode scalar value at most.
 const MAX_GLYPHS: usize = 0x11_0000;
+/// Kerning pairs a font may hold (a font's `kern` table and GPOS pairs expanded to codepoints stay far below).
+const MAX_KERN_PAIRS: usize = 1 << 22;
 /// 16 MiB of UTF-8 per measure.
 const MAX_TEXT_BYTES: usize = 1 << 24;
 
@@ -49,6 +53,15 @@ pub struct RawGlyphAdvance {
     pub advance: f64,
 }
 
+/// `lf_ui_kern_pair`: the advance adjustment after `left` when `right` follows it, at the font's pixel size.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RawKernPair {
+    pub left: u32,
+    pub right: u32,
+    pub adjustment: f64,
+}
+
 /// `lf_ui_text_style`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -61,6 +74,7 @@ pub struct RawTextStyle {
 const _: () = {
     assert!(size_of::<RawFontMetrics>() == 40);
     assert!(size_of::<RawGlyphAdvance>() == 16);
+    assert!(size_of::<RawKernPair>() == 16);
     assert!(size_of::<RawTextStyle>() == 24);
 };
 
@@ -95,36 +109,79 @@ pub unsafe extern "C" fn lf_ui_text_font_create(
     glyph_count: u32,
     out_font: *mut *mut UiTextFont,
 ) -> u32 {
+    // SAFETY: the caller's guarantees, with no kerning pairs.
+    unsafe {
+        lf_ui_text_font_create_kerned(
+            abi_version,
+            metrics,
+            glyphs,
+            glyph_count,
+            std::ptr::null(),
+            0,
+            out_font,
+        )
+    }
+}
+
+/// Create a font from its metrics, its glyph advances (strictly increasing codepoints) and its kerning pairs
+/// (strictly increasing by left, then right codepoint): the advance adjustment after `left` when `right` follows it,
+/// at the font's pixel size, as the advances are (a host converts its `kern` table's or GPOS pair adjustments' font
+/// units: units × pixel size ÷ units per em). Text set in it adds the pair's adjustment, scaled to the font size,
+/// between two characters of a word, across a collapsed space (the pairs with a space) and across a break after a
+/// hyphen or a slash; never across text runs.
+///
+/// # Safety
+/// As `lf_ui_text_font_create`; `pairs` holds `pair_count` initialized records (or is unused when the count is 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_text_font_create_kerned(
+    abi_version: u32,
+    metrics: *const RawFontMetrics,
+    glyphs: *const RawGlyphAdvance,
+    glyph_count: u32,
+    pairs: *const RawKernPair,
+    pair_count: u32,
+    out_font: *mut *mut UiTextFont,
+) -> u32 {
     let count = glyph_count as usize;
     let used = if count <= MAX_GLYPHS { count } else { 0 };
-    let (Some(out_range), Some(metrics_range), Some(glyph_range)) = (
+    let kerned = pair_count as usize;
+    let kerned_used = if kerned <= MAX_KERN_PAIRS { kerned } else { 0 };
+    let (Some(out_range), Some(metrics_range), Some(glyph_range), Some(pair_range)) = (
         checked_range(out_font.cast_const(), 1),
         checked_range(metrics, 1),
         optional_range(glyphs, used),
+        optional_range(pairs, kerned_used),
     ) else {
         return INVALID_ARGUMENT;
     };
     if overlaps(&out_range, &metrics_range)
-        || glyph_range
-            .as_ref()
-            .is_some_and(|range| overlaps(range, &out_range))
+        || [&glyph_range, &pair_range].into_iter().any(|range| {
+            range
+                .as_ref()
+                .is_some_and(|range| overlaps(range, &out_range))
+        })
     {
         return INVALID_ARGUMENT;
     }
     if abi_version != TEXT_ABI_VERSION {
         return ABI_MISMATCH;
     }
-    if count > MAX_GLYPHS {
+    if count > MAX_GLYPHS || kerned > MAX_KERN_PAIRS {
         return INVALID_COUNT;
     }
     // SAFETY: checked shapes; the caller guarantees initialized, unmutated input for the call.
-    let (metrics, glyphs) = unsafe {
+    let (metrics, glyphs, pairs) = unsafe {
         (
             *metrics,
             if count == 0 {
                 &[][..]
             } else {
                 slice::from_raw_parts(glyphs, count)
+            },
+            if kerned == 0 {
+                &[][..]
+            } else {
+                slice::from_raw_parts(pairs, kerned)
             },
         )
     };
@@ -137,7 +194,16 @@ pub unsafe extern "C" fn lf_ui_text_font_create(
             .try_reserve_exact(glyphs.len())
             .map_err(|_| ALLOCATION_FAILED)?;
         advances.extend(glyphs.iter().map(|glyph| (glyph.codepoint, glyph.advance)));
-        let font = Font::new(
+        let mut kerning = Vec::new();
+        kerning
+            .try_reserve_exact(pairs.len())
+            .map_err(|_| ALLOCATION_FAILED)?;
+        kerning.extend(
+            pairs
+                .iter()
+                .map(|pair| (pair.left, pair.right, pair.adjustment)),
+        );
+        let font = Font::kerned(
             FontMetrics {
                 pixel_size: metrics.pixel_size,
                 ascent: metrics.ascent,
@@ -146,6 +212,7 @@ pub unsafe extern "C" fn lf_ui_text_font_create(
                 missing_advance: metrics.missing_advance,
             },
             &advances,
+            &kerning,
         )
         .map_err(|error| match error {
             FontError::AllocationFailed => ALLOCATION_FAILED,
