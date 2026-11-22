@@ -882,3 +882,48 @@ fn an_empty_text_kept_as_pre_has_one_line() {
     assert!(glyphs.is_empty());
     assert_eq!(lines, [(20.0, 0.0)]);
 }
+
+/// The half-leading above the content area is floored to a whole pixel, the rest below, as Chromium's LayoutNG does: a
+/// 17 px line of 16 px text has its baseline 12 down (not 12.5), a 15 px one 11 down (half of -1, floored, above).
+#[test]
+fn the_half_leading_above_is_floored_to_a_whole_pixel() {
+    let at = |height: f64| {
+        let style = TextStyle {
+            line_height: LineHeight::Length(height),
+            ..STYLE
+        };
+        line_metrics(font(), &style)
+    };
+    assert_eq!(
+        at(18.0),
+        LineMetrics {
+            height: 18.0,
+            baseline: 13.0
+        }
+    );
+    assert_eq!(
+        at(17.0),
+        LineMetrics {
+            height: 17.0,
+            baseline: 12.0
+        }
+    );
+    assert_eq!(
+        at(15.0),
+        LineMetrics {
+            height: 15.0,
+            baseline: 11.0
+        }
+    );
+    assert_eq!(
+        first_baseline(
+            font(),
+            "ab",
+            &TextStyle {
+                line_height: LineHeight::Length(17.0),
+                ..STYLE
+            }
+        ),
+        Some(12.0)
+    );
+}

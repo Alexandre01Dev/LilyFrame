@@ -327,7 +327,8 @@ pub fn overflow_width(font: &Font, text: &str, style: &TextStyle, width: f64) ->
     (widest > width + FIT_EPSILON).then_some(widest)
 }
 
-/// The vertical metrics of a set line: its height, and where its baseline is from its top.
+/// The vertical metrics of a set line: its height, and where its baseline is from its top (the half-leading above
+/// the content area floored to a whole pixel, as Chromium does).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LineMetrics {
     pub height: f64,
@@ -342,9 +343,12 @@ pub fn line_metrics(font: &Font, style: &TextStyle) -> LineMetrics {
     let metrics = font.metrics;
     let scale = setter.scale();
     let content = (metrics.ascent - metrics.descent) * scale;
+    // Chromium's LayoutNG floors the half-leading above the content area to a whole pixel and gives the rest below
+    // (NGLineHeightMetrics::AddLeading): an 18 px line of 17 px text has it at the top, not 0.5 px down.
+    let half_leading = ((height - content) / 2.0).floor();
     LineMetrics {
         height,
-        baseline: (height - content) / 2.0 + metrics.ascent * scale,
+        baseline: half_leading + metrics.ascent * scale,
     }
 }
 

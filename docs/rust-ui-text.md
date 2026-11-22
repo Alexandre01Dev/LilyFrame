@@ -35,6 +35,9 @@ the description below; it lives in FrogEngine and is the next step (see the end)
   `missing_advance`;
 - a line is `normal` (the font's `ascent − descent + line_gap`, scaled), `line_height × font_size` tall, or a length
   (document ABI 11; the text ABI's `lf_ui_text_style` still reads a line height of 0 as `normal`);
+- the glyphs sit in their line with the leading (line height minus content area) split as Chromium's LayoutNG splits
+  it: the half above floored to a whole pixel, the rest below (an 18 px line of 17 px text has its content area at
+  its top, not 0.5 px down);
 - `text-align` (start, end, center, justify; document ABI 11) places each line in the width it is set in: justified
   lines but the last fill it at their collapsed spaces; a line wider than the width is at the start. Alignment is
   paint: it never changes a measurement.

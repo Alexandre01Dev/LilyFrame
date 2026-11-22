@@ -422,7 +422,8 @@ public sealed class RustUiPaintTests
             List<List<(char Character, double X)>> expected = Set(sentence, width, style);
             double scale = style.FontSize / METRICS.PixelSize;
             double lineHeight = style.LineHeight == 0 ? 18 * scale : style.LineHeight * style.FontSize;
-            double baseline = (lineHeight - 16 * scale) / 2 + 12 * scale;
+            // The half-leading above the content area is floored to a whole pixel, as Chromium does.
+            double baseline = Math.Floor((lineHeight - 16 * scale) / 2) + 12 * scale;
             Assert.Equal(expected.Count * lineHeight, box.Height, 9);
             for (int line = 0; line < expected.Count; line++, command++)
             {
