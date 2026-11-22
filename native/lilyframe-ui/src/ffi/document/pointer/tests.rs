@@ -6,13 +6,14 @@ use super::super::{
     lf_ui_document_destroy,
 };
 use super::*;
-use crate::retained::fields;
+use crate::retained::{fields, semantic_fields};
 use crate::test_alloc::allocations;
 
 fn insert(parent: Option<u32>, width: f64, height: f64, padding: f64) -> RawOperation {
     RawOperation {
         kind: OP_INSERT,
         fields: fields::ALL,
+        semantics: semantic_fields::ALL,
         parent: parent.map_or(RawNodeRef::default(), |operation| RawNodeRef {
             kind: REF_INSERTED,
             operation,

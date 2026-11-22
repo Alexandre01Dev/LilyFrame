@@ -83,6 +83,10 @@ public enum UiPointerEventKind : uint
     /// hold (the nearest common ancestor of the down and up targets); bubbles.
     /// </summary>
     Click = 8,
+    /// <summary>The target lost the focus: a first button went down elsewhere.</summary>
+    FocusOut = 9,
+    /// <summary>The target took the focus: the deepest node of the pressed chain that takes focus.</summary>
+    FocusIn = 10,
 }
 
 /// <summary>A node's interaction state (<c>LF_UI_STATE_*</c>), from every pointer.</summary>
@@ -95,6 +99,12 @@ public enum UiNodeStates : uint
     Hovered = 1,
     /// <summary>A pointer pressed the node (or a descendant) and holds a button.</summary>
     Pressed = 2,
+    /// <summary>The node is focused.</summary>
+    Focused = 4,
+    /// <summary>The node is focused and the focus is shown (moved by the keyboard).</summary>
+    FocusVisible = 8,
+    /// <summary>The node is focused or holds the focused node.</summary>
+    FocusWithin = 16,
 }
 
 /// <summary>Pointer event flags.</summary>

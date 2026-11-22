@@ -7,7 +7,7 @@ use crate::ffi::document::{
     RawOperation, RawSceneCommand, RawSceneInfo, RawSceneItem, RawStyle, UiDocumentHandle,
     lf_ui_document_apply, lf_ui_document_create, lf_ui_document_destroy, lf_ui_document_read_scene,
 };
-use crate::retained::fields;
+use crate::retained::{fields, semantic_fields};
 use crate::test_alloc::allocations;
 
 const METRICS: RawFontMetrics = RawFontMetrics {
@@ -354,6 +354,7 @@ fn a_host_measures_its_document_through_the_text_export_without_allocating() {
     let mut operations = vec![RawOperation {
         kind: 1,
         fields: fields::ALL,
+        semantics: semantic_fields::ALL,
         style: RawStyle {
             direction: 2,
             width: points(200.0),
@@ -365,6 +366,7 @@ fn a_host_measures_its_document_through_the_text_export_without_allocating() {
         operations.push(RawOperation {
             kind: 1,
             fields: fields::ALL,
+            semantics: semantic_fields::ALL,
             parent: RawNodeRef {
                 kind: 2,
                 operation: 0,

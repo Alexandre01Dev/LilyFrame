@@ -25,7 +25,10 @@ _Static_assert(offsetof(lf_ui_node_id, slot) == 8 && offsetof(lf_ui_node_id, gen
 _Static_assert(sizeof(lf_ui_node_ref) == 24 && offsetof(lf_ui_node_ref, id) == 8, "node ref layout");
 _Static_assert(sizeof(lf_ui_length) == 16 && offsetof(lf_ui_length, value) == 8, "length layout");
 _Static_assert(sizeof(lf_ui_edge_lengths) == 64 && sizeof(lf_ui_edges) == 32, "edges layout");
-_Static_assert(sizeof(lf_ui_style) == 536 && _Alignof(lf_ui_style) == 8, "style size/alignment");
+_Static_assert(sizeof(lf_ui_style) == 560 && _Alignof(lf_ui_style) == 8, "style size/alignment");
+_Static_assert(offsetof(lf_ui_style, focus) == 536 && offsetof(lf_ui_style, label_length) == 556, "style semantics");
+_Static_assert(sizeof(lf_ui_key_input) == 40 && offsetof(lf_ui_key_input, node) == 24, "key input layout");
+_Static_assert(sizeof(lf_ui_key_event) == 48 && offsetof(lf_ui_key_event, target) == 24, "key event layout");
 _Static_assert(offsetof(lf_ui_style, border_rgba) == 456 && offsetof(lf_ui_style, radii) == 464, "style paint");
 _Static_assert(offsetof(lf_ui_style, font) == 496 && offsetof(lf_ui_style, text_reserved) == 508, "style text");
 _Static_assert(offsetof(lf_ui_style, font_size) == 512 && offsetof(lf_ui_style, letter_spacing) == 528, "style text style");
@@ -46,7 +49,8 @@ _Static_assert(sizeof(lf_ui_measure_axis) == 16 && offsetof(lf_ui_measure_axis, 
 _Static_assert(sizeof(lf_ui_measure_request) == 56 && offsetof(lf_ui_measure_request, width) == 24, "measure request layout");
 _Static_assert(offsetof(lf_ui_measure_request, content) == 16 && offsetof(lf_ui_measure_request, height) == 40, "measure request tail");
 _Static_assert(sizeof(lf_ui_size) == 16, "size layout");
-_Static_assert(sizeof(lf_ui_op) == 616 && _Alignof(lf_ui_op) == 8, "op size/alignment");
+_Static_assert(sizeof(lf_ui_op) == 648 && _Alignof(lf_ui_op) == 8, "op size/alignment");
+_Static_assert(offsetof(lf_ui_op, semantics) == 640, "op semantics");
 _Static_assert(offsetof(lf_ui_op, target) == 8 && offsetof(lf_ui_op, parent) == 32, "op refs");
 _Static_assert(offsetof(lf_ui_op, before) == 56 && offsetof(lf_ui_op, style) == 80, "op before/style");
 _Static_assert(sizeof(lf_ui_scene_command) == 88 && offsetof(lf_ui_scene_command, x) == 56, "command layout");
@@ -182,7 +186,8 @@ static lf_ui_length points(double value)
 /* A box of exactly width by height (border box, no shrink, no stretch) with zero margins. */
 static lf_ui_op insert_op(lf_ui_node_ref parent, double width, double height, uint32_t rgba)
 {
-    lf_ui_op op = { .kind = LF_UI_OP_INSERT, .fields = LF_UI_FIELD_ALL, .parent = parent };
+    lf_ui_op op = { .kind = LF_UI_OP_INSERT, .fields = LF_UI_FIELD_ALL, .semantics = LF_UI_SEMANTIC_ALL,
+        .parent = parent };
     op.style.align_items = LF_UI_ALIGN_FLEX_START;
     op.style.box_sizing = LF_UI_BOX_SIZING_BORDER_BOX;
     op.style.rgba = rgba;

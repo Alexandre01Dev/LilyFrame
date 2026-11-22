@@ -9,7 +9,7 @@ use crate::ffi::text::{
     lf_ui_text_font_destroy,
 };
 use crate::flex::{self, Length};
-use crate::retained::{DisplayList, Text, fields};
+use crate::retained::{DisplayList, Text, fields, semantic_fields};
 use crate::test_alloc::allocations;
 
 const METRICS: RawFontMetrics = RawFontMetrics {
@@ -88,6 +88,7 @@ fn insert(parent: Option<u32>, style: &Style) -> RawOperation {
     RawOperation {
         kind: OP_INSERT,
         fields: fields::ALL,
+        semantics: semantic_fields::ALL,
         parent: parent.map_or(RawNodeRef::default(), |operation| {
             reference(REF_INSERTED, operation, RawNodeId::default())
         }),

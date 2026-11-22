@@ -143,6 +143,90 @@ public enum UiContentKind : uint
     Text = 2,
 }
 
+/// <summary>Whether a node takes focus (<c>LF_UI_FOCUS_*</c>).</summary>
+public enum UiFocus : uint
+{
+    /// <summary>Takes no focus.</summary>
+    None = 0,
+    /// <summary>Takes focus, at <see cref="UiStyle.TabIndex"/> in the sequential order.</summary>
+    Focusable = 1,
+}
+
+/// <summary>Accessibility roles (<c>LF_UI_ROLE_*</c>), a subset of ARIA's.</summary>
+public enum UiRole : uint
+{
+    /// <summary>A generic container, or presentation.</summary>
+    None = 0,
+    /// <summary>A button.</summary>
+    Button = 1,
+    /// <summary>A check box.</summary>
+    Checkbox = 2,
+    /// <summary>A radio button.</summary>
+    Radio = 3,
+    /// <summary>An on/off switch.</summary>
+    Switch = 4,
+    /// <summary>A link.</summary>
+    Link = 5,
+    /// <summary>Static text.</summary>
+    Text = 6,
+    /// <summary>An editable text field.</summary>
+    TextField = 7,
+    /// <summary>A heading.</summary>
+    Heading = 8,
+    /// <summary>An image.</summary>
+    Image = 9,
+    /// <summary>A list.</summary>
+    List = 10,
+    /// <summary>A list item.</summary>
+    ListItem = 11,
+    /// <summary>A group.</summary>
+    Group = 12,
+    /// <summary>A dialog.</summary>
+    Dialog = 13,
+    /// <summary>A slider.</summary>
+    Slider = 14,
+    /// <summary>A progress bar.</summary>
+    ProgressBar = 15,
+    /// <summary>A tab.</summary>
+    Tab = 16,
+    /// <summary>A list of tabs.</summary>
+    TabList = 17,
+    /// <summary>A tab's panel.</summary>
+    TabPanel = 18,
+    /// <summary>A menu.</summary>
+    Menu = 19,
+    /// <summary>A menu item.</summary>
+    MenuItem = 20,
+    /// <summary>A scrolling area.</summary>
+    ScrollArea = 21,
+}
+
+/// <summary>Accessibility state bits (<c>LF_UI_ACCESS_*</c>).</summary>
+[Flags]
+public enum UiAccess : uint
+{
+    /// <summary>No state.</summary>
+    None = 0,
+    /// <summary>Not operable: takes no focus.</summary>
+    Disabled = 1 << 0,
+    /// <summary>Checked.</summary>
+    Checked = 1 << 1,
+    /// <summary>Tri-state, between checked and unchecked.</summary>
+    Mixed = 1 << 2,
+    /// <summary>Selected.</summary>
+    Selected = 1 << 3,
+    /// <summary>Can expand.</summary>
+    Expandable = 1 << 4,
+    /// <summary>Expanded.</summary>
+    Expanded = 1 << 5,
+    /// <summary>Hidden from assistive technologies with its subtree, still drawn.</summary>
+    Hidden = 1 << 6,
+    /// <summary>Read-only.</summary>
+    ReadOnly = 1 << 7,
+    /// <summary>Required.</summary>
+    Required = 1 << 8,
+}
+
 /// <summary>Corner radii of the border box in points (<c>lf_ui_corners</c>, 32 bytes): circular corners.</summary>
 [StructLayout(LayoutKind.Sequential)]
 public readonly record struct UiCorners(double TopLeft, double TopRight, double BottomRight, double BottomLeft)
@@ -251,7 +335,7 @@ public readonly record struct UiEdges
 }
 
 /// <summary>
-/// A node's resolved flexbox style, paint and content (<c>lf_ui_style</c>, 536 bytes, document ABI 4): the fields of
+/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 560 bytes, document ABI 6): the fields of
 /// LilyFrame.Layout's <c>LayoutStyle</c>; the paint (<see cref="Rgba"/>, <see cref="BorderRgba"/>,
 /// <see cref="Radii"/>, <see cref="TextRgba"/>), which never affects layout; and the content: none, a measured leaf
 /// (<see cref="ContentKind"/> and <see cref="Content"/>), or a text leaf (<see cref="SetText"/>). Start from
@@ -356,6 +440,28 @@ public record struct UiStyle
     public double LineHeight;
     /// <summary>A text leaf's letter spacing, zero or positive.</summary>
     public double LetterSpacing;
+    /// <summary>Whether the node takes focus (<see cref="UiSemanticFields.Focus"/>).</summary>
+    public UiFocus Focus;
+    /// <summary>
+    /// A focusable node's place in the sequential (Tab) order, as HTML's <c>tabindex</c>: negative is skipped by Tab,
+    /// 0 comes in tree order after the positive ones, which come first by value; 0 when not focusable.
+    /// </summary>
+    public int TabIndex;
+    /// <summary>The accessibility role (<see cref="UiSemanticFields.Role"/>).</summary>
+    public UiRole Role;
+    /// <summary>Accessibility states; <see cref="UiAccess.Disabled"/> also keeps the node from taking focus.</summary>
+    public UiAccess Access;
+#pragma warning disable CS0649 // Reserved for the accessible name (document ABI 7): always zero.
+    private readonly uint _labelOffset;
+    private readonly uint _labelLength;
+#pragma warning restore CS0649
+
+    /// <summary>Makes the node take focus with <paramref name="tabIndex"/> (see <see cref="TabIndex"/>).</summary>
+    public void SetFocusable(int tabIndex = 0)
+    {
+        Focus = UiFocus.Focusable;
+        TabIndex = tabIndex;
+    }
 
     /// <summary>
     /// Makes this node a text leaf: <paramref name="text"/> (a range of the batch's text, from
@@ -392,7 +498,7 @@ public record struct UiStyle
     public static UiStyle Initial => INITIAL;
 
     /// <summary>This style with every member outside <paramref name="fields"/> zeroed, as patches carry it.</summary>
-    internal readonly UiStyle Masked(UiStyleFields fields)
+    internal readonly UiStyle Masked(UiStyleFields fields, UiSemanticFields semantics = UiSemanticFields.None)
     {
         UiStyle masked = default;
         if ((fields & UiStyleFields.Display) != 0) masked.Display = Display;
@@ -437,6 +543,16 @@ public record struct UiStyle
         if ((fields & UiStyleFields.BorderRgba) != 0) masked.BorderRgba = BorderRgba;
         if ((fields & UiStyleFields.Radii) != 0) masked.Radii = Radii;
         if ((fields & UiStyleFields.TextRgba) != 0) masked.TextRgba = TextRgba;
+        if ((semantics & UiSemanticFields.Focus) != 0)
+        {
+            masked.Focus = Focus;
+            masked.TabIndex = TabIndex;
+        }
+        if ((semantics & UiSemanticFields.Role) != 0)
+        {
+            masked.Role = Role;
+            masked.Access = Access;
+        }
         return masked;
     }
 }

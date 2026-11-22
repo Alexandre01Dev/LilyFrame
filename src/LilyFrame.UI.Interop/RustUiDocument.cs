@@ -22,7 +22,7 @@ namespace LilyFrame.UI.Interop;
 public sealed unsafe class RustUiDocument : IDisposable
 {
     private const uint EXPECTED_ABI_VERSION = 1;
-    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 5;
+    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 6;
     private const uint MAX_RESERVE = 10_000;
 
     // The measurer of the Apply running on this thread, for the trampoline (saved and restored, so a measurer may
@@ -46,6 +46,9 @@ public sealed unsafe class RustUiDocument : IDisposable
         uint, UiPointerResult*, UiDocumentStatus> _pointerEvents;
     private readonly delegate* unmanaged[Cdecl]<IntPtr, UiNodeId*, uint, UiNodeStates*, uint, UiPointerResult*,
         UiDocumentStatus> _nodeStates;
+    private readonly delegate* unmanaged[Cdecl]<IntPtr, UiKeyInput*, uint, UiKeyEvent*, uint, UiNodeId*, uint,
+        UiPointerResult*, UiDocumentStatus> _keyEvents;
+    private readonly delegate* unmanaged[Cdecl]<IntPtr, UiNodeId*, uint*, UiDocumentStatus> _focused;
     // Paths for the overload that does not return them, grown when a batch outgrows it.
     private UiNodeId[] _scratchPaths = new UiNodeId[256];
     private readonly delegate* unmanaged[Cdecl]<IntPtr, UiPoint*, uint, UiNodeId*, uint, UiPointerResult*,
@@ -103,6 +106,10 @@ public sealed unsafe class RustUiDocument : IDisposable
                 path);
             _nodeStates = (delegate* unmanaged[Cdecl]<IntPtr, UiNodeId*, uint, UiNodeStates*, uint, UiPointerResult*,
                 UiDocumentStatus>)owner.Export("lf_ui_document_node_states", path);
+            _keyEvents = (delegate* unmanaged[Cdecl]<IntPtr, UiKeyInput*, uint, UiKeyEvent*, uint, UiNodeId*, uint,
+                UiPointerResult*, UiDocumentStatus>)owner.Export("lf_ui_document_key_events", path);
+            _focused = (delegate* unmanaged[Cdecl]<IntPtr, UiNodeId*, uint*, UiDocumentStatus>)
+                owner.Export("lf_ui_document_focused", path);
             _hitTest = (delegate* unmanaged[Cdecl]<IntPtr, UiPoint*, uint, UiNodeId*, uint, UiPointerResult*,
                 UiDocumentStatus>)owner.Export("lf_ui_document_hit_test", path);
             // Install the destructor before creating the document; the single SafeHandle owns both resources.
@@ -351,6 +358,63 @@ public sealed unsafe class RustUiDocument : IDisposable
             GC.KeepAlive(_owner);
             result = local;
             return status;
+        }
+    }
+
+    /// <summary>
+    /// Applies key and focus inputs in order and writes the resulting events (focus out and in, key down and up,
+    /// text) and, into <paramref name="paths"/>, the propagation paths of the key events
+    /// (<see cref="UiKeyEvent.Path"/>). All or nothing, as for <see cref="DispatchPointer(ReadOnlySpan{UiPointerInput}, Span{UiPointerEvent}, Span{UiNodeId}, out UiPointerResult)"/>.
+    /// </summary>
+    /// <exception cref="ArgumentException">The spans overlap in memory.</exception>
+    /// <exception cref="ObjectDisposedException">This document has been disposed.</exception>
+    public UiDocumentStatus DispatchKeys(ReadOnlySpan<UiKeyInput> inputs, Span<UiKeyEvent> events,
+        Span<UiNodeId> paths, out UiPointerResult result)
+    {
+        lock (_lifetime)
+        {
+            Enter();
+            UiPointerResult local = default;
+            UiDocumentStatus status;
+            fixed (UiKeyInput* input = inputs)
+            fixed (UiKeyEvent* output = events)
+            fixed (UiNodeId* path = paths)
+            {
+                nuint inputBytes = (nuint)inputs.Length * (nuint)sizeof(UiKeyInput);
+                nuint eventBytes = (nuint)events.Length * (nuint)sizeof(UiKeyEvent);
+                nuint pathBytes = (nuint)paths.Length * (nuint)sizeof(UiNodeId);
+                if (Overlaps((nuint)input, inputBytes, (nuint)output, eventBytes)
+                    || Overlaps((nuint)input, inputBytes, (nuint)path, pathBytes)
+                    || Overlaps((nuint)output, eventBytes, (nuint)path, pathBytes))
+                {
+                    throw new ArgumentException("Key inputs, events and paths must not overlap.");
+                }
+                status = _keyEvents(_owner.Document, input, (uint)inputs.Length, output, (uint)events.Length, path,
+                    (uint)paths.Length, &local);
+            }
+            GC.KeepAlive(_owner);
+            result = local;
+            return status;
+        }
+    }
+
+    /// <summary>The focused node (<see cref="UiNodeId.None"/> when none) and whether its focus is visible.</summary>
+    /// <exception cref="ObjectDisposedException">This document has been disposed.</exception>
+    public UiNodeId Focused(out bool visible)
+    {
+        lock (_lifetime)
+        {
+            Enter();
+            UiNodeId node = default;
+            uint shown = 0;
+            UiDocumentStatus status = _focused(_owner.Document, &node, &shown);
+            GC.KeepAlive(_owner);
+            if (status != UiDocumentStatus.Ok)
+            {
+                throw new InvalidOperationException($"Reading the focus failed: {status}.");
+            }
+            visible = shown != 0;
+            return node;
         }
     }
 

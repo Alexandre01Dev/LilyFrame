@@ -38,6 +38,7 @@ fn insert_op(
     RawOperation {
         kind: OP_INSERT,
         fields: FIELD_ALL,
+        semantics: semantic_fields::ALL,
         parent,
         style: fixed_raw(width, height, 0.0, 0.0, direction == COLUMN, rgba),
         ..RawOperation::default()
@@ -338,10 +339,11 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 5);
+    assert_eq!(lf_ui_document_abi_version(), 6);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
-    // 80 bytes shorter; 4: pointer events without paths) are refused explicitly, never misread as version 5.
-    for refused in [1, 2, 3, 4] {
+    // 80 bytes shorter; 4: pointer events without paths; 5: no semantic block, records 32 bytes shorter) are refused
+    // explicitly, never misread as version 6.
+    for refused in [1, 2, 3, 4, 5] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(
             unsafe { lf_ui_document_create(refused, 0, &mut handle) },
@@ -663,6 +665,7 @@ fn well_formed_values_l5_refuses_are_invalid_styles_that_name_the_node() {
     let full = |style: RawStyle| RawOperation {
         kind: OP_PATCH,
         fields: FIELD_ALL,
+        semantics: semantic_fields::ALL,
         target: existing(leaf),
         style,
         ..RawOperation::default()
@@ -797,7 +800,13 @@ fn every_decoded_style_round_trips_through_the_raw_record() {
         layout.border = Edges::all(random.below(4) as f64);
         style.rgba = random.next() as u32;
         style.content = (random.below(2) == 0).then(|| random.next());
-        let decoded = decode_style(&raw_style(&style), FIELD_ALL).unwrap();
+        style.focus = match random.below(3) {
+            0 => None,
+            _ => Some(random.next() as i32),
+        };
+        style.role = crate::retained::Role::from_raw(random.below(22) as u32).unwrap();
+        style.access = random.next() as u32 & crate::retained::access::ALL;
+        let decoded = decode_style(&raw_style(&style), FIELD_ALL, semantic_fields::ALL).unwrap();
         assert_eq!(decoded, style);
     }
 }
@@ -1404,6 +1413,7 @@ fn every_shared_fixture_lays_out_through_the_abi() {
             .map(|(index, (parent, _, layout))| RawOperation {
                 kind: OP_INSERT,
                 fields: FIELD_ALL,
+                semantics: semantic_fields::ALL,
                 parent: parent.map_or(RawNodeRef::default(), |parent| inserted_ref(parent as u32)),
                 style: raw_style(&Style {
                     layout: *layout,

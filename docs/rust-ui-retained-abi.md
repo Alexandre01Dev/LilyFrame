@@ -529,3 +529,10 @@ Hit-testing follows the display list (clips, rounded corners, `display: none`); 
 `RELEASE` and `CLICK`, and the bubbling ones (`DOWN`, `UP`, `MOVE`, `CLICK`) their propagation paths in a second
 buffer (`lf_ui_pointer_event` 80 bytes, `lf_ui_pointer_result` 24); `lf_ui_document_node_states` reports hover and
 press. The paint structures of ABI 4 are unchanged; ABIs 1 to 4 are refused. See [rust-ui-input.md](rust-ui-input.md).
+
+## Document ABI 6: focus and keyboard (N1)
+
+Styles gain a semantic block under its own mask (`lf_ui_op.semantics`): focus and tab index, role and accessibility
+states, a label range reserved for ABI 7 (`lf_ui_style` 560 bytes, `lf_ui_op` 648). The document focuses one node:
+Tab order as HTML's, a first button down focuses, key batches (`lf_ui_document_key_events`) route keys to the focus
+with bubbling paths. ABIs 1 to 5 are refused. See [rust-ui-focus.md](rust-ui-focus.md).

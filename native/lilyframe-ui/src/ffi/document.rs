@@ -19,13 +19,15 @@ use crate::flex::{
 };
 use crate::layout::MAX_NODES;
 use crate::retained::{
-    Corners, Failure, MAX_OPERATIONS, MAX_TEXT_BYTES, Measurer, Mutation, NodeId, NodeRef,
-    PaintCommand, PaintGlyph, PaintSink, PointerInput, RetainedError, SceneCommand, Style,
-    StylePatch, Text, UiDocument, fields,
+    Corners, Failure, KeyInput, MAX_OPERATIONS, MAX_TEXT_BYTES, Measurer, Mutation, NodeId,
+    NodeRef, PaintCommand, PaintGlyph, PaintSink, PointerInput, RetainedError, Role, SceneCommand,
+    Style, StylePatch, Text, UiDocument, access, fields, semantic_fields,
 };
 use crate::text::TextStyle;
 
+mod keys;
 mod pointer;
+pub use keys::{lf_ui_document_focused, lf_ui_document_key_events};
 pub use pointer::{
     lf_ui_document_hit_test, lf_ui_document_node_states, lf_ui_document_pointer_events,
 };
@@ -38,7 +40,10 @@ pub use pointer::{
 /// Version 5: input. Hit-testing follows the display list (clips, rounded corners, `display: none`);
 /// pointer events gain press, release and click, and bubbling events their propagation paths
 /// (`lf_ui_pointer_event` 80 bytes, a path buffer, `lf_ui_pointer_result` 24 bytes); node states.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 5;
+/// Version 6: focus and keyboard. Styles gain a semantic block (focus and tab index, role and accessibility
+/// states, a reserved label range; `lf_ui_style` 560 bytes) and operations a semantic field mask (`lf_ui_op` 648);
+/// pointer batches report focus changes; key batches (`lf_ui_document_key_events`) route keys to the focus.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 6;
 
 const INVALID_COUNT: u32 = 2;
 const INVALID_TREE: u32 = 3;
@@ -75,6 +80,10 @@ const INVALID_TEXT: u32 = 33;
 const CONTENT_NONE: u32 = 0;
 const CONTENT_MEASURED: u32 = 1;
 const CONTENT_TEXT: u32 = 2;
+
+/// `LF_UI_FOCUS_*`.
+const FOCUS_NONE: u32 = 0;
+const FOCUS_FOCUSABLE: u32 = 1;
 
 /// `LF_UI_MEASURE_*`, in `LilyFrame.Layout`'s `MeasureMode` order.
 const MEASURE_UNDEFINED: u32 = 0;
@@ -219,6 +228,15 @@ pub struct RawStyle {
     pub font_size: f64,
     pub line_height: f64,
     pub letter_spacing: f64,
+    /// `LF_UI_FOCUS_*` and, for a focusable node, its sequential index.
+    pub focus: u32,
+    pub tab_index: i32,
+    /// `LF_UI_ROLE_*` and `LF_UI_ACCESS_*` bits.
+    pub role: u32,
+    pub access: u32,
+    /// Reserved for the accessible name (document ABI 7): zero.
+    pub label_offset: u32,
+    pub label_length: u32,
 }
 
 /// `lf_ui_paint_rect`: an absolute rectangle.
@@ -371,6 +389,9 @@ pub struct RawOperation {
     pub parent: RawNodeRef,
     pub before: RawNodeRef,
     pub style: RawStyle,
+    /// `LF_UI_SEMANTIC_*`: the semantic fields an INSERT (all) or a PATCH (any subset) sets.
+    pub semantics: u32,
+    pub reserved: u32,
 }
 
 /// `lf_ui_scene_command`: one display-list edit; unused fields are zero.
@@ -430,7 +451,9 @@ const _: () = {
     assert!(size_of::<RawLength>() == 16);
     assert!(size_of::<RawEdgeLengths>() == 64);
     assert!(size_of::<RawEdges>() == 32);
-    assert!(size_of::<RawStyle>() == 536);
+    assert!(size_of::<RawStyle>() == 560);
+    assert!(std::mem::offset_of!(RawStyle, focus) == 536);
+    assert!(std::mem::offset_of!(RawStyle, label_offset) == 552);
     assert!(std::mem::offset_of!(RawStyle, border_rgba) == 456);
     assert!(std::mem::offset_of!(RawStyle, radii) == 464);
     assert!(std::mem::offset_of!(RawStyle, font) == 496);
@@ -451,7 +474,8 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 616);
+    assert!(size_of::<RawOperation>() == 648);
+    assert!(std::mem::offset_of!(RawOperation, semantics) == 640);
     assert!(std::mem::offset_of!(RawOperation, target) == 8);
     assert!(std::mem::offset_of!(RawOperation, style) == 80);
     assert!(size_of::<RawSceneCommand>() == 88);
@@ -476,6 +500,8 @@ pub(crate) struct DocumentState {
     operations: Vec<Mutation>,
     /// Decoded pointer inputs, reused across batches.
     pointer_inputs: Vec<PointerInput>,
+    /// Decoded key inputs, reused across batches.
+    key_inputs: Vec<KeyInput>,
     /// Set after an unexpected panic; the document then refuses every call but destroy.
     poisoned: bool,
     #[cfg(test)]
@@ -546,6 +572,7 @@ pub unsafe extern "C" fn lf_ui_document_create(
                 document,
                 operations: Vec::new(),
                 pointer_inputs: Vec::new(),
+                key_inputs: Vec::new(),
                 poisoned: false,
                 #[cfg(test)]
                 panic_while_staging: false,
@@ -1166,30 +1193,44 @@ fn record_failure(report: &mut Report, failure: Failure) {
 fn decode_operation(raw: &RawOperation) -> Option<Mutation> {
     match raw.kind {
         OP_INSERT => {
-            if raw.fields != fields::ALL || raw.target.kind != REF_NONE || !none_ref(&raw.target) {
+            if raw.fields != fields::ALL
+                || raw.semantics != semantic_fields::ALL
+                || raw.reserved != 0
+                || raw.target.kind != REF_NONE
+                || !none_ref(&raw.target)
+            {
                 return None;
             }
             Some(Mutation::Insert {
                 parent: optional_ref(&raw.parent)?,
                 before: optional_ref(&raw.before)?,
-                style: decode_style(&raw.style, fields::ALL)?,
+                style: decode_style(&raw.style, fields::ALL, semantic_fields::ALL)?,
             })
         }
         OP_PATCH => {
-            // Every bit of the mask names a field (`fields::ALL` is all 32).
-            if !none_ref(&raw.parent) || !none_ref(&raw.before) {
+            // Every bit of the style mask names a field (`fields::ALL` is all 32).
+            if raw.semantics & !semantic_fields::ALL != 0
+                || raw.reserved != 0
+                || !none_ref(&raw.parent)
+                || !none_ref(&raw.before)
+            {
                 return None;
             }
             Some(Mutation::Patch {
                 target: required_ref(&raw.target)?,
                 fields: StylePatch {
                     fields: raw.fields,
-                    style: decode_style(&raw.style, raw.fields)?,
+                    semantics: raw.semantics,
+                    style: decode_style(&raw.style, raw.fields, raw.semantics)?,
                 },
             })
         }
         OP_MOVE => {
-            if raw.fields != 0 || decode_style(&raw.style, 0).is_none() {
+            if raw.fields != 0
+                || raw.semantics != 0
+                || raw.reserved != 0
+                || decode_style(&raw.style, 0, 0).is_none()
+            {
                 return None;
             }
             Some(Mutation::Move {
@@ -1200,7 +1241,9 @@ fn decode_operation(raw: &RawOperation) -> Option<Mutation> {
         }
         OP_REMOVE_SUBTREE => {
             if raw.fields != 0
-                || decode_style(&raw.style, 0).is_none()
+                || raw.semantics != 0
+                || raw.reserved != 0
+                || decode_style(&raw.style, 0, 0).is_none()
                 || !none_ref(&raw.parent)
                 || !none_ref(&raw.before)
             {
@@ -1216,7 +1259,7 @@ fn decode_operation(raw: &RawOperation) -> Option<Mutation> {
 
 /// Decode the style fields named by `mask`; every other field must be zero (doubles: the +0.0 bit
 /// pattern). Fields outside the mask keep their initial values and are never read.
-pub(crate) fn decode_style(raw: &RawStyle, mask: u32) -> Option<Style> {
+pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<Style> {
     let has = |bit: u32| mask & bit != 0;
     let mut style = Style::default();
     let layout = &mut style.layout;
@@ -1429,6 +1472,28 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32) -> Option<Style> {
         style.text_rgba = raw.text_rgba,
         raw.text_rgba == 0
     );
+    // The semantic fields, under their own mask; the label range is reserved (document ABI 7).
+    if raw.label_offset != 0 || raw.label_length != 0 {
+        return None;
+    }
+    if semantics & semantic_fields::FOCUS != 0 {
+        style.focus = match raw.focus {
+            FOCUS_NONE if raw.tab_index == 0 => None,
+            FOCUS_FOCUSABLE => Some(raw.tab_index),
+            _ => return None,
+        };
+    } else if raw.focus != 0 || raw.tab_index != 0 {
+        return None;
+    }
+    if semantics & semantic_fields::ROLE != 0 {
+        style.role = Role::from_raw(raw.role)?;
+        if raw.access & !access::ALL != 0 {
+            return None;
+        }
+        style.access = raw.access;
+    } else if raw.role != 0 || raw.access != 0 {
+        return None;
+    }
     Some(style)
 }
 
@@ -1882,6 +1947,16 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         font_size: style.text.map_or(0.0, |text| text.style.font_size),
         line_height: style.text.map_or(0.0, |text| text.style.line_height),
         letter_spacing: style.text.map_or(0.0, |text| text.style.letter_spacing),
+        focus: if style.focus.is_some() {
+            FOCUS_FOCUSABLE
+        } else {
+            FOCUS_NONE
+        },
+        tab_index: style.focus.unwrap_or(0),
+        role: style.role as u32,
+        access: style.access,
+        label_offset: 0,
+        label_length: 0,
     }
 }
 

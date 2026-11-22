@@ -132,12 +132,16 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * Document ABI 5: input. Hit-testing follows the display list (clips, rounded corners, DISPLAY_NONE);
  * pointer events gain PRESS, RELEASE and CLICK, and bubbling events their propagation paths in a
  * second output buffer (lf_ui_pointer_event is 80 bytes, lf_ui_pointer_result 24); node states
- * (lf_ui_document_node_states). Document ABIs 1 (fixed boxes), 2 (flexbox without measured leaves),
- * 3 (no paint or text) and 4 (pointer events without paths) are refused.
+ * (lf_ui_document_node_states).
+ * Document ABI 6: focus and keyboard. lf_ui_style gains a semantic block (focus and tab index, role
+ * and accessibility states, a label range reserved for ABI 7) under its own mask, lf_ui_op.semantics:
+ * lf_ui_style is 560 bytes and lf_ui_op 648. Pointer batches report focus changes (a first button
+ * down focuses); key batches (lf_ui_document_key_events) move focus and route keys to it.
+ * Document ABIs 1 to 5 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 5u
+#define LF_UI_DOCUMENT_ABI_VERSION 6u
 #define LF_UI_MAX_OPERATIONS 10000u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
@@ -211,6 +215,51 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_FIELD_RADII (1u << 30)
 #define LF_UI_FIELD_TEXT_RGBA (1u << 31)
 #define LF_UI_FIELD_ALL 0xFFFFFFFFu
+
+/* Semantic fields (lf_ui_op.semantics), one bit each. */
+#define LF_UI_SEMANTIC_FOCUS (1u << 0)      /* focus and tab_index */
+#define LF_UI_SEMANTIC_ROLE (1u << 1)       /* role and access */
+#define LF_UI_SEMANTIC_ALL 3u
+
+/* lf_ui_style.focus. */
+#define LF_UI_FOCUS_NONE 0u                 /* takes no focus; tab_index 0 */
+#define LF_UI_FOCUS_FOCUSABLE 1u            /* takes focus; tab_index as HTML's tabindex */
+
+/* lf_ui_style.role: accessibility roles, a subset of ARIA's. */
+#define LF_UI_ROLE_NONE 0u                  /* a generic container, or presentation */
+#define LF_UI_ROLE_BUTTON 1u
+#define LF_UI_ROLE_CHECKBOX 2u
+#define LF_UI_ROLE_RADIO 3u
+#define LF_UI_ROLE_SWITCH 4u
+#define LF_UI_ROLE_LINK 5u
+#define LF_UI_ROLE_TEXT 6u                  /* static text */
+#define LF_UI_ROLE_TEXT_FIELD 7u
+#define LF_UI_ROLE_HEADING 8u
+#define LF_UI_ROLE_IMAGE 9u
+#define LF_UI_ROLE_LIST 10u
+#define LF_UI_ROLE_LIST_ITEM 11u
+#define LF_UI_ROLE_GROUP 12u
+#define LF_UI_ROLE_DIALOG 13u
+#define LF_UI_ROLE_SLIDER 14u
+#define LF_UI_ROLE_PROGRESS_BAR 15u
+#define LF_UI_ROLE_TAB 16u
+#define LF_UI_ROLE_TAB_LIST 17u
+#define LF_UI_ROLE_TAB_PANEL 18u
+#define LF_UI_ROLE_MENU 19u
+#define LF_UI_ROLE_MENU_ITEM 20u
+#define LF_UI_ROLE_SCROLL_AREA 21u
+
+/* lf_ui_style.access: accessibility state bits; any other bit is LF_UI_MALFORMED_OPERATION. */
+#define LF_UI_ACCESS_DISABLED (1u << 0)     /* not operable; takes no focus */
+#define LF_UI_ACCESS_CHECKED (1u << 1)
+#define LF_UI_ACCESS_MIXED (1u << 2)        /* tri-state, between checked and unchecked */
+#define LF_UI_ACCESS_SELECTED (1u << 3)
+#define LF_UI_ACCESS_EXPANDABLE (1u << 4)
+#define LF_UI_ACCESS_EXPANDED (1u << 5)
+#define LF_UI_ACCESS_HIDDEN (1u << 6)       /* hidden from assistive technologies with its subtree */
+#define LF_UI_ACCESS_READ_ONLY (1u << 7)
+#define LF_UI_ACCESS_REQUIRED (1u << 8)
+#define LF_UI_ACCESS_ALL 0x1FFu
 
 /* Style tags, numbered as LilyFrame.Layout declares its enumerations. Any other value is
  * LF_UI_MALFORMED_OPERATION. */
@@ -335,6 +384,10 @@ typedef struct lf_ui_corners {
  * for NONE and MEASURED, and text_reserved is zero whatever the mask.
  * Paint: rgba is the background, border_rgba colors every side of the border (its widths are the
  * layout's), radii round the border box, text_rgba colors a text leaf's glyphs.
+ * Semantics (lf_ui_op.semantics, not lf_ui_op.fields): focus (LF_UI_FOCUS_*) with tab_index, as
+ * HTML's tabindex (negative: focusable but skipped by Tab; 0: in tree order after the positives;
+ * positive: first, by value then tree order); role (LF_UI_ROLE_*) and access (LF_UI_ACCESS_*).
+ * label_offset and label_length are reserved (document ABI 7) and must be zero.
  */
 typedef struct lf_ui_style {
     uint32_t display;           /* offset 0: LF_UI_DISPLAY_* */
@@ -378,14 +431,20 @@ typedef struct lf_ui_style {
     double font_size;           /* offset 512: TEXT */
     double line_height;         /* offset 520: TEXT */
     double letter_spacing;      /* offset 528: TEXT */
-} lf_ui_style;                  /* size 536 */
+    uint32_t focus;             /* offset 536: LF_UI_FOCUS_* */
+    int32_t tab_index;          /* offset 540: FOCUSABLE: the sequential index; NONE: 0 */
+    uint32_t role;              /* offset 544: LF_UI_ROLE_* */
+    uint32_t access;            /* offset 548: LF_UI_ACCESS_* bits */
+    uint32_t label_offset;      /* offset 552: reserved, zero */
+    uint32_t label_length;      /* offset 556: reserved, zero */
+} lf_ui_style;                  /* size 560 */
 
 /*
  * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).
- * INSERT: fields = LF_UI_FIELD_ALL and a complete style; target NONE; parent NONE only for the
+ * INSERT: fields = LF_UI_FIELD_ALL, semantics = LF_UI_SEMANTIC_ALL and a complete style; target NONE; parent NONE only for the
  *         root of an empty document; before NONE (append) or a direct child of parent.
- * PATCH:  target; fields = any subset (0 is a no-op); style members outside fields zero.
- * MOVE:   target, parent, optional before; fields 0 and a zero style. The root cannot move; no cycles.
+ * PATCH:  target; fields and semantics = any subsets (both 0 is a no-op); style members outside them zero.
+ * MOVE:   target, parent, optional before; fields and semantics 0 and a zero style. The root cannot move; no cycles.
  * REMOVE_SUBTREE: target only. Removing the root empties the document.
  * Tags and reserved fields are checked per operation (LF_UI_MALFORMED_OPERATION); style values
  * are validated against the final tree of the batch, not per operation (LF_UI_INVALID_NODE).
@@ -397,7 +456,9 @@ typedef struct lf_ui_op {
     lf_ui_node_ref parent;  /* offset 32 */
     lf_ui_node_ref before;  /* offset 56 */
     lf_ui_style style;      /* offset 80 */
-} lf_ui_op;                 /* size 616 */
+    uint32_t semantics;     /* offset 640: LF_UI_SEMANTIC_* mask */
+    uint32_t reserved;      /* offset 644: zero */
+} lf_ui_op;                 /* size 648 */
 
 /* One axis of a measure request: LF_UI_MEASURE_*; size is set for EXACTLY and AT_MOST, else 0. */
 typedef struct lf_ui_measure_axis {
@@ -579,11 +640,16 @@ uint32_t lf_ui_document_read_scene(lf_ui_document *document, lf_ui_scene_item *i
 #define LF_UI_EVENT_PRESS 6u
 #define LF_UI_EVENT_RELEASE 7u
 #define LF_UI_EVENT_CLICK 8u
+#define LF_UI_EVENT_FOCUS_OUT 9u    /* the node lost the focus (a first button went down elsewhere) */
+#define LF_UI_EVENT_FOCUS_IN 10u    /* the node took the focus: the deepest focusable node of the pressed chain */
 #define LF_UI_EVENT_TARGET_REMOVED 1u
 
 /* lf_ui_document_node_states bits. */
 #define LF_UI_STATE_HOVERED 1u      /* a pointer is over the node or one of its descendants */
 #define LF_UI_STATE_PRESSED 2u      /* a pointer pressed it (or a descendant) and holds a button */
+#define LF_UI_STATE_FOCUSED 4u      /* the node is focused */
+#define LF_UI_STATE_FOCUS_VISIBLE 8u /* focused and the focus is shown (moved by the keyboard) */
+#define LF_UI_STATE_FOCUS_WITHIN 16u /* the node is focused or holds the focused node */
 
 typedef struct lf_ui_pointer_input {
     uint32_t kind;          /* offset 0: LF_UI_POINTER_* */
@@ -640,6 +706,80 @@ uint32_t lf_ui_document_node_states(lf_ui_document *document, const lf_ui_node_i
 uint32_t lf_ui_document_hit_test(lf_ui_document *document, const lf_ui_point *points,
                                  uint32_t point_count, lf_ui_node_id *hits, uint32_t hit_capacity,
                                  lf_ui_pointer_result *out_result);
+
+/*
+ * Focus and keyboard (document ABI 6). A node takes focus when its focus is FOCUSABLE, it is not
+ * LF_UI_ACCESS_DISABLED and neither it nor an ancestor is DISPLAY_NONE; at most one node is focused.
+ * A pointer's first button down focuses the deepest node of its hover chain that takes focus, or
+ * blurs when none does (FOCUS_OUT then FOCUS_IN pointer events, after the DOWN; such a focus is not
+ * visible). Key batches move the focus and deliver keys:
+ *   FOCUS_NEXT / FOCUS_PREVIOUS: the next or previous node of the sequential order (HTML's: positive
+ *     indices by value then tree order, then index 0 in tree order; negative indices skipped),
+ *     wrapping around; from a node outside the order, after its tree position. The library does not
+ *     take Tab itself: send FOCUS_NEXT for a Tab the host's handlers left alone. Visible focus.
+ *   FOCUS_NODE: focus node, which must take focus (else LF_UI_NOT_FOCUSABLE); visible with
+ *     LF_UI_KEY_INPUT_FOCUS_VISIBLE.   BLUR: focus nothing.
+ *   KEY_DOWN / KEY_UP (key and modifiers are the host's, passed through; REPEAT on a down) and TEXT
+ *     (a Unicode scalar value) go to the focused node, or to the root when none is, and bubble: the
+ *     event's path is the target then each ancestor up to the root.
+ * Focus changes are FOCUS_OUT (the old node) then FOCUS_IN (the new one); they do not bubble. When
+ * the focused node was removed or no longer takes focus, the next batch first reports its FOCUS_OUT
+ * (TARGET_REMOVED if it is gone). All or nothing, as for pointer batches.
+ */
+#define LF_UI_NOT_FOCUSABLE 36u
+#define LF_UI_MAX_KEY_INPUTS 10000u
+
+#define LF_UI_KEY_DOWN 1u
+#define LF_UI_KEY_UP 2u
+#define LF_UI_KEY_TEXT 3u
+#define LF_UI_KEY_FOCUS_NEXT 4u
+#define LF_UI_KEY_FOCUS_PREVIOUS 5u
+#define LF_UI_KEY_FOCUS_NODE 6u
+#define LF_UI_KEY_BLUR 7u
+#define LF_UI_KEY_INPUT_REPEAT 1u           /* KEY_DOWN only */
+#define LF_UI_KEY_INPUT_FOCUS_VISIBLE 2u    /* FOCUS_NODE only */
+
+#define LF_UI_KEY_EVENT_FOCUS_OUT 1u
+#define LF_UI_KEY_EVENT_FOCUS_IN 2u
+#define LF_UI_KEY_EVENT_KEY_DOWN 3u
+#define LF_UI_KEY_EVENT_KEY_UP 4u
+#define LF_UI_KEY_EVENT_TEXT 5u
+#define LF_UI_KEY_EVENT_REPEAT 1u
+#define LF_UI_KEY_EVENT_FOCUS_VISIBLE 2u    /* FOCUS_IN, and keys: the focus is shown */
+#define LF_UI_KEY_EVENT_TARGET_REMOVED 4u   /* FOCUS_OUT of a node that no longer exists */
+
+/* One input; the fields its kind does not use are zero (else LF_UI_MALFORMED_INPUT). */
+typedef struct lf_ui_key_input {
+    uint32_t kind;          /* offset 0: LF_UI_KEY_* */
+    uint32_t key;           /* offset 4: KEY_DOWN, KEY_UP: the host's key code */
+    uint32_t modifiers;     /* offset 8: KEY_DOWN, KEY_UP, TEXT: the host's modifier bits */
+    uint32_t flags;         /* offset 12: LF_UI_KEY_INPUT_* */
+    uint32_t codepoint;     /* offset 16: TEXT: a Unicode scalar value */
+    uint32_t reserved;      /* offset 20: zero */
+    lf_ui_node_id node;     /* offset 24: FOCUS_NODE */
+} lf_ui_key_input;          /* size 40 */
+
+typedef struct lf_ui_key_event {
+    uint32_t kind;          /* offset 0: LF_UI_KEY_EVENT_* */
+    uint32_t input;         /* offset 4: index of the input that produced it */
+    uint32_t key;           /* offset 8: KEY_DOWN, KEY_UP */
+    uint32_t modifiers;     /* offset 12: KEY_DOWN, KEY_UP, TEXT */
+    uint32_t codepoint;     /* offset 16: TEXT */
+    uint32_t flags;         /* offset 20: LF_UI_KEY_EVENT_* */
+    lf_ui_node_id target;   /* offset 24 */
+    uint32_t path_start;    /* offset 40: KEY_DOWN, KEY_UP, TEXT: first path entry */
+    uint32_t path_length;   /* offset 44 */
+} lf_ui_key_event;          /* size 48 */
+
+/* 0..LF_UI_MAX_KEY_INPUTS inputs, applied in order. out_result as for pointer events (count, path_count,
+ * error_input). Buffer and status rules as for apply. */
+uint32_t lf_ui_document_key_events(lf_ui_document *document, const lf_ui_key_input *inputs,
+                                   uint32_t input_count, lf_ui_key_event *events, uint32_t event_capacity,
+                                   lf_ui_node_id *paths, uint32_t path_capacity,
+                                   lf_ui_pointer_result *out_result);
+
+/* The focused node (all zero when none) and whether its focus is visible (1) or not (0). */
+uint32_t lf_ui_document_focused(lf_ui_document *document, lf_ui_node_id *out_node, uint32_t *out_visible);
 
 void lf_ui_document_destroy(lf_ui_document *document);
 

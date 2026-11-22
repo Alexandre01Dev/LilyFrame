@@ -32,10 +32,15 @@ const EVENT_MOVE: u32 = 5;
 const EVENT_PRESS: u32 = 6;
 const EVENT_RELEASE: u32 = 7;
 const EVENT_CLICK: u32 = 8;
+const EVENT_FOCUS_OUT: u32 = 9;
+const EVENT_FOCUS_IN: u32 = 10;
 
 /// `LF_UI_STATE_*`: a node's interaction state bits.
 const STATE_HOVERED: u32 = 1;
 const STATE_PRESSED: u32 = 2;
+const STATE_FOCUSED: u32 = 4;
+const STATE_FOCUS_VISIBLE: u32 = 8;
+const STATE_FOCUS_WITHIN: u32 = 16;
 
 const EVENT_TARGET_REMOVED: u32 = 1;
 
@@ -256,7 +261,7 @@ pub unsafe extern "C" fn lf_ui_document_hit_test(
 /// # Safety
 /// The caller's contract for the exported function: when the checks pass, `document` is a live,
 /// exclusively owned document.
-unsafe fn checked_call<'a>(
+pub(super) unsafe fn checked_call<'a>(
     document: *mut UiDocumentHandle,
     out_result: *mut RawPointerResult,
     buffers: &[Option<Option<std::ops::Range<usize>>>],
@@ -412,8 +417,12 @@ pub unsafe extern "C" fn lf_ui_document_node_states(
         for (index, raw) in input.iter().enumerate() {
             let node = NodeId::from_parts(raw.document, raw.slot, raw.generation);
             let state = handle.document.interaction_state(node);
-            let bits = if state.hovered { STATE_HOVERED } else { 0 }
-                | if state.pressed { STATE_PRESSED } else { 0 };
+            let flag = |set: bool, bit: u32| if set { bit } else { 0 };
+            let bits = flag(state.hovered, STATE_HOVERED)
+                | flag(state.pressed, STATE_PRESSED)
+                | flag(state.focused, STATE_FOCUSED)
+                | flag(state.focus_visible, STATE_FOCUS_VISIBLE)
+                | flag(state.focus_within, STATE_FOCUS_WITHIN);
             // SAFETY: index < count <= capacity; checked disjoint writable range.
             unsafe { states.add(index).write(bits) };
         }
@@ -461,6 +470,8 @@ fn raw_event(event: &PointerEvent) -> RawPointerEvent {
             PointerEventKind::Press => EVENT_PRESS,
             PointerEventKind::Release => EVENT_RELEASE,
             PointerEventKind::Click => EVENT_CLICK,
+            PointerEventKind::FocusOut => EVENT_FOCUS_OUT,
+            PointerEventKind::FocusIn => EVENT_FOCUS_IN,
         },
         pointer: event.pointer,
         button: event.button,

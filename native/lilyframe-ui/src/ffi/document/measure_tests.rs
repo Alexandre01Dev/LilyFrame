@@ -4,7 +4,7 @@
 use std::ptr::{null, null_mut};
 
 use super::*;
-use crate::retained::{Style, fields};
+use crate::retained::{Style, fields, semantic_fields};
 use crate::test_alloc::allocations;
 
 /// `IntrinsicMeasurer` of L5's `IntrinsicAndSizingTests.cs` as a function of the content key: min-content width
@@ -290,6 +290,7 @@ fn insert(parent: Option<u32>, style: RawStyle) -> RawOperation {
     RawOperation {
         kind: OP_INSERT,
         fields: fields::ALL,
+        semantics: semantic_fields::ALL,
         parent: parent.map_or(RawNodeRef::default(), |operation| RawNodeRef {
             kind: REF_INSERTED,
             operation,

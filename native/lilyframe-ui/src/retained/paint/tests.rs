@@ -106,7 +106,11 @@ fn insert(parent: Option<usize>, style: Style) -> Mutation {
 fn patch(target: NodeId, fields: u32, style: Style) -> Mutation {
     Mutation::Patch {
         target: NodeRef::Existing(target),
-        fields: StylePatch { fields, style },
+        fields: StylePatch {
+            fields,
+            semantics: 0,
+            style,
+        },
     }
 }
 

@@ -203,4 +203,6 @@ public enum UiDocumentStatus : uint
     /// (<see cref="UiBatchResult.ErrorOperation"/>).
     /// </summary>
     InvalidText = 33,
+    /// <summary>A key batch asked to focus a node that does not take focus (<see cref="UiPointerResult.ErrorInput"/>).</summary>
+    NotFocusable = 36,
 }

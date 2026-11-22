@@ -2053,6 +2053,7 @@ fn random_flexbox_batches_lay_out_bit_for_bit_like_the_stateless_engine() {
                     target: NodeRef::Existing(target),
                     fields: StylePatch {
                         fields: random.next(0, 1 << 28) as u32 & fields::ALL,
+                        semantics: 0,
                         style: Style {
                             layout: random_style(&mut random),
                             rgba: random.next(0, 1 << 32) as u32,
@@ -2073,6 +2074,7 @@ fn random_flexbox_batches_lay_out_bit_for_bit_like_the_stateless_engine() {
                     target: NodeRef::Existing(root),
                     fields: StylePatch {
                         fields: fields::WIDTH,
+                        semantics: 0,
                         style: Style {
                             layout: flex::Style {
                                 width: flex::Length::Points(400.0 + random.next(0, 600) as f64),

@@ -92,8 +92,22 @@ public enum UiStyleFields : uint
     All = uint.MaxValue,
 }
 
+/// <summary>Semantic fields an operation sets (<c>LF_UI_SEMANTIC_*</c>), beside the style fields.</summary>
+[Flags]
+public enum UiSemanticFields : uint
+{
+    /// <summary>No semantic field.</summary>
+    None = 0,
+    /// <summary><see cref="UiStyle.Focus"/> and <see cref="UiStyle.TabIndex"/>.</summary>
+    Focus = 1,
+    /// <summary><see cref="UiStyle.Role"/> and <see cref="UiStyle.Access"/>.</summary>
+    Role = 2,
+    /// <summary>Every semantic field; required by inserts.</summary>
+    All = 3,
+}
+
 /// <summary>
-/// One mutation of a batch (<c>lf_ui_op</c>, 616 bytes, document ABI 4). Build values with the factory methods,
+/// One mutation of a batch (<c>lf_ui_op</c>, 648 bytes, document ABI 6). Build values with the factory methods,
 /// which zero every member the kind does not use; Rust validates every raw field and rejects anything malformed.
 /// Style values are validated against the batch's final tree.
 /// </summary>
@@ -112,9 +126,12 @@ public readonly struct UiOperation
     public readonly UiNodeRef Before;
     /// <summary>The style members named by <see cref="Fields"/>; every other member is zero.</summary>
     public readonly UiStyle Style;
+    /// <summary>Semantic fields carried by this operation.</summary>
+    public readonly UiSemanticFields Semantics;
+    private readonly uint _reserved;
 
     private UiOperation(UiOperationKind kind, UiStyleFields fields, UiNodeRef target, UiNodeRef parent,
-        UiNodeRef before, in UiStyle style)
+        UiNodeRef before, in UiStyle style, UiSemanticFields semantics = UiSemanticFields.None)
     {
         Kind = kind;
         Fields = fields;
@@ -122,6 +139,8 @@ public readonly struct UiOperation
         Parent = parent;
         Before = before;
         Style = style;
+        Semantics = semantics;
+        _reserved = 0;
     }
 
     /// <summary>
@@ -129,17 +148,23 @@ public readonly struct UiOperation
     /// root of an empty document). Start the style from <see cref="UiStyle.Initial"/>.
     /// </summary>
     public static UiOperation Insert(UiNodeRef parent, in UiStyle style, UiNodeRef before = default) =>
-        new(UiOperationKind.Insert, UiStyleFields.All, default, parent, before, style);
+        new(UiOperationKind.Insert, UiStyleFields.All, default, parent, before, style, UiSemanticFields.All);
 
     /// <summary>
     /// Replaces the members of <paramref name="target"/>'s style named by <paramref name="fields"/> with those of
     /// <paramref name="style"/>; the other members of <paramref name="style"/> are ignored and sent as zero. With
     /// no field it is a no-op.
     /// </summary>
-    public static UiOperation Patch(UiNodeRef target, UiStyleFields fields, in UiStyle style)
-    {
-        return new UiOperation(UiOperationKind.Patch, fields, target, default, default, style.Masked(fields));
-    }
+    public static UiOperation Patch(UiNodeRef target, UiStyleFields fields, in UiStyle style) =>
+        Patch(target, fields, UiSemanticFields.None, style);
+
+    /// <summary>
+    /// Replaces the members named by <paramref name="fields"/> and <paramref name="semantics"/>; the others are sent
+    /// as zero and ignored.
+    /// </summary>
+    public static UiOperation Patch(UiNodeRef target, UiStyleFields fields, UiSemanticFields semantics,
+        in UiStyle style) =>
+        new(UiOperationKind.Patch, fields, target, default, default, style.Masked(fields, semantics), semantics);
 
     /// <summary>Moves <paramref name="target"/> and its subtree under <paramref name="parent"/>.</summary>
     public static UiOperation Move(UiNodeRef target, UiNodeRef parent, UiNodeRef before = default) =>

@@ -85,6 +85,10 @@ pub enum PointerEventKind {
     Release,
     /// A button was pressed and released over this node (or over nodes it holds).
     Click,
+    /// The node lost the focus: a first button went down elsewhere, or it no longer takes focus.
+    FocusOut,
+    /// The node took the focus: the deepest node of the chain a first button pressed that takes focus.
+    FocusIn,
 }
 
 impl PointerEventKind {
@@ -101,6 +105,12 @@ pub struct InteractionState {
     pub hovered: bool,
     /// A pointer pressed the node, or one of its descendants, and holds a button.
     pub pressed: bool,
+    /// The node is focused.
+    pub focused: bool,
+    /// The node is focused and the focus is shown (CSS `:focus-visible`).
+    pub focus_visible: bool,
+    /// The node is focused or holds the focused node (CSS `:focus-within`).
+    pub focus_within: bool,
 }
 
 /// One event, targeted at one node.
@@ -339,6 +349,9 @@ impl UiDocument {
             state.hovered |= pointer.chain[..pointer.len].contains(&node);
             state.pressed |= pointer.pressed[..pointer.pressed_len].contains(&node);
         }
+        state.focused = self.focused() == Some(node);
+        state.focus_visible = state.focused && self.focus_visible();
+        state.focus_within = self.focus_within(node);
         state
     }
 
@@ -368,6 +381,17 @@ impl UiDocument {
         }
         self.staged_pointers.clear();
         self.staged_pointers.extend_from_slice(&self.pointers);
+        // A focused node that no longer takes focus loses it, reported with the first input.
+        if let Some((gone, _)) = self.stage_focus()
+            && let Some(&first) = inputs.first()
+            && let Err(error) = self.push_focus_event(PointerEventKind::FocusOut, first, 0, gone)
+        {
+            self.discard_pointer();
+            return Err(PointerFailure {
+                error,
+                input: Some(0),
+            });
+        }
         for (index, input) in inputs.iter().enumerate() {
             if let Err(error) = self.stage_input(index, *input) {
                 self.discard_pointer();
@@ -380,9 +404,34 @@ impl UiDocument {
         Ok(self.events.len())
     }
 
-    /// Publish the staged pointer state. Infallible.
+    /// Publish the staged pointer state and focus. Infallible.
     pub(crate) fn commit_pointer(&mut self) {
         std::mem::swap(&mut self.pointers, &mut self.staged_pointers);
+        self.commit_focus();
+    }
+
+    /// A focus event from a pointer input: it goes to its node only.
+    fn push_focus_event(
+        &mut self,
+        kind: PointerEventKind,
+        input: PointerInput,
+        index: usize,
+        node: NodeId,
+    ) -> Result<(), PointerError> {
+        let state = PointerState {
+            id: input.pointer,
+            buttons: 0,
+            len: 0,
+            chain: [NO_NODE; DEPTH],
+            pressed_len: 0,
+            pressed: [NO_NODE; DEPTH],
+        };
+        let (x, y) = if input.action == PointerAction::Leave {
+            (0.0, 0.0)
+        } else {
+            (input.x, input.y)
+        };
+        self.push_event(kind, &state, input, index, &[node], x, y)
     }
 
     /// Forget a staged pointer batch; committed pointer state is unchanged.
@@ -495,6 +544,22 @@ impl UiDocument {
             && len > 0
         {
             self.push_event(kind, &state, input, index, &path[..len], x, y)?;
+        }
+        // The first button down focuses the deepest node of the chain that takes focus, or blurs.
+        if input.action == PointerAction::Down && held == 0 {
+            let target = path[..len]
+                .iter()
+                .rev()
+                .copied()
+                .find(|&node| self.takes_focus(node));
+            if let Some((old, new)) = self.move_focus(target, false) {
+                if let Some(old) = old {
+                    self.push_focus_event(PointerEventKind::FocusOut, input, index, old)?;
+                }
+                if let Some(new) = new {
+                    self.push_focus_event(PointerEventKind::FocusIn, input, index, new)?;
+                }
+            }
         }
         if input.action == PointerAction::Up {
             // Click on the deepest node the pressed and the hover chains share.

@@ -401,6 +401,7 @@ fn a_document_of_paragraphs_lays_out_like_the_stateless_engine_through_resizes()
             target: NodeRef::Existing(root),
             fields: crate::retained::StylePatch {
                 fields: crate::retained::fields::WIDTH,
+                semantics: 0,
                 style: block(crate::flex::Style {
                     width: crate::flex::Length::Points(width),
                     ..crate::flex::Style::DEFAULT

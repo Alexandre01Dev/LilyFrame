@@ -359,6 +359,7 @@ fn hit_testing_follows_paint_changes() {
                 target: NodeRef::Existing(a),
                 fields: StylePatch {
                     fields: fields::RADII | fields::OVERFLOW,
+                    semantics: 0,
                     style: round,
                 },
             }],

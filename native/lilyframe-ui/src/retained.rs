@@ -79,6 +79,95 @@ pub struct Style {
     pub radii: Corners,
     /// `Some` for a text leaf: the document holds its string, sets it in one of its fonts and measures it itself.
     pub text: Option<Text>,
+    /// Whether the node takes focus, and its place in the sequential (Tab) order, as HTML's `tabindex`: `None`
+    /// is not focusable; a negative index is focusable (by a click or the host) but skipped by Tab; 0 comes in
+    /// tree order after every positive index, which come first, by value, then in tree order.
+    pub focus: Option<i32>,
+    /// The node's accessibility role.
+    pub role: Role,
+    /// Accessibility states, [`access`] bits. `DISABLED` also keeps the node from taking focus.
+    pub access: u32,
+}
+
+/// Accessibility roles (`LF_UI_ROLE_*`), a subset of ARIA's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Role {
+    /// No role of its own: a generic container, or presentation.
+    #[default]
+    None = 0,
+    Button = 1,
+    Checkbox = 2,
+    Radio = 3,
+    Switch = 4,
+    Link = 5,
+    /// Static text.
+    Text = 6,
+    TextField = 7,
+    Heading = 8,
+    Image = 9,
+    List = 10,
+    ListItem = 11,
+    Group = 12,
+    Dialog = 13,
+    Slider = 14,
+    ProgressBar = 15,
+    Tab = 16,
+    TabList = 17,
+    TabPanel = 18,
+    Menu = 19,
+    MenuItem = 20,
+    ScrollArea = 21,
+}
+
+impl Role {
+    /// The role numbered `value`, if there is one.
+    pub fn from_raw(value: u32) -> Option<Role> {
+        const ROLES: [Role; 22] = [
+            Role::None,
+            Role::Button,
+            Role::Checkbox,
+            Role::Radio,
+            Role::Switch,
+            Role::Link,
+            Role::Text,
+            Role::TextField,
+            Role::Heading,
+            Role::Image,
+            Role::List,
+            Role::ListItem,
+            Role::Group,
+            Role::Dialog,
+            Role::Slider,
+            Role::ProgressBar,
+            Role::Tab,
+            Role::TabList,
+            Role::TabPanel,
+            Role::Menu,
+            Role::MenuItem,
+            Role::ScrollArea,
+        ];
+        ROLES.get(value as usize).copied()
+    }
+}
+
+/// Accessibility state bits (`LF_UI_ACCESS_*`).
+pub mod access {
+    /// Not operable: it takes no focus.
+    pub const DISABLED: u32 = 1 << 0;
+    pub const CHECKED: u32 = 1 << 1;
+    /// A tri-state check box between checked and unchecked.
+    pub const MIXED: u32 = 1 << 2;
+    pub const SELECTED: u32 = 1 << 3;
+    /// It can expand (with `EXPANDED` when it is).
+    pub const EXPANDABLE: u32 = 1 << 4;
+    pub const EXPANDED: u32 = 1 << 5;
+    /// Hidden from assistive technologies with its subtree, still drawn (`aria-hidden`).
+    pub const HIDDEN: u32 = 1 << 6;
+    pub const READ_ONLY: u32 = 1 << 7;
+    pub const REQUIRED: u32 = 1 << 8;
+    /// Every bit.
+    pub const ALL: u32 = (1 << 9) - 1;
 }
 
 /// Corner radii, in points: circular corners, scaled down together when adjacent ones overlap (CSS).
@@ -260,11 +349,22 @@ pub mod fields {
     pub const ALL: u32 = u32::MAX;
 }
 
-/// A field-wise patch: the fields named by `fields` are taken from `style`, the others are left
+/// Semantic fields a patch can set, one bit each (`StylePatch::semantics`), beside the style fields.
+pub mod semantic_fields {
+    /// [`super::Style::focus`].
+    pub const FOCUS: u32 = 1 << 0;
+    /// [`super::Style::role`] and [`super::Style::access`].
+    pub const ROLE: u32 = 1 << 1;
+    /// Every semantic field.
+    pub const ALL: u32 = (1 << 2) - 1;
+}
+
+/// A field-wise patch: the fields named by `fields` and `semantics` are taken from `style`, the others are left
 /// unchanged. An empty patch is a no-op.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StylePatch {
     pub fields: u32,
+    pub semantics: u32,
     pub style: Style,
 }
 
@@ -369,6 +469,13 @@ impl StylePatch {
         if has(fields::TEXT_RGBA) {
             style.text_rgba = self.style.text_rgba;
         }
+        if self.semantics & semantic_fields::FOCUS != 0 {
+            style.focus = self.style.focus;
+        }
+        if self.semantics & semantic_fields::ROLE != 0 {
+            style.role = self.style.role;
+            style.access = self.style.access;
+        }
         *style = style.canonicalized();
     }
 }
@@ -440,6 +547,13 @@ pub enum RetainedError {
     InvalidFont,
     /// A text's range is outside the batch's text or not on character boundaries, or too long.
     InvalidText,
+}
+
+impl Style {
+    /// Whether the node itself may take focus (focusable and not disabled); a hidden ancestor is not considered.
+    pub fn takes_focus(&self) -> bool {
+        self.focus.is_some() && self.access & access::DISABLED == 0
+    }
 }
 
 /// IDs returned by `Insert`, in insert-operation order. `None` means the inserted node was
@@ -786,6 +900,13 @@ pub struct UiDocument {
     events: Vec<PointerEvent>,
     /// Propagation paths of the last batch's bubbling events.
     event_paths: Vec<NodeId>,
+    // Focus: committed and staged (by a pointer or key batch), and the last key batch's events.
+    focused: Option<NodeId>,
+    focus_visible: bool,
+    staged_focused: Option<NodeId>,
+    staged_focus_visible: bool,
+    key_events: Vec<focus::KeyEvent>,
+    key_paths: Vec<NodeId>,
 
     #[cfg(test)]
     layout_invocations: u64,
@@ -850,6 +971,12 @@ impl UiDocument {
             staged_pointers: Vec::new(),
             events: Vec::new(),
             event_paths: Vec::new(),
+            focused: None,
+            focus_visible: false,
+            staged_focused: None,
+            staged_focus_visible: false,
+            key_events: Vec::new(),
+            key_paths: Vec::new(),
             #[cfg(test)]
             layout_invocations: 0,
             #[cfg(test)]
@@ -1461,6 +1588,7 @@ impl UiDocument {
             if measured_parent
                 || !flex::valid_style(&style.layout)
                 || !style.radii.is_valid()
+                || style.access & !access::ALL != 0
                 || !text_valid
             {
                 return Err(Failure {
@@ -2644,6 +2772,11 @@ struct Placement {
 
 mod paint;
 pub use paint::{DisplayList, PaintCommand, PaintCounts, PaintGlyph, PaintRect, PaintSink};
+
+mod focus;
+pub use focus::{
+    KeyAction, KeyError, KeyEvent, KeyEventKind, KeyFailure, KeyInput, MAX_KEY_INPUTS,
+};
 
 mod pointer;
 pub use pointer::{
