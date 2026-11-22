@@ -56,9 +56,11 @@ _Static_assert(sizeof(lf_ui_batch_result) == 48 && offsetof(lf_ui_batch_result, 
 _Static_assert(offsetof(lf_ui_batch_result, placed_count) == 44, "result placed offset");
 _Static_assert(sizeof(lf_ui_scene_info) == 24 && offsetof(lf_ui_scene_info, item_count) == 16, "info layout");
 _Static_assert(sizeof(lf_ui_pointer_input) == 32 && offsetof(lf_ui_pointer_input, x) == 16, "input layout");
-_Static_assert(sizeof(lf_ui_pointer_event) == 72 && offsetof(lf_ui_pointer_event, target) == 16, "event layout");
+_Static_assert(sizeof(lf_ui_pointer_event) == 80 && offsetof(lf_ui_pointer_event, target) == 16, "event layout");
+_Static_assert(offsetof(lf_ui_pointer_event, path_start) == 72 && offsetof(lf_ui_pointer_event, path_length) == 76, "event path");
 _Static_assert(offsetof(lf_ui_pointer_event, local_x) == 48 && offsetof(lf_ui_pointer_event, flags) == 64, "event tail");
-_Static_assert(sizeof(lf_ui_point) == 16 && sizeof(lf_ui_pointer_result) == 16, "point/result layout");
+_Static_assert(sizeof(lf_ui_point) == 16 && sizeof(lf_ui_pointer_result) == 24, "point/result layout");
+_Static_assert(offsetof(lf_ui_pointer_result, path_count) == 16, "pointer result path count");
 _Static_assert(offsetof(lf_ui_pointer_result, count) == 8, "pointer result count offset");
 _Static_assert(sizeof(lf_ui_font_metrics) == 40 && offsetof(lf_ui_font_metrics, missing_advance) == 32, "font metrics layout");
 _Static_assert(sizeof(lf_ui_glyph_advance) == 16 && offsetof(lf_ui_glyph_advance, advance) == 8, "glyph advance layout");
@@ -295,12 +297,17 @@ static int check_document(void *module)
         { .kind = LF_UI_POINTER_MOVE, .pointer = 7, .x = 9, .y = 1 },
         { .kind = LF_UI_POINTER_DOWN, .pointer = 7, .button = 0, .x = 9, .y = 1 },
     };
-    lf_ui_pointer_event events[4];
+    lf_ui_pointer_event events[8];
+    lf_ui_node_id paths[8];
     lf_ui_pointer_result pointer_result;
-    if (pointer_events(document, inputs, 2, events, 4, &pointer_result) != LF_UI_OK
-        || pointer_result.count != 4 || events[0].kind != LF_UI_EVENT_ENTER
+    /* Enter root, Enter ids[2], Move, Press root, Press ids[2], Down; Move and Down bubble to the root. */
+    if (pointer_events(document, inputs, 2, events, 8, paths, 8, &pointer_result) != LF_UI_OK
+        || pointer_result.count != 6 || pointer_result.path_count != 4 || events[0].kind != LF_UI_EVENT_ENTER
         || !same_id(events[1].target, ids[2]) || events[2].kind != LF_UI_EVENT_MOVE
-        || events[3].kind != LF_UI_EVENT_DOWN || events[3].buttons != 1u || events[3].local_x != 1) {
+        || events[3].kind != LF_UI_EVENT_PRESS || events[5].kind != LF_UI_EVENT_DOWN
+        || events[5].buttons != 1u || events[5].local_x != 1 || events[5].path_length != 2
+        || !same_id(paths[events[5].path_start], ids[2])
+        || !same_id(paths[events[5].path_start + 1u], ids[0])) {
         fputs("C11 smoke: unexpected pointer events\n", stderr);
         goto done;
     }

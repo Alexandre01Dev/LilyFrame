@@ -128,12 +128,16 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * and measured by the library itself with the text ABI's rules, without the measure callback. The
  * strings come from one UTF-8 buffer per batch passed to lf_ui_document_apply. lf_ui_style is 536
  * bytes and lf_ui_op 616. lf_ui_document_read_paint writes the display list a renderer draws (see
- * there). Document ABIs 1 (fixed boxes), 2 (flexbox without measured leaves) and 3 (no paint or
- * text) are refused.
+ * there).
+ * Document ABI 5: input. Hit-testing follows the display list (clips, rounded corners, DISPLAY_NONE);
+ * pointer events gain PRESS, RELEASE and CLICK, and bubbling events their propagation paths in a
+ * second output buffer (lf_ui_pointer_event is 80 bytes, lf_ui_pointer_result 24); node states
+ * (lf_ui_document_node_states). Document ABIs 1 (fixed boxes), 2 (flexbox without measured leaves),
+ * 3 (no paint or text) and 4 (pointer events without paths) are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 4u
+#define LF_UI_DOCUMENT_ABI_VERSION 5u
 #define LF_UI_MAX_OPERATIONS 10000u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
@@ -525,11 +529,14 @@ uint32_t lf_ui_document_read_scene(lf_ui_document *document, lf_ui_scene_item *i
                                    uint32_t item_capacity, lf_ui_scene_info *out_info);
 
 /*
- * Hit-testing and batched pointer events (document ABI 2). Hit-testing reads the committed scene: a
- * box contains (x, y) when x <= px < x + width and y <= py < y + height (half-open). The topmost
- * node is the last one in painter order whose box contains the point; children may overflow their
- * parent, so a node can be hit outside its parent's box. The target and all its ancestors are
- * hovered, as in the DOM. Non-finite coordinates are LF_UI_MALFORMED_INPUT.
+ * Hit-testing and batched pointer events (document ABI 5). Hit-testing reads the committed scene as
+ * the display list draws it: a box contains (x, y) when x <= px < x + width and y <= py < y + height
+ * (half-open) and the point is not outside one of its rounded corners. The topmost node is the last
+ * one in painter order whose box contains the point; children may overflow their parent, so a node
+ * can be hit outside its parent's box, except that a node whose overflow is not VISIBLE clips its
+ * descendants to its padding box (with the inner radii), and a DISPLAY_NONE subtree is never hit.
+ * The target and all its ancestors are hovered, as in the DOM. Non-finite coordinates are
+ * LF_UI_MALFORMED_INPUT.
  *
  * Each pointer (any host id, at most LF_UI_MAX_POINTERS at once) keeps its hover chain and pressed
  * buttons. Each input diffs the old and new chains by tree position: LEAVE for the old tail,
@@ -539,8 +546,19 @@ uint32_t lf_ui_document_read_scene(lf_ui_document *document, lf_ui_scene_item *i
  * inputs: after a batch of mutations, a host may resend the last position. A pointer with no
  * hovered node and no pressed button is forgotten. Events for a removed node carry
  * LF_UI_EVENT_TARGET_REMOVED and zero local coordinates.
- * All or nothing: on any status other than OK no pointer state changes and no event is written;
- * BUFFER_TOO_SMALL reports the required count, and retrying with it gives the same events.
+ * Press: a pointer's first pressed button presses its hover chain (PRESS for each node, outermost
+ * first, after the ENTERs and before the DOWN); the chain stays pressed (CSS :active) wherever the
+ * pointer goes until its last button is released or it leaves, when RELEASE follows, deepest first
+ * (a LEAVE input releases before it leaves). Releasing a button over a node fires CLICK, with that
+ * button, on the deepest node that both the pressed chain and the new hover chain hold (the DOM's
+ * nearest common ancestor of the down and up targets), after the UP and before the RELEASEs; none
+ * when the pointer is over no node.
+ * Bubbling: DOWN, UP, MOVE and CLICK carry their propagation path, path_length identities from
+ * path_start in the paths buffer: the target first, then each ancestor up to the root. ENTER, LEAVE,
+ * PRESS and RELEASE go to their node only (path_length 0).
+ * All or nothing: on any status other than OK no pointer state changes and no event or path is
+ * written; BUFFER_TOO_SMALL reports both required counts, and retrying with them gives the same
+ * events.
  */
 #define LF_UI_MAX_POINTERS 16u
 #define LF_UI_MAX_POINTER_INPUTS 10000u
@@ -558,7 +576,14 @@ uint32_t lf_ui_document_read_scene(lf_ui_document *document, lf_ui_scene_item *i
 #define LF_UI_EVENT_DOWN 3u
 #define LF_UI_EVENT_UP 4u
 #define LF_UI_EVENT_MOVE 5u
+#define LF_UI_EVENT_PRESS 6u
+#define LF_UI_EVENT_RELEASE 7u
+#define LF_UI_EVENT_CLICK 8u
 #define LF_UI_EVENT_TARGET_REMOVED 1u
+
+/* lf_ui_document_node_states bits. */
+#define LF_UI_STATE_HOVERED 1u      /* a pointer is over the node or one of its descendants */
+#define LF_UI_STATE_PRESSED 2u      /* a pointer pressed it (or a descendant) and holds a button */
 
 typedef struct lf_ui_pointer_input {
     uint32_t kind;          /* offset 0: LF_UI_POINTER_* */
@@ -572,7 +597,7 @@ typedef struct lf_ui_pointer_input {
 typedef struct lf_ui_pointer_event {
     uint32_t kind;          /* offset 0: LF_UI_EVENT_* */
     uint32_t pointer;       /* offset 4 */
-    uint32_t button;        /* offset 8: DOWN/UP events; otherwise 0 */
+    uint32_t button;        /* offset 8: DOWN, UP and CLICK events; otherwise 0 */
     uint32_t input;         /* offset 12: index of the input that produced the event */
     lf_ui_node_id target;   /* offset 16 */
     double x;               /* offset 32: scene coordinates of the input (zero for LEAVE inputs) */
@@ -581,7 +606,9 @@ typedef struct lf_ui_pointer_event {
     double local_y;         /* offset 56 */
     uint32_t flags;         /* offset 64: LF_UI_EVENT_TARGET_REMOVED */
     uint32_t buttons;       /* offset 68: pressed-button mask after the input */
-} lf_ui_pointer_event;      /* size 72 */
+    uint32_t path_start;    /* offset 72: DOWN, UP, MOVE, CLICK: first path entry; otherwise 0 */
+    uint32_t path_length;   /* offset 76: the target, then each ancestor to the root; otherwise 0 */
+} lf_ui_pointer_event;      /* size 80 */
 
 typedef struct lf_ui_point {
     double x;
@@ -592,12 +619,22 @@ typedef struct lf_ui_pointer_result {
     uint64_t scene_revision; /* offset 0: the committed scene the inputs were tested against */
     uint32_t count;          /* offset 8: OK: events/hits written; BUFFER_TOO_SMALL: required */
     uint32_t error_input;    /* offset 12: failing input or point, or LF_UI_NO_OPERATION */
-} lf_ui_pointer_result;      /* size 16 */
+    uint32_t path_count;     /* offset 16: pointer events: path entries written, or required */
+    uint32_t reserved;       /* offset 20: zero */
+} lf_ui_pointer_result;      /* size 24 */
 
 /* 0..LF_UI_MAX_POINTER_INPUTS inputs, applied in order. Buffer and status rules as for apply. */
 uint32_t lf_ui_document_pointer_events(lf_ui_document *document, const lf_ui_pointer_input *inputs,
                                        uint32_t input_count, lf_ui_pointer_event *events,
-                                       uint32_t event_capacity, lf_ui_pointer_result *out_result);
+                                       uint32_t event_capacity, lf_ui_node_id *paths,
+                                       uint32_t path_capacity, lf_ui_pointer_result *out_result);
+
+/* The LF_UI_STATE_* bits of each node, from every pointer's committed state; 0 for an identity that
+ * names no live node. state_capacity must be at least node_count (else BUFFER_TOO_SMALL with the
+ * count). Buffer and status rules as for hit-testing. */
+uint32_t lf_ui_document_node_states(lf_ui_document *document, const lf_ui_node_id *nodes,
+                                    uint32_t node_count, uint32_t *states, uint32_t state_capacity,
+                                    lf_ui_pointer_result *out_result);
 
 /* One id per point (all zero where no node is hit); hit_capacity must be at least point_count. */
 uint32_t lf_ui_document_hit_test(lf_ui_document *document, const lf_ui_point *points,

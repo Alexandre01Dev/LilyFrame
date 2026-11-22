@@ -101,8 +101,10 @@ out without allocating (counting allocator). The measured costs are in the docum
    breaking over glyph metrics the host supplies, and text leaves the document sets itself (document ABI 4). Next:
    the FrogEngine adapter (its FreeType advances and line metrics into a font), then text runs inside a leaf (inline
    layout), which L5 does not have either.
-4. Paint: done, the display list a renderer draws (document ABI 4, [rust-ui-paint.md](rust-ui-paint.md)).
-5. Resolved styles and the CSS subset (see `lilly/ui-rust-css`, not merged), then focus, keyboard, click synthesis and
-   pointer capture, then the accessibility tree.
-4. The FrogEngine renderer: the display list submitted through the existing batching (L6), first from the C# host
+3. Paint: done, the display list a renderer draws (document ABI 4, [rust-ui-paint.md](rust-ui-paint.md)).
+   Input: done, hit-testing as the list draws, press, click and bubbling paths (document ABI 5,
+   [rust-ui-input.md](rust-ui-input.md)).
+4. Resolved styles and the CSS subset (see `lilly/ui-rust-css`, not merged), then focus, keyboard and pointer
+   capture, then the accessibility tree.
+5. The FrogEngine renderer: the display list submitted through the existing batching (L6), first from the C# host
    (`desktop-managed`, L7).

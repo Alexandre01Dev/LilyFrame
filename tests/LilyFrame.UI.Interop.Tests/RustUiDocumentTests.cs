@@ -86,7 +86,7 @@ public sealed class RustUiDocumentTests
     {
         using RustUiDocument document = new(Library);
         Assert.Equal(1u, document.AbiVersion);
-        Assert.Equal(4u, document.DocumentAbiVersion);
+        Assert.Equal(5u, document.DocumentAbiVersion);
         Assert.Throws<ArgumentOutOfRangeException>(() => new RustUiDocument(Library, 10_001));
         Assert.Throws<ArgumentException>(() => new RustUiDocument("relative/library.dylib"));
     }
@@ -103,16 +103,16 @@ public sealed class RustUiDocumentTests
                 NativeLibrary.GetExport(module, "lf_ui_document_create"));
             DestroyDocument destroy = Marshal.GetDelegateForFunctionPointer<DestroyDocument>(
                 NativeLibrary.GetExport(module, "lf_ui_document_destroy"));
-            Assert.Equal(4u, version());
+            Assert.Equal(5u, version());
             IntPtr sentinel = 0x5a5a;
-            foreach (uint refused in new uint[] { 0, 1, 2, 3, 5, uint.MaxValue })
+            foreach (uint refused in new uint[] { 0, 1, 2, 3, 4, 6, uint.MaxValue })
             {
                 IntPtr document = sentinel;
                 Assert.Equal(UiDocumentStatus.AbiMismatch, create(refused, 0, ref document));
                 Assert.Equal(sentinel, document); // Nothing is written on a refusal.
             }
             IntPtr created = IntPtr.Zero;
-            Assert.Equal(UiDocumentStatus.Ok, create(4, 0, ref created));
+            Assert.Equal(UiDocumentStatus.Ok, create(5, 0, ref created));
             Assert.NotEqual(IntPtr.Zero, created);
             destroy(created);
         }

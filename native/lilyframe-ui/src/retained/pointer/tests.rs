@@ -233,12 +233,17 @@ fn buttons_are_tracked_and_out_of_sequence_presses_are_rejected_atomically() {
             (PointerEventKind::Enter, root),
             (PointerEventKind::Enter, a),
             (PointerEventKind::Enter, a1),
+            // The first button presses the hover chain, outermost first; the second presses nothing new.
+            (PointerEventKind::Press, root),
+            (PointerEventKind::Press, a),
+            (PointerEventKind::Press, a1),
             (PointerEventKind::Down, a1),
             (PointerEventKind::Down, a1),
         ]
     );
-    assert_eq!((events[3].button, events[3].buttons), (0, 1));
-    assert_eq!((events[4].button, events[4].buttons), (2, 0b101));
+    assert_eq!((events[6].button, events[6].buttons), (0, 1));
+    assert_eq!((events[7].button, events[7].buttons), (2, 0b101));
+    assert!(document.interaction_state(a).pressed && document.interaction_state(a).hovered);
     assert_eq!(events[0].buttons, 1); // mask after the input that produced the event
 
     // A pressed button cannot be pressed again; the valid move before it is not applied either.
@@ -259,8 +264,14 @@ fn buttons_are_tracked_and_out_of_sequence_presses_are_rejected_atomically() {
         .dispatch_pointer(&[pressed(PointerAction::Up, 1, 0, 15.0, 15.0)])
         .unwrap()
         .to_vec();
-    assert_eq!(summary(&events), [(PointerEventKind::Up, a1)]);
+    // A click on release; button 2 still holds the press.
+    assert_eq!(
+        summary(&events),
+        [(PointerEventKind::Up, a1), (PointerEventKind::Click, a1)]
+    );
     assert_eq!(events[0].buttons, 0b100);
+    assert_eq!(events[1].button, 0);
+    assert!(document.interaction_state(a1).pressed);
     assert_eq!(
         document
             .dispatch_pointer(&[pressed(PointerAction::Up, 1, 0, 15.0, 15.0)])
@@ -299,6 +310,9 @@ fn leave_releases_everything_and_unknown_pointers_are_ignored() {
     assert_eq!(
         summary(&events),
         [
+            (PointerEventKind::Release, a1),
+            (PointerEventKind::Release, a),
+            (PointerEventKind::Release, root),
             (PointerEventKind::Leave, a1),
             (PointerEventKind::Leave, a),
             (PointerEventKind::Leave, root),

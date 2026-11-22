@@ -28,6 +28,8 @@ Patching the content with the same string changes nothing (no revision, no measu
 a new serial, so the leaf is measured again.
 
 `lf_ui_style` grows from 456 to 536 bytes and `lf_ui_op` from 536 to 616; document ABIs 1, 2 and 3 are refused.
+Document ABI 5 (input, [rust-ui-input.md](rust-ui-input.md)) keeps every structure of this page unchanged, and makes
+hit-testing follow the display list (its clips, rounded corners and hidden subtrees).
 
 ```c
     /* lf_ui_style, after content (offset 448): */

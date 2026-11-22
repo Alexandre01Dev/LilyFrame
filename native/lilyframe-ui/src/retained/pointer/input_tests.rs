@@ -1,0 +1,369 @@
+//! Input (document ABI 5): hit-testing as the display list draws, press, click and release, bubbling paths.
+
+use super::super::{Mutation, NodeRef, Style, StylePatch, fields};
+use super::*;
+use crate::flex::tests::Seeded;
+use crate::flex::{self, Align, BoxSizing, Edges, FlexDirection, Length};
+
+fn sized(width: f64, height: f64) -> Style {
+    Style {
+        layout: flex::Style {
+            width: Length::Points(width),
+            height: Length::Points(height),
+            shrink: 0.0,
+            box_sizing: BoxSizing::BorderBox,
+            align_items: Align::FlexStart,
+            ..flex::Style::DEFAULT
+        },
+        ..Style::default()
+    }
+}
+
+fn corners(radius: f64) -> Corners {
+    Corners {
+        top_left: radius,
+        top_right: radius,
+        bottom_right: radius,
+        bottom_left: radius,
+    }
+}
+
+fn insert(parent: Option<usize>, style: Style) -> Mutation {
+    Mutation::Insert {
+        parent: parent.map(NodeRef::Inserted),
+        before: None,
+        style,
+    }
+}
+
+fn build(operations: &[Mutation]) -> (UiDocument, Vec<NodeId>) {
+    let mut document = UiDocument::new().unwrap();
+    let ids = document
+        .apply_batch(0, operations)
+        .unwrap()
+        .inserted_ids
+        .into_iter()
+        .map(Option::unwrap)
+        .collect();
+    (document, ids)
+}
+
+fn input(action: PointerAction, button: u32, x: f64, y: f64) -> PointerInput {
+    PointerInput {
+        action,
+        pointer: 1,
+        button,
+        x,
+        y,
+    }
+}
+
+fn summary(events: &[PointerEvent]) -> Vec<(PointerEventKind, NodeId)> {
+    events
+        .iter()
+        .map(|event| (event.kind, event.target))
+        .collect()
+}
+
+/// A path as the event records it: target first.
+fn path_of(document: &UiDocument, event: &PointerEvent) -> Vec<NodeId> {
+    let start = event.path_start as usize;
+    document.last_pointer_paths()[start..start + event.path_length as usize].to_vec()
+}
+
+#[test]
+fn clips_rounded_corners_and_hidden_nodes_are_not_hit() {
+    // A 100x100 panel, border 2, radius 20, clipping; its child overflows to the right; a hidden sibling.
+    let mut panel = sized(100.0, 100.0);
+    panel.layout.border = Edges {
+        left: 2.0,
+        top: 2.0,
+        right: 2.0,
+        bottom: 2.0,
+    };
+    panel.radii = corners(20.0);
+    panel.layout.overflow = Overflow::Hidden;
+    let mut hidden = sized(30.0, 30.0);
+    hidden.layout.display = Display::None;
+    let (document, ids) = build(&[
+        insert(None, sized(300.0, 300.0)),
+        insert(Some(0), panel),
+        insert(Some(1), sized(150.0, 50.0)),
+        insert(Some(0), hidden),
+    ]);
+    let [root, panel, child, _] = [ids[0], ids[1], ids[2], ids[3]];
+    // Inside the clip: the child.
+    assert_eq!(document.hit_test(50.0, 20.0), Some(child));
+    // The child's box goes on to x = 152, but the panel clips it at its padding box (x < 98): the root.
+    assert_eq!(document.hit_test(120.0, 20.0), Some(root));
+    // On the panel's border, inside its box but outside the clip: the panel, not the child.
+    assert_eq!(document.hit_test(99.0, 30.0), Some(panel));
+    // The panel's rounded corner (radius 20 about (20, 20)): (1, 1) and (4, 4) are outside it.
+    assert_eq!(document.hit_test(1.0, 1.0), Some(root));
+    assert_eq!(document.hit_test(4.0, 4.0), Some(root));
+    // The clip's inner radius is 18 about the same center: (6, 6), 19.8 away, is the panel's corner band; (8, 8),
+    // 17 away, is inside the clip, on the child.
+    assert_eq!(document.hit_test(6.0, 6.0), Some(panel));
+    assert_eq!(document.hit_test(8.0, 8.0), Some(child));
+    // The hidden sibling is never hit (it was placed at the root's origin with an empty box).
+    assert_eq!(document.hit_test(150.0, 150.0), Some(root));
+}
+
+/// An independent hit test: every node in painter order, the last that contains the point and is not
+/// clipped away or hidden by an ancestor.
+fn brute_force(document: &UiDocument, x: f64, y: f64) -> Option<NodeId> {
+    let mut found = None;
+    for rect in document.committed_scene() {
+        let slot = rect.id.slot();
+        let mut visible = true;
+        let mut current = Some(slot);
+        let mut is_self = true;
+        while let Some(index) = current {
+            let style = &document.styles[index as usize];
+            let node = document.slots[index as usize].node.unwrap();
+            let area = node.rect.unwrap();
+            if style.layout.display == Display::None {
+                visible = false;
+            }
+            let radii = clamped_radii(document, index, area);
+            if is_self {
+                visible &= contains_rounded(area, radii, x, y);
+            } else if style.layout.overflow != Overflow::Visible {
+                let border = style.layout.border;
+                let padding_box = Rect {
+                    x: area.x + border.left,
+                    y: area.y + border.top,
+                    width: (area.width - border.horizontal()).max(0.0),
+                    height: (area.height - border.vertical()).max(0.0),
+                };
+                visible &= contains_rounded(padding_box, inner(radii, border), x, y);
+            }
+            is_self = false;
+            current = node.parent;
+        }
+        if visible {
+            found = Some(rect.id);
+        }
+    }
+    found
+}
+
+#[test]
+fn seeded_hit_tests_match_an_independent_scan_with_clips_and_corners() {
+    let mut random = Seeded(0x00c1_1c4e);
+    let mut hits = 0;
+    for _document in 0..20 {
+        let count = random.next(2, 40) as usize;
+        let mut operations = vec![insert(None, sized(400.0, 400.0))];
+        for index in 1..count {
+            let mut style = sized(random.next(5, 200) as f64, random.next(5, 200) as f64);
+            style.layout.direction =
+                [FlexDirection::Row, FlexDirection::Column][random.next(0, 2) as usize];
+            let edge = random.next(0, 4) as f64;
+            style.layout.border = Edges {
+                left: edge,
+                top: edge,
+                right: 0.0,
+                bottom: edge,
+            };
+            style.radii = Corners {
+                top_left: random.next(0, 40) as f64,
+                top_right: random.next(0, 3) as f64 * 10.0,
+                bottom_right: 0.0,
+                bottom_left: random.next(0, 25) as f64,
+            };
+            style.layout.overflow =
+                [Overflow::Visible, Overflow::Hidden, Overflow::Clip][random.next(0, 3) as usize];
+            if random.next(0, 10) == 0 {
+                style.layout.display = Display::None;
+            }
+            if random.next(0, 6) == 0 {
+                style.layout.position = flex::Position::Absolute;
+                style.layout.inset.left = Length::Points(random.next(0, 300) as f64 - 50.0);
+                style.layout.inset.top = Length::Points(random.next(0, 300) as f64 - 50.0);
+            }
+            operations.push(insert(Some(random.next(0, index as u64) as usize), style));
+        }
+        let (document, _) = build(&operations);
+        for _ in 0..400 {
+            let (x, y) = (
+                random.next(0, 4400) as f64 / 10.0 - 20.0,
+                random.next(0, 4400) as f64 / 10.0 - 20.0,
+            );
+            let expected = brute_force(&document, x, y);
+            assert_eq!(document.hit_test(x, y), expected, "({x}, {y})");
+            hits += usize::from(expected.is_some());
+        }
+    }
+    assert!(hits > 4000, "{hits}");
+}
+
+/// Root 200x100; panel A (100x100) holds A1 (40x40); B (100x100) beside A.
+fn scene() -> (UiDocument, [NodeId; 4]) {
+    let (document, ids) = build(&[
+        insert(None, sized(200.0, 100.0)),
+        insert(Some(0), sized(100.0, 100.0)),
+        insert(Some(1), sized(40.0, 40.0)),
+        insert(Some(0), sized(100.0, 100.0)),
+    ]);
+    (document, [ids[0], ids[1], ids[2], ids[3]])
+}
+
+#[test]
+fn a_press_stays_with_its_chain_and_clicks_the_common_ancestor() {
+    let (mut document, [root, a, a1, b]) = scene();
+    let events = document
+        .dispatch_pointer(&[input(PointerAction::Down, 0, 10.0, 10.0)])
+        .unwrap()
+        .to_vec();
+    assert_eq!(
+        summary(&events),
+        [
+            (PointerEventKind::Enter, root),
+            (PointerEventKind::Enter, a),
+            (PointerEventKind::Enter, a1),
+            (PointerEventKind::Press, root),
+            (PointerEventKind::Press, a),
+            (PointerEventKind::Press, a1),
+            (PointerEventKind::Down, a1),
+        ]
+    );
+    // Down bubbles from A1 to the root; the others carry no path.
+    assert_eq!(path_of(&document, &events[6]), [a1, a, root]);
+    assert!(events[..6].iter().all(|event| event.path_length == 0));
+    let state = |document: &UiDocument, node| {
+        let state = document.interaction_state(node);
+        (state.hovered, state.pressed)
+    };
+    assert_eq!(state(&document, a1), (true, true));
+    assert_eq!(state(&document, b), (false, false));
+
+    // Dragged onto B: hover follows the pointer, the press stays on A1's chain.
+    let events = document
+        .dispatch_pointer(&[input(PointerAction::Move, 0, 150.0, 50.0)])
+        .unwrap()
+        .to_vec();
+    assert_eq!(
+        summary(&events),
+        [
+            (PointerEventKind::Leave, a1),
+            (PointerEventKind::Leave, a),
+            (PointerEventKind::Enter, b),
+            (PointerEventKind::Move, b),
+        ]
+    );
+    assert_eq!(path_of(&document, &events[3]), [b, root]);
+    assert_eq!(state(&document, a1), (false, true));
+    assert_eq!(state(&document, b), (true, false));
+
+    // Released over B: Up on B, a click on the deepest node both chains share (the root), then the release.
+    let events = document
+        .dispatch_pointer(&[input(PointerAction::Up, 0, 150.0, 50.0)])
+        .unwrap()
+        .to_vec();
+    assert_eq!(
+        summary(&events),
+        [
+            (PointerEventKind::Up, b),
+            (PointerEventKind::Click, root),
+            (PointerEventKind::Release, a1),
+            (PointerEventKind::Release, a),
+            (PointerEventKind::Release, root),
+        ]
+    );
+    assert_eq!(path_of(&document, &events[1]), [root]);
+    assert_eq!((events[1].button, events[1].buttons), (0, 0));
+    assert_eq!(state(&document, a1), (false, false));
+    assert_eq!(state(&document, root), (true, false));
+
+    // Pressed and released over A1: the click goes to A1 itself and bubbles.
+    let events = document
+        .dispatch_pointer(&[
+            input(PointerAction::Down, 2, 20.0, 20.0),
+            input(PointerAction::Up, 2, 21.0, 20.0),
+        ])
+        .unwrap()
+        .to_vec();
+    let click = events
+        .iter()
+        .find(|event| event.kind == PointerEventKind::Click)
+        .unwrap();
+    assert_eq!((click.target, click.button, click.input), (a1, 2, 1));
+    assert_eq!(path_of(&document, click), [a1, a, root]);
+
+    // Released outside every box: no click.
+    let events = document
+        .dispatch_pointer(&[
+            input(PointerAction::Down, 0, 20.0, 20.0),
+            input(PointerAction::Up, 0, 500.0, 500.0),
+        ])
+        .unwrap()
+        .to_vec();
+    assert!(
+        events
+            .iter()
+            .all(|event| event.kind != PointerEventKind::Click)
+    );
+    assert_eq!(document.tracked_pointers(), 0);
+}
+
+#[test]
+fn a_pressed_node_removed_is_released_with_the_removed_flag() {
+    let (mut document, [_, a, a1, _]) = scene();
+    document
+        .dispatch_pointer(&[input(PointerAction::Down, 0, 10.0, 10.0)])
+        .unwrap();
+    let revision = document.document_revision();
+    document
+        .apply_batch(
+            revision,
+            &[Mutation::RemoveSubtree {
+                target: NodeRef::Existing(a),
+            }],
+        )
+        .unwrap();
+    let events = document
+        .dispatch_pointer(&[input(PointerAction::Up, 0, 10.0, 10.0)])
+        .unwrap()
+        .to_vec();
+    // The pointer is now over the root: A1 and A are left (removed), the root's Up, no common pressed node
+    // but the root, then the releases.
+    let releases: Vec<(NodeId, bool)> = events
+        .iter()
+        .filter(|event| event.kind == PointerEventKind::Release)
+        .map(|event| (event.target, event.target_removed))
+        .collect();
+    assert_eq!(releases[..2], [(a1, true), (a, true)]);
+    assert!(!releases[2].1);
+    assert!(!document.interaction_state(a1).pressed);
+}
+
+#[test]
+fn hit_testing_follows_paint_changes() {
+    let (mut document, [root, a, a1, _]) = scene();
+    assert_eq!(document.hit_test(30.0, 30.0), Some(a1));
+    // Rounding A's corners (radius 50) takes its corner, and A1 with it once A clips.
+    let round = Style {
+        radii: corners(50.0),
+        layout: flex::Style {
+            overflow: Overflow::Hidden,
+            ..flex::Style::DEFAULT
+        },
+        ..Style::default()
+    };
+    let revision = document.document_revision();
+    document
+        .apply_batch(
+            revision,
+            &[Mutation::Patch {
+                target: NodeRef::Existing(a),
+                fields: StylePatch {
+                    fields: fields::RADII | fields::OVERFLOW,
+                    style: round,
+                },
+            }],
+        )
+        .unwrap();
+    assert_eq!(document.hit_test(5.0, 5.0), Some(root));
+    assert_eq!(document.hit_test(30.0, 30.0), Some(a1));
+}

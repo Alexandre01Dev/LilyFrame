@@ -27,6 +27,8 @@ fn insert(parent: Option<u32>, width: f64, height: f64, padding: f64) -> RawOper
 struct Scene {
     handle: *mut UiDocumentHandle,
     ids: [RawNodeId; 4],
+    /// Propagation paths of the last dispatch.
+    paths: std::cell::RefCell<Vec<RawNodeId>>,
 }
 
 impl Scene {
@@ -65,7 +67,11 @@ impl Scene {
             )
         };
         assert_eq!(status, OK);
-        Self { handle, ids }
+        Self {
+            handle,
+            ids,
+            paths: std::cell::RefCell::new(vec![RawNodeId::default(); 4096]),
+        }
     }
 
     fn dispatch(
@@ -74,6 +80,7 @@ impl Scene {
         events: &mut [RawPointerEvent],
     ) -> (u32, RawPointerResult) {
         let mut result = RawPointerResult::default();
+        let mut paths = self.paths.borrow_mut();
         // SAFETY: distinct live buffers used only by this call.
         let status = unsafe {
             lf_ui_document_pointer_events(
@@ -82,6 +89,8 @@ impl Scene {
                 inputs.len() as u32,
                 events.as_mut_ptr(),
                 events.len() as u32,
+                paths.as_mut_ptr(),
+                paths.len() as u32,
                 &mut result,
             )
         };
@@ -162,15 +171,40 @@ fn events_round_trip_and_a_too_small_buffer_commits_no_hover_state() {
         ],
         &mut events,
     );
-    assert_eq!((status, result.count), (OK, 2));
+    assert_eq!((status, result.count, result.path_count), (OK, 7, 6));
+    let kinds: Vec<(u32, RawNodeId)> = events[..7].iter().map(|e| (e.kind, e.target)).collect();
     assert_eq!(
-        (events[0].kind, events[0].button, events[0].buttons),
+        kinds,
+        [
+            (EVENT_PRESS, root),
+            (EVENT_PRESS, b),
+            (EVENT_DOWN, b),
+            (EVENT_UP, b),
+            (EVENT_CLICK, b),
+            (EVENT_RELEASE, b),
+            (EVENT_RELEASE, root),
+        ]
+    );
+    assert_eq!(
+        (events[2].kind, events[2].button, events[2].buttons),
         (EVENT_DOWN, 1, 2)
     );
     assert_eq!(
-        (events[1].kind, events[1].input, events[1].buttons),
+        (events[3].kind, events[3].input, events[3].buttons),
         (EVENT_UP, 1, 0)
     );
+    assert_eq!((events[4].button, events[4].input), (1, 1));
+    // Down, Up and Click bubble from b to the root; Press and Release carry no path.
+    let paths = scene.paths.borrow();
+    for (index, start) in [(2, 0), (3, 2), (4, 4)] {
+        assert_eq!(
+            (events[index].path_start, events[index].path_length),
+            (start, 2)
+        );
+        assert_eq!(&paths[start as usize..start as usize + 2], &[b, root]);
+    }
+    assert_eq!((events[0].path_start, events[0].path_length), (0, 0));
+    drop(paths);
     let (status, result) = scene.dispatch(&[input(POINTER_LEAVE, 4, 0, 0.0, 0.0)], &mut events);
     assert_eq!((status, result.count), (OK, 2));
     assert_eq!((events[0].kind, events[0].target), (EVENT_LEAVE, b));
@@ -222,7 +256,16 @@ fn malformed_inputs_and_arguments_are_rejected_without_writes() {
     // SAFETY: rejected by numeric checks before anything is dereferenced.
     unsafe {
         assert_eq!(
-            lf_ui_document_pointer_events(scene.handle, null(), 1, null_mut(), 0, &mut result),
+            lf_ui_document_pointer_events(
+                scene.handle,
+                null(),
+                1,
+                null_mut(),
+                0,
+                null_mut(),
+                0,
+                &mut result
+            ),
             INVALID_ARGUMENT
         );
         assert_eq!(
@@ -232,12 +275,23 @@ fn malformed_inputs_and_arguments_are_rejected_without_writes() {
                 1,
                 shared.as_ptr().add(2).cast_mut().cast(),
                 1,
+                null_mut(),
+                0,
                 &mut result
             ),
             INVALID_ARGUMENT
         );
         assert_eq!(
-            lf_ui_document_pointer_events(scene.handle, null(), 0, null_mut(), 0, null_mut()),
+            lf_ui_document_pointer_events(
+                scene.handle,
+                null(),
+                0,
+                null_mut(),
+                0,
+                null_mut(),
+                0,
+                null_mut()
+            ),
             INVALID_ARGUMENT
         );
     }
@@ -248,6 +302,8 @@ fn malformed_inputs_and_arguments_are_rejected_without_writes() {
             scene.handle,
             null(),
             MAX_POINTER_INPUTS as u32 + 1,
+            null_mut(),
+            0,
             null_mut(),
             0,
             &mut result,
@@ -363,4 +419,127 @@ fn steady_state_pointer_batches_and_hit_tests_allocate_nothing_natively() {
         run();
     }
     assert_eq!(allocations() - before, 0);
+}
+
+#[test]
+fn node_states_report_hover_and_press_from_every_pointer() {
+    let scene = Scene::new();
+    let [root, a, b, a1] = scene.ids;
+    let mut events = [RawPointerEvent::default(); 32];
+    // Pointer 1 presses A1; pointer 2 hovers B.
+    let (status, _) = scene.dispatch(
+        &[
+            input(POINTER_DOWN, 1, 0, 15.0, 15.0),
+            input(POINTER_MOVE, 2, 0, 45.0, 15.0),
+        ],
+        &mut events,
+    );
+    assert_eq!(status, OK);
+    let stale = RawNodeId {
+        generation: 9,
+        ..a1
+    };
+    let nodes = [root, a, a1, b, stale, RawNodeId::default()];
+    let mut states = [0xdead_beef_u32; 6];
+    let mut result = RawPointerResult::default();
+    // SAFETY: distinct live buffers.
+    let status = unsafe {
+        lf_ui_document_node_states(
+            scene.handle,
+            nodes.as_ptr(),
+            6,
+            states.as_mut_ptr(),
+            6,
+            &mut result,
+        )
+    };
+    assert_eq!((status, result.count), (OK, 6));
+    let both = STATE_HOVERED | STATE_PRESSED;
+    assert_eq!(states, [both, both, both, STATE_HOVERED, 0, 0]);
+
+    // Too small: the count needed and nothing written; bad buffers: nothing at all.
+    let mut small = [7u32; 2];
+    // SAFETY: distinct live buffers, or rejected by numeric checks before use.
+    unsafe {
+        assert_eq!(
+            lf_ui_document_node_states(
+                scene.handle,
+                nodes.as_ptr(),
+                6,
+                small.as_mut_ptr(),
+                2,
+                &mut result
+            ),
+            BUFFER_TOO_SMALL
+        );
+        assert_eq!(
+            lf_ui_document_node_states(scene.handle, null(), 1, small.as_mut_ptr(), 2, &mut result),
+            INVALID_ARGUMENT
+        );
+        assert_eq!(
+            lf_ui_document_node_states(
+                scene.handle,
+                nodes.as_ptr(),
+                1,
+                nodes.as_ptr().cast_mut().cast(),
+                1,
+                &mut result
+            ),
+            INVALID_ARGUMENT
+        );
+    }
+    assert_eq!(small, [7, 7]);
+
+    // Released: still hovered, no longer pressed.
+    let (status, _) = scene.dispatch(&[input(POINTER_UP, 1, 0, 15.0, 15.0)], &mut events);
+    assert_eq!(status, OK);
+    // SAFETY: distinct live buffers.
+    unsafe {
+        lf_ui_document_node_states(
+            scene.handle,
+            nodes.as_ptr(),
+            6,
+            states.as_mut_ptr(),
+            6,
+            &mut result,
+        )
+    };
+    assert_eq!(&states[..3], &[STATE_HOVERED; 3]);
+
+    // A path buffer too small: the counts needed, no state change.
+    let paths_before = scene.paths.borrow().len();
+    let mut tiny = [RawNodeId::default(); 1];
+    let mut result = RawPointerResult::default();
+    let press = [input(POINTER_DOWN, 1, 0, 15.0, 15.0)];
+    // SAFETY: distinct live buffers.
+    let status = unsafe {
+        lf_ui_document_pointer_events(
+            scene.handle,
+            press.as_ptr(),
+            1,
+            events.as_mut_ptr(),
+            events.len() as u32,
+            tiny.as_mut_ptr(),
+            1,
+            &mut result,
+        )
+    };
+    assert_eq!(
+        (status, result.count, result.path_count),
+        (BUFFER_TOO_SMALL, 4, 3)
+    );
+    assert_eq!(tiny[0], RawNodeId::default());
+    assert_eq!(scene.paths.borrow().len(), paths_before);
+    // SAFETY: distinct live buffers.
+    unsafe {
+        lf_ui_document_node_states(
+            scene.handle,
+            nodes.as_ptr(),
+            6,
+            states.as_mut_ptr(),
+            6,
+            &mut result,
+        )
+    };
+    assert_eq!(states[2], STATE_HOVERED);
 }

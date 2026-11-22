@@ -10,7 +10,8 @@ use super::{
     enter, optional_range, overlaps, raw_id,
 };
 use crate::retained::{
-    MAX_POINTER_INPUTS, PointerAction, PointerError, PointerEvent, PointerEventKind, PointerInput,
+    MAX_POINTER_INPUTS, NodeId, PointerAction, PointerError, PointerEvent, PointerEventKind,
+    PointerInput,
 };
 
 const ALLOCATION_FAILED: u32 = 9;
@@ -28,6 +29,13 @@ const EVENT_LEAVE: u32 = 2;
 const EVENT_DOWN: u32 = 3;
 const EVENT_UP: u32 = 4;
 const EVENT_MOVE: u32 = 5;
+const EVENT_PRESS: u32 = 6;
+const EVENT_RELEASE: u32 = 7;
+const EVENT_CLICK: u32 = 8;
+
+/// `LF_UI_STATE_*`: a node's interaction state bits.
+const STATE_HOVERED: u32 = 1;
+const STATE_PRESSED: u32 = 2;
 
 const EVENT_TARGET_REMOVED: u32 = 1;
 
@@ -58,6 +66,8 @@ pub struct RawPointerEvent {
     pub local_y: f64,
     pub flags: u32,
     pub buttons: u32,
+    pub path_start: u32,
+    pub path_length: u32,
 }
 
 /// `lf_ui_point`.
@@ -75,13 +85,17 @@ pub struct RawPointerResult {
     pub scene_revision: u64,
     pub count: u32,
     pub error_input: u32,
+    /// `lf_ui_document_pointer_events`: path entries written, or required on BUFFER_TOO_SMALL.
+    pub path_count: u32,
+    pub reserved: u32,
 }
 
 const _: () = {
     assert!(size_of::<RawPointerInput>() == 32);
-    assert!(size_of::<RawPointerEvent>() == 72);
+    assert!(size_of::<RawPointerEvent>() == 80);
+    assert!(std::mem::offset_of!(RawPointerEvent, path_start) == 72);
     assert!(size_of::<RawPoint>() == 16);
-    assert!(size_of::<RawPointerResult>() == 16);
+    assert!(size_of::<RawPointerResult>() == 24);
 };
 
 /// Apply a batch of pointer inputs and write the resulting events.
@@ -95,6 +109,8 @@ pub unsafe extern "C" fn lf_ui_document_pointer_events(
     input_count: u32,
     events: *mut RawPointerEvent,
     event_capacity: u32,
+    paths: *mut RawNodeId,
+    path_capacity: u32,
     out_result: *mut RawPointerResult,
 ) -> u32 {
     let count = input_count as usize;
@@ -108,8 +124,11 @@ pub unsafe extern "C" fn lf_ui_document_pointer_events(
         checked_call(
             document,
             out_result,
-            optional_range(inputs, used_input),
-            optional_range(events.cast_const(), event_capacity as usize),
+            &[
+                optional_range(inputs, used_input),
+                optional_range(events.cast_const(), event_capacity as usize),
+                optional_range(paths.cast_const(), path_capacity as usize),
+            ],
         )
     } {
         Ok(handle) => handle,
@@ -117,8 +136,8 @@ pub unsafe extern "C" fn lf_ui_document_pointer_events(
     };
     let mut report = RawPointerResult {
         scene_revision: handle.document.scene_revision(),
-        count: 0,
         error_input: NO_OPERATION,
+        ..RawPointerResult::default()
     };
     let status = if handle.poisoned {
         DOCUMENT_POISONED
@@ -131,8 +150,14 @@ pub unsafe extern "C" fn lf_ui_document_pointer_events(
             // SAFETY: checked shape; the caller guarantees initialized, unmutated input.
             unsafe { slice::from_raw_parts(inputs, count) }
         };
+        let output = Output {
+            events,
+            event_capacity: event_capacity as usize,
+            paths,
+            path_capacity: path_capacity as usize,
+        };
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            dispatch(handle, input, events, event_capacity as usize, &mut report)
+            dispatch(handle, input, output, &mut report)
         }));
         match outcome {
             Ok(status) => status,
@@ -141,6 +166,7 @@ pub unsafe extern "C" fn lf_ui_document_pointer_events(
                 handle.poisoned = true;
                 handle.document.discard_pointer();
                 report.count = 0;
+                report.path_count = 0;
                 report.error_input = NO_OPERATION;
                 PANIC
             }
@@ -175,8 +201,10 @@ pub unsafe extern "C" fn lf_ui_document_hit_test(
         checked_call(
             document,
             out_result,
-            optional_range(points, used_input),
-            optional_range(hits.cast_const(), hit_capacity as usize),
+            &[
+                optional_range(points, used_input),
+                optional_range(hits.cast_const(), hit_capacity as usize),
+            ],
         )
     } {
         Ok(handle) => handle,
@@ -184,8 +212,8 @@ pub unsafe extern "C" fn lf_ui_document_hit_test(
     };
     let mut report = RawPointerResult {
         scene_revision: handle.document.scene_revision(),
-        count: 0,
         error_input: NO_OPERATION,
+        ..RawPointerResult::default()
     };
     let status = if handle.poisoned {
         DOCUMENT_POISONED
@@ -222,8 +250,8 @@ pub unsafe extern "C" fn lf_ui_document_hit_test(
     status
 }
 
-/// Shape-check the document, result and the two optional buffers, require them disjoint, and
-/// borrow the document.
+/// Shape-check the document, result and the optional buffers, require them disjoint, and borrow
+/// the document.
 ///
 /// # Safety
 /// The caller's contract for the exported function: when the checks pass, `document` is a live,
@@ -231,8 +259,7 @@ pub unsafe extern "C" fn lf_ui_document_hit_test(
 unsafe fn checked_call<'a>(
     document: *mut UiDocumentHandle,
     out_result: *mut RawPointerResult,
-    input: Option<Option<std::ops::Range<usize>>>,
-    output: Option<Option<std::ops::Range<usize>>>,
+    buffers: &[Option<Option<std::ops::Range<usize>>>],
 ) -> Result<&'a mut DocumentState, u32> {
     let (Some(document_range), Some(result_range)) =
         (checked_range(document, 1), checked_range(out_result, 1))
@@ -242,10 +269,16 @@ unsafe fn checked_call<'a>(
     if overlaps(&document_range, &result_range) {
         return Err(INVALID_ARGUMENT);
     }
-    let (Some(input), Some(output)) = (input, output) else {
-        return Err(INVALID_ARGUMENT);
-    };
-    if !disjoint(&[Some(document_range), Some(result_range), input, output]) {
+    let mut ranges = [None, None, None, None, None];
+    ranges[0] = Some(document_range);
+    ranges[1] = Some(result_range);
+    for (index, buffer) in buffers.iter().enumerate() {
+        let Some(range) = buffer else {
+            return Err(INVALID_ARGUMENT);
+        };
+        ranges[2 + index] = range.clone();
+    }
+    if !disjoint(&ranges) {
         return Err(INVALID_ARGUMENT);
     }
     // SAFETY: shape-checked and disjoint from all caller buffers; the caller guarantees the rest.
@@ -253,9 +286,8 @@ unsafe fn checked_call<'a>(
         Some(state) => Ok(state),
         None => {
             let refused = RawPointerResult {
-                scene_revision: 0,
-                count: 0,
                 error_input: NO_OPERATION,
+                ..RawPointerResult::default()
             };
             // SAFETY: shape-checked writable slot, disjoint from every other range.
             unsafe { out_result.write(refused) };
@@ -264,11 +296,17 @@ unsafe fn checked_call<'a>(
     }
 }
 
+struct Output {
+    events: *mut RawPointerEvent,
+    event_capacity: usize,
+    paths: *mut RawNodeId,
+    path_capacity: usize,
+}
+
 fn dispatch(
     handle: &mut DocumentState,
     input: &[RawPointerInput],
-    events: *mut RawPointerEvent,
-    event_capacity: usize,
+    output: Output,
     report: &mut RawPointerResult,
 ) -> u32 {
     handle.pointer_inputs.clear();
@@ -298,18 +336,93 @@ fn dispatch(
             };
         }
     };
-    // Bounded: each input yields at most two full hover chains plus one event.
+    // Bounded: each input yields at most four full chains plus two events, each path a chain.
+    let path_count = document.last_pointer_paths().len();
     report.count = staged as u32;
-    if staged > event_capacity {
+    report.path_count = path_count as u32;
+    if staged > output.event_capacity || path_count > output.path_capacity {
         document.discard_pointer();
         return BUFFER_TOO_SMALL;
     }
     document.commit_pointer();
     for (index, event) in document.last_pointer_events().iter().enumerate() {
         // SAFETY: index < staged <= capacity; checked disjoint writable range.
-        unsafe { events.add(index).write(raw_event(event)) };
+        unsafe { output.events.add(index).write(raw_event(event)) };
+    }
+    for (index, &node) in document.last_pointer_paths().iter().enumerate() {
+        // SAFETY: index < path_count <= capacity; checked disjoint writable range.
+        unsafe { output.paths.add(index).write(raw_id(Some(node))) };
     }
     OK
+}
+
+/// The interaction state of each node: `LF_UI_STATE_*` bits, zero for an identifier that names no
+/// live node of this document.
+///
+/// # Safety
+/// As for `lf_ui_document_apply`: an exclusively owned document and live, disjoint ranges.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_node_states(
+    document: *mut UiDocumentHandle,
+    nodes: *const RawNodeId,
+    node_count: u32,
+    states: *mut u32,
+    state_capacity: u32,
+    out_result: *mut RawPointerResult,
+) -> u32 {
+    let count = node_count as usize;
+    let used_input = if count <= MAX_POINTER_INPUTS {
+        count
+    } else {
+        0
+    };
+    // SAFETY: forwarded caller contract; ranges are checked before use.
+    let handle = match unsafe {
+        checked_call(
+            document,
+            out_result,
+            &[
+                optional_range(nodes, used_input),
+                optional_range(states.cast_const(), state_capacity as usize),
+            ],
+        )
+    } {
+        Ok(handle) => handle,
+        Err(status) => return status,
+    };
+    let mut report = RawPointerResult {
+        scene_revision: handle.document.scene_revision(),
+        error_input: NO_OPERATION,
+        ..RawPointerResult::default()
+    };
+    let status = if handle.poisoned {
+        DOCUMENT_POISONED
+    } else if count > MAX_POINTER_INPUTS {
+        INVALID_COUNT
+    } else if (state_capacity as usize) < count {
+        report.count = node_count;
+        BUFFER_TOO_SMALL
+    } else {
+        let input: &[RawNodeId] = if count == 0 {
+            &[]
+        } else {
+            // SAFETY: checked shape; the caller guarantees initialized, unmutated input.
+            unsafe { slice::from_raw_parts(nodes, count) }
+        };
+        for (index, raw) in input.iter().enumerate() {
+            let node = NodeId::from_parts(raw.document, raw.slot, raw.generation);
+            let state = handle.document.interaction_state(node);
+            let bits = if state.hovered { STATE_HOVERED } else { 0 }
+                | if state.pressed { STATE_PRESSED } else { 0 };
+            // SAFETY: index < count <= capacity; checked disjoint writable range.
+            unsafe { states.add(index).write(bits) };
+        }
+        report.count = node_count;
+        OK
+    };
+    // SAFETY: shape-checked writable slot, disjoint from every other range.
+    unsafe { out_result.write(report) };
+    status
 }
 
 /// Strict decoding: unknown kinds, a nonzero reserved field, a button on a move or leave, and
@@ -345,6 +458,9 @@ fn raw_event(event: &PointerEvent) -> RawPointerEvent {
             PointerEventKind::Down => EVENT_DOWN,
             PointerEventKind::Up => EVENT_UP,
             PointerEventKind::Move => EVENT_MOVE,
+            PointerEventKind::Press => EVENT_PRESS,
+            PointerEventKind::Release => EVENT_RELEASE,
+            PointerEventKind::Click => EVENT_CLICK,
         },
         pointer: event.pointer,
         button: event.button,
@@ -360,6 +476,8 @@ fn raw_event(event: &PointerEvent) -> RawPointerEvent {
             0
         },
         buttons: event.buttons,
+        path_start: event.path_start,
+        path_length: event.path_length,
     }
 }
 

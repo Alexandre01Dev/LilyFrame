@@ -26,14 +26,19 @@ use crate::retained::{
 use crate::text::TextStyle;
 
 mod pointer;
-pub use pointer::{lf_ui_document_hit_test, lf_ui_document_pointer_events};
+pub use pointer::{
+    lf_ui_document_hit_test, lf_ui_document_node_states, lf_ui_document_pointer_events,
+};
 
 /// Version of the retained-document structures and exports, checked by `lf_ui_document_create`.
 /// Version 2: nodes carry a flexbox style (`lf_ui_style`) and are laid out by the flex engine.
 /// Version 3: a style can make its node a measured leaf, sized by the host's measure callback.
 /// Version 4: paint (border color, corner radii, text color) and text leaves in styles, the batch's text passed to
 /// `apply`, document fonts, and the display list (`lf_ui_document_read_paint`).
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 4;
+/// Version 5: input. Hit-testing follows the display list (clips, rounded corners, `display: none`);
+/// pointer events gain press, release and click, and bubbling events their propagation paths
+/// (`lf_ui_pointer_event` 80 bytes, a path buffer, `lf_ui_pointer_result` 24 bytes); node states.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 5;
 
 const INVALID_COUNT: u32 = 2;
 const INVALID_TREE: u32 = 3;

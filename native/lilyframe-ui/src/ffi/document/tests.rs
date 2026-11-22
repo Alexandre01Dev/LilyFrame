@@ -338,10 +338,10 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 4);
+    assert_eq!(lf_ui_document_abi_version(), 5);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
-    // 80 bytes shorter) are refused explicitly, never misread as version 4.
-    for refused in [1, 2, 3] {
+    // 80 bytes shorter; 4: pointer events without paths) are refused explicitly, never misread as version 5.
+    for refused in [1, 2, 3, 4] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(
             unsafe { lf_ui_document_create(refused, 0, &mut handle) },

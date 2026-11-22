@@ -221,7 +221,7 @@ fn visible(rgba: u32) -> bool {
 
 /// CSS's corner overlap rule: when the radii on a side add up to more than the side, every radius is scaled by the
 /// smallest such ratio.
-fn clamped(radii: Corners, rect: PaintRect) -> Corners {
+pub(super) fn clamped(radii: Corners, rect: PaintRect) -> Corners {
     let mut factor: f64 = 1.0;
     let mut limit = |length: f64, first: f64, second: f64| {
         let sum = first + second;
@@ -246,7 +246,7 @@ fn clamped(radii: Corners, rect: PaintRect) -> Corners {
 }
 
 /// The radii of the padding box: each corner less the wider of its two borders, never negative.
-fn inner(radii: Corners, border: Edges) -> Corners {
+pub(super) fn inner(radii: Corners, border: Edges) -> Corners {
     let less = |radius: f64, first: f64, second: f64| (radius - first.max(second)).max(0.0);
     Corners {
         top_left: less(radii.top_left, border.left, border.top),

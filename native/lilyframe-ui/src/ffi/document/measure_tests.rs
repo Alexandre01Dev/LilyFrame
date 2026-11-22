@@ -169,6 +169,8 @@ fn reenter_everything(document: *mut UiDocumentHandle, statuses: &mut Vec<u32>) 
             0,
             null_mut(),
             0,
+            null_mut(),
+            0,
             &mut pointer,
         ));
         // Ignored: the document is in use.

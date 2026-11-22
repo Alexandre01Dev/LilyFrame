@@ -65,12 +65,36 @@ public enum UiPointerEventKind : uint
     Enter = 1,
     /// <summary>The pointer stopped hovering the target (deepest first).</summary>
     Leave = 2,
-    /// <summary>A button was pressed over the target.</summary>
+    /// <summary>A button was pressed over the target; bubbles.</summary>
     Down = 3,
-    /// <summary>A button was released over the target.</summary>
+    /// <summary>A button was released over the target; bubbles.</summary>
     Up = 4,
-    /// <summary>The pointer moved over the target.</summary>
+    /// <summary>The pointer moved over the target; bubbles.</summary>
     Move = 5,
+    /// <summary>
+    /// The pointer's first button went down: the target is pressed (CSS <c>:active</c>) until its last button is
+    /// released (outermost first, before the <see cref="Down"/>).
+    /// </summary>
+    Press = 6,
+    /// <summary>The target is no longer pressed by this pointer (deepest first).</summary>
+    Release = 7,
+    /// <summary>
+    /// A button was released over the target, the deepest node that both the pressed chain and the hover chain
+    /// hold (the nearest common ancestor of the down and up targets); bubbles.
+    /// </summary>
+    Click = 8,
+}
+
+/// <summary>A node's interaction state (<c>LF_UI_STATE_*</c>), from every pointer.</summary>
+[Flags]
+public enum UiNodeStates : uint
+{
+    /// <summary>Neither hovered nor pressed, or not a live node.</summary>
+    None = 0,
+    /// <summary>A pointer is over the node or one of its descendants.</summary>
+    Hovered = 1,
+    /// <summary>A pointer pressed the node (or a descendant) and holds a button.</summary>
+    Pressed = 2,
 }
 
 /// <summary>Pointer event flags.</summary>
@@ -83,7 +107,7 @@ public enum UiPointerEventFlags : uint
     TargetRemoved = 1,
 }
 
-/// <summary>One event targeted at one node (<c>lf_ui_pointer_event</c>, 72 bytes).</summary>
+/// <summary>One event targeted at one node (<c>lf_ui_pointer_event</c>, 80 bytes).</summary>
 [StructLayout(LayoutKind.Sequential)]
 public readonly struct UiPointerEvent
 {
@@ -91,7 +115,7 @@ public readonly struct UiPointerEvent
     public readonly UiPointerEventKind Kind;
     /// <summary>Host pointer identifier.</summary>
     public readonly uint Pointer;
-    /// <summary>For down and up events, the button; otherwise 0.</summary>
+    /// <summary>For down, up and click events, the button; otherwise 0.</summary>
     public readonly uint Button;
     /// <summary>Index of the input that produced the event.</summary>
     public readonly uint Input;
@@ -109,13 +133,24 @@ public readonly struct UiPointerEvent
     public readonly UiPointerEventFlags Flags;
     /// <summary>Pressed-button mask after the input.</summary>
     public readonly uint Buttons;
+    /// <summary>A bubbling event's first entry in the batch's paths; 0 otherwise.</summary>
+    public readonly uint PathStart;
+    /// <summary>A bubbling event's path length (the target, then each ancestor to the root); 0 otherwise.</summary>
+    public readonly uint PathLength;
+
+    /// <summary>
+    /// This event's propagation path in the batch's <paramref name="paths"/>: the target first, then each ancestor up
+    /// to the root; empty for an event that does not bubble.
+    /// </summary>
+    public ReadOnlySpan<UiNodeId> Path(ReadOnlySpan<UiNodeId> paths) =>
+        paths.Slice((int)PathStart, (int)PathLength);
 }
 
 /// <summary>A scene point to hit-test (<c>lf_ui_point</c>, 16 bytes).</summary>
 [StructLayout(LayoutKind.Sequential)]
 public readonly record struct UiPoint(double X, double Y);
 
-/// <summary>Outcome of a pointer or hit-test batch (<c>lf_ui_pointer_result</c>, 16 bytes).</summary>
+/// <summary>Outcome of a pointer or hit-test batch (<c>lf_ui_pointer_result</c>, 24 bytes).</summary>
 [StructLayout(LayoutKind.Sequential)]
 public readonly struct UiPointerResult
 {
@@ -125,4 +160,7 @@ public readonly struct UiPointerResult
     public readonly uint Count;
     /// <summary>Index of the failing input or point, or <see cref="UiBatchResult.NO_OPERATION"/>.</summary>
     public readonly uint ErrorInput;
+    /// <summary>Pointer events: path entries written, or required on BufferTooSmall.</summary>
+    public readonly uint PathCount;
+    private readonly uint _reserved;
 }

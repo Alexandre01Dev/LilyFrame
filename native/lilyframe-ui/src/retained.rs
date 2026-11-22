@@ -784,6 +784,8 @@ pub struct UiDocument {
     pointers: Vec<pointer::PointerState>,
     staged_pointers: Vec<pointer::PointerState>,
     events: Vec<PointerEvent>,
+    /// Propagation paths of the last batch's bubbling events.
+    event_paths: Vec<NodeId>,
 
     #[cfg(test)]
     layout_invocations: u64,
@@ -847,6 +849,7 @@ impl UiDocument {
             pointers: Vec::new(),
             staged_pointers: Vec::new(),
             events: Vec::new(),
+            event_paths: Vec::new(),
             #[cfg(test)]
             layout_invocations: 0,
             #[cfg(test)]
@@ -2644,8 +2647,8 @@ pub use paint::{DisplayList, PaintCommand, PaintCounts, PaintGlyph, PaintRect, P
 
 mod pointer;
 pub use pointer::{
-    MAX_BUTTONS, MAX_POINTER_INPUTS, MAX_POINTERS, PointerAction, PointerError, PointerEvent,
-    PointerEventKind, PointerFailure, PointerInput,
+    InteractionState, MAX_BUTTONS, MAX_POINTER_INPUTS, MAX_POINTERS, PointerAction, PointerError,
+    PointerEvent, PointerEventKind, PointerFailure, PointerInput,
 };
 
 #[cfg(test)]

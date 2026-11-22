@@ -522,3 +522,10 @@ Styles gain paint (border color, corner radii, text color) and text leaves the d
 batch's UTF-8 travels with `lf_ui_document_apply`; `lf_ui_document_read_paint` writes the display list a renderer
 draws. `lf_ui_style` is 536 bytes and `lf_ui_op` 616; ABIs 1 to 3 are refused. See
 [rust-ui-paint.md](rust-ui-paint.md).
+
+## Document ABI 5: input (N1)
+
+Hit-testing follows the display list (clips, rounded corners, `display: none`); pointer events gain `PRESS`,
+`RELEASE` and `CLICK`, and the bubbling ones (`DOWN`, `UP`, `MOVE`, `CLICK`) their propagation paths in a second
+buffer (`lf_ui_pointer_event` 80 bytes, `lf_ui_pointer_result` 24); `lf_ui_document_node_states` reports hover and
+press. The paint structures of ABI 4 are unchanged; ABIs 1 to 4 are refused. See [rust-ui-input.md](rust-ui-input.md).

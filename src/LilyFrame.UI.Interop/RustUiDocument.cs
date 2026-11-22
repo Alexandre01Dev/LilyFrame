@@ -22,7 +22,7 @@ namespace LilyFrame.UI.Interop;
 public sealed unsafe class RustUiDocument : IDisposable
 {
     private const uint EXPECTED_ABI_VERSION = 1;
-    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 4;
+    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 5;
     private const uint MAX_RESERVE = 10_000;
 
     // The measurer of the Apply running on this thread, for the trampoline (saved and restored, so a measurer may
@@ -42,8 +42,12 @@ public sealed unsafe class RustUiDocument : IDisposable
         UiDocumentStatus> _readPaint;
     private readonly delegate* unmanaged[Cdecl]<IntPtr, UiSceneItem*, uint, UiSceneInfo*, UiDocumentStatus>
         _readScene;
-    private readonly delegate* unmanaged[Cdecl]<IntPtr, UiPointerInput*, uint, UiPointerEvent*, uint,
-        UiPointerResult*, UiDocumentStatus> _pointerEvents;
+    private readonly delegate* unmanaged[Cdecl]<IntPtr, UiPointerInput*, uint, UiPointerEvent*, uint, UiNodeId*,
+        uint, UiPointerResult*, UiDocumentStatus> _pointerEvents;
+    private readonly delegate* unmanaged[Cdecl]<IntPtr, UiNodeId*, uint, UiNodeStates*, uint, UiPointerResult*,
+        UiDocumentStatus> _nodeStates;
+    // Paths for the overload that does not return them, grown when a batch outgrows it.
+    private UiNodeId[] _scratchPaths = new UiNodeId[256];
     private readonly delegate* unmanaged[Cdecl]<IntPtr, UiPoint*, uint, UiNodeId*, uint, UiPointerResult*,
         UiDocumentStatus> _hitTest;
 
@@ -95,7 +99,10 @@ public sealed unsafe class RustUiDocument : IDisposable
             _readScene = (delegate* unmanaged[Cdecl]<IntPtr, UiSceneItem*, uint, UiSceneInfo*, UiDocumentStatus>)
                 owner.Export("lf_ui_document_read_scene", path);
             _pointerEvents = (delegate* unmanaged[Cdecl]<IntPtr, UiPointerInput*, uint, UiPointerEvent*, uint,
-                UiPointerResult*, UiDocumentStatus>)owner.Export("lf_ui_document_pointer_events", path);
+                UiNodeId*, uint, UiPointerResult*, UiDocumentStatus>)owner.Export("lf_ui_document_pointer_events",
+                path);
+            _nodeStates = (delegate* unmanaged[Cdecl]<IntPtr, UiNodeId*, uint, UiNodeStates*, uint, UiPointerResult*,
+                UiDocumentStatus>)owner.Export("lf_ui_document_node_states", path);
             _hitTest = (delegate* unmanaged[Cdecl]<IntPtr, UiPoint*, uint, UiNodeId*, uint, UiPointerResult*,
                 UiDocumentStatus>)owner.Export("lf_ui_document_hit_test", path);
             // Install the destructor before creating the document; the single SafeHandle owns both resources.
@@ -284,9 +291,9 @@ public sealed unsafe class RustUiDocument : IDisposable
     }
 
     /// <summary>
-    /// Applies pointer inputs in order against the committed scene and writes the resulting enter, leave, down,
-    /// up and move events. On any status other than <see cref="UiDocumentStatus.Ok"/> no pointer state changes
-    /// and no event is written; on <see cref="UiDocumentStatus.BufferTooSmall"/> the count is the required size.
+    /// Applies pointer inputs in order against the committed scene and writes the resulting events, without their
+    /// propagation paths (the binding keeps them in a scratch buffer it grows as needed). Use the overload with
+    /// <c>paths</c> to bubble events.
     /// </summary>
     /// <exception cref="ArgumentException">The spans overlap in memory.</exception>
     /// <exception cref="ObjectDisposedException">This document has been disposed.</exception>
@@ -295,19 +302,81 @@ public sealed unsafe class RustUiDocument : IDisposable
     {
         lock (_lifetime)
         {
+            while (true)
+            {
+                UiDocumentStatus status = DispatchPointer(inputs, events, _scratchPaths, out result);
+                if (status != UiDocumentStatus.BufferTooSmall || result.Count > events.Length
+                    || result.PathCount <= _scratchPaths.Length)
+                {
+                    return status;
+                }
+                _scratchPaths = new UiNodeId[Math.Max(result.PathCount, (uint)_scratchPaths.Length * 2)];
+            }
+        }
+    }
+
+    /// <summary>
+    /// Applies pointer inputs in order against the committed scene and writes the resulting events (enter, leave,
+    /// press, down, move, up, click, release) and, into <paramref name="paths"/>, the propagation paths of the
+    /// bubbling ones (<see cref="UiPointerEvent.Path"/>). On any status other than <see cref="UiDocumentStatus.Ok"/>
+    /// no pointer state changes and nothing is written; on <see cref="UiDocumentStatus.BufferTooSmall"/>
+    /// <see cref="UiPointerResult.Count"/> and <see cref="UiPointerResult.PathCount"/> are the required sizes.
+    /// </summary>
+    /// <exception cref="ArgumentException">The spans overlap in memory.</exception>
+    /// <exception cref="ObjectDisposedException">This document has been disposed.</exception>
+    public UiDocumentStatus DispatchPointer(ReadOnlySpan<UiPointerInput> inputs, Span<UiPointerEvent> events,
+        Span<UiNodeId> paths, out UiPointerResult result)
+    {
+        lock (_lifetime)
+        {
             Enter();
             UiPointerResult local = default;
             UiDocumentStatus status;
             fixed (UiPointerInput* input = inputs)
             fixed (UiPointerEvent* output = events)
+            fixed (UiNodeId* path = paths)
             {
-                if (Overlaps((nuint)input, (nuint)inputs.Length * (nuint)sizeof(UiPointerInput), (nuint)output,
-                    (nuint)events.Length * (nuint)sizeof(UiPointerEvent)))
+                nuint inputBytes = (nuint)inputs.Length * (nuint)sizeof(UiPointerInput);
+                nuint eventBytes = (nuint)events.Length * (nuint)sizeof(UiPointerEvent);
+                nuint pathBytes = (nuint)paths.Length * (nuint)sizeof(UiNodeId);
+                if (Overlaps((nuint)input, inputBytes, (nuint)output, eventBytes)
+                    || Overlaps((nuint)input, inputBytes, (nuint)path, pathBytes)
+                    || Overlaps((nuint)output, eventBytes, (nuint)path, pathBytes))
                 {
-                    throw new ArgumentException("Pointer inputs and events must not overlap.");
+                    throw new ArgumentException("Pointer inputs, events and paths must not overlap.");
                 }
                 status = _pointerEvents(_owner.Document, input, (uint)inputs.Length, output, (uint)events.Length,
-                    &local);
+                    path, (uint)paths.Length, &local);
+            }
+            GC.KeepAlive(_owner);
+            result = local;
+            return status;
+        }
+    }
+
+    /// <summary>
+    /// The interaction state of each node, from every pointer's committed state; <see cref="UiNodeStates.None"/> for
+    /// an identity that names no live node. <paramref name="states"/> must hold at least as many entries as nodes.
+    /// </summary>
+    /// <exception cref="ArgumentException">The spans overlap in memory.</exception>
+    /// <exception cref="ObjectDisposedException">This document has been disposed.</exception>
+    public UiDocumentStatus ReadNodeStates(ReadOnlySpan<UiNodeId> nodes, Span<UiNodeStates> states,
+        out UiPointerResult result)
+    {
+        lock (_lifetime)
+        {
+            Enter();
+            UiPointerResult local = default;
+            UiDocumentStatus status;
+            fixed (UiNodeId* input = nodes)
+            fixed (UiNodeStates* output = states)
+            {
+                if (Overlaps((nuint)input, (nuint)nodes.Length * (nuint)sizeof(UiNodeId), (nuint)output,
+                    (nuint)states.Length * sizeof(uint)))
+                {
+                    throw new ArgumentException("Nodes and states must not overlap.");
+                }
+                status = _nodeStates(_owner.Document, input, (uint)nodes.Length, output, (uint)states.Length, &local);
             }
             GC.KeepAlive(_owner);
             result = local;

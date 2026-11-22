@@ -11,15 +11,21 @@ public sealed class RustUiPointerTests
     public void PointerStructuresMatchTheCHeaderLayout()
     {
         Assert.Equal(32, Unsafe.SizeOf<UiPointerInput>());
-        Assert.Equal(72, Unsafe.SizeOf<UiPointerEvent>());
+        Assert.Equal(80, Unsafe.SizeOf<UiPointerEvent>());
         Assert.Equal(16, Unsafe.SizeOf<UiPoint>());
-        Assert.Equal(16, Unsafe.SizeOf<UiPointerResult>());
+        Assert.Equal(24, Unsafe.SizeOf<UiPointerResult>());
         Assert.Equal(16, Marshal.OffsetOf<UiPointerInput>("X").ToInt32());
         Assert.Equal(16, Marshal.OffsetOf<UiPointerEvent>("Target").ToInt32());
         Assert.Equal(48, Marshal.OffsetOf<UiPointerEvent>("LocalX").ToInt32());
         Assert.Equal(64, Marshal.OffsetOf<UiPointerEvent>("Flags").ToInt32());
         Assert.Equal(68, Marshal.OffsetOf<UiPointerEvent>("Buttons").ToInt32());
+        Assert.Equal(72, Marshal.OffsetOf<UiPointerEvent>("PathStart").ToInt32());
+        Assert.Equal(76, Marshal.OffsetOf<UiPointerEvent>("PathLength").ToInt32());
         Assert.Equal(8, Marshal.OffsetOf<UiPointerResult>("Count").ToInt32());
+        Assert.Equal(16, Marshal.OffsetOf<UiPointerResult>("PathCount").ToInt32());
+        Assert.Equal((6u, 7u, 8u), ((uint)UiPointerEventKind.Press, (uint)UiPointerEventKind.Release,
+            (uint)UiPointerEventKind.Click));
+        Assert.Equal((1u, 2u), ((uint)UiNodeStates.Hovered, (uint)UiNodeStates.Pressed));
     }
 
     [Fact]
@@ -44,11 +50,15 @@ public sealed class RustUiPointerTests
             UiPointerInput.Move(1, 45, 15),
             UiPointerInput.Up(1, 0, 45, 15),
         ], events, out result));
+        // The press stays with A1's chain while hover moves to B; the click goes to their common ancestor.
         AssertEvents(events, result,
+            (UiPointerEventKind.Press, root), (UiPointerEventKind.Press, a), (UiPointerEventKind.Press, a1),
             (UiPointerEventKind.Down, a1), (UiPointerEventKind.Leave, a1), (UiPointerEventKind.Leave, a),
-            (UiPointerEventKind.Enter, b), (UiPointerEventKind.Move, b), (UiPointerEventKind.Up, b));
-        Assert.Equal((1u, 0u), (events[0].Buttons, events[0].Input));
-        Assert.Equal((0u, 2u), (events[5].Buttons, events[5].Input));
+            (UiPointerEventKind.Enter, b), (UiPointerEventKind.Move, b), (UiPointerEventKind.Up, b),
+            (UiPointerEventKind.Click, root), (UiPointerEventKind.Release, a1), (UiPointerEventKind.Release, a),
+            (UiPointerEventKind.Release, root));
+        Assert.Equal((1u, 0u), (events[3].Buttons, events[3].Input));
+        Assert.Equal((0u, 2u), (events[8].Buttons, events[8].Input));
 
         // Releasing a released button is rejected and nothing changes.
         Assert.Equal(UiDocumentStatus.PointerSequence, document.DispatchPointer(
@@ -180,6 +190,58 @@ public sealed class RustUiPointerTests
     }
 
     /// <summary>Root 100×100 with padding 10; A and B (30×30) side by side; A1 (10×10) inside A.</summary>
+    [Fact]
+    public void BubblingPathsNodeStatesAndClipsCrossTheBinding()
+    {
+        using RustUiDocument document = new(RustUiDocumentTests.Library);
+        (UiNodeId root, UiNodeId a, UiNodeId b, UiNodeId a1) = Scene(document);
+        UiPointerEvent[] events = new UiPointerEvent[16];
+        UiNodeId[] paths = new UiNodeId[64];
+        Assert.Equal(UiDocumentStatus.Ok, document.DispatchPointer([UiPointerInput.Down(1, 0, 15, 15)], events, paths,
+            out UiPointerResult result));
+        // Enter x3, Press x3, Down: only the Down bubbles, from A1 to the root.
+        Assert.Equal((7u, 3u), (result.Count, result.PathCount));
+        Assert.Equal([a1, a, root], events[6].Path(paths).ToArray());
+        Assert.True(events[0].Path(paths).IsEmpty);
+
+        UiNodeStates[] states = new UiNodeStates[4];
+        Assert.Equal(UiDocumentStatus.Ok, document.ReadNodeStates([root, a, b, a1], states, out result));
+        UiNodeStates both = UiNodeStates.Hovered | UiNodeStates.Pressed;
+        Assert.Equal([both, both, UiNodeStates.None, both], states);
+        Assert.Equal(UiDocumentStatus.BufferTooSmall, document.ReadNodeStates([root, a], states.AsSpan(0, 1),
+            out result));
+        Assert.Equal(2u, result.Count);
+
+        // A path buffer too small: the required counts, nothing committed; the overload without paths still works.
+        Assert.Equal(UiDocumentStatus.BufferTooSmall, document.DispatchPointer([UiPointerInput.Up(1, 0, 15, 15)],
+            events, paths.AsSpan(0, 1), out result));
+        Assert.Equal((5u, 6u), (result.Count, result.PathCount));
+        Assert.Equal(UiDocumentStatus.Ok, document.ReadNodeStates([a1], states, out _));
+        Assert.Equal(both, states[0]);
+        Assert.Equal(UiDocumentStatus.Ok, document.DispatchPointer([UiPointerInput.Up(1, 0, 15, 15)], events,
+            out result));
+        Assert.Equal(UiPointerEventKind.Click, events[1].Kind);
+        Assert.Equal(UiDocumentStatus.Ok, document.ReadNodeStates([a1], states, out _));
+        Assert.Equal(UiNodeStates.Hovered, states[0]);
+
+        // Clipping A to its box (radius 0): A1 moved partly outside it is hit only inside A.
+        UiStyle clip = UiStyle.Initial with { Overflow = UiOverflow.Hidden };
+        UiStyle shifted = UiStyle.Initial with { Margin = UiEdgeLengths.All(UiLength.Points(25)) };
+        UiNodeId[] ids = new UiNodeId[1];
+        document.ReadScene([], out UiSceneInfo info);
+        Assert.Equal(UiDocumentStatus.Ok, document.Apply(info.DocumentRevision,
+        [
+            UiOperation.Patch(UiNodeRef.Existing(a), UiStyleFields.Overflow, clip),
+            UiOperation.Patch(UiNodeRef.Existing(a1), UiStyleFields.Margin, shifted),
+        ], ids, new UiSceneCommand[8], out _));
+        UiNodeId[] hits = new UiNodeId[2];
+        // A1 now spans (35, 35)..(45, 45); A ends at 40.
+        Assert.Equal(UiDocumentStatus.Ok, document.HitTest([new UiPoint(37, 37), new UiPoint(42, 42)], hits,
+            out _));
+        // (42, 42) is outside A's clip and below B (which ends at y = 40): the root.
+        Assert.Equal([a1, root], hits);
+    }
+
     private static (UiNodeId Root, UiNodeId A, UiNodeId B, UiNodeId A1) Scene(RustUiDocument document)
     {
         UiNodeId[] ids = new UiNodeId[4];
