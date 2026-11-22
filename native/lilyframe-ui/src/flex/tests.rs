@@ -3049,3 +3049,61 @@ fn a_stretched_item_gives_its_height_to_a_ratio_child_of_its_content_width() {
         );
     }
 }
+
+/// WPT `position-relative-with-scrollable-with-abspos-crash`: a word longer than its box (176 px of text in a block
+/// 80 px wide) is in its scroll container's scrollable overflow, so `overflow: auto` takes a horizontal scrollbar and
+/// grows by it, as Chromium; text that fits takes none.
+#[test]
+fn text_wider_than_its_box_gives_an_auto_scroll_container_a_scrollbar() {
+    /// One unbreakable word: as wide as asked when told the width, its own width otherwise.
+    struct Word(f64);
+    impl ContentMeasurer for Word {
+        fn measure(&mut self, _: NodeId, request: MeasureRequest) -> Size {
+            let width = match request.width.mode {
+                MeasureMode::Exactly => request.width.size,
+                _ => self.0,
+            };
+            Size {
+                width,
+                height: 18.0,
+            }
+        }
+        fn overflow_width(&mut self, _: NodeId, width: f64) -> Option<f64> {
+            (self.0 > width).then_some(self.0)
+        }
+    }
+    for (word, height) in [(176.0, 33.0), (60.0, 18.0)] {
+        let mut tree = FlexTree::new(Style {
+            display: Display::Block,
+            width: p(80.0),
+            ..Style::default()
+        });
+        let scroller = tree
+            .add(
+                NodeId::ROOT,
+                scrolling(
+                    Overflow::Auto,
+                    Style {
+                        display: Display::Block,
+                        ..Style::default()
+                    },
+                ),
+            )
+            .unwrap();
+        let text = tree
+            .add_measured(
+                scroller,
+                Style {
+                    display: Display::Block,
+                    ..Style::default()
+                },
+            )
+            .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), Some(&mut Word(word))).unwrap();
+        assert_eq!(
+            boxes(&layout, &[scroller, text]),
+            [[0.0, 0.0, 80.0, height], [0.0, 0.0, 80.0, 18.0]],
+            "a word of {word}"
+        );
+    }
+}

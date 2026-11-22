@@ -929,6 +929,26 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         style.position != Position::Static || node == self.root
     }
 
+    /// How far a measured leaf's content reaches across, from its border box's left, when it is wider than its content
+    /// box (a word longer than the line): the measurer's answer for its content width.
+    fn overflow_reach(&mut self, record: &BoxRecord) -> Option<f64> {
+        if !self.is_measured(record.node) {
+            return None;
+        }
+        let source = self.source_of(record.node);
+        let style = self.source.style(source);
+        let (left, right) = (
+            style.border.left + record.padding.left,
+            style.border.right + record.padding.right,
+        );
+        let content = (record.width - left - right).max(0.0);
+        let measurer = self.measurer.as_mut()?;
+        measurer
+            .overflow_width(NodeId(source), content)
+            .filter(|width| width.is_finite())
+            .map(|width| left + width)
+    }
+
     /// The measurer's baseline for a measured leaf, from its content box's top.
     fn leaf_baseline(&mut self, node: u32) -> Option<f64> {
         let source = self.source_of(node);
@@ -1271,7 +1291,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// with the box's end padding after them (Chromium's scrollable overflow; what overflows above or to the left
     /// cannot be scrolled to, and counts for nothing).
     fn overflows(
-        &self,
+        &mut self,
         record: u32,
         style: &Style,
         padding: Edges,
@@ -1287,6 +1307,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let (content_width, content_height) = self.content;
             let left = style.border.left + padding.left;
             let top = style.border.top + padding.top;
+            // A word longer than the content box goes past it.
+            let content_width = self
+                .overflow_reach(&laid)
+                .map_or(content_width, |reach| f64::max(content_width, reach - left));
             return (
                 left + content_width + padding.right > right_edge,
                 top + content_height + padding.bottom > bottom_edge,
@@ -1294,8 +1318,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let (mut right, mut bottom) = (0.0f64, 0.0f64);
         let (mut left, mut top) = (INFINITY, INFINITY);
-        for &child in self.ws.children_of(&laid) {
-            let child = &self.ws.records[child as usize];
+        for index in 0..laid.child_count as usize {
+            let child =
+                self.ws.records[self.ws.record_children[laid.children as usize + index] as usize];
             let in_flow =
                 self.source.style(self.source_of(child.node)).position != Position::Absolute;
             let (end_x, end_y) = if in_flow {
@@ -1303,7 +1328,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 (0.0, 0.0)
             };
-            let (reach_x, reach_y) = self.reach(child, 0);
+            let (reach_x, reach_y) = self.reach(&child, 0);
             right = f64::max(right, f64::max(child.x + child.width + end_x, reach_x));
             bottom = f64::max(bottom, f64::max(child.y + child.height + end_y, reach_y));
             left = f64::min(left, child.x);
@@ -1330,14 +1355,21 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
 
     /// The right and bottom edges of a placed box's scrollable overflow, in its parent's coordinates: its border
     /// box, and what its descendants reach when it does not clip them (`overflow: visible`).
-    fn reach(&self, record: &BoxRecord, depth: usize) -> (f64, f64) {
+    fn reach(&mut self, record: &BoxRecord, depth: usize) -> (f64, f64) {
         let (mut right, mut bottom) = (record.x + record.width, record.y + record.height);
         if depth < MAX_FLEX_DEPTH
             && self.source.style(self.source_of(record.node)).overflow == Overflow::Visible
         {
-            for &child in self.ws.children_of(record) {
-                let (child_right, child_bottom) =
-                    self.reach(&self.ws.records[child as usize], depth + 1);
+            if record.child_count == 0 {
+                // Text that does not fit its box overflows it.
+                if let Some(reach) = self.overflow_reach(record) {
+                    right = f64::max(right, record.x + reach);
+                }
+            }
+            for index in 0..record.child_count as usize {
+                let child = self.ws.records
+                    [self.ws.record_children[record.children as usize + index] as usize];
+                let (child_right, child_bottom) = self.reach(&child, depth + 1);
                 right = f64::max(right, record.x + child_right);
                 bottom = f64::max(bottom, record.y + child_bottom);
             }

@@ -91,11 +91,12 @@ others.
 `LilyFrame.Layout` still lays baseline alignment out as flex-end: it has no baseline in its measurement contract, and
 its random comparisons with the core do not use baseline alignment.
 
-## Still different from Chromium (10 Taffy fixtures, 14 WPT pages)
+## Still different from Chromium (10 Taffy fixtures, 13 WPT pages)
 
 Since the table above, positioning (document ABI 8), scrollbars (9), block alignment and flow roots (10), definite
-sizes after flexing (Flexbox §9.8) and a block item's definite height in its content width brought the bench (host
-`bb8643d8`, Edge 158) to 840 of the 850 compiled Taffy fixtures and 325 of the 339 compiled WPT css-flexbox pages,
+sizes after flexing (Flexbox §9.8), a block item's definite height in its content width and text in a scroll
+container's scrollable overflow brought the bench (host
+`bb8643d8`, Edge 158) to 840 of the 850 compiled Taffy fixtures and 326 of the 339 compiled WPT css-flexbox pages,
 with no regression at any step. What is left:
 
 - **Intrinsic sizes through ratios and stretched sizes**: a ratio on a flex container sized by its content, an item's
@@ -108,9 +109,9 @@ with no regression at any step. What is left:
 - **The intrinsic width of a wrapping column** is one line's (`multiline_column_max_height`); Chromium lays the lines
   out. WPT `align-content-wrap-002`.
 - **Baselines**: `flex_container_baseline_column_reverse_wrap_reverse`, WPT `align-baseline`.
-- **Text that overflows a scroll container**: an unbreakable word wider than its box counts in Chromium's scrollable
-  overflow, so an `overflow: auto` ancestor gets a scrollbar (WPT `position-relative-with-scrollable-with-abspos-crash`,
-  and `overflow-auto-004`, whose URL Chromium also breaks after its slashes, UAX #14).
+- **Line breaks inside words**: Chromium breaks a URL after its slashes (UAX #14), so in WPT `overflow-auto-004` it
+  takes two lines and its scroll container a scrollbar. (A word wider than its box is now scrollable overflow, as in
+  Chromium.)
 - **The compiler's**: `flexbox-mbp-horiz-003` and `-reverse` are XHTML whose `<style>` holds an XML comment, which
   the XML parser drops and an HTML parser does not.
 - Small ones: `bevy_issue_8017`, `xflex_basis_zero_undefined_main_size_hidden`,

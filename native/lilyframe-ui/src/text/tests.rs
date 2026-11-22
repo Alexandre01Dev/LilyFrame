@@ -661,3 +661,23 @@ fn a_document_of_paragraphs_lays_out_like_the_stateless_engine_through_resizes()
     // Back at 320, the same boxes as at first.
     assert_eq!(document.snapshot().rects, rects.as_slice());
 }
+
+#[test]
+fn overflow_width_is_the_widest_line_past_the_width() {
+    // "abcdefgh" (64) cannot break at 40: the text is 64 wide; at 100 it fits.
+    assert_eq!(
+        overflow_width(font(), "abcdefgh ij", &STYLE, 40.0),
+        Some(64.0)
+    );
+    assert_eq!(overflow_width(font(), "abcdefgh ij", &STYLE, 100.0), None);
+    // A nowrap line is its whole width.
+    let nowrap = TextStyle {
+        white_space: WhiteSpace::NoWrap,
+        ..STYLE
+    };
+    assert_eq!(
+        overflow_width(font(), "ab cd ef", &nowrap, 20.0),
+        Some(56.0)
+    );
+    assert_eq!(overflow_width(font(), "   ", &STYLE, 0.0), None);
+}

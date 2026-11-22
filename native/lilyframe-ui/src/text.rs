@@ -270,6 +270,17 @@ pub fn measure(
     })
 }
 
+/// How wide `text` set in `font` with `style` is when it is set `width` wide, when that is wider than `width`: a
+/// word longer than the line, or a `nowrap` line. The style must be valid.
+pub fn overflow_width(font: &Font, text: &str, style: &TextStyle, width: f64) -> Option<f64> {
+    let request = MeasureRequest {
+        width: crate::flex::MeasureAxis::new(MeasureMode::AtMost, width.max(0.0)),
+        height: crate::flex::MeasureAxis::new(MeasureMode::Undefined, 0.0),
+    };
+    let widest = measure(font, text, style, request).ok()?.width;
+    (widest > width + FIT_EPSILON).then_some(widest)
+}
+
 /// The vertical metrics of a set line: its height, and where its baseline is from its top.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LineMetrics {
