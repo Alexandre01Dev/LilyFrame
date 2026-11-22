@@ -17,8 +17,8 @@
 use std::borrow::Cow;
 
 use super::style::{
-    Align, AlignContent, BoxSizing, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
-    JustifyContent, Length, Overflow, Position, Style,
+    Align, AlignContent, BoxSizing, Display, EdgeLengths, Edges, FlexDirection, FlexWrap, Justify,
+    JustifyAlign, JustifyContent, Length, Overflow, Position, Style,
 };
 use super::{
     Constraints, ContentMeasurer, FlexError, MAX_FLEX_DEPTH, MeasureAxis, MeasureMode,
@@ -36,9 +36,11 @@ const VARIANT: u32 = 1 << 31;
 /// Intrinsic cache entries with this flag hold a content size (`intrinsic_content`), not a contribution.
 const CONTENT: u8 = 1 << 2;
 /// Layout cache keys with this bit are for a block box whose vertical margins may collapse with its children's.
-const COLLAPSE: u8 = 1 << 6;
+const COLLAPSE: u16 = 1 << 6;
 /// Layout cache keys with this bit are for the layout root, the containing block of last resort.
-const ROOT: u8 = 1 << 7;
+const ROOT: u16 = 1 << 7;
+/// Layout cache keys with this bit are for a box whose given height is indefinite for its children's percentages.
+const INDEFINITE_HEIGHT: u16 = 1 << 8;
 
 /// The tree a pass lays out. Node identifiers are below `capacity()`.
 pub(crate) trait LayoutSource {
@@ -330,7 +332,7 @@ struct VariantRecord {
 #[derive(Clone, Copy, Debug)]
 struct LayoutEntry {
     key: [u64; 6],
-    present: u8,
+    present: u16,
     record: u32,
     next: u32,
 }
@@ -833,6 +835,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             None,
             None,
             false,
+            false,
         )?;
         let placed = BoxRecord {
             x: margins.left,
@@ -885,7 +888,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(())
     }
 
-    fn lookup_layout(&self, node: u32, key: [u64; 6], present: u8) -> Option<u32> {
+    fn lookup_layout(&self, node: u32, key: [u64; 6], present: u16) -> Option<u32> {
         let mut entry = self.heads(node).layout;
         while entry != NONE {
             let candidate = &self.ws.layout_entries[entry as usize];
@@ -909,6 +912,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         limit_width: Option<f64>,
         limit_height: Option<f64>,
         collapse: bool,
+        indefinite_height: bool,
     ) -> Result<u32, PassError> {
         if depth > MAX_FLEX_DEPTH {
             return Err(self.fail(node, FlexError::DepthLimit));
@@ -920,7 +924,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // The containing block's size only resolves the box's own percentages (its children see the box's inner
         // size): a box without them has the same layout in every containing block, and one cache entry for all.
         let style = self.style(node);
-        let (bits, mut present) = key([
+        let (bits, present) = key([
             cb_width.filter(|_| percent_of_width(&style)),
             cb_height.filter(|_| percent_of_height(&style)),
             forced_width,
@@ -928,8 +932,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             limit_width,
             limit_height,
         ]);
+        let mut present = u16::from(present);
         if collapse {
             present |= COLLAPSE;
+        }
+        if indefinite_height {
+            present |= INDEFINITE_HEIGHT;
         }
         if node == self.root {
             present |= ROOT;
@@ -947,6 +955,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             limit_width,
             limit_height,
             collapse,
+            indefinite_height,
         )?;
         let result = self.ws.records[record as usize];
         if !result.width.is_finite() || !result.height.is_finite() {
@@ -979,6 +988,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         limit_width: Option<f64>,
         limit_height: Option<f64>,
         collapse: bool,
+        indefinite_height: bool,
     ) -> Result<u32, PassError> {
         self.note_computed(node);
         let style = self.style(node);
@@ -1113,6 +1123,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     ratio_height,
                     gutter_width,
                     gutter_height,
+                    indefinite_height,
                 },
                 limit_width,
                 limit_height,
@@ -1160,6 +1171,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             );
         }
         let (mut right, mut bottom) = (0.0f64, 0.0f64);
+        let (mut left, mut top) = (INFINITY, INFINITY);
         for &child in self.ws.children_of(&laid) {
             let child = &self.ws.records[child as usize];
             let in_flow =
@@ -1169,10 +1181,46 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 (0.0, 0.0)
             };
-            right = f64::max(right, child.x + child.width + end_x);
-            bottom = f64::max(bottom, child.y + child.height + end_y);
+            let (reach_x, reach_y) = self.reach(child, 0);
+            right = f64::max(right, f64::max(child.x + child.width + end_x, reach_x));
+            bottom = f64::max(bottom, f64::max(child.y + child.height + end_y, reach_y));
+            left = f64::min(left, child.x);
+            top = f64::min(top, child.y);
         }
-        (right > right_edge, bottom > bottom_edge)
+        // A flex container scrolls to what overflows the start of a reversed axis too (Chromium): its content
+        // starts at the other end.
+        let (reverse_x, reverse_y) = if style.display == Display::Flex {
+            let wrap_reverse = style.wrap == FlexWrap::WrapReverse;
+            match style.direction {
+                FlexDirection::Row => (false, wrap_reverse),
+                FlexDirection::RowReverse => (true, wrap_reverse),
+                FlexDirection::Column => (wrap_reverse, false),
+                FlexDirection::ColumnReverse => (wrap_reverse, true),
+            }
+        } else {
+            (false, false)
+        };
+        (
+            right > right_edge || (reverse_x && left < style.border.left - EPSILON),
+            bottom > bottom_edge || (reverse_y && top < style.border.top - EPSILON),
+        )
+    }
+
+    /// The right and bottom edges of a placed box's scrollable overflow, in its parent's coordinates: its border
+    /// box, and what its descendants reach when it does not clip them (`overflow: visible`).
+    fn reach(&self, record: &BoxRecord, depth: usize) -> (f64, f64) {
+        let (mut right, mut bottom) = (record.x + record.width, record.y + record.height);
+        if depth < MAX_FLEX_DEPTH
+            && self.source.style(self.source_of(record.node)).overflow == Overflow::Visible
+        {
+            for &child in self.ws.children_of(record) {
+                let (child_right, child_bottom) =
+                    self.reach(&self.ws.records[child as usize], depth + 1);
+                right = f64::max(right, record.x + child_right);
+                bottom = f64::max(bottom, record.y + child_bottom);
+            }
+        }
+        (right, bottom)
     }
 
     /// `compute_core`'s box once its sizes are known: a measured leaf, a block or a flex container, with its
@@ -1261,7 +1309,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 .leaf_baseline(node)
                 .map(|baseline| baseline + style.border.top + padding.top);
             // An empty block leaf lets margins collapse through it; content (a line box) does not.
-            let through = style.display == Display::Block
+            let through = style.display.is_block()
                 && !blocks_collapse_through(&style, padding, height, cb_height)
                 && measured_height == 0.0
                 && content.height == 0.0;
@@ -1272,7 +1320,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             self.content = (content.width, content.height);
             record
-        } else if style.display == Display::Block {
+        } else if style.display.is_block() {
             self.block(node, depth, sizes, limit_width, collapse)?
         } else {
             self.flex(node, depth, sizes, limit_width)?
@@ -1565,7 +1613,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             });
         let inner_height = dimension(style.height, cb_height, extra_height, &style)
             .map(|height| (height - extra_height - scroll_gutter(&style)).max(0.0));
-        let mut sum_up = if style.display == Display::Block {
+        let mut sum_up = if style.display.is_block() {
             !row
         } else {
             is_row(&style) == row
@@ -1783,6 +1831,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             ratio_height: _,
             gutter_width,
             gutter_height,
+            indefinite_height,
         } = sizes;
         // What the content box leaves of the border box: padding, border and scrollbars.
         let (inset_width, inset_height) =
@@ -1793,13 +1842,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let cross_reverse = style.wrap == FlexWrap::WrapReverse;
         let inner_width = width.map(|width| (width - inset_width).max(0.0));
         let inner_height = height.map(|height| (height - inset_height).max(0.0));
+        // The children's percentages refer to the inner height, unless it is indefinite for them (§9.8).
+        let percent_height = inner_height.filter(|_| !indefinite_height);
         let definite_main = if row { inner_width } else { inner_height };
+        // What the items' main-axis percentages refer to (their basis, size and maximum).
+        let percent_main = if row { inner_width } else { percent_height };
         let definite_cross = if row { inner_height } else { inner_width };
         let main_gap = (if row { style.column_gap } else { style.row_gap })
-            .resolve(definite_main)
+            .resolve(if row { inner_width } else { percent_height })
             .unwrap_or(0.0);
         let cross_gap = (if row { style.row_gap } else { style.column_gap })
-            .resolve(definite_cross)
+            .resolve(if row { percent_height } else { inner_width })
             .unwrap_or(0.0);
 
         let (child_base, child_count) = self.push_children(node)?;
@@ -1819,17 +1872,32 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let child_style = self.style(child);
             let child_margins = child_style.margin.resolve(inner_width);
             let child_extra = extra_of(&child_style, row, inner_width);
-            let mut basis = dimension(child_style.basis, definite_main, child_extra, &child_style);
+            let mut basis = dimension(child_style.basis, percent_main, child_extra, &child_style);
             if child_style.basis.is_auto() {
                 let preferred = if row {
                     child_style.width
                 } else {
                     child_style.height
                 };
-                basis = dimension(preferred, definite_main, child_extra, &child_style);
+                basis = dimension(preferred, percent_main, child_extra, &child_style);
             }
             let cross_force =
                 initial_cross(&style, &child_style, definite_cross, child_margins, row);
+            // A definite flex basis: a definite size, or one a ratio gives from a definite cross size (§9.2.3.B).
+            let definite_basis = basis.is_some()
+                || (child_style.aspect_ratio.is_some()
+                    && (cross_force.is_some()
+                        || dimension(
+                            if row {
+                                child_style.height
+                            } else {
+                                child_style.width
+                            },
+                            definite_cross,
+                            extra_of(&child_style, !row, inner_width),
+                            &child_style,
+                        )
+                        .is_some()));
             // Flex base size ignores the item's main-axis min/max (§9.2). Using an already-clamped natural layout
             // here changes scaled shrink weights and produces incorrect redistribution.
             let basis = match basis {
@@ -1841,11 +1909,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                             base,
                             depth + 1,
                             inner_width,
-                            inner_height,
+                            percent_height,
                             None,
                             cross_force,
                             None,
                             None,
+                            false,
                             false,
                         )?
                     } else {
@@ -1853,32 +1922,33 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                             base,
                             depth + 1,
                             inner_width,
-                            inner_height,
+                            percent_height,
                             cross_force,
                             None,
                             definite_cross,
                             None,
+                            false,
                             false,
                         )?
                     };
                     main_of(&self.ws.records[natural as usize], row)
                 }
             };
-            let minimum = self.minimum_main(child, depth + 1, row, inner_width, inner_height)?;
+            let minimum = self.minimum_main(child, depth + 1, row, inner_width, percent_height)?;
             let maximum = dimension(
                 if row {
                     child_style.max_width
                 } else {
                     child_style.max_height
                 },
-                definite_main,
+                percent_main,
                 child_extra,
                 &child_style,
             )
             .unwrap_or(INFINITY);
             // An item with a ratio and an indefinite cross size: its cross limits, through the ratio, bound the
             // main size before its own limits do.
-            let cross_reference = if row { inner_height } else { inner_width };
+            let cross_reference = if row { percent_height } else { inner_width };
             let cross_extra = extra_of(&child_style, !row, inner_width);
             let (minimum, maximum) = match child_style.aspect_ratio {
                 Some(ratio)
@@ -1921,6 +1991,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     violation: 0.0,
                     record: NONE,
                     margins: child_margins,
+                    definite_basis,
                 },
             )?;
         }
@@ -2024,11 +2095,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         item.node,
                         depth + 1,
                         inner_width,
-                        inner_height,
+                        percent_height,
                         Some(item.target),
                         cross_force,
                         None,
                         None,
+                        false,
                         false,
                     )?
                 } else {
@@ -2036,12 +2108,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         item.node,
                         depth + 1,
                         inner_width,
-                        inner_height,
+                        percent_height,
                         cross_force,
                         Some(item.target),
                         definite_cross,
                         None,
                         false,
+                        definite_main.is_none() && !item.definite_basis,
                     )?
                 };
                 let outer_cross =
@@ -2131,7 +2204,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             origin_x: style.border.left + padding.left,
             origin_y: style.border.top + padding.top,
             cb_width: inner_width,
-            cb_height: inner_height,
+            cb_height: percent_height,
+            indefinite_main: !row && definite_main.is_none(),
             depth: depth + 1,
         };
         // The container's first baseline comes from its visually first line (the top one, wrap-reverse included):
@@ -2509,6 +2583,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         None,
                         None,
                         false,
+                        false,
                     )?
                 } else {
                     self.compute(
@@ -2521,6 +2596,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         None,
                         None,
                         false,
+                        frame.indefinite_main && !item.definite_basis,
                     )?
                 };
                 item_cross = cross_of(&self.ws.records[record as usize], row);
@@ -2619,6 +2695,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             ratio_height,
             gutter_width,
             gutter_height,
+            indefinite_height,
         } = sizes;
         let style = self.style(node);
         let width = match width {
@@ -2644,7 +2721,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
         };
         let inner_width = (width - extra_width - gutter_width).max(0.0);
-        let inner_height = height.map(|height| (height - extra_height - gutter_height).max(0.0));
+        // Children resolve their percentages against it, unless it is indefinite for them (§9.8).
+        let inner_height = height
+            .filter(|_| !indefinite_height)
+            .map(|height| (height - extra_height - gutter_height).max(0.0));
         let (child_base, child_count) = self.push_children(node)?;
         let result_base = self.ws.results.len();
         for _ in 0..child_count {
@@ -2686,10 +2766,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     child_style,
                 )
                 .is_some();
-            let fill_width = if child_style.width.is_auto() && !ratio_width {
+            // justify-self (or the container's justify-items): start, end and center give an auto width its content's
+            // width, within the line (CSS Box Alignment 3 §6.1).
+            let justify = justification(&style, child_style);
+            let aligned = matches!(
+                justify.value,
+                Justify::Start | Justify::End | Justify::Center
+            );
+            let fill_width = if child_style.width.is_auto() && !ratio_width && !aligned {
                 Some((inner_width - child_margin.horizontal()).max(0.0))
             } else {
                 None
+            };
+            let line = if aligned {
+                (inner_width - child_margin.horizontal()).max(0.0)
+            } else {
+                inner_width
             };
             let record = self.compute(
                 child,
@@ -2698,9 +2790,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 inner_height,
                 fill_width,
                 None,
-                Some(inner_width),
+                Some(line),
                 None,
-                child_style.display == Display::Block,
+                child_style.display.is_block(),
+                false,
             )?;
             let laid_out = self.ws.records[record as usize];
             let free = inner_width - laid_out.width - child_margin.horizontal();
@@ -2709,6 +2802,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 child_margin =
                     auto_margins(child_margin, &child_style.margin, true, free / auto as f64);
             }
+            // Auto margins take the free space first; otherwise the box goes where it is justified, past the
+            // line's start too unless it is safe.
+            let justified = if auto > 0 {
+                0.0
+            } else {
+                let offset = match justify.value {
+                    Justify::End => free,
+                    Justify::Center => free / 2.0,
+                    _ => 0.0,
+                };
+                if justify.safe && offset < 0.0 {
+                    0.0
+                } else {
+                    offset
+                }
+            };
             let child_collapse = self.collapse_of(&laid_out);
             let top = child_collapse.top.with(child_margin.top);
             let bottom = child_collapse.bottom.with(child_margin.bottom);
@@ -2719,7 +2828,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 active.join(top).resolve()
             };
-            let x = style.border.left + padding.left + child_margin.left;
+            let x = style.border.left + padding.left + child_margin.left + justified;
             let placed = self.place(
                 record,
                 x,
@@ -3027,6 +3136,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             None,
             None,
             false,
+            false,
         )?;
         let laid_out = self.ws.records[record as usize];
         if let (Some(left), Some(right)) = (left, right) {
@@ -3146,7 +3256,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         - padding.horizontal(),
                     height: (parent.height - border.vertical() - gutter_height).max(0.0)
                         - padding.vertical(),
-                    block_y: (parent_style.display == Display::Block)
+                    block_y: (parent_style.display.is_block())
                         .then_some(y + child_record.y - cb.top),
                 };
                 let (laid, box_x, box_y, margins) = self.absolute_box(
@@ -3199,6 +3309,9 @@ struct Sizing {
     /// The scrollbars' room: the vertical bar's, taken from the width, and the horizontal bar's, from the height.
     gutter_width: f64,
     gutter_height: f64,
+    /// The given height sizes the box but is indefinite for its children's percentages (a flexed height in a
+    /// column whose height is indefinite: CSS Flexbox §9.8).
+    indefinite_height: bool,
 }
 
 /// What every line of a flex container shares when it is placed.
@@ -3213,6 +3326,9 @@ struct LineFrame {
     origin_y: f64,
     cb_width: Option<f64>,
     cb_height: Option<f64>,
+    /// A column of indefinite height: an item's flexed height is indefinite for its children unless its basis is
+    /// definite (§9.8).
+    indefinite_main: bool,
     /// Depth of the items.
     depth: usize,
 }
@@ -3230,6 +3346,9 @@ struct FlexItem {
     violation: f64,
     record: u32,
     margins: Edges,
+    /// The flex basis is a definite size (§9.8: in a column of indefinite height, an item's flexed height is
+    /// definite only then).
+    definite_basis: bool,
 }
 
 impl FlexItem {
@@ -3371,7 +3490,7 @@ fn static_position(
 ) -> f64 {
     let free = available - size - sum(margins, horizontal);
     let main_axis = is_row(parent) == horizontal;
-    if parent.display == Display::Block {
+    if parent.display.is_block() {
         return start_edge(margins, horizontal, false);
     }
     let (mut start, reverse) = if main_axis {
@@ -3434,7 +3553,18 @@ fn percent_of_height(style: &Style) -> bool {
 /// A block container that starts a formatting context of its own: a scroll container, or one whose content is
 /// aligned (`align-content` other than normal, which the style spells `stretch`).
 fn independent_context(style: &Style) -> bool {
-    scroll_container(style) || style.align_content != AlignContent::Stretch
+    scroll_container(style)
+        || style.align_content != AlignContent::Stretch
+        || style.display == Display::FlowRoot
+}
+
+/// A block-level box's inline alignment: its `justify-self`, or its block container's `justify-items` for `auto`.
+fn justification(parent: &Style, child: &Style) -> JustifyAlign {
+    if child.justify_self.value == Justify::Auto {
+        parent.justify_items
+    } else {
+        child.justify_self
+    }
 }
 
 /// The scrollbars' room a box always reserves (`overflow: scroll`; `auto` depends on its content).

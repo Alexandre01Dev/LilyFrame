@@ -305,5 +305,17 @@
       { "id": "b", "style": { "width": 100 } }
     ] },
     "expected": { "root": [0,0,300,100], "a": [0,0,200,100], "inner": [0,0,100,50], "b": [200,0,100,100] }
+  },
+  {
+    "name": "a flexed height is indefinite for percentages in a column of indefinite height",
+    "tree": { "id": "root", "style": { "direction": "column", "width": 200, "minHeight": 200 }, "children": [
+      { "id": "a", "style": { "display": "block", "grow": 1 }, "children": [
+        { "id": "c", "style": { "display": "block", "height": "100%" } }
+      ] },
+      { "id": "b", "style": { "display": "block", "height": 50 }, "children": [
+        { "id": "d", "style": { "display": "block", "height": "100%" } }
+      ] }
+    ] },
+    "expected": { "root": [0,0,200,200], "a": [0,0,200,150], "c": [0,0,200,0], "b": [0,150,200,50], "d": [0,0,200,50] }
   }
 ]

@@ -1,6 +1,6 @@
 namespace LilyFrame.Layout;
 
-public enum Display { Flex, Block, None }
+public enum Display { Flex, Block, None, FlowRoot }
 public enum FlexDirection { Row, RowReverse, Column, ColumnReverse }
 public enum FlexWrap { NoWrap, Wrap, WrapReverse }
 public enum JustifyContent { FlexStart, FlexEnd, Center, SpaceBetween, SpaceAround, SpaceEvenly }

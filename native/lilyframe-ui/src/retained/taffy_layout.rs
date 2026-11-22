@@ -300,7 +300,7 @@ fn convert(style: &flex::Style) -> taffy::Style {
     let mut converted = taffy::Style::DEFAULT;
     converted.display = match style.display {
         flex::Display::Flex => Display::Flex,
-        flex::Display::Block => Display::Block,
+        flex::Display::Block | flex::Display::FlowRoot => Display::Block,
         flex::Display::None => Display::None,
     };
     converted.box_sizing = match style.box_sizing {

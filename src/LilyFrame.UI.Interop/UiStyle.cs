@@ -14,6 +14,27 @@ public enum UiDisplay : uint
     Block = 1,
     /// <summary>Not laid out; the node and its subtree get empty boxes.</summary>
     None = 2,
+    /// <summary>A block container that starts a formatting context of its own (<c>flow-root</c>, document ABI 10).</summary>
+    FlowRoot = 3,
+}
+
+/// <summary>
+/// <c>justify-self</c> / <c>justify-items</c> of a block-level box in block layout (<c>LF_UI_JUSTIFY_SELF_*</c>, document
+/// ABI 10); or <see cref="Safe"/> into a value to fall back to the start when the box is wider than its line.
+/// </summary>
+public enum UiJustify : uint
+{
+    /// <summary>justify-self: the parent's justify-items; justify-items: normal.</summary>
+    Auto = 0,
+    /// <summary>Fill the line.</summary>
+    Normal = 1,
+    Stretch = 2,
+    /// <summary>Start, end and center give an auto width its content's width.</summary>
+    Start = 3,
+    End = 4,
+    Center = 5,
+    /// <summary>Or-ed into a value: safe overflow alignment.</summary>
+    Safe = 0x100,
 }
 
 /// <summary>Main axis of a flex container (<c>LF_UI_DIRECTION_*</c>).</summary>
@@ -344,7 +365,7 @@ public readonly record struct UiEdges
 }
 
 /// <summary>
-/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 568 bytes, document ABI 9): the fields of
+/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 568 bytes, document ABI 10): the fields of
 /// LilyFrame.Layout's <c>LayoutStyle</c>; the paint (<see cref="Rgba"/>, <see cref="BorderRgba"/>,
 /// <see cref="Radii"/>, <see cref="TextRgba"/>), which never affects layout; and the content: none, a measured leaf
 /// (<see cref="ContentKind"/> and <see cref="Content"/>), or a text leaf (<see cref="SetText"/>). Start from
@@ -419,9 +440,9 @@ public record struct UiStyle
     public UiEdges Border;
     /// <summary>Whether the node is a measured leaf (<see cref="UiContentKind.Measured"/>) sized by the measurer.</summary>
     public UiContentKind ContentKind;
-#pragma warning disable CS0649 // Reserved: always zero, as the ABI requires.
-    private readonly uint _contentReserved;
-#pragma warning restore CS0649
+    /// <summary>How a block container places its children in the inline axis; patched with
+    /// <see cref="UiStyleFields.AlignItems"/>.</summary>
+    public UiJustify JustifyItems;
     /// <summary>
     /// The host's key for a measured leaf's content, passed back to <see cref="IUiMeasurer"/>; zero otherwise. The
     /// document keeps the measurer's answers for a leaf until its style or this key changes: give changed content a
@@ -440,9 +461,9 @@ public record struct UiStyle
     public uint TextOffset;
     /// <summary>A text leaf's string: its length in bytes.</summary>
     public uint TextLength;
-#pragma warning disable CS0649 // Reserved: always zero, as the ABI requires.
-    private readonly uint _textReserved;
-#pragma warning restore CS0649
+    /// <summary>How a block-level box is placed in its block container's inline axis; patched with
+    /// <see cref="UiStyleFields.AlignSelf"/>.</summary>
+    public UiJustify JustifySelf;
     /// <summary>A text leaf's font size, positive.</summary>
     public double FontSize;
     /// <summary>A text leaf's line height: a multiple of <see cref="FontSize"/>, or 0 for <c>normal</c>.</summary>
@@ -531,8 +552,14 @@ public record struct UiStyle
         if ((fields & UiStyleFields.Direction) != 0) masked.Direction = Direction;
         if ((fields & UiStyleFields.Wrap) != 0) masked.Wrap = Wrap;
         if ((fields & UiStyleFields.JustifyContent) != 0) masked.JustifyContent = JustifyContent;
-        if ((fields & UiStyleFields.AlignItems) != 0) masked.AlignItems = AlignItems;
-        if ((fields & UiStyleFields.AlignSelf) != 0) masked.AlignSelf = AlignSelf;
+        if ((fields & UiStyleFields.AlignItems) != 0) {
+            masked.AlignItems = AlignItems;
+            masked.JustifyItems = JustifyItems;
+        }
+        if ((fields & UiStyleFields.AlignSelf) != 0) {
+            masked.AlignSelf = AlignSelf;
+            masked.JustifySelf = JustifySelf;
+        }
         if ((fields & UiStyleFields.AlignContent) != 0) masked.AlignContent = AlignContent;
         if ((fields & UiStyleFields.Position) != 0) masked.Position = Position;
         if ((fields & UiStyleFields.Overflow) != 0) {

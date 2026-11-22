@@ -16,6 +16,7 @@ pub use style::{
     Align, AlignContent, BoxSizing, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
     JustifyContent, Length, Overflow, Position, Style,
 };
+pub use style::{Justify, JustifyAlign};
 
 /// Deepest tree accepted: the root is level 0 and level 128 is the last, as in L5.
 pub const MAX_FLEX_DEPTH: usize = 128;

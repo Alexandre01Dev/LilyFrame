@@ -571,3 +571,16 @@ what overflows above or to the left counts for nothing). Given sizes keep their 
 and absolute boxes are contained by the padding box less the scrollbars. 0 (the initial value) lays out as ABI 8.
 With 15 px given to every box (a local experiment): Taffy fixtures 817 -> 829 of 850, WPT css-flexbox 311 -> 318
 of 339, no regression. The C# `LilyFrame.Layout` has no scrollbars.
+
+## Document ABI 10: block alignment and flow roots
+
+The two reserved words of `lf_ui_style` take a meaning; the structures keep their sizes (568 and 656 bytes):
+`justify_items` (offset 444, patched with `LF_UI_FIELD_ALIGN_ITEMS`; C# `UiStyle.JustifyItems`) and `justify_self`
+(offset 508, with `LF_UI_FIELD_ALIGN_SELF`; `UiStyle.JustifySelf`), each `LF_UI_JUSTIFY_SELF_*` (auto, normal,
+stretch, start, end, center) or-ed with `LF_UI_JUSTIFY_SELF_SAFE`. In block layout (CSS Box Alignment 3 §6.1), a
+block-level box's `justify-self`, or its container's `justify-items` for `auto`, set to start, end or center gives
+an auto width its content's width and places the margin box in the line; without `safe` it may overflow the
+line's start (Chromium's default in block layout); auto margins take the free space first. Flex items ignore
+them. `LF_UI_DISPLAY_FLOW_ROOT` (3; `UiDisplay.FlowRoot`) is a block container that starts a formatting context
+(no margin collapses through it). Document ABIs 1 to 9 are refused. The C# `LilyFrame.Layout` lays a flow root
+out but has no justification.

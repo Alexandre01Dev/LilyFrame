@@ -61,7 +61,7 @@ internal sealed partial class LayoutPass
         double? innerH = Dimension(style.Height, cbHeight, extraH, style) is double height ? height - extraH : null;
         LayoutNode[] children = node.Children.Where(child => child.Style.Position != Position.Absolute
             && child.Style.Display != Display.None).ToArray();
-        bool sum = style.Display == Display.Block ? !row : IsRow(style) == row;
+        bool sum = style.Display is Display.Block or Display.FlowRoot ? !row : IsRow(style) == row;
         if (minimum && style.Display == Display.Flex && style.Wrap != FlexWrap.NoWrap && IsRow(style) == row) {
             sum = false;
         }

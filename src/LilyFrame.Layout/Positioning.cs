@@ -28,7 +28,7 @@ internal sealed partial class LayoutPass
 {
     private LayoutBox Block(LayoutNode node, double? cbWidth, double? cbHeight, double? width, double? height,
         Edges padding, Edges margin, double extraWidth, double extraHeight, double? limitWidth, bool collapse,
-        bool ratioHeight) {
+        bool ratioHeight, bool indefiniteHeight) {
         LayoutStyle style = node.Style;
         if (!width.HasValue) {
             double natural = IntrinsicContent(node, true, false, cbWidth, cbHeight) + extraWidth;
@@ -39,7 +39,8 @@ internal sealed partial class LayoutPass
             width = ClampDimension(limited, style, true, cbWidth, extraWidth);
         }
         double innerWidth = Math.Max(0, width.Value - extraWidth);
-        double? innerHeight = height.HasValue ? Math.Max(0, height.Value - extraHeight) : null;
+        // Children resolve their percentages against it, unless it is indefinite for them (§9.8).
+        double? innerHeight = height.HasValue && !indefiniteHeight ? Math.Max(0, height.Value - extraHeight) : null;
         LayoutBox[] results = node.Children.Select(Hidden).ToArray();
         // Margin collapsing (CSS 2.1 §8.3.1). A block box in its parent's formatting context shares its top margin
         // with its first child's when no border or padding separates them, and its bottom margin with its last
@@ -68,7 +69,7 @@ internal sealed partial class LayoutPass
             double? fillWidth = child.Style.Width.Unit == LengthUnit.Auto && !ratioWidth
                 ? Math.Max(0, innerWidth - childMargin.Horizontal) : null;
             LayoutBox box = Compute(child, innerWidth, innerHeight, fillWidth, null, innerWidth, null,
-                child.Style.Display == Display.Block);
+                child.Style.Display is Display.Block or Display.FlowRoot);
             double free = innerWidth - box.Bounds.Width - childMargin.Horizontal;
             int autoCount = AutoCount(child.Style.Margin, true);
             if (autoCount > 0 && free > 0) {
@@ -157,7 +158,7 @@ internal sealed partial class LayoutPass
     /// aligned (align-content other than normal, which the style spells stretch).
     /// </summary>
     private static bool IndependentContext(LayoutStyle style) =>
-        ScrollContainer(style) || style.AlignContent != AlignContent.Stretch;
+        ScrollContainer(style) || style.AlignContent != AlignContent.Stretch || style.Display == Display.FlowRoot;
 
     /// <summary>Overflow other than visible or clip makes a scroll container, a formatting context of its own.</summary>
     private static bool ScrollContainer(LayoutStyle style) =>
@@ -305,7 +306,7 @@ internal sealed partial class LayoutPass
                 StaticFrame frame = new(x + border.Left + padding.Left - cb.Left, y + border.Top + padding.Top - cb.Top,
                     Math.Max(0, box.Bounds.Width - border.Horizontal) - padding.Horizontal,
                     Math.Max(0, box.Bounds.Height - border.Vertical) - padding.Vertical,
-                    parentStyle.Display == Display.Block ? y + child.StaticY - cb.Top : null);
+                    parentStyle.Display is Display.Block or Display.FlowRoot ? y + child.StaticY - cb.Top : null);
                 (LayoutBox laid, double boxX, double boxY, Edges margins) =
                     AbsoluteBox(child.Node, cb.Width, cb.Height, parentStyle, frame);
                 children[index] = laid with {
@@ -339,7 +340,7 @@ internal sealed partial class LayoutPass
         bool main = IsRow(parent) == horizontal;
         double start;
         bool reverse;
-        if (parent.Display == Display.Block) {
+        if (parent.Display is Display.Block or Display.FlowRoot) {
             return Start(margins, horizontal, false);
         }
         if (main) {

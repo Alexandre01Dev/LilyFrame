@@ -2830,3 +2830,185 @@ fn scrollbars_take_room_as_chromium_lays_them_out() {
         );
     }
 }
+
+/// What decides an `overflow: auto` box's scrollbars is its scrollable overflow (WPT percentage-heights-001,
+/// negative-overflow): its descendants count through children that do not clip them, and a flex container with a
+/// reversed axis also scrolls to what overflows that axis's start.
+#[test]
+fn auto_scrollbars_follow_the_scrollable_overflow() {
+    // A child as tall as the box, whose own child is taller: the grandchild's overflow counts.
+    let mut tree = FlexTree::new(scrolling(
+        Overflow::Auto,
+        Style {
+            direction: FlexDirection::Column,
+            ..container(50.0, 50.0)
+        },
+    ));
+    let child = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                height: p(50.0),
+                shrink: 0.0,
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    tree.add(child, leaf(10.0, 120.0, Style::default()))
+        .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(bounds(&layout, child).width, 35.0);
+    // The same grandchild under a child that clips it adds no scrollbar.
+    let mut tree = FlexTree::new(scrolling(
+        Overflow::Auto,
+        Style {
+            direction: FlexDirection::Column,
+            ..container(50.0, 50.0)
+        },
+    ));
+    let child = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                height: p(50.0),
+                shrink: 0.0,
+                overflow: Overflow::Hidden,
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    tree.add(child, leaf(10.0, 120.0, Style::default()))
+        .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(bounds(&layout, child).width, 50.0);
+    // wrap-reverse: the line starts at the bottom, and what overflows above can be scrolled to.
+    let mut tree = FlexTree::new(scrolling(
+        Overflow::Auto,
+        Style {
+            wrap: FlexWrap::WrapReverse,
+            ..container(50.0, 50.0)
+        },
+    ));
+    let item = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                width: Length::Percent(100.0),
+                height: p(100.0),
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(bounds(&layout, item).width, 35.0);
+}
+
+fn justified(value: Justify, safe: bool, extra: Style) -> Style {
+    Style {
+        justify_self: JustifyAlign { value, safe },
+        ..block(extra)
+    }
+}
+
+/// Edge's boxes for Taffy's `block_justify_*` and `block_flow_root_margin_non_collapse` fixtures.
+#[test]
+fn block_boxes_are_justified_and_flow_roots_keep_their_margins() {
+    // block_justify_self_with_margins and block_justify_items_end: the margin area is aligned, justify-items
+    // gives auto.
+    let mut tree = FlexTree::new(Style {
+        justify_items: JustifyAlign {
+            value: Justify::End,
+            safe: false,
+        },
+        ..block(container(200.0, 100.0))
+    });
+    let centered = tree
+        .add(
+            NodeId::ROOT,
+            justified(
+                Justify::Center,
+                false,
+                Style {
+                    margin: EdgeLengths {
+                        left: p(10.0),
+                        right: p(30.0),
+                        ..EdgeLengths::ZERO
+                    },
+                    ..container(50.0, 20.0)
+                },
+            ),
+        )
+        .unwrap();
+    let inherited = tree
+        .add(NodeId::ROOT, block(container(50.0, 20.0)))
+        .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(bounds(&layout, centered).x, 65.0);
+    assert_eq!(bounds(&layout, inherited).x, 150.0);
+
+    // block_justify_self_fit_content_width: an auto width takes its content's.
+    let mut tree = FlexTree::new(block(container(200.0, 100.0)));
+    let fitted = tree
+        .add(
+            NodeId::ROOT,
+            justified(
+                Justify::End,
+                false,
+                Style {
+                    height: p(20.0),
+                    padding: EdgeLengths::all(p(5.0)),
+                    ..Style::default()
+                },
+            ),
+        )
+        .unwrap();
+    tree.add(fitted, block(container(60.0, 10.0))).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    let rect = bounds(&layout, fitted);
+    assert_eq!((rect.x, rect.width), (130.0, 70.0));
+
+    // block_justify_self_safe_center_overflow: unsafe overflows left, safe stays at the start.
+    for (value, safe, expected) in [
+        (Justify::Center, true, 0.0),
+        (Justify::Center, false, -25.0),
+        (Justify::End, true, 0.0),
+        (Justify::End, false, -50.0),
+    ] {
+        let mut tree = FlexTree::new(block(container(100.0, 100.0)));
+        let wide = tree
+            .add(NodeId::ROOT, justified(value, safe, container(150.0, 20.0)))
+            .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bounds(&layout, wide).x, expected, "{value:?} safe {safe}");
+    }
+
+    // block_flow_root_margin_non_collapse: a flow root keeps its child's margins inside.
+    let mut tree = FlexTree::new(block(Style {
+        width: p(200.0),
+        ..Style::default()
+    }));
+    let root_box = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                display: Display::FlowRoot,
+                width: p(100.0),
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    let inner = tree
+        .add(
+            root_box,
+            block(Style {
+                margin: vertical(20.0, 30.0),
+                ..container(40.0, 10.0)
+            }),
+        )
+        .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(
+        boxes(&layout, &[root_box, inner]),
+        [[0.0, 0.0, 100.0, 60.0], [0.0, 20.0, 40.0, 10.0]]
+    );
+}

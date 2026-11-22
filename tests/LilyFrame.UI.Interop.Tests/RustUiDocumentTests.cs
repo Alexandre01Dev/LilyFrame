@@ -52,9 +52,9 @@ public sealed class RustUiDocumentTests
             ("BoxSizing", 36), ("Order", 40), ("Rgba", 44), ("Grow", 48), ("Shrink", 56), ("AspectRatio", 64),
             ("Basis", 72), ("Width", 88), ("Height", 104), ("MinWidth", 120), ("MinHeight", 136),
             ("MaxWidth", 152), ("MaxHeight", 168), ("RowGap", 184), ("ColumnGap", 200), ("Padding", 216),
-            ("Margin", 280), ("Inset", 344), ("Border", 408), ("ContentKind", 440), ("_contentReserved", 444),
+            ("Margin", 280), ("Inset", 344), ("Border", 408), ("ContentKind", 440), ("JustifyItems", 444),
             ("Content", 448), ("BorderRgba", 456), ("TextRgba", 460), ("Radii", 464), ("Font", 496),
-            ("TextOffset", 500), ("TextLength", 504), ("_textReserved", 508), ("FontSize", 512), ("LineHeight", 520),
+            ("TextOffset", 500), ("TextLength", 504), ("JustifySelf", 508), ("FontSize", 512), ("LineHeight", 520),
             ("LetterSpacing", 528), ("Focus", 536), ("TabIndex", 540), ("Role", 544), ("Access", 548),
             ("LabelOffset", 552), ("LabelLength", 556), ("ScrollbarWidth", 560));
         AssertOffsets<UiMeasureAxis>(("Mode", 0), ("_reserved", 4), ("Size", 8));
@@ -88,7 +88,7 @@ public sealed class RustUiDocumentTests
     {
         using RustUiDocument document = new(Library);
         Assert.Equal(1u, document.AbiVersion);
-        Assert.Equal(9u, document.DocumentAbiVersion);
+        Assert.Equal(10u, document.DocumentAbiVersion);
         Assert.Throws<ArgumentOutOfRangeException>(() => new RustUiDocument(Library, 10_001));
         Assert.Throws<ArgumentException>(() => new RustUiDocument("relative/library.dylib"));
     }
@@ -105,16 +105,16 @@ public sealed class RustUiDocumentTests
                 NativeLibrary.GetExport(module, "lf_ui_document_create"));
             DestroyDocument destroy = Marshal.GetDelegateForFunctionPointer<DestroyDocument>(
                 NativeLibrary.GetExport(module, "lf_ui_document_destroy"));
-            Assert.Equal(9u, version());
+            Assert.Equal(10u, version());
             IntPtr sentinel = 0x5a5a;
-            foreach (uint refused in new uint[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, uint.MaxValue })
+            foreach (uint refused in new uint[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, uint.MaxValue })
             {
                 IntPtr document = sentinel;
                 Assert.Equal(UiDocumentStatus.AbiMismatch, create(refused, 0, ref document));
                 Assert.Equal(sentinel, document); // Nothing is written on a refusal.
             }
             IntPtr created = IntPtr.Zero;
-            Assert.Equal(UiDocumentStatus.Ok, create(9, 0, ref created));
+            Assert.Equal(UiDocumentStatus.Ok, create(10, 0, ref created));
             Assert.NotEqual(IntPtr.Zero, created);
             destroy(created);
         }
@@ -323,7 +323,7 @@ public sealed class RustUiDocumentTests
         UiOperation[] cases =
         [
             // Unknown tags, one per enumeration.
-            UiOperation.Insert(parent, box with { Display = (UiDisplay)3 }),
+            UiOperation.Insert(parent, box with { Display = (UiDisplay)4 }),
             UiOperation.Insert(parent, box with { Direction = (UiFlexDirection)4 }),
             UiOperation.Insert(parent, box with { Wrap = (UiFlexWrap)3 }),
             UiOperation.Insert(parent, box with { JustifyContent = (UiJustifyContent)6 }),
