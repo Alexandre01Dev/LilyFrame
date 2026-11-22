@@ -932,6 +932,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             base,
             laid.child_count as usize,
         )?;
+        if laid.last != NONE {
+            let last = self.ws.last_baseline(&laid).map(|last| last + dy);
+            self.set_last_baseline(shifted, last)?;
+        }
         self.ws.results.truncate(base);
         Ok(shifted)
     }
@@ -1275,6 +1279,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             result_base,
             child_count,
         )?;
+        // A table's last baseline is its first too (Chromium's): its record's `last` stays `NONE`.
         self.ws.records[record as usize].baseline = first_baseline.unwrap_or(f64::NAN);
         self.ws.results.truncate(result_base);
         self.ws.children.truncate(child_base);

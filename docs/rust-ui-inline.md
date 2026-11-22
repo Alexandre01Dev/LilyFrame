@@ -51,9 +51,18 @@ The layout pass and the painter each implement both, so the same code decides li
   box that starts with a space can begin at the end of one line and go on on the next.
 - Lines fill greedily. A piece wider than the line overflows it on a line of its own, at the start.
 - Vertical: every piece sits on the line's baseline (`vertical-align: baseline`). A text run gives its line box
-  (its line height with the glyphs centered in it); an atomic inline its margin box, its baseline its first baseline
-  if it has one and `overflow` is visible, else its bottom margin edge; the strut its empty line. The line is as tall
-  as the highest ascent plus the deepest descent; line height 0 is honoured (lines of no height).
+  (its line height with the glyphs centered in it); an atomic inline its margin box, its baseline (below) if it has
+  one and `overflow` is visible, else its bottom margin edge; the strut its empty line. The line is as tall as the
+  highest ascent plus the deepest descent; line height 0 is honoured (lines of no height).
+- An inline-block's baseline is the baseline of its last line box in the normal flow (CSS 2.1 §10.8.1), as Chromium
+  takes it: its own last line, else its last in-flow child's that has one, where a block child (or a text leaf)
+  gives its last baseline, a flex container or a table its first, and a scroll container (`overflow` other than
+  visible or clip) its bottom margin edge. Deeper down, each box gives its last baseline: a block container its last
+  line's or last child's, a text leaf its last line's, a flex container its last line's endmost item's (synthesized
+  from its border box's bottom without one), a table its first row's. An inline-flex or inline-table sits on its
+  first baseline. Records keep a last baseline only where it is not the first (an index into a pool, so a record
+  stays 128 bytes); a text leaf's lines are as high as the measurer makes them without the height a request may
+  enforce (`ContentMeasurer::last_baseline`, `text::last_baseline`).
 - Alignment: the container's `text-align` places each line; a justified line but the last (and one a forced break
   ends) shares its room among its collapsed spaces. A line wider than the content box starts at its left.
 - `vertical-align` (document ABI 14): each piece has a place, a shift above its parent's baseline or an anchor to
@@ -90,7 +99,8 @@ A block of inline content therefore shrinks to fit its lines in a flex row, an a
 
 The display list keeps one `Text` command per text node and line, with its glyphs. The painter does not store the
 lines: when it reaches a block container it runs the breaker again over each run (`paint_runs`), with the committed
-boxes as its source (atomic inlines' sizes and baselines from their committed rects and `Node.baseline`), and anchors
+boxes as its source (atomic inlines' sizes and baselines from their committed rects and `Node.baseline`, an
+inline-block's last baseline), and anchors
 the run vertically on its first word's node (its box's top plus its first baseline). An inline box or a text run set
 in its container's lines paints nothing itself: an inline box's children are set by the container's lines, not by the
 box (a block container that is not in a line, such as an inline-block, sets its own). An inline-block, inline-flex
@@ -108,7 +118,6 @@ nothing.
 
 ## Not yet
 
-- An `inline-block`'s baseline is its first line's (CSS: its last line's).
 - `vertical-align: top` or `bottom` on an inline box aligns its own line box to the line's edge; what it holds is
   placed from it, and what reaches beyond that edge (above a top-aligned box, below a bottom-aligned one) does not
   grow the line.
@@ -154,8 +163,11 @@ bench's pages have none yet, so its results and timings are those above.
   76, min-content the inline-block's 20); breaks and struts validated; an inline box with margins, borders, padding,
   a background and its own font on one line then on two (its boxes, its fragments' fills and borders, its text set
   once); a middle-aligned inline-block and a superscript in a paragraph, then patched back to the baseline (boxes and
-  painted baselines agree); 60 paragraphs with a painted inline box laid out again at three widths and painted with no
-  allocation.
+  painted baselines agree); 60 paragraphs with a painted inline box and an inline-block of two lines laid out again
+  at three widths and painted with no allocation; an inline-block on its last line (two lines of text; a clipping
+  text with a margin and a block after it; the clipping text alone, its baseline its bottom; a flex child on its
+  first baseline, a flex container in a block on its endmost item's last; a text leaf as the inline-block), each
+  painted on the baselines its boxes have.
 - `src/ffi/document/tests.rs`: every `LF_UI_VERTICAL_ALIGN_*` decoded and encoded back, refused outside its mask, a
   keyword with a value malformed, an infinite length invalid.
 - The C# binding (`RustUiPaintTests.ABlockLaysItsInlineChildrenOutInLines`) builds the same paragraph through the ABI

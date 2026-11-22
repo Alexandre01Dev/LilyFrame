@@ -246,6 +246,7 @@ fn runs_share_lines_and_collapse_spaces_across_them() {
         Lines {
             height: 18.0,
             first_baseline: Some(13.0),
+            last_baseline: Some(13.0),
             count: 1,
             widest: 84.0
         }

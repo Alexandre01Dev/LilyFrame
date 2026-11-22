@@ -352,6 +352,13 @@ impl flex::ContentMeasurer for Measuring<'_, '_> {
         text::first_baseline(font, &self.texts[index], &text.style)
     }
 
+    fn last_baseline(&mut self, node: flex::NodeId, height: f64) -> Option<f64> {
+        let index = node.0 as usize;
+        let text = self.styles[index].text?;
+        let font = self.fonts.get((text.font as usize).wrapping_sub(1))?;
+        Some(text::last_baseline(font, &text.style, height))
+    }
+
     fn overflow_width(&mut self, node: flex::NodeId, width: f64) -> Option<f64> {
         let index = node.0 as usize;
         let text = self.styles[index].text?;
@@ -849,8 +856,8 @@ struct Node {
     /// Depth including the root (1), valid whenever `rect` is.
     depth: u32,
     layout: Option<LayoutIdentity>,
-    /// The first baseline, from the top of `rect` (NaN when the box has none): the painter sets a line of inline
-    /// boxes again from it.
+    /// The baseline it sits on in a line, from the top of `rect` (NaN when the box has none): an inline-block's
+    /// last (CSS 2.1 §10.8.1), any other box's first. The painter sets a line of inline boxes again from it.
     baseline: f64,
 }
 
@@ -1949,11 +1956,21 @@ impl UiDocument {
             children: laid_out.children,
             child_count: laid_out.child_count,
         };
+        // An inline-level box sits on its last baseline (the first but for an inline-block's; inline-flex and
+        // inline-table on their first), as the layout set its line.
+        let layout = &self.staged_styles[slot as usize].layout;
+        let baseline = if layout.inline
+            && !matches!(layout.display, flex::Display::Flex | flex::Display::Table)
+        {
+            self.engine.last_baseline(&laid_out).unwrap_or(f64::NAN)
+        } else {
+            laid_out.baseline
+        };
         let node = self.staged_node(slot)?;
         if node.depth == depth
             && node.rect.is_some_and(|old| old.same_bits(rect))
             && node.layout == Some(identity)
-            && node.baseline.to_bits() == laid_out.baseline.to_bits()
+            && node.baseline.to_bits() == baseline.to_bits()
         {
             return Ok(None);
         }
@@ -1962,7 +1979,7 @@ impl UiDocument {
         staged.rect = Some(rect);
         staged.depth = depth;
         staged.layout = Some(identity);
-        staged.baseline = laid_out.baseline;
+        staged.baseline = baseline;
         Ok(Some(Placement {
             slot,
             record,
@@ -2634,6 +2651,15 @@ impl UiDocument {
                 let text = self.document.styles[slot as usize].text?;
                 let font = self.document.font(text.font)?;
                 text::first_baseline(font, &self.document.texts[slot as usize], &text.style)
+            }
+
+            fn last_baseline(&mut self, node: flex::NodeId, height: f64) -> Option<f64> {
+                let Some(Err(slot)) = self.contents[node.0 as usize] else {
+                    return None;
+                };
+                let text = self.document.styles[slot as usize].text?;
+                let font = self.document.font(text.font)?;
+                Some(text::last_baseline(font, &text.style, height))
             }
 
             fn overflow_width(&mut self, node: flex::NodeId, width: f64) -> Option<f64> {

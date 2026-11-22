@@ -76,6 +76,13 @@ pub(crate) struct BoxRecord {
     /// The first baseline, from the top of the border box: a text leaf's first line, or a container's first item's
     /// (or first in-flow child's); NaN when the box has none (see [`BoxRecord::first_baseline`]).
     pub baseline: f64,
+    /// The last baseline, from the top of the border box, as Chromium's: a text leaf's last line's, a block
+    /// container's last line box's or last in-flow child's that has one, a flex container's last line's endmost
+    /// item's, a table's first row's. An inline-block's is the baseline of its last line box in the normal flow
+    /// (CSS 2.1 §10.8.1): its own lines', a block child's last baseline, a flex or table child's first, a scroll
+    /// container child's bottom margin edge. An index into the workspace's pool of last baselines (NaN for none),
+    /// or [`NONE`] when it is the first baseline: the record stays 128 bytes.
+    pub last: u32,
     /// What the box's vertical margins do in a block formatting context (CSS 2.1 §8.3.1): an index into the
     /// workspace's collapse pool, or [`NONE`] for a box that brings only its own margins (it collapses through
     /// when it is [`THROUGH`]).
@@ -437,6 +444,7 @@ struct Baseline {
     layout_entries: usize,
     intrinsic_entries: usize,
     collapses: usize,
+    last_baselines: usize,
     measures: usize,
     /// The era's slack (see `ERA_SLACK_MIN`).
     slack: usize,
@@ -467,6 +475,8 @@ pub(crate) struct Workspace {
     intrinsic_entries: Pool<IntrinsicEntry>,
     /// The margin sets of block boxes (`BoxRecord::collapse`).
     collapses: Pool<Collapse>,
+    /// Boxes' last baselines where they are not their first (`BoxRecord::last`).
+    last_baselines: Pool<f64>,
     /// The measurer's answers. They outlive eras: an era copies the live ones into `spare_measures` and swaps.
     measures: Vec<MeasureEntry>,
     spare_measures: Vec<MeasureEntry>,
@@ -543,6 +553,7 @@ impl Workspace {
         self.layout_entries.clear();
         self.intrinsic_entries.clear();
         self.collapses.clear();
+        self.last_baselines.clear();
         let kept = self.compact_measures();
         for slots in &mut self.sources {
             let (measures, measure_count) = if kept {
@@ -598,6 +609,16 @@ impl Workspace {
     /// Changes whenever records are dropped: a record index means something only within one era.
     pub(crate) fn era(&self) -> u64 {
         self.era
+    }
+
+    /// A record's last baseline (see [`BoxRecord::last`]).
+    pub(crate) fn last_baseline(&self, record: &BoxRecord) -> Option<f64> {
+        if record.last == NONE {
+            record.first_baseline()
+        } else {
+            let last = self.last_baselines[record.last as usize];
+            (!last.is_nan()).then_some(last)
+        }
     }
 
     pub(crate) fn record(&self, index: u32) -> &BoxRecord {
@@ -682,6 +703,7 @@ impl Workspace {
                 || outgrown(self.layout_entries.len(), baseline.layout_entries)
                 || outgrown(self.intrinsic_entries.len(), baseline.intrinsic_entries)
                 || outgrown(self.collapses.len(), baseline.collapses)
+                || outgrown(self.last_baselines.len(), baseline.last_baselines)
                 || outgrown(self.measures.len(), baseline.measures)
             {
                 self.clear();
@@ -718,6 +740,7 @@ impl Workspace {
             layout_entries: self.layout_entries.len(),
             intrinsic_entries: self.intrinsic_entries.len(),
             collapses: self.collapses.len(),
+            last_baselines: self.last_baselines.len(),
             measures: self.measures.len(),
             slack: self.sources.len().clamp(ERA_SLACK_MIN, ERA_SLACK_MAX),
         };
@@ -744,6 +767,7 @@ impl Workspace {
             slack,
         );
         ensure_pool(&mut self.collapses, baseline.collapses, slack);
+        ensure_pool(&mut self.last_baselines, baseline.last_baselines, slack);
         ensure(&mut self.measures, baseline.measures, slack);
         // The next era's compaction copies at most the pool it compacts.
         let spare = self.measures.capacity();
@@ -903,6 +927,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 padding,
                 margins,
                 baseline: f64::NAN,
+                last: NONE,
                 collapse: NONE,
                 flags: 0,
             },
@@ -1010,6 +1035,57 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         measurer
             .baseline(NodeId(source))
             .filter(|baseline| baseline.is_finite())
+    }
+
+    /// A measured leaf's last baseline when its content box is `height` high; `None` for its first.
+    fn leaf_last_baseline(&mut self, node: u32, height: f64) -> Option<f64> {
+        let source = self.source_of(node);
+        let measurer = self.measurer.as_mut()?;
+        measurer
+            .last_baseline(NodeId(source), height)
+            .filter(|baseline| baseline.is_finite())
+    }
+
+    /// A block child's part in an inline-block's baseline (Chromium's, for CSS 2.1 §10.8.1), from the child's top:
+    /// a scroll container's bottom margin edge (a replaced leaf's excepted); a block container's or a text leaf's
+    /// last baseline; a flex container's or a table's first.
+    fn inline_block_part(&self, child: u32, placed: &BoxRecord) -> Option<f64> {
+        let style = self.style(child);
+        let measured = self.is_measured(child);
+        let text = measured
+            && self.measurer.as_deref().is_some_and(|measurer| {
+                measurer
+                    .inline_content(NodeId(self.source_of(child)))
+                    .is_some()
+            });
+        if !matches!(style.overflow, Overflow::Visible | Overflow::Clip) && (!measured || text) {
+            return Some(placed.height + placed.margins.bottom);
+        }
+        if measured {
+            return self.ws.last_baseline(placed);
+        }
+        match style.display {
+            Display::Flex | Display::Table => placed.first_baseline(),
+            _ => self.ws.last_baseline(placed),
+        }
+    }
+
+    /// Give `record` its last baseline: kept in the pool when it is not its first.
+    fn set_last_baseline(&mut self, record: u32, last: Option<f64>) -> Result<(), PassError> {
+        let last = last.unwrap_or(f64::NAN);
+        let first = self.ws.records[record as usize].baseline;
+        let index = if last.to_bits() == first.to_bits() || (last.is_nan() && first.is_nan()) {
+            NONE
+        } else {
+            let index = self.ws.last_baselines.len();
+            if index >= NONE as usize {
+                return Err(allocation_failed());
+            }
+            self.ws.last_baselines.push(last)?;
+            index as u32
+        };
+        self.ws.records[record as usize].last = index;
+        Ok(())
     }
 
     fn run(&mut self, root: u32, available: Constraints) -> Result<u32, PassError> {
@@ -1466,6 +1542,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 height: axis(height, limit_height, inset_height),
             };
             let mut content = self.measure(node, request)?;
+            // The request the content was last measured with.
+            let mut asked = request;
             let measured_width = width.unwrap_or(content.width + inset_width);
             let mut measured_height = height.unwrap_or(content.height + inset_height);
             let mut measured_width =
@@ -1489,13 +1567,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     MeasureMode::Exactly,
                     (measured_width - inset_width).max(0.0),
                 );
-                content = self.measure(
-                    node,
-                    MeasureRequest {
-                        width: exact,
-                        ..request
-                    },
-                )?;
+                asked = MeasureRequest {
+                    width: exact,
+                    ..request
+                };
+                content = self.measure(node, asked)?;
                 if height.is_none() {
                     measured_height = clamp_dimension(
                         content.height + inset_height,
@@ -1515,6 +1591,29 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let baseline = self
                 .leaf_baseline(node)
                 .map(|baseline| baseline + style.border.top + padding.top);
+            // Only a leaf with a first baseline has a last one.
+            let last_baseline = if baseline.is_none() {
+                None
+            } else {
+                match self.leaf_last_baseline(node, content.height) {
+                    // A height the request gave is enforced on the content box: the lines are as high as the
+                    // measurer makes them without one (text: at the same width; usually cached, from the layout
+                    // before stretching).
+                    Some(_) if asked.height.mode != MeasureMode::Undefined => {
+                        let lines = self.measure(
+                            node,
+                            MeasureRequest {
+                                height: MeasureAxis::new(MeasureMode::Undefined, 0.0),
+                                ..asked
+                            },
+                        )?;
+                        self.leaf_last_baseline(node, lines.height)
+                    }
+                    last => last,
+                }
+                .map(|baseline| baseline + style.border.top + padding.top)
+                .or(baseline)
+            };
             // An empty block leaf lets margins collapse through it; content (a line box) does not.
             let through = style.display.is_block()
                 && !blocks_collapse_through(style, padding, height, cb_height)
@@ -1525,6 +1624,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if through {
                 record_mut.flags |= THROUGH;
             }
+            self.set_last_baseline(record, last_baseline)?;
             self.content = (content.width, content.height);
             record
         } else if style.display == Display::Table {
@@ -2458,17 +2558,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         // The container's first baseline comes from its visually first line (the top one, wrap-reverse included):
         // the line whose candidate starts highest in a row, the first line in a column.
+        // Its last baseline from its visually last line (the bottom one in a row, the last in a column): that line's
+        // endmost item's last baseline (Chromium's; no item is last-baseline aligned).
         let mut container_baseline: Option<(f64, f64)> = None;
+        let mut container_last: Option<(f64, f64)> = None;
         for line in line_base..line_base + line_count {
             let candidate = self.place_line(line, &style, &frame, line_cursor, result_base)?;
-            if let Some(candidate) = candidate
-                && container_baseline.is_none_or(|best| row && candidate.0 < best.0)
-            {
-                container_baseline = Some(candidate);
+            if let Some(candidate) = candidate {
+                if container_baseline.is_none_or(|best| row && candidate.top < best.0) {
+                    container_baseline = Some((candidate.top, candidate.first));
+                }
+                if container_last.is_none_or(|best| !row || candidate.top >= best.0) {
+                    container_last = Some((candidate.top, candidate.last));
+                }
             }
             line_cursor += self.ws.lines[line].cross_size + cross_gap + line_between;
         }
         let mut container_baseline = container_baseline.map(|(_, baseline)| baseline);
+        let mut container_last = container_last.map(|(_, baseline)| baseline);
         self.drop_lines(line_base);
         self.ws.items.truncate(item_base);
         let (mut outer_main, mut outer_cross) = (main_size + main_inset, cross_size + cross_inset);
@@ -2527,8 +2634,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // A scroll container's baseline does not leave its box (Chromium clamps it).
             container_baseline =
                 container_baseline.map(|baseline| f64::min(baseline, final_height));
+            container_last = container_last.map(|baseline| f64::min(baseline, final_height));
         }
         self.ws.records[record as usize].baseline = container_baseline.unwrap_or(f64::NAN);
+        self.set_last_baseline(record, container_last)?;
         self.ws.results.truncate(result_base);
         self.ws.children.truncate(child_base);
         Ok(record)
@@ -2738,6 +2847,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         })
     }
 
+    /// Place a line's items; returns its baselines when it has an item.
     fn place_line(
         &mut self,
         line: usize,
@@ -2745,7 +2855,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         frame: &LineFrame,
         line_offset: f64,
         result_base: usize,
-    ) -> Result<Option<(f64, f64)>, PassError> {
+    ) -> Result<Option<LineBaselines>, PassError> {
         let LineFrame {
             row,
             reverse,
@@ -2768,6 +2878,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // line's top, which picks the container's first line.
         let mut shared_baseline = None;
         let mut first_item: Option<(f64, f64)> = None;
+        let mut last_item: Option<(f64, u32)> = None;
         let line_top = if cross_reverse {
             frame.origin_y + cross_size - line_offset - line_cross
         } else {
@@ -2912,6 +3023,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if first_item.is_none_or(|(position, _)| main_position < position) {
                 first_item = Some((main_position, baseline));
             }
+            if last_item.is_none_or(|(position, _)| main_position >= position) {
+                last_item = Some((
+                    main_position,
+                    self.ws.results[result_base + item.index as usize],
+                ));
+            }
             cursor += item.target + end_edge(margins, row, reverse) + gap + between;
         }
         let baseline = if baseline_items {
@@ -2921,7 +3038,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         Ok(baseline
             .or(first_item.map(|(_, baseline)| baseline))
-            .map(|baseline| (line_top, baseline)))
+            .map(|first| LineBaselines {
+                top: line_top,
+                first,
+                last: last_item.map_or(first, |(_, record)| {
+                    let placed = &self.ws.records[record as usize];
+                    placed.y + self.ws.last_baseline(placed).unwrap_or(placed.height)
+                }),
+            }))
     }
 
     // ───────────────────────────── block and absolute (Positioning.cs) ─────────────────────────────
@@ -3013,8 +3137,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut all_through = true;
         let statics = self.ws.statics.len();
         let mut static_y = committed;
-        // A block container's first baseline is its first in-flow child's that has one.
+        // A block container's first baseline is its first in-flow child's that has one, its last baseline its last
+        // one's (an inline-block's, its last line box's: `inline_block_part`).
         let mut first_baseline: Option<f64> = None;
+        let mut last_baseline: Option<f64> = None;
+        let inline_block = style.inline && style.display == Display::FlowRoot;
         // Children before this index were laid out with a run of inline-level boxes.
         let mut run_end = 0usize;
         for index in 0..child_count {
@@ -3046,6 +3173,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 if lines.count > 0 {
                     if first_baseline.is_none() {
                         first_baseline = lines.first_baseline.map(|baseline| run_top + baseline);
+                    }
+                    if let Some(baseline) = lines.last_baseline {
+                        last_baseline = Some(run_top + baseline);
                     }
                     collapsing_first = false;
                     all_through = false;
@@ -3140,9 +3270,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 inner_height,
             )?;
             self.ws.results[result_base + index] = placed;
+            let placed_record = &self.ws.records[placed as usize];
             if first_baseline.is_none() {
-                let placed = &self.ws.records[placed as usize];
-                first_baseline = placed.first_baseline().map(|baseline| placed.y + baseline);
+                first_baseline = placed_record
+                    .first_baseline()
+                    .map(|baseline| placed_record.y + baseline);
+            }
+            let last = if inline_block {
+                self.inline_block_part(child, placed_record)
+            } else {
+                self.ws.last_baseline(placed_record)
+            };
+            if let Some(last) = last {
+                last_baseline = Some(placed_record.y + last);
             }
             if collapsing_first {
                 first = first.join(top);
@@ -3242,6 +3382,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 self.ws.statics[statics + index] += shift;
             }
             first_baseline = first_baseline.map(|baseline| baseline + shift);
+            last_baseline = last_baseline.map(|baseline| baseline + shift);
         }
         self.position_absolute(
             node,
@@ -3278,6 +3419,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if style.overflow != Overflow::Visible {
             // A scroll container's baseline does not leave its box (Chromium clamps it).
             first_baseline = first_baseline.map(|baseline| f64::min(baseline, height));
+            last_baseline = last_baseline.map(|baseline| f64::min(baseline, height));
         }
         let collapse = if collapse == Collapse::default() {
             NONE
@@ -3292,6 +3434,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let record_mut = &mut self.ws.records[record as usize];
         record_mut.baseline = first_baseline.unwrap_or(f64::NAN);
         record_mut.collapse = collapse;
+        self.set_last_baseline(record, last_baseline)?;
         self.ws.results.truncate(result_base);
         self.ws.children.truncate(child_base);
         Ok(record)
@@ -3340,6 +3483,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     padding: Edges::default(),
                     margins: Edges::default(),
                     baseline: f64::NAN,
+                    last: NONE,
                     collapse: NONE,
                     flags: PENDING,
                 })?;
@@ -3614,6 +3758,14 @@ struct Sizing {
     /// The given height sizes the box but is indefinite for its children's percentages (a flexed height in a
     /// column whose height is indefinite: CSS Flexbox §9.8).
     indefinite_height: bool,
+}
+
+/// A placed flex line's top and baselines: its first (its baseline-aligned items' shared one, else its startmost
+/// item's first) and its last (its endmost item's last), each synthesized from a border box's bottom without one.
+struct LineBaselines {
+    top: f64,
+    first: f64,
+    last: f64,
 }
 
 /// What every line of a flex container shares when it is placed.

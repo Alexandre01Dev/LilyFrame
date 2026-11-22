@@ -1867,6 +1867,14 @@ fn inline_content_lays_out_and_paints_without_allocating() {
             Some(boxed),
             inline_level(text_leaf(Style::default(), font, &mut text, "ij")),
         ));
+        // And an inline-block of two lines, on its last one (its last baseline in the pool).
+        let mut two = Style::default();
+        two.layout.display = Display::FlowRoot;
+        two.layout.inline = true;
+        two.layout.width = Length::Points(20.0);
+        operations.push(insert(Some(at), two));
+        let two = operations.len() - 1;
+        operations.push(insert(Some(two), block_text(font, &mut text, "kl mn")));
     }
     let root = apply(&mut document, &operations, &text)[0];
     let widths = [300.0, 50.0, 25.0];
@@ -1900,8 +1908,8 @@ fn inline_content_lays_out_and_paints_without_allocating() {
         run(&mut document, &mut bounded);
     }
     assert_eq!(allocations(), before);
-    // 60 paragraphs of 10 letters, set at the last width (25: a word per line).
-    assert_eq!(bounded.glyphs.len(), 60 * 10);
+    // 60 paragraphs of 14 letters, set at the last width (25: a word per line).
+    assert_eq!(bounded.glyphs.len(), 60 * 14);
     // Each paragraph's box paints one fragment.
     let fills = bounded
         .commands
@@ -2799,4 +2807,144 @@ fn collapsed_borders_share_the_grid_lines() {
     };
     assert_eq!(border_of(cells[1]), rect(17.0, 0.0, 38.0, 24.0));
     assert_eq!(border_of(cells[0]), rect(0.0, 1.0, 19.0, 22.0));
+}
+
+/// A box's x, y, width and height.
+type Rect4 = (f64, f64, f64, f64);
+
+/// A 300 wide block with its font's strut holding "ab", `boxed` (an inline-block) whose children `build` adds
+/// (`build` gets the operations, the box's index, the font and the text), a break and "gh"; the rects of "ab" and of
+/// the box. The painted lines must agree with the boxes.
+fn beside_ab(
+    boxed: impl FnOnce(u32, &mut String) -> Style,
+    build: impl FnOnce(&mut Vec<Mutation>, usize, u32, &mut String),
+) -> (Rect4, Rect4) {
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut block = sized(300.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let mut operations = vec![insert(None, block)];
+    let ab = inline_level(text_leaf(Style::default(), font, &mut text, "ab"));
+    operations.push(insert(Some(0), ab));
+    let mut boxed = boxed(font, &mut text);
+    boxed.layout.display = Display::FlowRoot;
+    boxed.layout.inline = true;
+    boxed.layout.width = Length::Points(20.0);
+    boxed.layout.height = Length::Auto;
+    operations.push(insert(Some(0), boxed));
+    let mut line_break = inline_level(Style::default());
+    line_break.line_break = true;
+    operations.push(insert(Some(0), line_break));
+    let gh = inline_level(text_leaf(Style::default(), font, &mut text, "gh"));
+    operations.push(insert(Some(0), gh));
+    build(&mut operations, 2, font, &mut text);
+    let ids = apply(&mut document, &operations, &text);
+    let rects = document.snapshot().rects.to_vec();
+    let rect_of = |index: usize| {
+        let rect = rects.iter().find(|rect| rect.id == ids[index]).unwrap();
+        (rect.x, rect.y, rect.width, rect.height)
+    };
+    // The painter sets the lines again on the same baselines: glyphs sit 12 below their content area's top.
+    let list = document.display_list();
+    let painted = |index: usize| {
+        list.commands.iter().find_map(|command| match *command {
+            PaintCommand::Text { node, baseline, .. } if node == ids[index] => Some(baseline),
+            _ => None,
+        })
+    };
+    assert_eq!(painted(1), Some(rect_of(1).1 + 12.0));
+    assert_eq!(painted(4), Some(rect_of(4).1 + 12.0));
+    (rect_of(1), rect_of(2))
+}
+
+/// A block-level text leaf of `string` (its display `Block`).
+fn block_text(font: u32, text: &mut String, string: &str) -> Style {
+    let mut style = text_leaf(Style::default(), font, text, string);
+    style.layout.display = Display::Block;
+    style
+}
+
+/// An inline-block's baseline is its last line box's in the normal flow (CSS 2.1 §10.8.1, as Chromium takes it):
+/// its last line of text, a scroll container child's bottom margin edge, a flex child's first baseline, a nested
+/// flex container's last line's endmost item's; a text leaf that is an inline-block, its last line's. The text sits
+/// 13 above its baseline and 5 below in 18 px lines, its 16 px content area from 12 above; "cd ef" in 20 is two
+/// lines.
+#[test]
+fn an_inline_block_sits_on_its_last_line() {
+    let plain = |_: u32, _: &mut String| Style::default();
+    // Two lines of text: its baseline 31 down its 36, so the line is 31 above its baseline and 5 below.
+    let (ab, boxed) = beside_ab(plain, |operations, at, font, text| {
+        operations.push(insert(Some(at), block_text(font, text, "cd ef")));
+    });
+    assert_eq!(ab, (0.0, 19.0, 16.0, 16.0));
+    assert_eq!(boxed, (16.0, 0.0, 20.0, 36.0));
+
+    // The text clips its content and has a 4 bottom margin, a 10 high block follows: the baseline is the text's
+    // bottom margin edge, 40 down the box's 50.
+    let (ab, boxed) = beside_ab(plain, |operations, at, font, text| {
+        let mut clipped = block_text(font, text, "cd ef");
+        clipped.layout.overflow = Overflow::Hidden;
+        clipped.layout.margin = EdgeLengths {
+            bottom: Length::Points(4.0),
+            ..padding(Length::Points(0.0))
+        };
+        operations.push(insert(Some(at), clipped));
+        let mut after = sized(20.0, 10.0);
+        after.layout.display = Display::Block;
+        operations.push(insert(Some(at), after));
+    });
+    assert_eq!(ab, (0.0, 28.0, 16.0, 16.0));
+    assert_eq!(boxed, (16.0, 0.0, 20.0, 50.0));
+
+    // The clipping text alone: the baseline is the box's bottom, so the line is 36 above it and 5 below.
+    let (ab, boxed) = beside_ab(plain, |operations, at, font, text| {
+        let mut clipped = block_text(font, text, "cd ef");
+        clipped.layout.overflow = Overflow::Hidden;
+        operations.push(insert(Some(at), clipped));
+    });
+    assert_eq!(ab, (0.0, 24.0, 16.0, 16.0));
+    assert_eq!(boxed, (16.0, 0.0, 20.0, 36.0));
+
+    // A row of "cd ef" (two lines) and "g" 10 down its padding: a flex child gives its first baseline (13, the
+    // first item's); in a block, the flex container gives its last line's endmost item's last baseline (23).
+    let row = |operations: &mut Vec<Mutation>, parent: usize, font: u32, text: &mut String| {
+        let mut flex = Style::default();
+        flex.layout.display = Display::Flex;
+        operations.push(insert(Some(parent), flex));
+        let at = operations.len() - 1;
+        let mut first = text_leaf(Style::default(), font, text, "cd ef");
+        first.layout.width = Length::Points(20.0);
+        first.layout.shrink = 0.0;
+        operations.push(insert(Some(at), first));
+        let mut second = text_leaf(Style::default(), font, text, "g");
+        second.layout.padding = EdgeLengths {
+            top: Length::Points(10.0),
+            ..padding(Length::Points(0.0))
+        };
+        operations.push(insert(Some(at), second));
+    };
+    let (ab, boxed) = beside_ab(plain, |operations, at, font, text| {
+        row(operations, at, font, text);
+    });
+    assert_eq!(ab, (0.0, 1.0, 16.0, 16.0));
+    assert_eq!(boxed, (16.0, 0.0, 20.0, 36.0));
+    let (ab, boxed) = beside_ab(plain, |operations, at, font, text| {
+        let mut block = Style::default();
+        block.layout.display = Display::Block;
+        operations.push(insert(Some(at), block));
+        row(operations, operations.len() - 1, font, text);
+    });
+    assert_eq!(ab, (0.0, 11.0, 16.0, 16.0));
+    assert_eq!(boxed, (16.0, 0.0, 20.0, 36.0));
+
+    // An inline-block that is a text leaf: its last line.
+    let (ab, boxed) = beside_ab(
+        |font, text| text_leaf(Style::default(), font, text, "cd ef"),
+        |_, _, _, _| {},
+    );
+    assert_eq!(ab, (0.0, 19.0, 16.0, 16.0));
+    assert_eq!(boxed, (16.0, 0.0, 20.0, 36.0));
 }
