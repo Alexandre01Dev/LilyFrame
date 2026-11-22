@@ -1507,7 +1507,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             self.content = (content.width, content.height);
             record
-        } else if style.display.is_block() {
+        } else if style.display.is_block()
+            || style.display == Display::Table
+            || style.display.is_table_part()
+        {
             self.block(node, depth, sizes, limit_width, collapse)?
         } else {
             self.flex(node, depth, sizes, limit_width)?
@@ -3828,7 +3831,10 @@ fn percent_of_height(style: &Style) -> bool {
 fn independent_context(style: &Style) -> bool {
     scroll_container(style)
         || style.align_content != AlignContent::Stretch
-        || style.display == Display::FlowRoot
+        || matches!(
+            style.display,
+            Display::FlowRoot | Display::Table | Display::TableCell | Display::TableCaption
+        )
 }
 
 /// A block-level box's inline alignment: its `justify-self`, or its block container's `justify-items` for `auto`.

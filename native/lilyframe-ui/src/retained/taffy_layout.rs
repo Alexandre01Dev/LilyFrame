@@ -300,8 +300,9 @@ fn convert(style: &flex::Style) -> taffy::Style {
     let mut converted = taffy::Style::DEFAULT;
     converted.display = match style.display {
         flex::Display::Flex => Display::Flex,
-        flex::Display::Block | flex::Display::FlowRoot => Display::Block,
         flex::Display::None => Display::None,
+        // Taffy 0.15 has no tables: the study lays them out as blocks.
+        _ => Display::Block,
     };
     converted.box_sizing = match style.box_sizing {
         flex::BoxSizing::BorderBox => BoxSizing::BorderBox,

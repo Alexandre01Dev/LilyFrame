@@ -193,11 +193,20 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * (\n, \r\n, \r) a forced break, a newline at the very end starting no line, and give an empty text
  * one empty line (a text field's); PRE never wraps; kept spaces at a line's end hang in PRE_WRAP and
  * take room in PRE and BREAK_SPACES. A text leaf's display list still has one TEXT command a line,
- * empty lines included (no glyph); kept spaces have no glyph. Document ABIs 1 to 13 are refused.
+ * empty lines included (no glyph); kept spaces have no glyph.
+ * Document ABI 15: tables (CSS 2.1 17). LF_UI_DISPLAY_TABLE, _INLINE_TABLE, _TABLE_ROW_GROUP,
+ * _TABLE_HEADER_GROUP, _TABLE_FOOTER_GROUP, _TABLE_ROW, _TABLE_CELL, _TABLE_CAPTION, _TABLE_COLUMN and
+ * _TABLE_COLUMN_GROUP (7 to 16). lf_ui_style grows by 40 bytes (640; lf_ui_op 728, its semantics mask at
+ * 720) with the table fields, under LF_UI_FIELD_DISPLAY: a table's table_layout (LF_UI_TABLE_LAYOUT_*),
+ * border_collapse (LF_UI_BORDER_*) and border_spacing_x/_y (finite, >= 0); a caption's caption_side
+ * (LF_UI_CAPTION_*); a cell's column_span and row_span (colspan and rowspan; a column's or column
+ * group's span), 0 meaning 1, at most 1000 and 65534; and a reserved word. A cell's vertical_align
+ * places its content in its row (BASELINE, TOP, MIDDLE, BOTTOM). Anonymous table boxes are the host's:
+ * cells go in rows, rows in a table or a row group. Document ABIs 1 to 14 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 14u
+#define LF_UI_DOCUMENT_ABI_VERSION 15u
 #define LF_UI_MAX_OPERATIONS 10000u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
@@ -327,6 +336,22 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_DISPLAY_INLINE 4u       /* inline-level (ABI 13): a text run, or an inline box its children flow in */
 #define LF_UI_DISPLAY_INLINE_BLOCK 5u /* inline-level FLOW_ROOT: one unbreakable box in a line */
 #define LF_UI_DISPLAY_INLINE_FLEX 6u  /* inline-level FLEX: one unbreakable box in a line */
+#define LF_UI_DISPLAY_TABLE 7u                /* ABI 15: a table (CSS 2.1 17) */
+#define LF_UI_DISPLAY_INLINE_TABLE 8u         /* an inline-level table: one unbreakable box in a line */
+#define LF_UI_DISPLAY_TABLE_ROW_GROUP 9u      /* tbody */
+#define LF_UI_DISPLAY_TABLE_HEADER_GROUP 10u  /* thead: its rows go first */
+#define LF_UI_DISPLAY_TABLE_FOOTER_GROUP 11u  /* tfoot: its rows go last */
+#define LF_UI_DISPLAY_TABLE_ROW 12u
+#define LF_UI_DISPLAY_TABLE_CELL 13u          /* a block container that starts a formatting context */
+#define LF_UI_DISPLAY_TABLE_CAPTION 14u
+#define LF_UI_DISPLAY_TABLE_COLUMN 15u
+#define LF_UI_DISPLAY_TABLE_COLUMN_GROUP 16u
+#define LF_UI_TABLE_LAYOUT_AUTO 0u
+#define LF_UI_TABLE_LAYOUT_FIXED 1u
+#define LF_UI_BORDER_SEPARATE 0u
+#define LF_UI_BORDER_COLLAPSE 1u
+#define LF_UI_CAPTION_TOP 0u
+#define LF_UI_CAPTION_BOTTOM 1u
 /* justify-self / justify-items of a block-level box in block layout (ABI 10), with LF_UI_JUSTIFY_SAFE */
 #define LF_UI_JUSTIFY_SELF_AUTO 0u   /* justify-self: the parent's justify-items; justify-items: normal */
 #define LF_UI_JUSTIFY_SELF_NORMAL 1u /* fill the line */
@@ -552,7 +577,15 @@ typedef struct lf_ui_style {
     int32_t z_index;            /* offset 584: POSITION: the layer of an INTEGER z-index; zero for AUTO */
     uint32_t vertical_align;    /* offset 588: ALIGN_SELF: LF_UI_VERTICAL_ALIGN_* */
     double vertical_align_value; /* offset 592: ALIGN_SELF: LENGTH or PERCENT; +0.0 for the keywords */
-} lf_ui_style;                  /* size 600 */
+    uint32_t table_layout;      /* offset 600: DISPLAY: a table's LF_UI_TABLE_LAYOUT_* */
+    uint32_t border_collapse;   /* offset 604: DISPLAY: a table's LF_UI_BORDER_* */
+    double border_spacing_x;    /* offset 608: DISPLAY: a table's border-spacing across, finite, >= 0 */
+    double border_spacing_y;    /* offset 616: DISPLAY: down */
+    uint32_t caption_side;      /* offset 624: DISPLAY: a caption's LF_UI_CAPTION_* */
+    uint32_t column_span;       /* offset 628: DISPLAY: a cell's colspan, a column's span; 0 is 1, <= 1000 */
+    uint32_t row_span;          /* offset 632: DISPLAY: a cell's rowspan; 0 is 1, <= 65534 */
+    uint32_t reserved;          /* offset 636: zero */
+} lf_ui_style;                  /* size 640 */
 
 /*
  * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).

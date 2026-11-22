@@ -16,7 +16,7 @@ use super::{BUFFER_TOO_SMALL, INVALID_ARGUMENT, OK, PANIC, checked_range, overla
 use crate::flex::{
     Align, AlignContent, BoxSizing, Display, EdgeLengths, Edges, FlexDirection, FlexWrap, Justify,
     JustifyAlign, JustifyContent, Length, MeasureAxis, MeasureMode, MeasureRequest, Overflow,
-    Position, Size, VerticalAlign,
+    Position, Size, TableStyle, VerticalAlign,
 };
 use crate::layout::MAX_NODES;
 use crate::retained::{
@@ -68,7 +68,21 @@ pub use pointer::{
 /// gains `vertical_align_value` (a length or a percentage), both under the align-self mask (`lf_ui_style` 600
 /// bytes, `lf_ui_op` 688). `LF_UI_WHITE_SPACE_PRE`, `_PRE_WRAP`, `_PRE_LINE` and `_BREAK_SPACES`: spaces kept
 /// or collapsed, newlines as forced breaks.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 14;
+/// Version 15: tables. `LF_UI_DISPLAY_TABLE` to `_TABLE_COLUMN_GROUP`, and the style's table fields at its end under
+/// the display mask: `table_layout`, `border_collapse`, `border_spacing_x`/`_y`, `caption_side`, `column_span`,
+/// `row_span` (`lf_ui_style` 640 bytes, `lf_ui_op` 728).
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 15;
+
+/// `LF_UI_TABLE_LAYOUT_*`, `LF_UI_BORDER_*` and `LF_UI_CAPTION_*`.
+const TABLE_LAYOUT_AUTO: u32 = 0;
+const TABLE_LAYOUT_FIXED: u32 = 1;
+const BORDER_SEPARATE: u32 = 0;
+const BORDER_COLLAPSE: u32 = 1;
+const CAPTION_TOP: u32 = 0;
+const CAPTION_BOTTOM: u32 = 1;
+/// HTML's limits on `colspan` and `rowspan`.
+const MAX_COLUMN_SPAN: u32 = 1000;
+const MAX_ROW_SPAN: u32 = 65534;
 
 const INVALID_COUNT: u32 = 2;
 const INVALID_TREE: u32 = 3;
@@ -314,6 +328,16 @@ pub struct RawStyle {
     /// `LF_UI_VERTICAL_ALIGN_*` and, for a length or a percentage, its value (+0.0 for the keywords).
     pub vertical_align: u32,
     pub vertical_align_value: f64,
+    /// A table's `LF_UI_TABLE_LAYOUT_*`, `LF_UI_BORDER_*` and border spacing; a caption's `LF_UI_CAPTION_*`; a
+    /// cell's spans (a column's or column group's `span`); zero elsewhere.
+    pub table_layout: u32,
+    pub border_collapse: u32,
+    pub border_spacing_x: f64,
+    pub border_spacing_y: f64,
+    pub caption_side: u32,
+    pub column_span: u32,
+    pub row_span: u32,
+    pub reserved: u32,
 }
 
 /// `lf_ui_paint_rect`: an absolute rectangle.
@@ -528,7 +552,7 @@ const _: () = {
     assert!(size_of::<RawLength>() == 16);
     assert!(size_of::<RawEdgeLengths>() == 64);
     assert!(size_of::<RawEdges>() == 32);
-    assert!(size_of::<RawStyle>() == 600);
+    assert!(std::mem::offset_of!(RawStyle, vertical_align_value) + 8 == 600);
     assert!(std::mem::offset_of!(RawStyle, vertical_align) == 588);
     assert!(std::mem::offset_of!(RawStyle, vertical_align_value) == 592);
     assert!(std::mem::offset_of!(RawStyle, z_index_kind) == 580);
@@ -559,8 +583,13 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 688);
-    assert!(std::mem::offset_of!(RawOperation, semantics) == 680);
+    assert!(size_of::<RawOperation>() == 728);
+    assert!(std::mem::offset_of!(RawOperation, semantics) == 720);
+    assert!(size_of::<RawStyle>() == 640);
+    assert!(std::mem::offset_of!(RawStyle, table_layout) == 600);
+    assert!(std::mem::offset_of!(RawStyle, border_spacing_x) == 608);
+    assert!(std::mem::offset_of!(RawStyle, caption_side) == 624);
+    assert!(std::mem::offset_of!(RawStyle, row_span) == 632);
     assert!(std::mem::offset_of!(RawOperation, target) == 8);
     assert!(std::mem::offset_of!(RawOperation, style) == 80);
     assert!(size_of::<RawSceneCommand>() == 88);
@@ -1374,9 +1403,22 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     }
     field!(
         fields::DISPLAY,
-        (layout.display, layout.inline) = display(raw.display)?,
+        {
+            (layout.display, layout.inline) = display(raw.display)?;
+            layout.table = table(raw)?;
+        },
         raw.display == 0
+            && raw.table_layout == 0
+            && raw.border_collapse == 0
+            && raw.border_spacing_x.to_bits() == 0
+            && raw.border_spacing_y.to_bits() == 0
+            && raw.caption_side == 0
+            && raw.column_span == 0
+            && raw.row_span == 0
     );
+    if raw.reserved != 0 {
+        return None;
+    }
     field!(
         fields::DIRECTION,
         layout.direction = direction(raw.direction)?,
@@ -1686,7 +1728,7 @@ fn tag<T: Copy>(value: u32, table: &[T]) -> Option<T> {
 }
 
 /// `LF_UI_DISPLAY_*`: the inner display, and whether the outer one is inline.
-const DISPLAYS: [(Display, bool); 7] = [
+const DISPLAYS: [(Display, bool); 17] = [
     (Display::Flex, false),
     (Display::Block, false),
     (Display::None, false),
@@ -1694,7 +1736,37 @@ const DISPLAYS: [(Display, bool); 7] = [
     (Display::Block, true),
     (Display::FlowRoot, true),
     (Display::Flex, true),
+    (Display::Table, false),
+    (Display::Table, true),
+    (Display::TableRowGroup, false),
+    (Display::TableHeaderGroup, false),
+    (Display::TableFooterGroup, false),
+    (Display::TableRow, false),
+    (Display::TableCell, false),
+    (Display::TableCaption, false),
+    (Display::TableColumn, false),
+    (Display::TableColumnGroup, false),
 ];
+
+/// A table's and its parts' fields: known tags, spans within HTML's limits (the spacing's range is the style's
+/// validation's).
+fn table(raw: &RawStyle) -> Option<TableStyle> {
+    let flag = |value: u32, off: u32, on: u32| match value {
+        _ if value == off => Some(false),
+        _ if value == on => Some(true),
+        _ => None,
+    };
+    (raw.column_span <= MAX_COLUMN_SPAN && raw.row_span <= MAX_ROW_SPAN).then_some(())?;
+    Some(TableStyle {
+        fixed: flag(raw.table_layout, TABLE_LAYOUT_AUTO, TABLE_LAYOUT_FIXED)?,
+        collapse: flag(raw.border_collapse, BORDER_SEPARATE, BORDER_COLLAPSE)?,
+        spacing_x: raw.border_spacing_x,
+        spacing_y: raw.border_spacing_y,
+        caption_bottom: flag(raw.caption_side, CAPTION_TOP, CAPTION_BOTTOM)?,
+        column_span: raw.column_span,
+        row_span: raw.row_span,
+    })
+}
 
 fn display(value: u32) -> Option<(Display, bool)> {
     tag(value, &DISPLAYS)
@@ -2196,6 +2268,26 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 .unwrap() as u32,
         },
         vertical_align_value: layout.vertical_align.value(),
+        table_layout: if layout.table.fixed {
+            TABLE_LAYOUT_FIXED
+        } else {
+            TABLE_LAYOUT_AUTO
+        },
+        border_collapse: if layout.table.collapse {
+            BORDER_COLLAPSE
+        } else {
+            BORDER_SEPARATE
+        },
+        border_spacing_x: layout.table.spacing_x,
+        border_spacing_y: layout.table.spacing_y,
+        caption_side: if layout.table.caption_bottom {
+            CAPTION_BOTTOM
+        } else {
+            CAPTION_TOP
+        },
+        column_span: layout.table.column_span,
+        row_span: layout.table.row_span,
+        reserved: 0,
     }
 }
 

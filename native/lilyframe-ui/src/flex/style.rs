@@ -107,13 +107,58 @@ pub enum Display {
     /// A block container that starts a formatting context of its own (`display: flow-root`): no margin collapses
     /// through it.
     FlowRoot,
+    /// CSS tables (CSS 2.1 §17): a table (`inline` makes it an `inline-table`), its row groups (header and footer
+    /// groups go first and last), rows, cells, captions, columns and column groups. A cell or a caption is a block
+    /// container that starts a formatting context; the others are laid out by their table (outside one, as blocks).
+    Table,
+    TableRowGroup,
+    TableHeaderGroup,
+    TableFooterGroup,
+    TableRow,
+    TableCell,
+    TableCaption,
+    TableColumn,
+    TableColumnGroup,
 }
 
 impl Display {
-    /// Laid out as a block container (`block` or `flow-root`).
+    /// Laid out as a block container: `block`, `flow-root`, a table cell or caption (their content).
     pub fn is_block(self) -> bool {
-        matches!(self, Display::Block | Display::FlowRoot)
+        matches!(
+            self,
+            Display::Block | Display::FlowRoot | Display::TableCell | Display::TableCaption
+        )
     }
+
+    /// A part of a table that only its table lays out: a row group, a row, a column or a column group.
+    pub fn is_table_part(self) -> bool {
+        matches!(
+            self,
+            Display::TableRowGroup
+                | Display::TableHeaderGroup
+                | Display::TableFooterGroup
+                | Display::TableRow
+                | Display::TableColumn
+                | Display::TableColumnGroup
+        )
+    }
+}
+
+/// A table's and its parts' own properties (CSS 2.1 §17).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TableStyle {
+    /// `table-layout: fixed` (else `auto`).
+    pub fixed: bool,
+    /// `border-collapse: collapse` (else `separate`).
+    pub collapse: bool,
+    /// `border-spacing`, across and down, finite and nonnegative.
+    pub spacing_x: f64,
+    pub spacing_y: f64,
+    /// `caption-side: bottom` (else `top`), on a caption.
+    pub caption_bottom: bool,
+    /// A cell's `colspan` (a column's or a column group's `span`) and `rowspan`; 0 is 1.
+    pub column_span: u32,
+    pub row_span: u32,
 }
 
 /// `justify-self` / `justify-items` of a block-level box in block layout (CSS Box Alignment 3 §6.1).
@@ -262,8 +307,11 @@ pub struct Style {
     /// the line (a text run when it is a text leaf), with `FlowRoot` an `inline-block` and with `Flex` an
     /// `inline-flex` (one unbreakable box). A flex container's items are blockified: it changes nothing there.
     pub inline: bool,
-    /// CSS `vertical-align` of an inline-level box: where it sits in its line (CSS 2.1 §10.8.1).
+    /// CSS `vertical-align` of an inline-level box: where it sits in its line (CSS 2.1 §10.8.1); of a table cell,
+    /// where its content sits in its row.
     pub vertical_align: VerticalAlign,
+    /// A table's and its parts' own properties.
+    pub table: TableStyle,
 }
 
 /// CSS `vertical-align` (CSS 2.1 §10.8.1): an inline-level box's baseline raised (positive) or lowered from its
@@ -349,6 +397,15 @@ impl Style {
         scrollbar_width: 0.0,
         inline: false,
         vertical_align: VerticalAlign::Baseline,
+        table: TableStyle {
+            fixed: false,
+            collapse: false,
+            spacing_x: 0.0,
+            spacing_y: 0.0,
+            caption_bottom: false,
+            column_span: 0,
+            row_span: 0,
+        },
         order: 0,
     };
 
@@ -398,6 +455,8 @@ impl Style {
         };
         self.aspect_ratio = self.aspect_ratio.map(zero);
         self.scrollbar_width = zero(self.scrollbar_width);
+        self.table.spacing_x = zero(self.table.spacing_x);
+        self.table.spacing_y = zero(self.table.spacing_y);
         self.vertical_align = match self.vertical_align {
             VerticalAlign::Length(value) => VerticalAlign::Length(zero(value)),
             VerticalAlign::Percent(value) => VerticalAlign::Percent(zero(value)),
