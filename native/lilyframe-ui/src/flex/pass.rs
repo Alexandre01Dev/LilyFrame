@@ -177,6 +177,90 @@ fn push<T>(vec: &mut Vec<T>, value: T) -> Result<(), PassError> {
     Ok(())
 }
 
+/// Elements per chunk of a [`Pool`].
+const CHUNK_SHIFT: usize = 12;
+const CHUNK: usize = 1 << CHUNK_SHIFT;
+
+/// An array that grows by whole chunks and never moves what it holds: growing during a layout, and reserving an era's
+/// worth of room after the first one, copy nothing (a `Vec` copies its contents each time it grows). Cleared chunks
+/// are kept for the next era, so a warm pool allocates nothing.
+pub(crate) struct Pool<T> {
+    chunks: Vec<Vec<T>>,
+    len: usize,
+}
+
+impl<T> Default for Pool<T> {
+    fn default() -> Self {
+        Pool {
+            chunks: Vec::new(),
+            len: 0,
+        }
+    }
+}
+
+impl<T: Copy> Pool<T> {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn capacity(&self) -> usize {
+        self.chunks.len() << CHUNK_SHIFT
+    }
+
+    fn push(&mut self, value: T) -> Result<(), PassError> {
+        let chunk = self.len >> CHUNK_SHIFT;
+        if chunk == self.chunks.len() {
+            self.grow()?;
+        }
+        self.chunks[chunk].push(value);
+        self.len += 1;
+        Ok(())
+    }
+
+    /// One more chunk, its room allocated at once.
+    fn grow(&mut self) -> Result<(), PassError> {
+        let mut chunk = Vec::new();
+        chunk
+            .try_reserve_exact(CHUNK)
+            .map_err(|_| allocation_failed())?;
+        self.chunks
+            .try_reserve(1)
+            .map_err(|_| allocation_failed())?;
+        self.chunks.push(chunk);
+        Ok(())
+    }
+
+    /// Room for `total` elements; best effort, as `Vec::try_reserve` after a layout.
+    fn reserve(&mut self, total: usize) {
+        while self.capacity() < total {
+            if self.grow().is_err() {
+                return;
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        for chunk in &mut self.chunks {
+            chunk.clear();
+        }
+        self.len = 0;
+    }
+}
+
+impl<T> std::ops::Index<usize> for Pool<T> {
+    type Output = T;
+
+    fn index(&self, index: usize) -> &T {
+        &self.chunks[index >> CHUNK_SHIFT][index & (CHUNK - 1)]
+    }
+}
+
+impl<T> std::ops::IndexMut<usize> for Pool<T> {
+    fn index_mut(&mut self, index: usize) -> &mut T {
+        &mut self.chunks[index >> CHUNK_SHIFT][index & (CHUNK - 1)]
+    }
+}
+
 /// Heads of a pass node's two cache lists.
 #[derive(Clone, Copy, Debug)]
 struct Heads {
@@ -264,12 +348,12 @@ const ERA_SLACK: usize = 1024;
 /// Everything a layout pass creates; see the module documentation.
 #[derive(Default)]
 pub(crate) struct Workspace {
-    records: Vec<BoxRecord>,
+    records: Pool<BoxRecord>,
     record_children: Vec<u32>,
     sources: Vec<SourceSlots>,
     variants: Vec<VariantRecord>,
-    layout_entries: Vec<LayoutEntry>,
-    intrinsic_entries: Vec<IntrinsicEntry>,
+    layout_entries: Pool<LayoutEntry>,
+    intrinsic_entries: Pool<IntrinsicEntry>,
     /// The measurer's answers. They outlive eras: an era copies the live ones into `spare_measures` and swaps.
     measures: Vec<MeasureEntry>,
     spare_measures: Vec<MeasureEntry>,
@@ -499,11 +583,14 @@ impl Workspace {
                 let _ = vec.try_reserve(generous.saturating_sub(vec.len()));
             }
         }
-        ensure(&mut self.records, baseline.records);
+        fn ensure_pool<T: Copy>(pool: &mut Pool<T>, base: usize) {
+            pool.reserve((ERA_FACTOR + 1) * base + 2 * ERA_SLACK);
+        }
+        ensure_pool(&mut self.records, baseline.records);
         ensure(&mut self.record_children, baseline.record_children);
         ensure(&mut self.variants, baseline.variants);
-        ensure(&mut self.layout_entries, baseline.layout_entries);
-        ensure(&mut self.intrinsic_entries, baseline.intrinsic_entries);
+        ensure_pool(&mut self.layout_entries, baseline.layout_entries);
+        ensure_pool(&mut self.intrinsic_entries, baseline.intrinsic_entries);
         ensure(&mut self.measures, baseline.measures);
         // The next era's compaction copies at most the pool it compacts.
         let spare = self.measures.capacity();
@@ -615,7 +702,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if index >= NONE as usize - 1 {
             return Err(allocation_failed());
         }
-        push(&mut self.ws.records, record)?;
+        self.ws.records.push(record)?;
         Ok(index as u32)
     }
 
@@ -832,15 +919,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if index >= NONE as usize {
             return Err(allocation_failed());
         }
-        push(
-            &mut self.ws.layout_entries,
-            LayoutEntry {
-                key: bits,
-                present,
-                record,
-                next,
-            },
-        )?;
+        self.ws.layout_entries.push(LayoutEntry {
+            key: bits,
+            present,
+            record,
+            next,
+        })?;
         self.heads_mut(node).layout = index as u32;
         Ok(record)
     }
@@ -1229,16 +1313,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if index >= NONE as usize {
             return Err(allocation_failed());
         }
-        push(
-            &mut self.ws.intrinsic_entries,
-            IntrinsicEntry {
-                key: bits,
-                present,
-                flags,
-                value,
-                next,
-            },
-        )?;
+        self.ws.intrinsic_entries.push(IntrinsicEntry {
+            key: bits,
+            present,
+            flags,
+            value,
+            next,
+        })?;
         self.heads_mut(node).intrinsic = index as u32;
         Ok(())
     }
