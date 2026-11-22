@@ -1204,6 +1204,8 @@ pub struct UiDocument {
 impl UiDocument {
     /// Create an empty document with a process-unique epoch. Epochs do not survive module reloads.
     pub fn new() -> Result<Self, RetainedError> {
+        // Rust 1.99 renamed `fetch_update` to `try_update`; older toolchains have only the old name.
+        #[allow(deprecated)]
         let epoch = NEXT_DOCUMENT_EPOCH
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                 current.checked_add(1)
