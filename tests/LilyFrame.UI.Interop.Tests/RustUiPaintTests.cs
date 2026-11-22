@@ -384,6 +384,53 @@ public sealed class RustUiPaintTests
     }
 
     [Fact]
+    public void ATableSizesItsColumnsToItsCells()
+    {
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle root = Box(400, 400);
+        root.Display = UiDisplay.Block;
+        UiStyle Part(UiDisplay display)
+        {
+            UiStyle style = UiStyle.Initial;
+            style.Display = display;
+            return style;
+        }
+        UiStyle table = Part(UiDisplay.Table);
+        table.BorderSpacingX = 2;
+        table.BorderSpacingY = 2;
+        UiStyle Words(string words)
+        {
+            UiStyle style = Part(UiDisplay.Block);
+            style.SetText(fixture.FontNumber, text.Append(words), new UiTextStyle(16));
+            return style;
+        }
+        UiStyle wide = Part(UiDisplay.TableCell);
+        wide.ColumnSpan = 2;
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+        [
+            UiOperation.Insert(UiNodeRef.None, root),
+            UiOperation.Insert(UiNodeRef.Inserted(0), table),
+            UiOperation.Insert(UiNodeRef.Inserted(1), Part(UiDisplay.TableRowGroup)),
+            UiOperation.Insert(UiNodeRef.Inserted(2), Part(UiDisplay.TableRow)),
+            UiOperation.Insert(UiNodeRef.Inserted(3), Part(UiDisplay.TableCell)),
+            UiOperation.Insert(UiNodeRef.Inserted(4), Words("ab")),
+            UiOperation.Insert(UiNodeRef.Inserted(3), Part(UiDisplay.TableCell)),
+            UiOperation.Insert(UiNodeRef.Inserted(6), Words("cdef")),
+            UiOperation.Insert(UiNodeRef.Inserted(2), Part(UiDisplay.TableRow)),
+            UiOperation.Insert(UiNodeRef.Inserted(8), wide),
+            UiOperation.Insert(UiNodeRef.Inserted(9), Words("g")),
+        ], text, out _));
+        UiSceneItem[] scene = new UiSceneItem[11];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        // Columns 16 and 32 (their cells' text), three spacings of 2: the table is 54 wide, its rows 18 tall.
+        Assert.Equal((0.0, 0.0, 54.0, 42.0), (scene[1].X, scene[1].Y, scene[1].Width, scene[1].Height));
+        Assert.Equal((20.0, 2.0, 32.0, 18.0), (scene[6].X, scene[6].Y, scene[6].Width, scene[6].Height));
+        // The cell spanning both columns: their widths and the spacing between them.
+        Assert.Equal((2.0, 22.0, 50.0, 18.0), (scene[9].X, scene[9].Y, scene[9].Width, scene[9].Height));
+    }
+
+    [Fact]
     public void SeededSentencesAreSetLikeAnIndependentCSharpSetter()
     {
         using Fixture fixture = new();

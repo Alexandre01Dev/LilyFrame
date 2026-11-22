@@ -2350,3 +2350,256 @@ fn empty_boxes_breaks_and_sized_leaves_in_lines() {
     assert_eq!(rect_of(10), (24.0, 19.0, 0.0, 16.0));
     assert_eq!(rect_of(11), (0.0, 37.0, 24.0, 16.0));
 }
+
+/// A table's parts, built as a host sends them: the operations and the text, each node's index its insert's.
+struct Tables {
+    operations: Vec<Mutation>,
+    text: String,
+    font: u32,
+}
+
+impl Tables {
+    fn new(font: u32, width: f64) -> Tables {
+        let mut root = sized(width, 400.0);
+        root.layout.display = Display::Block;
+        Tables {
+            operations: vec![insert(None, root)],
+            text: String::new(),
+            font,
+        }
+    }
+
+    fn add(&mut self, parent: usize, style: Style) -> usize {
+        self.operations.push(insert(Some(parent), style));
+        self.operations.len() - 1
+    }
+
+    fn table(&mut self, parent: usize, spacing: f64) -> usize {
+        let mut table = Style::default();
+        table.layout.display = Display::Table;
+        table.layout.table.spacing_x = spacing;
+        table.layout.table.spacing_y = spacing;
+        self.add(parent, table)
+    }
+
+    fn part(&mut self, parent: usize, display: Display) -> usize {
+        let mut style = Style::default();
+        style.layout.display = display;
+        self.add(parent, style)
+    }
+
+    /// A cell holding a text leaf (its spans 0 are 1).
+    fn cell(&mut self, row: usize, words: &str, columns: u32, rows: u32) -> usize {
+        let mut cell = Style::default();
+        cell.layout.display = Display::TableCell;
+        cell.layout.table.column_span = columns;
+        cell.layout.table.row_span = rows;
+        let index = self.add(row, cell);
+        let mut leaf = Style::default();
+        leaf.layout.display = Display::Block;
+        let leaf = text_leaf(leaf, self.font, &mut self.text, words);
+        self.add(index, leaf);
+        index
+    }
+}
+
+fn table_rects(tables: &Tables) -> (UiDocument, Vec<NodeId>) {
+    let (mut document, _) = document();
+    let ids = apply(&mut document, &tables.operations, &tables.text);
+    (document, ids)
+}
+
+fn rect_in(document: &UiDocument, ids: &[NodeId], index: usize) -> (f64, f64, f64, f64) {
+    let rects = document.snapshot().rects.to_vec();
+    let rect = rects.iter().find(|rect| rect.id == ids[index]).unwrap();
+    (rect.x, rect.y, rect.width, rect.height)
+}
+
+/// A 2 x 2 table with a spacing of 2: as wide as its content (its columns' max-content, 16 and 32, and three
+/// spacings), its rows as tall as their text, the row group and rows over the columns, the cells in their slots.
+#[test]
+fn a_table_sizes_its_columns_to_its_cells() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 2.0);
+    let body = tables.part(table, Display::TableRowGroup);
+    let first = tables.part(body, Display::TableRow);
+    let ab = tables.cell(first, "ab", 0, 0);
+    let cdef = tables.cell(first, "cdef", 0, 0);
+    let second = tables.part(body, Display::TableRow);
+    let g = tables.cell(second, "g", 0, 0);
+    let hi = tables.cell(second, "hi", 0, 0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table), (0.0, 0.0, 54.0, 42.0));
+    assert_eq!(at(body), (2.0, 2.0, 50.0, 38.0));
+    assert_eq!(at(first), (2.0, 2.0, 50.0, 18.0));
+    assert_eq!(at(second), (2.0, 22.0, 50.0, 18.0));
+    assert_eq!(at(ab), (2.0, 2.0, 16.0, 18.0));
+    assert_eq!(at(cdef), (20.0, 2.0, 32.0, 18.0));
+    assert_eq!(at(g), (2.0, 22.0, 16.0, 18.0));
+    assert_eq!(at(hi), (20.0, 22.0, 32.0, 18.0));
+}
+
+/// A cell spanning two columns widens both (in proportion to their widths); a table wider than its content gives its
+/// auto columns the rest in proportion to their widths. A cell spanning two rows takes the slot below it, and the next
+/// row's cell the next free column.
+#[test]
+fn spanning_cells_and_a_wide_table() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    let first = tables.part(table, Display::TableRow);
+    let wide = tables.cell(first, "abcdefgh", 2, 0);
+    let second = tables.part(table, Display::TableRow);
+    let ab = tables.cell(second, "ab", 0, 0);
+    let cd = tables.cell(second, "cd", 0, 0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    // Columns 16 and 16; the spanning cell needs 64: 32 each.
+    assert_eq!(at(table), (0.0, 0.0, 64.0, 36.0));
+    assert_eq!(at(wide), (0.0, 0.0, 64.0, 18.0));
+    assert_eq!(at(ab), (0.0, 18.0, 32.0, 18.0));
+    assert_eq!(at(cd), (32.0, 18.0, 32.0, 18.0));
+    // At 200, the auto columns share the rest evenly (equal widths).
+    let mut wide_table = Tables::new(font, 400.0);
+    let table = wide_table.table(0, 0.0);
+    if let Mutation::Insert { style, .. } = &mut wide_table.operations[table] {
+        style.layout.width = Length::Points(200.0);
+    }
+    let first = wide_table.part(table, Display::TableRow);
+    wide_table.cell(first, "abcdefgh", 2, 0);
+    let second = wide_table.part(table, Display::TableRow);
+    let ab = wide_table.cell(second, "ab", 0, 0);
+    let cd = wide_table.cell(second, "cd", 0, 0);
+    let (document, ids) = table_rects(&wide_table);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table).2, 200.0);
+    assert_eq!(at(ab), (0.0, 18.0, 100.0, 18.0));
+    assert_eq!(at(cd), (100.0, 18.0, 100.0, 18.0));
+
+    let mut spans = Tables::new(font, 400.0);
+    let table = spans.table(0, 0.0);
+    let first = spans.part(table, Display::TableRow);
+    let tall = spans.cell(first, "a", 0, 2);
+    let b = spans.cell(first, "b", 0, 0);
+    let second = spans.part(table, Display::TableRow);
+    let c = spans.cell(second, "c", 0, 0);
+    let (document, ids) = table_rects(&spans);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(tall), (0.0, 0.0, 8.0, 36.0));
+    assert_eq!(at(b), (8.0, 0.0, 8.0, 18.0));
+    assert_eq!(at(c), (8.0, 18.0, 8.0, 18.0));
+}
+
+/// A cell's `vertical-align` places its content in its row: middle in a row 50 tall (its other cell's height); a
+/// caption goes above the grid, the table as tall as both.
+#[test]
+fn cells_align_their_content_and_captions_go_above() {
+    use crate::flex::VerticalAlign;
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    let caption = tables.part(table, Display::TableCaption);
+    let mut words = Style::default();
+    words.layout.display = Display::Block;
+    let caption_text = {
+        let leaf = text_leaf(words, font, &mut tables.text, "caption");
+        tables.add(caption, leaf)
+    };
+    let row = tables.part(table, Display::TableRow);
+    let mut tall = Style::default();
+    tall.layout.display = Display::TableCell;
+    tall.layout.height = Length::Points(50.0);
+    tall.layout.width = Length::Points(30.0);
+    let tall = tables.add(row, tall);
+    let middle = tables.cell(row, "ab", 0, 0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[middle] {
+        style.layout.vertical_align = VerticalAlign::Middle;
+    }
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    // The caption ("caption": 56) makes the table at least that wide; the columns (30 and 16) share the rest.
+    assert_eq!(at(caption).1, 0.0);
+    assert_eq!(at(caption_text).3, 18.0);
+    assert_eq!(at(table).3, 18.0 + 50.0);
+    assert_eq!(at(tall).1, 18.0);
+    assert_eq!(at(tall).3, 50.0);
+    // The cell is the row's height; its text sits in its middle: (50 - 18) / 2 down.
+    assert_eq!(at(middle).3, 50.0);
+    assert_eq!(at(middle + 1).1, 18.0 + 16.0);
+}
+
+/// A table is a flex item as wide as its max-content (its columns' and spacing), and a narrow container shrinks it no
+/// further than its min-content.
+#[test]
+fn a_table_has_intrinsic_sizes() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[0] {
+        style.layout.display = Display::Flex;
+        style.layout.align_items = Align::FlexStart;
+    }
+    let table = tables.table(0, 2.0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+        style.layout.shrink = 1.0;
+    }
+    let row = tables.part(table, Display::TableRow);
+    tables.cell(row, "ab cd", 0, 0);
+    tables.cell(row, "efgh", 0, 0);
+    let (document, ids) = table_rects(&tables);
+    // Max-content: "ab cd" (36) and "efgh" (32), three spacings.
+    assert_eq!(rect_in(&document, &ids, table).2, 36.0 + 32.0 + 6.0);
+    let mut narrow = tables;
+    if let Mutation::Insert { style, .. } = &mut narrow.operations[0] {
+        style.layout.width = Length::Points(10.0);
+    }
+    let (document, ids) = table_rects(&narrow);
+    // Min-content: "cd" or "ab" (16) and "efgh" (32), three spacings; the first cell on two lines.
+    assert_eq!(
+        rect_in(&document, &ids, table),
+        (0.0, 0.0, 16.0 + 32.0 + 6.0, 36.0 + 4.0)
+    );
+}
+
+/// Laying a table out again at three widths allocates nothing once warm.
+#[test]
+fn tables_lay_out_without_allocating() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 2.0);
+    let body = tables.part(table, Display::TableRowGroup);
+    for row in 0..20 {
+        let row_node = tables.part(body, Display::TableRow);
+        tables.cell(row_node, "ab cd ef", if row % 5 == 0 { 2 } else { 0 }, 0);
+        if row % 5 != 0 {
+            tables.cell(row_node, "gh", 0, if row % 7 == 1 { 2 } else { 0 });
+        }
+    }
+    let (mut document, ids) = table_rects(&tables);
+    document.verify_commits = false;
+    let root = ids[0];
+    let run = |document: &mut UiDocument| {
+        for width in [400.0, 60.0, 30.0] {
+            let mut style = Style::default();
+            style.layout.width = Length::Points(width);
+            let revision = document.document_revision();
+            document
+                .apply_batch_text(
+                    revision,
+                    &[patch(root, fields::WIDTH, style)],
+                    "",
+                    Some(&mut Host),
+                )
+                .unwrap();
+        }
+    };
+    for _ in 0..4 {
+        run(&mut document);
+    }
+    let before = allocations();
+    for _ in 0..10 {
+        run(&mut document);
+    }
+    assert_eq!(allocations(), before);
+}

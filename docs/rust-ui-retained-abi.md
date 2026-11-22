@@ -739,6 +739,7 @@ unknown tag, a span past its limit, a nonzero reserved word, or any of these out
 1 to 14 are refused. The header compiles with MSVC (`/std:c11 /W4 /WX`) with the 77 static asserts of
 `c_abi_smoke.c`.
 
-The fields come first, the layout after (CSS 2.1 §17: the grid from rows, cells and spans, column widths from the
-cells' min- and max-content, rows from the cells laid out at their columns' widths, border spacing, captions,
-`table-layout: fixed`, then collapsed borders). Until it lands, a table and its parts lay out as blocks.
+The table layout (`rust-ui-tables.md`): the grid from rows, cells and spans, column widths from the cells' min- and
+max-content as Chromium's auto layout shares them, rows from the cells laid out at their columns' widths, border
+spacing, captions and cells' vertical alignment. `table-layout: fixed` and collapsed borders are laid out as `auto`
+and `separate` until they land.
