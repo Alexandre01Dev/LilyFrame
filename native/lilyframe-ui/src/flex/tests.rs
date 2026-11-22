@@ -448,8 +448,9 @@ fn overflow_justification_uses_css_fallback() {
         (JustifyContent::FlexEnd, -40.0),
         (JustifyContent::Center, -20.0),
         (JustifyContent::SpaceBetween, 0.0),
-        (JustifyContent::SpaceAround, -20.0),
-        (JustifyContent::SpaceEvenly, -20.0),
+        // Safe center (CSS Box Alignment, as Chromium does): an overflowing line starts at the start.
+        (JustifyContent::SpaceAround, 0.0),
+        (JustifyContent::SpaceEvenly, 0.0),
     ] {
         let root = Style {
             justify_content: justify,
@@ -2153,4 +2154,35 @@ pub(crate) fn fixture_cases() -> Vec<FixtureCase> {
         .collect();
     assert_eq!(cases.len(), FIXTURES.matches("\"name\"").count());
     cases
+}
+
+/// Chromium (Taffy fixture `flex_column_intrinsic_height_measures_child_at_max_width`): a column's intrinsic height
+/// lays the text of an auto-width item out at the inline space it has, here its `max-width`, not at max-content.
+#[test]
+fn a_columns_intrinsic_height_measures_text_at_the_inline_space_it_has() {
+    let mut tree = FlexTree::new(Style {
+        width: p(300.0),
+        direction: FlexDirection::Column,
+        ..Style::default()
+    });
+    let item = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                grow: 1.0,
+                shrink: 1.0,
+                basis: p(0.0),
+                width: Length::Percent(100.0),
+                max_width: p(200.0),
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    let mut measurer = IntrinsicMeasurer::default();
+    // 360 wide on one line: two 20-point lines at 200.
+    let text = measurer.add(&mut tree, item, Style::default(), 120.0, 360.0);
+    let layout = measurer.lay_out(&tree, Constraints::default());
+    equal(40.0, layout.node(NodeId::ROOT).bounds.height);
+    equal(200.0, layout.node(text).bounds.width);
+    equal(40.0, layout.node(text).bounds.height);
 }

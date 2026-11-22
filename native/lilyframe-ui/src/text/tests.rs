@@ -92,6 +92,45 @@ fn white_space_collapses_and_takes_no_room_at_line_ends() {
     }
 }
 
+/// UAX #14 class ZW: a zero-width space is a break opportunity that takes no room (Taffy's `measure_child_constraint`,
+/// Chromium breaks there).
+#[test]
+fn a_zero_width_space_breaks_without_taking_room() {
+    // "ab", "cd", "ef": 16 each, joined by nothing on a line.
+    let text = "ab\u{200B}cd\u{200B}ef";
+    assert_eq!(measured(text, MeasureMode::Undefined, 0.0), (48.0, 18.0));
+    assert_eq!(measured(text, MeasureMode::MinContent, 0.0), (16.0, 54.0));
+    assert_eq!(measured(text, MeasureMode::AtMost, 40.0), (32.0, 36.0));
+    // Mixed with spaces: a space keeps its advance, the zero-width space adds none.
+    assert_eq!(
+        measured("ab \u{200B}cd\u{200B}ef", MeasureMode::Undefined, 0.0),
+        (52.0, 18.0)
+    );
+    // Set: no glyph for the zero-width space, positions packed.
+    struct Collect(Vec<(char, f64)>, usize);
+    impl LineSink for Collect {
+        fn glyph(&mut self, character: char, x: f64) {
+            self.0.push((character, x));
+        }
+        fn end_line(&mut self, _: f64) {
+            self.1 += 1;
+        }
+    }
+    let mut collect = Collect(Vec::new(), 0);
+    assert_eq!(set(font(), text, &STYLE, 40.0, &mut collect), 2);
+    assert_eq!(
+        collect.0,
+        [
+            ('a', 0.0),
+            ('b', 8.0),
+            ('c', 16.0),
+            ('d', 24.0),
+            ('e', 0.0),
+            ('f', 8.0)
+        ]
+    );
+}
+
 #[test]
 fn lines_fill_greedily_and_a_long_word_overflows_its_line() {
     // "Hello world again": 40, 40, 40 with spaces of 4.

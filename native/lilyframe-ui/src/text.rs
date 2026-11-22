@@ -232,16 +232,15 @@ pub fn set(
     sink: &mut impl LineSink,
 ) -> usize {
     let setter = Setter { font, style };
-    let space = setter.character(' ');
     let (mut line, mut lines, mut started) = (0.0, 0usize, false);
-    setter.word_spans(text, |word, width| {
+    setter.word_spans(text, |word, width, joiner| {
         let start = if !started {
             started = true;
             line = width;
             0.0
-        } else if line + space + width <= limit + FIT_EPSILON {
-            let start = line + space;
-            line += space + width;
+        } else if line + joiner + width <= limit + FIT_EPSILON {
+            let start = line + joiner;
+            line += joiner + width;
             start
         } else {
             sink.end_line(line);
@@ -267,6 +266,9 @@ struct Setter<'a> {
     style: &'a TextStyle,
 }
 
+/// U+200B ZERO WIDTH SPACE: a line break opportunity (UAX #14 class ZW) that takes no room and draws nothing.
+const ZERO_WIDTH_SPACE: char = '\u{200B}';
+
 fn collapsible(character: char) -> bool {
     matches!(character, ' ' | '\t' | '\n' | '\r' | '\x0C')
 }
@@ -289,58 +291,51 @@ impl Setter<'_> {
         }
     }
 
-    /// Calls `word` with the width of each word, in order.
-    fn words(&self, text: &str, mut word: impl FnMut(f64)) {
-        let mut width = 0.0;
-        let mut inside = false;
-        for character in text.chars() {
-            if collapsible(character) {
-                if inside {
-                    word(width);
-                    inside = false;
-                    width = 0.0;
-                }
-            } else {
-                width += self.character(character);
-                inside = true;
-            }
-        }
-        if inside {
-            word(width);
-        }
+    /// Calls `word` with the width of each word and the room it takes after the previous word on the same line, in
+    /// order (see [`Self::word_spans`]).
+    fn words(&self, text: &str, mut word: impl FnMut(f64, f64)) {
+        self.word_spans(text, |_, width, joiner| word(width, joiner));
     }
 
-    /// Calls `word` with each word and its width, in order.
-    fn word_spans(&self, text: &str, mut word: impl FnMut(&str, f64)) {
+    /// Calls `word` with each word (the text between break opportunities), its width, and the room it takes after
+    /// the previous word on the same line: a space's advance when collapsible white space came between them, nothing
+    /// when only zero-width spaces did.
+    fn word_spans(&self, text: &str, mut word: impl FnMut(&str, f64, f64)) {
+        let space = self.character(' ');
         let mut start = None;
         let mut width = 0.0;
+        let mut spaced = false;
+        let mut joiner = 0.0;
         for (index, character) in text.char_indices() {
-            if collapsible(character) {
+            let collapses = collapsible(character);
+            if collapses || character == ZERO_WIDTH_SPACE {
                 if let Some(first) = start.take() {
-                    word(&text[first..index], width);
+                    word(&text[first..index], width, joiner);
                     width = 0.0;
+                    spaced = false;
                 }
+                spaced |= collapses;
             } else {
                 if start.is_none() {
                     start = Some(index);
+                    joiner = if spaced { space } else { 0.0 };
                 }
                 width += self.character(character);
             }
         }
         if let Some(first) = start {
-            word(&text[first..], width);
+            word(&text[first..], width, joiner);
         }
     }
 
     /// (one-line width, widest word, word count).
     fn scan(&self, text: &str) -> (f64, f64, usize) {
-        let space = self.character(' ');
         let (mut line, mut widest, mut words) = (0.0, 0.0f64, 0usize);
-        self.words(text, |width| {
+        self.words(text, |width, joiner| {
             line = if words == 0 {
                 width
             } else {
-                line + space + width
+                line + joiner + width
             };
             widest = widest.max(width);
             words += 1;
@@ -350,14 +345,13 @@ impl Setter<'_> {
 
     /// Greedy lines within `limit`: (widest line, line count). A word wider than `limit` has a line of its own.
     fn wrap(&self, text: &str, limit: f64) -> (f64, usize) {
-        let space = self.character(' ');
         let (mut line, mut widest, mut lines, mut started) = (0.0, 0.0f64, 0usize, false);
-        self.words(text, |width| {
+        self.words(text, |width, joiner| {
             if !started {
                 line = width;
                 started = true;
-            } else if line + space + width <= limit + FIT_EPSILON {
-                line += space + width;
+            } else if line + joiner + width <= limit + FIT_EPSILON {
+                line += joiner + width;
             } else {
                 widest = widest.max(line);
                 lines += 1;

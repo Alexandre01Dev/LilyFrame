@@ -1036,13 +1036,28 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 0.0,
             );
             let extra_other = extra_of(&style, !row, cb_width);
+            let other_reference = if row { cb_height } else { cb_width };
+            // The leaf is measured at its definite cross size, within its min and max sizes (Chromium measures
+            // `width: 100%; max-width: 200px` text at 200).
             let other = dimension(
                 if row { style.height } else { style.width },
-                if row { cb_height } else { cb_width },
+                other_reference,
                 extra_other,
                 &style,
-            );
-            let across = axis(other, None, extra_other);
+            )
+            .map(|other| clamp_dimension(other, &style, !row, other_reference, extra_other));
+            // A block size is measured within the inline space the leaf has: its containing block's width, less
+            // its margins and within its own maximum, as Chromium lays text out before sizing its container.
+            let limit = if row {
+                None
+            } else {
+                cb_width.map(|width| {
+                    let available = width - sum(style.margin.resolve(cb_width), true);
+                    let maximum = dimension(style.max_width, cb_width, extra_other, &style);
+                    f64::min(available, maximum.unwrap_or(INFINITY)).max(0.0)
+                })
+            };
+            let across = axis(other, limit, extra_other);
             let request = if row {
                 MeasureRequest {
                     width: along,
@@ -1067,8 +1082,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let extra_width = extra_of(&style, true, cb_width);
         let extra_height = extra_of(&style, false, cb_width);
-        let inner_width =
-            dimension(style.width, cb_width, extra_width, &style).map(|width| width - extra_width);
+        // The inner width the children see: the definite width within the min and max widths; for a block size
+        // with an auto width, the containing block's width the container fills (less its margins).
+        let inner_width = dimension(style.width, cb_width, extra_width, &style)
+            .or_else(|| {
+                (!row).then_some(cb_width).flatten().map(|width| {
+                    (width - sum(style.margin.resolve(cb_width), true)).max(extra_width)
+                })
+            })
+            .map(|width| clamp_dimension(width, &style, true, cb_width, extra_width) - extra_width);
         let inner_height = dimension(style.height, cb_height, extra_height, &style)
             .map(|height| height - extra_height);
         let mut sum_up = if style.display == Display::Block {
@@ -1189,6 +1211,28 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     style.box_sizing,
                 ),
             );
+        }
+        if let Some(ratio) = style.aspect_ratio {
+            // Flexbox §4.5: with a preferred aspect ratio, the content size suggestion is clamped by the definite
+            // minimum and maximum cross sizes converted through the ratio.
+            let convert = |cross: Length| {
+                dimension(cross, other_reference, other_extra, &style)
+                    .map(|cross| transfer(cross, other_extra, extra, ratio, !row, style.box_sizing))
+            };
+            if let Some(upper) = convert(if row {
+                style.max_height
+            } else {
+                style.max_width
+            }) {
+                content = f64::min(content, upper);
+            }
+            if let Some(lower) = convert(if row {
+                style.min_height
+            } else {
+                style.min_width
+            }) {
+                content = f64::max(content, lower);
+            }
         }
         Ok(f64::max(
             extra,
@@ -2262,7 +2306,8 @@ impl Distribute {
 }
 
 /// Where the first item or line starts and the extra space between neighbours. Negative free space falls back as
-/// CSS says: space-between to start, space-around and space-evenly to center.
+/// CSS Box Alignment says: space-between to start, space-around and space-evenly to *safe* center, which overflows
+/// to start, as Chromium does.
 fn distribution(alignment: Distribute, free: f64, count: usize) -> (f64, f64) {
     match alignment {
         Distribute::End => (free, 0.0),
@@ -2274,7 +2319,7 @@ fn distribution(alignment: Distribute, free: f64, count: usize) -> (f64, f64) {
         Distribute::Evenly if free > 0.0 && count > 0 => {
             (free / (count + 1) as f64, free / (count + 1) as f64)
         }
-        Distribute::Around | Distribute::Evenly => (free / 2.0, 0.0),
+        Distribute::Around | Distribute::Evenly if free > 0.0 => (free / 2.0, 0.0),
         _ => (0.0, 0.0),
     }
 }

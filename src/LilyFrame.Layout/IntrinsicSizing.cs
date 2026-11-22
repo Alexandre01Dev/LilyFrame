@@ -35,16 +35,29 @@ internal sealed partial class LayoutPass
         if (node.Measurer is not null) {
             MeasureAxis axis = new(minimum ? MeasureMode.MinContent : MeasureMode.Undefined);
             double extraOther = Extra(node, !row, cbWidth);
+            double? otherReference = row ? cbHeight : cbWidth;
+            // Measured at its definite cross size within its min and max sizes, as Chromium measures it.
             double? other = Dimension(row ? node.Style.Height : node.Style.Width,
-                row ? cbHeight : cbWidth, extraOther, node.Style);
-            MeasureAxis otherAxis = Axis(other, null, extraOther);
+                otherReference, extraOther, node.Style) is double specified
+                ? ClampDimension(specified, node.Style, !row, otherReference, extraOther)
+                : null;
+            // A block size is measured within the inline space the leaf has (its containing block's width less its
+            // margins, within its maximum), as Chromium lays text out before sizing its container.
+            double? limit = row || cbWidth is not double cb ? null
+                : Math.Max(0, Math.Min(cb - Sum(node.Style.Margin.Resolve(cbWidth), true),
+                    Dimension(node.Style.MaxWidth, cbWidth, extraOther, node.Style) ?? double.PositiveInfinity));
+            MeasureAxis otherAxis = Axis(other, limit, extraOther);
             LayoutSize size = Measure(node.Measurer, row ? new(axis, otherAxis) : new(otherAxis, axis));
             return row ? size.Width : size.Height;
         }
         LayoutStyle style = node.Style;
         double extraW = Extra(node, true, cbWidth);
         double extraH = Extra(node, false, cbWidth);
-        double? innerW = Dimension(style.Width, cbWidth, extraW, style) is double width ? width - extraW : null;
+        // The inner width the children see: the definite width within the min and max widths; for a block size with an
+        // auto width, the containing block's width the container fills (less its margins).
+        double? outerW = Dimension(style.Width, cbWidth, extraW, style)
+            ?? (!row && cbWidth is double fill ? Math.Max(extraW, fill - Sum(style.Margin.Resolve(cbWidth), true)) : null);
+        double? innerW = outerW is double width ? ClampDimension(width, style, true, cbWidth, extraW) - extraW : null;
         double? innerH = Dimension(style.Height, cbHeight, extraH, style) is double height ? height - extraH : null;
         LayoutNode[] children = node.Children.Where(child => child.Style.Position != Position.Absolute
             && child.Style.Display != Display.None).ToArray();
@@ -89,6 +102,18 @@ internal sealed partial class LayoutPass
             double otherExtra = Extra(child, !row, cbWidth);
             double clampedOther = ClampDimension(other.Value, style, !row, row ? cbHeight : cbWidth, otherExtra);
             content = Math.Max(content, Transfer(clampedOther, otherExtra, extra, ratio, !row, style.BoxSizing));
+        }
+        if (style.AspectRatio is double aspect) {
+            // Flexbox §4.5: the content size suggestion is clamped by the definite minimum and maximum cross sizes
+            // converted through the ratio.
+            double otherExtra = Extra(child, !row, cbWidth);
+            double? otherReference = row ? cbHeight : cbWidth;
+            if (Dimension(row ? style.MaxHeight : style.MaxWidth, otherReference, otherExtra, style) is double upper) {
+                content = Math.Min(content, Transfer(upper, otherExtra, extra, aspect, !row, style.BoxSizing));
+            }
+            if (Dimension(row ? style.MinHeight : style.MinWidth, otherReference, otherExtra, style) is double lower) {
+                content = Math.Max(content, Transfer(lower, otherExtra, extra, aspect, !row, style.BoxSizing));
+            }
         }
         return Math.Max(extra, Math.Min(Math.Min(content, specified ?? double.PositiveInfinity), maximum));
     }

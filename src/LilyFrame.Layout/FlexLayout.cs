@@ -274,7 +274,7 @@ internal sealed partial class LayoutPass
         "SpaceBetween" when free > 0 && count > 1 => (0, free / (count - 1)),
         "SpaceAround" when free > 0 && count > 0 => (free / count / 2, free / count),
         "SpaceEvenly" when free > 0 && count > 0 => (free / (count + 1), free / (count + 1)),
-        "SpaceAround" or "SpaceEvenly" => (free / 2, 0),
+        "SpaceAround" or "SpaceEvenly" when free > 0 => (free / 2, 0), // safe center: overflow starts at the start
         _ => (0, 0)
     };
 

@@ -32,8 +32,9 @@ public sealed class FlexBehaviorTests
     [InlineData(JustifyContent.FlexEnd, -40)]
     [InlineData(JustifyContent.Center, -20)]
     [InlineData(JustifyContent.SpaceBetween, 0)]
-    [InlineData(JustifyContent.SpaceAround, -20)]
-    [InlineData(JustifyContent.SpaceEvenly, -20)]
+    // Safe center (CSS Box Alignment, as Chromium does): an overflowing line starts at the start.
+    [InlineData(JustifyContent.SpaceAround, 0)]
+    [InlineData(JustifyContent.SpaceEvenly, 0)]
     public void OverflowJustificationUsesCssFallback(JustifyContent justify, double x) {
         LayoutBox result = Flex(Container(100) with { JustifyContent = justify },
             Leaf(140, 10, new LayoutStyle { Shrink = 0 }));
