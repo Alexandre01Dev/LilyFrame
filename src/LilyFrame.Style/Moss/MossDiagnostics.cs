@@ -8,7 +8,7 @@ public sealed record MossDiagnosticDescriptor(string Code, LfSeverity Severity, 
 
 /// <summary>
 /// The LF1xxx diagnostics of the .moss language. LF10xx: lexical and syntax; LF11xx: semantics.
-/// The catalogue is data so that <c>lilly explain</c> (L17/A17) can print it.
+/// The catalogue is data so that <c>lily explain</c> (L17/A17) can print it.
 /// </summary>
 public static class MossDiagnostics
 {

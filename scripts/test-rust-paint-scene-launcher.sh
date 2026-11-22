@@ -10,7 +10,7 @@ fi
 # directory, so these fixtures live in an external temporary directory.
 temp_base=${TMPDIR:-/tmp}
 temp_base=${temp_base%/}
-sandbox=$(mktemp -d "$temp_base/lilly-paint-launcher-test.XXXXXXXX")
+sandbox=$(mktemp -d "$temp_base/lily-paint-launcher-test.XXXXXXXX")
 # Compared against paths the launcher resolves with pwd -P (/var -> /private/var).
 sandbox=$(CDPATH= cd -- "$sandbox" && pwd -P)
 echo "Isolated launcher test artifacts: $sandbox"

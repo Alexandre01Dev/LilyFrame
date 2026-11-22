@@ -213,7 +213,7 @@ public sealed class StaticHtmlPreviewTests
     private sealed class TemporaryDirectory : IDisposable
     {
         public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
-            "lilly-static-preview-" + Guid.NewGuid().ToString("N"));
+            "lily-static-preview-" + Guid.NewGuid().ToString("N"));
 
         public TemporaryDirectory()
         {

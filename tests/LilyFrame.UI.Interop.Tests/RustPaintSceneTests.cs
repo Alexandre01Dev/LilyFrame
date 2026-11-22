@@ -22,7 +22,7 @@ public sealed class RustPaintSceneTests
         using JsonDocument document = JsonDocument.Parse(bytes);
         JsonElement root = document.RootElement;
         AssertFields(root, "format", "version", "width", "height", "rectangles");
-        Assert.Equal("lilly-paint-rects", root.GetProperty("format").GetString());
+        Assert.Equal("lily-paint-rects", root.GetProperty("format").GetString());
         Assert.Equal(1, root.GetProperty("version").GetInt32());
         Assert.Equal(640, root.GetProperty("width").GetInt32());
         Assert.Equal(480, root.GetProperty("height").GetInt32());
@@ -207,7 +207,7 @@ public sealed class RustPaintSceneTests
 
     private sealed class Scratch : IDisposable
     {
-        public string Directory { get; } = Path.Combine(Path.GetTempPath(), "lilly-paint-test-" + Guid.NewGuid());
+        public string Directory { get; } = Path.Combine(Path.GetTempPath(), "lily-paint-test-" + Guid.NewGuid());
 
         public Scratch()
         {

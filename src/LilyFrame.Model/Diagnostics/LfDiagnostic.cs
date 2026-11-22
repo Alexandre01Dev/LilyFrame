@@ -15,7 +15,7 @@ public sealed record LfTextEdit(SourceLocation Location, string NewText);
 
 /// <summary>
 /// A fix attached to a diagnostic. <see cref="IsMechanical"/> means applying the edits is always correct and an
-/// automated tool (<c>lilly fix</c>, an AI agent) may apply it without asking (D17).
+/// automated tool (<c>lily fix</c>, an AI agent) may apply it without asking (D17).
 /// </summary>
 public sealed record LfFix(string Title, ImmutableArray<LfTextEdit> Edits, bool IsMechanical = true);
 

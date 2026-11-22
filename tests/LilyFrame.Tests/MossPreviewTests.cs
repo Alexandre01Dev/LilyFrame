@@ -43,7 +43,7 @@ public sealed class MossPreviewTests
     [Fact]
     public void PreviewWritesMatchingHtmlAndCssAndProtectsExistingFiles()
     {
-        string directory = Path.Combine(Path.GetTempPath(), "lilly-moss-preview-" + Guid.NewGuid().ToString("N"));
+        string directory = Path.Combine(Path.GetTempPath(), "lily-moss-preview-" + Guid.NewGuid().ToString("N"));
         try
         {
             Directory.CreateDirectory(directory);
@@ -355,7 +355,7 @@ public sealed class MossPreviewTests
     private sealed class TemporaryDirectory : IDisposable
     {
         public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
-            "lilly-moss-preview-" + Guid.NewGuid().ToString("N"));
+            "lily-moss-preview-" + Guid.NewGuid().ToString("N"));
 
         public TemporaryDirectory()
         {

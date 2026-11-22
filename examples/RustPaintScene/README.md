@@ -27,7 +27,7 @@ also supports Linux host builds, but that path is unverified. From this checkout
 cd /Users/alexandre/RiderProjects/lf-wt/lilly-rust-paint-demo &&
 temp_base=${TMPDIR:-/tmp} &&
 temp_base=${temp_base%/} &&
-scene_dir=$(mktemp -d "$temp_base/lilly-paint.XXXXXXXX") &&
+scene_dir=$(mktemp -d "$temp_base/lily-paint.XXXXXXXX") &&
 scripts/run-rust-paint-scene.sh --offline-nuget "$scene_dir/scene.json" &&
 cat "$scene_dir/scene.json"
 ```
@@ -82,8 +82,8 @@ and its existing compatible FrogEngine native library and desktop OpenGL setup:
 
 ```sh
 cd /Users/alexandre/RiderProjects/lf-wt/native-paint-host &&
-dotnet build Tools/LilyFramePaintDemo/LilyFramePaintDemo.csproj -p:SkipNativeEngineBuild=true -p:UseAppHost=false &&
-dotnet Tools/LilyFramePaintDemo/bin/Debug/net10.0/LilyFramePaintDemo.dll "$scene_dir/scene.json"
+dotnet build Tools/LillyFramePaintDemo/LillyFramePaintDemo.csproj -p:SkipNativeEngineBuild=true -p:UseAppHost=false &&
+dotnet Tools/LillyFramePaintDemo/bin/Debug/net10.0/LillyFramePaintDemo.dll "$scene_dir/scene.json"
 ```
 
 The host reads the file only, validates it and opens a desktop window on its main
@@ -91,6 +91,13 @@ thread; close it normally. It does not recompute the layout. `SkipNativeEngineBu
 requires an already-built, ABI-compatible `Core/runtimes/<rid>/native` engine and
 its dependencies; see the host's own README for prerequisites. This producer was
 not visually verified in that window. No cross-project reference is needed.
+
+The host keeps its pre-rename names (FrogEngine branch `lf/native-paint-host`, project
+`Tools/LillyFramePaintDemo`, on the Mac only, not pushed). Since the LilyFrame rename
+the producer writes the format id `lily-paint-rects`; that host was written for the
+old id `lilly-paint-rects` and needs the new one if it validates the id.
+The renderer-facing successor of this file is the display list
+([docs/rust-ui-paint.md](../../docs/rust-ui-paint.md)).
 
 The 12 ordered rectangles of a produced scene were compared by hand with the host's
 paint path (`PaintScene.Load` and `SceneWidget.CustomPaint`) — same order, same

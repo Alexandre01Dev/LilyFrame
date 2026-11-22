@@ -59,7 +59,7 @@ public static class SceneProducer
         using (Utf8JsonWriter writer = new(stream, new JsonWriterOptions { Indented = true }))
         {
             writer.WriteStartObject();
-            writer.WriteString("format", "lilly-paint-rects");
+            writer.WriteString("format", "lily-paint-rects");
             writer.WriteNumber("version", 1);
             writer.WriteNumber("width", WIDTH);
             writer.WriteNumber("height", HEIGHT);
