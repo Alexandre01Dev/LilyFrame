@@ -1164,7 +1164,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if depth > MAX_FLEX_DEPTH {
             return Err(self.fail(node, FlexError::DepthLimit));
         }
-        let (bits, present) = key([cb_width, cb_height]);
+        let (bits, present) = intrinsic_key(&self.style(node), row, true, cb_width, cb_height);
         let flags = u8::from(row) | (u8::from(minimum) << 1);
         if let Some(value) = self.lookup_intrinsic(node, flags, bits, present) {
             return Ok(value);
@@ -1302,7 +1302,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // The content size of a container, cached apart from its contribution: an item's automatic minimum
         // asks for it on every layout of its parent, and recomputing it would walk all the item's children.
         // Measured leaves are not cached here, so measurer calls stay exactly those L5 makes.
-        let (bits, present) = key([cb_width, cb_height]);
+        let (bits, present) = intrinsic_key(&style, row, false, cb_width, cb_height);
         let flags = CONTENT | u8::from(row) | (u8::from(minimum) << 1);
         if let Some(value) = self.lookup_intrinsic(node, flags, bits, present) {
             return Ok(value);
@@ -3106,6 +3106,25 @@ fn percent_of_width(style: &Style) -> bool {
         || percent(style.max_width)
         || style.margin.lengths().into_iter().any(percent)
         || style.padding.lengths().into_iter().any(percent)
+}
+
+/// The intrinsic caches' key: the containing block's sizes a box's contribution (or, without `contribution`, its
+/// content size) reads. Its percentages read them; in the block axis, a box without a fixed width also reads the
+/// width (its content is laid out in the inline space it has), unless a fixed height is the contribution.
+fn intrinsic_key(
+    style: &Style,
+    row: bool,
+    contribution: bool,
+    cb_width: Option<f64>,
+    cb_height: Option<f64>,
+) -> ([u64; 2], u8) {
+    let fixed = |length: Length| matches!(length, Length::Points(_));
+    let width = percent_of_width(style)
+        || (!row && !fixed(style.width) && !(contribution && fixed(style.height)));
+    key([
+        cb_width.filter(|_| width),
+        cb_height.filter(|_| percent_of_height(style)),
+    ])
 }
 
 /// Whether a box's layout reads its containing block's height: a percentage height or height limit.
