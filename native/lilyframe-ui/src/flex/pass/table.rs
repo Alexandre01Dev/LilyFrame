@@ -2,7 +2,8 @@
 //! cells and their spans), the auto table layout as Chromium sizes its columns (each column's min- and max-content
 //! widths from its cells, distributed over the table's width in stages: percentages, fixed widths, then auto
 //! columns), rows as tall as their cells (baseline-aligned cells on a common baseline, spanning cells spread over
-//! their rows), border spacing, captions above or below, and cells' vertical alignment in their rows.
+//! their rows), border spacing, captions above or below, and cells' vertical alignment in their rows; and the fixed
+//! table layout (CSS 2.1 §17.5.2.1) of a table with a width: its columns' widths and its first row's.
 
 use super::*;
 use crate::flex::VerticalAlign;
@@ -64,9 +65,11 @@ pub(super) struct Cell {
 pub(super) struct Column {
     min: f64,
     max: f64,
-    /// Its fixed width and percentage, NaN when it has none.
+    /// Its fixed width and percentage, NaN when it has none; those its column element gives (the fixed layout's).
     fixed: f64,
     percent: f64,
+    declared: f64,
+    declared_percent: f64,
     width: f64,
     x: f64,
 }
@@ -77,6 +80,8 @@ impl Column {
         max: 0.0,
         fixed: f64::NAN,
         percent: f64::NAN,
+        declared: f64::NAN,
+        declared_percent: f64::NAN,
         width: 0.0,
         x: 0.0,
     };
@@ -482,8 +487,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         for index in first..end {
             let entry = &mut self.ws.table_columns[index];
             match width {
-                Length::Points(value) => entry.fixed = max_of(entry.fixed, value),
-                Length::Percent(value) => entry.percent = max_of(entry.percent, value),
+                Length::Points(value) => {
+                    entry.fixed = max_of(entry.fixed, value);
+                    entry.declared = max_of(entry.declared, value);
+                }
+                Length::Percent(value) => {
+                    entry.percent = max_of(entry.percent, value);
+                    entry.declared_percent = max_of(entry.declared_percent, value);
+                }
                 Length::Auto => {}
             }
         }
@@ -619,6 +630,74 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
     }
 
+    /// The fixed table layout's columns for `room` (CSS 2.1 §17.5.2.1): a column's own width (a length, or a
+    /// percentage of the room), else its share of the first row's cell over it with a width; the columns without one
+    /// share what is left evenly; when every column has one and they fall short, they grow in proportion. Returns
+    /// their total, which may pass the room (the table is then wider).
+    fn fixed_columns(&mut self, grid: Grid, room: f64) -> f64 {
+        let range = grid.columns..grid.columns + grid.column_count;
+        for column in &mut self.ws.table_columns[range.clone()] {
+            column.width = if !column.declared.is_nan() {
+                column.declared
+            } else if !column.declared_percent.is_nan() {
+                column.declared_percent / 100.0 * room
+            } else {
+                f64::NAN
+            };
+        }
+        if grid.row_count > 0 {
+            let first = self.ws.table_rows[grid.rows];
+            for cell in first.first_cell..first.first_cell + first.cell_count {
+                let entry = self.ws.table_cells[cell as usize];
+                let style = self.style(entry.node);
+                let width = match style.width {
+                    Length::Points(_) => {
+                        dimension(style.width, None, extra_of(&style, true, None), &style)
+                    }
+                    Length::Percent(percent) => Some(percent / 100.0 * room),
+                    Length::Auto => None,
+                };
+                let Some(width) = width else {
+                    continue;
+                };
+                let first_column = grid.columns + entry.column as usize;
+                let last = (first_column + entry.columns as usize).min(range.end);
+                let share = width / (last - first_column).max(1) as f64;
+                for column in &mut self.ws.table_columns[first_column..last] {
+                    if column.width.is_nan() {
+                        column.width = share;
+                    }
+                }
+            }
+        }
+        let columns = &mut self.ws.table_columns[range];
+        let auto = columns
+            .iter()
+            .filter(|column| column.width.is_nan())
+            .count();
+        let given: f64 = columns
+            .iter()
+            .filter(|column| !column.width.is_nan())
+            .map(|column| column.width)
+            .sum();
+        if auto > 0 {
+            let share = ((room - given) / auto as f64).max(0.0);
+            for column in columns.iter_mut().filter(|column| column.width.is_nan()) {
+                column.width = share;
+            }
+        } else if given < room {
+            let count = columns.len() as f64;
+            for column in columns.iter_mut() {
+                column.width = if given > 0.0 {
+                    column.width * room / given
+                } else {
+                    room / count
+                };
+            }
+        }
+        columns.iter().map(|column| column.width).sum()
+    }
+
     /// A table's min- or max-content inline size (`row`), or its block size at the width it would take, without
     /// its border and padding: its intrinsic content size.
     pub(super) fn table_content(
@@ -696,7 +775,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // Its width: its own, never narrower than its columns' minimum; else as wide as its content, within the
         // line it is in (fit-content).
         let outer_min = grid.min + extra_width + gutter_width;
-        let used_width = match width {
+        // The fixed layout needs the table's width; without one, the table is laid out as auto.
+        let fixed_layout = style.table.fixed && width.is_some();
+        let mut used_width = match width {
+            Some(width) if fixed_layout => width,
             Some(width) => width.max(outer_min),
             None => {
                 let widest = grid.max + extra_width + gutter_width;
@@ -704,14 +786,22 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 clamp_dimension(fit, &style, true, cb_width, extra_width).max(outer_min)
             }
         };
-        let inner_width = (used_width - extra_width - gutter_width).max(0.0);
+        let mut inner_width = (used_width - extra_width - gutter_width).max(0.0);
         let column_count = grid.column_count;
         let spacing_total = if column_count > 0 {
             spacing_x * (column_count + 1) as f64
         } else {
             0.0
         };
-        self.distribute_columns(grid, (inner_width - spacing_total).max(0.0));
+        if fixed_layout {
+            let total = self.fixed_columns(grid, (inner_width - spacing_total).max(0.0));
+            if total + spacing_total > inner_width {
+                inner_width = total + spacing_total;
+                used_width = inner_width + extra_width + gutter_width;
+            }
+        } else {
+            self.distribute_columns(grid, (inner_width - spacing_total).max(0.0));
+        }
         let content_left = style.border.left + padding.left;
         let mut x = content_left + spacing_x;
         for column in grid.columns..grid.columns + column_count {

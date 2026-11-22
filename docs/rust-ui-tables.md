@@ -43,6 +43,15 @@ slots do. The table has as many columns as its cells reach or its columns declar
    toward their max-content widths, in proportion to what they lack; past all that, the rest goes to the auto columns
    in proportion to their widths (else the fixed ones, else the percentage ones, else all, evenly when they have none).
 
+## The fixed layout
+
+`table-layout: fixed` (CSS 2.1 §17.5.2.1) applies to a table with a width (without one it is laid out as auto, as
+Chromium does). The columns' room is that width less the spacing; a column takes its own width (its column's or
+column group's length, or percentage of the room), else its share of the first row's cell over it with a width (the
+cell's width split over its columns); the columns without one share what is left evenly. When every column has a
+width and they fall short, they grow in proportion to their widths; when they need more than the room, the table is
+wider. Cells' content no longer sizes the columns (a long word overflows its cell), only the rows.
+
 ## Rows
 
 Each cell is laid out at its columns' width (and the spacing between them). A row is as tall as its own height and
@@ -65,7 +74,7 @@ row groups, rows and cells in that order (the layers of CSS 2.1 §17.5.1).
 
 ## Not yet
 
-- `table-layout: fixed` (laid out as `auto`) and `border-collapse: collapse` (laid out as `separate`): next.
+- `border-collapse: collapse` (laid out as `separate`): next.
 - Percentage heights of rows and cells; `visibility: collapse`; a row group's or a row's own height spread over a
   rowspan.
 - Captions outside the table's border; a table's min-content including its columns' percentages as Chromium does.
@@ -76,5 +85,7 @@ row groups, rows and cells in that order (the layers of CSS 2.1 §17.5.1).
 hand); a cell spanning two columns, a 200 px table sharing the rest among its auto columns, a cell spanning two rows
 taking the slot below it; a cell's content in the middle of a taller row and a caption above the grid; a table as a
 flex item at its max- and min-content widths; twenty rows with spans laid out again at three widths with no
-allocation. `src/ffi/document/tests.rs`: the ABI 15 fields decoded, encoded back and refused when malformed. C#
+allocation; the fixed layout (first-row widths and auto columns sharing the rest, a long word overflowing, column
+widths, fixed columns growing in proportion, columns wider than the table, no width laid out as auto).
+`src/ffi/document/tests.rs`: the ABI 15 fields decoded, encoded back and refused when malformed. C#
 (`RustUiPaintTests.ATableSizesItsColumnsToItsCells`): a table with a spanning cell through the ABI.

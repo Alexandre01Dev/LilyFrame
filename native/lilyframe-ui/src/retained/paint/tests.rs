@@ -2603,3 +2603,88 @@ fn tables_lay_out_without_allocating() {
     }
     assert_eq!(allocations(), before);
 }
+
+/// `table-layout: fixed` with a width: the first row's cell widths and the columns' own, the others sharing the rest
+/// evenly whatever their content; fixed columns falling short grow in proportion; columns wider than the table widen
+/// it; without a width, the table is laid out as auto.
+#[test]
+fn the_fixed_table_layout() {
+    let (_, font) = document();
+    let fixed = |tables: &mut Tables, table: usize, width: Option<f64>| {
+        if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+            style.layout.table.fixed = true;
+            if let Some(width) = width {
+                style.layout.width = Length::Points(width);
+            }
+        }
+    };
+    let width_of = |tables: &mut Tables, node: usize, width: f64| {
+        if let Mutation::Insert { style, .. } = &mut tables.operations[node] {
+            style.layout.width = Length::Points(width);
+        }
+    };
+    // A first row of a 50 wide cell and two auto ones, one holding a long word.
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    fixed(&mut tables, table, Some(300.0));
+    let row = tables.part(table, Display::TableRow);
+    let a = tables.cell(row, "x", 0, 0);
+    width_of(&mut tables, a, 50.0);
+    let b = tables.cell(row, "abcdefghijklmnopqrstuvwxyzabcdefgh", 0, 0);
+    let c = tables.cell(row, "c", 0, 0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table).2, 300.0);
+    assert_eq!((at(a).0, at(a).2), (0.0, 50.0));
+    assert_eq!((at(b).0, at(b).2), (50.0, 125.0));
+    assert_eq!((at(c).0, at(c).2), (175.0, 125.0));
+
+    // Columns: one of 100, one auto (the rest).
+    let mut columns = Tables::new(font, 400.0);
+    let table = columns.table(0, 0.0);
+    fixed(&mut columns, table, Some(300.0));
+    let group = columns.part(table, Display::TableColumnGroup);
+    let first_column = columns.part(group, Display::TableColumn);
+    width_of(&mut columns, first_column, 100.0);
+    columns.part(group, Display::TableColumn);
+    let row = columns.part(table, Display::TableRow);
+    let a = columns.cell(row, "a", 0, 0);
+    let b = columns.cell(row, "b", 0, 0);
+    let (document, ids) = table_rects(&columns);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!((at(a).2, at(b).0, at(b).2), (100.0, 100.0, 200.0));
+    // The column boxes over them.
+    assert_eq!((at(first_column).0, at(first_column).2), (0.0, 100.0));
+    assert_eq!(at(group).2, 300.0);
+
+    // Every column with a width, falling short: they grow in proportion (50 and 100 to 100 and 200); wider than the
+    // table: the table widens.
+    for (widths, expected, table_width) in [
+        ([50.0, 100.0], [100.0, 200.0], 300.0),
+        ([200.0, 200.0], [200.0, 200.0], 400.0),
+    ] {
+        let mut grown = Tables::new(font, 500.0);
+        let table = grown.table(0, 0.0);
+        fixed(&mut grown, table, Some(300.0));
+        let row = grown.part(table, Display::TableRow);
+        let a = grown.cell(row, "a", 0, 0);
+        width_of(&mut grown, a, widths[0]);
+        let b = grown.cell(row, "b", 0, 0);
+        width_of(&mut grown, b, widths[1]);
+        let (document, ids) = table_rects(&grown);
+        let at = |index| rect_in(&document, &ids, index);
+        assert_eq!(
+            (at(a).2, at(b).2, at(table).2),
+            (expected[0], expected[1], table_width)
+        );
+    }
+
+    // Fixed without a width: auto (as wide as its content).
+    let mut auto = Tables::new(font, 400.0);
+    let table = auto.table(0, 0.0);
+    fixed(&mut auto, table, None);
+    let row = auto.part(table, Display::TableRow);
+    auto.cell(row, "abcd", 0, 0);
+    let (document, ids) = table_rects(&auto);
+    assert_eq!(rect_in(&document, &ids, table).2, 32.0);
+}
