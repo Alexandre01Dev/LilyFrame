@@ -43,8 +43,9 @@ internal sealed partial class LayoutPass
         LayoutBox[] results = node.Children.Select(Hidden).ToArray();
         // Margin collapsing (CSS 2.1 §8.3.1). A block box in its parent's formatting context shares its top margin
         // with its first child's when no border or padding separates them, and its bottom margin with its last
-        // child's when its height is also auto; a scroll container starts a formatting context of its own.
-        bool own = collapse && !ScrollContainer(style) && style.Position == Position.Relative;
+        // child's when its height is also auto; a scroll container, or a block whose content is aligned, starts a
+        // formatting context of its own.
+        bool own = collapse && !IndependentContext(style) && style.Position == Position.Relative;
         bool ownTop = own && padding.Top == 0 && style.Border.Top == 0;
         bool ownBottom = own && padding.Bottom == 0 && style.Border.Bottom == 0 && !height.HasValue;
         // committed is where the next box would start without the margins still pending in active.
@@ -121,13 +122,39 @@ internal sealed partial class LayoutPass
         }
         MarginCollapse collapsed = new(ownTop ? first : MarginSet.Of(margin.Top),
             ownBottom ? trailing : MarginSet.Of(margin.Bottom),
-            allThrough && !ScrollContainer(style) && style.Position == Position.Relative
+            allThrough && !IndependentContext(style) && style.Position == Position.Relative
                 && !BlocksCollapseThrough(style, padding, specifiedHeight, cbHeight));
+        // align-content on a block container (CSS Box Alignment §5.4) moves the content as a whole within the free
+        // space, never above the content box (safe); distributed values fall back to start or center.
+        double slack = height.Value - ContentEnd(ownBottom ? 0 : trailing.Resolve());
+        double shift = style.AlignContent switch {
+            AlignContent.FlexEnd => slack,
+            AlignContent.Center or AlignContent.SpaceAround or AlignContent.SpaceEvenly => slack / 2,
+            _ => 0
+        };
+        if (shift > 0) {
+            for (int index = 0; index < results.Length; index++) {
+                LayoutNode child = node.Children[index];
+                if (child.Style.Position != Position.Absolute && child.Style.Display != Display.None) {
+                    results[index] = results[index] with {
+                        Bounds = results[index].Bounds with { Y = results[index].Bounds.Y + shift }
+                    };
+                }
+                statics[index] += shift;
+            }
+        }
         PositionAbsolute(node, results, width.Value, height.Value, padding, statics);
         return new LayoutBox(node, new LayoutSize(width.Value, height.Value), padding, margin, results) {
             Collapse = collapsed
         };
     }
+
+    /// <summary>
+    /// A block container that starts a formatting context of its own: a scroll container, or one whose content is
+    /// aligned (align-content other than normal, which the style spells stretch).
+    /// </summary>
+    private static bool IndependentContext(LayoutStyle style) =>
+        ScrollContainer(style) || style.AlignContent != AlignContent.Stretch;
 
     /// <summary>Overflow other than visible or clip makes a scroll container, a formatting context of its own.</summary>
     private static bool ScrollContainer(LayoutStyle style) =>

@@ -2305,8 +2305,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let source = self.source;
         // Margin collapsing (CSS 2.1 §8.3.1). A block box in its parent's formatting context shares its top margin
         // with its first child's when no border or padding separates them, and its bottom margin with its last
-        // child's when its height is also auto; a scroll container starts a formatting context of its own.
-        let own = collapse && !scroll_container(&style) && style.position == Position::Relative;
+        // child's when its height is also auto; a scroll container, or a block whose content is aligned, starts a
+        // formatting context of its own.
+        let own = collapse && !independent_context(&style) && style.position == Position::Relative;
         let own_top = own && padding.top == 0.0 && style.border.top == 0.0;
         let own_bottom =
             own && padding.bottom == 0.0 && style.border.bottom == 0.0 && height.is_none();
@@ -2456,10 +2457,32 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 MarginSet::of(margin.bottom)
             },
             through: all_through
-                && !scroll_container(&style)
+                && !independent_context(&style)
                 && style.position == Position::Relative
                 && !blocks_collapse_through(&style, padding, sizes.height, cb_height),
         };
+        // align-content on a block container (CSS Box Alignment §5.4) moves the content as a whole within the free
+        // space, never above the content box (safe); distributed values fall back to start or center.
+        let slack = height - content_end(if own_bottom { 0.0 } else { trailing.resolve() });
+        let shift = match style.align_content {
+            AlignContent::FlexEnd => slack,
+            AlignContent::Center | AlignContent::SpaceAround | AlignContent::SpaceEvenly => {
+                slack / 2.0
+            }
+            _ => 0.0,
+        };
+        if shift > 0.0 {
+            for index in 0..child_count {
+                let child = self.ws.children[child_base + index];
+                let placed = self.ws.results[result_base + index];
+                if self.in_flow(child) && placed != NONE {
+                    // The placed copy was made by this call: nothing else refers to it yet.
+                    self.ws.records[placed as usize].y += shift;
+                }
+                self.ws.statics[statics + index] += shift;
+            }
+            first_baseline = first_baseline.map(|baseline| baseline + shift);
+        }
         self.position_absolute(
             node,
             depth,
@@ -2841,6 +2864,12 @@ fn static_position(
     } else {
         start
     }
+}
+
+/// A block container that starts a formatting context of its own: a scroll container, or one whose content is
+/// aligned (`align-content` other than normal, which the style spells `stretch`).
+fn independent_context(style: &Style) -> bool {
+    scroll_container(style) || style.align_content != AlignContent::Stretch
 }
 
 /// Overflow other than visible or clip makes a scroll container, a formatting context of its own.

@@ -221,6 +221,14 @@
     "expected": { "root": [0,0,100,30], "r": [0,0,40,30], "k1": [0,0,40,10], "k2": [0,10,40,10], "k3": [0,20,40,10] }
   },
   {
+    "name": "block align-content centers the content in a formatting context of its own",
+    "tree": { "id": "root", "style": { "display": "block", "width": 100, "height": 120, "alignContent": "center" }, "children": [
+      { "id": "a", "style": { "width": 50, "height": 20, "margin": { "top": 10 } } },
+      { "id": "b", "style": { "width": 50, "height": 20 } }
+    ] },
+    "expected": { "root": [0,0,100,120], "a": [0,45,50,20], "b": [0,65,50,20] }
+  },
+  {
     "name": "column wrapping",
     "tree": { "id": "root", "style": { "direction": "column", "width": 100, "height": 100, "wrap": "wrap", "rowGap": 10, "columnGap": 5, "alignContent": "flex-start" }, "children": [
       { "id": "a", "style": { "width": 20, "height": 40 } },
