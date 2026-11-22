@@ -673,7 +673,8 @@ is not a text leaf, an unknown display, content kind, white space, alignment or 
 
 The display list keeps one `TEXT` command per text leaf and line, its glyphs where the line put them; the scene and
 hit-testing use the boxes the lines gave each node (a text leaf's box is the union of its words' content areas, an
-inline box's the union of its fragments and content). An inline box's left and right margins, borders and padding
+inline box's the union of its fragments, as wide as its content but as tall as its own font's content area with its
+padding and borders). An inline box's left and right margins, borders and padding
 take room where it starts and ends, and its background and borders are painted per line (`box-decoration-break:
 slice`; `rust-ui-inline.md`). Not yet: an inline-block's last-line baseline (`vertical-align` came with ABI 14).
 The header compiles with MSVC (`/std:c11 /W4 /WX`) with the 73 static asserts of `c_abi_smoke.c`.

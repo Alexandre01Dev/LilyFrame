@@ -569,9 +569,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     }
                 }
                 InlineKind::Box => {
-                    // Its fragments (its own font's content area within its padding and borders, between its edges)
-                    // and what it holds, bounded; its first baseline is its first fragment's.
-                    let mut bounds: Option<Rect4> = extent.placed.then(|| {
+                    // Its fragments: its own font's content area within its padding and borders, between its edges,
+                    // across what it holds; its first baseline is its first fragment's. As Chromium's bounding box of
+                    // an inline box, what it holds widens it but does not make it taller (an image in a link); without
+                    // a font of its own, what it holds bounds it both ways.
+                    let own: Option<Rect4> = extent.placed.then(|| {
                         let (ascent, descent) = entry.area;
                         let y = top + extent.low - ascent - entry.inset.top;
                         let bottom = top + extent.high + descent + entry.inset.bottom;
@@ -586,18 +588,32 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                             placed: true,
                         }
                     });
+                    let mut content: Option<Rect4> = None;
                     let mut child = index + 1;
                     while child < entry.end as usize {
                         let inner = self.ws.inline_rects[child];
                         if inner.placed {
-                            bounds = Some(match bounds {
+                            content = Some(match content {
                                 None => inner,
                                 Some(outer) => outer.union(inner),
                             });
                         }
                         child = self.ws.inline_entries[child].end as usize;
                     }
-                    bounds.unwrap_or(Rect4::at(left, top))
+                    match (own, content) {
+                        (Some(own), Some(content)) if entry.strut.is_some() => {
+                            let x = own.x.min(content.x);
+                            let right = (own.x + own.width).max(content.x + content.width);
+                            Rect4 {
+                                x,
+                                width: right - x,
+                                ..own
+                            }
+                        }
+                        (Some(own), Some(content)) => own.union(content),
+                        (Some(bounds), None) | (None, Some(bounds)) => bounds,
+                        (None, None) => Rect4::at(left, top),
+                    }
                 }
                 _ => Rect4::at(left, top),
             };

@@ -72,8 +72,10 @@ state, and the pieces of a line are found again rather than stored.
    `fit-content` width, as CSS's shrink-to-fit); in intrinsic sizing, from their intrinsic sizes.
 3. The breaker lays the run out; its sink records where each word, atomic inline and line goes.
 4. Each node gets a box: a text run the union of its words' content areas (ascent to descent of its font), an inline
-   box the union of its fragments' border boxes and of its content (its first baseline its first fragment's), an
-   atomic inline its border box from its margin box. They are stored relative to their parents like every other
+   box the union of its fragments' border boxes, widened to what it holds but not made taller by it (Chromium's
+   bounding box of `<a>Text <img></a>` is the text's height; an inline box without a font of its own is bounded by
+   what it holds both ways), its first baseline its first fragment's; an atomic inline its border box from its margin
+   box. They are stored relative to their parents like every other
    record, so the scene, the cache and hit-testing need nothing new.
 
 Intrinsic sizes: in a row (inline axis), a run's max-content contribution is its longest line (forced breaks

@@ -2230,3 +2230,43 @@ fn a_pre_wrap_value_keeps_its_lines_in_the_document() {
     let xs: Vec<f64> = list.glyphs.iter().map(|glyph| glyph.x).collect();
     assert_eq!(xs, [0.0, 8.0, 8.0, 16.0, 200.0, 208.0, 208.0, 216.0]);
 }
+
+/// An inline box with a font of its own is as tall as its content area, however tall what it holds is, and as wide as
+/// what it holds (Chromium's bounding box of `<a>ab <img></a>`).
+#[test]
+fn an_inline_box_is_as_tall_as_its_font() {
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut block = sized(300.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let mut link = inline_level(Style::default());
+    link.strut = Some(Strut { font, style: SET });
+    let mut image = sized(100.0, 50.0);
+    image.layout.display = Display::FlowRoot;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block),
+            insert(Some(0), link),
+            insert(
+                Some(1),
+                inline_level(text_leaf(Style::default(), font, &mut text, "ab ")),
+            ),
+            insert(Some(1), inline_level(image)),
+        ],
+        &text,
+    );
+    let rect_of = |index: usize| {
+        let rects = document.snapshot().rects.to_vec();
+        let rect = rects.iter().find(|rect| rect.id == ids[index]).unwrap();
+        (rect.x, rect.y, rect.width, rect.height)
+    };
+    // The image sits on the baseline (its bottom): the line is 50 above the baseline and 5 below.
+    assert_eq!(rect_of(0), (0.0, 0.0, 300.0, 55.0));
+    assert_eq!(rect_of(3), (20.0, 0.0, 100.0, 50.0));
+    // The link: from "ab" to the image's right, its font's content area (12 above the baseline, 4 below).
+    assert_eq!(rect_of(1), (0.0, 38.0, 120.0, 16.0));
+}
