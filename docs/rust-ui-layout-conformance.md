@@ -1,0 +1,116 @@
+# Rust UI core: layout conformance against Chromium
+
+The Rust core's layout (`native/lilyframe-ui/src/flex/pass.rs`) was compared box by box with Chromium on Taffy's test
+fixtures, and the differences that mattered were fixed. `LilyFrame.Layout`, the C# engine the core was ported from
+and the oracle its random comparisons use, follows every fix but one (baseline alignment, below).
+
+## The bench
+
+`Tools/LilyFrameConformance` in FrogEngine-Csharp (branch `lf-lily-desktop-host`) reads each fixture's HTML, compiles
+it with the HTML/CSS compiler of `LilyFrame.FrogEngine`, lays it out with the Rust core through the document ABI, lays
+the same page out in headless Edge, and compares every element's border box with a 0.5 px tolerance. The fixtures are
+Taffy's `test_fixtures` (1009 files: flex, block, leaf and block-in-flex) with the Ahem font, so text widths are exact.
+166 fixtures are not compiled yet (`flex-wrap: balance`, `direction: rtl`, `height: stretch`, `overflow-y: scroll`,
+grid and a few more); the pass rate counts the 843 others.
+
+```sh
+LILYFRAME_ROOT=<lilyframe checkout> LilyFrameConformance --taffy <taffy>/test_fixtures [--filter <name>] [--out <dir>]
+```
+
+`--out` writes `results.json` (each fixture's boxes, from the core and from the browser) and an HTML report. The runs
+below used Edge 158 on Windows and the release build of `lilyframe_ui.dll`.
+
+| Commit on `lily/ui-rust-layout-conformance` | Same boxes as Chromium |
+|---|---|
+| before (`lily/ui-rust-a11y`, `d4b8951`) | 678 / 843 |
+| `29aeadd` zero-width spaces, safe center, text measured in the inline space it has | 698 |
+| `464b3c5` baseline alignment, fit-content wrapping rows | 740 |
+| `083e6eb` block margin collapsing, static positions in block flow | 793 |
+| `e051ca1` aspect-ratio limits and ratio heights | 805 |
+| `9014422` `align-content` on block containers | 811 (96.2 %) |
+
+No fixture that matched before a step stopped matching after it.
+
+## What changed
+
+- **Text** (`text.rs`). U+200B is a break opportunity that takes no room.
+- **Justification** (`distribution`). Negative free space with `space-around` or `space-evenly` falls back to safe
+  center (start), as Chromium does, not to center.
+- **Intrinsic block sizes.** A measured leaf's height is measured within the inline space it has: its containing
+  block's width less its margins, within its maximum width (Chromium lays text out before sizing its container).
+- **Automatic minimum size** (Flexbox §4.5). With a ratio, the content size suggestion is clamped by the definite
+  minimum and maximum cross sizes converted through the ratio.
+- **Wrapping rows sized by their content** are fit-content wide: every item on one line, within the space they have,
+  never less than their widest item (L5 used the longest line).
+- **Baseline alignment** (Flexbox §8.5, §9.4 step 8). Every box record carries its first baseline: a text leaf's first
+  line (`text::first_baseline`, through the new provided `ContentMeasurer::baseline`), a flex container's first
+  line's shared baseline or first item's, a block's first in-flow child's that has one; a scroll container clamps it
+  to its box. Baseline-aligned items of a row line share the line's baseline, the line is as tall as the largest
+  distance above it plus the largest below it, a box without a baseline gets one at its border-box bottom,
+  `wrap-reverse` measures from the bottom, and a column aligns baseline items at the start.
+- **Block margin collapsing** (CSS 2.1 §8.3.1). Adjoining margins collapse into the largest positive one plus the most
+  negative one: between siblings, between a box and its first child (no border or padding between them) and its last
+  child (auto height as well), and through empty boxes (no border, padding, height, minimum height or line box).
+  The root, flex items, scroll containers and blocks with an `align-content` other than normal start formatting
+  contexts of their own; flex containers bring their own margins. Two Chromium rules on top of Taffy's algorithm: a
+  minimum height that makes a box taller than its content keeps its last child's bottom margin inside it, and
+  margins that collapsed through every child into a box's top margin do not count again at its bottom. Layout cache
+  keys carry whether a block is laid out inside its parent's formatting context.
+- **Static positions in block flow.** An absolute box without insets in a block container sits where it would have
+  been in the flow: after the in-flow boxes before it and the margins they leave pending.
+- **Aspect ratio.** Transferred minimum and maximum sizes (CSS Sizing 4 §5.2.1): the other axis's limits, through the
+  ratio, bound an automatic size before the box's own limits (a size the parent gives, a leaf's content width, a
+  block's natural width, a flex item's main-axis limits). A block child with a ratio and a definite height takes
+  its width from the ratio instead of filling the line; a block whose height comes from its ratio grows to fit its
+  content (its automatic minimum height, within its maximum); an absolute box with four insets takes its width
+  from the insets and its height from the ratio.
+- **`align-content` on block containers** (CSS Box Alignment §5.4). Other than normal (the style spells it
+  `stretch`, as the compiler does), it moves the content as a whole within the free space: end, center, and the
+  distributed values' fallbacks (start, center), never above the content box.
+
+This reverses one documented L5 choice: L5 stacked blocks without collapsing their margins, on purpose. The shared
+fixture that encoded it (`tests/LilyFrame.Layout.Tests/Fixtures/flex.json`) now has CSS's boxes and a root that is a
+formatting context of its own (`overflow: hidden`, as the bench's roots are), so the fixture oracle checks it like the
+others.
+
+## Evidence
+
+- Rust: 207 tests (`cargo test --offline`, debug and release), among them Chromium's boxes for the min-height and
+  border cases of margin collapsing, the block static position, three baseline tests and a wrapping-row test.
+- The shared fixtures, read by Rust (`every_shared_fixture_*`, also through the ABI and the retained document) and by
+  `FixtureTests.cs`: 34 fixtures, 6 of them new for this step. `oracle.mjs` in headless Edge 158: 34 of 34 fixtures,
+  109 boxes, max difference 0 px. On Windows `msedge.exe` hands the browser to a child process and exits, so the
+  oracle's endpoint has to come from the profile's `DevToolsActivePort` file rather than the launcher's stderr; the
+  run used a copy patched that way (the script itself is unchanged). Its two "standard CSS" outline checks fail in
+  Edge; they are about a Tailwind stylesheet, not layout.
+- C#: `LilyFrame.sln` 412/412 (Layout.Tests 102). The interop tests' random Rust/C# comparisons (which draw block
+  containers, vertical margins and `align-content`) pass: 125 of 141, the 16 failures being the known POSIX-only ones.
+
+## Where the engines differ
+
+`LilyFrame.Layout` still lays baseline alignment out as flex-end: it has no baseline in its measurement contract, and
+its random comparisons with the core do not use baseline alignment.
+
+## Still different from Chromium (32 fixtures)
+
+- **Scrollbar gutters** (10 `*_overflow_scrollbars_*`, and the 2 `*_absolute_resolved_insets`): Chromium on Windows
+  reserves 15 px for the scrollbars of an `overflow: scroll` box. The core has no scrollbar width; it needs a style or
+  document field, hence a new document ABI.
+- **`justify-self` / `justify-items` in block layout** (6, `block_justify_*` and the static-position case
+  `block_absolute_safe_static_outer_cb_tentative`): the style has no such property.
+- **Definite sizes after flexing** (Flexbox §9.8): a flex item's flexed main size counts as definite for its
+  children's percentages only when the container's main size is definite; the core always treats it as definite
+  (`flex_percent_child_of_indefinite_basis_item_is_auto`, `flex_min_height_percent_of_indefinite_basis_item_is_auto`,
+  `flex_percent_propagates_through_nested_flex_container`, `blockflex_indefinite_percentage_flex_basis`).
+- **Percentages while sizing intrinsically**: an item's own height is not a percentage basis for its children in its
+  min-content contribution (`blockflex_min_content_ignores_own_height_as_percentage_basis`), and a percentage flex
+  basis in a wrapping column with an indefinite height (`wrap_column_indefinite_main_size_percent_basis`).
+- **The intrinsic width of a wrapping column** is one line's (`multiline_column_max_height`); Chromium lays the lines out.
+- **A ratio on a flex container sized by its content**, and an item's intrinsic contribution through a stretched cross
+  size (`aspect_ratio_flex_column_fill_max_width`, `intrinsic_sizing_main_size_aspect_ratio_stretched_row`, and
+  Taffy's x-prefixed `xaspect_ratio_flex_row_stretch_fill_min_width`).
+- One baseline case (`flex_container_baseline_column_reverse_wrap_reverse`), `bevy_issue_8017`, and Taffy's
+  x-prefixed `xflex_basis_zero_undefined_main_size_hidden` and `xpadding_border_overrides_size_flex_basis_0`.
+
+Intrinsic block sizes of block containers still add their children's margins without collapsing them; no fixture
+shows it yet.

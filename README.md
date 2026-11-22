@@ -54,7 +54,8 @@ C# binding together, run `./scripts/test-rust-ui.sh --offline-nuget`; `dotnet te
 these interop tests. The retained document (one call per batch of mutations, display-list edits back) and its measured
 C#→Rust costs are described in [the retained ABI notes](docs/rust-ui-retained-abi.md). It is laid out by a flexbox
 engine ported from `LilyFrame.Layout`, checked against the same Chromium fixtures ([the Rust flexbox
-notes](docs/rust-ui-flex.md)), sets text with [its own rules](docs/rust-ui-text.md) and gives renderers a [display
+notes](docs/rust-ui-flex.md)) and box by box against Chromium on Taffy's fixtures ([the layout conformance
+notes](docs/rust-ui-layout-conformance.md)), sets text with [its own rules](docs/rust-ui-text.md) and gives renderers a [display
 list](docs/rust-ui-paint.md) of fills, borders, clips and placed glyphs.
 
 ## Try the MOSS browser preview
