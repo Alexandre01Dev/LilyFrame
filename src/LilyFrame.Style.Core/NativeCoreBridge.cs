@@ -269,31 +269,17 @@ public static class NativeCoreBridge
                 }
             }
 
-            if (text.NoWrap)
-            {
-                Error(CoreBridgeDiagnostics.TextLayoutGap, node.Path,
-                    "the text does not wrap (white-space: nowrap, from ellipsis here or on an ancestor)",
-                    "remove `ellipsis` from this node and its ancestors for pages laid out by the core");
-            }
-
-            if (text.LetterSpacing < 0)
-            {
-                Error(CoreBridgeDiagnostics.TextLayoutGap, node.Path,
-                    $"letter spacing {Number(text.LetterSpacing)}px is negative", "use a letter spacing of 0 or more");
-            }
-
+            // Document ABI 11: white-space (normal or nowrap, spaces collapse in both), text-align, a line height of
+            // any multiple (0 is lines of no height), any letter spacing.
             double lineHeight = text.FontSize > 0 ? text.LineHeightPoints / text.FontSize : 0;
-            if (lineHeight == 0)
+            style.WhiteSpace = text.NoWrap ? UiWhiteSpace.NoWrap : UiWhiteSpace.Normal;
+            style.TextAlign = text.Align switch
             {
-                Error(CoreBridgeDiagnostics.TextLayoutGap, node.Path,
-                    "the line height is 0, which the core reads as `normal`", "use a positive line height");
-            }
-
-            if (text.Align != NativeTextAlign.Left)
-            {
-                Gap(node.Path, "text-align", CoreGapHandling.NotCarried,
-                    $"{text.Align.ToString().ToLowerInvariant()}; the core sets lines at the left");
-            }
+                NativeTextAlign.Right => UiTextAlign.End,
+                NativeTextAlign.Center => UiTextAlign.Center,
+                NativeTextAlign.Justify => UiTextAlign.Justify,
+                _ => UiTextAlign.Start,
+            };
 
             if (text.Ellipsis)
             {
@@ -326,6 +312,8 @@ public static class NativeCoreBridge
             }
 
             style.SetText(font, _text.Append(content), new UiTextStyle(text.FontSize, lineHeight, text.LetterSpacing));
+            // MOSS has no `normal` line height: always a multiple, 0 included (SetText reads 0 as normal).
+            style.LineHeightUnit = UiLineHeightUnit.Number;
         }
 
         private uint? Face(NativeTextStyle text)

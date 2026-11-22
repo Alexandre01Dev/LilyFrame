@@ -28,13 +28,12 @@ public sealed class MossCoreParityTests(ITestOutputHelper output)
     // Courier New's advance is 1229 units of a 2048-unit em: the font the text pages record.
     private const double EM_UNITS = 2048;
 
-    /// <summary>Pages the core cannot lay out as the browser does yet, with the bridge's error.</summary>
+    /// <summary>
+    /// Pages the core cannot lay out as the browser does yet, with the bridge's error: none since document ABI 11
+    /// (the nowrap page was refused with LF4101 before).
+    /// </summary>
     private static readonly ImmutableSortedDictionary<string, string> NOT_ON_CORE =
-        new Dictionary<string, string>
-        {
-            // white-space: nowrap (ellipsis) on text: the core's text engine has white-space: normal only.
-            ["nowrap row with letter spacing"] = "LF4101",
-        }.ToImmutableSortedDictionary(StringComparer.Ordinal);
+        ImmutableSortedDictionary<string, string>.Empty.WithComparers(StringComparer.Ordinal);
 
     internal static string Library => Environment.GetEnvironmentVariable("LILYFRAME_RUST_UI_LIBRARY")
         ?? throw new InvalidOperationException(

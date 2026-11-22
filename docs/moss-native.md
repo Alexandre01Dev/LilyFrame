@@ -268,21 +268,21 @@ if (batch.IsSuccess)
 
 | Code | Severity | What |
 |---|---|---|
-| `LF4101` | error | Text the core sets differently: `white-space: nowrap` (from `ellipsis` on the node or an ancestor), negative letter spacing, line height 0 (the core's `normal`), a run whose font, size, weight, line height or letter spacing differ from its block's |
+| `LF4101` | error | Text the core sets differently: a run whose font, size, weight, line height, letter spacing or wrapping differ from its block's (since document ABI 11 a leaf carries `white-space: nowrap`, `text-align`, a line height of 0 and negative letter spacing) |
 | `LF4102` | error | No registered face for a text leaf's families at its weight |
 | `LF4103` | error | A Link inside text: no core node, so no focus and no role |
 | `LF4104` | error | Deeper than the core's 128 levels, the page box included |
 | `LF4110` | info, `HostDraws` | `outline`, `box-shadow`, a link's underline: the host draws them at the node's core box from `NativeNode.Style` |
 | `LF4111` | info, `HostHandles` | `cursor`, `transition` |
-| `LF4112` | warning, `NotCarried` | gradient backgrounds, dashed, dotted and double borders (stroked solid), `opacity`, scrolling (`overflow: scroll`/`auto` clip but do not scroll yet), `text-align` other than left, `text-overflow`, the colour of a run, a heading's level, the separator role |
+| `LF4112` | warning, `NotCarried` | gradient backgrounds, dashed, dotted and double borders (stroked solid), `opacity`, scrolling (`overflow: scroll`/`auto` clip but do not scroll yet), `text-overflow` (the line is clipped, no ellipsis drawn), the colour of a run, a heading's level, the separator role |
 
 ### Numbers
 
-`tests/LilyFrame.Style.Core.Tests` (outside the solution, like the interop tests: it loads the core) lays the 30
-parity pages out with the release build of `lilyframe_ui` on Windows: 29 pages through the core (the nowrap page is
-refused with `LF4101`, as above), every core box equal to `LayoutEngine`'s on the same resolved tree (127 boxes,
-page boxes included, maximum difference 0 px) and to the box Chromium measured for the emitted page (98 boxes,
-maximum difference 0 px; inline runs have no core box). The text pages use a monospace font of Courier New's advance
+`tests/LilyFrame.Style.Core.Tests` (outside the solution, like the interop tests: it loads the core) lays the 31
+parity pages out with the release build of `lilyframe_ui` (document ABI 11) on Windows: all 31 through the core (the
+nowrap page, refused with `LF4101` before ABI 11, included), every core box equal to `LayoutEngine`'s on the same
+resolved tree (139 boxes, page boxes included, maximum difference 0 px) and to the box Chromium measured for the
+emitted page (108 boxes, maximum difference 0.0098 px, under Chromium's 1/64 px unit; inline runs have no core box). The text pages use a monospace font of Courier New's advance
 (1229/2048 em), which the core's text engine and the tests' host measurer set alike. A round trip through the core
 reads back the fill and border colours, radii and widths, the text colour, font, size and glyph advances (letter
 spacing included), the image's content key, the roles, focusability and names, and Tab moving focus to the link.

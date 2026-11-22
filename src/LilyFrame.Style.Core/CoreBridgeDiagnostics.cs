@@ -15,9 +15,9 @@ public static class CoreBridgeDiagnostics
     /// <summary>A text leaf the core's text engine would set differently.</summary>
     public static readonly MossDiagnosticDescriptor TextLayoutGap = Error("LF4101",
         "text the core sets differently",
-        "The core's text engine breaks lines at spaces with white-space: normal, one font and style per leaf, a "
-        + "nonnegative letter spacing and a line height of a positive multiple of the font size (0 means normal). "
-        + "Text outside those rules would get other line boxes than in the browser.");
+        "The core's text engine sets one font and style per leaf (font, size, weight, line height, letter spacing, "
+        + "white-space: document ABI 11 carries nowrap, any letter spacing and a line height of 0). A run whose "
+        + "metrics differ from its leaf's would get other line boxes than in the browser.");
 
     /// <summary>No registered font face matches a text leaf.</summary>
     public static readonly MossDiagnosticDescriptor MissingFont = Error("LF4102",

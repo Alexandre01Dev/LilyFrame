@@ -198,6 +198,31 @@ public sealed class NativeCoreBridgeTests
         Assert.Equal(0xFFFFFFFFu, batch.Operations[1].Style.Rgba);
     }
 
+    [Fact]
+    public void TextCarriesNowrapAlignmentLinesOfNoHeightAndNegativeSpacing()
+    {
+        const string moss = """
+            style clip { ellipsis: true }
+            style s { font-family: "Courier New"; line-height: 1.2; text-align: center }
+            style flat { font-family: "Courier New"; line-height: 0; letter-spacing: -1px; text-align: justify }
+            """;
+        Node page = new Node(NodeKind.Box).WithChildren(
+            new Node(NodeKind.Box).WithStyles("clip").WithChildren(new Node(NodeKind.Paragraph).WithStyles("s")
+                .WithProp("text", PropValue.From("a b"))),
+            new Node(NodeKind.Paragraph).WithStyles("flat").WithProp("text", PropValue.From("c d")));
+
+        CoreBatch batch = Batch(moss, page, FONTS);
+
+        Assert.True(batch.IsSuccess, string.Join("\n", batch.Diagnostics));
+        // An ancestor's ellipsis: nowrap is inherited, and carried (document ABI 11).
+        UiStyle centred = batch.Operations[batch.Nodes.Single(entry => entry.Path == "$[0][0]").Operation].Style;
+        Assert.Equal((UiWhiteSpace.NoWrap, UiTextAlign.Center, UiLineHeightUnit.Number),
+            (centred.WhiteSpace, centred.TextAlign, centred.LineHeightUnit));
+        UiStyle flat = batch.Operations[batch.Nodes.Single(entry => entry.Path == "$[1]").Operation].Style;
+        Assert.Equal((0.0, UiLineHeightUnit.Number, -1.0, UiTextAlign.Justify, UiWhiteSpace.Normal),
+            (flat.LineHeight, flat.LineHeightUnit, flat.LetterSpacing, flat.TextAlign, flat.WhiteSpace));
+    }
+
     public static TheoryData<string, string, Node> ErrorCases()
     {
         Node deep = new Node(NodeKind.Box);
@@ -211,11 +236,6 @@ public sealed class NativeCoreBridgeTests
             new Node(NodeKind.Paragraph).WithStyles(style).WithProp("text", PropValue.From(text));
         return new TheoryData<string, string, Node>
         {
-            { "LF4101", $"style s {{ {mono}; ellipsis: true }}", Paragraph("s") },
-            { "LF4101", $"style p {{ ellipsis: true }}\nstyle s {{ {mono} }}",
-                new Node(NodeKind.Box).WithStyles("p").WithChildren(Paragraph("s")) },
-            { "LF4101", $"style s {{ {mono}; letter-spacing: -1px }}", Paragraph("s") },
-            { "LF4101", "style s { font-family: \"Courier New\"; line-height: 0 }", Paragraph("s") },
             { "LF4101", $"style s {{ {mono} }}\nstyle big {{ font-size: 30px }}", Paragraph("s").WithChildren(
                 new Node(NodeKind.Text).WithStyles("big").WithProp("text", PropValue.From("x"))) },
             { "LF4102", "style s { font-family: Inter; line-height: 1.2 }", Paragraph("s") },
@@ -255,7 +275,6 @@ public sealed class NativeCoreBridgeTests
         { "opacity: 0.5", "opacity", CoreGapHandling.NotCarried },
         { "overflow: scroll", "overflow", CoreGapHandling.NotCarried },
         { "overflow: auto", "overflow", CoreGapHandling.NotCarried },
-        { "text-align: center", "text-align", CoreGapHandling.NotCarried },
     };
 
     [Theory]
