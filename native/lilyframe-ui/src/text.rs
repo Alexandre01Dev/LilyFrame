@@ -108,6 +108,15 @@ impl Font {
         self.metrics
     }
 
+    /// The glyph table, in increasing codepoint order, as [`Font::new`] takes it.
+    #[cfg(feature = "record")]
+    pub fn glyphs(&self) -> Vec<(u32, f64)> {
+        let ascii = (0..128u32)
+            .filter(|&codepoint| !self.ascii[codepoint as usize].is_nan())
+            .map(|codepoint| (codepoint, self.ascii[codepoint as usize]));
+        ascii.chain(self.others.iter().copied()).collect()
+    }
+
     /// The advance of `character` at the font's pixel size.
     pub fn advance(&self, character: char) -> f64 {
         let codepoint = character as u32;

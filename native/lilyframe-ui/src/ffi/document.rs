@@ -29,6 +29,8 @@ use crate::text::{LineHeight, TextAlign, TextStyle, WhiteSpace};
 mod accessibility;
 mod keys;
 mod pointer;
+#[cfg(feature = "record")]
+mod record;
 pub use accessibility::lf_ui_document_read_accessibility;
 pub use keys::{lf_ui_document_focused, lf_ui_document_key_events};
 pub use pointer::{
@@ -619,6 +621,8 @@ pub unsafe extern "C" fn lf_ui_document_create(
     });
     match result {
         Ok(Ok(document)) => {
+            #[cfg(feature = "record")]
+            record::created(document as usize);
             // SAFETY: caller provides a live writable pointer slot.
             unsafe { out_document.write(document) };
             OK
@@ -644,6 +648,8 @@ pub unsafe extern "C" fn lf_ui_document_destroy(document: *mut UiDocumentHandle)
     if unsafe { &*document }.busy.get() {
         return;
     }
+    #[cfg(feature = "record")]
+    record::destroyed(document as usize);
     // SAFETY: caller guarantees unique ownership and no racing use; not inside `apply`.
     drop(unsafe { Box::from_raw(document) });
 }
@@ -764,7 +770,13 @@ pub unsafe extern "C" fn lf_ui_document_apply(
             )
         }));
         match outcome {
-            Ok(status) => status,
+            Ok(status) => {
+                #[cfg(feature = "record")]
+                if status == OK {
+                    record::applied(document as usize, input, batch_text);
+                }
+                status
+            }
             Err(payload) => {
                 forget(payload);
                 handle.poisoned = true;
@@ -893,8 +905,12 @@ pub unsafe extern "C" fn lf_ui_document_add_font(
     }
     // SAFETY: the caller passes a live font of this library; it is only read.
     let shared = unsafe { &*font }.shared();
+    #[cfg(feature = "record")]
+    let recorded = std::sync::Arc::clone(&shared);
     match handle.document.add_font(shared) {
         Ok(number) => {
+            #[cfg(feature = "record")]
+            record::font(document as usize, &recorded);
             // SAFETY: shape-checked writable slot.
             unsafe { out_font.write(number) };
             OK
@@ -2106,5 +2122,7 @@ fn line_height(unit: u32, value: f64) -> Option<LineHeight> {
 mod measure_tests;
 #[cfg(test)]
 mod paint_tests;
+#[cfg(test)]
+mod replay_tests;
 #[cfg(test)]
 mod tests;
