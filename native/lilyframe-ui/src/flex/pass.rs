@@ -1178,22 +1178,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             extra,
             &style,
         );
-        let mut result =
-            self.intrinsic_content(node, depth, row, minimum, cb_width, cb_height)? + extra;
-        if let Some(specified) = specified {
-            result = specified;
-        } else if let Some(ratio) = style.aspect_ratio {
-            let other_extra = extra_of(&style, !row, cb_width);
-            let other = dimension(
-                if row { style.height } else { style.width },
-                if row { cb_height } else { cb_width },
-                other_extra,
-                &style,
-            );
-            if let Some(other) = other {
-                result = transfer(other, other_extra, extra, ratio, !row, style.box_sizing);
+        // A definite size, or the size its ratio gives, is the contribution: the content's would be thrown away.
+        let transferred = match (specified, style.aspect_ratio) {
+            (None, Some(ratio)) => {
+                let other_extra = extra_of(&style, !row, cb_width);
+                dimension(
+                    if row { style.height } else { style.width },
+                    if row { cb_height } else { cb_width },
+                    other_extra,
+                    &style,
+                )
+                .map(|other| transfer(other, other_extra, extra, ratio, !row, style.box_sizing))
             }
-        }
+            _ => None,
+        };
+        let mut result = match specified.or(transferred) {
+            Some(size) => size,
+            None => self.intrinsic_content(node, depth, row, minimum, cb_width, cb_height)? + extra,
+        };
         result = clamp_dimension(result, &style, row, reference, extra);
         self.store_intrinsic(node, flags, bits, present, result)?;
         Ok(result)
