@@ -1396,6 +1396,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     gutter_width,
                     gutter_height,
                     indefinite_height,
+                    given_height: forced_height.is_some(),
                 },
                 limit_width,
                 limit_height,
@@ -2179,6 +2180,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             gutter_width,
             gutter_height,
             indefinite_height,
+            ..
         } = sizes;
         // What the content box leaves of the border box: padding, border and scrollbars.
         let (inset_width, inset_height) =
@@ -3075,6 +3077,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             gutter_width,
             gutter_height,
             indefinite_height,
+            ..
         } = sizes;
         let style = self.style(node);
         let width = match width {
@@ -3762,6 +3765,9 @@ struct Sizing {
     /// The given height sizes the box but is indefinite for its children's percentages (a flexed height in a
     /// column whose height is indefinite: CSS Flexbox §9.8).
     indefinite_height: bool,
+    /// The height is one the parent gave (stretched, flexed), not the box's own: a table's is its wrapper's, its
+    /// captions included.
+    given_height: bool,
 }
 
 /// A placed flex line's top and baselines: its first (its baseline-aligned items' shared one, else its startmost
