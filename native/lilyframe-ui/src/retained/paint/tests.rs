@@ -3648,3 +3648,54 @@ fn an_absolute_child_of_a_grid_sits_in_its_area() {
         ]
     );
 }
+
+/// `align-items: baseline` in a grid (CSS Grid 1 §10.6, §11.5): two `auto` columns of 50 high grids without a baseline
+/// (their bottom, 50) and 20 high grids whose baseline is their 10 high item's bottom. The first row shares 50, so the
+/// 20 high grid goes down 40 and the row is 60 (its shim counted); the second row starts there, its 20 high grid at 100.
+#[test]
+fn grid_items_share_their_row_baseline() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(
+        &mut text,
+        100.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "auto auto")],
+    );
+    grid.layout.height = Length::Points(100.0);
+    grid.layout.align_items = Align::Baseline;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    let inner = |height: f64| {
+        let mut style = grid_item(height, auto, auto);
+        style.layout.display = Display::Grid;
+        style.layout.width = Length::Points(50.0);
+        style
+    };
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), inner(50.0)),
+            insert(Some(0), inner(20.0)),
+            insert(Some(2), inner(10.0)),
+            insert(Some(0), inner(20.0)),
+            insert(Some(4), inner(10.0)),
+            insert(Some(0), inner(50.0)),
+        ],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids),
+        [
+            (0.0, 0.0, 100.0, 100.0),
+            (0.0, 0.0, 50.0, 50.0),
+            (50.0, 40.0, 50.0, 20.0),
+            (50.0, 40.0, 50.0, 10.0),
+            (0.0, 100.0, 50.0, 20.0),
+            (0.0, 100.0, 50.0, 10.0),
+            (50.0, 60.0, 50.0, 50.0),
+        ]
+    );
+}

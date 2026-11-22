@@ -94,6 +94,13 @@ pub(super) struct GridItem {
     automatic: [bool; 2],
     /// Its contributions, columns then rows, NaN until asked: minimum, min-content, max-content (margin box).
     contributions: [[f64; 3]; 2],
+    /// Baseline-aligned in its row: its baseline from its margin box's top (NaN when it is not), and the shim that puts
+    /// it on its row's shared baseline (CSS Grid 1 §11.5 step 1).
+    ascent: f64,
+    shim: f64,
+    /// Per axis, what clamps its automatic minimum (the fixed maximums it spans, at least its padding and border),
+    /// NaN when nothing does: applied once the shim is added.
+    clamp: [f64; 2],
 }
 
 /// A name of a line of the explicit grid: its axis, its line (from 0) and its byte range in the container's string.
@@ -399,6 +406,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             Some(inner_width),
             depth,
         )?;
+        self.baseline_shims(&frame, gaps, depth)?;
         let row_space = inner_height.map_or(Space::MaxContent, Space::Definite);
         self.size_axis(&frame, 1, row_space, gaps, percent_height, depth)?;
         let rows_height = self.axis_size(&frame, 1, gaps[1]);
@@ -445,6 +453,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         );
         let mut first: Option<(i32, f64)> = None;
         let mut last: Option<(i32, f64)> = None;
+        let mut aligned: Option<f64> = None;
         let row_count = frame.count[1] as i32;
         for item in frame.items.0..frame.items.0 + frame.items.1 {
             let entry = self.ws.grid_items[item];
@@ -461,6 +470,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 &laid,
                 margins,
             );
+            let dy = if entry.ascent.is_nan() {
+                dy
+            } else {
+                entry.shim
+            };
             let placed = self.place(
                 record,
                 content_left + x + margins.left + dx,
@@ -472,6 +486,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.ws.results[result_base + entry.index as usize] = placed;
             // Baselines: the first row's first item's, the last row's last item's (synthesized from its border box).
             let placed = self.ws.records[placed as usize];
+            // A first row's baseline-aligned items give the grid's baseline before any other item.
+            if entry.lines[1].0 == 0 && !entry.ascent.is_nan() && aligned.is_none() {
+                aligned = Some(placed.y + placed.first_baseline().unwrap_or(placed.height));
+            }
             if entry.lines[1].0 == 0 && first.is_none_or(|(column, _)| entry.lines[0].0 < column) {
                 let baseline = placed.y + placed.first_baseline().unwrap_or(placed.height);
                 first = Some((entry.lines[0].0, baseline));
@@ -537,8 +555,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 baseline
             }
         };
-        self.ws.records[record as usize].baseline =
-            first.map_or(f64::NAN, |(_, baseline)| clip(baseline));
+        let first = aligned.or(first.map(|(_, baseline)| baseline));
+        self.ws.records[record as usize].baseline = first.map_or(f64::NAN, clip);
         self.set_last_baseline(record, last.map(|(_, baseline)| clip(baseline)))?;
         self.ws.results.truncate(result_base);
         self.ws.children.truncate(child_base);
@@ -944,6 +962,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     lines: [columns, rows],
                     automatic: [auto_columns, auto_rows],
                     contributions: [[f64::NAN; 3]; 2],
+                    ascent: f64::NAN,
+                    shim: 0.0,
+                    clamp: [f64::NAN; 2],
                 },
             )?;
         }
@@ -1772,6 +1793,27 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         gaps: [f64; 2],
         depth: usize,
     ) -> Result<f64, PassError> {
+        let value = self.raw_contribution(frame, item, axis, kind, gaps, depth)?;
+        // A baseline-aligned item takes the room its shim moves it down by; an automatic minimum is clamped after.
+        let entry = self.ws.grid_items[item];
+        let value = if axis == 1 { value + entry.shim } else { value };
+        Ok(if kind == 0 && !entry.clamp[axis].is_nan() {
+            value.min(entry.clamp[axis])
+        } else {
+            value
+        })
+    }
+
+    /// [`Self::contribution`] without the baseline shim, kept once asked.
+    fn raw_contribution(
+        &mut self,
+        frame: &GridFrame<'s>,
+        item: usize,
+        axis: usize,
+        kind: usize,
+        gaps: [f64; 2],
+        depth: usize,
+    ) -> Result<f64, PassError> {
         let entry = self.ws.grid_items[item];
         let cached = entry.contributions[axis][kind];
         if !cached.is_nan() {
@@ -1781,7 +1823,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let preferred = if axis == 0 { style.width } else { style.height };
         let value = if kind == 0 && matches!(preferred, Length::Points(_)) {
             // A definite preferred size: the minimum contribution is the min-content one (§6.6).
-            self.contribution(frame, item, axis, 1, gaps, depth)?
+            self.raw_contribution(frame, item, axis, 1, gaps, depth)?
         } else if kind == 0 {
             // The minimum contribution: its minimum size; with an automatic one (not a scroll container), its
             // content's, when it spans an auto-minimum track and no flexible one beside others (§6.6).
@@ -1812,13 +1854,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 if !spans_auto || (tracks.len() > 1 && spans_flex) {
                     outer
                 } else {
-                    // Its content-based minimum, within the fixed maximums it spans (§6.6).
+                    // Its content-based minimum, within the fixed maximums it spans (§6.6), never below its own
+                    // padding and border (clamped by `contribution`, after any shim).
                     let range = (lines.0 as usize, lines.1 as usize);
-                    let limit = self.fixed_limit(first, range, gaps[axis]);
-                    let content = self.contribution(frame, item, axis, 1, gaps, depth)?;
-                    // Never below its own padding and border.
-                    let floor = outer + extra_of(&style, axis == 0, reference);
-                    limit.map_or(content, |limit| content.min(limit.max(floor)))
+                    if let Some(limit) = self.fixed_limit(first, range, gaps[axis]) {
+                        let floor = outer + extra_of(&style, axis == 0, reference);
+                        self.ws.grid_items[item].clamp[axis] = limit.max(floor);
+                    }
+                    self.raw_contribution(frame, item, axis, 1, gaps, depth)?
                 }
             }
         } else if axis == 0 {
@@ -1944,6 +1987,50 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 ..laid_out
             })?;
             self.ws.results[result_base + index] = placed;
+        }
+        Ok(())
+    }
+
+    /// Baseline alignment (CSS Grid 1 §10.6, §11.5 step 1): the items `align-self: baseline` aligns, laid out at
+    /// their columns' width, share their first row's baseline (the largest of their ascents: margin and first
+    /// baseline, else border box bottom); each one's shim is how far that is below its own.
+    fn baseline_shims(
+        &mut self,
+        frame: &GridFrame<'s>,
+        gaps: [f64; 2],
+        depth: usize,
+    ) -> Result<(), PassError> {
+        let container = self.style(frame.node);
+        let (items, count) = frame.items;
+        let mut any = false;
+        for item in items..items + count {
+            let entry = self.ws.grid_items[item];
+            let style = self.style(entry.node);
+            if alignment(&container, &style) != Align::Baseline {
+                continue;
+            }
+            any = true;
+            let width = self.area_size(frame, entry, 0, gaps[0]);
+            let record = self.item_record(frame, item, width, None, depth)?;
+            let laid = self.ws.records[record as usize];
+            let margins = style.margin.resolve(Some(width));
+            self.ws.grid_items[item].ascent =
+                margins.top + laid.first_baseline().unwrap_or(laid.height);
+        }
+        if !any {
+            return Ok(());
+        }
+        for item in items..items + count {
+            let entry = self.ws.grid_items[item];
+            if entry.ascent.is_nan() {
+                continue;
+            }
+            let shared = self.ws.grid_items[items..items + count]
+                .iter()
+                .filter(|other| other.lines[1].0 == entry.lines[1].0 && !other.ascent.is_nan())
+                .map(|other| other.ascent)
+                .fold(f64::NEG_INFINITY, f64::max);
+            self.ws.grid_items[item].shim = shared - entry.ascent;
         }
         Ok(())
     }

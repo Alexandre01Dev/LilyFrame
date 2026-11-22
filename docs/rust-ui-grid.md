@@ -70,8 +70,15 @@ fractions shared in it (§7.2.1: so `0.5fr` takes half).
 gutters). Each item is laid out in its area: stretched when its `justify-self` (`justify-items`) is `normal` or
 `stretch` (its height when its `align-self` is `stretch`), its size automatic, it has no ratio and no auto margin in
 that axis; else fit-content in its area's width. Auto margins take the free room; else start, end or center (`safe`
-falls back to the start). A grid's first baseline is its first row's first item's (its border box's bottom without
-one), its last baseline its last row's last item's.
+falls back to the start).
+
+Baseline alignment (§10.6, §11.5 step 1): the items `align-self: baseline` aligns (`align-items`), laid out at their
+columns' width before the rows are sized, share their first row's baseline, the largest of their ascents (top margin
+and first baseline, else border box bottom). Each one's shim, how far that baseline is below its own, moves it down
+and adds to its row contributions; an automatic minimum is clamped by the fixed maximums it spans after the shim.
+
+A grid's first baseline is its first row's baseline-aligned items' when it has any, else its first row's first item's
+(its border box's bottom without one); its last baseline is its last row's last item's.
 
 ## Absolutely positioned children
 
@@ -84,8 +91,8 @@ block.
 
 ## Not yet
 
-- Baseline alignment of grid items (`align-self: baseline`) and the baseline shims of the track sizing; a grid's
-  baseline from its baseline-aligned items.
+- Baseline alignment in columns (`justify-self: baseline`), last-baseline alignment, an item's auto margins with
+  baseline alignment, a shim's clamp floored at the item's padding and border in two cases.
 - Re-running the column sizing when the rows change items' min-content contributions (§11.1 step 3), and rows when
   that changes them.
 - Subgrid, masonry, `direction: rtl`, writing modes.
@@ -99,4 +106,4 @@ allocation, a `0.5fr` row sized again in its grid's height, absolutely positione
 padding box. The conformance bench (`rust-ui-layout-conformance.md`) runs Taffy's grid fixtures against Edge 158: grid
 453 of 539 compiled, block-in-grid 14 of 14, grid-in-flex 10 of 11 at the first commit (46, 7 and 1 before, the grid
 laid out as a block); 489 of 539 with the sizing fixes after it, 514 with absolutely positioned children in their
-areas.
+areas, 524 with baseline alignment (grid-in-flex 11 of 11).
