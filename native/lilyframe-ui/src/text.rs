@@ -438,6 +438,14 @@ pub fn first_baseline(font: &Font, text: &str, style: &TextStyle) -> Option<f64>
     lines.then(|| line_metrics(font, style).baseline)
 }
 
+/// The last baseline of a text set in `font` with `style` in lines `height` high in all (as [`measure`] gives
+/// them), from the top of its content box: its last line's. Only a text with a line has one ([`first_baseline`]);
+/// this does not look at the text. The style must be valid.
+pub fn last_baseline(font: &Font, style: &TextStyle, height: f64) -> f64 {
+    let metrics = line_metrics(font, style);
+    metrics.baseline + (height - metrics.height).max(0.0)
+}
+
 /// Receives the lines of a set text: each line's glyphs, in order, then the end of that line.
 pub trait LineSink {
     /// A character that is drawn, at `x` from the start of the width the text is set in. Collapsible white space

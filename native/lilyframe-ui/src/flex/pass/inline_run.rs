@@ -412,9 +412,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     )?;
                     let laid = self.ws.records[record as usize];
                     let height = laid.height + margins.vertical();
-                    // Its first baseline (its last line's, in CSS, for an inline-block of several lines), or its
-                    // bottom margin edge when it has none or clips its content.
-                    let baseline = match laid.first_baseline() {
+                    // An inline-block's last line box's baseline (CSS 2.1 §10.8.1), an inline-flex's or inline-table's
+                    // first baseline; its bottom margin edge when it has none or clips its content.
+                    let own = if style.display == Display::Flex || style.display == Display::Table {
+                        laid.first_baseline()
+                    } else {
+                        self.ws.last_baseline(&laid)
+                    };
+                    let baseline = match own {
                         Some(baseline) if style.overflow == Overflow::Visible => {
                             margins.top + baseline
                         }
@@ -703,6 +708,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                             padding: Edges::default(),
                             margins: Edges::default(),
                             baseline: rect.baseline,
+                            last: NONE,
                             collapse: NONE,
                             flags: 0,
                         },
@@ -729,6 +735,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         } else {
                             rect.baseline
                         },
+                        last: NONE,
                         collapse: NONE,
                         flags: 0,
                     })?

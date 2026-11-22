@@ -211,6 +211,8 @@ pub(crate) struct Lines {
     pub height: f64,
     /// The first line's baseline, from the run's top; `None` without a line.
     pub first_baseline: Option<f64>,
+    /// The last line's baseline, from the run's top; `None` without a line.
+    pub last_baseline: Option<f64>,
     pub count: usize,
     /// The widest line's content.
     pub widest: f64,
@@ -1099,6 +1101,7 @@ impl<'s, S: Source> Breaker<'s, S> {
             forced_start = line.forced;
             sink.line(top, height, baseline);
             lines.first_baseline.get_or_insert(baseline);
+            lines.last_baseline = Some(baseline);
             lines.height += height;
             lines.count += 1;
             lines.widest = lines.widest.max(line.width);

@@ -8,8 +8,10 @@ do not do yet.
 ## The parts
 
 - A **table** (`Display::Table`; `inline` makes it an `inline-table`, one unbreakable box in a line) holds captions,
-  columns and column groups, row groups and rows. Its border and padding go around everything, captions included
-  (CSS puts captions outside the table box, in its wrapper; the core has one box for both).
+  columns and column groups, row groups and rows. Its border and padding go around its grid; its captions are
+  outside them, above or below, as wide as its border box (CSS puts them in the table's wrapper box; the core has one
+  box for both, as Chromium's element box: its rect holds the captions and the grid). Its own height and height
+  limits are its grid box's (border, padding and grid), and it paints its background and border around that box.
 - **Row groups** (`TableRowGroup`, `TableHeaderGroup`, `TableFooterGroup`) hold rows. The first header group's rows go
   first and the first footer group's last, whatever their place among the children; other header and footer groups
   are ordinary groups. Consecutive rows directly in the table form one anonymous group.
@@ -35,8 +37,8 @@ slots do. The table has as many columns as its cells reach or its columns declar
 3. Spanning cells then spread what they need more over their columns, narrowest spans first, in proportion to the
    columns' max-content widths (evenly when they have none), the spacing between those columns counted.
 4. The table's min-content width is its columns' minimums with the spacing (border-spacing before, between and after
-   the columns), and at least its captions' min-content; its max-content width uses each column's widest (fixed
-   width, else max-content).
+   the columns); its max-content width uses each column's widest (fixed width, else max-content). Its border box is
+   at least as wide as its captions' min-content (their margin boxes).
 5. The table's width is its own (never below its min-content), else its max-content within the line it is in
    (fit-content): a block container does not stretch it, as it would a block.
 6. The columns' room (that width less the spacing) is shared in Chromium's stages: up to every column's minimum; then
@@ -62,8 +64,12 @@ others count their height. A cell spanning rows then spreads what it needs more 
 heights. A table given a height taller than its content gives its rows the rest the same way. A cell without a
 baseline has its content box's bottom as one.
 
+A cell's own height is the least its rows get (CSS 2.1 §17.5.3): the cell is measured without it (a variant of it,
+with its collapsed borders if any), and counts the larger of the two in its rows.
+
 Every cell is then laid out again at its rows' height (and the spacing between them) and its content moved in it:
-top, middle, bottom, or so that its baseline is the row's. The table's baseline is its first row's.
+top, middle, bottom (by the height its content takes, not its own height, as Chromium), or so that its baseline is
+the row's. The table's baseline is its first row's.
 
 ## Collapsed borders
 
@@ -80,7 +86,7 @@ them instead of each having its own border with spacing between.
    widest cell, so cells of one column whose borders differ have the same box but not the same content width, as in
    Chromium.
 4. The table's border is half the widest edge along each of its sides (half its own when it has no cell), and its
-   boxes, captions and grid go inside that.
+   grid goes inside that (its captions outside).
 5. Each cell draws its own whole border, centred on its box's edges: the `BORDER` command's rect is its box grown by
    half its widths on each side, its band those widths. Neighbours with the same border draw the same line; a wider
    border painted later covers a narrower one; the table draws its own border around the grid at half its outer
@@ -88,7 +94,7 @@ them instead of each having its own border with spacing between.
 
 ## Boxes
 
-The table's children keep their order: captions above (or below, `caption_bottom`) the grid at the table's inner
+The table's children keep their order: captions above (or below, `caption_bottom`) its border, at its border box's
 width; row groups from their first row's top to their last row's bottom, across the columns (border spacing outside
 them); rows in their groups; cells in their rows at their columns; columns and column groups over their columns, from
 the first row's top to the last row's bottom. Painting follows the tree, so a table paints its column groups, columns,
@@ -103,7 +109,9 @@ row groups, rows and cells in that order (the layers of CSS 2.1 §17.5.1).
   the edges'.
 - Percentage heights of rows and cells; `visibility: collapse`; a row group's or a row's own height spread over a
   rowspan.
-- Captions outside the table's border; a table's min-content including its columns' percentages as Chromium does.
+- A table's min-content including its columns' percentages as Chromium does.
+- A table's absolute children have its whole box (captions included) as their containing block, and a table that
+  clips its overflow clips its captions too.
 
 ## Tests
 
@@ -115,6 +123,8 @@ allocation; the fixed layout (first-row widths and auto columns sharing the rest
 widths, fixed columns growing in proportion, columns wider than the table, no width laid out as auto); collapsed
 borders (a 2 × 2 table of 1 px borders with its spacing ignored, a table's 2 px border winning its outer edges, a
 cell's 3 px border winning every edge it is on, the painted border centred on the cell's edges), and the twenty rows
-laid out again collapsed with no allocation.
+laid out again collapsed with no allocation; cells 60 high aligning one line top, middle and bottom, with separate
+and with collapsed borders; captions outside a table's border and padding (their boxes, the table's background and
+border painted around its grid box only, a caption wider than the grid making the table as wide).
 `src/ffi/document/tests.rs`: the ABI 15 fields decoded, encoded back and refused when malformed. C#
 (`RustUiPaintTests.ATableSizesItsColumnsToItsCells`): a table with a spanning cell through the ABI.

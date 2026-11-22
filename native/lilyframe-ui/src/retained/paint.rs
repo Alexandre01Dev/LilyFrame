@@ -341,18 +341,23 @@ impl UiDocument {
         if style.layout.display == Display::None {
             return None;
         }
-        let Rect {
-            x,
-            y,
-            width,
-            height,
-        } = rect;
-        let border_box = PaintRect {
-            x,
-            y,
-            width,
-            height,
+        // A table's captions are outside its border: its background, border and clip go around its grid.
+        let border_box = if style.layout.display == Display::Table {
+            self.table_box(slot, rect)
+        } else {
+            PaintRect {
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+            }
         };
+        let PaintRect {
+            x,
+            y,
+            width,
+            height,
+        } = border_box;
         // A cell of a collapsing table is laid out with half its border inside it (the other half is across its
         // edges, `table`).
         let collapsed = self.collapsed_cell(slot);
@@ -494,6 +499,36 @@ impl UiDocument {
             self.paint_runs(slot, content_box, out);
         }
         (frame, true)
+    }
+
+    /// A table's border box without its captions (outside its border; in CSS, in its wrapper box): its box from
+    /// below its top captions' margin boxes to above its bottom ones. Its rect, captions included, is its bounds.
+    fn table_box(&self, slot: u32, rect: Rect) -> PaintRect {
+        let (mut top, mut bottom) = (rect.y, rect.y + rect.height);
+        let mut child = self.slots[slot as usize]
+            .node
+            .and_then(|node| node.first_child);
+        while let Some(current) = child {
+            let node = self.slots[current as usize].node;
+            let layout = &self.styles[current as usize].layout;
+            if layout.display == Display::TableCaption
+                && let Some(caption) = node.and_then(|node| node.rect)
+            {
+                let margins = layout.margin.resolve(Some(rect.width));
+                if layout.table.caption_bottom {
+                    bottom = bottom.min(caption.y - margins.top);
+                } else {
+                    top = top.max(caption.y + caption.height + margins.bottom);
+                }
+            }
+            child = node.and_then(|node| node.next_sibling);
+        }
+        PaintRect {
+            x: rect.x,
+            y: top,
+            width: rect.width,
+            height: (bottom - top).max(0.0),
+        }
     }
 
     /// A cell in a row of a table whose borders collapse (the row in the table or in one of its row groups): the

@@ -103,6 +103,12 @@ pub trait ContentMeasurer {
         None
     }
 
+    /// The leaf's last baseline, from the top of its content box, when its content is `height` high (text: its last
+    /// line's); `None` takes its first. Asked only of a leaf with a first baseline.
+    fn last_baseline(&mut self, _node: NodeId, _height: f64) -> Option<f64> {
+        None
+    }
+
     /// How wide the leaf's content is when it is laid out `width` wide, when that is wider (text: a word longer than
     /// the line): it counts in a scroll container's scrollable overflow, as Chromium counts line boxes. `None` when it
     /// fits, or when the measurer does not know.
