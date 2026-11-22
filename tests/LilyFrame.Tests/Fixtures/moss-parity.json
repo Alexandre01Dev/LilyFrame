@@ -1,0 +1,111 @@
+[
+  {
+    "name": "units resolve against font, root and viewport",
+    "viewport": [800, 600],
+    "moss": "style root { width: 50vw; height: 25vh; padding: 1em 2rem; font-size: 20px; gap: 0 0.5em; align: flex-start }\nstyle a { width: 2em; height: 3rem }\nstyle b { font-size: 1.5em; width: 2em; height: 10%; margin: 0 0 0 5vw }\nstyle c { width: 1em; height: 1em }\nstyle d { font-size: 50%; width: 4em; height: 1em }",
+    "tree": { "id": "root", "children": [
+      { "id": "a" },
+      { "id": "b", "children": [ { "id": "c" } ] },
+      { "id": "d" }
+    ] },
+    "expected": { "root": [0,0,464,190], "a": [32,20,40,48], "b": [122,20,60,15], "c": [0,0,30,30], "d": [192,20,40,10] }
+  },
+  {
+    "name": "breakpoint compact keeps the base row",
+    "viewport": [500, 400],
+    "moss": "breakpoints { compact: 0px; medium: 768px }\nstyle root { width: 300px; gap: 10px; @medium { direction: column; gap: 20px } }\nstyle a { width: 50px; height: 30px }\nstyle b { width: 60px; height: 40px }",
+    "tree": { "id": "root", "children": [ { "id": "a" }, { "id": "b" } ] },
+    "expected": { "root": [0,0,300,40], "a": [0,0,50,30], "b": [60,0,60,40] }
+  },
+  {
+    "name": "breakpoint medium switches to a column",
+    "viewport": [900, 400],
+    "moss": "breakpoints { compact: 0px; medium: 768px }\nstyle root { width: 300px; gap: 10px; @medium { direction: column; gap: 20px } }\nstyle a { width: 50px; height: 30px }\nstyle b { width: 60px; height: 40px }",
+    "tree": { "id": "root", "children": [ { "id": "a" }, { "id": "b" } ] },
+    "expected": { "root": [0,0,300,90], "a": [0,0,50,30], "b": [0,50,60,40] }
+  },
+  {
+    "name": "page root centred by auto margins",
+    "viewport": [800, 600],
+    "moss": "style root { max-width: 300px; margin: 0 auto; height: 50px }",
+    "tree": { "id": "root" },
+    "expected": { "root": [250,0,300,50] }
+  },
+  {
+    "name": "lists dividers paragraphs images and text lose user-agent styles",
+    "viewport": [800, 600],
+    "moss": "style root { direction: column; width: 200px; gap: 4px }\nstyle list { direction: column; gap: 4px; padding: 8px }\nstyle item { height: 20px }\nstyle rule { height: 2px; background: #cccccc }\nstyle para { height: 10px }\nstyle picture { width: 40px; height: 30px }\nstyle label { width: 30px; height: 12px }",
+    "tree": { "id": "root", "children": [
+      { "id": "list", "kind": "List", "children": [
+        { "id": "item1", "kind": "ListItem", "style": "item" },
+        { "id": "item2", "kind": "ListItem", "style": "item" }
+      ] },
+      { "id": "rule", "kind": "Divider" },
+      { "id": "para", "kind": "Paragraph" },
+      { "id": "picture", "kind": "Image" },
+      { "id": "label", "kind": "Text" }
+    ] },
+    "expected": { "root": [0,0,200,130], "list": [0,0,200,60], "item1": [8,8,184,20], "item2": [8,32,184,20],
+      "rule": [0,64,200,2], "para": [0,70,200,10], "picture": [0,84,40,30], "label": [0,118,30,12] }
+  },
+  {
+    "name": "ellipsis hides overflow so the item can shrink",
+    "viewport": [800, 600],
+    "moss": "style root { direction: column; width: 100px }\nstyle row { height: 20px }\nstyle clip { ellipsis: true; basis: 150px }\nstyle plain { basis: 150px }\nstyle wide { width: 150px; height: 10px; shrink: 0 }",
+    "tree": { "id": "root", "children": [
+      { "id": "rowA", "style": "row", "children": [ { "id": "clip", "children": [ { "id": "wideA", "style": "wide" } ] } ] },
+      { "id": "rowB", "style": "row", "children": [ { "id": "plain", "children": [ { "id": "wideB", "style": "wide" } ] } ] }
+    ] },
+    "expected": { "root": [0,0,100,40], "rowA": [0,0,100,20], "clip": [0,0,100,20], "wideA": [0,0,150,10],
+      "rowB": [0,20,100,20], "plain": [0,0,150,20], "wideB": [0,0,150,10] }
+  },
+  {
+    "name": "start and end follow the writing mode under reversal",
+    "viewport": [800, 600],
+    "moss": "style root { width: 100px; height: 100px; direction: row-reverse; wrap: wrap-reverse; justify: start; align: start }\nstyle a { width: 20px; height: 10px }\nstyle b { width: 30px; height: 20px }",
+    "tree": { "id": "root", "children": [ { "id": "a" }, { "id": "b" } ] },
+    "expected": { "root": [0,0,100,100], "a": [30,0,20,10], "b": [0,0,30,20] }
+  },
+  {
+    "name": "block container stacks children without vertical margins",
+    "viewport": [800, 600],
+    "moss": "style root { display: block; width: 200px; padding: 10px }\nstyle a { height: 20px }\nstyle b { width: 50px; height: 30px; margin: 0 auto }",
+    "tree": { "id": "root", "children": [ { "id": "a" }, { "id": "b" } ] },
+    "expected": { "root": [0,0,220,70], "a": [10,10,200,20], "b": [85,30,50,30] }
+  },
+  {
+    "name": "max size auto means none",
+    "viewport": [900, 400],
+    "moss": "breakpoints { compact: 0px; medium: 768px }\nstyle root { width: 400px; height: 20px }\nstyle a { width: 300px; max-width: 100px; @medium { max-width: auto } }",
+    "tree": { "id": "root", "children": [ { "id": "a" } ] },
+    "expected": { "root": [0,0,400,20], "a": [0,0,300,20] }
+  },
+  {
+    "name": "centred panel with a text child",
+    "viewport": [800, 600],
+    "advance": 0.60009765625,
+    "moss": "style panel { direction: column; width: 300px; padding: 10px; text-align: center; font-family: \"Courier New\"; font-size: 20px; line-height: 30px; letter-spacing: 1px; cursor: pointer }\nstyle inner { direction: column }",
+    "tree": { "id": "panel", "children": [
+      { "id": "hello", "kind": "Paragraph", "text": "Hello" },
+      { "id": "line", "kind": "Paragraph", "children": [ { "id": "run", "kind": "Text", "text": "Centred" } ] },
+      { "id": "inner", "children": [
+        { "id": "deep", "kind": "Paragraph", "children": [ { "id": "deeprun", "kind": "Text", "text": "Deep" } ] }
+      ] }
+    ] },
+    "expected": { "panel": [0,0,320,110], "hello": [10,10,300,30], "line": [10,40,300,30],
+      "run": [104.484375,null,91.015625,null], "inner": [10,70,300,30], "deep": [0,0,300,30],
+      "deeprun": [123.984375,null,52.015625,null] }
+  },
+  {
+    "name": "nowrap row with letter spacing",
+    "viewport": [800, 600],
+    "advance": 0.60009765625,
+    "moss": "style rows { direction: column; width: 120px; font-family: \"Courier New\"; font-size: 20px; line-height: 30px; letter-spacing: 2px }\nstyle nowrap { ellipsis: true }",
+    "tree": { "id": "rows", "children": [
+      { "id": "rowA", "style": "nowrap", "children": [ { "id": "textA", "kind": "Paragraph", "text": "abc def ghi" } ] },
+      { "id": "rowB", "children": [ { "id": "textB", "kind": "Paragraph", "text": "abc def ghi" } ] }
+    ] },
+    "expected": { "rows": [0,0,120,90], "rowA": [0,0,120,30], "textA": [0,0,154.03125,30],
+      "rowB": [0,30,120,60], "textB": [0,0,120,60] }
+  }
+]

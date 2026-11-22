@@ -39,10 +39,17 @@ public static class AtomicCssEmitter
                     {
                         string identity = block.Condition.Key + "\0" + css.Property + "\0" + css.Value;
                         string className = "lf-" + Hash(identity);
-                        if (!rules.ContainsKey(identity))
+                        if (!rules.TryGetValue(identity, out AtomicRule? existing))
                         {
                             rules.Add(identity, new AtomicRule(block.Condition, declaration.Property.Order, css,
                                 className));
+                        }
+                        else if (existing.PropertyOrder < declaration.Property.Order)
+                        {
+                            // One CSS declaration can come from two registry properties (`overflow: hidden` and
+                            // `ellipsis: true`). Within a condition the later registry property wins on every
+                            // element, whichever style registered the shared atom first.
+                            rules[identity] = existing with { PropertyOrder = declaration.Property.Order };
                         }
 
                         if (uniqueClasses.Add(className))

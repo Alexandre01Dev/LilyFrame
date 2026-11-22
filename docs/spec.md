@@ -208,15 +208,20 @@ Consequences of styles being values rather than text:
 
 ### 4.2 Inheritance
 
-Exactly five properties inherit from a node to its children, and they are the five that must:
+A property inherits from a node to its children exactly when its CSS property inherits in browsers:
 
 ```text
-fontFamily, fontSize, fontWeight, lineHeight, color
+fontFamily, fontSize, fontWeight, lineHeight, letterSpacing, textAlign, color, cursor
 ```
 
-Nothing else inherits. On the web these are the CSS properties that inherit natively, so emission is a no-op. On
-native, `LilyFrame.Native` resolves them down the tree during the model-to-widget pass. Any other property found to
-differ between a browser's inheritance and LilyFrame's is a bug in this list, not in a backend.
+`ellipsis` is not inherited as a whole, but its `white-space` part is (a descendant of a non-wrapping node does not
+wrap either), while its `overflow` and `text-overflow` parts are not. Children inherit computed values, as in CSS: a
+letter spacing in `em` is inherited as the length it computed to, a unitless line height as a factor, a length or
+percentage line height as its computed size. Nothing else inherits. On the web these are the CSS properties that
+inherit natively, so emission is a no-op. On native, `LilyFrame.Style.Native` resolves them down the tree before the
+model-to-widget pass. A registry property inherits if and only if its CSS property does; any property found to differ
+between a browser's inheritance and LilyFrame's is a bug in the registry, not in a backend. (Decision of 2026-11-22,
+replacing an earlier list of exactly five properties.)
 
 ### 4.3 Lengths and Units
 

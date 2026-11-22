@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>LilyFrame.Style.Native</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\LilyFrame.Style\LilyFrame.Style.csproj" />
+    <ProjectReference Include="..\LilyFrame.Layout\LilyFrame.Layout.csproj" />
+  </ItemGroup>
+</Project>

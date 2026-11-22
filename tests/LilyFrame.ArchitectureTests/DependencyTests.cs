@@ -23,6 +23,7 @@ public sealed class DependencyTests
         Assert.Contains("LilyFrame.Style", names);
         Assert.Contains("LilyFrame.Layout", names);
         Assert.Contains("LilyFrame.Web", names);
+        Assert.Contains("LilyFrame.Style.Native", names);
     }
 
     [Theory]

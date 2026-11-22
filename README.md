@@ -17,7 +17,8 @@ integration reuses FrogEngine's custom renderer, not SkiaSharp.
 src/LilyFrame.Model        closed node kinds, accessibility metadata, diagnostics
 src/LilyFrame.Style        typed MOSS, CSS emission and stylesheet planning
 src/LilyFrame.Layout       independent Flexbox layout implementation and test oracle
-src/LilyFrame.Web          constrained, fail-closed static HTML emission for typed nodes
+src/LilyFrame.Web          constrained, fail-closed static HTML: fragments, and pages styled by typed MOSS
+src/LilyFrame.Style.Native MOSS to native: per-node LayoutStyle and paint at a viewport, same meaning as the CSS
 native/lilyframe-ui        experimental Rust UI core: fixed-box retained document behind the C ABI, flexbox engine
 src/LilyFrame.UI.Interop   batched C# binding to the Rust UI library
 tests/LilyFrame.Tests      unit tests
@@ -37,7 +38,8 @@ It is not connected yet. LilyFrame never references a FrogEngine project.
 
 The [static HTML emitter](docs/web-emitter.md) supports a documented subset of typed nodes, not arbitrary HTML or
 Froglet source. The [stylesheet planner](docs/css-assets.md) records ordered references without fetching, parsing, or
-publishing CSS. Neither is a complete web build or native CSS renderer.
+publishing CSS. Neither is a complete web build or native CSS renderer. [MOSS on both targets](docs/moss-native.md)
+describes how one typed `.moss` source becomes a styled page and the native layout and paint, with the same meaning.
 
 ## Try the Rust UI binding
 

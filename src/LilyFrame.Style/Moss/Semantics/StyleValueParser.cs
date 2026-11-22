@@ -26,6 +26,73 @@ internal static class StyleValueParser
             return null;
         }
 
+        StyleValue? value = ParseKind(property, atoms, diagnostics);
+        return value is null ? null : CheckLengths(property, value, atoms.Span, diagnostics);
+    }
+
+    /// <summary>
+    /// Rejects lengths a browser would drop with the whole declaration, so that the emitted CSS always applies and
+    /// a native target never has to guess: <c>fr</c> outside grid tracks, negative values where CSS forbids them,
+    /// and percentages where CSS has none (stroke widths, outline offsets, shadows, letter-spacing).
+    /// </summary>
+    private static StyleValue? CheckLengths(PropertyDefinition property, StyleValue value, TextSpan span,
+        DiagnosticBag diagnostics)
+    {
+        string? problem = value switch
+        {
+            LengthValue length when property.ValueKind == StyleValueKind.LineHeight =>
+                Problem(length.Length, negative: false, percent: true),
+            LengthValue length => Own(length.Length),
+            EdgesValue edges => Own(edges.Top) ?? Own(edges.Right) ?? Own(edges.Bottom) ?? Own(edges.Left),
+            CornersValue corners => Own(corners.TopLeft) ?? Own(corners.TopRight) ?? Own(corners.BottomRight)
+                ?? Own(corners.BottomLeft),
+            GapValue gap => Own(gap.Row) ?? Own(gap.Column),
+            StrokeValue { IsNone: false } stroke => Problem(stroke.Width, negative: false, percent: false)
+                ?? (stroke.Offset is { } offset ? Problem(offset, negative: true, percent: false) : null),
+            ShadowListValue shadows => shadows.Layers.Select(layer =>
+                    Problem(layer.X, negative: true, percent: false)
+                    ?? Problem(layer.Y, negative: true, percent: false)
+                    ?? Problem(layer.Blur, negative: false, percent: false)
+                    ?? Problem(layer.Spread, negative: true, percent: false))
+                .FirstOrDefault(item => item is not null),
+            LinearGradientValue gradient => gradient.Stops.Select(stop => stop.Position is { } position
+                    ? Problem(position, negative: true, percent: true)
+                    : null)
+                .FirstOrDefault(item => item is not null),
+            _ => null,
+        };
+        if (problem is null)
+        {
+            return value;
+        }
+
+        diagnostics.Report(MossDiagnostics.InvalidValue, span,
+            $"`{value.ToCss()}` is not a valid `{property.MossName}` value: {problem}",
+            "a browser would drop this declaration; " + (problem.StartsWith("fr", StringComparison.Ordinal)
+                ? "use px, %, em, rem, vw or vh (fr is for grid tracks only)"
+                : "use a value CSS accepts for this property"));
+        return null;
+
+        string? Own(Length length) => Problem(length, property.NegativeLengths, property.PercentLengths);
+    }
+
+    private static string? Problem(Length length, bool negative, bool percent)
+    {
+        if (length.Unit == LengthUnit.Fr)
+        {
+            return "fr is not a length outside grid tracks";
+        }
+
+        if (!negative && length.Value < 0)
+        {
+            return "it cannot be negative";
+        }
+
+        return !percent && length.Unit == LengthUnit.Percent ? "it cannot be a percentage" : null;
+    }
+
+    private static StyleValue? ParseKind(PropertyDefinition property, AtomList atoms, DiagnosticBag diagnostics)
+    {
         return property.ValueKind switch
         {
             StyleValueKind.Keyword => ParseKeyword(property, atoms, diagnostics),

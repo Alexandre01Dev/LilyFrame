@@ -135,4 +135,16 @@ public sealed record PropertyDefinition(
 
     /// <summary>Position in the registry; emission orders rules by it so that output is deterministic.</summary>
     public int Order { get; init; }
+
+    /// <summary>
+    /// Whether the property's own lengths may be negative (<c>margin</c>, <c>letter-spacing</c>). CSS drops a
+    /// declaration with a negative padding, gap, size or radius, so MOSS rejects it at build time instead.
+    /// </summary>
+    public bool NegativeLengths { get; init; }
+
+    /// <summary>
+    /// Whether the property's own lengths may be percentages. False where browsers do not accept one
+    /// (<c>letter-spacing</c>); stroke widths, outline offsets and shadow lengths never accept one.
+    /// </summary>
+    public bool PercentLengths { get; init; } = true;
 }
