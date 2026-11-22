@@ -2830,3 +2830,75 @@ fn scrollbars_take_room_as_chromium_lays_them_out() {
         );
     }
 }
+
+/// What decides an `overflow: auto` box's scrollbars is its scrollable overflow (WPT percentage-heights-001,
+/// negative-overflow): its descendants count through children that do not clip them, and a flex container with a
+/// reversed axis also scrolls to what overflows that axis's start.
+#[test]
+fn auto_scrollbars_follow_the_scrollable_overflow() {
+    // A child as tall as the box, whose own child is taller: the grandchild's overflow counts.
+    let mut tree = FlexTree::new(scrolling(
+        Overflow::Auto,
+        Style {
+            direction: FlexDirection::Column,
+            ..container(50.0, 50.0)
+        },
+    ));
+    let child = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                height: p(50.0),
+                shrink: 0.0,
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    tree.add(child, leaf(10.0, 120.0, Style::default()))
+        .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(bounds(&layout, child).width, 35.0);
+    // The same grandchild under a child that clips it adds no scrollbar.
+    let mut tree = FlexTree::new(scrolling(
+        Overflow::Auto,
+        Style {
+            direction: FlexDirection::Column,
+            ..container(50.0, 50.0)
+        },
+    ));
+    let child = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                height: p(50.0),
+                shrink: 0.0,
+                overflow: Overflow::Hidden,
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    tree.add(child, leaf(10.0, 120.0, Style::default()))
+        .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(bounds(&layout, child).width, 50.0);
+    // wrap-reverse: the line starts at the bottom, and what overflows above can be scrolled to.
+    let mut tree = FlexTree::new(scrolling(
+        Overflow::Auto,
+        Style {
+            wrap: FlexWrap::WrapReverse,
+            ..container(50.0, 50.0)
+        },
+    ));
+    let item = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                width: Length::Percent(100.0),
+                height: p(100.0),
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(bounds(&layout, item).width, 35.0);
+}

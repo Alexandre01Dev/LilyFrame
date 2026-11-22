@@ -1160,6 +1160,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             );
         }
         let (mut right, mut bottom) = (0.0f64, 0.0f64);
+        let (mut left, mut top) = (INFINITY, INFINITY);
         for &child in self.ws.children_of(&laid) {
             let child = &self.ws.records[child as usize];
             let in_flow =
@@ -1169,10 +1170,46 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 (0.0, 0.0)
             };
-            right = f64::max(right, child.x + child.width + end_x);
-            bottom = f64::max(bottom, child.y + child.height + end_y);
+            let (reach_x, reach_y) = self.reach(child, 0);
+            right = f64::max(right, f64::max(child.x + child.width + end_x, reach_x));
+            bottom = f64::max(bottom, f64::max(child.y + child.height + end_y, reach_y));
+            left = f64::min(left, child.x);
+            top = f64::min(top, child.y);
         }
-        (right > right_edge, bottom > bottom_edge)
+        // A flex container scrolls to what overflows the start of a reversed axis too (Chromium): its content
+        // starts at the other end.
+        let (reverse_x, reverse_y) = if style.display == Display::Flex {
+            let wrap_reverse = style.wrap == FlexWrap::WrapReverse;
+            match style.direction {
+                FlexDirection::Row => (false, wrap_reverse),
+                FlexDirection::RowReverse => (true, wrap_reverse),
+                FlexDirection::Column => (wrap_reverse, false),
+                FlexDirection::ColumnReverse => (wrap_reverse, true),
+            }
+        } else {
+            (false, false)
+        };
+        (
+            right > right_edge || (reverse_x && left < style.border.left - EPSILON),
+            bottom > bottom_edge || (reverse_y && top < style.border.top - EPSILON),
+        )
+    }
+
+    /// The right and bottom edges of a placed box's scrollable overflow, in its parent's coordinates: its border
+    /// box, and what its descendants reach when it does not clip them (`overflow: visible`).
+    fn reach(&self, record: &BoxRecord, depth: usize) -> (f64, f64) {
+        let (mut right, mut bottom) = (record.x + record.width, record.y + record.height);
+        if depth < MAX_FLEX_DEPTH
+            && self.source.style(self.source_of(record.node)).overflow == Overflow::Visible
+        {
+            for &child in self.ws.children_of(record) {
+                let (child_right, child_bottom) =
+                    self.reach(&self.ws.records[child as usize], depth + 1);
+                right = f64::max(right, record.x + child_right);
+                bottom = f64::max(bottom, record.y + child_bottom);
+            }
+        }
+        (right, bottom)
     }
 
     /// `compute_core`'s box once its sizes are known: a measured leaf, a block or a flex container, with its
