@@ -29,8 +29,10 @@ const METRICS: FontMetrics = FontMetrics {
 
 const STYLE: TextStyle = TextStyle {
     font_size: 16.0,
-    line_height: 0.0,
+    line_height: LineHeight::Normal,
     letter_spacing: 0.0,
+    white_space: WhiteSpace::Normal,
+    align: TextAlign::Start,
 };
 
 fn request(mode: MeasureMode, size: f64) -> MeasureRequest {
@@ -112,7 +114,7 @@ fn a_zero_width_space_breaks_without_taking_room() {
         fn glyph(&mut self, character: char, x: f64) {
             self.0.push((character, x));
         }
-        fn end_line(&mut self, _: f64) {
+        fn end_line(&mut self, _: f64, _: f64) {
             self.1 += 1;
         }
     }
@@ -195,7 +197,7 @@ fn style_scales_spaces_and_sets_the_line_height() {
     assert_eq!(
         set(
             TextStyle {
-                line_height: 1.5,
+                line_height: LineHeight::Number(1.5),
                 ..STYLE
             },
             "ab"
@@ -272,11 +274,15 @@ fn invalid_fonts_styles_and_requests_are_refused() {
             ..STYLE
         },
         TextStyle {
-            line_height: -1.0,
+            line_height: LineHeight::Number(-1.0),
             ..STYLE
         },
         TextStyle {
-            letter_spacing: -0.5,
+            line_height: LineHeight::Length(f64::NAN),
+            ..STYLE
+        },
+        TextStyle {
+            letter_spacing: f64::NEG_INFINITY,
             ..STYLE
         },
         TextStyle {
@@ -334,6 +340,207 @@ fn seeded_texts_wrap_consistently_at_every_width() {
             (one_line, 18.0)
         );
     }
+}
+
+/// Sets `text` within `limit`: its glyphs, and each line's start and width.
+/// A set text's glyphs, and its lines' starts and widths.
+type SetLines = (Vec<(char, f64)>, Vec<(f64, f64)>);
+
+fn set_lines(text: &str, style: &TextStyle, limit: f64) -> SetLines {
+    #[derive(Default)]
+    struct Lines(Vec<(char, f64)>, Vec<(f64, f64)>);
+    impl LineSink for Lines {
+        fn glyph(&mut self, character: char, x: f64) {
+            self.0.push((character, x));
+        }
+        fn end_line(&mut self, x: f64, width: f64) {
+            self.1.push((x, width));
+        }
+    }
+    let mut lines = Lines::default();
+    let count = set(font(), text, style, limit, &mut lines);
+    assert_eq!(count, lines.1.len());
+    (lines.0, lines.1)
+}
+
+fn xs(glyphs: &[(char, f64)]) -> Vec<f64> {
+    glyphs.iter().map(|&(_, x)| x).collect()
+}
+
+#[test]
+fn nowrap_sets_one_line_whatever_the_width() {
+    let nowrap = TextStyle {
+        white_space: WhiteSpace::NoWrap,
+        ..STYLE
+    };
+    let measured = |mode, size| {
+        let size = measure(font(), "ab cd  ef", &nowrap, request(mode, size)).unwrap();
+        (size.width, size.height)
+    };
+    // "ab cd ef": 16 + 4 + 16 + 4 + 16; its spaces still collapse.
+    assert_eq!(measured(MeasureMode::Undefined, 0.0), (56.0, 18.0));
+    assert_eq!(measured(MeasureMode::MinContent, 0.0), (56.0, 18.0));
+    assert_eq!(measured(MeasureMode::AtMost, 20.0), (56.0, 18.0));
+    assert_eq!(measured(MeasureMode::Exactly, 20.0), (20.0, 18.0));
+    // Normal white space breaks at each space there.
+    assert_eq!(
+        measure(
+            font(),
+            "ab cd  ef",
+            &STYLE,
+            request(MeasureMode::AtMost, 20.0)
+        )
+        .unwrap(),
+        Size {
+            width: 16.0,
+            height: 54.0
+        }
+    );
+    // A zero-width space is no break either.
+    let size = measure(
+        font(),
+        "ab\u{200B}cd",
+        &nowrap,
+        request(MeasureMode::MinContent, 0.0),
+    )
+    .unwrap();
+    assert_eq!((size.width, size.height), (32.0, 18.0));
+    let (glyphs, lines) = set_lines("ab cd  ef", &nowrap, 20.0);
+    assert_eq!(xs(&glyphs), [0.0, 8.0, 20.0, 28.0, 40.0, 48.0]);
+    assert_eq!(lines, [(0.0, 56.0)]);
+}
+
+#[test]
+fn lines_align_in_the_width_they_are_set_in() {
+    let aligned = |align| TextStyle { align, ..STYLE };
+    // At 40: "ab cd" (36), then "ef" (16).
+    let text = "ab cd ef";
+    let (glyphs, lines) = set_lines(text, &aligned(TextAlign::Start), 40.0);
+    assert_eq!(xs(&glyphs), [0.0, 8.0, 20.0, 28.0, 0.0, 8.0]);
+    assert_eq!(lines, [(0.0, 36.0), (0.0, 16.0)]);
+    let (glyphs, lines) = set_lines(text, &aligned(TextAlign::End), 40.0);
+    assert_eq!(xs(&glyphs), [4.0, 12.0, 24.0, 32.0, 24.0, 32.0]);
+    assert_eq!(lines, [(4.0, 36.0), (24.0, 16.0)]);
+    let (glyphs, lines) = set_lines(text, &aligned(TextAlign::Center), 40.0);
+    assert_eq!(xs(&glyphs), [2.0, 10.0, 22.0, 30.0, 12.0, 20.0]);
+    assert_eq!(lines, [(2.0, 36.0), (12.0, 16.0)]);
+    // Justified: the first line's one space takes the 4 left over and the line fills the width; the last line is at
+    // the start.
+    let (glyphs, lines) = set_lines(text, &aligned(TextAlign::Justify), 40.0);
+    assert_eq!(xs(&glyphs), [0.0, 8.0, 24.0, 32.0, 0.0, 8.0]);
+    assert_eq!(lines, [(0.0, 40.0), (0.0, 16.0)]);
+    // Two spaces share the room equally; a zero-width space is no justification opportunity.
+    let (glyphs, lines) = set_lines("a b c\u{200B}d e", &aligned(TextAlign::Justify), 50.0);
+    // "a b cd" is 8 + 4 + 8 + 4 + 16 = 40: 5 each to the two spaces.
+    assert_eq!(xs(&glyphs), [0.0, 17.0, 34.0, 42.0, 0.0]);
+    assert_eq!(lines, [(0.0, 50.0), (0.0, 8.0)]);
+    let (_, lines) = set_lines("ab\u{200B}cd\u{200B}ef", &aligned(TextAlign::Justify), 40.0);
+    assert_eq!(lines, [(0.0, 32.0), (0.0, 16.0)]);
+    // A line wider than the width is at the start, however it is aligned.
+    for align in [TextAlign::End, TextAlign::Center, TextAlign::Justify] {
+        let (glyphs, lines) = set_lines("abcdefgh ij", &aligned(align), 40.0);
+        assert_eq!(glyphs[0], ('a', 0.0));
+        assert_eq!(lines[0], (0.0, 64.0));
+    }
+    // One centered nowrap line in a wider box.
+    let centered = TextStyle {
+        white_space: WhiteSpace::NoWrap,
+        ..aligned(TextAlign::Center)
+    };
+    assert_eq!(set_lines("ab cd", &centered, 100.0).1, [(32.0, 36.0)]);
+    // Alignment never changes a measurement.
+    for mode in [
+        MeasureMode::Undefined,
+        MeasureMode::MinContent,
+        MeasureMode::AtMost,
+        MeasureMode::Exactly,
+    ] {
+        let size = |style: &TextStyle| measure(font(), text, style, request(mode, 40.0)).unwrap();
+        assert_eq!(size(&aligned(TextAlign::Justify)), size(&STYLE));
+    }
+    assert!(STYLE.same_layout(&aligned(TextAlign::End)));
+    assert!(!STYLE.same_layout(&centered));
+}
+
+#[test]
+fn negative_letter_spacing_narrows_and_never_below_nothing() {
+    let spaced = |letter_spacing| TextStyle {
+        letter_spacing,
+        ..STYLE
+    };
+    let measured = |style: &TextStyle, mode, size| {
+        let size = measure(font(), "ab cd", style, request(mode, size)).unwrap();
+        (size.width, size.height)
+    };
+    // -2 after every character: 6 + 6, the space 2, 6 + 6.
+    assert!(spaced(-2.0).is_valid());
+    assert_eq!(
+        measured(&spaced(-2.0), MeasureMode::Undefined, 0.0),
+        (26.0, 18.0)
+    );
+    assert_eq!(
+        measured(&spaced(-2.0), MeasureMode::MinContent, 0.0),
+        (12.0, 36.0)
+    );
+    let (glyphs, lines) = set_lines("ab cd", &spaced(-2.0), 100.0);
+    assert_eq!(xs(&glyphs), [0.0, 6.0, 14.0, 20.0]);
+    assert_eq!(lines, [(0.0, 26.0)]);
+    // So negative that every word is narrower than nothing: no room at all, on one line.
+    let crushed = spaced(-20.0);
+    for mode in [
+        MeasureMode::Undefined,
+        MeasureMode::MinContent,
+        MeasureMode::AtMost,
+    ] {
+        assert_eq!(measured(&crushed, mode, 10.0), (0.0, 18.0));
+    }
+    assert_eq!(set_lines("ab cd", &crushed, 0.0).1, [(0.0, 0.0)]);
+}
+
+#[test]
+fn a_zero_line_height_is_not_normal() {
+    let lines = |line_height| {
+        let style = TextStyle {
+            line_height,
+            ..STYLE
+        };
+        let size = measure(font(), "ab cd", &style, request(MeasureMode::AtMost, 20.0)).unwrap();
+        (size.height, line_metrics(font(), &style))
+    };
+    // Normal: 12 + 4 + 2.
+    assert_eq!(
+        lines(LineHeight::Normal),
+        (
+            36.0,
+            LineMetrics {
+                height: 18.0,
+                baseline: 13.0
+            }
+        )
+    );
+    // No height: the 16 of content overflow it evenly, the baseline 8 above the line's middle.
+    assert_eq!(
+        lines(LineHeight::Number(0.0)),
+        (
+            0.0,
+            LineMetrics {
+                height: 0.0,
+                baseline: 4.0
+            }
+        )
+    );
+    assert_eq!(lines(LineHeight::Number(1.5)).0, 48.0);
+    // A length, whatever the font size.
+    assert_eq!(
+        lines(LineHeight::Length(30.0)),
+        (
+            60.0,
+            LineMetrics {
+                height: 30.0,
+                baseline: 19.0
+            }
+        )
+    );
 }
 
 #[test]

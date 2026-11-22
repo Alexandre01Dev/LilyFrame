@@ -11,7 +11,7 @@ use std::sync::Arc;
 use super::document::{RawMeasureAxis, RawMeasureRequest, RawSize, disjoint, optional_range};
 use super::{INVALID_ARGUMENT, OK, PANIC, checked_range, overlaps};
 use crate::flex::{MeasureAxis, MeasureMode, MeasureRequest};
-use crate::text::{self, Font, FontError, FontMetrics, TextError, TextStyle};
+use crate::text::{self, Font, FontError, FontMetrics, LineHeight, TextError, TextStyle};
 
 /// Version of the text structures and exports, checked by `lf_ui_text_font_create`.
 pub(crate) const TEXT_ABI_VERSION: u32 = 1;
@@ -239,10 +239,16 @@ pub unsafe extern "C" fn lf_ui_text_measure(
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         let text = std::str::from_utf8(text).map_err(|_| INVALID_TEXT)?;
         let request = decode_request(&request).ok_or(MALFORMED_REQUEST)?;
+        // Text ABI 1: a line height of 0 is `normal`; one line of nowrap text is measured as max-content.
         let style = TextStyle {
             font_size: style.font_size,
-            line_height: style.line_height,
+            line_height: if style.line_height == 0.0 {
+                LineHeight::Normal
+            } else {
+                LineHeight::Number(style.line_height)
+            },
             letter_spacing: style.letter_spacing,
+            ..TextStyle::default()
         };
         text::measure(font, text, &style, request).map_err(|error| match error {
             TextError::InvalidStyle => INVALID_TEXT_STYLE,

@@ -215,12 +215,27 @@ fn malformed_text_styles_and_requests_are_refused_without_writing() {
             ..STYLE
         },
         RawTextStyle {
-            letter_spacing: -1.0,
+            letter_spacing: f64::INFINITY,
             ..STYLE
         },
     ] {
         refused(b"ab", &style, &request(0, 0.0), INVALID_TEXT_STYLE);
     }
+    // Negative letter spacing narrows.
+    let narrow = RawTextStyle {
+        letter_spacing: -1.0,
+        ..STYLE
+    };
+    assert_eq!(
+        measure(&font, b"ab", &narrow, &request(0, 0.0)),
+        (
+            OK,
+            RawSize {
+                width: 14.0,
+                height: 18.0
+            }
+        )
+    );
     let mut reserved = request(0, 0.0);
     reserved.height.reserved = 1;
     for bad in [

@@ -4,14 +4,18 @@
 //! owns the rules that turn a string and a [`MeasureRequest`] into a content box:
 //!
 //! - `white-space: normal`: runs of spaces, tabs, line feeds, carriage returns and form feeds collapse into one space,
-//!   and a space at the start or end of a line takes no room;
+//!   and a space at the start or end of a line takes no room; `nowrap` collapses them the same way but never breaks;
 //! - break opportunities are those spaces only (no hyphenation, no break inside a word: a word wider than the line
 //!   overflows it, as `overflow-wrap: normal` does);
 //! - a line is filled greedily, word after word, while it fits;
 //! - a character's advance is the font's advance scaled from the font's pixel size to the style's font size, plus the
-//!   letter spacing (after every character, spaces included, as browsers do);
-//! - a line's height is the style's line height times the font size, or, for `normal` (0), the font's ascent minus its
-//!   descent plus its line gap, scaled.
+//!   letter spacing (after every character, spaces included, as browsers do; negative spacing narrows, and a width
+//!   that would be negative is 0);
+//! - a line's height is `normal` (the font's ascent minus its descent plus its line gap, scaled), a multiple of the
+//!   font size, or a length;
+//! - `text-align` places each line in the width it is set in ([`set`]): start, end, centered, or justified (the room
+//!   left shared by the collapsed spaces between its words, except on the last line); a line wider than that width is
+//!   at the start. Alignment never changes a measurement.
 //!
 //! For one line without letter spacing at the font's own size, the width is the sum of the glyph advances, which is
 //! what FrogEngine's `font_measure_text` returns (a glyph the font lacks counts `missing_advance`, 0 to match it).
@@ -122,35 +126,91 @@ impl Font {
     }
 }
 
-/// How a text is set: its font size, line height and letter spacing.
+/// How a text is set: its font size, line height, letter spacing, wrapping and alignment.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TextStyle {
     pub font_size: f64,
-    /// A multiple of the font size; 0 means `normal`, the font's own line metrics.
-    pub line_height: f64,
-    /// Added after every character; negative spacing is not supported yet.
+    pub line_height: LineHeight,
+    /// Added after every character; may be negative.
     pub letter_spacing: f64,
+    pub white_space: WhiteSpace,
+    /// Paint only: where each line goes in the width it is set in.
+    pub align: TextAlign,
+}
+
+/// CSS `line-height`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum LineHeight {
+    /// The font's own line metrics: its ascent minus its descent plus its line gap, scaled.
+    #[default]
+    Normal,
+    /// A multiple of the font size (0 is lines of no height).
+    Number(f64),
+    /// A length.
+    Length(f64),
+}
+
+/// CSS `white-space`, of the values that collapse white space.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WhiteSpace {
+    /// Lines break at collapsed spaces.
+    #[default]
+    Normal,
+    /// One line: no break.
+    NoWrap,
+}
+
+/// CSS `text-align` (left to right: start is left).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextAlign {
+    #[default]
+    Start,
+    End,
+    Center,
+    /// Each line but the last fills the width, its room shared by the collapsed spaces between its words; a line
+    /// without one is at the start.
+    Justify,
+}
+
+impl TextStyle {
+    /// The same style but for its alignment, which only paint reads: two texts that differ only there measure the
+    /// same.
+    pub fn same_layout(&self, other: &TextStyle) -> bool {
+        TextStyle {
+            align: other.align,
+            ..*self
+        } == *other
+    }
+
+    /// The line height's value (0 for `normal`).
+    pub fn line_height_value(&self) -> f64 {
+        match self.line_height {
+            LineHeight::Normal => 0.0,
+            LineHeight::Number(value) | LineHeight::Length(value) => value,
+        }
+    }
 }
 
 /// What is wrong with a measurement's input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextError {
-    /// A non-finite or out-of-range style value (font size not positive, negative line height or letter spacing).
+    /// A non-finite or out-of-range style value (font size not positive, a negative line height, NaN or infinite
+    /// letter spacing).
     InvalidStyle,
     /// A request size is non-finite or negative.
     InvalidRequest,
 }
 
 impl TextStyle {
-    /// Whether every value is in range: a positive finite font size, a finite line height and letter spacing, both
-    /// zero or positive.
+    /// Whether every value is in range: a positive finite font size, a finite line height, zero or positive, and a
+    /// finite letter spacing.
     pub fn is_valid(&self) -> bool {
+        let line_height = self.line_height_value();
         self.font_size.is_finite()
             && self.font_size > 0.0
-            && self.line_height.is_finite()
-            && self.line_height >= 0.0
+            && line_height.is_finite()
+            && line_height >= 0.0
             && self.letter_spacing.is_finite()
-            && self.letter_spacing >= 0.0
     }
 }
 
@@ -174,7 +234,13 @@ pub fn measure(
         // Only collapsible white space: no line box at all.
         return Ok(Size::default());
     }
+    // Negative letter spacing can make a word or a line narrower than nothing: it takes no room.
+    let (one_line, widest_word) = (one_line.max(0.0), widest_word.max(0.0));
+    let wraps = style.white_space == WhiteSpace::Normal;
     let (width, lines) = match request.width.mode {
+        // No break: min-content, max-content and fit-content are all the one line.
+        MeasureMode::Exactly if !wraps => (request.width.size, 1),
+        _ if !wraps => (one_line, 1),
         MeasureMode::Undefined => (one_line, 1),
         MeasureMode::MinContent => {
             let (_, lines) = setter.wrap(text, widest_word);
@@ -184,7 +250,10 @@ pub fn measure(
             let (_, lines) = setter.wrap(text, request.width.size);
             (request.width.size, lines)
         }
-        MeasureMode::AtMost => setter.wrap(text, request.width.size),
+        MeasureMode::AtMost => {
+            let (widest, lines) = setter.wrap(text, request.width.size);
+            (widest.max(0.0), lines)
+        }
     };
     Ok(Size {
         width,
@@ -216,22 +285,28 @@ pub fn line_metrics(font: &Font, style: &TextStyle) -> LineMetrics {
 /// The first baseline of `text` set in `font` with `style`, from the top of its content box: its first line's, or
 /// `None` when it has no word (no line box). The style must be valid.
 pub fn first_baseline(font: &Font, text: &str, style: &TextStyle) -> Option<f64> {
-    let mut words = false;
-    Setter { font, style }.word_spans(text, |_, _, _| words = true);
-    words.then(|| line_metrics(font, style).baseline)
+    let mut words = Setter { font, style }.words(text);
+    words
+        .next()
+        .is_some()
+        .then(|| line_metrics(font, style).baseline)
 }
 
 /// Receives the lines of a set text: each line's glyphs, in order, then the end of that line.
 pub trait LineSink {
-    /// A character that is drawn, at `x` from the start of its line. Collapsible white space has no glyph.
+    /// A character that is drawn, at `x` from the start of the width the text is set in. Collapsible white space
+    /// has no glyph.
     fn glyph(&mut self, character: char, x: f64);
-    /// The glyphs since the previous line end make a line of this width.
-    fn end_line(&mut self, width: f64);
+    /// The glyphs since the previous line end make a line that starts at `x` (its alignment's offset) and is
+    /// `width` wide (the whole width for a justified line).
+    fn end_line(&mut self, x: f64, width: f64);
 }
 
 /// Sets `text` in lines within `limit`, as [`measure`] breaks them for `Exactly` and `AtMost` requests (a word
-/// wider than `limit` has a line of its own), and returns the line count. Each glyph is placed after the advances,
-/// letter spacing included, of the characters before it on its line. The style must be valid.
+/// wider than `limit` has a line of its own; `nowrap` sets one line), aligns each line in `limit`, and returns the
+/// line count. Each glyph is placed after its line's offset and the advances, letter spacing included, of the
+/// characters before it on its line (and, justified, the room shared out to the spaces before it). The style must be
+/// valid.
 pub fn set(
     font: &Font,
     text: &str,
@@ -240,38 +315,113 @@ pub fn set(
     sink: &mut impl LineSink,
 ) -> usize {
     let setter = Setter { font, style };
-    let (mut line, mut lines, mut started) = (0.0, 0usize, false);
-    setter.word_spans(text, |word, width, joiner| {
-        let start = if !started {
-            started = true;
-            line = width;
-            0.0
-        } else if line + joiner + width <= limit + FIT_EPSILON {
-            let start = line + joiner;
-            line += joiner + width;
-            start
-        } else {
-            sink.end_line(line);
-            lines += 1;
-            line = width;
-            0.0
-        };
-        let mut x = start;
-        for character in word.chars() {
-            sink.glyph(character, x);
-            x += setter.character(character);
+    let wraps = style.white_space == WhiteSpace::Normal;
+    let mut words = setter.words(text);
+    let Some(mut first) = words.next() else {
+        return 0;
+    };
+    let mut lines = 0;
+    loop {
+        // The line: its first word, then those that fit after it.
+        let rest = words.clone();
+        let (mut width, mut count, mut spaces) = (first.width, 0usize, 0usize);
+        let mut next = None;
+        for word in words.by_ref() {
+            if wraps && width + word.joiner + word.width > limit + FIT_EPSILON {
+                next = Some(word);
+                break;
+            }
+            width += word.joiner + word.width;
+            count += 1;
+            spaces += usize::from(word.spaced);
         }
-    });
-    if started {
-        sink.end_line(line);
+        let width = width.max(0.0);
+        let room = limit - width;
+        let (offset, share) = match style.align {
+            _ if room <= 0.0 => (0.0, 0.0),
+            TextAlign::Start => (0.0, 0.0),
+            TextAlign::End => (room, 0.0),
+            TextAlign::Center => (room / 2.0, 0.0),
+            TextAlign::Justify if next.is_some() && spaces > 0 => (0.0, room / spaces as f64),
+            TextAlign::Justify => (0.0, 0.0),
+        };
+        let mut x = offset;
+        setter.place(first.text, &mut x, sink);
+        for word in rest.take(count) {
+            x += word.joiner;
+            if word.spaced {
+                x += share;
+            }
+            setter.place(word.text, &mut x, sink);
+        }
+        sink.end_line(offset, if share > 0.0 { limit } else { width });
         lines += 1;
+        match next {
+            Some(word) => first = word,
+            None => return lines,
+        }
     }
-    lines
 }
 
+#[derive(Clone, Copy)]
 struct Setter<'a> {
     font: &'a Font,
     style: &'a TextStyle,
+}
+
+/// A word: the text between break opportunities.
+struct Word<'t> {
+    text: &'t str,
+    width: f64,
+    /// The room it takes after the previous word on the same line: a space's advance when collapsible white space
+    /// came between them, nothing when only zero-width spaces did.
+    joiner: f64,
+    /// Collapsible white space came before it (a justification opportunity).
+    spaced: bool,
+}
+
+/// The words of a text, in order.
+#[derive(Clone)]
+struct Words<'a, 't> {
+    setter: Setter<'a>,
+    text: &'t str,
+    characters: std::str::CharIndices<'t>,
+    /// The character that ended the previous word was collapsible white space.
+    spaced: bool,
+    space: f64,
+}
+
+impl<'t> Iterator for Words<'_, 't> {
+    type Item = Word<'t>;
+
+    fn next(&mut self) -> Option<Word<'t>> {
+        let mut spaced = std::mem::take(&mut self.spaced);
+        let (start, first) = loop {
+            let (index, character) = self.characters.next()?;
+            let collapses = collapsible(character);
+            if !collapses && character != ZERO_WIDTH_SPACE {
+                break (index, character);
+            }
+            spaced |= collapses;
+        };
+        let mut width = self.setter.character(first);
+        let mut end = self.text.len();
+        for (index, character) in self.characters.by_ref() {
+            let collapses = collapsible(character);
+            if collapses || character == ZERO_WIDTH_SPACE {
+                self.spaced = collapses;
+                end = index;
+                break;
+            }
+            width += self.setter.character(character);
+        }
+        Some(Word {
+            text: &self.text[start..end],
+            width,
+            joiner: if spaced { self.space } else { 0.0 },
+            spaced,
+        })
+    }
 }
 
 /// U+200B ZERO WIDTH SPACE: a line break opportunity (UAX #14 class ZW) that takes no room and draws nothing.
@@ -281,7 +431,7 @@ fn collapsible(character: char) -> bool {
     matches!(character, ' ' | '\t' | '\n' | '\r' | '\x0C')
 }
 
-impl Setter<'_> {
+impl<'a> Setter<'a> {
     fn scale(&self) -> f64 {
         self.style.font_size / self.font.metrics.pixel_size
     }
@@ -291,86 +441,67 @@ impl Setter<'_> {
     }
 
     fn line_height(&self) -> f64 {
-        if self.style.line_height == 0.0 {
-            let metrics = self.font.metrics;
-            (metrics.ascent - metrics.descent + metrics.line_gap) * self.scale()
-        } else {
-            self.style.line_height * self.style.font_size
-        }
-    }
-
-    /// Calls `word` with the width of each word and the room it takes after the previous word on the same line, in
-    /// order (see [`Self::word_spans`]).
-    fn words(&self, text: &str, mut word: impl FnMut(f64, f64)) {
-        self.word_spans(text, |_, width, joiner| word(width, joiner));
-    }
-
-    /// Calls `word` with each word (the text between break opportunities), its width, and the room it takes after
-    /// the previous word on the same line: a space's advance when collapsible white space came between them, nothing
-    /// when only zero-width spaces did.
-    fn word_spans(&self, text: &str, mut word: impl FnMut(&str, f64, f64)) {
-        let space = self.character(' ');
-        let mut start = None;
-        let mut width = 0.0;
-        let mut spaced = false;
-        let mut joiner = 0.0;
-        for (index, character) in text.char_indices() {
-            let collapses = collapsible(character);
-            if collapses || character == ZERO_WIDTH_SPACE {
-                if let Some(first) = start.take() {
-                    word(&text[first..index], width, joiner);
-                    width = 0.0;
-                    spaced = false;
-                }
-                spaced |= collapses;
-            } else {
-                if start.is_none() {
-                    start = Some(index);
-                    joiner = if spaced { space } else { 0.0 };
-                }
-                width += self.character(character);
+        match self.style.line_height {
+            LineHeight::Normal => {
+                let metrics = self.font.metrics;
+                (metrics.ascent - metrics.descent + metrics.line_gap) * self.scale()
             }
+            LineHeight::Number(multiple) => multiple * self.style.font_size,
+            LineHeight::Length(length) => length,
         }
-        if let Some(first) = start {
-            word(&text[first..], width, joiner);
+    }
+
+    /// The words of `text`, in order.
+    fn words<'t>(self, text: &'t str) -> Words<'a, 't> {
+        Words {
+            setter: self,
+            text,
+            characters: text.char_indices(),
+            spaced: false,
+            space: self.character(' '),
+        }
+    }
+
+    /// Draws `word`'s glyphs from `x`, which it leaves after them.
+    fn place(&self, word: &str, x: &mut f64, sink: &mut impl LineSink) {
+        for character in word.chars() {
+            sink.glyph(character, *x);
+            *x += self.character(character);
         }
     }
 
     /// (one-line width, widest word, word count).
     fn scan(&self, text: &str) -> (f64, f64, usize) {
-        let (mut line, mut widest, mut words) = (0.0, 0.0f64, 0usize);
-        self.words(text, |width, joiner| {
+        let (mut line, mut widest, mut words) = (0.0, f64::NEG_INFINITY, 0usize);
+        for word in self.words(text) {
             line = if words == 0 {
-                width
+                word.width
             } else {
-                line + joiner + width
+                line + word.joiner + word.width
             };
-            widest = widest.max(width);
+            widest = widest.max(word.width);
             words += 1;
-        });
+        }
         (line, widest, words)
     }
 
     /// Greedy lines within `limit`: (widest line, line count). A word wider than `limit` has a line of its own.
     fn wrap(&self, text: &str, limit: f64) -> (f64, usize) {
-        let (mut line, mut widest, mut lines, mut started) = (0.0, 0.0f64, 0usize, false);
-        self.words(text, |width, joiner| {
-            if !started {
-                line = width;
-                started = true;
-            } else if line + joiner + width <= limit + FIT_EPSILON {
-                line += joiner + width;
+        let mut words = self.words(text);
+        let Some(first) = words.next() else {
+            return (0.0, 0);
+        };
+        let (mut line, mut widest, mut lines) = (first.width, f64::NEG_INFINITY, 1usize);
+        for word in words {
+            if line + word.joiner + word.width <= limit + FIT_EPSILON {
+                line += word.joiner + word.width;
             } else {
                 widest = widest.max(line);
                 lines += 1;
-                line = width;
+                line = word.width;
             }
-        });
-        if started {
-            widest = widest.max(line);
-            lines += 1;
         }
-        (widest, lines)
+        (widest.max(line), lines)
     }
 }
 

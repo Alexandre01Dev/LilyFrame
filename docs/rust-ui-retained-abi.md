@@ -584,3 +584,34 @@ line's start (Chromium's default in block layout); auto margins take the free sp
 them. `LF_UI_DISPLAY_FLOW_ROOT` (3; `UiDisplay.FlowRoot`) is a block container that starts a formatting context
 (no margin collapses through it). Document ABIs 1 to 9 are refused. The C# `LilyFrame.Layout` lays a flow root
 out but has no justification.
+
+## Document ABI 11: text
+
+`lf_ui_style` gains four words at its end (584 bytes; `lf_ui_op` 672, its semantics mask at 664), all under
+`LF_UI_FIELD_CONTENT` with the other text fields and zero unless the node is a text leaf:
+
+| Offset | Field | C# | Values |
+|---|---|---|---|
+| 568 | `white_space` | `UiStyle.WhiteSpace` | `LF_UI_WHITE_SPACE_NORMAL` (0), `_NOWRAP` (1): spaces collapse in both; `nowrap` never breaks, so min-content, max-content and fit-content are all its one line (`Exactly` keeps its size) |
+| 572 | `text_align` | `UiStyle.TextAlign` | `LF_UI_TEXT_ALIGN_START` (0), `_END`, `_CENTER`, `_JUSTIFY` (3): where each line goes in the content box; justified lines but the last fill it, the room shared by the collapsed spaces between their words (a zero-width space is no opportunity); a line wider than the box is at the start |
+| 576 | `line_height_unit` | `UiStyle.LineHeightUnit` | `LF_UI_LINE_HEIGHT_NORMAL` (0, `line_height` +0.0), `_NUMBER` (1: `line_height` × `font_size`, so 0 is lines of no height), `_LENGTH` (2: `line_height` itself) |
+| 580 | `reserved` | private | zero |
+
+`letter_spacing` may now be negative (at most `LF_UI_MAX_COORDINATE` in magnitude): characters move closer, and a
+word or a line that would be narrower than nothing takes no room. `text_align` is paint only: a patch that changes
+nothing else of a text leaf advances the scene and the display list but lays nothing out (the layout cache keys on the
+text without its alignment). The display list's text lines start at their alignment's offset (`lf_ui_paint_command.rect`
+x), a justified line is as wide as the content box, and the glyphs are placed accordingly. Malformed: an unknown
+white space, alignment or unit, a `normal` line height with a value, a nonzero reserved word, or any of these on a node
+that is not a text leaf. Document ABIs 1 to 10 are refused (in 10 a line height of 0 was `normal`).
+
+The C# `UiStyle.SetText` keeps reading a `UiTextStyle` as the text ABI does (a line height of 0 is `normal`, so it
+sets `LineHeightUnit` to `Normal`, else `Number`), so existing hosts lay out as before; lines of no height are
+`LineHeightUnit = Number` with `LineHeight = 0`. The text ABI (`lf_ui_text_style`, version 1) is unchanged but for
+accepting negative letter spacing; a host measuring `nowrap` text itself measures it as max-content. The header
+compiles with MSVC (`/std:c11 /W4 /WX`) with the 71 static asserts of `c_abi_smoke.c`.
+
+No layout changes for a document that sets none of the new fields: the host bench (compiled at `bb8643d8`, Edge 158)
+still matches 840 of 850 Taffy fixtures and 324 of 339 WPT pages, the same ones, and the core's six timings are
+within noise of `bf29e24`'s. The bench gains from it once its compiler maps `white-space: nowrap`, `text-align`,
+negative `letter-spacing` and `line-height: 0` to these fields.

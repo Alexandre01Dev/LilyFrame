@@ -339,12 +339,13 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 10);
+    assert_eq!(lf_ui_document_abi_version(), 11);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
     // 80 bytes shorter; 4: pointer events without paths; 5: no semantic block, records 32 bytes shorter) are refused
     // explicitly, never misread as version 9; 6 had the label range reserved, 7 every box a containing block, 8
-    // styles 8 bytes shorter, 9 reserved words where the justification is.
-    for refused in [1, 2, 3, 4, 5, 6, 7, 8, 9] {
+    // styles 8 bytes shorter, 9 reserved words where the justification is, 10 styles 16 bytes shorter and a line
+    // height of 0 for normal.
+    for refused in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(
             unsafe { lf_ui_document_create(refused, 0, &mut handle) },
@@ -442,6 +443,13 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
     };
     // A full style whose every field is valid except the one a case breaks.
     let with_style = |style: RawStyle| RawOperation { style, ..child };
+    // A text leaf (its font and string are checked after decoding).
+    let text_leaf = RawStyle {
+        content_kind: CONTENT_TEXT,
+        font: 1,
+        font_size: 16.0,
+        ..child.style
+    };
     let cases = vec![
         // Operation kinds, masks and references.
         RawOperation { kind: 0, ..valid },
@@ -612,6 +620,45 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
         with_style(RawStyle {
             box_sizing: 2,
             ..child.style
+        }),
+        // Text fields on a box that is not a text leaf, and the reserved word.
+        with_style(RawStyle {
+            white_space: 1,
+            ..child.style
+        }),
+        with_style(RawStyle {
+            text_align: 1,
+            ..child.style
+        }),
+        with_style(RawStyle {
+            line_height_unit: 1,
+            ..child.style
+        }),
+        with_style(RawStyle {
+            reserved: 1,
+            ..child.style
+        }),
+        // A text leaf's unknown white space, alignment or line height unit, and a normal line height with a value.
+        with_style(RawStyle {
+            white_space: 2,
+            ..text_leaf
+        }),
+        with_style(RawStyle {
+            text_align: 4,
+            ..text_leaf
+        }),
+        with_style(RawStyle {
+            line_height_unit: 3,
+            ..text_leaf
+        }),
+        with_style(RawStyle {
+            line_height_unit: 0,
+            line_height: 1.0,
+            ..text_leaf
+        }),
+        with_style(RawStyle {
+            reserved: 1,
+            ..text_leaf
         }),
         // Lengths: an unknown unit, a nonzero reserved field, an auto length with a value.
         with_style(RawStyle {
