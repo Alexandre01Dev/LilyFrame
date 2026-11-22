@@ -940,6 +940,9 @@ pub struct UiDocument {
     /// test's own measurer must be.
     #[cfg(test)]
     pub(crate) verify_measurer: Option<fn(u64, flex::MeasureRequest) -> flex::Size>,
+    /// The comparison build's Taffy view, kept between batches (see `taffy_layout.rs`).
+    #[cfg(feature = "taffy")]
+    taffy: taffy_layout::TaffyState,
 }
 
 impl UiDocument {
@@ -1004,6 +1007,8 @@ impl UiDocument {
             verify_commits: true,
             #[cfg(test)]
             verify_measurer: None,
+            #[cfg(feature = "taffy")]
+            taffy: taffy_layout::TaffyState::default(),
         })
     }
 
@@ -1663,6 +1668,11 @@ impl UiDocument {
         {
             self.layout_invocations = self.layout_invocations.saturating_add(1);
         }
+        #[cfg(feature = "taffy")]
+        {
+            return self.layout_staged_taffy(measurer);
+        }
+        #[allow(unreachable_code)]
         let Some(root) = self.staged_root else {
             return Ok(());
         };
@@ -1937,6 +1947,10 @@ impl UiDocument {
             // Whatever the staged pass cached for an invalidated node describes the staged tree.
             for &slot in &self.invalidated {
                 self.engine.invalidate(slot);
+            }
+            #[cfg(feature = "taffy")]
+            {
+                self.taffy.stale = true;
             }
             self.invalidated.clear();
             let committed_len = self.slots.len();
@@ -2381,6 +2395,10 @@ impl UiDocument {
         }
         assert_eq!(self.free, self.staged_free);
         assert_eq!(self.root, self.staged_root);
+        // The comparison build lays out with Taffy: the core's stateless engine is not its oracle.
+        if cfg!(feature = "taffy") {
+            return;
+        }
         assert_eq!(self.live_count, self.staged_live_count);
 
         let Some(root) = self.root else {
@@ -2808,6 +2826,10 @@ struct Placement {
 }
 
 mod paint;
+#[cfg(test)]
+mod perf_tests;
+#[cfg(feature = "taffy")]
+mod taffy_layout;
 pub use paint::{DisplayList, PaintCommand, PaintCounts, PaintGlyph, PaintRect, PaintSink};
 
 mod strings;

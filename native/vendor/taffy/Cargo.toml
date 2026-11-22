@@ -1,0 +1,24 @@
+# Taffy 0.15.0 (https://github.com/DioxusLabs/taffy at 1abd8ee, MIT, see LICENSE), vendored for the layout study:
+# its src/ unchanged, this manifest trimmed to the features the study builds, which need no other crate.
+[package]
+name = "taffy"
+version = "0.15.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+publish = false
+
+[features]
+default = []
+std = []
+alloc = []
+flexbox = []
+block_layout = []
+content_size = []
+calc = []
+detailed_layout_info = []
+float_layout = []
+flexbox_balance = ["flexbox"]
+
+[lints.rust]
+unexpected_cfgs = "allow"
