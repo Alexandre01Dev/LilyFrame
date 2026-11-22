@@ -5,8 +5,10 @@
 //!
 //! - `white-space: normal`: runs of spaces, tabs, line feeds, carriage returns and form feeds collapse into one space,
 //!   and a space at the start or end of a line takes no room; `nowrap` collapses them the same way but never breaks;
-//! - break opportunities are those spaces only (no hyphenation, no break inside a word: a word wider than the line
-//!   overflows it, as `overflow-wrap: normal` does);
+//! - break opportunities are those spaces, zero-width spaces, and two of UAX #14's inside a word: after a hyphen or
+//!   a slash that does not start the word, before a letter (`well-known`, `and/or`, a URL's path), as browsers
+//!   break; no hyphenation, and no other break inside a word (a word wider than the line overflows it, as
+//!   `overflow-wrap: normal` does);
 //! - a line is filled greedily, word after word, while it fits;
 //! - a character's advance is the font's advance scaled from the font's pixel size to the style's font size, plus the
 //!   letter spacing (after every character, spaces included, as browsers do; negative spacing narrows, and a width
@@ -426,7 +428,19 @@ impl<'t> Iterator for Words<'_, 't> {
         };
         let mut width = self.setter.character(first);
         let mut end = self.text.len();
-        for (index, character) in self.characters.by_ref() {
+        let (mut current, mut after, mut starts_word) = (first, start + first.len_utf8(), true);
+        loop {
+            // A break inside the word, after `current`: the word ends with it.
+            if matches!(current, '-' | '/')
+                && let Some(next) = self.text[after..].chars().next()
+                && breaks_after(current, next, starts_word)
+            {
+                end = after;
+                break;
+            }
+            let Some((index, character)) = self.characters.next() else {
+                break;
+            };
             let collapses = collapsible(character);
             if collapses || character == ZERO_WIDTH_SPACE {
                 self.spaced = collapses;
@@ -434,6 +448,7 @@ impl<'t> Iterator for Words<'_, 't> {
                 break;
             }
             width += self.setter.character(character);
+            (current, after, starts_word) = (character, index + character.len_utf8(), false);
         }
         Some(Word {
             text: &self.text[start..end],
@@ -449,6 +464,13 @@ const ZERO_WIDTH_SPACE: char = '\u{200B}';
 
 fn collapsible(character: char) -> bool {
     matches!(character, ' ' | '\t' | '\n' | '\r' | '\x0C')
+}
+
+/// UAX #14 breaks after a hyphen (HY) or a solidus (SY) inside a word when a letter follows: not before a digit
+/// (LB25) nor before another hyphen or solidus (LB21 and LB13 forbid a break before them), and not after one that
+/// starts the word (LB20.1), so that it never makes a line of its own.
+fn breaks_after(character: char, next: char, starts_word: bool) -> bool {
+    matches!(character, '-' | '/') && !starts_word && next.is_alphabetic()
 }
 
 impl<'a> Setter<'a> {

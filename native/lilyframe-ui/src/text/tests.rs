@@ -681,3 +681,47 @@ fn overflow_width_is_the_widest_line_past_the_width() {
     );
     assert_eq!(overflow_width(font(), "   ", &STYLE, 0.0), None);
 }
+
+#[test]
+fn lines_break_after_a_hyphen_or_a_slash_before_a_letter() {
+    // The test font has no glyph for "-" or "/" (they take no room): "well-" is 32, "known" 40. Min-content is the
+    // wider part, and at 50 they take two lines.
+    assert_eq!(
+        measured("well-known", MeasureMode::MinContent, 0.0),
+        (40.0, 36.0)
+    );
+    assert_eq!(
+        measured("well-known", MeasureMode::AtMost, 50.0),
+        (40.0, 36.0)
+    );
+    assert_eq!(
+        measured("well-known", MeasureMode::Undefined, 0.0),
+        (72.0, 18.0)
+    );
+    // The slash stays at the end of its line, nothing is added.
+    let (glyphs, lines) = set_lines("and/or", &STYLE, 30.0);
+    assert_eq!(glyphs.iter().map(|&(c, _)| c).collect::<String>(), "and/or");
+    assert_eq!(lines, [(0.0, 24.0), (0.0, 16.0)]);
+    // A URL breaks after the slashes that come before letters, never between two of them: "a://", "bc/", "de".
+    assert_eq!(
+        measured("a://bc/de", MeasureMode::MinContent, 0.0),
+        (16.0, 54.0)
+    );
+    // No break before a digit, after a hyphen that starts the word, or before another hyphen.
+    assert_eq!(measured("a-1", MeasureMode::MinContent, 0.0), (15.0, 18.0));
+    assert_eq!(measured("-abc", MeasureMode::MinContent, 0.0), (24.0, 18.0));
+    assert_eq!(measured("a--b", MeasureMode::MinContent, 0.0), (8.0, 36.0));
+    // nowrap still sets one line.
+    let nowrap = TextStyle {
+        white_space: WhiteSpace::NoWrap,
+        ..STYLE
+    };
+    let size = measure(
+        font(),
+        "well-known",
+        &nowrap,
+        request(MeasureMode::MinContent, 0.0),
+    )
+    .unwrap();
+    assert_eq!((size.width, size.height), (72.0, 18.0));
+}

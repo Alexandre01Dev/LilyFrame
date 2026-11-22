@@ -22,8 +22,10 @@ the description below; it lives in FrogEngine and is the next step (see the end)
 
 - runs of spaces, tabs, line feeds, carriage returns and form feeds collapse into one space, and a space at the start
   or end of a line takes no room;
-- lines break only at those spaces and at zero-width spaces (no hyphenation, no break inside a word: a word wider than
-  the line overflows it); `nowrap` never breaks;
+- lines break at those spaces, at zero-width spaces, and inside a word after a hyphen or a slash that does not start
+  it, before a letter (UAX #14's HY and SY: `well-known`, `and/or`, a URL's path, as Chromium breaks them); no
+  hyphenation, no other break inside a word (a word wider than the line overflows it, and counts in a scroll
+  container's scrollable overflow); `nowrap` never breaks;
 - lines fill greedily, word after word, while they fit;
 - a character's advance is the font's advance scaled from the font's pixel size to the style's font size, plus the
   letter spacing after every character (spaces included, as browsers add it; negative spacing narrows, and a word or

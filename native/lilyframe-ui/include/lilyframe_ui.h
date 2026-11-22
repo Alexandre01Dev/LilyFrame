@@ -834,8 +834,9 @@ void lf_ui_document_destroy(lf_ui_document *document);
  * integer advances, ascent, descent and line gap) and measures text with it, typically from the
  * document's measure callback. The rules are the library's, the same on every host:
  * white-space: normal (spaces, tabs, line feeds, carriage returns and form feeds collapse into one
- * space; a space at a line's start or end takes no room), breaks at those spaces only (a word wider
- * than the line overflows it), greedy lines, advances scaled from the font's pixel size to the
+ * space; a space at a line's start or end takes no room), breaks at those spaces, at zero-width
+ * spaces and after a hyphen or slash inside a word before a letter (UAX #14; a word wider than the
+ * line overflows it), greedy lines, advances scaled from the font's pixel size to the
  * style's font size plus the letter spacing after every character, and lines of line_height times
  * the font size, or of the font's ascent - descent + line gap (scaled) when line_height is 0
  * (normal). For one line at the font's own size without letter spacing, the width is the sum of the
