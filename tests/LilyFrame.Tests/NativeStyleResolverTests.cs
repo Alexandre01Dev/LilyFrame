@@ -76,7 +76,7 @@ public sealed class NativeStyleResolverTests
     }
 
     [Fact]
-    public void TheFiveInheritedPropertiesFlowDownAndNothingElseDoes()
+    public void CssInheritedPropertiesFlowDownAndNothingElseDoes()
     {
         const string moss = """
             style parent {
@@ -102,13 +102,68 @@ public sealed class NativeStyleResolverTests
         Assert.Equal(700, child.FontWeight);
         Assert.Equal(NativeLineHeight.Factor(1.5), child.LineHeight);
         Assert.Equal(Color.FromRgb(0x11, 0x22, 0x33), child.Color);
-        Assert.Equal(0, child.LetterSpacing);
-        Assert.Equal(NativeTextAlign.Left, child.Align);
-        Assert.False(child.NoWrap);
+        Assert.Equal(3, child.LetterSpacing);
+        Assert.Equal(NativeTextAlign.Center, child.Align);
+        Assert.Equal(NativeCursor.Pointer, root.Children[0].Style.Cursor);
+        // ellipsis: white-space inherits, text-overflow and overflow do not.
+        Assert.True(child.NoWrap);
         Assert.False(child.Ellipsis);
-        Assert.Equal(NativeCursor.Auto, root.Children[0].Style.Cursor);
+        Assert.Equal(Overflow.Hidden, root.Style.Layout.Overflow);
+        Assert.Equal(Overflow.Visible, root.Children[0].Style.Layout.Overflow);
         Assert.Null(root.Children[0].Style.Box.Background);
         Assert.Equal(EdgeLengths.Zero, root.Children[0].Style.Layout.Padding);
+    }
+
+    [Fact]
+    public void InheritedValuesAreComputedValuesAndPassThroughSeveralLevels()
+    {
+        // letter-spacing computes to a length: 0.1em at 20px is 2px, and stays 2px under a 40px font.
+        const string moss = """
+            style top { font-size: 20px; letter-spacing: 0.1em; text-align: end; cursor: help; ellipsis: true }
+            style middle { font-size: 40px }
+            style reset { text-align: start; cursor: default; ellipsis: false; letter-spacing: 0 }
+            """;
+        NativeNode root = ResolveTree(moss, new Node(NodeKind.Box).WithStyles("top").WithChildren(
+            new Node(NodeKind.Box).WithStyles("middle").WithChildren(
+                new Node(NodeKind.Box).WithChildren(new Node(NodeKind.Box).WithStyles("reset")
+                    .WithChildren(new Node(NodeKind.Box))))));
+
+        NativeNode[] chain = { root, root.Children[0], root.Children[0].Children[0],
+            root.Children[0].Children[0].Children[0], root.Children[0].Children[0].Children[0].Children[0] };
+        Assert.Equal(new double[] { 2, 2, 2, 0, 0 }, chain.Select(node => node.Style.Text.LetterSpacing));
+        Assert.Equal(new[] { NativeTextAlign.Right, NativeTextAlign.Right, NativeTextAlign.Right,
+            NativeTextAlign.Left, NativeTextAlign.Left }, chain.Select(node => node.Style.Text.Align));
+        Assert.Equal(new[] { NativeCursor.Help, NativeCursor.Help, NativeCursor.Help, NativeCursor.Default,
+            NativeCursor.Default }, chain.Select(node => node.Style.Cursor));
+        Assert.Equal(new[] { true, true, true, false, false }, chain.Select(node => node.Style.Text.NoWrap));
+        Assert.Equal(new[] { true, false, false, false, false }, chain.Select(node => node.Style.Text.Ellipsis));
+    }
+
+    [Fact]
+    public void ALinkHasAPointerThatItsRunsInheritOverAnInheritedCursor()
+    {
+        const string moss = "style p { cursor: help }";
+        NativeNode root = ResolveTree(moss, new Node(NodeKind.Paragraph).WithStyles("p").WithChildren(
+            new Node(NodeKind.Text).WithProp("text", PropValue.From("a ")),
+            new Node(NodeKind.Link).WithProp("href", PropValue.From("/x"))
+                .WithChildren(new Node(NodeKind.Text).WithProp("text", PropValue.From("b")))));
+
+        Assert.Equal(NativeCursor.Help, root.Children[0].Style.Cursor);
+        Assert.Equal(NativeCursor.Pointer, root.Children[1].Style.Cursor);
+        Assert.Equal(NativeCursor.Pointer, root.Children[1].Children[0].Style.Cursor);
+    }
+
+    [Fact]
+    public void ThePageStyleHoldsTheInitialValuesAboveTheRoot()
+    {
+        NativeStyle page = NativeStyleResolver.PageStyle(PageDefaults.Standard);
+
+        Assert.Equal(0, page.Text.LetterSpacing);
+        Assert.Equal(NativeTextAlign.Left, page.Text.Align);
+        Assert.False(page.Text.NoWrap);
+        Assert.Equal(NativeCursor.Auto, page.Cursor);
+        Assert.Equal(NativeStyleResolver.PageBox, page.Layout);
+        Assert.Equal(16, page.Text.FontSize);
     }
 
     [Fact]
@@ -525,9 +580,9 @@ public sealed class NativeStyleResolverTests
         Assert.All(PropertyRegistry.All.Where(p => p.ValueKind == StyleValueKind.Keyword && p.NativeSupported),
             p => Assert.Equal(p.Keywords.Order(StringComparer.Ordinal),
                 NativePropertyMap.KeywordsByProperty[p.Name].Order(StringComparer.Ordinal)));
-        Assert.Equal(PropertyRegistry.InheritedNames.Order(StringComparer.Ordinal),
-            NativePropertyMap.All.Where(mapping => mapping.Channel == NativeChannel.Text && mapping.OnInlineRun
-                && mapping.Name != "letterSpacing").Select(mapping => mapping.Name).Order(StringComparer.Ordinal));
+        // Every inherited property has a native meaning (inheritance itself is checked against CSS in
+        // MossNativeConsistencyTests).
+        Assert.All(PropertyRegistry.InheritedNames, name => Assert.NotNull(NativePropertyMap.Find(name)));
     }
 
     internal static MossCompilation Compile(string moss)

@@ -87,8 +87,9 @@ public sealed class NativeStyleTree
 /// <see cref="LayoutEngine"/> (and the Rust core) lays out, and the paint a host draws. Declarations apply in the
 /// order the browser applies the atomic CSS of <see cref="AtomicCssEmitter"/>: base, then the breakpoint containing
 /// the viewport width, then the active states (<c>:hover</c>, <c>:focus</c>, <c>:active</c>, <c>:disabled</c>,
-/// in that order), then the same states inside the breakpoint; within a block, registry order. The five inherited
-/// properties come from the parent, and the page defaults above the root.
+/// in that order), then the same states inside the breakpoint; within a block, registry order. The properties CSS
+/// inherits (<see cref="Properties.PropertyRegistry.InheritedNames"/>, and <c>white-space</c>) come from the parent's
+/// computed values, and from <see cref="PageStyle"/> above the root.
 /// </summary>
 public static class NativeStyleResolver
 {
@@ -131,8 +132,8 @@ public static class NativeStyleResolver
             return new NativeStyleResult(null, diagnostics.ToImmutableArray());
         }
 
-        NativeStyle native = Compute(sheet, style, NodeRole.Box, NodeKind.Box, RootText(options.Defaults),
-            PageBox, viewport, states, options);
+        NativeStyle native = Compute(sheet, style, NodeRole.Box, NodeKind.Box, PageStyle(options.Defaults),
+            viewport, states, options);
         return new NativeStyleResult(native, diagnostics.ToImmutableArray());
     }
 
@@ -167,7 +168,7 @@ public static class NativeStyleResolver
             return new NativeStyleTree(null, diagnostics.ToImmutableArray(), viewport);
         }
 
-        NativeNode resolved = ComputeNode(styles.Styles, root, null, "$", RootText(options.Defaults), PageBox,
+        NativeNode resolved = ComputeNode(styles.Styles, root, null, "$", PageStyle(options.Defaults),
             viewport, options);
         return new NativeStyleTree(resolved, diagnostics.ToImmutableArray(), viewport);
     }
@@ -209,37 +210,48 @@ public static class NativeStyleResolver
         _ => NativeStates.Disabled,
     };
 
-    private static NativeTextStyle RootText(PageDefaults defaults) => new NativeTextStyle(defaults.FontFamily,
-        defaults.FontSize, defaults.FontWeight, NativeLineHeight.Factor(defaults.LineHeight), 0,
-        NativeTextAlign.Left, defaults.Color, NoWrap: false, Ellipsis: false, Underline: false);
+    /// <summary>
+    /// The computed style above the root (the web page's <c>html</c> and <c>body</c>): the page box layout, the page
+    /// defaults for font and colour, and the browser's initial values of the other inherited properties
+    /// (<c>letter-spacing: normal</c>, <c>text-align: start</c>, <c>white-space: normal</c>, <c>cursor: auto</c>).
+    /// </summary>
+    public static NativeStyle PageStyle(PageDefaults defaults)
+    {
+        ArgumentNullException.ThrowIfNull(defaults);
+        NativeTextStyle text = new NativeTextStyle(defaults.FontFamily, defaults.FontSize, defaults.FontWeight,
+            NativeLineHeight.Factor(defaults.LineHeight), 0, NativeTextAlign.Left, defaults.Color, NoWrap: false,
+            Ellipsis: false, Underline: false);
+        NativeBoxPaint box = new NativeBoxPaint(null, new NativeBorder(NativeLineStyle.None, defaults.Color),
+            NativeCorners.Zero, ImmutableArray<NativeShadow>.Empty, 1, null);
+        return new NativeStyle(PageBox, box, text, NativeCursor.Auto, ImmutableArray<NativeTransition>.Empty);
+    }
 
     private static NativeNode ComputeNode(ResolvedStyleSheet sheet, Node node, NodeKind? parentKind, string path,
-        NativeTextStyle parentText, LayoutStyle parentLayout, NativeViewport viewport, NativeStyleOptions options)
+        NativeStyle parent, NativeViewport viewport, NativeStyleOptions options)
     {
         NodeRole role = NodeRoles.Of(node.Kind, parentKind);
         string? styleName = node.Styles.IsEmpty ? null : node.Styles[0];
         ResolvedStyle? style = styleName is null ? null : sheet.FindStyle(styleName);
         NativeStates states = options.States?.Invoke(node, path) ?? NativeStates.None;
-        NativeStyle native = Compute(sheet, style, role, node.Kind, parentText, parentLayout, viewport, states,
-            options);
+        NativeStyle native = Compute(sheet, style, role, node.Kind, parent, viewport, states, options);
         ImmutableArray<NativeNode>.Builder children = ImmutableArray.CreateBuilder<NativeNode>(node.Children.Length);
         for (int index = 0; index < node.Children.Length; index++)
         {
-            children.Add(ComputeNode(sheet, node.Children[index], node.Kind, ChildPath(path, index), native.Text,
-                native.Layout, viewport, options));
+            children.Add(ComputeNode(sheet, node.Children[index], node.Kind, ChildPath(path, index), native,
+                viewport, options));
         }
 
         return new NativeNode(node, path, role, styleName, native, children.MoveToImmutable());
     }
 
     private static NativeStyle Compute(ResolvedStyleSheet sheet, ResolvedStyle? style, NodeRole role, NodeKind kind,
-        NativeTextStyle parent, LayoutStyle parentLayout, NativeViewport viewport, NativeStates states,
-        NativeStyleOptions options)
+        NativeStyle parentStyle, NativeViewport viewport, NativeStates states, NativeStyleOptions options)
     {
         ImmutableArray<ResolvedDeclaration> declarations = style is null
             ? ImmutableArray<ResolvedDeclaration>.Empty
             : ActiveDeclarations(sheet, style, viewport.Width, states);
-        NativeStyleBuilder builder = new NativeStyleBuilder(role, kind, parent);
+        NativeTextStyle parent = parentStyle.Text;
+        NativeStyleBuilder builder = new NativeStyleBuilder(role, kind, parent, parentStyle.Cursor);
         double rootFontSize = options.Defaults.FontSize;
 
         // Phase 1, the font: family and weight first (ch in font-size measures the parent's font, as CSS does).
@@ -293,7 +305,7 @@ public static class NativeStyleResolver
             NativePropertyMap.Find(declaration.Property.Name)!.Apply(builder, declaration.Value, lengths);
         }
 
-        return builder.Build(parentLayout);
+        return builder.Build(parentStyle.Layout);
     }
 
     private static Func<double>? ZeroAdvance(NativeStyleOptions options, ImmutableArray<string> family,

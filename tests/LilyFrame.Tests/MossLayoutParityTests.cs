@@ -49,9 +49,22 @@ public sealed class MossLayoutParityTests
         NativeStyleTree tree = NativeStyleResolver.ResolveTree(compilation, parityCase.Root, viewport);
 
         Assert.True(tree.IsSuccess, string.Join("\n", tree.Diagnostics));
-        LayoutBox page = LayoutEngine.Calculate(NativeLayoutTree.Build(tree), NativeLayoutTree.Constraints(viewport));
+        // The test plays the host: text blocks are measured in a monospace font whose advance (in em) the fixture
+        // records, as the browser renders it. Without a recorded advance, a page must not contain text.
+        LayoutNode layout = NativeLayoutTree.Build(tree, node =>
+        {
+            string text = node.Node.TextContent();
+            if (text.Length == 0)
+            {
+                return null;
+            }
+
+            Assert.True(parityCase.Advance.HasValue, $"{name}: text needs a recorded font advance");
+            return new MonospaceMeasurer(text, node.Style.Text, parityCase.Advance.GetValueOrDefault());
+        });
+        LayoutBox page = LayoutEngine.Calculate(layout, NativeLayoutTree.Constraints(viewport));
         Dictionary<string, LayoutRect> boxes = new Dictionary<string, LayoutRect>(StringComparer.Ordinal);
-        Collect(page.Children.Single(), tree.Root!, boxes);
+        Collect(page.Children.Single(), tree.Root!, boxes, parityCase.Advance);
         Assert.Equal(parityCase.Expected.Keys.Order(StringComparer.Ordinal), boxes.Keys.Order(StringComparer.Ordinal));
         foreach ((string id, double[] expected) in parityCase.Expected)
         {
@@ -59,7 +72,9 @@ public sealed class MossLayoutParityTests
             double[] values = { actual.X, actual.Y, actual.Width, actual.Height };
             for (int index = 0; index < 4; index++)
             {
-                Assert.True(Math.Abs(expected[index] - values[index]) <= TOLERANCE,
+                // NaN: an axis the browser box does not share with native layout (the height of an inline run is
+                // its font's content area, not a layout box).
+                Assert.True(double.IsNaN(expected[index]) || Math.Abs(expected[index] - values[index]) <= TOLERANCE,
                     $"{name}/{id}[{index}]: browser {expected[index]}, native {values[index]}");
             }
         }
@@ -88,7 +103,8 @@ public sealed class MossLayoutParityTests
             JsonObject expected = new JsonObject();
             foreach ((string id, double[] box) in parityCase.Expected.OrderBy(pair => pair.Key, StringComparer.Ordinal))
             {
-                expected[id] = new JsonArray(box.Select(value => (JsonNode)JsonValue.Create(value)!).ToArray());
+                expected[id] = new JsonArray(box.Select(value =>
+                    double.IsNaN(value) ? null : (JsonNode)JsonValue.Create(value)).ToArray());
             }
 
             pages.Add(new JsonObject
@@ -120,7 +136,8 @@ public sealed class MossLayoutParityTests
             "moss-parity-oracle.mjs in Chromium.");
     }
 
-    private static void Collect(LayoutBox box, NativeNode node, Dictionary<string, LayoutRect> boxes)
+    private static void Collect(LayoutBox box, NativeNode node, Dictionary<string, LayoutRect> boxes,
+        double? advance)
     {
         Assert.Equal(node.Path, box.Node.Id);
         if (node.Node.GetProp("id") is StringProp id)
@@ -132,7 +149,24 @@ public sealed class MossLayoutParityTests
         Assert.Equal(laidOut.Length, box.Children.Count);
         for (int index = 0; index < laidOut.Length; index++)
         {
-            Collect(box.Children[index], laidOut[index], boxes);
+            Collect(box.Children[index], laidOut[index], boxes, advance);
+        }
+
+        // A text block holding exactly one run on one line: the host places the run by the block's text-align
+        // (inherited, as CSS inherits it) within the content box. Only x and width are compared.
+        NativeNode[] runs = node.Children.Where(child => child.Role == Style.Page.NodeRole.InlineRun).ToArray();
+        if (runs.Length == 1 && runs[0].Node.GetProp("id") is StringProp runId && advance is { } em)
+        {
+            double width = new MonospaceMeasurer(runs[0].Node.TextContent(), runs[0].Style.Text, em).FullWidth;
+            LayoutRect content = box.ContentBounds;
+            double free = content.Width - width;
+            double offset = node.Style.Text.Align switch
+            {
+                NativeTextAlign.Center => free / 2,
+                NativeTextAlign.Right => free,
+                _ => 0,
+            };
+            boxes[runId.Value] = new LayoutRect(content.X + offset, double.NaN, width, double.NaN);
         }
     }
 
@@ -150,7 +184,49 @@ public sealed class MossLayoutParityTests
 }
 
 internal sealed record ParityCase(string Name, string Source, double ViewportWidth, double ViewportHeight,
-    string Moss, Node Root, IReadOnlyDictionary<string, double[]> Expected);
+    string Moss, Node Root, IReadOnlyDictionary<string, double[]> Expected, double? Advance = null);
+
+/// <summary>
+/// The host's text measurement for the parity pages: a monospace font of a known advance (em), letter spacing after
+/// every character as browsers add it, greedy line breaking at spaces unless the node does not wrap
+/// (<see cref="NativeTextStyle.NoWrap"/>), and lines of <see cref="NativeTextStyle.LineHeightPoints"/>.
+/// </summary>
+internal sealed class MonospaceMeasurer(string text, NativeTextStyle style, double advance) : IContentMeasurer
+{
+    private double Character => (advance * style.FontSize) + style.LetterSpacing;
+
+    public double FullWidth => text.Length * Character;
+
+    public LayoutSize Measure(MeasureRequest request)
+    {
+        string[] words = text.Split(' ');
+        double limit = request.Width.Mode switch
+        {
+            MeasureMode.Exactly or MeasureMode.AtMost => request.Width.Size,
+            MeasureMode.MinContent => 0,
+            _ => double.PositiveInfinity,
+        };
+        List<int> lines = new List<int>();
+        int current = -1;
+        foreach (string word in words)
+        {
+            int candidate = current < 0 ? word.Length : current + 1 + word.Length;
+            if (current >= 0 && !style.NoWrap && candidate * Character > limit + 1e-9)
+            {
+                lines.Add(current);
+                current = word.Length;
+            }
+            else
+            {
+                current = candidate;
+            }
+        }
+
+        lines.Add(current);
+        double width = lines.Max() * Character;
+        return new LayoutSize(width, lines.Count * style.LineHeightPoints);
+    }
+}
 
 /// <summary>Loads the parity cases: converted flex.json fixtures, then Fixtures/moss-parity.json.</summary>
 internal static class ParityCases
@@ -203,7 +279,8 @@ internal static class ParityCases
                 JsonElement viewport = item.GetProperty("viewport");
                 cases.Add(new ParityCase(item.GetProperty("name").GetString()!, "moss-parity.json",
                     viewport[0].GetDouble(), viewport[1].GetDouble(), moss,
-                    ParityNode(item.GetProperty("tree"), styles), Expected(item.GetProperty("expected"))));
+                    ParityNode(item.GetProperty("tree"), styles), Expected(item.GetProperty("expected")),
+                    item.TryGetProperty("advance", out JsonElement advance) ? advance.GetDouble() : null));
             }
         }
 
@@ -212,7 +289,8 @@ internal static class ParityCases
 
     private static Dictionary<string, double[]> Expected(JsonElement expected) =>
         expected.EnumerateObject().ToDictionary(property => property.Name,
-            property => property.Value.EnumerateArray().Select(value => value.GetDouble()).ToArray(),
+            property => property.Value.EnumerateArray()
+                .Select(value => value.ValueKind == JsonValueKind.Null ? double.NaN : value.GetDouble()).ToArray(),
             StringComparer.Ordinal);
 
     private static Node ParityNode(JsonElement element, HashSet<string> styles)
@@ -225,6 +303,11 @@ internal static class ParityCases
         if (kind == NodeKind.Image)
         {
             node = node.WithProp("src", PropValue.From("/pixel.png")).WithProp("decorative", PropValue.From(true));
+        }
+
+        if (element.TryGetProperty("text", out JsonElement text))
+        {
+            node = node.WithProp("text", PropValue.From(text.GetString()!));
         }
 
         string style = element.TryGetProperty("style", out JsonElement styleElement)

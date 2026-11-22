@@ -131,8 +131,10 @@ public sealed class MossPipelineTests
     }
 
     [Fact]
-    public void RegistryContainsPlannedPropertiesAndExactlyFiveInheritedNames()
+    public void RegistryContainsPlannedPropertiesAndInheritsWhatCssInherits()
     {
+        // Inheritance follows CSS (decision of 2026-11-22, replacing "exactly five"): the CSS-inherited registry
+        // properties are checked one by one against CSS in MossNativeConsistencyTests.
         string[] planned =
         {
             "display", "direction", "wrap", "gap", "padding", "margin", "justify", "align", "alignSelf", "grow",
@@ -143,9 +145,12 @@ public sealed class MossPipelineTests
         };
 
         Assert.All(planned, name => Assert.NotNull(PropertyRegistry.Find(name)));
-        string[] inherited = { "fontFamily", "fontSize", "fontWeight", "lineHeight", "color" };
+        string[] inherited =
+        {
+            "cursor", "fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "textAlign", "color",
+        };
         Assert.Equal(inherited, PropertyRegistry.InheritedNames);
-        Assert.Equal(new[] { "color", "fontFamily", "fontSize", "fontWeight", "lineHeight" },
+        Assert.Equal(inherited.Order(StringComparer.Ordinal),
             PropertyRegistry.All.Where(property => property.Inherited).Select(property => property.Name)
                 .Order(StringComparer.Ordinal));
         Assert.All(PropertyRegistry.All.Where(property => property.Tier == PropertyTier.Tier1),

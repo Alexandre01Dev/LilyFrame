@@ -298,6 +298,159 @@ public sealed class MossNativeConsistencyTests
         Assert.Equal(new[] { "ellipsis", "overflow" }, shared.Value.Order(StringComparer.Ordinal));
     }
 
+    /// <summary>
+    /// CSS properties that inherit in browsers (CSS 2.1 property index, CSS Text 3/4, CSS Fonts 4, CSS UI 4), among
+    /// those a MOSS property could emit. Written out here, independently of the registry flags it checks.
+    /// </summary>
+    private static readonly HashSet<string> CSS_INHERITED = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "color", "cursor", "direction", "font", "font-family", "font-size", "font-style", "font-variant",
+        "font-weight", "letter-spacing", "line-height", "list-style", "quotes", "text-align", "text-indent",
+        "text-transform", "visibility", "white-space", "word-spacing", "word-break", "overflow-wrap", "hyphens",
+        "tab-size", "text-shadow", "caret-color", "accent-color", "pointer-events",
+    };
+
+    [Fact]
+    public void RegistryPropertiesInheritExactlyWhenTheirCssPropertiesDo()
+    {
+        // A registry property is inherited when every CSS property it emits inherits, and not when none does. The
+        // one mixed property is ellipsis: overflow and text-overflow do not inherit, white-space does; the native
+        // resolver inherits that longhand alone (NativeTextStyle.NoWrap), which the chains below check.
+        IEnumerable<(string Property, string Value)> samples = SAMPLES
+            .Select(pair => (pair.Key, pair.Value[0]))
+            .Concat(NATIVE_REJECTED.Where(item => item.Code == "LF1201").Select(item => (item.Property, item.Value)));
+        List<string> mixed = new List<string>();
+        foreach ((string property, string value) in samples)
+        {
+            string moss = "@keyframes fade { from { opacity: 0 } to { opacity: 1 } }\n" +
+                $"style s {{ {PropertyRegistry.Find(property)!.MossName}: {value} }}";
+            string[] css = CssOracle.ParseAtoms(AtomicCssEmitter.Emit(Compile(moss).Styles).Css)
+                .Select(rule => rule.Property).Distinct().ToArray();
+            int inherited = css.Count(CSS_INHERITED.Contains);
+            if (inherited != 0 && inherited != css.Length)
+            {
+                mixed.Add(property);
+                Assert.False(PropertyRegistry.Find(property)!.Inherited, property);
+                continue;
+            }
+
+            Assert.True(PropertyRegistry.Find(property)!.Inherited == (inherited != 0),
+                $"`{property}` emits {string.Join(", ", css)}; registry Inherited = " +
+                PropertyRegistry.Find(property)!.Inherited);
+        }
+
+        Assert.Equal(new[] { "ellipsis" }, mixed);
+    }
+
+    public static TheoryData<string> InheritedProperties()
+    {
+        TheoryData<string> data = new TheoryData<string>();
+        foreach (string name in PropertyRegistry.InheritedNames.Append("ellipsis"))
+        {
+            data.Add(name);
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(InheritedProperties))]
+    public void ChainsInheritAlikeOnBothTargets(string focus)
+    {
+        // Seeded chains of four to six nested Boxes: the focus property is set, overridden or left alone at random
+        // levels, under states and breakpoints, with font sizes changing on the way (em letter spacing, em line
+        // heights) and other properties around it. Every level is compared with the browser model.
+        Random random = new Random(focus.Aggregate(4242, (hash, character) => (hash * 31) + character));
+        string[] others = SAMPLES.Keys.Where(name => name is not ("display" or "margin" or "fontSize") && name != focus)
+            .ToArray();
+        string[] states = { "hover", "focus", "active", "disabled" };
+        string[] breakpoints = { "compact", "medium", "wide" };
+        double[] widths = { 320, 767, 768, 1000, 1199, 1200 };
+        int compared = 0;
+        for (int chain = 0; chain < 40; chain++)
+        {
+            int depth = random.Next(4, 7);
+            StringBuilder moss = new StringBuilder();
+            for (int level = 0; level < depth; level++)
+            {
+                moss.Append("style l").Append(level).Append(" {\n");
+                if (random.Next(2) == 0)
+                {
+                    moss.Append(Declaration(focus, random));
+                }
+
+                if (focus != "fontSize" && random.Next(3) == 0)
+                {
+                    moss.Append(Declaration("fontSize", random));
+                }
+
+                moss.Append(Block(random, others, 0, 2));
+                if (random.Next(3) == 0)
+                {
+                    moss.Append(':').Append(states[random.Next(states.Length)]).Append(" {\n")
+                        .Append(Declaration(focus, random)).Append("}\n");
+                }
+
+                if (random.Next(3) == 0)
+                {
+                    moss.Append('@').Append(breakpoints[random.Next(breakpoints.Length)]).Append(" {\n")
+                        .Append(Declaration(focus, random)).Append("}\n");
+                }
+
+                moss.Append("}\n");
+            }
+
+            double width = widths[random.Next(widths.Length)];
+            NativeStates[] levelStates = Enumerable.Range(0, depth).Select(_ => (NativeStates)random.Next(16))
+                .ToArray();
+            AssertChainMeansTheSame(moss.ToString(), depth, width, levelStates);
+            compared += depth;
+        }
+
+        Assert.True(compared >= 160, compared.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    private static string Declaration(string property, Random random)
+    {
+        string[] values = SAMPLES[property];
+        return PropertyRegistry.Find(property)!.MossName + ": " + values[random.Next(values.Length)] + "\n";
+    }
+
+    private static void AssertChainMeansTheSame(string moss, int depth, double width, NativeStates[] states)
+    {
+        MossCompilation compilation = Compile(moss);
+        CssEmission css = AtomicCssEmitter.Emit(compilation.Styles);
+        List<CssOracle.Rule> rules = CssOracle.ParseAtoms(css.Css);
+        List<SortedDictionary<string, string>> web = CssOracle.ComputeChain(Enumerable.Range(0, depth)
+            .Select(level => (IReadOnlyDictionary<string, string>)CssOracle.Cascade(rules,
+                css.ClassesFor("l" + level), width, states[level]))
+            .ToList(), width);
+
+        Model.Nodes.Node node = new Model.Nodes.Node(Model.Nodes.NodeKind.Box).WithStyles("l" + (depth - 1));
+        for (int level = depth - 2; level >= 0; level--)
+        {
+            node = new Model.Nodes.Node(Model.Nodes.NodeKind.Box).WithStyles("l" + level).WithChildren(node);
+        }
+
+        NativeStyleTree tree = NativeStyleResolver.ResolveTree(compilation, node,
+            new NativeViewport(width, CssOracle.VIEWPORT_HEIGHT), CssOracle.METRICS with
+            {
+                States = (_, path) => states[path.Count(character => character == '[')],
+            });
+
+        Assert.True(tree.IsSuccess, string.Join("\n", tree.Diagnostics) + "\n" + moss);
+        NativeNode current = tree.Root!;
+        for (int level = 0; level < depth; level++)
+        {
+            SortedDictionary<string, string> projected = CssOracle.Project(current.Style);
+            string[] differences = web[level].Keys.Where(key => web[level][key] != projected[key])
+                .Select(key => $"{key}: web `{web[level][key]}`, native `{projected[key]}`").ToArray();
+            Assert.True(differences.Length == 0,
+                $"level {level} at {width}px:\n{string.Join("\n", differences)}\n--- moss\n{moss}");
+            current = level + 1 < depth ? current.Children.Single() : current;
+        }
+    }
+
     private static string Block(Random random, string[] properties, int minimum, int maximum)
     {
         StringBuilder block = new StringBuilder();

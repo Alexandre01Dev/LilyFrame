@@ -79,5 +79,33 @@
     "moss": "breakpoints { compact: 0px; medium: 768px }\nstyle root { width: 400px; height: 20px }\nstyle a { width: 300px; max-width: 100px; @medium { max-width: auto } }",
     "tree": { "id": "root", "children": [ { "id": "a" } ] },
     "expected": { "root": [0,0,400,20], "a": [0,0,300,20] }
+  },
+  {
+    "name": "centred panel with a text child",
+    "viewport": [800, 600],
+    "advance": 0.60009765625,
+    "moss": "style panel { direction: column; width: 300px; padding: 10px; text-align: center; font-family: \"Courier New\"; font-size: 20px; line-height: 30px; letter-spacing: 1px; cursor: pointer }\nstyle inner { direction: column }",
+    "tree": { "id": "panel", "children": [
+      { "id": "hello", "kind": "Paragraph", "text": "Hello" },
+      { "id": "line", "kind": "Paragraph", "children": [ { "id": "run", "kind": "Text", "text": "Centred" } ] },
+      { "id": "inner", "children": [
+        { "id": "deep", "kind": "Paragraph", "children": [ { "id": "deeprun", "kind": "Text", "text": "Deep" } ] }
+      ] }
+    ] },
+    "expected": { "panel": [0,0,320,110], "hello": [10,10,300,30], "line": [10,40,300,30],
+      "run": [104.484375,null,91.015625,null], "inner": [10,70,300,30], "deep": [0,0,300,30],
+      "deeprun": [123.984375,null,52.015625,null] }
+  },
+  {
+    "name": "nowrap row with letter spacing",
+    "viewport": [800, 600],
+    "advance": 0.60009765625,
+    "moss": "style rows { direction: column; width: 120px; font-family: \"Courier New\"; font-size: 20px; line-height: 30px; letter-spacing: 2px }\nstyle nowrap { ellipsis: true }",
+    "tree": { "id": "rows", "children": [
+      { "id": "rowA", "style": "nowrap", "children": [ { "id": "textA", "kind": "Paragraph", "text": "abc def ghi" } ] },
+      { "id": "rowB", "children": [ { "id": "textB", "kind": "Paragraph", "text": "abc def ghi" } ] }
+    ] },
+    "expected": { "rows": [0,0,120,90], "rowA": [0,0,120,30], "textA": [0,0,154.03125,30],
+      "rowB": [0,30,120,60], "textB": [0,0,120,60] }
   }
 ]

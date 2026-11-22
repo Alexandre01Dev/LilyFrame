@@ -100,26 +100,46 @@ internal static class CssOracle
     /// <c>html</c> and <c>div</c> rules first, then the winning MOSS declarations.
     /// </summary>
     public static SortedDictionary<string, string> ComputeBox(IReadOnlyDictionary<string, string> declarations,
-        double viewportWidth)
+        double viewportWidth) => ComputeChain(new[] { declarations }, viewportWidth)[0];
+
+    /// <summary>
+    /// Computes a chain of nested Boxes (<c>div</c> in <c>div</c> …) under the page root: level 0 is the root, each
+    /// next level its only child. Inherited properties take their parent's computed value, as in CSS.
+    /// </summary>
+    public static List<SortedDictionary<string, string>> ComputeChain(
+        IReadOnlyList<IReadOnlyDictionary<string, string>> levels, double viewportWidth)
     {
+        List<(string Selector, List<(string Property, string Value)> Body)> rules = BaseRules().ToList();
         Element html = new Element(null, viewportWidth);
-        Element div = new Element(html, viewportWidth);
-        foreach ((string selector, List<(string Property, string Value)> body) in BaseRules())
+        foreach ((string selector, List<(string Property, string Value)> body) in rules)
         {
             if (selector == ":where(html)")
             {
                 body.ForEach(declaration => html.Set(declaration.Property, declaration.Value));
             }
-            else if (!selector.Contains('>', StringComparison.Ordinal)
-                     && selector[7..^1].Split(',').Contains("div", StringComparer.Ordinal))
-            {
-                body.ForEach(declaration => div.Set(declaration.Property, declaration.Value));
-            }
         }
 
         html.Normalize();
-        div.Apply(declarations);
-        return div.Normalize();
+        List<SortedDictionary<string, string>> computed = new List<SortedDictionary<string, string>>();
+        Element parent = html;
+        foreach (IReadOnlyDictionary<string, string> declarations in levels)
+        {
+            Element div = new Element(parent, viewportWidth);
+            foreach ((string selector, List<(string Property, string Value)> body) in rules)
+            {
+                if (selector != ":where(html)" && !selector.Contains('>', StringComparison.Ordinal)
+                    && selector[7..^1].Split(',').Contains("div", StringComparer.Ordinal))
+                {
+                    body.ForEach(declaration => div.Set(declaration.Property, declaration.Value));
+                }
+            }
+
+            div.Apply(declarations);
+            computed.Add(div.Normalize());
+            parent = div;
+        }
+
+        return computed;
     }
 
     /// <summary>Projects a native style onto the same normalized longhands.</summary>
@@ -284,6 +304,14 @@ internal static class CssOracle
 
         public string LineHeight { get; private set; } = "normal";
 
+        public double LetterSpacing { get; private set; }
+
+        public string TextAlign { get; private set; } = "left";
+
+        public string WhiteSpace { get; private set; } = "normal";
+
+        public string Cursor { get; private set; } = "auto";
+
         public void Set(string property, string value) => _specified[property] = value;
 
         public void Apply(IReadOnlyDictionary<string, string> declarations)
@@ -329,6 +357,25 @@ internal static class CssOracle
                 { } text when text.EndsWith('%') => Px(FontSize * Num(text[..^1]) / 100),
                 { } text => Px(Absolute(text, FontSize)),
             };
+            // The other inherited properties: absent or `inherit` takes the parent's computed value (the initial
+            // value at the top). Letter spacing computes to an absolute length, so a child inherits pixels.
+            LetterSpacing = Get("letter-spacing") switch
+            {
+                null or "inherit" => parent?.LetterSpacing ?? 0,
+                "normal" => 0,
+                { } text => Absolute(text, FontSize),
+            };
+            TextAlign = Get("text-align") switch
+            {
+                null or "inherit" => parent?.TextAlign ?? "left",
+                "start" or "left" => "left",
+                "end" or "right" => "right",
+                { } other => other,
+            };
+            WhiteSpace = Get("white-space") is { } whiteSpace and not "inherit"
+                ? whiteSpace
+                : parent?.WhiteSpace ?? "normal";
+            Cursor = Get("cursor") is { } cursor and not "inherit" ? cursor : parent?.Cursor ?? "auto";
 
             SortedDictionary<string, string> values = new SortedDictionary<string, string>(StringComparer.Ordinal)
             {
@@ -350,17 +397,16 @@ internal static class CssOracle
                 ["margin"] = Box(Get("margin") ?? "0"),
                 ["overflow"] = Get("overflow") ?? "visible",
                 ["opacity"] = Number(Num(Get("opacity") ?? "1")),
-                ["cursor"] = Get("cursor") ?? "auto",
+                ["cursor"] = Cursor,
                 ["font-family"] = FontFamily,
                 ["font-size"] = Px(FontSize),
                 ["font-weight"] = FontWeight,
                 ["line-height"] = LineHeight,
-                ["letter-spacing"] = Get("letter-spacing") is null or "normal"
-                    ? Px(0)
-                    : Px(Absolute(Get("letter-spacing")!, FontSize)),
+                ["letter-spacing"] = Px(LetterSpacing),
                 ["color"] = ColorText(Color),
                 ["text-overflow"] = Get("text-overflow") ?? "clip",
-                ["white-space"] = Get("white-space") ?? "normal",
+                ["white-space"] = WhiteSpace,
+                ["text-align"] = TextAlign,
                 ["transition"] = Transition(Get("transition") ?? "none"),
                 ["box-shadow"] = Shadows(Get("box-shadow") ?? "none"),
                 ["background"] = Background(Get("background") ?? "none"),
@@ -368,12 +414,6 @@ internal static class CssOracle
             string[] gap = (Get("gap") ?? "normal").Split(' ');
             values["row-gap"] = gap[0] == "normal" ? Px(0) : Size(gap[0]);
             values["column-gap"] = gap[0] == "normal" ? Px(0) : Size(gap.Length > 1 ? gap[1] : gap[0]);
-            values["text-align"] = (Get("text-align") ?? "start") switch
-            {
-                "start" or "left" => "left",
-                "end" or "right" => "right",
-                { } other => other,
-            };
             bool reversedMain = values["flex-direction"].EndsWith("reverse", StringComparison.Ordinal);
             values["justify-content"] = Flow(Get("justify-content") ?? "normal", reversedMain, "flex-start");
             values["align-items"] = Flow(Get("align-items") ?? "normal", values["flex-wrap"] == "wrap-reverse",

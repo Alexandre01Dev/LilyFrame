@@ -14,20 +14,24 @@ namespace LilyFrame.Style.Native;
 /// </summary>
 internal sealed class NativeStyleBuilder
 {
-    public NativeStyleBuilder(NodeRole role, NodeKind kind, NativeTextStyle parent)
+    public NativeStyleBuilder(NodeRole role, NodeKind kind, NativeTextStyle parent, NativeCursor parentCursor)
     {
         Display = role == NodeRole.Box ? Display.Flex : Display.Block;
+        // Every CSS-inherited property starts from the parent's computed value (PropertyRegistry.InheritedNames,
+        // plus white-space, ellipsis's inherited longhand). Letter spacing is already an absolute length and line
+        // height a factor or an absolute length, so they inherit exactly as CSS computed values do.
         FontFamily = parent.FontFamily;
         FontSize = parent.FontSize;
         FontWeight = parent.FontWeight;
         LineHeight = parent.LineHeight;
         Color = parent.Color;
-        bool run = role == NodeRole.InlineRun;
-        // Inline runs inherit white-space (the base stylesheet's `white-space: inherit`) and text decorations
-        // propagate into them; block-level nodes reset both.
-        NoWrap = run && parent.NoWrap;
-        Underline = kind == NodeKind.Link || (run && parent.Underline);
-        Cursor = kind == NodeKind.Link ? NativeCursor.Pointer : NativeCursor.Auto;
+        LetterSpacing = parent.LetterSpacing;
+        TextAlign = parent.Align;
+        NoWrap = parent.NoWrap;
+        // A link's own cursor is a pointer (the base stylesheet's `a` rule), which its runs then inherit.
+        Cursor = kind == NodeKind.Link ? NativeCursor.Pointer : parentCursor;
+        // Text decorations are not inherited but propagate into the runs of a link.
+        Underline = kind == NodeKind.Link || (role == NodeRole.InlineRun && parent.Underline);
     }
 
     public Display Display { get; set; }

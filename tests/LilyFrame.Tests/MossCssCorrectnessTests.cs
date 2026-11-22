@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using LilyFrame.Model.Diagnostics;
 using LilyFrame.Style.Moss;
 using LilyFrame.Style.Page;
@@ -99,9 +100,14 @@ public sealed class MossCssCorrectnessTests
         Assert.Contains(":where(div,ul,ol,li,hr){display:flex}", css, StringComparison.Ordinal);
         Assert.Contains(":where(span,h1,h2,h3,h4,h5,h6,p,a){display:block}", css, StringComparison.Ordinal);
         Assert.Contains(":where(img){display:block}", css, StringComparison.Ordinal);
-        Assert.Contains(":where(span,h1,h2,h3,h4,h5,h6,p,a)>:where(span,a){display:inline;white-space:inherit}", css,
+        Assert.Contains(":where(span,h1,h2,h3,h4,h5,h6,p,a)>:where(span,a){display:inline}", css,
             StringComparison.Ordinal);
         Assert.Contains(":where(body){margin:0;display:block}", css, StringComparison.Ordinal);
+        // Inherited properties start from their CSS initial values on html and are never reset below it.
+        Assert.Contains("letter-spacing:normal;text-align:start;white-space:normal;cursor:auto;", css,
+            StringComparison.Ordinal);
+        Assert.All(new[] { "letter-spacing:", "text-align:", "white-space:", "cursor:auto" },
+            declaration => Assert.Single(Regex.Matches(css, Regex.Escape(declaration))));
         Assert.All(NodeRoles.All, info => Assert.All(info.WebElements, element =>
             Assert.Contains(element, css, StringComparison.Ordinal)));
         Assert.Equal(css, PageBaseStylesheet.Css(PageDefaults.Standard));

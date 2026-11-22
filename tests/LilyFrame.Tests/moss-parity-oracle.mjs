@@ -104,6 +104,7 @@ if (!executable) {
           continue;
         }
         for (let i = 0; i < 4; i++) {
+          if (expected[i] === null) continue; // An axis native layout does not share (an inline run's height).
           const error = Math.abs(expected[i] - actual[id][i]);
           maximumError = Math.max(maximumError, error);
           if (error > tolerance) {

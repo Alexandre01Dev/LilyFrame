@@ -169,10 +169,11 @@ if (result.IsSuccess)
 - **Styles are names.** A node references at most one MOSS style through `Node.Styles` (`node.WithStyles("card")`);
   its element gets that style's atomic classes, `CssEmission.ClassesFor(name)`, in a `class` attribute (none for a
   node without style or with an empty style). Compose several styles in `.moss` with `extends`.
-- **The stylesheet is external.** `Css` is `PageBaseStylesheet` (the defaults both targets share: page defaults on
-  `html`, `body` as a margin-free block, user-agent margins, paddings, borders, heading sizes, list markers and link
-  colours removed, each element's display from its role, MOSS's five-property inheritance) followed by the atomic CSS
-  of the whole sheet. The page links it once; no `style` element, `style` attribute, script or event attribute is
+- **The stylesheet is external.** `Css` is `PageBaseStylesheet` (the defaults both targets share: page defaults and
+  the initial values of the inherited properties on `html`, `body` as a margin-free block, user-agent margins,
+  paddings, borders, heading sizes, list markers and link colours removed, each element's display from its role;
+  inherited properties then inherit as CSS defines) followed by the atomic CSS of the whole sheet. The page links it
+  once; no `style` element, `style` attribute, script or event attribute is
   ever written, as [moss.md](moss.md#standard-css-web-mode--first-slice) requires. Static pages never need a script,
   and nodes with handlers are rejected.
 - **Options.** `Title` is required and non-blank; `Language` is a BCP 47 tag (`en`, `fr-CA`); `StylesheetHref` is a

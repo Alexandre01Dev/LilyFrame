@@ -194,8 +194,9 @@ public sealed record NativeBoxPaint(
     NativeOutline? Outline);
 
 /// <summary>
-/// Text paint and metrics of a node. The five MOSS inherited properties (family, size, weight, line height, colour)
-/// are already resolved down the tree; the others belong to the node.
+/// Text paint and metrics of a node. Everything here except <see cref="Ellipsis"/> and <see cref="Underline"/> is
+/// inherited as CSS inherits it (family, size, weight, line height, letter spacing, alignment, colour, and
+/// <see cref="NoWrap"/> for <c>white-space</c>) and is already resolved down the tree.
 /// </summary>
 public sealed record NativeTextStyle(
     ImmutableArray<string> FontFamily,

@@ -10,10 +10,6 @@ namespace LilyFrame.Style.Properties;
 /// </summary>
 public static class PropertyRegistry
 {
-    /// <summary>The five inherited properties (docs/spec.md §4.2). Nothing else inherits.</summary>
-    public static ImmutableArray<string> InheritedNames { get; } =
-        ImmutableArray.Create("fontFamily", "fontSize", "fontWeight", "lineHeight", "color");
-
     private static readonly ImmutableArray<string> FLEX_ALIGN = ImmutableArray.Create(
         "flex-start", "flex-end", "center", "stretch", "baseline", "start", "end");
 
@@ -56,7 +52,7 @@ public static class PropertyRegistry
             "visible", "hidden", "scroll", "auto"),
         Tier1("cursor", StyleValueKind.Keyword, Css("cursor"), "Pointer cursor.",
             "default", "pointer", "text", "move", "grab", "grabbing", "not-allowed", "wait", "crosshair",
-            "ew-resize", "ns-resize", "help"),
+            "ew-resize", "ns-resize", "help") with { Inherited = true },
         Tier1("fontFamily", StyleValueKind.FontFamily, Css("font-family"), "Font family list.", inherited: true),
         Tier1("fontSize", StyleValueKind.Length, Css("font-size"), "Font size.", inherited: true,
             transition: "font-size"),
@@ -65,11 +61,13 @@ public static class PropertyRegistry
         Tier1("lineHeight", StyleValueKind.LineHeight, Css("line-height"), "Line height (number or length).",
             inherited: true),
         Tier1("letterSpacing", StyleValueKind.Length, Css("letter-spacing"), "Letter spacing.",
-            transition: "letter-spacing") with { NegativeLengths = true, PercentLengths = false },
+            inherited: true, transition: "letter-spacing") with { NegativeLengths = true, PercentLengths = false },
         Tier1("textAlign", StyleValueKind.Keyword, Css("text-align"), "Horizontal text alignment.",
-            "left", "right", "center", "justify", "start", "end"),
+            "left", "right", "center", "justify", "start", "end") with { Inherited = true },
         Tier1("color", StyleValueKind.Color, Css("color"), "Text colour.", inherited: true, transition: "color"),
-        Tier1("ellipsis", StyleValueKind.Bool, EmitEllipsis, "Truncate a single line of text with an ellipsis."),
+        Tier1("ellipsis", StyleValueKind.Bool, EmitEllipsis,
+            "Truncate a single line of text with an ellipsis. Not inherited as a whole: of its CSS longhands, " +
+            "white-space inherits (descendants do not wrap either), overflow and text-overflow do not."),
         Tier1("outline", StyleValueKind.Outline, EmitOutline, "Focus ring: width [style] colour [offset length].",
             transition: "outline"),
         Tier1("transition", StyleValueKind.TransitionList, Css("transition"),
@@ -110,6 +108,15 @@ public static class PropertyRegistry
         }.ToImmutableSortedDictionary(StringComparer.Ordinal);
 
     public static ImmutableArray<PropertyDefinition> All => ALL;
+
+    /// <summary>
+    /// The inherited properties, in registry order: exactly the registry properties whose CSS property inherits in
+    /// browsers (font family, size, weight, line height, letter spacing, text alignment, colour, cursor), so that
+    /// both targets inherit what CSS inherits. <c>ellipsis</c> is not one of them as a whole, but its
+    /// <c>white-space</c> longhand inherits, as in CSS.
+    /// </summary>
+    public static ImmutableArray<string> InheritedNames { get; } =
+        ALL.Where(property => property.Inherited).Select(property => property.Name).ToImmutableArray();
 
     /// <summary>Lookup by registry (camelCase) name.</summary>
     public static PropertyDefinition? Find(string name) => BY_NAME.GetValueOrDefault(name);

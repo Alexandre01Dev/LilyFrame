@@ -16,7 +16,10 @@ here is deliberately independent of Froglet and has no FrogEngine project refere
 - States and breakpoints are explicit values attached to a style. MOSS never inspects runtime state or executes logic.
 - The property registry is the single source for accepted properties, value kinds, inheritance, support tier, CSS
   mapping, native support, and conformance metadata.
-- Exactly five properties are inherited: `fontFamily`, `fontSize`, `fontWeight`, `lineHeight`, and `color`.
+- A property is inherited exactly when its CSS property inherits in browsers: `fontFamily`, `fontSize`,
+  `fontWeight`, `lineHeight`, `letterSpacing`, `textAlign`, `color` and `cursor` (`PropertyRegistry.InheritedNames`).
+  `ellipsis` is not inherited as a whole, but its `white-space` part is, as in CSS. Children inherit computed values
+  (an `em` letter spacing as its length, a unitless line height as a factor).
 
 ## Syntax
 
@@ -109,10 +112,11 @@ registered the atom first.
 
 The same typed source also has a native meaning. `LilyFrame.Style.Native` resolves each node's style, at a viewport
 width and a set of states, to the `LayoutStyle` that `LayoutEngine` and the Rust core lay out and to the paint a host
-draws, applying declarations in the order the browser applies the atomic CSS and inheriting exactly the five MOSS
-properties. Lengths resolve as CSS computes them: `em` against the node's font size (the parent's in `font-size`),
-`rem` against `PageDefaults.FontSize`, `vw`/`vh` against the viewport, `%` against the containing block in layout and
-against the font in `font-size` and `line-height`, `ch` through host font metrics. On the web,
+draws, applying declarations in the order the browser applies the atomic CSS and inheriting exactly what CSS
+inherits, as computed values. Lengths resolve as CSS computes them: `em` against the node's font size (the
+parent's in `font-size`), `rem` against `PageDefaults.FontSize`, `vw`/`vh` against the viewport, `%` against the
+containing block in layout and against the font in `font-size` and `line-height`, `ch` through host font metrics.
+On the web,
 `StaticHtmlEmitter.EmitPage` writes the node tree with each node's classes and links one external stylesheet whose
 base rules (`PageBaseStylesheet`) give every element the defaults the native resolver starts from. Declarations
 without an equal native meaning are `LF12xx` errors, never dropped. The mapping, its rules, its diagnostics and the

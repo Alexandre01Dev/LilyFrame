@@ -100,17 +100,21 @@ include a classic scrollbar; the native viewport is whatever the host passes.
 
 ### Inheritance and defaults
 
-Exactly the five MOSS properties inherit (`fontFamily`, `fontSize`, `fontWeight`, `lineHeight`, `color`), from
-`PageDefaults` above the root (16px `sans-serif`, line height 1.2, weight 400, black). Browsers also inherit
-`letter-spacing`, `text-align`, `white-space` and `cursor`; the base stylesheet resets them on every element, so the
-web follows MOSS. Line heights inherit their computed value, as in CSS: a unitless value as a factor, a length or
-percentage as the size it computed to.
+What CSS inherits, MOSS inherits, on both targets: `fontFamily`, `fontSize`, `fontWeight`, `lineHeight`,
+`letterSpacing`, `textAlign`, `color` and `cursor` (`PropertyRegistry.InheritedNames`), and the `white-space` part of
+`ellipsis` (`NativeTextStyle.NoWrap`: a node inside a non-wrapping one does not wrap either; its `overflow` and
+`text-overflow` parts are not inherited). Children inherit computed values, as in CSS: a letter spacing in `em` is
+inherited as the length it computed to, a unitless line height as a factor, a length or percentage line height as
+its computed size. Above the root (`NativeStyleResolver.PageStyle`, the web's `html` rule) the font and colour come
+from `PageDefaults` (16px `sans-serif`, line height 1.2, weight 400, black) and the others from their CSS initial
+values (`letter-spacing: normal`, `text-align: start`, `white-space: normal`, `cursor: auto`). A link's own cursor is
+a pointer, which its runs inherit.
 
 | Role (`NodeRoles`) | Kinds | Web (`PageBaseStylesheet`) | Native |
 |---|---|---|---|
 | Box | Box, List, ListItem, Divider | `div`, `ul`/`ol`, `li`, `hr`: `display: flex` | `Display.Flex` container |
 | TextBlock | Text, Heading, Paragraph, Link (outside text) | `display: block` | measured leaf, `Display.Block` |
-| InlineRun | Text, Link inside a text-bearing node | `display: inline; white-space: inherit` | a run of the parent's text, no box |
+| InlineRun | Text, Link inside a text-bearing node | `display: inline` | a run of the parent's text, no box |
 | Image | Image | `display: block` | measured leaf |
 
 Every element loses its user-agent margin, padding, border, heading size and weight, list markers and link colour,
@@ -149,10 +153,10 @@ mapping yet (`LF4001`).
 | `shadow` | `box-shadow` | `Box.Shadows` |
 | `opacity` | `opacity` | `Box.Opacity`, applied to the subtree as a group |
 | `overflow` | `overflow` | `Layout.Overflow` (L5 uses it for automatic minimum sizes; the host clips) |
-| `cursor` | `cursor` | `Cursor` |
+| `cursor` | `cursor` | `Cursor` (inherited) |
 | `fontFamily`, `fontSize`, `fontWeight`, `lineHeight`, `color` | same | `Text.*` (inherited) |
-| `letterSpacing`, `textAlign` | `letter-spacing`, `text-align` | `Text.LetterSpacing`, `Text.Align` (left-to-right: start is left) |
-| `ellipsis` | `overflow: hidden; text-overflow; white-space` | `Layout.Overflow = Hidden`, `Text.Ellipsis`, `Text.NoWrap` |
+| `letterSpacing`, `textAlign` | `letter-spacing`, `text-align` | `Text.LetterSpacing`, `Text.Align` (inherited; left-to-right: start is left) |
+| `ellipsis` | `overflow: hidden; text-overflow; white-space` | `Layout.Overflow = Hidden`, `Text.Ellipsis`, `Text.NoWrap` (only `NoWrap` inherits) |
 | `outline` | `outline` (and `outline-offset` when given) | `Box.Outline` |
 | `transition` | `transition` | `Transitions` (MOSS target, CSS name, duration, easing, delay) |
 | Tier 2: `transform`, `filter`, `backdropFilter`, `mixBlendMode`, `animation`, `grid`, `position` | as before | `LF1201` |
@@ -188,16 +192,24 @@ appears or disappears with the pointer or the window width.
   resolver, and must equal the native result longhand by longhand, defaults included (read from the base
   stylesheet). Interaction cases cover start/end under reversal, em chains, currentColor, ellipsis against
   overflow, stroke shorthands and state against breakpoint precedence; 900 seeded random styles sharing atoms are
-  checked at widths around every breakpoint under random states. The sample table is keyed by the registry: a new
-  property without samples, or a web-only property without its `LF1201` case, fails the suite.
-- `MossLayoutParityTests`: 26 pages laid out natively from their MOSS styles and compared with Chromium boxes: the
+  checked at widths around every breakpoint under random states. Inheritance is checked twice: every registry
+  property must be inherited exactly when the CSS properties it emits are (against a CSS list written in the test),
+  and for each inherited property (and `ellipsis`'s `white-space`) 40 seeded chains of four to six nested nodes set,
+  override or leave it at random levels, under states and breakpoints and changing font sizes, and every level must
+  match. The sample table is keyed by the registry: a new property without samples, or a web-only property without
+  its `LF1201` case, fails the suite.
+- `MossLayoutParityTests`: 28 pages laid out natively from their MOSS styles and compared with Chromium boxes: the
   17 shared `flex.json` fixtures MOSS can express (padding, border, gaps, grow/shrink/basis, min/max, wrap,
   alignment, auto margins, percentages), and `Fixtures/moss-parity.json` (units, breakpoints, the page box, user-agent
-  resets, ellipsis, start/end, block stacking, max `auto`). `Fixtures/moss-parity.golden.json` holds the exact pages
-  `EmitPage` writes for them.
+  resets, ellipsis, start/end, block stacking, max `auto`, and two text pages: a panel whose `text-align: center`
+  reaches text two levels down, and rows whose inherited `letter-spacing` and non-wrapping `white-space` decide the
+  width and line count of their text). Text pages record the advance of their monospace font (Courier New) so that
+  the test, playing the host, measures text as the browser does. `Fixtures/moss-parity.golden.json` holds the exact
+  pages `EmitPage` writes for them.
 - `tests/LilyFrame.Tests/moss-parity-oracle.mjs` loads those golden pages in a headless Chromium (HTML as written,
-  stylesheet as an external link) and measures every box. Run with Edge 158 on Windows: 26 pages, 85 boxes, maximum
-  error 0 px. Run it after regenerating the golden file:
+  stylesheet as an external link) and measures every box. Run with Edge 158 on Windows: 28 pages, 97 boxes, maximum
+  error 0 px (native lands within 1/64 px, Chromium's layout unit, on the text pages and exactly elsewhere). Run it
+  after regenerating the golden file:
   `CHROMIUM_PATH=/path/to/chromium node tests/LilyFrame.Tests/moss-parity-oracle.mjs`.
 
 ## Not covered yet

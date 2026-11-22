@@ -4,9 +4,10 @@ using LilyFrame.Style.Values;
 namespace LilyFrame.Style.Page;
 
 /// <summary>
-/// The values a LilyFrame page starts from: the five inherited properties above the root node, and the root font
-/// size that <c>rem</c> refers to. The web base stylesheet writes them on <c>html</c>; the native resolver uses them
-/// as the root node's parent. One record feeds both targets, so they cannot start from different values.
+/// The values a LilyFrame page starts from: the inherited font and colour values above the root node, and the
+/// root font size that <c>rem</c> refers to (the other inherited properties start from their CSS initial values,
+/// see <see cref="PageBaseStylesheet"/>). The web base stylesheet writes them on <c>html</c>; the native resolver
+/// uses them as the root node's parent. One record feeds both targets, so they cannot start from different values.
 /// </summary>
 public sealed record PageDefaults
 {
