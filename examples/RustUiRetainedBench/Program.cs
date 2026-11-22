@@ -250,6 +250,92 @@ foreach ((int panels, int paragraphs) in new[] { (1, 98), (10, 99), (99, 99) })
             string.Create(invariant, $"host calls/call {perCall:F2}; last batch placed {result.PlacedCount}"));
     }
 }
+
+// The display list (document ABI 4): rounded, bordered cards, each holding a text leaf the library sets in a document
+// font, inside clipping panels. Reading the list is a full rebuild: every line is set again from the committed boxes.
+Console.WriteLine("Paint kernels: a full display-list read into reused buffers (UiDisplayList.Read).");
+using (RustTextEngine engine = new(library))
+{
+    UiGlyphAdvance[] glyphs = [.. Enumerable.Range(32, 95).Select(c => new UiGlyphAdvance((uint)c, c == 32 ? 4 : 8))];
+    Check(engine.CreateFont(new UiFontMetrics(16, 12, -4, 2), glyphs, out RustTextFont? font) == UiTextStatus.Ok
+        ? UiDocumentStatus.Ok : UiDocumentStatus.InvalidFont, "font");
+    foreach ((int panels, int cards) in new[] { (1, 49), (10, 49), (99, 49) })
+    {
+        using RustUiDocument document = new(library, 10_000);
+        Check(document.AddFont(font!, out uint fontNumber), "add font");
+        UiNodeId[] ids = new UiNodeId[10_000];
+        UiSceneCommand[] commands = new UiSceneCommand[20_000];
+        UiBatchText text = new();
+        List<UiOperation> build =
+        [
+            UiOperation.Insert(UiNodeRef.None, Initial with { Width = UiLength.Points(1200), Wrap = UiFlexWrap.Wrap }),
+        ];
+        for (int panel = 0; panel < panels; panel++)
+        {
+            int panelOperation = build.Count;
+            build.Add(UiOperation.Insert(UiNodeRef.Inserted(0), Initial with
+            {
+                Width = UiLength.Points(400),
+                Direction = UiFlexDirection.Column,
+                Overflow = UiOverflow.Hidden,
+                Radii = UiCorners.All(6),
+                Rgba = 0x1e1e_1eff,
+            }));
+            for (int card = 0; card < cards; card++)
+            {
+                UiStyle leaf = Initial with
+                {
+                    Padding = UiEdgeLengths.All(UiLength.Points(4)),
+                    Border = UiEdges.All(1),
+                    BorderRgba = 0x5050_50ff,
+                    Radii = UiCorners.All(4),
+                    Rgba = 0x2a2a_2aff,
+                    TextRgba = 0xeeee_eeff,
+                };
+                leaf.SetText(fontNumber, text.Append($"card {card} of panel {panel}: some words to wrap over lines"),
+                    new UiTextStyle(16));
+                build.Add(UiOperation.Insert(UiNodeRef.Inserted(panelOperation), leaf));
+            }
+        }
+        Check(document.Apply(0, build.ToArray(), text.Utf8, ids, commands, null, out UiBatchResult built),
+            "paint build");
+        UiDisplayList list = new();
+        list.Read(document);
+        Console.WriteLine($"-- paint: {build.Count} nodes ({panels} clipping panel(s) of {cards} text cards); " +
+            $"{list.Commands.Length} commands, {list.Glyphs.Length} glyphs");
+        PaintKernel("16 read the whole display list", () => list.Read(document));
+        PaintKernel("17 refresh an unchanged document (revision probe)", () => list.Refresh(document));
+        _ = built;
+
+        void PaintKernel(string name, Action call)
+        {
+            for (int i = 0; i < WARMUP; i++)
+            {
+                call();
+            }
+            double[] samples = new double[rounds];
+            long bytes = 0;
+            for (int sample = 0; sample < rounds; sample++)
+            {
+                long allocated = GC.GetAllocatedBytesForCurrentThread();
+                long start = Stopwatch.GetTimestamp();
+                for (int i = 0; i < calls; i++)
+                {
+                    call();
+                }
+                long elapsed = Stopwatch.GetTimestamp() - start;
+                bytes += GC.GetAllocatedBytesForCurrentThread() - allocated;
+                samples[sample] = elapsed * 1_000_000.0 / Stopwatch.Frequency / calls;
+            }
+            Array.Sort(samples);
+            double median = (samples[(samples.Length - 1) / 2] + samples[samples.Length / 2]) / 2;
+            CultureInfo invariant = CultureInfo.InvariantCulture;
+            Console.WriteLine(string.Create(invariant, $"{name}: median {median:F3} us; ") +
+                string.Create(invariant, $"range {samples[0]:F3}-{samples[^1]:F3} us; ") +
+                string.Create(invariant, $"managed bytes/call {(double)bytes / ((long)rounds * calls):F1}"));
+        }
+    }
+}
 return 0;
 
 // A text's key: min-content width in the high 32 bits, max-content width in the low 32.

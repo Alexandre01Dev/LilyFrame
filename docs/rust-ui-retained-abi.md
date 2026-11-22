@@ -515,3 +515,10 @@ A batch that moves thousands of boxes is 20â€“30 % cheaper, and a full read 35â€
 change. What remains in kernel 5 is the placement walk and the 9,801 updates themselves. Next for cost: compact the
 workspace pools when an era ends instead of laying everything out again, and reuse a container's previous child records
 when their boxes did not change.
+
+## Document ABI 4: paint, text leaves and the display list (N1)
+
+Styles gain paint (border color, corner radii, text color) and text leaves the document sets in its own fonts; the
+batch's UTF-8 travels with `lf_ui_document_apply`; `lf_ui_document_read_paint` writes the display list a renderer
+draws. `lf_ui_style` is 536 bytes and `lf_ui_op` 616; ABIs 1 to 3 are refused. See
+[rust-ui-paint.md](rust-ui-paint.md).

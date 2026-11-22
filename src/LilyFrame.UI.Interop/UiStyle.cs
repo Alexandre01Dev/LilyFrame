@@ -136,6 +136,19 @@ public enum UiContentKind : uint
     None = 0,
     /// <summary>A leaf (text, an image) whose content box <see cref="IUiMeasurer"/> sizes; it has no children.</summary>
     Measured = 1,
+    /// <summary>
+    /// A text leaf the document sets and measures itself (document ABI 4): <see cref="UiStyle.Font"/>, the string's
+    /// range in the batch's text and the text style; it has no children.
+    /// </summary>
+    Text = 2,
+}
+
+/// <summary>Corner radii of the border box in points (<c>lf_ui_corners</c>, 32 bytes): circular corners.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public readonly record struct UiCorners(double TopLeft, double TopRight, double BottomRight, double BottomLeft)
+{
+    /// <summary>The same radius at every corner.</summary>
+    public static UiCorners All(double radius) => new(radius, radius, radius, radius);
 }
 
 /// <summary>Unit of a <see cref="UiLength"/> (<c>LF_UI_LENGTH_*</c>).</summary>
@@ -238,9 +251,11 @@ public readonly record struct UiEdges
 }
 
 /// <summary>
-/// A node's resolved flexbox style, color and content (<c>lf_ui_style</c>, 456 bytes, document ABI 3): the fields of
-/// LilyFrame.Layout's <c>LayoutStyle</c>, plus <see cref="Rgba"/>, and <see cref="ContentKind"/> and
-/// <see cref="Content"/> for a measured leaf. Start from <see cref="Initial"/>:
+/// A node's resolved flexbox style, paint and content (<c>lf_ui_style</c>, 536 bytes, document ABI 4): the fields of
+/// LilyFrame.Layout's <c>LayoutStyle</c>; the paint (<see cref="Rgba"/>, <see cref="BorderRgba"/>,
+/// <see cref="Radii"/>, <see cref="TextRgba"/>), which never affects layout; and the content: none, a measured leaf
+/// (<see cref="ContentKind"/> and <see cref="Content"/>), or a text leaf (<see cref="SetText"/>). Start from
+/// <see cref="Initial"/>:
 /// a zeroed record is not the initial style (its margins are auto, its shrink is 0 and its
 /// <see cref="AlignItems"/> is <see cref="UiAlign.Auto"/>, which is invalid).
 /// </summary>
@@ -275,7 +290,7 @@ public record struct UiStyle
     public UiBoxSizing BoxSizing;
     /// <summary>Stable ascending visual order; the painter order keeps the child order.</summary>
     public int Order;
-    /// <summary>Packed straight 0xRRGGBBAA; never affects layout.</summary>
+    /// <summary>Background, packed straight 0xRRGGBBAA; never affects layout.</summary>
     public uint Rgba;
     /// <summary>Flex grow factor.</summary>
     public double Grow;
@@ -320,6 +335,44 @@ public record struct UiStyle
     /// new key.
     /// </summary>
     public ulong Content;
+    /// <summary>Border color, every side (the widths are <see cref="Border"/>); never affects layout.</summary>
+    public uint BorderRgba;
+    /// <summary>Color of a text leaf's glyphs; never affects layout.</summary>
+    public uint TextRgba;
+    /// <summary>Corner radii of the border box; never affect layout.</summary>
+    public UiCorners Radii;
+    /// <summary>A text leaf's font: a number from <see cref="RustUiDocument.AddFont"/>.</summary>
+    public uint Font;
+    /// <summary>A text leaf's string: its first byte in the batch's text.</summary>
+    public uint TextOffset;
+    /// <summary>A text leaf's string: its length in bytes.</summary>
+    public uint TextLength;
+#pragma warning disable CS0649 // Reserved: always zero, as the ABI requires.
+    private readonly uint _textReserved;
+#pragma warning restore CS0649
+    /// <summary>A text leaf's font size, positive.</summary>
+    public double FontSize;
+    /// <summary>A text leaf's line height: a multiple of <see cref="FontSize"/>, or 0 for <c>normal</c>.</summary>
+    public double LineHeight;
+    /// <summary>A text leaf's letter spacing, zero or positive.</summary>
+    public double LetterSpacing;
+
+    /// <summary>
+    /// Makes this node a text leaf: <paramref name="text"/> (a range of the batch's text, from
+    /// <see cref="UiBatchText.Append"/>) set in <paramref name="font"/> with <paramref name="style"/>. The document copies
+    /// the string, measures it and paints its lines; patch <see cref="UiStyleFields.Content"/> to change it.
+    /// </summary>
+    public void SetText(uint font, UiTextRange text, in UiTextStyle style)
+    {
+        ContentKind = UiContentKind.Text;
+        Content = 0;
+        Font = font;
+        TextOffset = text.Offset;
+        TextLength = text.Length;
+        FontSize = style.FontSize;
+        LineHeight = style.LineHeight;
+        LetterSpacing = style.LetterSpacing;
+    }
 
     private static readonly UiStyle INITIAL = new()
     {
@@ -374,7 +427,16 @@ public record struct UiStyle
         {
             masked.ContentKind = ContentKind;
             masked.Content = Content;
+            masked.Font = Font;
+            masked.TextOffset = TextOffset;
+            masked.TextLength = TextLength;
+            masked.FontSize = FontSize;
+            masked.LineHeight = LineHeight;
+            masked.LetterSpacing = LetterSpacing;
         }
+        if ((fields & UiStyleFields.BorderRgba) != 0) masked.BorderRgba = BorderRgba;
+        if ((fields & UiStyleFields.Radii) != 0) masked.Radii = Radii;
+        if ((fields & UiStyleFields.TextRgba) != 0) masked.TextRgba = TextRgba;
         return masked;
     }
 }

@@ -32,8 +32,9 @@ public sealed class RustUiDocumentTests
         Assert.Equal(16, Unsafe.SizeOf<UiLength>());
         Assert.Equal(64, Unsafe.SizeOf<UiEdgeLengths>());
         Assert.Equal(32, Unsafe.SizeOf<UiEdges>());
-        Assert.Equal(456, Unsafe.SizeOf<UiStyle>());
-        Assert.Equal(536, Unsafe.SizeOf<UiOperation>());
+        Assert.Equal(32, Unsafe.SizeOf<UiCorners>());
+        Assert.Equal(536, Unsafe.SizeOf<UiStyle>());
+        Assert.Equal(616, Unsafe.SizeOf<UiOperation>());
         Assert.Equal(16, Unsafe.SizeOf<UiMeasureAxis>());
         Assert.Equal(56, Unsafe.SizeOf<UiMeasureRequest>());
         Assert.Equal(16, Unsafe.SizeOf<UiSize>());
@@ -52,7 +53,9 @@ public sealed class RustUiDocumentTests
             ("Basis", 72), ("Width", 88), ("Height", 104), ("MinWidth", 120), ("MinHeight", 136),
             ("MaxWidth", 152), ("MaxHeight", 168), ("RowGap", 184), ("ColumnGap", 200), ("Padding", 216),
             ("Margin", 280), ("Inset", 344), ("Border", 408), ("ContentKind", 440), ("_contentReserved", 444),
-            ("Content", 448));
+            ("Content", 448), ("BorderRgba", 456), ("TextRgba", 460), ("Radii", 464), ("Font", 496),
+            ("TextOffset", 500), ("TextLength", 504), ("_textReserved", 508), ("FontSize", 512), ("LineHeight", 520),
+            ("LetterSpacing", 528));
         AssertOffsets<UiMeasureAxis>(("Mode", 0), ("_reserved", 4), ("Size", 8));
         AssertOffsets<UiMeasureRequest>(("Node", 0), ("Content", 16), ("Width", 24), ("Height", 40));
         AssertOffsets<UiOperation>(("Kind", 0), ("Fields", 4), ("Target", 8), ("Parent", 32), ("Before", 56),
@@ -65,10 +68,13 @@ public sealed class RustUiDocumentTests
         AssertOffsets<UiSceneInfo>(("DocumentRevision", 0), ("SceneRevision", 8), ("ItemCount", 16));
 
         // A sample of LF_UI_FIELD_* and tag values, spelled as the header spells them.
-        Assert.Equal((1u << 11, 1u << 16, 1u << 27, 1u << 28, (1u << 29) - 1),
+        Assert.Equal((1u << 11, 1u << 16, 1u << 27, 1u << 28, 0xFFFF_FFFFu),
             ((uint)UiStyleFields.Rgba, (uint)UiStyleFields.Width, (uint)UiStyleFields.Border,
                 (uint)UiStyleFields.Content, (uint)UiStyleFields.All));
-        Assert.Equal((1u, 3u), ((uint)UiContentKind.Measured, (uint)UiMeasureMode.MinContent));
+        Assert.Equal((1u << 29, 1u << 30, 1u << 31),
+            ((uint)UiStyleFields.BorderRgba, (uint)UiStyleFields.Radii, (uint)UiStyleFields.TextRgba));
+        Assert.Equal((1u, 2u, 3u),
+            ((uint)UiContentKind.Measured, (uint)UiContentKind.Text, (uint)UiMeasureMode.MinContent));
         Assert.Equal((2u, 3u, 5u, 6u, 4u, 1u, 2u),
             ((uint)UiFlexDirection.Column, (uint)UiFlexDirection.ColumnReverse, (uint)UiAlign.Baseline,
                 (uint)UiAlignContent.SpaceEvenly, (uint)UiOverflow.Clip, (uint)UiBoxSizing.BorderBox,
@@ -80,7 +86,7 @@ public sealed class RustUiDocumentTests
     {
         using RustUiDocument document = new(Library);
         Assert.Equal(1u, document.AbiVersion);
-        Assert.Equal(3u, document.DocumentAbiVersion);
+        Assert.Equal(4u, document.DocumentAbiVersion);
         Assert.Throws<ArgumentOutOfRangeException>(() => new RustUiDocument(Library, 10_001));
         Assert.Throws<ArgumentException>(() => new RustUiDocument("relative/library.dylib"));
     }
@@ -97,16 +103,16 @@ public sealed class RustUiDocumentTests
                 NativeLibrary.GetExport(module, "lf_ui_document_create"));
             DestroyDocument destroy = Marshal.GetDelegateForFunctionPointer<DestroyDocument>(
                 NativeLibrary.GetExport(module, "lf_ui_document_destroy"));
-            Assert.Equal(3u, version());
+            Assert.Equal(4u, version());
             IntPtr sentinel = 0x5a5a;
-            foreach (uint refused in new uint[] { 0, 1, 2, 4, uint.MaxValue })
+            foreach (uint refused in new uint[] { 0, 1, 2, 3, 5, uint.MaxValue })
             {
                 IntPtr document = sentinel;
                 Assert.Equal(UiDocumentStatus.AbiMismatch, create(refused, 0, ref document));
                 Assert.Equal(sentinel, document); // Nothing is written on a refusal.
             }
             IntPtr created = IntPtr.Zero;
-            Assert.Equal(UiDocumentStatus.Ok, create(3, 0, ref created));
+            Assert.Equal(UiDocumentStatus.Ok, create(4, 0, ref created));
             Assert.NotEqual(IntPtr.Zero, created);
             destroy(created);
         }
@@ -133,8 +139,18 @@ public sealed class RustUiDocumentTests
         Assert.Equal(UiStyleFields.All, UiOperation.Insert(UiNodeRef.None, style).Fields);
         Assert.Equal(style, UiOperation.Insert(UiNodeRef.None, style).Style);
         Assert.Equal(default, UiOperation.Move(UiNodeRef.Inserted(0), UiNodeRef.Inserted(1)).Style);
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            UiOperation.Patch(UiNodeRef.Inserted(0), (UiStyleFields)(1u << 29), style));
+        // Every bit names a field (document ABI 4): paint patches carry their paint only.
+        style.BorderRgba = 5;
+        style.Radii = UiCorners.All(3);
+        style.TextRgba = 7;
+        style.SetText(1, new UiTextRange(4, 2), new UiTextStyle(16));
+        Assert.Equal(default(UiStyle) with { BorderRgba = 5, Radii = UiCorners.All(3), TextRgba = 7 },
+            UiOperation.Patch(UiNodeRef.Inserted(0),
+                UiStyleFields.BorderRgba | UiStyleFields.Radii | UiStyleFields.TextRgba, style).Style);
+        UiStyle text = UiOperation.Patch(UiNodeRef.Inserted(0), UiStyleFields.Content, style).Style;
+        Assert.Equal((UiContentKind.Text, 1u, 4u, 2u, 16.0), (text.ContentKind, text.Font, text.TextOffset,
+            text.TextLength, text.FontSize));
+        Assert.Equal(0u, text.BorderRgba);
     }
 
     [Fact]
@@ -326,7 +342,11 @@ public sealed class RustUiDocumentTests
         [
             // An insert must carry every field; masks name known fields only.
             Poke(UiOperation.Insert(parent, box), 4, (uint)UiStyleFields.All & ~(uint)UiStyleFields.Rgba),
-            Poke(color, 4, (uint)UiStyleFields.Rgba | 1u << 29),
+            // Paint and text outside the mask, and the text reserved word whatever the mask.
+            Poke(color, STYLE + 464, 1.0), // radii.top_left
+            Poke(color, STYLE + 456, 0xffu), // border_rgba
+            Poke(color, STYLE + 496, 1u), // font
+            Poke(color, STYLE + 508, 1u), // text_reserved
             // A patch's unmasked members are zero, as bit patterns: -0.0 is not zero.
             Poke(color, STYLE + 48, 1.0), // grow
             Poke(color, STYLE + 56, -0.0), // shrink
@@ -442,16 +462,16 @@ public sealed class RustUiDocumentTests
     {
         using RustUiDocument document = new(Library);
         byte[] shared = new byte[1024];
-        Span<UiOperation> operations = MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 536));
+        Span<UiOperation> operations = MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 616));
         operations[0] = Insert(UiNodeRef.None, 4, 4);
         byte[] before = (byte[])shared.Clone();
         Assert.Throws<ArgumentException>(() => document.Apply(0,
-            MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 536)), new UiNodeId[1],
-            MemoryMarshal.Cast<byte, UiSceneCommand>(shared.AsSpan(528, 176)), out _));
+            MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 616)), new UiNodeId[1],
+            MemoryMarshal.Cast<byte, UiSceneCommand>(shared.AsSpan(608, 176)), out _));
         Assert.Throws<ArgumentException>(() => document.Apply(0,
-            MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 536)),
-            MemoryMarshal.Cast<byte, UiNodeId>(shared.AsSpan(712, 16)),
-            MemoryMarshal.Cast<byte, UiSceneCommand>(shared.AsSpan(544, 176)), out _));
+            MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 616)),
+            MemoryMarshal.Cast<byte, UiNodeId>(shared.AsSpan(776, 16)),
+            MemoryMarshal.Cast<byte, UiSceneCommand>(shared.AsSpan(616, 176)), out _));
         Assert.Equal(before, shared);
         Assert.Equal(UiDocumentStatus.Ok, document.ReadScene([], out UiSceneInfo info));
         Assert.Equal(0ul, info.DocumentRevision);

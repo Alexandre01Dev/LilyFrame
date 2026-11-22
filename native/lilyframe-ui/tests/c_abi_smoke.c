@@ -25,7 +25,18 @@ _Static_assert(offsetof(lf_ui_node_id, slot) == 8 && offsetof(lf_ui_node_id, gen
 _Static_assert(sizeof(lf_ui_node_ref) == 24 && offsetof(lf_ui_node_ref, id) == 8, "node ref layout");
 _Static_assert(sizeof(lf_ui_length) == 16 && offsetof(lf_ui_length, value) == 8, "length layout");
 _Static_assert(sizeof(lf_ui_edge_lengths) == 64 && sizeof(lf_ui_edges) == 32, "edges layout");
-_Static_assert(sizeof(lf_ui_style) == 456 && _Alignof(lf_ui_style) == 8, "style size/alignment");
+_Static_assert(sizeof(lf_ui_style) == 536 && _Alignof(lf_ui_style) == 8, "style size/alignment");
+_Static_assert(offsetof(lf_ui_style, border_rgba) == 456 && offsetof(lf_ui_style, radii) == 464, "style paint");
+_Static_assert(offsetof(lf_ui_style, font) == 496 && offsetof(lf_ui_style, text_reserved) == 508, "style text");
+_Static_assert(offsetof(lf_ui_style, font_size) == 512 && offsetof(lf_ui_style, letter_spacing) == 528, "style text style");
+_Static_assert(sizeof(lf_ui_corners) == 32, "corners layout");
+_Static_assert(sizeof(lf_ui_paint_command) == 104 && _Alignof(lf_ui_paint_command) == 8, "paint command size/alignment");
+_Static_assert(offsetof(lf_ui_paint_command, rect) == 24 && offsetof(lf_ui_paint_command, radii) == 40, "paint command boxes");
+_Static_assert(offsetof(lf_ui_paint_command, border) == 56 && offsetof(lf_ui_paint_command, content) == 72, "paint command border/content");
+_Static_assert(offsetof(lf_ui_paint_command, font) == 80 && offsetof(lf_ui_paint_command, glyph_count) == 88, "paint command text");
+_Static_assert(offsetof(lf_ui_paint_command, baseline) == 96 && offsetof(lf_ui_paint_command, reserved) == 100, "paint command tail");
+_Static_assert(sizeof(lf_ui_paint_glyph) == 8 && offsetof(lf_ui_paint_glyph, x) == 4, "paint glyph layout");
+_Static_assert(sizeof(lf_ui_paint_info) == 32 && offsetof(lf_ui_paint_info, clip_depth) == 24, "paint info layout");
 _Static_assert(offsetof(lf_ui_style, rgba) == 44 && offsetof(lf_ui_style, grow) == 48, "style scalars");
 _Static_assert(offsetof(lf_ui_style, basis) == 72 && offsetof(lf_ui_style, column_gap) == 200, "style lengths");
 _Static_assert(offsetof(lf_ui_style, padding) == 216 && offsetof(lf_ui_style, inset) == 344, "style edges");
@@ -35,7 +46,7 @@ _Static_assert(sizeof(lf_ui_measure_axis) == 16 && offsetof(lf_ui_measure_axis, 
 _Static_assert(sizeof(lf_ui_measure_request) == 56 && offsetof(lf_ui_measure_request, width) == 24, "measure request layout");
 _Static_assert(offsetof(lf_ui_measure_request, content) == 16 && offsetof(lf_ui_measure_request, height) == 40, "measure request tail");
 _Static_assert(sizeof(lf_ui_size) == 16, "size layout");
-_Static_assert(sizeof(lf_ui_op) == 536 && _Alignof(lf_ui_op) == 8, "op size/alignment");
+_Static_assert(sizeof(lf_ui_op) == 616 && _Alignof(lf_ui_op) == 8, "op size/alignment");
 _Static_assert(offsetof(lf_ui_op, target) == 8 && offsetof(lf_ui_op, parent) == 32, "op refs");
 _Static_assert(offsetof(lf_ui_op, before) == 56 && offsetof(lf_ui_op, style) == 80, "op before/style");
 _Static_assert(sizeof(lf_ui_scene_command) == 88 && offsetof(lf_ui_scene_command, x) == 56, "command layout");
@@ -239,12 +250,12 @@ static int check_document(void *module)
     lf_ui_batch_result result;
     lf_ui_scene_info info;
     int status = 1;
-    if (apply(document, 0, ops, 3, ids, 3, commands, 5, NULL, NULL, &result) != LF_UI_BUFFER_TOO_SMALL
+    if (apply(document, 0, ops, 3, NULL, 0, ids, 3, commands, 5, NULL, NULL, &result) != LF_UI_BUFFER_TOO_SMALL
         || result.inserted_count != 3 || result.command_count != 6 || result.document_revision != 0) {
         fputs("C11 smoke: a too-small command buffer committed or misreported sizes\n", stderr);
         goto done;
     }
-    if (apply(document, 0, ops, 3, ids, 3, commands, 6, NULL, NULL, &result) != LF_UI_OK
+    if (apply(document, 0, ops, 3, NULL, 0, ids, 3, commands, 6, NULL, NULL, &result) != LF_UI_OK
         || result.document_revision != 1 || result.command_count != 6
         || commands[0].kind != LF_UI_SCENE_INSERT || commands[3].kind != LF_UI_SCENE_UPDATE
         || !same_id(commands[2].after, ids[1]) || commands[5].x != 8 || commands[5].y != 0) {
@@ -258,15 +269,15 @@ static int check_document(void *module)
     }
     lf_ui_op patch = { .kind = LF_UI_OP_PATCH, .fields = LF_UI_FIELD_RGBA, .style = { .rgba = 0xffffffffu },
                        .target = { .kind = LF_UI_REF_EXISTING, .id = ids[2] } };
-    if (apply(document, 0, &patch, 1, NULL, 0, commands, 6, NULL, NULL, &result) != LF_UI_STALE_REVISION
-        || apply(document, 1, &patch, 1, NULL, 0, commands, 6, NULL, NULL, &result) != LF_UI_OK
+    if (apply(document, 0, &patch, 1, NULL, 0, NULL, 0, commands, 6, NULL, NULL, &result) != LF_UI_STALE_REVISION
+        || apply(document, 1, &patch, 1, NULL, 0, NULL, 0, commands, 6, NULL, NULL, &result) != LF_UI_OK
         || result.command_count != 1 || commands[0].kind != LF_UI_SCENE_UPDATE
         || !same_id(commands[0].node, ids[2]) || commands[0].rgba != 0xffffffffu) {
         fputs("C11 smoke: patch did not produce exactly one update\n", stderr);
         goto done;
     }
     patch.kind = 99u;
-    if (apply(document, 2, &patch, 1, NULL, 0, commands, 6, NULL, NULL, &result) != LF_UI_MALFORMED_OPERATION
+    if (apply(document, 2, &patch, 1, NULL, 0, NULL, 0, commands, 6, NULL, NULL, &result) != LF_UI_MALFORMED_OPERATION
         || result.error_operation != 0 || result.document_revision != 2) {
         fputs("C11 smoke: malformed operation was not rejected\n", stderr);
         goto done;
@@ -310,9 +321,9 @@ static int check_document(void *module)
     text.style.content = 42u;
     uint32_t calls = 0;
     lf_ui_node_id text_id;
-    if (apply(document, 2, &text, 1, &text_id, 1, commands, 6, NULL, NULL, &result)
+    if (apply(document, 2, &text, 1, NULL, 0, &text_id, 1, commands, 6, NULL, NULL, &result)
             != LF_UI_MEASUREMENT_FAILED
-        || apply(document, 2, &text, 1, &text_id, 1, commands, 6, smoke_measure, &calls, &result)
+        || apply(document, 2, &text, 1, NULL, 0, &text_id, 1, commands, 6, smoke_measure, &calls, &result)
             != LF_UI_OK
         || calls == 0 || result.command_count != 2 || commands[1].kind != LF_UI_SCENE_UPDATE
         || commands[1].x != 12 || commands[1].width != 6 || commands[1].height != 12) {
@@ -347,9 +358,42 @@ static int check_document(void *module)
         goto done;
     }
     const uint32_t measured = text_measure(font, (const uint8_t *)"ab cd", 5, &text_style, &max_content, &size);
+    /* The document shares the font, then sets and paints "ab cd" in a text leaf: one line, 4 glyphs. */
+    __typeof__(&lf_ui_document_add_font) add_font =
+        (__typeof__(&lf_ui_document_add_font))dlsym(module, "lf_ui_document_add_font");
+    __typeof__(&lf_ui_document_read_paint) read_paint =
+        (__typeof__(&lf_ui_document_read_paint))dlsym(module, "lf_ui_document_read_paint");
+    uint32_t font_number = 0;
+    const uint32_t added = add_font != NULL ? add_font(document, font, &font_number) : LF_UI_INVALID_ARGUMENT;
     font_destroy(font);
     if (measured != LF_UI_OK || size.width != 27 || size.height != 13) {
         fputs("C11 smoke: unexpected text measurement\n", stderr);
+        goto done;
+    }
+    if (added != LF_UI_OK || font_number != 1 || read_paint == NULL) {
+        fputs("C11 smoke: could not add a font to the document\n", stderr);
+        goto done;
+    }
+    lf_ui_op leaf = text;
+    leaf.style.content_kind = LF_UI_CONTENT_TEXT;
+    leaf.style.content = 0;
+    leaf.style.font = font_number;
+    leaf.style.text_offset = 2;
+    leaf.style.text_length = 5;
+    leaf.style.font_size = 12;
+    leaf.style.text_rgba = 0x000000ffu;
+    const char batch_text[] = "  ab cd";
+    lf_ui_paint_command paint[16];
+    lf_ui_paint_glyph placed[8];
+    lf_ui_paint_info info = { 0 };
+    if (apply(document, result.document_revision, &leaf, 1, (const uint8_t *)batch_text, 7, &text_id, 1,
+              commands, 6, NULL, NULL, &result) != LF_UI_OK
+        || read_paint(document, paint, 0, placed, 0, &info) != LF_UI_BUFFER_TOO_SMALL
+        || read_paint(document, paint, 16, placed, 8, &info) != LF_UI_OK || info.glyph_count != 4
+        || paint[info.command_count - 1u].kind != LF_UI_PAINT_TEXT
+        || paint[info.command_count - 1u].glyph_count != 4 || paint[info.command_count - 1u].rect.width != 27
+        || placed[3].codepoint != 'd' || placed[3].x != paint[info.command_count - 1u].rect.x + 21) {
+        fputs("C11 smoke: unexpected display list for a text leaf\n", stderr);
         goto done;
     }
     status = 0;

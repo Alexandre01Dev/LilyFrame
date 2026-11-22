@@ -6,6 +6,7 @@
 use std::mem::{forget, size_of};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::slice;
+use std::sync::Arc;
 
 use super::document::{RawMeasureAxis, RawMeasureRequest, RawSize, disjoint, optional_range};
 use super::{INVALID_ARGUMENT, OK, PANIC, checked_range, overlaps};
@@ -65,7 +66,14 @@ const _: () = {
 
 /// Opaque `lf_ui_text_font`.
 pub struct UiTextFont {
-    font: Font,
+    font: Arc<Font>,
+}
+
+impl UiTextFont {
+    /// The font, shared: a document holding it keeps it alive after `lf_ui_text_font_destroy`.
+    pub(crate) fn shared(&self) -> Arc<Font> {
+        Arc::clone(&self.font)
+    }
 }
 
 /// Text ABI version. This export cannot panic.
@@ -143,7 +151,9 @@ pub unsafe extern "C" fn lf_ui_text_font_create(
             FontError::AllocationFailed => ALLOCATION_FAILED,
             _ => INVALID_FONT,
         })?;
-        Ok(Box::into_raw(Box::new(UiTextFont { font })))
+        Ok(Box::into_raw(Box::new(UiTextFont {
+            font: Arc::new(font),
+        })))
     }));
     match outcome {
         Ok(Ok(font)) => {

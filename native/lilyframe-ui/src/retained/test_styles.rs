@@ -81,6 +81,7 @@ impl From<Fixed> for Style {
             },
             rgba: fixed.rgba,
             content: None,
+            ..Style::default()
         }
         .canonicalized()
     }

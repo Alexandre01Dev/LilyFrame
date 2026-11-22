@@ -1,19 +1,26 @@
 //! Pure-Rust retained document: a transactional mutation core over flexbox-styled nodes, laid out
 //! by the flex engine (`flex`) with results reused across commits.
 //!
-//! This module has no FFI (see `ffi/document.rs`), renderer, DOM, CSS, focus or input surface.
+//! This module has no FFI (see `ffi/document.rs`), renderer, DOM or CSS. It produces the renderer's display list
+//! (`paint`) and owns its text leaves' strings and fonts.
 //! The committed boxes are bit for bit those of `flex::compute_layout` on the same tree; see
 //! `UiDocument` for how a batch recomputes only what it can have changed.
 #![forbid(unsafe_code)]
 
 use std::cell::OnceCell;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::flex::pass::{LayoutSource, PassError, Workspace};
 use crate::flex::{self, Constraints, FlexError};
 use crate::layout::{MAX_COORDINATE, MAX_DEPTH, MAX_NODES};
+use crate::text::{self, Font, TextStyle};
 
 pub(crate) const MAX_OPERATIONS: usize = 10_000;
+/// Fonts one document holds (they are never removed before the document).
+pub const MAX_FONTS: usize = 1024;
+/// UTF-8 bytes of one text leaf, and of a batch's text.
+pub const MAX_TEXT_BYTES: usize = 1 << 24;
 /// Bound cumulative removed-node visits and move ancestry checks in one transaction.
 const MAX_TRANSACTION_WORK: usize = MAX_NODES * MAX_DEPTH as usize;
 
@@ -53,24 +60,101 @@ impl NodeId {
     }
 }
 
-/// A node's style: its flexbox layout style, its color, and whether the host measures its content.
+/// A node's style: its flexbox layout style, its paint (colors, corner radii), and its content: none, a leaf the
+/// host measures, or a text the document sets itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Style {
     pub layout: flex::Style,
-    /// Packed RGBA, carried to the display list; it never affects layout.
+    /// Background, packed RGBA (red in the high byte), carried to the display list; it never affects layout.
     pub rgba: u32,
-    /// `Some(key)` for a measured leaf (text, an image): its content box is sized by the [`Measurer`] the batch is
-    /// applied with, and `key` names that content for the host. The document keeps the measurer's answers until
-    /// the node's style or key changes, so a host gives content a new key whenever it changes.
+    /// `Some(key)` for a measured leaf (an image, a host-drawn text): its content box is sized by the [`Measurer`] the
+    /// batch is applied with, and `key` names that content for the host. The document keeps the measurer's answers
+    /// until the node's style or key changes, so a host gives content a new key whenever it changes.
     pub content: Option<u64>,
+    /// Border color, every side; the widths are the layout's border. Paint only.
+    pub border_rgba: u32,
+    /// Text color of a text leaf. Paint only.
+    pub text_rgba: u32,
+    /// Corner radii of the border box, in points. Paint only.
+    pub radii: Corners,
+    /// `Some` for a text leaf: the document holds its string, sets it in one of its fonts and measures it itself.
+    pub text: Option<Text>,
+}
+
+/// Corner radii, in points: circular corners, scaled down together when adjacent ones overlap (CSS).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Corners {
+    pub top_left: f64,
+    pub top_right: f64,
+    pub bottom_right: f64,
+    pub bottom_left: f64,
+}
+
+impl Corners {
+    fn canonical(self) -> Self {
+        let zero = |value: f64| if value == 0.0 { 0.0 } else { value };
+        Corners {
+            top_left: zero(self.top_left),
+            top_right: zero(self.top_right),
+            bottom_right: zero(self.bottom_right),
+            bottom_left: zero(self.bottom_left),
+        }
+    }
+
+    fn is_valid(&self) -> bool {
+        [
+            self.top_left,
+            self.top_right,
+            self.bottom_right,
+            self.bottom_left,
+        ]
+        .iter()
+        .all(|&radius| radius.is_finite() && (0.0..=MAX_COORDINATE).contains(&radius))
+    }
+
+    pub fn is_zero(&self) -> bool {
+        self.top_left == 0.0
+            && self.top_right == 0.0
+            && self.bottom_right == 0.0
+            && self.bottom_left == 0.0
+    }
+}
+
+/// A text leaf: its font, how it is set, and where its string is.
+///
+/// In a mutation, `start` and `length` give the string's UTF-8 bytes in the batch's text (on character boundaries).
+/// In a committed style, the document holds the string: `length` is its length and `start` counts the node's text
+/// changes, so that a new string always makes a new style (and a new measurement).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Text {
+    /// A font of this document ([`UiDocument::add_font`]), numbered from 1.
+    pub font: u32,
+    pub style: TextStyle,
+    pub start: u32,
+    pub length: u32,
 }
 
 impl Style {
     fn canonicalized(self) -> Self {
+        let zero = |value: f64| if value == 0.0 { 0.0 } else { value };
         Self {
             layout: self.layout.canonical(),
+            radii: self.radii.canonical(),
+            text: self.text.map(|text| Text {
+                style: TextStyle {
+                    font_size: zero(text.style.font_size),
+                    line_height: zero(text.style.line_height),
+                    letter_spacing: zero(text.style.letter_spacing),
+                },
+                ..text
+            }),
             ..self
         }
+    }
+
+    /// Whether the layout pass asks for this node's content size.
+    fn is_measured(&self) -> bool {
+        self.content.is_some() || self.text.is_some()
     }
 }
 
@@ -88,32 +172,52 @@ pub trait Measurer {
     ) -> Option<flex::Size>;
 }
 
-/// The pass's view of the batch's [`Measurer`]: slots become identities and content keys, and a missing
-/// answer becomes a non-finite size (which stops the pass) with `failed` set, so it is reported as the host's.
-struct Measuring<'a> {
+/// The pass's view of the batch's measurers: text leaves are set by the document, other measured leaves by the
+/// host's [`Measurer`] (slots become identities and content keys). A missing answer becomes a non-finite size (which
+/// stops the pass) with `failed` or `missing` set, so it is reported as the host's.
+struct Measuring<'a, 'h> {
     slots: &'a [Slot],
     styles: &'a [Style],
+    texts: &'a [String],
+    fonts: &'a [Arc<Font>],
     epoch: u64,
-    host: &'a mut dyn Measurer,
+    host: Option<&'a mut (dyn Measurer + 'h)>,
     failed: bool,
+    missing: bool,
 }
 
-impl flex::ContentMeasurer for Measuring<'_> {
+const NO_SIZE: flex::Size = flex::Size {
+    width: f64::NAN,
+    height: f64::NAN,
+};
+
+impl flex::ContentMeasurer for Measuring<'_, '_> {
     fn measure(&mut self, node: flex::NodeId, request: flex::MeasureRequest) -> flex::Size {
-        let slot = &self.slots[node.0 as usize];
+        let index = node.0 as usize;
+        let style = &self.styles[index];
+        if let Some(text) = style.text {
+            // Validated when staged: the font exists and the style is in range.
+            return match self.fonts.get((text.font as usize).wrapping_sub(1)) {
+                Some(font) => {
+                    text::measure(font, &self.texts[index], &text.style, request).unwrap_or(NO_SIZE)
+                }
+                None => NO_SIZE,
+            };
+        }
+        let Some(host) = self.host.as_mut() else {
+            self.missing = true;
+            return NO_SIZE;
+        };
         let id = NodeId {
             epoch: self.epoch,
             slot: node.0,
-            generation: slot.generation,
+            generation: self.slots[index].generation,
         };
-        let content = self.styles[node.0 as usize].content.unwrap_or(0);
-        self.host.measure(id, content, request).unwrap_or_else(|| {
-            self.failed = true;
-            flex::Size {
-                width: f64::NAN,
-                height: f64::NAN,
-            }
-        })
+        host.measure(id, style.content.unwrap_or(0), request)
+            .unwrap_or_else(|| {
+                self.failed = true;
+                NO_SIZE
+            })
     }
 }
 
@@ -147,10 +251,13 @@ pub mod fields {
     pub const MARGIN: u32 = 1 << 25;
     pub const INSET: u32 = 1 << 26;
     pub const BORDER: u32 = 1 << 27;
-    /// Whether the node is a measured leaf, and its content key.
+    /// The node's content: none, a measured leaf and its key, or a text leaf (its string, font and text style).
     pub const CONTENT: u32 = 1 << 28;
+    pub const BORDER_RGBA: u32 = 1 << 29;
+    pub const RADII: u32 = 1 << 30;
+    pub const TEXT_RGBA: u32 = 1 << 31;
     /// Every field.
-    pub const ALL: u32 = (1 << 29) - 1;
+    pub const ALL: u32 = u32::MAX;
 }
 
 /// A field-wise patch: the fields named by `fields` are taken from `style`, the others are left
@@ -251,6 +358,16 @@ impl StylePatch {
         }
         if has(fields::CONTENT) {
             style.content = self.style.content;
+            style.text = self.style.text;
+        }
+        if has(fields::BORDER_RGBA) {
+            style.border_rgba = self.style.border_rgba;
+        }
+        if has(fields::RADII) {
+            style.radii = self.style.radii;
+        }
+        if has(fields::TEXT_RGBA) {
+            style.text_rgba = self.style.text_rgba;
         }
         *style = style.canonicalized();
     }
@@ -319,6 +436,10 @@ pub enum RetainedError {
     MeasurementFailed,
     /// The measurer answered a non-finite or negative size.
     InvalidMeasurement,
+    /// A text leaf names a font the document does not hold.
+    InvalidFont,
+    /// A text's range is outside the batch's text or not on character boundaries, or too long.
+    InvalidText,
 }
 
 /// IDs returned by `Insert`, in insert-operation order. `None` means the inserted node was
@@ -520,6 +641,18 @@ fn same_style(left: &Style, right: &Style) -> bool {
     left == right
 }
 
+/// Whether two styles have the same paint: colors, radii and content. The scene revision follows boxes and paint;
+/// layout fields the display list also reads (border widths, padding, overflow) advance only the document revision,
+/// which versions the display list.
+fn same_paint(left: &Style, right: &Style) -> bool {
+    left.rgba == right.rgba
+        && left.border_rgba == right.border_rgba
+        && left.text_rgba == right.text_rgba
+        && left.radii == right.radii
+        && left.content == right.content
+        && left.text == right.text
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Slot {
     generation: u32,
@@ -533,6 +666,7 @@ struct Marks {
     touched: u64,
     invalidated: u64,
     restyled: u64,
+    retexted: u64,
 }
 
 /// The staged arena as the layout pass sees it.
@@ -571,7 +705,7 @@ impl LayoutSource for StagedTree<'_> {
     }
 
     fn is_measured(&self, node: u32) -> bool {
-        self.slots[node as usize].node.is_some() && self.styles[node as usize].content.is_some()
+        self.slots[node as usize].node.is_some() && self.styles[node as usize].is_measured()
     }
 }
 
@@ -609,6 +743,12 @@ pub struct UiDocument {
     staged_slots: Vec<Slot>,
     staged_styles: Vec<Style>,
     staged_free: Vec<u32>,
+    /// Each slot's text-leaf string, beside the styles and staged the same way (`retexted` journals the staged
+    /// changes); a slot keeps its string's capacity, so steady-state text changes allocate nothing.
+    texts: Vec<String>,
+    staged_texts: Vec<String>,
+    /// The fonts text leaves are set in, numbered from 1; never removed before the document.
+    fonts: Vec<Arc<Font>>,
 
     // Per-batch journal. `marks.len() >= staged_slots.len()` always holds.
     batch: u64,
@@ -616,6 +756,8 @@ pub struct UiDocument {
     touched: Vec<u32>,
     /// Slots whose staged style the batch set; commit and rollback copy only these styles.
     restyled: Vec<u32>,
+    /// Slots whose staged text the batch set; commit and rollback copy only these strings.
+    retexted: Vec<u32>,
     /// Committed and staged free lists agree on `..free_low_water` during a batch.
     free_low_water: usize,
     staging: bool,
@@ -681,10 +823,14 @@ impl UiDocument {
             staged_slots: Vec::new(),
             staged_styles: Vec::new(),
             staged_free: Vec::new(),
+            texts: Vec::new(),
+            staged_texts: Vec::new(),
+            fonts: Vec::new(),
             batch: 0,
             marks: Vec::new(),
             touched: Vec::new(),
             restyled: Vec::new(),
+            retexted: Vec::new(),
             free_low_water: 0,
             staging: false,
             engine: Workspace::default(),
@@ -725,7 +871,10 @@ impl UiDocument {
         self.staged_slots.try_reserve(nodes).map_err(failed)?;
         self.styles.try_reserve(nodes).map_err(failed)?;
         self.staged_styles.try_reserve(nodes).map_err(failed)?;
+        self.texts.try_reserve(nodes).map_err(failed)?;
+        self.staged_texts.try_reserve(nodes).map_err(failed)?;
         self.restyled.try_reserve(nodes).map_err(failed)?;
+        self.retexted.try_reserve(nodes).map_err(failed)?;
         self.free.try_reserve(nodes).map_err(failed)?;
         self.staged_free.try_reserve(nodes).map_err(failed)?;
         self.marks.try_reserve(nodes).map_err(failed)?;
@@ -796,6 +945,47 @@ impl UiDocument {
         operations: &[Mutation],
         measurer: Option<&mut dyn Measurer>,
     ) -> Result<BatchResult, RetainedError> {
+        self.apply_batch_text(expected_revision, operations, "", measurer)
+    }
+
+    /// Hold `font` for text leaves; returns its number (from 1), which styles name in [`Text::font`].
+    pub fn add_font(&mut self, font: Arc<Font>) -> Result<u32, RetainedError> {
+        if self.fonts.len() >= MAX_FONTS {
+            return Err(RetainedError::InvalidFont);
+        }
+        self.fonts
+            .try_reserve(1)
+            .map_err(|_| RetainedError::AllocationFailed)?;
+        self.fonts.push(font);
+        Ok(self.fonts.len() as u32)
+    }
+
+    /// The font numbered `font` (from 1).
+    pub fn font(&self, font: u32) -> Option<&Arc<Font>> {
+        self.fonts.get((font as usize).wrapping_sub(1))
+    }
+
+    /// The committed string of a text leaf.
+    pub fn text_of(&self, id: NodeId) -> Option<&str> {
+        committed_node(&self.slots, self.epoch, id)?;
+        self.styles[id.slot as usize].text?;
+        Some(&self.texts[id.slot as usize])
+    }
+
+    /// The committed style of a node.
+    pub fn style_of(&self, id: NodeId) -> Option<&Style> {
+        committed_node(&self.slots, self.epoch, id)?;
+        Some(&self.styles[id.slot as usize])
+    }
+
+    /// [`Self::apply_batch_with`] for a batch whose text leaves take their strings from `text` (see [`Text`]).
+    pub fn apply_batch_text(
+        &mut self,
+        expected_revision: u64,
+        operations: &[Mutation],
+        text: &str,
+        measurer: Option<&mut dyn Measurer>,
+    ) -> Result<BatchResult, RetainedError> {
         // The result vector is the only allocation of this convenience API; reserve it before any
         // state changes so a failed reservation cannot follow a commit.
         let insert_count = operations
@@ -808,7 +998,7 @@ impl UiDocument {
                 .try_reserve_exact(insert_count)
                 .map_err(|_| RetainedError::AllocationFailed)?;
         }
-        self.stage_batch(expected_revision, operations, measurer)
+        self.stage_batch_text(expected_revision, operations, text, measurer)
             .map_err(|failure| failure.error)?;
         let summary = self.commit_staged();
         inserted_ids.extend_from_slice(&self.inserted);
@@ -837,13 +1027,28 @@ impl UiDocument {
     /// Validate and stage a whole batch without committing it. The staged outputs can be inspected
     /// with `last_inserted` and `last_scene_commands`; then call `commit_staged` or `discard_staged`.
     /// Steady-state staging reuses document-owned scratch and allocates nothing.
+    #[cfg(test)]
     pub(crate) fn stage_batch(
         &mut self,
         expected_revision: u64,
         operations: &[Mutation],
         measurer: Option<&mut dyn Measurer>,
     ) -> Result<Staged, Failure> {
+        self.stage_batch_text(expected_revision, operations, "", measurer)
+    }
+
+    /// [`Self::stage_batch`] with the batch's text, where text leaves' strings are.
+    pub(crate) fn stage_batch_text(
+        &mut self,
+        expected_revision: u64,
+        operations: &[Mutation],
+        text: &str,
+        measurer: Option<&mut dyn Measurer>,
+    ) -> Result<Staged, Failure> {
         self.discard_staged();
+        if text.len() > MAX_TEXT_BYTES {
+            return Err(Failure::of(RetainedError::InvalidText));
+        }
         if expected_revision != self.document_revision {
             return Err(Failure::of(RetainedError::StaleRevision {
                 expected: expected_revision,
@@ -865,7 +1070,7 @@ impl UiDocument {
                 commands: 0,
             });
         }
-        let result = self.stage_operations(operations, measurer);
+        let result = self.stage_operations(operations, text, measurer);
         if result.is_err() {
             self.discard_staged();
         }
@@ -875,6 +1080,7 @@ impl UiDocument {
     fn stage_operations(
         &mut self,
         operations: &[Mutation],
+        text: &str,
         measurer: Option<&mut dyn Measurer>,
     ) -> Result<Staged, Failure> {
         let insert_count = operations
@@ -894,7 +1100,7 @@ impl UiDocument {
         self.begin_staging().map_err(Failure::of)?;
         let mut work = 0usize;
         for (operation_index, operation) in operations.iter().enumerate() {
-            self.stage_operation(operation_index, *operation, &mut work)
+            self.stage_operation(operation_index, *operation, text, &mut work)
                 .map_err(|error| Failure {
                     error,
                     operation: Some(operation_index),
@@ -953,6 +1159,30 @@ impl UiDocument {
         self.free
             .try_reserve(self.staged_free.len().saturating_sub(self.free.len()))
             .map_err(failed)?;
+        // Committed strings get, now, the room their new text needs; new slots get their committed strings, which
+        // the commit fills (`texts` runs ahead of `slots` until then, and a rollback truncates it).
+        let committed_len = self.slots.len();
+        self.texts.truncate(committed_len);
+        self.texts
+            .try_reserve(self.staged_texts.len() - committed_len)
+            .map_err(failed)?;
+        for index in committed_len..self.staged_texts.len() {
+            let mut string = String::new();
+            string
+                .try_reserve_exact(self.staged_texts[index].len())
+                .map_err(failed)?;
+            self.texts.push(string);
+        }
+        for &slot in &self.retexted {
+            let index = slot as usize;
+            if index < committed_len {
+                let needed = self.staged_texts[index].len();
+                let committed = &mut self.texts[index];
+                committed
+                    .try_reserve(needed.saturating_sub(committed.len()))
+                    .map_err(failed)?;
+            }
+        }
         self.pending = Some(Pending {
             arena_changed: true,
             scene_changed,
@@ -985,6 +1215,7 @@ impl UiDocument {
         &mut self,
         operation_index: usize,
         operation: Mutation,
+        text: &str,
         work: &mut usize,
     ) -> Result<(), RetainedError> {
         match operation {
@@ -993,7 +1224,12 @@ impl UiDocument {
                 before,
                 style,
             } => {
-                let style = style.canonicalized();
+                let mut style = style.canonicalized();
+                let source = text_source(&style, text)?;
+                if let Some(text) = style.text.as_mut() {
+                    // A new node: its string's serial starts anywhere, since nothing compares it with an older one.
+                    text.start = 0;
+                }
                 let parent_slot = match parent {
                     Some(parent_ref) => Some(self.resolve_staged(parent_ref, operation_index)?),
                     None => None,
@@ -1003,6 +1239,9 @@ impl UiDocument {
                     None => None,
                 };
                 let slot = self.insert_staged(parent_slot, before_slot, style, work)?;
+                if let Some(source) = source {
+                    self.stage_text(slot, source)?;
+                }
                 // A reused slot must not answer with its previous occupant's results.
                 self.invalidate(slot)?;
                 if let Some(parent) = parent_slot {
@@ -1020,11 +1259,33 @@ impl UiDocument {
                 let old = self.staged_styles[slot as usize];
                 let mut style = old;
                 fields.apply(&mut style);
+                let mut source = None;
+                if fields.fields & fields::CONTENT != 0 {
+                    source = text_source(&style, text)?;
+                }
+                let mut new_string = false;
+                if let (Some(source), Some(new)) = (source, style.text.as_mut()) {
+                    let same = old.text.is_some() && self.staged_texts[slot as usize] == source;
+                    // The same string keeps its serial; a new one takes the next, so the style differs.
+                    new.start = match old.text {
+                        Some(old) if same => old.start,
+                        Some(old) => old.start.wrapping_add(1),
+                        None => 0,
+                    };
+                    new.length = source.len() as u32;
+                    new_string = !same;
+                }
                 if !same_style(&old, &style) {
                     self.restyle(slot, style)?;
-                    // A color is not layout: only a layout style or content change invalidates anything
-                    // (a new content key also forgets the measurer's answers for the old one).
-                    if old.layout != style.layout || old.content != style.content {
+                    if new_string && let Some(source) = source {
+                        self.stage_text(slot, source)?;
+                    }
+                    // Paint is not layout: only a layout style or content change invalidates anything (new
+                    // content also forgets the measurements of the old).
+                    if old.layout != style.layout
+                        || old.content != style.content
+                        || old.text != style.text
+                    {
                         self.invalidate_ancestry(slot)?;
                     }
                 }
@@ -1100,6 +1361,27 @@ impl UiDocument {
         Ok(())
     }
 
+    /// Set a staged text leaf's string, journaled once per batch like a style. Its storage is kept across
+    /// changes, so a string no longer than the slot's longest one allocates nothing.
+    fn stage_text(&mut self, slot: u32, source: &str) -> Result<(), RetainedError> {
+        self.ensure_marks(slot)?;
+        let index = slot as usize;
+        if self.marks[index].retexted != self.batch {
+            self.retexted
+                .try_reserve(1)
+                .map_err(|_| RetainedError::AllocationFailed)?;
+            self.marks[index].retexted = self.batch;
+            self.retexted.push(slot);
+        }
+        let staged = &mut self.staged_texts[index];
+        staged.clear();
+        staged
+            .try_reserve(source.len())
+            .map_err(|_| RetainedError::AllocationFailed)?;
+        staged.push_str(source);
+        Ok(())
+    }
+
     /// Forget the layout results cached for `slot`, once per batch, and remember it: a rollback
     /// forgets again whatever the staged pass computed for it.
     fn invalidate(&mut self, slot: u32) -> Result<(), RetainedError> {
@@ -1165,10 +1447,30 @@ impl UiDocument {
             validate_tree_links(&self.staged_slots, root, slot, node).map_err(Failure::of)?;
             // L5: a measured node must be a leaf. Adding a child touches the parent, so this sees it.
             let style = &self.staged_styles[slot as usize];
-            let measured_parent = style.content.is_some() && node.first_child.is_some();
-            if measured_parent || !flex::valid_style(&style.layout) {
+            let measured_parent = style.is_measured() && node.first_child.is_some();
+            let text_valid = style.text.is_none_or(|text| {
+                style.content.is_none()
+                    && text.style.is_valid()
+                    && text.style.font_size <= MAX_COORDINATE
+                    && text.style.line_height <= MAX_COORDINATE
+                    && text.style.letter_spacing <= MAX_COORDINATE
+            });
+            if measured_parent
+                || !flex::valid_style(&style.layout)
+                || !style.radii.is_valid()
+                || !text_valid
+            {
                 return Err(Failure {
                     error: RetainedError::InvalidStyle,
+                    operation: None,
+                    node: Some(self.id_for_staged(slot)),
+                });
+            }
+            if let Some(text) = style.text
+                && self.font(text.font).is_none()
+            {
+                return Err(Failure {
+                    error: RetainedError::InvalidFont,
                     operation: None,
                     node: Some(self.id_for_staged(slot)),
                 });
@@ -1215,25 +1517,29 @@ impl UiDocument {
             slots: &self.staged_slots,
             styles: &self.staged_styles,
         };
-        let mut measuring = measurer.map(|host| Measuring {
+        let mut measuring = Measuring {
             slots: &self.staged_slots,
             styles: &self.staged_styles,
+            texts: &self.staged_texts,
+            fonts: &self.fonts,
             epoch: self.epoch,
-            host,
+            host: measurer,
             failed: false,
-        });
-        let outcome = self.engine.layout(
-            &tree,
-            root,
-            Constraints::default(),
-            measuring
-                .as_mut()
-                .map(|measuring| measuring as &mut dyn flex::ContentMeasurer),
-        );
-        let host_failed = measuring.is_some_and(|measuring| measuring.failed);
+            missing: false,
+        };
+        let outcome = self
+            .engine
+            .layout(&tree, root, Constraints::default(), Some(&mut measuring));
+        let (host_failed, missing) = (measuring.failed, measuring.missing);
         let record = match outcome {
             Ok(record) => record,
-            Err(failure) => return Err(self.pass_failure(failure, host_failed)),
+            Err(failure) => {
+                let mut failure = self.pass_failure(failure, host_failed);
+                if missing {
+                    failure.error = RetainedError::MissingMeasurer;
+                }
+                return Err(failure);
+            }
         };
         self.placed = self.engine.computed().len();
         #[cfg(test)]
@@ -1385,8 +1691,10 @@ impl UiDocument {
             let id = self.id_for_staged(slot);
             let rect = rect.ok_or(Failure::of(RetainedError::InvalidTree))?;
             let unchanged = committed_node(&self.slots, self.epoch, id).is_some_and(|old| {
-                self.styles[slot as usize].rgba == rgba
-                    && old.rect.is_some_and(|old| old.same_bits(rect))
+                same_paint(
+                    &self.styles[slot as usize],
+                    &self.staged_styles[slot as usize],
+                ) && old.rect.is_some_and(|old| old.same_bits(rect))
             });
             if !unchanged {
                 self.push_command(SceneCommand::Update {
@@ -1440,6 +1748,15 @@ impl UiDocument {
                         self.styles[slot as usize] = self.staged_styles[slot as usize];
                     }
                 }
+                // Room was reserved while staging: these copies allocate nothing.
+                for index in committed_len..self.staged_texts.len() {
+                    self.texts[index].clone_from(&self.staged_texts[index]);
+                }
+                for &slot in &self.retexted {
+                    if (slot as usize) < committed_len {
+                        self.texts[slot as usize].clone_from(&self.staged_texts[slot as usize]);
+                    }
+                }
                 self.free.truncate(self.free_low_water);
                 self.free
                     .extend_from_slice(&self.staged_free[self.free_low_water..]);
@@ -1454,6 +1771,7 @@ impl UiDocument {
             self.staging = false;
             self.touched.clear();
             self.restyled.clear();
+            self.retexted.clear();
             #[cfg(test)]
             if self.verify_commits {
                 self.verify_consistency();
@@ -1487,8 +1805,17 @@ impl UiDocument {
                 }
             }
             self.restyled.clear();
+            // A staged string never shrinks its storage, so restoring the committed one allocates nothing.
+            for &slot in &self.retexted {
+                if (slot as usize) < committed_len {
+                    self.staged_texts[slot as usize].clone_from(&self.texts[slot as usize]);
+                }
+            }
+            self.retexted.clear();
             self.staged_slots.truncate(committed_len);
             self.staged_styles.truncate(committed_len);
+            self.staged_texts.truncate(committed_len);
+            self.texts.truncate(committed_len);
             self.staged_free.truncate(self.free_low_water);
             // The staged list held the committed one at batch start, so its capacity suffices.
             self.staged_free
@@ -1657,6 +1984,10 @@ impl UiDocument {
             self.staged_styles
                 .try_reserve(1)
                 .map_err(|_| RetainedError::AllocationFailed)?;
+            self.staged_texts
+                .try_reserve(1)
+                .map_err(|_| RetainedError::AllocationFailed)?;
+            self.staged_texts.push(String::new());
             self.staged_slots.push(Slot {
                 generation: 1,
                 retired: false,
@@ -1882,7 +2213,10 @@ impl UiDocument {
         assert_eq!(self.slots.len(), self.staged_slots.len());
         assert_eq!(self.styles.len(), self.slots.len());
         assert_eq!(self.staged_styles.len(), self.staged_slots.len());
+        assert_eq!(self.texts.len(), self.slots.len());
+        assert_eq!(self.staged_texts.len(), self.staged_slots.len());
         assert!(self.restyled.is_empty());
+        assert!(self.retexted.is_empty());
         for (index, (committed, staged)) in self.slots.iter().zip(&self.staged_slots).enumerate() {
             assert_eq!(committed.generation, staged.generation);
             assert_eq!(committed.retired, staged.retired);
@@ -1891,6 +2225,10 @@ impl UiDocument {
                 (Some(a), Some(b)) => {
                     assert!(a.same_links(&b));
                     assert!(same_style(&self.styles[index], &self.staged_styles[index]));
+                    if let Some(text) = self.styles[index].text {
+                        assert_eq!(self.texts[index], self.staged_texts[index]);
+                        assert_eq!(self.texts[index].len(), text.length as usize);
+                    }
                     assert_eq!(a.depth, b.depth);
                     assert!(a.rect.zip(b.rect).is_some_and(|(a, b)| a.same_bits(b)));
                 }
@@ -1909,8 +2247,8 @@ impl UiDocument {
         let mut order = Vec::new();
         let mut tree_ids = vec![u32::MAX; self.slots.len()];
         let mut tree: Option<flex::FlexTree> = None;
-        // Content keys by stateless tree node (preorder, as the tree numbers its nodes).
-        let mut contents: Vec<Option<u64>> = Vec::new();
+        // Content by stateless tree node (preorder, as the tree numbers its nodes): a host key, or a text's slot.
+        let mut contents: Vec<Option<Result<u64, u32>>> = Vec::new();
         let mut current = Some(root);
         while let Some(slot) = current {
             let node = self.slots[slot as usize]
@@ -1922,7 +2260,7 @@ impl UiDocument {
             });
             assert_eq!(node.depth, expected_depth);
             let style = self.styles[slot as usize];
-            let measured = style.content.is_some();
+            let measured = style.is_measured();
             let id = match (node.parent, tree.as_mut()) {
                 (None, None) => {
                     tree = Some(if measured {
@@ -1944,7 +2282,11 @@ impl UiDocument {
                 _ => panic!("the root comes first and only once"),
             };
             assert_eq!(id.0 as usize, contents.len());
-            contents.push(style.content);
+            contents.push(match (style.content, style.text) {
+                (Some(key), _) => Some(Ok(key)),
+                (None, Some(_)) => Some(Err(slot)),
+                (None, None) => None,
+            });
             tree_ids[slot as usize] = id.0;
             order.push(slot);
             current = next_in_tree(&self.slots, root, slot).unwrap();
@@ -1952,26 +2294,39 @@ impl UiDocument {
         assert_eq!(order.len(), self.live_count);
         let tree = tree.unwrap();
         struct Replay<'a> {
-            contents: &'a [Option<u64>],
-            measure: fn(u64, flex::MeasureRequest) -> flex::Size,
+            contents: &'a [Option<Result<u64, u32>>],
+            measure: Option<fn(u64, flex::MeasureRequest) -> flex::Size>,
+            document: &'a UiDocument,
         }
         impl flex::ContentMeasurer for Replay<'_> {
             fn measure(&mut self, node: flex::NodeId, request: flex::MeasureRequest) -> flex::Size {
-                (self.measure)(self.contents[node.0 as usize].unwrap(), request)
+                match self.contents[node.0 as usize].unwrap() {
+                    Ok(key) => (self
+                        .measure
+                        .expect("measured leaves need `verify_measurer`"))(
+                        key, request
+                    ),
+                    Err(slot) => {
+                        let text = self.document.styles[slot as usize].text.unwrap();
+                        let font = self.document.font(text.font).unwrap();
+                        text::measure(
+                            font,
+                            &self.document.texts[slot as usize],
+                            &text.style,
+                            request,
+                        )
+                        .unwrap()
+                    }
+                }
             }
         }
-        let mut replay = self.verify_measurer.map(|measure| Replay {
+        let mut replay = Replay {
             contents: &contents,
-            measure,
-        });
-        let layout = flex::compute_layout(
-            &tree,
-            Constraints::default(),
-            replay
-                .as_mut()
-                .map(|replay| replay as &mut dyn flex::ContentMeasurer),
-        )
-        .expect("the committed tree lays out (measured leaves need `verify_measurer`)");
+            measure: self.verify_measurer,
+            document: self,
+        };
+        let layout = flex::compute_layout(&tree, Constraints::default(), Some(&mut replay))
+            .expect("the committed tree lays out (measured leaves need `verify_measurer`)");
         // Absolute boxes, bit for bit, and the subtree bounds the hit test relies on.
         let mut absolute = vec![Rect::EMPTY; self.slots.len()];
         for &slot in &order {
@@ -2247,6 +2602,21 @@ fn committed_node(slots: &[Slot], epoch: u64, id: NodeId) -> Option<&Node> {
         .and_then(|slot| slot.node.as_ref())
 }
 
+/// The string a style's text names in the batch's text, if it is a text leaf.
+fn text_source<'t>(style: &Style, text: &'t str) -> Result<Option<&'t str>, RetainedError> {
+    let Some(leaf) = style.text else {
+        return Ok(None);
+    };
+    let start = leaf.start as usize;
+    let end = start
+        .checked_add(leaf.length as usize)
+        .ok_or(RetainedError::InvalidText)?;
+    if end > text.len() || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+        return Err(RetainedError::InvalidText);
+    }
+    Ok(Some(&text[start..end]))
+}
+
 fn charge_work(work: &mut usize, amount: usize) -> Result<(), RetainedError> {
     *work = work.checked_add(amount).ok_or(RetainedError::WorkLimit)?;
     if *work > MAX_TRANSACTION_WORK {
@@ -2268,6 +2638,9 @@ struct Placement {
     /// Union of the boxes placed so far in this subtree.
     bounds: Rect,
 }
+
+mod paint;
+pub use paint::{DisplayList, PaintCommand, PaintCounts, PaintGlyph, PaintRect, PaintSink};
 
 mod pointer;
 pub use pointer::{

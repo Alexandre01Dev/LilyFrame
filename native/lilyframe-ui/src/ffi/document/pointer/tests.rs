@@ -53,6 +53,8 @@ impl Scene {
                 0,
                 operations.as_ptr(),
                 4,
+                std::ptr::null(),
+                0,
                 ids.as_mut_ptr(),
                 4,
                 commands.as_mut_ptr(),

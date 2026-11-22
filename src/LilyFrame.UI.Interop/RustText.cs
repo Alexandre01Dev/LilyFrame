@@ -196,6 +196,22 @@ public sealed unsafe class RustTextEngine : IDisposable
         }
     }
 
+    /// <summary>The loaded module, to check that a font is shared within one library.</summary>
+    internal IntPtr Module => _owner.DangerousGetHandle();
+
+    /// <summary>Runs <paramref name="use"/> with the live native handle of <paramref name="font"/>, under the lock.</summary>
+    internal T Use<T>(RustTextFont font, Func<IntPtr, T> use)
+    {
+        lock (_lifetime)
+        {
+            ObjectDisposedException.ThrowIf(_owner.IsClosed, this);
+            ObjectDisposedException.ThrowIf(font.Handle == IntPtr.Zero, font);
+            T result = use(font.Handle);
+            GC.KeepAlive(_owner);
+            return result;
+        }
+    }
+
     internal void Destroy(RustTextFont font)
     {
         lock (_lifetime)

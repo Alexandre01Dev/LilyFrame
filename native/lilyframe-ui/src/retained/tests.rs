@@ -2019,6 +2019,7 @@ fn random_flexbox_batches_lay_out_bit_for_bit_like_the_stateless_engine() {
         },
         rgba: 1,
         content: None,
+        ..Style::default()
     };
     let root = only_id(&apply(&mut document, &[insert(None, None, root_style)]));
     let (mut accepted, mut rejected, mut selective, mut eras) = (0, 0, 0, 0);
@@ -2044,6 +2045,7 @@ fn random_flexbox_batches_lay_out_bit_for_bit_like_the_stateless_engine() {
                             layout: random_style(&mut random),
                             rgba: random.next(0, 1 << 32) as u32,
                             content: None,
+                            ..Style::default()
                         },
                     )
                 }
@@ -2055,6 +2057,7 @@ fn random_flexbox_batches_lay_out_bit_for_bit_like_the_stateless_engine() {
                             layout: random_style(&mut random),
                             rgba: random.next(0, 1 << 32) as u32,
                             content: None,
+                            ..Style::default()
                         },
                     },
                 },
@@ -2077,6 +2080,7 @@ fn random_flexbox_batches_lay_out_bit_for_bit_like_the_stateless_engine() {
                             },
                             rgba: 0,
                             content: None,
+                            ..Style::default()
                         },
                     },
                 },
@@ -2122,6 +2126,7 @@ fn every_shared_fixture_lays_out_in_the_document_whole_or_node_by_node() {
             layout: case.nodes[index].2,
             rgba: index as u32,
             content: None,
+            ..Style::default()
         };
         // In one batch, with references to earlier inserts.
         let mut whole = UiDocument::new().unwrap();

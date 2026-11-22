@@ -11,6 +11,7 @@ use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::slice;
 
+use super::text::UiTextFont;
 use super::{BUFFER_TOO_SMALL, INVALID_ARGUMENT, OK, PANIC, checked_range, overlaps};
 use crate::flex::{
     Align, AlignContent, BoxSizing, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
@@ -18,9 +19,11 @@ use crate::flex::{
 };
 use crate::layout::MAX_NODES;
 use crate::retained::{
-    Failure, MAX_OPERATIONS, Measurer, Mutation, NodeId, NodeRef, PointerInput, RetainedError,
-    SceneCommand, Style, StylePatch, UiDocument, fields,
+    Corners, Failure, MAX_OPERATIONS, MAX_TEXT_BYTES, Measurer, Mutation, NodeId, NodeRef,
+    PaintCommand, PaintGlyph, PaintSink, PointerInput, RetainedError, SceneCommand, Style,
+    StylePatch, Text, UiDocument, fields,
 };
+use crate::text::TextStyle;
 
 mod pointer;
 pub use pointer::{lf_ui_document_hit_test, lf_ui_document_pointer_events};
@@ -28,7 +31,9 @@ pub use pointer::{lf_ui_document_hit_test, lf_ui_document_pointer_events};
 /// Version of the retained-document structures and exports, checked by `lf_ui_document_create`.
 /// Version 2: nodes carry a flexbox style (`lf_ui_style`) and are laid out by the flex engine.
 /// Version 3: a style can make its node a measured leaf, sized by the host's measure callback.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 3;
+/// Version 4: paint (border color, corner radii, text color) and text leaves in styles, the batch's text passed to
+/// `apply`, document fonts, and the display list (`lf_ui_document_read_paint`).
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 4;
 
 const INVALID_COUNT: u32 = 2;
 const INVALID_TREE: u32 = 3;
@@ -56,10 +61,15 @@ const DOCUMENT_POISONED: u32 = 25;
 const MEASUREMENT_FAILED: u32 = 29;
 const INVALID_MEASUREMENT: u32 = 30;
 const REENTRANT_CALL: u32 = 31;
+/// Shared with the text ABI: a font the document does not hold, or a null font.
+const INVALID_FONT: u32 = 32;
+/// Shared with the text ABI: the batch's text is not UTF-8, or a text range does not fit it.
+const INVALID_TEXT: u32 = 33;
 
 /// `LF_UI_CONTENT_*`: whether a node is laid out by its style or measured by the host.
 const CONTENT_NONE: u32 = 0;
 const CONTENT_MEASURED: u32 = 1;
+const CONTENT_TEXT: u32 = 2;
 
 /// `LF_UI_MEASURE_*`, in `LilyFrame.Layout`'s `MeasureMode` order.
 const MEASURE_UNDEFINED: u32 = 0;
@@ -87,6 +97,14 @@ const SCENE_MOVE: u32 = 3;
 const SCENE_UPDATE: u32 = 4;
 
 const NO_OPERATION: u32 = u32::MAX;
+
+/// `LF_UI_PAINT_*`: display-list command kinds.
+const PAINT_FILL: u32 = 1;
+const PAINT_BORDER: u32 = 2;
+const PAINT_TEXT: u32 = 3;
+const PAINT_CONTENT: u32 = 4;
+const PAINT_PUSH_CLIP: u32 = 5;
+const PAINT_POP_CLIP: u32 = 6;
 
 /// `lf_ui_node_id`: all-zero means "no node".
 #[repr(C)]
@@ -135,7 +153,17 @@ pub struct RawEdges {
     pub bottom: f64,
 }
 
-/// `lf_ui_style`: a node's flexbox style and color. Enumerations use the `LF_UI_*` tags of the
+/// `lf_ui_corners`: corner radii in points.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RawCorners {
+    pub top_left: f64,
+    pub top_right: f64,
+    pub bottom_right: f64,
+    pub bottom_left: f64,
+}
+
+/// `lf_ui_style`: a node's flexbox style and paint, and its content. Enumerations use the `LF_UI_*` tags of the
 /// header, numbered as `LilyFrame.Layout` declares them.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -169,11 +197,92 @@ pub struct RawStyle {
     pub margin: RawEdgeLengths,
     pub inset: RawEdgeLengths,
     pub border: RawEdges,
-    /// `LF_UI_CONTENT_*`: `NONE` (laid out by its style) or `MEASURED` (a leaf the host sizes).
+    /// `LF_UI_CONTENT_*`: `NONE` (laid out by its style), `MEASURED` (a leaf the host sizes) or `TEXT`.
     pub content_kind: u32,
     pub content_reserved: u32,
     /// For a measured leaf, the host's key for its content; zero otherwise.
     pub content: u64,
+    pub border_rgba: u32,
+    pub text_rgba: u32,
+    pub radii: RawCorners,
+    /// A text leaf: a document font (from 1), its string's bytes in the batch's text, and how it is set; zero
+    /// otherwise.
+    pub font: u32,
+    pub text_offset: u32,
+    pub text_length: u32,
+    pub text_reserved: u32,
+    pub font_size: f64,
+    pub line_height: f64,
+    pub letter_spacing: f64,
+}
+
+/// `lf_ui_paint_rect`: an absolute rectangle.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RawPaintRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// `lf_ui_paint_corners`: corner radii.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RawPaintCorners {
+    pub top_left: f32,
+    pub top_right: f32,
+    pub bottom_right: f32,
+    pub bottom_left: f32,
+}
+
+/// `lf_ui_paint_edges`: border widths.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RawPaintEdges {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+/// `lf_ui_paint_command`: one display-list command; fields a kind does not use are zero.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RawPaintCommand {
+    pub kind: u32,
+    pub rgba: u32,
+    pub node: RawNodeId,
+    pub rect: RawPaintRect,
+    pub radii: RawPaintCorners,
+    pub border: RawPaintEdges,
+    pub content: u64,
+    pub font: u32,
+    pub first_glyph: u32,
+    pub glyph_count: u32,
+    pub font_size: f32,
+    pub baseline: f32,
+    pub reserved: u32,
+}
+
+/// `lf_ui_paint_glyph`: a character drawn with its origin at (x, its line's baseline).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RawPaintGlyph {
+    pub codepoint: u32,
+    pub x: f32,
+}
+
+/// `lf_ui_paint_info`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RawPaintInfo {
+    pub document_revision: u64,
+    pub scene_revision: u64,
+    pub command_count: u32,
+    pub glyph_count: u32,
+    pub clip_depth: u32,
+    pub reserved: u32,
 }
 
 /// `lf_ui_measure_axis`: `LF_UI_MEASURE_*` and, for `EXACTLY` and `AT_MOST`, a size.
@@ -316,7 +425,17 @@ const _: () = {
     assert!(size_of::<RawLength>() == 16);
     assert!(size_of::<RawEdgeLengths>() == 64);
     assert!(size_of::<RawEdges>() == 32);
-    assert!(size_of::<RawStyle>() == 456);
+    assert!(size_of::<RawStyle>() == 536);
+    assert!(std::mem::offset_of!(RawStyle, border_rgba) == 456);
+    assert!(std::mem::offset_of!(RawStyle, radii) == 464);
+    assert!(std::mem::offset_of!(RawStyle, font) == 496);
+    assert!(std::mem::offset_of!(RawStyle, font_size) == 512);
+    assert!(size_of::<RawPaintCommand>() == 104);
+    assert!(std::mem::offset_of!(RawPaintCommand, rect) == 24);
+    assert!(std::mem::offset_of!(RawPaintCommand, content) == 72);
+    assert!(std::mem::offset_of!(RawPaintCommand, baseline) == 96);
+    assert!(size_of::<RawPaintGlyph>() == 8);
+    assert!(size_of::<RawPaintInfo>() == 32);
     assert!(std::mem::offset_of!(RawStyle, grow) == 48);
     assert!(std::mem::offset_of!(RawStyle, basis) == 72);
     assert!(std::mem::offset_of!(RawStyle, padding) == 216);
@@ -327,7 +446,7 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 536);
+    assert!(size_of::<RawOperation>() == 616);
     assert!(std::mem::offset_of!(RawOperation, target) == 8);
     assert!(std::mem::offset_of!(RawOperation, style) == 80);
     assert!(size_of::<RawSceneCommand>() == 88);
@@ -471,6 +590,8 @@ pub unsafe extern "C" fn lf_ui_document_apply(
     expected_revision: u64,
     operations: *const RawOperation,
     operation_count: u32,
+    text: *const u8,
+    text_length: u32,
     inserted: *mut RawNodeId,
     inserted_capacity: u32,
     commands: *mut RawSceneCommand,
@@ -491,8 +612,15 @@ pub unsafe extern "C" fn lf_ui_document_apply(
     let count = operation_count as usize;
     // An over-long batch is reported as INVALID_COUNT without inspecting its input pointer.
     let used_input = if count <= MAX_OPERATIONS { count } else { 0 };
-    let (Some(input_range), Some(inserted_range), Some(command_range)) = (
+    let text_count = text_length as usize;
+    let used_text = if text_count <= MAX_TEXT_BYTES {
+        text_count
+    } else {
+        0
+    };
+    let (Some(input_range), Some(text_range), Some(inserted_range), Some(command_range)) = (
         optional_range(operations, used_input),
+        optional_range(text, used_text),
         optional_range(inserted.cast_const(), inserted_capacity as usize),
         optional_range(commands.cast_const(), command_capacity as usize),
     ) else {
@@ -502,6 +630,7 @@ pub unsafe extern "C" fn lf_ui_document_apply(
         Some(document_range),
         Some(result_range),
         input_range,
+        text_range,
         inserted_range,
         command_range,
     ]) {
@@ -523,11 +652,21 @@ pub unsafe extern "C" fn lf_ui_document_apply(
     let _busy = Busy(&unsafe { &*document }.busy);
     _busy.0.set(true);
     let mut report = Report::default();
+    let bytes: &[u8] = if used_text == 0 {
+        &[]
+    } else {
+        // SAFETY: checked shape; caller guarantees initialized, unmutated input for the call.
+        unsafe { slice::from_raw_parts(text, used_text) }
+    };
+    let batch_text = std::str::from_utf8(bytes);
     let status = if handle.poisoned {
         DOCUMENT_POISONED
-    } else if count > MAX_OPERATIONS {
+    } else if count > MAX_OPERATIONS || text_count > MAX_TEXT_BYTES {
         INVALID_COUNT
+    } else if batch_text.is_err() {
+        INVALID_TEXT
     } else {
+        let batch_text = batch_text.unwrap_or_default();
         let input: &[RawOperation] = if count == 0 {
             &[]
         } else {
@@ -543,6 +682,7 @@ pub unsafe extern "C" fn lf_ui_document_apply(
                 handle,
                 expected_revision,
                 input,
+                batch_text,
                 Output {
                     inserted,
                     inserted_capacity: inserted_capacity as usize,
@@ -648,6 +788,281 @@ pub unsafe extern "C" fn lf_ui_document_read_scene(
     status
 }
 
+/// Hold a text font for the document's text leaves and write its number (from 1) to `out_font`.
+///
+/// The document shares the font: destroying the font with `lf_ui_text_font_destroy` afterwards is allowed, and the
+/// document keeps it until it is destroyed itself. The font must come from this loaded library.
+///
+/// # Safety
+/// `document` exclusively owned for the call; `font` a live font from `lf_ui_text_font_create`; `out_font` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_add_font(
+    document: *mut UiDocumentHandle,
+    font: *const UiTextFont,
+    out_font: *mut u32,
+) -> u32 {
+    let (Some(document_range), Some(out_range)) =
+        (checked_range(document, 1), checked_range(out_font, 1))
+    else {
+        return INVALID_ARGUMENT;
+    };
+    if overlaps(&document_range, &out_range) {
+        return INVALID_ARGUMENT;
+    }
+    // SAFETY: shape-checked writable slot.
+    unsafe { out_font.write(0) };
+    if checked_range(font, 1).is_none() {
+        return INVALID_FONT;
+    }
+    // SAFETY: shape-checked, exclusively owned for the call.
+    let Some(handle) = (unsafe { enter(document) }) else {
+        return REENTRANT_CALL;
+    };
+    if handle.poisoned {
+        return DOCUMENT_POISONED;
+    }
+    // SAFETY: the caller passes a live font of this library; it is only read.
+    let shared = unsafe { &*font }.shared();
+    match handle.document.add_font(shared) {
+        Ok(number) => {
+            // SAFETY: shape-checked writable slot.
+            unsafe { out_font.write(number) };
+            OK
+        }
+        Err(error) => status_of(error),
+    }
+}
+
+/// Writes display-list commands and glyphs into caller buffers while they have room, and counts them all.
+struct PaintWriter {
+    commands: *mut RawPaintCommand,
+    command_capacity: usize,
+    glyphs: *mut RawPaintGlyph,
+    glyph_capacity: usize,
+    command_count: usize,
+    glyph_count: usize,
+}
+
+fn paint_rect(x: f64, y: f64, width: f64, height: f64) -> RawPaintRect {
+    RawPaintRect {
+        x: x as f32,
+        y: y as f32,
+        width: width as f32,
+        height: height as f32,
+    }
+}
+
+fn paint_corners(radii: Corners) -> RawPaintCorners {
+    RawPaintCorners {
+        top_left: radii.top_left as f32,
+        top_right: radii.top_right as f32,
+        bottom_right: radii.bottom_right as f32,
+        bottom_left: radii.bottom_left as f32,
+    }
+}
+
+fn raw_paint(command: PaintCommand) -> RawPaintCommand {
+    let rect =
+        |rect: crate::retained::PaintRect| paint_rect(rect.x, rect.y, rect.width, rect.height);
+    match command {
+        PaintCommand::Fill {
+            node,
+            rect: area,
+            radii,
+            rgba,
+        } => RawPaintCommand {
+            kind: PAINT_FILL,
+            rgba,
+            node: raw_id(Some(node)),
+            rect: rect(area),
+            radii: paint_corners(radii),
+            ..RawPaintCommand::default()
+        },
+        PaintCommand::Border {
+            node,
+            rect: area,
+            radii,
+            widths,
+            rgba,
+        } => RawPaintCommand {
+            kind: PAINT_BORDER,
+            rgba,
+            node: raw_id(Some(node)),
+            rect: rect(area),
+            radii: paint_corners(radii),
+            border: RawPaintEdges {
+                left: widths.left as f32,
+                top: widths.top as f32,
+                right: widths.right as f32,
+                bottom: widths.bottom as f32,
+            },
+            ..RawPaintCommand::default()
+        },
+        PaintCommand::Text {
+            node,
+            line,
+            baseline,
+            font,
+            font_size,
+            rgba,
+            first_glyph,
+            glyph_count,
+        } => RawPaintCommand {
+            kind: PAINT_TEXT,
+            rgba,
+            node: raw_id(Some(node)),
+            rect: rect(line),
+            font,
+            first_glyph,
+            glyph_count,
+            font_size: font_size as f32,
+            baseline: baseline as f32,
+            ..RawPaintCommand::default()
+        },
+        PaintCommand::Content {
+            node,
+            rect: area,
+            key,
+        } => RawPaintCommand {
+            kind: PAINT_CONTENT,
+            node: raw_id(Some(node)),
+            rect: rect(area),
+            content: key,
+            ..RawPaintCommand::default()
+        },
+        PaintCommand::PushClip {
+            node,
+            rect: area,
+            radii,
+        } => RawPaintCommand {
+            kind: PAINT_PUSH_CLIP,
+            node: raw_id(Some(node)),
+            rect: rect(area),
+            radii: paint_corners(radii),
+            ..RawPaintCommand::default()
+        },
+        PaintCommand::PopClip { node } => RawPaintCommand {
+            kind: PAINT_POP_CLIP,
+            node: raw_id(Some(node)),
+            ..RawPaintCommand::default()
+        },
+    }
+}
+
+impl PaintSink for PaintWriter {
+    fn command(&mut self, command: PaintCommand) {
+        if self.command_count < self.command_capacity {
+            // SAFETY: index < capacity of a shape-checked, disjoint, writable caller range.
+            unsafe {
+                self.commands
+                    .add(self.command_count)
+                    .write(raw_paint(command))
+            };
+        }
+        self.command_count += 1;
+    }
+
+    fn glyph(&mut self, glyph: PaintGlyph) {
+        if self.glyph_count < self.glyph_capacity {
+            let raw = RawPaintGlyph {
+                codepoint: glyph.character as u32,
+                x: glyph.x as f32,
+            };
+            // SAFETY: index < capacity of a shape-checked, disjoint, writable caller range.
+            unsafe { self.glyphs.add(self.glyph_count).write(raw) };
+        }
+        self.glyph_count += 1;
+    }
+}
+
+/// Write the committed document's display list into caller buffers, in one call, allocating nothing.
+///
+/// On `LF_UI_BUFFER_TOO_SMALL` the info holds the counts the buffers need and their contents are unspecified.
+///
+/// # Safety
+/// As for `lf_ui_document_read_scene`: an exclusively owned document, live disjoint writable ranges.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_read_paint(
+    document: *mut UiDocumentHandle,
+    commands: *mut RawPaintCommand,
+    command_capacity: u32,
+    glyphs: *mut RawPaintGlyph,
+    glyph_capacity: u32,
+    out_info: *mut RawPaintInfo,
+) -> u32 {
+    let (Some(document_range), Some(info_range)) =
+        (checked_range(document, 1), checked_range(out_info, 1))
+    else {
+        return INVALID_ARGUMENT;
+    };
+    let (Some(command_range), Some(glyph_range)) = (
+        optional_range(commands.cast_const(), command_capacity as usize),
+        optional_range(glyphs.cast_const(), glyph_capacity as usize),
+    ) else {
+        return INVALID_ARGUMENT;
+    };
+    if !disjoint(&[
+        Some(document_range),
+        Some(info_range),
+        command_range,
+        glyph_range,
+    ]) {
+        return INVALID_ARGUMENT;
+    }
+    // SAFETY: shape-checked, disjoint; the caller guarantees exclusive use for the call.
+    let Some(handle) = (unsafe { enter(document) }) else {
+        // SAFETY: shape-checked writable slot, disjoint from every other range.
+        unsafe { out_info.write(RawPaintInfo::default()) };
+        return REENTRANT_CALL;
+    };
+    let mut info = RawPaintInfo {
+        document_revision: handle.document.document_revision(),
+        scene_revision: handle.document.scene_revision(),
+        ..RawPaintInfo::default()
+    };
+    let status = if handle.poisoned {
+        DOCUMENT_POISONED
+    } else {
+        let mut writer = PaintWriter {
+            commands,
+            command_capacity: command_capacity as usize,
+            glyphs,
+            glyph_capacity: glyph_capacity as usize,
+            command_count: 0,
+            glyph_count: 0,
+        };
+        let document = &handle.document;
+        match catch_unwind(AssertUnwindSafe(|| document.paint(&mut writer))) {
+            Ok(counts) => {
+                match (u32::try_from(counts.commands), u32::try_from(counts.glyphs)) {
+                    (Ok(command_count), Ok(glyph_count)) => {
+                        info.command_count = command_count;
+                        info.glyph_count = glyph_count;
+                        // At most MAX_DEPTH clips nest.
+                        info.clip_depth = counts.clip_depth as u32;
+                        if counts.commands > writer.command_capacity
+                            || counts.glyphs > writer.glyph_capacity
+                        {
+                            BUFFER_TOO_SMALL
+                        } else {
+                            OK
+                        }
+                    }
+                    _ => INVALID_COUNT,
+                }
+            }
+            Err(payload) => {
+                forget(payload);
+                handle.poisoned = true;
+                PANIC
+            }
+        }
+    };
+    // SAFETY: shape-checked writable slot, disjoint from every other range.
+    unsafe { out_info.write(info) };
+    status
+}
+
 struct Output {
     inserted: *mut RawNodeId,
     inserted_capacity: usize,
@@ -679,6 +1094,7 @@ fn apply_checked(
     handle: &mut DocumentState,
     expected_revision: u64,
     input: &[RawOperation],
+    text: &str,
     output: Output,
     measurer: Option<&mut dyn Measurer>,
     report: &mut Report,
@@ -697,13 +1113,14 @@ fn apply_checked(
     }
 
     let document = &mut handle.document;
-    let staged = match document.stage_batch(expected_revision, &handle.operations, measurer) {
-        Ok(staged) => staged,
-        Err(failure) => {
-            record_failure(report, failure);
-            return status_of(failure.error);
-        }
-    };
+    let staged =
+        match document.stage_batch_text(expected_revision, &handle.operations, text, measurer) {
+            Ok(staged) => staged,
+            Err(failure) => {
+                record_failure(report, failure);
+                return status_of(failure.error);
+            }
+        };
     #[cfg(test)]
     if handle.panic_while_staging {
         handle.panic_while_staging = false;
@@ -754,7 +1171,8 @@ fn decode_operation(raw: &RawOperation) -> Option<Mutation> {
             })
         }
         OP_PATCH => {
-            if raw.fields & !fields::ALL != 0 || !none_ref(&raw.parent) || !none_ref(&raw.before) {
+            // Every bit of the mask names a field (`fields::ALL` is all 32).
+            if !none_ref(&raw.parent) || !none_ref(&raw.before) {
                 return None;
             }
             Some(Mutation::Patch {
@@ -948,18 +1366,63 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32) -> Option<Style> {
         .iter()
         .all(|value| value.to_bits() == 0)
     );
-    // The reserved word is checked whatever the mask says, as in a length.
-    if raw.content_reserved != 0 {
+    // The reserved words are checked whatever the mask says, as in a length.
+    if raw.content_reserved != 0 || raw.text_reserved != 0 {
         return None;
     }
+    let no_text = raw.font == 0
+        && raw.text_offset == 0
+        && raw.text_length == 0
+        && raw.font_size.to_bits() == 0
+        && raw.line_height.to_bits() == 0
+        && raw.letter_spacing.to_bits() == 0;
     field!(
         fields::CONTENT,
-        style.content = match raw.content_kind {
-            CONTENT_NONE if raw.content == 0 => None,
-            CONTENT_MEASURED => Some(raw.content),
+        match raw.content_kind {
+            CONTENT_NONE if raw.content == 0 && no_text => {}
+            CONTENT_MEASURED if no_text => style.content = Some(raw.content),
+            CONTENT_TEXT if raw.content == 0 => {
+                style.text = Some(Text {
+                    font: raw.font,
+                    style: TextStyle {
+                        font_size: raw.font_size,
+                        line_height: raw.line_height,
+                        letter_spacing: raw.letter_spacing,
+                    },
+                    start: raw.text_offset,
+                    length: raw.text_length,
+                })
+            }
             _ => return None,
         },
-        raw.content_kind == 0 && raw.content == 0
+        raw.content_kind == 0 && raw.content == 0 && no_text
+    );
+    field!(
+        fields::BORDER_RGBA,
+        style.border_rgba = raw.border_rgba,
+        raw.border_rgba == 0
+    );
+    field!(
+        fields::RADII,
+        style.radii = Corners {
+            top_left: raw.radii.top_left,
+            top_right: raw.radii.top_right,
+            bottom_right: raw.radii.bottom_right,
+            bottom_left: raw.radii.bottom_left,
+        },
+        [
+            raw.radii.top_left,
+            raw.radii.top_right,
+            raw.radii.bottom_right,
+            raw.radii.bottom_left
+        ]
+        .iter()
+        .all(|value| value.to_bits() == 0)
+    );
+    field!(
+        fields::TEXT_RGBA,
+        style.text_rgba = raw.text_rgba,
+        raw.text_rgba == 0
     );
     Some(style)
 }
@@ -1186,6 +1649,8 @@ pub(crate) fn status_of(error: RetainedError) -> u32 {
         RetainedError::GeometryLimit => GEOMETRY_LIMIT,
         RetainedError::MissingMeasurer | RetainedError::MeasurementFailed => MEASUREMENT_FAILED,
         RetainedError::InvalidMeasurement => INVALID_MEASUREMENT,
+        RetainedError::InvalidFont => INVALID_FONT,
+        RetainedError::InvalidText => INVALID_TEXT,
     }
 }
 
@@ -1390,15 +1855,34 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         },
         content_kind: if style.content.is_some() {
             CONTENT_MEASURED
+        } else if style.text.is_some() {
+            CONTENT_TEXT
         } else {
             CONTENT_NONE
         },
         content_reserved: 0,
         content: style.content.unwrap_or(0),
+        border_rgba: style.border_rgba,
+        text_rgba: style.text_rgba,
+        radii: RawCorners {
+            top_left: style.radii.top_left,
+            top_right: style.radii.top_right,
+            bottom_right: style.radii.bottom_right,
+            bottom_left: style.radii.bottom_left,
+        },
+        font: style.text.map_or(0, |text| text.font),
+        text_offset: style.text.map_or(0, |text| text.start),
+        text_length: style.text.map_or(0, |text| text.length),
+        text_reserved: 0,
+        font_size: style.text.map_or(0.0, |text| text.style.font_size),
+        line_height: style.text.map_or(0.0, |text| text.style.line_height),
+        letter_spacing: style.text.map_or(0.0, |text| text.style.letter_spacing),
     }
 }
 
 #[cfg(test)]
 mod measure_tests;
+#[cfg(test)]
+mod paint_tests;
 #[cfg(test)]
 mod tests;

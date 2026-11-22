@@ -1,0 +1,1062 @@
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+
+use super::*;
+use crate::flex::tests::Seeded;
+use crate::flex::{
+    self, Align, BoxSizing, Constraints, EdgeLengths, FlexDirection, FlexWrap, Length,
+    MeasureRequest,
+};
+use crate::retained::{Measurer, Mutation, NodeRef, RetainedError, StylePatch, Text, fields};
+use crate::test_alloc::allocations;
+use crate::text::{Font, FontMetrics, TextStyle};
+
+/// The text tests' font: 16 px, letters 8, digits 7, space 4; ascent 12, descent -4, line gap 2 (lines of 18).
+fn font() -> Arc<Font> {
+    static FONT: OnceLock<Arc<Font>> = OnceLock::new();
+    Arc::clone(FONT.get_or_init(|| {
+        let mut glyphs: Vec<(u32, f64)> = vec![(' ' as u32, 4.0)];
+        glyphs.extend(('0'..='9').map(|digit| (digit as u32, 7.0)));
+        glyphs.extend(('a'..='z').map(|letter| (letter as u32, 8.0)));
+        glyphs.sort_unstable_by_key(|&(codepoint, _)| codepoint);
+        let metrics = FontMetrics {
+            pixel_size: 16.0,
+            ascent: 12.0,
+            descent: -4.0,
+            line_gap: 2.0,
+            missing_advance: 0.0,
+        };
+        Arc::new(Font::new(metrics, &glyphs).unwrap())
+    }))
+}
+
+const SET: TextStyle = TextStyle {
+    font_size: 16.0,
+    line_height: 0.0,
+    letter_spacing: 0.0,
+};
+
+const INK: u32 = 0x0000_00ff;
+
+fn sized(width: f64, height: f64) -> Style {
+    Style {
+        layout: flex::Style {
+            width: Length::Points(width),
+            height: Length::Points(height),
+            shrink: 0.0,
+            box_sizing: BoxSizing::BorderBox,
+            align_items: Align::FlexStart,
+            ..flex::Style::DEFAULT
+        },
+        ..Style::default()
+    }
+}
+
+fn edges(value: f64) -> Edges {
+    Edges {
+        left: value,
+        top: value,
+        right: value,
+        bottom: value,
+    }
+}
+
+fn corners(value: f64) -> Corners {
+    Corners {
+        top_left: value,
+        top_right: value,
+        bottom_right: value,
+        bottom_left: value,
+    }
+}
+
+fn padding(value: Length) -> EdgeLengths {
+    EdgeLengths {
+        left: value,
+        top: value,
+        right: value,
+        bottom: value,
+    }
+}
+
+/// A text leaf whose string is appended to the batch's `text`.
+fn text_leaf(style: Style, font: u32, text: &mut String, string: &str) -> Style {
+    let start = text.len() as u32;
+    text.push_str(string);
+    Style {
+        text: Some(Text {
+            font,
+            style: SET,
+            start,
+            length: string.len() as u32,
+        }),
+        text_rgba: INK,
+        ..style
+    }
+}
+
+fn insert(parent: Option<usize>, style: Style) -> Mutation {
+    Mutation::Insert {
+        parent: parent.map(NodeRef::Inserted),
+        before: None,
+        style,
+    }
+}
+
+fn patch(target: NodeId, fields: u32, style: Style) -> Mutation {
+    Mutation::Patch {
+        target: NodeRef::Existing(target),
+        fields: StylePatch { fields, style },
+    }
+}
+
+/// Host content: a fixed size by key, whatever the request.
+fn host_size(key: u64, _request: MeasureRequest) -> flex::Size {
+    flex::Size {
+        width: 8.0 + (key % 40) as f64,
+        height: 6.0 + (key % 16) as f64,
+    }
+}
+
+struct Host;
+
+impl Measurer for Host {
+    fn measure(&mut self, _node: NodeId, key: u64, request: MeasureRequest) -> Option<flex::Size> {
+        Some(host_size(key, request))
+    }
+}
+
+fn document() -> (UiDocument, u32) {
+    let mut document = UiDocument::new().unwrap();
+    document.verify_measurer = Some(host_size);
+    let font = document.add_font(font()).unwrap();
+    (document, font)
+}
+
+fn apply(document: &mut UiDocument, operations: &[Mutation], text: &str) -> Vec<NodeId> {
+    let revision = document.document_revision();
+    document
+        .apply_batch_text(revision, operations, text, Some(&mut Host))
+        .unwrap()
+        .inserted_ids
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+fn rect(x: f64, y: f64, width: f64, height: f64) -> PaintRect {
+    PaintRect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+#[test]
+fn backgrounds_borders_and_clips_come_in_tree_order() {
+    let (mut document, _) = document();
+    let mut root = sized(100.0, 80.0);
+    root.rgba = 0x1020_30ff;
+    root.border_rgba = 0x0000_00ff;
+    root.radii = corners(10.0);
+    root.layout.border = edges(2.0);
+    root.layout.padding = padding(Length::Points(3.0));
+    root.layout.overflow = Overflow::Hidden;
+    let mut red = sized(40.0, 20.0);
+    red.rgba = 0xff00_00ff;
+    // Invisible background (alpha 0), a visible border.
+    let mut green = sized(40.0, 20.0);
+    green.rgba = 0xffff_ff00;
+    green.layout.border = edges(1.0);
+    green.border_rgba = 0x00ff_00ff;
+    // Neither background nor border is visible: no command at all.
+    let mut blank = sized(10.0, 10.0);
+    blank.layout.border = edges(1.0);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), red),
+            insert(Some(0), green),
+            insert(Some(0), blank),
+        ],
+        "",
+    );
+    let list = document.display_list();
+    assert_eq!(
+        list.commands,
+        vec![
+            PaintCommand::Fill {
+                node: ids[0],
+                rect: rect(0.0, 0.0, 100.0, 80.0),
+                radii: corners(10.0),
+                rgba: 0x1020_30ff,
+            },
+            PaintCommand::Border {
+                node: ids[0],
+                rect: rect(0.0, 0.0, 100.0, 80.0),
+                radii: corners(10.0),
+                widths: edges(2.0),
+                rgba: 0x0000_00ff,
+            },
+            PaintCommand::PushClip {
+                node: ids[0],
+                rect: rect(2.0, 2.0, 96.0, 76.0),
+                radii: corners(8.0),
+            },
+            PaintCommand::Fill {
+                node: ids[1],
+                rect: rect(5.0, 5.0, 40.0, 20.0),
+                radii: Corners::default(),
+                rgba: 0xff00_00ff,
+            },
+            PaintCommand::Border {
+                node: ids[2],
+                rect: rect(45.0, 5.0, 40.0, 20.0),
+                radii: Corners::default(),
+                widths: edges(1.0),
+                rgba: 0x00ff_00ff,
+            },
+            PaintCommand::PopClip { node: ids[0] },
+        ]
+    );
+    assert!(list.glyphs.is_empty());
+    let counts = document.paint(&mut DisplayList::default());
+    assert_eq!(
+        counts,
+        PaintCounts {
+            commands: 6,
+            glyphs: 0,
+            clip_depth: 1
+        }
+    );
+}
+
+#[test]
+fn overlapping_radii_scale_down_together() {
+    let area = rect(0.0, 0.0, 60.0, 40.0);
+    // Every side holds 100 of radius: the tightest side (40 / 100) scales all four.
+    assert_eq!(clamped(corners(50.0), area), corners(20.0));
+    let uneven = Corners {
+        top_left: 30.0,
+        top_right: 10.0,
+        bottom_right: 0.0,
+        bottom_left: 0.0,
+    };
+    assert_eq!(
+        clamped(uneven, rect(0.0, 0.0, 20.0, 100.0)),
+        Corners {
+            top_left: 15.0,
+            top_right: 5.0,
+            bottom_right: 0.0,
+            bottom_left: 0.0,
+        }
+    );
+    // Radii that fit are kept; an empty box takes none.
+    assert_eq!(clamped(corners(5.0), area), corners(5.0));
+    assert_eq!(
+        clamped(corners(5.0), rect(0.0, 0.0, 0.0, 10.0)),
+        corners(0.0)
+    );
+    // Inner radii lose the wider adjacent border.
+    let border = Edges {
+        left: 1.0,
+        top: 4.0,
+        right: 0.0,
+        bottom: 9.0,
+    };
+    assert_eq!(
+        inner(corners(6.0), border),
+        Corners {
+            top_left: 2.0,
+            top_right: 2.0,
+            bottom_right: 0.0,
+            bottom_left: 0.0,
+        }
+    );
+}
+
+#[test]
+fn hidden_subtrees_and_empty_clips_paint_nothing_inside() {
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut root = sized(200.0, 100.0);
+    root.rgba = 0x0000_00ff;
+    let mut hidden = sized(50.0, 50.0);
+    hidden.rgba = 0xff00_00ff;
+    hidden.layout.display = Display::None;
+    let mut shut = sized(50.0, 0.0);
+    shut.rgba = 0x00ff_00ff;
+    shut.layout.overflow = Overflow::Clip;
+    let mut inside = sized(10.0, 10.0);
+    inside.rgba = 0x0000_ffff;
+    let words = text_leaf(sized(80.0, 20.0), font, &mut text, "never shown");
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), hidden),
+            insert(Some(1), inside),
+            insert(Some(1), words),
+            insert(Some(0), shut),
+            insert(Some(4), inside),
+        ],
+        &text,
+    );
+    let list = document.display_list();
+    // The root's fill only: the hidden subtree and the clipped-away child are not emitted, and the empty
+    // clip box has no fill of its own.
+    assert_eq!(list.commands.len(), 1, "{:?}", list.commands);
+    assert!(matches!(list.commands[0], PaintCommand::Fill { node, .. } if node == ids[0]));
+    assert!(list.glyphs.is_empty());
+
+    // Shown again, the subtree paints, text included.
+    let shown = Style {
+        layout: flex::Style {
+            display: Display::Flex,
+            ..flex::Style::DEFAULT
+        },
+        ..Style::default()
+    };
+    apply(&mut document, &[patch(ids[1], fields::DISPLAY, shown)], "");
+    let list = document.display_list();
+    assert_eq!(list.glyphs.len(), "nevershown".len());
+    assert!(
+        list.commands
+            .iter()
+            .any(|command| matches!(command, PaintCommand::Fill { node, .. } if *node == ids[2]))
+    );
+}
+
+#[test]
+fn a_text_leaf_is_set_in_lines_with_every_glyph_placed() {
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut root = sized(200.0, 100.0);
+    root.layout.padding = padding(Length::Points(10.0));
+    // 40 wide: "ab cd" is 36, "ab cd ef" would be 56, so two lines.
+    let mut leaf = text_leaf(sized(46.0, 50.0), font, &mut text, "  ab cd\n ef ");
+    leaf.layout.padding = EdgeLengths {
+        left: Length::Points(3.0),
+        top: Length::Points(2.0),
+        right: Length::Points(3.0),
+        bottom: Length::Points(0.0),
+    };
+    leaf.text_rgba = 0x3366_99ff;
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), leaf)],
+        &text,
+    );
+    let list = document.display_list();
+    // Content box: (10 + 3, 10 + 2), 40 wide. Normal lines are 18; the 16-point content area leaves 1 of half
+    // leading above the ascent of 12, so baselines are 13 below each line's top.
+    let line = |row: usize, width: f64, first: u32| PaintCommand::Text {
+        node: ids[1],
+        line: rect(13.0, 12.0 + 18.0 * row as f64, width, 18.0),
+        baseline: 12.0 + 18.0 * row as f64 + 13.0,
+        font,
+        font_size: 16.0,
+        rgba: 0x3366_99ff,
+        first_glyph: first,
+        glyph_count: if row == 0 { 4 } else { 2 },
+    };
+    assert_eq!(list.commands, vec![line(0, 36.0, 0), line(1, 16.0, 4)]);
+    let glyph = |character: char, x: f64| PaintGlyph {
+        character,
+        x: 13.0 + x,
+    };
+    assert_eq!(
+        list.glyphs,
+        vec![
+            glyph('a', 0.0),
+            glyph('b', 8.0),
+            glyph('c', 20.0),
+            glyph('d', 28.0),
+            glyph('e', 0.0),
+            glyph('f', 8.0),
+        ]
+    );
+    assert_eq!(document.text_of(ids[1]), Some("  ab cd\n ef "));
+
+    // Letter spacing and a line height multiple, scaled to 32 points: advances double, plus 1 after each character.
+    let mut text = String::new();
+    let mut bigger = text_leaf(Style::default(), font, &mut text, "ab c");
+    if let Some(leaf) = bigger.text.as_mut() {
+        leaf.style = TextStyle {
+            font_size: 32.0,
+            line_height: 1.5,
+            letter_spacing: 1.0,
+        };
+    }
+    let (mut document, _) = self::document();
+    let ids = apply(
+        &mut document,
+        &[insert(None, sized(300.0, 100.0)), insert(Some(0), bigger)],
+        &text,
+    );
+    let list = document.display_list();
+    let xs: Vec<f64> = list.glyphs.iter().map(|glyph| glyph.x).collect();
+    // a: 0; b: 16 + 1; space 8 + 1 after b (17 + 17 = 34): c at 43.
+    assert_eq!(xs, vec![0.0, 17.0, 43.0]);
+    let PaintCommand::Text {
+        node,
+        line,
+        baseline,
+        ..
+    } = list.commands[0]
+    else {
+        panic!("{:?}", list.commands);
+    };
+    assert_eq!(node, ids[1]);
+    // Every character's spacing counts, the last one's too: "ab" 34, the space 9, "c" 17.
+    assert_eq!((line.width, line.height), (60.0, 48.0));
+    // Content area 32, so half leading 8, then the ascent of 24.
+    assert_eq!(baseline - line.y, 32.0);
+}
+
+#[test]
+fn text_changes_are_transactional_and_the_same_string_changes_nothing() {
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let leaf = text_leaf(Style::default(), font, &mut text, "one two");
+    let ids = apply(
+        &mut document,
+        &[insert(None, sized(300.0, 100.0)), insert(Some(0), leaf)],
+        &text,
+    );
+    let width = |document: &UiDocument| document.snapshot().rects[1].width;
+    assert_eq!(width(&document), 8.0 * 6.0 + 4.0);
+
+    // The same string again, elsewhere in the batch's text: no new revision, no layout.
+    let (document_revision, scene_revision) =
+        (document.document_revision(), document.scene_revision());
+    let mut text = String::from("padding before ");
+    let same = text_leaf(Style::default(), font, &mut text, "one two");
+    apply(
+        &mut document,
+        &[patch(ids[1], fields::CONTENT, same)],
+        &text,
+    );
+    assert_eq!(document.document_revision(), document_revision);
+    assert_eq!(document.scene_revision(), scene_revision);
+
+    // A longer string, then a failure later in the same batch: nothing changes, the old string stays.
+    let mut text = String::new();
+    let longer = text_leaf(Style::default(), font, &mut text, "one two three four");
+    let revision = document.document_revision();
+    let stale = NodeId::from_parts(ids[0].document(), 99, 1);
+    let failed = document.apply_batch_text(
+        revision,
+        &[
+            patch(ids[1], fields::CONTENT, longer),
+            patch(stale, fields::RGBA, Style::default()),
+        ],
+        &text,
+        Some(&mut Host),
+    );
+    assert!(failed.is_err());
+    assert_eq!(document.text_of(ids[1]), Some("one two"));
+    assert_eq!(width(&document), 52.0);
+    assert_eq!(document.display_list().glyphs.len(), 6);
+
+    // Committed: the new string is measured and painted.
+    apply(
+        &mut document,
+        &[patch(ids[1], fields::CONTENT, longer)],
+        &text,
+    );
+    assert_eq!(document.text_of(ids[1]), Some("one two three four"));
+    assert_eq!(width(&document), 8.0 * 15.0 + 4.0 * 3.0);
+    assert_eq!(document.display_list().glyphs.len(), 15);
+    assert!(document.scene_revision() > scene_revision);
+
+    // A color is paint only: the scene changes, layout does not run.
+    let invocations = document.layout_invocations;
+    let blue = Style {
+        text_rgba: 0x0000_ffff,
+        ..Style::default()
+    };
+    let scene = document.scene_revision();
+    apply(&mut document, &[patch(ids[1], fields::TEXT_RGBA, blue)], "");
+    assert_eq!(document.layout_invocations, invocations);
+    assert_eq!(document.scene_revision(), scene + 1);
+
+    // Back to host content: the string is gone from the node.
+    let host = Style {
+        content: Some(7),
+        ..Style::default()
+    };
+    apply(&mut document, &[patch(ids[1], fields::CONTENT, host)], "");
+    assert_eq!(document.text_of(ids[1]), None);
+    let list = document.display_list();
+    assert!(list.glyphs.is_empty());
+    assert!(matches!(
+        list.commands.last(),
+        Some(PaintCommand::Content { key: 7, .. })
+    ));
+}
+
+#[test]
+fn invalid_text_leaves_and_paint_are_refused() {
+    let (mut document, font) = document();
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, sized(100.0, 100.0)),
+            insert(Some(0), sized(10.0, 10.0)),
+        ],
+        "",
+    );
+    let revision = document.document_revision();
+    let refused = |document: &mut UiDocument, operations: &[Mutation], text: &str| {
+        let error = document
+            .apply_batch_text(revision, operations, text, Some(&mut Host))
+            .unwrap_err();
+        assert_eq!(document.document_revision(), revision);
+        error
+    };
+    let leaf = |font: u32, start: u32, length: u32, style: TextStyle| Style {
+        text: Some(Text {
+            font,
+            style,
+            start,
+            length,
+        }),
+        ..Style::default()
+    };
+    let target = ids[1];
+    // Unknown fonts.
+    for unknown in [0, 2, u32::MAX] {
+        assert_eq!(
+            refused(
+                &mut document,
+                &[patch(target, fields::CONTENT, leaf(unknown, 0, 2, SET))],
+                "ab"
+            ),
+            RetainedError::InvalidFont
+        );
+    }
+    // Ranges outside the batch's text, or inside a character.
+    for (start, length) in [(0, 3), (3, 0), (1, 1), (u32::MAX, 2)] {
+        assert_eq!(
+            refused(
+                &mut document,
+                &[patch(
+                    target,
+                    fields::CONTENT,
+                    leaf(font, start, length, SET)
+                )],
+                "é"
+            ),
+            RetainedError::InvalidText,
+            "{start} {length}"
+        );
+    }
+    // Text styles out of range.
+    for style in [
+        TextStyle {
+            font_size: 0.0,
+            ..SET
+        },
+        TextStyle {
+            line_height: -1.0,
+            ..SET
+        },
+        TextStyle {
+            letter_spacing: f64::NAN,
+            ..SET
+        },
+        TextStyle {
+            font_size: 1e12,
+            ..SET
+        },
+    ] {
+        assert_eq!(
+            refused(
+                &mut document,
+                &[patch(target, fields::CONTENT, leaf(font, 0, 1, style))],
+                "a"
+            ),
+            RetainedError::InvalidStyle
+        );
+    }
+    // A text leaf with host content too; a container made a text leaf; negative or infinite radii.
+    let both = Style {
+        content: Some(1),
+        ..leaf(font, 0, 1, SET)
+    };
+    assert_eq!(
+        refused(&mut document, &[patch(target, fields::CONTENT, both)], "a"),
+        RetainedError::InvalidStyle
+    );
+    assert_eq!(
+        refused(
+            &mut document,
+            &[patch(ids[0], fields::CONTENT, leaf(font, 0, 1, SET))],
+            "a"
+        ),
+        RetainedError::InvalidStyle
+    );
+    for radius in [-1.0, f64::INFINITY] {
+        let round = Style {
+            radii: corners(radius),
+            ..Style::default()
+        };
+        assert_eq!(
+            refused(&mut document, &[patch(target, fields::RADII, round)], ""),
+            RetainedError::InvalidStyle
+        );
+    }
+    // A document holds a bounded number of fonts.
+    while document.add_font(self::font()).is_ok() {}
+    assert_eq!(document.fonts.len(), crate::retained::MAX_FONTS);
+}
+
+type Boxes = HashMap<u32, (flex::NodeLayout, PaintRect)>;
+
+/// The document's tree as the stateless engine lays it out: every node's layout and absolute border box.
+fn stateless(document: &UiDocument) -> Boxes {
+    struct Replay<'a> {
+        document: &'a UiDocument,
+        slots: Vec<u32>,
+    }
+    impl flex::ContentMeasurer for Replay<'_> {
+        fn measure(&mut self, node: flex::NodeId, request: MeasureRequest) -> flex::Size {
+            let slot = self.slots[node.0 as usize] as usize;
+            let style = &self.document.styles[slot];
+            match style.text {
+                Some(leaf) => crate::text::measure(
+                    self.document.font(leaf.font).unwrap(),
+                    &self.document.texts[slot],
+                    &leaf.style,
+                    request,
+                )
+                .unwrap(),
+                None => host_size(style.content.unwrap(), request),
+            }
+        }
+    }
+    // Preorder, recursively (the paint walk is iterative).
+    fn add(
+        document: &UiDocument,
+        slot: u32,
+        parent: Option<flex::NodeId>,
+        tree: &mut Option<flex::FlexTree>,
+        slots: &mut Vec<u32>,
+        tree_ids: &mut HashMap<u32, flex::NodeId>,
+    ) {
+        let style = &document.styles[slot as usize];
+        let measured = style.is_measured();
+        let id = match (parent, tree.as_mut()) {
+            (None, _) => {
+                *tree = Some(if measured {
+                    flex::FlexTree::new_measured(style.layout)
+                } else {
+                    flex::FlexTree::new(style.layout)
+                });
+                flex::NodeId::ROOT
+            }
+            (Some(parent), Some(tree)) if measured => {
+                tree.add_measured(parent, style.layout).unwrap()
+            }
+            (Some(parent), Some(tree)) => tree.add(parent, style.layout).unwrap(),
+            _ => unreachable!(),
+        };
+        slots.push(slot);
+        tree_ids.insert(slot, id);
+        let mut child = document.slots[slot as usize].node.unwrap().first_child;
+        while let Some(next) = child {
+            add(document, next, Some(id), tree, slots, tree_ids);
+            child = document.slots[next as usize].node.unwrap().next_sibling;
+        }
+    }
+    fn place(
+        document: &UiDocument,
+        layout: &flex::FlexLayout,
+        tree_ids: &HashMap<u32, flex::NodeId>,
+        slot: u32,
+        origin: (f64, f64),
+        result: &mut Boxes,
+    ) {
+        let node = *layout.node(tree_ids[&slot]);
+        let absolute = rect(
+            origin.0 + node.bounds.x,
+            origin.1 + node.bounds.y,
+            node.bounds.width,
+            node.bounds.height,
+        );
+        result.insert(slot, (node, absolute));
+        let mut child = document.slots[slot as usize].node.unwrap().first_child;
+        while let Some(next) = child {
+            place(
+                document,
+                layout,
+                tree_ids,
+                next,
+                (absolute.x, absolute.y),
+                result,
+            );
+            child = document.slots[next as usize].node.unwrap().next_sibling;
+        }
+    }
+    let root = document.root.unwrap();
+    let mut tree = None;
+    let mut replay = Replay {
+        document,
+        slots: Vec::new(),
+    };
+    let mut tree_ids = HashMap::new();
+    add(
+        document,
+        root,
+        None,
+        &mut tree,
+        &mut replay.slots,
+        &mut tree_ids,
+    );
+    let tree = tree.unwrap();
+    let layout = flex::compute_layout(&tree, Constraints::default(), Some(&mut replay)).unwrap();
+    let mut result = HashMap::new();
+    place(document, &layout, &tree_ids, root, (0.0, 0.0), &mut result);
+    result
+}
+
+/// Collects a set text's glyphs and lines.
+#[derive(Default)]
+struct Collect {
+    glyphs: Vec<(char, f64)>,
+    lines: Vec<(f64, usize)>,
+    first: usize,
+}
+
+impl LineSink for Collect {
+    fn glyph(&mut self, character: char, x: f64) {
+        self.glyphs.push((character, x));
+    }
+
+    fn end_line(&mut self, width: f64) {
+        self.lines.push((width, self.glyphs.len() - self.first));
+        self.first = self.glyphs.len();
+    }
+}
+
+/// An independent painter: recursive, over the stateless engine's boxes, paddings and borders.
+fn reference(document: &UiDocument) -> DisplayList {
+    fn visit(document: &UiDocument, boxes: &Boxes, slot: u32, list: &mut DisplayList) {
+        let style = &document.styles[slot as usize];
+        if style.layout.display == Display::None {
+            return;
+        }
+        let (layout, area) = boxes[&slot];
+        let id = document.id_of(slot);
+        let radii = clamped(style.radii, area);
+        let empty = !(area.width > 0.0 && area.height > 0.0);
+        if style.rgba & 0xff != 0 && !empty {
+            list.commands.push(PaintCommand::Fill {
+                node: id,
+                rect: area,
+                radii,
+                rgba: style.rgba,
+            });
+        }
+        let border = layout.border;
+        if style.border_rgba & 0xff != 0 && !empty && border.horizontal() + border.vertical() > 0.0
+        {
+            list.commands.push(PaintCommand::Border {
+                node: id,
+                rect: area,
+                radii,
+                widths: border,
+                rgba: style.border_rgba,
+            });
+        }
+        let inside = layout.content_bounds();
+        let content = rect(
+            area.x + inside.x,
+            area.y + inside.y,
+            inside.width,
+            inside.height,
+        );
+        let mut children = Vec::new();
+        let mut child = document.slots[slot as usize].node.unwrap().first_child;
+        while let Some(next) = child {
+            children.push(next);
+            child = document.slots[next as usize].node.unwrap().next_sibling;
+        }
+        let clips = style.layout.overflow != Overflow::Visible
+            && (!children.is_empty() || style.is_measured());
+        if clips {
+            let padding_box = rect(
+                area.x + border.left,
+                area.y + border.top,
+                (area.width - border.horizontal()).max(0.0),
+                (area.height - border.vertical()).max(0.0),
+            );
+            if !(padding_box.width > 0.0 && padding_box.height > 0.0) {
+                return;
+            }
+            list.commands.push(PaintCommand::PushClip {
+                node: id,
+                rect: padding_box,
+                radii: inner(radii, border),
+            });
+        }
+        if let Some(leaf) = style.text {
+            if style.text_rgba & 0xff != 0 {
+                let font = document.font(leaf.font).unwrap();
+                let metrics = crate::text::line_metrics(font, &leaf.style);
+                let mut collect = Collect::default();
+                crate::text::set(
+                    font,
+                    &document.texts[slot as usize],
+                    &leaf.style,
+                    content.width,
+                    &mut collect,
+                );
+                let mut next = 0;
+                for (row, &(width, count)) in collect.lines.iter().enumerate() {
+                    let first = list.glyphs.len();
+                    for &(character, x) in &collect.glyphs[next..next + count] {
+                        list.glyphs.push(PaintGlyph {
+                            character,
+                            x: content.x + x,
+                        });
+                    }
+                    next += count;
+                    let top = content.y + row as f64 * metrics.height;
+                    list.commands.push(PaintCommand::Text {
+                        node: id,
+                        line: rect(content.x, top, width, metrics.height),
+                        baseline: top + metrics.baseline,
+                        font: leaf.font,
+                        font_size: leaf.style.font_size,
+                        rgba: style.text_rgba,
+                        first_glyph: first as u32,
+                        glyph_count: count as u32,
+                    });
+                }
+            }
+        } else if let Some(key) = style.content {
+            list.commands.push(PaintCommand::Content {
+                node: id,
+                rect: content,
+                key,
+            });
+        }
+        for child in children {
+            visit(document, boxes, child, list);
+        }
+        if clips {
+            list.commands.push(PaintCommand::PopClip { node: id });
+        }
+    }
+    let mut list = DisplayList::default();
+    if let Some(root) = document.root {
+        visit(document, &stateless(document), root, &mut list);
+    }
+    list
+}
+
+const WORDS: [&str; 8] = ["a", "flex", "box", "lily", "frame", "of", "text", "1234567"];
+
+fn random_style(random: &mut Seeded, leaf: bool, font: u32, text: &mut String) -> Style {
+    let length = |random: &mut Seeded, scale: f64| match random.next(0, 4) {
+        0 => Length::Auto,
+        1 => Length::Percent(random.next(0, 60) as f64),
+        _ => Length::Points(random.next(0, 40) as f64 * scale),
+    };
+    let mut style = Style::default();
+    let layout = &mut style.layout;
+    layout.direction = [FlexDirection::Row, FlexDirection::Column][random.next(0, 2) as usize];
+    layout.wrap = [FlexWrap::NoWrap, FlexWrap::Wrap][random.next(0, 2) as usize];
+    layout.width = length(random, 4.0);
+    layout.height = length(random, 2.0);
+    layout.box_sizing = [BoxSizing::ContentBox, BoxSizing::BorderBox][random.next(0, 2) as usize];
+    let side = match random.next(0, 3) {
+        0 => Length::Points(0.0),
+        1 => Length::Points(random.next(0, 8) as f64),
+        _ => Length::Percent(random.next(0, 10) as f64),
+    };
+    layout.padding = EdgeLengths {
+        left: side,
+        top: Length::Points(random.next(0, 5) as f64),
+        right: side,
+        bottom: Length::Points(0.0),
+    };
+    layout.border = Edges {
+        left: random.next(0, 3) as f64,
+        top: random.next(0, 3) as f64,
+        right: 0.0,
+        bottom: random.next(0, 2) as f64,
+    };
+    layout.overflow = [
+        Overflow::Visible,
+        Overflow::Visible,
+        Overflow::Hidden,
+        Overflow::Clip,
+    ][random.next(0, 4) as usize];
+    if random.next(0, 12) == 0 {
+        layout.display = Display::None;
+    }
+    if random.next(0, 10) == 0 {
+        layout.position = Position::Absolute;
+    }
+    style.rgba = [0, 0x1122_33ff, 0x8899_aa80][random.next(0, 3) as usize];
+    style.border_rgba = [0, 0x0000_00ff][random.next(0, 2) as usize];
+    style.radii = Corners {
+        top_left: random.next(0, 30) as f64,
+        top_right: 0.0,
+        bottom_right: random.next(0, 5) as f64,
+        bottom_left: 0.0,
+    };
+    if leaf {
+        match random.next(0, 3) {
+            0 => {
+                let count = random.next(0, 7);
+                let mut string = String::new();
+                for index in 0..count {
+                    if index > 0 {
+                        string.push_str([" ", "  ", "\n"][random.next(0, 3) as usize]);
+                    }
+                    string.push_str(WORDS[random.next(0, WORDS.len() as u64) as usize]);
+                }
+                style = text_leaf(style, font, text, &string);
+                if random.next(0, 4) == 0 {
+                    style.text_rgba = 0;
+                }
+            }
+            1 => style.content = Some(random.next(0, 1000)),
+            _ => {}
+        }
+    }
+    style
+}
+
+#[test]
+fn seeded_documents_paint_like_an_independent_painter_over_the_stateless_layout() {
+    let mut random = Seeded(0x5eed_9a17);
+    let (mut lines, mut contents, mut clips) = (0usize, 0usize, 0usize);
+    for _document in 0..12 {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        // A random tree: each node's parent is an earlier node.
+        let count = random.next(2, 40) as usize;
+        let mut parents: Vec<Option<usize>> = vec![None];
+        for index in 1..count {
+            parents.push(Some(random.next(0, index as u64) as usize));
+        }
+        let has_child: Vec<bool> = (0..count)
+            .map(|index| parents.contains(&Some(index)))
+            .collect();
+        let mut operations = Vec::new();
+        for index in 0..count {
+            let mut style = random_style(&mut random, !has_child[index], font, &mut text);
+            if index == 0 {
+                style.layout.width = Length::Points(320.0);
+                style.layout.position = Position::Relative;
+                style.layout.display = Display::Flex;
+            }
+            operations.push(insert(parents[index], style));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        for step in 0..30 {
+            let list = document.display_list();
+            assert_eq!(list, reference(&document), "step {step}");
+            for command in &list.commands {
+                match command {
+                    PaintCommand::Text { .. } => lines += 1,
+                    PaintCommand::Content { .. } => contents += 1,
+                    PaintCommand::PushClip { .. } => clips += 1,
+                    _ => {}
+                }
+            }
+
+            // A few random patches: content, paint, box edges or size.
+            let mut text = String::new();
+            let mut operations = Vec::new();
+            for _ in 0..random.next(1, 4) {
+                let index = random.next(1, count as u64) as usize;
+                let style = random_style(&mut random, !has_child[index], font, &mut text);
+                let fields = match random.next(0, 4) {
+                    0 => fields::CONTENT,
+                    1 => fields::RGBA | fields::BORDER_RGBA | fields::RADII | fields::TEXT_RGBA,
+                    2 => fields::PADDING | fields::BORDER | fields::OVERFLOW,
+                    _ => fields::WIDTH | fields::HEIGHT | fields::DISPLAY,
+                };
+                operations.push(patch(ids[index], fields, style));
+            }
+            let revision = document.document_revision();
+            document
+                .apply_batch_text(revision, &operations, &text, Some(&mut Host))
+                .unwrap();
+        }
+    }
+    // The documents exercised every kind of command.
+    assert!(
+        lines > 100 && contents > 50 && clips > 50,
+        "{lines} {contents} {clips}"
+    );
+}
+
+/// Writes into preallocated buffers, as the C ABI does.
+struct Bounded {
+    commands: Vec<PaintCommand>,
+    glyphs: Vec<PaintGlyph>,
+}
+
+impl PaintSink for Bounded {
+    fn command(&mut self, command: PaintCommand) {
+        if self.commands.len() < self.commands.capacity() {
+            self.commands.push(command);
+        }
+    }
+
+    fn glyph(&mut self, glyph: PaintGlyph) {
+        if self.glyphs.len() < self.glyphs.capacity() {
+            self.glyphs.push(glyph);
+        }
+    }
+}
+
+#[test]
+fn painting_allocates_nothing() {
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut root = sized(400.0, 4000.0);
+    root.layout.overflow = Overflow::Hidden;
+    root.radii = corners(4.0);
+    let mut operations = vec![insert(None, root)];
+    for index in 0..200 {
+        let mut row = sized(400.0, 18.0);
+        row.rgba = 0x2020_20ff;
+        row.layout.border = edges(1.0);
+        row.border_rgba = INK;
+        operations.push(insert(Some(0), row));
+        let parent = operations.len() - 1;
+        let leaf = text_leaf(
+            Style::default(),
+            font,
+            &mut text,
+            &format!("row {index} of the list"),
+        );
+        operations.push(insert(Some(parent), leaf));
+    }
+    apply(&mut document, &operations, &text);
+    let counts = document.paint(&mut DisplayList::default());
+    let mut bounded = Bounded {
+        commands: Vec::with_capacity(counts.commands),
+        glyphs: Vec::with_capacity(counts.glyphs),
+    };
+    let before = allocations();
+    for _ in 0..20 {
+        bounded.commands.clear();
+        bounded.glyphs.clear();
+        assert_eq!(document.paint(&mut bounded), counts);
+    }
+    assert_eq!(allocations(), before);
+    assert_eq!(bounded.commands, document.display_list().commands);
+    // "row", "of", "the", "list" and the row number: 12 letters per row, 490 digits in 0..200.
+    assert_eq!(counts.glyphs, 200 * 12 + 490);
+}

@@ -63,6 +63,7 @@ fn style(layout: flex::Style, content: Option<u64>) -> Style {
         layout,
         rgba: 0,
         content,
+        ..Style::default()
     }
 }
 

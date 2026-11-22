@@ -77,14 +77,23 @@ public enum UiStyleFields : uint
     Inset = 1u << 26,
     /// <summary><see cref="UiStyle.Border"/>, all four edges.</summary>
     Border = 1u << 27,
-    /// <summary><see cref="UiStyle.ContentKind"/> and <see cref="UiStyle.Content"/> together.</summary>
+    /// <summary>
+    /// The content: <see cref="UiStyle.ContentKind"/>, <see cref="UiStyle.Content"/> and a text leaf's font, string and
+    /// text style, together.
+    /// </summary>
     Content = 1u << 28,
+    /// <summary><see cref="UiStyle.BorderRgba"/>.</summary>
+    BorderRgba = 1u << 29,
+    /// <summary><see cref="UiStyle.Radii"/>.</summary>
+    Radii = 1u << 30,
+    /// <summary><see cref="UiStyle.TextRgba"/>.</summary>
+    TextRgba = 1u << 31,
     /// <summary>Every field; required by inserts.</summary>
-    All = (1u << 29) - 1,
+    All = uint.MaxValue,
 }
 
 /// <summary>
-/// One mutation of a batch (<c>lf_ui_op</c>, 536 bytes, document ABI 3). Build values with the factory methods,
+/// One mutation of a batch (<c>lf_ui_op</c>, 616 bytes, document ABI 4). Build values with the factory methods,
 /// which zero every member the kind does not use; Rust validates every raw field and rejects anything malformed.
 /// Style values are validated against the batch's final tree.
 /// </summary>
@@ -127,13 +136,8 @@ public readonly struct UiOperation
     /// <paramref name="style"/>; the other members of <paramref name="style"/> are ignored and sent as zero. With
     /// no field it is a no-op.
     /// </summary>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="fields"/> names an unknown field.</exception>
     public static UiOperation Patch(UiNodeRef target, UiStyleFields fields, in UiStyle style)
     {
-        if ((fields & ~UiStyleFields.All) != 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(fields), fields, "Unknown style fields.");
-        }
         return new UiOperation(UiOperationKind.Patch, fields, target, default, default, style.Masked(fields));
     }
 

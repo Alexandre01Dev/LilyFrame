@@ -121,12 +121,19 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * coordinates. Children may overflow their parent.
  * Document ABI 3: a node can be a measured leaf (text, an image) whose content box the host sizes
  * through a measure callback, as LilyFrame.Layout's IContentMeasurer: lf_ui_style gains its
- * content kind and key (16 bytes), so lf_ui_op is 536 bytes. Document ABIs 1 (fixed boxes) and 2
- * (flexbox without measured leaves) are refused.
+ * content kind and key (16 bytes), so lf_ui_op is 536 bytes.
+ * Document ABI 4: paint and text in the document, and its display list. lf_ui_style gains a border
+ * color, corner radii and a text color (paint only: they never affect layout), and a text leaf
+ * (LF_UI_CONTENT_TEXT): a string the document holds, set in one of its fonts (lf_ui_document_add_font)
+ * and measured by the library itself with the text ABI's rules, without the measure callback. The
+ * strings come from one UTF-8 buffer per batch passed to lf_ui_document_apply. lf_ui_style is 536
+ * bytes and lf_ui_op 616. lf_ui_document_read_paint writes the display list a renderer draws (see
+ * there). Document ABIs 1 (fixed boxes), 2 (flexbox without measured leaves) and 3 (no paint or
+ * text) are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 3u
+#define LF_UI_DOCUMENT_ABI_VERSION 4u
 #define LF_UI_MAX_OPERATIONS 10000u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
@@ -153,6 +160,9 @@ void lf_ui_context_destroy(lf_ui_context *context);
                                            or the callback did not answer every request; error_node */
 #define LF_UI_INVALID_MEASUREMENT 30u   /* the callback answered a non-finite or negative size; error_node */
 #define LF_UI_REENTRANT_CALL 31u        /* a call on this document from inside its own measure callback */
+/* Shared with the text ABI below: LF_UI_INVALID_FONT (32) for a text leaf naming a font the document
+ * does not hold (error_node) or a NULL font, LF_UI_INVALID_TEXT (33) for a batch text that is not
+ * UTF-8 or a text leaf's range outside it or inside a character (error_operation). */
 
 #define LF_UI_OP_INSERT 1u
 #define LF_UI_OP_PATCH 2u
@@ -175,7 +185,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_FIELD_OVERFLOW (1u << 8)
 #define LF_UI_FIELD_BOX_SIZING (1u << 9)
 #define LF_UI_FIELD_ORDER (1u << 10)
-#define LF_UI_FIELD_RGBA (1u << 11)         /* the only field that never affects layout */
+#define LF_UI_FIELD_RGBA (1u << 11)         /* background; paint only, as BORDER_RGBA, RADII, TEXT_RGBA */
 #define LF_UI_FIELD_GROW (1u << 12)
 #define LF_UI_FIELD_SHRINK (1u << 13)
 #define LF_UI_FIELD_ASPECT_RATIO (1u << 14)
@@ -192,8 +202,11 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_FIELD_MARGIN (1u << 25)
 #define LF_UI_FIELD_INSET (1u << 26)
 #define LF_UI_FIELD_BORDER (1u << 27)
-#define LF_UI_FIELD_CONTENT (1u << 28)      /* content_kind and content together */
-#define LF_UI_FIELD_ALL ((1u << 29) - 1u)
+#define LF_UI_FIELD_CONTENT (1u << 28)      /* content_kind, content and the text fields together */
+#define LF_UI_FIELD_BORDER_RGBA (1u << 29)
+#define LF_UI_FIELD_RADII (1u << 30)
+#define LF_UI_FIELD_TEXT_RGBA (1u << 31)
+#define LF_UI_FIELD_ALL 0xFFFFFFFFu
 
 /* Style tags, numbered as LilyFrame.Layout declares its enumerations. Any other value is
  * LF_UI_MALFORMED_OPERATION. */
@@ -240,6 +253,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_LENGTH_PERCENT 2u         /* 0..100, of the containing block (margins and padding: its width) */
 #define LF_UI_CONTENT_NONE 0u           /* laid out by its style */
 #define LF_UI_CONTENT_MEASURED 1u       /* a leaf the measure callback sizes; content is the host's key */
+#define LF_UI_CONTENT_TEXT 2u           /* a text leaf: font, text range and text style; content zero */
 #define LF_UI_MEASURE_UNDEFINED 0u      /* max-content */
 #define LF_UI_MEASURE_EXACTLY 1u        /* exactly size */
 #define LF_UI_MEASURE_AT_MOST 2u        /* at most size */
@@ -287,6 +301,14 @@ typedef struct lf_ui_edges {
     double bottom;          /* offset 24 */
 } lf_ui_edges;              /* size 32 */
 
+/* Corner radii of the border box, in points: circular, finite, 0..LF_UI_MAX_COORDINATE. */
+typedef struct lf_ui_corners {
+    double top_left;        /* offset 0 */
+    double top_right;       /* offset 8 */
+    double bottom_right;    /* offset 16 */
+    double bottom_left;     /* offset 24 */
+} lf_ui_corners;            /* size 32 */
+
 /*
  * A node's resolved flexbox style and color: the fields of LilyFrame.Layout's LayoutStyle. A
  * zero-filled record is NOT the initial style (a zeroed length is AUTO, so its margins are auto,
@@ -301,7 +323,14 @@ typedef struct lf_ui_edges {
  * AUTO; a MEASURED node has no children (L5: a measured node must be a leaf).
  * Content: NONE (content 0) or MEASURED with any 64-bit key naming the content for the host. The
  * document keeps the callback's answers for a leaf until its style or key changes: give changed
- * content a new key (a revision counter in some bits, for example).
+ * content a new key (a revision counter in some bits, for example). Or TEXT (content 0): font is a
+ * document font (from 1), the string is text_length bytes at text_offset in the batch's text (on
+ * character boundaries; the document copies it), set with font_size (> 0), line_height (0: normal, or
+ * a multiple of font_size) and letter_spacing (>= 0), all at most LF_UI_MAX_COORDINATE. A TEXT node
+ * has no children. Patching CONTENT with the same string changes nothing. The text fields are zero
+ * for NONE and MEASURED, and text_reserved is zero whatever the mask.
+ * Paint: rgba is the background, border_rgba colors every side of the border (its widths are the
+ * layout's), radii round the border box, text_rgba colors a text leaf's glyphs.
  */
 typedef struct lf_ui_style {
     uint32_t display;           /* offset 0: LF_UI_DISPLAY_* */
@@ -334,8 +363,18 @@ typedef struct lf_ui_style {
     lf_ui_edges border;         /* offset 408 */
     uint32_t content_kind;      /* offset 440: LF_UI_CONTENT_* */
     uint32_t content_reserved;  /* offset 444: zero, whatever the mask */
-    uint64_t content;           /* offset 448: the host's key for a MEASURED leaf; zero for NONE */
-} lf_ui_style;                  /* size 456 */
+    uint64_t content;           /* offset 448: the host's key for a MEASURED leaf; zero otherwise */
+    uint32_t border_rgba;       /* offset 456: straight 0xRRGGBBAA */
+    uint32_t text_rgba;         /* offset 460 */
+    lf_ui_corners radii;        /* offset 464 */
+    uint32_t font;              /* offset 496: TEXT: a document font, from 1 */
+    uint32_t text_offset;       /* offset 500: TEXT: the string's first byte in the batch's text */
+    uint32_t text_length;       /* offset 504: TEXT: its length in bytes */
+    uint32_t text_reserved;     /* offset 508: zero, whatever the mask */
+    double font_size;           /* offset 512: TEXT */
+    double line_height;         /* offset 520: TEXT */
+    double letter_spacing;      /* offset 528: TEXT */
+} lf_ui_style;                  /* size 536 */
 
 /*
  * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).
@@ -354,7 +393,7 @@ typedef struct lf_ui_op {
     lf_ui_node_ref parent;  /* offset 32 */
     lf_ui_node_ref before;  /* offset 56 */
     lf_ui_style style;      /* offset 80 */
-} lf_ui_op;                 /* size 536 */
+} lf_ui_op;                 /* size 616 */
 
 /* One axis of a measure request: LF_UI_MEASURE_*; size is set for EXACTLY and AT_MOST, else 0. */
 typedef struct lf_ui_measure_axis {
@@ -468,9 +507,13 @@ uint32_t lf_ui_document_create(uint32_t abi_version, uint32_t reserve, lf_ui_doc
  * without one it fails with MEASUREMENT_FAILED. A call from inside measure returns REENTRANT_CALL.
  * BUFFER_TOO_SMALL reports both required capacities; retrying the same batch with them succeeds.
  * PANIC poisons the document (committed state is kept but every later call but destroy fails).
+ * text: text_length bytes of UTF-8 (at most LF_UI_MAX_TEXT_BYTES, else INVALID_COUNT; NULL when 0)
+ * holding the strings of the batch's TEXT styles; not UTF-8 is INVALID_TEXT. Text leaves are measured
+ * by the library: they never call measure.
  */
 uint32_t lf_ui_document_apply(lf_ui_document *document, uint64_t expected_revision,
                               const lf_ui_op *operations, uint32_t operation_count,
+                              const uint8_t *text, uint32_t text_length,
                               lf_ui_node_id *inserted, uint32_t inserted_capacity,
                               lf_ui_scene_command *commands, uint32_t command_capacity,
                               lf_ui_measure_fn measure, void *measure_context,
@@ -627,6 +670,103 @@ void lf_ui_text_font_destroy(lf_ui_text_font *font);
 uint32_t lf_ui_text_measure(const lf_ui_text_font *font, const uint8_t *text, uint32_t length,
                             const lf_ui_text_style *style, const lf_ui_measure_request *request,
                             lf_ui_size *out_size);
+
+/*
+ * Display list (document ABI 4): what a renderer draws for the committed document, in painter order,
+ * written by one call into caller buffers, allocating nothing. The renderer recomputes nothing:
+ * rectangles are absolute (scene coordinates, as float), text is broken into lines and every glyph
+ * placed. The document is walked in tree order (the scene's and hit-testing's); for each node:
+ *   FILL its border box with rgba when rgba's alpha is nonzero and the box is not empty;
+ *   BORDER when a border width is positive and border_rgba visible: the band between the border box
+ *     and the box moved in by border (left, top, right, bottom), outer corners rounded by radii, the
+ *     inner curves following from them as in CSS;
+ *   PUSH_CLIP its padding box (radii: each corner less the wider adjacent border) when its overflow
+ *     is not VISIBLE and it has children or content; everything up to the matching POP_CLIP is clipped
+ *     to it, within the clips already pushed. An empty padding box hides everything inside, which is
+ *     then not written (nor the clip);
+ *   its content: one TEXT per line of a text leaf whose text_rgba is visible (rect: the line box;
+ *     baseline: the absolute y the glyphs sit on; glyph_count glyphs from first_glyph, each drawn with
+ *     its origin at (x, baseline), in font at font_size), or CONTENT for a MEASURED leaf (rect: its
+ *     content box; content: the host's key; the host draws it, an image for example);
+ *   its children, then POP_CLIP if it pushed one.
+ * A DISPLAY_NONE node paints nothing, nor anything inside it. Radii are those of the border box,
+ * scaled down together when adjacent radii overlap (CSS). Line breaking, white space and letter
+ * spacing are the text ABI's rules; a missing glyph is still written (with no advance).
+ * Versioning: rebuild the list when the document revision changes (the scene revision follows boxes
+ * and paint but not, for example, a padding change that moves text without moving its box).
+ */
+#define LF_UI_PAINT_FILL 1u
+#define LF_UI_PAINT_BORDER 2u
+#define LF_UI_PAINT_TEXT 3u
+#define LF_UI_PAINT_CONTENT 4u
+#define LF_UI_PAINT_PUSH_CLIP 5u
+#define LF_UI_PAINT_POP_CLIP 6u
+
+typedef struct lf_ui_paint_rect {
+    float x;                /* offset 0 */
+    float y;                /* offset 4 */
+    float width;            /* offset 8 */
+    float height;           /* offset 12 */
+} lf_ui_paint_rect;         /* size 16 */
+
+typedef struct lf_ui_paint_corners {
+    float top_left;         /* offset 0 */
+    float top_right;        /* offset 4 */
+    float bottom_right;     /* offset 8 */
+    float bottom_left;      /* offset 12 */
+} lf_ui_paint_corners;      /* size 16 */
+
+typedef struct lf_ui_paint_edges {
+    float left;             /* offset 0 */
+    float top;              /* offset 4 */
+    float right;            /* offset 8 */
+    float bottom;           /* offset 12 */
+} lf_ui_paint_edges;        /* size 16 */
+
+/* One command; the fields its kind does not use are zero. */
+typedef struct lf_ui_paint_command {
+    uint32_t kind;              /* offset 0: LF_UI_PAINT_* */
+    uint32_t rgba;              /* offset 4: FILL, BORDER, TEXT: straight 0xRRGGBBAA */
+    lf_ui_node_id node;         /* offset 8: the node that painted it */
+    lf_ui_paint_rect rect;      /* offset 24: FILL, BORDER: border box; TEXT: line box; CONTENT: content
+                                   box; PUSH_CLIP: padding box */
+    lf_ui_paint_corners radii;  /* offset 40: FILL, BORDER, PUSH_CLIP */
+    lf_ui_paint_edges border;   /* offset 56: BORDER: widths */
+    uint64_t content;           /* offset 72: CONTENT: the host's key */
+    uint32_t font;              /* offset 80: TEXT: a document font */
+    uint32_t first_glyph;       /* offset 84: TEXT */
+    uint32_t glyph_count;       /* offset 88: TEXT */
+    float font_size;            /* offset 92: TEXT */
+    float baseline;             /* offset 96: TEXT: absolute y */
+    uint32_t reserved;          /* offset 100: zero */
+} lf_ui_paint_command;          /* size 104 */
+
+typedef struct lf_ui_paint_glyph {
+    uint32_t codepoint;     /* offset 0: a Unicode scalar value */
+    float x;                /* offset 4: absolute x of its origin; y is its line's baseline */
+} lf_ui_paint_glyph;        /* size 8 */
+
+typedef struct lf_ui_paint_info {
+    uint64_t document_revision;  /* offset 0 */
+    uint64_t scene_revision;     /* offset 8 */
+    uint32_t command_count;      /* offset 16: OK: written; BUFFER_TOO_SMALL: required */
+    uint32_t glyph_count;        /* offset 20: likewise */
+    uint32_t clip_depth;         /* offset 24: the deepest clip nesting */
+    uint32_t reserved;           /* offset 28: zero */
+} lf_ui_paint_info;              /* size 32 */
+
+/* Holds font for the document's text leaves and writes its number (from 1, at most 1024 fonts, then
+ * LF_UI_INVALID_FONT) to *out_font (0 on error). The document shares the font: it may be destroyed
+ * with lf_ui_text_font_destroy afterwards, the document keeps it until its own destruction. font must
+ * come from this loaded library. NULL font: LF_UI_INVALID_FONT. */
+uint32_t lf_ui_document_add_font(lf_ui_document *document, const lf_ui_text_font *font, uint32_t *out_font);
+
+/* Writes the display list: commands and glyphs while the buffers have room (NULL when the capacity
+ * is 0), and out_info for every status but INVALID_ARGUMENT. BUFFER_TOO_SMALL: out_info holds the
+ * required counts and the buffers' contents are unspecified. */
+uint32_t lf_ui_document_read_paint(lf_ui_document *document, lf_ui_paint_command *commands,
+                                   uint32_t command_capacity, lf_ui_paint_glyph *glyphs,
+                                   uint32_t glyph_capacity, lf_ui_paint_info *out_info);
 
 #ifdef __cplusplus
 }

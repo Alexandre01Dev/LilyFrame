@@ -98,9 +98,11 @@ out without allocating (counting allocator). The measured costs are in the docum
 2. Text: done across the ABI (document ABI 3: measured leaves sized by a host callback, see
    [rust-ui-retained-abi.md](rust-ui-retained-abi.md#document-abi-3-measured-leaves-and-the-measure-callback-n1)).
    The measurer is in the core too (`lilyframe_ui::text`, text ABI 1, see [rust-ui-text.md](rust-ui-text.md)): line
-   breaking over glyph metrics the host supplies. Next: the FrogEngine adapter (its FreeType advances and line
-   metrics into a font), then text runs inside a leaf (inline layout), which L5 does not have either.
-3. Resolved styles and the CSS subset (see `lilly/ui-rust-css`, not merged), then focus, keyboard, click synthesis and
+   breaking over glyph metrics the host supplies, and text leaves the document sets itself (document ABI 4). Next:
+   the FrogEngine adapter (its FreeType advances and line metrics into a font), then text runs inside a leaf (inline
+   layout), which L5 does not have either.
+4. Paint: done, the display list a renderer draws (document ABI 4, [rust-ui-paint.md](rust-ui-paint.md)).
+5. Resolved styles and the CSS subset (see `lilly/ui-rust-css`, not merged), then focus, keyboard, click synthesis and
    pointer capture, then the accessibility tree.
 4. The FrogEngine renderer: the display list submitted through the existing batching (L6), first from the C# host
    (`desktop-managed`, L7).

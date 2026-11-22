@@ -7,9 +7,10 @@ namespace LilyFrame.UI.Interop;
 /// <summary>
 /// Experimental binding to a retained Rust UI document: one native call per batch of mutations, writing inserted
 /// identities and display-list edits into caller-provided, reusable buffers. Nodes carry flexbox styles
-/// (<see cref="UiStyle"/>) laid out by the library's port of LilyFrame.Layout, and measured leaves (text, images) are
-/// sized by an <see cref="IUiMeasurer"/> (document ABI 3). Loads executable code: only supply an explicit absolute
-/// path to a trusted native library.
+/// (<see cref="UiStyle"/>) laid out by the library's port of LilyFrame.Layout; measured leaves (images, host text) are
+/// sized by an <see cref="IUiMeasurer"/>, and text leaves are set by the library in the document's fonts. The document's
+/// display list (<see cref="ReadPaint"/>, <see cref="UiDisplayList"/>) is what a renderer draws (document ABI 4).
+/// Loads executable code: only supply an explicit absolute path to a trusted native library.
 /// </summary>
 /// <remarks>
 /// Both the module's base ABI and its document ABI are checked when it is opened, and the document ABI version is
@@ -21,7 +22,7 @@ namespace LilyFrame.UI.Interop;
 public sealed unsafe class RustUiDocument : IDisposable
 {
     private const uint EXPECTED_ABI_VERSION = 1;
-    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 3;
+    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 4;
     private const uint MAX_RESERVE = 10_000;
 
     // The measurer of the Apply running on this thread, for the trampoline (saved and restored, so a measurer may
@@ -33,9 +34,12 @@ public sealed unsafe class RustUiDocument : IDisposable
     private readonly DocumentHandle _owner;
     private readonly MeasureScope _scope = new();
     private bool _measuring;
-    private readonly delegate* unmanaged[Cdecl]<IntPtr, ulong, UiOperation*, uint, UiNodeId*, uint, UiSceneCommand*,
-        uint, delegate* unmanaged[Cdecl]<IntPtr, UiMeasureRequest*, uint, UiSize*, uint>, IntPtr, UiBatchResult*,
-        UiDocumentStatus> _apply;
+    private readonly delegate* unmanaged[Cdecl]<IntPtr, ulong, UiOperation*, uint, byte*, uint, UiNodeId*, uint,
+        UiSceneCommand*, uint, delegate* unmanaged[Cdecl]<IntPtr, UiMeasureRequest*, uint, UiSize*, uint>, IntPtr,
+        UiBatchResult*, UiDocumentStatus> _apply;
+    private readonly delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint*, UiDocumentStatus> _addFont;
+    private readonly delegate* unmanaged[Cdecl]<IntPtr, UiPaintCommand*, uint, UiPaintGlyph*, uint, UiPaintInfo*,
+        UiDocumentStatus> _readPaint;
     private readonly delegate* unmanaged[Cdecl]<IntPtr, UiSceneItem*, uint, UiSceneInfo*, UiDocumentStatus>
         _readScene;
     private readonly delegate* unmanaged[Cdecl]<IntPtr, UiPointerInput*, uint, UiPointerEvent*, uint,
@@ -81,9 +85,13 @@ public sealed unsafe class RustUiDocument : IDisposable
             var create = (delegate* unmanaged[Cdecl]<uint, uint, IntPtr*, UiDocumentStatus>)
                 owner.Export("lf_ui_document_create", path);
             IntPtr destroy = owner.Export("lf_ui_document_destroy", path);
-            _apply = (delegate* unmanaged[Cdecl]<IntPtr, ulong, UiOperation*, uint, UiNodeId*, uint, UiSceneCommand*,
-                uint, delegate* unmanaged[Cdecl]<IntPtr, UiMeasureRequest*, uint, UiSize*, uint>, IntPtr, UiBatchResult*,
-                UiDocumentStatus>)owner.Export("lf_ui_document_apply", path);
+            _apply = (delegate* unmanaged[Cdecl]<IntPtr, ulong, UiOperation*, uint, byte*, uint, UiNodeId*, uint,
+                UiSceneCommand*, uint, delegate* unmanaged[Cdecl]<IntPtr, UiMeasureRequest*, uint, UiSize*, uint>,
+                IntPtr, UiBatchResult*, UiDocumentStatus>)owner.Export("lf_ui_document_apply", path);
+            _addFont = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint*, UiDocumentStatus>)
+                owner.Export("lf_ui_document_add_font", path);
+            _readPaint = (delegate* unmanaged[Cdecl]<IntPtr, UiPaintCommand*, uint, UiPaintGlyph*, uint, UiPaintInfo*,
+                UiDocumentStatus>)owner.Export("lf_ui_document_read_paint", path);
             _readScene = (delegate* unmanaged[Cdecl]<IntPtr, UiSceneItem*, uint, UiSceneInfo*, UiDocumentStatus>)
                 owner.Export("lf_ui_document_read_scene", path);
             _pointerEvents = (delegate* unmanaged[Cdecl]<IntPtr, UiPointerInput*, uint, UiPointerEvent*, uint,
@@ -141,7 +149,21 @@ public sealed unsafe class RustUiDocument : IDisposable
     /// <exception cref="ObjectDisposedException">This document has been disposed.</exception>
     /// <exception cref="InvalidOperationException">Called from this document's own measurer.</exception>
     public UiDocumentStatus Apply(ulong expectedRevision, ReadOnlySpan<UiOperation> operations,
-        Span<UiNodeId> insertedIds, Span<UiSceneCommand> commands, IUiMeasurer? measurer, out UiBatchResult result)
+        Span<UiNodeId> insertedIds, Span<UiSceneCommand> commands, IUiMeasurer? measurer, out UiBatchResult result) =>
+        Apply(expectedRevision, operations, default, insertedIds, commands, measurer, out result);
+
+    /// <summary>
+    /// Applies one batch as a transaction whose text leaves take their strings from <paramref name="text"/>, the
+    /// batch's UTF-8 (see <see cref="UiBatchText"/>), with <paramref name="measurer"/> sizing the measured leaves it
+    /// lays out (text leaves are measured by the library). The measurer is called during this call only; if it
+    /// throws, nothing is committed, and the exception is rethrown here.
+    /// </summary>
+    /// <exception cref="ArgumentException">Two of the spans overlap in memory.</exception>
+    /// <exception cref="ObjectDisposedException">This document has been disposed.</exception>
+    /// <exception cref="InvalidOperationException">Called from this document's own measurer.</exception>
+    public UiDocumentStatus Apply(ulong expectedRevision, ReadOnlySpan<UiOperation> operations,
+        ReadOnlySpan<byte> text, Span<UiNodeId> insertedIds, Span<UiSceneCommand> commands, IUiMeasurer? measurer,
+        out UiBatchResult result)
     {
         lock (_lifetime)
         {
@@ -149,17 +171,22 @@ public sealed unsafe class RustUiDocument : IDisposable
             UiBatchResult local = default;
             UiDocumentStatus status;
             fixed (UiOperation* input = operations)
+            fixed (byte* utf8 = text)
             fixed (UiNodeId* ids = insertedIds)
             fixed (UiSceneCommand* edits = commands)
             {
                 nuint inputBytes = (nuint)operations.Length * (nuint)sizeof(UiOperation);
+                nuint textBytes = (nuint)text.Length;
                 nuint idBytes = (nuint)insertedIds.Length * (nuint)sizeof(UiNodeId);
                 nuint editBytes = (nuint)commands.Length * (nuint)sizeof(UiSceneCommand);
                 if (Overlaps((nuint)input, inputBytes, (nuint)ids, idBytes)
                     || Overlaps((nuint)input, inputBytes, (nuint)edits, editBytes)
-                    || Overlaps((nuint)ids, idBytes, (nuint)edits, editBytes))
+                    || Overlaps((nuint)ids, idBytes, (nuint)edits, editBytes)
+                    || Overlaps((nuint)utf8, textBytes, (nuint)ids, idBytes)
+                    || Overlaps((nuint)utf8, textBytes, (nuint)edits, editBytes))
                 {
-                    throw new ArgumentException("Operations, inserted identities and commands must not overlap.");
+                    throw new ArgumentException(
+                        "Operations, text, inserted identities and commands must not overlap the outputs.");
                 }
                 delegate* unmanaged[Cdecl]<IntPtr, UiMeasureRequest*, uint, UiSize*, uint> callback =
                     measurer is null ? null : &MeasureTrampoline;
@@ -170,8 +197,9 @@ public sealed unsafe class RustUiDocument : IDisposable
                 try
                 {
                     // The result goes through a stack local, so it cannot alias any pinned span.
-                    status = _apply(_owner.Document, expectedRevision, input, (uint)operations.Length, ids,
-                        (uint)insertedIds.Length, edits, (uint)commands.Length, callback, IntPtr.Zero, &local);
+                    status = _apply(_owner.Document, expectedRevision, input, (uint)operations.Length, utf8,
+                        (uint)text.Length, ids, (uint)insertedIds.Length, edits, (uint)commands.Length, callback,
+                        IntPtr.Zero, &local);
                 }
                 finally
                 {
@@ -312,6 +340,68 @@ public sealed unsafe class RustUiDocument : IDisposable
             }
             GC.KeepAlive(_owner);
             result = local;
+            return status;
+        }
+    }
+
+    /// <summary>
+    /// Shares <paramref name="font"/> with the document for its text leaves and gives its number (from 1), which
+    /// <see cref="UiStyle.Font"/> names. The document keeps the font until it is disposed itself, even after
+    /// <paramref name="font"/> is. The font's engine must have loaded the same library file as this document.
+    /// </summary>
+    /// <exception cref="ArgumentException">The font comes from another loaded library.</exception>
+    /// <exception cref="ObjectDisposedException">This document, the font or its engine has been disposed.</exception>
+    public UiDocumentStatus AddFont(RustTextFont font, out uint number)
+    {
+        ArgumentNullException.ThrowIfNull(font);
+        lock (_lifetime)
+        {
+            Enter();
+            if (font.Engine.Module != _owner.DangerousGetHandle())
+            {
+                throw new ArgumentException("The font was created by another loaded library.", nameof(font));
+            }
+            IntPtr document = _owner.Document;
+            var addFont = _addFont;
+            (UiDocumentStatus status, uint added) = font.Engine.Use(font, handle =>
+            {
+                uint local = 0;
+                UiDocumentStatus status = addFont(document, handle, &local);
+                return (status, local);
+            });
+            GC.KeepAlive(_owner);
+            number = added;
+            return status;
+        }
+    }
+
+    /// <summary>
+    /// Writes the committed document's display list: commands and glyphs while the spans have room. On
+    /// <see cref="UiDocumentStatus.BufferTooSmall"/> <paramref name="info"/> holds the counts the spans need and their
+    /// contents are unspecified. Allocates nothing. <see cref="UiDisplayList"/> manages the buffers.
+    /// </summary>
+    /// <exception cref="ArgumentException">The spans overlap in memory.</exception>
+    /// <exception cref="ObjectDisposedException">This document has been disposed.</exception>
+    public UiDocumentStatus ReadPaint(Span<UiPaintCommand> commands, Span<UiPaintGlyph> glyphs, out UiPaintInfo info)
+    {
+        lock (_lifetime)
+        {
+            Enter();
+            UiPaintInfo local = default;
+            UiDocumentStatus status;
+            fixed (UiPaintCommand* output = commands)
+            fixed (UiPaintGlyph* placed = glyphs)
+            {
+                if (Overlaps((nuint)output, (nuint)commands.Length * (nuint)sizeof(UiPaintCommand), (nuint)placed,
+                    (nuint)glyphs.Length * (nuint)sizeof(UiPaintGlyph)))
+                {
+                    throw new ArgumentException("Paint commands and glyphs must not overlap.");
+                }
+                status = _readPaint(_owner.Document, output, (uint)commands.Length, placed, (uint)glyphs.Length,
+                    &local);
+            }
+            GC.KeepAlive(_owner);
+            info = local;
             return status;
         }
     }

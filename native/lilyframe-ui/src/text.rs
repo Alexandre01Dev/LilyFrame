@@ -123,7 +123,7 @@ impl Font {
 }
 
 /// How a text is set: its font size, line height and letter spacing.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TextStyle {
     pub font_size: f64,
     /// A multiple of the font size; 0 means `normal`, the font's own line metrics.
@@ -141,6 +141,19 @@ pub enum TextError {
     InvalidRequest,
 }
 
+impl TextStyle {
+    /// Whether every value is in range: a positive finite font size, a finite line height and letter spacing, both
+    /// zero or positive.
+    pub fn is_valid(&self) -> bool {
+        self.font_size.is_finite()
+            && self.font_size > 0.0
+            && self.line_height.is_finite()
+            && self.line_height >= 0.0
+            && self.letter_spacing.is_finite()
+            && self.letter_spacing >= 0.0
+    }
+}
+
 /// The content box of `text` set in `font` with `style`, for `request`.
 pub fn measure(
     font: &Font,
@@ -148,10 +161,7 @@ pub fn measure(
     style: &TextStyle,
     request: MeasureRequest,
 ) -> Result<Size, TextError> {
-    if !(style.font_size.is_finite() && style.font_size > 0.0)
-        || !(style.line_height.is_finite() && style.line_height >= 0.0)
-        || !(style.letter_spacing.is_finite() && style.letter_spacing >= 0.0)
-    {
+    if !style.is_valid() {
         return Err(TextError::InvalidStyle);
     }
     let valid = |size: f64| size.is_finite() && size >= 0.0;
@@ -180,6 +190,76 @@ pub fn measure(
         width,
         height: lines as f64 * setter.line_height(),
     })
+}
+
+/// The vertical metrics of a set line: its height, and where its baseline is from its top.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineMetrics {
+    pub height: f64,
+    /// From the top of the line box: half the leading, then the scaled ascent (CSS's inline box model).
+    pub baseline: f64,
+}
+
+/// The line box of `style` in `font`. The style must be valid ([`TextStyle::is_valid`]).
+pub fn line_metrics(font: &Font, style: &TextStyle) -> LineMetrics {
+    let setter = Setter { font, style };
+    let height = setter.line_height();
+    let metrics = font.metrics;
+    let scale = setter.scale();
+    let content = (metrics.ascent - metrics.descent) * scale;
+    LineMetrics {
+        height,
+        baseline: (height - content) / 2.0 + metrics.ascent * scale,
+    }
+}
+
+/// Receives the lines of a set text: each line's glyphs, in order, then the end of that line.
+pub trait LineSink {
+    /// A character that is drawn, at `x` from the start of its line. Collapsible white space has no glyph.
+    fn glyph(&mut self, character: char, x: f64);
+    /// The glyphs since the previous line end make a line of this width.
+    fn end_line(&mut self, width: f64);
+}
+
+/// Sets `text` in lines within `limit`, as [`measure`] breaks them for `Exactly` and `AtMost` requests (a word
+/// wider than `limit` has a line of its own), and returns the line count. Each glyph is placed after the advances,
+/// letter spacing included, of the characters before it on its line. The style must be valid.
+pub fn set(
+    font: &Font,
+    text: &str,
+    style: &TextStyle,
+    limit: f64,
+    sink: &mut impl LineSink,
+) -> usize {
+    let setter = Setter { font, style };
+    let space = setter.character(' ');
+    let (mut line, mut lines, mut started) = (0.0, 0usize, false);
+    setter.word_spans(text, |word, width| {
+        let start = if !started {
+            started = true;
+            line = width;
+            0.0
+        } else if line + space + width <= limit + FIT_EPSILON {
+            let start = line + space;
+            line += space + width;
+            start
+        } else {
+            sink.end_line(line);
+            lines += 1;
+            line = width;
+            0.0
+        };
+        let mut x = start;
+        for character in word.chars() {
+            sink.glyph(character, x);
+            x += setter.character(character);
+        }
+    });
+    if started {
+        sink.end_line(line);
+        lines += 1;
+    }
+    lines
 }
 
 struct Setter<'a> {
@@ -227,6 +307,28 @@ impl Setter<'_> {
         }
         if inside {
             word(width);
+        }
+    }
+
+    /// Calls `word` with each word and its width, in order.
+    fn word_spans(&self, text: &str, mut word: impl FnMut(&str, f64)) {
+        let mut start = None;
+        let mut width = 0.0;
+        for (index, character) in text.char_indices() {
+            if collapsible(character) {
+                if let Some(first) = start.take() {
+                    word(&text[first..index], width);
+                    width = 0.0;
+                }
+            } else {
+                if start.is_none() {
+                    start = Some(index);
+                }
+                width += self.character(character);
+            }
+        }
+        if let Some(first) = start {
+            word(&text[first..], width);
         }
     }
 

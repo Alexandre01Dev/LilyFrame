@@ -139,6 +139,8 @@ fn reenter_everything(document: *mut UiDocumentHandle, statuses: &mut Vec<u32>) 
             0,
             null(),
             0,
+            std::ptr::null(),
+            0,
             null_mut(),
             0,
             null_mut(),
@@ -229,6 +231,8 @@ impl Doc {
                 revision,
                 operations.as_ptr(),
                 operations.len() as u32,
+                std::ptr::null(),
+                0,
                 self.inserted.as_mut_ptr(),
                 self.inserted.len() as u32,
                 self.commands.as_mut_ptr(),
@@ -269,6 +273,7 @@ fn raw(layout: crate::flex::Style, content: Option<u64>) -> RawStyle {
         layout,
         rgba: 0,
         content,
+        ..Style::default()
     })
 }
 
@@ -552,8 +557,57 @@ fn malformed_content_records_are_refused_with_their_index() {
                 ..RawStyle::default()
             },
         ),
-        // A mask bit past CONTENT.
-        patch(leaf, fields::RGBA | 1 << 29, RawStyle::default()),
+        // A radius outside the mask.
+        patch(
+            leaf,
+            fields::RGBA,
+            RawStyle {
+                radii: RawCorners {
+                    bottom_left: 1.0,
+                    ..RawCorners::default()
+                },
+                ..RawStyle::default()
+            },
+        ),
+        // Text fields on a measured leaf.
+        patch(
+            leaf,
+            fields::CONTENT,
+            RawStyle {
+                content_kind: CONTENT_MEASURED,
+                content: 9,
+                font: 1,
+                ..RawStyle::default()
+            },
+        ),
+        // A text leaf with a content key, and a nonzero text reserved word.
+        patch(
+            leaf,
+            fields::CONTENT,
+            RawStyle {
+                content_kind: CONTENT_TEXT,
+                content: 9,
+                font: 1,
+                ..RawStyle::default()
+            },
+        ),
+        patch(
+            leaf,
+            fields::RGBA,
+            RawStyle {
+                text_reserved: 1,
+                ..RawStyle::default()
+            },
+        ),
+        // An unknown content kind.
+        patch(
+            leaf,
+            fields::CONTENT,
+            RawStyle {
+                content_kind: 3,
+                ..RawStyle::default()
+            },
+        ),
     ];
     for case in cases {
         let color = patch(
@@ -642,6 +696,8 @@ fn steady_state_batches_with_measured_leaves_allocate_nothing_natively() {
                 revision,
                 operations.as_ptr(),
                 operations.len() as u32,
+                std::ptr::null(),
+                0,
                 doc.inserted.as_mut_ptr(),
                 doc.inserted.len() as u32,
                 doc.commands.as_mut_ptr(),

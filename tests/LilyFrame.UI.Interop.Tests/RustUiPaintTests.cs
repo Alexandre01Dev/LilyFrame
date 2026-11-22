@@ -1,0 +1,375 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace LilyFrame.UI.Interop.Tests;
+
+/// <summary>
+/// The display list through the C# binding (document ABI 4): structure layouts, text leaves set by the library in a
+/// document font and checked against an independent C# setter on seeded sentences, the reader's refresh and growth,
+/// the zero-allocation steady state, and the refusals of fonts and text.
+/// </summary>
+[Collection(NativeLifetimeCollection.NAME)]
+public sealed class RustUiPaintTests
+{
+    /// <summary>FrogEngine-like metrics at 16 px: ascent 12, descent -4, line gap 2 (normal lines are 18).</summary>
+    private static readonly UiFontMetrics METRICS = new(16, 12, -4, 2);
+
+    private static UiGlyphAdvance[] Glyphs() =>
+    [
+        new(' ', 4),
+        .. Enumerable.Range('0', 10).Select(c => new UiGlyphAdvance((uint)c, 7)),
+        .. Enumerable.Range('a', 26).Select(c => new UiGlyphAdvance((uint)c, 8)),
+    ];
+
+    private static double Advance(char c) => c switch
+    {
+        ' ' => 4,
+        >= '0' and <= '9' => 7,
+        >= 'a' and <= 'z' => 8,
+        _ => 0,
+    };
+
+    private static UiStyle Box(double width, double height, uint rgba = 0)
+    {
+        UiStyle style = UiStyle.Initial;
+        style.Width = UiLength.Points(width);
+        style.Height = UiLength.Points(height);
+        style.Shrink = 0;
+        style.AlignItems = UiAlign.FlexStart;
+        style.BoxSizing = UiBoxSizing.BorderBox;
+        style.Rgba = rgba;
+        return style;
+    }
+
+    private sealed class Fixture : IDisposable
+    {
+        public readonly RustTextEngine Engine = new(RustUiDocumentTests.Library);
+        public readonly RustUiDocument Document = new(RustUiDocumentTests.Library);
+        public readonly RustTextFont Font;
+        public readonly uint FontNumber;
+        public readonly UiNodeId[] Inserted = new UiNodeId[512];
+        public readonly UiSceneCommand[] Commands = new UiSceneCommand[2048];
+
+        public Fixture()
+        {
+            Assert.Equal(UiTextStatus.Ok, Engine.CreateFont(METRICS, Glyphs(), out RustTextFont? font));
+            Font = font!;
+            Assert.Equal(UiDocumentStatus.Ok, Document.AddFont(Font, out FontNumber));
+        }
+
+        public UiDocumentStatus Apply(ReadOnlySpan<UiOperation> operations, UiBatchText text,
+            out UiBatchResult result)
+        {
+            Document.ReadScene([], out UiSceneInfo info);
+            return Document.Apply(info.DocumentRevision, operations, text.Utf8, Inserted, Commands, null,
+                out result);
+        }
+
+        public void Dispose()
+        {
+            Document.Dispose();
+            Engine.Dispose();
+        }
+    }
+
+    [Fact]
+    public void PaintStructuresMatchTheCHeaderLayout()
+    {
+        Assert.Equal(104, Unsafe.SizeOf<UiPaintCommand>());
+        Assert.Equal(8, Unsafe.SizeOf<UiPaintGlyph>());
+        Assert.Equal(32, Unsafe.SizeOf<UiPaintInfo>());
+        Assert.Equal(16, Unsafe.SizeOf<UiPaintRect>());
+        Assert.Equal(16, Unsafe.SizeOf<UiPaintCorners>());
+        Assert.Equal(16, Unsafe.SizeOf<UiPaintEdges>());
+        (string Name, int Offset)[] fields =
+        [
+            (nameof(UiPaintCommand.Kind), 0), (nameof(UiPaintCommand.Rgba), 4), (nameof(UiPaintCommand.Node), 8),
+            (nameof(UiPaintCommand.Rect), 24), (nameof(UiPaintCommand.Radii), 40), (nameof(UiPaintCommand.Border), 56),
+            (nameof(UiPaintCommand.Content), 72), (nameof(UiPaintCommand.Font), 80),
+            (nameof(UiPaintCommand.FirstGlyph), 84), (nameof(UiPaintCommand.GlyphCount), 88),
+            (nameof(UiPaintCommand.FontSize), 92), (nameof(UiPaintCommand.Baseline), 96), ("_reserved", 100),
+        ];
+        foreach ((string name, int offset) in fields)
+        {
+            Assert.Equal(offset, (int)Marshal.OffsetOf<UiPaintCommand>(name));
+        }
+        Assert.Equal(4, (int)Marshal.OffsetOf<UiPaintGlyph>(nameof(UiPaintGlyph.X)));
+        Assert.Equal(24, (int)Marshal.OffsetOf<UiPaintInfo>(nameof(UiPaintInfo.ClipDepth)));
+        Assert.Equal((1u, 2u, 3u, 4u, 5u, 6u), ((uint)UiPaintKind.Fill, (uint)UiPaintKind.Border,
+            (uint)UiPaintKind.Text, (uint)UiPaintKind.Content, (uint)UiPaintKind.PushClip, (uint)UiPaintKind.PopClip));
+        Assert.Equal((32u, 33u), ((uint)UiDocumentStatus.InvalidFont, (uint)UiDocumentStatus.InvalidText));
+    }
+
+    [Fact]
+    public void ARoundedClippedPanelOfTextPaintsInTreeOrder()
+    {
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle panel = Box(200, 100, 0x2020_20ff);
+        panel.Radii = UiCorners.All(8);
+        panel.Border = UiEdges.All(2);
+        panel.BorderRgba = 0xffff_ffff;
+        panel.Overflow = UiOverflow.Hidden;
+        panel.Padding = UiEdgeLengths.All(UiLength.Points(4));
+        UiStyle label = Box(50, 40);
+        label.SetText(fixture.FontNumber, text.Append("ab cd ef"), new UiTextStyle(16));
+        label.TextRgba = 0x1122_33ff;
+        UiOperation[] operations =
+        [
+            UiOperation.Insert(UiNodeRef.None, panel),
+            UiOperation.Insert(UiNodeRef.Inserted(0), label),
+        ];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(operations, text, out _));
+        UiDisplayList list = new(commandCapacity: 1, glyphCapacity: 1);
+        Assert.True(list.Refresh(fixture.Document));
+        Assert.Equal([UiPaintKind.Fill, UiPaintKind.Border, UiPaintKind.PushClip, UiPaintKind.Text, UiPaintKind.Text,
+            UiPaintKind.PopClip], list.Commands.ToArray().Select(command => command.Kind));
+        UiPaintCommand fill = list.Commands[0];
+        Assert.Equal(new UiPaintRect(0, 0, 200, 100), fill.Rect);
+        Assert.Equal(new UiPaintCorners(8, 8, 8, 8), fill.Radii);
+        Assert.Equal(new UiPaintEdges(2, 2, 2, 2), list.Commands[1].Border);
+        Assert.Equal(0xffff_ffffu, list.Commands[1].Rgba);
+        // The clip is the padding box, its radii the inner ones.
+        Assert.Equal(new UiPaintRect(2, 2, 196, 96), list.Commands[2].Rect);
+        Assert.Equal(new UiPaintCorners(6, 6, 6, 6), list.Commands[2].Radii);
+        // 50 wide: "ab cd" (36) then "ef" (56 would not fit); lines of 18, baselines 13 below their tops; content at (6, 6).
+        UiPaintCommand first = list.Commands[3];
+        UiPaintCommand second = list.Commands[4];
+        Assert.Equal((new UiPaintRect(6, 6, 36, 18), 19f, 4u, 0x1122_33ffu, 16f, fixture.FontNumber),
+            (first.Rect, first.Baseline, first.GlyphCount, first.Rgba, first.FontSize, first.Font));
+        Assert.Equal((new UiPaintRect(6, 24, 16, 18), 37f, 4u, 2u),
+            (second.Rect, second.Baseline, second.FirstGlyph, second.GlyphCount));
+        Assert.Equal("abcd", Decode(list.GlyphsOf(first)));
+        Assert.Equal([6f, 14f, 26f, 34f], list.GlyphsOf(first).ToArray().Select(glyph => glyph.X));
+        Assert.Equal("ef", Decode(list.GlyphsOf(second)));
+        Assert.True(list.GlyphsOf(fill).IsEmpty);
+        Assert.Equal(1u, list.Info.ClipDepth);
+
+        // Unchanged: no read. A paint-only patch: read again, the text color changed, the scene revision moved.
+        ulong scene = list.Info.SceneRevision;
+        Assert.False(list.Refresh(fixture.Document));
+        UiStyle blue = label with { TextRgba = 0x0000_ffff };
+        UiNodeId labelId = fixture.Inserted[1];
+        text.Clear();
+        Assert.Equal(UiDocumentStatus.Ok,
+            fixture.Apply([UiOperation.Patch(UiNodeRef.Existing(labelId), UiStyleFields.TextRgba, blue)], text, out _));
+        Assert.True(list.Refresh(fixture.Document));
+        Assert.Equal(0x0000_ffffu, list.Commands[3].Rgba);
+        Assert.True(list.Info.SceneRevision > scene);
+    }
+
+    [Fact]
+    public void SeededSentencesAreSetLikeAnIndependentCSharpSetter()
+    {
+        using Fixture fixture = new();
+        Random random = new(20261122);
+        string[] words = ["a", "flex", "box", "lily", "frame", "of", "text", "1234567", "zz"];
+        UiBatchText text = new();
+        UiStyle column = Box(600, 20_000);
+        column.Direction = UiFlexDirection.Column;
+        List<UiOperation> operations = [UiOperation.Insert(UiNodeRef.None, column)];
+        List<(string Sentence, double Width, UiTextStyle Style)> leaves = [];
+        for (int index = 0; index < 120; index++)
+        {
+            string sentence = string.Join(random.Next(4) == 0 ? "  " : " ",
+                Enumerable.Range(0, random.Next(1, 12)).Select(_ => words[random.Next(words.Length)]));
+            double width = random.Next(20, 300);
+            UiTextStyle style = new(random.Next(3) == 0 ? 24 : 16, random.Next(2) == 0 ? 0 : 1.25,
+                random.Next(3) == 0 ? 1 : 0);
+            UiStyle leaf = Box(width, 1);
+            leaf.Height = UiLength.Auto;
+            leaf.SetText(fixture.FontNumber, text.Append(sentence), style);
+            leaf.TextRgba = 0x0000_00ff;
+            operations.Add(UiOperation.Insert(UiNodeRef.Inserted(0), leaf));
+            leaves.Add((sentence, width, style));
+        }
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(operations.ToArray(), text, out _));
+        UiDisplayList list = new();
+        list.Read(fixture.Document);
+        UiSceneItem[] scene = new UiSceneItem[leaves.Count + 1];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+
+        int command = 0;
+        for (int index = 0; index < leaves.Count; index++)
+        {
+            (string sentence, double width, UiTextStyle style) = leaves[index];
+            UiSceneItem box = scene[index + 1];
+            List<List<(char Character, double X)>> expected = Set(sentence, width, style);
+            double scale = style.FontSize / METRICS.PixelSize;
+            double lineHeight = style.LineHeight == 0 ? 18 * scale : style.LineHeight * style.FontSize;
+            double baseline = (lineHeight - 16 * scale) / 2 + 12 * scale;
+            Assert.Equal(expected.Count * lineHeight, box.Height, 9);
+            for (int line = 0; line < expected.Count; line++, command++)
+            {
+                UiPaintCommand paint = list.Commands[command];
+                Assert.Equal(UiPaintKind.Text, paint.Kind);
+                Assert.Equal(fixture.Inserted[index + 1], paint.Node);
+                Assert.Equal((float)(box.Y + line * lineHeight), paint.Rect.Y);
+                Assert.Equal((float)(box.Y + line * lineHeight + baseline), paint.Baseline);
+                ReadOnlySpan<UiPaintGlyph> glyphs = list.GlyphsOf(paint);
+                Assert.Equal(expected[line].Count, glyphs.Length);
+                for (int glyph = 0; glyph < glyphs.Length; glyph++)
+                {
+                    Assert.Equal(expected[line][glyph].Character, (char)glyphs[glyph].Codepoint);
+                    Assert.Equal((float)(box.X + expected[line][glyph].X), glyphs[glyph].X, 3);
+                }
+            }
+        }
+        Assert.Equal(command, list.Commands.Length);
+    }
+
+    /// <summary>The rules, written independently: words split on spaces, greedy lines, positions by sum.</summary>
+    private static List<List<(char, double)>> Set(string sentence, double width, UiTextStyle style)
+    {
+        double scale = style.FontSize / METRICS.PixelSize;
+        double Width(char c) => Advance(c) * scale + style.LetterSpacing;
+        double space = Width(' ');
+        List<List<(char, double)>> lines = [];
+        List<(char, double)> current = [];
+        double line = 0;
+        bool started = false;
+        foreach (string word in sentence.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            double wordWidth = word.Sum(Width);
+            double start;
+            if (!started)
+            {
+                started = true;
+                start = 0;
+                line = wordWidth;
+            }
+            else if (line + space + wordWidth <= width + 1e-7)
+            {
+                start = line + space;
+                line += space + wordWidth;
+            }
+            else
+            {
+                lines.Add(current);
+                current = [];
+                start = 0;
+                line = wordWidth;
+            }
+            double x = start;
+            foreach (char c in word)
+            {
+                current.Add((c, x));
+                x += Width(c);
+            }
+        }
+        lines.Add(current);
+        return lines;
+    }
+
+    private static string Decode(ReadOnlySpan<UiPaintGlyph> glyphs)
+    {
+        StringBuilder builder = new();
+        foreach (UiPaintGlyph glyph in glyphs)
+        {
+            builder.Append((char)glyph.Codepoint);
+        }
+        return builder.ToString();
+    }
+
+    [Fact]
+    public void ReadingAnUnchangedDocumentAllocatesNothing()
+    {
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        List<UiOperation> operations = [UiOperation.Insert(UiNodeRef.None, Box(400, 4000))];
+        for (int index = 0; index < 100; index++)
+        {
+            UiStyle row = Box(400, 20, 0x3030_30ff);
+            row.SetText(fixture.FontNumber, text.Append($"row {index} of the list"), new UiTextStyle(16));
+            row.TextRgba = 0xffff_ffff;
+            operations.Add(UiOperation.Insert(UiNodeRef.Inserted(0), row));
+        }
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(operations.ToArray(), text, out _));
+        UiDisplayList list = new();
+        list.Read(fixture.Document);
+        // Warm the paths once, then measure.
+        list.Read(fixture.Document);
+        Assert.False(list.Refresh(fixture.Document));
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int round = 0; round < 50; round++)
+        {
+            list.Read(fixture.Document);
+            Assert.False(list.Refresh(fixture.Document));
+        }
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        // A fill and one line per row; the root has no visible background.
+        Assert.Equal(200, list.Commands.Length);
+    }
+
+    [Fact]
+    public void FontsAndTextAreRefusedWhenTheyAreWrong()
+    {
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        Assert.Equal(UiDocumentStatus.Ok,
+            fixture.Apply([UiOperation.Insert(UiNodeRef.None, Box(100, 100)),
+                UiOperation.Insert(UiNodeRef.Inserted(0), Box(10, 10))], text, out _));
+        UiNodeRef leaf = UiNodeRef.Existing(fixture.Inserted[1]);
+        UiStyle style = UiStyle.Initial;
+
+        // An unknown font names the node.
+        style.SetText(7, text.Append("abc"), new UiTextStyle(16));
+        Assert.Equal(UiDocumentStatus.InvalidFont,
+            fixture.Apply([UiOperation.Patch(leaf, UiStyleFields.Content, style)], text, out UiBatchResult result));
+        Assert.Equal(fixture.Inserted[1], result.ErrorNode);
+        // A range beyond the text names the operation; so does bad UTF-8, without one.
+        style.SetText(fixture.FontNumber, new UiTextRange(1, 9), new UiTextStyle(16));
+        Assert.Equal(UiDocumentStatus.InvalidText,
+            fixture.Apply([UiOperation.Patch(leaf, UiStyleFields.Content, style)], text, out result));
+        Assert.Equal(0u, result.ErrorOperation);
+        fixture.Document.ReadScene([], out UiSceneInfo info);
+        style.SetText(fixture.FontNumber, new UiTextRange(0, 1), new UiTextStyle(16));
+        Assert.Equal(UiDocumentStatus.InvalidText, fixture.Document.Apply(info.DocumentRevision,
+            [UiOperation.Patch(leaf, UiStyleFields.Content, style)], [0xff], fixture.Inserted, fixture.Commands, null,
+            out _));
+        // A text style out of range is an invalid style.
+        style.SetText(fixture.FontNumber, new UiTextRange(0, 1), new UiTextStyle(0));
+        Assert.Equal(UiDocumentStatus.InvalidStyle,
+            fixture.Apply([UiOperation.Patch(leaf, UiStyleFields.Content, style)], text, out _));
+        Assert.ThrowsAny<ArgumentException>(() => text.Append("\ud800"));
+
+        // A disposed font cannot be added; one already added outlives its disposal.
+        Assert.Equal(UiTextStatus.Ok, fixture.Engine.CreateFont(METRICS, Glyphs(), out RustTextFont? spare));
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.AddFont(spare!, out uint second));
+        Assert.Equal(2u, second);
+        spare!.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => fixture.Document.AddFont(spare, out _));
+        text.Clear();
+        style.SetText(second, text.Append("still here"), new UiTextStyle(16));
+        style.TextRgba = 0x0000_00ff;
+        Assert.Equal(UiDocumentStatus.Ok,
+            fixture.Apply([UiOperation.Patch(leaf, UiStyleFields.Content | UiStyleFields.TextRgba, style)], text,
+                out _));
+        UiDisplayList list = new();
+        list.Read(fixture.Document);
+        Assert.Equal(9, list.Glyphs.Length);
+    }
+
+    [Fact]
+    public void AFontFromAnotherLoadedLibraryIsRefused()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "lily-paint-font-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        string copy = Path.Combine(directory, Path.GetFileName(RustUiDocumentTests.Library));
+        File.Copy(RustUiDocumentTests.Library, copy);
+        try
+        {
+            using Fixture fixture = new();
+            using (RustTextEngine other = new(copy))
+            {
+                Assert.Equal(UiTextStatus.Ok, other.CreateFont(METRICS, Glyphs(), out RustTextFont? foreign));
+                Assert.Throws<ArgumentException>(() => fixture.Document.AddFont(foreign!, out _));
+            }
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+}

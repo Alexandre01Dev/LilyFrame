@@ -193,4 +193,14 @@ public enum UiDocumentStatus : uint
     InvalidMeasurement = 30,
     /// <summary>A native call on this document from inside its own measure callback.</summary>
     ReentrantCall = 31,
+    /// <summary>
+    /// A text leaf names a font the document does not hold (<see cref="UiBatchResult.ErrorNode"/>), or the document
+    /// already holds 1,024 fonts.
+    /// </summary>
+    InvalidFont = 32,
+    /// <summary>
+    /// The batch's text is not UTF-8, or a text leaf's range is outside it or inside a character
+    /// (<see cref="UiBatchResult.ErrorOperation"/>).
+    /// </summary>
+    InvalidText = 33,
 }

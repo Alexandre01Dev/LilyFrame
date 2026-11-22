@@ -205,6 +205,8 @@ impl Doc {
                 revision,
                 operations.as_ptr(),
                 operations.len() as u32,
+                std::ptr::null(),
+                0,
                 self.inserted.as_mut_ptr(),
                 self.inserted.len() as u32,
                 self.commands.as_mut_ptr(),
@@ -336,10 +338,10 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 3);
-    // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves, whose records
-    // are 16 bytes shorter) are refused explicitly, never misread as version 3.
-    for refused in [1, 2] {
+    assert_eq!(lf_ui_document_abi_version(), 4);
+    // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
+    // 80 bytes shorter) are refused explicitly, never misread as version 4.
+    for refused in [1, 2, 3] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(
             unsafe { lf_ui_document_create(refused, 0, &mut handle) },
@@ -885,6 +887,8 @@ fn too_small_outputs_report_both_requirements_and_never_commit() {
                 info.document_revision,
                 operations.as_ptr(),
                 3,
+                std::ptr::null(),
+                0,
                 if inserted_capacity == 0 {
                     null_mut()
                 } else {
@@ -944,6 +948,8 @@ fn invalid_arguments_are_rejected_before_any_write() {
                 1,
                 &operation,
                 1,
+                std::ptr::null(),
+                0,
                 null_mut(),
                 0,
                 null_mut(),
@@ -960,6 +966,8 @@ fn invalid_arguments_are_rejected_before_any_write() {
                 1,
                 &operation,
                 1,
+                std::ptr::null(),
+                0,
                 null_mut(),
                 0,
                 null_mut(),
@@ -981,6 +989,8 @@ fn invalid_arguments_are_rejected_before_any_write() {
                 1,
                 &operation,
                 1,
+                std::ptr::null(),
+                0,
                 null_mut(),
                 0,
                 null_mut(),
@@ -998,6 +1008,8 @@ fn invalid_arguments_are_rejected_before_any_write() {
                 1,
                 null(),
                 1,
+                std::ptr::null(),
+                0,
                 null_mut(),
                 0,
                 null_mut(),
@@ -1014,6 +1026,8 @@ fn invalid_arguments_are_rejected_before_any_write() {
                 1,
                 &operation,
                 1,
+                std::ptr::null(),
+                0,
                 null_mut(),
                 1,
                 null_mut(),
@@ -1031,6 +1045,8 @@ fn invalid_arguments_are_rejected_before_any_write() {
                 1,
                 operations_in_shared,
                 1,
+                std::ptr::null(),
+                0,
                 null_mut(),
                 0,
                 bytes.as_mut_ptr().add(8).cast(),
@@ -1047,6 +1063,8 @@ fn invalid_arguments_are_rejected_before_any_write() {
                 1,
                 &operation,
                 1,
+                std::ptr::null(),
+                0,
                 null_mut(),
                 0,
                 shared.as_mut_ptr(),
@@ -1064,6 +1082,8 @@ fn invalid_arguments_are_rejected_before_any_write() {
                 1,
                 &operation,
                 1,
+                std::ptr::null(),
+                0,
                 null_mut(),
                 0,
                 null_mut(),
@@ -1084,6 +1104,8 @@ fn invalid_arguments_are_rejected_before_any_write() {
             1,
             null(),
             MAX_OPERATIONS as u32 + 1,
+            std::ptr::null(),
+            0,
             null_mut(),
             0,
             null_mut(),
@@ -1102,6 +1124,8 @@ fn invalid_arguments_are_rejected_before_any_write() {
             doc.handle,
             1,
             null(),
+            0,
+            std::ptr::null(),
             0,
             null_mut(),
             0,
@@ -1297,6 +1321,8 @@ fn steady_state_batches_and_reads_allocate_nothing_natively() {
                     doc_revision(&mut doc),
                     batch.as_ptr(),
                     batch.len() as u32,
+                    std::ptr::null(),
+                    0,
                     doc.inserted.as_mut_ptr(),
                     doc.inserted.len() as u32,
                     doc.commands.as_mut_ptr(),
@@ -1317,6 +1343,8 @@ fn steady_state_batches_and_reads_allocate_nothing_natively() {
                 doc_revision(&mut doc),
                 remove.as_ptr(),
                 1,
+                std::ptr::null(),
+                0,
                 doc.inserted.as_mut_ptr(),
                 doc.inserted.len() as u32,
                 doc.commands.as_mut_ptr(),
@@ -1335,6 +1363,8 @@ fn steady_state_batches_and_reads_allocate_nothing_natively() {
                 0,
                 stale.as_ptr(),
                 1,
+                std::ptr::null(),
+                0,
                 doc.inserted.as_mut_ptr(),
                 doc.inserted.len() as u32,
                 doc.commands.as_mut_ptr(),
@@ -1379,6 +1409,7 @@ fn every_shared_fixture_lays_out_through_the_abi() {
                     layout: *layout,
                     rgba: index as u32,
                     content: None,
+                    ..Style::default()
                 }),
                 ..RawOperation::default()
             })

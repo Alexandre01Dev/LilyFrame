@@ -306,7 +306,7 @@ public sealed class DocumentMeasurementTests
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate UiDocumentStatus RawApply(IntPtr document, ulong revision, [In] UiOperation[] operations,
-        uint count, [Out] UiNodeId[] ids, uint idCapacity, [Out] UiSceneCommand[] commands, uint commandCapacity,
+        uint count, IntPtr text, uint textLength, [Out] UiNodeId[] ids, uint idCapacity, [Out] UiSceneCommand[] commands, uint commandCapacity,
         IntPtr measure, IntPtr context, out UiBatchResult result);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -321,7 +321,7 @@ public sealed class DocumentMeasurementTests
             Create create = Export<Create>(module, "lf_ui_document_create");
             Destroy destroy = Export<Destroy>(module, "lf_ui_document_destroy");
             RawApply apply = Export<RawApply>(module, "lf_ui_document_apply");
-            Assert.Equal(UiDocumentStatus.Ok, create(3, 0, out IntPtr document));
+            Assert.Equal(UiDocumentStatus.Ok, create(4, 0, out IntPtr document));
             try
             {
                 UiNodeId[] ids = new UiNodeId[2];
@@ -337,7 +337,7 @@ public sealed class DocumentMeasurementTests
                         }
                         return extra;
                     };
-                    UiDocumentStatus status = apply(document, 0, OneText(9), 2, ids, 2, commands, 8,
+                    UiDocumentStatus status = apply(document, 0, OneText(9), 2, IntPtr.Zero, 0, ids, 2, commands, 8,
                         Marshal.GetFunctionPointerForDelegate(measure), IntPtr.Zero, out UiBatchResult result);
                     GC.KeepAlive(measure);
                     Assert.Equal(UiDocumentStatus.MeasurementFailed, status);
@@ -352,7 +352,7 @@ public sealed class DocumentMeasurementTests
                     }
                     return count;
                 };
-                Assert.Equal(UiDocumentStatus.Ok, apply(document, 0, OneText(9), 2, ids, 2, commands, 8,
+                Assert.Equal(UiDocumentStatus.Ok, apply(document, 0, OneText(9), 2, IntPtr.Zero, 0, ids, 2, commands, 8,
                     Marshal.GetFunctionPointerForDelegate(sound), IntPtr.Zero, out _));
                 GC.KeepAlive(sound);
             }

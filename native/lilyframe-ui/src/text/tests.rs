@@ -365,6 +365,7 @@ fn a_document_of_paragraphs_lays_out_like_the_stateless_engine_through_resizes()
         layout: crate::flex::Style::DEFAULT,
         rgba: 0,
         content: Some(content),
+        ..Style::default()
     };
     let insert = |parent: Option<usize>, style: Style| Mutation::Insert {
         parent: parent.map(NodeRef::Inserted),
@@ -375,6 +376,7 @@ fn a_document_of_paragraphs_lays_out_like_the_stateless_engine_through_resizes()
         layout,
         rgba: 0,
         content: None,
+        ..Style::default()
     };
     let operations = [
         insert(None, block(column)),

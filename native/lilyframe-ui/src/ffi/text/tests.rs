@@ -393,6 +393,8 @@ fn a_host_measures_its_document_through_the_text_export_without_allocating() {
                 revision,
                 operations.as_ptr(),
                 operations.len() as u32,
+                std::ptr::null(),
+                0,
                 ids.as_mut_ptr(),
                 ids.len() as u32,
                 commands.as_mut_ptr(),
