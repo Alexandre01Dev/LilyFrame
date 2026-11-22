@@ -100,7 +100,7 @@ pub(super) struct GridItem {
     shim: f64,
     /// Per axis, what clamps its automatic minimum (the fixed maximums it spans, at least its padding and border),
     /// NaN when nothing does: applied once the shim is added.
-    clamp: [f64; 2],
+    clamp: [(f64, f64); 2],
     /// Its rows' height once they are sized, for the columns sized again (NaN before).
     row_height: f64,
 }
@@ -485,17 +485,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 entry.shim
             };
+            let top = content_top + y + margins.top + dy;
             let placed = self.place(
                 record,
                 content_left + x + margins.left + dx,
-                content_top + y + margins.top + dy,
+                top,
                 margins,
                 Some(area_width),
                 Some(area_height),
             )?;
             self.ws.results[result_base + entry.index as usize] = placed;
+            // The grid's baselines come from where its items are before their relative offsets.
+            let placed = BoxRecord {
+                y: top,
+                ..self.ws.records[placed as usize]
+            };
             // Baselines: the first row's first item's, the last row's last item's (synthesized from its border box).
-            let placed = self.ws.records[placed as usize];
             // A first row's baseline-aligned items give the grid's baseline before any other item.
             if entry.lines[1].0 == 0 && !entry.ascent.is_nan() && aligned.is_none() {
                 aligned = Some(placed.y + placed.first_baseline().unwrap_or(placed.height));
@@ -981,7 +986,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     contributions: [[f64::NAN; 3]; 2],
                     ascent: f64::NAN,
                     shim: 0.0,
-                    clamp: [f64::NAN; 2],
+                    clamp: [(f64::NAN, 0.0); 2],
                     row_height: f64::NAN,
                 },
             )?;
@@ -1815,8 +1820,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // A baseline-aligned item takes the room its shim moves it down by; an automatic minimum is clamped after.
         let entry = self.ws.grid_items[item];
         let value = if axis == 1 { value + entry.shim } else { value };
-        Ok(if kind == 0 && !entry.clamp[axis].is_nan() {
-            value.min(entry.clamp[axis])
+        let (limit, floor) = entry.clamp[axis];
+        let shim = if axis == 1 { entry.shim } else { 0.0 };
+        Ok(if kind == 0 && !limit.is_nan() {
+            value.min(limit.max(floor + shim))
         } else {
             value
         })
@@ -1877,7 +1884,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     let range = (lines.0 as usize, lines.1 as usize);
                     if let Some(limit) = self.fixed_limit(first, range, gaps[axis]) {
                         let floor = outer + extra_of(&style, axis == 0, reference);
-                        self.ws.grid_items[item].clamp[axis] = limit.max(floor);
+                        self.ws.grid_items[item].clamp[axis] = (limit, floor);
                     }
                     self.raw_contribution(frame, item, axis, 1, gaps, depth)?
                 }
@@ -2047,7 +2054,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             entry.contributions[1] = [f64::NAN; 3];
             entry.ascent = f64::NAN;
             entry.shim = 0.0;
-            entry.clamp[1] = f64::NAN;
+            entry.clamp[1] = (f64::NAN, 0.0);
         }
     }
 
@@ -2066,7 +2073,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         for item in items..items + count {
             let entry = self.ws.grid_items[item];
             let style = self.style(entry.node);
-            if alignment(&container, &style) != Align::Baseline {
+            if alignment(&container, &style) != Align::Baseline
+                || auto_count(&style.margin, false) > 0
+            {
                 continue;
             }
             any = true;

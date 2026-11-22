@@ -226,6 +226,101 @@ impl UiDocument {
         len.checked_sub(1).map(|last| path[last])
     }
 
+    /// The cursor at a point (document ABI 17): the node `hit_test` finds there and its computed `cursor` (its own,
+    /// else its nearest ancestor's, else `auto`) with its image; `auto` resolved as Chromium's
+    /// `EventHandler::SelectCursor`: `text` over editable content or a text whose used `user-select` is not
+    /// `none`, else `default`. Over nothing, `default`.
+    pub fn cursor_at(&self, x: f64, y: f64) -> super::CursorAt {
+        use super::cursor;
+        let Some(node) = self.hit_test(x, y) else {
+            return super::CursorAt {
+                node: None,
+                keyword: cursor::DEFAULT,
+                image: 0,
+            };
+        };
+        let slot = node.slot;
+        let (mut keyword, mut image) = (cursor::AUTO, 0);
+        let mut current = Some(slot);
+        for _ in 0..DEPTH {
+            let Some(at) = current else {
+                break;
+            };
+            let style = &self.styles[at as usize];
+            if style.cursor != cursor::INHERIT {
+                (keyword, image) = (style.cursor, style.cursor_image);
+                break;
+            }
+            current = self.parent_of(at);
+        }
+        if keyword == cursor::AUTO {
+            let text = self.styles[slot as usize].text.is_some();
+            keyword = if self.editable(slot)
+                || (text && self.used_user_select(slot) != super::user_select::NONE)
+            {
+                cursor::TEXT
+            } else {
+                cursor::DEFAULT
+            };
+        }
+        super::CursorAt {
+            node: Some(node),
+            keyword,
+            image,
+        }
+    }
+
+    fn parent_of(&self, slot: u32) -> Option<u32> {
+        self.slots
+            .get(slot as usize)
+            .and_then(|entry| entry.node.as_ref())
+            .and_then(|node| node.parent)
+    }
+
+    /// Editable content: the node or an ancestor is.
+    fn editable(&self, slot: u32) -> bool {
+        let mut current = Some(slot);
+        for _ in 0..DEPTH {
+            let Some(at) = current else {
+                return false;
+            };
+            if self.styles[at as usize].pointer & super::pointer_flags::EDITABLE != 0 {
+                return true;
+            }
+            current = self.parent_of(at);
+        }
+        false
+    }
+
+    /// The used `user-select` (CSS UI 4 §6.1): its own value; `auto` is `contain` on editable content, else its
+    /// parent's used `none` or `all`, else `text`.
+    fn used_user_select(&self, slot: u32) -> u8 {
+        use super::user_select;
+        let own = self.styles[slot as usize].user_select;
+        if own != user_select::AUTO {
+            return own;
+        }
+        if self.editable(slot) {
+            return user_select::CONTAIN;
+        }
+        // The nearest ancestor whose value is not auto decides, unless editable content comes first.
+        let mut current = self.parent_of(slot);
+        for _ in 0..DEPTH {
+            let Some(at) = current else {
+                break;
+            };
+            match self.styles[at as usize].user_select {
+                user_select::NONE => return user_select::NONE,
+                user_select::ALL => return user_select::ALL,
+                user_select::AUTO
+                    if self.styles[at as usize].pointer & super::pointer_flags::EDITABLE == 0 => {}
+                _ => return user_select::TEXT,
+            }
+            current = self.parent_of(at);
+        }
+        user_select::TEXT
+    }
+
     /// Root-to-target path of the topmost committed node containing the point; returns its length
     /// (zero when no box contains it).
     fn hit_path(&self, x: f64, y: f64, path: &mut [NodeId; DEPTH]) -> usize {
@@ -650,18 +745,26 @@ impl Hit<'_> {
                 .is_some_and(|node| node.bounds.contains(self.x, self.y))
     }
 
-    /// Its own box holds the point, outside its rounded corners.
+    /// Its own box holds the point, outside its rounded corners, and it takes pointers (`pointer-events` not
+    /// `none`).
     fn in_box(&self, slot: u32) -> bool {
-        self.node(slot)
-            .and_then(|node| node.rect)
-            .is_some_and(|rect| {
-                contains_rounded(
-                    rect,
-                    clamped_radii(self.document, slot, rect),
-                    self.x,
-                    self.y,
-                )
-            })
+        let takes = self
+            .document
+            .styles
+            .get(slot as usize)
+            .is_some_and(|style| style.pointer & super::pointer_flags::NONE == 0);
+        takes
+            && self
+                .node(slot)
+                .and_then(|node| node.rect)
+                .is_some_and(|rect| {
+                    contains_rounded(
+                        rect,
+                        clamped_radii(self.document, slot, rect),
+                        self.x,
+                        self.y,
+                    )
+                })
     }
 
     /// What is inside it can hold the point: it does not clip, or its clip holds the point.

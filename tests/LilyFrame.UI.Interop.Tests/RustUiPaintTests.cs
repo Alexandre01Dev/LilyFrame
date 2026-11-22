@@ -384,6 +384,43 @@ public sealed class RustUiPaintTests
     }
 
     [Fact]
+    public void CursorAtResolvesAutoAndInherits()
+    {
+        // Document ABI 17: a link's pointer cursor and image, inherited by its text; auto over selectable text is text,
+        // over a plain box default; nothing hit is default.
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle root = Box(300, 100);
+        root.AlignItems = UiAlign.FlexStart;
+        UiStyle link = Box(100, 50);
+        link.Cursor = UiCursor.Pointer;
+        link.CursorImage = 5;
+        UiStyle Words(string words)
+        {
+            UiStyle style = Box(50, 20);
+            style.SetText(fixture.FontNumber, text.Append(words), new UiTextStyle(16));
+            return style;
+        }
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+        [
+            UiOperation.Insert(UiNodeRef.None, root),
+            UiOperation.Insert(UiNodeRef.Inserted(0), link),
+            UiOperation.Insert(UiNodeRef.Inserted(1), Words("ab")),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Words("cd")),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Box(50, 50)),
+        ], text, out _));
+        UiPoint[] points = [new(80, 40), new(10, 10), new(110, 10), new(160, 10), new(160, 80), new(400, 10)];
+        UiCursorHit[] cursors = new UiCursorHit[points.Length];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.CursorAt(points, cursors, out _));
+        Assert.Equal((UiCursor.Pointer, 5u), (cursors[0].Cursor, cursors[0].Image));
+        Assert.Equal((UiCursor.Pointer, 5u), (cursors[1].Cursor, cursors[1].Image));
+        Assert.Equal((UiCursor.Text, 0u), (cursors[2].Cursor, cursors[2].Image));
+        Assert.Equal(UiCursor.Default, cursors[3].Cursor);
+        Assert.Equal(UiCursor.Default, cursors[4].Cursor);
+        Assert.Equal((UiCursor.Default, UiNodeId.None), (cursors[5].Cursor, cursors[5].Node));
+    }
+
+    [Fact]
     public void GridStringsGoThroughTheAbi()
     {
         // Document ABI 16: a grid container's track lists and areas and an item's named line, as ranges of the

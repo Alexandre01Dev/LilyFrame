@@ -255,6 +255,96 @@ pub unsafe extern "C" fn lf_ui_document_hit_test(
     status
 }
 
+/// `lf_ui_cursor`: the node a point hits (all zero for none), its cursor keyword (`auto` resolved) and image.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RawCursor {
+    pub node: RawNodeId,
+    pub cursor: u32,
+    pub image: u32,
+}
+
+const _: () = assert!(size_of::<RawCursor>() == 24);
+
+/// The cursor at each point (document ABI 17): the node `lf_ui_document_hit_test` finds there and its computed
+/// cursor, `auto` resolved (`UiDocument::cursor_at`).
+///
+/// # Safety
+/// As for `lf_ui_document_apply`: an exclusively owned document and live, disjoint ranges.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_cursor_at(
+    document: *mut UiDocumentHandle,
+    points: *const RawPoint,
+    point_count: u32,
+    cursors: *mut RawCursor,
+    cursor_capacity: u32,
+    out_result: *mut RawPointerResult,
+) -> u32 {
+    let count = point_count as usize;
+    let used_input = if count <= MAX_POINTER_INPUTS {
+        count
+    } else {
+        0
+    };
+    // SAFETY: forwarded caller contract; ranges are checked before use.
+    let handle = match unsafe {
+        checked_call(
+            document,
+            out_result,
+            &[
+                optional_range(points, used_input),
+                optional_range(cursors.cast_const(), cursor_capacity as usize),
+            ],
+        )
+    } {
+        Ok(handle) => handle,
+        Err(status) => return status,
+    };
+    let mut report = RawPointerResult {
+        scene_revision: handle.document.scene_revision(),
+        error_input: NO_OPERATION,
+        ..RawPointerResult::default()
+    };
+    let status = if handle.poisoned {
+        DOCUMENT_POISONED
+    } else if count > MAX_POINTER_INPUTS {
+        INVALID_COUNT
+    } else {
+        let input: &[RawPoint] = if count == 0 {
+            &[]
+        } else {
+            // SAFETY: checked shape; the caller guarantees initialized, unmutated input.
+            unsafe { slice::from_raw_parts(points, count) }
+        };
+        if let Some(index) = input
+            .iter()
+            .position(|point| !(point.x.is_finite() && point.y.is_finite()))
+        {
+            report.error_input = index as u32;
+            MALFORMED_INPUT
+        } else if (cursor_capacity as usize) < count {
+            report.count = point_count;
+            BUFFER_TOO_SMALL
+        } else {
+            for (index, point) in input.iter().enumerate() {
+                let found = handle.document.cursor_at(point.x, point.y);
+                let cursor = RawCursor {
+                    node: raw_id(found.node),
+                    cursor: u32::from(found.keyword),
+                    image: found.image,
+                };
+                // SAFETY: index < count <= capacity; checked disjoint writable range.
+                unsafe { cursors.add(index).write(cursor) };
+            }
+            report.count = point_count;
+            OK
+        }
+    };
+    // SAFETY: shape-checked writable slot, disjoint from every other range.
+    unsafe { out_result.write(report) };
+    status
+}
+
 /// Shape-check the document, result and the optional buffers, require them disjoint, and borrow
 /// the document.
 ///

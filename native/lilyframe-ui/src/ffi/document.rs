@@ -25,8 +25,8 @@ use crate::retained::grid_part;
 use crate::retained::{
     Corners, Failure, GridText, KeyInput, Label, MAX_OPERATIONS, MAX_TEXT_BYTES, Measurer,
     Mutation, NodeId, NodeRef, PaintCommand, PaintGlyph, PaintSink, PointerInput, RetainedError,
-    Role, SceneCommand, Strut, Style, StylePatch, Text, UiDocument, access, fields,
-    semantic_fields,
+    Role, SceneCommand, Strut, Style, StylePatch, Text, UiDocument, access, cursor, fields,
+    pointer_flags, semantic_fields, user_select,
 };
 use crate::text::{LineHeight, TextAlign, TextStyle, WhiteSpace};
 
@@ -38,7 +38,8 @@ mod record;
 pub use accessibility::lf_ui_document_read_accessibility;
 pub use keys::{lf_ui_document_focused, lf_ui_document_key_events};
 pub use pointer::{
-    lf_ui_document_hit_test, lf_ui_document_node_states, lf_ui_document_pointer_events,
+    lf_ui_document_cursor_at, lf_ui_document_hit_test, lf_ui_document_node_states,
+    lf_ui_document_pointer_events,
 };
 
 /// Version of the retained-document structures and exports, checked by `lf_ui_document_create`.
@@ -79,7 +80,11 @@ pub use pointer::{
 /// mask: a grid container's track lists, template areas and auto tracks as strings of the batch's text, its
 /// `grid_auto_flow`, a grid item's four lines (`lf_ui_grid_line`); `LF_UI_JUSTIFY_STRETCH` (`lf_ui_style` 752
 /// bytes, `lf_ui_op` 840).
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 16;
+/// Version 17: cursors. The style's `cursor` (`LF_UI_CURSOR_*`, inherited by the core), `cursor_image` (the host's
+/// image), `user_select` (`LF_UI_USER_SELECT_*`) and `pointer` (`LF_UI_POINTER_*`: editable, `pointer-events:
+/// none`) under the new semantics bit `LF_UI_SEMANTIC_POINTER` (`lf_ui_style` 768 bytes, `lf_ui_op` 856);
+/// `lf_ui_document_cursor_at`.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 17;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -373,6 +378,12 @@ pub struct RawStyle {
     pub grid_row_end: RawGridLine,
     pub grid_column_start: RawGridLine,
     pub grid_column_end: RawGridLine,
+    /// `LF_UI_CURSOR_*` (`INHERIT`: the parent's), the host's image for it (0 for none), `LF_UI_USER_SELECT_*`, and
+    /// `LF_UI_POINTER_*` bits, under `LF_UI_SEMANTIC_POINTER`.
+    pub cursor: u32,
+    pub cursor_image: u32,
+    pub user_select: u32,
+    pub pointer: u32,
 }
 
 /// `lf_ui_grid_line`: one end of a grid item's placement: `LF_UI_GRID_LINE_*`, an integer and a name in the batch's
@@ -629,9 +640,11 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 840);
-    assert!(std::mem::offset_of!(RawOperation, semantics) == 832);
-    assert!(size_of::<RawStyle>() == 752);
+    assert!(size_of::<RawOperation>() == 856);
+    assert!(std::mem::offset_of!(RawOperation, semantics) == 848);
+    assert!(size_of::<RawStyle>() == 768);
+    assert!(std::mem::offset_of!(RawStyle, cursor) == 752);
+    assert!(std::mem::offset_of!(RawStyle, pointer) == 764);
     assert!(std::mem::offset_of!(RawStyle, grid_template_columns_offset) == 640);
     assert!(std::mem::offset_of!(RawStyle, grid_template_areas_offset) == 656);
     assert!(std::mem::offset_of!(RawStyle, grid_auto_rows_length) == 676);
@@ -1743,6 +1756,22 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     } else if raw.role != 0 || raw.access != 0 {
         return None;
     }
+    // The cursor, its image (only with a keyword to stand in for it), user-select and the pointer bits.
+    if semantics & semantic_fields::POINTER != 0 {
+        if raw.cursor > u32::from(cursor::LAST)
+            || (raw.cursor_image != 0 && raw.cursor == u32::from(cursor::INHERIT))
+            || raw.user_select > u32::from(user_select::CONTAIN)
+            || raw.pointer & !pointer_flags::ALL != 0
+        {
+            return None;
+        }
+        style.cursor = raw.cursor as u8;
+        style.cursor_image = raw.cursor_image;
+        style.user_select = raw.user_select as u8;
+        style.pointer = raw.pointer;
+    } else if raw.cursor != 0 || raw.cursor_image != 0 || raw.user_select != 0 || raw.pointer != 0 {
+        return None;
+    }
     Some(style)
 }
 
@@ -2461,6 +2490,10 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             grid_parts[grid_part::COLUMN_START],
         ),
         grid_column_end: raw_grid_line(layout.grid.column_end, grid_parts[grid_part::COLUMN_END]),
+        cursor: u32::from(style.cursor),
+        cursor_image: style.cursor_image,
+        user_select: u32::from(style.user_select),
+        pointer: style.pointer,
     }
 }
 

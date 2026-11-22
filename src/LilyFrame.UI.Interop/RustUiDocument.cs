@@ -22,7 +22,7 @@ namespace LilyFrame.UI.Interop;
 public sealed unsafe class RustUiDocument : IDisposable
 {
     private const uint EXPECTED_ABI_VERSION = 1;
-    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 16;
+    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 17;
     private const uint MAX_RESERVE = 10_000;
 
     // The measurer of the Apply running on this thread, for the trampoline (saved and restored, so a measurer may
@@ -55,6 +55,8 @@ public sealed unsafe class RustUiDocument : IDisposable
     private UiNodeId[] _scratchPaths = new UiNodeId[256];
     private readonly delegate* unmanaged[Cdecl]<IntPtr, UiPoint*, uint, UiNodeId*, uint, UiPointerResult*,
         UiDocumentStatus> _hitTest;
+    private readonly delegate* unmanaged[Cdecl]<IntPtr, UiPoint*, uint, UiCursorHit*, uint, UiPointerResult*,
+        UiDocumentStatus> _cursorAt;
 
     /// <summary>Loads the trusted module, checks both ABI versions, and creates an empty document.</summary>
     /// <param name="trustedAbsoluteLibraryPath">Absolute path of a trusted build of the Rust UI library.</param>
@@ -116,6 +118,8 @@ public sealed unsafe class RustUiDocument : IDisposable
                 UiDocumentStatus>)owner.Export("lf_ui_document_read_accessibility", path);
             _hitTest = (delegate* unmanaged[Cdecl]<IntPtr, UiPoint*, uint, UiNodeId*, uint, UiPointerResult*,
                 UiDocumentStatus>)owner.Export("lf_ui_document_hit_test", path);
+            _cursorAt = (delegate* unmanaged[Cdecl]<IntPtr, UiPoint*, uint, UiCursorHit*, uint, UiPointerResult*,
+                UiDocumentStatus>)owner.Export("lf_ui_document_cursor_at", path);
             // Install the destructor before creating the document; the single SafeHandle owns both resources.
             owner.SetDestroy(destroy);
             IntPtr document = IntPtr.Zero;
@@ -476,6 +480,35 @@ public sealed unsafe class RustUiDocument : IDisposable
                     throw new ArgumentException("Nodes and states must not overlap.");
                 }
                 status = _nodeStates(_owner.Document, input, (uint)nodes.Length, output, (uint)states.Length, &local);
+            }
+            GC.KeepAlive(_owner);
+            result = local;
+            return status;
+        }
+    }
+
+    /// <summary>
+    /// Hit-tests each point against the committed scene: one identity per point, <see cref="UiNodeId.None"/>
+    /// where no node contains it. <paramref name="hits"/> must hold at least as many entries as points.
+    /// </summary>
+    /// <exception cref="ArgumentException">The spans overlap in memory.</exception>
+    /// <exception cref="ObjectDisposedException">This document has been disposed.</exception>
+    public UiDocumentStatus CursorAt(ReadOnlySpan<UiPoint> points, Span<UiCursorHit> cursors, out UiPointerResult result)
+    {
+        lock (_lifetime)
+        {
+            Enter();
+            UiPointerResult local = default;
+            UiDocumentStatus status;
+            fixed (UiPoint* input = points)
+            fixed (UiCursorHit* output = cursors)
+            {
+                if (Overlaps((nuint)input, (nuint)points.Length * (nuint)sizeof(UiPoint), (nuint)output,
+                    (nuint)cursors.Length * (nuint)sizeof(UiCursorHit)))
+                {
+                    throw new ArgumentException("Points and cursors must not overlap.");
+                }
+                status = _cursorAt(_owner.Document, input, (uint)points.Length, output, (uint)cursors.Length, &local);
             }
             GC.KeepAlive(_owner);
             result = local;

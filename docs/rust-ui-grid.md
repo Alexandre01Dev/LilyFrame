@@ -79,10 +79,12 @@ falls back to the start).
 Baseline alignment (§10.6, §11.5 step 1): the items `align-self: baseline` aligns (`align-items`), laid out at their
 columns' width before the rows are sized, share their first row's baseline, the largest of their ascents (top margin
 and first baseline, else border box bottom). Each one's shim, how far that baseline is below its own, moves it down
-and adds to its row contributions; an automatic minimum is clamped by the fixed maximums it spans after the shim.
+and adds to its row contributions; an automatic minimum is clamped by the fixed maximums it spans after the shim, never
+below its padding, border and margins with the shim. An item with an auto margin in the block axis takes no part.
 
 A grid's first baseline is its first row's baseline-aligned items' when it has any, else its first row's first item's
-(its border box's bottom without one); its last baseline is its last row's last item's.
+(its border box's bottom without one); its last baseline is its last row's last item's; both from where the items
+are before their relative offsets.
 
 ## Absolutely positioned children
 
@@ -95,8 +97,10 @@ block.
 
 ## Not yet
 
-- Baseline alignment in columns (`justify-self: baseline`), last-baseline alignment, an item's auto margins with
-  baseline alignment, a shim's clamp floored at the item's padding and border in two cases.
+- Baseline alignment in columns (`justify-self: baseline`), last-baseline alignment.
+- Items with an aspect ratio filling their area's other size (`grid_aspect_ratio_fill_child_*`), automatic repeats
+  over a very long track list, an absolute child whose containing block is an ancestor grid (hoisted) and one past an
+  auto-fit grid's collapsed gutters: the last six of Taffy's grid fixtures.
 - Subgrid, masonry, `direction: rtl`, writing modes.
 
 ## Tests and the bench
@@ -109,4 +113,4 @@ padding box. The conformance bench (`rust-ui-layout-conformance.md`) runs Taffy'
 453 of 539 compiled, block-in-grid 14 of 14, grid-in-flex 10 of 11 at the first commit (46, 7 and 1 before, the grid
 laid out as a block); 489 of 539 with the sizing fixes after it, 514 with absolutely positioned children in their
 areas, 524 with baseline alignment (grid-in-flex 11 of 11), 528 with the
-columns and rows sized again.
+columns and rows sized again, 533 with the baseline details (auto margins, the shim's floor, relative offsets).

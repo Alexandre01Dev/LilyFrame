@@ -222,11 +222,19 @@ void lf_ui_context_destroy(lf_ui_context *context);
  *     name or a run of dots, each name covering a rectangle: "head head" "nav main";
  *   a name: a CSS identifier, not span nor auto. Numbers are decimal (12, 1.5, .5), never negative,
  *     never with an exponent. The grid layout: docs/rust-ui-grid.md.
- * Document ABIs 1 to 15 are refused.
+ * Document ABI 17: cursors. lf_ui_style grows by 16 bytes (768; lf_ui_op 856, its semantics mask at 848)
+ * with cursor (LF_UI_CURSOR_*: INHERIT, then CSS UI 4's keywords in its order), cursor_image (an image
+ * the host registered, 0 for none; its keyword stands in for it, so it needs one), user_select
+ * (LF_UI_USER_SELECT_*) and pointer (LF_UI_POINTER_* bits: EDITABLE content, pointer-events NONE),
+ * under the new LF_UI_SEMANTIC_POINTER. A node's computed cursor is its own, else its nearest
+ * ancestor's, else auto; lf_ui_document_cursor_at gives it at points, auto resolved as Chromium.
+ * pointer-events: none keeps a node from being hit (hit-testing, pointer events, cursors); its
+ * children still can be.
+ * Document ABIs 1 to 16 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 16u
+#define LF_UI_DOCUMENT_ABI_VERSION 17u
 #define LF_UI_MAX_OPERATIONS 10000u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
@@ -305,7 +313,57 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_SEMANTIC_FOCUS (1u << 0)      /* focus and tab_index */
 #define LF_UI_SEMANTIC_ROLE (1u << 1)       /* role and access */
 #define LF_UI_SEMANTIC_LABEL (1u << 2)      /* label_offset and label_length */
-#define LF_UI_SEMANTIC_ALL 7u
+#define LF_UI_SEMANTIC_POINTER (1u << 3)    /* ABI 17: cursor, cursor_image, user_select and pointer */
+#define LF_UI_SEMANTIC_ALL 15u
+
+/* CSS cursor (ABI 17): INHERIT takes the parent's (the root's is AUTO); then CSS UI 4's keywords, in order. */
+#define LF_UI_CURSOR_INHERIT 0u
+#define LF_UI_CURSOR_AUTO 1u
+#define LF_UI_CURSOR_DEFAULT 2u
+#define LF_UI_CURSOR_NONE 3u
+#define LF_UI_CURSOR_CONTEXT_MENU 4u
+#define LF_UI_CURSOR_HELP 5u
+#define LF_UI_CURSOR_POINTER 6u
+#define LF_UI_CURSOR_PROGRESS 7u
+#define LF_UI_CURSOR_WAIT 8u
+#define LF_UI_CURSOR_CELL 9u
+#define LF_UI_CURSOR_CROSSHAIR 10u
+#define LF_UI_CURSOR_TEXT 11u
+#define LF_UI_CURSOR_VERTICAL_TEXT 12u
+#define LF_UI_CURSOR_ALIAS 13u
+#define LF_UI_CURSOR_COPY 14u
+#define LF_UI_CURSOR_MOVE 15u
+#define LF_UI_CURSOR_NO_DROP 16u
+#define LF_UI_CURSOR_NOT_ALLOWED 17u
+#define LF_UI_CURSOR_GRAB 18u
+#define LF_UI_CURSOR_GRABBING 19u
+#define LF_UI_CURSOR_ALL_SCROLL 20u
+#define LF_UI_CURSOR_COL_RESIZE 21u
+#define LF_UI_CURSOR_ROW_RESIZE 22u
+#define LF_UI_CURSOR_N_RESIZE 23u
+#define LF_UI_CURSOR_E_RESIZE 24u
+#define LF_UI_CURSOR_S_RESIZE 25u
+#define LF_UI_CURSOR_W_RESIZE 26u
+#define LF_UI_CURSOR_NE_RESIZE 27u
+#define LF_UI_CURSOR_NW_RESIZE 28u
+#define LF_UI_CURSOR_SE_RESIZE 29u
+#define LF_UI_CURSOR_SW_RESIZE 30u
+#define LF_UI_CURSOR_EW_RESIZE 31u
+#define LF_UI_CURSOR_NS_RESIZE 32u
+#define LF_UI_CURSOR_NESW_RESIZE 33u
+#define LF_UI_CURSOR_NWSE_RESIZE 34u
+#define LF_UI_CURSOR_ZOOM_IN 35u
+#define LF_UI_CURSOR_ZOOM_OUT 36u
+/* CSS user-select (ABI 17); AUTO is the used value CSS UI 4 gives (contain on editable content, else the
+ * parent's none or all, else text). */
+#define LF_UI_USER_SELECT_AUTO 0u
+#define LF_UI_USER_SELECT_NONE 1u
+#define LF_UI_USER_SELECT_TEXT 2u
+#define LF_UI_USER_SELECT_ALL 3u
+#define LF_UI_USER_SELECT_CONTAIN 4u
+/* lf_ui_style.pointer bits (ABI 17) */
+#define LF_UI_POINTER_EDITABLE (1u << 0)    /* editable content with its subtree: its auto cursor is text */
+#define LF_UI_POINTER_NONE (1u << 1)        /* pointer-events: none: never hit; its children still can be */
 
 /* lf_ui_style.focus. */
 #define LF_UI_FOCUS_NONE 0u                 /* takes no focus; tab_index 0 */
@@ -646,7 +704,12 @@ typedef struct lf_ui_style {
     lf_ui_grid_line grid_row_end;          /* offset 704 */
     lf_ui_grid_line grid_column_start;     /* offset 720 */
     lf_ui_grid_line grid_column_end;       /* offset 736 */
-} lf_ui_style;                  /* size 752 */
+    /* ABI 17, SEMANTIC_POINTER */
+    uint32_t cursor;            /* offset 752: LF_UI_CURSOR_* */
+    uint32_t cursor_image;      /* offset 756: the host's image, 0 for none (needs a keyword) */
+    uint32_t user_select;       /* offset 760: LF_UI_USER_SELECT_* */
+    uint32_t pointer;           /* offset 764: LF_UI_POINTER_* bits */
+} lf_ui_style;                  /* size 768 */
 
 /*
  * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).
@@ -665,9 +728,9 @@ typedef struct lf_ui_op {
     lf_ui_node_ref parent;  /* offset 32 */
     lf_ui_node_ref before;  /* offset 56 */
     lf_ui_style style;      /* offset 80 */
-    uint32_t semantics;     /* offset 832: LF_UI_SEMANTIC_* mask */
-    uint32_t reserved;      /* offset 836: zero */
-} lf_ui_op;                 /* size 840 */
+    uint32_t semantics;     /* offset 848: LF_UI_SEMANTIC_* mask */
+    uint32_t reserved;      /* offset 852: zero */
+} lf_ui_op;                 /* size 856 */
 
 /* One axis of a measure request: LF_UI_MEASURE_*; size is set for EXACTLY and AT_MOST, else 0. */
 typedef struct lf_ui_measure_axis {
@@ -912,6 +975,22 @@ uint32_t lf_ui_document_node_states(lf_ui_document *document, const lf_ui_node_i
                                     lf_ui_pointer_result *out_result);
 
 /* One id per point (all zero where no node is hit); hit_capacity must be at least point_count. */
+/* The cursor at a point (ABI 17): the node lf_ui_document_hit_test finds there (all zero for none) and
+ * its computed cursor (its own, else its nearest ancestor's, else auto) with its image; auto resolved as
+ * Chromium's EventHandler::SelectCursor: TEXT over editable content (LF_UI_POINTER_EDITABLE on it or an
+ * ancestor) or over a text leaf whose used user-select is not NONE, else DEFAULT; DEFAULT over nothing. */
+typedef struct lf_ui_cursor {
+    lf_ui_node_id node;     /* offset 0 */
+    uint32_t cursor;        /* offset 16: LF_UI_CURSOR_*, never INHERIT nor AUTO */
+    uint32_t image;         /* offset 20: the image, 0 for none */
+} lf_ui_cursor;             /* size 24 */
+
+/* One cursor per point; cursor_capacity must be at least point_count. Buffer and status rules as for
+ * hit-testing. */
+uint32_t lf_ui_document_cursor_at(lf_ui_document *document, const lf_ui_point *points,
+                                  uint32_t point_count, lf_ui_cursor *cursors, uint32_t cursor_capacity,
+                                  lf_ui_pointer_result *out_result);
+
 uint32_t lf_ui_document_hit_test(lf_ui_document *document, const lf_ui_point *points,
                                  uint32_t point_count, lf_ui_node_id *hits, uint32_t hit_capacity,
                                  lf_ui_pointer_result *out_result);
