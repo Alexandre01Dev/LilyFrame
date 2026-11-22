@@ -160,6 +160,51 @@ public sealed class RustUiPaintTests
     }
 
     [Fact]
+    public void AlignmentNowrapSpacingAndLineHeightsCrossTheBinding()
+    {
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        // 100 wide: "ab cd ef" (56) on one line, 22 from the start when centered.
+        UiStyle label = Box(100, 50);
+        label.SetText(fixture.FontNumber, text.Append("ab cd ef"), new UiTextStyle(16));
+        label.TextAlign = UiTextAlign.Center;
+        label.TextRgba = 0x1122_33ff;
+        Assert.Equal(UiLineHeightUnit.Normal, label.LineHeightUnit);
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+            [UiOperation.Insert(UiNodeRef.None, Box(200, 100)), UiOperation.Insert(UiNodeRef.Inserted(0), label)],
+            text, out _));
+        UiDisplayList list = new(commandCapacity: 4, glyphCapacity: 16);
+        Assert.True(list.Refresh(fixture.Document));
+        Assert.Equal(new UiPaintRect(22, 0, 56, 18), list.Commands[0].Rect);
+        UiNodeId labelId = fixture.Inserted[1];
+
+        // Justified in 40, lines of no height and letter spacing -1: "ab cd" (31) then "ef" (14).
+        UiStyle narrow = label with { Width = UiLength.Points(40), TextAlign = UiTextAlign.Justify,
+            LineHeightUnit = UiLineHeightUnit.Number, LineHeight = 0, LetterSpacing = -1 };
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+            [UiOperation.Patch(UiNodeRef.Existing(labelId), UiStyleFields.Content | UiStyleFields.Width, narrow)],
+            text, out _));
+        Assert.True(list.Refresh(fixture.Document));
+        Assert.Equal([new UiPaintRect(0, 0, 40, 0), new UiPaintRect(0, 0, 14, 0)],
+            list.Commands.ToArray().Select(command => command.Rect));
+        // "ab" 14, the space 3 and the room 9: "cd" from 26.
+        Assert.Equal([0f, 7f, 26f, 33f], list.GlyphsOf(list.Commands[0]).ToArray().Select(glyph => glyph.X));
+
+        // nowrap: one line (48), wider than the box, at the start; a line height of 24 as a length.
+        UiStyle nowrap = narrow with { WhiteSpace = UiWhiteSpace.NoWrap, LineHeightUnit = UiLineHeightUnit.Length,
+            LineHeight = 24 };
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+            [UiOperation.Patch(UiNodeRef.Existing(labelId), UiStyleFields.Content, nowrap)], text, out _));
+        Assert.True(list.Refresh(fixture.Document));
+        Assert.Equal([new UiPaintRect(0, 0, 48, 24)], list.Commands.ToArray().Select(command => command.Rect));
+
+        // A normal line height with a value is malformed.
+        UiStyle malformed = nowrap with { LineHeightUnit = UiLineHeightUnit.Normal };
+        Assert.Equal(UiDocumentStatus.MalformedOperation, fixture.Apply(
+            [UiOperation.Patch(UiNodeRef.Existing(labelId), UiStyleFields.Content, malformed)], text, out _));
+    }
+
+    [Fact]
     public void SeededSentencesAreSetLikeAnIndependentCSharpSetter()
     {
         using Fixture fixture = new();

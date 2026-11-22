@@ -61,8 +61,10 @@ fn words(text: &mut String, string: &str) -> Style {
             font: 1,
             style: TextStyle {
                 font_size: 16.0,
-                line_height: 0.0,
+                line_height: crate::text::LineHeight::Normal,
                 letter_spacing: 0.0,
+                white_space: crate::text::WhiteSpace::Normal,
+                align: crate::text::TextAlign::Start,
             },
             start,
             length: string.len() as u32,

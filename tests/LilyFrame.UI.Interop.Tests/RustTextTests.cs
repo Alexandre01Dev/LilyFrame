@@ -283,8 +283,12 @@ public sealed class RustTextTests
         Assert.Equal(default, size);
         Assert.Equal(UiTextStatus.InvalidTextStyle, engine.Measure(font, "ab"u8, new UiTextStyle(0),
             Request(UiMeasureMode.Undefined), out _));
-        Assert.Equal(UiTextStatus.InvalidTextStyle, engine.Measure(font, "ab"u8, new UiTextStyle(16, 0, -1),
+        Assert.Equal(UiTextStatus.InvalidTextStyle, engine.Measure(font, "ab"u8, new UiTextStyle(16, 0, double.NaN),
             Request(UiMeasureMode.Undefined), out _));
+        // Negative letter spacing narrows: 8 - 1 twice.
+        Assert.Equal(UiTextStatus.Ok, engine.Measure(font, "ab"u8, new UiTextStyle(16, 0, -1),
+            Request(UiMeasureMode.Undefined), out size));
+        Assert.Equal(14, size.Width);
         Assert.Equal(UiTextStatus.MalformedRequest, engine.Measure(font, "ab"u8, BODY,
             Request(UiMeasureMode.Undefined, 5), out _));
         Assert.Equal(UiTextStatus.MalformedRequest, engine.Measure(font, "ab"u8, BODY,

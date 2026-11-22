@@ -188,13 +188,13 @@ impl<S: PaintSink> LineSink for Lines<'_, '_, S> {
         });
     }
 
-    fn end_line(&mut self, width: f64) {
+    fn end_line(&mut self, x: f64, width: f64) {
         let top = self.content.y + self.line as f64 * self.line_height;
         let glyphs = self.out.counts.glyphs;
         self.out.command(PaintCommand::Text {
             node: self.node,
             line: PaintRect {
-                x: self.content.x,
+                x: self.content.x + x,
                 y: top,
                 width,
                 height: self.line_height,

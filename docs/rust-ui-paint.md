@@ -195,8 +195,8 @@ No managed byte is allocated by either. The cost is linear and dominated by sett
 ## Not yet
 
 Shadows, opacity, gradients, images other than host content, transforms, `z-index` and stacking contexts (painting
-is tree order), scroll offsets (an `overflow: scroll` box clips but does not scroll yet), text alignment and
-decorations, several styles inside one text leaf, and deltas.
+is tree order), scroll offsets (an `overflow: scroll` box clips but does not scroll yet), text decorations (text
+alignment came with document ABI 11), several styles inside one text leaf, and deltas.
 
 ## FrogEngine host
 

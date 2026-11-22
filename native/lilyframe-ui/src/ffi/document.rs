@@ -24,7 +24,7 @@ use crate::retained::{
     NodeRef, PaintCommand, PaintGlyph, PaintSink, PointerInput, RetainedError, Role, SceneCommand,
     Style, StylePatch, Text, UiDocument, access, fields, semantic_fields,
 };
-use crate::text::TextStyle;
+use crate::text::{LineHeight, TextAlign, TextStyle, WhiteSpace};
 
 mod accessibility;
 mod keys;
@@ -55,7 +55,7 @@ pub use pointer::{
 /// Version 10: block alignment. The two reserved words of `lf_ui_style` become `justify_items` (offset 444, under the
 /// align-items mask) and `justify_self` (508, under align-self); `LF_UI_DISPLAY_FLOW_ROOT` is a block that starts a
 /// formatting context.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 10;
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 11;
 
 const INVALID_COUNT: u32 = 2;
 const INVALID_TREE: u32 = 3;
@@ -92,6 +92,21 @@ const INVALID_TEXT: u32 = 33;
 const CONTENT_NONE: u32 = 0;
 const CONTENT_MEASURED: u32 = 1;
 const CONTENT_TEXT: u32 = 2;
+
+/// `LF_UI_WHITE_SPACE_*`.
+const WHITE_SPACE_NORMAL: u32 = 0;
+const WHITE_SPACE_NOWRAP: u32 = 1;
+
+/// `LF_UI_TEXT_ALIGN_*`.
+const TEXT_ALIGN_START: u32 = 0;
+const TEXT_ALIGN_END: u32 = 1;
+const TEXT_ALIGN_CENTER: u32 = 2;
+const TEXT_ALIGN_JUSTIFY: u32 = 3;
+
+/// `LF_UI_LINE_HEIGHT_*`: what `line_height` is.
+const LINE_HEIGHT_NORMAL: u32 = 0;
+const LINE_HEIGHT_NUMBER: u32 = 1;
+const LINE_HEIGHT_LENGTH: u32 = 2;
 
 /// `LF_UI_FOCUS_*`.
 const FOCUS_NONE: u32 = 0;
@@ -250,6 +265,12 @@ pub struct RawStyle {
     pub label_offset: u32,
     pub label_length: u32,
     pub scrollbar_width: f64,
+    /// A text leaf's `LF_UI_WHITE_SPACE_*`, `LF_UI_TEXT_ALIGN_*` and `LF_UI_LINE_HEIGHT_*` (what `line_height`
+    /// is); zero otherwise.
+    pub white_space: u32,
+    pub text_align: u32,
+    pub line_height_unit: u32,
+    pub reserved: u32,
 }
 
 /// `lf_ui_paint_rect`: an absolute rectangle.
@@ -464,8 +485,11 @@ const _: () = {
     assert!(size_of::<RawLength>() == 16);
     assert!(size_of::<RawEdgeLengths>() == 64);
     assert!(size_of::<RawEdges>() == 32);
-    assert!(size_of::<RawStyle>() == 568);
+    assert!(size_of::<RawStyle>() == 584);
     assert!(std::mem::offset_of!(RawStyle, scrollbar_width) == 560);
+    assert!(std::mem::offset_of!(RawStyle, white_space) == 568);
+    assert!(std::mem::offset_of!(RawStyle, text_align) == 572);
+    assert!(std::mem::offset_of!(RawStyle, line_height_unit) == 576);
     assert!(std::mem::offset_of!(RawStyle, focus) == 536);
     assert!(std::mem::offset_of!(RawStyle, label_offset) == 552);
     assert!(std::mem::offset_of!(RawStyle, border_rgba) == 456);
@@ -488,8 +512,8 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 656);
-    assert!(std::mem::offset_of!(RawOperation, semantics) == 648);
+    assert!(size_of::<RawOperation>() == 672);
+    assert!(std::mem::offset_of!(RawOperation, semantics) == 664);
     assert!(std::mem::offset_of!(RawOperation, target) == 8);
     assert!(std::mem::offset_of!(RawOperation, style) == 80);
     assert!(size_of::<RawSceneCommand>() == 88);
@@ -1442,7 +1466,10 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         && raw.text_length == 0
         && raw.font_size.to_bits() == 0
         && raw.line_height.to_bits() == 0
-        && raw.letter_spacing.to_bits() == 0;
+        && raw.letter_spacing.to_bits() == 0
+        && raw.white_space == 0
+        && raw.text_align == 0
+        && raw.line_height_unit == 0;
     field!(
         fields::CONTENT,
         match raw.content_kind {
@@ -1453,8 +1480,20 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
                     font: raw.font,
                     style: TextStyle {
                         font_size: raw.font_size,
-                        line_height: raw.line_height,
+                        line_height: line_height(raw.line_height_unit, raw.line_height)?,
                         letter_spacing: raw.letter_spacing,
+                        white_space: match raw.white_space {
+                            WHITE_SPACE_NORMAL => WhiteSpace::Normal,
+                            WHITE_SPACE_NOWRAP => WhiteSpace::NoWrap,
+                            _ => return None,
+                        },
+                        align: match raw.text_align {
+                            TEXT_ALIGN_START => TextAlign::Start,
+                            TEXT_ALIGN_END => TextAlign::End,
+                            TEXT_ALIGN_CENTER => TextAlign::Center,
+                            TEXT_ALIGN_JUSTIFY => TextAlign::Justify,
+                            _ => return None,
+                        },
                     },
                     start: raw.text_offset,
                     length: raw.text_length,
@@ -1464,6 +1503,9 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         },
         raw.content_kind == 0 && raw.content == 0 && no_text
     );
+    if raw.reserved != 0 {
+        return None;
+    }
     field!(
         fields::BORDER_RGBA,
         style.border_rgba = raw.border_rgba,
@@ -2016,7 +2058,9 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         text_length: style.text.map_or(0, |text| text.length),
         justify_self: justify_bits(layout.justify_self),
         font_size: style.text.map_or(0.0, |text| text.style.font_size),
-        line_height: style.text.map_or(0.0, |text| text.style.line_height),
+        line_height: style
+            .text
+            .map_or(0.0, |text| text.style.line_height_value()),
         letter_spacing: style.text.map_or(0.0, |text| text.style.letter_spacing),
         focus: if style.focus.is_some() {
             FOCUS_FOCUSABLE
@@ -2029,6 +2073,32 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         label_offset: style.label.map_or(0, |label| label.start),
         label_length: style.label.map_or(0, |label| label.length),
         scrollbar_width: layout.scrollbar_width,
+        white_space: style.text.map_or(0, |text| match text.style.white_space {
+            WhiteSpace::Normal => WHITE_SPACE_NORMAL,
+            WhiteSpace::NoWrap => WHITE_SPACE_NOWRAP,
+        }),
+        text_align: style.text.map_or(0, |text| match text.style.align {
+            TextAlign::Start => TEXT_ALIGN_START,
+            TextAlign::End => TEXT_ALIGN_END,
+            TextAlign::Center => TEXT_ALIGN_CENTER,
+            TextAlign::Justify => TEXT_ALIGN_JUSTIFY,
+        }),
+        line_height_unit: style.text.map_or(0, |text| match text.style.line_height {
+            LineHeight::Normal => LINE_HEIGHT_NORMAL,
+            LineHeight::Number(_) => LINE_HEIGHT_NUMBER,
+            LineHeight::Length(_) => LINE_HEIGHT_LENGTH,
+        }),
+        reserved: 0,
+    }
+}
+
+/// A text leaf's line height from its unit and value: `normal` takes no value (+0.0).
+fn line_height(unit: u32, value: f64) -> Option<LineHeight> {
+    match unit {
+        LINE_HEIGHT_NORMAL if value.to_bits() == 0 => Some(LineHeight::Normal),
+        LINE_HEIGHT_NUMBER => Some(LineHeight::Number(value)),
+        LINE_HEIGHT_LENGTH => Some(LineHeight::Length(value)),
+        _ => None,
     }
 }
 

@@ -32,8 +32,10 @@ fn font() -> Arc<Font> {
 
 const SET: TextStyle = TextStyle {
     font_size: 16.0,
-    line_height: 0.0,
+    line_height: crate::text::LineHeight::Normal,
     letter_spacing: 0.0,
+    white_space: crate::text::WhiteSpace::Normal,
+    align: crate::text::TextAlign::Start,
 };
 
 const INK: u32 = 0x0000_00ff;
@@ -390,8 +392,9 @@ fn a_text_leaf_is_set_in_lines_with_every_glyph_placed() {
     if let Some(leaf) = bigger.text.as_mut() {
         leaf.style = TextStyle {
             font_size: 32.0,
-            line_height: 1.5,
+            line_height: crate::text::LineHeight::Number(1.5),
             letter_spacing: 1.0,
+            ..SET
         };
     }
     let (mut document, _) = self::document();
@@ -418,6 +421,67 @@ fn a_text_leaf_is_set_in_lines_with_every_glyph_placed() {
     assert_eq!((line.width, line.height), (60.0, 48.0));
     // Content area 32, so half leading 8, then the ascent of 24.
     assert_eq!(baseline - line.y, 32.0);
+}
+
+#[test]
+fn text_alignment_is_paint_and_nowrap_keeps_one_line() {
+    use crate::text::{TextAlign, WhiteSpace};
+    let (mut document, font) = document();
+    let mut text = String::new();
+    // 100 wide: "ab cd ef" is 56, one line 22 from the start when centered.
+    let mut leaf = text_leaf(sized(100.0, 50.0), font, &mut text, "ab cd ef");
+    let aligned = |leaf: &Style, align| {
+        let mut leaf = *leaf;
+        leaf.text.as_mut().unwrap().style.align = align;
+        leaf
+    };
+    leaf = aligned(&leaf, TextAlign::Center);
+    let ids = apply(
+        &mut document,
+        &[insert(None, sized(200.0, 100.0)), insert(Some(0), leaf)],
+        &text,
+    );
+    let first_line = |document: &UiDocument| match document.display_list().commands[0] {
+        PaintCommand::Text { line, .. } => line,
+        ref command => panic!("{command:?}"),
+    };
+    assert_eq!(first_line(&document), rect(22.0, 0.0, 56.0, 18.0));
+    assert_eq!(document.display_list().glyphs[0].x, 22.0);
+
+    // Only the alignment changes: the scene does, layout does not run.
+    let invocations = document.layout_invocations;
+    let scene = document.scene_revision();
+    apply(
+        &mut document,
+        &[patch(
+            ids[1],
+            fields::CONTENT,
+            aligned(&leaf, TextAlign::End),
+        )],
+        &text,
+    );
+    assert_eq!(document.layout_invocations, invocations);
+    assert_eq!(document.scene_revision(), scene + 1);
+    assert_eq!(first_line(&document), rect(44.0, 0.0, 56.0, 18.0));
+
+    // nowrap in a narrower box: one line, overflowing it at the start, and a box one line tall.
+    let mut narrow = aligned(&leaf, TextAlign::End);
+    narrow.layout.width = Length::Points(30.0);
+    narrow.layout.height = Length::Auto;
+    narrow.text.as_mut().unwrap().style.white_space = WhiteSpace::NoWrap;
+    apply(
+        &mut document,
+        &[patch(
+            ids[1],
+            fields::CONTENT | fields::WIDTH | fields::HEIGHT,
+            narrow,
+        )],
+        &text,
+    );
+    assert!(document.layout_invocations > invocations);
+    assert_eq!(document.snapshot().rects[1].height, 18.0);
+    assert_eq!(first_line(&document), rect(0.0, 0.0, 56.0, 18.0));
+    assert_eq!(document.display_list().glyphs.len(), 6);
 }
 
 #[test]
@@ -565,7 +629,11 @@ fn invalid_text_leaves_and_paint_are_refused() {
             ..SET
         },
         TextStyle {
-            line_height: -1.0,
+            line_height: crate::text::LineHeight::Number(-1.0),
+            ..SET
+        },
+        TextStyle {
+            letter_spacing: -1e12,
             ..SET
         },
         TextStyle {
@@ -741,7 +809,7 @@ fn stateless(document: &UiDocument) -> Boxes {
 #[derive(Default)]
 struct Collect {
     glyphs: Vec<(char, f64)>,
-    lines: Vec<(f64, usize)>,
+    lines: Vec<(f64, f64, usize)>,
     first: usize,
 }
 
@@ -750,8 +818,8 @@ impl LineSink for Collect {
         self.glyphs.push((character, x));
     }
 
-    fn end_line(&mut self, width: f64) {
-        self.lines.push((width, self.glyphs.len() - self.first));
+    fn end_line(&mut self, x: f64, width: f64) {
+        self.lines.push((x, width, self.glyphs.len() - self.first));
         self.first = self.glyphs.len();
     }
 }
@@ -787,9 +855,10 @@ fn reference(document: &UiDocument) -> DisplayList {
             });
         }
         let inside = layout.content_bounds();
+        // In the document painter's order: the padding box's corner, then the padding.
         let content = rect(
-            area.x + inside.x,
-            area.y + inside.y,
+            area.x + layout.border.left + layout.padding.left,
+            area.y + layout.border.top + layout.padding.top,
             inside.width,
             inside.height,
         );
@@ -830,7 +899,7 @@ fn reference(document: &UiDocument) -> DisplayList {
                     &mut collect,
                 );
                 let mut next = 0;
-                for (row, &(width, count)) in collect.lines.iter().enumerate() {
+                for (row, &(x, width, count)) in collect.lines.iter().enumerate() {
                     let first = list.glyphs.len();
                     for &(character, x) in &collect.glyphs[next..next + count] {
                         list.glyphs.push(PaintGlyph {
@@ -842,7 +911,7 @@ fn reference(document: &UiDocument) -> DisplayList {
                     let top = content.y + row as f64 * metrics.height;
                     list.commands.push(PaintCommand::Text {
                         node: id,
-                        line: rect(content.x, top, width, metrics.height),
+                        line: rect(content.x + x, top, width, metrics.height),
                         baseline: top + metrics.baseline,
                         font: leaf.font,
                         font_size: leaf.style.font_size,
@@ -942,6 +1011,24 @@ fn random_style(random: &mut Seeded, leaf: bool, font: u32, text: &mut String) -
                 if random.next(0, 4) == 0 {
                     style.text_rgba = 0;
                 }
+                use crate::text::{LineHeight, TextAlign, WhiteSpace};
+                let set = &mut style.text.as_mut().unwrap().style;
+                set.align = [
+                    TextAlign::Start,
+                    TextAlign::End,
+                    TextAlign::Center,
+                    TextAlign::Justify,
+                ][random.next(0, 4) as usize];
+                set.white_space = [WhiteSpace::Normal, WhiteSpace::Normal, WhiteSpace::NoWrap]
+                    [random.next(0, 3) as usize];
+                set.letter_spacing = [0.0, 0.0, 1.0, -1.5][random.next(0, 4) as usize];
+                set.line_height = [
+                    LineHeight::Normal,
+                    LineHeight::Normal,
+                    LineHeight::Number(0.0),
+                    LineHeight::Number(1.25),
+                    LineHeight::Length(21.0),
+                ][random.next(0, 5) as usize];
             }
             1 => style.content = Some(random.next(0, 1000)),
             _ => {}

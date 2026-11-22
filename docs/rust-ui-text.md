@@ -18,16 +18,22 @@ the description below; it lives in FrogEngine and is the next step (see the end)
 
 ## The rules
 
-`white-space: normal` and `overflow-wrap: normal`, in short:
+`white-space: normal` or `nowrap`, and `overflow-wrap: normal`, in short:
 
 - runs of spaces, tabs, line feeds, carriage returns and form feeds collapse into one space, and a space at the start
   or end of a line takes no room;
-- lines break only at those spaces (no hyphenation, no break inside a word: a word wider than the line overflows it);
+- lines break only at those spaces and at zero-width spaces (no hyphenation, no break inside a word: a word wider than
+  the line overflows it); `nowrap` never breaks;
 - lines fill greedily, word after word, while they fit;
 - a character's advance is the font's advance scaled from the font's pixel size to the style's font size, plus the
-  letter spacing after every character (spaces included, as browsers add it); a character the font has no glyph for
-  counts the font's `missing_advance`;
-- a line is `line_height × font_size` tall, or, for `normal` (0), the font's `ascent − descent + line_gap`, scaled.
+  letter spacing after every character (spaces included, as browsers add it; negative spacing narrows, and a word or
+  a line narrower than nothing takes no room); a character the font has no glyph for counts the font's
+  `missing_advance`;
+- a line is `normal` (the font's `ascent − descent + line_gap`, scaled), `line_height × font_size` tall, or a length
+  (document ABI 11; the text ABI's `lf_ui_text_style` still reads a line height of 0 as `normal`);
+- `text-align` (start, end, center, justify; document ABI 11) places each line in the width it is set in: justified
+  lines but the last fill it at their collapsed spaces; a line wider than the width is at the start. Alignment is
+  paint: it never changes a measurement.
 
 Requests follow L5's measurer contract: `Undefined` (max-content) is one line; `MinContent` is the widest word, with
 the lines that width needs; `Exactly` and `AtMost` wrap at their size, and `AtMost` reports the widest line. The height
@@ -39,8 +45,8 @@ deliberate difference: FrogEngine's `MeasureText` reports the tallest glyph bitm
 needs line boxes, so the core uses the font's line metrics, as CSS does.
 
 Not yet: shaping (kerning, ligatures, complex scripts), bidirectional text, UAX #14 line breaking beyond spaces
-(CJK, hyphens, `overflow-wrap: anywhere`), negative letter spacing, `white-space` other than `normal`, several fonts or
-styles inside one leaf (inline runs), and baselines (`align-items: baseline` is laid out as `flex-end`, as in L5).
+(CJK, hyphens, `overflow-wrap: anywhere`), `white-space` that preserves spaces or line feeds (`pre`, `pre-wrap`,
+`pre-line`), right-to-left start and end, `text-align-last`, several fonts or styles inside one leaf (inline runs).
 
 ## C ABI (text ABI 1)
 

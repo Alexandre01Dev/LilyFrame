@@ -169,8 +169,10 @@ fn text_page(font: u32) -> Scenario {
                         font,
                         style: TextStyle {
                             font_size: 16.0,
-                            line_height: 0.0,
+                            line_height: crate::text::LineHeight::Normal,
                             letter_spacing: 0.0,
+                            white_space: crate::text::WhiteSpace::Normal,
+                            align: crate::text::TextAlign::Start,
                         },
                         start,
                         length: text.len() as u32 - start,

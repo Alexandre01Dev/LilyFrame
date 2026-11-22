@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::flex::pass::{LayoutSource, PassError, Workspace};
 use crate::flex::{self, Constraints, FlexError};
 use crate::layout::{MAX_COORDINATE, MAX_DEPTH, MAX_NODES};
-use crate::text::{self, Font, TextStyle};
+use crate::text::{self, Font, LineHeight, TextStyle};
 
 pub(crate) const MAX_OPERATIONS: usize = 10_000;
 /// Fonts one document holds (they are never removed before the document).
@@ -243,8 +243,13 @@ impl Style {
             text: self.text.map(|text| Text {
                 style: TextStyle {
                     font_size: zero(text.style.font_size),
-                    line_height: zero(text.style.line_height),
+                    line_height: match text.style.line_height {
+                        LineHeight::Normal => LineHeight::Normal,
+                        LineHeight::Number(value) => LineHeight::Number(zero(value)),
+                        LineHeight::Length(value) => LineHeight::Length(zero(value)),
+                    },
                     letter_spacing: zero(text.style.letter_spacing),
+                    ..text.style
                 },
                 ..text
             }),
@@ -775,6 +780,20 @@ impl Node {
 /// Styles are stored canonically (every zero is +0), so equal styles are equal field by field.
 fn same_style(left: &Style, right: &Style) -> bool {
     left == right
+}
+
+/// Whether two texts measure the same: they differ at most in what only paint reads (their alignment).
+fn same_text_layout(left: Option<Text>, right: Option<Text>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => {
+            Text {
+                style: right.style,
+                ..left
+            } == right
+                && left.style.same_layout(&right.style)
+        }
+        (left, right) => left == right,
+    }
 }
 
 /// Whether two styles have the same paint: colors, radii and content. The scene revision follows boxes and paint;
@@ -1444,10 +1463,10 @@ impl UiDocument {
                         self.stage_label(slot, name)?;
                     }
                     // Paint is not layout: only a layout style or content change invalidates anything (new
-                    // content also forgets the measurements of the old).
+                    // content also forgets the measurements of the old; a text's alignment is paint).
                     if old.layout != style.layout
                         || old.content != style.content
-                        || old.text != style.text
+                        || !same_text_layout(old.text, style.text)
                     {
                         self.invalidate_ancestry(slot)?;
                     }
@@ -1609,8 +1628,8 @@ impl UiDocument {
                 style.content.is_none()
                     && text.style.is_valid()
                     && text.style.font_size <= MAX_COORDINATE
-                    && text.style.line_height <= MAX_COORDINATE
-                    && text.style.letter_spacing <= MAX_COORDINATE
+                    && text.style.line_height_value() <= MAX_COORDINATE
+                    && text.style.letter_spacing.abs() <= MAX_COORDINATE
             });
             if measured_parent
                 || !flex::valid_style(&style.layout)

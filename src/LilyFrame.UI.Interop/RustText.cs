@@ -58,7 +58,7 @@ public readonly record struct UiGlyphAdvance
 /// <summary>How a text is set (<c>lf_ui_text_style</c>, 24 bytes).</summary>
 /// <param name="FontSize">The size the text is set at; the font's advances scale from its pixel size.</param>
 /// <param name="LineHeight">A multiple of the font size, or 0 for <c>normal</c> (ascent - descent + line gap).</param>
-/// <param name="LetterSpacing">Added after every character; negative spacing is not supported yet.</param>
+/// <param name="LetterSpacing">Added after every character; may be negative (a width that would be negative is 0).</param>
 [StructLayout(LayoutKind.Sequential)]
 public readonly record struct UiTextStyle(double FontSize, double LineHeight = 0, double LetterSpacing = 0);
 

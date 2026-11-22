@@ -65,8 +65,10 @@ fn text_style(font: u32, start: u32, length: u32) -> Style {
             font,
             style: crate::text::TextStyle {
                 font_size: 16.0,
-                line_height: 0.0,
+                line_height: crate::text::LineHeight::Normal,
                 letter_spacing: 0.0,
+                white_space: crate::text::WhiteSpace::Normal,
+                align: crate::text::TextAlign::Start,
             },
             start,
             length,
@@ -110,6 +112,9 @@ fn patch(target: RawNodeId, fields: u32, style: &Style) -> RawOperation {
             font_size: full.font_size,
             line_height: full.line_height,
             letter_spacing: full.letter_spacing,
+            white_space: full.white_space,
+            text_align: full.text_align,
+            line_height_unit: full.line_height_unit,
             ..RawStyle::default()
         }
     } else {

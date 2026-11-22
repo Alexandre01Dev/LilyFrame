@@ -299,6 +299,9 @@ struct SourceSlots {
     /// The measurer's answers for this leaf, newest first, and how many there are.
     measures: u32,
     measure_count: u32,
+    /// `reads_percent_height`, once known: 0 not yet, 1 no, 2 yes (it depends on the node's and its children's
+    /// styles, so invalidating the node forgets it).
+    percent_height: u8,
 }
 
 impl SourceSlots {
@@ -307,6 +310,7 @@ impl SourceSlots {
         variants: [NONE; 4],
         measures: NONE,
         measure_count: 0,
+        percent_height: 0,
     };
 }
 
@@ -802,6 +806,34 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
     }
 
+    /// Whether an indefinite height changes a box's layout (§9.8): its gaps, or a child's height, height limit,
+    /// basis or vertical inset, is a percentage. A box that reads none lays out the same, and keeps one cache entry.
+    fn reads_percent_height(&mut self, node: u32) -> bool {
+        let slot = self.source_of(node) as usize;
+        match self.ws.sources[slot].percent_height {
+            1 => return false,
+            2 => return true,
+            _ => {}
+        }
+        let percent = |length: Length| matches!(length, Length::Percent(_));
+        let source = self.source;
+        let style = source.style(slot as u32);
+        let mut reads = percent(style.row_gap) || percent(style.column_gap);
+        let mut child = source.first_child(slot as u32);
+        while let (false, Some(index)) = (reads, child) {
+            let child_style = source.style(index);
+            reads = percent(child_style.height)
+                || percent(child_style.min_height)
+                || percent(child_style.max_height)
+                || percent(child_style.basis)
+                || percent(child_style.inset.top)
+                || percent(child_style.inset.bottom);
+            child = source.next_sibling(index);
+        }
+        self.ws.sources[slot].percent_height = if reads { 2 } else { 1 };
+        reads
+    }
+
     /// Whether `node` is the containing block of its absolute descendants: a positioned box, or the root.
     fn contains_absolutes(&self, node: u32, style: &Style) -> bool {
         style.position != Position::Static || node == self.root
@@ -1249,7 +1281,6 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             gutter_height,
             ..
         } = sizes;
-        let style = *style;
         let record = if self.is_measured(node) {
             // The content box is what padding, border and scrollbars leave.
             let (inset_width, inset_height) =
@@ -1262,20 +1293,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let measured_width = width.unwrap_or(content.width + inset_width);
             let mut measured_height = height.unwrap_or(content.height + inset_height);
             let mut measured_width =
-                clamp_dimension(measured_width, &style, true, cb_width, extra_width);
+                clamp_dimension(measured_width, style, true, cb_width, extra_width);
             if let (Some(ratio), None, None) = (style.aspect_ratio, width, height) {
                 let limits =
-                    transferred_limits(&style, true, ratio, cb_height, extra_height, extra_width);
+                    transferred_limits(style, true, ratio, cb_height, extra_height, extra_width);
                 measured_width = clamp_dimension(
                     limits.clamp(measured_width),
-                    &style,
+                    style,
                     true,
                     cb_width,
                     extra_width,
                 );
             }
             measured_height =
-                clamp_dimension(measured_height, &style, false, cb_height, extra_height);
+                clamp_dimension(measured_height, style, false, cb_height, extra_height);
             // Max-width can constrain an initially unbounded leaf. Remeasure wrapping text at that width.
             if width.is_none() && measured_width < content.width + inset_width - EPSILON {
                 let exact = MeasureAxis::new(
@@ -1292,7 +1323,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 if height.is_none() {
                     measured_height = clamp_dimension(
                         content.height + inset_height,
-                        &style,
+                        style,
                         false,
                         cb_height,
                         extra_height,
@@ -1310,7 +1341,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 .map(|baseline| baseline + style.border.top + padding.top);
             // An empty block leaf lets margins collapse through it; content (a line box) does not.
             let through = style.display.is_block()
-                && !blocks_collapse_through(&style, padding, height, cb_height)
+                && !blocks_collapse_through(style, padding, height, cb_height)
                 && measured_height == 0.0
                 && content.height == 0.0;
             let record_mut = &mut self.ws.records[record as usize];
@@ -2090,6 +2121,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let item_style = self.style(item.node);
                 let cross_force =
                     initial_cross(&style, &item_style, definite_cross, item.margins, row);
+                // §9.8: a flexed height in a column of indefinite height, for a box that reads it.
+                let indefinite = !row
+                    && definite_main.is_none()
+                    && !item.definite_basis
+                    && self.reads_percent_height(item.node);
                 let record = if row {
                     self.compute(
                         item.node,
@@ -2114,7 +2150,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         definite_cross,
                         None,
                         false,
-                        definite_main.is_none() && !item.definite_basis,
+                        indefinite,
                     )?
                 };
                 let outer_cross =
@@ -2572,6 +2608,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 && (if row { style.height } else { style.width }).is_auto()
             {
                 let stretched = (line_cross - sum(item.margins, !row)).max(0.0);
+                let indefinite = frame.indefinite_main
+                    && !item.definite_basis
+                    && self.reads_percent_height(item.node);
                 record = if row {
                     self.compute(
                         item.node,
@@ -2596,7 +2635,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         None,
                         None,
                         false,
-                        frame.indefinite_main && !item.definite_basis,
+                        indefinite,
                     )?
                 };
                 item_cross = cross_of(&self.ws.records[record as usize], row);

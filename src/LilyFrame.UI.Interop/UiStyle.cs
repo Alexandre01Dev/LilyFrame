@@ -169,6 +169,42 @@ public enum UiContentKind : uint
     Text = 2,
 }
 
+/// <summary>A text leaf's CSS <c>white-space</c> (<c>LF_UI_WHITE_SPACE_*</c>, document ABI 11); spaces collapse in both.</summary>
+public enum UiWhiteSpace : uint
+{
+    /// <summary>Lines break at spaces.</summary>
+    Normal = 0,
+    /// <summary>One line: no break.</summary>
+    NoWrap = 1,
+}
+
+/// <summary>
+/// A text leaf's CSS <c>text-align</c> (<c>LF_UI_TEXT_ALIGN_*</c>, document ABI 11), left to right: where each line goes
+/// in the content box. Paint only: patching it alone lays nothing out again. A line wider than the box is at the start.
+/// </summary>
+public enum UiTextAlign : uint
+{
+    /// <summary>At the start (left).</summary>
+    Start = 0,
+    /// <summary>At the end (right).</summary>
+    End = 1,
+    /// <summary>Centered.</summary>
+    Center = 2,
+    /// <summary>Every line but the last fills the width, the room shared by the spaces between its words.</summary>
+    Justify = 3,
+}
+
+/// <summary>What a text leaf's <see cref="UiStyle.LineHeight"/> is (<c>LF_UI_LINE_HEIGHT_*</c>, document ABI 11).</summary>
+public enum UiLineHeightUnit : uint
+{
+    /// <summary><c>normal</c>: the font's ascent - descent + line gap, scaled; <see cref="UiStyle.LineHeight"/> is 0.</summary>
+    Normal = 0,
+    /// <summary>A multiple of <see cref="UiStyle.FontSize"/> (0 is lines of no height).</summary>
+    Number = 1,
+    /// <summary>A length.</summary>
+    Length = 2,
+}
+
 /// <summary>Whether a node takes focus (<c>LF_UI_FOCUS_*</c>).</summary>
 public enum UiFocus : uint
 {
@@ -365,7 +401,7 @@ public readonly record struct UiEdges
 }
 
 /// <summary>
-/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 568 bytes, document ABI 10): the fields of
+/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 584 bytes, document ABI 11): the fields of
 /// LilyFrame.Layout's <c>LayoutStyle</c>; the paint (<see cref="Rgba"/>, <see cref="BorderRgba"/>,
 /// <see cref="Radii"/>, <see cref="TextRgba"/>), which never affects layout; and the content: none, a measured leaf
 /// (<see cref="ContentKind"/> and <see cref="Content"/>), or a text leaf (<see cref="SetText"/>). Start from
@@ -466,9 +502,10 @@ public record struct UiStyle
     public UiJustify JustifySelf;
     /// <summary>A text leaf's font size, positive.</summary>
     public double FontSize;
-    /// <summary>A text leaf's line height: a multiple of <see cref="FontSize"/>, or 0 for <c>normal</c>.</summary>
+    /// <summary>A text leaf's line height, zero or positive, as <see cref="LineHeightUnit"/> says: 0 for
+    /// <c>normal</c>, a multiple of <see cref="FontSize"/>, or a length.</summary>
     public double LineHeight;
-    /// <summary>A text leaf's letter spacing, zero or positive.</summary>
+    /// <summary>A text leaf's letter spacing, after every character; may be negative.</summary>
     public double LetterSpacing;
     /// <summary>Whether the node takes focus (<see cref="UiSemanticFields.Focus"/>).</summary>
     public UiFocus Focus;
@@ -492,6 +529,14 @@ public record struct UiStyle
     /// sizes keep their size and the content box shrinks; automatic sizes grow by it. 0 for none.
     /// </summary>
     public double ScrollbarWidth;
+    /// <summary>A text leaf's white space (document ABI 11), patched with <see cref="UiStyleFields.Content"/>.</summary>
+    public UiWhiteSpace WhiteSpace;
+    /// <summary>A text leaf's alignment (document ABI 11), patched with <see cref="UiStyleFields.Content"/>; paint
+    /// only.</summary>
+    public UiTextAlign TextAlign;
+    /// <summary>What <see cref="LineHeight"/> is (document ABI 11), patched with <see cref="UiStyleFields.Content"/>.</summary>
+    public UiLineHeightUnit LineHeightUnit;
+    private uint _reserved;
 
     /// <summary>
     /// Names the node for assistive technologies: <paramref name="label"/>, a range of the batch's text (from
@@ -513,7 +558,10 @@ public record struct UiStyle
     /// <summary>
     /// Makes this node a text leaf: <paramref name="text"/> (a range of the batch's text, from
     /// <see cref="UiBatchText.Append"/>) set in <paramref name="font"/> with <paramref name="style"/>. The document copies
-    /// the string, measures it and paints its lines; patch <see cref="UiStyleFields.Content"/> to change it.
+    /// the string, measures it and paints its lines; patch <see cref="UiStyleFields.Content"/> to change it. A line height
+    /// of 0 in <paramref name="style"/> is <c>normal</c>, as the text ABI reads it; for lines of no height, set
+    /// <see cref="LineHeightUnit"/> to <see cref="UiLineHeightUnit.Number"/> afterwards. <see cref="WhiteSpace"/> and
+    /// <see cref="TextAlign"/> are left as they are.
     /// </summary>
     public void SetText(uint font, UiTextRange text, in UiTextStyle style)
     {
@@ -523,7 +571,8 @@ public record struct UiStyle
         TextOffset = text.Offset;
         TextLength = text.Length;
         FontSize = style.FontSize;
-        LineHeight = style.LineHeight;
+        LineHeight = style.LineHeight == 0 ? 0 : style.LineHeight;
+        LineHeightUnit = style.LineHeight == 0 ? UiLineHeightUnit.Normal : UiLineHeightUnit.Number;
         LetterSpacing = style.LetterSpacing;
     }
 
@@ -595,6 +644,10 @@ public record struct UiStyle
             masked.FontSize = FontSize;
             masked.LineHeight = LineHeight;
             masked.LetterSpacing = LetterSpacing;
+            masked.WhiteSpace = WhiteSpace;
+            masked.TextAlign = TextAlign;
+            masked.LineHeightUnit = LineHeightUnit;
+            masked._reserved = _reserved;
         }
         if ((fields & UiStyleFields.BorderRgba) != 0) masked.BorderRgba = BorderRgba;
         if ((fields & UiStyleFields.Radii) != 0) masked.Radii = Radii;
