@@ -212,6 +212,86 @@ appears or disappears with the pointer or the window width.
   after regenerating the golden file:
   `CHROMIUM_PATH=/path/to/chromium node tests/LilyFrame.Tests/moss-parity-oracle.mjs`.
 
+## On the Rust core
+
+`src/LilyFrame.Style.Core` (namespace `LilyFrame.Style.Core`) turns a resolved page into one insert batch for the Rust
+core's retained document (`RustUiDocument`, document ABI 9). It references `LilyFrame.Style.Native` and
+`LilyFrame.UI.Interop`; the architecture tests keep the others apart: `LilyFrame.Style.Native` never references the
+interop or the bridge (`native-style-without-core`), `LilyFrame.Web` none of them (`web-without-native`), and
+`LilyFrame.UI.Interop` no LilyFrame assembly (`interop-without-moss`).
+
+```csharp
+using LilyFrame.Style.Core;
+using LilyFrame.Style.Moss;
+using LilyFrame.Style.Native;
+using LilyFrame.UI.Interop;
+
+MossCompilation moss = MossCompiler.Compile(mossText, "app.moss");
+NativeViewport viewport = new NativeViewport(1280, 720);
+NativeStyleTree tree = NativeStyleResolver.ResolveTree(moss, page, viewport);
+
+using RustUiDocument document = new RustUiDocument(libraryPath);
+using RustTextEngine text = new RustTextEngine(libraryPath);
+text.CreateFont(metrics, glyphs, out RustTextFont? inter);     // the host's font, as rust-ui-text.md describes
+document.AddFont(inter ?? throw new InvalidOperationException("font refused"), out uint interNumber);
+
+CoreBatch batch = NativeCoreBridge.BuildInsertBatch(tree, new CoreBridgeOptions
+{
+    Fonts = [new CoreFontFace("Inter", 400, interNumber), new CoreFontFace("Inter", 700, interBoldNumber)],
+    ScrollbarWidth = 0,                                       // the platform's, when it has classic scrollbars
+});
+if (batch.IsSuccess)
+{
+    CoreDocumentMap map = batch.Apply(document, expectedRevision: 0, imageMeasurer);  // images by ContentKey
+    map.TryGetId("$[0][2]", out UiNodeId id);                 // node path -> core identity
+    map.TryGetNode(id, out CoreNodeEntry? entry);             // core identity -> NativeNode, path, content key
+    foreach (CoreGap gap in batch.Gaps) { /* draw or handle what the core does not carry */ }
+}
+```
+
+- `NativeCoreBridge.ToUiStyle(NativeStyle, scrollbarWidth)` maps every `LayoutStyle` field (the `Ui*` enumerations
+  list L5's members in order, so they convert by number) and the paint the core draws: the background colour
+  (`Rgba`; a gradient has none), the border colour (`BorderRgba`, the widths being the layout's), the corner radii
+  (`Radii`) and the text colour (`TextRgba`). `PageBoxStyle(viewport)` is the page box at the viewport's width (the
+  document lays its root out with no available size).
+- `BuildInsertBatch` inserts the page box, then every node but inline runs in preorder. A text block is a text leaf:
+  its text and its runs' text, its font size, its line height as a multiple of the font size and its letter
+  spacing, in the first of its families with a face of exactly its weight among `CoreBridgeOptions.Fonts` (no
+  nearest-weight fallback, spec §4.4). An image is a measured leaf keyed by `CoreNodeEntry.ContentKey`, which the
+  host sizes and paints (`UiPaintKind.Content`). Roles: Link, Heading, Text (Text and Paragraph), Image (not when
+  decorative), List, ListItem, none for Box and Divider; a Link takes focus in tree order (tab index 0) and gets its
+  `label`; an image gets its `alt`; `hidden` sets `UiAccess.Hidden`. Scroll containers reserve
+  `CoreBridgeOptions.ScrollbarWidth` (0 by default, as `LayoutEngine`, which has no scrollbars, and the browser with
+  overlay scrollbars).
+- Fails closed: an error gives diagnostics and no operations. Values the core does not carry are listed in
+  `CoreBatch.Gaps`, node by node, and summarized in `CoreBatch.Diagnostics` by field:
+
+| Code | Severity | What |
+|---|---|---|
+| `LF4101` | error | Text the core sets differently: `white-space: nowrap` (from `ellipsis` on the node or an ancestor), negative letter spacing, line height 0 (the core's `normal`), a run whose font, size, weight, line height or letter spacing differ from its block's |
+| `LF4102` | error | No registered face for a text leaf's families at its weight |
+| `LF4103` | error | A Link inside text: no core node, so no focus and no role |
+| `LF4104` | error | Deeper than the core's 128 levels, the page box included |
+| `LF4110` | info, `HostDraws` | `outline`, `box-shadow`, a link's underline: the host draws them at the node's core box from `NativeNode.Style` |
+| `LF4111` | info, `HostHandles` | `cursor`, `transition` |
+| `LF4112` | warning, `NotCarried` | gradient backgrounds, dashed, dotted and double borders (stroked solid), `opacity`, scrolling (`overflow: scroll`/`auto` clip but do not scroll yet), `text-align` other than left, `text-overflow`, the colour of a run, a heading's level, the separator role |
+
+### Numbers
+
+`tests/LilyFrame.Style.Core.Tests` (outside the solution, like the interop tests: it loads the core) lays the 30
+parity pages out with the release build of `lilyframe_ui` on Windows: 29 pages through the core (the nowrap page is
+refused with `LF4101`, as above), every core box equal to `LayoutEngine`'s on the same resolved tree (127 boxes,
+page boxes included, maximum difference 0 px) and to the box Chromium measured for the emitted page (98 boxes,
+maximum difference 0 px; inline runs have no core box). The text pages use a monospace font of Courier New's advance
+(1229/2048 em), which the core's text engine and the tests' host measurer set alike. A round trip through the core
+reads back the fill and border colours, radii and widths, the text colour, font, size and glyph advances (letter
+spacing included), the image's content key, the roles, focusability and names, and Tab moving focus to the link.
+
+```sh
+cargo build --release --offline --manifest-path native/lilyframe-ui/Cargo.toml
+LILYFRAME_RUST_UI_LIBRARY=<absolute path to lilyframe_ui.dll/.so/.dylib> dotnet test tests/LilyFrame.Style.Core.Tests
+```
+
 ## Not covered yet
 
 Text is measured by the host: the resolver gives the font, size, weight, line height and letter spacing, but text

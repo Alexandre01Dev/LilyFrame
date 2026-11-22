@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Outside LilyFrame.sln, like the interop tests: it loads the Rust core. Run it with
+       LILYFRAME_RUST_UI_LIBRARY set to the absolute path of a release build of native/lilyframe-ui. -->
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
+    <Using Include="Xunit" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/LilyFrame.Style.Core/LilyFrame.Style.Core.csproj" />
+    <Compile Include="../LilyFrame.Tests/ParityCases.cs" Link="ParityCases.cs" />
+    <None Include="../LilyFrame.Layout.Tests/Fixtures/flex.json" Link="Fixtures/flex.json"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../LilyFrame.Tests/Fixtures/moss-parity.json" Link="Fixtures/moss-parity.json"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../LilyFrame.Tests/Fixtures/moss-parity.golden.json" Link="Fixtures/moss-parity.golden.json"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

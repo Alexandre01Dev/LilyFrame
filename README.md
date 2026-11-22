@@ -19,11 +19,13 @@ src/LilyFrame.Style        typed MOSS, CSS emission and stylesheet planning
 src/LilyFrame.Layout       independent Flexbox layout implementation and test oracle
 src/LilyFrame.Web          constrained, fail-closed static HTML: fragments, and pages styled by typed MOSS
 src/LilyFrame.Style.Native MOSS to native: per-node LayoutStyle and paint at a viewport, same meaning as the CSS
+src/LilyFrame.Style.Core   resolved MOSS page to one insert batch of the Rust core's document (styles, text, roles)
 native/lilyframe-ui        experimental Rust UI core: fixed-box retained document behind the C ABI, flexbox engine
 src/LilyFrame.UI.Interop   batched C# binding to the Rust UI library
 tests/LilyFrame.Tests      unit tests
 tests/LilyFrame.Layout.Tests  layout fixtures and browser comparison
 tests/LilyFrame.ArchitectureTests  dependency rules (no FrogEngine, client never references server)
+tests/LilyFrame.Style.Core.Tests   MOSS pages on the Rust core (outside the sln; needs LILYFRAME_RUST_UI_LIBRARY)
 ```
 
 ## Build

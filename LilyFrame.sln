@@ -33,6 +33,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RustUiProbe", "examples\Rus
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LilyFrame.Style.Native", "src\LilyFrame.Style.Native\LilyFrame.Style.Native.csproj", "{53058BBE-5039-475B-A651-A327F34A716C}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LilyFrame.Style.Core", "src\LilyFrame.Style.Core\LilyFrame.Style.Core.csproj", "{A2A9513B-3041-44BC-9207-73073E62D981}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -187,6 +189,18 @@ Global
 		{53058BBE-5039-475B-A651-A327F34A716C}.Release|x64.Build.0 = Release|Any CPU
 		{53058BBE-5039-475B-A651-A327F34A716C}.Release|x86.ActiveCfg = Release|Any CPU
 		{53058BBE-5039-475B-A651-A327F34A716C}.Release|x86.Build.0 = Release|Any CPU
+		{A2A9513B-3041-44BC-9207-73073E62D981}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A2A9513B-3041-44BC-9207-73073E62D981}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A2A9513B-3041-44BC-9207-73073E62D981}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{A2A9513B-3041-44BC-9207-73073E62D981}.Debug|x64.Build.0 = Debug|Any CPU
+		{A2A9513B-3041-44BC-9207-73073E62D981}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{A2A9513B-3041-44BC-9207-73073E62D981}.Debug|x86.Build.0 = Debug|Any CPU
+		{A2A9513B-3041-44BC-9207-73073E62D981}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A2A9513B-3041-44BC-9207-73073E62D981}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A2A9513B-3041-44BC-9207-73073E62D981}.Release|x64.ActiveCfg = Release|Any CPU
+		{A2A9513B-3041-44BC-9207-73073E62D981}.Release|x64.Build.0 = Release|Any CPU
+		{A2A9513B-3041-44BC-9207-73073E62D981}.Release|x86.ActiveCfg = Release|Any CPU
+		{A2A9513B-3041-44BC-9207-73073E62D981}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -204,5 +218,6 @@ Global
 		{4167A2E3-78EF-4AD4-9AFE-9994514B4C11} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{573496DF-D7AB-4390-8144-32C4086C5A9C} = {B36A84DF-456D-A817-6EDD-3EC3E7F6E11F}
 		{53058BBE-5039-475B-A651-A327F34A716C} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{A2A9513B-3041-44BC-9207-73073E62D981} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 EndGlobal
