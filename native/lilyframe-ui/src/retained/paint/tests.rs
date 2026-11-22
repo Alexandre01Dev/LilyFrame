@@ -3000,3 +3000,70 @@ fn a_cell_with_a_height_aligns_its_content_in_it() {
     assert_eq!(at(cells[1] + 1), (18.0, 22.0, 16.0, 18.0));
     assert_eq!(at(cells[2] + 1), (35.0, 43.0, 16.0, 18.0));
 }
+
+/// Captions are outside the table's border (in CSS, in its wrapper box), as wide as its border box: a table with a 2
+/// border and 3 padding around one cell of "cdef" (32) is 42 wide, its caption "ab" above it and "g" below it 18
+/// high each, its grid box 28 high between them; it paints its background and border around that box only. A
+/// caption wider than the grid makes the table as wide as it is, not that and the border.
+#[test]
+fn captions_are_outside_the_tables_border() {
+    let (_, font) = document();
+    let caption = |tables: &mut Tables, table: usize, words: &str, bottom: bool| {
+        let caption = tables.part(table, Display::TableCaption);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[caption] {
+            style.layout.table.caption_bottom = bottom;
+        }
+        let mut leaf = Style::default();
+        leaf.layout.display = Display::Block;
+        let leaf = text_leaf(leaf, tables.font, &mut tables.text, words);
+        tables.add(caption, leaf);
+        caption
+    };
+    let build = |top_words: &str, cell_words: &str| {
+        let mut tables = Tables::new(font, 400.0);
+        let table = tables.table(0, 0.0);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+            style.layout.border = edges(2.0);
+            style.layout.padding = padding(Length::Points(3.0));
+            style.rgba = 0x00ff_00ff;
+            style.border_rgba = INK;
+        }
+        let top = caption(&mut tables, table, top_words, false);
+        let row = tables.part(table, Display::TableRow);
+        let cell = tables.cell(row, cell_words, 0, 0);
+        let bottom = caption(&mut tables, table, "g", true);
+        (tables, table, top, cell, bottom)
+    };
+    let (tables, table, top, cell, bottom) = build("ab", "cdef");
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table), (0.0, 0.0, 42.0, 64.0));
+    assert_eq!(at(top), (0.0, 0.0, 42.0, 18.0));
+    assert_eq!(at(cell), (5.0, 23.0, 32.0, 18.0));
+    assert_eq!(at(bottom), (0.0, 46.0, 42.0, 18.0));
+    let painted: Vec<(u32, PaintRect)> = document
+        .display_list()
+        .commands
+        .iter()
+        .filter_map(|command| match *command {
+            PaintCommand::Fill { node, rect, .. } if node == ids[table] => Some((1, rect)),
+            PaintCommand::Border { node, rect, .. } if node == ids[table] => Some((2, rect)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        painted,
+        [
+            (1, rect(0.0, 18.0, 42.0, 28.0)),
+            (2, rect(0.0, 18.0, 42.0, 28.0))
+        ]
+    );
+
+    // "abcdefghij" is 80 wide: the table too (its column 70, inside the border and padding).
+    let (tables, table, top, cell, _) = build("abcdefghij", "cd");
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table).2, 80.0);
+    assert_eq!(at(top), (0.0, 0.0, 80.0, 18.0));
+    assert_eq!(at(cell), (5.0, 23.0, 70.0, 18.0));
+}

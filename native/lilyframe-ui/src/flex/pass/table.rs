@@ -120,6 +120,8 @@ struct Grid {
     max: f64,
     /// A collapsing table's own border (half its widest outer edges); `None` when borders are separate.
     collapsed: Option<Edges>,
+    /// Its captions' widest min-content (margin box): they are outside its border, and it is at least that wide.
+    captions: f64,
 }
 
 /// The larger of two values when the second may be NaN (none).
@@ -155,6 +157,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             min: 0.0,
             max: 0.0,
             collapsed: None,
+            captions: 0.0,
         };
         let (child_base, child_count) = self.push_children(node)?;
         // The first header group goes first and the first footer group last (CSS 2.1 §17.2).
@@ -381,8 +384,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let columns = &self.ws.table_columns[grid.columns..grid.columns + grid.column_count];
         grid.min = columns.iter().map(|column| column.min).sum::<f64>() + spacing_total;
         grid.max = columns.iter().map(Column::widest).sum::<f64>() + spacing_total;
-        grid.min = grid.min.max(captions_min);
         grid.max = grid.max.max(grid.min);
+        grid.captions = captions_min;
         Ok(grid)
     }
 
@@ -909,13 +912,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             self.end_grid(grid);
             let value = if minimum { grid.min } else { grid.max };
             // `intrinsic` adds the style's border and padding; a collapsing table has its collapsed border instead.
-            return Ok(match grid.collapsed {
-                Some(border) => {
-                    let style = self.style(node);
-                    (value + border.horizontal() - extra_of(&style, true, cb_width)).max(0.0)
-                }
+            // Its captions are outside both: its border box is at least as wide as they are.
+            let style = self.style(node);
+            let style_extra = extra_of(&style, true, cb_width);
+            let value = match grid.collapsed {
+                Some(border) => value + border.horizontal() - style_extra,
                 None => value,
-            });
+            };
+            return Ok(value.max(grid.captions - style_extra).max(0.0));
         }
         let style = self.style(node);
         let record = self.compute(
@@ -995,7 +999,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         };
         // Its width: its own, never narrower than its columns' minimum; else as wide as its content, within the
         // line it is in (fit-content).
-        let outer_min = grid.min + extra_width + gutter_width;
+        let outer_min = (grid.min + extra_width + gutter_width).max(grid.captions);
         // The fixed layout needs the table's width; without one, the table is laid out as auto.
         let fixed_layout = style.table.fixed && width.is_some();
         let mut used_width = match width {
@@ -1034,15 +1038,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         } else {
             0.0
         };
-        // Captions above the grid.
+        // Captions above the grid, outside the table's border (in CSS, the table's wrapper box), as wide as the
+        // table's border box.
         let (child_base, child_count) = self.push_children(node)?;
         let mut top_captions = 0.0;
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
             let child_style = self.source.style(child);
             if child_style.display == Display::TableCaption && !child_style.table.caption_bottom {
-                let record = self.table_caption(child, depth, inner_width)?;
-                let margins = child_style.margin.resolve(Some(inner_width));
+                let record = self.table_caption(child, depth, used_width)?;
+                let margins = child_style.margin.resolve(Some(used_width));
                 top_captions += self.ws.records[record as usize].height + margins.vertical();
             }
         }
@@ -1129,14 +1134,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let child = self.ws.children[child_base + index];
             let child_style = self.source.style(child);
             if child_style.display == Display::TableCaption && child_style.table.caption_bottom {
-                let record = self.table_caption(child, depth, inner_width)?;
-                let margins = child_style.margin.resolve(Some(inner_width));
+                let record = self.table_caption(child, depth, used_width)?;
+                let margins = child_style.margin.resolve(Some(used_width));
                 bottom_captions += self.ws.records[record as usize].height + margins.vertical();
             }
         }
-        let content = top_captions + rows_height + spacing_rows + bottom_captions;
+        // The table's own height (its border box's, and its limits) is its grid's, without the captions.
+        let content = rows_height + spacing_rows;
         // A table taller than its content gives its rows the rest, in proportion to their heights.
-        let used_height = match height {
+        let box_height = match height {
             Some(height) => {
                 let room = height - extra_height - gutter_height - content;
                 if room > 0.0 && row_count > 0 {
@@ -1152,7 +1158,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 extra_height,
             ),
         };
-        let grid_top = border.top + padding.top + top_captions;
+        let used_height = top_captions + box_height + bottom_captions;
+        let grid_top = top_captions + border.top + padding.top;
         let mut y = grid_top + spacing_y;
         for row in grid.rows..grid.rows + row_count {
             self.ws.table_rows[row].y = y;
@@ -1175,12 +1182,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         } else {
             grid_top
         };
-        let grid_bottom = if row_count > 0 {
-            rows_bottom + spacing_y
-        } else {
-            grid_top
-        };
-        let (mut caption_top, mut caption_bottom) = (border.top + padding.top, grid_bottom);
+        let (mut caption_top, mut caption_bottom) = (0.0, top_captions + box_height);
         let mut column_cursor = grid.columns;
         let mut first_baseline: Option<f64> = None;
         for index in 0..child_count {
@@ -1188,8 +1190,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let child_style = self.source.style(child);
             let placed = match child_style.display {
                 Display::TableCaption => {
-                    let record = self.table_caption(child, depth, inner_width)?;
-                    let margins = child_style.margin.resolve(Some(inner_width));
+                    let record = self.table_caption(child, depth, used_width)?;
+                    let margins = child_style.margin.resolve(Some(used_width));
                     let height = self.ws.records[record as usize].height + margins.vertical();
                     let top = if child_style.table.caption_bottom {
                         let top = caption_bottom;
@@ -1202,10 +1204,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     };
                     self.place(
                         record,
-                        content_left + margins.left,
+                        margins.left,
                         top + margins.top,
                         margins,
-                        Some(inner_width),
+                        Some(used_width),
                         None,
                     )?
                 }
