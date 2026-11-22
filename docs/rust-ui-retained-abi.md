@@ -655,7 +655,7 @@ inline-level children out in line boxes (`rust-ui-inline.md`):
 
 A measured leaf, or an `INLINE` leaf with a size of its own (a width, a height or an aspect ratio: a replaced
 element), is one unbreakable box too; an `INLINE` leaf without one is an empty inline box, placed where its line puts
-it (on no line, where an empty line would start: the middle of a centered container). A flex container
+it (on no line, where an empty line would start, with no size: the middle of a centered container). A flex container
 blockifies its items: `INLINE`, `INLINE_BLOCK` and `INLINE_FLEX` lay out there as `BLOCK`, `FLOW_ROOT` and `FLEX`.
 Absolutely positioned boxes are out of flow, and may sit between inline-level siblings without ending their run.
 

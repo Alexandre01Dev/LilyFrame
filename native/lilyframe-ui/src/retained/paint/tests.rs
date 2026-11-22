@@ -2336,9 +2336,9 @@ fn empty_boxes_breaks_and_sized_leaves_in_lines() {
         let rect = rects.iter().find(|rect| rect.id == ids[index]).unwrap();
         (rect.x, rect.y, rect.width, rect.height)
     };
-    // No line: the block is empty, the span at its middle, its font's content area tall.
+    // No line: the block is empty, the span at its middle with no size (Edge: 0 x 0 at x 150).
     assert_eq!(rect_of(1), (0.0, 0.0, 300.0, 0.0));
-    assert_eq!(rect_of(2), (150.0, 0.0, 0.0, 16.0));
+    assert_eq!(rect_of(2), (150.0, 0.0, 0.0, 0.0));
     // Between "ab" and "cd" (glued): at 16, on the baseline (13).
     assert_eq!(rect_of(3), (0.0, 0.0, 300.0, 18.0));
     assert_eq!(rect_of(5), (16.0, 1.0, 0.0, 16.0));

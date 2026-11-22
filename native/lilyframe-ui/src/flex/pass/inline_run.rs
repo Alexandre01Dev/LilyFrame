@@ -643,19 +643,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         }
                         (Some(own), Some(content)) => own.union(content),
                         (Some(bounds), None) | (None, Some(bounds)) => bounds,
-                        (None, None) => {
-                            // On no line: where an empty line would start, its content area within its padding and
-                            // borders.
-                            let (ascent, descent) = entry.area;
-                            Rect4 {
-                                x: left + empty_line,
-                                y: top,
-                                width: 0.0,
-                                height: ascent + descent + entry.inset.top + entry.inset.bottom,
-                                baseline: ascent + entry.inset.top,
-                                placed: false,
-                            }
-                        }
+                        // On no line: where an empty line would start, with no size (as Chromium reports it).
+                        (None, None) => Rect4::at(left + empty_line, top),
                     }
                 }
                 _ => Rect4::at(left, top),
