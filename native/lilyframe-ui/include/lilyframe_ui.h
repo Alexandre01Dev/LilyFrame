@@ -221,7 +221,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
  *   template areas: none (or empty), else double-quoted rows of the same number of cells, a cell a
  *     name or a run of dots, each name covering a rectangle: "head head" "nav main";
  *   a name: a CSS identifier, not span nor auto. Numbers are decimal (12, 1.5, .5), never negative,
- *     never with an exponent. Grid containers are laid out as blocks until the grid layout lands.
+ *     never with an exponent. The grid layout: docs/rust-ui-grid.md.
  * Document ABIs 1 to 15 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).

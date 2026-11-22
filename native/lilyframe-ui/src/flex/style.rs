@@ -120,7 +120,7 @@ pub enum Display {
     TableColumn,
     TableColumnGroup,
     /// A grid container (CSS Grid 1; `inline` makes it an `inline-grid`): its items placed in rows and columns
-    /// (laid out as a block until the grid layout lands).
+    /// (`pass::grid`).
     Grid,
 }
 

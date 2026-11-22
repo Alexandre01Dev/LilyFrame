@@ -25,6 +25,7 @@ use super::{
     MeasureRequest, NodeId, Size,
 };
 
+mod grid;
 mod inline_run;
 mod table;
 
@@ -57,6 +58,11 @@ pub(crate) trait LayoutSource {
     fn next_sibling(&self, node: u32) -> Option<u32>;
     fn parent(&self, node: u32) -> Option<u32>;
     fn is_measured(&self, node: u32) -> bool;
+    /// A node's grid strings (`crate::grid`'s syntax): a grid container's track lists, template areas and auto
+    /// tracks, a grid item's line names, by part, NUL between them; `None` without any.
+    fn grid_text(&self, _node: u32) -> Option<&str> {
+        None
+    }
 }
 
 /// A laid-out box (C# `LayoutBox`). Bounds are relative to the parent's border-box origin; the children are
@@ -510,6 +516,16 @@ pub(crate) struct Workspace {
     table_spans: Vec<u32>,
     /// A collapsing table's grid, each slot's cell (by index in `table_cells`), row after row.
     table_slots: Vec<u32>,
+    /// The grids being laid out (`grid`), nested ones above: their template and auto tracks, tracks, items, line
+    /// names, template areas, auto-placement cells and item orders; room to check template areas in.
+    grid_templates: Vec<grid::GridTrack>,
+    grid_tracks: Vec<grid::GridTrack>,
+    grid_items: Vec<grid::GridItem>,
+    grid_names: Vec<grid::GridName>,
+    grid_areas: Vec<grid::GridArea>,
+    grid_cells: Vec<u8>,
+    grid_order: Vec<u32>,
+    grid_area_scratch: crate::grid::AreaScratch,
     /// Containers whose children the last pass walked for a content size (test instrumentation).
     #[cfg(test)]
     content_walks: usize,
@@ -687,6 +703,13 @@ impl Workspace {
         self.table_columns.clear();
         self.table_spans.clear();
         self.table_slots.clear();
+        self.grid_templates.clear();
+        self.grid_tracks.clear();
+        self.grid_items.clear();
+        self.grid_names.clear();
+        self.grid_areas.clear();
+        self.grid_cells.clear();
+        self.grid_order.clear();
         if result.is_ok() && self.baseline.is_none() {
             self.settle();
         }
@@ -1065,7 +1088,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             return self.ws.last_baseline(placed);
         }
         match style.display {
-            Display::Flex | Display::Table => placed.first_baseline(),
+            Display::Flex | Display::Table | Display::Grid => placed.first_baseline(),
             _ => self.ws.last_baseline(placed),
         }
     }
@@ -1630,11 +1653,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             record
         } else if style.display == Display::Table {
             self.table(node, depth, sizes, limit_width)?
-        } else if style.display.is_block()
-            || style.display.is_table_part()
-            || style.display == Display::Grid
-        {
-            // A grid container is laid out as a block that starts a formatting context until the grid layout lands.
+        } else if style.display == Display::Grid {
+            self.grid(node, depth, sizes, limit_width)?
+        } else if style.display.is_block() || style.display.is_table_part() {
             self.block(node, depth, sizes, limit_width, collapse)?
         } else {
             self.flex(node, depth, sizes, limit_width)?
@@ -1943,7 +1964,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.store_intrinsic(node, flags, bits, present, value)?;
             return Ok(value);
         }
-        let mut sum_up = if style.display.is_block() || style.display == Display::Grid {
+        if style.display == Display::Grid {
+            let value = self.grid_content(node, depth, row, minimum, cb_width, cb_height)?;
+            self.store_intrinsic(node, flags, bits, present, value)?;
+            return Ok(value);
+        }
+        let mut sum_up = if style.display.is_block() {
             !row
         } else {
             is_row(&style) == row
@@ -3956,6 +3982,23 @@ fn static_position(
     let main_axis = is_row(parent) == horizontal;
     if parent.display.is_block() {
         return start_edge(margins, horizontal, false);
+    }
+    // In a grid, the box's own alignment in its area.
+    if parent.display == Display::Grid {
+        let offset = if horizontal {
+            match justification(parent, child).value {
+                Justify::End => free,
+                Justify::Center => free / 2.0,
+                _ => 0.0,
+            }
+        } else {
+            match alignment(parent, child) {
+                Align::FlexEnd => free,
+                Align::Center => free / 2.0,
+                _ => 0.0,
+            }
+        };
+        return offset + start_edge(margins, horizontal, false);
     }
     let (mut start, reverse) = if main_axis {
         (

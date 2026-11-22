@@ -1,0 +1,112 @@
+# CSS Grid in the Rust UI core
+
+CSS Grid Layout 1, laid out by the core (`native/lilyframe-ui/src/flex/pass/grid.rs`) as Chromium lays it out.
+Document ABI 16 carries a grid container's track lists, template areas and auto tracks as strings, and a grid item's
+lines (`rust-ui-retained-abi.md`); `crate::grid` parses the strings. This page is how the layout works and what it
+does not do yet.
+
+## The explicit grid
+
+- **Track lists** (`grid-template-columns`, `-rows`): each size a `minmax(min, max)` (a single breadth is both, an
+  `fr`'s minimum is `auto`, `fit-content(x)` is `minmax(auto, max-content)` with its growth limit clamped at `x`);
+  `repeat(n, …)` repeats its tracks and their line names; an automatic repeat (`auto-fill`, `auto-fit`) repeats as
+  often as fits in the content box's definite size, else its maximum size, at least once; with only a definite
+  minimum size, as few times as reach it (§7.2.3.2). An `auto-fit` repeat's tracks no item lands in are collapsed: no
+  size, no gutter on either side.
+- **Line names** are kept per line; adjacent lists merge.
+- **Template areas** make the explicit grid at least as large as they are, and name the lines at their edges
+  `<area>-start` and `<area>-end`. Tracks the areas add beyond the template lists are sized by `grid-auto-*`.
+
+## Placement (§8)
+
+- Each end of an item's placement resolves on its own: a line number (negative from the end), a name (`<area>-start`
+  for a start, `<area>-end` for an end, else the first line so named, else the first line past the explicit grid), the
+  n-th line so named (lines past the explicit grid on that side counting as named when there are too few), a span (of
+  tracks, or up to the n-th line so named).
+- Both ends together: two lines (the smaller first; equal lines span one track), a line and a span, a line and `auto`
+  (a span of 1); otherwise the item is placed automatically with its span (a named span counts as 1).
+- Auto-placement in `order` then document order, by rows (`grid-auto-flow: row`) or columns, sparse or `dense`: items
+  with both positions first, then those locked to a row (column), each at the first free place (after the previous
+  ones in that row when sparse), then the rest at the cursor, which moves on (sparse) or starts over (dense). The
+  minor axis is as wide as the explicit grid, the definite placements and the widest automatic span.
+- The implicit grid holds every item: tracks before the explicit grid (negative lines) cycle `grid-auto-*` backwards,
+  tracks after it forwards.
+
+## Track sizing (§11)
+
+Columns first, in the content box's width (under a min- or max-content constraint for the container's intrinsic
+widths); then rows, each item laid out at its columns' width, in the content box's height or, when that is
+indefinite, as large as their content (max-content). Percentages refer to the content box's size in their axis, or are
+`auto` when it is indefinite. The steps:
+
+1. Fixed minimums and maximums start the base sizes and growth limits; intrinsic ones start at 0 and infinity.
+2. Items crossing no flexible track, by span (narrowest first): the intrinsic minimums grow to the items' minimum
+   contributions, the content-based minimums to their min-content contributions, the max-content minimums to their
+   max-content ones; then the intrinsic maximums to the min-content contributions and the max-content maximums to the
+   max-content ones. Each item's extra space goes equally to the tracks a step affects, up to their limits, then beyond
+   (to the tracks whose maximum is intrinsic too, else every affected one), the tracks keeping the largest increase
+   any item of the group planned (§11.5.1).
+3. Items crossing flexible tracks, all together: only the flexible tracks' base sizes grow, in proportion to their
+   factors.
+4. Growth limits still infinite become the base sizes; free space grows the base sizes up to their limits; `fr`
+   tracks share what the others leave (§11.7.1, a track a share would leave below its base size counting as
+   inflexible; under a max-content constraint, the largest fraction a track or an item needs); auto tracks share what
+   is left when `justify-content` (`align-content`) is `normal` (`LF_UI_JUSTIFY_STRETCH`, `ALIGN_CONTENT_STRETCH`).
+
+An item's minimum contribution is its min-content one when its preferred size is definite; else its minimum size,
+or, with an automatic one and not a scroll container, its min-content contribution when it spans an `auto`-minimum
+track (and no flexible one, beside others), within the fixed maximums it spans (never below its padding and border,
+§6.6). Its row contributions are its height laid out at its columns' width. Under a min- or max-content constraint, the
+intrinsic minimums take an item's limited min-content contribution (its min-content one within the fixed maximums it
+spans, at least its minimum one; across flexible tracks, what exceeds its inflexible tracks scaled by their factors, at
+most 1), except a scroll container's, as Chromium. A `fit-content` argument caps a base size only for a scroll
+container. A growth-limit step makes every affected infinite limit finite, even with nothing to add. A grid whose height
+is automatic sizes its rows again in the height they give it (or its minimum height), its percentages resolved and its
+fractions shared in it (§7.2.1: so `0.5fr` takes half).
+
+Items whose widths follow their rows' height (an aspect ratio and a percentage height) have their column
+contributions asked again once the rows are sized, with that height; the columns are sized again, then the rows (CSS
+Grid 2 §12.1, as Chromium; the grid's intrinsic widths do the same).
+
+## Alignment and the items
+
+`justify-content` and `align-content` place the tracks in what they leave (start, end, center, `space-*` widening the
+gutters). Each item is laid out in its area: stretched when its `justify-self` (`justify-items`) is `normal` or
+`stretch` (its height when its `align-self` is `stretch`), its size automatic, it has no ratio and no auto margin in
+that axis; else fit-content in its area's width. Auto margins take the free room; else start, end or center (`safe`
+falls back to the start).
+
+Baseline alignment (§10.6, §11.5 step 1): the items `align-self: baseline` aligns (`align-items`), laid out at their
+columns' width before the rows are sized, share their first row's baseline, the largest of their ascents (top margin
+and first baseline, else border box bottom). Each one's shim, how far that baseline is below its own, moves it down
+and adds to its row contributions; an automatic minimum is clamped by the fixed maximums it spans after the shim.
+
+A grid's first baseline is its first row's baseline-aligned items' when it has any, else its first row's first item's
+(its border box's bottom without one); its last baseline is its last row's last item's.
+
+## Absolutely positioned children
+
+A grid that is their containing block gives each the area its lines name (§9): the lines resolve as an item's (names,
+spans, negative numbers) against the grid with its implicit tracks; an `auto` line, or one past the grid's lines, is
+the padding edge. A start line is where its track starts, an end line where the track before it ends (the gutters stay
+out). The child is laid out in that area as in any containing block; with `auto` insets it sits where its
+`justify-self` and `align-self` put it in the area. A grid that does not contain them leaves them to its containing
+block.
+
+## Not yet
+
+- Baseline alignment in columns (`justify-self: baseline`), last-baseline alignment, an item's auto margins with
+  baseline alignment, a shim's clamp floored at the item's padding and border in two cases.
+- Subgrid, masonry, `direction: rtl`, writing modes.
+
+## Tests and the bench
+
+`src/grid/tests.rs`: the strings' parser (track lists, refusals as CSS's, auto tracks, template areas as rectangles,
+names). `src/retained/paint/tests.rs`: `1fr 4fr 1fr` with gaps and an item spanning three columns, template areas,
+`auto-fill`, a grid's max-content width as a flex item, thirty items laid out again at three widths with no
+allocation, a `0.5fr` row sized again in its grid's height, absolutely positioned children in their area and in the
+padding box. The conformance bench (`rust-ui-layout-conformance.md`) runs Taffy's grid fixtures against Edge 158: grid
+453 of 539 compiled, block-in-grid 14 of 14, grid-in-flex 10 of 11 at the first commit (46, 7 and 1 before, the grid
+laid out as a block); 489 of 539 with the sizing fixes after it, 514 with absolutely positioned children in their
+areas, 524 with baseline alignment (grid-in-flex 11 of 11), 528 with the
+columns and rows sized again.

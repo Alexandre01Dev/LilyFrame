@@ -794,6 +794,6 @@ The strings, CSS's syntax with lengths resolved to pixels (`crate::grid`):
 Numbers are decimal (`12`, `1.5`, `.5`), never negative, never in exponent form. A string the syntax refuses makes
 the batch `LF_UI_INVALID_NODE` with the node; a range outside the batch's text, `LF_UI_INVALID_TEXT`. Malformed: an
 unknown flow bit or line kind, an integer out of range, a `LINE` 0 or a `SPAN` below 1 without a name, a range with
-an offset but no length, a nonzero reserved word, or any of these outside the display mask. A grid container is laid
-out as a block that starts a formatting context until the grid layout lands. Document ABIs 1 to 15 are refused. The
+an offset but no length, a nonzero reserved word, or any of these outside the display mask. The grid layout is
+`rust-ui-grid.md`. Document ABIs 1 to 15 are refused. The
 header compiles with MSVC (`/std:c11 /W4 /WX`) with the 78 static asserts of `c_abi_smoke.c`.
