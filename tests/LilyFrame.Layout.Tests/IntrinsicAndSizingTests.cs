@@ -187,7 +187,8 @@ public sealed class IntrinsicAndSizingTests
             MaxWidth = P(100), Wrap = FlexWrap.Wrap, RowGap = P(5)
         }, [new LayoutNode(new LayoutStyle { Width = P(60), Height = P(20) }),
             new LayoutNode(new LayoutStyle { Width = P(60), Height = P(20) })]));
-        Equal(60, result.Bounds.Width);
+        // Fit-content, as CSS: max-content (120) within the max width; L5 used the longest line (60).
+        Equal(100, result.Bounds.Width);
         Equal(45, result.Bounds.Height);
     }
 

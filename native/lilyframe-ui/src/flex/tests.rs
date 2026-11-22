@@ -478,7 +478,9 @@ fn align_self_overrides_parent() {
         (Align::FlexEnd, 80.0),
         (Align::Center, 40.0),
         (Align::Stretch, 0.0),
-        (Align::Baseline, 80.0),
+        // A lone baseline-aligned item (its baseline synthesized from its border box) starts the line, as in CSS;
+        // L5 laid baseline out as flex-end.
+        (Align::Baseline, 0.0),
     ] {
         let root = Style {
             align_items: Align::Center,
@@ -1240,7 +1242,9 @@ fn auto_container_max_width_causes_wrapping() {
             leaf(60.0, 20.0, Style::default()),
         ],
     );
-    equal(60.0, bounds(&layout, NodeId::ROOT).width);
+    // Fit-content, as CSS: max-content (120, both items on one line) within the max width; L5 used the longest
+    // line (60).
+    equal(100.0, bounds(&layout, NodeId::ROOT).width);
     equal(45.0, bounds(&layout, NodeId::ROOT).height);
 }
 
@@ -2185,4 +2189,191 @@ fn a_columns_intrinsic_height_measures_text_at_the_inline_space_it_has() {
     equal(40.0, layout.node(NodeId::ROOT).bounds.height);
     equal(200.0, layout.node(text).bounds.width);
     equal(40.0, layout.node(text).bounds.height);
+}
+
+/// Chromium (Taffy `wrapped_row_within_align_items_center`): a wrapping row centred in a column is fit-content wide,
+/// its max-content width (230) within the column (200), not its longest line (150).
+#[test]
+fn a_wrapping_row_is_fit_content_wide() {
+    let mut tree = FlexTree::new(Style {
+        width: p(200.0),
+        height: p(200.0),
+        align_items: Align::Center,
+        direction: FlexDirection::Column,
+        ..Style::default()
+    });
+    let wrap = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                wrap: FlexWrap::Wrap,
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    for width in [150.0, 80.0] {
+        tree.add(
+            wrap,
+            Style {
+                width: p(width),
+                height: p(80.0),
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    }
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    let bounds = layout.node(wrap).bounds;
+    assert_eq!((bounds.x, bounds.width, bounds.height), (0.0, 200.0, 160.0));
+}
+
+/// A text-like leaf: 10 × 10 with its baseline 8 below its content top (Ahem at 10 px).
+struct Baselined;
+
+impl ContentMeasurer for Baselined {
+    fn measure(&mut self, _node: NodeId, _request: MeasureRequest) -> Size {
+        Size {
+            width: 10.0,
+            height: 10.0,
+        }
+    }
+
+    fn baseline(&mut self, _node: NodeId) -> Option<f64> {
+        Some(8.0)
+    }
+}
+
+fn baseline_root(extra: Style) -> FlexTree {
+    FlexTree::new(Style {
+        align_items: Align::Baseline,
+        ..extra
+    })
+}
+
+/// Chromium (Taffy `align_baseline`, `align_baseline_child_margin`, `align_baseline_nested_child`): boxes without a
+/// baseline get one at their border box's bottom; a container's is its first item's.
+#[test]
+fn baseline_alignment_synthesizes_baselines_and_takes_a_containers_first_items() {
+    let mut tree = baseline_root(container(100.0, 100.0));
+    let tall = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                margin: EdgeLengths {
+                    top: p(5.0),
+                    ..EdgeLengths::ZERO
+                },
+                ..leaf(50.0, 50.0, Style::default())
+            },
+        )
+        .unwrap();
+    let short = tree
+        .add(NodeId::ROOT, leaf(50.0, 20.0, Style::default()))
+        .unwrap();
+    let nested = tree
+        .add(
+            NodeId::ROOT,
+            leaf(
+                50.0,
+                40.0,
+                Style {
+                    direction: FlexDirection::Column,
+                    ..Style::default()
+                },
+            ),
+        )
+        .unwrap();
+    let inner = tree
+        .add(nested, leaf(50.0, 10.0, Style::default()))
+        .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    // Distances to the baseline: 55, 20 and 10 (the nested container's first item): the line's is 55.
+    equal(5.0, bounds(&layout, tall).y);
+    equal(35.0, bounds(&layout, short).y);
+    equal(45.0, bounds(&layout, nested).y);
+    equal(0.0, bounds(&layout, inner).y);
+}
+
+/// Chromium (Taffy `flex_align_items_baseline_text`): text baselines set the line's height.
+#[test]
+fn text_baselines_align_and_size_the_line() {
+    let mut tree = baseline_root(Style {
+        width: p(100.0),
+        ..Style::default()
+    });
+    let above = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                padding: EdgeLengths {
+                    top: p(25.0),
+                    ..EdgeLengths::ZERO
+                },
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    tree.add_measured(above, Style::default()).unwrap();
+    let below = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                padding: EdgeLengths {
+                    bottom: p(25.0),
+                    ..EdgeLengths::ZERO
+                },
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    tree.add_measured(below, Style::default()).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), Some(&mut Baselined)).unwrap();
+    // Baselines 33 and 8 below the items' tops: the second moves down 25; the line is 33 + 27 tall.
+    equal(0.0, bounds(&layout, above).y);
+    equal(25.0, bounds(&layout, below).y);
+    equal(60.0, bounds(&layout, NodeId::ROOT).height);
+}
+
+/// Chromium (Taffy `align_baseline_wrap_reverse`, `blockflex_baseline_overflow_hidden_clamp`): with wrap-reverse the
+/// baseline is measured from the bottom; a scroll container's baseline stays in its box.
+#[test]
+fn wrap_reverse_baselines_and_scroll_containers() {
+    let mut tree = baseline_root(Style {
+        wrap: FlexWrap::WrapReverse,
+        ..container(100.0, 100.0)
+    });
+    let first = tree
+        .add(NodeId::ROOT, leaf(60.0, 20.0, Style::default()))
+        .unwrap();
+    let second = tree
+        .add(NodeId::ROOT, leaf(40.0, 40.0, Style::default()))
+        .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    // Bottoms aligned on the first (bottom) line.
+    equal(80.0, bounds(&layout, first).y);
+    equal(60.0, bounds(&layout, second).y);
+
+    let mut tree = baseline_root(container(200.0, 120.0));
+    let clipped = tree
+        .add(
+            NodeId::ROOT,
+            leaf(
+                30.0,
+                30.0,
+                Style {
+                    overflow: Overflow::Hidden,
+                    ..Style::default()
+                },
+            ),
+        )
+        .unwrap();
+    // Its content's baseline (40) is clamped to its bottom (30).
+    tree.add(clipped, leaf(10.0, 40.0, Style::default()))
+        .unwrap();
+    let tall = tree
+        .add(NodeId::ROOT, leaf(40.0, 80.0, Style::default()))
+        .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    equal(50.0, bounds(&layout, clipped).y);
+    equal(0.0, bounds(&layout, tall).y);
 }

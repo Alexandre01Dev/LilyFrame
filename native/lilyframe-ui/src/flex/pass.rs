@@ -59,6 +59,9 @@ pub(crate) struct BoxRecord {
     pub height: f64,
     pub padding: Edges,
     pub margins: Edges,
+    /// The first baseline, from the top of the border box: a text leaf's first line, or a container's first item's
+    /// (or first in-flow child's); `None` when the box has none.
+    pub baseline: Option<f64>,
 }
 
 /// A failed pass: the error and the source node being laid out, when there is one.
@@ -547,7 +550,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             height: size.height,
             padding,
             margins,
+            baseline: None,
         })
+    }
+
+    /// The measurer's baseline for a measured leaf, from its content box's top.
+    fn leaf_baseline(&mut self, node: u32) -> Option<f64> {
+        let source = self.source_of(node);
+        let measurer = self.measurer.as_mut()?;
+        measurer
+            .baseline(NodeId(source))
+            .filter(|baseline| baseline.is_finite())
     }
 
     fn run(&mut self, root: u32, available: Constraints) -> Result<u32, PassError> {
@@ -804,7 +817,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 height: measured_height,
             };
             let base = self.ws.results.len();
-            return self.new_box(node, size, padding, margin, base, 0);
+            let record = self.new_box(node, size, padding, margin, base, 0)?;
+            let baseline = self
+                .leaf_baseline(node)
+                .map(|baseline| baseline + style.border.top + padding.top);
+            self.ws.records[record as usize].baseline = baseline;
+            return Ok(record);
         }
         let sizes = Sizing {
             cb_width,
@@ -1468,6 +1486,27 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             ) - main_extra)
                 .max(0.0);
         }
+        if row && definite_main.is_none() && style.wrap != FlexWrap::NoWrap {
+            // A wrapping row sized by its content is fit-content wide, as CSS and Chromium size it: its max-content
+            // width (every item on one line) within the space it has, but never less than its widest item. Its
+            // longest line is not its width (L5 used it).
+            let (mut max_content, mut min_content) = (0.0, 0.0f64);
+            for index in item_base..item_base + item_count {
+                let item = &self.ws.items[index];
+                let outer = item.hypothetical() + sum(item.margins, row);
+                max_content += outer;
+                min_content = min_content.max(outer);
+            }
+            max_content += item_count.saturating_sub(1) as f64 * main_gap;
+            let fit = match main_cap {
+                Some(cap) => f64::max(min_content, f64::min(max_content, cap)),
+                None => max_content,
+            };
+            main_size =
+                (clamp_dimension(fit + main_extra, &style, row, main_reference, main_extra)
+                    - main_extra)
+                    .max(0.0);
+        }
         let (line_base, line_count) = self.collect_lines(
             item_base,
             item_count,
@@ -1512,6 +1551,23 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     cross_of(&self.ws.records[record as usize], row) + sum(item.margins, !row);
                 let line_cross = &mut self.ws.lines[line].cross_size;
                 *line_cross = f64::max(*line_cross, outer_cross);
+                // Baseline alignment (CSS Flexbox §9.4 step 8): the line holds the largest distance above the shared
+                // baseline plus the largest below it.
+                if row
+                    && alignment(&style, &item_style) == Align::Baseline
+                    && !has_auto_margins(&item_style.margin, !row)
+                {
+                    let ascent = baseline_distance(
+                        &self.ws.records[record as usize],
+                        item.margins,
+                        cross_reverse,
+                    );
+                    let line = &mut self.ws.lines[line];
+                    line.ascent = f64::max(line.ascent, ascent);
+                    line.descent = f64::max(line.descent, outer_cross - ascent);
+                    line.baseline_items = true;
+                    line.cross_size = f64::max(line.cross_size, line.ascent + line.descent);
+                }
                 self.ws.items[item_index].record = record;
             }
         }
@@ -1580,10 +1636,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             cb_height: inner_height,
             depth: depth + 1,
         };
+        // The container's first baseline comes from its visually first line (the top one, wrap-reverse included):
+        // the line whose candidate starts highest in a row, the first line in a column.
+        let mut container_baseline: Option<(f64, f64)> = None;
         for line in line_base..line_base + line_count {
-            self.place_line(line, &style, &frame, line_cursor, result_base)?;
+            let candidate = self.place_line(line, &style, &frame, line_cursor, result_base)?;
+            if let Some(candidate) = candidate
+                && container_baseline.is_none_or(|best| row && candidate.0 < best.0)
+            {
+                container_baseline = Some(candidate);
+            }
             line_cursor += self.ws.lines[line].cross_size + cross_gap + line_between;
         }
+        let mut container_baseline = container_baseline.map(|(_, baseline)| baseline);
         self.drop_lines(line_base);
         self.ws.items.truncate(item_base);
         let final_width = if row {
@@ -1618,6 +1683,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             result_base,
             child_count,
         )?;
+        if style.overflow != Overflow::Visible {
+            // A scroll container's baseline does not leave its box (Chromium clamps it).
+            container_baseline =
+                container_baseline.map(|baseline| f64::min(baseline, final_height));
+        }
+        self.ws.records[record as usize].baseline = container_baseline;
         self.ws.results.truncate(result_base);
         self.ws.children.truncate(child_base);
         Ok(record)
@@ -1675,6 +1746,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         start,
                         count: 0,
                         cross_size: 0.0,
+                        ascent: 0.0,
+                        descent: 0.0,
+                        baseline_items: false,
                     },
                 )?;
                 occupied = 0.0;
@@ -1831,7 +1905,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         frame: &LineFrame,
         line_offset: f64,
         result_base: usize,
-    ) -> Result<(), PassError> {
+    ) -> Result<Option<(f64, f64)>, PassError> {
         let LineFrame {
             row,
             reverse,
@@ -1845,7 +1919,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             start,
             count,
             cross_size: line_cross,
+            ascent: line_ascent,
+            baseline_items,
+            ..
         } = self.ws.lines[line];
+        // The line's baseline, from the container's border-box top: the shared baseline of its baseline-aligned
+        // items, or else its visually first item's (synthesized from its border box when it has none); with the
+        // line's top, which picks the container's first line.
+        let mut shared_baseline = None;
+        let mut first_item: Option<(f64, f64)> = None;
+        let line_top = if cross_reverse {
+            frame.origin_y + cross_size - line_offset - line_cross
+        } else {
+            frame.origin_y + line_offset
+        };
         let positions = start as usize..(start + count) as usize;
         let source = self.source;
         let mut free = main_size
@@ -1936,8 +2023,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 }
             } else {
                 cross_offset = match align {
-                    Align::FlexEnd | Align::Baseline => cross_free,
+                    Align::FlexEnd => cross_free,
                     Align::Center => cross_free / 2.0,
+                    // Its baseline on the line's shared baseline; in a column, as Chromium, at the start.
+                    Align::Baseline if row => {
+                        line_ascent
+                            - baseline_distance(
+                                &self.ws.records[record as usize],
+                                margins,
+                                cross_reverse,
+                            )
+                    }
                     _ => 0.0,
                 };
             }
@@ -1960,9 +2056,25 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let y = frame.origin_y + if row { physical_cross } else { physical_main };
             let placed = self.place(record, x, y, margins, frame.cb_width, frame.cb_height)?;
             self.ws.results[result_base + item.index as usize] = placed;
+            let placed = &self.ws.records[placed as usize];
+            let baseline = placed.y + placed.baseline.unwrap_or(placed.height);
+            if row && align == Align::Baseline && !auto_cross && shared_baseline.is_none() {
+                shared_baseline = Some(baseline);
+            }
+            let main_position = if row { placed.x } else { placed.y };
+            if first_item.is_none_or(|(position, _)| main_position < position) {
+                first_item = Some((main_position, baseline));
+            }
             cursor += item.target + end_edge(margins, row, reverse) + gap + between;
         }
-        Ok(())
+        let baseline = if baseline_items {
+            shared_baseline
+        } else {
+            None
+        };
+        Ok(baseline
+            .or(first_item.map(|(_, baseline)| baseline))
+            .map(|baseline| (line_top, baseline)))
     }
 
     // ───────────────────────────── block and absolute (Positioning.cs) ─────────────────────────────
@@ -2009,6 +2121,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let source = self.source;
         let mut cursor = style.border.top + padding.top;
+        // A block container's first baseline is its first in-flow child's that has one.
+        let mut first_baseline: Option<f64> = None;
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
             if !self.in_flow(child) {
@@ -2049,6 +2163,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 inner_height,
             )?;
             self.ws.results[result_base + index] = placed;
+            if first_baseline.is_none() {
+                let placed = &self.ws.records[placed as usize];
+                first_baseline = placed.baseline.map(|baseline| placed.y + baseline);
+            }
             cursor += laid_out.height + child_margin.bottom;
         }
         let height = match height {
@@ -2080,6 +2198,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             result_base,
             child_count,
         )?;
+        if style.overflow != Overflow::Visible {
+            // A scroll container's baseline does not leave its box (Chromium clamps it).
+            first_baseline = first_baseline.map(|baseline| f64::min(baseline, height));
+        }
+        self.ws.records[record as usize].baseline = first_baseline;
         self.ws.results.truncate(result_base);
         self.ws.children.truncate(child_base);
         Ok(record)
@@ -2269,6 +2392,10 @@ struct FlexLine {
     start: u32,
     count: u32,
     cross_size: f64,
+    /// Baseline-aligned items: the largest distance from a margin-box top to the baseline, and below it.
+    ascent: f64,
+    descent: f64,
+    baseline_items: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -2321,6 +2448,17 @@ fn distribution(alignment: Distribute, free: f64, count: usize) -> (f64, f64) {
         }
         Distribute::Around | Distribute::Evenly if free > 0.0 => (free / 2.0, 0.0),
         _ => (0.0, 0.0),
+    }
+}
+
+/// How far an item's baseline is from its margin box's cross-start edge: the top, or with wrap-reverse the bottom. An
+/// item without a baseline has one synthesized from its border box's bottom.
+fn baseline_distance(record: &BoxRecord, margins: Edges, wrap_reverse: bool) -> f64 {
+    let baseline = record.baseline.unwrap_or(record.height);
+    if wrap_reverse {
+        margins.bottom + record.height - baseline
+    } else {
+        margins.top + baseline
     }
 }
 

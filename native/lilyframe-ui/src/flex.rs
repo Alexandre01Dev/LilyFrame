@@ -95,6 +95,12 @@ pub struct Size {
 /// nonnegative sizes; the engine enforces `Exactly`/`AtMost` and measures again after flexing.
 pub trait ContentMeasurer {
     fn measure(&mut self, node: NodeId, request: MeasureRequest) -> Size;
+
+    /// The leaf's first baseline, from the top of its content box, when its content has one (text: its first line's);
+    /// `None` synthesizes one from the border box where baseline alignment needs it.
+    fn baseline(&mut self, _node: NodeId) -> Option<f64> {
+        None
+    }
 }
 
 #[derive(Clone, Debug)]

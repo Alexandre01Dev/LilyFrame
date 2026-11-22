@@ -213,6 +213,14 @@ pub fn line_metrics(font: &Font, style: &TextStyle) -> LineMetrics {
     }
 }
 
+/// The first baseline of `text` set in `font` with `style`, from the top of its content box: its first line's, or
+/// `None` when it has no word (no line box). The style must be valid.
+pub fn first_baseline(font: &Font, text: &str, style: &TextStyle) -> Option<f64> {
+    let mut words = false;
+    Setter { font, style }.word_spans(text, |_, _, _| words = true);
+    words.then(|| line_metrics(font, style).baseline)
+}
+
 /// Receives the lines of a set text: each line's glyphs, in order, then the end of that line.
 pub trait LineSink {
     /// A character that is drawn, at `x` from the start of its line. Collapsible white space has no glyph.

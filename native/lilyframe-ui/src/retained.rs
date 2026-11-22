@@ -319,6 +319,12 @@ impl flex::ContentMeasurer for Measuring<'_, '_> {
                 NO_SIZE
             })
     }
+    fn baseline(&mut self, node: flex::NodeId) -> Option<f64> {
+        let index = node.0 as usize;
+        let text = self.styles[index].text?;
+        let font = self.fonts.get((text.font as usize).wrapping_sub(1))?;
+        text::first_baseline(font, &self.texts[index], &text.style)
+    }
 }
 
 /// Style fields a patch can set, one bit each (`StylePatch::fields`).
@@ -2456,6 +2462,15 @@ impl UiDocument {
                         .unwrap()
                     }
                 }
+            }
+
+            fn baseline(&mut self, node: flex::NodeId) -> Option<f64> {
+                let Some(Err(slot)) = self.contents[node.0 as usize] else {
+                    return None;
+                };
+                let text = self.document.styles[slot as usize].text?;
+                let font = self.document.font(text.font)?;
+                text::first_baseline(font, &self.document.texts[slot as usize], &text.style)
             }
         }
         let mut replay = Replay {

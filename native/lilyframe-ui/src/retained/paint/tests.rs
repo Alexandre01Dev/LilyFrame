@@ -641,6 +641,16 @@ fn stateless(document: &UiDocument) -> Boxes {
                 None => host_size(style.content.unwrap(), request),
             }
         }
+
+        fn baseline(&mut self, node: flex::NodeId) -> Option<f64> {
+            let slot = self.slots[node.0 as usize] as usize;
+            let leaf = self.document.styles[slot].text?;
+            crate::text::first_baseline(
+                self.document.font(leaf.font).unwrap(),
+                &self.document.texts[slot],
+                &leaf.style,
+            )
+        }
     }
     // Preorder, recursively (the paint walk is iterative).
     fn add(
