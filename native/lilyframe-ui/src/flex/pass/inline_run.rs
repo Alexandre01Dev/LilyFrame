@@ -1,0 +1,737 @@
+//! Inline formatting contexts in block containers: each run of consecutive inline-level children is laid out in
+//! line boxes ([`crate::inline`]), as CSS's anonymous block boxes. Text runs and inline boxes get the box that bounds
+//! what they put on the lines (a text run's content area on each line it is on; an inline box's fragments, its own
+//! font's content area within its padding and borders, and its content); atomic inlines are laid out at their
+//! shrink-to-fit width and placed where the line puts them.
+
+use super::*;
+use crate::flex::{InlineContent, Strut};
+use crate::inline::{self, Breaker, Item, Run};
+use crate::text::{LineMetrics, TextAlign};
+
+/// What an inline-level node is in its run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum InlineKind {
+    /// A text run or a forced break (the measurer's inline content).
+    Text,
+    /// An inline box: its children are in the run (an empty one with horizontal margins, borders or padding too).
+    Box,
+    /// One unbreakable box: an `inline-block`, an `inline-flex`, measured content, a block inside an inline box.
+    Atomic,
+    /// Not on the lines: out of flow, not displayed, an empty inline box.
+    Other,
+}
+
+/// A node of a run, in tree order.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct InlineEntry {
+    node: u32,
+    /// Its inline box's entry, or `NONE` for a child of the container.
+    parent: u32,
+    /// The entry after its subtree.
+    end: u32,
+    kind: InlineKind,
+    /// An atomic inline's record (not placed yet) and margins, and its margin box's size and baseline.
+    record: u32,
+    margins: Edges,
+    width: f64,
+    height: f64,
+    baseline: f64,
+    /// An inline box's borders and padding (its margins are `margins`), its own font's line box and content area.
+    inset: Edges,
+    strut: Option<LineMetrics>,
+    area: (f64, f64),
+}
+
+/// Where the lines put a node, in the run's coordinates (from the container's content box's left and the run's top).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct InlineExtent {
+    placed: bool,
+    left: f64,
+    right: f64,
+    /// A text run's first, lowest and highest baselines; an atomic inline's margin box's top.
+    first: f64,
+    low: f64,
+    high: f64,
+}
+
+impl InlineExtent {
+    const EMPTY: InlineExtent = InlineExtent {
+        placed: false,
+        left: INFINITY,
+        right: -INFINITY,
+        first: 0.0,
+        low: INFINITY,
+        high: -INFINITY,
+    };
+}
+
+/// A run's nodes as the line breaker reads them.
+struct RunSource<'a, S: LayoutSource> {
+    source: &'a S,
+    measurer: Option<&'a dyn ContentMeasurer>,
+    entries: &'a [InlineEntry],
+    slot: &'a [u32],
+}
+
+impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
+    fn item(&self, node: u32) -> Item<'_> {
+        let Some(&index) = self.slot.get(node as usize).filter(|&&index| index != NONE) else {
+            return Item::Skip;
+        };
+        let entry = &self.entries[index as usize];
+        match entry.kind {
+            InlineKind::Text => match self
+                .measurer
+                .and_then(|measurer| measurer.inline_content(NodeId(node)))
+            {
+                Some(InlineContent::Text { font, text, style }) => Item::Text { font, text, style },
+                Some(InlineContent::Break) => Item::Break,
+                None => Item::Skip,
+            },
+            InlineKind::Box => Item::Inline {
+                start: entry.margins.left + entry.inset.left,
+                end: entry.inset.right + entry.margins.right,
+                strut: entry.strut,
+            },
+            InlineKind::Atomic => Item::Atomic {
+                width: entry.width,
+                height: entry.height,
+                baseline: entry.baseline,
+            },
+            InlineKind::Other => Item::Skip,
+        }
+    }
+
+    fn first_child(&self, node: u32) -> Option<u32> {
+        self.source.first_child(node)
+    }
+
+    fn next_sibling(&self, node: u32) -> Option<u32> {
+        self.source.next_sibling(node)
+    }
+
+    fn parent(&self, node: u32) -> Option<u32> {
+        self.source.parent(node)
+    }
+}
+
+/// Collects where the lines put each node.
+struct RunSink<'a> {
+    slot: &'a [u32],
+    entries: &'a [InlineEntry],
+    extents: &'a mut [InlineExtent],
+}
+
+impl RunSink<'_> {
+    fn extent(&mut self, node: u32) -> Option<&mut InlineExtent> {
+        let index = *self.slot.get(node as usize)?;
+        self.extents.get_mut(index as usize)
+    }
+
+    /// An inline box's edge on a line: its border box's `side` there, on `baseline`.
+    fn edge(&mut self, node: u32, side: f64, baseline: f64) {
+        if let Some(extent) = self.extent(node) {
+            if !extent.placed {
+                extent.first = baseline;
+            }
+            extent.placed = true;
+            extent.left = extent.left.min(side);
+            extent.right = extent.right.max(side);
+            extent.low = extent.low.min(baseline);
+            extent.high = extent.high.max(baseline);
+        }
+    }
+
+    fn entry(&self, node: u32) -> Option<&InlineEntry> {
+        self.entries.get(*self.slot.get(node as usize)? as usize)
+    }
+}
+
+impl inline::Sink for RunSink<'_> {
+    fn word(&mut self, node: u32, _text: &str, x: f64, width: f64, baseline: f64) {
+        if let Some(extent) = self.extent(node) {
+            if !extent.placed {
+                extent.first = baseline;
+            }
+            extent.placed = true;
+            extent.left = extent.left.min(x);
+            extent.right = extent.right.max(x + width);
+            extent.low = extent.low.min(baseline);
+            extent.high = extent.high.max(baseline);
+        }
+    }
+
+    fn atomic(&mut self, node: u32, x: f64, top: f64) {
+        if let Some(extent) = self.extent(node) {
+            extent.placed = true;
+            extent.left = x;
+            extent.first = top;
+        }
+    }
+
+    fn open(&mut self, node: u32, x: f64, baseline: f64) {
+        let Some(margin) = self.entry(node).map(|entry| entry.margins.left) else {
+            return;
+        };
+        self.edge(node, x + margin, baseline);
+    }
+
+    fn close(&mut self, node: u32, x: f64, baseline: f64) {
+        let Some(inset) = self.entry(node).map(|entry| entry.inset.right) else {
+            return;
+        };
+        self.edge(node, x + inset, baseline);
+    }
+}
+
+/// How a run's atomic inlines are sized.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sizing {
+    /// Laid out at their shrink-to-fit width in the container's content box.
+    Layout,
+    /// Their min-content (`true`) or max-content inline size only.
+    Intrinsic(bool),
+}
+
+impl<S: LayoutSource> Pass<'_, '_, '_, S> {
+    /// Whether a block container's child is laid out in line boxes.
+    pub(super) fn inline_level(&self, node: u32) -> bool {
+        let style = self.source.style(node);
+        style.inline && style.position != Position::Absolute && style.display != Display::None
+    }
+
+    fn inline_kind(&self, node: u32) -> InlineKind {
+        let style = self.source.style(node);
+        if style.display == Display::None || style.position == Position::Absolute {
+            return InlineKind::Other;
+        }
+        if !style.inline || style.display != Display::Block {
+            return InlineKind::Atomic;
+        }
+        if self.source.first_child(node).is_some() {
+            return InlineKind::Box;
+        }
+        if self
+            .measurer
+            .as_deref()
+            .is_some_and(|measurer| measurer.inline_content(NodeId(node)).is_some())
+        {
+            return InlineKind::Text;
+        }
+        if self.source.is_measured(node) {
+            InlineKind::Atomic
+        } else if style.has_horizontal_edges() {
+            // An empty inline box that still takes room.
+            InlineKind::Box
+        } else {
+            InlineKind::Other
+        }
+    }
+
+    /// Add `node` and, for an inline box, what is inside it to the run's entries.
+    fn collect_inline(&mut self, node: u32, parent: u32, depth: usize) -> Result<(), PassError> {
+        if depth > MAX_FLEX_DEPTH {
+            return Err(self.fail(node, FlexError::DepthLimit));
+        }
+        let index = self.ws.inline_entries.len();
+        if index >= NONE as usize {
+            return Err(allocation_failed());
+        }
+        let kind = self.inline_kind(node);
+        push(
+            &mut self.ws.inline_entries,
+            InlineEntry {
+                node,
+                parent,
+                end: 0,
+                kind,
+                record: NONE,
+                margins: Edges::default(),
+                width: 0.0,
+                height: 0.0,
+                baseline: 0.0,
+                inset: Edges::default(),
+                strut: None,
+                area: (0.0, 0.0),
+            },
+        )?;
+        if kind == InlineKind::Box {
+            let mut child = self.source.first_child(node);
+            let mut budget = self.source.capacity();
+            while let Some(current) = child {
+                if budget == 0 {
+                    return Err(self.fail(node, FlexError::InvalidTree));
+                }
+                budget -= 1;
+                self.collect_inline(current, index as u32, depth + 1)?;
+                child = self.source.next_sibling(current);
+            }
+        }
+        let end = self.ws.inline_entries.len() as u32;
+        self.ws.inline_entries[index].end = end;
+        Ok(())
+    }
+
+    /// Collect the run of `container`'s children `children[base + first..base + end]` and size its atomic inlines;
+    /// returns the entries' start and the run.
+    fn prepare_run(
+        &mut self,
+        container: u32,
+        depth: usize,
+        (base, first, end): (usize, usize, usize),
+        (inner_width, inner_height): (Option<f64>, Option<f64>),
+        sizing: Sizing,
+    ) -> Result<(usize, Run), PassError> {
+        let start = self.ws.inline_entries.len();
+        for index in first..end {
+            let child = self.ws.children[base + index];
+            if self.inline_level(child) {
+                self.collect_inline(child, NONE, depth + 1)?;
+            }
+        }
+        let capacity = self.source.capacity();
+        if self.ws.inline_slot.len() < capacity {
+            self.ws
+                .inline_slot
+                .try_reserve(capacity - self.ws.inline_slot.len())
+                .map_err(|_| allocation_failed())?;
+            self.ws.inline_slot.resize(capacity, NONE);
+        }
+        let len = self.ws.inline_entries.len();
+        if self.ws.inline_extents.len() < len {
+            self.ws
+                .inline_extents
+                .try_reserve(len - self.ws.inline_extents.len())
+                .map_err(|_| allocation_failed())?;
+            self.ws.inline_extents.resize(len, InlineExtent::EMPTY);
+        }
+        if self.ws.inline_rects.len() < len {
+            self.ws
+                .inline_rects
+                .try_reserve(len - self.ws.inline_rects.len())
+                .map_err(|_| allocation_failed())?;
+            self.ws.inline_rects.resize(len, Rect4::at(0.0, 0.0));
+        }
+        for index in start..len {
+            let entry = self.ws.inline_entries[index];
+            self.ws.inline_slot[entry.node as usize] = index as u32;
+            self.ws.inline_extents[index] = InlineExtent::EMPTY;
+            if entry.kind == InlineKind::Box {
+                // Its edges (auto margins are 0; percentages of the container's width) and its own font.
+                let style = self.source.style(entry.node);
+                let padding = style.padding.resolve(inner_width);
+                let border = style.border;
+                let strut = self
+                    .measurer
+                    .as_deref()
+                    .and_then(|measurer| measurer.strut(NodeId(entry.node)));
+                let entry = &mut self.ws.inline_entries[index];
+                entry.margins = style.margin.resolve(inner_width);
+                entry.inset = Edges {
+                    left: border.left + padding.left,
+                    top: border.top + padding.top,
+                    right: border.right + padding.right,
+                    bottom: border.bottom + padding.bottom,
+                };
+                entry.strut = strut.and_then(|strut| strut.metrics);
+                entry.area = strut.map_or((0.0, 0.0), |strut| strut.area);
+                continue;
+            }
+            if entry.kind != InlineKind::Atomic {
+                continue;
+            }
+            let style = self.source.style(entry.node);
+            // Auto margins of an inline-level box are 0.
+            let margins = style.margin.resolve(inner_width);
+            let (width, height, baseline, record) = match sizing {
+                Sizing::Intrinsic(minimum) => {
+                    let size = self.intrinsic(
+                        entry.node,
+                        depth + 1,
+                        true,
+                        minimum,
+                        inner_width,
+                        inner_height,
+                    )?;
+                    (size + margins.horizontal(), 0.0, 0.0, NONE)
+                }
+                Sizing::Layout => {
+                    let line = inner_width.map(|width| (width - margins.horizontal()).max(0.0));
+                    let record = self.compute(
+                        entry.node,
+                        depth + 1,
+                        inner_width,
+                        inner_height,
+                        None,
+                        None,
+                        line,
+                        None,
+                        false,
+                        false,
+                    )?;
+                    let laid = self.ws.records[record as usize];
+                    let height = laid.height + margins.vertical();
+                    // Its first baseline (its last line's, in CSS, for an inline-block of several lines), or its
+                    // bottom margin edge when it has none or clips its content.
+                    let baseline = match laid.first_baseline() {
+                        Some(baseline) if style.overflow == Overflow::Visible => {
+                            margins.top + baseline
+                        }
+                        _ => height,
+                    };
+                    (laid.width + margins.horizontal(), height, baseline, record)
+                }
+            };
+            let entry = &mut self.ws.inline_entries[index];
+            entry.margins = margins;
+            entry.width = width;
+            entry.height = height;
+            entry.baseline = baseline;
+            entry.record = record;
+        }
+        let first_child = (first..end)
+            .map(|index| self.ws.children[base + index])
+            .find(|&child| self.inline_level(child))
+            .unwrap_or(NONE);
+        let after = (end < self.ws.children.len() - base).then(|| self.ws.children[base + end]);
+        let run = Run {
+            container: self.source_of(container),
+            first: first_child,
+            end: after,
+        };
+        Ok((start, run))
+    }
+
+    /// Lay the run out in lines `width` wide, its extents in `ws.inline_extents`.
+    fn break_run(&mut self, container: u32, run: Run, width: f64) -> inline::Lines {
+        let measurer = self.measurer.as_deref();
+        let strut: Option<Strut> =
+            measurer.and_then(|measurer| measurer.strut(NodeId(self.source_of(container))));
+        let (metrics, align): (Option<LineMetrics>, TextAlign) = strut
+            .map_or((None, TextAlign::Start), |strut| {
+                (strut.metrics, strut.align)
+            });
+        let ws = &mut *self.ws;
+        let source = RunSource {
+            source: self.source,
+            measurer,
+            entries: &ws.inline_entries,
+            slot: &ws.inline_slot,
+        };
+        let breaker = Breaker {
+            source: &source,
+            run,
+            width,
+            strut: metrics,
+            align,
+        };
+        let len = ws.inline_entries.len();
+        let mut sink = RunSink {
+            slot: &ws.inline_slot,
+            entries: &ws.inline_entries,
+            extents: &mut ws.inline_extents[..len],
+        };
+        breaker.lay_out(&mut sink)
+    }
+
+    /// Forget the run's entries from `start`.
+    fn end_run(&mut self, start: usize) {
+        for index in start..self.ws.inline_entries.len() {
+            let node = self.ws.inline_entries[index].node;
+            self.ws.inline_slot[node as usize] = NONE;
+        }
+        self.ws.inline_entries.truncate(start);
+    }
+
+    /// A run's min-content (`minimum`) or max-content inline size.
+    pub(super) fn run_inline_size(
+        &mut self,
+        container: u32,
+        depth: usize,
+        children: (usize, usize, usize),
+        sizes: (Option<f64>, Option<f64>),
+        minimum: bool,
+    ) -> Result<f64, PassError> {
+        let (start, run) = self.prepare_run(
+            container,
+            depth,
+            children,
+            sizes,
+            Sizing::Intrinsic(minimum),
+        )?;
+        let size = if run.first == NONE {
+            0.0
+        } else if minimum {
+            let measurer = self.measurer.as_deref();
+            let ws = &*self.ws;
+            let source = RunSource {
+                source: self.source,
+                measurer,
+                entries: &ws.inline_entries,
+                slot: &ws.inline_slot,
+            };
+            Breaker {
+                source: &source,
+                run,
+                width: 0.0,
+                strut: None,
+                align: TextAlign::Start,
+            }
+            .widest_segment()
+        } else {
+            self.break_run(container, run, INFINITY).widest
+        };
+        self.end_run(start);
+        Ok(size)
+    }
+
+    /// Lay a run out in `width` from `(left, top)` in its container's box: fill `results` for its inline-level
+    /// children and return its lines.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn lay_out_run(
+        &mut self,
+        container: u32,
+        depth: usize,
+        children: (usize, usize, usize),
+        result_base: usize,
+        (inner_width, inner_height): (Option<f64>, Option<f64>),
+        (left, top): (f64, f64),
+        place: bool,
+    ) -> Result<inline::Lines, PassError> {
+        let (start, run) = self.prepare_run(
+            container,
+            depth,
+            children,
+            (inner_width, inner_height),
+            Sizing::Layout,
+        )?;
+        if run.first == NONE {
+            self.end_run(start);
+            return Ok(inline::Lines::default());
+        }
+        let lines = self.break_run(container, run, inner_width.unwrap_or(INFINITY));
+        if !place {
+            self.end_run(start);
+            return Ok(lines);
+        }
+        // Each node's box in the container's coordinates, from the last entry up (an inline box after what is
+        // inside it): x, y, width, height and its first baseline from its top.
+        let len = self.ws.inline_entries.len();
+        for index in (start..len).rev() {
+            let entry = self.ws.inline_entries[index];
+            let extent = self.ws.inline_extents[index];
+            let rect = match entry.kind {
+                InlineKind::Text if extent.placed => {
+                    let (ascent, descent) = self.content_area(entry.node);
+                    let y = top + extent.low - ascent;
+                    Rect4 {
+                        x: left + extent.left,
+                        y,
+                        width: extent.right - extent.left,
+                        height: top + extent.high + descent - y,
+                        baseline: top + extent.first - y,
+                        placed: true,
+                    }
+                }
+                InlineKind::Atomic if extent.placed => {
+                    let laid = self.ws.records[entry.record as usize];
+                    Rect4 {
+                        x: left + extent.left + entry.margins.left,
+                        y: top + extent.first + entry.margins.top,
+                        width: laid.width,
+                        height: laid.height,
+                        baseline: f64::NAN,
+                        placed: true,
+                    }
+                }
+                InlineKind::Box => {
+                    // Its fragments (its own font's content area within its padding and borders, between its edges)
+                    // and what it holds, bounded; its first baseline is its first fragment's.
+                    let mut bounds: Option<Rect4> = extent.placed.then(|| {
+                        let (ascent, descent) = entry.area;
+                        let y = top + extent.low - ascent - entry.inset.top;
+                        let bottom = top + extent.high + descent + entry.inset.bottom;
+                        let (from, to) =
+                            (extent.left.min(extent.right), extent.left.max(extent.right));
+                        Rect4 {
+                            x: left + from,
+                            y,
+                            width: to - from,
+                            height: bottom - y,
+                            baseline: top + extent.first - y,
+                            placed: true,
+                        }
+                    });
+                    let mut child = index + 1;
+                    while child < entry.end as usize {
+                        let inner = self.ws.inline_rects[child];
+                        if inner.placed {
+                            bounds = Some(match bounds {
+                                None => inner,
+                                Some(outer) => outer.union(inner),
+                            });
+                        }
+                        child = self.ws.inline_entries[child].end as usize;
+                    }
+                    bounds.unwrap_or(Rect4::at(left, top))
+                }
+                _ => Rect4::at(left, top),
+            };
+            self.ws.inline_rects[index] = rect;
+        }
+        // Records, relative to the parent's box, from the last entry up; an inline box's after its children's.
+        for index in (start..len).rev() {
+            let entry = self.ws.inline_entries[index];
+            let rect = self.ws.inline_rects[index];
+            let (origin_x, origin_y) = if entry.parent == NONE {
+                (0.0, 0.0)
+            } else {
+                let parent = self.ws.inline_rects[entry.parent as usize];
+                (parent.x, parent.y)
+            };
+            let (x, y) = (rect.x - origin_x, rect.y - origin_y);
+            let record = match entry.kind {
+                InlineKind::Atomic => {
+                    self.place(entry.record, x, y, entry.margins, inner_width, inner_height)?
+                }
+                InlineKind::Other => {
+                    let record = self.compute(
+                        entry.node,
+                        depth + 1,
+                        inner_width,
+                        inner_height,
+                        None,
+                        None,
+                        None,
+                        None,
+                        false,
+                        false,
+                    )?;
+                    self.place(record, x, y, Edges::default(), inner_width, inner_height)?
+                }
+                InlineKind::Box => {
+                    // Its children's records, in order, are those of its direct child entries.
+                    let base = self.ws.results.len();
+                    let mut child = index + 1;
+                    while child < entry.end as usize {
+                        push(&mut self.ws.results, self.ws.inline_entries[child].record)?;
+                        child = self.ws.inline_entries[child].end as usize;
+                    }
+                    let count = self.ws.results.len() - base;
+                    self.note_computed(entry.node);
+                    let record = self.with_children(
+                        BoxRecord {
+                            node: entry.node,
+                            children: 0,
+                            child_count: 0,
+                            x,
+                            y,
+                            width: rect.width,
+                            height: rect.height,
+                            padding: Edges::default(),
+                            margins: Edges::default(),
+                            baseline: rect.baseline,
+                            collapse: NONE,
+                            flags: 0,
+                        },
+                        base,
+                        count,
+                    )?;
+                    self.ws.results.truncate(base);
+                    record
+                }
+                InlineKind::Text => {
+                    self.note_computed(entry.node);
+                    self.push_record(BoxRecord {
+                        node: entry.node,
+                        children: 0,
+                        child_count: 0,
+                        x,
+                        y,
+                        width: rect.width,
+                        height: rect.height,
+                        padding: Edges::default(),
+                        margins: Edges::default(),
+                        baseline: if rect.baseline.is_nan() {
+                            f64::NAN
+                        } else {
+                            rect.baseline
+                        },
+                        collapse: NONE,
+                        flags: 0,
+                    })?
+                }
+            };
+            self.ws.inline_entries[index].record = record;
+        }
+        // The container's inline-level children take their records.
+        let (base, first, end) = children;
+        let mut entry = start;
+        for index in first..end {
+            let child = self.ws.children[base + index];
+            if !self.inline_level(child) {
+                continue;
+            }
+            self.ws.results[result_base + index] = self.ws.inline_entries[entry].record;
+            entry = self.ws.inline_entries[entry].end as usize;
+        }
+        self.end_run(start);
+        Ok(lines)
+    }
+
+    /// A text run's content area above and below its baseline (its font's ascent and descent, scaled).
+    fn content_area(&self, node: u32) -> (f64, f64) {
+        match self
+            .measurer
+            .as_deref()
+            .and_then(|measurer| measurer.inline_content(NodeId(node)))
+        {
+            Some(InlineContent::Text { font, style, .. }) => crate::text::content_area(font, style),
+            _ => (0.0, 0.0),
+        }
+    }
+}
+
+/// A box in the run's container's coordinates, with its first baseline from its top.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Rect4 {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    baseline: f64,
+    placed: bool,
+}
+
+impl Rect4 {
+    fn at(x: f64, y: f64) -> Rect4 {
+        Rect4 {
+            x,
+            y,
+            width: 0.0,
+            height: 0.0,
+            baseline: f64::NAN,
+            placed: false,
+        }
+    }
+
+    fn union(self, other: Rect4) -> Rect4 {
+        let x = self.x.min(other.x);
+        let y = self.y.min(other.y);
+        let right = (self.x + self.width).max(other.x + other.width);
+        let bottom = (self.y + self.height).max(other.y + other.height);
+        Rect4 {
+            x,
+            y,
+            width: right - x,
+            height: bottom - y,
+            baseline: if self.baseline.is_nan() {
+                other.baseline + other.y - y
+            } else {
+                self.baseline + self.y - y
+            },
+            placed: true,
+        }
+    }
+}

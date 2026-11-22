@@ -1,7 +1,7 @@
 //! Timings of the document's layout: the core's own pass, and Taffy behind the `taffy` feature, on the same
 //! documents and batches. Run each engine on demand:
 //! `cargo test --offline --release perf_tests -- --ignored --nocapture --test-threads=1` and the same with
-//! `--features taffy`.
+//! `--features taffy`. `LILYFRAME_PERF_ONLY=page,text` times only the scenarios whose names start so.
 //!
 //! Every scenario reports three medians: building the document and its first layout, a whole relayout (the root's
 //! width changes, so every box can move) and a small change (one leaf's size changes). Times include the whole batch
@@ -501,7 +501,11 @@ fn layout_times() {
     eprintln!(
         "engine | scenario | nodes | build and first layout | whole relayout | one change (ms, medians of {RUNS})"
     );
-    for scenario in &scenarios {
+    let only = std::env::var("LILYFRAME_PERF_ONLY").unwrap_or_default();
+    for scenario in scenarios
+        .iter()
+        .filter(|s| only.is_empty() || only.split(',').any(|o| s.name.starts_with(o)))
+    {
         let (build, whole, one) = time(scenario, &font);
         eprintln!(
             "{engine} | {} | {} | {build:.2} | {whole:.3} | {one:.3}",

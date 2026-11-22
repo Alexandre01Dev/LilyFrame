@@ -615,3 +615,65 @@ No layout changes for a document that sets none of the new fields: the host benc
 still matches 840 of 850 Taffy fixtures and 324 of 339 WPT pages, the same ones, and the core's six timings are
 within noise of `bf29e24`'s. The bench gains from it once its compiler maps `white-space: nowrap`, `text-align`,
 negative `letter-spacing` and `line-height: 0` to these fields.
+
+## Document ABI 12: paint order
+
+`lf_ui_style` grows by 8 bytes (592; `lf_ui_op` 680, its semantics mask at 672): its reserved word becomes
+`z_index_kind` (offset 580: `LF_UI_Z_INDEX_AUTO` 0, `LF_UI_Z_INDEX_INTEGER` 1), followed by `z_index` (584, int32,
+zero for auto) and a reserved word (588), both under `LF_UI_FIELD_POSITION` (C#: `UiStyle.ZIndexKind`,
+`UiStyle.ZIndex`, `UiStyle.SetZIndex(int?)`). They are paint and hit-testing only: patching them lays nothing out.
+
+The display list and hit-testing follow CSS 2 Appendix E. A stacking context is the root, or a positioned box or a
+flex item (Flexbox §5.4) with an integer `z-index`. It paints its own box; its contexts with a negative `z-index`,
+from the lowest (tree order for equal ones); its in-flow boxes that are not positioned, in tree order; its positioned
+boxes with `z-index` auto and its contexts at 0, in tree order (a positioned box with the in-flow boxes inside it, the
+positioned ones inside it following); its positive contexts, from the lowest. A box painted away from its ancestors
+keeps their clips (each clipping ancestor's `PUSH_CLIP` comes again around it, only when something is painted there).
+Hit-testing runs the same walks backwards, still pruned by subtree bounds. A document whose boxes are all positioned
+(the core's initial `position` is relative) or all static, without `z-index`, paints and hit-tests as with ABI 11;
+the scene (`lf_ui_document_read_scene`) stays in tree order. Not yet: opacity's stacking context, floats and inline
+content in the order, flex items as atomic inline-blocks.
+
+Malformed: an unknown kind, or an auto z-index with a value. Document ABIs 1 to 11 are refused. The painter and the
+hit test allocate nothing; they skip the layer walks when no committed style has a `z-index`. A seeded test compares
+360 display lists of random documents (static, relative and absolute boxes, z-indexes from -2 to 2, clips, text) with
+an independent painter that builds each context's lists and sorts them, command by command with the clips in force;
+the header compiles with MSVC (`/std:c11 /W4 /WX`) with the 72 static asserts of `c_abi_smoke.c`.
+
+## Document ABI 13: inline formatting
+
+Structures are unchanged (`lf_ui_style` 592 bytes, `lf_ui_op` 680); three display tags, a content kind and the text
+fields of a container are new. A block container (`BLOCK` or `FLOW_ROOT`) lays each run of its consecutive
+inline-level children out in line boxes (`rust-ui-inline.md`):
+
+| Tag | Value | C# | What it is |
+|---|---|---|---|
+| `LF_UI_DISPLAY_INLINE` | 4 | `UiDisplay.Inline` | `display: inline`: a text leaf's words flow and break in the line; a box with children is an inline box whose own inline-level children flow in its place |
+| `LF_UI_DISPLAY_INLINE_BLOCK` | 5 | `UiDisplay.InlineBlock` | a `FLOW_ROOT` that is one unbreakable box in the line, its margin box on the baseline |
+| `LF_UI_DISPLAY_INLINE_FLEX` | 6 | `UiDisplay.InlineFlex` | a `FLEX` container that is one unbreakable box in the line |
+| `LF_UI_CONTENT_BREAK` | 3 | `UiContentKind.Break` | a forced line break (`<br>`): a leaf, `content` and its text fields zero |
+
+A measured leaf, or an `INLINE` leaf that is neither text nor a break, is one unbreakable box too. A flex container
+blockifies its items: `INLINE`, `INLINE_BLOCK` and `INLINE_FLEX` lay out there as `BLOCK`, `FLOW_ROOT` and `FLEX`.
+Absolutely positioned boxes are out of flow, and may sit between inline-level siblings without ending their run.
+
+A container's text fields (content `LF_UI_CONTENT_NONE`, its text range empty) are its strut and the alignment of
+its lines: `font` (a document font, or 0 for no strut), `font_size`, `line_height` with `line_height_unit` start every
+line it lays out at the height of an empty line in that font, as CSS's line boxes do (C#: `UiStyle.SetStrut`), and
+`text_align` places its lines (a text leaf's own `text_align` places the lines of its own box only, when it is not in
+a line). `letter_spacing` and `white_space` are kept but change nothing there. All zero, the usual case, is no strut,
+as before. Unlike a text leaf's alignment, a container's is layout: it moves the inline boxes of its lines. An inline
+box's text fields are its own font the same way: the lines its edges are on hold its line box, and its background and
+borders go around its content area.
+
+Validation: a strut's font must be one of the document's (`LF_UI_INVALID_FONT`) and its text style valid as a text
+leaf's when its font is not 0; a break has no children (`LF_UI_INVALID_STYLE`). Malformed: a text range on a node that
+is not a text leaf, an unknown display, content kind, white space, alignment or line height unit. Document ABIs 1 to
+12 are refused (in 12, a container's text fields had to be zero).
+
+The display list keeps one `TEXT` command per text leaf and line, its glyphs where the line put them; the scene and
+hit-testing use the boxes the lines gave each node (a text leaf's box is the union of its words' content areas, an
+inline box's the union of its fragments and content). An inline box's left and right margins, borders and padding
+take room where it starts and ends, and its background and borders are painted per line (`box-decoration-break:
+slice`; `rust-ui-inline.md`). Not yet: `vertical-align` other than `baseline`, an inline-block's last-line
+baseline. The header compiles with MSVC (`/std:c11 /W4 /WX`) with the 73 static asserts of `c_abi_smoke.c`.

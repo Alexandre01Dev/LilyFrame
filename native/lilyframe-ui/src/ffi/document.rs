@@ -22,13 +22,15 @@ use crate::layout::MAX_NODES;
 use crate::retained::{
     Corners, Failure, KeyInput, Label, MAX_OPERATIONS, MAX_TEXT_BYTES, Measurer, Mutation, NodeId,
     NodeRef, PaintCommand, PaintGlyph, PaintSink, PointerInput, RetainedError, Role, SceneCommand,
-    Style, StylePatch, Text, UiDocument, access, fields, semantic_fields,
+    Strut, Style, StylePatch, Text, UiDocument, access, fields, semantic_fields,
 };
 use crate::text::{LineHeight, TextAlign, TextStyle, WhiteSpace};
 
 mod accessibility;
 mod keys;
 mod pointer;
+#[cfg(feature = "record")]
+mod record;
 pub use accessibility::lf_ui_document_read_accessibility;
 pub use keys::{lf_ui_document_focused, lf_ui_document_key_events};
 pub use pointer::{
@@ -55,7 +57,14 @@ pub use pointer::{
 /// Version 10: block alignment. The two reserved words of `lf_ui_style` become `justify_items` (offset 444, under the
 /// align-items mask) and `justify_self` (508, under align-self); `LF_UI_DISPLAY_FLOW_ROOT` is a block that starts a
 /// formatting context.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 11;
+/// Version 11: text. `white_space`, `text_align`, `line_height_unit` (a line height of 0 is no longer normal);
+/// negative letter spacing (`lf_ui_style` 584 bytes, `lf_ui_op` 672).
+/// Version 12: paint order. `z_index_kind` and `z_index` under the position mask (`lf_ui_style` 592 bytes,
+/// `lf_ui_op` 680): the display list and hit-testing follow CSS 2 Appendix E's stacking order.
+/// Version 13: inline formatting. `LF_UI_DISPLAY_INLINE`, `_INLINE_BLOCK` and `_INLINE_FLEX`; a block container lays
+/// its inline-level children out in line boxes. `LF_UI_CONTENT_BREAK` is a forced line break; a container's text
+/// fields (content `LF_UI_CONTENT_NONE`) are its strut and the alignment of its lines.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 13;
 
 const INVALID_COUNT: u32 = 2;
 const INVALID_TREE: u32 = 3;
@@ -92,6 +101,7 @@ const INVALID_TEXT: u32 = 33;
 const CONTENT_NONE: u32 = 0;
 const CONTENT_MEASURED: u32 = 1;
 const CONTENT_TEXT: u32 = 2;
+const CONTENT_BREAK: u32 = 3;
 
 /// `LF_UI_WHITE_SPACE_*`.
 const WHITE_SPACE_NORMAL: u32 = 0;
@@ -102,6 +112,10 @@ const TEXT_ALIGN_START: u32 = 0;
 const TEXT_ALIGN_END: u32 = 1;
 const TEXT_ALIGN_CENTER: u32 = 2;
 const TEXT_ALIGN_JUSTIFY: u32 = 3;
+
+/// `LF_UI_Z_INDEX_*`: whether `z_index` is `auto` or an integer.
+const Z_INDEX_AUTO: u32 = 0;
+const Z_INDEX_INTEGER: u32 = 1;
 
 /// `LF_UI_LINE_HEIGHT_*`: what `line_height` is.
 const LINE_HEIGHT_NORMAL: u32 = 0;
@@ -270,6 +284,9 @@ pub struct RawStyle {
     pub white_space: u32,
     pub text_align: u32,
     pub line_height_unit: u32,
+    /// `LF_UI_Z_INDEX_*` and, for an integer, `z_index` (zero for `auto`).
+    pub z_index_kind: u32,
+    pub z_index: i32,
     pub reserved: u32,
 }
 
@@ -485,7 +502,9 @@ const _: () = {
     assert!(size_of::<RawLength>() == 16);
     assert!(size_of::<RawEdgeLengths>() == 64);
     assert!(size_of::<RawEdges>() == 32);
-    assert!(size_of::<RawStyle>() == 584);
+    assert!(size_of::<RawStyle>() == 592);
+    assert!(std::mem::offset_of!(RawStyle, z_index_kind) == 580);
+    assert!(std::mem::offset_of!(RawStyle, z_index) == 584);
     assert!(std::mem::offset_of!(RawStyle, scrollbar_width) == 560);
     assert!(std::mem::offset_of!(RawStyle, white_space) == 568);
     assert!(std::mem::offset_of!(RawStyle, text_align) == 572);
@@ -512,8 +531,8 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 672);
-    assert!(std::mem::offset_of!(RawOperation, semantics) == 664);
+    assert!(size_of::<RawOperation>() == 680);
+    assert!(std::mem::offset_of!(RawOperation, semantics) == 672);
     assert!(std::mem::offset_of!(RawOperation, target) == 8);
     assert!(std::mem::offset_of!(RawOperation, style) == 80);
     assert!(size_of::<RawSceneCommand>() == 88);
@@ -619,6 +638,8 @@ pub unsafe extern "C" fn lf_ui_document_create(
     });
     match result {
         Ok(Ok(document)) => {
+            #[cfg(feature = "record")]
+            record::created(document as usize);
             // SAFETY: caller provides a live writable pointer slot.
             unsafe { out_document.write(document) };
             OK
@@ -644,6 +665,8 @@ pub unsafe extern "C" fn lf_ui_document_destroy(document: *mut UiDocumentHandle)
     if unsafe { &*document }.busy.get() {
         return;
     }
+    #[cfg(feature = "record")]
+    record::destroyed(document as usize);
     // SAFETY: caller guarantees unique ownership and no racing use; not inside `apply`.
     drop(unsafe { Box::from_raw(document) });
 }
@@ -764,7 +787,13 @@ pub unsafe extern "C" fn lf_ui_document_apply(
             )
         }));
         match outcome {
-            Ok(status) => status,
+            Ok(status) => {
+                #[cfg(feature = "record")]
+                if status == OK {
+                    record::applied(document as usize, input, batch_text);
+                }
+                status
+            }
             Err(payload) => {
                 forget(payload);
                 handle.poisoned = true;
@@ -893,8 +922,12 @@ pub unsafe extern "C" fn lf_ui_document_add_font(
     }
     // SAFETY: the caller passes a live font of this library; it is only read.
     let shared = unsafe { &*font }.shared();
+    #[cfg(feature = "record")]
+    let recorded = std::sync::Arc::clone(&shared);
     match handle.document.add_font(shared) {
         Ok(number) => {
+            #[cfg(feature = "record")]
+            record::font(document as usize, &recorded);
             // SAFETY: shape-checked writable slot.
             unsafe { out_font.write(number) };
             OK
@@ -1313,7 +1346,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     }
     field!(
         fields::DISPLAY,
-        layout.display = display(raw.display)?,
+        (layout.display, layout.inline) = display(raw.display)?,
         raw.display == 0
     );
     field!(
@@ -1350,8 +1383,15 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     );
     field!(
         fields::POSITION,
-        layout.position = position(raw.position)?,
-        raw.position == 0
+        {
+            layout.position = position(raw.position)?;
+            style.z_index = match raw.z_index_kind {
+                Z_INDEX_AUTO if raw.z_index == 0 => None,
+                Z_INDEX_INTEGER => Some(raw.z_index),
+                _ => return None,
+            };
+        },
+        raw.position == 0 && raw.z_index_kind == 0 && raw.z_index == 0
     );
     field!(
         fields::OVERFLOW,
@@ -1470,35 +1510,46 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         && raw.white_space == 0
         && raw.text_align == 0
         && raw.line_height_unit == 0;
+    let text_style = || {
+        Some(TextStyle {
+            font_size: raw.font_size,
+            line_height: line_height(raw.line_height_unit, raw.line_height)?,
+            letter_spacing: raw.letter_spacing,
+            white_space: match raw.white_space {
+                WHITE_SPACE_NORMAL => WhiteSpace::Normal,
+                WHITE_SPACE_NOWRAP => WhiteSpace::NoWrap,
+                _ => return None,
+            },
+            align: match raw.text_align {
+                TEXT_ALIGN_START => TextAlign::Start,
+                TEXT_ALIGN_END => TextAlign::End,
+                TEXT_ALIGN_CENTER => TextAlign::Center,
+                TEXT_ALIGN_JUSTIFY => TextAlign::Justify,
+                _ => return None,
+            },
+        })
+    };
     field!(
         fields::CONTENT,
         match raw.content_kind {
             CONTENT_NONE if raw.content == 0 && no_text => {}
+            // A container's text fields: its strut (from `font`, 0 for none) and its lines' alignment.
+            CONTENT_NONE if raw.content == 0 && raw.text_offset == 0 && raw.text_length == 0 => {
+                style.strut = Some(Strut {
+                    font: raw.font,
+                    style: text_style()?,
+                })
+            }
             CONTENT_MEASURED if no_text => style.content = Some(raw.content),
             CONTENT_TEXT if raw.content == 0 => {
                 style.text = Some(Text {
                     font: raw.font,
-                    style: TextStyle {
-                        font_size: raw.font_size,
-                        line_height: line_height(raw.line_height_unit, raw.line_height)?,
-                        letter_spacing: raw.letter_spacing,
-                        white_space: match raw.white_space {
-                            WHITE_SPACE_NORMAL => WhiteSpace::Normal,
-                            WHITE_SPACE_NOWRAP => WhiteSpace::NoWrap,
-                            _ => return None,
-                        },
-                        align: match raw.text_align {
-                            TEXT_ALIGN_START => TextAlign::Start,
-                            TEXT_ALIGN_END => TextAlign::End,
-                            TEXT_ALIGN_CENTER => TextAlign::Center,
-                            TEXT_ALIGN_JUSTIFY => TextAlign::Justify,
-                            _ => return None,
-                        },
-                    },
+                    style: text_style()?,
                     start: raw.text_offset,
                     length: raw.text_length,
                 })
             }
+            CONTENT_BREAK if raw.content == 0 && no_text => style.line_break = true,
             _ => return None,
         },
         raw.content_kind == 0 && raw.content == 0 && no_text
@@ -1600,16 +1651,19 @@ fn tag<T: Copy>(value: u32, table: &[T]) -> Option<T> {
     table.get(value as usize).copied()
 }
 
-fn display(value: u32) -> Option<Display> {
-    tag(
-        value,
-        &[
-            Display::Flex,
-            Display::Block,
-            Display::None,
-            Display::FlowRoot,
-        ],
-    )
+/// `LF_UI_DISPLAY_*`: the inner display, and whether the outer one is inline.
+const DISPLAYS: [(Display, bool); 7] = [
+    (Display::Flex, false),
+    (Display::Block, false),
+    (Display::None, false),
+    (Display::FlowRoot, false),
+    (Display::Block, true),
+    (Display::FlowRoot, true),
+    (Display::Flex, true),
+];
+
+fn display(value: u32) -> Option<(Display, bool)> {
+    tag(value, &DISPLAYS)
 }
 
 /// `LF_UI_JUSTIFY_SELF_*`, with `LF_UI_JUSTIFY_SELF_SAFE`; any other bit is malformed.
@@ -1927,15 +1981,18 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         table.iter().position(|entry| *entry == value).unwrap() as u32
     }
     let layout = &style.layout;
+    // A text leaf's text fields, or a container's strut.
+    let text = style
+        .text
+        .map(|text| (text.font, text.style))
+        .or(style.strut.map(|strut| (strut.font, strut.style)));
     RawStyle {
         display: index(
-            layout.display,
-            &[
-                Display::Flex,
-                Display::Block,
-                Display::None,
-                Display::FlowRoot,
-            ],
+            (
+                layout.display,
+                layout.inline && layout.display != Display::None,
+            ),
+            &DISPLAYS,
         ),
         direction: index(
             layout.direction,
@@ -2040,6 +2097,8 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             CONTENT_MEASURED
         } else if style.text.is_some() {
             CONTENT_TEXT
+        } else if style.line_break {
+            CONTENT_BREAK
         } else {
             CONTENT_NONE
         },
@@ -2053,15 +2112,13 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             bottom_right: style.radii.bottom_right,
             bottom_left: style.radii.bottom_left,
         },
-        font: style.text.map_or(0, |text| text.font),
+        font: text.map_or(0, |(font, _)| font),
         text_offset: style.text.map_or(0, |text| text.start),
         text_length: style.text.map_or(0, |text| text.length),
         justify_self: justify_bits(layout.justify_self),
-        font_size: style.text.map_or(0.0, |text| text.style.font_size),
-        line_height: style
-            .text
-            .map_or(0.0, |text| text.style.line_height_value()),
-        letter_spacing: style.text.map_or(0.0, |text| text.style.letter_spacing),
+        font_size: text.map_or(0.0, |(_, text)| text.font_size),
+        line_height: text.map_or(0.0, |(_, text)| text.line_height_value()),
+        letter_spacing: text.map_or(0.0, |(_, text)| text.letter_spacing),
         focus: if style.focus.is_some() {
             FOCUS_FOCUSABLE
         } else {
@@ -2073,21 +2130,27 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         label_offset: style.label.map_or(0, |label| label.start),
         label_length: style.label.map_or(0, |label| label.length),
         scrollbar_width: layout.scrollbar_width,
-        white_space: style.text.map_or(0, |text| match text.style.white_space {
+        white_space: text.map_or(0, |(_, text)| match text.white_space {
             WhiteSpace::Normal => WHITE_SPACE_NORMAL,
             WhiteSpace::NoWrap => WHITE_SPACE_NOWRAP,
         }),
-        text_align: style.text.map_or(0, |text| match text.style.align {
+        text_align: text.map_or(0, |(_, text)| match text.align {
             TextAlign::Start => TEXT_ALIGN_START,
             TextAlign::End => TEXT_ALIGN_END,
             TextAlign::Center => TEXT_ALIGN_CENTER,
             TextAlign::Justify => TEXT_ALIGN_JUSTIFY,
         }),
-        line_height_unit: style.text.map_or(0, |text| match text.style.line_height {
+        line_height_unit: text.map_or(0, |(_, text)| match text.line_height {
             LineHeight::Normal => LINE_HEIGHT_NORMAL,
             LineHeight::Number(_) => LINE_HEIGHT_NUMBER,
             LineHeight::Length(_) => LINE_HEIGHT_LENGTH,
         }),
+        z_index_kind: if style.z_index.is_some() {
+            Z_INDEX_INTEGER
+        } else {
+            Z_INDEX_AUTO
+        },
+        z_index: style.z_index.unwrap_or(0),
         reserved: 0,
     }
 }
@@ -2106,5 +2169,7 @@ fn line_height(unit: u32, value: f64) -> Option<LineHeight> {
 mod measure_tests;
 #[cfg(test)]
 mod paint_tests;
+#[cfg(test)]
+mod replay_tests;
 #[cfg(test)]
 mod tests;

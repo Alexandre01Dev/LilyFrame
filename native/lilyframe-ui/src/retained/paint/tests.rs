@@ -824,8 +824,237 @@ impl LineSink for Collect {
     }
 }
 
-/// An independent painter: recursive, over the stateless engine's boxes, paddings and borders.
-fn reference(document: &UiDocument) -> DisplayList {
+/// CSS 2 Appendix E, written again as lists (not as the painter's walks): the committed nodes in painter order.
+/// Each stacking context lists the boxes it holds (those inside it and not inside a context it holds), with the
+/// nearest of their ancestors that is the context or a positioned box (their owner); then paints itself, its
+/// negative contexts sorted by z, the in-flow boxes it owns, its positioned boxes (each followed by the in-flow boxes
+/// it owns) and its contexts at 0 in tree order, and its positive contexts sorted by z.
+pub(crate) fn reference_order(document: &UiDocument) -> Vec<u32> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Kind {
+        Flow,
+        Positioned,
+        Context(i32),
+    }
+    let children = |slot: u32| {
+        let mut list = Vec::new();
+        let mut child = document.slots[slot as usize].node.unwrap().first_child;
+        while let Some(next) = child {
+            list.push(next);
+            child = document.slots[next as usize].node.unwrap().next_sibling;
+        }
+        list
+    };
+    let shown = |slot: u32| {
+        document.styles[slot as usize].layout.display != Display::None
+            && document.slots[slot as usize].node.unwrap().rect.is_some()
+    };
+    // A clip with no room: nothing inside it is painted.
+    let clips_away = |slot: u32| {
+        let style = &document.styles[slot as usize];
+        let node = document.slots[slot as usize].node.unwrap();
+        let area = node.rect.unwrap();
+        let border = style.layout.border;
+        let inside = node.first_child.is_some() || style.is_measured();
+        style.layout.overflow != Overflow::Visible
+            && inside
+            && !(area.width - border.horizontal() > 0.0 && area.height - border.vertical() > 0.0)
+    };
+    let kind = |slot: u32| {
+        let style = &document.styles[slot as usize];
+        let positioned = !matches!(style.layout.position, Position::Static);
+        let parent = document.slots[slot as usize].node.unwrap().parent;
+        let in_flex = parent
+            .is_some_and(|parent| document.styles[parent as usize].layout.display == Display::Flex)
+            && !matches!(style.layout.position, Position::Absolute);
+        match style.z_index {
+            Some(z) if positioned || in_flex => Kind::Context(z),
+            _ if positioned => Kind::Positioned,
+            _ => Kind::Flow,
+        }
+    };
+    fn members(
+        slot: u32,
+        owner: u32,
+        out: &mut Vec<(u32, u32)>,
+        children: &dyn Fn(u32) -> Vec<u32>,
+        shown: &dyn Fn(u32) -> bool,
+        clips_away: &dyn Fn(u32) -> bool,
+        kind: &dyn Fn(u32) -> Kind,
+    ) {
+        for child in children(slot) {
+            if !shown(child) {
+                continue;
+            }
+            out.push((child, owner));
+            match kind(child) {
+                Kind::Context(_) => {}
+                _ if clips_away(child) => {}
+                Kind::Positioned => members(child, child, out, children, shown, clips_away, kind),
+                Kind::Flow => members(child, owner, out, children, shown, clips_away, kind),
+            }
+        }
+    }
+    fn order(
+        context: u32,
+        out: &mut Vec<u32>,
+        children: &dyn Fn(u32) -> Vec<u32>,
+        shown: &dyn Fn(u32) -> bool,
+        clips_away: &dyn Fn(u32) -> bool,
+        kind: &dyn Fn(u32) -> Kind,
+    ) {
+        out.push(context);
+        if clips_away(context) {
+            return;
+        }
+        let mut held = Vec::new();
+        members(
+            context, context, &mut held, children, shown, clips_away, kind,
+        );
+        let sorted = |negative: bool| {
+            let mut layer: Vec<(i32, usize, u32)> = held
+                .iter()
+                .enumerate()
+                .filter_map(|(index, &(slot, _))| match kind(slot) {
+                    Kind::Context(z) if (negative && z < 0) || (!negative && z > 0) => {
+                        Some((z, index, slot))
+                    }
+                    _ => None,
+                })
+                .collect();
+            layer.sort();
+            layer
+        };
+        for (_, _, slot) in sorted(true) {
+            order(slot, out, children, shown, clips_away, kind);
+        }
+        let owned = |owner: u32, out: &mut Vec<u32>| {
+            for &(slot, by) in &held {
+                if by == owner && kind(slot) == Kind::Flow {
+                    out.push(slot);
+                }
+            }
+        };
+        owned(context, out);
+        for &(slot, _) in &held {
+            match kind(slot) {
+                Kind::Positioned => {
+                    out.push(slot);
+                    owned(slot, out);
+                }
+                Kind::Context(0) => order(slot, out, children, shown, clips_away, kind),
+                _ => {}
+            }
+        }
+        for (_, _, slot) in sorted(false) {
+            order(slot, out, children, shown, clips_away, kind);
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(root) = document.root
+        && shown(root)
+    {
+        order(root, &mut out, &children, &shown, &clips_away, &kind);
+    }
+    out
+}
+
+/// One drawing command of a display list, with its glyphs and the clips in force (`PushClip` commands, outermost
+/// first): how two display lists draw the same, whatever way they push their clips.
+#[derive(Clone, Debug, PartialEq)]
+struct Drawn {
+    command: PaintCommand,
+    glyphs: Vec<PaintGlyph>,
+    clips: Vec<PaintCommand>,
+}
+
+/// What a display list draws, checking that its clips nest.
+fn drawn(list: &DisplayList) -> Vec<Drawn> {
+    let mut clips: Vec<PaintCommand> = Vec::new();
+    let mut out = Vec::new();
+    for &command in &list.commands {
+        match command {
+            PaintCommand::PushClip { .. } => clips.push(command),
+            PaintCommand::PopClip { node } => match clips.pop() {
+                Some(PaintCommand::PushClip { node: pushed, .. }) => assert_eq!(pushed, node),
+                other => panic!("PopClip {node:?} closes {other:?}"),
+            },
+            PaintCommand::Text {
+                first_glyph,
+                glyph_count,
+                ..
+            } => {
+                let glyphs = list.glyphs
+                    [first_glyph as usize..(first_glyph + glyph_count) as usize]
+                    .to_vec();
+                let command = match command {
+                    PaintCommand::Text { .. } => {
+                        let PaintCommand::Text {
+                            node,
+                            line,
+                            baseline,
+                            font,
+                            font_size,
+                            rgba,
+                            glyph_count,
+                            ..
+                        } = command
+                        else {
+                            unreachable!()
+                        };
+                        PaintCommand::Text {
+                            node,
+                            line,
+                            baseline,
+                            font,
+                            font_size,
+                            rgba,
+                            first_glyph: 0,
+                            glyph_count,
+                        }
+                    }
+                    _ => unreachable!(),
+                };
+                out.push(Drawn {
+                    command,
+                    glyphs,
+                    clips: clips.clone(),
+                });
+            }
+            _ => out.push(Drawn {
+                command,
+                glyphs: Vec::new(),
+                clips: clips.clone(),
+            }),
+        }
+    }
+    assert!(clips.is_empty(), "unclosed clips {clips:?}");
+    out
+}
+
+/// An independent painter over the stateless engine's boxes, paddings and borders, in `reference_order`: what it
+/// draws, each command with the clips of its node's ancestors (and of the node itself for its content).
+fn reference(document: &UiDocument) -> Vec<Drawn> {
+    fn clip_of(document: &UiDocument, boxes: &Boxes, slot: u32) -> Option<PaintCommand> {
+        let style = &document.styles[slot as usize];
+        let node = document.slots[slot as usize].node.unwrap();
+        let inside = node.first_child.is_some() || style.is_measured();
+        if style.layout.overflow == Overflow::Visible || !inside {
+            return None;
+        }
+        let (layout, area) = boxes[&slot];
+        let border = layout.border;
+        Some(PaintCommand::PushClip {
+            node: document.id_of(slot),
+            rect: rect(
+                area.x + border.left,
+                area.y + border.top,
+                (area.width - border.horizontal()).max(0.0),
+                (area.height - border.vertical()).max(0.0),
+            ),
+            radii: inner(clamped(style.radii, area), border),
+        })
+    }
     fn visit(document: &UiDocument, boxes: &Boxes, slot: u32, list: &mut DisplayList) {
         let style = &document.styles[slot as usize];
         if style.layout.display == Display::None {
@@ -928,18 +1157,41 @@ fn reference(document: &UiDocument) -> DisplayList {
                 key,
             });
         }
-        for child in children {
-            visit(document, boxes, child, list);
-        }
+        let _ = children;
         if clips {
             list.commands.push(PaintCommand::PopClip { node: id });
         }
     }
-    let mut list = DisplayList::default();
-    if let Some(root) = document.root {
-        visit(document, &stateless(document), root, &mut list);
+    let boxes = stateless(document);
+    let mut out = Vec::new();
+    for slot in reference_order(document) {
+        let mut ancestors = Vec::new();
+        let mut current = document.slots[slot as usize].node.unwrap().parent;
+        while let Some(parent) = current {
+            ancestors.extend(clip_of(document, &boxes, parent));
+            current = document.slots[parent as usize].node.unwrap().parent;
+        }
+        ancestors.reverse();
+        // The node's own commands: its box under its ancestors' clips, its content under its own too.
+        let mut list = DisplayList::default();
+        visit(document, &boxes, slot, &mut list);
+        let mut clips = ancestors.clone();
+        for item in drawn(&list) {
+            let Drawn {
+                command,
+                glyphs,
+                clips: own,
+            } = item;
+            clips.truncate(ancestors.len());
+            clips.extend(own);
+            out.push(Drawn {
+                command,
+                glyphs,
+                clips: clips.clone(),
+            });
+        }
     }
-    list
+    out
 }
 
 const WORDS: [&str; 8] = ["a", "flex", "box", "lily", "frame", "of", "text", "1234567"];
@@ -988,6 +1240,9 @@ fn random_style(random: &mut Seeded, leaf: bool, font: u32, text: &mut String) -
         1 | 2 => Position::Static,
         _ => Position::Relative,
     };
+    if random.next(0, 5) == 0 {
+        style.z_index = Some(random.next(0, 5) as i32 - 2);
+    }
     style.rgba = [0, 0x1122_33ff, 0x8899_aa80][random.next(0, 3) as usize];
     style.border_rgba = [0, 0x0000_00ff][random.next(0, 2) as usize];
     style.radii = Corners {
@@ -1041,6 +1296,8 @@ fn random_style(random: &mut Seeded, leaf: bool, font: u32, text: &mut String) -
 fn seeded_documents_paint_like_an_independent_painter_over_the_stateless_layout() {
     let mut random = Seeded(0x5eed_9a17);
     let (mut lines, mut contents, mut clips) = (0usize, 0usize, 0usize);
+    // Steps whose painter order is not tree order, and whose document holds a context with a z-index other than 0.
+    let (mut reordered, mut layered) = (0usize, 0usize);
     for _document in 0..12 {
         let (mut document, font) = document();
         let mut text = String::new();
@@ -1066,7 +1323,23 @@ fn seeded_documents_paint_like_an_independent_painter_over_the_stateless_layout(
         let ids = apply(&mut document, &operations, &text);
         for step in 0..30 {
             let list = document.display_list();
-            assert_eq!(list, reference(&document), "step {step}");
+            assert_eq!(drawn(&list), reference(&document), "step {step}");
+            let order = reference_order(&document);
+            let mut tree = order.clone();
+            tree.sort_by_key(|&slot| {
+                document
+                    .snapshot()
+                    .rects
+                    .iter()
+                    .position(|rect| rect.id.slot() == slot)
+            });
+            reordered += usize::from(order != tree);
+            layered += usize::from(
+                document
+                    .styles
+                    .iter()
+                    .any(|style| style.z_index.is_some_and(|z| z != 0)),
+            );
             for command in &list.commands {
                 match command {
                     PaintCommand::Text { .. } => lines += 1,
@@ -1082,7 +1355,8 @@ fn seeded_documents_paint_like_an_independent_painter_over_the_stateless_layout(
             for _ in 0..random.next(1, 4) {
                 let index = random.next(1, count as u64) as usize;
                 let style = random_style(&mut random, !has_child[index], font, &mut text);
-                let fields = match random.next(0, 4) {
+                let fields = match random.next(0, 5) {
+                    4 => fields::POSITION | fields::INSET,
                     0 => fields::CONTENT,
                     1 => fields::RGBA | fields::BORDER_RGBA | fields::RADII | fields::TEXT_RGBA,
                     2 => fields::PADDING | fields::BORDER | fields::OVERFLOW,
@@ -1100,6 +1374,10 @@ fn seeded_documents_paint_like_an_independent_painter_over_the_stateless_layout(
     assert!(
         lines > 100 && contents > 50 && clips > 50,
         "{lines} {contents} {clips}"
+    );
+    assert!(
+        reordered > 150 && layered > 150,
+        "{reordered} {layered} of 360 steps"
     );
 }
 
@@ -1162,4 +1440,637 @@ fn painting_allocates_nothing() {
     assert_eq!(bounded.commands, document.display_list().commands);
     // "row", "of", "the", "list" and the row number: 12 letters per row, 490 digits in 0..200.
     assert_eq!(counts.glyphs, 200 * 12 + 490);
+}
+
+/// CSS 2 Appendix E in a document from the HTML compiler: static blocks, a fixed bar (here absolute) with
+/// `z-index: 1030` first in the tree, a positioned badge inside a clipping section, a negative layer and a flex item
+/// with a z-index.
+#[test]
+fn boxes_are_painted_in_stacking_order() {
+    use crate::flex::Position;
+    let (mut document, _) = document();
+    let block = |width: f64, height: f64, rgba: u32| {
+        let mut style = sized(width, height);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.rgba = rgba;
+        style
+    };
+    let mut bar = sized(400.0, 50.0);
+    bar.layout.position = Position::Absolute;
+    bar.z_index = Some(1030);
+    bar.rgba = 0x0000_00ff;
+    let mut clipping = block(400.0, 100.0, 0x2222_22ff);
+    clipping.layout.overflow = Overflow::Hidden;
+    let mut badge = sized(30.0, 30.0);
+    badge.layout.position = Position::Relative;
+    badge.rgba = 0x3333_33ff;
+    let mut under = sized(400.0, 300.0);
+    under.layout.position = Position::Absolute;
+    under.z_index = Some(-1);
+    under.rgba = 0x4444_44ff;
+    // A flex row whose static first item has z-index 1: a context over its static sibling, painted after it.
+    let mut row = block(400.0, 40.0, 0x5555_55ff);
+    row.layout.display = Display::Flex;
+    let mut raised = sized(20.0, 20.0);
+    raised.layout.position = Position::Static;
+    raised.z_index = Some(1);
+    raised.rgba = 0x6666_66ff;
+    let mut flat = sized(20.0, 20.0);
+    flat.layout.position = Position::Static;
+    flat.rgba = 0x7777_77ff;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block(400.0, 400.0, 0x1111_11ff)),
+            insert(Some(0), bar),
+            insert(Some(0), clipping),
+            insert(Some(2), badge),
+            insert(Some(0), under),
+            insert(Some(0), row),
+            insert(Some(5), raised),
+            insert(Some(5), flat),
+        ],
+        "",
+    );
+    let order: Vec<(NodeId, &str)> = document
+        .display_list()
+        .commands
+        .iter()
+        .map(|command| match *command {
+            PaintCommand::Fill { node, .. } => (node, "fill"),
+            PaintCommand::PushClip { node, .. } => (node, "push"),
+            PaintCommand::PopClip { node } => (node, "pop"),
+            ref other => panic!("{other:?}"),
+        })
+        .collect();
+    let [body, bar, clipping, badge, under, row, raised, flat] = ids[..] else {
+        panic!("{ids:?}");
+    };
+    assert_eq!(
+        order,
+        [
+            // The root context's own box, then its negative layer.
+            (body, "fill"),
+            (under, "fill"),
+            // Its in-flow, unpositioned boxes in tree order: the clipping section (its clip pushed, nothing in
+            // flow inside it), the flex row and its unpositioned item without a z-index.
+            (clipping, "fill"),
+            (clipping, "push"),
+            (clipping, "pop"),
+            (row, "fill"),
+            (flat, "fill"),
+            // Its positioned boxes: the badge, under its section's clip again.
+            (clipping, "push"),
+            (badge, "fill"),
+            (clipping, "pop"),
+            // Its positive layers, from the lowest: the raised flex item, then the bar.
+            (raised, "fill"),
+            (bar, "fill"),
+        ]
+    );
+    // Moving the bar to z-index auto puts it back in tree order among the positioned boxes, before the badge.
+    let mut auto = Style::default();
+    auto.layout.position = Position::Absolute;
+    apply(&mut document, &[patch(bar, fields::POSITION, auto)], "");
+    let fills: Vec<NodeId> = document
+        .display_list()
+        .commands
+        .iter()
+        .filter_map(|command| match *command {
+            PaintCommand::Fill { node, .. } => Some(node),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fills,
+        [body, under, clipping, row, flat, bar, badge, raised]
+    );
+    assert_eq!(drawn(&document.display_list()), reference(&document));
+}
+
+/// Documents that never say static, or always do, and set no z-index paint in tree order, as before.
+#[test]
+fn documents_without_mixed_positions_paint_in_tree_order() {
+    use crate::flex::Position;
+    for position in [Position::Relative, Position::Static] {
+        let (mut document, _) = document();
+        let boxed = |rgba: u32| {
+            let mut style = sized(50.0, 50.0);
+            style.layout.position = position;
+            style.rgba = rgba;
+            style.layout.overflow = Overflow::Hidden;
+            style
+        };
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, boxed(1)),
+                insert(Some(0), boxed(2)),
+                insert(Some(1), boxed(3)),
+                insert(Some(0), boxed(4)),
+            ],
+            "",
+        );
+        let nodes: Vec<(NodeId, bool)> = document
+            .display_list()
+            .commands
+            .iter()
+            .map(|command| match *command {
+                PaintCommand::Fill { node, .. } => (node, true),
+                PaintCommand::PushClip { node, .. } | PaintCommand::PopClip { node } => {
+                    (node, false)
+                }
+                ref other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            nodes,
+            [
+                (ids[0], true),
+                (ids[0], false),
+                (ids[1], true),
+                (ids[1], false),
+                (ids[2], true),
+                (ids[1], false),
+                (ids[3], true),
+                (ids[0], false),
+            ],
+            "{position:?}"
+        );
+    }
+}
+
+/// An inline formatting context: a block with its font's strut holds a text run, an inline-block, another run, a
+/// forced break and a last run. They share line boxes on one baseline; the runs' text is set in the lines.
+#[test]
+fn a_block_lays_inline_boxes_out_in_lines() {
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let inline = |style: Style| {
+        let mut style = style;
+        style.layout.display = Display::Block;
+        style.layout.inline = true;
+        style.layout.shrink = 1.0;
+        style
+    };
+    let mut block = sized(300.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let first = inline(text_leaf(Style::default(), font, &mut text, "ab cd"));
+    let mut boxed = sized(20.0, 30.0);
+    boxed.layout.display = Display::FlowRoot;
+    boxed.layout.inline = true;
+    boxed.rgba = 0x0000_ffff;
+    let second = inline(text_leaf(Style::default(), font, &mut text, " ef"));
+    let mut line_break = inline(Style::default());
+    line_break.line_break = true;
+    let last = inline(text_leaf(Style::default(), font, &mut text, "gh"));
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block),
+            insert(Some(0), first),
+            insert(Some(0), boxed),
+            insert(Some(0), second),
+            insert(Some(0), line_break),
+            insert(Some(0), last),
+        ],
+        &text,
+    );
+    let rects = document.snapshot().rects.to_vec();
+    let rect_of = |index: usize| {
+        let rect = rects.iter().find(|rect| rect.id == ids[index]).unwrap();
+        (rect.x, rect.y, rect.width, rect.height)
+    };
+    // Line 1: the box rises 30 above the baseline, the text and the strut 13 (and go 5 below): 35 tall, baseline 30.
+    // "ab cd" (36), the box right after it (no space between), then a space and "ef". Line 2 is the strut's 18.
+    assert_eq!(rect_of(0), (0.0, 0.0, 300.0, 53.0));
+    assert_eq!(rect_of(1), (0.0, 18.0, 36.0, 16.0));
+    assert_eq!(rect_of(2), (36.0, 0.0, 20.0, 30.0));
+    assert_eq!(rect_of(3), (60.0, 18.0, 16.0, 16.0));
+    assert_eq!(rect_of(5), (0.0, 36.0, 16.0, 16.0));
+    let list = document.display_list();
+    let lines: Vec<(NodeId, PaintRect, f64)> = list
+        .commands
+        .iter()
+        .filter_map(|command| match *command {
+            PaintCommand::Text {
+                node,
+                line,
+                baseline,
+                ..
+            } => Some((node, line, baseline)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            (ids[1], rect(0.0, 17.0, 36.0, 18.0), 30.0),
+            (ids[3], rect(60.0, 17.0, 16.0, 18.0), 30.0),
+            (ids[5], rect(0.0, 35.0, 16.0, 18.0), 48.0),
+        ]
+    );
+    let xs: Vec<f64> = list.glyphs.iter().map(|glyph| glyph.x).collect();
+    assert_eq!(xs, [0.0, 8.0, 20.0, 28.0, 60.0, 68.0, 0.0, 8.0]);
+    // The inline-block is painted as a box.
+    assert!(list.commands.iter().any(|command| matches!(
+        command,
+        PaintCommand::Fill { node, rect: area, .. } if *node == ids[2] && *area == rect(36.0, 0.0, 20.0, 30.0)
+    )));
+    // A narrower block breaks the first line before the box and after it.
+    let mut narrow = Style::default();
+    narrow.layout.width = Length::Points(40.0);
+    apply(&mut document, &[patch(ids[0], fields::WIDTH, narrow)], "");
+    let rects = document.snapshot().rects.to_vec();
+    let rect_of = |index: usize| {
+        let rect = rects.iter().find(|rect| rect.id == ids[index]).unwrap();
+        (rect.x, rect.y, rect.width, rect.height)
+    };
+    // "ab cd" (36) alone; the box with " ef" would be 40 wide: "ef" goes on, overflowing? No: 20 + 4 + 16 = 40 fits.
+    assert_eq!(rect_of(2), (0.0, 18.0, 20.0, 30.0));
+    assert_eq!(rect_of(3), (24.0, 36.0, 16.0, 16.0));
+}
+
+/// An inline-level copy of `style`: `display: inline`, or `inline-block` over `FlowRoot`.
+fn inline_level(style: Style) -> Style {
+    let mut style = style;
+    if style.layout.display == Display::Flex {
+        style.layout.display = Display::Block;
+    }
+    style.layout.inline = true;
+    style
+}
+
+/// A paragraph: "ab cd", a 20 x 30 inline-block right after it, " ef", a break and "gh".
+fn paragraph(
+    operations: &mut Vec<Mutation>,
+    parent: usize,
+    font: u32,
+    text: &mut String,
+    strut: bool,
+) {
+    use crate::retained::Strut;
+    let mut block = Style::default();
+    block.layout.display = Display::Block;
+    block.layout.align_items = Align::FlexStart;
+    block.strut = strut.then_some(Strut { font, style: SET });
+    operations.push(insert(Some(parent), block));
+    let at = operations.len() - 1;
+    operations.push(insert(
+        Some(at),
+        inline_level(text_leaf(Style::default(), font, text, "ab cd")),
+    ));
+    let mut boxed = sized(20.0, 30.0);
+    boxed.layout.display = Display::FlowRoot;
+    boxed.rgba = 0x0000_ffff;
+    operations.push(insert(Some(at), inline_level(boxed)));
+    operations.push(insert(
+        Some(at),
+        inline_level(text_leaf(Style::default(), font, text, " ef")),
+    ));
+    let mut line_break = inline_level(Style::default());
+    line_break.line_break = true;
+    operations.push(insert(Some(at), line_break));
+    operations.push(insert(
+        Some(at),
+        inline_level(text_leaf(Style::default(), font, text, "gh")),
+    ));
+}
+
+/// A block's intrinsic sizes come from its lines: its max-content width is its longest line, its min-content width
+/// its widest unbreakable piece (a word, or the inline-block: a line may break on either side of it).
+#[test]
+fn a_block_of_inline_content_sizes_to_its_lines() {
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut row = sized(400.0, 400.0);
+    row.layout.align_items = Align::FlexStart;
+    let mut operations = vec![insert(None, row)];
+    paragraph(&mut operations, 0, font, &mut text, false);
+    let ids = apply(&mut document, &operations, &text);
+    let size_of = |document: &UiDocument| {
+        let rects = document.snapshot().rects.to_vec();
+        let rect = rects.iter().find(|rect| rect.id == ids[1]).unwrap();
+        (rect.width, rect.height)
+    };
+    // Max-content: "ab cd" (36), the box (20), " ef" (20); then "gh". No strut: line 1 is the box's 30 above the
+    // baseline and the text's 5 below, line 2 the text's 18.
+    assert_eq!(size_of(&document), (76.0, 53.0));
+    // In a row too narrow for anything, the flex item keeps its automatic minimum size, the min-content width: the
+    // box (20) is the widest piece; one word, the box or "ef" per line.
+    let mut narrow = Style::default();
+    narrow.layout.width = Length::Points(10.0);
+    let mut shrinking = Style::default();
+    shrinking.layout.shrink = 1.0;
+    apply(
+        &mut document,
+        &[
+            patch(ids[0], fields::WIDTH, narrow),
+            patch(ids[1], fields::SHRINK, shrinking),
+        ],
+        "",
+    );
+    assert_eq!(size_of(&document), (20.0, 18.0 + 18.0 + 30.0 + 18.0 + 18.0));
+}
+
+/// The new style rules: a break is a bare leaf, and a strut's font is one of the document's.
+#[test]
+fn breaks_and_struts_are_validated() {
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let root = apply(&mut document, &[insert(None, sized(100.0, 100.0))], "")[0];
+    let revision = document.document_revision();
+    let mut line_break = inline_level(Style::default());
+    line_break.line_break = true;
+    let mut text = String::new();
+    let failure = document
+        .apply_batch_text(
+            revision,
+            &[
+                Mutation::Insert {
+                    parent: Some(NodeRef::Existing(root)),
+                    before: None,
+                    style: line_break,
+                },
+                insert(
+                    Some(0),
+                    inline_level(text_leaf(Style::default(), font, &mut text, "a")),
+                ),
+            ],
+            &text,
+            Some(&mut Host),
+        )
+        .unwrap_err();
+    assert_eq!(failure, RetainedError::InvalidStyle);
+    let mut block = Style::default();
+    block.layout.display = Display::Block;
+    block.strut = Some(Strut {
+        font: font + 1,
+        style: SET,
+    });
+    let failure = document
+        .apply_batch_text(
+            revision,
+            &[Mutation::Insert {
+                parent: Some(NodeRef::Existing(root)),
+                before: None,
+                style: block,
+            }],
+            "",
+            Some(&mut Host),
+        )
+        .unwrap_err();
+    assert_eq!(failure, RetainedError::InvalidFont);
+    // Alignment alone (font 0) needs no font.
+    block.strut = Some(Strut {
+        font: 0,
+        style: TextStyle {
+            align: crate::text::TextAlign::Center,
+            ..TextStyle::default()
+        },
+    });
+    apply(
+        &mut document,
+        &[Mutation::Insert {
+            parent: Some(NodeRef::Existing(root)),
+            before: None,
+            style: block,
+        }],
+        "",
+    );
+}
+
+/// Laying lines out again (at three widths) and painting them allocate nothing once warm.
+#[test]
+fn inline_content_lays_out_and_paints_without_allocating() {
+    let (mut document, font) = document();
+    // The test-only commit verifier allocates (it lays the document out again from scratch).
+    document.verify_commits = false;
+    let mut text = String::new();
+    let mut root = sized(300.0, 4000.0);
+    root.layout.display = Display::Block;
+    let mut operations = vec![insert(None, root)];
+    for index in 0..60 {
+        let at = operations.len();
+        paragraph(&mut operations, 0, font, &mut text, index % 2 == 0);
+        // And an inline box with padding and a background around "ij", whose fragments are painted.
+        let mut boxed = inline_level(Style::default());
+        boxed.layout.padding = padding(Length::Points(2.0));
+        boxed.rgba = 0xff00_00ff;
+        operations.push(insert(Some(at), boxed));
+        let boxed = operations.len() - 1;
+        operations.push(insert(
+            Some(boxed),
+            inline_level(text_leaf(Style::default(), font, &mut text, "ij")),
+        ));
+    }
+    let root = apply(&mut document, &operations, &text)[0];
+    let widths = [300.0, 50.0, 25.0];
+    let mut bounded = Bounded {
+        commands: Vec::with_capacity(4096),
+        glyphs: Vec::with_capacity(8192),
+    };
+    let run = |document: &mut UiDocument, bounded: &mut Bounded| {
+        for width in widths {
+            let mut style = Style::default();
+            style.layout.width = Length::Points(width);
+            let revision = document.document_revision();
+            document
+                .apply_batch_text(
+                    revision,
+                    &[patch(root, fields::WIDTH, style)],
+                    "",
+                    Some(&mut Host),
+                )
+                .unwrap();
+            bounded.commands.clear();
+            bounded.glyphs.clear();
+            document.paint(bounded);
+        }
+    };
+    for _ in 0..4 {
+        run(&mut document, &mut bounded);
+    }
+    let before = allocations();
+    for _ in 0..10 {
+        run(&mut document, &mut bounded);
+    }
+    assert_eq!(allocations(), before);
+    // 60 paragraphs of 10 letters, set at the last width (25: a word per line).
+    assert_eq!(bounded.glyphs.len(), 60 * 10);
+    // Each paragraph's box paints one fragment.
+    let fills = bounded
+        .commands
+        .iter()
+        .filter(|command| {
+            matches!(
+                command,
+                PaintCommand::Fill {
+                    rgba: 0xff00_00ff,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(fills, 60);
+}
+
+/// An inline box with margins (3), borders (1) and padding (2) left and right, a background and its own font: its edges
+/// take room on the lines it starts and ends on, its fragments are painted before the text with the borders of the
+/// edges they hold, and its text is set once (by its container's lines, not by the box).
+#[test]
+fn an_inline_box_paints_its_fragments_and_its_text_once() {
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut block = sized(300.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let mut boxed = inline_level(Style::default());
+    boxed.layout.margin = EdgeLengths {
+        left: Length::Points(3.0),
+        right: Length::Points(3.0),
+        ..padding(Length::Points(0.0))
+    };
+    boxed.layout.border = edges(1.0);
+    boxed.layout.padding = padding(Length::Points(2.0));
+    boxed.rgba = 0xff00_00ff;
+    boxed.border_rgba = INK;
+    boxed.strut = Some(Strut { font, style: SET });
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block),
+            insert(
+                Some(0),
+                inline_level(text_leaf(Style::default(), font, &mut text, "ab ")),
+            ),
+            insert(Some(0), boxed),
+            insert(
+                Some(2),
+                inline_level(text_leaf(Style::default(), font, &mut text, "cd ef")),
+            ),
+            insert(
+                Some(0),
+                inline_level(text_leaf(Style::default(), font, &mut text, "gh")),
+            ),
+        ],
+        &text,
+    );
+    let rect_of = |document: &UiDocument, index: usize| {
+        let rects = document.snapshot().rects.to_vec();
+        let rect = rects.iter().find(|rect| rect.id == ids[index]).unwrap();
+        (rect.x, rect.y, rect.width, rect.height)
+    };
+    let fragments = |document: &UiDocument| {
+        let list = document.display_list();
+        let fills: Vec<PaintRect> = list
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Fill { node, rect, .. } if node == ids[2] => Some(rect),
+                _ => None,
+            })
+            .collect();
+        let borders: Vec<(PaintRect, Edges)> = list
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Border {
+                    node, rect, widths, ..
+                } if node == ids[2] => Some((rect, widths)),
+                _ => None,
+            })
+            .collect();
+        let texts = list
+            .commands
+            .iter()
+            .filter(|command| matches!(command, PaintCommand::Text { .. }))
+            .count();
+        (fills, borders, texts)
+    };
+    // "ab" (16), a space (4), the start edge (6: its border box from 23), "cd" (26), a space, "ef" (46), the end edge
+    // (6: its border box to 65), "gh" (68). The box's content area (16, baseline 13) within its padding and borders
+    // rises above the line's top.
+    assert_eq!(rect_of(&document, 0), (0.0, 0.0, 300.0, 18.0));
+    assert_eq!(rect_of(&document, 2), (23.0, -2.0, 42.0, 22.0));
+    assert_eq!(rect_of(&document, 3), (26.0, 1.0, 36.0, 16.0));
+    assert_eq!(rect_of(&document, 4), (68.0, 1.0, 16.0, 16.0));
+    let (fills, borders, texts) = fragments(&document);
+    assert_eq!(fills, [rect(23.0, -2.0, 42.0, 22.0)]);
+    assert_eq!(borders, [(rect(23.0, -2.0, 42.0, 22.0), edges(1.0))]);
+    assert_eq!(texts, 3);
+
+    // At 50, "ef", the end edge and "gh" go to the next line: two fragments, the first with the left border, the
+    // second with the right one.
+    let mut narrow = Style::default();
+    narrow.layout.width = Length::Points(50.0);
+    apply(&mut document, &[patch(ids[0], fields::WIDTH, narrow)], "");
+    assert_eq!(rect_of(&document, 0), (0.0, 0.0, 50.0, 36.0));
+    assert_eq!(rect_of(&document, 2), (0.0, -2.0, 42.0, 40.0));
+    assert_eq!(rect_of(&document, 4), (22.0, 19.0, 16.0, 16.0));
+    let (fills, borders, texts) = fragments(&document);
+    assert_eq!(
+        fills,
+        [rect(23.0, -2.0, 19.0, 22.0), rect(0.0, 16.0, 19.0, 22.0)]
+    );
+    assert_eq!(
+        borders,
+        [
+            (
+                rect(23.0, -2.0, 19.0, 22.0),
+                Edges {
+                    right: 0.0,
+                    ..edges(1.0)
+                }
+            ),
+            (
+                rect(0.0, 16.0, 19.0, 22.0),
+                Edges {
+                    left: 0.0,
+                    ..edges(1.0)
+                }
+            ),
+        ]
+    );
+    // "ab", "cd", "ef" and "gh".
+    assert_eq!(texts, 4);
+}
+
+/// Patching a block-level box's alignment (`fields::ALIGN_SELF`) changes its `justify-self` too, and a block
+/// container's (`fields::ALIGN_ITEMS`) its `justify-items`.
+#[test]
+fn patches_carry_justify_self_and_justify_items() {
+    use crate::flex::{Justify, JustifyAlign};
+    let (mut document, _) = document();
+    let mut block = sized(100.0, 100.0);
+    block.layout.display = Display::Block;
+    let ids = apply(
+        &mut document,
+        &[insert(None, block), insert(Some(0), sized(40.0, 10.0))],
+        "",
+    );
+    let x_of = |document: &UiDocument| {
+        let rects = document.snapshot().rects.to_vec();
+        rects.iter().find(|rect| rect.id == ids[1]).unwrap().x
+    };
+    assert_eq!(x_of(&document), 0.0);
+    let center = |value: Justify| JustifyAlign { value, safe: false };
+    let mut items = sized(100.0, 100.0);
+    items.layout.justify_items = center(Justify::End);
+    apply(
+        &mut document,
+        &[patch(ids[0], fields::ALIGN_ITEMS, items)],
+        "",
+    );
+    assert_eq!(x_of(&document), 60.0);
+    let mut own = sized(40.0, 10.0);
+    own.layout.justify_self = center(Justify::Center);
+    apply(&mut document, &[patch(ids[1], fields::ALIGN_SELF, own)], "");
+    assert_eq!(x_of(&document), 30.0);
 }

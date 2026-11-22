@@ -31,7 +31,10 @@ internal sealed partial class LayoutPass
         return result;
     }
 
-    private double IntrinsicContent(LayoutNode node, bool row, bool minimum, double? cbWidth, double? cbHeight) {
+    /// <param name="knownHeight">The box's inner height for its children's percentages, in place of what its style
+    /// gives (a block box whose height its parent decided).</param>
+    private double IntrinsicContent(LayoutNode node, bool row, bool minimum, double? cbWidth, double? cbHeight,
+        double? knownHeight = null) {
         if (node.Measurer is not null) {
             MeasureAxis axis = new(minimum ? MeasureMode.MinContent : MeasureMode.Undefined);
             double extraOther = Extra(node, !row, cbWidth);
@@ -58,7 +61,8 @@ internal sealed partial class LayoutPass
         double? outerW = Dimension(style.Width, cbWidth, extraW, style)
             ?? (!row && cbWidth is double fill ? Math.Max(extraW, fill - Sum(style.Margin.Resolve(cbWidth), true)) : null);
         double? innerW = outerW is double width ? ClampDimension(width, style, true, cbWidth, extraW) - extraW : null;
-        double? innerH = Dimension(style.Height, cbHeight, extraH, style) is double height ? height - extraH : null;
+        double? innerH = knownHeight
+            ?? (Dimension(style.Height, cbHeight, extraH, style) is double height ? height - extraH : null);
         LayoutNode[] children = node.Children.Where(child => child.Style.Position != Position.Absolute
             && child.Style.Display != Display.None).ToArray();
         bool sum = style.Display is Display.Block or Display.FlowRoot ? !row : IsRow(style) == row;

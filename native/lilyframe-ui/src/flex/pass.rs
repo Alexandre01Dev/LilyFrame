@@ -25,6 +25,8 @@ use super::{
     MeasureRequest, NodeId, Size,
 };
 
+mod inline_run;
+
 const EPSILON: f64 = 1e-8;
 const INFINITY: f64 = f64::INFINITY;
 /// No record, cache entry or variant.
@@ -35,6 +37,10 @@ const SAME: u32 = u32::MAX - 1;
 const VARIANT: u32 = 1 << 31;
 /// Intrinsic cache entries with this flag hold a content size (`intrinsic_content`), not a contribution.
 const CONTENT: u8 = 1 << 2;
+/// Content sizes with this flag were measured with the box's own inner height known (its key's second word) rather
+/// than from its style: a block box sized by its parent (a stretched flex item) gives it to its children's
+/// percentages.
+const KNOWN_HEIGHT: u8 = 1 << 3;
 /// Layout cache keys with this bit are for a block box whose vertical margins may collapse with its children's.
 const COLLAPSE: u16 = 1 << 6;
 /// Layout cache keys with this bit are for the layout root, the containing block of last resort.
@@ -48,6 +54,7 @@ pub(crate) trait LayoutSource {
     fn style(&self, node: u32) -> &Style;
     fn first_child(&self, node: u32) -> Option<u32>;
     fn next_sibling(&self, node: u32) -> Option<u32>;
+    fn parent(&self, node: u32) -> Option<u32>;
     fn is_measured(&self, node: u32) -> bool;
 }
 
@@ -196,13 +203,20 @@ fn push<T>(vec: &mut Vec<T>, value: T) -> Result<(), PassError> {
 /// Elements per chunk of a [`Pool`].
 const CHUNK_SHIFT: usize = 12;
 const CHUNK: usize = 1 << CHUNK_SHIFT;
+/// The first chunk's room when it is made: it doubles, as a `Vec` does, up to a whole chunk.
+const FIRST_CHUNK: usize = 16;
 
-/// An array that grows by whole chunks and never moves what it holds: growing during a layout, and reserving an era's
-/// worth of room after the first one, copy nothing (a `Vec` copies its contents each time it grows). Cleared chunks
-/// are kept for the next era, so a warm pool allocates nothing.
+/// An array that grows by whole chunks and never moves what they hold: growing during a layout, and reserving an
+/// era's worth of room after the first one, copy at most the first chunk (a `Vec` copies all of its contents each
+/// time it grows). The first chunk starts small and doubles up to a whole one, so a small tree holds a small pool
+/// (whole chunks of every pool made a document of six boxes take 3 MB). Cleared chunks are kept for the next era, so
+/// a warm pool allocates nothing.
 pub(crate) struct Pool<T> {
     chunks: Vec<Vec<T>>,
     len: usize,
+    /// How many elements fit without growing: every chunk but the first is whole, and the first is whole when there
+    /// are others.
+    room: usize,
 }
 
 impl<T> Default for Pool<T> {
@@ -210,6 +224,7 @@ impl<T> Default for Pool<T> {
         Pool {
             chunks: Vec::new(),
             len: 0,
+            room: 0,
         }
     }
 }
@@ -219,37 +234,73 @@ impl<T: Copy> Pool<T> {
         self.len
     }
 
-    fn capacity(&self) -> usize {
-        self.chunks.len() << CHUNK_SHIFT
-    }
-
     fn push(&mut self, value: T) -> Result<(), PassError> {
-        let chunk = self.len >> CHUNK_SHIFT;
-        if chunk == self.chunks.len() {
-            self.grow()?;
+        if self.len == self.room {
+            self.make_room()?;
         }
-        self.chunks[chunk].push(value);
+        self.chunks[self.len >> CHUNK_SHIFT].push(value);
         self.len += 1;
         Ok(())
     }
 
-    /// One more chunk, its room allocated at once.
-    fn grow(&mut self) -> Result<(), PassError> {
+    /// Room for one more element: a first chunk with a little room, which doubles up to a whole chunk, then whole
+    /// chunks allocated at once.
+    #[cold]
+    #[inline(never)]
+    fn make_room(&mut self) -> Result<(), PassError> {
+        match self.chunks.len() {
+            0 => self.add_chunk(FIRST_CHUNK),
+            1 if self.room < CHUNK => {
+                let first = &mut self.chunks[0];
+                let room = (2 * self.room).clamp(FIRST_CHUNK, CHUNK);
+                first
+                    .try_reserve_exact(room - first.len())
+                    .map_err(|_| allocation_failed())?;
+                self.room = first.capacity().min(CHUNK);
+                Ok(())
+            }
+            _ => self.add_chunk(CHUNK),
+        }
+    }
+
+    fn add_chunk(&mut self, room: usize) -> Result<(), PassError> {
         let mut chunk = Vec::new();
         chunk
-            .try_reserve_exact(CHUNK)
+            .try_reserve_exact(room)
             .map_err(|_| allocation_failed())?;
         self.chunks
             .try_reserve(1)
             .map_err(|_| allocation_failed())?;
         self.chunks.push(chunk);
+        self.room = if self.chunks.len() == 1 {
+            self.chunks[0].capacity().min(CHUNK)
+        } else {
+            self.chunks.len() << CHUNK_SHIFT
+        };
         Ok(())
     }
 
     /// Room for `total` elements; best effort, as `Vec::try_reserve` after a layout.
     fn reserve(&mut self, total: usize) {
-        while self.capacity() < total {
-            if self.grow().is_err() {
+        if self.room >= total {
+            return;
+        }
+        // The first chunk takes what fits in a whole one; whole chunks follow.
+        if self.chunks.is_empty() && self.add_chunk(total.min(CHUNK)).is_err() {
+            return;
+        }
+        if self.chunks.len() == 1 && self.room < total.min(CHUNK) {
+            let first = &mut self.chunks[0];
+            if first
+                .try_reserve_exact(total.min(CHUNK) - first.len())
+                .is_err()
+            {
+                return;
+            }
+            self.room = first.capacity().min(CHUNK);
+        }
+        while self.room < total {
+            if self.add_chunk(CHUNK).is_err() {
                 return;
             }
         }
@@ -326,11 +377,34 @@ struct MeasureEntry {
 /// Answers kept per leaf; past this, the least recently used one is dropped (it becomes garbage until the next era).
 const MEASURES_PER_LEAF: u32 = 8;
 
+/// A base-size variant of a source node, with its own style ([`variant_style`]). The style is kept, not made again
+/// when read: variants are read on every layout of a flex item's base size, and making it from the source's style
+/// made whole relayouts of wrapping rows 17 % slower. Variants are large, so their pool's era slack is smaller.
 #[derive(Clone, Debug)]
 struct VariantRecord {
     source: u32,
     heads: Heads,
     style: Style,
+}
+
+/// The style of a base-size variant (C# `BasisNode`): the item without its main-axis min/max and, with
+/// `ignore_preferred`, without its preferred size.
+fn variant_style(original: &Style, row: bool, ignore_preferred: bool) -> Style {
+    let mut style = *original;
+    if row {
+        style.min_width = Length::Auto;
+        style.max_width = Length::Auto;
+        if ignore_preferred {
+            style.width = Length::Auto;
+        }
+    } else {
+        style.min_height = Length::Auto;
+        style.max_height = Length::Auto;
+        if ignore_preferred {
+            style.height = Length::Auto;
+        }
+    }
+    style
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -350,7 +424,7 @@ struct IntrinsicEntry {
     next: u32,
 }
 
-/// Sizes of the pools right after the full layout that opened the current era.
+/// Sizes of the pools right after the full layout that opened the current era, and its slack.
 #[derive(Clone, Copy, Debug)]
 struct Baseline {
     records: usize,
@@ -360,11 +434,23 @@ struct Baseline {
     intrinsic_entries: usize,
     collapses: usize,
     measures: usize,
+    /// The era's slack (see `ERA_SLACK_MIN`).
+    slack: usize,
 }
 
-/// An era ends when a pool outgrows its baseline by this factor (plus some slack for small trees).
+/// An era ends when a pool outgrows its baseline by this factor plus a slack for small trees (and for pools that were
+/// nearly empty when it began): as many entries as the tree has nodes, from `ERA_SLACK_MIN` to `ERA_SLACK_MAX`. Each
+/// pool reserves room for its era once it begins, slack included, so the slack follows the tree: one batch adds about
+/// as many entries as the tree has nodes, and a fixed slack of 1,024 made a document of six boxes hold 3 MB.
 const ERA_FACTOR: usize = 3;
-const ERA_SLACK: usize = 1024;
+const ERA_SLACK_MIN: usize = 4;
+const ERA_SLACK_MAX: usize = 1024;
+
+/// The variants' slack: an eighth of the era's, at least 2 (a variant holds a whole style, 448 bytes; most items
+/// need none, and an item at most four).
+fn variant_slack(slack: usize) -> usize {
+    (slack / 8).max(2)
+}
 
 /// Everything a layout pass creates; see the module documentation.
 #[derive(Default)]
@@ -394,6 +480,13 @@ pub(crate) struct Workspace {
     pass: u64,
     computed_stamp: Vec<u64>,
     computed: Vec<u32>,
+    /// The runs of inline-level boxes being laid out (`inline_run`), nested ones above: their nodes in tree order,
+    /// where the lines put them and their boxes (by entry), and each node's entry (by source node, `NONE` when in
+    /// no run).
+    inline_entries: Vec<inline_run::InlineEntry>,
+    inline_extents: Vec<inline_run::InlineExtent>,
+    inline_rects: Vec<inline_run::Rect4>,
+    inline_slot: Vec<u32>,
     /// Containers whose children the last pass walked for a content size (test instrumentation).
     #[cfg(test)]
     content_walks: usize,
@@ -548,6 +641,11 @@ impl Workspace {
         self.results.clear();
         self.statics.clear();
         self.unfrozen.clear();
+        if !self.inline_entries.is_empty() {
+            // A failed pass left a run open: no node is in a run any more.
+            self.inline_entries.clear();
+            self.inline_slot.fill(NONE);
+        }
         if result.is_ok() && self.baseline.is_none() {
             self.settle();
         }
@@ -556,10 +654,11 @@ impl Workspace {
 
     fn prepare(&mut self, capacity: usize) -> Result<(), PassError> {
         if let Some(baseline) = self.baseline {
-            let outgrown = |len: usize, base: usize| len > ERA_FACTOR * base + ERA_SLACK;
+            let outgrown = |len: usize, base: usize| len > ERA_FACTOR * base + baseline.slack;
             if outgrown(self.records.len(), baseline.records)
                 || outgrown(self.record_children.len(), baseline.record_children)
-                || outgrown(self.variants.len(), baseline.variants)
+                || self.variants.len()
+                    > ERA_FACTOR * baseline.variants + variant_slack(baseline.slack)
                 || outgrown(self.layout_entries.len(), baseline.layout_entries)
                 || outgrown(self.intrinsic_entries.len(), baseline.intrinsic_entries)
                 || outgrown(self.collapses.len(), baseline.collapses)
@@ -600,26 +699,32 @@ impl Workspace {
             intrinsic_entries: self.intrinsic_entries.len(),
             collapses: self.collapses.len(),
             measures: self.measures.len(),
+            slack: self.sources.len().clamp(ERA_SLACK_MIN, ERA_SLACK_MAX),
         };
         self.baseline = Some(baseline);
+        let slack = baseline.slack;
         // An era holds at most its threshold plus one more full layout.
-        fn ensure<T>(vec: &mut Vec<T>, base: usize) {
-            let needed = (ERA_FACTOR + 1) * base + 2 * ERA_SLACK;
+        fn ensure<T>(vec: &mut Vec<T>, base: usize, slack: usize) {
+            let needed = (ERA_FACTOR + 1) * base + 2 * slack;
             if vec.capacity() < needed {
-                let generous = (ERA_FACTOR + 2) * base + 4 * ERA_SLACK;
+                let generous = (ERA_FACTOR + 2) * base + 4 * slack;
                 let _ = vec.try_reserve(generous.saturating_sub(vec.len()));
             }
         }
-        fn ensure_pool<T: Copy>(pool: &mut Pool<T>, base: usize) {
-            pool.reserve((ERA_FACTOR + 1) * base + 2 * ERA_SLACK);
+        fn ensure_pool<T: Copy>(pool: &mut Pool<T>, base: usize, slack: usize) {
+            pool.reserve((ERA_FACTOR + 1) * base + 2 * slack);
         }
-        ensure_pool(&mut self.records, baseline.records);
-        ensure(&mut self.record_children, baseline.record_children);
-        ensure(&mut self.variants, baseline.variants);
-        ensure_pool(&mut self.layout_entries, baseline.layout_entries);
-        ensure_pool(&mut self.intrinsic_entries, baseline.intrinsic_entries);
-        ensure_pool(&mut self.collapses, baseline.collapses);
-        ensure(&mut self.measures, baseline.measures);
+        ensure_pool(&mut self.records, baseline.records, slack);
+        ensure(&mut self.record_children, baseline.record_children, slack);
+        ensure(&mut self.variants, baseline.variants, variant_slack(slack));
+        ensure_pool(&mut self.layout_entries, baseline.layout_entries, slack);
+        ensure_pool(
+            &mut self.intrinsic_entries,
+            baseline.intrinsic_entries,
+            slack,
+        );
+        ensure_pool(&mut self.collapses, baseline.collapses, slack);
+        ensure(&mut self.measures, baseline.measures, slack);
         // The next era's compaction copies at most the pool it compacts.
         let spare = self.measures.capacity();
         let _ = self.spare_measures.try_reserve(spare);
@@ -717,6 +822,25 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             child = source.next_sibling(index);
         }
         Ok((base, self.ws.children.len() - base))
+    }
+
+    /// The end of the run of inline-level children that starts at `index`: the inline-level ones after it, with
+    /// the out-of-flow ones between them.
+    fn run_end(&self, base: usize, index: usize, count: usize) -> usize {
+        let mut end = index + 1;
+        let mut last = index + 1;
+        while end < count {
+            let child = self.ws.children[base + end];
+            if self.inline_level(child) {
+                end += 1;
+                last = end;
+            } else if !self.in_flow(child) {
+                end += 1;
+            } else {
+                break;
+            }
+        }
+        last
     }
 
     fn note_computed(&mut self, node: u32) {
@@ -837,6 +961,26 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// Whether `node` is the containing block of its absolute descendants: a positioned box, or the root.
     fn contains_absolutes(&self, node: u32, style: &Style) -> bool {
         style.position != Position::Static || node == self.root
+    }
+
+    /// How far a measured leaf's content reaches across, from its border box's left, when it is wider than its content
+    /// box (a word longer than the line): the measurer's answer for its content width.
+    fn overflow_reach(&mut self, record: &BoxRecord) -> Option<f64> {
+        if !self.is_measured(record.node) {
+            return None;
+        }
+        let source = self.source_of(record.node);
+        let style = self.source.style(source);
+        let (left, right) = (
+            style.border.left + record.padding.left,
+            style.border.right + record.padding.right,
+        );
+        let content = (record.width - left - right).max(0.0);
+        let measurer = self.measurer.as_mut()?;
+        measurer
+            .overflow_width(NodeId(source), content)
+            .filter(|width| width.is_finite())
+            .map(|width| left + width)
     }
 
     /// The measurer's baseline for a measured leaf, from its content box's top.
@@ -1181,7 +1325,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// with the box's end padding after them (Chromium's scrollable overflow; what overflows above or to the left
     /// cannot be scrolled to, and counts for nothing).
     fn overflows(
-        &self,
+        &mut self,
         record: u32,
         style: &Style,
         padding: Edges,
@@ -1197,6 +1341,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let (content_width, content_height) = self.content;
             let left = style.border.left + padding.left;
             let top = style.border.top + padding.top;
+            // A word longer than the content box goes past it.
+            let content_width = self
+                .overflow_reach(&laid)
+                .map_or(content_width, |reach| f64::max(content_width, reach - left));
             return (
                 left + content_width + padding.right > right_edge,
                 top + content_height + padding.bottom > bottom_edge,
@@ -1204,8 +1352,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let (mut right, mut bottom) = (0.0f64, 0.0f64);
         let (mut left, mut top) = (INFINITY, INFINITY);
-        for &child in self.ws.children_of(&laid) {
-            let child = &self.ws.records[child as usize];
+        for index in 0..laid.child_count as usize {
+            let child =
+                self.ws.records[self.ws.record_children[laid.children as usize + index] as usize];
             let in_flow =
                 self.source.style(self.source_of(child.node)).position != Position::Absolute;
             let (end_x, end_y) = if in_flow {
@@ -1213,7 +1362,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 (0.0, 0.0)
             };
-            let (reach_x, reach_y) = self.reach(child, 0);
+            let (reach_x, reach_y) = self.reach(&child, 0);
             right = f64::max(right, f64::max(child.x + child.width + end_x, reach_x));
             bottom = f64::max(bottom, f64::max(child.y + child.height + end_y, reach_y));
             left = f64::min(left, child.x);
@@ -1240,14 +1389,21 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
 
     /// The right and bottom edges of a placed box's scrollable overflow, in its parent's coordinates: its border
     /// box, and what its descendants reach when it does not clip them (`overflow: visible`).
-    fn reach(&self, record: &BoxRecord, depth: usize) -> (f64, f64) {
+    fn reach(&mut self, record: &BoxRecord, depth: usize) -> (f64, f64) {
         let (mut right, mut bottom) = (record.x + record.width, record.y + record.height);
         if depth < MAX_FLEX_DEPTH
             && self.source.style(self.source_of(record.node)).overflow == Overflow::Visible
         {
-            for &child in self.ws.children_of(record) {
-                let (child_right, child_bottom) =
-                    self.reach(&self.ws.records[child as usize], depth + 1);
+            if record.child_count == 0 {
+                // Text that does not fit its box overflows it.
+                if let Some(reach) = self.overflow_reach(record) {
+                    right = f64::max(right, record.x + reach);
+                }
+            }
+            for index in 0..record.child_count as usize {
+                let child = self.ws.records
+                    [self.ws.record_children[record.children as usize + index] as usize];
+                let (child_right, child_bottom) = self.reach(&child, depth + 1);
                 right = f64::max(right, record.x + child_right);
                 bottom = f64::max(bottom, record.y + child_bottom);
             }
@@ -1516,7 +1672,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut result = match specified.or(transferred) {
             Some(size) => size,
             None => {
-                self.intrinsic_content(node, depth, row, minimum, cb_width, cb_height)?
+                self.intrinsic_content(node, depth, row, minimum, cb_width, cb_height, None)?
                     + extra
                     + scroll_gutter(&style)
             }
@@ -1562,6 +1718,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(())
     }
 
+    /// `known_height`, when given, is the box's inner height for its children's percentages, in place of what its
+    /// style gives (a block box whose height its parent decided).
+    #[allow(clippy::too_many_arguments)]
     fn intrinsic_content(
         &mut self,
         node: u32,
@@ -1570,6 +1729,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         minimum: bool,
         cb_width: Option<f64>,
         cb_height: Option<f64>,
+        known_height: Option<f64>,
     ) -> Result<f64, PassError> {
         let style = self.style(node);
         if self.is_measured(node) {
@@ -1621,8 +1781,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // The content size of a container, cached apart from its contribution: an item's automatic minimum
         // asks for it on every layout of its parent, and recomputing it would walk all the item's children.
         // Measured leaves are not cached here, so measurer calls stay exactly those L5 makes.
-        let (bits, present) = intrinsic_key(&style, row, false, cb_width, cb_height);
-        let flags = CONTENT | u8::from(row) | (u8::from(minimum) << 1);
+        let (mut bits, mut present) = intrinsic_key(&style, row, false, cb_width, cb_height);
+        let mut flags = CONTENT | u8::from(row) | (u8::from(minimum) << 1);
+        if let Some(known) = known_height {
+            bits[1] = if known == 0.0 { 0 } else { known.to_bits() };
+            present |= 2;
+            flags |= KNOWN_HEIGHT;
+        }
         if let Some(value) = self.lookup_intrinsic(node, flags, bits, present) {
             return Ok(value);
         }
@@ -1642,8 +1807,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     - scroll_gutter(&style))
                 .max(0.0)
             });
-        let inner_height = dimension(style.height, cb_height, extra_height, &style)
-            .map(|height| (height - extra_height - scroll_gutter(&style)).max(0.0));
+        let inner_height = known_height.or_else(|| {
+            dimension(style.height, cb_height, extra_height, &style)
+                .map(|height| (height - extra_height - scroll_gutter(&style)).max(0.0))
+        });
         let mut sum_up = if style.display.is_block() {
             !row
         } else {
@@ -1664,12 +1831,44 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.ws.content_walks += 1;
         }
         let mut in_flow = 0usize;
+        let mut run_end = 0usize;
         for index in 0..count {
             let child = self.ws.children[child_base + index];
-            if !self.in_flow(child) {
+            if index < run_end || !self.in_flow(child) {
                 continue;
             }
             in_flow += 1;
+            if style.display.is_block() && self.inline_level(child) {
+                // A run of inline-level boxes: its widest unbreakable piece, its one line, or its lines' height.
+                let end = self.run_end(child_base, index, count);
+                run_end = end;
+                let contribution = if row {
+                    self.run_inline_size(
+                        node,
+                        depth,
+                        (child_base, index, end),
+                        (inner_width, inner_height),
+                        minimum,
+                    )?
+                } else {
+                    self.lay_out_run(
+                        node,
+                        depth,
+                        (child_base, index, end),
+                        0,
+                        (inner_width, inner_height),
+                        (0.0, 0.0),
+                        false,
+                    )?
+                    .height
+                };
+                value = if sum_up {
+                    value + contribution
+                } else {
+                    f64::max(value, contribution)
+                };
+                continue;
+            }
             let contribution =
                 self.intrinsic(child, depth + 1, row, minimum, inner_width, inner_height)?
                     + sum(source.style(child).margin.resolve(inner_width), row);
@@ -1722,7 +1921,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             return Ok(extra);
         }
         let mut content =
-            self.intrinsic_content(child, depth, row, true, cb_width, cb_height)? + extra;
+            self.intrinsic_content(child, depth, row, true, cb_width, cb_height, None)? + extra;
         let specified = dimension(
             if row { style.width } else { style.height },
             reference,
@@ -1807,22 +2006,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             NONE => {}
             variant => return Ok(VARIANT | variant),
         }
-        let source = self.source;
-        let original = source.style(node);
-        let mut style = *original;
-        if row {
-            style.min_width = Length::Auto;
-            style.max_width = Length::Auto;
-            if ignore_preferred {
-                style.width = Length::Auto;
-            }
-        } else {
-            style.min_height = Length::Auto;
-            style.max_height = Length::Auto;
-            if ignore_preferred {
-                style.height = Length::Auto;
-            }
-        }
+        let original = self.source.style(node);
+        let style = variant_style(original, row, ignore_preferred);
         if style == *original {
             self.ws.sources[node as usize].variants[slot] = SAME;
             return Ok(node);
@@ -2740,9 +2925,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let width = match width {
             Some(width) => width,
             None => {
-                let natural = self
-                    .intrinsic_content(node, depth, true, false, cb_width, cb_height)?
-                    + extra_width
+                // The content's width with the children's percentage heights resolved as they will be laid out:
+                // against this box's height when it is definite (a stretched flex item's, say), so that a child's
+                // ratio can transfer it.
+                let known_height = match height {
+                    Some(height) if !indefinite_height && self.reads_percent_height(node) => {
+                        Some((height - extra_height - gutter_height).max(0.0))
+                    }
+                    _ => None,
+                };
+                let natural = self.intrinsic_content(
+                    node,
+                    depth,
+                    true,
+                    false,
+                    cb_width,
+                    cb_height,
+                    known_height,
+                )? + extra_width
                     + gutter_width;
                 let mut natural = f64::min(natural, limit_width.unwrap_or(INFINITY));
                 if let (Some(ratio), None) = (style.aspect_ratio, height) {
@@ -2788,10 +2988,44 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut static_y = committed;
         // A block container's first baseline is its first in-flow child's that has one.
         let mut first_baseline: Option<f64> = None;
+        // Children before this index were laid out with a run of inline-level boxes.
+        let mut run_end = 0usize;
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
             push(&mut self.ws.statics, static_y)?;
-            if !self.in_flow(child) {
+            if index < run_end || !self.in_flow(child) {
+                continue;
+            }
+            if self.inline_level(child) {
+                // This child, and the inline-level (or out-of-flow) ones after it, in line boxes: an anonymous block
+                // box, without margins; one with lines ends the margins collapsing before it.
+                let end = self.run_end(child_base, index, child_count);
+                run_end = end;
+                let offset = if collapsing_first && own_top {
+                    0.0
+                } else {
+                    active.resolve()
+                };
+                let run_top = committed + offset;
+                let lines = self.lay_out_run(
+                    node,
+                    depth,
+                    (child_base, index, end),
+                    result_base,
+                    (Some(inner_width), inner_height),
+                    (style.border.left + padding.left, run_top),
+                    true,
+                )?;
+                if lines.count > 0 {
+                    if first_baseline.is_none() {
+                        first_baseline = lines.first_baseline.map(|baseline| run_top + baseline);
+                    }
+                    collapsing_first = false;
+                    all_through = false;
+                    committed = run_top + lines.height;
+                    active = MarginSet::ZERO;
+                    static_y = committed;
+                }
                 continue;
             }
             let child_style = source.style(child);

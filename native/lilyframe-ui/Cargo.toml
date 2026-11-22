@@ -11,6 +11,9 @@ crate-type = ["cdylib", "rlib"]
 # For comparison only: lay the retained document out with Taffy instead of the core's own pass
 # (src/retained/taffy_layout.rs, timed by src/retained/perf_tests.rs). Not in the default build.
 taffy = ["dep:taffy"]
+# For timing real pages: documents append what hosts give them to the file `LILYFRAME_RECORD` names
+# (src/ffi/document/record.rs, replayed by src/ffi/document/replay_tests.rs). Not in the default build.
+record = []
 
 [dependencies]
 # Taffy 0.15.0 (MIT) at 1abd8ee, vendored in ../vendor/taffy with only the features the comparison builds: no other crate.

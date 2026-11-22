@@ -5,8 +5,10 @@
 //!
 //! - `white-space: normal`: runs of spaces, tabs, line feeds, carriage returns and form feeds collapse into one space,
 //!   and a space at the start or end of a line takes no room; `nowrap` collapses them the same way but never breaks;
-//! - break opportunities are those spaces only (no hyphenation, no break inside a word: a word wider than the line
-//!   overflows it, as `overflow-wrap: normal` does);
+//! - break opportunities are those spaces, zero-width spaces, and two of UAX #14's inside a word: after a hyphen or
+//!   a slash that does not start the word, before a letter (`well-known`, `and/or`, a URL's path), as browsers
+//!   break; no hyphenation, and no other break inside a word (a word wider than the line overflows it, as
+//!   `overflow-wrap: normal` does);
 //! - a line is filled greedily, word after word, while it fits;
 //! - a character's advance is the font's advance scaled from the font's pixel size to the style's font size, plus the
 //!   letter spacing (after every character, spaces included, as browsers do; negative spacing narrows, and a width
@@ -106,6 +108,15 @@ impl Font {
 
     pub fn metrics(&self) -> FontMetrics {
         self.metrics
+    }
+
+    /// The glyph table, in increasing codepoint order, as [`Font::new`] takes it.
+    #[cfg(feature = "record")]
+    pub fn glyphs(&self) -> Vec<(u32, f64)> {
+        let ascii = (0..128u32)
+            .filter(|&codepoint| !self.ascii[codepoint as usize].is_nan())
+            .map(|codepoint| (codepoint, self.ascii[codepoint as usize]));
+        ascii.chain(self.others.iter().copied()).collect()
     }
 
     /// The advance of `character` at the font's pixel size.
@@ -261,6 +272,17 @@ pub fn measure(
     })
 }
 
+/// How wide `text` set in `font` with `style` is when it is set `width` wide, when that is wider than `width`: a
+/// word longer than the line, or a `nowrap` line. The style must be valid.
+pub fn overflow_width(font: &Font, text: &str, style: &TextStyle, width: f64) -> Option<f64> {
+    let request = MeasureRequest {
+        width: crate::flex::MeasureAxis::new(MeasureMode::AtMost, width.max(0.0)),
+        height: crate::flex::MeasureAxis::new(MeasureMode::Undefined, 0.0),
+    };
+    let widest = measure(font, text, style, request).ok()?.width;
+    (widest > width + FIT_EPSILON).then_some(widest)
+}
+
 /// The vertical metrics of a set line: its height, and where its baseline is from its top.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LineMetrics {
@@ -364,25 +386,25 @@ pub fn set(
 }
 
 #[derive(Clone, Copy)]
-struct Setter<'a> {
+pub(crate) struct Setter<'a> {
     font: &'a Font,
     style: &'a TextStyle,
 }
 
 /// A word: the text between break opportunities.
-struct Word<'t> {
-    text: &'t str,
-    width: f64,
+pub(crate) struct Word<'t> {
+    pub(crate) text: &'t str,
+    pub(crate) width: f64,
     /// The room it takes after the previous word on the same line: a space's advance when collapsible white space
     /// came between them, nothing when only zero-width spaces did.
     joiner: f64,
     /// Collapsible white space came before it (a justification opportunity).
-    spaced: bool,
+    pub(crate) spaced: bool,
 }
 
 /// The words of a text, in order.
 #[derive(Clone)]
-struct Words<'a, 't> {
+pub(crate) struct Words<'a, 't> {
     setter: Setter<'a>,
     text: &'t str,
     characters: std::str::CharIndices<'t>,
@@ -406,7 +428,19 @@ impl<'t> Iterator for Words<'_, 't> {
         };
         let mut width = self.setter.character(first);
         let mut end = self.text.len();
-        for (index, character) in self.characters.by_ref() {
+        let (mut current, mut after, mut starts_word) = (first, start + first.len_utf8(), true);
+        loop {
+            // A break inside the word, after `current`: the word ends with it.
+            if matches!(current, '-' | '/')
+                && let Some(next) = self.text[after..].chars().next()
+                && breaks_after(current, next, starts_word)
+            {
+                end = after;
+                break;
+            }
+            let Some((index, character)) = self.characters.next() else {
+                break;
+            };
             let collapses = collapsible(character);
             if collapses || character == ZERO_WIDTH_SPACE {
                 self.spaced = collapses;
@@ -414,6 +448,7 @@ impl<'t> Iterator for Words<'_, 't> {
                 break;
             }
             width += self.setter.character(character);
+            (current, after, starts_word) = (character, index + character.len_utf8(), false);
         }
         Some(Word {
             text: &self.text[start..end],
@@ -424,11 +459,52 @@ impl<'t> Iterator for Words<'_, 't> {
     }
 }
 
+/// The words of a text run in an inline formatting context; `spaced` on the first one is white space before it.
+pub(crate) fn run_words<'a>(font: &'a Font, style: &'a TextStyle, text: &'a str) -> Words<'a, 'a> {
+    Setter { font, style }.words(text)
+}
+
+/// The content area of `font` set with `style`: its ascent above the baseline and its descent below, scaled.
+pub(crate) fn content_area(font: &Font, style: &TextStyle) -> (f64, f64) {
+    let metrics = font.metrics;
+    let scale = style.font_size / metrics.pixel_size;
+    (metrics.ascent * scale, -metrics.descent * scale)
+}
+
+/// A collapsed space's advance in `font` with `style`.
+pub(crate) fn space_advance(font: &Font, style: &TextStyle) -> f64 {
+    Setter { font, style }.character(' ')
+}
+
+/// Whether `text` ends with collapsible white space.
+pub(crate) fn ends_spaced(text: &str) -> bool {
+    text.chars().next_back().is_some_and(collapsible)
+}
+
+/// Draws `word`'s glyphs from `x` (an inline formatting context sets runs word by word).
+pub(crate) fn place_word(
+    font: &Font,
+    style: &TextStyle,
+    word: &str,
+    x: f64,
+    sink: &mut impl LineSink,
+) {
+    let mut x = x;
+    Setter { font, style }.place(word, &mut x, sink);
+}
+
 /// U+200B ZERO WIDTH SPACE: a line break opportunity (UAX #14 class ZW) that takes no room and draws nothing.
 const ZERO_WIDTH_SPACE: char = '\u{200B}';
 
 fn collapsible(character: char) -> bool {
     matches!(character, ' ' | '\t' | '\n' | '\r' | '\x0C')
+}
+
+/// UAX #14 breaks after a hyphen (HY) or a solidus (SY) inside a word when a letter follows: not before a digit
+/// (LB25) nor before another hyphen or solidus (LB21 and LB13 forbid a break before them), and not after one that
+/// starts the word (LB20.1), so that it never makes a line of its own.
+fn breaks_after(character: char, next: char, starts_word: bool) -> bool {
+    matches!(character, '-' | '/') && !starts_word && next.is_alphabetic()
 }
 
 impl<'a> Setter<'a> {

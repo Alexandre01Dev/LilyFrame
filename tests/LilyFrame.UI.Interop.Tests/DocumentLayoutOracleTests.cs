@@ -30,7 +30,8 @@ public sealed class DocumentLayoutOracleTests
     [Fact]
     public void StyleEnumerationsListTheLayoutMembersInDeclarationOrder()
     {
-        AssertSameMembers<Display, UiDisplay>();
+        // The inline displays (document ABI 13) come after LilyFrame.Layout's.
+        AssertSameMembers<Display, UiDisplay>(uiOnly: 3);
         AssertSameMembers<FlexDirection, UiFlexDirection>();
         AssertSameMembers<FlexWrap, UiFlexWrap>();
         AssertSameMembers<JustifyContent, UiJustifyContent>();
@@ -302,11 +303,12 @@ public sealed class DocumentLayoutOracleTests
         Border = new Edges(style.Border.Left, style.Border.Top, style.Border.Right, style.Border.Bottom),
     };
 
-    private static void AssertSameMembers<TLayout, TUi>() where TLayout : struct, Enum where TUi : struct, Enum
+    private static void AssertSameMembers<TLayout, TUi>(int uiOnly = 0) where TLayout : struct, Enum where TUi : struct, Enum
     {
-        Assert.Equal(Enum.GetNames<TLayout>(), Enum.GetNames<TUi>());
+        string[] ui = Enum.GetNames<TUi>();
+        Assert.Equal(Enum.GetNames<TLayout>(), ui[..^uiOnly]);
         Assert.Equal(Enum.GetValues<TLayout>().Select(value => Convert.ToUInt32(value, CultureInfo.InvariantCulture)),
-            Enum.GetValues<TUi>().Select(value => Convert.ToUInt32(value, CultureInfo.InvariantCulture)));
+            Enum.GetValues<TUi>().Take(ui.Length - uiOnly).Select(value => Convert.ToUInt32(value, CultureInfo.InvariantCulture)));
     }
 
     private static void AssertClose(string where, double[] expected, UiSceneItem actual)

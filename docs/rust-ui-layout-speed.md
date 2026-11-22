@@ -52,6 +52,45 @@ the change moves most of the page: in blocks, placing the 9,000 shifted boxes ta
 (its pass alone 0.14 ms), where Taffy's whole layout and write-back take 0.32 ms; in text, the line breaks after the
 changed card move, and every card whose line height changes is laid out again at its stretched height.
 
+## Real pages: the bench's own documents
+
+The six documents above are large. The pages of the Chromium bench are small: 339 WPT css-flexbox pages of 22 boxes on
+average (text, Arial and Times metrics), 850 Taffy fixtures of 5. They are timed as the bench gave them to the core:
+the library built with `--features record` (not in the default build) appends what a host gives each document (its
+fonts, its committed batches as the ABI's raw records with their text, its destruction) to the file
+`LILYFRAME_RECORD` names (`src/ffi/document/record.rs`), and `src/ffi/document/replay_tests.rs` replays recordings
+through the decoder and the retained document, with the core or Taffy:
+
+```sh
+cargo build --offline --release --features record        # then copy target/release/lilyframe_ui.dll aside
+LILYFRAME_RUST_UI_LIBRARY=<the copy> LILYFRAME_RECORD=wpt.rec LilyFrameConformance --wpt <wpt> --taffy <taffy> ...
+LILYFRAME_REPLAY="wpt.rec;taffy.rec" cargo test --offline --release replay_tests -- --ignored --nocapture --test-threads=1
+```
+
+Each recording gives the three times summed over its documents (all kept alive, as pages a host keeps open), and the
+bytes a document allocates. `LILYFRAME_PERF_ONLY=page,text` limits `perf_tests` to some scenarios.
+
+They showed what the large documents hid: **every document held 3.2 MB**, a six-box page as much as a hundred-box
+one, and the core lost to Taffy on WPT pages (first layout 37.9 against 17.1 ms, relayout 3.20 against 2.15, one
+change 3.23 against 2.03). Each pool of the pass took a whole chunk of 4,096 entries at its first push (512 KB of box
+records alone), and the room an era reserves held a slack of 1,024 entries a pool, variants of 448 bytes included.
+Now the first chunk starts at 16 entries and doubles up to a whole one (whole chunks still never move), and the era's
+slack follows the tree: as many entries as it has nodes, from 4 to 1,024 (an eighth of it for variants). Large
+documents keep the same chunks and slack, and no allocation came back in their timed loops.
+
+Medians of rotated rounds, ms summed over the pages (Windows, release; the machine had a core and a half of
+background load, so runs vary by up to 20 %):
+
+| pages | first: before | after | Taffy | relayout: before | after | Taffy | one change: before | after | Taffy | KB a page: before | after | Taffy |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| WPT css-flexbox (339 pages, 7,442 boxes) | 22.1 | **19.7** | 16.3 | 2.22 | 2.32 | 2.22 | 1.91 | **1.81** | 2.04 | 3,239 | **104** | 83 |
+| Taffy fixtures (850 pages, 3,965 boxes) | 33.4 | **12.5** | 10.4 | 0.94 | **0.92** | 2.43 | 2.33 | **2.01** | 3.20 | 3,195 | **26** | 16 |
+
+Time each recording in a process of its own (`LILYFRAME_REPLAY` with one file): a recording replayed after another
+runs on the heap the first one left, and its times drift. The core now leads Taffy on the fixtures' relayouts and
+small changes and on the WPT pages' small changes, ties on their relayouts, and is behind on building them: its
+documents still hold a third more than Taffy's (an era's room is about four times what its first layout wrote).
+
 ## What changed, one commit each
 
 | commit | change | effect |
@@ -63,6 +102,8 @@ changed card move, and every card whose line height changes is laid out again at
 | `c734a95` | intrinsic caches keyed by what they read | the same for contributions and content sizes (in the block axis, the inline space counts for boxes without a fixed width) |
 | `0e3d5f6` | records and cache entries in chunks that never move | growing during the first layout and reserving the era (5×) no longer copy: first layouts −15 to −30 % |
 | `5b16d7a` | box records of 128 bytes instead of 168 | a NaN baseline, margin sets in their own pool: every placement writes 40 bytes less |
+| `335a7de` | the bench's pages recorded and replayed | the core unchanged; it showed 3.2 MB a document |
+| `4926de5` | a small document holds little memory | first chunks that double, an era slack that follows the tree: 3,239 → 104 KB a WPT page, first layout of the Taffy fixtures 33.4 → 12.5 ms |
 
 Each commit's message holds the core's six times before and after it.
 

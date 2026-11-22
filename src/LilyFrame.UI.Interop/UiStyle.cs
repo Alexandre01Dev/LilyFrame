@@ -16,6 +16,16 @@ public enum UiDisplay : uint
     None = 2,
     /// <summary>A block container that starts a formatting context of its own (<c>flow-root</c>, document ABI 10).</summary>
     FlowRoot = 3,
+    /// <summary>
+    /// <c>inline</c> (document ABI 13): in a block container, a text leaf's words flow in its lines, and a box's own
+    /// inline-level children flow with them; a leaf that is neither is one unbreakable box. A flex item is
+    /// <see cref="Block"/>.
+    /// </summary>
+    Inline = 4,
+    /// <summary><c>inline-block</c> (document ABI 13): a <see cref="FlowRoot"/> that is one unbreakable box in a line.</summary>
+    InlineBlock = 5,
+    /// <summary><c>inline-flex</c> (document ABI 13): a <see cref="Flex"/> container that is one unbreakable box in a line.</summary>
+    InlineFlex = 6,
 }
 
 /// <summary>
@@ -167,6 +177,8 @@ public enum UiContentKind : uint
     /// range in the batch's text and the text style; it has no children.
     /// </summary>
     Text = 2,
+    /// <summary>A forced line break (<c>&lt;br&gt;</c>, document ABI 13): an inline leaf with no content or text.</summary>
+    Break = 3,
 }
 
 /// <summary>A text leaf's CSS <c>white-space</c> (<c>LF_UI_WHITE_SPACE_*</c>, document ABI 11); spaces collapse in both.</summary>
@@ -192,6 +204,15 @@ public enum UiTextAlign : uint
     Center = 2,
     /// <summary>Every line but the last fills the width, the room shared by the spaces between its words.</summary>
     Justify = 3,
+}
+
+/// <summary>Whether <see cref="UiStyle.ZIndex"/> is <c>auto</c> or an integer (<c>LF_UI_Z_INDEX_*</c>, document ABI 12).</summary>
+public enum UiZIndexKind : uint
+{
+    /// <summary><c>auto</c>: no stacking context of its own; <see cref="UiStyle.ZIndex"/> is 0.</summary>
+    Auto = 0,
+    /// <summary>An integer: a positioned box, or a flex item, is a stacking context in that layer of its parent's.</summary>
+    Integer = 1,
 }
 
 /// <summary>What a text leaf's <see cref="UiStyle.LineHeight"/> is (<c>LF_UI_LINE_HEIGHT_*</c>, document ABI 11).</summary>
@@ -401,7 +422,7 @@ public readonly record struct UiEdges
 }
 
 /// <summary>
-/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 584 bytes, document ABI 11): the fields of
+/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 592 bytes, document ABI 13): the fields of
 /// LilyFrame.Layout's <c>LayoutStyle</c>; the paint (<see cref="Rgba"/>, <see cref="BorderRgba"/>,
 /// <see cref="Radii"/>, <see cref="TextRgba"/>), which never affects layout; and the content: none, a measured leaf
 /// (<see cref="ContentKind"/> and <see cref="Content"/>), or a text leaf (<see cref="SetText"/>). Start from
@@ -536,6 +557,12 @@ public record struct UiStyle
     public UiTextAlign TextAlign;
     /// <summary>What <see cref="LineHeight"/> is (document ABI 11), patched with <see cref="UiStyleFields.Content"/>.</summary>
     public UiLineHeightUnit LineHeightUnit;
+    /// <summary>Whether <see cref="ZIndex"/> is <c>auto</c> or an integer (document ABI 12), patched with
+    /// <see cref="UiStyleFields.Position"/>; paint and hit-testing only (<see cref="SetZIndex"/>).</summary>
+    public UiZIndexKind ZIndexKind;
+    /// <summary>CSS <c>z-index</c> when <see cref="ZIndexKind"/> is <see cref="UiZIndexKind.Integer"/>, else 0: the
+    /// layer of the stacking context a positioned box or a flex item makes (CSS 2 Appendix E).</summary>
+    public int ZIndex;
     private uint _reserved;
 
     /// <summary>
@@ -548,11 +575,39 @@ public record struct UiStyle
         LabelLength = label.Length;
     }
 
+    /// <summary>Sets CSS <c>z-index</c>: <c>null</c> is <c>auto</c>.</summary>
+    public void SetZIndex(int? zIndex)
+    {
+        ZIndexKind = zIndex.HasValue ? UiZIndexKind.Integer : UiZIndexKind.Auto;
+        ZIndex = zIndex ?? 0;
+    }
+
     /// <summary>Makes the node take focus with <paramref name="tabIndex"/> (see <see cref="TabIndex"/>).</summary>
     public void SetFocusable(int tabIndex = 0)
     {
         Focus = UiFocus.Focusable;
         TabIndex = tabIndex;
+    }
+
+    /// <summary>
+    /// Gives this block container a strut (document ABI 13): every line it lays out starts as tall as an empty line
+    /// of <paramref name="font"/> set with <paramref name="style"/>, as CSS's line boxes do; <see cref="TextAlign"/>
+    /// places its lines. On an inline box (<see cref="UiDisplay.Inline"/>), it is the box's own font: its background
+    /// and borders go around that font's content area. Font 0 is no strut (only the alignment). Patch
+    /// <see cref="UiStyleFields.Content"/> to change it. A line height of 0 in <paramref name="style"/> is
+    /// <c>normal</c>, as in <see cref="SetText"/>.
+    /// </summary>
+    public void SetStrut(uint font, in UiTextStyle style)
+    {
+        ContentKind = UiContentKind.None;
+        Content = 0;
+        Font = font;
+        TextOffset = 0;
+        TextLength = 0;
+        FontSize = style.FontSize;
+        LineHeight = style.LineHeight == 0 ? 0 : style.LineHeight;
+        LineHeightUnit = style.LineHeight == 0 ? UiLineHeightUnit.Normal : UiLineHeightUnit.Number;
+        LetterSpacing = style.LetterSpacing;
     }
 
     /// <summary>
@@ -610,7 +665,11 @@ public record struct UiStyle
             masked.JustifySelf = JustifySelf;
         }
         if ((fields & UiStyleFields.AlignContent) != 0) masked.AlignContent = AlignContent;
-        if ((fields & UiStyleFields.Position) != 0) masked.Position = Position;
+        if ((fields & UiStyleFields.Position) != 0) {
+            masked.Position = Position;
+            masked.ZIndexKind = ZIndexKind;
+            masked.ZIndex = ZIndex;
+        }
         if ((fields & UiStyleFields.Overflow) != 0) {
             masked.Overflow = Overflow;
             masked.ScrollbarWidth = ScrollbarWidth;

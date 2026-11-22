@@ -4,6 +4,8 @@ Document ABI 3 lets a host size measured leaves through a callback
 ([rust-ui-retained-abi.md](rust-ui-retained-abi.md#document-abi-3-measured-leaves-and-the-measure-callback-n1)). This
 step gives hosts the measurer itself, so that the rules that turn a string into a content box live in the core and are
 the same on every host: `lilyframe_ui::text` and its C ABI, over glyph metrics the host supplies.
+A block container that mixes text runs with other inline-level boxes sets them in shared line boxes with the same
+rules ([rust-ui-inline.md](rust-ui-inline.md), document ABI 13).
 
 ## Who owns what
 
@@ -22,8 +24,10 @@ the description below; it lives in FrogEngine and is the next step (see the end)
 
 - runs of spaces, tabs, line feeds, carriage returns and form feeds collapse into one space, and a space at the start
   or end of a line takes no room;
-- lines break only at those spaces and at zero-width spaces (no hyphenation, no break inside a word: a word wider than
-  the line overflows it); `nowrap` never breaks;
+- lines break at those spaces, at zero-width spaces, and inside a word after a hyphen or a slash that does not start
+  it, before a letter (UAX #14's HY and SY: `well-known`, `and/or`, a URL's path, as Chromium breaks them); no
+  hyphenation, no other break inside a word (a word wider than the line overflows it, and counts in a scroll
+  container's scrollable overflow); `nowrap` never breaks;
 - lines fill greedily, word after word, while they fit;
 - a character's advance is the font's advance scaled from the font's pixel size to the style's font size, plus the
   letter spacing after every character (spaces included, as browsers add it; negative spacing narrows, and a word or

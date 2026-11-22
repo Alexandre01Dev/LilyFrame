@@ -607,7 +607,7 @@ fn malformed_content_records_are_refused_with_their_index() {
             leaf,
             fields::CONTENT,
             RawStyle {
-                content_kind: 3,
+                content_kind: 4,
                 ..RawStyle::default()
             },
         ),

@@ -151,11 +151,33 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * Document ABI 11: text. lf_ui_style gains white_space (offset 568: LF_UI_WHITE_SPACE_*), text_align
  * (572: LF_UI_TEXT_ALIGN_*), line_height_unit (576: LF_UI_LINE_HEIGHT_*, so line height 0 is no longer
  * normal) and a reserved word, all under LF_UI_FIELD_CONTENT (584 bytes; lf_ui_op 672, its semantics
- * mask at 664); letter_spacing may be negative. Document ABIs 1 to 10 are refused.
+ * mask at 664); letter_spacing may be negative.
+ * Document ABI 12: paint order. lf_ui_style's reserved word becomes z_index_kind (offset 580:
+ * LF_UI_Z_INDEX_AUTO or _INTEGER) and gains z_index (584, int32) and a reserved word, both under
+ * LF_UI_FIELD_POSITION (592 bytes; lf_ui_op 680, its semantics mask at 672). The display list and
+ * hit-testing follow CSS 2 Appendix E: in a stacking context (the root; a positioned box, or a flex
+ * item, with an integer z-index), its own box, then contexts with a negative z-index, then its
+ * in-flow boxes that are not positioned, then positioned boxes with z-index auto or 0 in tree order,
+ * then positive z-indexes, ascending; a box keeps every clip of its ancestors. The scene stays in
+ * tree order.
+ * Document ABI 13: inline formatting. LF_UI_DISPLAY_INLINE, _INLINE_BLOCK and _INLINE_FLEX make a box
+ * inline-level: a block container (BLOCK or FLOW_ROOT) lays each run of its consecutive inline-level
+ * children (out-of-flow ones may sit between them) out in line boxes, as an anonymous block box. In a
+ * line, an INLINE text leaf's words flow and break; an INLINE box with children flows its own
+ * inline-level children with them, its left and right margins, borders and padding taking room where
+ * it starts and ends and its background and borders painted on each line it is on (its text fields
+ * are its own font: its content area and its line box); an INLINE_BLOCK, an INLINE_FLEX, a MEASURED
+ * leaf or an INLINE leaf that is neither is one unbreakable box on the baseline, its margin box in the
+ * line. LF_UI_CONTENT_BREAK is a forced
+ * line break (<br>). A container's text fields (content NONE) are its strut and the alignment of its
+ * lines: font (0 for no strut), font_size, line_height and its unit start every line it lays out
+ * at the height of an empty line in that font, as CSS does, and text_align places its lines. A flex
+ * container blockifies its items: INLINE, INLINE_BLOCK and INLINE_FLEX lay out there as BLOCK,
+ * FLOW_ROOT and FLEX. Structures are unchanged. Document ABIs 1 to 12 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 11u
+#define LF_UI_DOCUMENT_ABI_VERSION 13u
 #define LF_UI_MAX_OPERATIONS 10000u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
@@ -282,6 +304,9 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_DISPLAY_BLOCK 1u
 #define LF_UI_DISPLAY_NONE 2u
 #define LF_UI_DISPLAY_FLOW_ROOT 3u /* a block that starts a formatting context (ABI 10) */
+#define LF_UI_DISPLAY_INLINE 4u       /* inline-level (ABI 13): a text run, or an inline box its children flow in */
+#define LF_UI_DISPLAY_INLINE_BLOCK 5u /* inline-level FLOW_ROOT: one unbreakable box in a line */
+#define LF_UI_DISPLAY_INLINE_FLEX 6u  /* inline-level FLEX: one unbreakable box in a line */
 /* justify-self / justify-items of a block-level box in block layout (ABI 10), with LF_UI_JUSTIFY_SAFE */
 #define LF_UI_JUSTIFY_SELF_AUTO 0u   /* justify-self: the parent's justify-items; justify-items: normal */
 #define LF_UI_JUSTIFY_SELF_NORMAL 1u /* fill the line */
@@ -332,12 +357,15 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_CONTENT_NONE 0u           /* laid out by its style */
 #define LF_UI_CONTENT_MEASURED 1u       /* a leaf the measure callback sizes; content is the host's key */
 #define LF_UI_CONTENT_TEXT 2u           /* a text leaf: font, text range and text style; content zero */
+#define LF_UI_CONTENT_BREAK 3u          /* a forced line break (ABI 13): a leaf; content and text fields zero */
 #define LF_UI_WHITE_SPACE_NORMAL 0u     /* spaces collapse; lines break at them */
 #define LF_UI_WHITE_SPACE_NOWRAP 1u     /* spaces collapse; one line */
 #define LF_UI_TEXT_ALIGN_START 0u       /* paint only: lines at the start (left) of the content box */
 #define LF_UI_TEXT_ALIGN_END 1u
 #define LF_UI_TEXT_ALIGN_CENTER 2u
 #define LF_UI_TEXT_ALIGN_JUSTIFY 3u     /* every line but the last fills the width at its spaces */
+#define LF_UI_Z_INDEX_AUTO 0u           /* z_index zero */
+#define LF_UI_Z_INDEX_INTEGER 1u        /* z_index: a stacking context's layer (positioned boxes, flex items) */
 #define LF_UI_LINE_HEIGHT_NORMAL 0u     /* the font's ascent - descent + line gap; line_height +0.0 */
 #define LF_UI_LINE_HEIGHT_NUMBER 1u     /* line_height times font_size (0: lines of no height) */
 #define LF_UI_LINE_HEIGHT_LENGTH 2u     /* line_height itself */
@@ -415,9 +443,13 @@ typedef struct lf_ui_corners {
  * character boundaries; the document copies it), set with font_size (> 0), line_height (>= 0, as
  * line_height_unit says: LF_UI_LINE_HEIGHT_NORMAL with +0.0, a multiple of font_size, or a length),
  * letter_spacing (any sign), all at most LF_UI_MAX_COORDINATE in magnitude, white_space and
- * text_align (paint only: changing it alone lays nothing out again). A TEXT node has no children.
- * Patching CONTENT with the same string changes nothing. The text fields are zero for NONE and
- * MEASURED; reserved is zero.
+ * text_align (paint only: changing it alone lays nothing out again; in a line, its container's
+ * alignment places it). A TEXT node has no children. Patching CONTENT with the same string changes
+ * nothing. Or BREAK (ABI 13): a forced line break, a leaf with content and text fields zero. The text
+ * fields are zero for MEASURED. For NONE, the text range is empty (offset and length 0) and the other
+ * text fields are the container's strut and line alignment (ABI 13): font 0 (with every other field
+ * zero, the usual case) is no strut, else a document font set with font_size (> 0) and line_height
+ * as for TEXT; letter_spacing and white_space are kept but change nothing. reserved is zero.
  * Paint: rgba is the background, border_rgba colors every side of the border (its widths are the
  * layout's), radii round the border box, text_rgba colors a text leaf's glyphs.
  * Semantics (lf_ui_op.semantics, not lf_ui_op.fields): focus (LF_UI_FOCUS_*) with tab_index, as
@@ -461,12 +493,12 @@ typedef struct lf_ui_style {
     uint32_t border_rgba;       /* offset 456: straight 0xRRGGBBAA */
     uint32_t text_rgba;         /* offset 460 */
     lf_ui_corners radii;        /* offset 464 */
-    uint32_t font;              /* offset 496: TEXT: a document font, from 1 */
+    uint32_t font;              /* offset 496: TEXT: a document font, from 1; NONE: the strut font, 0 for none */
     uint32_t text_offset;       /* offset 500: TEXT: the string's first byte in the batch's text */
     uint32_t text_length;       /* offset 504: TEXT: its length in bytes */
     uint32_t justify_self;      /* offset 508: ALIGN_SELF: LF_UI_JUSTIFY_SELF_* | _SAFE */
-    double font_size;           /* offset 512: TEXT */
-    double line_height;         /* offset 520: TEXT */
+    double font_size;           /* offset 512: TEXT, NONE strut */
+    double line_height;         /* offset 520: TEXT, NONE strut */
     double letter_spacing;      /* offset 528: TEXT */
     uint32_t focus;             /* offset 536: LF_UI_FOCUS_* */
     int32_t tab_index;          /* offset 540: FOCUSABLE: the sequential index; NONE: 0 */
@@ -478,10 +510,12 @@ typedef struct lf_ui_style {
                                    reserves it on both axes (the vertical bar's from the width, the horizontal
                                    bar's from the height), auto on an axis whose content overflows; 0 for none */
     uint32_t white_space;       /* offset 568: TEXT: LF_UI_WHITE_SPACE_* */
-    uint32_t text_align;        /* offset 572: TEXT: LF_UI_TEXT_ALIGN_* */
-    uint32_t line_height_unit;  /* offset 576: TEXT: LF_UI_LINE_HEIGHT_* */
-    uint32_t reserved;          /* offset 580: zero */
-} lf_ui_style;                  /* size 584 */
+    uint32_t text_align;        /* offset 572: TEXT, NONE: LF_UI_TEXT_ALIGN_* (NONE: its lines) */
+    uint32_t line_height_unit;  /* offset 576: TEXT, NONE strut: LF_UI_LINE_HEIGHT_* */
+    uint32_t z_index_kind;      /* offset 580: POSITION: LF_UI_Z_INDEX_*; paint and hit-testing only */
+    int32_t z_index;            /* offset 584: POSITION: the layer of an INTEGER z-index; zero for AUTO */
+    uint32_t reserved;          /* offset 588: zero */
+} lf_ui_style;                  /* size 592 */
 
 /*
  * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).
@@ -637,7 +671,7 @@ uint32_t lf_ui_document_read_scene(lf_ui_document *document, lf_ui_scene_item *i
  * Hit-testing and batched pointer events (document ABI 5). Hit-testing reads the committed scene as
  * the display list draws it: a box contains (x, y) when x <= px < x + width and y <= py < y + height
  * (half-open) and the point is not outside one of its rounded corners. The topmost node is the last
- * one in painter order whose box contains the point; children may overflow their parent, so a node
+ * one in the display list's (stacking) order whose box contains the point; children may overflow their parent, so a node
  * can be hit outside its parent's box, except that a node whose overflow is not VISIBLE clips its
  * descendants to its padding box (with the inner radii), and a DISPLAY_NONE subtree is never hit.
  * The target and all its ancestors are hovered, as in the DOM. Non-finite coordinates are
@@ -834,8 +868,9 @@ void lf_ui_document_destroy(lf_ui_document *document);
  * integer advances, ascent, descent and line gap) and measures text with it, typically from the
  * document's measure callback. The rules are the library's, the same on every host:
  * white-space: normal (spaces, tabs, line feeds, carriage returns and form feeds collapse into one
- * space; a space at a line's start or end takes no room), breaks at those spaces only (a word wider
- * than the line overflows it), greedy lines, advances scaled from the font's pixel size to the
+ * space; a space at a line's start or end takes no room), breaks at those spaces, at zero-width
+ * spaces and after a hyphen or slash inside a word before a letter (UAX #14; a word wider than the
+ * line overflows it), greedy lines, advances scaled from the font's pixel size to the
  * style's font size plus the letter spacing after every character, and lines of line_height times
  * the font size, or of the font's ascent - descent + line gap (scaled) when line_height is 0
  * (normal). For one line at the font's own size without letter spacing, the width is the sum of the
@@ -896,7 +931,15 @@ uint32_t lf_ui_text_measure(const lf_ui_text_font *font, const uint8_t *text, ui
  * Display list (document ABI 4): what a renderer draws for the committed document, in painter order,
  * written by one call into caller buffers, allocating nothing. The renderer recomputes nothing:
  * rectangles are absolute (scene coordinates, as float), text is broken into lines and every glyph
- * placed. The document is walked in tree order (the scene's and hit-testing's); for each node:
+ * placed. Boxes come in stacking order (document ABI 12, CSS 2 Appendix E; hit-testing's, backwards):
+ * a stacking context (the root; a positioned box, or a flex item, with an INTEGER z-index) paints
+ * its own box, then its contexts with a negative z-index from the lowest, then its in-flow boxes
+ * that are not positioned in tree order, then its positioned boxes with z-index auto and its
+ * contexts at 0 in tree order (each positioned box with the in-flow boxes inside it), then its
+ * positive contexts from the lowest; a context paints what is inside it. A box painted away from
+ * its ancestors keeps their clips: each clipping ancestor's PUSH_CLIP comes again around it. A
+ * document whose boxes are all positioned or all static, without z-index, is painted in tree order.
+ * For each box:
  *   FILL its border box with rgba when rgba's alpha is nonzero and the box is not empty;
  *   BORDER when a border width is positive and border_rgba visible: the band between the border box
  *     and the box moved in by border (left, top, right, bottom), outer corners rounded by radii, the
@@ -909,7 +952,7 @@ uint32_t lf_ui_text_measure(const lf_ui_text_font *font, const uint8_t *text, ui
  *     baseline: the absolute y the glyphs sit on; glyph_count glyphs from first_glyph, each drawn with
  *     its origin at (x, baseline), in font at font_size), or CONTENT for a MEASURED leaf (rect: its
  *     content box; content: the host's key; the host draws it, an image for example);
- *   its children, then POP_CLIP if it pushed one.
+ *   what is painted inside it, then POP_CLIP if it pushed one.
  * A DISPLAY_NONE node paints nothing, nor anything inside it. Radii are those of the border box,
  * scaled down together when adjacent radii overlap (CSS). Line breaking, white space and letter
  * spacing are the text ABI's rules; a missing glyph is still written (with no advance).

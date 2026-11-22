@@ -2186,3 +2186,43 @@ fn a_slot_does_not_carry_its_style() {
         "a slot ({slot} bytes) is larger than a style ({style} bytes)"
     );
 }
+
+#[test]
+#[cfg(not(feature = "taffy"))]
+fn a_small_document_holds_little_memory() {
+    // Six boxes, with a relayout: a whole chunk of every pool of the pass, and an era slack of 1,024 entries a pool,
+    // made such a document hold 3 MB (hosts that make a document a page felt it in every page).
+    let mut document = UiDocument::new().unwrap();
+    document.verify_commits = false;
+    let before = crate::test_alloc::allocated_bytes();
+    let result = apply(
+        &mut document,
+        &[
+            insert(None, None, style(400.0, 300.0)),
+            insert(Some(NodeRef::Inserted(0)), None, style(100.0, 30.0)),
+            insert(Some(NodeRef::Inserted(1)), None, style(20.0, 10.0)),
+            insert(Some(NodeRef::Inserted(1)), None, style(20.0, 10.0)),
+            insert(Some(NodeRef::Inserted(0)), None, style(50.0, 20.0)),
+            insert(Some(NodeRef::Inserted(4)), None, style(10.0, 10.0)),
+        ],
+    );
+    let leaf = result.inserted_ids[5].unwrap();
+    for width in [12.0, 14.0, 16.0] {
+        apply(
+            &mut document,
+            &[Mutation::Patch {
+                target: NodeRef::Existing(leaf),
+                fields: StylePatch {
+                    fields: fields::WIDTH,
+                    semantics: 0,
+                    style: style(width, 10.0).into(),
+                },
+            }],
+        );
+    }
+    let used = crate::test_alloc::allocated_bytes() - before;
+    assert!(
+        used < 48 * 1024,
+        "a document of six boxes allocated {used} bytes"
+    );
+}
