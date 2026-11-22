@@ -89,6 +89,15 @@ fn track_lists_parse_into_names_sizes_and_repeats() {
         ["repeat Count(3)", "Auto Fr(1.0)", "Auto Auto", ")"]
     );
     assert!(tracks("repeat(auto-fit, 200px)").is_ok());
+    // Any positive count, past `u32::MAX` as `u32::MAX` (the layout stops at `MAX_GRID_LINE` tracks).
+    assert_eq!(
+        tracks("repeat(10001, 1px)").unwrap()[0],
+        "repeat Count(10001)"
+    );
+    assert_eq!(
+        tracks("repeat(99999999999999, 1px)").unwrap()[0],
+        format!("repeat Count({})", u32::MAX)
+    );
     assert!(tracks("fit-content(120px) minmax(auto, 50%)").is_ok());
 }
 
@@ -104,7 +113,6 @@ fn track_lists_refuse_what_css_refuses() {
         "minmax(10px 1fr)",
         "fit-content(1fr)",
         "repeat(0, 1px)",
-        "repeat(10001, 1px)",
         "repeat(2, )",
         "repeat(2 1px)",
         "[span] 1px",

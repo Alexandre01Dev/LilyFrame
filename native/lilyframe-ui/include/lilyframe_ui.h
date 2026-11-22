@@ -229,7 +229,8 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * under the new LF_UI_SEMANTIC_POINTER. A node's computed cursor is its own, else its nearest
  * ancestor's, else auto; lf_ui_document_cursor_at gives it at points, auto resolved as Chromium.
  * pointer-events: none keeps a node from being hit (hit-testing, pointer events, cursors); its
- * children still can be.
+ * children still can be. Grids as large as Chromium's: repeat() takes any positive count and a grid
+ * line any integer, clamped as Chromium (LF_UI_MAX_GRID_LINE, now 10000000; ABI 16 refused past 10000).
  * Document ABIs 1 to 16 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
@@ -439,11 +440,13 @@ void lf_ui_context_destroy(lf_ui_context *context);
 /* A grid item's line (lf_ui_grid_line.kind): AUTO (integer 0, no name); LINE, the integer-th line,
  * negative from the end, never 0 without a name (with a name: the integer-th line so named, 0 the name
  * alone); SPAN, integer tracks, at least 1 without a name (with a name: up to the integer-th line so
- * named, 0 meaning 1). |integer| <= LF_UI_MAX_GRID_LINE. */
+ * named, 0 meaning 1). Any integer (since ABI 17): the lines an item resolves to are clamped within
+ * LF_UI_MAX_GRID_LINE of the explicit grid's first line, its spans to as many tracks, and the explicit
+ * grid stops at as many tracks (Chromium's kGridMaxTracks); repeat() takes any positive count. */
 #define LF_UI_GRID_LINE_AUTO 0u
 #define LF_UI_GRID_LINE_LINE 1u
 #define LF_UI_GRID_LINE_SPAN 2u
-#define LF_UI_MAX_GRID_LINE 10000
+#define LF_UI_MAX_GRID_LINE 10000000
 /* justify-self / justify-items of a block-level box in block layout (ABI 10), with LF_UI_JUSTIFY_SAFE */
 #define LF_UI_JUSTIFY_SELF_AUTO 0u   /* justify-self: the parent's justify-items; justify-items: normal */
 #define LF_UI_JUSTIFY_SELF_NORMAL 1u /* fill the line */

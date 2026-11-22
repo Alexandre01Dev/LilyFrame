@@ -204,7 +204,8 @@ public record struct UiGridLine
     /// <summary>What it is.</summary>
     public UiGridLineKind Kind;
     /// <summary>The line's number (from 1; negative from the end; not 0), the span's count (at least 1), or with a name
-    /// the count of lines so named (0: the name alone, or a span of 1); at most 10000 either way.</summary>
+    /// the count of lines so named (0: the name alone, or a span of 1). Any value: the layout clamps the lines it
+    /// resolves to within 10,000,000 of the explicit grid's first line, as Chromium (document ABI 17).</summary>
     public int Integer;
     /// <summary>The name's first byte in the batch's text; 0 without a name.</summary>
     public uint NameOffset;
