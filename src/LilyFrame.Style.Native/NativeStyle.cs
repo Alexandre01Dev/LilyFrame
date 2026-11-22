@@ -33,6 +33,12 @@ public readonly record struct NativeViewport
 
     /// <summary>Height: the reference of <c>vh</c>.</summary>
     public double Height { get; }
+
+    /// <summary>
+    /// The platform the page is shown on, by its names (<c>"windows windows11 native"</c>, <c>"macos native"</c>): a
+    /// style's <c>@windows</c>, <c>@macos</c>, <c>@native</c>… blocks apply where it names them; empty for none.
+    /// </summary>
+    public string Platform { get; init; } = "";
 }
 
 /// <summary>The interaction states active on a node, supplied by the host (the browser tracks them on the web).

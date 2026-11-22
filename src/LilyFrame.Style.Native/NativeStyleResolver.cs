@@ -175,7 +175,7 @@ public static class NativeStyleResolver
 
     /// <summary>The declarations active at a viewport width and state set, in ascending CSS precedence.</summary>
     public static ImmutableArray<ResolvedDeclaration> ActiveDeclarations(ResolvedStyleSheet sheet,
-        ResolvedStyle style, double viewportWidth, NativeStates states)
+        ResolvedStyle style, double viewportWidth, NativeStates states, string platform = "")
     {
         ArgumentNullException.ThrowIfNull(sheet);
         ArgumentNullException.ThrowIfNull(style);
@@ -188,12 +188,18 @@ public static class NativeStyleResolver
             conditions.Add(new StyleCondition(breakpoint.Name, null));
         }
 
-        IEnumerable<StyleState> active = StyleStates.InOrder.Where(state => states.HasFlag(Flag(state)));
+        // Platform blocks ([platform] .class, 0,2,0) come before the state rules they tie with; their own states
+        // (0,3,0) after everything, as the web's cascade orders them (AtomicCssEmitter).
+        string[] platforms = [.. MossPlatforms.Names.Where(name => MossPlatforms.Matches(name, platform))];
+        conditions.AddRange(platforms.Select(name => new StyleCondition(null, null, name)));
+        IEnumerable<StyleState> active = StyleStates.InOrder.Where(state => states.HasFlag(Flag(state))).ToArray();
         conditions.AddRange(active.Select(state => new StyleCondition(null, state)));
         if (breakpoint is not null)
         {
             conditions.AddRange(active.Select(state => new StyleCondition(breakpoint.Name, state)));
         }
+
+        conditions.AddRange(platforms.SelectMany(name => active.Select(state => new StyleCondition(null, state, name))));
 
         return conditions
             .Select(style.Get)
@@ -249,7 +255,7 @@ public static class NativeStyleResolver
     {
         ImmutableArray<ResolvedDeclaration> declarations = style is null
             ? ImmutableArray<ResolvedDeclaration>.Empty
-            : ActiveDeclarations(sheet, style, viewport.Width, states);
+            : ActiveDeclarations(sheet, style, viewport.Width, states, viewport.Platform);
         NativeTextStyle parent = parentStyle.Text;
         NativeStyleBuilder builder = new NativeStyleBuilder(role, kind, parent, parentStyle.Cursor);
         double rootFontSize = options.Defaults.FontSize;

@@ -49,18 +49,22 @@ public sealed record Breakpoint(string Name, double MinWidth, double? MaxWidth, 
     }
 }
 
-/// <summary>The condition a block of declarations applies under: base, a state, a breakpoint, or both.</summary>
-public sealed record StyleCondition(string? Breakpoint, StyleState? State) : IComparable<StyleCondition>
+/// <summary>
+/// The condition a block of declarations applies under: base, a state, a breakpoint, or both; or a platform
+/// (<see cref="MossPlatforms"/>), with a state or not.
+/// </summary>
+public sealed record StyleCondition(string? Breakpoint, StyleState? State, string? Platform = null) : IComparable<StyleCondition>
 {
     public static StyleCondition Base { get; } = new StyleCondition(null, null);
 
-    public bool IsBase => Breakpoint is null && State is null;
+    public bool IsBase => Breakpoint is null && State is null && Platform is null;
 
     public int CompareTo(StyleCondition? other) =>
         other is null ? 1 : string.CompareOrdinal(Key, other.Key);
 
     /// <summary>Stable textual key: "", ":hover", "@compact", "@compact:hover".</summary>
-    public string Key => (Breakpoint is null ? "" : "@" + Breakpoint) + (State is { } s ? ":" + s.MossName() : "");
+    public string Key => (Platform is null ? "" : "@" + Platform) + (Breakpoint is null ? "" : "@" + Breakpoint)
+        + (State is { } s ? ":" + s.MossName() : "");
 
     public override string ToString() => IsBase ? "base" : Key;
 }

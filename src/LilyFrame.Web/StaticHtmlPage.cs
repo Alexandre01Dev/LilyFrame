@@ -118,6 +118,9 @@ public static partial class StaticHtmlEmitter
             .Append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
             .Append("<title>").Append(HtmlEncoder.Default.Encode(options.Title)).Append("</title>\n")
             .Append("<link rel=\"stylesheet\" href=\"").Append(HtmlEncoder.Default.Encode(href)).Append("\">\n")
+            // A stylesheet with platform blocks needs the root to name its platform: one inline script, only then.
+            .Append(styles.Styles.Styles.Any(style => style.Blocks.Any(block => block.Condition.Platform is not null))
+                ? LilyFrame.Style.Moss.Semantics.MossPlatforms.WebScript + "\n" : "")
             .Append("</head>\n")
             .Append("<body>").Append(context.Output).Append("</body>\n")
             .Append("</html>\n");

@@ -64,6 +64,20 @@ Top-level forms are `tokens {}`, `breakpoints {}`, `style name [extends parent] 
 semicolons. `:hover`, `:focus`, `:active`, and `:disabled` may be nested directly in a style or breakpoint. Breakpoint
 blocks may contain states; states may not contain breakpoints. Comments use `//` or `/* ... */`.
 
+### Platforms
+
+A style can single out platforms as it singles out widths, with a block of its own: , , ,
+, , , . One stylesheet then serves every platform, and an element shown on
+some only takes  elsewhere: no markup or style is written twice.
+
+\
+A platform block holds declarations and states. Natively the host names its platform (,
+); on the web the page's root carries it in  and ,
+set by one inline script the page emitter adds only when a stylesheet has platform blocks
+(), and the blocks become attribute selectors (). Their
+precedence is the web's: a platform's base after the breakpoints and before the states it ties with (a wins over ), a platform's states over both. The platform names are reserved: no breakpoint may take one
+(LF1113).
+
 Identifiers can contain dots for token names (`color.text`), inner hyphens, and camelCase property names. Both the
 registry's camelCase name and its CSS-style kebab-case name are accepted for properties. Newlines and semicolons end
 declarations. Parentheses, commas and arithmetic are parsed structurally, not passed through as arbitrary CSS.
