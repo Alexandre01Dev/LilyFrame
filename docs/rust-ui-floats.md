@@ -41,7 +41,8 @@ CSS 2.1 §9.5 floats, in block containers: `flex::Style.float` (`Float::None`, `
   (CSS 2.1 §10.6.7); a block in its parent's context is not.
 - **Intrinsic sizes.** A block container's max-content width adds its floats up side by side, left and right, until
   a `clear`; a run of lines and a box that avoids floats go beside the floats so far, a block does not. Its
-  min-content width is its widest float, as any child's. Edge 158 sizes the same boxes so.
+  min-content width is its widest float, as any child's. The floats inside a run's inline boxes count as the run's
+  own. Edge 158 sizes the same boxes so.
 
 ## Where a child is in the context
 
@@ -77,7 +78,6 @@ the in-flow boxes (CSS paints floats after the in-flow blocks' backgrounds and b
 
 ## Not yet
 
-- A float inside an inline box does not count in its container's intrinsic sizes.
 - Painting order: floats with the in-flow boxes, in tree order.
 - `float: inline-start` and `inline-end`, `clear: inline-start` and `inline-end`: the host maps them by the
   direction. Vertical writing modes.

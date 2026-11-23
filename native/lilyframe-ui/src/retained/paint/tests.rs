@@ -9679,3 +9679,45 @@ fn a_line_is_as_narrow_as_the_floats_beside_its_height_leave_it() {
     assert_eq!((rects[3].0, rects[3].1), (50.0, 0.0));
     assert_eq!((rects[4].0, rects[4].1), (100.0, 50.0));
 }
+
+/// A float inside an inline box counts in its container's intrinsic sizes as the container's own floats do: beside
+/// the lines in a max-content width (an inline-block holding a span with a 50 x 20 left float and "ab" is 66 wide,
+/// the float and the text on one line).
+#[test]
+fn a_float_inside_an_inline_box_counts_in_its_container_s_intrinsic_sizes() {
+    use crate::flex::{Float, Position};
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut block = sized(400.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.position = Position::Static;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let mut inline_block = Style::default();
+    inline_block.layout.display = Display::FlowRoot;
+    inline_block.layout.inline = true;
+    inline_block.strut = Some(Strut { font, style: SET });
+    let mut span = inline_level(Style::default());
+    span.layout.display = Display::Block;
+    let mut float = sized(50.0, 20.0);
+    float.layout.display = Display::Block;
+    float.layout.float = Float::Left;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block),
+            insert(Some(0), inline_block),
+            insert(Some(1), span),
+            insert(Some(2), float),
+            insert(
+                Some(2),
+                inline_level(text_leaf(Style::default(), font, &mut text, "ab")),
+            ),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1].2, 66.0);
+    assert_eq!((rects[4].0, rects[4].1), (50.0, 1.0));
+}
