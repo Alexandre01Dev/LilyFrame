@@ -60,6 +60,48 @@ internal static class DependencyRules
             name => AssemblyCatalog.IsLilyFrame(name) &&
                     !name.Equals("LilyFrame.Plugins.Abstractions", StringComparison.Ordinal),
             Transitive: false),
+        new DependencyRule(
+            "layout-standalone",
+            "LilyFrame.Layout is the native layout and the test oracle: it references no other LilyFrame assembly.",
+            name => name.Equals("LilyFrame.Layout", StringComparison.Ordinal),
+            AssemblyCatalog.IsLilyFrame,
+            Transitive: false),
+        new DependencyRule(
+            "style-without-layout",
+            "LilyFrame.Model and LilyFrame.Style (the MOSS compiler and CSS emission) never reference the layout " +
+            "engine or the native style mapping; LilyFrame.Style.Native joins them.",
+            name => name.Equals("LilyFrame.Style", StringComparison.Ordinal) ||
+                    name.Equals("LilyFrame.Model", StringComparison.Ordinal),
+            name => name.Equals("LilyFrame.Layout", StringComparison.Ordinal) ||
+                    name.Equals("LilyFrame.Style.Native", StringComparison.Ordinal) ||
+                    name.Equals("LilyFrame.Style.Core", StringComparison.Ordinal) ||
+                    name.Equals("LilyFrame.UI.Interop", StringComparison.Ordinal),
+            Transitive: true),
+        new DependencyRule(
+            "web-without-native",
+            "The browser does the web layout (D3): LilyFrame.Web never references LilyFrame.Layout, the native " +
+            "style mapping, the core bridge or the Rust interop.",
+            name => name.Equals("LilyFrame.Web", StringComparison.Ordinal),
+            name => name.Equals("LilyFrame.Layout", StringComparison.Ordinal) ||
+                    name.Equals("LilyFrame.Style.Native", StringComparison.Ordinal) ||
+                    name.Equals("LilyFrame.Style.Core", StringComparison.Ordinal) ||
+                    name.Equals("LilyFrame.UI.Interop", StringComparison.Ordinal),
+            Transitive: true),
+        new DependencyRule(
+            "native-style-without-core",
+            "LilyFrame.Style.Native resolves MOSS for any native engine: it never references the Rust interop; " +
+            "LilyFrame.Style.Core is the one bridge between them.",
+            name => name.Equals("LilyFrame.Style.Native", StringComparison.Ordinal),
+            name => name.Equals("LilyFrame.UI.Interop", StringComparison.Ordinal) ||
+                    name.Equals("LilyFrame.Style.Core", StringComparison.Ordinal),
+            Transitive: true),
+        new DependencyRule(
+            "interop-without-moss",
+            "The Rust interop binds the core's ABI only: LilyFrame.UI.Interop references no LilyFrame assembly, " +
+            "so the MOSS side can change without touching the binding.",
+            name => name.Equals("LilyFrame.UI.Interop", StringComparison.Ordinal),
+            AssemblyCatalog.IsLilyFrame,
+            Transitive: false),
     };
 
     /// <summary>Direct or transitive references of an assembly, following only loadable LilyFrame assemblies.

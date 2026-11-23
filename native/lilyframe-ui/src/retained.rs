@@ -415,7 +415,7 @@ pub trait Measurer {
 /// stops the pass) with `failed` or `missing` set, so it is reported as the host's.
 struct Measuring<'a, 'h> {
     slots: &'a [Slot],
-    styles: &'a [Style],
+    styles: &'a StyleTable,
     texts: &'a [String],
     fonts: &'a [Arc<Font>],
     epoch: u64,
@@ -489,7 +489,7 @@ impl flex::ContentMeasurer for Measuring<'_, '_> {
 
 /// A leaf's content in a line: its text run, or a forced break.
 fn inline_content<'a>(
-    styles: &'a [Style],
+    styles: &'a StyleTable,
     texts: &'a [String],
     fonts: &'a [Arc<Font>],
     index: usize,
@@ -1096,13 +1096,20 @@ struct Marks {
 /// The staged arena as the layout pass sees it.
 struct StagedTree<'a> {
     slots: &'a [Slot],
-    styles: &'a [Style],
+    styles: &'a StyleTable,
     grids: &'a [String],
     /// Some node has had a writing mode of its own.
     writing_modes: bool,
 }
 
 impl UiDocument {
+    /// How many slots are live, and how many distinct styles the table holds (a memory audit).
+    #[cfg(test)]
+    pub(crate) fn distinct_styles(&self) -> (usize, usize) {
+        let live = self.slots.iter().filter(|slot| slot.node.is_some()).count();
+        (live, self.styles.distinct())
+    }
+
     /// Bytes each of its stores holds, the layout's workspace by store (a memory audit).
     #[cfg(test)]
     pub(crate) fn heap_report(&self) -> Vec<(&'static str, usize)> {
@@ -1111,7 +1118,7 @@ impl UiDocument {
         }
         let mut report = vec![
             ("slots", vec(&self.slots)),
-            ("styles", vec(&self.styles)),
+            ("styles", self.styles.heap_bytes()),
             (
                 "journal",
                 vec(&self.slot_journal) + vec(&self.style_journal),
@@ -1150,7 +1157,7 @@ impl UiDocument {
 #[derive(Clone, Copy)]
 struct Boxes<'a> {
     slots: &'a [Slot],
-    styles: &'a [Style],
+    styles: &'a StyleTable,
 }
 
 impl Boxes<'_> {
@@ -1306,7 +1313,7 @@ pub struct UiDocument {
     slots: Vec<Slot>,
     /// Each slot's style, beside the arena so that moving or re-placing a node copies a small node, not
     /// its style. `styles.len() == slots.len()`.
-    styles: Vec<Style>,
+    styles: StyleTable,
     free: Vec<u32>,
     /// The arena's length when the batch began: slots past it are new.
     committed_len: usize,
@@ -1316,7 +1323,7 @@ pub struct UiDocument {
     style_journal: Vec<Style>,
     /// The committed arena as a second copy, to check that a rollback puts everything back.
     #[cfg(test)]
-    shadow: (Vec<Slot>, Vec<Style>),
+    shadow: (Vec<Slot>, StyleTable),
 
     staged_root: Option<u32>,
     staged_live_count: usize,
@@ -1418,7 +1425,7 @@ impl UiDocument {
             live_count: 0,
             z_indexed: 0,
             slots: Vec::new(),
-            styles: Vec::new(),
+            styles: StyleTable::default(),
             free: Vec::new(),
             staged_root: None,
             staged_live_count: 0,
@@ -1426,7 +1433,7 @@ impl UiDocument {
             slot_journal: Vec::new(),
             style_journal: Vec::new(),
             #[cfg(test)]
-            shadow: (Vec::new(), Vec::new()),
+            shadow: (Vec::new(), StyleTable::default()),
             staged_free: Vec::new(),
             texts: strings::SlotStrings::default(),
             labels: strings::SlotStrings::default(),
@@ -1494,7 +1501,7 @@ impl UiDocument {
         let failed = |_| RetainedError::AllocationFailed;
         self.reserved = self.reserved.max(nodes);
         self.slots.try_reserve(nodes).map_err(failed)?;
-        self.styles.try_reserve(nodes).map_err(failed)?;
+        self.styles.try_reserve(nodes)?;
         self.texts.reserve(nodes).map_err(failed)?;
         self.labels.reserve(nodes).map_err(failed)?;
         self.grids.reserve(nodes).map_err(failed)?;
@@ -1737,7 +1744,7 @@ impl UiDocument {
         trim(&mut self.commands, operations.len());
         // The arena grows by doubling: past a quarter of spare room (and what the host reserved), it gives it back.
         spare(&mut self.slots, self.reserved);
-        spare(&mut self.styles, self.reserved);
+        self.styles.spare(self.reserved);
         spare(&mut self.marks, self.reserved);
         self.inserted_by_op
             .try_reserve(operations.len())
@@ -2081,6 +2088,8 @@ impl UiDocument {
     fn forget_journal(&mut self) {
         self.slot_journal.clear();
         self.style_journal.clear();
+        // The styles the batch left are no longer needed to roll it back.
+        self.styles.settle();
         const KEPT: usize = 1024;
         if self.style_journal.capacity() > KEPT {
             self.style_journal.shrink_to(KEPT);
@@ -2120,7 +2129,7 @@ impl UiDocument {
         }
         self.writing_modes |=
             flex::pass::frame::Frame::of(&style.layout) != flex::pass::frame::Frame::HORIZONTAL;
-        self.styles[index] = style;
+        self.styles.set(index, style)?;
         Ok(())
     }
 
@@ -2742,8 +2751,8 @@ impl UiDocument {
             if pending.arena_changed {
                 let committed_len = self.committed_len;
                 // The arena holds the batch already: only the count of z-indexed styles follows.
-                self.z_indexed += self.styles[committed_len..]
-                    .iter()
+                self.z_indexed += self.styles
+                    .iter_from(committed_len)
                     .filter(|style| style.z_index.is_some())
                     .count();
                 for &slot in &self.restyled {
@@ -2811,8 +2820,10 @@ impl UiDocument {
             }
             for &slot in &self.restyled {
                 if (slot as usize) < committed_len {
-                    self.styles[slot as usize] =
-                        self.style_journal[self.marks[slot as usize].style_at as usize];
+                    self.styles.restore(
+                        slot as usize,
+                        self.style_journal[self.marks[slot as usize].style_at as usize],
+                    );
                 }
             }
             self.forget_journal();
@@ -2822,6 +2833,7 @@ impl UiDocument {
             self.grids.discard(committed_len);
             self.slots.truncate(committed_len);
             self.styles.truncate(committed_len);
+            self.styles.settle();
             #[cfg(test)]
             if self.verify_commits {
                 self.verify_rolled_back();
@@ -3013,7 +3025,7 @@ impl UiDocument {
             });
             self.writing_modes |=
                 flex::pass::frame::Frame::of(&style.layout) != flex::pass::frame::Frame::HORIZONTAL;
-            self.styles.push(style);
+            self.styles.push(style)?;
             self.touch(new_slot)?;
         }
         if let Some(parent_index) = parent {
@@ -3512,7 +3524,7 @@ impl UiDocument {
 /// Iterator over the committed scene in painter (pre)order, without allocation.
 pub(crate) struct CommittedScene<'a> {
     slots: &'a [Slot],
-    styles: &'a [Style],
+    styles: &'a StyleTable,
     epoch: u64,
     root: Option<u32>,
     current: Option<u32>,
@@ -3864,6 +3876,9 @@ mod taffy_layout;
 pub use paint::{DisplayList, PaintCommand, PaintCounts, PaintGlyph, PaintRect, PaintSink};
 
 mod strings;
+
+mod styles;
+use styles::StyleTable;
 
 mod accessibility;
 pub use accessibility::{AccessCounts, AccessNode, AccessSink, AccessTree, access_states};

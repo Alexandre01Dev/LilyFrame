@@ -39,10 +39,17 @@ public static class AtomicCssEmitter
                     {
                         string identity = block.Condition.Key + "\0" + css.Property + "\0" + css.Value;
                         string className = "lf-" + Hash(identity);
-                        if (!rules.ContainsKey(identity))
+                        if (!rules.TryGetValue(identity, out AtomicRule? existing))
                         {
                             rules.Add(identity, new AtomicRule(block.Condition, declaration.Property.Order, css,
                                 className));
+                        }
+                        else if (existing.PropertyOrder < declaration.Property.Order)
+                        {
+                            // One CSS declaration can come from two registry properties (`overflow: hidden` and
+                            // `ellipsis: true`). Within a condition the later registry property wins on every
+                            // element, whichever style registered the shared atom first.
+                            rules[identity] = existing with { PropertyOrder = declaration.Property.Order };
                         }
 
                         if (uniqueClasses.Add(className))
@@ -85,6 +92,12 @@ public static class AtomicCssEmitter
                          .ThenBy(item => item.Declaration.Value, StringComparer.Ordinal)
                          .ThenBy(item => item.ClassName, StringComparer.Ordinal))
             {
+                // A platform's rule, under the root's platform attribute (MossPlatforms.WebScript sets it).
+                if (group.Key.Platform is { } platform)
+                {
+                    cssText.Append(MossPlatforms.WebSelector(platform));
+                }
+
                 cssText.Append('.').Append(rule.ClassName);
                 if (group.Key.State is { } state)
                 {
@@ -137,8 +150,16 @@ public static class AtomicCssEmitter
             return 0;
         }
 
-        int breakpointIndex = condition.Breakpoint is null ? -1 : sheet.BreakpointIndex(condition.Breakpoint);
         int stateIndex = condition.State is null ? 0 : (int)condition.State + 1;
+        if (condition.Platform is { } platform)
+        {
+            // [platform] .class is (0,2,0): before the state rules it ties with, so that a state wins over a platform's
+            // base; a platform's state rule (0,3,0) wins over both wherever it is.
+            int platformIndex = MossPlatforms.Names.ToList().IndexOf(platform);
+            return condition.State is null ? 5 : 1000 + (platformIndex * 10) + stateIndex;
+        }
+
+        int breakpointIndex = condition.Breakpoint is null ? -1 : sheet.BreakpointIndex(condition.Breakpoint);
         return condition.Breakpoint is null ? 10 + stateIndex : 100 + (breakpointIndex * 10) + stateIndex;
     }
 

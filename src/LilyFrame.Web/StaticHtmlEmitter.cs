@@ -3,6 +3,8 @@ using System.Text;
 using System.Text.Encodings.Web;
 using LilyFrame.Model.Diagnostics;
 using LilyFrame.Model.Nodes;
+using LilyFrame.Style.Moss;
+using LilyFrame.Style.Moss.Semantics;
 using LilyFrame.Web.Diagnostics;
 
 namespace LilyFrame.Web;
@@ -11,7 +13,7 @@ namespace LilyFrame.Web;
 /// Emits a deliberately constrained static HTML fragment from LilyFrame's typed node model. This is not a general
 /// HTML renderer: unsupported kinds, features, and values produce errors and no HTML is returned.
 /// </summary>
-public static class StaticHtmlEmitter
+public static partial class StaticHtmlEmitter
 {
     /// <summary>Maximum number of node levels accepted; the root node has depth one.</summary>
     public const int MaximumNodeDepth = 128;
@@ -131,6 +133,18 @@ public static class StaticHtmlEmitter
         private static readonly Uri ROOT_RELATIVE_BASE = new Uri("https://lilyframe.invalid/");
 
         private readonly HashSet<string> _ids = new HashSet<string>(StringComparer.Ordinal);
+
+        /// <summary>Creates a fragment context (styles rejected) or a page context (one style per node, emitted as
+        /// its atomic classes).</summary>
+        public EmissionContext(ResolvedStyleSheet? sheet = null, CssEmission? css = null)
+        {
+            Sheet = sheet;
+            Css = css;
+        }
+
+        private ResolvedStyleSheet? Sheet { get; }
+
+        private CssEmission? Css { get; }
 
         private sealed record TreeFrame(
             Node Node,
@@ -303,11 +317,15 @@ public static class StaticHtmlEmitter
                     "that supports reconciliation.");
             }
 
-            if (node.Styles.IsDefault || !node.Styles.IsEmpty)
+            if (Sheet is null && (node.Styles.IsDefault || !node.Styles.IsEmpty))
             {
                 Add(StaticHtmlDiagnostics.UnsupportedFeature, path,
-                    "Named MOSS styles are not supported by this HTML first slice.",
-                    "Remove the styles or emit them through a separately reviewed style-composition pipeline.");
+                    "Named MOSS styles are not supported by fragment emission.",
+                    "Remove the styles, or emit a page with StaticHtmlEmitter.EmitPage and its MOSS stylesheet.");
+            }
+            else if (Sheet is not null)
+            {
+                ValidateStyleReference(node, path);
             }
 
             if (node.Handlers is null || !node.Handlers.IsEmpty)
@@ -513,8 +531,39 @@ public static class StaticHtmlEmitter
             return definition.Tag;
         }
 
+        private void ValidateStyleReference(Node node, NodePath path)
+        {
+            if (node.Styles.IsDefault)
+            {
+                Add(StaticHtmlDiagnostics.InvalidTree, path, "The node has a default, uninitialized style list.",
+                    "Construct styles through Node.WithStyles.");
+            }
+            else if (node.Styles.Length > 1)
+            {
+                Add(StaticHtmlPageDiagnostics.MultipleStyles, path,
+                    $"The node references {node.Styles.Length} MOSS styles ({string.Join(", ", node.Styles)}).",
+                    "Atomic classes of several styles apply in stylesheet order, not in the node's style order, so " +
+                    "the page would not mean what the style list says. Compose the styles in .moss with `extends`.");
+            }
+            else if (node.Styles.Length == 1 && Sheet is { } sheet && sheet.FindStyle(node.Styles[0]) is null)
+            {
+                Add(StaticHtmlPageDiagnostics.UnknownStyle, path,
+                    $"Style `{node.Styles[0]}` is not declared in the MOSS stylesheet.",
+                    "A node's style name must refer to a `style` of the compiled .moss sheet.");
+            }
+        }
+
         private void AppendCommonAttributes(Node node)
         {
+            if (Css is not null && !node.Styles.IsDefault && node.Styles.Length == 1)
+            {
+                ImmutableArray<string> classes = Css.ClassesFor(node.Styles[0]);
+                if (!classes.IsEmpty)
+                {
+                    AppendAttribute("class", string.Join(" ", classes));
+                }
+            }
+
             if (node.GetProp("id") is StringProp id && IsSafeId(id.Value))
             {
                 AppendAttribute("id", id.Value);
@@ -625,7 +674,7 @@ public static class StaticHtmlEmitter
 
         private static bool IsAsciiLetter(char character) => character is >= 'A' and <= 'Z' or >= 'a' and <= 'z';
 
-        private static bool IsSafeUri(string? value)
+        internal static bool IsSafeUri(string? value)
         {
             if (string.IsNullOrWhiteSpace(value) || value.Any(character => char.IsControl(character)
                 || char.IsWhiteSpace(character) || character is '\\' or '"' or '\'' or '<' or '>'))

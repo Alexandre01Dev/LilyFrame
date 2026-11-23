@@ -96,6 +96,21 @@ public static class MossResolver
                     AddBlock(state.Body, new StyleCondition(null, StyleStates.Parse(state.State)), node.Name,
                         blocks, expander, keyframeNames, diagnostics);
                 }
+                else if (member is BreakpointBlockNode platform && MossPlatforms.IsPlatform(platform.Breakpoint))
+                {
+                    // A platform's block: its declarations, and its states, apply on that platform only.
+                    AddBlock(platform.Body, new StyleCondition(null, null, platform.Breakpoint), node.Name,
+                        blocks, expander, keyframeNames, diagnostics);
+                    foreach (MemberNode nested in platform.Body.Members)
+                    {
+                        if (nested is StateBlockNode nestedState)
+                        {
+                            AddBlock(nestedState.Body,
+                                new StyleCondition(null, StyleStates.Parse(nestedState.State), platform.Breakpoint),
+                                node.Name, blocks, expander, keyframeNames, diagnostics);
+                        }
+                    }
+                }
                 else if (member is BreakpointBlockNode breakpoint)
                 {
                     if (!breakpoints.Any(candidate => candidate.Name == breakpoint.Breakpoint))
@@ -174,6 +189,14 @@ public static class MossResolver
             {
                 diagnostics.Report(MossDiagnostics.InvalidBreakpoints, declaration.NameSpan,
                     $"breakpoint `{declaration.Name}` is declared more than once", "use unique breakpoint names");
+                continue;
+            }
+
+            if (MossPlatforms.IsPlatform(declaration.Name))
+            {
+                diagnostics.Report(MossDiagnostics.InvalidBreakpoints, declaration.NameSpan,
+                    $"`{declaration.Name}` names a platform, not a breakpoint",
+                    "give the breakpoint another name; `@" + declaration.Name + " { }` in a style is that platform's block");
                 continue;
             }
 
@@ -426,7 +449,10 @@ public static class MossResolver
             .Concat(breakpoints.SelectMany(breakpoint => new[]
             {
                 new StyleCondition(breakpoint.Name, null),
-            }.Concat(StyleStates.InOrder.Select(state => new StyleCondition(breakpoint.Name, state)))));
+            }.Concat(StyleStates.InOrder.Select(state => new StyleCondition(breakpoint.Name, state)))))
+            // Then each platform's block and its states.
+            .Concat(MossPlatforms.Names.SelectMany(platform => new[] { new StyleCondition(null, null, platform) }
+                .Concat(StyleStates.InOrder.Select(state => new StyleCondition(null, state, platform)))));
         return conditions.Where(blocks.ContainsKey).Select(condition => new ResolvedBlock(condition,
             blocks[condition].Values.OrderBy(declaration => declaration.Property.Order).ToImmutableArray()))
             .ToImmutableArray();

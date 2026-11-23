@@ -67,7 +67,8 @@ public static class StaticHtmlDiagnostics
 
     internal static LfDiagnostic Create(string code, string path, string message, string why)
     {
-        HtmlDiagnosticDefinition definition = BY_CODE[code];
+        HtmlDiagnosticDefinition definition = BY_CODE.GetValueOrDefault(code)
+            ?? StaticHtmlPageDiagnostics.All.Single(candidate => candidate.Code == code);
         SourceLocation location = new SourceLocation(null, new TextSpan(0, 0), 1, 1, 1, 1);
         return new LfDiagnostic(code, LfSeverity.Error, $"{path}: {message}", location, why, definition.Help);
     }
