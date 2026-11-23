@@ -2105,4 +2105,44 @@
     constructor() { throw new TypeError('Illegal constructor'); }
   }
   defineHandlers(Window.prototype, GLOBAL_HANDLERS.concat(WINDOW_HANDLERS, ['devicemotion', 'deviceorientation', 'deviceorientationabsolute', 'appinstalled', 'beforeinstallprompt']));
+  // The window's named properties (WebIDL's WindowProperties, between Window.prototype and EventTarget.prototype):
+  // the document's elements by id, and embed, form, iframe, img and object by name (an iframe gives its window).
+  const NAMED_BY_NAME = new Set(['embed', 'form', 'iframe', 'img', 'object']);
+  function namedProperty(name) {
+    const doc = N.main();
+    const found = [];
+    for (const e of N.elements(doc, 0, '')) {
+      if (N.getAttrNS(e, '', 'id') === name || (N.ns(e) === 1 && NAMED_BY_NAME.has(N.string(e, 0)) && N.getAttrNS(e, '', 'name') === name)) found.push(e);
+    }
+    if (!found.length) return undefined;
+    if (found.length === 1) {
+      const e = found[0];
+      if (isHtml(e, 'iframe') && frames.has(e)) return frames.get(e).window;
+      return wrap(e);
+    }
+    return staticList(found);
+  }
+  const windowProperties = new Proxy(Object.create(EventTarget.prototype), {
+    get(target, key, receiver) {
+      if (typeof key === 'string' && key !== '' && !(key in target)) {
+        const v = namedProperty(key);
+        if (v !== undefined) return v;
+      }
+      return Reflect.get(target, key, receiver);
+    },
+    has(target, key) {
+      if (key in target) return true;
+      return typeof key === 'string' && key !== '' && namedProperty(key) !== undefined;
+    },
+    getOwnPropertyDescriptor(target, key) {
+      if (typeof key === 'string' && key !== '' && !(key in target)) {
+        const v = namedProperty(key);
+        if (v !== undefined) return { value: v, writable: true, enumerable: false, configurable: true };
+      }
+      return Reflect.getOwnPropertyDescriptor(target, key);
+    },
+    set(target, key, value, receiver) { return Reflect.set(target, key, value, receiver); },
+    defineProperty() { return false; },
+  });
+  Object.setPrototypeOf(Window.prototype, windowProperties);
   Object.setPrototypeOf(G, Window.prototype);
