@@ -43,8 +43,10 @@ restyles its media queries and viewport units (width and height) before it is la
 remove boxes (which a restyle in place cannot do, in either host), the page is compiled again for the window's size.
 The element with the focus keeps it when scripts make the page compile again. Hidden captures against the C# bundle
 (hovered, pressed and focused at 45 places on states, 12 on forms): identical; resized from 1000x1000 to 480-1300 px
-wide: identical to the page compiled at that size. The cost: the compilation stays in memory (about 27 MB more on
-bootstrap-cheatsheet's 2,328 nodes, half of it the compiler's node tree).
+wide: identical to the page compiled at that size. The cost: the compilation stays in memory (about 10 MB on
+bootstrap-cheatsheet's 2,328 nodes, 40 MB on big-wikipedia-earth's 26,913: the compiler's nodes, its computed values
+for the elements with children, the DOM, the cascade). A page without scripts keeps nothing else of its site: when a
+resize adds or removes boxes it is read again from its file and compiled for the window's size.
 
 FrogLight looks for `Engine.dll` in this order: `FROG_ENGINE`, beside the executable,
 `CLionProjects\FrogEngine-CPP-lf-d3d\cmake-build-release`, then the C# host's `Core\runtimes`. If the engine has
@@ -77,8 +79,10 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
 - **Benches**: `--bench scroll[:N]` and `--bench resize[:N]` (LilyFrameDesktop's): every frame drawn, from the fifth
   the pointer at the window's centre, then N frames (300 by default) scrolled 40 px each (back at the ends) or the window
   8 px wider or narrower (700 to 1300 px); printed: the frame's own time (scripts, layout, painting, the draw list
-  rendered) and the frame-to-frame time (median, p90, p99, max, mean), the frames over 16.7 and 33 ms, the peak working
-  set and private bytes. While the page only scrolls nothing is laid out or read again: the hover waits until the scroll
+  rendered) and the frame-to-frame time (median, p90, p99, max, mean), the frames over 16.7 and 33 ms, the private
+  working set's peak over those frames (Task Manager's Memory column), the peak working set and private bytes, the
+  engine faces loaded. The bench starts from rest: the at-rest trim done first, as after two seconds without input
+  (LilyFrameDesktop's reference figures are measured so); `--trim off` measures without it. While the page only scrolls nothing is laid out or read again: the hover waits until the scroll
   has rested 100 ms (as Chromium), the paint order and the text's lines are kept with their display list (the lines
   read only while a selection, a field or a drag uses them), and only what is in the window is drawn.
 - **Diagnostics**: `--stats` (frames drawn and skipped, and memory, every second); `--hidden --exit-after s` (the real
@@ -194,7 +198,9 @@ The DOM's host questions FrogLight answers include `layout` (the JS bridge since
 as the core reads them (document ABI 26, `lf_ui_document_read_boxes`) for offset*, offsetParent, client* and scroll*,
 as 26 numbers (`[]` for an element without a box), the root standing for itself as an offset parent.
 
-A bundle compiled from HTML carries the page's DOM (`DOMS`). FrogLight loads the JS bridge (`lilyframe_jsbridge.dll`,
+A bundle compiled from HTML carries the page's DOM (`DOMS`). A page that cannot run a script (no `script` element,
+no `on…` handler attribute) gets no JS world: its DOM and bytecode are given back at once. Otherwise FrogLight loads
+the JS bridge (`lilyframe_jsbridge.dll`,
 ABI `lfjs_*`: QuickJS-ng and the emulated DOM) at run time; it is an optional module, and nothing is linked at build
 time. Where it comes from:
 
@@ -316,6 +322,45 @@ Two traps found along the way:
   Direct3D 11. Captures therefore present every frame too.
 - Building each font from the C# host's ~250 common characters multiplies the kerning pairs; FrogLight uses printable
   ASCII plus the page's own characters, which measures nothing differently.
+
+### Scrolling and resizing big pages (the user's target: 30-40 MB)
+
+Task Manager's Memory column (the private working set), its peak over 100 frames of `--bench` in a hidden 1100x720
+window (Direct3D 11 and the memory profile, lf-ui-d3d 0704e71): without the at-rest trim, before → after this round;
+then from rest after the trim, as a page opened a few seconds ago is (what the frames touch again).
+
+| Page | Scrolling, bundle | Scrolling, `--site` | Resizing, bundle | Resizing, `--site` |
+|---|---|---|---|---|
+| big-wikipedia-earth (26,913 nodes) | 183 → 149; 35 from rest | 321 → 213; 103 | 226 → 192; 156 | 363 → 261; 204 |
+| big-bootstrap-docs-navbar (14,833) | 114 → 92; 20 | 206 → 138; 29 | 112 → 91; 57 | 252 → 175; 160 |
+| bootstrap-cheatsheet (2,343, scripts) | 50 → 48; 6 | 79 → 72; 9 | 76 → 60; 32 | 107 → 83; 60 |
+
+What was FrogLight's own, and was cut:
+
+- **The host's page**: one copy of each distinct style (`SharedStyle`, interned as the bundle is read: big-wikipedia-earth
+  has a few hundred), the rare members boxed (a node 1,384 → 432 bytes): big-wikipedia-earth's page 43.5 → 13.6 MB.
+  The document's build buffers are given back after the build.
+- **The JS world**: none for a page that cannot run a script (QuickJS and the DOM in it: 3 MB on an empty page).
+- **The compilation kept for a `--site` page's states** (the compiler, `lily/compiler-rs` PORT.md): a compiler node
+  2,528 → 536 bytes, styles interned, no room kept that it does not use: about 100 → 40 MB on big-wikipedia-earth.
+- **The engine's faces**: given back when the display list no longer draws with them (`Host::fonts_in_use`,
+  `font_unload`); a window resized through font sizes in vw loaded one per width (bootstrap-cheatsheet 410 → 11).
+
+What remains is mostly not FrogLight's (counted with a counting allocator in a probe of the same crates):
+
+- **The core document** (document ABI 26, `lily/moss-on-core` 0672e30): about 95 MB on big-wikipedia-earth once laid
+  out, 30 MB more while resizing (the four layouts it reserves ahead, touched one after the other), 50 MB on
+  big-bootstrap-docs-navbar, 10 MB on the cheatsheet. The core at 526a4a3 (document ABI 30) keeps one copy of its
+  slots and styles with an undo journal (a 2,401-node page 10.1 → 7.8 MB after its first batch, as its session
+  measured), and the C# host counts about 44 MB of the core's native memory on big-wikipedia-earth: FrogLight gets that
+  by moving to ABI 30 with the C# host (the compiler's direction, containment, sticky and last-baseline changes ported).
+- **The engine, Direct3D 11 and the driver**: 19 MB on an empty page (a window and a swap chain alone take 8 MB).
+- **The JS world of a page with scripts**: 7 MB on the cheatsheet (QuickJS running bootstrap.bundle.min.js).
+- **A `--site` page's states at work**: a hover restyles through the kept compilation (40 MB on big-wikipedia-earth)
+  and lays the page out again: from rest, scrolling it touches 103 MB against 35 for its bundle (that bundle has no
+  states). Precompiling the states' effects would let the compilation go, as the C# host plans.
+- **FrogLight's page**: 13.6 MB on big-wikipedia-earth, 5 MB on the cheatsheet; the display list and scene read from
+  the core 5 MB.
 
 ### Scripts against Edge 158
 
