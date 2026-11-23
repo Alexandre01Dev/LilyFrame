@@ -5808,3 +5808,265 @@ fn memory_of_a_large_document() {
         (live_bytes() - before) / count as i64
     );
 }
+
+/// A box with a ratio and a definite height has the width the ratio gives as its intrinsic widths: a flex item with
+/// `flex-basis: content` (max-content), a 20 width, a 100 height and a 1/1 ratio is 100 wide, as Edge 158 lays out
+/// WPT css-sizing `aspect-ratio/flex-aspect-ratio-021`.
+#[test]
+fn keyword_sizes_of_a_box_with_a_ratio_come_from_its_height() {
+    let (mut document, _) = document();
+    let mut row = sized(984.0, 0.0);
+    row.layout.height = Length::Auto;
+    row.layout.align_items = Align::Stretch;
+    let mut item = sized(20.0, 100.0);
+    item.layout.display = Display::Block;
+    item.layout.basis = Length::MaxContent;
+    item.layout.aspect_ratio = Some(1.0);
+    item.layout.min_width = Length::Points(0.0);
+    item.layout.shrink = 1.0;
+    let ids = apply(
+        &mut document,
+        &[insert(None, row), insert(Some(0), item)],
+        "",
+    );
+    assert_eq!(rects_of(&document, &ids)[1], (0.0, 0.0, 100.0, 100.0));
+}
+
+/// `stretch` (document ABI 23) as Edge 158 sizes the Taffy fixtures `block_height_stretch_margins_*` and
+/// `block_absolute_width_stretch_inset_margin`: in a block 100 tall, a stretch height with 10 margins takes the whole
+/// 100 where no border or padding separates its margins from the block's edges (they collapse through), 85 with a
+/// bottom border of 5 (border-box) or a top padding of 5; an absolute box's stretch width is its containing block less
+/// its insets (an auto one counts 0) and margins.
+#[test]
+fn stretch_sizes_fill_the_room_their_margins_leave() {
+    use crate::flex::Position;
+    let stretched = |border_bottom: f64, padding_top: f64| {
+        let (mut document, _) = document();
+        let mut root = sized(100.0, 0.0);
+        root.layout.display = Display::Block;
+        root.layout.height = Length::Auto;
+        let mut parent = sized(100.0, 100.0);
+        parent.layout.display = Display::Block;
+        parent.layout.position = Position::Static;
+        parent.layout.border.bottom = border_bottom;
+        parent.layout.padding.top = Length::Points(padding_top);
+        let mut child = Style::default();
+        child.layout.display = Display::Block;
+        child.layout.height = Length::Stretch;
+        child.layout.margin = flex::EdgeLengths::all(Length::Points(10.0));
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, root),
+                insert(Some(0), parent),
+                insert(Some(1), child),
+            ],
+            "",
+        );
+        rects_of(&document, &ids)[2].3
+    };
+    assert_eq!(
+        (
+            stretched(0.0, 0.0),
+            stretched(5.0, 0.0),
+            stretched(0.0, 5.0)
+        ),
+        (100.0, 85.0, 85.0)
+    );
+    let (mut document, _) = document();
+    let mut root = sized(120.0, 120.0);
+    root.layout.display = Display::Block;
+    let absolute = |left: Length, right: Length, margin_right: f64| {
+        let mut style = Style::default();
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Absolute;
+        style.layout.inset.top = Length::Points(0.0);
+        style.layout.inset.left = left;
+        style.layout.inset.right = right;
+        style.layout.margin.right = Length::Points(margin_right);
+        style.layout.width = Length::Stretch;
+        style.layout.height = Length::Points(10.0);
+        style
+    };
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), absolute(Length::Points(10.0), Length::Auto, 5.0)),
+            insert(Some(0), absolute(Length::Auto, Length::Points(20.0), 0.0)),
+        ],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(
+        ((rects[1].0, rects[1].2), (rects[2].0, rects[2].2)),
+        ((10.0, 105.0), (0.0, 100.0))
+    );
+}
+
+/// A float after content in a run goes on the line that content ends on when it fits beside it, else below it (as
+/// Edge 158 lays out WPT CSS2 `float-nowrap-*`): after a 96 wide word in an 80 wide block, a 40 wide right float goes
+/// below the line (18); after a 32 wide one, on it (the next word, 52 with the first, wraps under the first).
+#[test]
+fn a_float_in_a_run_goes_on_its_line_or_below_it() {
+    use crate::flex::{Float, Position};
+    use crate::retained::Strut;
+    let lay_out = |first: &str| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let word = |text: &mut String, string: &str| {
+            let mut style = text_leaf(Style::default(), font, text, string);
+            style.layout.display = Display::Block;
+            style.layout.inline = true;
+            style
+        };
+        let mut block = sized(80.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        let mut float = sized(40.0, 20.0);
+        float.layout.display = Display::Block;
+        float.layout.float = Float::Right;
+        let operations = [
+            insert(None, block),
+            insert(Some(0), word(&mut text, first)),
+            insert(Some(0), float),
+            insert(Some(0), word(&mut text, "bb")),
+        ];
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        (rects[2].0, rects[2].1, rects[3].0, rects[3].1)
+    };
+    assert_eq!(lay_out("aaaaaaaaaaaa "), (40.0, 18.0, 0.0, 19.0));
+    assert_eq!(lay_out("aaaa "), (40.0, 0.0, 0.0, 19.0));
+}
+
+/// A column flex container sized by its content takes its items' intrinsic contributions, before they are flexed, as
+/// Edge 158 lays out WPT css-sizing `aspect-ratio/flex-aspect-ratio-013` (an inline-flex column wrap 100 tall whose
+/// 1/1 item is 50 tall and grows to 100: the container is 50 wide, the item 100) and css-flexbox
+/// `flex-item-transferred-sizes-padding-border-sizing` (a floated column: an item's min-height of 100 transfers
+/// through its ratio to a min-width of 100, the container is 100 wide).
+#[test]
+fn column_containers_take_their_items_contributions() {
+    use crate::flex::{FlexDirection, FlexWrap, Float, Position};
+    let lay_out = |container: Style, item: Style| {
+        let (mut document, _) = document();
+        let mut root = sized(984.0, 600.0);
+        root.layout.display = Display::Block;
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, root),
+                insert(Some(0), container),
+                insert(Some(1), item),
+            ],
+            "",
+        );
+        let rects = rects_of(&document, &ids);
+        (rects[1].2, rects[1].3, rects[2].2, rects[2].3)
+    };
+    let mut wrap = Style::default();
+    wrap.layout.display = Display::Flex;
+    wrap.layout.inline = true;
+    wrap.layout.position = Position::Static;
+    wrap.layout.direction = FlexDirection::Column;
+    wrap.layout.wrap = FlexWrap::Wrap;
+    wrap.layout.height = Length::Points(100.0);
+    let mut grows = Style::default();
+    grows.layout.display = Display::Block;
+    grows.layout.aspect_ratio = Some(1.0);
+    grows.layout.min_height = Length::Points(0.0);
+    grows.layout.height = Length::Points(50.0);
+    grows.layout.grow = 1.0;
+    assert_eq!(lay_out(wrap, grows), (50.0, 100.0, 100.0, 100.0));
+    let mut floated = Style::default();
+    floated.layout.display = Display::Flex;
+    floated.layout.position = Position::Static;
+    floated.layout.direction = FlexDirection::Column;
+    floated.layout.float = Float::Left;
+    let mut padded = Style::default();
+    padded.layout.display = Display::Block;
+    padded.layout.box_sizing = BoxSizing::BorderBox;
+    padded.layout.padding.left = Length::Points(25.0);
+    padded.layout.padding.right = Length::Points(25.0);
+    padded.layout.min_height = Length::Points(100.0);
+    padded.layout.aspect_ratio = Some(1.0);
+    assert_eq!(lay_out(floated, padded), (100.0, 100.0, 100.0, 100.0));
+}
+
+/// A float wider than its containing block stays where it comes when no float narrows its room (CSS 2.1 §9.5.1 rules
+/// 3 and 7, WPT CSS2 `floats-rule3-outside-left-001`): in a 500 wide float holding a 50 × 300 right float, a block
+/// with a 100 right margin (400 wide) holds a 425 wide left float, at its top: it reaches 425, short of the right
+/// float at 450.
+#[test]
+fn a_float_wider_than_its_block_stays_when_no_float_narrows_it() {
+    use crate::flex::{Float, Position};
+    let (mut document, _) = document();
+    let mut root = sized(984.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut context = sized(500.0, 500.0);
+    context.layout.display = Display::Block;
+    context.layout.float = Float::Left;
+    let mut right = sized(50.0, 300.0);
+    right.layout.display = Display::Block;
+    right.layout.float = Float::Right;
+    let mut block = Style::default();
+    block.layout.display = Display::Block;
+    block.layout.position = Position::Static;
+    block.layout.margin.right = Length::Points(100.0);
+    let mut wide = sized(425.0, 10.0);
+    wide.layout.display = Display::Block;
+    wide.layout.float = Float::Left;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), context),
+            insert(Some(1), right),
+            insert(Some(1), block),
+            insert(Some(3), wide),
+        ],
+        "",
+    );
+    assert_eq!(rects_of(&document, &ids)[4], (0.0, 0.0, 425.0, 10.0));
+}
+
+/// A column-wrap flex container's max-content width is its columns side by side (Edge 158, WPT css-flexbox
+/// `intrinsic-size/col-wrap-001`): 100 tall, `width: max-content`, two 50 wide items of 100 base size make two columns:
+/// 100 wide, the items at 0 and 50.
+#[test]
+fn a_column_wrap_container_is_as_wide_as_its_columns() {
+    use crate::flex::{FlexDirection, FlexWrap, Position};
+    let (mut document, _) = document();
+    let mut root = sized(984.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = Style::default();
+    container.layout.display = Display::Flex;
+    container.layout.position = Position::Static;
+    container.layout.direction = FlexDirection::Column;
+    container.layout.wrap = FlexWrap::Wrap;
+    container.layout.height = Length::Points(100.0);
+    container.layout.width = Length::MaxContent;
+    let item = || {
+        let mut item = Style::default();
+        item.layout.display = Display::Block;
+        item.layout.width = Length::Points(50.0);
+        item.layout.min_height = Length::Points(0.0);
+        item.layout.basis = Length::Points(100.0);
+        item.layout.shrink = 0.0;
+        item
+    };
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), container),
+            insert(Some(1), item()),
+            insert(Some(1), item()),
+        ],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[1].2, rects[2].0, rects[3].0), (100.0, 0.0, 50.0));
+}

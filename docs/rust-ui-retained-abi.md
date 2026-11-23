@@ -953,8 +953,11 @@ No structure changes: four `lf_ui_length` units (C# `UiLengthUnit`, `UiLength.Mi
   borders added, whatever its `box-sizing`; such a width contributes that size to its container's intrinsic sizes;
 - `_FIT_CONTENT` (5): its max-content width within the room its containing block leaves (less its margins), never
   under its min-content width;
-- `_STRETCH` (6): that room (`-webkit-fill-available`); as a height, a definite containing block's height less the
-  margins;
+- `_STRETCH` (6): that room (`-webkit-fill-available`; an absolute box's is its containing block less its insets, an
+  auto one counting 0); as a height, a definite containing block's height less the margins, but in a block a margin at
+  an edge with no border or padding collapses through it and takes nothing (Taffy `block_height_stretch_margins_*`);
+- a box with a ratio and a definite height has the width the ratio gives as its min-content, max-content and
+  fit-content widths (`flex-basis: content`, a host's `MaxContent`, WPT `aspect-ratio/flex-aspect-ratio-021`);
 - in the block axis the others behave as `auto`, as in Chromium;
 - as `min-width` or `max-width` they limit the width (a box sized by its content is laid out again at the limit); as a
   flex basis they give the base size as that width would.
