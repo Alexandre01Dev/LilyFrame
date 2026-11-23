@@ -1812,8 +1812,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 Length::MinContent | Length::MaxContent | Length::FitContent
             )
         };
-        // A table: its maximum height never shrinks it, its minimum is its content already (as Edge 158).
-        if let (Some(value), None) = (height, forced_height)
+        // A table: its maximum height never shrinks it, its minimum is its content already (as Edge 158). An absolute
+        // box's height between its insets is limited too (Edge 158, WPT css-position `position-absolute-fit-content`:
+        // `top: 0; bottom: 0; max-height: fit-content` in a 200 high block, around a 100 high child, is 100 high).
+        if let Some(value) = height
+            && (forced_height.is_none() || style.position.out_of_flow())
             && (content_keyword(style.min_height) || content_keyword(style.max_height))
             && style.display != Display::Table
             && self.measuring != node

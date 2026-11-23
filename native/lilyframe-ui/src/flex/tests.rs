@@ -2408,6 +2408,47 @@ fn vertical(top: f64, bottom: f64) -> EdgeLengths {
     }
 }
 
+/// A content keyword limits an absolute box's height between its insets too (Edge 158, WPT css-position
+/// `position-absolute-fit-content`): `top: 0; bottom: 0` in a 200 high block around a 100 high child, `max-height:
+/// fit-content` makes it 100 high; in a 50 high block, `min-height: max-content` makes it 100.
+#[test]
+fn content_keyword_limits_hold_between_an_absolute_box_s_insets() {
+    let lay_out = |height: f64, min: Length, max: Length| {
+        let mut tree = FlexTree::new(Style {
+            display: Display::Block,
+            position: Position::Relative,
+            width: p(100.0),
+            height: p(height),
+            ..Style::default()
+        });
+        let absolute = tree
+            .add(
+                NodeId::ROOT,
+                block(Style {
+                    position: Position::Absolute,
+                    inset: EdgeLengths::all(p(0.0)),
+                    min_height: min,
+                    max_height: max,
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        tree.add(
+            absolute,
+            block(Style {
+                height: p(100.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        bounds(&layout, absolute).height
+    };
+    assert_eq!(lay_out(200.0, Length::Auto, Length::FitContent), 100.0);
+    assert_eq!(lay_out(200.0, Length::Auto, Length::Auto), 200.0);
+    assert_eq!(lay_out(50.0, Length::MaxContent, Length::Auto), 100.0);
+}
+
 /// A minimum or maximum height that changes a box's height drops its last child's bottom margin: it is not inside the
 /// box, nor after it (Edge 158, a 49 high child with a 10 bottom margin: `min-height` 50, 55 and 59 make the box that
 /// high with the next box right after it, `max-height: 30px` too; `min-height: 40px` changes nothing, the margin
