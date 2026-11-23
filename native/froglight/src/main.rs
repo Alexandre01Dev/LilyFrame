@@ -547,6 +547,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     // The page's scripts, through the JS bridge (an optional module loaded at run time), started after the first frame
     // (the page laid out, so that scripts asking for boxes get them).
     let mut steps_seen = 0usize;
+    let mut scenario_done = false;
     let dom = opened.dom.take();
     let bytecode = std::mem::take(&mut opened.scripts);
     let mut world = if dom.is_some() && args.scripts { js::JsBridge::new() } else { None };
@@ -838,6 +839,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if let (Some(prefix), Some(s)) = (&args.capture_steps, scripts.as_ref()) {
             let messages = s.messages();
             for (_, text) in messages.iter().skip(steps_seen) {
+                scenario_done |= text.starts_with("TODO-DONE");
                 if let Some(rest) = text.strip_prefix("TODO-STEP ") {
                     let name = rest.split(' ').next().unwrap_or("step");
                     let shot = format!("{prefix}-{name}.bmp");
@@ -851,8 +853,12 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             let frames = view.frames;
             // After the frames asked for, and once what moves on its own has come to rest (a scroll easing: the C#
             // host reaches it by drawing at the screen's rate; this capture draws as fast as it can).
-            let scripts_idle =
-                world.is_none() || scripts.as_ref().is_some_and(|s| s.next_wake().is_none()) || started.elapsed().as_secs() >= 10;
+            // A scenario captured step by step runs to its end (TODO-DONE), up to a minute.
+            let scripts_idle = if args.capture_steps.is_some() {
+                world.is_none() || scenario_done || started.elapsed().as_secs() >= 60
+            } else {
+                world.is_none() || scripts.as_ref().is_some_and(|s| s.next_wake().is_none()) || started.elapsed().as_secs() >= 10
+            };
             if frames >= args.frames && (!view.animating() || frames >= args.frames + 600) && scripts_idle {
                 if args.memory && trimmed_at.is_none() {
                     report_memory("before the trim", Some(&host));

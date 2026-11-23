@@ -41,6 +41,8 @@ pub struct Dom {
 
 struct HostData {
     sources: HashMap<String, String>,
+    /// The site's folder (a page compiled in the process): a module the scripts import is read from it.
+    site_root: Option<String>,
     element_node: HashMap<i32, usize>,
     node_element: HashMap<usize, i32>,
     messages: Vec<(String, String)>,
@@ -79,6 +81,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 .get(src)
                 .or_else(|| data.sources.iter().find(|(k, _)| src.ends_with(k.as_str())).map(|(_, v)| v))
                 .cloned()
+                .or_else(|| site_file(data.site_root.as_deref()?, src))
         }
         "focus" => {
             let node = *data.element_node.get(&arg.trim().parse::<i32>().ok()?)?;
@@ -174,6 +177,7 @@ impl Scripts {
         let mut scripts = Scripts {
             data: Rc::new(RefCell::new(HostData {
                 sources: dom.sources.clone(),
+                site_root: live.as_ref().map(|l| l.root().to_owned()),
                 element_node,
                 node_element,
                 messages: Vec::new(),
@@ -427,4 +431,19 @@ mod tests {
         assert!(!super::simple("two  spaces"));
         assert!(!super::simple("line\nbreak"));
     }
+}
+
+/// A file of the site a module address names (`/C:/site/lib/x.js`, `file:///C:/site/lib/x.js`, percent-escaped),
+/// read only when it is inside the site's folder.
+fn site_file(root: &str, src: &str) -> Option<String> {
+    let path = src.strip_prefix("file://").unwrap_or(src);
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let path = lilyframe_compiler::site::unescape(path);
+    let path = path.strip_prefix('/').filter(|p| p.as_bytes().get(1) == Some(&b':')).unwrap_or(&path);
+    let full = lilyframe_compiler::site::full_path(path);
+    let root = lilyframe_compiler::site::full_path(root);
+    if !full.to_lowercase().starts_with(&root.to_lowercase()) {
+        return None;
+    }
+    std::fs::read(&full).ok().map(|b| lilyframe_compiler::site::decode_text(&b))
 }

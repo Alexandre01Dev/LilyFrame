@@ -15,6 +15,7 @@ use crate::json::{self, Json};
 /// A page of a site, kept to be compiled again.
 pub struct LiveSite {
     options: CompileOptions,
+    root: String,
     file: String,
     /// The compiler's DOM (scripts change it).
     dom: Dom,
@@ -33,7 +34,8 @@ impl LiveSite {
         let (options, file) = site_options(folder, page, desktop_options(width, height));
         let bytes = std::fs::read(&file).map_err(|e| format!("{file}: {e}"))?;
         let dom = html::parse(&decode_text(&bytes), options.xhtml);
-        let mut live = LiveSite { options, file, dom, ids: HashMap::new(), by_id: HashMap::new(), width, height, compiles: 0 };
+        let root = lilyframe_compiler::site::full_path(folder);
+        let mut live = LiveSite { options, root, file, dom, ids: HashMap::new(), by_id: HashMap::new(), width, height, compiles: 0 };
         // Ids in document order, the document 0 (the C# bundle writer's numbering).
         let mut next = 1;
         for n in nodes_and_self(&live.dom, DOCUMENT) {
@@ -45,6 +47,11 @@ impl LiveSite {
             live.by_id.insert(id, n);
         }
         Ok(live)
+    }
+
+    /// The site's folder.
+    pub fn root(&self) -> &str {
+        &self.root
     }
 
     /// The page compiled from its DOM as it is now, as a bundle (in memory): its nodes in their window, the fonts they
