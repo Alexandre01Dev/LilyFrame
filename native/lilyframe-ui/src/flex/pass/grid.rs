@@ -3804,7 +3804,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // 50 × 50, with `align-self: stretch` 100 × 100, 100 high in a 984 wide column 100 × 100, 100% high in an
         // automatic row as wide as its column).
         let ratio = style.aspect_ratio.is_some();
-        let replaced = self.is_measured(entry.node);
+        let replaced = style.replaced;
         let align = alignment(&container, &style);
         let stretch_height = height.is_some()
             && (entry.subgrid & 2 != 0

@@ -596,6 +596,11 @@ public enum UiContentKind : uint
     /// <summary>A leaf (text, an image) whose content box <see cref="IUiMeasurer"/> sizes; it has no children.</summary>
     Measured = 1,
     /// <summary>
+    /// A replaced element (document ABI 34: an image, a canvas, an iframe, an inline svg): measured as <see cref="Measured"/>,
+    /// sized as CSS sizes replaced boxes (its natural width, not its line; normal alignment does not stretch it in a grid).
+    /// </summary>
+    Replaced = 4,
+    /// <summary>
     /// A text leaf the document sets and measures itself (document ABI 4): <see cref="UiStyle.Font"/>, the string's
     /// range in the batch's text and the text style; it has no children.
     /// </summary>

@@ -29,6 +29,7 @@ _Static_assert(sizeof(lf_ui_style) == 824 && _Alignof(lf_ui_style) == 8, "style 
 _Static_assert(offsetof(lf_ui_style, contain) == 784 && offsetof(lf_ui_style, contain_intrinsic_width) == 792 && offsetof(lf_ui_style, contain_intrinsic_height) == 808 && LF_UI_CONTAIN_SIZE == 3u, "size containment (document ABI 29)");
 _Static_assert(offsetof(lf_ui_style, line_clamp) == 788, "line clamp (document ABI 32)");
 _Static_assert(LF_UI_WRAP_BALANCE == 3u, "balanced flex lines (document ABI 33)");
+_Static_assert(LF_UI_CONTENT_REPLACED == 4u, "replaced elements (document ABI 34)");
 _Static_assert(LF_UI_DISPLAY_CONTENTS == 19u, "display: contents (document ABI 22)");
 _Static_assert(LF_UI_LENGTH_MIN_CONTENT == 3u && LF_UI_LENGTH_STRETCH == 6u, "size keywords (document ABI 23)");
 _Static_assert(LF_UI_ALIGN_NORMAL == 6u, "align normal (document ABI 24)");
@@ -49,7 +50,7 @@ _Static_assert(sizeof(lf_ui_key_input) == 40 && offsetof(lf_ui_key_input, node) 
 _Static_assert(sizeof(lf_ui_key_event) == 48 && offsetof(lf_ui_key_event, target) == 24, "key event layout");
 _Static_assert(sizeof(lf_ui_access_node) == 56 && offsetof(lf_ui_access_node, bounds) == 40, "access node layout");
 _Static_assert(sizeof(lf_ui_access_info) == 24 && offsetof(lf_ui_access_info, focused) == 16, "access info layout");
-_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 33u, "static position (document ABI 8)");
+_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 34u, "static position (document ABI 8)");
 _Static_assert(LF_UI_POSITION_FIXED == 3u, "fixed position (document ABI 19)");
 _Static_assert(sizeof(lf_ui_scroll) == 48 && offsetof(lf_ui_scroll, x) == 16 && offsetof(lf_ui_scroll, max_y) == 40, "scroll states (document ABI 18)");
 _Static_assert(LF_UI_DISPLAY_INLINE == 4u && LF_UI_DISPLAY_INLINE_BLOCK == 5u && LF_UI_DISPLAY_INLINE_FLEX == 6u && LF_UI_CONTENT_BREAK == 3u, "inline formatting (document ABI 13)");

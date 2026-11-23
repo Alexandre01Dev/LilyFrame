@@ -703,6 +703,7 @@ impl StylePatch {
         }
         if has(fields::CONTENT) {
             style.content = self.style.content;
+            style.layout.replaced = self.style.layout.replaced;
             style.text = self.style.text;
             style.strut = self.style.strut;
             style.line_break = self.style.line_break;

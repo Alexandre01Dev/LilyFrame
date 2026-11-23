@@ -323,11 +323,16 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * Document ABI 33: LF_UI_WRAP_BALANCE (3), CSS flex-wrap: balance: as many lines as WRAP makes, the
  * items shared among them so that the squares of what each line leaves add up to the least (the last
  * line's too; a tie to the earlier lines' holding more), as Edge 158. No structure changes.
- * Document ABIs 1 to 32 are refused.
+ * Document ABI 34: LF_UI_CONTENT_REPLACED (4), a measured leaf that is a replaced element (an image,
+ * a canvas, an iframe, an inline svg): measured as MEASURED, sized as CSS sizes replaced boxes. A
+ * block-level one with an automatic width takes its natural width, not its line (CSS 2.1 §10.3.4); in
+ * a grid, normal alignment does not stretch it. Any measured leaf with a ratio and an automatic height
+ * takes its height from its used width through the ratio, the width's limits included (CSS 2.1
+ * §10.4), whatever the measurer answered. No structure changes. Document ABIs 1 to 33 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 33u
+#define LF_UI_DOCUMENT_ABI_VERSION 34u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -627,6 +632,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_CONTENT_MEASURED 1u       /* a leaf the measure callback sizes; content is the host's key */
 #define LF_UI_CONTENT_TEXT 2u           /* a text leaf: font, text range and text style; content zero */
 #define LF_UI_CONTENT_BREAK 3u          /* a forced line break (ABI 13): a leaf; content zero, text fields its font */
+#define LF_UI_CONTENT_REPLACED 4u       /* a replaced element (ABI 34): MEASURED, sized as CSS replaced boxes */
 #define LF_UI_WHITE_SPACE_NORMAL 0u     /* spaces collapse; lines break at them */
 #define LF_UI_WHITE_SPACE_NOWRAP 1u     /* spaces collapse; one line */
 #define LF_UI_WHITE_SPACE_PRE 2u        /* ABI 14: spaces and tabs kept, newlines break lines; no wrapping */

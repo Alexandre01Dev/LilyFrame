@@ -8464,3 +8464,110 @@ fn a_subgrid_ratio_item_follows_only_fixed_rows() {
         [(0.0, 0.0, 0.0, 100.0), (0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 10.0, 100.0)]
     );
 }
+
+/// A block-level replaced box (measured content) with an automatic width takes its natural width, not its line
+/// (CSS 2.1 §10.3.4, as Edge 158 lays out WPT CSS2 `normal-flow/block-replaced-width-001`): 15 × 13 in a 192 wide
+/// block, its automatic margins centering it at 88.5.
+#[test]
+fn a_block_level_replaced_box_keeps_its_natural_width() {
+    use crate::flex::Position;
+    let (mut document, _) = document();
+    let mut root = sized(192.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut image = Style {
+        content: Some(7),
+        ..Style::default()
+    };
+    image.layout.display = Display::Block;
+    image.layout.position = Position::Static;
+    image.layout.margin.left = Length::Auto;
+    image.layout.margin.right = Length::Auto;
+    image.layout.replaced = true;
+    let ids = apply(&mut document, &[insert(None, root), insert(Some(0), image)], "");
+    assert_eq!(rects_of(&document, &ids)[1], (88.5, 0.0, 15.0, 13.0));
+}
+
+/// A replaced box's automatic height follows its used width through its ratio, its width's limits included (CSS 2.1
+/// §10.4, as Edge 158), whatever its measurer answers: 200 × 200 under max-width 100 is 100 × 100, 200 × 100 under it
+/// 100 × 50, 20 × 10 over min-width 60 is 60 × 30.
+#[test]
+fn a_replaced_box_height_follows_its_limited_width() {
+    use crate::flex::Position;
+    struct Natural;
+    impl Measurer for Natural {
+        fn measure(&mut self, _node: NodeId, key: u64, _request: MeasureRequest) -> Option<flex::Size> {
+            Some(natural(key, _request))
+        }
+    }
+    fn natural(key: u64, _request: MeasureRequest) -> flex::Size {
+        let (width, height) = match key {
+            1 => (200.0, 200.0),
+            2 => (200.0, 100.0),
+            _ => (20.0, 10.0),
+        };
+        flex::Size { width, height }
+    }
+    for (key, limit, expected) in [
+        (1, Length::Points(100.0), (100.0, 100.0)),
+        (2, Length::Points(100.0), (100.0, 50.0)),
+        (3, Length::Auto, (60.0, 30.0)),
+    ] {
+        let mut document = UiDocument::new().unwrap();
+        document.verify_measurer = Some(natural);
+        let mut root = sized(300.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut image = Style {
+            content: Some(key),
+            ..Style::default()
+        };
+        image.layout.display = Display::Block;
+        image.layout.position = Position::Static;
+        image.layout.aspect_ratio = Some(if key == 1 { 1.0 } else { 2.0 });
+        image.layout.max_width = limit;
+        image.layout.replaced = true;
+        if key == 3 {
+            image.layout.min_width = Length::Points(60.0);
+        }
+        let revision = document.document_revision();
+        let ids: Vec<NodeId> = document
+            .apply_batch_text(revision, &[insert(None, root), insert(Some(0), image)], "", Some(&mut Natural))
+            .unwrap()
+            .inserted_ids
+            .into_iter()
+            .flatten()
+            .collect();
+        let rect = rects_of(&document, &ids)[1];
+        assert_eq!((rect.2, rect.3), expected, "{key}");
+    }
+}
+
+/// An absolutely positioned replaced box keeps its natural size between its insets (CSS 2.1 §10.3.8, §10.6.5, as Edge
+/// 158, WPT CSS2 `positioning/absolute-replaced-height-018`): 15 × 13 with top and bottom (or left and right) set,
+/// at its top (left) inset.
+#[test]
+fn an_absolute_replaced_box_keeps_its_natural_size() {
+    use crate::flex::Position;
+    for vertical in [true, false] {
+        let (mut document, _) = document();
+        let mut root = sized(300.0, 300.0);
+        root.layout.display = Display::Block;
+        root.layout.position = Position::Relative;
+        let mut image = Style {
+            content: Some(7),
+            ..Style::default()
+        };
+        image.layout.display = Display::Block;
+        image.layout.position = Position::Absolute;
+        image.layout.replaced = true;
+        if vertical {
+            image.layout.inset.top = Length::Points(10.0);
+            image.layout.inset.bottom = Length::Points(10.0);
+        } else {
+            image.layout.inset.left = Length::Points(10.0);
+            image.layout.inset.right = Length::Points(10.0);
+        }
+        let ids = apply(&mut document, &[insert(None, root), insert(Some(0), image)], "");
+        let expected = if vertical { (0.0, 10.0, 15.0, 13.0) } else { (10.0, 0.0, 15.0, 13.0) };
+        assert_eq!(rects_of(&document, &ids)[1], expected, "{vertical}");
+    }
+}
