@@ -166,6 +166,13 @@ impl Font {
         !self.kerning.is_empty()
     }
 
+    /// Whether a kerning pair may start with `left`: false when none does (no pair, or an ASCII character that starts
+    /// none), so that what may follow it need not be looked at.
+    pub fn kerns_after(&self, left: char) -> bool {
+        let left = left as u32;
+        !self.kerning.is_empty() && (left >= 128 || self.kerned_ascii & (1u128 << left) != 0)
+    }
+
     /// The kerning adjustment after `left` when `right` follows it, at the font's pixel size (0 without a pair).
     pub fn kern(&self, left: char, right: char) -> f64 {
         let left = left as u32;

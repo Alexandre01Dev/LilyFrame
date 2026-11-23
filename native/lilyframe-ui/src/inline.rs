@@ -532,11 +532,12 @@ impl<'s, S: Source> Cursor<'s, S> {
                         (reading.font, reading.style, reading.place, reading.metrics);
                     let (node, keeps, breaks) = (reading.node, reading.keeps, reading.breaks);
                     let mut width = word.width;
+                    // Only after a character some pair starts with: the look-ahead reads on to the next text.
                     if ends
                         && !self.peeking
-                        && font.kerns()
                         && style.kerning != text::FontKerning::None
                         && let Some(last) = word.text.chars().next_back()
+                        && font.kerns_after(last)
                     {
                         width += self.kern_after(last, font, style, place);
                     }

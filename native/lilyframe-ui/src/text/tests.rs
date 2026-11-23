@@ -1024,6 +1024,19 @@ fn kerning_pairs_adjust_advances_between_characters() {
     assert_eq!(measured("AV", MeasureMode::Undefined, 0.0), (16.0, 18.0));
     assert_eq!(font().kern('A', 'V'), 0.0);
     assert_eq!(kerned_font().kern('A', 'V'), -2.0);
+    // Which characters a pair may start with: A and the space do, B does not, nothing in a font without pairs; past
+    // ASCII it is not known.
+    let starts = |font: &Font, left| font.kerns_after(left);
+    assert_eq!(
+        [
+            starts(kerned_font(), 'A'),
+            starts(kerned_font(), ' '),
+            starts(kerned_font(), 'B'),
+            starts(kerned_font(), 'é'),
+            starts(font(), 'A'),
+        ],
+        [true, true, false, true, false]
+    );
 }
 
 /// Kerning pairs are refused unless strictly increasing (by left, then right), with valid codepoints and finite
