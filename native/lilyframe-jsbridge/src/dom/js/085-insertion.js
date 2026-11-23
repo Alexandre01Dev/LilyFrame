@@ -185,7 +185,6 @@
   defineInsertion(ShadowRoot, ['set', 'parent']);
   defineInsertion(DocumentFragment, ['parent']);
   defineInsertion(CharacterData, ['child']);
-  defineInsertion(DocumentType, ['child']);
   // Document.parseHTML(html, options) and parseHTMLUnsafe: a new HTML document.
   for (const safe of [true, false]) {
     Document['parseHTML' + (safe ? '' : 'Unsafe')] = function (html, options) {

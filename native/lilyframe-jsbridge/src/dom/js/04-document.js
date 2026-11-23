@@ -356,6 +356,7 @@
       if (!['text/xml', 'application/xml', 'application/xhtml+xml', 'image/svg+xml'].includes(type))
         throw new TypeError(`'${type}' is not a supported type.`);
       const doc = newDocument('xml', type, documentURL(currentDocumentId()));
+      documents.get(doc).flavor = 'plain';
       parseXml(doc, string);
       return wrap(doc);
     }
@@ -432,6 +433,7 @@
             const raw = text.slice(i + a[0].length, end);
             if (raw.includes('<')) error('A < in an attribute value.');
             if (attrs.some((x) => x[0] === a[1])) error(`Duplicate attribute '${a[1]}'.`);
+            if (/^:|:$|:.*:/.test(a[1])) error(`'${a[1]}' is not a qualified name.`);
             attrs.push([a[1], decode(raw).replace(/[\t\n\r]/g, ' ')]);
             i = end + 1;
           }
@@ -495,16 +497,120 @@
     s = s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     return attr ? s.replace(/"/g, '&quot;').replace(/\t/g, '&#x9;').replace(/\n/g, '&#xA;').replace(/\r/g, '&#xD;') : s;
   };
+  // DOM Parsing's XML serialization: a namespace prefix map (namespace -> prefixes) copied per element, the local
+  // prefixes an element declares, generated prefixes ns1, ns2... where a namespace has none.
   function serializeXml(id, requireWellFormed) {
     void requireWellFormed;
-    let out = '';
-    let generated = 1;
     const VOID_HTML = new Set(['area', 'base', 'basefont', 'bgsound', 'br', 'col', 'embed', 'frame', 'hr', 'img', 'input', 'keygen', 'link',
       'meta', 'param', 'source', 'track', 'wbr']);
-    const walk = (node, ns, prefixes, localPrefixes) => {
+    const index = { value: 1 };
+    const copy = (map) => new Map([...map].map(([k, v]) => [k, v.slice()]));
+    const add = (map, prefix, ns) => { const list = map.get(ns); if (list) list.push(prefix); else map.set(ns, [prefix]); };
+    const found = (map, ns, prefix) => (map.get(ns) || []).includes(prefix);
+    const preferred = (map, prefix, ns) => {
+      const list = map.get(ns);
+      if (!list || !list.length) return null;
+      return list.includes(prefix) ? prefix : list[list.length - 1];
+    };
+    const generate = (map, ns) => {
+      const prefix = 'ns' + index.value++;
+      add(map, prefix, ns);
+      return prefix;
+    };
+    const attributesOf = (e) => {
+      const out = [];
+      for (let i = 0, n = N.attrCount(e); i < n; i++)
+        out.push({ ns: N.attrAt(e, i, 0) || null, prefix: N.attrAt(e, i, 1) || null, local: N.attrAt(e, i, 2), value: N.attrAt(e, i, 3) });
+      return out;
+    };
+    function recordNamespaces(attrs, map, locals) {
+      let defaultValue = null;
+      for (const at of attrs) {
+        if (at.ns !== XMLNS_NS) continue;
+        if (at.prefix === null) { defaultValue = at.value; continue; }
+        const prefix = at.local;
+        let ns = at.value;
+        if (ns === XML_NS) continue;
+        if (ns === '') ns = null;
+        if (found(map, ns, prefix)) continue;
+        add(map, prefix, ns);
+        locals.set(prefix, ns ?? '');
+      }
+      return defaultValue;
+    }
+    function serializeAttributes(attrs, map, locals, ignoreDefault) {
+      let out = '';
+      for (const at of attrs) {
+        let candidate = null;
+        if (at.ns !== null) {
+          candidate = preferred(map, at.prefix, at.ns);
+          if (at.ns === XMLNS_NS) {
+            if (at.value === XML_NS || (at.prefix === null && ignoreDefault) ||
+                (at.prefix !== null && (!locals.has(at.local) || locals.get(at.local) !== at.value))) continue;
+            if (at.prefix === 'xmlns') candidate = 'xmlns';
+          } else if (candidate === null) {
+            candidate = generate(map, at.ns);
+            out += ` xmlns:${candidate}="${escapeXml(at.ns, true)}"`;
+          }
+        }
+        out += ' ' + (candidate !== null ? candidate + ':' : '') + at.local + '="' + escapeXml(at.value, true) + '"';
+      }
+      return out;
+    }
+    let out = '';
+    function element(node, contextNs, outerMap) {
+      const map = copy(outerMap);
+      const locals = new Map();
+      const attrs = attributesOf(node);
+      const localDefault = recordNamespaces(attrs, map, locals);
+      let inheritedNs = contextNs;
+      const ns = N.string(node, 2) || null;
+      const local = N.string(node, 0);
+      let qname;
+      let ignoreDefault = false;
+      let declaration = '';
+      if (inheritedNs === ns) {
+        if (localDefault !== null) ignoreDefault = true;
+        qname = ns === XML_NS ? 'xml:' + local : local;
+      } else {
+        let prefix = N.string(node, 1) || null;
+        const candidate = preferred(map, prefix, ns);
+        if (prefix === 'xmlns') {
+          qname = local;
+        }
+        if (candidate !== null && prefix !== 'xmlns') {
+          qname = candidate + ':' + local;
+          if (localDefault !== null && localDefault !== XML_NS) inheritedNs = localDefault === '' ? null : localDefault;
+        } else if (prefix !== null && prefix !== 'xmlns') {
+          if (locals.has(prefix)) prefix = generate(map, ns);
+          else add(map, prefix, ns);
+          qname = prefix + ':' + local;
+          declaration = ` xmlns:${prefix}="${escapeXml(ns ?? '', true)}"`;
+          if (localDefault !== null) inheritedNs = localDefault === '' ? null : localDefault;
+        } else if (localDefault === null || localDefault !== (ns ?? '')) {
+          ignoreDefault = true;
+          qname = local;
+          inheritedNs = ns;
+          declaration = ` xmlns="${escapeXml(ns ?? '', true)}"`;
+        } else {
+          qname = local;
+          inheritedNs = ns;
+        }
+      }
+      out += '<' + qname + declaration + serializeAttributes(attrs, map, locals, ignoreDefault);
+      const content = ns === HTML_NS && local === 'template' ? N.templateContent(node) || node : node;
+      const empty = !N.first(content);
+      if (ns === HTML_NS && empty && VOID_HTML.has(local)) { out += ' />'; return; }
+      if (ns !== HTML_NS && empty) { out += '/>'; return; }
+      out += '>';
+      for (let c = N.first(content); c; c = N.next(c)) walk(c, inheritedNs, map);
+      out += '</' + qname + '>';
+    }
+    function walk(node, contextNs, map) {
       switch (N.kind(node)) {
+        case 1: element(node, contextNs, map); return;
         case 9: case 11:
-          for (let c = N.first(node); c; c = N.next(c)) walk(c, ns, prefixes, localPrefixes);
+          for (let c = N.first(node); c; c = N.next(c)) walk(c, contextNs, map);
           return;
         case 10: {
           const pub = N.string(node, 7), sys = N.string(node, 8);
@@ -519,89 +625,9 @@
         case 4: out += '<![CDATA[' + N.string(node, 3) + ']]>'; return;
         case 8: out += '<!--' + N.string(node, 3) + '-->'; return;
         case 7: out += '<?' + N.string(node, 0) + ' ' + N.string(node, 3) + '?>'; return;
-        case 1: break;
-        default: return;
       }
-      const map = new Map(prefixes);
-      const elNs = N.string(node, 2) || null;
-      const local = N.string(node, 0);
-      let prefix = N.string(node, 1) || null;
-      let attrs = '';
-      let inheritedNs = ns;
-      // Namespace declarations the element has.
-      const count = N.attrCount(node);
-      const declared = new Map();
-      for (let i = 0; i < count; i++) {
-        if (N.attrAt(node, i, 0) !== XMLNS_NS) continue;
-        const p = N.attrAt(node, i, 1) ? N.attrAt(node, i, 2) : '';
-        declared.set(p, N.attrAt(node, i, 3));
-        if (p) map.set(p, N.attrAt(node, i, 3));
-      }
-      let qname = local;
-      let ignoreDefault = false;
-      if (elNs === ns && !prefix) {
-        if (declared.has('') && declared.get('') !== (elNs ?? '')) ignoreDefault = true;
-      } else if (elNs === XML_NS) qname = 'xml:' + local;
-      else {
-        let candidate = prefix && map.get(prefix) === elNs ? prefix : null;
-        if (!candidate) for (const [p, u] of map) if (u === elNs && p) { candidate = p; break; }
-        if (candidate && elNs !== null && (!prefix || prefix === candidate)) {
-          qname = candidate + ':' + local;
-        } else if (prefix && elNs !== null) {
-          if (map.has(prefix) && map.get(prefix) !== elNs) prefix = 'ns' + generated++;
-          map.set(prefix, elNs);
-          qname = prefix + ':' + local;
-          attrs += ` xmlns:${prefix}="${escapeXml(elNs, true)}"`;
-        } else if (elNs === null || declared.get('') !== elNs) {
-          if (!(elNs === null && ns === null)) {
-            attrs += ` xmlns="${escapeXml(elNs ?? '', true)}"`;
-            ignoreDefault = true;
-          }
-          inheritedNs = elNs;
-        } else inheritedNs = elNs;
-      }
-      if (elNs === ns || (elNs !== null && qname === local)) inheritedNs = elNs;
-      for (let i = 0; i < count; i++) {
-        const ans = N.attrAt(node, i, 0) || null;
-        const alocal = N.attrAt(node, i, 2);
-        const value = N.attrAt(node, i, 3);
-        let aq = alocal;
-        if (ans === XMLNS_NS) {
-          const p = N.attrAt(node, i, 1) ? alocal : '';
-          if (p === '' && ignoreDefault) continue;
-          aq = p ? 'xmlns:' + p : 'xmlns';
-        } else if (ans === XML_NS) aq = 'xml:' + alocal;
-        else if (ans !== null) {
-          let p = N.attrAt(node, i, 1) || null;
-          let found = null;
-          for (const [k, u] of map) if (u === ans && k) { found = k; break; }
-          if (found) p = found;
-          else {
-            if (!p || (map.has(p) && map.get(p) !== ans)) p = 'ns' + generated++;
-            map.set(p, ans);
-            attrs += ` xmlns:${p}="${escapeXml(ans, true)}"`;
-          }
-          aq = p + ':' + alocal;
-        }
-        attrs += ` ${aq}="${escapeXml(value, true)}"`;
-      }
-      out += '<' + qname + attrs;
-      const html = elNs === HTML_NS;
-      const content = N.templateContent(node) || node;
-      if (!N.first(content) && (!html || VOID_HTML.has(local))) {
-        out += html ? ' />' : '/>';
-        return;
-      }
-      if (html && VOID_HTML.has(local)) {
-        out += ' />';
-        return;
-      }
-      out += '>';
-      for (let c = N.first(content); c; c = N.next(c)) walk(c, inheritedNs, map, localPrefixes);
-      out += '</' + qname + '>';
-    };
-    const ns0 = N.kind(id) === 9 ? null : null;
-    walk(id, ns0, new Map([['xml', XML_NS]]), new Map());
+    }
+    walk(id, null, new Map([[XML_NS, ['xml']]]));
     return out;
   }
 
