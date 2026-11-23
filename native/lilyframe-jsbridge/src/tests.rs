@@ -27,8 +27,8 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         "script.load" => match arg {
             "lib.js" => Some("var fromFile = 'loaded';".to_string()),
             "countUp.umd.js" => Some(include_str!("../tests/npm/countup.js-2.10.1/countUp.umd.js").to_string()),
-            "/lib/counter.js" => Some(COUNTER_MODULE.to_string()),
-            "/lib/app.js" => Some(APP_MODULE.to_string()),
+            "/lib/counter.js" | "/C:/site/lib/counter.js" => Some(COUNTER_MODULE.to_string()),
+            "/lib/app.js" | "/C:/site/lib/app.js" => Some(APP_MODULE.to_string()),
             _ => None,
         },
         _ => None,
@@ -317,6 +317,37 @@ fn modules_of_the_site_run_from_their_bytecode_once_each_with_their_imports() {
     w.call("__lily_run", "");
     assert_eq!(w.eval("typeof result"), "string", "{:?}", w.host.console);
     assert_eq!(w.eval("result"), "3 file:///lib/app.js");
+    assert_eq!(w.eval("counterRuns"), "1");
+    assert_eq!(unsafe { lfjs_bytecode_hits(w.js) }, 2);
+}
+
+#[test]
+fn a_desktop_hosts_modules_run_from_bytecode_built_under_the_sites_paths() {
+    // The build names a site's modules by their path in the site (/lib/app.js); a desktop host's page is a file
+    // (file:///C:/site/m.html), so it loads them under their file's path (/C:/site/lib/app.js). Same source, same hash:
+    // the bytecode serves, and the module takes the name it is loaded under, so ./counter.js resolves beside it.
+    let compile_module = |code: &str, name: &std::ffi::CStr| {
+        let w = World::new();
+        let status = unsafe { lfjs_compile_to_bytecode(w.js, code.as_ptr().cast(), code.len(), name.as_ptr(), LFJS_BYTECODE_STRIP | LFJS_BYTECODE_MODULE) };
+        assert_eq!(status, LFJS_OK, "{}", w.error());
+        let mut length = 0usize;
+        let p = unsafe { lfjs_text(w.js, &mut length) };
+        unsafe { std::slice::from_raw_parts(p as *const u8, length).to_vec() }
+    };
+    let counter = compile_module(COUNTER_MODULE, c"/lib/counter.js");
+    let app = compile_module(APP_MODULE, c"/lib/app.js");
+    let w = World::new();
+    for e in [&counter, &app] {
+        assert_eq!(unsafe { lfjs_load_bytecode(w.js, e.as_ptr(), e.len()) }, LFJS_OK);
+    }
+    const PAGE_ON_DISK: &str = r##"{"href":"file:///C:/site/m.html","document":{"i":0,"t":"#document","c":[
+     {"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[
+      {"i":3,"t":"script","a":{"type":"module"},"r":"import { shown } from './lib/app.js'; import { add } from './lib/counter.js'; add(); globalThis.result = shown();"}
+     ]}]}]}}"##;
+    w.call("__lily_load", PAGE_ON_DISK);
+    w.call("__lily_run", "");
+    assert_eq!(w.eval("typeof result"), "string", "{:?}", w.host.console);
+    assert_eq!(w.eval("result"), "3 file:///C:/site/lib/app.js");
     assert_eq!(w.eval("counterRuns"), "1");
     assert_eq!(unsafe { lfjs_bytecode_hits(w.js) }, 2);
 }

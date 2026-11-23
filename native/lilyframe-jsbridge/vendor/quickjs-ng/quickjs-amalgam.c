@@ -51839,6 +51839,9 @@ typedef struct BCReaderState {
     /* used for JS_DUMP_READ_OBJECT */
     const uint8_t *ptr_last;
     int level;
+    /* LilyFrame (JS_ReadModuleAs): the name a module is read under, instead of the one it was compiled under (from) */
+    JSAtom module_name_as;
+    JSAtom module_name_from;
 } BCReaderState;
 
 #ifdef ENABLE_DUMPS // JS_DUMP_READ_OBJECT
@@ -52376,6 +52379,11 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
     bc_read_trace(s, "debug {\n");
     if (bc_get_atom(s, &b->filename))
         goto fail;
+    if (s->module_name_from != JS_ATOM_NULL && b->filename == s->module_name_from) {
+        /* JS_ReadModuleAs: import.meta finds its module by the name its functions carry */
+        JS_FreeAtom(ctx, b->filename);
+        b->filename = JS_DupAtom(ctx, s->module_name_as);
+    }
     if (bc_get_leb128_int(s, &b->line_num))
         goto fail;
     if (bc_get_leb128_int(s, &b->col_num))
@@ -52433,6 +52441,12 @@ static JSValue JS_ReadModule(BCReaderState *s)
 
     if (bc_get_atom(s, &module_name))
         goto fail;
+    if (s->module_name_as != JS_ATOM_NULL && s->module_name_from == JS_ATOM_NULL) {
+        /* before js_new_module_def: its imports resolve from the name it is read under; its functions, read next, carry
+           the name it was compiled under (module_name_from), changed to it too */
+        s->module_name_from = module_name;
+        module_name = JS_DupAtom(ctx, s->module_name_as);
+    }
 #ifdef ENABLE_DUMPS // JS_DUMP_READ_OBJECT
     if (check_dump_flag(s->ctx->rt, JS_DUMP_READ_OBJECT)) {
         bc_read_trace(s, "name: ");
@@ -53056,10 +53070,27 @@ static void bc_reader_free(BCReaderState *s)
         js_free(s->ctx, s->idx_to_atom);
     }
     js_free(s->ctx, s->objects);
+    JS_FreeAtom(s->ctx, s->module_name_from);
 }
+
+static JSValue js_read_object(JSContext *ctx, const uint8_t *buf, size_t buf_len,
+                              int flags, JSSABTab *psab_tab, JSAtom module_name_as);
 
 JSValue JS_ReadObject2(JSContext *ctx, const uint8_t *buf, size_t buf_len,
                        int flags, JSSABTab *psab_tab)
+{
+    return js_read_object(ctx, buf, buf_len, flags, psab_tab, JS_ATOM_NULL);
+}
+
+/* LilyFrame: reads a module's bytecode under another name than the one it was compiled under (a site's path at build
+   time, a file's path in a desktop host): QuickJS resolves its imports as it reads it, from that name. */
+JSValue JS_ReadModuleAs(JSContext *ctx, const uint8_t *buf, size_t buf_len, int flags, JSAtom name)
+{
+    return js_read_object(ctx, buf, buf_len, flags, NULL, name);
+}
+
+static JSValue js_read_object(JSContext *ctx, const uint8_t *buf, size_t buf_len,
+                              int flags, JSSABTab *psab_tab, JSAtom module_name_as)
 {
     BCReaderState ss, *s = &ss;
     JSValue obj;
@@ -53069,6 +53100,7 @@ JSValue JS_ReadObject2(JSContext *ctx, const uint8_t *buf, size_t buf_len,
 
     memset(s, 0, sizeof(*s));
     s->ctx = ctx;
+    s->module_name_as = module_name_as;
     s->buf_start = buf;
     s->buf_end = buf + buf_len;
     s->ptr = buf;

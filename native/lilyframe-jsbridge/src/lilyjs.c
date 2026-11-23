@@ -487,22 +487,15 @@ static JSModuleDef *module_loader(JSContext *ctx, const char *name, void *opaque
     JSValue module = JS_UNDEFINED;
     const struct bytecode *b = find_bytecode(js, code, length, 1);
     if (b != NULL) {
-        /* A module is known by its name (QuickJS's cache): its bytecode serves only if it was compiled under this one
-           (a site's modules are named by their path in the site, at build and at run time alike). */
-        module = JS_ReadObject(ctx, b->payload, b->length, JS_READ_OBJ_BYTECODE);
+        /* A module is known by its name (QuickJS's cache): the build names a site's module by its path in the site
+           (/lib/x.js), a desktop host loads it under its file's path (/C:/site/lib/x.js). The source is the same (its
+           hash found the bytecode), so the module takes the name it is loaded under: imports inside it resolve from
+           there, as from its source. */
+        JSAtom atom = JS_NewAtom(ctx, name);
+        module = JS_ReadModuleAs(ctx, b->payload, b->length, JS_READ_OBJ_BYTECODE, atom);
+        JS_FreeAtom(ctx, atom);
         if (!JS_IsException(module)) {
-            JSAtom atom = JS_GetModuleName(ctx, (JSModuleDef *)JS_VALUE_GET_PTR(module));
-            const char *compiled = JS_AtomToCString(ctx, atom);
-            int same = compiled != NULL && strcmp(compiled, name) == 0;
-            if (compiled)
-                JS_FreeCString(ctx, compiled);
-            JS_FreeAtom(ctx, atom);
-            if (same)
-                js->bytecode_hits++;
-            else {
-                JS_FreeValue(ctx, module);
-                module = JS_UNDEFINED;
-            }
+            js->bytecode_hits++;
         } else {
             JS_FreeValue(ctx, JS_GetException(ctx));
             module = JS_UNDEFINED;
@@ -791,6 +784,9 @@ LILYJS_API size_t lilyjs_memory_used(lilyjs *js)
 {
     JSMemoryUsage usage;
     JS_ComputeMemoryUsage(js->rt, &usage);
+    /* LFJS_MEMORY_DUMP: where the world's memory is (atoms, strings, objects, functions' bytecode), on stderr. */
+    if (getenv("LFJS_MEMORY_DUMP"))
+        JS_DumpMemoryUsage(stderr, &usage, js->rt);
     return (size_t)usage.malloc_size;
 }
 
