@@ -1,0 +1,320 @@
+//! A page written as a bundle here (no .NET), opened, laid out by the core and drawn by a view with a host that only
+//! counts: what FrogLight runs, without a window. Needs Windows' Arial (skipped elsewhere).
+
+use std::collections::HashMap;
+
+use lilyframe_host::draw::{DrawList, ItemKind, Rect};
+use lilyframe_host::scroll::ScrollBehavior;
+use lilyframe_host::scrollbar::Textures;
+use lilyframe_host::style::{Length, Style};
+use lilyframe_host::view::{Glyph, Host, ImageTexture, ViewOptions};
+use lilyframe_host::{Pointer, PointerKind, keys};
+
+const ARIAL: &str = "C:/Windows/Fonts/arial.ttf";
+
+fn block(rgba: u32) -> Style {
+    let mut s = Style::default();
+    s.set_u32(0, 1); // display block
+    s.set_u32(16, 4); // align-items stretch
+    s.set_u32(24, 3); // align-content stretch
+    s.set_u32(28, 2); // position static
+    s.set_f64(56, 1.0); // shrink
+    for at in [184, 200, 216, 232, 248, 264, 280, 296, 312, 328] {
+        s.set_length(at, Length::Points(0.0)); // gaps, padding, margin
+    }
+    s.set_rgba(rgba);
+    s
+}
+
+fn prop(out: &mut Vec<(u16, Vec<u8>)>, tag: u16, bytes: Vec<u8>) {
+    out.push((tag, bytes));
+}
+
+fn str_bytes(s: &str) -> Vec<u8> {
+    let mut v = (s.len() as i32).to_le_bytes().to_vec();
+    v.extend_from_slice(s.as_bytes());
+    v
+}
+
+fn text_style(size: i32, rgba: u32) -> Vec<u8> {
+    let mut v = size.to_le_bytes().to_vec();
+    v.extend_from_slice(&rgba.to_le_bytes());
+    v.extend_from_slice(&0f64.to_le_bytes());
+    v.extend_from_slice(&0f64.to_le_bytes());
+    v.push(0);
+    v.extend(str_bytes(""));
+    v
+}
+
+fn record(props: &[(u16, Vec<u8>)]) -> Vec<u8> {
+    let mut v = (props.len() as u16).to_le_bytes().to_vec();
+    for (tag, bytes) in props {
+        v.extend_from_slice(&tag.to_le_bytes());
+        v.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        v.extend_from_slice(bytes);
+    }
+    v
+}
+
+struct Node {
+    parent: i32,
+    props: Vec<(u16, Vec<u8>)>,
+}
+
+fn box_node(parent: i32, style: Style, name: Option<&str>, extra: Vec<(u16, Vec<u8>)>) -> Node {
+    let mut props = Vec::new();
+    prop(&mut props, 1, style.0.to_vec());
+    prop(&mut props, 5, 2u32.to_le_bytes().to_vec()); // selectable
+    if let Some(n) = name {
+        prop(&mut props, 21, n.as_bytes().to_vec());
+    }
+    props.extend(extra);
+    Node { parent, props }
+}
+
+fn text_node(parent: i32, text: &str) -> Node {
+    let mut s = block(0);
+    s.set_u32(0, 4); // inline
+    let mut props = Vec::new();
+    prop(&mut props, 1, s.0.to_vec());
+    prop(&mut props, 2, text.as_bytes().to_vec());
+    prop(&mut props, 3, text_style(16, 0x000000FF));
+    prop(&mut props, 5, 2u32.to_le_bytes().to_vec());
+    Node { parent, props }
+}
+
+fn section(out: &mut Vec<u8>, tag: &[u8; 4], body: Vec<u8>) {
+    out.extend_from_slice(tag);
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(body.len() as u64).to_le_bytes());
+    out.extend(body);
+}
+
+/// A bundle: nodes, and states as (hover map entries: node -> delta) with deltas as (node, record) lists.
+fn bundle(nodes: &[Node], deltas: &[Vec<(i32, Vec<u8>)>], hover: &[(usize, i32)]) -> Vec<u8> {
+    let mut out = b"LFBUNDLE".to_vec();
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    let mut meta = 2i32.to_le_bytes().to_vec();
+    for (k, v) in [("states", "1"), ("viewport.width", "400")] {
+        meta.extend(str_bytes(k));
+        meta.extend(str_bytes(v));
+    }
+    section(&mut out, b"META", meta);
+    let mut faces = 1i32.to_le_bytes().to_vec();
+    faces.extend(str_bytes(""));
+    faces.extend(str_bytes(ARIAL));
+    section(&mut out, b"FACE", faces);
+    let mut body = (nodes.len() as i32).to_le_bytes().to_vec();
+    for n in nodes {
+        body.extend_from_slice(&n.parent.to_le_bytes());
+        body.extend(record(&n.props));
+    }
+    section(&mut out, b"NODE", body);
+    let mut stat = (deltas.len() as i32).to_le_bytes().to_vec();
+    for d in deltas {
+        stat.extend_from_slice(&(d.len() as i32).to_le_bytes());
+        for (node, rec) in d {
+            stat.extend_from_slice(&node.to_le_bytes());
+            stat.extend_from_slice(rec);
+        }
+    }
+    for map in 0..4 {
+        stat.extend_from_slice(&(nodes.len() as i32).to_le_bytes());
+        for i in 0..nodes.len() {
+            let d = if map == 0 { hover.iter().find(|h| h.0 == i).map(|h| h.1).unwrap_or(-1) } else { -1 };
+            stat.extend_from_slice(&d.to_le_bytes());
+        }
+    }
+    section(&mut out, b"STAT", stat);
+    out.extend_from_slice(b"END\0");
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u64.to_le_bytes());
+    out
+}
+
+#[derive(Default)]
+struct FakeHost {
+    clipboard: String,
+    textures: u32,
+}
+
+impl Textures for FakeHost {
+    fn texture(&mut self, _: &str, _: u32, _: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+        make();
+        self.textures += 1;
+        self.textures
+    }
+}
+
+impl Host for FakeHost {
+    fn glyph(&mut self, _: &str, _: i32, codepoint: u32) -> Option<Glyph> {
+        (codepoint != ' ' as u32).then_some(Glyph {
+            texture: 7,
+            width: 8.0,
+            height: 11.0,
+            bearing_x: 0.0,
+            bearing_y: 11.0,
+            uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+        })
+    }
+    fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>) -> Option<ImageTexture> {
+        None
+    }
+    fn has_image(&self, _: &str) -> bool {
+        false
+    }
+    fn is_svg(&self, _: &str) -> bool {
+        false
+    }
+    fn clipboard_set(&mut self, text: &str) {
+        self.clipboard = text.to_owned();
+    }
+    fn clipboard_get(&mut self) -> Option<String> {
+        Some(self.clipboard.clone())
+    }
+}
+
+fn write(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!("lilyframe-host-{name}-{}.lfb", std::process::id()));
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+/// A viewport that scrolls, a 200 px card (light grey, blue when hovered), a paragraph, and a 2000 px spacer.
+fn page() -> Option<std::path::PathBuf> {
+    if !std::path::Path::new(ARIAL).exists() {
+        return None;
+    }
+    let mut root = block(0xFFFFFFFF);
+    root.set_u32(32, 3); // overflow auto
+    root.set_f64(560, 15.0); // scrollbar width
+    let mut card = block(0xEEEEEEFF);
+    card.set_length(104, Length::Points(200.0));
+    let mut spacer = block(0);
+    spacer.set_length(104, Length::Points(2000.0));
+    let nodes = vec![
+        box_node(-1, root, Some("#viewport"), vec![]),
+        box_node(0, card.clone(), Some("card"), vec![]),
+        box_node(0, block(0), None, vec![]),
+        text_node(2, "Hello wide world"),
+        box_node(0, spacer, None, vec![]),
+    ];
+    let mut hovered = card;
+    hovered.set_rgba(0x3366FFFF);
+    let delta = vec![(1, record(&[(1, hovered.0.to_vec()), (5, 2u32.to_le_bytes().to_vec()), (21, b"card".to_vec())]))];
+    Some(write("page", &bundle(&nodes, &[delta], &[(1, 0)])))
+}
+
+fn options() -> ViewOptions {
+    ViewOptions { behavior: ScrollBehavior::instant(), ..ViewOptions::default() }
+}
+
+#[test]
+fn draws_the_page_with_its_text() {
+    let Some(path) = page() else { return };
+    let mut opened = lilyframe_host::open(&path, Some(options())).unwrap();
+    let mut host = FakeHost::default();
+    let mut list = DrawList::new();
+    opened.view.frame(&mut host, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+    let rects: Vec<_> = list.items.iter().filter(|i| i.kind == ItemKind::Rect).collect();
+    assert!(rects.iter().any(|i| i.rgba == 0xEEEEEEFF && i.rect.h == 200.0), "the card's background");
+    // "Hello wide world": 14 glyphs drawn (spaces have none).
+    assert_eq!(list.items.iter().filter(|i| i.kind == ItemKind::Glyph).count(), 14);
+    // The page scrolls: the scrollbar's thumb is drawn.
+    assert!(opened.view.max_scroll_y() > 1500.0);
+    std::fs::remove_file(path).ok();
+}
+
+#[test]
+fn hover_applies_the_precomputed_state() {
+    let Some(path) = page() else { return };
+    let mut opened = lilyframe_host::open(&path, Some(options())).unwrap();
+    let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+    let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    opened.view.pointer(&mut host, Pointer { kind: PointerKind::Move, x: 50.0, y: 50.0, button: 0, notches: 0.0, shift: false });
+    list.clear();
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    assert!(list.items.iter().any(|i| i.rgba == 0x3366FFFF && i.rect.h == 200.0), "the card hovered");
+    opened.view.pointer(&mut host, Pointer { kind: PointerKind::Move, x: 50.0, y: 250.0, button: 0, notches: 0.0, shift: false });
+    list.clear();
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    assert!(list.items.iter().any(|i| i.rgba == 0xEEEEEEFF && i.rect.h == 200.0), "back at rest");
+    std::fs::remove_file(path).ok();
+}
+
+#[test]
+fn wheel_keys_and_selection() {
+    let Some(path) = page() else { return };
+    let mut opened = lilyframe_host::open(&path, Some(options())).unwrap();
+    let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+    let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    let notch = ScrollBehavior::instant().wheel_delta(1.0, 300.0) as f32;
+    opened
+        .view
+        .pointer(&mut host, Pointer { kind: PointerKind::Scroll, x: 50.0, y: 50.0, button: 0, notches: 1.0, shift: false });
+    assert_eq!(opened.view.scroll_y(), notch);
+    opened.view.key(&mut host, keys::HOME, keys::PRESS, 0);
+    assert_eq!(opened.view.scroll_y(), 0.0);
+    opened.view.key(&mut host, keys::END, keys::PRESS, 0);
+    assert_eq!(opened.view.scroll_y(), opened.view.max_scroll_y());
+    opened.view.key(&mut host, keys::HOME, keys::PRESS, 0);
+    list.clear();
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    opened.view.select_all();
+    assert_eq!(opened.view.selected_text(), "Hello wide world");
+    opened.view.key(&mut host, keys::C, keys::PRESS, keys::MOD_CONTROL);
+    assert_eq!(host.clipboard, "Hello wide world");
+    std::fs::remove_file(path).ok();
+}
+
+#[test]
+fn a_bundle_that_is_not_one_is_refused() {
+    let path = write("garbage", b"not a bundle at all");
+    assert!(lilyframe_host::open(&path, None).is_err());
+    std::fs::remove_file(path).ok();
+    let _ = HashMap::<u8, u8>::new();
+}
+
+#[test]
+fn the_c_abi_opens_draws_and_scrolls() {
+    use lilyframe_host::ffi::*;
+    let Some(path) = page() else { return };
+    unsafe extern "C" fn glyph(_: *mut std::ffi::c_void, _: *const std::ffi::c_char, _: i32, cp: u32, out: *mut LfhGlyph) -> i32 {
+        if cp == ' ' as u32 {
+            return 0;
+        }
+        unsafe {
+            out.write(LfhGlyph {
+                texture: 3,
+                width: 7.0,
+                height: 10.0,
+                bearing_x: 0.0,
+                bearing_y: 10.0,
+                uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+            })
+        };
+        1
+    }
+    let host =
+        LfhHost { context: std::ptr::null_mut(), glyph: Some(glyph), texture: None, clipboard_set: None, clipboard_get: None };
+    let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+    let mut view = std::ptr::null_mut();
+    unsafe {
+        assert_eq!(lfh_view_open(HOST_ABI_VERSION + 1, c_path.as_ptr(), &mut view), LFH_ABI_MISMATCH);
+        assert_eq!(lfh_view_open(HOST_ABI_VERSION, c_path.as_ptr(), &mut view), LFH_OK);
+        let (mut items, mut clips) = (0u32, 0u32);
+        assert_eq!(lfh_view_frame(view, &host, 0.0, 0.0, 400.0, 300.0, 1.0, &mut items, &mut clips), LFH_OK);
+        assert!(items > 10);
+        let first = *lfh_view_items(view);
+        assert_eq!(first.rgba, 0xFFFFFFFF, "the canvas first");
+        lfh_view_set_scroll_y(view, 120.0);
+        assert_eq!(lfh_view_frame(view, &host, 0.0, 0.0, 400.0, 300.0, 1.0, &mut items, &mut clips), LFH_OK);
+        assert_eq!(lfh_view_scroll_y(view), 120.0);
+        assert_eq!(lfh_view_pointer(view, &host, 9, 0.0, 0.0, 0, 0.0, 0), LFH_INVALID_ARGUMENT);
+        lfh_view_destroy(view);
+    }
+    std::fs::remove_file(path).ok();
+}

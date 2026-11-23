@@ -95,6 +95,8 @@ struct Args {
     edit: Option<(String, String)>,
     type_text: Option<String>,
     stats: bool,
+    hidden: bool,
+    exit_after: Option<f64>,
 }
 
 fn key_code(name: &str) -> Option<i32> {
@@ -145,6 +147,8 @@ fn parse() -> Result<Args, String> {
         edit: None,
         type_text: None,
         stats: false,
+        hidden: false,
+        exit_after: None,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -218,6 +222,8 @@ fn parse() -> Result<Args, String> {
             }
             "--type" => a.type_text = Some(value(&mut i)?),
             "--stats" => a.stats = true,
+            "--hidden" => a.hidden = true,
+            "--exit-after" => a.exit_after = value(&mut i)?.parse().ok(),
             s if !s.starts_with("--") && a.bundle.is_none() => a.bundle = Some(s.to_owned()),
             s => return Err(format!("unknown argument '{s}'")),
         }
@@ -290,8 +296,16 @@ fn report_memory(label: &str, host: Option<&host::EngineHost>) {
     }
 }
 
+fn trace(stage: &str) {
+    if std::env::var_os("FROGLIGHT_TRACE_MEMORY").is_some() {
+        let (ws, private) = sys::memory();
+        eprintln!("trace: {stage}: working set {}, private {}", sys::mb(ws), sys::mb(private));
+    }
+}
+
 fn run(args: Args, bundle: &str) -> Result<(), String> {
     let started = Instant::now();
+    trace("start");
     let path = engine::find().ok_or("Engine.dll not found: set FROG_ENGINE or put it beside froglight.exe")?;
     let e: &'static Engine = Box::leak(Box::new(Engine::load(&path)?));
 
@@ -299,7 +313,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     if let Some(w) = args.wheel.clone() {
         options.behavior = w;
     }
+    trace("engine loaded");
     let mut opened = lilyframe_host::open(std::path::Path::new(bundle), Some(options))?;
+    trace("bundle opened");
     if let Some(bar) = args.scrollbar.clone() {
         opened.view.bar_style(bar);
     }
@@ -324,7 +340,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             return Err("the engine did not start".into());
         }
         (e.font_init)();
-        if capture.is_some() {
+        if capture.is_some() || args.hidden {
             (e.window_set_hidden_hint)(1);
         }
     }
@@ -347,7 +363,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         let p = (e.render_api_version)();
         if p.is_null() { String::new() } else { std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned() }
     };
+    trace("window created");
     let mut renderer = renderer::Renderer::new(e, window)?;
+    trace("renderer created");
     let (mut fb_w, mut fb_h, mut win_w, mut win_h) = (0, 0, 0, 0);
     unsafe {
         (e.window_get_framebuffer_size)(window, &mut fb_w, &mut fb_h);
@@ -384,6 +402,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut stats_at = Instant::now();
     let mut first_error: Option<String> = None;
     loop {
+        if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
+            let (ws, private) = sys::memory();
+            println!("exit: working set {}, private {}", sys::mb(ws), sys::mb(private));
+            break;
+        }
         unsafe { (e.window_poll_events)() };
         if unsafe { (e.window_should_close)(window) } != 0 {
             break;
@@ -550,6 +573,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             }
         }
         let frame_ms = frame_started.elapsed().as_secs_f64() * 1000.0;
+        if view.frames <= 2 || view.frames == 10 {
+            trace(&format!("frame {} laid out", view.frames));
+        }
         unsafe {
             match target {
                 Some(fbo) => (e.engine_bind_render_target)(fbo, fb_w, fb_h),
@@ -557,6 +583,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             }
         }
         renderer.draw(e, &list, fb_w, fb_h, scale, 0xFFFFFFFF);
+        if view.frames <= 2 || view.frames == 10 {
+            trace(&format!("frame {} drawn ({} quads)", view.frames, list.items.len()));
+        }
         last_frame = Instant::now();
         drawn += 1;
         if args.stats && stats_at.elapsed() >= Duration::from_secs(1) {
@@ -573,7 +602,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         if let Some(shot) = &capture {
             let frames = view.frames;
-            if frames >= args.frames {
+            // After the frames asked for, and once what moves on its own has come to rest (a scroll easing: the C#
+            // host reaches it by drawing at the screen's rate; this capture draws as fast as it can).
+            if frames >= args.frames && (!view.animating() || frames >= args.frames + 600) {
                 if args.memory && trimmed_at.is_none() {
                     report_memory("before the trim", Some(&host));
                     if args.trim {
@@ -595,9 +626,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     std::process::exit(if ok && std::path::Path::new(shot).exists() { 0 } else { 3 });
                 }
             }
-        } else {
-            unsafe { (e.window_swap_buffers)(window) };
         }
+        // Presented even while capturing off screen: a frame never presented leaves its buffers queued in the driver.
+        unsafe { (e.window_swap_buffers)(window) };
     }
     unsafe { (e.window_destroy)(window) };
     Ok(())

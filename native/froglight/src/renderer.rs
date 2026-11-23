@@ -7,7 +7,8 @@ use crate::engine::{Engine, VertexAttribute, c};
 
 const FLOATS_PER_VERTEX: usize = 20;
 const VERTS_PER_QUAD: usize = 6;
-const INITIAL_QUADS: usize = 4096;
+/// What the vertex buffer starts at (480 B a quad, as much again on the GPU); it doubles as a page needs.
+const INITIAL_QUADS: usize = 1024;
 const MAX_QUADS: usize = 65536;
 const GL_TRIANGLES: i32 = 4;
 const GL_FILL: i32 = 0x1B02;

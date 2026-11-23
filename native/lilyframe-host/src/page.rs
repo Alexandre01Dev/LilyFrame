@@ -142,22 +142,22 @@ pub struct Node {
     pub fixed: bool,
     pub click: bool,
     pub cursor: Cursor,
-    pub field: Option<FieldSpec>,
+    pub field: Option<Box<FieldSpec>>,
     pub control: Control,
     pub tab_index: Option<i32>,
-    pub outline: Option<Outline>,
+    pub outline: Option<Box<Outline>>,
     /// Columns, rows, areas, auto columns, auto rows.
-    pub grid: Option<[String; 5]>,
+    pub grid: Option<Box<[String; 5]>>,
     /// Row start, row end, column start, column end.
-    pub grid_placement: Option<[GridLine; 4]>,
+    pub grid_placement: Option<Box<[GridLine; 4]>>,
     pub border_sides: Option<BorderSides>,
     pub corner_radius: f32,
-    pub image: Option<Image>,
-    pub background: Option<Image>,
+    pub image: Option<Box<Image>>,
+    pub background: Option<Box<Image>>,
     pub radii_percent: [f64; 4],
     pub hover_rgba: u32,
     pub pressed_rgba: u32,
-    pub counter: Option<Counter>,
+    pub counter: Option<Box<Counter>>,
     pub name: Option<String>,
     pub tag: Option<String>,
     pub label: Option<String>,
@@ -309,7 +309,7 @@ impl Node {
                 let focus_flags = r.u8()?;
                 let (bg, border, text_rgba) = (r.u32()?, r.u32()?, r.u32()?);
                 let leaf = r.i32()?;
-                self.field = Some(FieldSpec {
+                self.field = Some(Box::new(FieldSpec {
                     kind,
                     value,
                     placeholder,
@@ -328,7 +328,7 @@ impl Node {
                         focus_flags & 16 != 0,
                     )),
                     leaf: (leaf >= 0).then_some(leaf as usize),
-                });
+                }));
             }
             prop::CONTROL => {
                 self.control = match r.u8()? {
@@ -352,23 +352,24 @@ impl Node {
                     _ => BorderLine::Solid,
                 };
                 let sides = if r.u8()? != 0 { Some(sides(&mut r)?) } else { None };
-                self.outline = Some(Outline { width, offset, rgba, auto, line, sides });
+                self.outline = Some(Box::new(Outline { width, offset, rgba, auto, line, sides }));
             }
-            prop::GRID => self.grid = Some([r.str()?, r.str()?, r.str()?, r.str()?, r.str()?]),
+            prop::GRID => self.grid = Some(Box::new([r.str()?, r.str()?, r.str()?, r.str()?, r.str()?])),
             prop::GRID_PLACEMENT => {
                 let mut line = || Some(GridLine { kind: r.u32()?, integer: r.i32()?, name: r.str()? });
-                self.grid_placement = Some([line()?, line()?, line()?, line()?]);
+                self.grid_placement = Some(Box::new([line()?, line()?, line()?, line()?]));
             }
             prop::BORDER_SIDES => self.border_sides = Some(sides(&mut r)?),
             prop::CORNER_RADIUS => self.corner_radius = r.f32()?,
-            prop::IMAGE => self.image = Some(image(&mut r)?),
-            prop::BACKGROUND => self.background = Some(image(&mut r)?),
+            prop::IMAGE => self.image = Some(Box::new(image(&mut r)?)),
+            prop::BACKGROUND => self.background = Some(Box::new(image(&mut r)?)),
             prop::RADII_PERCENT => self.radii_percent = [r.f64()?, r.f64()?, r.f64()?, r.f64()?],
             prop::HOVER => self.hover_rgba = r.u32()?,
             prop::PRESSED => self.pressed_rgba = r.u32()?,
             prop::COUNTER => {
                 let label = r.i32()?;
-                self.counter = Some(Counter { label: (label >= 0).then_some(label as usize), one: r.str()?, many: r.str()? });
+                self.counter =
+                    Some(Box::new(Counter { label: (label >= 0).then_some(label as usize), one: r.str()?, many: r.str()? }));
             }
             prop::NAME => self.name = Some(text()?),
             prop::TAG => self.tag = Some(text()?),
@@ -536,7 +537,8 @@ pub struct StateKey {
 /// The page: its nodes as shown now, the same nodes at rest, and the deltas of its states.
 pub struct Page {
     pub nodes: Vec<Node>,
-    rest: Vec<Node>,
+    /// The nodes some state patches, as they are at rest.
+    rest: std::collections::HashMap<usize, Node>,
     deltas: Vec<Delta>,
     hover: Vec<i32>,
     active: Vec<i32>,
@@ -602,7 +604,13 @@ impl Page {
             v
         };
         Ok(Page {
-            rest: nodes.clone(),
+            rest: deltas
+                .iter()
+                .flat_map(|d: &Delta| d.entries.iter().map(|e| e.node))
+                .collect::<std::collections::HashSet<usize>>()
+                .into_iter()
+                .map(|n| (n, nodes[n].clone()))
+                .collect(),
             nodes,
             deltas,
             hover: map(&bundle.state_maps[0]),
@@ -620,8 +628,9 @@ impl Page {
         0
     }
 
+    /// A node at rest (its current value when no state touches it).
     pub fn rest(&self, node: usize) -> &Node {
-        &self.rest[node]
+        self.rest.get(&node).unwrap_or(&self.nodes[node])
     }
 
     /// The node a state is looked up by: a text leaf stands for its element (its parent), as the compiler maps it.
@@ -669,7 +678,7 @@ impl Page {
         touched.dedup();
         let mut changes = Vec::new();
         for n in touched {
-            let mut value = self.rest[n].clone();
+            let mut value = self.rest[&n].clone();
             for &d in &next {
                 if let Some(entry) = self.deltas[d].entries.iter().find(|e| e.node == n) {
                     for &tag in &entry.props {

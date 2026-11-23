@@ -169,7 +169,9 @@ impl Document {
             .fonts
             .metrics(face)
             .ok_or_else(|| CoreError(format!("the font file of '{face}' ({}) cannot be read", self.fonts.file_of(face))))?;
-        let mut characters: BTreeSet<u32> = common_characters().into_iter().collect();
+        // Printable ASCII and what the page uses (a character typed later rebuilds the font): the C# host adds Latin-1
+        // too, which measures nothing differently but multiplies the kerning pairs the core keeps per font.
+        let mut characters: BTreeSet<u32> = common_characters().into_iter().filter(|&c| c <= 0x7E).collect();
         characters.extend(used.filter(|&c| !(0xD800..=0xDFFF).contains(&c) && c <= 0xFFFF));
         if let Some(old) = self.by_size.get(&key) {
             characters.extend(old.characters.iter().copied());

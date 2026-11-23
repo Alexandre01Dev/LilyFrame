@@ -182,7 +182,7 @@ impl View {
         let mut fields = HashMap::new();
         for (n, node) in page.nodes.iter().enumerate() {
             if let Some(spec) = &node.field {
-                fields.insert(n, Field::new(spec.clone()));
+                fields.insert(n, Field::new((**spec).clone()));
             }
         }
         View {
@@ -659,7 +659,7 @@ impl View {
     /// The node's images over its background and under its children: a picture in its content box, a background
     /// sized, placed and repeated in its padding box, clipped to its border box.
     fn paint_images(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, border: Rect, radius: f32, scale: f32) {
-        let images: Vec<crate::page::Image> =
+        let images: Vec<Box<crate::page::Image>> =
             [self.page.nodes[n].background.clone(), self.page.nodes[n].image.clone()].into_iter().flatten().collect();
         for image in images {
             if image.alpha <= 0.0 || !host.has_image(&image.address) {
