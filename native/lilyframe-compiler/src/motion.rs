@@ -393,39 +393,56 @@ pub mod field {
     pub const TRANSFORM: u32 = 8;
     pub const OPACITY: u32 = 16;
     pub const LENGTH: u32 = 32;
+    /// Its text's size, letter spacing and line height (the keyframe's font), and its box's own font with them.
+    pub const TEXT: u32 = 64;
+}
+
+/// The kinds of a transition that are not lengths, numbered as the C# `LilyTransitionRunner.Kind` numbers them since
+/// lf-lily-desktop-host f561e1ac: the colours (0 to 2) and the transformation (3), then a box's group opacity and a text
+/// leaf's font size, letter spacing and line height; the lengths follow (`length::WIDTH` = 8).
+pub mod kind {
+    pub const RGBA: u8 = 0;
+    pub const BORDER_RGBA: u8 = 1;
+    pub const TEXT_RGBA: u8 = 2;
+    pub const TRANSFORM: u8 = 3;
+    pub const OPACITY: u8 = 4;
+    pub const FONT_SIZE: u8 = 5;
+    pub const LETTER_SPACING: u8 = 6;
+    pub const LINE_HEIGHT: u8 = 7;
 }
 
 /// The lengths transitions and animations move (the C# `LilyLengths`), numbered as the C# `LilyTransitionRunner.Kind`
-/// numbers them: sizes, padding, margins and insets side by side, gaps, border widths, corner radii.
+/// numbers them (since f561e1ac, after the font kinds): sizes, padding, margins and insets side by side, gaps, border
+/// widths, corner radii.
 pub mod length {
-    pub const WIDTH: u8 = 4;
-    pub const HEIGHT: u8 = 5;
-    pub const MIN_WIDTH: u8 = 6;
-    pub const MIN_HEIGHT: u8 = 7;
-    pub const MAX_WIDTH: u8 = 8;
-    pub const MAX_HEIGHT: u8 = 9;
-    pub const PADDING_TOP: u8 = 10;
-    pub const PADDING_RIGHT: u8 = 11;
-    pub const PADDING_BOTTOM: u8 = 12;
-    pub const PADDING_LEFT: u8 = 13;
-    pub const MARGIN_TOP: u8 = 14;
-    pub const MARGIN_RIGHT: u8 = 15;
-    pub const MARGIN_BOTTOM: u8 = 16;
-    pub const MARGIN_LEFT: u8 = 17;
-    pub const TOP: u8 = 18;
-    pub const RIGHT: u8 = 19;
-    pub const BOTTOM: u8 = 20;
-    pub const LEFT: u8 = 21;
-    pub const ROW_GAP: u8 = 22;
-    pub const COLUMN_GAP: u8 = 23;
-    pub const BORDER_TOP_WIDTH: u8 = 24;
-    pub const BORDER_RIGHT_WIDTH: u8 = 25;
-    pub const BORDER_BOTTOM_WIDTH: u8 = 26;
-    pub const BORDER_LEFT_WIDTH: u8 = 27;
-    pub const RADIUS_TOP_LEFT: u8 = 28;
-    pub const RADIUS_TOP_RIGHT: u8 = 29;
-    pub const RADIUS_BOTTOM_RIGHT: u8 = 30;
-    pub const RADIUS_BOTTOM_LEFT: u8 = 31;
+    pub const WIDTH: u8 = 8;
+    pub const HEIGHT: u8 = 9;
+    pub const MIN_WIDTH: u8 = 10;
+    pub const MIN_HEIGHT: u8 = 11;
+    pub const MAX_WIDTH: u8 = 12;
+    pub const MAX_HEIGHT: u8 = 13;
+    pub const PADDING_TOP: u8 = 14;
+    pub const PADDING_RIGHT: u8 = 15;
+    pub const PADDING_BOTTOM: u8 = 16;
+    pub const PADDING_LEFT: u8 = 17;
+    pub const MARGIN_TOP: u8 = 18;
+    pub const MARGIN_RIGHT: u8 = 19;
+    pub const MARGIN_BOTTOM: u8 = 20;
+    pub const MARGIN_LEFT: u8 = 21;
+    pub const TOP: u8 = 22;
+    pub const RIGHT: u8 = 23;
+    pub const BOTTOM: u8 = 24;
+    pub const LEFT: u8 = 25;
+    pub const ROW_GAP: u8 = 26;
+    pub const COLUMN_GAP: u8 = 27;
+    pub const BORDER_TOP_WIDTH: u8 = 28;
+    pub const BORDER_RIGHT_WIDTH: u8 = 29;
+    pub const BORDER_BOTTOM_WIDTH: u8 = 30;
+    pub const BORDER_LEFT_WIDTH: u8 = 31;
+    pub const RADIUS_TOP_LEFT: u8 = 32;
+    pub const RADIUS_TOP_RIGHT: u8 = 33;
+    pub const RADIUS_BOTTOM_RIGHT: u8 = 34;
+    pub const RADIUS_BOTTOM_LEFT: u8 = 35;
     /// How many: a keyframe keeps one of each, the kind `WIDTH + i` at `i`.
     pub const COUNT: usize = 28;
 }
@@ -606,8 +623,23 @@ pub fn fields_of(property: &str) -> u32 {
         "color" => field::TEXT_RGBA,
         "transform" | "translate" | "rotate" | "scale" | "-webkit-transform" => field::TRANSFORM,
         "opacity" => field::OPACITY,
+        "font-size" | "letter-spacing" | "line-height" => field::TEXT,
         _ => field::NONE,
         }
+}
+
+/// A keyframe's font: its text's size, line height (a multiple of the size, 0 for normal) and letter spacing (the C#
+/// keyframe's `Font`, its element's `StrutOf`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KeyframeFont {
+    pub size: f64,
+    pub line_height: f64,
+    pub letter_spacing: f64,
+}
+
+/// A font size between two at an eased progress, on quarter pixels (a font is made for each size drawn).
+pub fn mix_font_size(from: f64, to: f64, p: f64) -> f64 {
+    ((from + (to - from) * p) * 4.0).round_ties_even().max(4.0) / 4.0
 }
 
 /// A keyframe of an element's animation: its offset (0 to 1), the element's values there (its style's colours and
@@ -623,6 +655,8 @@ pub struct Keyframe {
     pub easing: Easing,
     /// Its lengths in the order of their kinds (format 11).
     pub lengths: Option<Vec<UiLength>>,
+    /// Its font (format 12).
+    pub font: Option<KeyframeFont>,
 }
 
 /// One animation of an element: its keyframes as the element's values, its timing, the fields its keyframes name.
@@ -721,6 +755,25 @@ impl Animation {
                     lengths: match (&a.lengths, &b.lengths) {
                         (Some(la), Some(lb)) => {
                             Some(la.iter().zip(lb).enumerate().map(|(i, (x, y))| mix_length(length::WIDTH + i as u8, x, y, e)).collect())
+                        }
+                        _ => None,
+                    },
+                    font: match (&a.font, &b.font) {
+                        (Some(fa), Some(fb)) => {
+                            let size = mix_font_size(fa.size, fb.size, e);
+                            // The line height in pixels between the keyframes' (normal against a number: halfway).
+                            let line = if fa.line_height > 0.0 && fb.line_height > 0.0 {
+                                (fa.line_height * fa.size + (fb.line_height * fb.size - fa.line_height * fa.size) * e) / size
+                            } else if e < 0.5 {
+                                fa.line_height
+                            } else {
+                                fb.line_height
+                            };
+                            Some(KeyframeFont {
+                                size,
+                                line_height: line,
+                                letter_spacing: fa.letter_spacing + (fb.letter_spacing - fa.letter_spacing) * e,
+                            })
                         }
                         _ => None,
                     },

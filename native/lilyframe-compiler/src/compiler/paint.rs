@@ -563,7 +563,7 @@ impl Compilation {
     }
 
     /// The paint the core's style carries, once every declaration is in.
-    pub(crate) fn finish_paint(&mut self, s: &mut UiStyle, c: &Computed, not_drawn: &mut HashSet<String>, image_drawn: bool) {
+    pub(crate) fn finish_paint(&mut self, s: &mut UiStyle, c: &Computed, _not_drawn: &mut HashSet<String>, image_drawn: bool) {
         let alpha = if c.visible { c.group_opacity() } else { 0.0 };
         let mut background = c.background.unwrap_or(c.color);
         if c.background_image && !image_drawn && background & 0xFF == 0 {
@@ -590,9 +590,6 @@ impl Compilation {
         };
         s.border_rgba = fade(border, alpha);
         s.radii = c.radii;
-        if c.opacity > 0.0 && c.opacity < 1.0 {
-            not_drawn.insert("opacity (applied to each box's colours, not to the group)".into());
-        }
     }
 
     /// The border styles of a border shorthand or of `border-style` and its sides.
