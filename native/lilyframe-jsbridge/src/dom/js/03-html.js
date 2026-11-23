@@ -461,11 +461,27 @@
       else if (k === 'true' || k === 'false' || k === 'plaintext-only') setA(this[ID], 'contenteditable', k);
       else throw fail('SyntaxError', 'contentEditable is true, false, plaintext-only or inherit.');
     }
-    get offsetParent() { return isConnected(this[ID]) ? wrap(N.parent(this[ID]) || 0) : null; }
-    get offsetTop() { return Math.round(boxOf(this[ID]).top); }
-    get offsetLeft() { return Math.round(boxOf(this[ID]).left); }
-    get offsetWidth() { return Math.round(boxOf(this[ID]).width); }
-    get offsetHeight() { return Math.round(boxOf(this[ID]).height); }
+    // From the layout (ABI 26) when the host gives it: the core's offset parent, its root read as body (the CSSOM's
+    // rule); null for body, html, a fixed box and one with no box.
+    get offsetParent() {
+      const id = this[ID];
+      if (!isConnected(id)) return null;
+      const l = layoutOf(id);
+      if (!l) return wrap(N.parent(id) || 0);
+      if (isHtml(id, 'body') || isHtml(id, 'html') || l.offsetParent < 0) return null;
+      const p = N.byHostId(l.offsetParent);
+      if (!p) return null;
+      if (isHtml(p, 'html')) {
+        const doc = N.owner(id);
+        const body = N.elements(doc, 1, 'body')[0];
+        return body ? wrap(body) : wrap(p);
+      }
+      return wrap(p);
+    }
+    get offsetTop() { const l = layoutOf(this[ID]); return Math.round(l ? l.offsetY : boxOf(this[ID]).top); }
+    get offsetLeft() { const l = layoutOf(this[ID]); return Math.round(l ? l.offsetX : boxOf(this[ID]).left); }
+    get offsetWidth() { const l = layoutOf(this[ID]); return Math.round(l ? l.width : boxOf(this[ID]).width); }
+    get offsetHeight() { const l = layoutOf(this[ID]); return Math.round(l ? l.height : boxOf(this[ID]).height); }
     get hidden() {
       const v = getA(this[ID], 'hidden');
       return v === null ? false : asciiLower(v) === 'until-found' ? 'until-found' : true;

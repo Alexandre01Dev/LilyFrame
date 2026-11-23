@@ -361,15 +361,16 @@
       const r = boxOf(this[ID]);
       return r.width === 0 && r.height === 0 && !N.hostId(this[ID]) ? [] : [r];
     }
-    get clientWidth() { return Math.round(boxOf(this[ID]).width); }
-    get clientHeight() { return Math.round(boxOf(this[ID]).height); }
-    get clientTop() { return 0; }
-    get clientLeft() { return 0; }
-    get scrollWidth() { return this.clientWidth; }
-    get scrollHeight() { return this.clientHeight; }
-    get scrollTop() { return scrollState.get(this[ID])?.top ?? 0; }
+    get clientWidth() { const l = layoutOf(this[ID]); return Math.round(l ? l.clientWidth : boxOf(this[ID]).width); }
+    get clientHeight() { const l = layoutOf(this[ID]); return Math.round(l ? l.clientHeight : boxOf(this[ID]).height); }
+    get clientTop() { const l = layoutOf(this[ID]); return l && !(l.flags & 4) ? Math.round(l.border[1]) : 0; }
+    get clientLeft() { const l = layoutOf(this[ID]); return l && !(l.flags & 4) ? Math.round(l.border[0]) : 0; }
+    get scrollWidth() { const l = layoutOf(this[ID]); return l ? Math.round(l.scrollWidth) : this.clientWidth; }
+    get scrollHeight() { const l = layoutOf(this[ID]); return l ? Math.round(l.scrollHeight) : this.clientHeight; }
+    // Where script scrolled it last, until the host has laid it out there; else where the layout has it.
+    get scrollTop() { const s = scrollState.get(this[ID]); if (s) return s.top; const l = layoutOf(this[ID]); return l ? l.scrollY : 0; }
     set scrollTop(v) { scrollTo(this[ID], undefined, +v || 0); }
-    get scrollLeft() { return scrollState.get(this[ID])?.left ?? 0; }
+    get scrollLeft() { const s = scrollState.get(this[ID]); if (s) return s.left; const l = layoutOf(this[ID]); return l ? l.scrollX : 0; }
     set scrollLeft(v) { scrollTo(this[ID], +v || 0, undefined); }
     scroll(x, y) { scrollTo(this[ID], typeof x === 'object' && x ? x.left : x, typeof x === 'object' && x ? x.top : y); }
     scrollTo(x, y) { this.scroll(x, y); }
@@ -506,6 +507,23 @@
     return N.string(id, 5);
   }
 
+  // The CSSOM View's boxes, from the host's layout (the core's document ABI 26): null when the host does not answer
+  // (an older one) or the element has no box. The host's answer: [x, y, width, height, flags (1 scrolls, 2 fixed,
+  // 4 inline), margin, border, padding (left, top, right, bottom each), client width and height, scroll width and
+  // height, scroll x and y, the offset parent's host id (-1 for none), offset x and y].
+  function layoutOf(id) {
+    const h = N.hostId(id);
+    if (h !== h) return null;
+    const r = hostJson('layout', String(h));
+    if (!Array.isArray(r)) return null;
+    // [] : no box (display none, not laid out): all zero, no offset parent.
+    if (r.length < 26) return { x: 0, y: 0, width: 0, height: 0, flags: 0, border: [0, 0, 0, 0], clientWidth: 0, clientHeight: 0, scrollWidth: 0, scrollHeight: 0, scrollX: 0, scrollY: 0, offsetParent: -1, offsetX: 0, offsetY: 0 };
+    return {
+      x: r[0], y: r[1], width: r[2], height: r[3], flags: r[4], border: r.slice(9, 13),
+      clientWidth: r[17], clientHeight: r[18], scrollWidth: r[19], scrollHeight: r[20], scrollX: r[21], scrollY: r[22],
+      offsetParent: r[23], offsetX: r[24], offsetY: r[25],
+    };
+  }
   function boxOf(id) {
     const h = N.hostId(id);
     const r = h === h ? hostJson('box', String(h)) : undefined;
