@@ -13,32 +13,43 @@ events 28.2 %, collections 14.3 %, traversal 3.8 %, ranges 0.4 %, abort and obse
 apps: Preact 1 of 9 steps equal to Edge, React 18, Vue 3, Alpine 3, jQuery 3: 0 (no MutationObserver, no
 createHTMLDocument, no real interface objects for `instanceof`, nodes not usable as WeakMap keys).
 
-## Where we are (2026-11-23, the same day)
+## Where we are (2026-11-23, 15 h)
 
 The native core and the JavaScript surface below are written; the old `dom.js` is gone.
 
 - The todo apps in Preact 10, React 18, Vue 3, Alpine 3, jQuery 3, Lit 3 (a LitElement, ES modules) and Solid 1.9
   (solid-js/html): equal to Edge 158 at each of the 9 steps, 63 of 63, from their sources and from their bytecode.
-- WPT e00a7b14 (`LilyFrameWpt`, iframes in realms of their own): 20 249 of 24 617 subtests (82.3 %) before Observable and
-  the XML serializer landed; more of each file now runs to its end, so the counts are larger than at the start.
+- WPT e00a7b14 (`LilyFrameWpt`, iframes in realms of their own), eighth run: 23 005 of 24 642 subtests (93.4 %).
 
-  | folder | start | now |
-  |---|---|---|
-  | dom (the folder's own files) | 51.8 % | 96.8 % |
-  | dom/abort | 0 % | 94.6 % |
-  | dom/collections | 14.3 % | 68.3 % |
-  | dom/events | 28.2 % | 73.0 % |
-  | dom/lists | 57.4 % | 98.4 % |
-  | dom/nodes | 21.8 % | 86.6 % |
-  | dom/observable | 0 % | 208 of 242 with the page runner |
-  | dom/ranges | 0.4 % | 95.8 % |
-  | dom/traversal | 3.8 % | 99.3 % |
-  | domparsing | 1.9 % | 28.6 % (most of the rest: the streaming methods, which need WritableStream) |
+  | folder | start | 4th run | 8th run |
+  |---|---|---|---|
+  | dom (the folder's own files) | 51.8 % | 96.8 % | 84.0 % (a file now running to its end, with more subtests) |
+  | dom/abort | 0 % | 94.6 % | 94.6 % |
+  | dom/collections | 14.3 % | 68.3 % | 88.3 % |
+  | dom/events | 28.2 % | 73.0 % | 81.9 % |
+  | dom/lists | 57.4 % | 98.4 % | 98.4 % |
+  | dom/nodes | 21.8 % | 86.6 % | 93.9 % |
+  | dom/observable | 0 % | 208 of 242 (page runner) | 86.8 % |
+  | dom/ranges | 0.4 % | 95.8 % | 95.8 % (eight files out of memory at 64 MB: the WPT runner now gives 1 GB) |
+  | dom/traversal | 3.8 % | 99.3 % | 99.4 % |
+  | domparsing | 1.9 % | 28.6 % | 86.0 % |
 
-- Left, by size: the streaming HTML methods and Streams; processing instructions in the HTML parser (WICG's
-  declarative partial updates, about 900 subtests); brand checks across realms; tests needing WPT's `/common/` (not
-  downloaded); real scrolling and layout reads (the core's next ABI); a few dozen exact rules here and there.
-- A world with the DOM: 341 KB of bytecode, 11.4 ms and about 2 MB to start (`examples/bench`).
+  Since the eighth run (page runner): selectors' pseudo-elements and `|name` (querySelector-All 1975/1975, matches
+  669/669), qualified names with colons (createDocument 434/434), DOMParser's own realm URL (four files 45/45),
+  XML documents' inert scripts, Observable.from as WICG has it, the page's clock moving at each read.
+- Added since the 4th run: listeners run in their own realm and stop with their document; processing instructions in
+  the HTML parser (as Edge 158); the parser's scripting flag (noscript in DOMParser's and templates' documents); WHATWG
+  Streams (075-streams.js) and bodies as byte streams; the streaming HTML methods (`streamHTML` and the others, Edge
+  158's): the native tokenizer pauses at a chunk's end, the tree builder keeps its state and inserts into the live
+  tree, logging what it changes for the script side's records, steps, sanitizer and scripts; declarative shadow roots
+  (the HTML methods, the page, streams); img load and error events; the window's named properties without a Proxy.
+- Left: WPT's `/common/` (about 500 subtests, not downloaded); scoped custom element registries (Edge 158 has them);
+  XPath; Attr nodes as range boundaries; freeing detached nodes (wrappers are held strongly: a page that keeps
+  replacing thousands of nodes grows, 50 MB for 200 renders of 1000 rows); speed (createElement and appendChild cost
+  tens of microseconds; tests written for a JIT run past their budget); what a rendering host does (computed style,
+  CSS animations, network timing).
+- A world with the DOM: 397 KB of bytecode, 17 to 25 ms on a loaded machine (11.4 ms before Streams, measured on a quiet
+  one), about 2 MB to start (`examples/bench`).
 
 ## The split
 
@@ -48,7 +59,10 @@ The native core and the JavaScript surface below are written; the old `dom.js` i
     (namespace, prefix, local name atoms, value). Names and common values interned once per world.
   - The WHATWG HTML parser (tokenizer and tree construction, no crate): documents, fragments (`innerHTML`,
     `insertAdjacentHTML`, `DOMParser`, `createContextualFragment`), `<template>` contents, foreign content (SVG,
-    MathML), the full named character reference table (`entities.json`, compiled in). Measured with html5lib-tests.
+    MathML), the full named character reference table (`entities.json`, compiled in), processing instructions as Edge
+    158 reads them, the scripting flag, and streaming (`stream_open`/`stream_write`: chunks as they come, the tree built
+    in place at an insertion point, every change logged for the script side). Measured with html5lib-tests (1780/1792,
+    the `#script-off` cases included).
   - The HTML fragment serialization algorithm (`innerHTML`, `outerHTML`, `XMLSerializer` for HTML).
   - Selectors 4 matching (`querySelector(All)`, `matches`, `closest`): compound and complex selectors, attribute
     operators and flags, `:is`, `:where`, `:not`, `:has`, structural pseudo-classes, `:scope`, `:defined`, state
@@ -63,7 +77,8 @@ The native core and the JavaScript surface below are written; the old `dom.js` i
   `Document`, `DocumentFragment`, `ShadowRoot`, `Attr`, `NamedNodeMap`, `DOMTokenList`, `HTMLCollection` and `NodeList`
   (live), `CSSStyleDeclaration`, `DOMStringMap`, `Range`, `StaticRange`, `TreeWalker`, `NodeIterator`, `Event` and its
   subclasses, `CustomEvent`, `AbortController`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver`,
-  `customElements`, `DOMParser`, `XMLSerializer`, `location`, `history`, `localStorage`, `MessageChannel`), one wrapper
+  `customElements`, `DOMParser`, `XMLSerializer`, `location`, `history`, `localStorage`, `MessageChannel`, the Streams,
+  `Observable`), one wrapper
   per node (identity: `===`, WeakMap keys, expando properties such as React's fibers kept), event dispatch with its
   paths, phases, retargeting and listener options, the event loop (microtasks, timers, `requestAnimationFrame` paced by
   the host's frames, `MessageChannel` tasks).
