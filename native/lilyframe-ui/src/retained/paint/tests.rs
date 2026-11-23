@@ -6077,7 +6077,10 @@ fn a_column_wrap_container_is_as_wide_as_its_columns() {
 /// `aspect-ratio/grid-aspect-ratio-014`, `-028` and `-034`: an empty 1/1 box in a 100 × 100 area with
 /// `justify-self: stretch` is 100 × 100; in a 200 × 100 one with `align-self: stretch`, 100 × 100 (its width from its
 /// stretched height); a 2/1 box 100% wide with `align-self: stretch` 100 × 100 (stretched both ways); with `normal`
-/// in both axes, a box with a ratio is not stretched (0 × 0) and one without fills the area.
+/// in both axes, a box with a ratio is stretched in width only, its height from its ratio (50 × 50 in a 50 × 100
+/// area), unless it has a height of its own (`-001`: 100 high, 100 wide in a 984 wide area; a percentage only once
+/// the rows are sized, `subgrid/.../row-auto-placed-subgrid-inherited-tracks-001`), and one without a ratio
+/// fills the area.
 #[test]
 fn grid_items_with_a_ratio_stretch_only_when_told() {
     use crate::flex::{Justify, JustifyAlign};
@@ -6130,7 +6133,16 @@ fn grid_items_with_a_ratio_stretch_only_when_told() {
     wide.layout.align_self = Align::Stretch;
     wide.layout.width = Length::Percent(100.0);
     assert_eq!(lay_out("100px", "100px", wide), (100.0, 100.0));
-    assert_eq!(lay_out("100px", "100px", item(Some(1.0))), (0.0, 0.0));
+    // `normal` stretches its width (it is not replaced), its height from its ratio (as Edge 158).
+    assert_eq!(lay_out("100px", "100px", item(Some(1.0))), (100.0, 100.0));
+    assert_eq!(lay_out("50px 50px", "100px", item(Some(1.0))), (50.0, 50.0));
+    let mut high = item(Some(1.0));
+    high.layout.height = Length::Points(100.0);
+    assert_eq!(lay_out("984px", "", high), (100.0, 100.0));
+    // 100% high in an automatic row: no height of its own while the row is sized, so as wide as its column.
+    let mut full = item(Some(1.0));
+    full.layout.height = Length::Percent(100.0);
+    assert_eq!(lay_out("100px", "", full), (100.0, 100.0));
     assert_eq!(lay_out("100px", "100px", item(None)), (100.0, 100.0));
 }
 

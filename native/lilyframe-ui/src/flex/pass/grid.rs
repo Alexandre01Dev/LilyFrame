@@ -3798,18 +3798,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let margins = style.margin.resolve(Some(width));
         let available = (width - margins.horizontal()).max(0.0);
         let justify = justification(&container, &style);
-        // `normal` stretches a box without a ratio; `stretch` any (CSS Box Alignment 3 §6.1, Edge 158: WPT
-        // css-sizing `aspect-ratio/grid-aspect-ratio-*`).
+        // `normal` stretches a box's height unless it has a ratio, and its width unless it is replaced or its width comes
+        // from its height through its ratio (a height of its own, a percentage once the rows are sized, or a stretched
+        // one); `stretch` any (CSS Box Alignment 3 §6.1, as Edge 158: a 1/1 box in a 50 wide column and a 100 high row is
+        // 50 × 50, with `align-self: stretch` 100 × 100, 100 high in a 984 wide column 100 × 100, 100% high in an
+        // automatic row as wide as its column).
         let ratio = style.aspect_ratio.is_some();
-        // A subgrid fills its area in its subgridded axes (CSS Grid 2 §9).
-        let stretch_width = entry.subgrid & 1 != 0
-            || style.width.is_auto()
-                && auto_count(&style.margin, true) == 0
-                && match justify.value {
-                    Justify::Stretch => true,
-                    Justify::Auto | Justify::Normal => !ratio,
-                    _ => false,
-                };
+        let replaced = self.is_measured(entry.node);
         let align = alignment(&container, &style);
         let stretch_height = height.is_some()
             && (entry.subgrid & 2 != 0
@@ -3820,6 +3815,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         Align::Normal => !ratio,
                         _ => false,
                     });
+        // A subgrid fills its area in its subgridded axes (CSS Grid 2 §9).
+        let stretch_width = entry.subgrid & 1 != 0
+            || style.width.is_auto()
+                && auto_count(&style.margin, true) == 0
+                && match justify.value {
+                    Justify::Stretch => true,
+                    Justify::Auto | Justify::Normal => {
+                        let own_height = match style.height {
+                            Length::Points(_) => true,
+                            Length::Percent(_) => height.is_some(),
+                            _ => false,
+                        };
+                        !replaced && !(ratio && (stretch_height || own_height))
+                    }
+                    _ => false,
+                };
         let forced_width = if stretch_width {
             Some(available)
         } else if style.width.is_auto() && ratio && stretch_height {
