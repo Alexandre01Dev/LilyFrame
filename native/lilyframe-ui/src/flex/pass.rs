@@ -4658,10 +4658,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let mut room = inner_width;
                 if avoids {
                     let (from, to, _) = self.opening(space.y + attempt, 0.0, left_edge, right_edge);
-                    shift = from - left_edge;
-                    room = (to - from).max(0.0);
+                    // Its border box avoids the floats, its margins may overlap them (CSS 2.1 §9.5): it starts at
+                    // the floats' edge or after its own margin, whichever is further; an automatic width ends at the
+                    // floats' edge or before its own margin (Edge 158, WPT CSS2 `float-avoids-float-with-margin-012`).
+                    let start = from.max(left_edge + child_margin.left);
+                    let end = to.min(right_edge - child_margin.right);
+                    shift = start - (left_edge + child_margin.left);
+                    room = (end - start).max(0.0) + child_margin.horizontal();
                     if fill.is_some() {
-                        fill_width = Some((room - child_margin.horizontal()).max(0.0));
+                        fill_width = Some((end - start).max(0.0));
                     }
                 }
                 if shares {
@@ -4744,8 +4749,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 if avoids && tries <= self.exclusions().len() + 1 {
                     let (from, to, next) =
                         self.opening(space.y + child_top, laid_out.height, left_edge, right_edge);
+                    // It fits when its border box does (WPT CSS2 `new-fc-beside-float-with-margin`: a right margin
+                    // past the containing block's edge leaves it beside the float).
+                    let start = from.max(left_edge + child_margin.left);
                     if let Some(next) = next
-                        && to - from < laid_out.width + child_margin.horizontal() - 1e-9
+                        && start + laid_out.width > to + 1e-9
                         && next > space.y + child_top
                     {
                         attempt = next - space.y;
