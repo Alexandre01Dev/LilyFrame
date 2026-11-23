@@ -80,11 +80,11 @@ impl Compilation {
         }
         let mut node = Node::new(style);
         node.name = Some(format!("::{which}"));
-        node.background = backdrop;
+        node.background = backdrop.map(Box::new);
         node.shadows = shadows;
         node.radii_percent = p.radii_percent;
         node.z_index = p.z_index;
-        node.strut = Some(self.strut_of(&p));
+        node.strut = Some(Box::new(self.strut_of(&p)));
         node.cursor = p.cursor.clone().unwrap_or_default();
         let node = self.tree.add_node(node);
         self.add_generated_text(node, text.as_deref().unwrap_or(""), &p, &mut sink);

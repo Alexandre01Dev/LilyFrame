@@ -215,31 +215,31 @@ impl Compilation {
         {
             let e = &self.dom[element];
             node.line_break = !inside && tag == "br";
-            node.strut = if inside || is_replaced(&self.dom, element) { None } else { Some(self.strut_of(&c)) };
+            node.strut = if inside || is_replaced(&self.dom, element) { None } else { Some(Box::new(self.strut_of(&c))) };
             node.name = Some(e.id().unwrap_or(&tag).to_string());
             node.tag = Some(tag.clone());
-            node.image = picture.or_else(|| media.as_ref().and_then(|m| m.poster.clone()));
-            node.background = backdrop;
+            node.image = picture.or_else(|| media.as_ref().and_then(|m| m.poster.clone())).map(Box::new);
+            node.background = backdrop.map(Box::new);
             node.shadows = shadows;
             node.radii_percent = c.radii_percent;
-            node.media = media.clone();
+            node.media = media.clone().map(Box::new);
             node.href = if !inside && tag == "a" { e.attr("href").map(str::to_string) } else { None };
             node.fixed = c.is_fixed;
             node.z_index = c.z_index;
             node.tab_index = if inside { None } else { tab_index_of(&self.dom, element) };
             node.cursor = c.cursor.clone().unwrap_or_default();
-            node.outline = if inside { None } else { outline_of(&c, &style) };
-            node.natural = if inside { None } else { self.natural };
+            node.outline = if inside { None } else { outline_of(&c, &style).map(Box::new) };
+            node.natural = if inside { None } else { self.natural.map(Box::new) };
         }
-        node.border_sides = if inside { None } else { self.sides_of(&c, &style, &mut paint) };
+        node.border_sides = if inside { None } else { self.sides_of(&c, &style, &mut paint).map(Box::new) };
         node.grid = if style.display == UiDisplay::Grid || style.display == UiDisplay::InlineGrid {
-            Some(Grid {
+            Some(Box::new(Grid {
                 columns: c.grid_columns.clone(),
                 rows: c.grid_rows.clone(),
                 areas: c.grid_areas.clone(),
                 auto_columns: c.grid_auto_columns.clone(),
                 auto_rows: c.grid_auto_rows.clone(),
-            })
+            }))
         } else {
             None
         };
@@ -247,12 +247,12 @@ impl Compilation {
         node.grid_placement = if c.grid_row_start == auto_line && c.grid_row_end == auto_line && c.grid_column_start == auto_line && c.grid_column_end == auto_line {
             None
         } else {
-            Some(GridPlacement {
+            Some(Box::new(GridPlacement {
                 row_start: c.grid_row_start.clone(),
                 row_end: c.grid_row_end.clone(),
                 column_start: c.grid_column_start.clone(),
                 column_end: c.grid_column_end.clone(),
-            })
+            }))
         };
         node.control = match &field {
             Some(f) if f.native_look => {
@@ -276,7 +276,7 @@ impl Compilation {
             let e = &self.dom[element];
             node.checked = e.has_attr("checked");
             node.multiple = tag == "select" && e.has_attr("multiple");
-            node.gauge = if inside { None } else { gauge_of(&self.dom, element) };
+            node.gauge = if inside { None } else { gauge_of(&self.dom, element).map(Box::new) };
             node.list_text_rgba = if tag == "select" { fade(c.color, if c.visible { c.group_opacity() } else { 0.0 }) } else { 0 };
             node.disabled = e.has_attr("disabled");
             node.radio_name = if tag == "input" { e.attr("name").map(str::to_string) } else { None };
@@ -284,7 +284,7 @@ impl Compilation {
             node.selected_index = if tag == "select" { selected_option(&self.dom, element) } else { 0 };
             node.label_for = if tag == "label" { e.attr("for").map(str::to_string) } else { None };
         }
-        node.field = field;
+        node.field = field.map(Box::new);
         let node_control = node.control;
         let node_options = node.options.clone();
         let node_selected = node.selected_index;
@@ -507,7 +507,7 @@ impl Compilation {
             s.align_items = UiAlign::Stretch;
             let mut content = Node::new(UiStyle { display: UiDisplay::Block, text_align: align_of(&c.text_align), shrink: 0.0, ..UiStyle::initial() });
             content.name = Some("#button-content".into());
-            content.strut = Some(self.strut_of(&c));
+            content.strut = Some(Box::new(self.strut_of(&c)));
             let content = self.tree.add_node(content);
             self.tree.add(content, &children);
             self.tree.add(node, &[content]);

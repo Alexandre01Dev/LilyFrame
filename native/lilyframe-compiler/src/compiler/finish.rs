@@ -14,7 +14,7 @@ impl Compilation {
 /// Display, position, borders, overflow: what decides the core's style.
 pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sink: &mut HashSet<String>, best_effort: bool) -> UiStyle {
     // A copy taken first, as the C# does: what follows changes `c.style.float` alone for the blockification test.
-    let mut s = c.style;
+    let mut s = *c.style;
     // An absolutely positioned or fixed box does not float; a float is blockified, as they are.
     if c.position == "absolute" || c.position == "fixed" {
         c.style.float = UiFloat::None;
@@ -152,7 +152,7 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
         s.display = UiDisplay::InlineBlock;
     }
     logical_alignment(c, &mut s, parent);
-    c.style = s;
+    c.style = s.into();
     s
 }
 

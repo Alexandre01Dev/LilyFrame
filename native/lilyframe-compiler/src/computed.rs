@@ -1,7 +1,7 @@
 //! An element's computed values, ported from the C# `HtmlCssCompiler.Computed`: the core's style, and what decides
 //! it (display, position, borders…), the inherited text properties, the paint.
 
-use crate::node::{Cursor, GridLine, Shadow};
+use crate::node::{Cursor, GridLine, Shadow, SharedStyle};
 use crate::ui::{UiCorners, UiGridFlow, UiStyle};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -31,7 +31,8 @@ pub struct CompiledScrollbar {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Computed {
-    pub style: UiStyle,
+    /// Shared with the element's node and the elements of the same style once a page kept for its states is interned.
+    pub style: SharedStyle,
     pub display: String,
     pub position: String,
     pub border_left: f64,
@@ -156,7 +157,7 @@ impl Computed {
     pub fn initial() -> Computed {
         Computed {
             // align-items' initial value is normal (document ABI 24), not stretch.
-            style: UiStyle { align_items: crate::ui::UiAlign::Normal, ..UiStyle::initial() },
+            style: UiStyle { align_items: crate::ui::UiAlign::Normal, ..UiStyle::initial() }.into(),
             display: "inline".into(),
             position: "static".into(),
             border_left: 3.0,

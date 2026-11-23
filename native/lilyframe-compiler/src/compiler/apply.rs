@@ -915,7 +915,7 @@ pub fn substitute(value: &str, custom: &BTreeMap<String, String>, depth: i32) ->
 
 /// A CSS-wide keyword's value copied from `source` (the parent's or the initial values); false when it cannot be.
 pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
-    let from = source.style;
+    let from = *source.style;
     let s = &mut c.style;
     match property {
         "display" => c.display = source.display.clone(),
