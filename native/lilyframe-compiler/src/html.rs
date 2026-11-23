@@ -305,8 +305,10 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
             dom.add(top, id);
             continue;
         }
-        // A paragraph ends where a block starts, as HTML's parser closes it.
-        if dom[*open.last().unwrap()].tag == "p"
+        // A paragraph ends where a block starts, as HTML's parser closes it (an XML page's parser closes nothing: its tree
+        // is as written, as Edge's XML parser leaves it).
+        if !xml
+            && dom[*open.last().unwrap()].tag == "p"
             && matches!(
                 name.as_str(),
                 "div" | "p" | "section" | "ul" | "ol" | "table" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header"
@@ -316,7 +318,8 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
         {
             open.pop();
         }
-        if matches!(name.as_str(), "td" | "th" | "tr" | "tbody" | "thead" | "tfoot" | "caption" | "colgroup" | "col") {
+        // A table's implied parts are HTML's parser's; an XML page has none (no tbody, tr or colgroup added).
+        if !xml && matches!(name.as_str(), "td" | "th" | "tr" | "tbody" | "thead" | "tfoot" | "caption" | "colgroup" | "col") {
             table_parts(&mut dom, &mut open, &name);
         }
         let id = dom.create(element);

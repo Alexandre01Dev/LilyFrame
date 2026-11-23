@@ -290,6 +290,8 @@ impl Compilation {
         }
         let mut fields = 0u32;
         let mut changed = false;
+        // Its animations changed alone: reported, not counted (the C#'s Patched).
+        let mut animated = false;
         if self.tree[old].text.is_some() {
             // A field's own text is the field's.
             if self.tree[old].parent.is_some_and(|p| self.tree[p].field.is_some()) {
@@ -319,6 +321,21 @@ impl Compilation {
             if self.tree[old].strut != self.tree[fresh].strut {
                 self.tree[old].strut = self.tree[fresh].strut.clone();
                 fields |= FIELD_CONTENT;
+            }
+            // A state giving it animations or taking them away (CSS Animations 1 §3): the host starts the new ones, carries
+            // on those still listed and cancels the others; nothing to restyle, but the node is reported (its state's delta
+            // carries its animations).
+            let fresh_animations = self.tree[fresh].motion.as_ref().map(|m| (m.animations.clone(), m.animated_opacity));
+            let old_animations = self.tree[old].motion.as_ref().map(|m| (m.animations.clone(), m.animated_opacity));
+            let list = |m: &Option<(Option<Vec<crate::motion::Animation>>, Option<f64>)>| m.as_ref().and_then(|m| m.0.clone());
+            if !crate::motion::same_animations(list(&old_animations).as_deref(), list(&fresh_animations).as_deref()) {
+                let (animations, opacity) = fresh_animations.unwrap_or((None, None));
+                let motion = self.tree[old].motion.get_or_insert_with(Default::default);
+                (motion.animations, motion.animated_opacity) = (animations, opacity);
+                if **motion == crate::node::NodeMotion::default() {
+                    self.tree[old].motion = None;
+                }
+                animated = true;
             }
             // The after-change style's transitions are the ones that run (CSS Transitions 1 §3).
             let transitions = self.tree[fresh].motion.as_ref().and_then(|m| m.transitions.clone());
@@ -350,7 +367,7 @@ impl Compilation {
             self.tree[old].style = style.into();
             changed = true;
         }
-        if changed {
+        if changed || animated {
             patched.insert(old);
         }
         count + changed as usize

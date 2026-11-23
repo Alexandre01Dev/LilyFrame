@@ -181,38 +181,9 @@ impl Compilation {
                 paint.insert("inline <svg> pictures".into());
             }
         }
-        // In block and inline flow the core does not yet size a measured leaf as a replaced box: there a replaced element
-        // whose width is auto gets its natural width as its own when its height is auto too or it has no ratio. Flex and
-        // grid items keep the measured size.
-        if let Some(flow) = self.natural {
-            let parent_display = c.parent_display.as_deref().unwrap_or(&parent.display);
-            if style.width.unit == UiLengthUnit::Auto
-                && (style.height.unit == UiLengthUnit::Auto || style.aspect_ratio <= 0.0)
-                && !matches!(parent_display, "flex" | "inline-flex" | "grid" | "inline-grid")
-            {
-                let across = if style.box_sizing == UiBoxSizing::BorderBox {
-                    points(style.padding.left) + points(style.padding.right) + style.border.left + style.border.right
-                } else {
-                    0.0
-                };
-                style.width = UiLength::Points(flow.0 + across);
-            }
-        }
-        // Nor an absolutely positioned one's height between its insets: with none of its own and no ratio, its natural
-        // height (CSS 2 §10.6.5).
-        if let Some(placed) = self.natural {
-            if (style.position == UiPosition::Absolute || style.position == UiPosition::Fixed)
-                && style.height.unit == UiLengthUnit::Auto
-                && style.aspect_ratio <= 0.0
-            {
-                let down = if style.box_sizing == UiBoxSizing::BorderBox {
-                    points(style.padding.top) + points(style.padding.bottom) + style.border.top + style.border.bottom
-                } else {
-                    0.0
-                };
-                style.height = UiLength::Points(placed.1 + down);
-            }
-        }
+        // A replaced element is sent as one (the core's REPLACED content, document ABI 35): the core gives a block-level one its
+        // natural width rather than its line, keeps an absolute one at its natural size, does not stretch it in a grid, and
+        // takes a ratio box's height from its used width with its limits, as Chromium does.
         if !inside && c.display == "list-item" && c.list_markers {
             paint.insert("list-item markers".into());
         }
@@ -373,6 +344,12 @@ impl Compilation {
         // What an iframe holds in the HTML is never rendered (its page replaces it), nor an object's fallback when it shows
         // its data.
         if tag == "iframe" || (tag == "object" && self.dom[element].has_attr("data")) {
+            return node;
+        }
+        // Nor a canvas's, a video's or an audio's fallback content, nor a meter's or a progress bar's text: the element shows
+        // its own picture and stays a replaced leaf of its natural size (Chromium, scripts on: <canvas>canvas</canvas> is a
+        // blank 300 by 150).
+        if matches!(tag.as_str(), "canvas" | "video" | "audio" | "meter" | "progress") {
             return node;
         }
         // An svg's content is its picture, not boxes of the page's layout.
@@ -1252,7 +1229,14 @@ impl Compilation {
             }
             by_offset.sort_by(|a, b| a.0.total_cmp(&b.0));
             let mut fields = field::NONE;
-            let mut frame = |this: &mut Self, offset: f64, declarations: &[crate::css_parser::Declaration], fields: &mut u32| -> Keyframe {
+            // The lengths its keyframes move, in the order of their kinds (a SortedSet in the C#).
+            let mut lengths: std::collections::BTreeSet<u8> = std::collections::BTreeSet::new();
+            let mut frame = |this: &mut Self,
+                             offset: f64,
+                             declarations: &[crate::css_parser::Declaration],
+                             fields: &mut u32,
+                             lengths: &mut std::collections::BTreeSet<u8>|
+             -> Keyframe {
                 let mut k = before.clone();
                 let mut easing = timing.easing.clone();
                 let (mut ignored, mut unseen) = (HashSet::new(), HashSet::new());
@@ -1267,6 +1251,7 @@ impl Compilation {
                         not_drawn.insert(format!("animation of {} (not animated yet)", d.property));
                     }
                     *fields |= f;
+                    lengths.extend(crate::motion::lengths_of(&d.property).iter().copied());
                     opacity |= d.property == "opacity";
                     this.apply(&mut k, parent, d, &mut ignored, &mut unseen, is_root);
                 }
@@ -1283,19 +1268,20 @@ impl Compilation {
                     transform: s.transform,
                     opacity: key_opacity,
                     easing,
+                    lengths: Some(crate::motion::lengths(&s)),
                 }
             };
             let mut frames: Vec<Keyframe> = Vec::new();
             for (offset, declarations) in &by_offset {
-                frames.push(frame(self, *offset, declarations, &mut fields));
+                frames.push(frame(self, *offset, declarations, &mut fields, &mut lengths));
             }
             // The implicit first and last keyframes: the element's own values (§4).
             if frames.is_empty() || frames[0].offset > 0.0 {
-                let first = frame(self, 0.0, &[], &mut fields);
+                let first = frame(self, 0.0, &[], &mut fields, &mut lengths);
                 frames.insert(0, first);
             }
             if frames[frames.len() - 1].offset < 1.0 {
-                let last = frame(self, 1.0, &[], &mut fields);
+                let last = frame(self, 1.0, &[], &mut fields, &mut lengths);
                 frames.push(last);
             }
             if fields == field::NONE {
@@ -1311,6 +1297,7 @@ impl Compilation {
                 fill: timing.fill,
                 paused: timing.paused,
                 fields,
+                lengths: (!lengths.is_empty()).then(|| lengths.iter().copied().collect()),
             });
         }
         result

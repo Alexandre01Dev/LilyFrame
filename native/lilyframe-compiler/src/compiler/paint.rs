@@ -577,7 +577,17 @@ impl Compilation {
             (c.styled_bottom && c.border_bottom > 0.0, c.border_color_bottom),
             (c.styled_left && c.border_left > 0.0, c.border_color_left),
         ];
-        let border = sides.iter().find(|x| x.0).map_or(c.color, |x| x.1.unwrap_or(c.color));
+        // None wide yet: the first styled side's, which a border width an animation or a transition widens is drawn in.
+        let styled = [
+            (c.styled_top, c.border_color_top),
+            (c.styled_right, c.border_color_right),
+            (c.styled_bottom, c.border_color_bottom),
+            (c.styled_left, c.border_color_left),
+        ];
+        let border = match sides.iter().find(|x| x.0) {
+            Some(x) => x.1.unwrap_or(c.color),
+            None => styled.iter().find(|x| x.0).map_or(c.color, |x| x.1.unwrap_or(c.color)),
+        };
         s.border_rgba = fade(border, alpha);
         s.radii = c.radii;
         if c.opacity > 0.0 && c.opacity < 1.0 {

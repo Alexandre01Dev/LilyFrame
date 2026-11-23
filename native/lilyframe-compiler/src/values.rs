@@ -180,6 +180,13 @@ pub fn justify(value: &str, own: bool) -> Option<UiJustify> {
     if words.len() == 2 && words[0] != "safe" && words[0] != "unsafe" {
         return None;
     }
+    // Baseline alignment (document ABI 36): first (or plain) and last.
+    if value == "baseline" || value == "first baseline" {
+        return Some(UiJustify::Baseline);
+    }
+    if value == "last baseline" {
+        return Some(UiJustify::LastBaseline);
+    }
     let keyword = match *words.last().unwrap() {
         "auto" if own => UiJustify::Auto,
         "normal" => {
