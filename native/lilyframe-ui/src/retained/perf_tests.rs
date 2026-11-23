@@ -171,6 +171,8 @@ fn text_page(font: u32) -> Scenario {
                             font_size: 16.0,
                             line_height: crate::text::LineHeight::Normal,
                             letter_spacing: 0.0,
+                            word_spacing: 0.0,
+                            indent: crate::text::TextIndent::NONE,
                             white_space: crate::text::WhiteSpace::Normal,
                             align: crate::text::TextAlign::Start,
                         },

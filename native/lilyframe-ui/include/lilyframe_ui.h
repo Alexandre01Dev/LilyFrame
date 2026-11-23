@@ -333,6 +333,12 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * a grid, normal alignment does not stretch it. Any measured leaf with a ratio and an automatic height
  * takes its height from its used width through the ratio, the width's limits included (CSS 2.1
  * §10.4), whatever the measurer answered. No structure changes.
+ * Document ABI 37: text-indent and word-spacing. lf_ui_style grows by 24 bytes (848; lf_ui_op 936, its
+ * semantics mask at 928): text_indent (824, an lf_ui_length: AUTO for none, POINTS or PERCENT of the
+ * container's width, any sign; a block container's, under CONTENT with its strut fields) moves the
+ * first line of the run its content starts with in (CSS Text 3 §8.1), its min- and max-content widths
+ * with it; word_spacing (840, TEXT, any sign) is added after each space and no-break space, kept or
+ * collapsed (CSS Text 3 §7.2). Document ABIs 1 to 36 are refused.
  * Document ABI 36: LF_UI_JUSTIFY_SELF_BASELINE (6) and LF_UI_JUSTIFY_SELF_LAST_BASELINE (7), CSS
  * justify-self / justify-items: baseline and last baseline. In a grid, a box parallel to it has no
  * baseline in its columns' axis but its border box's left edge: the items of a column so justified
@@ -342,7 +348,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 36u
+#define LF_UI_DOCUMENT_ABI_VERSION 37u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -870,7 +876,10 @@ typedef struct lf_ui_style {
     uint32_t line_clamp;        /* offset 788: lines, 0 for none (ABI 32, FIELD_DISPLAY) */
     lf_ui_length contain_intrinsic_width;  /* offset 792: POINTS, or AUTO for none */
     lf_ui_length contain_intrinsic_height; /* offset 808 */
-} lf_ui_style;                  /* size 824 */
+    /* ABI 37, FIELD_CONTENT */
+    lf_ui_length text_indent;   /* offset 824: a block container's text-indent: AUTO for none, POINTS or PERCENT */
+    double word_spacing;        /* offset 840: TEXT: added after each space and no-break space, any sign */
+} lf_ui_style;                  /* size 848 */
 
 /*
  * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).
@@ -889,9 +898,9 @@ typedef struct lf_ui_op {
     lf_ui_node_ref parent;  /* offset 32 */
     lf_ui_node_ref before;  /* offset 56 */
     lf_ui_style style;      /* offset 80 */
-    uint32_t semantics;     /* offset 904: LF_UI_SEMANTIC_* mask */
-    uint32_t reserved;      /* offset 908: zero */
-} lf_ui_op;                 /* size 912 */
+    uint32_t semantics;     /* offset 928: LF_UI_SEMANTIC_* mask */
+    uint32_t reserved;      /* offset 932: zero */
+} lf_ui_op;                 /* size 936 */
 
 /* One axis of a measure request: LF_UI_MEASURE_*; size is set for EXACTLY and AT_MOST, else 0. */
 typedef struct lf_ui_measure_axis {

@@ -1121,3 +1121,18 @@ column (by their first line) so justified share it, as far right as the largest 
 column contributions widened by that shim; `last baseline`'s group goes to the column's end (the widest of its border
 boxes and right margins after the shared edge). In block layout both are `START`. Orthogonal items' own baselines wait
 for writing modes in the hosts. Document ABIs 1 to 35 are refused.
+
+## Document ABI 37: text-indent and word-spacing
+
+`lf_ui_style` grows by 24 bytes (848; `lf_ui_op` 936, its semantics mask at 928), both under
+`LF_UI_FIELD_CONTENT` (C# `UiStyle.TextIndent`, `WordSpacing`; `text::TextStyle::indent`, `word_spacing`):
+
+- `text_indent` (824, an `lf_ui_length`: auto for none, points or a percentage of the container's width, any sign), a
+  block container's beside its strut fields: the first line of the run its content starts with (its first child that
+  is shown, in flow and not a float is in it) starts that far in, the others at the start (CSS Text 3 §8.1); text-align
+  places the rest of the line. The first line's indent counts in the run's max-content width, and a length's in its
+  min-content width (with the first piece).
+- `word_spacing` (840, TEXT, any sign): added after each space and no-break space, kept or collapsed (CSS Text 3
+  §7.2), as the letter spacing is after every character.
+
+Document ABIs 1 to 36 are refused.

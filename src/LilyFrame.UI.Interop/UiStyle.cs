@@ -1152,6 +1152,17 @@ public record struct UiStyle
     public UiLength ContainIntrinsicWidth;
     /// <summary>See <see cref="ContainIntrinsicWidth"/>.</summary>
     public UiLength ContainIntrinsicHeight;
+    /// <summary>
+    /// CSS <c>text-indent</c> of a block container (document ABI 37): how far the first line of its content starts in,
+    /// points or a percentage of its width (any sign), <see cref="UiLength.Auto"/> for none. Patched with
+    /// <see cref="UiStyleFields.Content"/>, beside its strut fields.
+    /// </summary>
+    public UiLength TextIndent;
+    /// <summary>
+    /// CSS <c>word-spacing</c> of a text (document ABI 37): added after each space and no-break space, kept or collapsed;
+    /// any sign. Patched with <see cref="UiStyleFields.Content"/>.
+    /// </summary>
+    public double WordSpacing;
 
     /// <summary>
     /// Sets a grid container's strings, ranges of the batch's text (from <see cref="UiBatchText.Append(string)"/>; an
@@ -1354,6 +1365,8 @@ public record struct UiStyle
             masked.FontSize = FontSize;
             masked.LineHeight = LineHeight;
             masked.LetterSpacing = LetterSpacing;
+            masked.WordSpacing = WordSpacing;
+            masked.TextIndent = TextIndent;
             masked.WhiteSpace = WhiteSpace;
             masked.TextAlign = TextAlign;
             masked.LineHeightUnit = LineHeightUnit;

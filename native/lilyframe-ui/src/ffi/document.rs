@@ -27,7 +27,7 @@ use crate::retained::{
     PointerInput, RetainedError, Role, SceneCommand, Strut, Style, StylePatch, Text, UiDocument,
     access, cursor, fields, pointer_flags, semantic_fields, user_select,
 };
-use crate::text::{LineHeight, TextAlign, TextStyle, WhiteSpace};
+use crate::text::{LineHeight, TextAlign, TextIndent, TextStyle, WhiteSpace};
 
 mod accessibility;
 mod cssom;
@@ -109,7 +109,9 @@ pub use pointer::{
 /// `contain_intrinsic_width` and `_height` (points, or auto for none), under `LF_UI_FIELD_DISPLAY` (`lf_ui_style` 824
 /// bytes, `lf_ui_op` 912).
 /// Version 30: `LF_UI_POSITION_STICKY` (4).
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 36;
+/// Version 37: `text_indent` (824, a length: auto for none, points or a percentage) and `word_spacing` (840), under
+/// `LF_UI_FIELD_CONTENT` (`lf_ui_style` 848 bytes, `lf_ui_op` 936).
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 37;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -430,6 +432,10 @@ pub struct RawStyle {
     pub line_clamp: u32,
     pub contain_intrinsic_width: RawLength,
     pub contain_intrinsic_height: RawLength,
+    /// A block container's `text-indent` (auto for none, points or a percentage, any sign) and a text's `word-spacing`
+    /// (any sign), under `LF_UI_FIELD_CONTENT` (document ABI 37).
+    pub text_indent: RawLength,
+    pub word_spacing: f64,
 }
 
 /// `lf_ui_grid_line`: one end of a grid item's placement: `LF_UI_GRID_LINE_*`, an integer and a name in the batch's
@@ -686,9 +692,11 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 912);
-    assert!(std::mem::offset_of!(RawOperation, semantics) == 904);
-    assert!(size_of::<RawStyle>() == 824);
+    assert!(size_of::<RawOperation>() == 936);
+    assert!(std::mem::offset_of!(RawOperation, semantics) == 928);
+    assert!(size_of::<RawStyle>() == 848);
+    assert!(std::mem::offset_of!(RawStyle, text_indent) == 824);
+    assert!(std::mem::offset_of!(RawStyle, word_spacing) == 840);
     assert!(std::mem::offset_of!(RawStyle, contain) == 784);
     assert!(std::mem::offset_of!(RawStyle, contain_intrinsic_width) == 792);
     assert!(std::mem::offset_of!(RawStyle, contain_intrinsic_height) == 808);
@@ -1799,12 +1807,15 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         && raw.letter_spacing.to_bits() == 0
         && raw.white_space == 0
         && raw.text_align == 0
-        && raw.line_height_unit == 0;
+        && raw.line_height_unit == 0
+        && zero_length(&raw.text_indent)
+        && raw.word_spacing.to_bits() == 0;
     let text_style = || {
         Some(TextStyle {
             font_size: raw.font_size,
             line_height: line_height(raw.line_height_unit, raw.line_height)?,
             letter_spacing: raw.letter_spacing,
+            word_spacing: raw.word_spacing,
             white_space: tag(raw.white_space, &WHITE_SPACES)?,
             align: match raw.text_align {
                 TEXT_ALIGN_START => TextAlign::Start,
@@ -1813,6 +1824,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
                 TEXT_ALIGN_JUSTIFY => TextAlign::Justify,
                 _ => return None,
             },
+            indent: text_indent(&raw.text_indent)?,
         })
     };
     field!(
@@ -1957,6 +1969,22 @@ fn size(raw: &RawLength) -> Option<Length> {
         _ => return length(raw),
     };
     (raw.value.to_bits() == 0).then_some(keyword)
+}
+
+/// `text-indent`: auto (value zero) for none, else points or a percentage of the container's width (any sign).
+fn text_indent(raw: &RawLength) -> Option<TextIndent> {
+    match length(raw)? {
+        Length::Auto => Some(TextIndent::default()),
+        Length::Points(value) => Some(TextIndent {
+            value,
+            percent: false,
+        }),
+        Length::Percent(value) => Some(TextIndent {
+            value,
+            percent: true,
+        }),
+        _ => None,
+    }
 }
 
 fn zero_length(raw: &RawLength) -> bool {
@@ -2714,6 +2742,22 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         line_clamp: layout.line_clamp,
         contain_intrinsic_width: length(layout.contain_intrinsic_width),
         contain_intrinsic_height: length(layout.contain_intrinsic_height),
+        text_indent: text.map_or(RawLength::default(), |(_, text)| match text.indent {
+            TextIndent {
+                value,
+                percent: false,
+            } if value.to_bits() == 0 => RawLength::default(),
+            TextIndent { value, percent } => RawLength {
+                unit: if percent {
+                    LENGTH_PERCENT
+                } else {
+                    LENGTH_POINTS
+                },
+                reserved: 0,
+                value,
+            },
+        }),
+        word_spacing: text.map_or(0.0, |(_, text)| text.word_spacing),
     }
 }
 

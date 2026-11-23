@@ -27,6 +27,8 @@ const STYLE: TextStyle = TextStyle {
     font_size: 16.0,
     line_height: LineHeight::Normal,
     letter_spacing: 0.0,
+    word_spacing: 0.0,
+    indent: crate::text::TextIndent::NONE,
     white_space: WhiteSpace::Normal,
     align: TextAlign::Start,
 };
@@ -165,6 +167,7 @@ fn lay_out_in(tree: &Tree, width: f64, em: Em) -> (Lines, Collect) {
         strut: None,
         align: TextAlign::Start,
         em,
+        indent: 0.0,
     };
     let mut collect = Collect::default();
     let lines = breaker.lay_out(&mut collect);
@@ -218,6 +221,7 @@ fn lay_out(
         strut,
         align,
         em: Em::default(),
+        indent: 0.0,
     };
     let mut collect = Collect::default();
     let lines = breaker.lay_out(&mut collect);
@@ -293,6 +297,7 @@ fn words_of_runs_that_touch_are_one_word() {
         strut: None,
         align: TextAlign::Start,
         em: Em::default(),
+        indent: 0.0,
     };
     assert_eq!(breaker.widest_segment(), 96.0);
 }
@@ -484,6 +489,7 @@ fn inline_box_edges_take_room_glued_to_their_content() {
         strut: None,
         align: TextAlign::Start,
         em: Em::default(),
+        indent: 0.0,
     };
     assert_eq!(breaker.widest_segment(), 44.0);
 }
@@ -531,6 +537,7 @@ fn end_edges_after_the_breaking_space_end_the_line() {
         strut: None,
         align: TextAlign::Start,
         em: Em::default(),
+        indent: 0.0,
     };
     // "cd" and the end edge (26), the start edge and "ef" (36), not the edges and "ef" together (46).
     assert_eq!(breaker.widest_segment(), 36.0);
@@ -841,4 +848,58 @@ fn a_run_kerns_across_its_spaces() {
         ]
     );
     assert_eq!(lines.widest, 8.0 - 0.25 + 4.0 - 0.5 + 8.0);
+}
+
+/// `text-indent` moves the first line's start in, its room with it, the others at the start (CSS Text 3 §8.1, as Edge
+/// 158): "ab cd ef gh" at 40 indented 10 is "ab" from 10, then "cd ef" and "gh" from 0; its max-content width is the
+/// line and the indent (86), its min-content width the first word and the indent (26). `word-spacing` widens every
+/// space: "ab cd" with 6 puts "cd" at 26.
+#[test]
+fn text_indent_moves_the_first_line_in_and_word_spacing_widens_spaces() {
+    let mut tree = Tree::new();
+    let text = tree.add(0, Node::Text("ab cd ef gh", STYLE));
+    let breaker = |width: f64| Breaker {
+        source: &tree,
+        run: Run {
+            container: 0,
+            first: text,
+            end: None,
+        },
+        width,
+        shape: None,
+        strut: None,
+        align: TextAlign::Start,
+        em: Em::default(),
+        indent: 10.0,
+    };
+    let mut collect = Collect::default();
+    let lines = breaker(40.0).lay_out(&mut collect);
+    assert_eq!(lines.count, 3);
+    assert_eq!(
+        collect.words,
+        [
+            word(text, "ab", 10.0, 13.0),
+            word(text, "cd", 0.0, 31.0),
+            word(text, "ef", 20.0, 31.0),
+            word(text, "gh", 0.0, 49.0)
+        ]
+    );
+    let mut collect = Collect::default();
+    assert_eq!(breaker(f64::INFINITY).lay_out(&mut collect).widest, 86.0);
+    assert_eq!(breaker(0.0).widest_segment(), 26.0);
+    const SPACED: TextStyle = TextStyle {
+        word_spacing: 6.0,
+        ..STYLE
+    };
+    let mut tree = Tree::new();
+    let spaced = tree.add(0, Node::Text("ab cd", SPACED));
+    let (lines, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(
+        collect.words,
+        [
+            word(spaced, "ab", 0.0, 13.0),
+            word(spaced, "cd", 26.0, 13.0)
+        ]
+    );
+    assert_eq!(lines.widest, 42.0);
 }

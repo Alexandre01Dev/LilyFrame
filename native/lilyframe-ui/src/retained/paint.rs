@@ -702,6 +702,20 @@ impl UiDocument {
             containing: content_box.width,
         };
         let mut child = boxes.first_child(slot);
+        // The container's first child that is shown, in flow and not a float: its first line's (`text-indent`).
+        let starts = {
+            let mut current = child;
+            let mut steps = self.live_count;
+            while let Some(node) = current
+                && !(flowing(node)
+                    && self.styles[node as usize].layout.float == crate::flex::Float::None)
+                && steps > 0
+            {
+                current = next(node);
+                steps -= 1;
+            }
+            current
+        };
         let mut steps = self.live_count;
         while let Some(first) = child {
             if !level(first) {
@@ -751,6 +765,13 @@ impl UiDocument {
                 strut: metrics,
                 align,
                 em,
+                // As the layout indents it: the run that starts the container's content.
+                indent: match strut {
+                    Some(strut) if starts == Some(first) => {
+                        strut.style.indent.resolve(content_box.width)
+                    }
+                    _ => 0.0,
+                },
             };
             if fragments {
                 let mut sink = FragmentPainter {

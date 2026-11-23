@@ -223,9 +223,42 @@ pub struct TextStyle {
     pub line_height: LineHeight,
     /// Added after every character; may be negative.
     pub letter_spacing: f64,
+    /// Added after every word separator (a space or a no-break space, kept or collapsed; CSS `word-spacing`); may be
+    /// negative.
+    pub word_spacing: f64,
     pub white_space: WhiteSpace,
     /// Paint only: where each line goes in the width it is set in.
     pub align: TextAlign,
+    /// A block container's `text-indent`: how far its first line starts in (CSS Text 3 §8.1); its lines' only.
+    pub indent: TextIndent,
+}
+
+/// CSS `text-indent`: a length, or a percentage of the block container's width; may be negative.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TextIndent {
+    pub value: f64,
+    pub percent: bool,
+}
+
+impl TextIndent {
+    /// No indent.
+    pub const NONE: TextIndent = TextIndent {
+        value: 0.0,
+        percent: false,
+    };
+
+    /// The indent in a block container `width` wide: a percentage of an infinite width (a max-content size) is none,
+    /// as Edge 158 sizes `float: left; text-indent: 20%`; within ±2^25 px, as Chromium clamps lengths (`-1e12em`
+    /// takes the text out of sight without leaving the coordinates the document holds).
+    pub fn resolve(self, width: f64) -> f64 {
+        const LIMIT: f64 = 33_554_432.0;
+        let indent = match (self.percent, width.is_finite()) {
+            (true, true) => self.value / 100.0 * width,
+            (true, false) => 0.0,
+            (false, _) => self.value,
+        };
+        indent.clamp(-LIMIT, LIMIT)
+    }
 }
 
 /// CSS `line-height`.
@@ -335,6 +368,8 @@ impl TextStyle {
             && line_height.is_finite()
             && line_height >= 0.0
             && self.letter_spacing.is_finite()
+            && self.word_spacing.is_finite()
+            && self.indent.value.is_finite()
     }
 }
 
@@ -715,7 +750,12 @@ impl<'a> Setter<'a> {
     }
 
     fn character(&self, character: char) -> f64 {
-        self.font.advance(character) * self.scale() + self.style.letter_spacing
+        let separator = if matches!(character, ' ' | '\u{a0}') {
+            self.style.word_spacing
+        } else {
+            0.0
+        };
+        self.font.advance(character) * self.scale() + self.style.letter_spacing + separator
     }
 
     /// The kerning after `left` when `right` follows it, scaled.

@@ -831,6 +831,8 @@ pub(crate) struct Breaker<'s, S: Source> {
     pub shape: Option<&'s dyn Shape>,
     pub strut: Option<LineMetrics>,
     pub align: TextAlign,
+    /// How far the first line starts in (`text-indent`, resolved against the container's width; any sign).
+    pub indent: f64,
     /// The container's font, which its inline-level children align to.
     pub em: Em,
 }
@@ -1178,21 +1180,24 @@ impl<'s, S: Source> Breaker<'s, S> {
     }
 
     /// The line from `from` at `top`, or lower when its first piece does not fit beside the floats there: the line, its
-    /// left offset and width; `top` is where it goes.
+    /// left offset and width; `top` is where it goes. `indent` (the first line's `text-indent`) moves its start in.
     fn line_at(
         &self,
         from: &Cursor<'s, S>,
         forced_start: bool,
         top: &mut f64,
+        indent: f64,
     ) -> Option<(Line<'s, S>, f64, f64)> {
         let Some(shape) = self.shape else {
+            let width = self.width - indent;
             return self
-                .walk(from, None, forced_start, self.width)
-                .map(|line| (line, 0.0, self.width));
+                .walk(from, None, forced_start, width)
+                .map(|line| (line, indent, width));
         };
         let least = self.strut.map_or(0.0, |strut| strut.height);
         loop {
             let (left, width, below) = shape.room(*top, least);
+            let (left, width) = (left + indent, width - indent);
             let line = self.walk(from, None, forced_start, width)?;
             match below {
                 Some(below) if line.width - line.hanging > width + FIT_EPSILON && below > *top => {
@@ -1208,7 +1213,14 @@ impl<'s, S: Source> Breaker<'s, S> {
         let mut lines = Lines::default();
         let mut forced_start = true;
         let mut top = 0.0;
-        let mut next = self.line_at(&Cursor::new(self.source, self.run, self.em), true, &mut top);
+        // The first line starts `indent` in (`text-indent`); the others at the start.
+        let mut next = self.line_at(
+            &Cursor::new(self.source, self.run, self.em),
+            true,
+            &mut top,
+            self.indent,
+        );
+        let mut indent = self.indent;
         while let Some((line, left, line_width)) = next {
             let height = line.ascent + line.descent;
             let mut next_top = top + height;
@@ -1217,7 +1229,7 @@ impl<'s, S: Source> Breaker<'s, S> {
             {
                 next_top = shape.clearance(next_top, line.clear);
             }
-            next = self.line_at(&line.end, line.forced, &mut next_top);
+            next = self.line_at(&line.end, line.forced, &mut next_top, 0.0);
             let room = line_width - line.width;
             let last = next.is_none() || line.forced;
             let (offset, share) = match self.align {
@@ -1252,7 +1264,9 @@ impl<'s, S: Source> Breaker<'s, S> {
             }
             top = next_top;
             lines.count += 1;
-            lines.widest = lines.widest.max(line.width);
+            // The first line's indent is in the room it takes (its max-content width).
+            lines.widest = lines.widest.max(line.width + indent);
+            indent = 0.0;
         }
         lines
     }
@@ -1266,6 +1280,8 @@ impl<'s, S: Source> Breaker<'s, S> {
         // The last piece's width, while only white space came after it.
         let mut last: Option<f64> = None;
         let mut spaced = false;
+        // The first piece starts the first line, `text-indent` in.
+        let mut indent = self.indent;
         loop {
             let before = cursor.clone();
             match cursor.next() {
@@ -1288,11 +1304,12 @@ impl<'s, S: Source> Breaker<'s, S> {
                     }
                     spaced = false;
                     let segment = self.segment(&from);
-                    widest = widest.max(segment.width);
+                    let width = segment.width + std::mem::take(&mut indent);
+                    widest = widest.max(width);
                     last = if segment.pieces == 0 {
                         ended
                     } else {
-                        Some(segment.width)
+                        Some(width)
                     };
                     cursor = segment.after;
                 }
