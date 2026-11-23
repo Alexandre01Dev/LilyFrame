@@ -28,6 +28,7 @@
   };
   function newDocument(kind, type, url) {
     const doc = N.createDocument();
+    ownDocument(doc);
     documents.set(doc, { kind, type, url: url ?? documentURL(currentDocumentId()) });
     N.setHtmlDocument(doc, kind === 'html');
     return doc;

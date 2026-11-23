@@ -2,6 +2,7 @@
   // __lily_mutations, __lily_viewport). ----
 
   const mainDocument = N.main();
+  shared.realms.set(mainDocument, makeWrapper);
   documents.set(mainDocument, { kind: 'html', type: 'text/html', url: 'about:blank' });
   const documentObject = wrap(mainDocument);
 

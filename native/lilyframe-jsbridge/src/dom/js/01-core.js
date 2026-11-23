@@ -80,7 +80,11 @@
   // The DOM's newer, laxer rules for element and attribute names (2025): no whitespace, no NUL, no / or >.
   const loneSurrogate = (s) => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
   const validElementName = (name) => !loneSurrogate(name) && validElementName0(name);
-  const validElementName0 = (name) => name.length > 0 && /^[A-Za-z]/.test(name) ? !/[\t\n\f\r \/>\0]/.test(name) : name.length > 0 && NAME.test(name) && NAME_START.test(name[0]);
+  const validElementName0 = (name) => {
+    if (name.length === 0) return false;
+    if (/^[A-Za-z]/.test(name)) return !/[\t\n\f\r \/>\0]/.test(name);
+    return /^[:_\u0080-\uFFFF][A-Za-z0-9\-.:_\u0080-\uFFFF]*$/.test(name);
+  };
   const validAttributeName = (name) => name.length > 0 && !/[\t\n\f\r \/=>\0]/.test(name);
   function validateAndExtract(namespace, qualifiedName, element) {
     namespace = namespace === null || namespace === undefined || namespace === '' ? null : String(namespace);
@@ -117,12 +121,17 @@
     wrappers.set(id, object);
     return object;
   }
+  if (!shared.realms) shared.realms = new Map(); // document id -> that realm's wrapper maker
+  const makeWrapper = (id) => bind(Object.create(prototypeOf(id)), id);
   function wrap(id) {
     if (!id) return null;
     const known = wrappers.get(id);
     if (known) return known;
-    return bind(Object.create(prototypeOf(id)), id);
+    const doc = N.kind(id) === 9 ? id : N.owner(id);
+    const maker = shared.realms.get(doc);
+    return maker && maker !== makeWrapper ? maker(id) : makeWrapper(id);
   }
+  const ownDocument = (doc) => { if (!shared.realms.has(doc)) shared.realms.set(doc, makeWrapper); };
   // Documents: their kind ('html' or 'xml'), content type, URL.
   const documents = new Map();
   const shadowRoots = new Map(); // shadow root id -> { host, mode, delegatesFocus, slotAssignment }
@@ -135,6 +144,7 @@
 
   // ---- Live collections. ----
 
+  const isIndex = (key) => /^(0|[1-9]\d*)$/.test(key) && +key < 4294967295;
   function liveList(proto, compute) {
     let cache = null;
     let version = -1;
@@ -151,7 +161,7 @@
     const proxy = new Proxy(target, {
       get(t, key, receiver) {
         if (typeof key === 'string') {
-          if (/^(0|[1-9]\d*)$/.test(key)) {
+          if (isIndex(key)) {
             const list = items();
             const i = +key;
             return i < list.length ? wrapItem(list[i]) : undefined;
@@ -179,9 +189,15 @@
         }
         return Reflect.getOwnPropertyDescriptor(t, key);
       },
-      set(t, key, value) {
-        if (typeof key === 'string' && /^(0|[1-9]\d*)$/.test(key)) return true;
-        return Reflect.set(t, key, value);
+      set(t, key, value, receiver) {
+        if (typeof key === 'string' && isIndex(key)) return false;
+        if (typeof key === 'string' && proto === HTMLCollection.prototype && !(key in t) && namedItem(items(), key)) return false;
+        return Reflect.set(t, key, value, receiver === proxy ? t : receiver);
+      },
+      deleteProperty(t, key) {
+        if (typeof key === 'string' && isIndex(key)) return +key >= items().length;
+        if (typeof key === 'string' && proto === HTMLCollection.prototype && !Object.prototype.hasOwnProperty.call(t, key) && namedItem(items(), key)) return false;
+        return Reflect.deleteProperty(t, key);
       },
       defineProperty(t, key, d) {
         if (typeof key === 'string' && /^(0|[1-9]\d*)$/.test(key)) return false;

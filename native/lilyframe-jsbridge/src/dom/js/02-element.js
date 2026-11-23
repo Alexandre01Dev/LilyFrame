@@ -107,11 +107,13 @@
       moveBeforeIds(this[ID], idOf(node), child === null ? 0 : idOf(child));
     }
     querySelector(selectors) {
+      if (arguments.length === 0) throw new TypeError("Failed to execute 'querySelector': 1 argument required, but only 0 present.");
       const r = N.query(this[ID], String(selectors), false);
       if (r === null) throw fail('SyntaxError', `'${selectors}' is not a valid selector.`);
       return wrap(r[0] || 0);
     }
     querySelectorAll(selectors) {
+      if (arguments.length === 0) throw new TypeError("Failed to execute 'querySelectorAll': 1 argument required, but only 0 present.");
       const r = N.query(this[ID], String(selectors), true);
       if (r === null) throw fail('SyntaxError', `'${selectors}' is not a valid selector.`);
       return staticList(r);
@@ -281,16 +283,21 @@
       return sr && shadowRoots.get(sr).mode === 'open' ? wrap(sr) : null;
     }
     closest(selectors) {
+      if (arguments.length === 0) throw new TypeError("Failed to execute 'closest': 1 argument required, but only 0 present.");
       const r = N.closest(this[ID], String(selectors));
       if (r === null) throw fail('SyntaxError', `'${selectors}' is not a valid selector.`);
       return wrap(r);
     }
     matches(selectors) {
+      if (arguments.length === 0) throw new TypeError("Failed to execute 'matches': 1 argument required, but only 0 present.");
       const r = N.matches(this[ID], String(selectors));
       if (r === null) throw fail('SyntaxError', `'${selectors}' is not a valid selector.`);
       return r;
     }
-    webkitMatchesSelector(selectors) { return this.matches(selectors); }
+    webkitMatchesSelector(selectors) {
+      if (arguments.length === 0) throw new TypeError("Failed to execute 'webkitMatchesSelector': 1 argument required, but only 0 present.");
+      return this.matches(selectors);
+    }
     insertAdjacentElement(where, element) {
       if (!(element instanceof Element)) throw new TypeError("Failed to execute 'insertAdjacentElement': parameter 2 is not of type 'Element'.");
       return wrap(insertAdjacent(this[ID], String(where), idOf(element)) || 0);

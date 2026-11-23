@@ -144,7 +144,8 @@ impl<'a> Parser<'a> {
             return Ok(if v == 0 || v > 0x10FFFF || (0xD800..=0xDFFF).contains(&v) { '\u{fffd}' } else { char::from_u32(v).unwrap_or('\u{fffd}') });
         }
         match self.peek() {
-            Some('\n') | None => Err(()),
+            None => Ok('\u{fffd}'),
+            Some('\n') => Err(()),
             Some(c) => {
                 self.i += 1;
                 Ok(c)
@@ -313,8 +314,8 @@ impl<'a> Parser<'a> {
             Some(ch) if Self::ident_start(ch) => {
                 let name = self.ident()?;
                 if self.peek() == Some('|') && self.s.get(self.i + 1) != Some(&'=') {
-                    // ns|name: the namespace is not checked (no @namespace in querySelector).
-                    self.i += 1;
+                    // ns|name: querySelector declares no namespace prefix, so a named one makes the selector invalid.
+                    return Err(());
                     let name = if self.peek() == Some('*') {
                         self.i += 1;
                         None
@@ -369,10 +370,9 @@ impl<'a> Parser<'a> {
                     if self.peek() == Some('*') && self.s.get(self.i + 1) == Some(&'|') {
                         self.i += 2;
                     }
-                    let mut name = self.ident()?;
+                    let name = self.ident()?;
                     if self.peek() == Some('|') && self.s.get(self.i + 1) != Some(&'=') {
-                        self.i += 1;
-                        name = self.ident()?;
+                        return Err(());
                     }
                     self.skip_ws();
                     let op = match self.peek() {
