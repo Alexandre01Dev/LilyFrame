@@ -525,6 +525,24 @@ pub struct Delta {
     pub entries: Vec<DeltaEntry>,
 }
 
+/// A delta's entries decoded against the nodes at rest: what each changes.
+fn decode<'a, 'b>(
+    rest_of: &dyn Fn(usize) -> Option<&'b Node>,
+    raw: impl Iterator<Item = (usize, &'a [u8])>,
+) -> Result<Delta, String> {
+    let mut entries = Vec::new();
+    for (n, record) in raw {
+        let rest = rest_of(n).ok_or_else(|| format!("node {n} out of range"))?;
+        let mut value = Node::from_record(record).ok_or("a malformed record")?;
+        value.parent = rest.parent;
+        value.children = rest.children.clone();
+        let props = rest.differing(&value);
+        let (style_fields, style_semantics) = rest.style.changes(&value.style);
+        entries.push(DeltaEntry { node: n, value, props, style_fields, style_semantics });
+    }
+    Ok(Delta { entries })
+}
+
 /// The states a page is shown in now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct StateKey {
@@ -544,8 +562,10 @@ pub struct Page {
     active: Vec<i32>,
     focus_visible: Vec<i32>,
     focus_hidden: Vec<i32>,
-    /// Width ranges [from, to) with the delta that shows the page at them.
-    media: Vec<(f64, f64, usize)>,
+    /// Width ranges [from, to) with their patches, packed until a window that wide needs them.
+    media: Vec<(f64, f64, Vec<u8>)>,
+    /// The width ranges unpacked lately: (range, the slot of `deltas` it is in), most recent last.
+    media_slots: Vec<(usize, usize)>,
     key: StateKey,
     applied: Vec<usize>,
     /// Whether the page has states at all (the bundle's `states` flag).
@@ -584,18 +604,10 @@ impl Page {
         }
         let mut deltas = Vec::with_capacity(bundle.deltas.len());
         for (d, raw) in bundle.deltas.iter().enumerate() {
-            let mut entries = Vec::with_capacity(raw.len());
-            for (node, record) in raw {
-                let n = *node as usize;
-                let rest = nodes.get(n).ok_or_else(|| format!("state {d}: node {n} out of range"))?;
-                let mut value = Node::from_record(record).ok_or_else(|| format!("state {d}: a malformed record"))?;
-                value.parent = rest.parent;
-                value.children = rest.children.clone();
-                let props = rest.differing(&value);
-                let (style_fields, style_semantics) = rest.style.changes(&value.style);
-                entries.push(DeltaEntry { node: n, value, props, style_fields, style_semantics });
-            }
-            deltas.push(Delta { entries });
+            deltas.push(
+                decode(&|n| nodes.get(n), raw.iter().map(|(n, r)| (*n as usize, r.as_slice())))
+                    .map_err(|e| format!("state {d}: {e}"))?,
+            );
         }
         let count = nodes.len();
         let map = |m: &Vec<i32>| -> Vec<i32> {
@@ -617,11 +629,50 @@ impl Page {
             active: map(&bundle.state_maps[1]),
             focus_visible: map(&bundle.state_maps[2]),
             focus_hidden: map(&bundle.state_maps[3]),
-            media: bundle.media.iter().map(|&(a, b, d)| (a, b, d as usize)).collect(),
+            media: bundle.media.clone(),
+            media_slots: Vec::new(),
             key: StateKey::default(),
             applied: Vec::new(),
             has_states: bundle.meta.get("states").is_some_and(|v| v == "1"),
         })
+    }
+
+    /// The slot of `deltas` a width range is unpacked in (four kept; a slot in use is never given up).
+    fn media_slot(&mut self, m: usize) -> Option<usize> {
+        if let Some(i) = self.media_slots.iter().position(|s| s.0 == m) {
+            let entry = self.media_slots.remove(i);
+            self.media_slots.push(entry);
+            return Some(entry.1);
+        }
+        let packed = &self.media.get(m)?.2;
+        let bytes = crate::inflate::zlib(packed, packed.len() * 8).ok()?;
+        let mut r = crate::bundle::Reader::new(&bytes);
+        let count = r.i32()?.max(0) as usize;
+        let mut raw = Vec::with_capacity(count);
+        for _ in 0..count {
+            let n = r.i32()?;
+            raw.push((n.max(0) as usize, r.record()?));
+        }
+        let lookup = |n: usize| self.rest.get(&n).or(self.nodes.get(n));
+        let delta = decode(&lookup, raw.iter().map(|(n, rec)| (*n, *rec))).ok()?;
+        // Its nodes at rest, for the ones no state touched before (they are at rest now).
+        for e in &delta.entries {
+            if !self.rest.contains_key(&e.node) {
+                self.rest.insert(e.node, self.nodes[e.node].clone());
+            }
+        }
+        let slot = if self.media_slots.len() >= 4
+            && let Some(i) = self.media_slots.iter().position(|s| !self.applied.contains(&s.1))
+        {
+            let (_, slot) = self.media_slots.remove(i);
+            self.deltas[slot] = delta;
+            slot
+        } else {
+            self.deltas.push(delta);
+            self.deltas.len() - 1
+        };
+        self.media_slots.push((m, slot));
+        Some(slot)
     }
 
     pub fn root(&self) -> usize {
@@ -640,7 +691,7 @@ impl Page {
 
     /// The media variant for a window this wide, if the page has one there.
     pub fn media_for(&self, width: f64) -> Option<usize> {
-        self.media.iter().position(|&(from, to, _)| width >= from && width < to)
+        self.media.iter().position(|(from, to, _)| width >= *from && width < *to)
     }
 
     pub fn state(&self) -> StateKey {
@@ -653,15 +704,14 @@ impl Page {
         if key == self.key {
             return Vec::new();
         }
+        let media = key.media.and_then(|m| self.media_slot(m));
         let lookup = |map: &Vec<i32>, node: Option<usize>| -> Option<usize> {
             let node = node?;
             let d = *map.get(node)?;
             (d >= 0).then_some(d as usize)
         };
         let mut next = Vec::new();
-        if let Some(m) = key.media.and_then(|m| self.media.get(m)) {
-            next.push(m.2);
-        }
+        next.extend(media);
         next.extend(lookup(&self.hover, key.hover.map(|n| self.element(n))));
         next.extend(lookup(&self.active, key.active.map(|n| self.element(n))));
         if let Some((f, visible)) = key.focus {

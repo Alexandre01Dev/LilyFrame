@@ -7,7 +7,8 @@ use std::collections::HashMap;
 
 use crate::scrollbar::{ScrollbarKind, ScrollbarStyle};
 
-pub const VERSION: u32 = 1;
+/// 2: each width range's patches packed apart (zlib).
+pub const VERSION: u32 = 2;
 
 /// A little-endian reader over a byte slice; every read is checked.
 pub struct Reader<'a> {
@@ -116,7 +117,8 @@ pub struct Bundle {
     /// hover, active, focus-visible, focus-hidden: per node, the state's delta or -1.
     pub state_maps: [Vec<i32>; 4],
     /// (from width, to width, delta).
-    pub media: Vec<(f64, f64, u32)>,
+    /// (from width, to width, the range's patches: zlib of a count then (node, record) entries).
+    pub media: Vec<(f64, f64, Vec<u8>)>,
     pub images: HashMap<String, BundleImage>,
 }
 
@@ -227,10 +229,9 @@ fn read_states(s: &mut Reader, b: &mut Bundle) -> Option<()> {
 
 fn read_media(s: &mut Reader, b: &mut Bundle) -> Option<()> {
     for _ in 0..s.i32()? {
-        let (from, to, delta) = (s.f64()?, s.f64()?, s.i32()?);
-        if delta >= 0 && (delta as usize) < b.deltas.len() {
-            b.media.push((from, to, delta as u32));
-        }
+        let (from, to, len) = (s.f64()?, s.f64()?, s.i32()?);
+        let packed = s.bytes(len.max(0) as usize)?.to_vec();
+        b.media.push((from, to, packed));
     }
     Some(())
 }

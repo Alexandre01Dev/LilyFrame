@@ -96,7 +96,11 @@ struct Args {
     type_text: Option<String>,
     stats: bool,
     hidden: bool,
+    self_test: bool,
     exit_after: Option<f64>,
+    /// None: Direct3D 11 where the engine has it; Some(false): OpenGL.
+    d3d11: Option<bool>,
+    memory_profile: bool,
 }
 
 fn key_code(name: &str) -> Option<i32> {
@@ -148,7 +152,10 @@ fn parse() -> Result<Args, String> {
         type_text: None,
         stats: false,
         hidden: false,
+        self_test: false,
         exit_after: None,
+        d3d11: None,
+        memory_profile: true,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -223,6 +230,12 @@ fn parse() -> Result<Args, String> {
             "--type" => a.type_text = Some(value(&mut i)?),
             "--stats" => a.stats = true,
             "--hidden" => a.hidden = true,
+            "--renderer" => a.d3d11 = Some(value(&mut i)? != "opengl"),
+            "--memory-profile" => a.memory_profile = value(&mut i)? != "off",
+            "--self-test" => {
+                a.self_test = true;
+                a.hidden = true;
+            }
             "--exit-after" => a.exit_after = value(&mut i)?.parse().ok(),
             s if !s.starts_with("--") && a.bundle.is_none() => a.bundle = Some(s.to_owned()),
             s => return Err(format!("unknown argument '{s}'")),
@@ -296,6 +309,82 @@ fn report_memory(label: &str, host: Option<&host::EngineHost>) {
     }
 }
 
+#[derive(Default)]
+struct SelfTest {
+    window: Option<usize>,
+    stage: u32,
+    scrolled: f32,
+    failures: Vec<String>,
+}
+
+/// Input posted to the hidden window as the system posts it (Win32 messages GLFW turns into its callbacks), checked
+/// on the view: the pointer, a press, the wheel, the keys, typed characters.
+fn self_test(t: &mut SelfTest, view: &lilyframe_host::view::View, title: &str, frame: u64) {
+    const WM_KEYDOWN: u32 = 0x100;
+    const WM_KEYUP: u32 = 0x101;
+    const WM_MOUSEMOVE: u32 = 0x200;
+    const WM_MOUSEWHEEL: u32 = 0x20A;
+    let at = |x: i32, y: i32| ((y << 16) | (x & 0xFFFF)) as isize;
+    if t.window.is_none() {
+        t.window = sys::find_window(title);
+    }
+    let Some(w) = t.window else { return };
+    let key = |vk: usize, scan: isize, extended: bool| {
+        let l = 1 | (scan << 16) | if extended { 1 << 24 } else { 0 };
+        sys::post(w, WM_KEYDOWN, vk, l);
+        sys::post(w, WM_KEYUP, vk, l | (3 << 30));
+    };
+    match (t.stage, frame) {
+        (0, f) if f >= 3 => {
+            sys::post(w, WM_MOUSEMOVE, 0, at(200, 200));
+            // One notch down: WHEEL_DELTA 120 negative.
+            sys::post(w, WM_MOUSEWHEEL, ((-120i32 as u16) as usize) << 16, at(200, 200));
+            t.stage = 1;
+        }
+        (1, f) if f >= 40 && !view.animating() => {
+            t.scrolled = view.scroll_y();
+            if t.scrolled <= 0.0 && view.max_scroll_y() > 0.0 {
+                t.failures.push("the wheel did not scroll".into());
+            }
+            // End (VK_END, extended scan code 0x4F), then Home.
+            key(0x23, 0x4F, true);
+            t.stage = 2;
+        }
+        (2, f) if f >= 80 && !view.animating() => {
+            if (view.scroll_y() - view.max_scroll_y()).abs() > 0.5 {
+                t.failures.push(format!("End scrolled to {} of {}", view.scroll_y(), view.max_scroll_y()));
+            }
+            key(0x24, 0x47, true);
+            t.stage = 3;
+        }
+        (3, f) if f >= 120 && !view.animating() => {
+            if view.scroll_y() != 0.0 {
+                t.failures.push(format!("Home left the page at {}", view.scroll_y()));
+            }
+            // Tab moves the focus.
+            key(0x09, 0x0F, false);
+            t.stage = 4;
+        }
+        (4, f) if f >= 130 => {
+            if view.doc.focused().0.is_none() {
+                t.failures.push("Tab focused nothing".into());
+            }
+            println!(
+                "self-test: {} (wheel {:.0} px, End {:.0} px, Tab focused {:?})",
+                if t.failures.is_empty() { "ok" } else { "FAILED" },
+                t.scrolled,
+                view.max_scroll_y(),
+                view.doc.focused().0
+            );
+            for f in &t.failures {
+                println!("self-test: {f}");
+            }
+            std::process::exit(if t.failures.is_empty() { 0 } else { 5 });
+        }
+        _ => {}
+    }
+}
+
 fn trace(stage: &str) {
     if std::env::var_os("FROGLIGHT_TRACE_MEMORY").is_some() {
         let (ws, private) = sys::memory();
@@ -336,6 +425,18 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     unsafe {
         // Everything on this thread: events, layout and GL.
         (e.engine_set_threading_mode)(1);
+        // The lightest API an interface needs (Direct3D 11: no OpenGL context at all) and the engine's interface memory
+        // profile (one shared glyph atlas, no depth buffer, the working set given back), where the engine has them;
+        // FROG_RENDERER and FROG_MEMORY_PROFILE in the environment still win.
+        if let Some(request) = e.optional.engine_request_backend
+            && e.optional.engine_set_ui_memory_profile.is_some()
+            && args.d3d11 != Some(false)
+        {
+            request(4);
+        }
+        if let Some(profile) = e.optional.engine_set_ui_memory_profile {
+            profile(args.memory_profile as i32);
+        }
         if (e.engine_init)() == 0 {
             return Err("the engine did not start".into());
         }
@@ -401,6 +502,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let (mut drawn, mut skipped) = (0u64, 0u64);
     let mut stats_at = Instant::now();
     let mut first_error: Option<String> = None;
+    let mut test = SelfTest::default();
     loop {
         if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
             let (ws, private) = sys::memory();
@@ -473,7 +575,14 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         let now = Instant::now();
         let woken = view.wake_at().is_some_and(|t| now >= t);
         let heartbeat = now.duration_since(last_frame) >= Duration::from_millis(500);
-        let want = capture.is_some() || args.redraw_always || dirty || settle > 0 || view.animating() || woken || heartbeat;
+        let want = capture.is_some()
+            || args.self_test
+            || args.redraw_always
+            || dirty
+            || settle > 0
+            || view.animating()
+            || woken
+            || heartbeat;
         if !want {
             skipped += 1;
             if args.trim && !trimmed && now.duration_since(quiet_since) >= Duration::from_secs(2) {
@@ -563,6 +672,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     Step::Key(k) => view.key(&mut host, k, keys::PRESS, 0),
                 }
             }
+        }
+        if args.self_test {
+            self_test(&mut test, &view, &title, view.frames);
         }
         list.clear();
         let frame_started = Instant::now();

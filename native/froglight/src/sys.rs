@@ -110,3 +110,34 @@ pub fn wait_for_input(ms: u32) {
 pub fn mb(bytes: usize) -> String {
     format!("{:.1} MB", bytes as f64 / 1048576.0)
 }
+
+/// The window GLFW made for a title (its class is GLFW30), hidden or not.
+pub fn find_window(title: &str) -> Option<usize> {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn FindWindowW(class: *const u16, title: *const u16) -> *mut std::ffi::c_void;
+        }
+        let class: Vec<u16> = "GLFW30".encode_utf16().chain(Some(0)).collect();
+        let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: both strings are NUL-terminated.
+        let h = unsafe { FindWindowW(class.as_ptr(), title.as_ptr()) };
+        return (!h.is_null()).then_some(h as usize);
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+/// Posts a window message, as the system would (for --self-test).
+pub fn post(window: usize, message: u32, w: usize, l: isize) {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn PostMessageW(window: *mut std::ffi::c_void, message: u32, w: usize, l: isize) -> i32;
+        }
+        // SAFETY: a window handle FindWindowW returned.
+        unsafe { PostMessageW(window as *mut std::ffi::c_void, message, w, l) };
+    }
+}

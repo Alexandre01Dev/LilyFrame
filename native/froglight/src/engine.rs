@@ -32,11 +32,21 @@ mod os {
     }
 }
 
+/// Exports an engine may lack.
+pub struct Optional {
+    pub engine_request_backend: Option<unsafe extern "C" fn(i32)>,
+    pub engine_set_ui_memory_profile: Option<unsafe extern "C" fn(i32)>,
+    pub engine_backend_kind: Option<unsafe extern "C" fn() -> i32>,
+    pub engine_trim_working_set: Option<unsafe extern "C" fn()>,
+}
+
 macro_rules! engine {
     ($($name:ident : fn($($arg:ty),*) $(-> $ret:ty)?;)*) => {
         /// The engine's exports, resolved once.
         pub struct Engine {
             $(pub $name: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)*
+            /// Exports only some engines have (Direct3D 11 and the memory options, FrogEngine-CPP lf-ui-d3d).
+            pub optional: Optional,
         }
 
         impl Engine {
@@ -54,7 +64,22 @@ macro_rules! engine {
                     if module.is_null() {
                         return Err(format!("cannot load {}", path.display()));
                     }
+                    let find = |name: &[u8]| {
+                        let p = os::GetProcAddress(module, name.as_ptr());
+                        (!p.is_null()).then_some(p)
+                    };
+                    let optional = Optional {
+                        engine_request_backend: find(b"engine_request_backend\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32)>(p)),
+                        engine_set_ui_memory_profile: find(b"engine_set_ui_memory_profile\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32)>(p)),
+                        engine_backend_kind: find(b"engine_backend_kind\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(p)),
+                        engine_trim_working_set: find(b"engine_trim_working_set\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn()>(p)),
+                    };
                     Ok(Engine {
+                        optional,
                         $($name: {
                             let symbol = os::GetProcAddress(module, concat!(stringify!($name), "\0").as_ptr());
                             if symbol.is_null() {
@@ -162,6 +187,8 @@ pub fn find() -> Option<std::path::PathBuf> {
     }
     if let Ok(home) = std::env::var("USERPROFILE") {
         let home = PathBuf::from(home);
+        // The engine with Direct3D 11 and the interface memory profile (FrogEngine-CPP lf-ui-d3d), until Core/runtimes has it.
+        candidates.push(home.join(r"CLionProjects\FrogEngine-CPP-lf-d3d\cmake-build-release\Engine.dll"));
         candidates.push(home.join(r"RiderProjects\lf-wt\lily-host\Core\runtimes\win-x64\native\Engine.dll"));
         candidates.push(home.join(r"RiderProjects\lf-wt\integration\Core\runtimes\win-x64\native\Engine.dll"));
     }
