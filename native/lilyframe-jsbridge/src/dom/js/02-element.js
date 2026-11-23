@@ -1,7 +1,16 @@
   // ---- Element: names, attributes (the DOM Standard's change, append, remove and replace), queries, HTML. ----
 
-  const asciiLower = (s) => s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
-  const asciiUpper = (s) => s.replace(/[a-z]+/g, (m) => m.toUpperCase());
+  // (Cached: tagName and createElement ask for the same few names all the time.)
+  const UPPER = new Map();
+  const asciiLower = (s) => (/[A-Z]/.test(s) ? s.replace(/[A-Z]+/g, (m) => m.toLowerCase()) : s);
+  const asciiUpper = (s) => {
+    let u = UPPER.get(s);
+    if (u === undefined) {
+      u = /[a-z]/.test(s) ? s.replace(/[a-z]+/g, (m) => m.toUpperCase()) : s;
+      if (UPPER.size < 4096) UPPER.set(s, u);
+    }
+    return u;
+  };
   const isHtmlDocument = (doc) => (documents.get(doc)?.kind ?? 'html') !== 'xml';
   const htmlInHtml = (id) => N.ns(id) === 1 && isHtmlDocument(N.owner(id));
   function qualifiedTagName(id) {
