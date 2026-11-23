@@ -1139,6 +1139,10 @@ hit-testing draw it and everything inside it through its transformation when it 
 (`b = c = 0`, `a` and `d` positive): rectangles, corner radii (by the geometric mean of the two scales), border widths
 (each by its axis), glyph positions and the `Text` command's font size (by the vertical scale) come transformed, so a
 host draws `translate(-50%, -50%)`, `translateX(100%)` or a hover's `scale(1.05)` without knowing of it. Other
-transformations (rotations, skews, flips) are drawn as none for now; the box is still a context. Layout does not change:
+transformations (rotations, skews, flips) come as `LF_UI_PAINT_PUSH_TRANSFORM` (7) before the box's commands and
+`LF_UI_PAINT_POP_TRANSFORM` (8) after what is inside it: the matrix `a b c d` in the command's `radii` (top left, top
+right, bottom right, bottom left) and `e f` in its `rect.x`, `rect.y`, `x' = a x + c y + e`, `y' = b x + d y + f`,
+the ancestors' scroll offsets and axis-aligned transformations composed in, the commands inside as laid out (nested ones
+relative); hit-testing maps the point back through any invertible transformation. Layout does not change:
 the transformed box is not yet the containing block of its fixed and absolute descendants, and its transformed bounds
 do not add to its scroll container's scrollable overflow. Document ABIs 1 to 36 are refused.

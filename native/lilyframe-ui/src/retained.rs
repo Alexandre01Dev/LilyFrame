@@ -158,6 +158,21 @@ impl Transform {
         self.b == 0.0 && self.c == 0.0 && self.a > 0.0 && self.d > 0.0
     }
 
+    /// The absolute map a border box `(x, y, w, h)` makes of it, any transformation: `[a, b, c, d, e, f]` with
+    /// `x' = a x + c y + e`, `y' = b x + d y + f` (the box's corner and its size folded into the translation).
+    pub fn absolute(&self, x: f64, y: f64, width: f64, height: f64) -> [f64; 6] {
+        let e = self.e + self.ew * width + self.eh * height;
+        let f = self.f + self.fw * width + self.fh * height;
+        [
+            self.a,
+            self.b,
+            self.c,
+            self.d,
+            x - self.a * x - self.c * y + e,
+            y - self.b * x - self.d * y + f,
+        ]
+    }
+
     /// The map of absolute points a border box `(x, y, w, h)` makes of it, when axis-aligned: `x' = sx x + tx`,
     /// `y' = sy y + ty` as `(sx, sy, tx, ty)`.
     pub fn axis_map(&self, x: f64, y: f64, width: f64, height: f64) -> (f64, f64, f64, f64) {

@@ -347,7 +347,10 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * A transformed box is a stacking context (as z-index: 0 when auto). The display list and hit-testing
  * draw it and everything inside it through its transformation when it only moves and scales along the
  * axes (b = c = 0, a and d positive): rectangles, radii, border widths, glyph positions and font sizes
- * come transformed; other transformations are drawn as none for now. Layout does not change. Document
+ * come transformed; other transformations come as LF_UI_PAINT_PUSH_TRANSFORM (7: a b c d in radii top
+ * left, top right, bottom right, bottom left, e f in rect.x, rect.y, x' = a x + c y + e and y' = b x +
+ * d y + f, the ancestors' maps composed in) before the box's commands, drawn as laid out, and
+ * LF_UI_PAINT_POP_TRANSFORM (8) after what is inside it. Layout does not change. Document
  * ABIs 1 to 35 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
@@ -1446,6 +1449,8 @@ uint32_t lf_ui_text_measure(const lf_ui_text_font *font, const uint8_t *text, ui
 #define LF_UI_PAINT_CONTENT 4u
 #define LF_UI_PAINT_PUSH_CLIP 5u
 #define LF_UI_PAINT_POP_CLIP 6u
+#define LF_UI_PAINT_PUSH_TRANSFORM 7u  /* ABI 37: a b c d in radii, e f in rect.x, rect.y */
+#define LF_UI_PAINT_POP_TRANSFORM 8u
 
 typedef struct lf_ui_paint_rect {
     float x;                /* offset 0 */

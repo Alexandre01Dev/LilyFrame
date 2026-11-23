@@ -255,6 +255,10 @@ const PAINT_TEXT: u32 = 3;
 const PAINT_CONTENT: u32 = 4;
 const PAINT_PUSH_CLIP: u32 = 5;
 const PAINT_POP_CLIP: u32 = 6;
+/// Document ABI 37: a transformation pushed (its matrix's `a b c d` in `radii` top left, top right, bottom right,
+/// bottom left; `e f` in `rect.x`, `rect.y`), and popped.
+const PAINT_PUSH_TRANSFORM: u32 = 7;
+const PAINT_POP_TRANSFORM: u32 = 8;
 
 /// `lf_ui_node_id`: all-zero means "no node".
 #[repr(C)]
@@ -1302,6 +1306,31 @@ fn raw_paint(command: PaintCommand) -> RawPaintCommand {
         },
         PaintCommand::PopClip { node } => RawPaintCommand {
             kind: PAINT_POP_CLIP,
+            node: raw_id(Some(node)),
+            ..RawPaintCommand::default()
+        },
+        PaintCommand::PushTransform {
+            node,
+            matrix: [a, b, c, d, e, f],
+        } => RawPaintCommand {
+            kind: PAINT_PUSH_TRANSFORM,
+            node: raw_id(Some(node)),
+            rect: RawPaintRect {
+                x: e as f32,
+                y: f as f32,
+                width: 0.0,
+                height: 0.0,
+            },
+            radii: RawPaintCorners {
+                top_left: a as f32,
+                top_right: b as f32,
+                bottom_right: c as f32,
+                bottom_left: d as f32,
+            },
+            ..RawPaintCommand::default()
+        },
+        PaintCommand::PopTransform { node } => RawPaintCommand {
+            kind: PAINT_POP_TRANSFORM,
             node: raw_id(Some(node)),
             ..RawPaintCommand::default()
         },

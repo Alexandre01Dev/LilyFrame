@@ -9068,13 +9068,13 @@ fn a_scaled_box_is_drawn_about_its_centre_with_its_text_at_the_drawn_size() {
 }
 
 #[test]
-fn a_rotated_box_is_a_stacking_context_drawn_as_laid_out_for_now() {
+fn a_rotated_box_is_pushed_as_a_matrix_drawn_as_laid_out_inside_and_hit_through_it() {
     let (mut document, _) = document();
     let root = sized(200.0, 100.0);
     let mut turned = sized(50.0, 40.0);
     turned.rgba = 0xff00_00ff;
     turned.layout.position = Position::Static;
-    // rotate(90deg): not carried by the display list's rectangles yet.
+    // rotate(90deg) about the top left corner: (x, y) drawn at (-y, x).
     turned.transform = Some(crate::retained::Transform {
         a: 0.0,
         b: 1.0,
@@ -9084,7 +9084,6 @@ fn a_rotated_box_is_a_stacking_context_drawn_as_laid_out_for_now() {
     });
     let mut after = sized(30.0, 30.0);
     after.rgba = 0x0000_ffff;
-    // In flow (static, where the core's initial position is relative).
     after.layout.position = Position::Static;
     let ids = apply(
         &mut document,
@@ -9095,21 +9094,31 @@ fn a_rotated_box_is_a_stacking_context_drawn_as_laid_out_for_now() {
         ],
         "",
     );
-    let nodes: Vec<NodeId> = document
-        .display_list()
-        .commands
-        .iter()
-        .map(|command| match command {
-            PaintCommand::Fill { node, rect: r, .. } => {
-                if *node == ids[1] {
-                    assert_eq!(*r, rect(0.0, 0.0, 50.0, 40.0));
-                }
-                *node
-            }
-            other => panic!("only fills: {other:?}"),
-        })
-        .collect();
-    assert_eq!(nodes, vec![ids[2], ids[1]]);
+    assert_eq!(
+        document.display_list().commands,
+        vec![
+            PaintCommand::Fill {
+                node: ids[2],
+                rect: rect(50.0, 0.0, 30.0, 30.0),
+                radii: Corners::default(),
+                rgba: 0x0000_ffff,
+            },
+            PaintCommand::PushTransform {
+                node: ids[1],
+                matrix: [0.0, 1.0, -1.0, 0.0, 0.0, 0.0],
+            },
+            PaintCommand::Fill {
+                node: ids[1],
+                rect: rect(0.0, 0.0, 50.0, 40.0),
+                radii: Corners::default(),
+                rgba: 0xff00_00ff,
+            },
+            PaintCommand::PopTransform { node: ids[1] },
+        ]
+    );
+    // Where it is drawn now, left of the root: (-20, 25) is its (25, 20).
+    assert_eq!(document.hit_test(-20.0, 25.0), Some(ids[1]));
+    assert_eq!(document.hit_test(5.0, 5.0), Some(ids[0]));
 }
 
 #[test]
