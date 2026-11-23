@@ -11,37 +11,24 @@ use std::collections::{BTreeMap, HashSet};
 #[derive(Default)]
 pub struct RestylePass;
 
-#[derive(Default)]
-pub struct Counters;
 
 
 
 pub fn toggle_kind(ty: &str) -> Option<Control> {
-    todo!("IsToggle")
+    match ty {
+        "checkbox" => Some(Control::Checkbox),
+        "radio" => Some(Control::Radio),
+        _ => None,
+    }
 }
 
 
 
 impl Compilation {
     pub(super) fn kept(&mut self, element: ElementId) -> Option<NodeId> {
-        todo!("Kept")
+        None
     }
     pub(super) fn recomputed(&mut self, element: ElementId, now: &Computed) {
-        todo!("Recomputed")
-    }
-    pub(crate) fn prune_counters(&mut self, element: ElementId) {
-        todo!("PruneCounters")
-    }
-    pub(crate) fn apply_counters(&mut self, scope: ElementId, c: &Computed) {
-        todo!("ApplyCounters")
-    }
-    pub(crate) fn generated(&mut self, element: ElementId, which: &str, c: &Computed, own: &mut HashSet<String>, paint: &mut HashSet<String>) -> Option<NodeId> {
-        todo!("Generated")
-    }
-    pub(crate) fn content(&mut self, element: ElementId, value: &str, own: &mut HashSet<String>) -> Option<String> {
-        todo!("Content")
-    }
-    pub(crate) fn add_generated_text(&mut self, node: NodeId, text: &str, c: &Computed, own: &mut HashSet<String>) {
-        todo!("AddGeneratedText")
+
     }
 }

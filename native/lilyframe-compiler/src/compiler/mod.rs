@@ -8,6 +8,7 @@ mod finish;
 mod grid;
 mod hints;
 mod paint;
+mod pseudo;
 mod stubs;
 
 use crate::cascade::{Cascade, Cascaded, Loader, Media, Origin};
@@ -175,7 +176,7 @@ pub struct Compilation {
     pub(crate) viewport_width: f64,
     pub(crate) viewport_height: f64,
     pub(crate) viewport_elements: HashSet<ElementId>,
-    pub(crate) counters: stubs::Counters,
+    pub(crate) counters: Vec<pseudo::Counter>,
     pub(crate) elements_by_id: Option<HashMap<String, ElementId>>,
     pub(crate) uses_viewport: bool,
 }
@@ -235,7 +236,7 @@ impl Compilation {
             moved_to_viewport: HashMap::new(),
             pass: None,
             viewport_elements: HashSet::new(),
-            counters: stubs::Counters::default(),
+            counters: Vec::new(),
             elements_by_id: None,
             uses_viewport: false,
         }

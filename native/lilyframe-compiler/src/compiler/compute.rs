@@ -599,7 +599,7 @@ fn check_pseudo_elements(pseudo: &[(String, Cascaded)], sink: &mut HashSet<Strin
 }
 
 /// The `font` shorthand into its longhands, and the two-sided logical borders into the physical sides.
-fn expand(declarations: Vec<Declaration>, sink: &mut HashSet<String>) -> Vec<Declaration> {
+pub(crate) fn expand(declarations: Vec<Declaration>, sink: &mut HashSet<String>) -> Vec<Declaration> {
     let mut list = Vec::with_capacity(declarations.len());
     let with = |d: &Declaration, property: &str, value: &str| Declaration { property: property.to_string(), value: value.to_string(), important: d.important };
     for d in declarations {
