@@ -746,6 +746,9 @@ fn stateless(document: &UiDocument) -> Boxes {
             (Some(parent), Some(tree)) => tree.add(parent, style.layout).unwrap(),
             _ => unreachable!(),
         };
+        if crate::retained::replaced(style, &document.slots[slot as usize].node.unwrap()) {
+            tree.as_mut().unwrap().set_replaced(id).unwrap();
+        }
         slots.push(slot);
         tree_ids.insert(slot, id);
         let mut child = document.slots[slot as usize].node.unwrap().first_child;
@@ -4935,4 +4938,54 @@ fn margin_patches_carry_margin_trim() {
     trimmed.layout.margin_trim = margin_trim::BLOCK_START;
     apply(&mut document, &[patch(ids[0], fields::MARGIN, trimmed)], "");
     assert_eq!(rects_of(&document, &ids[1..])[0].1, 1.0);
+}
+
+/// A replaced box (a leaf with a ratio, as a host sends a canvas) with a percentage width or maximum width contributes
+/// as if they resolved against zero to its container's min-content width (CSS Sizing 3 §5.2.2), as Edge 158 sizes WPT
+/// css-sizing `intrinsic-percent-replaced-028`: an inline-block around it in a block of no width is its borders alone.
+#[test]
+fn percentage_widths_of_replaced_boxes_compress_to_nothing() {
+    use crate::flex::Position;
+    for (width, max_width) in [
+        (Length::Points(100.0), Length::Percent(50.0)),
+        (Length::Percent(50.0), Length::Points(100.0)),
+    ] {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut narrow = sized(0.0, 0.0);
+        narrow.layout.display = Display::Block;
+        narrow.layout.position = Position::Static;
+        narrow.layout.height = Length::Auto;
+        let mut wrapper = sized(0.0, 0.0);
+        wrapper.layout.display = Display::FlowRoot;
+        wrapper.layout.inline = true;
+        wrapper.layout.width = Length::Auto;
+        wrapper.layout.height = Length::Auto;
+        wrapper.layout.border = edges(3.0);
+        let mut canvas = sized(0.0, 0.0);
+        canvas.layout.display = Display::FlowRoot;
+        canvas.layout.inline = true;
+        canvas.layout.box_sizing = BoxSizing::ContentBox;
+        canvas.layout.width = width;
+        canvas.layout.height = Length::Auto;
+        canvas.layout.max_width = max_width;
+        canvas.layout.aspect_ratio = Some(2.0);
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, root),
+                insert(Some(0), narrow),
+                insert(Some(1), wrapper),
+                insert(Some(2), canvas),
+            ],
+            "",
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!(
+            (rects[2].2, rects[3].2),
+            (6.0, 0.0),
+            "{width:?} {max_width:?}"
+        );
+    }
 }

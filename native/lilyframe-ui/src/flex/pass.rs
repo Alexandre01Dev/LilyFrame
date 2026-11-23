@@ -61,6 +61,10 @@ pub(crate) trait LayoutSource {
     fn next_sibling(&self, node: u32) -> Option<u32>;
     fn parent(&self, node: u32) -> Option<u32>;
     fn is_measured(&self, node: u32) -> bool;
+    /// Whether a node is replaced content (an image, a canvas), not text or a container.
+    fn is_replaced(&self, _node: u32) -> bool {
+        false
+    }
     /// A node's grid strings (`crate::grid`'s syntax): a grid container's track lists, template areas and auto
     /// tracks, a grid item's line names, by part, NUL between them; `None` without any.
     fn grid_text(&self, _node: u32) -> Option<&str> {
@@ -1809,7 +1813,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             return Ok(0.0);
         }
         let extra = extra_of(&style, row, cb_width);
-        let reference = if row { cb_width } else { cb_height };
+        // A replaced box with a percentage width or maximum width contributes as if they resolved against zero to a
+        // min-content width (CSS Sizing 3 §5.2.2, compressible replaced elements; Edge 158).
+        let compressible = row
+            && minimum
+            && self.source.is_replaced(self.source_of(node))
+            && (matches!(style.width, Length::Percent(_))
+                || matches!(style.max_width, Length::Percent(_)));
+        let reference = if compressible {
+            Some(0.0)
+        } else if row {
+            cb_width
+        } else {
+            cb_height
+        };
         let specified = dimension(
             if row { style.width } else { style.height },
             reference,

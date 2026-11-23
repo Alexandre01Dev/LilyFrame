@@ -159,6 +159,8 @@ struct TreeNode {
     next_sibling: Option<u32>,
     parent: Option<u32>,
     measured: bool,
+    /// Replaced content (`FlexTree::set_replaced`).
+    replaced: bool,
     /// Its grid strings (`pass::LayoutSource::grid_text`).
     grid: Option<String>,
 }
@@ -178,6 +180,7 @@ impl FlexTree {
                 next_sibling: None,
                 parent: None,
                 measured: false,
+                replaced: false,
                 grid: None,
             }],
         }
@@ -190,6 +193,17 @@ impl FlexTree {
             .get_mut(node.index())
             .ok_or(FlexError::InvalidTree)?;
         node.grid = Some(text.to_owned());
+        Ok(())
+    }
+
+    /// Mark a node as replaced content (an image, a canvas): a percentage width or maximum width of it resolves
+    /// against zero in its container's min-content width (CSS Sizing 3 §5.2.2).
+    pub fn set_replaced(&mut self, node: NodeId) -> Result<(), FlexError> {
+        let node = self
+            .nodes
+            .get_mut(node.index())
+            .ok_or(FlexError::InvalidTree)?;
+        node.replaced = true;
         Ok(())
     }
 
@@ -269,6 +283,7 @@ impl FlexTree {
             next_sibling: None,
             parent: Some(parent_index as u32),
             measured,
+            replaced: false,
             grid: None,
         });
         if let Some(&last) = self.nodes[parent_index].children.last() {
@@ -305,6 +320,10 @@ impl pass::LayoutSource for FlexTree {
 
     fn is_measured(&self, node: u32) -> bool {
         self.nodes[node as usize].measured
+    }
+
+    fn is_replaced(&self, node: u32) -> bool {
+        self.nodes[node as usize].replaced
     }
 
     fn grid_text(&self, node: u32) -> Option<&str> {
