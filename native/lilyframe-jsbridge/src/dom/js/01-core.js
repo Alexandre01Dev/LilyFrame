@@ -178,14 +178,31 @@
         return Reflect.has(t, key);
       },
       ownKeys(t) {
-        const keys = items().map((_, i) => String(i));
-        return keys.concat(Reflect.ownKeys(t));
+        const list = items();
+        const keys = list.map((_, i) => String(i));
+        // An HTMLCollection's supported names: ids, then (HTML elements) names, in tree order, each once.
+        if (proto === HTMLCollection.prototype) {
+          const names = [];
+          for (const x of list) {
+            const id = typeof x === 'number' ? x : idOf(x);
+            const i = N.getAttrNS(id, '', 'id');
+            if (i && !names.includes(i)) names.push(i);
+            const n = N.ns(id) === 1 ? N.getAttrNS(id, '', 'name') : null;
+            if (n && !names.includes(n)) names.push(n);
+          }
+          for (const n of names) if (!keys.includes(n) && !Object.prototype.hasOwnProperty.call(t, n)) keys.push(n);
+        }
+        return keys.concat(Reflect.ownKeys(t).filter((k) => !keys.includes(k)));
       },
       getOwnPropertyDescriptor(t, key) {
-        if (typeof key === 'string' && /^(0|[1-9]\d*)$/.test(key)) {
+        if (typeof key === 'string' && isIndex(key)) {
           const list = items();
           if (+key < list.length) return { value: wrapItem(list[+key]), writable: false, enumerable: true, configurable: true };
           return undefined;
+        }
+        if (typeof key === 'string' && proto === HTMLCollection.prototype && !Object.prototype.hasOwnProperty.call(t, key) && !(key in Object.getPrototypeOf(t))) {
+          const named = namedItem(items(), key);
+          if (named) return { value: named, writable: false, enumerable: false, configurable: true };
         }
         return Reflect.getOwnPropertyDescriptor(t, key);
       },
