@@ -6625,3 +6625,114 @@ fn boxes_read_as_the_cssom_view_reads_them() {
     );
     assert_eq!(document.node_boxes(ids[3]), None);
 }
+
+/// `clear` on a forced break (`br { clear: both }`, WPT css-flexbox `image-as-flexitem-size-*`): the line after it goes
+/// below the floats it clears, and the floats after it with it.
+#[test]
+fn a_clearing_break_puts_the_next_line_below_the_floats() {
+    use crate::flex::{Clear, Float, Position};
+    use crate::retained::Strut;
+    let (mut first, font) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut block = sized(300.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let float = |height: f64| {
+        let mut style = sized(40.0, height);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.layout.float = Float::Left;
+        style
+    };
+    let mut line_break = Style::default();
+    line_break.layout.display = Display::Block;
+    line_break.layout.inline = true;
+    line_break.layout.shrink = 1.0;
+    line_break.line_break = true;
+    line_break.layout.clear = Clear::Both;
+    let ids = apply(
+        &mut first,
+        &[
+            insert(None, root),
+            insert(Some(0), block),
+            insert(Some(1), float(40.0)),
+            insert(Some(1), float(60.0)),
+            insert(Some(1), line_break),
+            insert(Some(1), float(40.0)),
+            insert(Some(1), float(40.0)),
+        ],
+        "",
+    );
+    let rects = rects_of(&first, &ids);
+    assert_eq!(rects[2], (0.0, 0.0, 40.0, 40.0));
+    assert_eq!(rects[3], (40.0, 0.0, 40.0, 60.0));
+    // The float after the break, at the top of the line below the floats (Edge 158: the block 60 tall).
+    assert_eq!(rects[5], (0.0, 60.0, 40.0, 40.0));
+    assert_eq!(rects[1], (0.0, 0.0, 300.0, 60.0));
+    // The next float beside it: the break clears once (WPT `image-as-flexitem-size-*`).
+    assert_eq!(rects[6], (40.0, 60.0, 40.0, 40.0));
+    // Without `clear`, beside them on the line after the break (the block one line tall).
+    let mut kept = line_break;
+    kept.layout.clear = Clear::None;
+    let (mut again, _) = document();
+    let ids = apply(
+        &mut again,
+        &[
+            insert(None, root),
+            insert(Some(0), block),
+            insert(Some(1), float(40.0)),
+            insert(Some(1), float(60.0)),
+            insert(Some(1), kept),
+            insert(Some(1), float(40.0)),
+        ],
+        "",
+    );
+    let rects = rects_of(&again, &ids);
+    assert_eq!((rects[5].0, rects[5].1), (80.0, 18.0));
+    assert_eq!(rects[1], (0.0, 0.0, 300.0, 18.0));
+}
+
+/// Spaces between a forced break and a float collapse away: the float is still after the break, on the next line
+/// (WPT css-flexbox `image-as-flexitem-size-*`: floats, `<br>`, white space, floats).
+#[test]
+fn a_float_after_a_break_and_spaces_goes_on_the_next_line() {
+    use crate::flex::{Float, Position};
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut block = sized(300.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let mut float = sized(40.0, 40.0);
+    float.layout.display = Display::Block;
+    float.layout.position = Position::Static;
+    float.layout.float = Float::Left;
+    let inline = |mut style: Style| {
+        style.layout.display = Display::Block;
+        style.layout.inline = true;
+        style.layout.shrink = 1.0;
+        style
+    };
+    let mut line_break = inline(Style::default());
+    line_break.line_break = true;
+    let spaces = inline(text_leaf(Style::default(), font, &mut text, "\n    "));
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), block),
+            insert(Some(1), float),
+            insert(Some(1), line_break),
+            insert(Some(1), spaces),
+            insert(Some(1), float),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[5].0, rects[5].1), (40.0, 18.0));
+}

@@ -584,7 +584,7 @@ pub(crate) struct Workspace {
     /// A run's floats (by child index) and where the content before them ends: the line's top and bottom and how
     /// wide that content is there, from the run's top (`None` before any); a run's lines' tops, heights and where
     /// their content starts.
-    float_anchors: Vec<(u32, Option<[f64; 3]>)>,
+    float_anchors: Vec<(u32, Option<[f64; 3]>, Clear)>,
     run_lines: Vec<[f64; 3]>,
     /// The rooms runs' lines got beside floats, for the painter (era-scoped, as the records they go with).
     float_lines: Vec<float::FloatLines>,
@@ -3955,7 +3955,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 )?;
                 if self.ws.float_anchors.len() > anchors {
                     for at in anchors..self.ws.float_anchors.len() {
-                        let (member, anchor) = self.ws.float_anchors[at];
+                        let (member, anchor, cleared) = self.ws.float_anchors[at];
                         let child = self.ws.children[child_base + member as usize];
                         let placed = self.lay_out_float_after(
                             child,
@@ -3963,7 +3963,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                             (inner_width, inner_height),
                             content_left,
                             run_top,
-                            anchor,
+                            (anchor, cleared),
                         )?;
                         push(&mut self.ws.float_children, (member, placed))?;
                     }

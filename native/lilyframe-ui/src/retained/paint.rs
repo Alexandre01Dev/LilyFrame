@@ -958,6 +958,10 @@ impl inline::Source for PaintSource<'_> {
     fn vertical_align(&self, node: u32) -> crate::flex::VerticalAlign {
         self.document.styles[node as usize].layout.vertical_align
     }
+
+    fn clear(&self, node: u32) -> crate::flex::Clear {
+        self.document.styles[node as usize].layout.clear
+    }
 }
 
 /// How deep inline boxes nest for their fragments to be painted, and how many fragments a line holds before they are

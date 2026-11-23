@@ -141,6 +141,10 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
     fn vertical_align(&self, node: u32) -> crate::flex::VerticalAlign {
         self.source.style(node).vertical_align
     }
+
+    fn clear(&self, node: u32) -> crate::flex::Clear {
+        self.source.style(node).clear
+    }
 }
 
 /// Collects where the lines put each node, and each line's top and height (`lines`).
@@ -849,22 +853,54 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let (base, first, end) = children;
         let mut entry = start;
         let mut anchor: Option<(u32, f64)> = None;
+        // The line a forced break ended, and what it clears: a float after it goes on the next line.
+        let mut broken: Option<(u32, crate::flex::Clear)> = None;
         for index in first..end {
             let child = self.ws.children[base + index];
             if !self.inline_level(child) {
                 if self.floating(child) {
-                    // The content before it on that line, however the line is aligned.
-                    let at = anchor.and_then(|(line, reach)| {
-                        let [top, height, start] = *self.ws.run_lines.get(line as usize)?;
-                        Some([top, top + height, (reach - start.min(reach)).max(0.0)])
-                    });
-                    push(&mut self.ws.float_anchors, (index as u32, at))?;
+                    let (at, cleared) = match broken {
+                        Some((line, clear)) => {
+                            let next = self.ws.run_lines.get(line as usize + 1).copied();
+                            let at = match next {
+                                Some([top, height, _]) => Some([top, top + height, 0.0]),
+                                None => self
+                                    .ws
+                                    .run_lines
+                                    .get(line as usize)
+                                    .map(|&[top, height, _]| [top + height, top + height, 0.0]),
+                            };
+                            (at, clear)
+                        }
+                        // The content before it on that line, however the line is aligned.
+                        None => (
+                            anchor.and_then(|(line, reach)| {
+                                let [top, height, start] = *self.ws.run_lines.get(line as usize)?;
+                                Some([top, top + height, (reach - start.min(reach)).max(0.0)])
+                            }),
+                            crate::flex::Clear::None,
+                        ),
+                    };
+                    push(&mut self.ws.float_anchors, (index as u32, at, cleared))?;
+                    // The break clears for the first float after it; the next ones stay on its line, no higher.
+                    if let Some((line, _)) = broken {
+                        broken = Some((line, crate::flex::Clear::None));
+                    }
                 }
                 continue;
             }
+            let forced = self.ws.inline_entries[entry].kind == InlineKind::Text
+                && self.measurer.as_deref().is_some_and(|measurer| {
+                    matches!(
+                        measurer.inline_content(NodeId(child)),
+                        Some(InlineContent::Break)
+                    )
+                });
             self.ws.results[result_base + index] = self.ws.inline_entries[entry].record;
             let stop = self.ws.inline_entries[entry].end as usize;
+            let mut on_a_line = false;
             for extent in &self.ws.inline_extents[entry..stop] {
+                on_a_line |= extent.placed && extent.line != NONE;
                 if extent.placed
                     && extent.line != NONE
                     && anchor
@@ -873,6 +909,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     anchor = Some((extent.line, extent.line_end));
                 }
             }
+            // Collapsed spaces after the break keep it the last thing on its line.
+            broken = match (forced, anchor) {
+                (true, Some((line, _))) => Some((line, self.style(child).clear)),
+                _ if on_a_line => None,
+                _ => broken,
+            };
             entry = stop;
         }
         self.end_run(start);

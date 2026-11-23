@@ -110,6 +110,28 @@ impl crate::inline::Shape for RecordingShape<'_> {
         }
         answer
     }
+
+    fn clearance(&self, top: f64, clear: Clear) -> f64 {
+        let answer = crate::inline::Shape::clearance(&self.inner, top, clear);
+        let mut rooms = self.rooms.borrow_mut();
+        if rooms.try_reserve(1).is_err() {
+            self.failed.set(true);
+        } else {
+            // A clearance among the rooms: no left, no width.
+            rooms.push([f64::NAN, f64::NAN, answer]);
+        }
+        answer
+    }
+}
+
+/// The floats either clears.
+fn union(first: Clear, second: Clear) -> Clear {
+    match (first, second) {
+        (Clear::None, other) | (other, Clear::None) => other,
+        (Clear::Left, Clear::Left) => Clear::Left,
+        (Clear::Right, Clear::Right) => Clear::Right,
+        _ => Clear::Both,
+    }
 }
 
 /// A run's rooms given back in the order they were asked (the painter breaks the same lines as the layout did);
@@ -125,8 +147,21 @@ impl crate::inline::Shape for ReplayShape<'_> {
         let index = self.next.get();
         self.next.set(index + 1);
         match self.rooms.get(index) {
-            Some(&[left, width, below]) => (left, width, (!below.is_nan()).then_some(below)),
-            None => (0.0, self.width, None),
+            Some(&[left, width, below]) if !left.is_nan() => {
+                (left, width, (!below.is_nan()).then_some(below))
+            }
+            _ => (0.0, self.width, None),
+        }
+    }
+
+    fn clearance(&self, top: f64, _clear: Clear) -> f64 {
+        let index = self.next.get();
+        match self.rooms.get(index) {
+            Some(&[left, _, at]) if left.is_nan() => {
+                self.next.set(index + 1);
+                at
+            }
+            _ => top,
         }
     }
 }
@@ -154,6 +189,30 @@ impl crate::inline::Shape for FloatShape<'_> {
             (to - from).max(0.0),
             next.map(|next| next - self.top),
         )
+    }
+
+    fn clearance(&self, top: f64, clear: Clear) -> f64 {
+        let mut lefts = f64::NEG_INFINITY;
+        let mut rights = f64::NEG_INFINITY;
+        // The floats before the break: those after it start at its line's bottom or lower.
+        for exclusion in self
+            .exclusions
+            .iter()
+            .filter(|exclusion| exclusion.top < self.top + top)
+        {
+            if exclusion.right_side {
+                rights = rights.max(exclusion.bottom);
+            } else {
+                lefts = lefts.max(exclusion.bottom);
+            }
+        }
+        let below = match clear {
+            Clear::None => f64::NEG_INFINITY,
+            Clear::Left => lefts,
+            Clear::Right => rights,
+            Clear::Both => lefts.max(rights),
+        };
+        top.max(below - self.top)
     }
 }
 
@@ -267,7 +326,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         content_left: f64,
         top: f64,
     ) -> Result<u32, PassError> {
-        self.lay_out_float_after(child, depth, sizes, content_left, top, None)
+        self.lay_out_float_after(child, depth, sizes, content_left, top, (None, Clear::None))
     }
 
     /// A float of a run at `run_top` (in the container), after content that ends at `anchor` (its line's top and
@@ -280,7 +339,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         (inner_width, inner_height): (f64, Option<f64>),
         content_left: f64,
         top: f64,
-        anchor: Option<[f64; 3]>,
+        (anchor, cleared): (Option<[f64; 3]>, Clear),
     ) -> Result<u32, PassError> {
         let style = self.style(child);
         let margins = style.margin.resolve(Some(inner_width));
@@ -321,7 +380,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             (width, (laid.height + margins.vertical()).max(0.0)),
             space.y + top,
             (left, right),
-            style.clear,
+            union(style.clear, cleared),
         )?;
         self.place(
             record,
