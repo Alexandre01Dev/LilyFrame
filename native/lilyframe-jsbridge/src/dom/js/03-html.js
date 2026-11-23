@@ -980,9 +980,11 @@
   iface('HTMLMetaElement', 'meta', (c) => reflect(c, 'name content httpEquiv:s:http-equiv media scheme'));
   iface('HTMLStyleElement', 'style', (c) => {
     reflect(c, 'media type disabled:b blocking:t');
-    Object.defineProperty(c.prototype, 'sheet', { get() { return sheetOf(this[ID]); }, configurable: true });
+    // A style element a streaming parse has open has no sheet yet.
+    Object.defineProperty(c.prototype, 'sheet', { get() { return streamOpenStyles.has(this[ID]) ? null : sheetOf(this[ID]); }, configurable: true });
   });
   let sheetOf = () => null;
+  const streamOpenStyles = new Set();
   iface('HTMLBodyElement', 'body', (c) => reflect(c, 'text link vLink:s:vlink aLink:s:alink bgColor:s:bgcolor background'));
   iface('HTMLHeadingElement', 'h1 h2 h3 h4 h5 h6', (c) => reflect(c, 'align'));
   iface('HTMLParagraphElement', 'p', (c) => reflect(c, 'align'));

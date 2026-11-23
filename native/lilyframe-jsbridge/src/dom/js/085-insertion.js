@@ -272,6 +272,10 @@
           } else alreadyStarted.add(node);
         }
         if (!moved && N.kind(node) === 1 && isHtml(node, 'img')) updateImageData(node);
+        if (!moved && N.kind(node) === 1 && isHtml(node, 'style')) {
+          streamOpenStyles.add(node);
+          s.styles.add(node);
+        }
         if (liveRanges.size) rangesInserted(parent, node);
         queueChildList(parent, [node], [], prev, next);
         childrenChanged(parent);
@@ -282,6 +286,23 @@
         if (s.dropped.has(node)) continue;
         queueChildList(parent, [], [node], prev, next);
         childrenChanged(parent);
+      } else if (op === 5) {
+        // A declarative shadow root the parse attached: its mode and flags from its template.
+        const host = log[i + 1], root = log[i + 2], template = log[i + 3];
+        i += 4;
+        shadowRoots.set(root, {
+          host, mode: asciiLower(N.getAttr(template, 'shadowrootmode') || 'open'), delegatesFocus: N.getAttr(template, 'shadowrootdelegatesfocus') !== null,
+          slotAssignment: 'named', clonable: N.getAttr(template, 'shadowrootclonable') !== null,
+          serializable: N.getAttr(template, 'shadowrootserializable') !== null, declarative: true,
+        });
+        shadowOf.set(host, root);
+      } else if (op === 4) {
+        const node = log[i + 1];
+        i += 2;
+        if (streamOpenStyles.delete(node)) {
+          s.styles.delete(node);
+          characterDataChanged(N.first(node) || node);
+        }
       } else if (op === 3) {
         const node = log[i + 1], length = log[i + 2];
         i += 3;
@@ -331,10 +352,17 @@
       runScripts: !safe && !!options.runScripts, safe, sanitize,
       explicit: options.sanitizer instanceof Sanitizer ? !!sanitizerConfigs.get(options.sanitizer).explicit : options.sanitizer !== undefined && options.sanitizer !== 'default',
       config: sanitize ? copyConfig(normalizeConfig(options.sanitizer === 'default' ? null : options.sanitizer)) : null,
-      dropped: new Set(), unwrap: [], scripts: new Set(),
+      dropped: new Set(), unwrap: [], scripts: new Set(), styles: new Set(),
     };
     if (s.config) s.config.explicit = s.explicit;
-    let handle = N.streamOpen(context, parent, reference || 0, noScripting(doc), s.runScripts ? 1 : 0);
+    // Declarative shadow roots: unsafe without a sanitizer, or a sanitizer (explicit, for the safe forms) that keeps shadowrootmode.
+    const keepsMode = (c) => !c.removeAttributes.has(' shadowrootmode') && (!c.attributes || c.attributes.has(' shadowrootmode'));
+    const shadowRootsAllowed = s.config ? (s.explicit || !safe) && keepsMode(s.config) : !safe;
+    let handle = N.streamOpen(context, parent, reference || 0, noScripting(doc), s.runScripts ? 1 : 0, shadowRootsAllowed ? 1 : 0);
+    if (handle && s.config && s.config.replaceWithChildrenElements.size) {
+      const names = [...s.config.replaceWithChildrenElements].filter((k) => k.startsWith(HTML_NS + ' ')).map((k) => k.slice(HTML_NS.length + 1));
+      if (names.length) N.streamNoShadowHosts(handle, names.join(' '));
+    }
     let controller = null;
     let blocked = false;
     let pending = [];
@@ -348,6 +376,9 @@
         if (parserInserted.delete(script)) alreadyStarted.add(script);
       }
       s.scripts.clear();
+      // The end pops what is still open: a style element gets its sheet.
+      for (const style of s.styles) streamOpenStyles.delete(style);
+      s.styles.clear();
       for (const e of s.unwrap) {
         const p = N.parent(e);
         if (!p) continue;

@@ -1,7 +1,7 @@
 //! The native DOM's functions for the C glue (`dombind.c`): ids in and out, UTF-8 slices in, strings and id lists out
 //! through the world's scratch buffers (valid until the next call). No logic of their own.
 
-use super::treebuilder::{parse_document, parse_fragment, stream_open, stream_write, StreamParser};
+use super::treebuilder::{parse_document, parse_fragment, stream_no_shadow_hosts, stream_open, stream_write, StreamParser};
 use super::*;
 use std::ffi::c_char;
 
@@ -413,12 +413,12 @@ pub unsafe extern "C" fn lfdom_template_host(w: *mut DomWorld, fragment: u32) ->
 /// # Safety
 /// `w` came from `lfdom_new`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lfdom_stream_open(w: *mut DomWorld, context: u32, parent: u32, reference: u32, no_scripting: u32, run_scripts: u32) -> u32 {
+pub unsafe extern "C" fn lfdom_stream_open(w: *mut DomWorld, context: u32, parent: u32, reference: u32, no_scripting: u32, run_scripts: u32, shadow_roots: u32) -> u32 {
     let w = world!(w);
     if !valid(w, context) || !valid(w, parent) || (reference != NONE && !valid(w, reference)) {
         return 0;
     }
-    let parser = stream_open(&mut w.dom, context, parent, reference, no_scripting == 0, run_scripts != 0);
+    let parser = stream_open(&mut w.dom, context, parent, reference, no_scripting == 0, run_scripts != 0, shadow_roots != 0);
     let handle = w.next_stream;
     w.next_stream += 1;
     w.streams.insert(handle, parser);
@@ -439,6 +439,19 @@ pub unsafe extern "C" fn lfdom_stream_write(w: *mut DomWorld, handle: u32, chunk
         None => vec![3, NONE],
     };
     out_ids(w, out, length)
+}
+
+/// The elements a streaming parse gives no declarative shadow root (space-separated local names).
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `names` has `n` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_stream_no_shadow_hosts(w: *mut DomWorld, handle: u32, names: *const c_char, n: usize) {
+    let w = world!(w);
+    let names = unsafe { s(names, n) };
+    if let Some(p) = w.streams.get_mut(&handle) {
+        stream_no_shadow_hosts(p, names);
+    }
 }
 
 /// The end of a streaming parse (its state freed).

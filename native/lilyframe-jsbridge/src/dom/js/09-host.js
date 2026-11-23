@@ -371,16 +371,31 @@
   }
   // Nodes script put in while the page was read land, in the host's copy, after the page's own later nodes: put them
   // back where they are here.
+  // (One pass per parent, from its last child back: a script's node with a page node after it is put again where it is,
+  // for the host's copy to learn its place. A host id is NaN for a node the host has no copy of.)
   function reorderParseInserted() {
-    for (const id of parseInsertedByScript.splice(0)) {
+    const list = parseInsertedByScript.splice(0);
+    if (!list.length) return;
+    const marked = new Set(list);
+    const parents = new Set();
+    for (const id of list) {
       const parent = N.parent(id);
-      if (!parent || inDocument(id) !== mainDocument) continue;
-      let next = N.next(id);
-      while (next && N.hostId(next) !== N.hostId(next)) next = N.next(next);
-      if (!next) continue;
-      const before = N.next(id);
-      N.remove(id);
-      N.insert(parent, id, before);
+      if (parent && inDocument(id) === mainDocument) parents.add(parent);
+    }
+    for (const parent of parents) {
+      let pageNodeAfter = false;
+      const fix = [];
+      for (let c = N.last(parent); c; c = N.prev(c)) {
+        const h = N.hostId(c);
+        if (h === h) pageNodeAfter = true;
+        else if (pageNodeAfter && marked.has(c)) fix.push(c);
+      }
+      for (let k = fix.length - 1; k >= 0; k--) {
+        const id = fix[k];
+        const before = N.next(id);
+        N.remove(id);
+        N.insert(parent, id, before);
+      }
     }
   }
   {

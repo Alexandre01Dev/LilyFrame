@@ -44,9 +44,10 @@ uint32_t lfdom_clone(DomWorld *w, uint32_t id, uint32_t deep, uint32_t owner);
 void lfdom_adopt(DomWorld *w, uint32_t id, uint32_t doc);
 uint32_t lfdom_parse_fragment(DomWorld *w, uint32_t context, uint32_t owner, const char *html, size_t n, uint32_t no_scripting);
 uint32_t lfdom_parse_document(DomWorld *w, uint32_t doc, const char *html, size_t n, uint32_t no_scripting);
-uint32_t lfdom_stream_open(DomWorld *w, uint32_t context, uint32_t parent, uint32_t reference, uint32_t no_scripting, uint32_t run_scripts);
+uint32_t lfdom_stream_open(DomWorld *w, uint32_t context, uint32_t parent, uint32_t reference, uint32_t no_scripting, uint32_t run_scripts, uint32_t shadow_roots);
 const uint32_t *lfdom_stream_write(DomWorld *w, uint32_t handle, const char *chunk, size_t n, uint32_t last, size_t *length);
 void lfdom_stream_free(DomWorld *w, uint32_t handle);
+void lfdom_stream_no_shadow_hosts(DomWorld *w, uint32_t handle, const char *names, size_t n);
 uint32_t lfdom_template_host(DomWorld *w, uint32_t fragment);
 void lfdom_set_quirks(DomWorld *w, uint32_t doc, uint32_t mode);
 void lfdom_set_host_id(DomWorld *w, uint32_t id, double host);
@@ -312,7 +313,7 @@ FN(parse_fragment)
 FN(stream_open)
 {
     (void)this_val;
-    return JS_NewUint32(ctx, lfdom_stream_open(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1), u(ctx, argc, argv, 2), u(ctx, argc, argv, 3), u(ctx, argc, argv, 4)));
+    return JS_NewUint32(ctx, lfdom_stream_open(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1), u(ctx, argc, argv, 2), u(ctx, argc, argv, 3), u(ctx, argc, argv, 4), u(ctx, argc, argv, 5)));
 }
 
 /* A chunk for a streaming parse: [log..., status, script]. */
@@ -329,6 +330,17 @@ FN(stream_write)
     for (size_t i = 0; i < n; i++)
         JS_SetPropertyUint32(ctx, array, (uint32_t)i, JS_NewUint32(ctx, out[i]));
     return array;
+}
+
+FN(stream_no_shadow_hosts)
+{
+    (void)this_val;
+    str names;
+    if (sarg(ctx, argc, argv, 1, &names))
+        return JS_EXCEPTION;
+    lfdom_stream_no_shadow_hosts(W, u(ctx, argc, argv, 0), names.p, names.n);
+    sfree(ctx, &names);
+    return JS_UNDEFINED;
 }
 
 FN(stream_free) { (void)this_val; lfdom_stream_free(W, u(ctx, argc, argv, 0)); return JS_UNDEFINED; }
@@ -488,9 +500,10 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("clone", 3, js_clone),
     JS_CFUNC_DEF("adopt", 2, js_adopt),
     JS_CFUNC_DEF("parseFragment", 3, js_parse_fragment),
-    JS_CFUNC_DEF("streamOpen", 5, js_stream_open),
+    JS_CFUNC_DEF("streamOpen", 6, js_stream_open),
     JS_CFUNC_DEF("streamWrite", 3, js_stream_write),
     JS_CFUNC_DEF("streamFree", 1, js_stream_free),
+    JS_CFUNC_DEF("streamNoShadowHosts", 2, js_stream_no_shadow_hosts),
     JS_CFUNC_DEF("templateHost", 1, js_template_host),
     JS_CFUNC_DEF("parseDocument", 2, js_parse_document),
     JS_CFUNC_DEF("setQuirks", 2, js_set_quirks),

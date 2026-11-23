@@ -87,6 +87,10 @@ pub struct StreamSink {
     /// The reference node is no longer a child of the parent: nothing more goes in.
     pub broken: bool,
     run_scripts: bool,
+    /// Declarative shadow roots attach (the sanitizer, if any, keeps shadowrootmode).
+    shadow_roots: bool,
+    /// Elements the sanitizer replaces with their children: no shadow root for them.
+    pub no_shadow_hosts: Vec<String>,
 }
 
 /// A parse that goes on across calls: the tree builder's state between chunks.
@@ -116,9 +120,16 @@ struct Saved {
     stream: Option<Box<StreamSink>>,
 }
 
+/// The elements a streaming parse gives no declarative shadow root (space-separated local names).
+pub fn stream_no_shadow_hosts(p: &mut StreamParser, names: &str) {
+    if let Some(s) = p.saved.as_mut().and_then(|s| s.stream.as_mut()) {
+        s.no_shadow_hosts = names.split_ascii_whitespace().map(str::to_string).collect();
+    }
+}
+
 /// A streaming parse into `parent` (a child of which `reference` is, or NONE), in the context of `context` (an element),
 /// as the fragment parsing algorithm sets one up.
-pub fn stream_open(dom: &mut Dom, context: Id, parent: Id, reference: Id, scripting: bool, run_scripts: bool) -> StreamParser {
+pub fn stream_open(dom: &mut Dom, context: Id, parent: Id, reference: Id, scripting: bool, run_scripts: bool, shadow_roots: bool) -> StreamParser {
     let doc = if dom.kind(parent) == DOCUMENT { parent } else { dom.node(parent).owner };
     let quirks = dom.quirks.get(&doc).copied().unwrap_or(NO_QUIRKS);
     let mut b = Builder::new(dom, doc, "");
@@ -154,7 +165,7 @@ pub fn stream_open(dom: &mut Dom, context: Id, parent: Id, reference: Id, script
     }
     b.stream = Some(Box::new(StreamSink {
         parent, reference, root, log: Vec::new(), fresh: Default::default(), touched: Default::default(), script: NONE,
-        broken: false, run_scripts,
+        broken: false, run_scripts, shadow_roots, no_shadow_hosts: Vec::new(),
     }));
     StreamParser { saved: Some(b.save()) }
 }
@@ -956,7 +967,9 @@ impl<'a> Builder<'a> {
                 self.mode = Mode::AfterHead;
             }
             Token::Tag(t) if !t.end && t.name == "template" => {
-                self.insert_html(&t);
+                if !self.declarative_shadow(&t) {
+                    self.insert_html(&t);
+                }
                 self.active.push(Formatting::Marker);
                 self.frameset_ok = false;
                 self.mode = Mode::InTemplate;
@@ -1050,11 +1063,13 @@ impl<'a> Builder<'a> {
         match token {
             Token::Character(c) => self.insert_char(c),
             Token::Eof => {
-                self.open.pop();
+                let popped = self.open.pop().unwrap_or(NONE);
+                self.text_closed(popped);
                 self.reprocess(self.original, Token::Eof);
             }
             Token::Tag(t) if t.end => {
                 let popped = self.open.pop().unwrap_or(NONE);
+                self.text_closed(popped);
                 self.mode = self.original;
                 if t.name == "script" && popped != NONE && self.dom.is_html(popped, "script") {
                     if let Some(s) = self.stream.as_mut() {
@@ -2045,6 +2060,50 @@ impl<'a> Builder<'a> {
 }
 
 impl Builder<'_> {
+    /// Streaming: a text element (style, title, textarea...) the parser has finished, logged as [4, element].
+    fn text_closed(&mut self, id: Id) {
+        if let Some(s) = self.stream.as_mut() {
+            if id != NONE {
+                s.log.extend_from_slice(&[4, id]);
+            }
+        }
+    }
+
+    /// Streaming: a template start tag with a valid shadowrootmode, in an element that can host a shadow root and has
+    /// none, makes it one (HTML's declarative shadow roots): the template is only on the stack, its contents are the
+    /// shadow root, logged as [5, host, shadow root, template] for the script side to give it its mode and flags.
+    fn declarative_shadow(&mut self, t: &Tag) -> bool {
+        if !self.stream.as_ref().is_some_and(|s| s.shadow_roots) || self.open.len() < 2 {
+            return false;
+        }
+        let Some(mode) = t.attrs.iter().find(|(k, _)| k == "shadowrootmode").map(|(_, v)| v.to_ascii_lowercase()) else { return false };
+        if mode != "open" && mode != "closed" {
+            return false;
+        }
+        let host = self.adjusted_current().unwrap_or(NONE);
+        if host == NONE || self.ns(host) != NS_HTML || self.dom.shadows.contains_key(&host) {
+            return false;
+        }
+        let name = self.name(host).to_string();
+        if self.stream.as_ref().is_some_and(|s| s.no_shadow_hosts.contains(&name)) {
+            return false;
+        }
+        let custom = name.contains('-') && name.starts_with(|c: char| c.is_ascii_lowercase());
+        if !custom && !matches!(name.as_str(), "article" | "aside" | "blockquote" | "body" | "div" | "footer" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header" | "main" | "nav" | "p" | "section" | "span") {
+            return false;
+        }
+        let template = self.create_element(t, NS_HTML);
+        let owner = self.dom.node(host).owner;
+        let root = self.dom.create_fragment(owner);
+        self.dom.shadows.insert(host, root);
+        self.dom.templates.insert(template, root);
+        self.open.push(template);
+        if let Some(s) = self.stream.as_mut() {
+            s.log.extend_from_slice(&[5, host, root, template]);
+        }
+        true
+    }
+
     fn svg_script_ended(&mut self, id: Id) {
         if let Some(s) = self.stream.as_mut() {
             if s.run_scripts && id != NONE {
