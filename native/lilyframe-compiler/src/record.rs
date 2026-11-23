@@ -229,7 +229,7 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
         });
     }
     // A replaced element's natural size: the host measures its leaf by it.
-    if let Some((width, height)) = n.natural {
+    if let Some(&(width, height)) = n.natural.as_deref() {
         add(prop::NATURAL, &|b| {
             b.f64(width);
             b.f64(height);

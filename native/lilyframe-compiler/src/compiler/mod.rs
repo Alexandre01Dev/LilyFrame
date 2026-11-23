@@ -179,6 +179,12 @@ pub fn compile_dom(mut dom: Dom, options: CompileOptions) -> CompiledPage {
         std::mem::swap(&mut compilation.dom, &mut page.dom);
         compilation.trim();
         std::mem::swap(&mut compilation.dom, &mut page.dom);
+        // One copy of each style for the nodes and the computed values kept.
+        let mut styles = HashMap::new();
+        page.tree.intern_styles(&mut styles);
+        for c in compilation.computed.values_mut().chain(std::iter::once(&mut compilation.root_parent)) {
+            c.style = c.style.interned(&mut styles);
+        }
         page.compilation = Some(Box::new(compilation));
     }
     page

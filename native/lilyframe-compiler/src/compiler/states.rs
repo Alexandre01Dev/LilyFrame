@@ -47,7 +47,7 @@ impl Compilation {
         }
         let old = old.unwrap();
         // A stand-in that looks like the node to the build around it (a block, a line break…).
-        let mut stand_in = Node::new(self.tree[old].style);
+        let mut stand_in = Node::new(*self.tree[old].style);
         stand_in.name = Some(KEPT_NAME.into());
         stand_in.line_break = self.tree[old].line_break;
         Some(self.tree.add_node(stand_in))
@@ -260,7 +260,7 @@ impl Compilation {
             return 0;
         }
         let mut count = 0;
-        let mut style = self.tree[fresh].style;
+        let mut style = *self.tree[fresh].style;
         // The root's overflow and the canvas's background stay the viewport's.
         if let Some(&(overflow, canvas)) = self.moved_to_viewport.get(&old) {
             if overflow {
@@ -320,7 +320,7 @@ impl Compilation {
         }
         fields |= changes(&self.tree[old].style, &style);
         if fields != 0 {
-            self.tree[old].style = style;
+            self.tree[old].style = style.into();
             changed = true;
         }
         if changed {

@@ -2,9 +2,49 @@
 //! `LilyCursor.cs`, `LilyField.cs`, `LilyImages.cs`, `LilyMedia.cs`, `LilyShadowPainter.cs`, the grid records): a
 //! tree of boxes and text leaves in an arena, each with the core's style and what the host draws or does beside it.
 
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use crate::ui::{UiCorners, UiGridLineKind, UiStyle};
 
 pub type NodeId = usize;
+
+/// A node's style, shared with the nodes of the same style once they are interned (a page of 27,000 nodes has a few
+/// hundred distinct styles), copied when one of them changes it: reads and writes go through it as through the style.
+#[derive(Clone, Default, PartialEq)]
+pub struct SharedStyle(Rc<UiStyle>);
+
+impl SharedStyle {
+    /// The one copy of this style in `table` (added there when it is new), keyed by its bytes.
+    pub fn interned(&self, table: &mut HashMap<Vec<u8>, SharedStyle>) -> SharedStyle {
+        table.entry(self.0.as_bytes().to_vec()).or_insert_with(|| self.clone()).clone()
+    }
+}
+
+impl From<UiStyle> for SharedStyle {
+    fn from(style: UiStyle) -> Self {
+        SharedStyle(Rc::new(style))
+    }
+}
+
+impl std::ops::Deref for SharedStyle {
+    type Target = UiStyle;
+    fn deref(&self) -> &UiStyle {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for SharedStyle {
+    fn deref_mut(&mut self) -> &mut UiStyle {
+        Rc::make_mut(&mut self.0)
+    }
+}
+
+impl std::fmt::Debug for SharedStyle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
 
 /// How a text leaf looks (`LilyTextStyle`).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -405,23 +445,25 @@ pub struct Counter {
 /// One node: a box, or a text leaf.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
-    pub style: UiStyle,
+    /// Shared with the nodes of the same style once the page is interned (`Tree::intern_styles`).
+    pub style: SharedStyle,
     pub text: Option<String>,
     pub text_style: TextStyle,
-    pub field: Option<Field>,
+    // The rare parts apart: a node is a few hundred bytes, not 2.5 KB.
+    pub field: Option<Box<Field>>,
     pub cursor: Cursor,
-    pub strut: Option<TextStyle>,
+    pub strut: Option<Box<TextStyle>>,
     pub line_break: bool,
     pub control: Control,
     pub tab_index: Option<i32>,
-    pub outline: Option<Outline>,
-    pub grid: Option<Grid>,
-    pub grid_placement: Option<GridPlacement>,
-    pub media: Option<Media>,
-    pub border_sides: Option<BorderSides>,
+    pub outline: Option<Box<Outline>>,
+    pub grid: Option<Box<Grid>>,
+    pub grid_placement: Option<Box<GridPlacement>>,
+    pub media: Option<Box<Media>>,
+    pub border_sides: Option<Box<BorderSides>>,
     pub corner_radius: f32,
-    pub image: Option<Image>,
-    pub background: Option<Image>,
+    pub image: Option<Box<Image>>,
+    pub background: Option<Box<Image>>,
     /// A drop-down list's options' texts; None for anything else.
     pub options: Option<Vec<String>>,
     /// The chosen option of a drop-down list.
@@ -435,7 +477,7 @@ pub struct Node {
     pub hover_rgba: u32,
     pub pressed_rgba: u32,
     pub click: bool,
-    pub counter: Option<Counter>,
+    pub counter: Option<Box<Counter>>,
     pub name: Option<String>,
     pub tag: Option<String>,
     pub label: Option<String>,
@@ -447,9 +489,9 @@ pub struct Node {
     pub z_index: Option<i32>,
     /// A replaced element's natural size (an image's file, a canvas's bitmap, an svg's width and height, an iframe's 300
     /// by 150): the host has the core measure the leaf by it where the page leaves a side auto (`LilyNode.NaturalSize`).
-    pub natural: Option<(f64, f64)>,
+    pub natural: Option<Box<(f64, f64)>>,
     /// A slider's, progress bar's or meter's value and range, a colour well's colour.
-    pub gauge: Option<Gauge>,
+    pub gauge: Option<Box<Gauge>>,
     /// A list box that lets several options be chosen.
     pub multiple: bool,
     /// A list box's text colour, its options' when not chosen.
@@ -462,7 +504,7 @@ impl Node {
     /// A box.
     pub fn new(style: UiStyle) -> Node {
         Node {
-            style,
+            style: style.into(),
             text: None,
             text_style: TextStyle::default(),
             field: None,
@@ -555,6 +597,16 @@ impl std::ops::IndexMut<NodeId> for Tree {
 }
 
 impl Tree {
+    /// One copy of each distinct style (in `table`), shared by the nodes that have it, and child lists no longer than
+    /// their children (a page kept for its states: 28,000 nodes of wikipedia-earth have a few hundred styles).
+    pub fn intern_styles(&mut self, table: &mut HashMap<Vec<u8>, SharedStyle>) {
+        for node in &mut self.nodes {
+            node.style = node.style.interned(table);
+            node.children.shrink_to_fit();
+        }
+        self.nodes.shrink_to_fit();
+    }
+
     pub fn add_node(&mut self, node: Node) -> NodeId {
         self.nodes.push(node);
         self.nodes.len() - 1
