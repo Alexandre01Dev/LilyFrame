@@ -1,13 +1,16 @@
-//! The draw list drawn with the engine's `ui` übershader, as FrogUI's UIRenderer draws it: 20 floats a vertex, six
-//! vertices a quad, one buffer upload a frame, one draw per run of quads sharing a texture and a clip.
+//! The draw list drawn with the engine's `ui` übershader, as FrogUI's UIRenderer draws it: 20 floats a vertex, four
+//! vertices a quad with a fixed index buffer (two triangles, the same as six vertices: 320 B a quad instead of 480, in
+//! memory and on the GPU), one buffer upload a frame, one draw per run of quads sharing a texture and a clip.
 
 use lilyframe_host::draw::{DrawList, Item, ItemKind};
 
 use crate::engine::{Engine, VertexAttribute, c};
 
 const FLOATS_PER_VERTEX: usize = 20;
-const VERTS_PER_QUAD: usize = 6;
-/// What the vertex buffer starts at (480 B a quad, as much again on the GPU); it doubles as a page needs.
+const VERTS_PER_QUAD: usize = 4;
+const INDICES_PER_QUAD: usize = 6;
+const GL_UNSIGNED_INT: u32 = 0x1405;
+/// What the vertex buffer starts at (320 B a quad, as much again on the GPU); it doubles as a page needs.
 const INITIAL_QUADS: usize = 1024;
 const MAX_QUADS: usize = 65536;
 const GL_TRIANGLES: i32 = 4;
@@ -20,6 +23,7 @@ pub struct Renderer {
     frame_ubo: u32,
     vbo: u32,
     vao: u32,
+    ibo: u32,
     capacity: usize,
     vertices: Vec<f32>,
     last_projection: (i32, i32),
@@ -53,6 +57,7 @@ impl Renderer {
                 frame_ubo,
                 vbo: 0,
                 vao: 0,
+                ibo: 0,
                 capacity: 0,
                 vertices: Vec::new(),
                 last_projection: (-1, -1),
@@ -74,6 +79,7 @@ impl Renderer {
             if self.vbo != 0 {
                 (e.vertex_layout_delete)(self.vao, self.window);
                 (e.buffer_delete)(self.vbo, self.window);
+                (e.index_buffer_delete)(self.ibo, self.window);
             }
             let bytes = capacity * VERTS_PER_QUAD * FLOATS_PER_VERTEX * 4;
             self.vbo = (e.buffer_create_dynamic)(bytes as i32, self.window);
@@ -88,6 +94,14 @@ impl Renderer {
                 VertexAttribute { location: 6, component_count: 2, stride_floats: s, offset_floats: 18, divisor: 0 },
             ];
             self.vao = (e.vertex_layout_create)(self.vbo, attributes.as_ptr(), attributes.len() as i32, self.window);
+            // Quad q's two triangles: (4q, 4q+1, 4q+2) and (4q, 4q+2, 4q+3), fixed for the buffer's capacity.
+            let mut indices: Vec<u32> = Vec::with_capacity(capacity * INDICES_PER_QUAD);
+            for q in 0..capacity as u32 {
+                let v = 4 * q;
+                indices.extend_from_slice(&[v, v + 1, v + 2, v, v + 2, v + 3]);
+            }
+            self.ibo = (e.index_buffer_create)(indices.as_mut_ptr(), indices.len() as i32, self.window);
+            (e.vertex_layout_set_index_buffer)(self.vao, self.ibo, self.window);
         }
         self.capacity = capacity;
     }
@@ -133,7 +147,7 @@ impl Renderer {
                 texture = item.texture;
             }
             write_quad(&mut self.vertices, item, scale);
-            count += VERTS_PER_QUAD;
+            count += 1;
         }
         if count > 0 {
             batches.push((start, count, texture, clip));
@@ -161,6 +175,7 @@ impl Renderer {
             }
             (e.update_uniform_buffer_rt)(self.frame_ubo, block.as_ptr().cast(), 128);
             (e.buffer_update_rt)(self.vbo, 0, (self.vertices.len() * 4) as i32, self.vertices.as_ptr());
+            (e.vertex_layout_bind_rt)(self.vao);
             let mut bound = 0u32;
             let mut active = i32::MIN;
             for &(first, n, tex, clip) in &batches {
@@ -182,7 +197,8 @@ impl Renderer {
                     (e.texture_bind_rt)(tex, 0);
                     bound = tex;
                 }
-                (e.draw_arrays_rt)(self.vao, GL_TRIANGLES, (first) as i32, n as i32);
+                // A run of quads: their indices from quad `first` on (byte offset into the index buffer).
+                (e.draw_elements_rt)(GL_TRIANGLES, (n * INDICES_PER_QUAD) as i32, GL_UNSIGNED_INT, first * INDICES_PER_QUAD * 4);
             }
             (e.engine_scissor_enable_rt)(false);
         }
@@ -227,8 +243,6 @@ fn write_quad(v: &mut Vec<f32>, item: &Item, scale: f32) {
     };
     vertex(x0, y0, u0, v0);
     vertex(x1, y0, u1, v0);
-    vertex(x1, y1, u1, v1);
-    vertex(x0, y0, u0, v0);
     vertex(x1, y1, u1, v1);
     vertex(x0, y1, u0, v1);
 }
