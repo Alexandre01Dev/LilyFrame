@@ -359,7 +359,7 @@ fn convert(style: &flex::Style) -> taffy::Style {
     };
     converted.flex_wrap = match style.wrap {
         flex::FlexWrap::NoWrap => FlexWrap::NoWrap,
-        flex::FlexWrap::Wrap => FlexWrap::Wrap,
+        flex::FlexWrap::Wrap | flex::FlexWrap::Balance => FlexWrap::Wrap,
         flex::FlexWrap::WrapReverse => FlexWrap::WrapReverse,
     };
     converted.justify_content = match style.justify_content {

@@ -400,6 +400,11 @@ public enum UiFlexWrap : uint
     Wrap = 1,
     /// <summary>Lines stack against the cross direction.</summary>
     WrapReverse = 2,
+    /// <summary>
+    /// CSS <c>flex-wrap: balance</c> (document ABI 33): as many lines as <see cref="Wrap"/> makes, the items shared among
+    /// them so that what each line leaves is as even as it can be.
+    /// </summary>
+    Balance = 3,
 }
 
 /// <summary>Main-axis distribution of free space (<c>LF_UI_JUSTIFY_*</c>).</summary>

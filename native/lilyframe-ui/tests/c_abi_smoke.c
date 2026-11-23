@@ -28,6 +28,7 @@ _Static_assert(sizeof(lf_ui_edge_lengths) == 64 && sizeof(lf_ui_edges) == 32, "e
 _Static_assert(sizeof(lf_ui_style) == 824 && _Alignof(lf_ui_style) == 8, "style size/alignment");
 _Static_assert(offsetof(lf_ui_style, contain) == 784 && offsetof(lf_ui_style, contain_intrinsic_width) == 792 && offsetof(lf_ui_style, contain_intrinsic_height) == 808 && LF_UI_CONTAIN_SIZE == 3u, "size containment (document ABI 29)");
 _Static_assert(offsetof(lf_ui_style, line_clamp) == 788, "line clamp (document ABI 32)");
+_Static_assert(LF_UI_WRAP_BALANCE == 3u, "balanced flex lines (document ABI 33)");
 _Static_assert(LF_UI_DISPLAY_CONTENTS == 19u, "display: contents (document ABI 22)");
 _Static_assert(LF_UI_LENGTH_MIN_CONTENT == 3u && LF_UI_LENGTH_STRETCH == 6u, "size keywords (document ABI 23)");
 _Static_assert(LF_UI_ALIGN_NORMAL == 6u, "align normal (document ABI 24)");
@@ -48,7 +49,7 @@ _Static_assert(sizeof(lf_ui_key_input) == 40 && offsetof(lf_ui_key_input, node) 
 _Static_assert(sizeof(lf_ui_key_event) == 48 && offsetof(lf_ui_key_event, target) == 24, "key event layout");
 _Static_assert(sizeof(lf_ui_access_node) == 56 && offsetof(lf_ui_access_node, bounds) == 40, "access node layout");
 _Static_assert(sizeof(lf_ui_access_info) == 24 && offsetof(lf_ui_access_info, focused) == 16, "access info layout");
-_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 33u, "static position (document ABI 8)");
+_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 34u, "static position (document ABI 8)");
 _Static_assert(LF_UI_POSITION_FIXED == 3u, "fixed position (document ABI 19)");
 _Static_assert(sizeof(lf_ui_scroll) == 48 && offsetof(lf_ui_scroll, x) == 16 && offsetof(lf_ui_scroll, max_y) == 40, "scroll states (document ABI 18)");
 _Static_assert(LF_UI_DISPLAY_INLINE == 4u && LF_UI_DISPLAY_INLINE_BLOCK == 5u && LF_UI_DISPLAY_INLINE_FLEX == 6u && LF_UI_CONTENT_BREAK == 3u, "inline formatting (document ABI 13)");
@@ -61,7 +62,7 @@ _Static_assert(offsetof(lf_ui_style, border_rgba) == 456 && offsetof(lf_ui_style
 _Static_assert(offsetof(lf_ui_style, font) == 496 && offsetof(lf_ui_style, justify_self) == 508, "style text");
 _Static_assert(offsetof(lf_ui_style, font_size) == 512 && offsetof(lf_ui_style, letter_spacing) == 528, "style text style");
 _Static_assert(sizeof(lf_ui_corners) == 32, "corners layout");
-_Static_assert(LF_UI_FONT_IN_USE == 37u, "font in use (document ABI 33)");
+_Static_assert(LF_UI_FONT_IN_USE == 37u, "font in use (document ABI 34)");
 _Static_assert(sizeof(lf_ui_paint_command) == 104 && _Alignof(lf_ui_paint_command) == 8, "paint command size/alignment");
 _Static_assert(offsetof(lf_ui_paint_command, rect) == 24 && offsetof(lf_ui_paint_command, radii) == 40, "paint command boxes");
 _Static_assert(offsetof(lf_ui_paint_command, border) == 56 && offsetof(lf_ui_paint_command, content) == 72, "paint command border/content");

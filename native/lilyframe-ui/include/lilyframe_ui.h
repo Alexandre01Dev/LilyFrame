@@ -320,15 +320,18 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * independent formatting contexts nor inline-blocks): it ends after the Nth (its bottom padding and
  * border after it), and so does each block holding that line; the content after is laid out as
  * before (it overflows), as Edge 158. Standard line-clamp does nothing in Edge 158: hosts drop it.
- * Document ABI 33: fonts can be removed and replaced (lf_ui_document_remove_font,
+ * Document ABI 33: LF_UI_WRAP_BALANCE (3), CSS flex-wrap: balance: as many lines as WRAP makes, the
+ * items shared among them so that the squares of what each line leaves add up to the least (the last
+ * line's too; a tie to the earlier lines' holding more), as Edge 158. No structure changes.
+ * Document ABI 34: fonts can be removed and replaced (lf_ui_document_remove_font,
  * lf_ui_document_replace_font) while no committed node's text or strut names them (else
  * LF_UI_FONT_IN_USE); lf_ui_document_add_font gives a removed font's number out again first. No
  * structure changes.
- * Document ABIs 1 to 32 are refused.
+ * Document ABIs 1 to 33 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 33u
+#define LF_UI_DOCUMENT_ABI_VERSION 34u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -360,7 +363,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 /* Shared with the text ABI below: LF_UI_INVALID_FONT (32) for a text leaf naming a font the document
  * does not hold (error_node) or a NULL font, LF_UI_INVALID_TEXT (33) for a batch text that is not
  * UTF-8 or a text leaf's range outside it or inside a character (error_operation). */
-#define LF_UI_FONT_IN_USE 37u           /* a font to remove or replace is named by a node's text or strut (ABI 33) */
+#define LF_UI_FONT_IN_USE 37u           /* a font to remove or replace is named by a node's text or strut (ABI 34) */
 
 #define LF_UI_OP_INSERT 1u
 #define LF_UI_OP_PATCH 2u
@@ -565,6 +568,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_WRAP_NO_WRAP 0u
 #define LF_UI_WRAP_WRAP 1u
 #define LF_UI_WRAP_WRAP_REVERSE 2u
+#define LF_UI_WRAP_BALANCE 3u      /* flex-wrap: balance (ABI 33) */
 #define LF_UI_JUSTIFY_FLEX_START 0u
 #define LF_UI_JUSTIFY_FLEX_END 1u
 #define LF_UI_JUSTIFY_CENTER 2u
@@ -1478,13 +1482,13 @@ typedef struct lf_ui_paint_info {
  * come from this loaded library. NULL font: LF_UI_INVALID_FONT. */
 uint32_t lf_ui_document_add_font(lf_ui_document *document, const lf_ui_text_font *font, uint32_t *out_font);
 
-/* Stops holding the font numbered font (ABI 33): the document drops its share of it, and
+/* Stops holding the font numbered font (ABI 34): the document drops its share of it, and
  * lf_ui_document_add_font gives the number out again. No committed node's text or strut may name it
  * (LF_UI_FONT_IN_USE); LF_UI_INVALID_FONT when no font has that number. Between batches, as add_font. */
 uint32_t lf_ui_document_remove_font(lf_ui_document *document, uint32_t font);
 
 /* Holds replacement under the number of the font numbered font, dropping the document's share of the
- * one it held (ABI 33). No committed node's text or strut may name it (LF_UI_FONT_IN_USE): a host
+ * one it held (ABI 34). No committed node's text or strut may name it (LF_UI_FONT_IN_USE): a host
  * recycles the numbers of fonts it no longer sets text in. LF_UI_INVALID_FONT when no font has that
  * number, or for a NULL replacement. */
 uint32_t lf_ui_document_replace_font(lf_ui_document *document, uint32_t font,

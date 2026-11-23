@@ -130,7 +130,26 @@ public static class NodeKinds
         {
             AriaRoleIsImplicit = false,
         },
-        Kind(NodeKind.Divider, "hr", "separator", "separator", ChildPolicy.None, false, NO_EVENTS));
+        Kind(NodeKind.Divider, "hr", "separator", "separator", ChildPolicy.None, false, NO_EVENTS),
+        // The web view (docs/webview.md): optional, the lilyframe_webview package; a host without it reports the command
+        // that adds it. Its methods (reload, back, forward, executeScript, postMessage) act on the node by its id.
+        Kind(NodeKind.WebView, "iframe", null, "webView", ChildPolicy.None, true,
+            FOCUS_EVENTS.AddRange(new[] { "navigated", "titleChanged", "message" }),
+            Prop("src", PropType.String, false, "The page: a web address, or a page of the site."),
+            Prop("html", PropType.String, false, "The page given as HTML text (the iframe's srcdoc); it wins over src."),
+            Prop("title", PropType.String, false, "What it shows: its accessible name (the iframe's title)."),
+            Prop("keepAlive", PropType.Bool, false, "Never suspended nor unloaded while hidden (a call, music)."),
+            Prop("suspendAfter", PropType.Number, false, "Seconds hidden before it sleeps (5 by default; negative: never)."),
+            Prop("unloadAfter", PropType.Number, false,
+                "Seconds hidden before it is unloaded, its last picture kept (60 by default; negative: never).")) with
+        {
+            A11y = ImmutableArray.Create(new A11yRequirement(
+                "frame-title",
+                "A WebView needs a title that says what it shows.",
+                A11ySatisfaction.AnyProp,
+                ImmutableArray.Create("title", "label"),
+                "add `title: \"what the page is\"`")),
+        });
 
     private static readonly ImmutableDictionary<NodeKind, NodeKindInfo> BY_KIND =
         ALL.ToImmutableDictionary(info => info.Kind);

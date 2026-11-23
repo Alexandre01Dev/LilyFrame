@@ -22,7 +22,7 @@ namespace LilyFrame.UI.Interop;
 public sealed unsafe class RustUiDocument : IDisposable
 {
     private const uint EXPECTED_ABI_VERSION = 1;
-    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 33;
+    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 34;
     private const uint MAX_RESERVE = 1 << 20;
 
     // The measurer of the Apply running on this thread, for the trampoline (saved and restored, so a measurer may
@@ -723,7 +723,7 @@ public sealed unsafe class RustUiDocument : IDisposable
     /// Stops holding the font numbered <paramref name="number"/>: the document drops its share of it, and
     /// <see cref="AddFont"/> gives the number out again. No committed node's text or strut may name it
     /// (<see cref="UiDocumentStatus.FontInUse"/>); <see cref="UiDocumentStatus.InvalidFont"/> when no font has that
-    /// number. Between batches (document ABI 33).
+    /// number. Between batches (document ABI 34).
     /// </summary>
     /// <exception cref="ObjectDisposedException">This document has been disposed.</exception>
     public UiDocumentStatus RemoveFont(uint number)
@@ -741,7 +741,7 @@ public sealed unsafe class RustUiDocument : IDisposable
     /// Holds <paramref name="replacement"/> under the number of the font numbered <paramref name="number"/>, dropping
     /// the document's share of the one it held: a host recycles the numbers of fonts it no longer sets text in. No
     /// committed node's text or strut may name it (<see cref="UiDocumentStatus.FontInUse"/>);
-    /// <see cref="UiDocumentStatus.InvalidFont"/> when no font has that number (document ABI 33).
+    /// <see cref="UiDocumentStatus.InvalidFont"/> when no font has that number (document ABI 34).
     /// </summary>
     /// <exception cref="ArgumentException">The font comes from another loaded library.</exception>
     /// <exception cref="ObjectDisposedException">This document, the font or its engine has been disposed.</exception>
