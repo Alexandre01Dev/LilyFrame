@@ -8411,3 +8411,44 @@ fn an_automatic_repeat_counts_the_repeats_beside_it() {
     let ids = apply(&mut document, &[insert(None, grid), insert(Some(0), item)], &text);
     assert_eq!(rects_of(&document, &ids)[1], (10.0, 0.0, 10.0, 10.0));
 }
+
+/// A subgrid's item with a ratio stretched to rows that are not fixed sizes nothing in its parent's columns (as Edge
+/// 158, WPT css-grid `subgrid/subgrid-item-aspect-ratio-001`): in `auto auto` columns and an automatic row a 10 × 100
+/// sibling sizes, the subgrid is 0 wide and its item 100 × 100 overflows it.
+#[test]
+fn a_subgrid_ratio_item_follows_only_fixed_rows() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(&mut text, 1000.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "auto auto")]);
+    grid.layout.justify_content = flex::JustifyContent::FlexStart;
+    let mut both = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 0.0),
+        &[
+            (grid_part::TEMPLATE_COLUMNS, "subgrid"),
+            (grid_part::TEMPLATE_ROWS, "subgrid"),
+        ],
+    );
+    both.layout.width = Length::Auto;
+    both.layout.row_gap = Length::Auto;
+    both.layout.column_gap = Length::Auto;
+    let mut square = grid_item(0.0, auto, auto);
+    square.layout.height = Length::Auto;
+    square.layout.aspect_ratio = Some(1.0);
+    square.layout.align_self = Align::Stretch;
+    let mut sizer = grid_item(100.0, (GridLine::Line { number: 2, named: false }, GridLine::Auto), auto);
+    sizer.layout.width = Length::Points(10.0);
+    let ids = apply(
+        &mut document,
+        &[insert(None, grid), insert(Some(0), both), insert(Some(1), square), insert(Some(0), sizer)],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids)[1..],
+        [(0.0, 0.0, 0.0, 100.0), (0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 10.0, 100.0)]
+    );
+}
