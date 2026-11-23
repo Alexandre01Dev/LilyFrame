@@ -8,7 +8,8 @@ use crate::style::{Style, field};
 /// How a text leaf looks (the C# host's `LilyTextStyle`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TextStyle {
-    pub font_size: i32,
+    /// In CSS pixels, fractional as CSS computes it (13.333px).
+    pub font_size: f64,
     pub rgba: u32,
     pub line_height: f64,
     pub letter_spacing: f64,
@@ -202,7 +203,7 @@ pub mod prop {
 
 fn text_style(r: &mut Reader) -> Option<TextStyle> {
     Some(TextStyle {
-        font_size: r.i32()?,
+        font_size: r.f64()?,
         rgba: r.u32()?,
         line_height: r.f64()?,
         letter_spacing: r.f64()?,

@@ -36,7 +36,7 @@ fn str_bytes(s: &str) -> Vec<u8> {
     v
 }
 
-fn text_style(size: i32, rgba: u32) -> Vec<u8> {
+fn text_style(size: f64, rgba: u32) -> Vec<u8> {
     let mut v = size.to_le_bytes().to_vec();
     v.extend_from_slice(&rgba.to_le_bytes());
     v.extend_from_slice(&0f64.to_le_bytes());
@@ -78,7 +78,7 @@ fn text_node(parent: i32, text: &str) -> Node {
     let mut props = Vec::new();
     prop(&mut props, 1, s.0.to_vec());
     prop(&mut props, 2, text.as_bytes().to_vec());
-    prop(&mut props, 3, text_style(16, 0x000000FF));
+    prop(&mut props, 3, text_style(16.0, 0x000000FF));
     prop(&mut props, 5, 2u32.to_le_bytes().to_vec());
     Node { parent, props }
 }
@@ -93,7 +93,7 @@ fn section(out: &mut Vec<u8>, tag: &[u8; 4], body: Vec<u8>) {
 /// A bundle: nodes, and states as (hover map entries: node -> delta) with deltas as (node, record) lists.
 fn bundle(nodes: &[Node], deltas: &[Vec<(i32, Vec<u8>)>], hover: &[(usize, i32)]) -> Vec<u8> {
     let mut out = b"LFBUNDLE".to_vec();
-    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&4u32.to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes());
     let mut meta = 2i32.to_le_bytes().to_vec();
     for (k, v) in [("states", "1"), ("viewport.width", "400")] {

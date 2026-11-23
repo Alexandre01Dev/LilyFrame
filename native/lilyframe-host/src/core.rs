@@ -1,4 +1,4 @@
-//! The core's C ABI (document ABI 17, text ABI 2) as this crate calls it: the structures of `lilyframe_ui.h`, written
+//! The core's C ABI (document ABI 23, text ABI 2) as this crate calls it: the structures of `lilyframe_ui.h`, written
 //! out with their offsets checked, and the exports, resolved against the `lilyframe_ui` crate linked into this one.
 #![allow(dead_code)]
 
@@ -6,7 +6,7 @@ use core::ffi::c_void;
 
 use crate::style::Style;
 
-pub const DOCUMENT_ABI: u32 = 17;
+pub const DOCUMENT_ABI: u32 = 23;
 pub const TEXT_ABI: u32 = 2;
 
 pub const OK: u32 = 0;
@@ -281,9 +281,9 @@ pub type MeasureFn = Option<unsafe extern "C" fn(*mut c_void, *const MeasureRequ
 const _: () = {
     assert!(size_of::<NodeId>() == 16);
     assert!(size_of::<NodeRef>() == 24);
-    assert!(size_of::<Op>() == 856);
+    assert!(size_of::<Op>() == 872);
     assert!(core::mem::offset_of!(Op, style) == 80);
-    assert!(core::mem::offset_of!(Op, semantics) == 848);
+    assert!(core::mem::offset_of!(Op, semantics) == 864);
     assert!(size_of::<BatchResult>() == 48);
     assert!(size_of::<SceneCommand>() == 88);
     assert!(size_of::<SceneItem>() == 56);

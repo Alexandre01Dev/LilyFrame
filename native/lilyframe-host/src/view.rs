@@ -770,7 +770,8 @@ impl View {
     ) {
         let face = owner.map(|n| self.page.nodes[n].text_style.face.clone()).unwrap_or_default();
         let file = self.font_file(&face);
-        let size = self.doc.font_size_of(c.font);
+        // FrogEngine rasterizes whole sizes: a fractional one (13.333px) is drawn at the nearest (the C# host's rule).
+        let size = (self.doc.font_size_of(c.font).round_ties_even() as i32).max(1);
         let field_dx = self.field_offset(owner);
         let field_dy = self.field_offset_y(owner);
         let baseline = round(self.bounds.y + c.baseline + dy) + field_dy;

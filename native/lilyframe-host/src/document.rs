@@ -43,7 +43,7 @@ impl FontFiles {
 }
 
 struct FontEntry {
-    size: i32,
+    size: f64,
     font: *mut core::TextFont,
     number: u32,
     characters: BTreeSet<u32>,
@@ -71,7 +71,8 @@ struct Pending {
 pub struct Document {
     doc: *mut core::Document,
     pub fonts: FontFiles,
-    by_size: HashMap<(String, i32), FontEntry>,
+    /// Fonts by face and size (the size's bits: one core font per fractional CSS size, as the C# host registers them).
+    by_size: HashMap<(String, u64), FontEntry>,
     pub ids: Vec<NodeId>,
     nodes_by_id: HashMap<NodeId, usize>,
     pending: Vec<(usize, Pending)>,
@@ -106,7 +107,7 @@ impl Drop for Document {
 }
 
 fn text_style_raw(t: &TextStyle) -> core::TextStyleRaw {
-    core::TextStyleRaw { font_size: t.font_size as f64, line_height: t.line_height, letter_spacing: t.letter_spacing }
+    core::TextStyleRaw { font_size: t.font_size, line_height: t.line_height, letter_spacing: t.letter_spacing }
 }
 
 impl Document {
@@ -154,8 +155,8 @@ impl Document {
     }
 
     /// The font size of a document font a text command names.
-    pub fn font_size_of(&self, number: u32) -> i32 {
-        self.by_size.values().find(|e| e.number == number).map(|e| e.size).unwrap_or(16)
+    pub fn font_size_of(&self, number: u32) -> f64 {
+        self.by_size.values().find(|e| e.number == number).map(|e| e.size).unwrap_or(16.0)
     }
 
     /// The face a document font was made for.
@@ -163,8 +164,8 @@ impl Document {
         self.by_size.iter().find(|(_, e)| e.number == number).map(|(k, _)| k.0.as_str()).unwrap_or("")
     }
 
-    fn create_font(&mut self, face: &str, size: i32, used: impl Iterator<Item = u32>) -> Result<(), CoreError> {
-        let key = (face.to_owned(), size);
+    fn create_font(&mut self, face: &str, size: f64, used: impl Iterator<Item = u32>) -> Result<(), CoreError> {
+        let key = (face.to_owned(), size.to_bits());
         let source = self
             .fonts
             .metrics(face)
@@ -176,19 +177,19 @@ impl Document {
         if let Some(old) = self.by_size.get(&key) {
             characters.extend(old.characters.iter().copied());
         }
-        let (ascent, descent, gap) = source.line_metrics(size as f64);
+        let (ascent, descent, gap) = source.line_metrics(size);
         let metrics =
-            core::FontMetrics { pixel_size: size as f64, ascent, descent: -descent, line_gap: gap, missing_advance: 0.0 };
+            core::FontMetrics { pixel_size: size, ascent, descent: -descent, line_gap: gap, missing_advance: 0.0 };
         let glyphs: Vec<core::GlyphAdvance> = characters
             .iter()
             .filter_map(|&c| {
-                let advance = source.advance(c, size as f64)?;
+                let advance = source.advance(c, size)?;
                 (advance.is_finite() && advance >= 0.0).then_some(core::GlyphAdvance { codepoint: c, reserved: 0, advance })
             })
             .collect();
         let list: Vec<u32> = characters.iter().copied().collect();
         let pairs: Vec<core::KernPair> = source
-            .kerning_pairs(&list, size as f64)
+            .kerning_pairs(&list, size)
             .into_iter()
             .map(|(left, right, adjustment)| core::KernPair { left, right, adjustment })
             .collect();
@@ -224,8 +225,8 @@ impl Document {
         Ok(())
     }
 
-    fn key_of(t: &TextStyle) -> (String, i32) {
-        (t.face.clone(), t.font_size)
+    fn key_of(t: &TextStyle) -> (String, u64) {
+        (t.face.clone(), t.font_size.to_bits())
     }
 
     fn append_text(&mut self, s: &str) -> (u32, u32) {
@@ -282,7 +283,7 @@ impl Document {
             style.set_u32(500, 0);
             style.set_u32(504, 0);
             let t = t.cloned().unwrap_or_default();
-            style.set_f64(512, t.font_size as f64);
+            style.set_f64(512, t.font_size);
             style.set_f64(520, t.line_height);
             style.set_u32(576, if t.line_height == 0.0 { LINE_HEIGHT_NORMAL } else { 1 });
             style.set_f64(528, t.letter_spacing);
@@ -376,7 +377,7 @@ impl Document {
     }
 
     fn build(&mut self, page: &Page, width: f64, height: f64) -> Result<(), CoreError> {
-        let mut groups: HashMap<(String, i32), Vec<usize>> = HashMap::new();
+        let mut groups: HashMap<(String, u64), Vec<usize>> = HashMap::new();
         for n in 0..page.nodes.len() {
             if page.nodes[n].text.is_some() {
                 groups.entry(Self::key_of(&page.nodes[n].text_style)).or_default().push(n);
@@ -388,16 +389,16 @@ impl Document {
             let nodes = groups.remove(&key).unwrap();
             let used: Vec<u32> =
                 nodes.iter().flat_map(|&n| page.nodes[n].text.as_deref().unwrap_or("").chars().map(|c| c as u32)).collect();
-            self.create_font(&key.0, key.1, used.into_iter())?;
+            self.create_font(&key.0, f64::from_bits(key.1), used.into_iter())?;
             self.by_size.get_mut(&key).unwrap().nodes.extend(nodes);
         }
-        let mut struts: Vec<(String, i32)> =
+        let mut struts: Vec<(String, u64)> =
             page.nodes.iter().filter(|n| n.text.is_none()).filter_map(|n| n.strut.as_ref().map(Self::key_of)).collect();
         struts.sort();
         struts.dedup();
         for key in struts {
             if !self.by_size.contains_key(&key) {
-                self.create_font(&key.0, key.1, std::iter::empty())?;
+                self.create_font(&key.0, f64::from_bits(key.1), std::iter::empty())?;
             }
         }
         self.text.clear();
@@ -527,7 +528,7 @@ impl Document {
             None => true,
         };
         if missing {
-            let created = self.create_font(&key.0, key.1, text.chars().map(|c| c as u32));
+            let created = self.create_font(&key.0, f64::from_bits(key.1), text.chars().map(|c| c as u32));
             if created.is_ok() {
                 let entry = self.by_size.get_mut(&key).unwrap();
                 if !entry.nodes.contains(&n) {
@@ -713,21 +714,21 @@ impl Document {
     pub fn line_metrics(&mut self, t: &TextStyle) -> (f64, f64) {
         match self.fonts.metrics(&t.face) {
             Some(f) => {
-                let (a, d, _) = f.line_metrics(t.font_size as f64);
+                let (a, d, _) = f.line_metrics(t.font_size);
                 (a, d)
             }
-            None => (t.font_size as f64 * 0.8, t.font_size as f64 * 0.2),
+            None => (t.font_size * 0.8, t.font_size * 0.2),
         }
     }
 
     /// How far a character advances in a text leaf: its face at its size, plus its letter spacing.
     pub fn advance(&mut self, t: &TextStyle, c: char) -> f64 {
-        self.fonts.metrics(&t.face).and_then(|f| f.advance(c as u32, t.font_size as f64)).unwrap_or(0.0) + t.letter_spacing
+        self.fonts.metrics(&t.face).and_then(|f| f.advance(c as u32, t.font_size)).unwrap_or(0.0) + t.letter_spacing
     }
 
     /// The height of one line, measured by the core.
     pub fn line_height(&mut self, t: &TextStyle) -> f64 {
-        let Some(entry) = self.by_size.get(&Self::key_of(t)) else { return t.font_size as f64 * 1.15 };
+        let Some(entry) = self.by_size.get(&Self::key_of(t)) else { return t.font_size * 1.15 };
         let request = core::MeasureRequest::default();
         let mut size = core::Size::default();
         let style = text_style_raw(t);

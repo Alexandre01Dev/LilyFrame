@@ -1,7 +1,7 @@
-//! The core's style record (`lf_ui_style`, document ABI 17, 768 bytes) as raw bytes, the members each patch field
+//! The core's style record (`lf_ui_style`, document ABI 23, 784 bytes) as raw bytes, the members each patch field
 //! (`LF_UI_FIELD_*`) and semantic field (`LF_UI_SEMANTIC_*`) covers, and typed reads of what the host needs.
 
-pub const STYLE_SIZE: usize = 768;
+pub const STYLE_SIZE: usize = 784;
 
 /// `LF_UI_FIELD_*` bits.
 pub mod field {
@@ -59,7 +59,7 @@ const FIELD_RANGES: [&[(usize, usize)]; 32] = [
     &[(16, 20), (444, 448)],
     &[(20, 24), (508, 512), (588, 600)],
     &[(24, 28)],
-    &[(28, 32), (580, 588)],
+    &[(28, 32), (580, 588), (776, 784)],
     &[(32, 36), (560, 568)],
     &[(36, 40)],
     &[(40, 44)],
@@ -77,7 +77,7 @@ const FIELD_RANGES: [&[(usize, usize)]; 32] = [
     &[(184, 200)],
     &[(200, 216)],
     &[(216, 280)],
-    &[(280, 344)],
+    &[(280, 344), (768, 776)],
     &[(344, 408)],
     &[(408, 440)],
     // CONTENT: kind, key, font, text range, size, line height, letter spacing, white space, alignment, line height unit.
@@ -89,7 +89,7 @@ const FIELD_RANGES: [&[(usize, usize)]; 32] = [
 
 const SEMANTIC_RANGES: [&[(usize, usize)]; 4] = [&[(536, 544)], &[(544, 552)], &[(552, 560)], &[(752, 768)]];
 
-/// The core's style as its 768 bytes, read and written by offset.
+/// The core's style as its 784 bytes, read and written by offset.
 #[derive(Clone, PartialEq, Eq)]
 #[repr(C, align(8))]
 pub struct Style(pub [u8; STYLE_SIZE]);
