@@ -13,16 +13,22 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::flex::pass::{LayoutSource, PassError, Workspace};
 use crate::flex::{self, Constraints, FlexError};
-use crate::layout::{MAX_COORDINATE, MAX_DEPTH, MAX_NODES};
+use crate::layout::{MAX_COORDINATE, MAX_DEPTH};
 use crate::text::{self, Font, LineHeight, TextStyle};
 
 pub(crate) const MAX_OPERATIONS: usize = 10_000;
+/// Live nodes (and arena slots) one document holds: a bound on its indices, not on its memory (a full page of
+/// Wikipedia has some 30,000 nodes, the flat layout's 10,000 refused it). Storage grows by need and fails with
+/// `AllocationFailed` first.
+pub const MAX_DOCUMENT_NODES: usize = 1 << 20;
 /// Fonts one document holds (they are never removed before the document).
 pub const MAX_FONTS: usize = 1024;
 /// UTF-8 bytes of one text leaf, and of a batch's text.
 pub const MAX_TEXT_BYTES: usize = 1 << 24;
-/// Bound cumulative removed-node visits and move ancestry checks in one transaction.
-const MAX_TRANSACTION_WORK: usize = MAX_NODES * MAX_DEPTH as usize;
+/// Bound cumulative removed-node visits and move ancestry checks in one transaction: as many ancestry checks as
+/// the deepest moves of a full batch take, which also lets one batch remove a whole document.
+const MAX_TRANSACTION_WORK: usize = MAX_OPERATIONS * MAX_DEPTH as usize;
+const _: () = assert!(MAX_DOCUMENT_NODES < MAX_TRANSACTION_WORK);
 
 static NEXT_DOCUMENT_EPOCH: AtomicU64 = AtomicU64::new(1);
 
@@ -589,6 +595,8 @@ impl StylePatch {
             to.inline = from.inline;
             to.table = from.table;
             to.grid = from.grid;
+            // The writing mode goes with the display (document ABI 25).
+            to.writing_mode = from.writing_mode;
             style.grid = self.style.grid;
         }
         if has(fields::DIRECTION) {
@@ -615,9 +623,13 @@ impl StylePatch {
         }
         if has(fields::POSITION) {
             to.position = from.position;
+            to.float = from.float;
+            to.clear = from.clear;
         }
+        // The scrollbars' width goes with the overflow (document ABI 9).
         if has(fields::OVERFLOW) {
             to.overflow = from.overflow;
+            to.scrollbar_width = from.scrollbar_width;
         }
         if has(fields::BOX_SIZING) {
             to.box_sizing = from.box_sizing;
@@ -664,8 +676,10 @@ impl StylePatch {
         if has(fields::PADDING) {
             to.padding = from.padding;
         }
+        // margin-trim goes with the margins (document ABI 20).
         if has(fields::MARGIN) {
             to.margin = from.margin;
+            to.margin_trim = from.margin_trim;
         }
         if has(fields::INSET) {
             to.inset = from.inset;
@@ -976,6 +990,12 @@ struct Node {
     /// The baseline it sits on in a line, from the top of `rect` (NaN when the box has none): an inline-block's
     /// last (CSS 2.1 §10.8.1), any other box's first. The painter sets a line of inline boxes again from it.
     baseline: f64,
+    /// A scroll container's end padding (right, bottom: its in-flow children's scrollable overflow reaches past them)
+    /// and the scrollbars the layout gave it (the vertical bar's width, the horizontal bar's height); zero for any
+    /// other box. Single precision: padding and scrollbars in points, and nodes stay small.
+    scroller: [f32; 4],
+    /// A fixed box is below it: hit-testing does not prune it by its bounds or its clip.
+    fixed_inside: bool,
 }
 
 impl Node {
@@ -986,6 +1006,23 @@ impl Node {
             && self.previous_sibling == other.previous_sibling
             && self.next_sibling == other.next_sibling
     }
+}
+
+/// Room a per-batch output keeps: past 1,024 entries and four times what this batch needs, it shrinks to that need.
+fn trim<T>(vec: &mut Vec<T>, needed: usize) {
+    if vec.capacity() > 1024 && vec.capacity() > 4 * needed {
+        vec.truncate(needed.min(vec.len()));
+        vec.shrink_to(needed.max(64));
+    }
+}
+
+/// Replaced content: what the host measures, or a box without children or text that has a ratio of its own (how a
+/// host sends an image or a canvas whose natural size it knows).
+fn replaced(style: &Style, node: &Node) -> bool {
+    style.content.is_some()
+        || (style.text.is_none()
+            && node.first_child.is_none()
+            && style.layout.aspect_ratio.is_some())
 }
 
 /// Styles are stored canonically (every zero is +0), so equal styles are equal field by field.
@@ -1042,6 +1079,131 @@ struct StagedTree<'a> {
     slots: &'a [Slot],
     styles: &'a [Style],
     grids: &'a [String],
+    /// Some node has had a writing mode of its own.
+    writing_modes: bool,
+}
+
+impl UiDocument {
+    /// Bytes each of its stores holds, the layout's workspace by store (a memory audit).
+    #[cfg(test)]
+    pub(crate) fn heap_report(&self) -> Vec<(&'static str, usize)> {
+        fn vec<T>(vec: &Vec<T>) -> usize {
+            vec.capacity() * std::mem::size_of::<T>()
+        }
+        let mut report = vec![
+            ("slots (both)", vec(&self.slots) + vec(&self.staged_slots)),
+            (
+                "styles (both)",
+                vec(&self.styles) + vec(&self.staged_styles),
+            ),
+            ("texts", self.texts.heap_bytes()),
+            ("labels", self.labels.heap_bytes()),
+            ("grids", self.grids.heap_bytes()),
+            (
+                "marks",
+                vec(&self.marks) + vec(&self.touched) + vec(&self.restyled),
+            ),
+            (
+                "placement",
+                vec(&self.placement) + vec(&self.invalidated) + vec(&self.walk),
+            ),
+            (
+                "outputs",
+                vec(&self.inserted_by_op) + vec(&self.inserted) + vec(&self.commands),
+            ),
+        ];
+        report.extend(self.engine.heap_report());
+        report
+    }
+
+    /// The committed tree as boxes see it.
+    fn boxes(&self) -> Boxes<'_> {
+        Boxes {
+            slots: &self.slots,
+            styles: &self.styles,
+        }
+    }
+}
+
+/// The tree as boxes see it (CSS Display 3 §2.5): a `display: contents` node has no box, and its children are in its
+/// place. The layout pass, the lines and the painter walk it; events, focus and accessibility walk the nodes.
+#[derive(Clone, Copy)]
+struct Boxes<'a> {
+    slots: &'a [Slot],
+    styles: &'a [Style],
+}
+
+impl Boxes<'_> {
+    fn node(&self, node: u32) -> Option<&Node> {
+        self.slots.get(node as usize)?.node.as_ref()
+    }
+
+    /// A node without a box of its own.
+    fn contents(&self, node: u32) -> bool {
+        self.styles[node as usize].layout.display == flex::Display::Contents
+    }
+
+    /// `node`, or when it has no box the first node inside it or after it that has one.
+    fn from(&self, mut node: Option<u32>) -> Option<u32> {
+        let mut steps = self.slots.len().saturating_mul(2) + 2;
+        while let Some(current) = node {
+            steps = steps.checked_sub(1)?;
+            if !self.contents(current) {
+                return Some(current);
+            }
+            node = self
+                .node(current)?
+                .first_child
+                .or_else(|| self.after(current));
+        }
+        None
+    }
+
+    /// The node after `node` among its box's children: its next sibling, or the next sibling of the contents nodes it
+    /// ends.
+    fn after(&self, node: u32) -> Option<u32> {
+        let mut current = node;
+        loop {
+            let entry = self.node(current)?;
+            if let Some(next) = entry.next_sibling {
+                return Some(next);
+            }
+            let parent = entry.parent?;
+            if !self.contents(parent) || self.node(parent)?.parent.is_none() {
+                return None;
+            }
+            current = parent;
+        }
+    }
+
+    pub(crate) fn first_child(&self, node: u32) -> Option<u32> {
+        self.from(self.node(node)?.first_child)
+    }
+
+    pub(crate) fn next_sibling(&self, node: u32) -> Option<u32> {
+        self.from(self.after(node))
+    }
+
+    /// The nearest ancestor with a box (the root has one, as the layout lays it out).
+    pub(crate) fn parent(&self, node: u32) -> Option<u32> {
+        let mut parent = self.node(node)?.parent?;
+        while self.contents(parent) {
+            match self.node(parent)?.parent {
+                Some(above) => parent = above,
+                None => break,
+            }
+        }
+        Some(parent)
+    }
+}
+
+impl StagedTree<'_> {
+    fn boxes(&self) -> Boxes<'_> {
+        Boxes {
+            slots: self.slots,
+            styles: self.styles,
+        }
+    }
 }
 
 impl LayoutSource for StagedTree<'_> {
@@ -1059,35 +1221,38 @@ impl LayoutSource for StagedTree<'_> {
         }
     }
 
+    // The pass sees the boxes: a `display: contents` node's children in its place.
     fn first_child(&self, node: u32) -> Option<u32> {
-        self.slots[node as usize]
-            .node
-            .as_ref()
-            .and_then(|node| node.first_child)
+        self.boxes().first_child(node)
     }
 
     fn next_sibling(&self, node: u32) -> Option<u32> {
-        self.slots[node as usize]
-            .node
-            .as_ref()
-            .and_then(|node| node.next_sibling)
+        self.boxes().next_sibling(node)
     }
 
     fn parent(&self, node: u32) -> Option<u32> {
-        self.slots[node as usize]
-            .node
-            .as_ref()
-            .and_then(|node| node.parent)
+        self.boxes().parent(node)
     }
 
     fn is_measured(&self, node: u32) -> bool {
         self.slots[node as usize].node.is_some() && self.styles[node as usize].is_measured()
     }
 
+    fn is_replaced(&self, node: u32) -> bool {
+        self.slots[node as usize]
+            .node
+            .as_ref()
+            .is_some_and(|entry| replaced(&self.styles[node as usize], entry))
+    }
+
     fn grid_text(&self, node: u32) -> Option<&str> {
         let index = node as usize;
         (self.slots[index].node.is_some() && self.styles[index].grid.is_some())
             .then(|| self.grids[index].as_str())
+    }
+
+    fn writing_modes(&self) -> bool {
+        self.writing_modes
     }
 }
 
@@ -1179,6 +1344,8 @@ pub struct UiDocument {
     staged_focus_visible: bool,
     key_events: Vec<focus::KeyEvent>,
     key_paths: Vec<NodeId>,
+    /// The committed nodes the host scrolled away from their origin (`scroll`).
+    scrolls: Vec<scroll::ScrollOffset>,
 
     #[cfg(test)]
     layout_invocations: u64,
@@ -1190,6 +1357,10 @@ pub struct UiDocument {
     /// Check every commit and rollback against a full traversal and the stateless layout oracle.
     #[cfg(test)]
     pub(crate) verify_commits: bool,
+    /// `MAX_DOCUMENT_NODES`, lower in the tests that reach it.
+    node_limit: usize,
+    /// A staged style has had a writing mode other than `horizontal-tb` (then the layout reads styles in frames).
+    writing_modes: bool,
     /// The verifier's measurer for measured leaves: a pure function of the content key, as the
     /// test's own measurer must be.
     #[cfg(test)]
@@ -1202,6 +1373,8 @@ pub struct UiDocument {
 impl UiDocument {
     /// Create an empty document with a process-unique epoch. Epochs do not survive module reloads.
     pub fn new() -> Result<Self, RetainedError> {
+        // Rust 1.99 renamed `fetch_update` to `try_update`; older toolchains have only the old name.
+        #[allow(deprecated)]
         let epoch = NEXT_DOCUMENT_EPOCH
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                 current.checked_add(1)
@@ -1254,6 +1427,7 @@ impl UiDocument {
             staged_focus_visible: false,
             key_events: Vec::new(),
             key_paths: Vec::new(),
+            scrolls: Vec::new(),
             #[cfg(test)]
             layout_invocations: 0,
             #[cfg(test)]
@@ -1262,6 +1436,8 @@ impl UiDocument {
             placed_log: Vec::new(),
             #[cfg(test)]
             verify_commits: true,
+            node_limit: MAX_DOCUMENT_NODES,
+            writing_modes: false,
             #[cfg(test)]
             verify_measurer: None,
             #[cfg(feature = "taffy")]
@@ -1269,10 +1445,16 @@ impl UiDocument {
         })
     }
 
+    /// A lower node limit, for the tests that reach it.
+    #[cfg(test)]
+    pub(crate) fn limit_nodes(&mut self, limit: usize) {
+        self.node_limit = limit;
+    }
+
     /// Reserve capacity for `nodes` live nodes in every node-scaled buffer, so that batches up to
     /// that size do not grow storage. Reservation never changes the committed document.
     pub fn reserve(&mut self, nodes: usize) -> Result<(), RetainedError> {
-        if nodes > MAX_NODES {
+        if nodes > self.node_limit {
             return Err(RetainedError::NodeLimit);
         }
         let failed = |_| RetainedError::AllocationFailed;
@@ -1516,6 +1698,10 @@ impl UiDocument {
             .count();
         // Clear first: resize keeps the previous batch's entries, which must never resolve.
         self.inserted_by_op.clear();
+        // A batch much larger than this one (a page's first) left its outputs' room: give it back.
+        trim(&mut self.inserted_by_op, operations.len());
+        trim(&mut self.inserted, insert_count);
+        trim(&mut self.commands, operations.len());
         self.inserted_by_op
             .try_reserve(operations.len())
             .map_err(|_| Failure::of(RetainedError::AllocationFailed))?;
@@ -1752,6 +1938,17 @@ impl UiDocument {
                     {
                         self.invalidate_ancestry(slot)?;
                     }
+                    // Its children are frame roots, or no longer (`flex::pass::frame`).
+                    if old.layout.writing_mode != style.layout.writing_mode {
+                        let node = |slots: &[Slot], index: u32| {
+                            slots[index as usize].node.ok_or(RetainedError::InvalidTree)
+                        };
+                        let mut child = node(&self.staged_slots, slot)?.first_child;
+                        while let Some(index) = child {
+                            self.invalidate(index)?;
+                            child = node(&self.staged_slots, index)?.next_sibling;
+                        }
+                    }
                 }
             }
             Mutation::Move {
@@ -1821,6 +2018,7 @@ impl UiDocument {
             self.marks[index].restyled = self.batch;
             self.restyled.push(slot);
         }
+        self.writing_modes |= style.layout.writing_mode != flex::WritingMode::HorizontalTb;
         self.staged_styles[index] = style;
         Ok(())
     }
@@ -2042,6 +2240,7 @@ impl UiDocument {
             slots: &self.staged_slots,
             styles: &self.staged_styles,
             grids: self.grids.staged_all(),
+            writing_modes: self.writing_modes,
         };
         let mut measuring = Measuring {
             slots: &self.staged_slots,
@@ -2102,12 +2301,28 @@ impl UiDocument {
     /// unchanged too, and it is neither visited nor emitted. Bounds are recomputed on the way up.
     fn place_tree(&mut self, root: u32, record: u32) -> Result<(), Failure> {
         self.placement.clear();
-        if let Some(frame) = self.enter(root, record, 0.0, 0.0, 1)? {
+        if let Some(frame) = self.enter(
+            root,
+            record,
+            (0.0, 0.0),
+            flex::WritingMode::HorizontalTb,
+            (0.0, 0.0),
+            1,
+        )? {
             self.push_placement(frame)?;
         }
         while let Some(&top) = self.placement.last() {
             let last = self.placement.len() - 1;
             match top.child {
+                Some(child)
+                    if self.staged_styles[child as usize].layout.display
+                        == flex::Display::Contents =>
+                {
+                    let next = self.staged_node(child)?.next_sibling;
+                    self.placement[last].child = next;
+                    let frame = self.enter_contents(child, &top)?;
+                    self.push_placement(frame)?;
+                }
                 Some(child) => {
                     let child_record = self
                         .engine
@@ -2118,26 +2333,85 @@ impl UiDocument {
                     let next = self.staged_node(child)?.next_sibling;
                     self.placement[last].child = next;
                     self.placement[last].index += 1;
-                    match self.enter(child, child_record, top.rect.x, top.rect.y, top.depth + 1)? {
+                    match self.enter(
+                        child,
+                        child_record,
+                        (top.rect.x, top.rect.y),
+                        top.frame,
+                        (top.rect.width, top.rect.height),
+                        top.depth + 1,
+                    )? {
                         Some(frame) => self.push_placement(frame)?,
                         None => {
-                            let bounds = self.staged_node(child)?.bounds;
+                            let node = self.staged_node(child)?;
+                            let (bounds, fixed) =
+                                (node.bounds, node.fixed_inside || self.staged_fixed(child));
                             self.placement[last].bounds = self.placement[last].bounds.union(bounds);
+                            self.placement[last].fixed |= fixed;
                         }
                     }
                 }
                 None => {
                     self.placement.pop();
-                    if !self.staged_node(top.slot)?.bounds.same_bits(top.bounds) {
-                        self.node_mut(top.slot).map_err(Failure::of)?.bounds = top.bounds;
+                    // A contents node's children took records of the box it is in: the next ones are after them.
+                    if top.contents
+                        && let Some(parent) = self.placement.last_mut()
+                    {
+                        parent.index = top.index;
                     }
+                    let node = self.staged_node(top.slot)?;
+                    if !node.bounds.same_bits(top.bounds) || node.fixed_inside != top.fixed {
+                        let staged = self.node_mut(top.slot).map_err(Failure::of)?;
+                        staged.bounds = top.bounds;
+                        staged.fixed_inside = top.fixed;
+                    }
+                    let fixed = top.fixed || self.staged_fixed(top.slot);
                     if let Some(parent) = self.placement.last_mut() {
                         parent.bounds = parent.bounds.union(top.bounds);
+                        parent.fixed |= fixed;
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    /// A `display: contents` node: an empty box at the origin (as Chromium's `getBoundingClientRect`), its depth, no
+    /// layout of its own; its children are placed with the records and origin of the box it is in.
+    fn enter_contents(&mut self, slot: u32, outer: &Placement) -> Result<Placement, Failure> {
+        let depth = outer.depth + 1;
+        if depth > MAX_DEPTH {
+            return Err(self.failure_at(slot, RetainedError::DepthLimit));
+        }
+        let node = self.staged_node(slot)?;
+        let first_child = node.first_child;
+        if !(node.depth == depth
+            && node.rect.is_some_and(|old| old.same_bits(Rect::EMPTY))
+            && node.layout.is_none())
+        {
+            let staged = self.node_mut(slot).map_err(Failure::of)?;
+            staged.rect = Some(Rect::EMPTY);
+            staged.depth = depth;
+            staged.layout = None;
+            staged.baseline = f64::NAN;
+            staged.scroller = [0.0; 4];
+        }
+        Ok(Placement {
+            slot,
+            record: outer.record,
+            rect: outer.rect,
+            depth,
+            child: first_child,
+            index: outer.index,
+            bounds: Rect::EMPTY,
+            fixed: false,
+            contents: true,
+            frame: outer.frame,
+        })
+    }
+
+    fn staged_fixed(&self, slot: u32) -> bool {
+        self.staged_styles[slot as usize].layout.position == flex::Position::Fixed
     }
 
     fn push_placement(&mut self, frame: Placement) -> Result<(), Failure> {
@@ -2148,25 +2422,32 @@ impl UiDocument {
         Ok(())
     }
 
-    /// Place one node at `record`, relative to its parent's absolute origin. `None` when its box,
+    /// Place one node at `record`, relative to its parent's absolute origin: the record is in the writing mode its
+    /// parent laid it out in (`frame`), from the parent's border box (`parent`: width, height). `None` when its box,
     /// depth and layout identity are those already committed, so that its subtree is unchanged.
     fn enter(
         &mut self,
         slot: u32,
         record: u32,
-        origin_x: f64,
-        origin_y: f64,
+        (origin_x, origin_y): (f64, f64),
+        frame: flex::WritingMode,
+        parent: (f64, f64),
         depth: u32,
     ) -> Result<Option<Placement>, Failure> {
         let laid_out = *self.engine.record(record);
         if depth > MAX_DEPTH {
             return Err(self.failure_at(slot, RetainedError::DepthLimit));
         }
+        let (x, y, width, height) = flex::pass::frame::physical_rect(
+            (laid_out.x, laid_out.y, laid_out.width, laid_out.height),
+            frame,
+            parent,
+        );
         let rect = Rect {
-            x: origin_x + laid_out.x,
-            y: origin_y + laid_out.y,
-            width: laid_out.width,
-            height: laid_out.height,
+            x: origin_x + x,
+            y: origin_y + y,
+            width,
+            height,
         };
         let within = |value: f64| value.is_finite() && value.abs() <= MAX_COORDINATE;
         if !(within(rect.x)
@@ -2193,20 +2474,42 @@ impl UiDocument {
         } else {
             laid_out.baseline
         };
+        // A scroll container keeps what its scrollable overflow needs: its end padding and its scrollbars.
+        let scroller = if scroll::scrolls(layout.overflow) {
+            let bar = |flag: u8| {
+                if laid_out.flags & flag != 0 {
+                    layout.scrollbar_width as f32
+                } else {
+                    0.0
+                }
+            };
+            let padding = flex::pass::frame::physical_edges(laid_out.padding, frame);
+            [
+                padding.right as f32,
+                padding.bottom as f32,
+                bar(crate::flex::pass::VERTICAL_BAR),
+                bar(crate::flex::pass::HORIZONTAL_BAR),
+            ]
+        } else {
+            [0.0; 4]
+        };
         let node = self.staged_node(slot)?;
         if node.depth == depth
             && node.rect.is_some_and(|old| old.same_bits(rect))
             && node.layout == Some(identity)
             && node.baseline.to_bits() == baseline.to_bits()
+            && node.scroller == scroller
         {
             return Ok(None);
         }
         let first_child = node.first_child;
+        let layout_frame = self.staged_styles[slot as usize].layout.writing_mode;
         let staged = self.node_mut(slot).map_err(Failure::of)?;
         staged.rect = Some(rect);
         staged.depth = depth;
         staged.layout = Some(identity);
         staged.baseline = baseline;
+        staged.scroller = scroller;
         Ok(Some(Placement {
             slot,
             record,
@@ -2215,6 +2518,9 @@ impl UiDocument {
             child: first_child,
             index: 0,
             bounds: Rect::EMPTY.union(rect),
+            fixed: false,
+            contents: false,
+            frame: layout_frame,
         }))
     }
 
@@ -2313,6 +2619,8 @@ impl UiDocument {
             self.document_revision = pending.document_revision;
             self.scene_revision = pending.scene_revision;
             self.staging = false;
+            // Offsets past how far their nodes scroll now come back; removed nodes' go.
+            self.clamp_scrolls();
             self.touched.clear();
             self.restyled.clear();
             #[cfg(test)]
@@ -2468,7 +2776,7 @@ impl UiDocument {
             (None, None) => return Err(RetainedError::InvalidAnchor),
             (Some(_), Some(_)) => {}
         }
-        if self.staged_live_count >= MAX_NODES {
+        if self.staged_live_count >= self.node_limit {
             return Err(RetainedError::NodeLimit);
         }
         if let Some(parent_index) = parent {
@@ -2491,7 +2799,7 @@ impl UiDocument {
             }
             free_slot
         } else {
-            if self.staged_slots.len() >= MAX_NODES {
+            if self.staged_slots.len() >= self.node_limit {
                 return Err(RetainedError::NodeLimit);
             }
             self.staged_slots
@@ -2511,6 +2819,8 @@ impl UiDocument {
             depth: 0,
             layout: None,
             baseline: f64::NAN,
+            scroller: [0.0; 4],
+            fixed_inside: false,
         };
         if self.staged_free.last().is_some() {
             self.free_low_water = self.free_low_water.min(self.staged_free.len() - 1);
@@ -2540,6 +2850,7 @@ impl UiDocument {
                 retired: false,
                 node: Some(node),
             });
+            self.writing_modes |= style.layout.writing_mode != flex::WritingMode::HorizontalTb;
             self.staged_styles.push(style);
             self.touch(new_slot)?;
         }
@@ -2847,6 +3158,11 @@ impl UiDocument {
             {
                 tree.set_grid_text(id, &self.grids[slot as usize]).unwrap();
             }
+            if replaced(&style, &node)
+                && let Some(tree) = tree.as_mut()
+            {
+                tree.set_replaced(id).unwrap();
+            }
             assert_eq!(id.0 as usize, contents.len());
             contents.push(match (style.content, style.text) {
                 (Some(key), _) => Some(Ok(key)),
@@ -2948,14 +3264,20 @@ impl UiDocument {
         for &slot in &order {
             let node = self.slots[slot as usize].node.unwrap();
             let relative = layout.node(flex::NodeId(tree_ids[slot as usize])).bounds;
-            let origin = node
-                .parent
+            // Placed in its box's parent; a contents node is an empty box at the origin.
+            let origin = self
+                .boxes()
+                .parent(slot)
                 .map_or(Rect::EMPTY, |parent| absolute[parent as usize]);
-            let expected = Rect {
-                x: origin.x + relative.x,
-                y: origin.y + relative.y,
-                width: relative.width,
-                height: relative.height,
+            let expected = if self.boxes().contents(slot) && node.parent.is_some() {
+                Rect::EMPTY
+            } else {
+                Rect {
+                    x: origin.x + relative.x,
+                    y: origin.y + relative.y,
+                    width: relative.width,
+                    height: relative.height,
+                }
             };
             assert!(
                 node.rect.is_some_and(|rect| rect.same_bits(expected)),
@@ -3266,8 +3588,13 @@ struct Placement {
     /// The next child to place, and its position among the record's children.
     child: Option<u32>,
     index: u32,
-    /// Union of the boxes placed so far in this subtree.
+    /// Union of the boxes placed so far in this subtree, and whether a fixed box is below it.
     bounds: Rect,
+    fixed: bool,
+    /// A `display: contents` node: `record`, `rect`, `index` and `frame` are the box's it is in.
+    contents: bool,
+    /// The writing mode its children's records are in.
+    frame: flex::WritingMode,
 }
 
 mod paint;
@@ -3286,6 +3613,11 @@ mod focus;
 pub use focus::{
     KeyAction, KeyError, KeyEvent, KeyEventKind, KeyFailure, KeyInput, MAX_KEY_INPUTS,
 };
+
+mod scroll;
+pub use scroll::{ScrollError, ScrollState};
+mod cssom;
+pub use cssom::{NodeBoxes, box_flags};
 
 mod pointer;
 pub use pointer::{

@@ -11,7 +11,7 @@ use super::{
 };
 use crate::retained::{
     MAX_POINTER_INPUTS, NodeId, PointerAction, PointerError, PointerEvent, PointerEventKind,
-    PointerInput,
+    PointerInput, ScrollState,
 };
 
 const ALLOCATION_FAILED: u32 = 9;
@@ -339,6 +339,187 @@ pub unsafe extern "C" fn lf_ui_document_cursor_at(
             report.count = point_count;
             OK
         }
+    };
+    // SAFETY: shape-checked writable slot, disjoint from every other range.
+    unsafe { out_result.write(report) };
+    status
+}
+
+/// `lf_ui_scroll`: a node and its scroll position: where to scroll it (`max_x`, `max_y` ignored), or where it is and
+/// how far it scrolls.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RawScroll {
+    pub node: RawNodeId,
+    pub x: f64,
+    pub y: f64,
+    pub max_x: f64,
+    pub max_y: f64,
+}
+
+const _: () = assert!(size_of::<RawScroll>() == 48);
+
+fn raw_scroll(node: NodeId, state: Option<ScrollState>) -> RawScroll {
+    match state {
+        Some(state) => RawScroll {
+            node: raw_id(Some(node)),
+            x: state.x,
+            y: state.y,
+            max_x: state.max_x,
+            max_y: state.max_y,
+        },
+        None => RawScroll::default(),
+    }
+}
+
+/// Scroll nodes (document ABI 18): each entry's node to its `x` and `y`, clamped to how far it scrolls, in order;
+/// one state per entry (the node, all zero for an identifier naming no live node, which changes nothing). A
+/// non-finite offset is `LF_UI_MALFORMED_INPUT` at its entry and changes nothing.
+///
+/// # Safety
+/// As for `lf_ui_document_apply`: an exclusively owned document and live, disjoint ranges.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_set_scroll(
+    document: *mut UiDocumentHandle,
+    scrolls: *const RawScroll,
+    scroll_count: u32,
+    states: *mut RawScroll,
+    state_capacity: u32,
+    out_result: *mut RawPointerResult,
+) -> u32 {
+    let count = scroll_count as usize;
+    let used_input = if count <= MAX_POINTER_INPUTS {
+        count
+    } else {
+        0
+    };
+    // SAFETY: forwarded caller contract; ranges are checked before use.
+    let handle = match unsafe {
+        checked_call(
+            document,
+            out_result,
+            &[
+                optional_range(scrolls, used_input),
+                optional_range(states.cast_const(), state_capacity as usize),
+            ],
+        )
+    } {
+        Ok(handle) => handle,
+        Err(status) => return status,
+    };
+    let mut report = RawPointerResult {
+        scene_revision: handle.document.scene_revision(),
+        error_input: NO_OPERATION,
+        ..RawPointerResult::default()
+    };
+    let status = if handle.poisoned {
+        DOCUMENT_POISONED
+    } else if count > MAX_POINTER_INPUTS {
+        INVALID_COUNT
+    } else {
+        let input: &[RawScroll] = if count == 0 {
+            &[]
+        } else {
+            // SAFETY: checked shape; the caller guarantees initialized, unmutated input.
+            unsafe { slice::from_raw_parts(scrolls, count) }
+        };
+        if let Some(index) = input
+            .iter()
+            .position(|scroll| !(scroll.x.is_finite() && scroll.y.is_finite()))
+        {
+            report.error_input = index as u32;
+            MALFORMED_INPUT
+        } else if (state_capacity as usize) < count {
+            report.count = scroll_count;
+            BUFFER_TOO_SMALL
+        } else if handle.document.reserve_scrolls(count).is_err() {
+            ALLOCATION_FAILED
+        } else {
+            for (index, scroll) in input.iter().enumerate() {
+                let node = NodeId::from_parts(
+                    scroll.node.document,
+                    scroll.node.slot,
+                    scroll.node.generation,
+                );
+                // Finite, and room reserved: it cannot fail.
+                let state = handle
+                    .document
+                    .set_scroll(node, scroll.x, scroll.y)
+                    .ok()
+                    .flatten();
+                // SAFETY: index < count <= capacity; checked disjoint writable range.
+                unsafe { states.add(index).write(raw_scroll(node, state)) };
+            }
+            report.count = scroll_count;
+            OK
+        }
+    };
+    // SAFETY: shape-checked writable slot, disjoint from every other range.
+    unsafe { out_result.write(report) };
+    status
+}
+
+/// Each node's scroll state (document ABI 18): where it is scrolled and how far it scrolls, all zero for an
+/// identifier naming no live node.
+///
+/// # Safety
+/// As for `lf_ui_document_apply`: an exclusively owned document and live, disjoint ranges.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_scroll_states(
+    document: *mut UiDocumentHandle,
+    nodes: *const RawNodeId,
+    node_count: u32,
+    states: *mut RawScroll,
+    state_capacity: u32,
+    out_result: *mut RawPointerResult,
+) -> u32 {
+    let count = node_count as usize;
+    let used_input = if count <= MAX_POINTER_INPUTS {
+        count
+    } else {
+        0
+    };
+    // SAFETY: forwarded caller contract; ranges are checked before use.
+    let handle = match unsafe {
+        checked_call(
+            document,
+            out_result,
+            &[
+                optional_range(nodes, used_input),
+                optional_range(states.cast_const(), state_capacity as usize),
+            ],
+        )
+    } {
+        Ok(handle) => handle,
+        Err(status) => return status,
+    };
+    let mut report = RawPointerResult {
+        scene_revision: handle.document.scene_revision(),
+        error_input: NO_OPERATION,
+        ..RawPointerResult::default()
+    };
+    let status = if handle.poisoned {
+        DOCUMENT_POISONED
+    } else if count > MAX_POINTER_INPUTS {
+        INVALID_COUNT
+    } else if (state_capacity as usize) < count {
+        report.count = node_count;
+        BUFFER_TOO_SMALL
+    } else {
+        let input: &[RawNodeId] = if count == 0 {
+            &[]
+        } else {
+            // SAFETY: checked shape; the caller guarantees initialized, unmutated input.
+            unsafe { slice::from_raw_parts(nodes, count) }
+        };
+        for (index, raw) in input.iter().enumerate() {
+            let node = NodeId::from_parts(raw.document, raw.slot, raw.generation);
+            let state = handle.document.scroll(node);
+            // SAFETY: index < count <= capacity; checked disjoint writable range.
+            unsafe { states.add(index).write(raw_scroll(node, state)) };
+        }
+        report.count = node_count;
+        OK
     };
     // SAFETY: shape-checked writable slot, disjoint from every other range.
     unsafe { out_result.write(report) };

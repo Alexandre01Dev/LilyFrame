@@ -421,6 +421,254 @@ public sealed class RustUiPaintTests
     }
 
     [Fact]
+    public void SetScrollClampsMovesWhatIsDrawnAndReadsBack()
+    {
+        // Document ABI 18: a 100 × 100 column with overflow auto holding 60 then 240 scrolls 200 down; scrolled 50, the
+        // second child is under (50, 20) and the display list draws the first from -50; a box that does not scroll
+        // stays at 0.
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle page = Box(100, 100);
+        page.Direction = UiFlexDirection.Column;
+        page.Overflow = UiOverflow.Auto;
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+        [
+            UiOperation.Insert(UiNodeRef.None, page),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Box(100, 60, 0x1122_33ffu)),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Box(100, 240, 0x4455_66ffu)),
+        ], text, out _));
+        UiNodeId root = fixture.Inserted[0], first = fixture.Inserted[1], second = fixture.Inserted[2];
+        UiScroll[] states = new UiScroll[2];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.SetScroll(
+            [new UiScroll(root, 30, 50), new UiScroll(first, 5, 5)], states, out _));
+        Assert.Equal(new UiScroll(root, 0, 50, 0, 200), states[0]);
+        Assert.Equal(new UiScroll(first, 0, 0), states[1]);
+        UiScroll[] read = new UiScroll[1];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ScrollStates([root], read, out _));
+        Assert.Equal(states[0], read[0]);
+        UiNodeId[] hits = new UiNodeId[1];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.HitTest([new UiPoint(50, 20)], hits, out _));
+        Assert.Equal(second, hits[0]);
+        Assert.Equal(UiDocumentStatus.MalformedInput, fixture.Document.SetScroll(
+            [new UiScroll(root, double.NaN, 0)], states, out UiPointerResult malformed));
+        Assert.Equal(0u, malformed.ErrorInput);
+    }
+
+    [Fact]
+    public void AFixedBoxStaysWhenThePageScrolls()
+    {
+        // Document ABI 19: a fixed box at (10, 10) in a 100 × 100 page that scrolls 50 stays there; the page's content
+        // moves under it.
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle page = Box(100, 100);
+        page.Direction = UiFlexDirection.Column;
+        page.Overflow = UiOverflow.Auto;
+        UiStyle stay = Box(20, 20, 0x1122_33ffu);
+        stay.Position = UiPosition.Fixed;
+        stay.Inset = new UiEdgeLengths(UiLength.Points(10), UiLength.Points(10), UiLength.Auto, UiLength.Auto);
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+        [
+            UiOperation.Insert(UiNodeRef.None, page),
+            UiOperation.Insert(UiNodeRef.Inserted(0), stay),
+            // In flow (this core's initial position is relative, which would paint it over the fixed box).
+            UiOperation.Insert(UiNodeRef.Inserted(0), Box(100, 300, 0x4455_66ffu) with { Position = UiPosition.Static }),
+        ], text, out _));
+        UiNodeId root = fixture.Inserted[0], fixedBox = fixture.Inserted[1];
+        UiScroll[] states = new UiScroll[1];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.SetScroll([new UiScroll(root, 0, 50)], states, out _));
+        Assert.Equal(50, states[0].Y);
+        UiNodeId[] hits = new UiNodeId[1];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.HitTest([new UiPoint(15, 15)], hits, out _));
+        Assert.Equal(fixedBox, hits[0]);
+    }
+
+    [Fact]
+    public void MarginTrimDropsTheFirstChildsMarginAndPatchesWithTheMargins()
+    {
+        // Document ABI 20: a block container trimming its block-start edge puts its first child's 20 margin away; a
+        // patch of the margins without it gives the margin back.
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle container = Box(100, 0) with { Display = UiDisplay.Block, Position = UiPosition.Static, Height = UiLength.Auto };
+        container.Padding = new UiEdgeLengths(UiLength.Points(0), UiLength.Points(1), UiLength.Points(0), UiLength.Points(0));
+        container.MarginTrim = UiMarginTrim.Block;
+        UiStyle child = Box(100, 50) with { Display = UiDisplay.Block };
+        child.Margin = new UiEdgeLengths(UiLength.Points(0), UiLength.Points(20), UiLength.Points(0), UiLength.Points(30));
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+        [
+            UiOperation.Insert(UiNodeRef.None, container),
+            UiOperation.Insert(UiNodeRef.Inserted(0), child),
+        ], text, out _));
+        UiSceneItem[] scene = new UiSceneItem[2];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        Assert.Equal((1.0, 51.0), (scene[1].Y, scene[0].Height));
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+            [UiOperation.Patch(UiNodeRef.Existing(fixture.Inserted[0]), UiStyleFields.Margin,
+                container with { MarginTrim = UiMarginTrim.None })], text, out _));
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        Assert.Equal(21.0, scene[1].Y);
+    }
+
+    [Fact]
+    public void SizeKeywordsGoThroughTheAbi()
+    {
+        // Document ABI 23: in a 300 wide block, a block holding a 40 and a 30 wide box (inline-blocks), max-content wide
+        // (70), and another min-content wide (40, two lines).
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle Holder(UiLength width) => Box(0, 0) with { Display = UiDisplay.Block, Width = width, Height = UiLength.Auto };
+        UiStyle Piece(double width) => Box(width, 10) with { Display = UiDisplay.InlineBlock };
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+        [
+            UiOperation.Insert(UiNodeRef.None, Box(300, 100) with { Display = UiDisplay.Block }),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Holder(UiLength.MaxContent)),
+            UiOperation.Insert(UiNodeRef.Inserted(1), Piece(40)),
+            UiOperation.Insert(UiNodeRef.Inserted(1), Piece(30)),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Holder(UiLength.MinContent)),
+            UiOperation.Insert(UiNodeRef.Inserted(4), Piece(40)),
+            UiOperation.Insert(UiNodeRef.Inserted(4), Piece(30)),
+        ], text, out _));
+        UiSceneItem[] scene = new UiSceneItem[7];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        Assert.Equal((70.0, 10.0), (scene[1].Width, scene[1].Height));
+        Assert.Equal((40.0, 20.0), (scene[4].Width, scene[4].Height));
+    }
+
+    [Fact]
+    public void ContentsNodesGiveTheirChildrenToTheirParent()
+    {
+        // Document ABI 22: in a 300 wide flex row after a 50 wide item, a display: contents node holding a 60 wide box:
+        // the box is the row's item at 50, the contents node an empty box at the origin.
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+        [
+            UiOperation.Insert(UiNodeRef.None, Box(300, 40)),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Box(50, 10)),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Box(0, 0) with { Display = UiDisplay.Contents }),
+            UiOperation.Insert(UiNodeRef.Inserted(2), Box(60, 20)),
+        ], text, out _));
+        UiSceneItem[] scene = new UiSceneItem[4];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        Assert.Equal((0.0, 0.0, 0.0, 0.0), (scene[2].X, scene[2].Y, scene[2].Width, scene[2].Height));
+        Assert.Equal((50.0, 60.0), (scene[3].X, scene[3].Width));
+    }
+
+    [Fact]
+    public void FloatsAndClearGoThroughTheAbi()
+    {
+        // Document ABI 21: a 40 × 30 left float and a 20 × 10 right one in a 100 wide block, a flow root beside them
+        // (narrowed to 40), a cleared block below them; a patch of the position drops the float.
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle block = Box(100, 0) with { Display = UiDisplay.Block, Height = UiLength.Auto };
+        UiStyle left = Box(40, 30) with { Display = UiDisplay.Block, Float = UiFloat.Left };
+        UiStyle right = Box(20, 10) with { Display = UiDisplay.Block, Float = UiFloat.Right };
+        UiStyle root = Box(0, 5) with { Display = UiDisplay.FlowRoot, Width = UiLength.Auto };
+        UiStyle cleared = Box(100, 5) with { Display = UiDisplay.Block, Clear = UiClear.Both };
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+        [
+            UiOperation.Insert(UiNodeRef.None, block),
+            UiOperation.Insert(UiNodeRef.Inserted(0), left),
+            UiOperation.Insert(UiNodeRef.Inserted(0), right),
+            UiOperation.Insert(UiNodeRef.Inserted(0), root),
+            UiOperation.Insert(UiNodeRef.Inserted(0), cleared),
+        ], text, out _));
+        UiSceneItem[] scene = new UiSceneItem[5];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        Assert.Equal((0.0, 0.0, 40.0, 30.0), (scene[1].X, scene[1].Y, scene[1].Width, scene[1].Height));
+        Assert.Equal((80.0, 0.0), (scene[2].X, scene[2].Y));
+        Assert.Equal((40.0, 0.0, 40.0), (scene[3].X, scene[3].Y, scene[3].Width));
+        Assert.Equal(30.0, scene[4].Y);
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+            [UiOperation.Patch(UiNodeRef.Existing(fixture.Inserted[1]), UiStyleFields.Position, left with { Float = UiFloat.None })],
+            text, out _));
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        // In flow now: the right float, the flow root and the cleared block come after it.
+        Assert.Equal((80.0, 30.0), (scene[2].X, scene[2].Y));
+        Assert.Equal(40.0, scene[4].Y);
+    }
+
+    [Fact]
+    public void WritingModesGoThroughTheAbi()
+    {
+        // Document ABI 25: a 300 × 200 vertical-rl block stacks a 50 wide child from the right, 10 in from its margin;
+        // a patch of the display back to horizontal-tb stacks it from the top, filling the width.
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle block = Box(300, 200) with { Display = UiDisplay.Block, WritingMode = UiWritingMode.VerticalRl };
+        UiStyle child = Box(50, 0) with
+        {
+            Display = UiDisplay.Block,
+            Height = UiLength.Auto,
+            Margin = new UiEdgeLengths(UiLength.Points(0), UiLength.Points(0), UiLength.Points(10), UiLength.Points(0)),
+            WritingMode = UiWritingMode.VerticalRl,
+        };
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+            [UiOperation.Insert(UiNodeRef.None, block), UiOperation.Insert(UiNodeRef.Inserted(0), child)], text, out _));
+        UiSceneItem[] scene = new UiSceneItem[2];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        Assert.Equal((240.0, 0.0, 50.0, 200.0), (scene[1].X, scene[1].Y, scene[1].Width, scene[1].Height));
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+            [
+                UiOperation.Patch(UiNodeRef.Existing(fixture.Inserted[0]), UiStyleFields.Display,
+                    block with { WritingMode = UiWritingMode.HorizontalTb }),
+                UiOperation.Patch(UiNodeRef.Existing(fixture.Inserted[1]), UiStyleFields.Display,
+                    child with { WritingMode = UiWritingMode.HorizontalTb }),
+            ], text, out _));
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        Assert.Equal((0.0, 0.0, 50.0, 0.0), (scene[1].X, scene[1].Y, scene[1].Width, scene[1].Height));
+    }
+
+    [Fact]
+    public void LayoutReadsGoThroughTheAbi()
+    {
+        // Document ABI 26: a 200 × 100 scroll container 10 from the left, border 2, holding a 300 × 400 box, scrolled
+        // by (30, 40): the box is drawn up and left, its offsets as laid out; a node that is not live reads as zero.
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle root = Box(1000, 600) with { Display = UiDisplay.Block };
+        UiStyle scroller = Box(200, 100) with
+        {
+            Display = UiDisplay.Block,
+            Overflow = UiOverflow.Hidden,
+            Border = new UiEdges(2, 2, 2, 2),
+            Margin = new UiEdgeLengths(UiLength.Points(10), UiLength.Zero, UiLength.Zero, UiLength.Zero),
+        };
+        UiStyle content = Box(300, 400) with { Display = UiDisplay.Block, Position = UiPosition.Static };
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+        [
+            UiOperation.Insert(UiNodeRef.None, root),
+            UiOperation.Insert(UiNodeRef.Inserted(0), scroller),
+            UiOperation.Insert(UiNodeRef.Inserted(1), content),
+        ], text, out _));
+        UiScroll[] states = new UiScroll[1];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.SetScroll(
+            [new UiScroll(fixture.Inserted[1], 30, 40)], states, out _));
+        UiBox[] boxes = new UiBox[3];
+        Assert.Equal(UiDocumentStatus.BufferTooSmall, fixture.Document.ReadBoxes(
+            [fixture.Inserted[1], fixture.Inserted[2], UiNodeId.None], boxes.AsSpan(0, 2), out UiPointerResult small));
+        Assert.Equal(3u, small.Count);
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadBoxes(
+            [fixture.Inserted[1], fixture.Inserted[2], UiNodeId.None], boxes, out UiPointerResult result));
+        Assert.NotEqual(0ul, result.SceneRevision);
+        Assert.Equal(UiBoxFlags.LaidOut | UiBoxFlags.Scrolls, boxes[0].Flags);
+        Assert.Equal((10.0, 0.0, 200.0, 100.0), (boxes[0].X, boxes[0].Y, boxes[0].Width, boxes[0].Height));
+        Assert.Equal((196.0, 96.0, 30.0, 40.0), (boxes[0].ClientWidth, boxes[0].ClientHeight, boxes[0].ScrollX,
+            boxes[0].ScrollY));
+        Assert.Equal((10.0, 2.0), (boxes[0].Margin.Left, boxes[0].Border.Top));
+        Assert.Equal(fixture.Inserted[0], boxes[0].OffsetParent);
+        Assert.Equal((12.0 - 30.0, 2.0 - 40.0), (boxes[1].X, boxes[1].Y));
+        Assert.Equal((fixture.Inserted[1], 0.0, 0.0), (boxes[1].OffsetParent, boxes[1].OffsetX, boxes[1].OffsetY));
+        Assert.Equal(default, boxes[2]);
+        UiStyle[] styles = new UiStyle[1];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadStyles([fixture.Inserted[2]], styles, out _));
+        Assert.Equal((UiDisplay.Block, UiPosition.Static, UiLength.Points(300)),
+            (styles[0].Display, styles[0].Position, styles[0].Width));
+    }
+
+    [Fact]
     public void GridStringsGoThroughTheAbi()
     {
         // Document ABI 16: a grid container's track lists and areas and an item's named line, as ranges of the

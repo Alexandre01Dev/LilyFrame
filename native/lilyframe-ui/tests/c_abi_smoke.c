@@ -25,8 +25,16 @@ _Static_assert(offsetof(lf_ui_node_id, slot) == 8 && offsetof(lf_ui_node_id, gen
 _Static_assert(sizeof(lf_ui_node_ref) == 24 && offsetof(lf_ui_node_ref, id) == 8, "node ref layout");
 _Static_assert(sizeof(lf_ui_length) == 16 && offsetof(lf_ui_length, value) == 8, "length layout");
 _Static_assert(sizeof(lf_ui_edge_lengths) == 64 && sizeof(lf_ui_edges) == 32, "edges layout");
-_Static_assert(sizeof(lf_ui_style) == 768 && _Alignof(lf_ui_style) == 8, "style size/alignment");
+_Static_assert(sizeof(lf_ui_style) == 784 && _Alignof(lf_ui_style) == 8, "style size/alignment");
+_Static_assert(LF_UI_DISPLAY_CONTENTS == 19u, "display: contents (document ABI 22)");
+_Static_assert(LF_UI_LENGTH_MIN_CONTENT == 3u && LF_UI_LENGTH_STRETCH == 6u, "size keywords (document ABI 23)");
+_Static_assert(LF_UI_ALIGN_NORMAL == 6u, "align normal (document ABI 24)");
+_Static_assert(sizeof(lf_ui_box) == 232 && offsetof(lf_ui_box, x) == 24 && offsetof(lf_ui_box, margin) == 56 && offsetof(lf_ui_box, client_width) == 152 && offsetof(lf_ui_box, offset_parent) == 200 && offsetof(lf_ui_box, offset_y) == 224 && LF_UI_BOX_INLINE == 8u, "CSSOM boxes (document ABI 26)");
+_Static_assert(LF_UI_WRITING_MODE_VERTICAL_RL == 1u && LF_UI_WRITING_MODE_SIDEWAYS_LR == 4u, "writing modes (document ABI 25)");
+_Static_assert(offsetof(lf_ui_style, float_side) == 776 && offsetof(lf_ui_style, clear) == 780 && LF_UI_FLOAT_RIGHT == 2u && LF_UI_CLEAR_BOTH == 3u, "floats (document ABI 21)");
+_Static_assert(offsetof(lf_ui_style, margin_trim) == 768 && offsetof(lf_ui_style, writing_mode) == 772 && LF_UI_MARGIN_TRIM_BLOCK_START == 1u && LF_UI_MARGIN_TRIM_INLINE_END == 2u && LF_UI_MARGIN_TRIM_BLOCK_END == 4u && LF_UI_MARGIN_TRIM_INLINE_START == 8u, "margin-trim (document ABI 20)");
 _Static_assert(offsetof(lf_ui_style, cursor) == 752 && offsetof(lf_ui_style, pointer) == 764 && sizeof(lf_ui_cursor) == 24 && offsetof(lf_ui_cursor, image) == 20 && LF_UI_CURSOR_ZOOM_OUT == 36u && LF_UI_USER_SELECT_CONTAIN == 4u && LF_UI_POINTER_NONE == 2u && LF_UI_SEMANTIC_ALL == 15u, "cursors (document ABI 17)");
+_Static_assert(LF_UI_MAX_GRID_LINE == 10000000, "grid lines as far as Chromium's (document ABI 17)");
 _Static_assert(offsetof(lf_ui_style, grid_template_columns_offset) == 640 && offsetof(lf_ui_style, grid_auto_rows_length) == 676 && offsetof(lf_ui_style, grid_auto_flow) == 680 && offsetof(lf_ui_style, grid_row_start) == 688 && offsetof(lf_ui_style, grid_column_end) == 736 && sizeof(lf_ui_grid_line) == 16 && offsetof(lf_ui_grid_line, name_offset) == 8 && LF_UI_DISPLAY_INLINE_GRID == 18u && LF_UI_GRID_FLOW_DENSE == 2u && LF_UI_GRID_LINE_SPAN == 2u && LF_UI_JUSTIFY_STRETCH == 6u, "grids (document ABI 16)");
 _Static_assert(offsetof(lf_ui_style, table_layout) == 600 && offsetof(lf_ui_style, border_spacing_x) == 608 && offsetof(lf_ui_style, caption_side) == 624 && offsetof(lf_ui_style, row_span) == 632 && LF_UI_DISPLAY_TABLE_COLUMN_GROUP == 16u && LF_UI_BORDER_COLLAPSE == 1u, "tables (document ABI 15)");
 _Static_assert(offsetof(lf_ui_style, scrollbar_width) == 560, "style scrollbars (document ABI 9)");
@@ -35,7 +43,9 @@ _Static_assert(sizeof(lf_ui_key_input) == 40 && offsetof(lf_ui_key_input, node) 
 _Static_assert(sizeof(lf_ui_key_event) == 48 && offsetof(lf_ui_key_event, target) == 24, "key event layout");
 _Static_assert(sizeof(lf_ui_access_node) == 56 && offsetof(lf_ui_access_node, bounds) == 40, "access node layout");
 _Static_assert(sizeof(lf_ui_access_info) == 24 && offsetof(lf_ui_access_info, focused) == 16, "access info layout");
-_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 17u, "static position (document ABI 8)");
+_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 26u, "static position (document ABI 8)");
+_Static_assert(LF_UI_POSITION_FIXED == 3u, "fixed position (document ABI 19)");
+_Static_assert(sizeof(lf_ui_scroll) == 48 && offsetof(lf_ui_scroll, x) == 16 && offsetof(lf_ui_scroll, max_y) == 40, "scroll states (document ABI 18)");
 _Static_assert(LF_UI_DISPLAY_INLINE == 4u && LF_UI_DISPLAY_INLINE_BLOCK == 5u && LF_UI_DISPLAY_INLINE_FLEX == 6u && LF_UI_CONTENT_BREAK == 3u, "inline formatting (document ABI 13)");
 _Static_assert(offsetof(lf_ui_style, vertical_align) == 588 && offsetof(lf_ui_style, vertical_align_value) == 592 && LF_UI_VERTICAL_ALIGN_MIDDLE == 5u && LF_UI_VERTICAL_ALIGN_PERCENT == 9u, "vertical-align (document ABI 14)");
 _Static_assert(LF_UI_WHITE_SPACE_PRE == 2u && LF_UI_WHITE_SPACE_PRE_WRAP == 3u && LF_UI_WHITE_SPACE_PRE_LINE == 4u && LF_UI_WHITE_SPACE_BREAK_SPACES == 5u, "white-space (document ABI 14)");
@@ -62,8 +72,8 @@ _Static_assert(sizeof(lf_ui_measure_axis) == 16 && offsetof(lf_ui_measure_axis, 
 _Static_assert(sizeof(lf_ui_measure_request) == 56 && offsetof(lf_ui_measure_request, width) == 24, "measure request layout");
 _Static_assert(offsetof(lf_ui_measure_request, content) == 16 && offsetof(lf_ui_measure_request, height) == 40, "measure request tail");
 _Static_assert(sizeof(lf_ui_size) == 16, "size layout");
-_Static_assert(sizeof(lf_ui_op) == 856 && _Alignof(lf_ui_op) == 8, "op size/alignment");
-_Static_assert(offsetof(lf_ui_op, semantics) == 848, "op semantics");
+_Static_assert(sizeof(lf_ui_op) == 872 && _Alignof(lf_ui_op) == 8, "op size/alignment");
+_Static_assert(offsetof(lf_ui_op, semantics) == 864, "op semantics");
 _Static_assert(offsetof(lf_ui_op, target) == 8 && offsetof(lf_ui_op, parent) == 32, "op refs");
 _Static_assert(offsetof(lf_ui_op, before) == 56 && offsetof(lf_ui_op, style) == 80, "op before/style");
 _Static_assert(sizeof(lf_ui_scene_command) == 88 && offsetof(lf_ui_scene_command, x) == 56, "command layout");
@@ -253,6 +263,8 @@ static int check_document(void *module)
     if (create(LF_UI_DOCUMENT_ABI_VERSION + 1u, 0, &document) != LF_UI_ABI_MISMATCH || document != NULL
         || create(1u, 0, &document) != LF_UI_ABI_MISMATCH || document != NULL
         || create(2u, 0, &document) != LF_UI_ABI_MISMATCH || document != NULL
+        || create(LF_UI_DOCUMENT_ABI_VERSION, LF_UI_DOCUMENT_MAX_NODES + 1u, &document) != LF_UI_INVALID_COUNT
+        || document != NULL
         || create(LF_UI_DOCUMENT_ABI_VERSION, 4, &document) != LF_UI_OK || document == NULL) {
         fputs("C11 smoke: document creation did not check the ABI version\n", stderr);
         return 1;
@@ -411,14 +423,14 @@ static int check_document(void *module)
     const char batch_text[] = "  ab cd";
     lf_ui_paint_command paint[16];
     lf_ui_paint_glyph placed[8];
-    lf_ui_paint_info info = { 0 };
+    lf_ui_paint_info paint_info = { 0 };
     if (apply(document, result.document_revision, &leaf, 1, (const uint8_t *)batch_text, 7, &text_id, 1,
               commands, 6, NULL, NULL, &result) != LF_UI_OK
-        || read_paint(document, paint, 0, placed, 0, &info) != LF_UI_BUFFER_TOO_SMALL
-        || read_paint(document, paint, 16, placed, 8, &info) != LF_UI_OK || info.glyph_count != 4
-        || paint[info.command_count - 1u].kind != LF_UI_PAINT_TEXT
-        || paint[info.command_count - 1u].glyph_count != 4 || paint[info.command_count - 1u].rect.width != 27
-        || placed[3].codepoint != 'd' || placed[3].x != paint[info.command_count - 1u].rect.x + 21) {
+        || read_paint(document, paint, 0, placed, 0, &paint_info) != LF_UI_BUFFER_TOO_SMALL
+        || read_paint(document, paint, 16, placed, 8, &paint_info) != LF_UI_OK || paint_info.glyph_count != 4
+        || paint[paint_info.command_count - 1u].kind != LF_UI_PAINT_TEXT
+        || paint[paint_info.command_count - 1u].glyph_count != 4 || paint[paint_info.command_count - 1u].rect.width != 27
+        || placed[3].codepoint != 'd' || placed[3].x != paint[paint_info.command_count - 1u].rect.x + 21) {
         fputs("C11 smoke: unexpected display list for a text leaf\n", stderr);
         goto done;
     }

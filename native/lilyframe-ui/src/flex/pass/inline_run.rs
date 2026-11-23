@@ -55,6 +55,9 @@ pub(super) struct InlineExtent {
     first: f64,
     low: f64,
     high: f64,
+    /// The last line it is on, and where it ends there (for the floats after it: `float.rs`).
+    line: u32,
+    line_end: f64,
 }
 
 impl InlineExtent {
@@ -65,7 +68,19 @@ impl InlineExtent {
         first: 0.0,
         low: INFINITY,
         high: -INFINITY,
+        line: NONE,
+        line_end: 0.0,
     };
+
+    /// On line `line`, it reaches `end`.
+    fn reach(&mut self, line: u32, end: f64) {
+        if self.line != line {
+            self.line = line;
+            self.line_end = end;
+        } else {
+            self.line_end = self.line_end.max(end);
+        }
+    }
 }
 
 /// A run's nodes as the line breaker reads them.
@@ -128,11 +143,15 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
     }
 }
 
-/// Collects where the lines put each node.
+/// Collects where the lines put each node, and each line's top and height (`lines`).
 struct RunSink<'a> {
     slot: &'a [u32],
     entries: &'a [InlineEntry],
     extents: &'a mut [InlineExtent],
+    line: u32,
+    /// Where the current line's content starts (its first piece, after its alignment's offset).
+    line_start: f64,
+    lines: &'a mut Vec<[f64; 3]>,
 }
 
 impl RunSink<'_> {
@@ -143,6 +162,8 @@ impl RunSink<'_> {
 
     /// An inline box's edge on a line: its border box's `side` there, on `baseline`.
     fn edge(&mut self, node: u32, side: f64, baseline: f64) {
+        self.line_start = self.line_start.min(side);
+        let line = self.line;
         if let Some(extent) = self.extent(node) {
             if !extent.placed {
                 extent.first = baseline;
@@ -152,6 +173,7 @@ impl RunSink<'_> {
             extent.right = extent.right.max(side);
             extent.low = extent.low.min(baseline);
             extent.high = extent.high.max(baseline);
+            extent.reach(line, side);
         }
     }
 
@@ -162,6 +184,8 @@ impl RunSink<'_> {
 
 impl inline::Sink for RunSink<'_> {
     fn word(&mut self, node: u32, _text: &str, x: f64, width: f64, baseline: f64) {
+        self.line_start = self.line_start.min(x);
+        let line = self.line;
         if let Some(extent) = self.extent(node) {
             if !extent.placed {
                 extent.first = baseline;
@@ -171,15 +195,28 @@ impl inline::Sink for RunSink<'_> {
             extent.right = extent.right.max(x + width);
             extent.low = extent.low.min(baseline);
             extent.high = extent.high.max(baseline);
+            extent.reach(line, x + width);
         }
     }
 
     fn atomic(&mut self, node: u32, x: f64, top: f64) {
+        self.line_start = self.line_start.min(x);
+        let width = self.entry(node).map_or(0.0, |entry| entry.width);
+        let line = self.line;
         if let Some(extent) = self.extent(node) {
             extent.placed = true;
             extent.left = x;
             extent.first = top;
+            extent.reach(line, x + width);
         }
+    }
+
+    fn line(&mut self, top: f64, height: f64, _baseline: f64) {
+        if self.lines.try_reserve(1).is_ok() {
+            self.lines.push([top, height, self.line_start]);
+        }
+        self.line += 1;
+        self.line_start = INFINITY;
     }
 
     fn line_break(&mut self, node: u32, x: f64, baseline: f64) {
@@ -214,12 +251,19 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// Whether a block container's child is laid out in line boxes.
     pub(super) fn inline_level(&self, node: u32) -> bool {
         let style = self.source.style(node);
-        style.inline && style.position != Position::Absolute && style.display != Display::None
+        style.inline
+            && !style.position.out_of_flow()
+            && style.display != Display::None
+            && style.float == crate::flex::Float::None
     }
 
     fn inline_kind(&self, node: u32) -> InlineKind {
         let style = self.source.style(node);
-        if style.display == Display::None || style.position == Position::Absolute {
+        // A float is not on the lines: the container places it (`float.rs`).
+        if style.display == Display::None
+            || style.position.out_of_flow()
+            || style.float != crate::flex::Float::None
+        {
             return InlineKind::Other;
         }
         if !style.inline || style.display != Display::Block {
@@ -335,7 +379,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             self.ws.inline_extents[index] = InlineExtent::EMPTY;
             if entry.kind == InlineKind::Box {
                 // Its edges (auto margins are 0; percentages of the container's width) and its own font.
-                let style = self.source.style(entry.node);
+                let style = self.style(entry.node);
                 let padding = style.padding.resolve(inner_width);
                 let border = style.border;
                 let strut = self
@@ -381,7 +425,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 .as_deref()
                 .and_then(|measurer| measurer.strut(NodeId(entry.node)))
                 .and_then(|strut| strut.metrics);
-            let style = self.source.style(entry.node);
+            let style = self.style(entry.node);
             // Auto margins of an inline-level box are 0.
             let margins = style.margin.resolve(inner_width);
             let (width, height, baseline, record) = match sizing {
@@ -452,7 +496,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// Lay the run out in lines `width` wide, its extents in `ws.inline_extents`.
-    fn break_run(&mut self, container: u32, run: Run, width: f64) -> inline::Lines {
+    /// `floats`: the run's top and content box's left in the current block formatting context, to break its lines
+    /// around the context's floats.
+    fn break_run(
+        &mut self,
+        container: u32,
+        run: Run,
+        width: f64,
+        floats: Option<(f64, f64)>,
+    ) -> inline::Lines {
+        let base = self.floats.base;
+        let first = self.source_of(run.first);
+        let rooms_at = self.ws.float_rooms.len();
         let measurer = self.measurer.as_deref();
         let strut: Option<Strut> =
             measurer.and_then(|measurer| measurer.strut(NodeId(self.source_of(container))));
@@ -468,21 +523,51 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             entries: &ws.inline_entries,
             slot: &ws.inline_slot,
         };
+        let shape = floats.map(|(left, top)| super::float::RecordingShape {
+            inner: super::float::FloatShape {
+                exclusions: &ws.exclusions[base..],
+                left,
+                top,
+                width,
+            },
+            rooms: std::cell::RefCell::new(&mut ws.float_rooms),
+            failed: std::cell::Cell::new(false),
+        });
         let breaker = Breaker {
             source: &source,
             run,
             width,
+            shape: shape.as_ref().map(|shape| shape as &dyn inline::Shape),
             strut: metrics,
             align,
             em,
         };
         let len = ws.inline_entries.len();
+        ws.run_lines.clear();
         let mut sink = RunSink {
             slot: &ws.inline_slot,
             entries: &ws.inline_entries,
             extents: &mut ws.inline_extents[..len],
+            line: 0,
+            line_start: INFINITY,
+            lines: &mut ws.run_lines,
         };
-        breaker.lay_out(&mut sink)
+        let lines = breaker.lay_out(&mut sink);
+        // The rooms the lines got go with the container, for the painter; none at all when one could not be kept.
+        if let Some(complete) = shape.map(|shape| !shape.failed.get()) {
+            let count = ws.float_rooms.len() - rooms_at;
+            if complete && ws.float_lines.try_reserve(1).is_ok() {
+                ws.float_lines.push(super::float::FloatLines {
+                    children: NONE,
+                    first,
+                    start: rooms_at as u32,
+                    count: count as u32,
+                });
+            } else {
+                ws.float_rooms.truncate(rooms_at);
+            }
+        }
+        lines
     }
 
     /// Forget the run's entries from `start`.
@@ -525,13 +610,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 source: &source,
                 run,
                 width: 0.0,
+                shape: None,
                 strut: None,
                 align: TextAlign::Start,
                 em: Em::default(),
             }
             .widest_segment()
         } else {
-            self.break_run(container, run, INFINITY).widest
+            self.break_run(container, run, INFINITY, None).widest
         };
         self.end_run(start);
         Ok(size)
@@ -561,7 +647,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             self.end_run(start);
             return Ok(inline::Lines::default());
         }
-        let lines = self.break_run(container, run, inner_width.unwrap_or(INFINITY));
+        // A run laid out in a block formatting context with floats is broken around them.
+        let floats =
+            (place && self.has_floats()).then_some((self.floats.x + left, self.floats.y + top));
+        let lines = self.break_run(container, run, inner_width.unwrap_or(INFINITY), floats);
         if !place {
             self.end_run(start);
             return Ok(lines);
@@ -659,6 +748,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             };
             self.ws.inline_rects[index] = rect;
         }
+        // A relatively positioned inline box moves with what it holds: its vertical percentages refer to the
+        // container's content height only when that is a length (the painter resolves them the same way).
+        let offset_height = match self.style(container).height {
+            Length::Points(_) => inner_height,
+            _ => None,
+        };
         // Records, relative to the parent's box, from the last entry up; an inline box's after its children's.
         for index in (start..len).rev() {
             let entry = self.ws.inline_entries[index];
@@ -699,13 +794,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     }
                     let count = self.ws.results.len() - base;
                     self.note_computed(entry.node);
+                    let (dx, dy) = self
+                        .style(entry.node)
+                        .relative_offset(inner_width, offset_height);
                     let record = self.with_children(
                         BoxRecord {
                             node: entry.node,
                             children: 0,
                             child_count: 0,
-                            x,
-                            y,
+                            x: x + dx,
+                            y: y + dy,
                             width: rect.width,
                             height: rect.height,
                             padding: Edges::default(),
@@ -746,16 +844,36 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             };
             self.ws.inline_entries[index].record = record;
         }
-        // The container's inline-level children take their records.
+        // The container's inline-level children take their records; each float among them is anchored where the
+        // content before it ends: that line's top and bottom and how far its content reaches (none before any).
         let (base, first, end) = children;
         let mut entry = start;
+        let mut anchor: Option<(u32, f64)> = None;
         for index in first..end {
             let child = self.ws.children[base + index];
             if !self.inline_level(child) {
+                if self.floating(child) {
+                    // The content before it on that line, however the line is aligned.
+                    let at = anchor.and_then(|(line, reach)| {
+                        let [top, height, start] = *self.ws.run_lines.get(line as usize)?;
+                        Some([top, top + height, (reach - start.min(reach)).max(0.0)])
+                    });
+                    push(&mut self.ws.float_anchors, (index as u32, at))?;
+                }
                 continue;
             }
             self.ws.results[result_base + index] = self.ws.inline_entries[entry].record;
-            entry = self.ws.inline_entries[entry].end as usize;
+            let stop = self.ws.inline_entries[entry].end as usize;
+            for extent in &self.ws.inline_extents[entry..stop] {
+                if extent.placed
+                    && extent.line != NONE
+                    && anchor
+                        .is_none_or(|(line, reach)| (extent.line, extent.line_end) > (line, reach))
+                {
+                    anchor = Some((extent.line, extent.line_end));
+                }
+            }
+            entry = stop;
         }
         self.end_run(start);
         Ok(lines)

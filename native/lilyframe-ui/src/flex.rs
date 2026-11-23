@@ -13,10 +13,10 @@ pub(crate) mod pass;
 mod style;
 
 pub use style::{
-    Align, AlignContent, BoxSizing, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
-    JustifyContent, Length, Overflow, Position, Style, TableStyle, VerticalAlign,
+    Align, AlignContent, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
+    Float, JustifyContent, Length, Overflow, Position, Style, TableStyle, VerticalAlign,
 };
-pub use style::{GridLine, GridStyle, Justify, JustifyAlign};
+pub use style::{GridLine, GridStyle, Justify, JustifyAlign, WritingMode, margin_trim};
 
 /// Deepest tree accepted: the root is level 0 and level 128 is the last, as in L5.
 pub const MAX_FLEX_DEPTH: usize = 128;
@@ -159,6 +159,8 @@ struct TreeNode {
     next_sibling: Option<u32>,
     parent: Option<u32>,
     measured: bool,
+    /// Replaced content (`FlexTree::set_replaced`).
+    replaced: bool,
     /// Its grid strings (`pass::LayoutSource::grid_text`).
     grid: Option<String>,
 }
@@ -178,6 +180,7 @@ impl FlexTree {
                 next_sibling: None,
                 parent: None,
                 measured: false,
+                replaced: false,
                 grid: None,
             }],
         }
@@ -190,6 +193,17 @@ impl FlexTree {
             .get_mut(node.index())
             .ok_or(FlexError::InvalidTree)?;
         node.grid = Some(text.to_owned());
+        Ok(())
+    }
+
+    /// Mark a node as replaced content (an image, a canvas): a percentage width or maximum width of it resolves
+    /// against zero in its container's min-content width (CSS Sizing 3 §5.2.2).
+    pub fn set_replaced(&mut self, node: NodeId) -> Result<(), FlexError> {
+        let node = self
+            .nodes
+            .get_mut(node.index())
+            .ok_or(FlexError::InvalidTree)?;
+        node.replaced = true;
         Ok(())
     }
 
@@ -269,6 +283,7 @@ impl FlexTree {
             next_sibling: None,
             parent: Some(parent_index as u32),
             measured,
+            replaced: false,
             grid: None,
         });
         if let Some(&last) = self.nodes[parent_index].children.last() {
@@ -276,6 +291,44 @@ impl FlexTree {
         }
         self.nodes[parent_index].children.push(index);
         Ok(NodeId(id))
+    }
+}
+
+impl FlexTree {
+    /// A `display: contents` node: the pass sees its children in its place.
+    fn contents(&self, node: u32) -> bool {
+        self.nodes[node as usize].style.display == Display::Contents
+    }
+
+    /// `node`, or when it has no box the first node inside it or after it that has one.
+    fn boxed(&self, mut node: Option<u32>) -> Option<u32> {
+        while let Some(current) = node {
+            if !self.contents(current) {
+                return Some(current);
+            }
+            node = self.nodes[current as usize]
+                .children
+                .first()
+                .map(|&child| child as u32)
+                .or_else(|| self.after(current));
+        }
+        None
+    }
+
+    /// The node after `node` among its box's children (past the contents nodes it ends).
+    fn after(&self, node: u32) -> Option<u32> {
+        let mut current = node;
+        loop {
+            let entry = &self.nodes[current as usize];
+            if let Some(next) = entry.next_sibling {
+                return Some(next);
+            }
+            let parent = entry.parent?;
+            if !self.contents(parent) || self.nodes[parent as usize].parent.is_none() {
+                return None;
+            }
+            current = parent;
+        }
     }
 }
 
@@ -288,27 +341,47 @@ impl pass::LayoutSource for FlexTree {
         &self.nodes[node as usize].style
     }
 
+    // As boxes see the tree: a `display: contents` node's children in its place.
     fn first_child(&self, node: u32) -> Option<u32> {
-        self.nodes[node as usize]
-            .children
-            .first()
-            .map(|&child| child as u32)
+        self.boxed(
+            self.nodes[node as usize]
+                .children
+                .first()
+                .map(|&child| child as u32),
+        )
     }
 
     fn next_sibling(&self, node: u32) -> Option<u32> {
-        self.nodes[node as usize].next_sibling
+        self.boxed(self.after(node))
     }
 
     fn parent(&self, node: u32) -> Option<u32> {
-        self.nodes[node as usize].parent
+        let mut parent = self.nodes[node as usize].parent?;
+        while self.contents(parent) {
+            match self.nodes[parent as usize].parent {
+                Some(above) => parent = above,
+                None => break,
+            }
+        }
+        Some(parent)
     }
 
     fn is_measured(&self, node: u32) -> bool {
         self.nodes[node as usize].measured
     }
 
+    fn is_replaced(&self, node: u32) -> bool {
+        self.nodes[node as usize].replaced
+    }
+
     fn grid_text(&self, node: u32) -> Option<&str> {
         self.nodes[node as usize].grid.as_deref()
+    }
+
+    fn writing_modes(&self) -> bool {
+        self.nodes
+            .iter()
+            .any(|node| node.style.writing_mode != WritingMode::HorizontalTb)
     }
 }
 
@@ -398,31 +471,59 @@ pub(crate) fn compute_layout_in(
         .try_reserve_exact(tree.len())
         .map_err(|_| FlexError::AllocationFailed)?;
     nodes.resize(tree.len(), NodeLayout::default());
-    flatten(workspace, tree, root, &mut nodes);
+    flatten(
+        workspace,
+        tree,
+        root,
+        &mut nodes,
+        WritingMode::HorizontalTb,
+        (0.0, 0.0),
+    );
     Ok(FlexLayout { nodes })
 }
 
-fn flatten(workspace: &pass::Workspace, tree: &FlexTree, record: u32, nodes: &mut [NodeLayout]) {
+/// A record and its children, physical: `frame` is the writing mode its parent laid it out in, `parent` the
+/// parent's border box (width, height).
+fn flatten(
+    workspace: &pass::Workspace,
+    tree: &FlexTree,
+    record: u32,
+    nodes: &mut [NodeLayout],
+    frame: WritingMode,
+    parent: (f64, f64),
+) {
     let laid_out = *workspace.record(record);
     let node = workspace.source_of(laid_out.node) as usize;
     let style = &tree.nodes[node].style;
+    let (x, y, width, height) = pass::frame::physical_rect(
+        (laid_out.x, laid_out.y, laid_out.width, laid_out.height),
+        frame,
+        parent,
+    );
     nodes[node] = NodeLayout {
         bounds: Rect {
-            x: laid_out.x,
-            y: laid_out.y,
-            width: laid_out.width,
-            height: laid_out.height,
+            x,
+            y,
+            width,
+            height,
         },
-        padding: laid_out.padding,
+        padding: pass::frame::physical_edges(laid_out.padding, frame),
         border: if style.display == Display::None {
             Edges::default()
         } else {
             style.border
         },
-        margins: laid_out.margins,
+        margins: pass::frame::physical_edges(laid_out.margins, frame),
     };
     for &child in workspace.children_of(&laid_out) {
-        flatten(workspace, tree, child, nodes);
+        flatten(
+            workspace,
+            tree,
+            child,
+            nodes,
+            style.writing_mode,
+            (width, height),
+        );
     }
 }
 

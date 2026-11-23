@@ -118,3 +118,20 @@ Each commit's message holds the core's six times before and after it.
   knowledge that no descendant reads that size.
 - Taffy's caches return a layout computed without a known size when the known size equals its result; the core does
   not, since its definite and indefinite layouts can differ.
+
+## Memory of a large document (2026-11-23)
+
+`memory_of_a_large_document` (an ignored test: `cargo test -- --ignored --nocapture memory_of_a_large_document`) builds
+a page of 2,401 nodes (400 paragraphs of five words) in one batch and reports what each store holds
+(`UiDocument::heap_report`, test-only). Before: 10.9 MB, 4.6 KB a node, of which the styles 5.1 MB (808 bytes, kept
+twice: committed and staged), the slots 1.1 MB (twice too), the layout's records 2 MB (the era's reservation, 350 KB
+used), and pools reserved for an era as large as the tree whatever they held (9 times the layout entries used, 270 KB
+of flex variants and 320 KB of measures for none).
+
+- Each pool's era slack is now its own size (within 4 and the tree's), not the tree's: 10.9 to 10.1 MB, every
+  zero-allocation test unchanged (an era still reserves its threshold and one more full layout).
+- A batch's outputs (inserted ids, scene commands) past 1,024 entries and four times the next batch's need shrink to
+  it: 9.5 MB once a second batch comes.
+
+Left: the committed and staged copies of every slot and style (about 1 KB a node); an undo journal of the slots a batch
+touches would keep one.

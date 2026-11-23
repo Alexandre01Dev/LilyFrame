@@ -24,6 +24,8 @@
 //!   is half its font size (CSS's fallback when a font does not give one).
 //! - The container's `text-align` places each line; justified lines but the last (and those a forced break ends)
 //!   share their room among their collapsed spaces.
+//! - Beside floats ([`Shape`]) a line is as wide as the room the floats leave at its top, and one whose first piece
+//!   does not fit there goes down to where a float ends, until it fits or no float is beside it (CSS 2.1 §9.5).
 //!
 //! The same walk measures (the layout pass) and places (the display list), allocating nothing: each line is walked
 //! once to measure it and once to place it.
@@ -785,11 +787,19 @@ struct Measure {
     content: bool,
 }
 
-/// A run's line breaker over `width`.
+/// The room floats leave for lines (CSS 2.1 §9.5), in the run's coordinates.
+pub(crate) trait Shape {
+    /// The room of a line at `top` at least `height` tall: its left offset and width, and the next place below `top`
+    /// where it changes (a float's bottom), `None` when no float is beside or below it.
+    fn room(&self, top: f64, height: f64) -> (f64, f64, Option<f64>);
+}
+
+/// A run's line breaker over `width`, or the room `shape` leaves of it.
 pub(crate) struct Breaker<'s, S: Source> {
     pub source: &'s S,
     pub run: Run,
     pub width: f64,
+    pub shape: Option<&'s dyn Shape>,
     pub strut: Option<LineMetrics>,
     pub align: TextAlign,
     /// The container's font, which its inline-level children align to.
@@ -894,6 +904,7 @@ impl<'s, S: Source> Breaker<'s, S> {
         from: &Cursor<'s, S>,
         place: Option<(&mut dyn Sink, f64, f64, LineBox)>,
         forced_start: bool,
+        line_width: f64,
     ) -> Option<Line<'s, S>> {
         let mut cursor = from.clone();
         // White space and opportunities at a line's start take no room, but kept spaces after a forced break (or at
@@ -981,7 +992,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                         continue;
                     }
                     let space = if placed { pending.unwrap_or(0.0) } else { 0.0 };
-                    if placed && width + space + segment > self.width + FIT_EPSILON {
+                    if placed && width + space + segment > line_width + FIT_EPSILON {
                         cursor = before;
                         break;
                     }
@@ -1068,14 +1079,41 @@ impl<'s, S: Source> Breaker<'s, S> {
         }
     }
 
+    /// The line from `from` at `top`, or lower when its first piece does not fit beside the floats there: the line, its
+    /// left offset and width; `top` is where it goes.
+    fn line_at(
+        &self,
+        from: &Cursor<'s, S>,
+        forced_start: bool,
+        top: &mut f64,
+    ) -> Option<(Line<'s, S>, f64, f64)> {
+        let Some(shape) = self.shape else {
+            return self
+                .walk(from, None, forced_start, self.width)
+                .map(|line| (line, 0.0, self.width));
+        };
+        let least = self.strut.map_or(0.0, |strut| strut.height);
+        loop {
+            let (left, width, below) = shape.room(*top, least);
+            let line = self.walk(from, None, forced_start, width)?;
+            match below {
+                Some(below) if line.width > width + FIT_EPSILON && below > *top => *top = below,
+                _ => return Some((line, left, width)),
+            }
+        }
+    }
+
     /// Lay the run out in lines into `sink`.
     pub(crate) fn lay_out(&self, sink: &mut dyn Sink) -> Lines {
         let mut lines = Lines::default();
         let mut forced_start = true;
-        let mut next = self.walk(&Cursor::new(self.source, self.run, self.em), None, true);
-        while let Some(line) = next {
-            next = self.walk(&line.end, None, line.forced);
-            let room = self.width - line.width;
+        let mut top = 0.0;
+        let mut next = self.line_at(&Cursor::new(self.source, self.run, self.em), true, &mut top);
+        while let Some((line, left, line_width)) = next {
+            let height = line.ascent + line.descent;
+            let mut next_top = top + height;
+            next = self.line_at(&line.end, line.forced, &mut next_top);
+            let room = line_width - line.width;
             let last = next.is_none() || line.forced;
             let (offset, share) = match self.align {
                 _ if room <= 0.0 || !room.is_finite() => (0.0, 0.0),
@@ -1085,9 +1123,8 @@ impl<'s, S: Source> Breaker<'s, S> {
                 TextAlign::Justify if !last && line.spaces > 0 => (0.0, room / line.spaces as f64),
                 TextAlign::Justify => (0.0, 0.0),
             };
-            let top = lines.height;
+            let offset = offset + left;
             let baseline = top + line.ascent;
-            let height = line.ascent + line.descent;
             let line_box = LineBox {
                 top,
                 baseline,
@@ -1097,12 +1134,14 @@ impl<'s, S: Source> Breaker<'s, S> {
                 &line.start,
                 Some((sink, offset, share, line_box)),
                 forced_start,
+                line_width,
             );
             forced_start = line.forced;
             sink.line(top, height, baseline);
             lines.first_baseline.get_or_insert(baseline);
             lines.last_baseline = Some(baseline);
-            lines.height += height;
+            lines.height = top + height;
+            top = next_top;
             lines.count += 1;
             lines.widest = lines.widest.max(line.width);
         }

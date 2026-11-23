@@ -1,7 +1,7 @@
 use std::ptr::{null, null_mut};
 
 use super::*;
-use crate::layout::MAX_COORDINATE;
+use crate::layout::{MAX_COORDINATE, MAX_NODES};
 use crate::test_alloc::allocations;
 
 const ROOT_STYLE: (f64, f64) = (2000.0, 200.0);
@@ -330,7 +330,11 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
         assert_eq!(lf_ui_document_create(0, 0, &mut handle), ABI_MISMATCH);
         assert_eq!(
-            lf_ui_document_create(DOCUMENT_ABI_VERSION, MAX_NODES as u32 + 1, &mut handle),
+            lf_ui_document_create(
+                DOCUMENT_ABI_VERSION,
+                MAX_DOCUMENT_NODES as u32 + 1,
+                &mut handle
+            ),
             INVALID_COUNT
         );
         assert_eq!(
@@ -339,14 +343,18 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 17);
+    assert_eq!(lf_ui_document_abi_version(), 26);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
     // 80 bytes shorter; 4: pointer events without paths; 5: no semantic block, records 32 bytes shorter) are refused
     // explicitly, never misread as version 9; 6 had the label range reserved, 7 every box a containing block, 8
     // styles 8 bytes shorter, 9 reserved words where the justification is, 10 styles 16 bytes shorter and a line
     // height of 0 for normal, 11 styles 8 bytes shorter and tree-order painting, 12 no line boxes (a container's text
-    // fields had to be zero), 13 styles 8 bytes shorter, 14 styles 40 bytes shorter, 15 styles 112 bytes shorter, 16 styles 16 bytes shorter.
-    for refused in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] {
+    // fields had to be zero), 13 styles 8 bytes shorter, 14 styles 40 bytes shorter, 15 styles 112 bytes shorter, 16 styles 16 bytes shorter, 17 no scrolling, 18 no
+    // fixed position, 19 and 20 styles 8 and 16 bytes shorter, 21 no `display: contents`, 22 no size keywords, 23 no `align: normal`, 24 no
+    // `writing-mode` (its word reserved), 25 no layout reads.
+    for refused in [
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+    ] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(
             unsafe { lf_ui_document_create(refused, 0, &mut handle) },
@@ -583,7 +591,7 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
         },
         // Unknown enumeration tags, one per enumeration.
         with_style(RawStyle {
-            display: 19,
+            display: 20,
             ..child.style
         }),
         with_style(RawStyle {
@@ -599,7 +607,7 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
             ..child.style
         }),
         with_style(RawStyle {
-            align_items: 6,
+            align_items: 7,
             ..child.style
         }),
         with_style(RawStyle {
@@ -611,7 +619,7 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
             ..child.style
         }),
         with_style(RawStyle {
-            position: 3,
+            position: 4,
             ..child.style
         }),
         with_style(RawStyle {
@@ -1813,6 +1821,19 @@ fn grid_fields_round_trip_through_the_abi() {
         }
     );
     assert!(item.grid.is_none());
+    // Any line number or span: the layout clamps what they resolve to.
+    for (kind, integer) in [(1, i32::MAX), (1, i32::MIN), (2, i32::MAX), (1, 10_001)] {
+        let far = decode_style(
+            &RawStyle {
+                grid_row_start: line(kind, integer, 0, 0),
+                ..base
+            },
+            FIELD_ALL,
+            semantic_fields::ALL,
+        )
+        .unwrap();
+        assert_eq!(raw_style(&far).grid_row_start, line(kind, integer, 0, 0));
+    }
     for malformed in [
         RawStyle {
             grid_auto_flow: 4,
@@ -1839,11 +1860,7 @@ fn grid_fields_round_trip_through_the_abi() {
             ..raw
         },
         RawStyle {
-            grid_row_start: line(1, 10_001, 0, 0),
-            ..raw
-        },
-        RawStyle {
-            grid_row_start: line(1, -10_001, 0, 0),
+            grid_row_start: line(2, -1, 0, 0),
             ..raw
         },
         RawStyle {
@@ -1926,4 +1943,159 @@ fn pointer_fields_round_trip_through_the_abi() {
         )
         .is_some()
     );
+}
+
+/// `margin_trim` (document ABI 20) decodes with the margins and encodes back; an unknown bit or a nonzero reserved
+/// word is malformed, and outside `LF_UI_FIELD_MARGIN` it must be zero.
+#[test]
+fn margin_trim_round_trips_through_the_abi() {
+    use crate::flex::margin_trim;
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let raw = RawStyle {
+        margin_trim: u32::from(margin_trim::BLOCK_START | margin_trim::INLINE_START),
+        ..base
+    };
+    let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+    assert_eq!(style.layout.margin_trim, 9);
+    assert_eq!(raw_style(&style), raw);
+    for malformed in [
+        RawStyle {
+            margin_trim: 16,
+            ..raw
+        },
+        RawStyle {
+            writing_mode: 5,
+            ..raw
+        },
+    ] {
+        assert!(decode_style(&malformed, FIELD_ALL, semantic_fields::ALL).is_none());
+    }
+    let outside = RawStyle {
+        margin: RawEdgeLengths::default(),
+        ..raw
+    };
+    assert!(decode_style(&outside, FIELD_ALL & !fields::MARGIN, semantic_fields::ALL).is_none());
+    let outside = RawStyle {
+        margin_trim: 0,
+        ..outside
+    };
+    assert!(decode_style(&outside, FIELD_ALL & !fields::MARGIN, semantic_fields::ALL).is_some());
+}
+
+/// `float_side` and `clear` (document ABI 21) decode with the position and encode back; a value past the last is
+/// malformed, and outside `LF_UI_FIELD_POSITION` they must be zero.
+#[test]
+fn floats_round_trip_through_the_abi() {
+    use crate::flex::{Clear, Float};
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let raw = RawStyle {
+        float_side: 2,
+        clear: 3,
+        ..base
+    };
+    let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+    assert_eq!(
+        (style.layout.float, style.layout.clear),
+        (Float::Right, Clear::Both)
+    );
+    assert_eq!(raw_style(&style), raw);
+    for malformed in [
+        RawStyle {
+            float_side: 3,
+            ..raw
+        },
+        RawStyle { clear: 4, ..raw },
+    ] {
+        assert!(decode_style(&malformed, FIELD_ALL, semantic_fields::ALL).is_none());
+    }
+    let outside = RawStyle {
+        position: 0,
+        z_index_kind: 0,
+        z_index: 0,
+        ..raw
+    };
+    assert!(
+        decode_style(
+            &outside,
+            FIELD_ALL & !fields::POSITION,
+            semantic_fields::ALL
+        )
+        .is_none()
+    );
+    let outside = RawStyle {
+        float_side: 0,
+        clear: 0,
+        ..outside
+    };
+    assert!(
+        decode_style(
+            &outside,
+            FIELD_ALL & !fields::POSITION,
+            semantic_fields::ALL
+        )
+        .is_some()
+    );
+}
+
+/// The size keywords (document ABI 23) decode in sizes, their limits and the flex basis, value zero, and encode back;
+/// in a margin, a padding, an inset or a gap, or with a value, they are malformed.
+#[test]
+fn size_keywords_round_trip_through_the_abi() {
+    use crate::flex::Length;
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let keyword = |unit: u32| RawLength {
+        unit,
+        reserved: 0,
+        value: 0.0,
+    };
+    let raw = RawStyle {
+        width: keyword(3),
+        min_width: keyword(4),
+        max_width: keyword(5),
+        basis: keyword(6),
+        ..base
+    };
+    let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+    assert_eq!(
+        (
+            style.layout.width,
+            style.layout.min_width,
+            style.layout.max_width,
+            style.layout.basis
+        ),
+        (
+            Length::MinContent,
+            Length::MaxContent,
+            Length::FitContent,
+            Length::Stretch
+        )
+    );
+    assert_eq!(raw_style(&style), raw);
+    let valued = RawLength {
+        value: 1.0,
+        ..keyword(3)
+    };
+    for malformed in [
+        RawStyle {
+            width: valued,
+            ..raw
+        },
+        RawStyle {
+            width: keyword(7),
+            ..raw
+        },
+        RawStyle {
+            row_gap: keyword(3),
+            ..raw
+        },
+        RawStyle {
+            margin: RawEdgeLengths {
+                left: keyword(4),
+                ..raw.margin
+            },
+            ..raw
+        },
+    ] {
+        assert!(decode_style(&malformed, FIELD_ALL, semantic_fields::ALL).is_none());
+    }
 }

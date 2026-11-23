@@ -133,6 +133,13 @@ committed boxes. It costs about 7 ns per glyph (below), cheap enough for a frame
 read entirely while the document revision stands still (`UiDisplayList.Refresh`, 40-55 ns). Deltas (the scene
 commands already exist for boxes) or lines cached per leaf at commit are left for when a profile asks for them.
 
+Scroll offsets (document ABI 18, `rust-ui-retained-abi.md`): a scroll container's descendants are drawn moved up and
+left by its offset, and by those of the scroll containers it is in; its own fill, border and clip stay. The painter
+moves each command as it writes it (its frames carry how far their children are moved), so a document never scrolled
+pays nothing. A fixed box (document ABI 19) is moved by none of them and drawn out of every clip but the root's: the
+painter pops the clips open on its path down to the root's (or to the nearest fixed box's), paints it, and pushes them
+again; clips pending above it are never pushed inside it.
+
 ## C#
 
 - `UiStyle` gains `BorderRgba`, `TextRgba`, `Radii` (`UiCorners`), the text fields and `SetText(font, range, style)`;
@@ -203,7 +210,7 @@ No managed byte is allocated by either. The cost is linear and dominated by sett
 
 Shadows, opacity (and the stacking context it makes), gradients, images other than host content, transforms, floats
 and inline content in the stacking order (flex items are painted as in-flow boxes, not as atomic inline-blocks),
-scroll offsets (an `overflow: scroll` box clips but does not scroll yet), text decorations (text
+text decorations (text
 alignment came with document ABI 11), several styles inside one text leaf, and deltas.
 
 ## FrogEngine host

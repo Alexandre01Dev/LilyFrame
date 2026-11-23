@@ -44,8 +44,9 @@ No fixture that matched before a step stopped matching after it.
   never less than their widest item (L5 used the longest line).
 - **Baseline alignment** (Flexbox §8.5, §9.4 step 8). Every box record carries its first baseline: a text leaf's first
   line (`text::first_baseline`, through the new provided `ContentMeasurer::baseline`), a flex container's first
-  line's shared baseline or first item's, a block's first in-flow child's that has one; a scroll container clamps it
-  to its box. Baseline-aligned items of a row line share the line's baseline, the line is as tall as the largest
+  line's shared baseline or first item's, a block's first in-flow child's that has one, from where that child is
+  before its relative offset (as Chromium: `block_container_baseline_ignores_relative_offset`, Taffy 1407 to 1408 of
+  1425); a scroll container clamps it to its box. Baseline-aligned items of a row line share the line's baseline, the line is as tall as the largest
   distance above it plus the largest below it, a box without a baseline gets one at its border-box bottom,
   `wrap-reverse` measures from the bottom, and a column aligns baseline items at the start.
 - **Block margin collapsing** (CSS 2.1 §8.3.1). Adjoining margins collapse into the largest positive one plus the most
@@ -67,6 +68,21 @@ No fixture that matched before a step stopped matching after it.
 - **`align-content` on block containers** (CSS Box Alignment §5.4). Other than normal (the style spells it
   `stretch`, as the compiler does), it moves the content as a whole within the free space: end, center, and the
   distributed values' fallbacks (start, center), never above the content box.
+- **Shrink-to-fit floors at min-content** (CSS 2.1 §10.3.5). A box sized to fit its content within the room (an
+  inline-block, a float, a block aligned start, end or center) is the room within its min-content and max-content
+  widths: in a room narrower than its min-content it no longer shrinks under it. WPT css-flexbox 621 -> 623 of 694
+  compiled (`align-content-wrap-002`, `flexbox-align-self-vert-003`), css-sizing one page each way; Taffy and the
+  other suites unchanged. Mirrored in `LilyFrame.Layout`.
+- **Compressible replaced boxes** (CSS Sizing 3 §5.2.2). A replaced box (content the host measures, or a box without
+  children or text that has a ratio of its own: an image, a canvas) with a percentage width or maximum width
+  contributes as if they resolved against zero to a min-content width. WPT css-sizing 129 -> 130 of 206 compiled
+  (`intrinsic-percent-replaced-028`), css-grid 845 -> 847 of 910 (`percentage-size-indefinite-replaced`,
+  `replaced-element-014`); css-flexbox, CSS2 normal-flow and visudet, css-display and Taffy unchanged.
+  `FlexTree::set_replaced` marks such a node for the stateless engine.
+- **Column flex containers sized by their content** take their items' intrinsic contributions (fit-content within the
+  room) before the items are flexed, as Chromium: an item whose ratio widens it once flexed overflows the container
+  (WPT css-sizing `aspect-ratio/flex-aspect-ratio-013`, `-014`, `-024`). A contribution takes the limits a ratio
+  transfers from the other axis (a min-height makes a min-width, CSS Sizing 4 §5.2.1).
 
 This reverses one documented L5 choice: L5 stacked blocks without collapsing their margins, on purpose. The shared
 fixture that encoded it (`tests/LilyFrame.Layout.Tests/Fixtures/flex.json`) now has CSS's boxes and a root that is a

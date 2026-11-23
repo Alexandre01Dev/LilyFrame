@@ -5,7 +5,7 @@
 use super::test_styles::{Direction, Fixed, Patch, style};
 use super::*;
 use crate::UiRect;
-use crate::layout::{COLUMN, MAX_COORDINATE, MAX_DEPTH, ROOT, ROW, UiNode, layout};
+use crate::layout::{COLUMN, MAX_COORDINATE, MAX_DEPTH, MAX_NODES, ROOT, ROW, UiNode, layout};
 
 fn insert(parent: Option<NodeRef>, before: Option<NodeRef>, style: impl Into<Style>) -> Mutation {
     Mutation::Insert {
@@ -665,6 +665,8 @@ fn cumulative_move_ancestry_work_is_bounded_and_transactional() {
 #[test]
 fn enforces_node_and_operation_capacity_boundaries() {
     let mut document = UiDocument::new().unwrap();
+    // The mechanism, at the flat layout's limit: a document at MAX_DOCUMENT_NODES would take gigabytes.
+    document.limit_nodes(MAX_NODES);
     let mut operations = Vec::new();
     operations.push(insert(
         None,
@@ -1965,6 +1967,9 @@ fn stateless_boxes(document: &UiDocument) -> Vec<(NodeId, [u64; 4])> {
                 )
                 .unwrap(),
         };
+        if super::replaced(&document.styles[slot as usize], &node) {
+            tree.as_mut().unwrap().set_replaced(id).unwrap();
+        }
         tree_ids[slot as usize] = id.0;
         order.push(slot);
         current = next_in_tree(&document.slots, root, slot).unwrap();
@@ -1976,11 +1981,17 @@ fn stateless_boxes(document: &UiDocument) -> Vec<(NodeId, [u64; 4])> {
         .iter()
         .map(|&slot| {
             let node = document.slots[slot as usize].node.unwrap();
-            let bounds = layout.node(flex::NodeId(tree_ids[slot as usize])).bounds;
-            let origin = node
-                .parent
+            let mut bounds = layout.node(flex::NodeId(tree_ids[slot as usize])).bounds;
+            let boxes = document.boxes();
+            let origin = boxes
+                .parent(slot)
                 .map_or((0.0, 0.0), |parent| absolute[parent as usize]);
-            let (x, y) = (origin.0 + bounds.x, origin.1 + bounds.y);
+            let (x, y) = if boxes.contents(slot) && node.parent.is_some() {
+                bounds = flex::Rect::default();
+                (0.0, 0.0)
+            } else {
+                (origin.0 + bounds.x, origin.1 + bounds.y)
+            };
             absolute[slot as usize] = (x, y);
             let id = NodeId {
                 epoch: document.epoch,
@@ -2225,4 +2236,64 @@ fn a_small_document_holds_little_memory() {
         used < 48 * 1024,
         "a document of six boxes allocated {used} bytes"
     );
+}
+
+/// Prints the sizes of the per-node structures (a memory audit; `cargo test -- --ignored --nocapture sizes`).
+#[test]
+#[ignore]
+fn print_per_node_sizes() {
+    use std::mem::size_of;
+    println!(
+        "Slot {} Node {} Style {} flex::Style {}",
+        size_of::<Slot>(),
+        size_of::<Node>(),
+        size_of::<Style>(),
+        size_of::<flex::Style>()
+    );
+    println!(
+        "Marks {} RetainedRect {} Placement {}",
+        size_of::<Marks>(),
+        size_of::<RetainedRect>(),
+        size_of::<Placement>()
+    );
+    println!(
+        "Text {} Strut {} Corners {} Label {} GridText {} Role {}",
+        size_of::<Option<Text>>(),
+        size_of::<Option<Strut>>(),
+        size_of::<Corners>(),
+        size_of::<Option<Label>>(),
+        size_of::<Option<GridText>>(),
+        size_of::<Role>()
+    );
+    println!(
+        "Length {} EdgeLengths {} Edges {} GridStyle {} TableStyle {} VerticalAlign {} JustifyAlign {}",
+        size_of::<flex::Length>(),
+        size_of::<flex::EdgeLengths>(),
+        size_of::<flex::Edges>(),
+        size_of::<flex::GridStyle>(),
+        size_of::<flex::TableStyle>(),
+        size_of::<flex::VerticalAlign>(),
+        size_of::<flex::JustifyAlign>()
+    );
+    crate::flex::pass::print_sizes();
+}
+
+/// A document holds more nodes than the flat layout's `MAX_NODES` (a page of Wikipedia has some 30,000), up to
+/// `MAX_DOCUMENT_NODES`.
+#[test]
+fn a_document_holds_more_nodes_than_the_flat_layout() {
+    let mut document = UiDocument::new().unwrap();
+    assert_eq!(
+        document.reserve(MAX_DOCUMENT_NODES + 1),
+        Err(RetainedError::NodeLimit)
+    );
+    apply(&mut document, &[insert(None, None, style(100.0, 100.0))]);
+    let root = document.snapshot().rects[0].id;
+    for _ in 0..3 {
+        let operations =
+            vec![insert(Some(NodeRef::Existing(root)), None, style(1.0, 1.0)); MAX_OPERATIONS];
+        apply(&mut document, &operations);
+    }
+    assert_eq!(document.snapshot().rects.len(), 3 * MAX_OPERATIONS + 1);
+    const { assert!(3 * MAX_OPERATIONS + 1 > MAX_NODES) };
 }

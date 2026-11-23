@@ -305,7 +305,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     f64::NAN,
                 ),
                 Length::Percent(percent) => (f64::NAN, percent),
-                Length::Auto => (f64::NAN, f64::NAN),
+                _ => (f64::NAN, f64::NAN),
             };
             let min = max_of(min, fixed);
             let max = if fixed.is_nan() {
@@ -527,7 +527,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// A cell laid out with `border` (its collapsed border) in place of its own and without a height of its own (the
     /// least its rows get): a variant, kept while its style stays the same; the cell itself when it needs neither.
     fn cell_variant(&mut self, node: u32, border: Option<Edges>) -> Result<u32, PassError> {
-        let original = self.source.style(node);
+        let original = self.style(node);
         let style = Style {
             border: border.unwrap_or(original.border),
             height: Length::Auto,
@@ -550,6 +550,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 source: node,
                 heads: Heads::EMPTY,
                 style,
+                frame: self.frame,
             },
         )?;
         self.ws.sources[node as usize].cell = index as u32;
@@ -693,7 +694,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     entry.percent = max_of(entry.percent, value);
                     entry.declared_percent = max_of(entry.declared_percent, value);
                 }
-                Length::Auto => {}
+                _ => {}
             }
         }
     }
@@ -853,7 +854,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         dimension(style.width, None, extra_of(&style, true, None), &style)
                     }
                     Length::Percent(percent) => Some(percent / 100.0 * room),
-                    Length::Auto => None,
+                    _ => None,
                 };
                 let Some(width) = width else {
                     continue;
@@ -1158,13 +1159,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 }
                 height.max(content + extra_height + gutter_height)
             }
-            None => clamp_dimension(
-                content + extra_height + gutter_height,
-                &style,
-                false,
-                cb_height,
-                extra_height,
-            ),
+            None => {
+                // A minimum height above the content gives the rows the rest too (as Chromium); a maximum never
+                // makes the grid box shorter than its content.
+                let natural = content + extra_height + gutter_height;
+                let clamped =
+                    clamp_dimension(natural, &style, false, cb_height, extra_height).max(natural);
+                let room = clamped - natural;
+                if room > 0.0 && row_count > 0 {
+                    self.spread_rows(grid.rows..grid.rows + row_count, room);
+                }
+                clamped
+            }
         };
         let used_height = top_captions + box_height + bottom_captions;
         let grid_top = top_captions + border.top + padding.top;
@@ -1242,6 +1248,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                             grid,
                             (row_left, row_width),
                             (inner_width, spacing_x),
+                            specified_height(&style),
                         )?,
                         None => NONE,
                     }
@@ -1286,6 +1293,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             padding,
             None,
             (gutter_width, gutter_height),
+            false,
         )?;
         self.finish(depth, child_base, child_count, result_base)?;
         if self.contains_absolutes(node, &style) {
@@ -1296,6 +1304,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 child_count,
                 (used_width, used_height),
                 (gutter_width, gutter_height),
+                None,
             )?;
         }
         let record = self.new_box(
@@ -1418,10 +1427,31 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let record = self.shifted(record, offset.max(0.0))?;
             let column = &self.ws.table_columns[grid.columns + cell_entry.column as usize];
             let x = column.x - row_left;
-            let placed = self.place(record, x, 0.0, Edges::default(), Some(inner_width), None)?;
+            let row_height = specified_height(&self.style(entry.node));
+            let placed = self.place(
+                record,
+                x,
+                0.0,
+                Edges::default(),
+                Some(inner_width),
+                row_height,
+            )?;
             self.ws.results[base + cell_entry.index as usize] = placed;
         }
         self.finish(depth + 1, child_base, child_count, base)?;
+        // A positioned row is the containing block of the absolute boxes its cells hold (as Chromium).
+        let style = self.style(entry.node);
+        if self.contains_absolutes(entry.node, &style) {
+            self.resolve_escaping(
+                entry.node,
+                depth,
+                base,
+                child_count,
+                (row_width, entry.height),
+                (0.0, 0.0),
+                None,
+            )?;
+        }
         let record = self.new_box(
             entry.node,
             Size {
@@ -1442,6 +1472,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// A row group's record, its rows placed in it, at its rows' place in the table.
+    #[allow(clippy::too_many_arguments)]
     fn group_record(
         &mut self,
         group: usize,
@@ -1449,6 +1480,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         grid: Grid,
         (left, width): (f64, f64),
         (inner_width, spacing_x): (f64, f64),
+        table_height: Option<f64>,
     ) -> Result<u32, PassError> {
         let entry = self.ws.table_groups[group];
         self.note_computed(entry.node);
@@ -1472,12 +1504,33 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let record =
                     self.row_record(row, depth + 1, grid, width, (inner_width, spacing_x))?;
                 let y = self.ws.table_rows[row].y - top;
-                self.ws.results[base + index] =
-                    self.place(record, 0.0, y, Edges::default(), Some(inner_width), None)?;
+                // A relative offset in percentages refers to the group's specified height (as Chromium).
+                let group_height = specified_height(&self.style(entry.node));
+                self.ws.results[base + index] = self.place(
+                    record,
+                    0.0,
+                    y,
+                    Edges::default(),
+                    Some(inner_width),
+                    group_height,
+                )?;
                 row += 1;
             }
         }
         self.finish(depth + 1, child_base, child_count, base)?;
+        // So is a positioned row group.
+        let style = self.style(entry.node);
+        if self.contains_absolutes(entry.node, &style) {
+            self.resolve_escaping(
+                entry.node,
+                depth,
+                base,
+                child_count,
+                (width, (bottom - top).max(0.0)),
+                (0.0, 0.0),
+                None,
+            )?;
+        }
         let record = self.new_box(
             entry.node,
             Size {
@@ -1491,7 +1544,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         )?;
         self.ws.results.truncate(base);
         self.ws.children.truncate(child_base);
-        self.place(record, left, top, Edges::default(), Some(inner_width), None)
+        self.place(
+            record,
+            left,
+            top,
+            Edges::default(),
+            Some(inner_width),
+            table_height,
+        )
     }
 
     /// A column's or a column group's record: its columns' box, from the rows' top to their bottom.
@@ -1562,5 +1622,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         self.ws.results.truncate(base);
         self.ws.children.truncate(child_base);
         self.place(record, left, top, Edges::default(), None, None)
+    }
+}
+
+/// A table part's specified height, in points (what its parts' relative offsets in percentages refer to, as
+/// Chromium), when it has one.
+fn specified_height(style: &Style) -> Option<f64> {
+    match style.height {
+        Length::Points(height) => Some(height),
+        _ => None,
     }
 }

@@ -6,7 +6,8 @@
 //!   space: `[full-start] minmax(100px, 1fr) repeat(auto-fill, [col] 200px) 25% [full-end]`;
 //! - a track size: a breadth (`<number>px`, `<number>%`, `<number>fr`, `auto`, `min-content`, `max-content`; `0`
 //!   is `0px`), `minmax(<min>, <max>)` (the minimum not in `fr`) or `fit-content(<length or percentage>)`;
-//! - `repeat(<count>, <line names and track sizes>)`, `<count>` a positive integer, `auto-fill` or `auto-fit`: at most
+//! - `repeat(<count>, <line names and track sizes>)`, `<count>` a positive integer (any: the explicit grid stops at
+//!   [`MAX_GRID_LINE`] tracks), `auto-fill` or `auto-fit`: at most
 //!   one automatic repeat in a list, whose sizes (and every other size of that list) are then fixed (a length or a
 //!   percentage at least at one end, never `fr` as the minimum);
 //! - auto tracks: one or more track sizes, no names and no repeat;
@@ -55,7 +56,7 @@ impl TrackSize {
     }
 }
 
-/// A `repeat()`'s count.
+/// A `repeat()`'s count (a count past `u32::MAX` is `u32::MAX`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Repeat {
     Count(u32),
@@ -63,8 +64,9 @@ pub enum Repeat {
     AutoFit,
 }
 
-/// The most tracks a repeat count, and the most lines a placement, may name (CSS leaves the limit to the user agent).
-pub const MAX_GRID_LINE: u32 = 10_000;
+/// The most tracks an explicit grid has, and how far from its first line a placement reaches on either side (CSS
+/// leaves the limit to the user agent; this is Chromium's `kGridMaxTracks`): tracks and lines past it are clamped.
+pub const MAX_GRID_LINE: u32 = 10_000_000;
 
 /// Why a grid string was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,7 +120,7 @@ pub fn track_list(text: &str, sink: &mut impl TrackSink) -> Result<(), GridError
                 Repeat::AutoFit
             } else {
                 let count = scan.integer()?;
-                if count == 0 || count > MAX_GRID_LINE {
+                if count == 0 {
                     return Err(GridError::Syntax);
                 }
                 Repeat::Count(count)
@@ -478,17 +480,18 @@ impl<'s> Scan<'s> {
     }
 
     /// A positive decimal integer (a repeat's count).
+    /// Decimal digits, saturating at `u32::MAX`.
     fn integer(&mut self) -> Result<u32, GridError> {
         let start = self.at;
-        while self
-            .peek()
-            .is_some_and(|character| character.is_ascii_digit())
-        {
+        let mut value = 0u32;
+        while let Some(digit) = self.peek().and_then(|character| character.to_digit(10)) {
+            value = value.saturating_mul(10).saturating_add(digit);
             self.bump();
         }
-        self.text[start..self.at]
-            .parse()
-            .map_err(|_| GridError::Syntax)
+        if self.at == start {
+            return Err(GridError::Syntax);
+        }
+        Ok(value)
     }
 
     /// A number and its unit: `px`, `%` or `fr` (a bare `0` is `0px`).

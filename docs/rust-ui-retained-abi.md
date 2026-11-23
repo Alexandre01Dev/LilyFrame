@@ -13,7 +13,7 @@ The exports are declared in `native/lilyframe-ui/include/lilyframe_ui.h` and imp
 | Export | Role |
 |---|---|
 | `lf_ui_document_abi_version()` | Version of the document structures and exports (currently 3, measured leaves; see [Document ABI 2](#document-abi-2-flexbox-styles-n1) and [Document ABI 3](#document-abi-3-measured-leaves-and-the-measure-callback-n1)), separate from the stateless ABI 1. |
-| `lf_ui_document_create(abi_version, reserve, &doc)` | Refuses any `abi_version` but its own (`LF_UI_ABI_MISMATCH`); reserves up to 10,000 nodes. |
+| `lf_ui_document_create(abi_version, reserve, &doc)` | Refuses any `abi_version` but its own (`LF_UI_ABI_MISMATCH`); reserves up to `LF_UI_DOCUMENT_MAX_NODES` (1,048,576) nodes, the most one document holds (the flat layout keeps `LF_UI_MAX_NODES`, 10,000, which refused a page of Wikipedia). |
 | `lf_ui_document_apply(doc, expected_revision, ops, n, ids, ids_cap, commands, commands_cap, &result)` | One whole batch, one call. |
 | `lf_ui_document_read_scene(doc, items, cap, &info)` | Full committed scene in painter order, for a first frame or a resynchronization. |
 | `lf_ui_document_destroy(doc)` | Exactly once, before unloading the module. |
@@ -828,3 +828,186 @@ over a link's text (the host's style gives a link `pointer`).
 
 The host bench, rebuilt against this ABI, is unchanged: Taffy 1404 of 1422 (grid 533 of 539), WPT 571; nothing
 broken. Rust tests 293, C# 137 of 153 (the 16 known POSIX failures).
+
+Grids as large as Chromium's (no structure changes): a `repeat()` takes any positive count (a count past `u32::MAX`
+is `u32::MAX`), and `lf_ui_grid_line.integer` any int32; the layout clamps the lines an item resolves to within
+`LF_UI_MAX_GRID_LINE` of the explicit grid's first line, its spans to as many tracks, and the explicit grid to as many
+tracks: Chromium's `kGridMaxTracks`, so `LF_UI_MAX_GRID_LINE` is now 10000000 (with ABI 16, counts and magnitudes
+past 10000 were refused). A host that clamped at 10000 sends the values as they are. The core holds no structure per
+track (`rust-ui-grid.md`, large grids): `repeat(10000000, 1px)` lays out as fast as `1px`. The header has 80 static
+asserts. Bench unchanged (Taffy 1404 of 1422, grid 533 of 539, WPT 571); Rust tests 295.
+
+## Document ABI 18: scrolling
+
+No structure changes; two functions, with `lf_ui_scroll` (48 bytes, C# `UiScroll`): `node` (offset 0), `x`, `y`
+(16, 24), `max_x`, `max_y` (32, 40). The scroll position is the core's, so that every host (FrogEngine's C#,
+FrogLight's Rust) hit-tests, routes events and draws scrolled boxes the same way.
+
+- `lf_ui_document_set_scroll(document, scrolls, count, states, capacity, result)` (C# `RustUiDocument.SetScroll`):
+  each entry scrolls its node to its `x` and `y` (`max_x`, `max_y` ignored), in order, each clamped between 0 and how
+  far the node scrolls; one state per entry comes back (the node, where it is scrolled, how far it scrolls; all zero for
+  an identifier naming no live node, which changes nothing). A non-finite offset is `LF_UI_MALFORMED_INPUT` at its entry
+  (`error_input`) and changes nothing; buffers and statuses as for hit-testing (at most `LF_UI_MAX_POINTER_INPUTS`
+  entries, `states` at least as many).
+- `lf_ui_document_scroll_states(document, nodes, count, states, capacity, result)` (C# `ScrollStates`): each node's
+  state.
+
+A scroll container is a box whose `overflow` is hidden, scroll or auto (not `clip`, not `visible`: they stay at 0). How
+far it scrolls is what its scrollable overflow reaches past its scrollport, right and down (CSS Overflow 3, as
+Chromium and as the layout decides `auto` scrollbars): its children's border boxes, the in-flow ones with its end
+padding after them, and what their descendants reach while no box clips them, past its padding box less its
+scrollbars; what overflows above or to the left cannot be scrolled to. It draws its descendants moved up and left by
+its offset; its own box, border and clip stay where they are. Hit-testing (`hit_test`, `cursor_at`, pointer events'
+targets and their `local_x`, `local_y`), the display list and the accessibility tree's bounds see the boxes where they
+are drawn; `read_scene` keeps them where they are laid out. An offset holds until the host sets another, a batch leaves
+it past how far its node scrolls (it is clamped again), or the node is removed. The host draws the display list again
+after scrolling (no revision changes). Document ABIs 1 to 17 are refused; the header compiles with MSVC with the 81
+static asserts of `c_abi_smoke.c`.
+
+Not yet: scrolling to what overflows the start of a reversed flex axis, a
+text leaf's own text scrolling (its long words, its lines past its height: 0), smooth scrolling, scroll snapping,
+`scrollIntoView` and keyboard scrolling (the host's: it knows how far each box scrolls).
+
+## Document ABI 19: fixed position
+
+No structure changes: `LF_UI_POSITION_FIXED` (3; C# `UiPosition.Fixed`) is CSS `position: fixed` with the root as the
+viewport, as Chromium lays out and paints it (measured in Edge 158):
+
+- out of flow, laid out in the root's padding box whatever its ancestors (a positioned ancestor is not its containing
+  block): its insets and percentages refer to the root's; without insets, at its static position, where the layout
+  puts it in its parent, whatever any box is scrolled;
+- always a stacking context (its `z-index`, else 0), painted in its parent stacking context's order like any;
+- drawn, hit (`hit_test`, `cursor_at`, pointer events) and in the accessibility tree where it is laid out: no scroll
+  offset of a box it is in moves it (offsets of scroll containers inside it move what they hold), and no clip of a box
+  it is in cuts it off but the root's; the display list closes the clips open around it and opens them again after;
+- it adds nothing to the scrollable overflow of the boxes it is in.
+- in an absolute box that the root lays out (no positioned box between them), it is laid out right after that box,
+  at its static position in it.
+
+That last case: WPT CSS2 positioning 335 -> 338 of 417 compiled (`absolute-non-replaced-height-001`,
+`absolute-non-replaced-max-height-001`, `abspos-023`), css-position failures 19 -> 16
+(`hypothetical-dynamic-change-001`, `-002`, `position-fixed-scroll-nested-fixed`); css-flexbox and Taffy unchanged.
+
+A fixed box inside a clip with no room (a scroll container of no width or height) is neither painted nor hit, which
+Chromium paints. Document ABIs 1 to 18 are refused; 82 static asserts. The managed `LilyFrame.Layout` has no fixed
+position.
+
+## Document ABI 20: margin-trim
+
+`lf_ui_style` grows by 8 bytes (776; `lf_ui_op` 864, its semantics mask at 856): `margin_trim`
+(`LF_UI_MARGIN_TRIM_BLOCK_START` 1, `_INLINE_END` 2, `_BLOCK_END` 4, `_INLINE_START` 8; C# `UiStyle.MarginTrim`,
+`[Flags] UiMarginTrim` with `Block` and `Inline` for both edges of an axis) and a reserved zero word, under
+`LF_UI_FIELD_MARGIN`: a patch of the margins carries it. An unknown bit or a nonzero reserved word is malformed.
+
+CSS Box 4 `margin-trim` on a block container, as Edge 158 lays out WPT css-box `margin-trim`:
+
+- block-start trims its first in-flow children's top margins, with every margin collapsing with them: the boxes
+  collapsing through before its first box that does not, their bottom margins too;
+- block-end trims its last in-flow children's bottom margins with every margin collapsing with them, and the boxes
+  collapsing through after its last box that does not sit at the content's end, without their margins;
+- past its padding and border too (the margins never adjoin its own); its own margins stay, and the boundaries of
+  collapsing hold: a descendant's margin that does not collapse with its trimmed child (a border, padding, a height,
+  a minimum height above the content, a formatting context of its own) stays.
+
+The inline bits are kept and do nothing yet (they trim flex and grid items). The compiler of the bench does not send
+`margin-trim` yet, so its WPT pages are counted when it does. Document ABIs 1 to 19 are refused; 83 static asserts.
+
+## Document ABI 21: floats
+
+`lf_ui_style` grows by 8 bytes (784; `lf_ui_op` 872, its semantics mask at 864): `float_side` (`LF_UI_FLOAT_NONE`,
+`_LEFT`, `_RIGHT`; `float` is a C keyword) and `clear` (`LF_UI_CLEAR_NONE`, `_LEFT`, `_RIGHT`, `_BOTH`), under
+`LF_UI_FIELD_POSITION`: a patch of the position carries them. C# `UiStyle.Float` (`UiFloat`) and `UiStyle.Clear`
+(`UiClear`). A value past the last is malformed.
+
+CSS 2.1 floats in block containers, as Edge 158 lays them out ([rust-ui-floats.md](rust-ui-floats.md)): out of the
+flow at their side, at their shrink-to-fit width, as high as they may; line boxes beside them shortened; formatting
+context roots and measured content beside them; `clear` below them; a formatting context's root as tall as its
+floats. The host maps `inline-start` and `inline-end` by the direction. Document ABIs 1 to 20 are refused; 84 static
+asserts.
+
+## Document ABI 22: display: contents
+
+No structure changes: `LF_UI_DISPLAY_CONTENTS` (19; C# `UiDisplay.Contents`) is CSS `display: contents` (CSS Display 3
+§2.5), as Chromium lays it out:
+
+- the node has no box of its own: its children are laid out in its place, as its parent's (a flex parent's items, a
+  grid's, its block's lines and blocks), and its own box properties (sizes, padding, borders, margins, background,
+  position, `z-index`) do nothing;
+- it stays in the tree, for events (a pointer event bubbles through it), focus and the accessibility tree, with an
+  empty box at the origin, as Chromium's `getBoundingClientRect` gives it (its subtree's bounds are its children's);
+- it is painted as nothing, never hit, never a stacking context; what it holds is painted and hit as its parent's
+  children are.
+
+The layout sees the tree as boxes do (`retained::Boxes`: a contents node's children in its place); placement gives a
+contents node's children the records of the box it is in. A root that is one is laid out as a block. Document ABIs 1
+to 21 are refused; 85 static asserts.
+
+## Document ABI 23: size keywords
+
+No structure changes: four `lf_ui_length` units (C# `UiLengthUnit`, `UiLength.MinContent` and the like;
+`flex::Length::MinContent`, `MaxContent`, `FitContent`, `Stretch`), value zero, for `width`, `height`, their `min-` and
+`max-` and the flex basis; in a margin, a padding, an inset or a gap they are malformed. As Edge 158 sizes them
+(CSS Sizing 3 §3.2, CSS Sizing 4 `stretch`):
+
+- `LF_UI_LENGTH_MIN_CONTENT` and `_MAX_CONTENT` (3, 4): the box's min-content or max-content width, its padding and
+  borders added, whatever its `box-sizing`; such a width contributes that size to its container's intrinsic sizes;
+- `_FIT_CONTENT` (5): its max-content width within the room its containing block leaves (less its margins), never
+  under its min-content width;
+- `_STRETCH` (6): that room (`-webkit-fill-available`; an absolute box's is its containing block less its insets, an
+  auto one counting 0); as a height, a definite containing block's height less the margins, but in a block a margin at
+  an edge with no border or padding collapses through it and takes nothing (Taffy `block_height_stretch_margins_*`);
+- a box with a ratio and a definite height has the width the ratio gives as its min-content, max-content and
+  fit-content widths (`flex-basis: content`, a host's `MaxContent`, WPT `aspect-ratio/flex-aspect-ratio-021`);
+- in the block axis the others behave as `auto`, as in Chromium;
+- as `min-width` or `max-width` they limit the width (a box sized by its content is laid out again at the limit); as a
+  flex basis they give the base size as that width would.
+
+A box whose size reads the room (`fit-content`, `stretch`) is cached by its containing block's size. Document ABIs 1
+to 22 are refused; 86 static asserts.
+
+## Document ABI 24: align normal
+
+No structure changes: `LF_UI_ALIGN_NORMAL` (6; C# `UiAlign.Normal`, `flex::Align::Normal`) for `align_items` and
+`align_self`, CSS `normal`, as Edge 158 aligns it:
+
+- in a flex line, as `stretch`;
+- in a grid area, as `stretch` for a box without a ratio, else at the start; an explicit `stretch` stretches a box with
+  a ratio too, its other size then from the ratio (WPT css-sizing `aspect-ratio/grid-aspect-ratio-014`, `-028`,
+  `-034`); `justify-self` already had `normal` apart from `stretch`.
+
+A host maps `normal` to `NORMAL` and `stretch` to `STRETCH`: a host that sends `STRETCH` for `normal` stretches a grid
+item with a ratio. Document ABIs 1 to 23 are refused; 87 static asserts.
+
+## Document ABI 25: writing modes
+
+No structure changes: the style's word at offset 772, reserved and zero since ABI 20, is `writing_mode`
+(`LF_UI_WRITING_MODE_HORIZONTAL_TB` 0, `_VERTICAL_RL` 1, `_VERTICAL_LR` 2, `_SIDEWAYS_RL` 3, `_SIDEWAYS_LR` 4; C#
+`UiStyle.WritingMode`, `UiWritingMode`), under `LF_UI_FIELD_DISPLAY`. A box lays its content out in its writing
+mode; one whose writing mode is not its parent's is a formatting context of its own, sized and placed in its parent's
+axes (docs/rust-ui-writing-modes.md). The host sends every node's computed value (it is inherited) and makes an
+inline box whose writing mode is not its parent's an inline-block (CSS Writing Modes 3 §3.1). Text is still painted
+horizontally. Document ABIs 1 to 24 are refused; 88 static asserts.
+
+## Document ABI 26: layout reads for an emulated DOM
+
+No structure changes; two calls with the pointer calls' buffer and status rules, against the committed scene (the
+result's `scene_revision` changes whenever a box moves: a layout version for `ResizeObserver` and
+`IntersectionObserver`):
+
+- `lf_ui_document_read_boxes(doc, nodes, count, lf_ui_box *boxes, capacity, &result)` (C# `ReadBoxes`, `UiBox`,
+  `UiBoxFlags`): a node's boxes as the CSSOM View reads them, in scene coordinates. The border box where it is drawn
+  (`getBoundingClientRect`: as laid out, moved by its scroll containers' offsets up to the fixed box it is in); its used
+  margins (auto ones as distributed), border widths and used padding, physical, from the layout's record of the box;
+  its client size (the padding box less its scrollbars, `clientWidth`; zero for an inline box); its scroll size (the
+  client size plus how far it scrolls, `scrollWidth`) and where it is scrolled (`scrollLeft`); its offset parent (its
+  nearest positioned ancestor, else for a box that is not positioned its nearest table cell or table, else the root;
+  none for the root and a fixed box: a host maps the root to `body` as it needs) and its border box from that parent's
+  padding edge as laid out (`offsetLeft`). Flags: `LF_UI_BOX_LAID_OUT`, `_SCROLLS`, `_FIXED`, `_INLINE`. All zero for
+  an identifier naming no live node, and but for the node for a node without a box (`display: none` on it or an
+  ancestor, `display: contents`).
+- `lf_ui_document_read_styles(doc, nodes, count, lf_ui_style *styles, capacity, &result)` (C# `ReadStyles`): each
+  node's committed style as the host sent it (`getComputedStyle`'s declared values: display, position, sizes, colors,
+  the text's font size), its string offsets zero (they named the batch's text; lengths are kept).
+
+`elementFromPoint` is `lf_ui_document_hit_test`, and scrolling is `lf_ui_document_set_scroll` and
+`lf_ui_document_scroll_states` (ABI 18). Document ABIs 1 to 25 are refused; 89 static asserts.
