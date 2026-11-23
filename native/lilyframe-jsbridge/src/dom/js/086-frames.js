@@ -127,7 +127,14 @@
     disconnectedSteps = (id) => {
       previousDisconnected(id);
       const f = frames.get(id);
-      if (f) { frames.delete(id); frameWindowOf.delete(f.doc); if (f.realm) childRealms.delete(f.realm); }
+      if (f) {
+        frames.delete(id);
+        frameWindowOf.delete(f.doc);
+        if (f.realm) {
+          childRealms.delete(f.realm);
+          (shared.deadRealms || (shared.deadRealms = [])).push({ EventTarget: f.realm.EventTarget, Object: f.realm.Object });
+        }
+      }
     };
     const previousAttribute = attributeSteps;
     attributeSteps = (e, local, ns, old, value) => {

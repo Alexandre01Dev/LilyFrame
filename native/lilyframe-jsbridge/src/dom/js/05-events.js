@@ -1,7 +1,7 @@
   // ---- Events: Event and its interfaces, listeners, the DOM Standard's dispatch, event handlers, AbortController. ----
 
-  const eventState = new WeakMap();
-  const eventTrusted = new WeakSet();
+  const eventState = shared.eventState || (shared.eventState = new WeakMap());
+  const eventTrusted = shared.eventTrusted || (shared.eventTrusted = new WeakSet());
   const isTrustedGetter = function () { return eventTrusted.has(this); };
   const state = (e) => {
     const s = eventState.get(e);
@@ -18,7 +18,7 @@
         type: String(type), bubbles: !!init.bubbles, cancelable: !!init.cancelable, composed: !!init.composed,
         target: null, relatedTarget: null, currentTarget: null, eventPhase: 0, stop: false, stopImmediate: false,
         canceled: false, passive: false, dispatching: false, initialized: true, path: [], timeStamp: G.performance ? G.performance.now() : 0,
-        returnValueLegacy: true,
+        returnValueLegacy: true, iface: 'Event',
       });
       Object.defineProperty(this, 'isTrusted', { get: isTrustedGetter, enumerable: true, configurable: false });
     }
@@ -87,6 +87,7 @@
   }
 
   // An interface of events: its init dictionary's members (their defaults say their types).
+  const MOUSE_INTERFACES = new Set(['MouseEvent', 'PointerEvent', 'WheelEvent', 'DragEvent']);
   function eventInterface(name, base, members, extra) {
     const keys = Object.keys(members);
     const cls = {
@@ -95,6 +96,7 @@
           if (arguments.length === 0) throw new TypeError(`Failed to construct '${name}': 1 argument required, but only 0 present.`);
           super(type, init);
           const s = eventState.get(this);
+          s.iface = name;
           init = init || {};
           for (const k of keys) {
             const d = members[k];
@@ -264,10 +266,13 @@
 
   // ---- Listeners. ----
 
-  const handlersScanned = new Set();
+  const handlersScanned = shared.handlersScanned || (shared.handlersScanned = new Set());
   function materializeHandlers(target) {
     const id = idOf(target);
-    if (id === undefined || N.kind(id) !== 1 || handlersScanned.has(id)) return;
+    if (id !== undefined) materializeHandlersOf(id);
+  }
+  function materializeHandlersOf(id) {
+    if (N.kind(id) !== 1 || handlersScanned.has(id)) return;
     handlersScanned.add(id);
     for (let i = 0, n = N.attrCount(id); i < n; i++) {
       const q = N.attrAt(id, i, 4);
@@ -275,9 +280,9 @@
     }
   }
 
-  const listeners = new WeakMap(); // target -> [listener]
+  const listeners = shared.listeners || (shared.listeners = new WeakMap()); // target -> [listener]
   function flatten(options) {
-    if (typeof options === 'boolean' || options === undefined || options === null) return { capture: !!options };
+    if (options === null || (typeof options !== 'object' && typeof options !== 'function')) return { capture: !!options };
     return { capture: !!options.capture, passive: options.passive, once: !!options.once, signal: options.signal };
   }
   function defaultPassive(target, type) {
@@ -315,7 +320,7 @@
   }
   function removeListener(target, type, callback, options) {
     target = target ?? G;
-    const capture = typeof options === 'boolean' || options === undefined || options === null ? !!options : !!options.capture;
+    const capture = options === null || (typeof options !== 'object' && typeof options !== 'function') ? !!options : !!options.capture;
     const list = listeners.get(target);
     if (!list) return;
     const l = list.find((x) => x.type === String(type) && x.callback === callback && x.capture === capture);
@@ -381,7 +386,7 @@
     const path = [];
     if (target !== relatedTarget || target === s.relatedTarget) {
       appendToPath(event, target, targetOverride, relatedTarget, false, path);
-      const isActivation = event instanceof MouseEvent && s.type === 'click';
+      const isActivation = MOUSE_INTERFACES.has(s.iface) && s.type === 'click';
       if (isActivation && idOf(target) !== undefined) activationTarget = activationOf(idOf(target)) ? target : null;
       let parent = getTheParent(target, event, path);
       while (parent) {
@@ -471,8 +476,11 @@
   function innerInvoke(event, list, phase, inShadow) {
     const s = state(event);
     let found = false;
+    const dead = shared.deadRealms;
+    if (dead && dead.length && dead.some((r) => s.currentTarget instanceof r.EventTarget)) return false;
     for (const l of list) {
       if (l.removed || l.type !== s.type) continue;
+      if (dead && dead.length && (typeof l.callback === 'function' || typeof l.callback === 'object') && dead.some((r) => l.callback instanceof r.Object)) continue;
       found = true;
       if ((phase === 'capturing' && !l.capture) || (phase === 'bubbling' && l.capture)) continue;
       if (l.once) removeListenerObject(s.currentTarget, l);
@@ -498,7 +506,7 @@
   }
   function dispatchFromScript(target, event) {
     target = target ?? G;
-    if (!(event instanceof Event)) throw new TypeError("Failed to execute 'dispatchEvent': parameter 1 is not of type 'Event'.");
+    if (!eventState.has(event)) throw new TypeError("Failed to execute 'dispatchEvent': parameter 1 is not of type 'Event'.");
     const s = state(event);
     if (s.dispatching || !s.initialized) throw fail('InvalidStateError', 'The event is already being dispatched, or was not initialized.');
     eventTrusted.delete(event);
@@ -548,7 +556,7 @@
   const WINDOW_HANDLERS = ('afterprint beforeprint beforeunload hashchange languagechange message messageerror offline online pagehide ' +
     'pagereveal pageshow pageswap popstate rejectionhandled storage unhandledrejection unload').split(' ');
   const BODY_FORWARDED = new Set(['blur', 'error', 'focus', 'load', 'resize', 'scroll', ...WINDOW_HANDLERS]);
-  const handlers = new WeakMap(); // target -> Map(type -> { value, listener })
+  const handlers = shared.handlers || (shared.handlers = new WeakMap()); // target -> Map(type -> { value, listener })
   function handlerTarget(target, type) {
     // body and frameset forward the window's handlers to the window.
     const id = idOf(target);
@@ -589,7 +597,7 @@
     const fn = handlerOf(target, type);
     if (typeof fn !== 'function') return;
     let result;
-    if (type === 'error' && event instanceof ErrorEvent && target === G) {
+    if (type === 'error' && state(event).iface === 'ErrorEvent' && target === G) {
       result = fn.call(target, event.message, event.filename, event.lineno, event.colno, event.error);
       if (result === true) event.preventDefault();
       return;
@@ -635,6 +643,7 @@
   // A content attribute onX on an element of HTML, SVG or MathML: the handler is its text, compiled when first run.
   function handlerAttributeChanged(e, local, ns, value) {
     if (ns !== null || !local.startsWith('on')) return;
+    if (!handlersScanned.has(e)) { materializeHandlersOf(e); return; }
     const kindOk = N.ns(e) === 1 || N.ns(e) === 2 || N.ns(e) === 3;
     if (!kindOk) return;
     const body = isHtml(e, 'body') || isHtml(e, 'frameset');

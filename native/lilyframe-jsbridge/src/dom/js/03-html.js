@@ -910,7 +910,7 @@
     return wrap(id).dispatchEvent(event);
   }
   function submitForm(form, submitter) {
-    if (!form || submitting.has(form)) return;
+    if (!form || submitting.has(form) || !isConnected(form)) return;
     submitting.add(form);
     try {
       const event = new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: submitter ? wrap(submitter) : null });

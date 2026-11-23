@@ -300,7 +300,7 @@
       N.setRecording(true);
       if (registered.size) queueChildList(parent, [id], [], N.prev(id), 0);
       if (N.kind(id) !== 1) continue;
-      for (let i = 0, k = N.attrCount(id); i < k; i++) handlerAttributeChanged(id, N.attrAt(id, i, 2), N.attrAt(id, i, 0) || null, N.attrAt(id, i, 3));
+      materializeHandlersOf(id);
       if (definitions.size || validCustomElementName(N.string(id, 0))) tryUpgrade(id);
       if (isHtml(id, 'iframe')) loadFrame(id);
       if (isHtml(id, 'script')) {
@@ -337,7 +337,7 @@
       N.setRecording(true);
       if (registered.size) queueChildList(parent, [c], [], N.prev(c), 0);
       if (N.kind(c) !== 1) continue;
-      for (let i = 0, k = N.attrCount(c); i < k; i++) handlerAttributeChanged(c, N.attrAt(c, i, 2), N.attrAt(c, i, 0) || null, N.attrAt(c, i, 3));
+      materializeHandlersOf(c);
       if (definitions.size || validCustomElementName(N.string(c, 0))) tryUpgrade(c);
       if (isHtml(c, 'iframe')) loadFrame(c);
       if (isHtml(c, 'script')) {
