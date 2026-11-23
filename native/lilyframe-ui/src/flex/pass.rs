@@ -564,6 +564,11 @@ pub(crate) struct Workspace {
     /// floats (by child index) with their placed records until its lines are laid out.
     exclusions: Vec<float::Exclusion>,
     float_children: Vec<(u32, u32)>,
+    /// A run's floats (by child index) and where the content before them ends: the line's top and bottom and how
+    /// wide that content is there, from the run's top (`None` before any); a run's lines' tops, heights and where
+    /// their content starts.
+    float_anchors: Vec<(u32, Option<[f64; 3]>)>,
+    run_lines: Vec<[f64; 3]>,
     /// The rooms runs' lines got beside floats, for the painter (era-scoped, as the records they go with).
     float_lines: Vec<float::FloatLines>,
     float_rooms: Vec<float::Room>,
@@ -750,6 +755,8 @@ impl Workspace {
         self.unfrozen.clear();
         self.exclusions.clear();
         self.float_children.clear();
+        self.float_anchors.clear();
+        self.run_lines.clear();
         if !self.inline_entries.is_empty() {
             // A failed pass left a run open: no node is in a run any more.
             self.inline_entries.clear();
@@ -3727,22 +3734,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     active.resolve()
                 };
                 let run_top = committed + offset;
-                // The run's floats go at its top (where its first line is), before its lines are broken around them.
+                // The run's floats go where they come: at the top of the line the content before them ends on when
+                // they fit beside it, else below it (at the run's top before any content); then its lines are
+                // broken around them (CSS 2.1 §9.5.1).
                 let scratch = self.ws.float_children.len();
-                for at in index..end {
-                    let member = self.ws.children[child_base + at];
-                    if self.floating(member) {
-                        let placed = self.lay_out_float(
-                            member,
-                            depth,
-                            (inner_width, inner_height),
-                            content_left,
-                            run_top,
-                        )?;
-                        push(&mut self.ws.float_children, (at as u32, placed))?;
-                    }
-                }
-                let lines = self.lay_out_run(
+                let anchors = self.ws.float_anchors.len();
+                let mut lines = self.lay_out_run(
                     node,
                     depth,
                     (child_base, index, end),
@@ -3751,6 +3748,32 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     (content_left, run_top),
                     true,
                 )?;
+                if self.ws.float_anchors.len() > anchors {
+                    for at in anchors..self.ws.float_anchors.len() {
+                        let (member, anchor) = self.ws.float_anchors[at];
+                        let child = self.ws.children[child_base + member as usize];
+                        let placed = self.lay_out_float_after(
+                            child,
+                            depth,
+                            (inner_width, inner_height),
+                            content_left,
+                            run_top,
+                            anchor,
+                        )?;
+                        push(&mut self.ws.float_children, (member, placed))?;
+                    }
+                    self.ws.float_anchors.truncate(anchors);
+                    lines = self.lay_out_run(
+                        node,
+                        depth,
+                        (child_base, index, end),
+                        result_base,
+                        (Some(inner_width), inner_height),
+                        (content_left, run_top),
+                        true,
+                    )?;
+                    self.ws.float_anchors.truncate(anchors);
+                }
                 for at in scratch..self.ws.float_children.len() {
                     let (member, placed) = self.ws.float_children[at];
                     self.ws.results[result_base + member as usize] = placed;

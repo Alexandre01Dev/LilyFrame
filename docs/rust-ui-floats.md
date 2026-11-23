@@ -21,11 +21,14 @@ CSS 2.1 §9.5 floats, in block containers: `flex::Style.float` (`Float::None`, `
   collapse through the parent's top are outside the parent), nor than an earlier float's top (rule 5), nor than the
   floats its own `clear` names; as far to its side as the floats already beside it leave room for. Where it does not
   fit beside them, it goes down to where one of them ends, until it fits or none is beside it (then at its side, even
-  wider than the room).
+  wider than the room). A float outside the room's span (a right float past the containing block's right edge) takes
+  nothing of it (rules 3 and 7: a float wider than its containing block stays where no float narrows its room).
 - **Lines.** A run's lines are as wide as the room the floats leave at their top (the band of the container's strut
   height): `inline::Shape`. A line whose first piece does not fit there goes down to where a float ends. A float
-  between two pieces of a run is placed at the run's top, before the lines are broken: right when it is on the run's
-  first line, as it mostly is.
+  among a run's children goes where it comes: the run is laid out once to find where the content before it ends
+  (`InlineExtent::line` and `line_end`, `Workspace::float_anchors`), the float goes at the top of that line when it
+  fits beside the content there, else below it (at the run's top with nothing before it), and the run is laid out
+  again around it.
 - **Boxes that avoid floats.** A formatting context's root, measured content (an image, a measured text leaf) and a
   table in the flow never overlap a float's margin box: it goes beside the floats (an auto width narrowed to the
   room), or lower, where a float ends, when its border box does not fit beside them.
@@ -56,7 +59,6 @@ the in-flow boxes (CSS paints floats after the in-flow blocks' backgrounds and b
 ## Not yet
 
 - A float inside an inline box (`<span><img style="float: left"></span>`) is laid out where it is, not as a float.
-- A float after a run's first line goes at the run's top, not at the line it is on.
 - The band a line checks is its strut's height: a line taller than its strut beside a float that ends within it is
   not shortened for the rest of its height.
 - Painting order: floats with the in-flow boxes, in tree order.

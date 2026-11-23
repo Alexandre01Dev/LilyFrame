@@ -61,9 +61,17 @@ fn opening(
         {
             continue;
         }
+        // A float outside the band's span takes nothing of it, and lowers nothing (CSS 2.1 §9.5.1 rules 3 and 7: a
+        // float wider than its containing block stays where no float narrows its room).
         if exclusion.right_side {
+            if exclusion.left >= right {
+                continue;
+            }
             to = to.min(exclusion.left);
         } else {
+            if exclusion.right <= left {
+                continue;
+            }
             from = from.max(exclusion.right);
         }
         next = Some(next.map_or(exclusion.bottom, |next: f64| next.min(exclusion.bottom)));
@@ -255,9 +263,24 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         &mut self,
         child: u32,
         depth: usize,
+        sizes: (f64, Option<f64>),
+        content_left: f64,
+        top: f64,
+    ) -> Result<u32, PassError> {
+        self.lay_out_float_after(child, depth, sizes, content_left, top, None)
+    }
+
+    /// A float of a run at `run_top` (in the container), after content that ends at `anchor` (its line's top and
+    /// bottom from the run's top, and how wide the line's content before the float is): on that line when it fits
+    /// beside that content, else below it; at the run's top without content before it.
+    pub(super) fn lay_out_float_after(
+        &mut self,
+        child: u32,
+        depth: usize,
         (inner_width, inner_height): (f64, Option<f64>),
         content_left: f64,
         top: f64,
+        anchor: Option<[f64; 3]>,
     ) -> Result<u32, PassError> {
         let style = self.source.style(child);
         let margins = style.margin.resolve(Some(inner_width));
@@ -275,14 +298,29 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         )?;
         let laid = self.ws.records[record as usize];
         let space = self.floats;
+        let width = (laid.width + margins.horizontal()).max(0.0);
+        let (left, right) = (space.x + content_left, space.x + content_left + inner_width);
+        let top = match anchor {
+            None => top,
+            Some([line_top, line_bottom, used]) => {
+                let (from, to, _) = self.opening(
+                    space.y + top + line_top,
+                    line_bottom - line_top,
+                    left,
+                    right,
+                );
+                if used + width <= to - from + EPSILON {
+                    top + line_top
+                } else {
+                    top + line_bottom
+                }
+            }
+        };
         let (x, y) = self.place_float(
             style.float == Float::Right,
-            (
-                (laid.width + margins.horizontal()).max(0.0),
-                (laid.height + margins.vertical()).max(0.0),
-            ),
+            (width, (laid.height + margins.vertical()).max(0.0)),
             space.y + top,
-            (space.x + content_left, space.x + content_left + inner_width),
+            (left, right),
             style.clear,
         )?;
         self.place(

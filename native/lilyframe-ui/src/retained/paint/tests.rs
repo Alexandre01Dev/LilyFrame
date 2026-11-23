@@ -5904,6 +5904,44 @@ fn stretch_sizes_fill_the_room_their_margins_leave() {
     );
 }
 
+/// A float after content in a run goes on the line that content ends on when it fits beside it, else below it (as
+/// Edge 158 lays out WPT CSS2 `float-nowrap-*`): after a 96 wide word in an 80 wide block, a 40 wide right float goes
+/// below the line (18); after a 32 wide one, on it (the next word, 52 with the first, wraps under the first).
+#[test]
+fn a_float_in_a_run_goes_on_its_line_or_below_it() {
+    use crate::flex::{Float, Position};
+    use crate::retained::Strut;
+    let lay_out = |first: &str| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let word = |text: &mut String, string: &str| {
+            let mut style = text_leaf(Style::default(), font, text, string);
+            style.layout.display = Display::Block;
+            style.layout.inline = true;
+            style
+        };
+        let mut block = sized(80.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        let mut float = sized(40.0, 20.0);
+        float.layout.display = Display::Block;
+        float.layout.float = Float::Right;
+        let operations = [
+            insert(None, block),
+            insert(Some(0), word(&mut text, first)),
+            insert(Some(0), float),
+            insert(Some(0), word(&mut text, "bb")),
+        ];
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        (rects[2].0, rects[2].1, rects[3].0, rects[3].1)
+    };
+    assert_eq!(lay_out("aaaaaaaaaaaa "), (40.0, 18.0, 0.0, 19.0));
+    assert_eq!(lay_out("aaaa "), (40.0, 0.0, 0.0, 19.0));
+}
+
 /// A column flex container sized by its content takes its items' intrinsic contributions, before they are flexed, as
 /// Edge 158 lays out WPT css-sizing `aspect-ratio/flex-aspect-ratio-013` (an inline-flex column wrap 100 tall whose
 /// 1/1 item is 50 tall and grows to 100: the container is 50 wide, the item 100) and css-flexbox
@@ -5955,6 +5993,43 @@ fn column_containers_take_their_items_contributions() {
     padded.layout.min_height = Length::Points(100.0);
     padded.layout.aspect_ratio = Some(1.0);
     assert_eq!(lay_out(floated, padded), (100.0, 100.0, 100.0, 100.0));
+}
+
+/// A float wider than its containing block stays where it comes when no float narrows its room (CSS 2.1 §9.5.1 rules
+/// 3 and 7, WPT CSS2 `floats-rule3-outside-left-001`): in a 500 wide float holding a 50 × 300 right float, a block
+/// with a 100 right margin (400 wide) holds a 425 wide left float, at its top: it reaches 425, short of the right
+/// float at 450.
+#[test]
+fn a_float_wider_than_its_block_stays_when_no_float_narrows_it() {
+    use crate::flex::{Float, Position};
+    let (mut document, _) = document();
+    let mut root = sized(984.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut context = sized(500.0, 500.0);
+    context.layout.display = Display::Block;
+    context.layout.float = Float::Left;
+    let mut right = sized(50.0, 300.0);
+    right.layout.display = Display::Block;
+    right.layout.float = Float::Right;
+    let mut block = Style::default();
+    block.layout.display = Display::Block;
+    block.layout.position = Position::Static;
+    block.layout.margin.right = Length::Points(100.0);
+    let mut wide = sized(425.0, 10.0);
+    wide.layout.display = Display::Block;
+    wide.layout.float = Float::Left;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), context),
+            insert(Some(1), right),
+            insert(Some(1), block),
+            insert(Some(3), wide),
+        ],
+        "",
+    );
+    assert_eq!(rects_of(&document, &ids)[4], (0.0, 0.0, 425.0, 10.0));
 }
 
 /// A column-wrap flex container's max-content width is its columns side by side (Edge 158, WPT css-flexbox
