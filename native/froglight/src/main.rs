@@ -164,6 +164,8 @@ enum Step {
 }
 
 struct Args {
+    /// `--steps-after ms`: the scripted steps wait until this long after the start (a page's scripts setting up).
+    steps_after: f64,
     bundle: Option<String>,
     size: Option<(i32, i32)>,
     scroll: Option<f32>,
@@ -237,6 +239,7 @@ fn floats(s: &str) -> Vec<f32> {
 
 fn parse() -> Result<Args, String> {
     let mut a = Args {
+        steps_after: 0.0,
         bundle: None,
         size: None,
         scroll: None,
@@ -366,6 +369,7 @@ fn parse() -> Result<Args, String> {
             }
             "--type" => a.type_text = Some(value(&mut i)?),
             "--stats" => a.stats = true,
+            "--steps-after" => a.steps_after = value(&mut i)?.parse().map_err(|_| "--steps-after ms")?,
             "--hidden" => a.hidden = true,
             "--scripts" => a.scripts = value(&mut i)? != "off",
             "--renderer" => a.d3d11 = Some(value(&mut i)? != "opengl"),
@@ -646,6 +650,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
     }
     let window = unsafe { (e.window_create)(width, height, c(&title).as_ptr(), 0) };
+    js::set_clipboard(e.glfw_get_clipboard, e.glfw_set_clipboard, window);
     if window < 0 {
         return Err("the engine could not open a window".into());
     }
@@ -743,6 +748,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
     }
     let mut scripts: Option<lilyframe_host::scripts::Scripts> = None;
+    // The viewport the scripts last saw: a window resized gives them the new one (innerWidth, media queries, and a
+    // resize event, on which VS Code lays its parts out again).
+    let mut script_viewport: Option<(f64, f64)> = None;
     // Without a JS bridge the page's DOM and bytecode are of no use, nor is the site's DOM kept to be compiled again as
     // scripts change it: given back now (a page compiled here is read again from its file if a resize needs it).
     let mut reopen: Option<lilyframe_host::live::Reopen> = None;
@@ -1053,6 +1061,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             // (Held while a web view has no picture yet, up to 15 s: what a person sees before acting.)
             let web_first = host.webviews.as_ref().is_some_and(|w| w.pending()) && started.elapsed().as_secs() < 15;
             if !web_first && frames >= 2 && (frames - 2) % 2 == 0 && ((frames - 2) / 2) as usize >= steps_done && steps_done < args.steps.len()
+                && started.elapsed().as_secs_f64() * 1000.0 >= args.steps_after
             {
                 let step = args.steps[steps_done].clone();
                 last_step_at = Instant::now();
@@ -1094,7 +1103,16 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         let frame_started = Instant::now();
         if let Some(w) = world.as_mut() {
             match scripts.as_mut() {
-                Some(s) => s.frame(w, &mut view),
+                Some(s) => {
+                    let size = (bounds.w as f64, bounds.h as f64);
+                    if script_viewport != Some(size) {
+                        if script_viewport.is_some() {
+                            s.viewport(w, &mut view, size.0, size.1);
+                        }
+                        script_viewport = Some(size);
+                    }
+                    s.frame(w, &mut view)
+                }
                 None if view.frames >= 1 => {
                     let s = lilyframe_host::scripts::Scripts::start_with(
                         w,

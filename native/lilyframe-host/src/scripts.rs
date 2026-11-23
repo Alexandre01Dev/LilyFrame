@@ -296,11 +296,14 @@ impl Scripts {
     }
 
     fn call(&mut self, world: &mut dyn JsWorld, view: &mut View, name: &str, arg: &str) -> String {
+        let started = std::time::Instant::now();
         HOST.with(|h| *h.borrow_mut() = Some((self.data.clone(), view as *mut View)));
         let result = world.call(name, arg);
         let jobs = world.run_jobs();
         let changes = world.call("__lily_mutations", "");
         HOST.with(|h| *h.borrow_mut() = None);
+        let js = started.elapsed();
+        let records = changes.as_ref().map(|r| r.len()).unwrap_or(0);
         if let Err(e) = &result {
             eprintln!("script: Uncaught {e}");
         }
@@ -311,6 +314,20 @@ impl Scripts {
             && records.len() > 2
         {
             self.apply(view, &records);
+        }
+        // FROG_TRACE_SCRIPTS=1: each call to the JS world over 8 ms, its script's time and its changes' (compiled into
+        // the page) apart.
+        let total = started.elapsed();
+        if total.as_secs_f64() > 0.008 && std::env::var_os("FROG_TRACE_SCRIPTS").is_some() {
+            let what = if name == "__lily_event" { arg.split(',').find(|p| p.contains("\"type\"")).unwrap_or(arg) } else { name };
+            eprintln!(
+                "trace: {} {:.0} ms: script {:.0} ms, changes {:.0} ms ({} bytes of records)",
+                what.chars().take(60).collect::<String>(),
+                total.as_secs_f64() * 1000.0,
+                js.as_secs_f64() * 1000.0,
+                (total - js).as_secs_f64() * 1000.0,
+                records
+            );
         }
         result.unwrap_or_default()
     }

@@ -35,6 +35,35 @@ enum Source {
 
 static SOURCE: OnceLock<Source> = OnceLock::new();
 
+/// The window's clipboard for the scripts (navigator.clipboard: writeText, readText, write, read), the engine's GLFW
+/// clipboard of the window, given once the window exists.
+static CLIPBOARD: OnceLock<(unsafe extern "C" fn(i32) -> *const c_char, unsafe extern "C" fn(i32, *const c_char), i32)> = OnceLock::new();
+
+/// Gives the scripts the window's clipboard.
+pub fn set_clipboard(get: unsafe extern "C" fn(i32) -> *const c_char, set: unsafe extern "C" fn(i32, *const c_char), window: i32) {
+    let _ = CLIPBOARD.set((get, set, window));
+}
+
+/// The scripts' clipboard operations: `clipboard.write` (its text) answers nothing, `clipboard.read` the text.
+fn clipboard_op(op: &str, arg: &str) -> Option<Option<String>> {
+    let &(get, set, window) = CLIPBOARD.get()?;
+    match op {
+        "clipboard.write" => {
+            let text = std::ffi::CString::new(arg.replace('\0', "")).ok()?;
+            // SAFETY: the engine's GLFW clipboard of a live window; the string lives through the call.
+            unsafe { set(window, text.as_ptr()) };
+            Some(None)
+        }
+        "clipboard.read" => {
+            // SAFETY: as above.
+            let p = unsafe { get(window) };
+            // SAFETY: GLFW owns the string until the next clipboard call; it is copied at once.
+            Some(Some(if p.is_null() { String::new() } else { unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned() }))
+        }
+        _ => None,
+    }
+}
+
 /// The project's word on the bridge, before the first world (`lilyframe_host::project::load_project`): listed and
 /// installed, the package's library (the application's own copy when the package has none for this platform); not
 /// listed, none; no project, looked for as before. True unless the project leaves the bridge out.
@@ -158,7 +187,10 @@ unsafe extern "C" fn host(
         String::from_utf8_lossy(std::slice::from_raw_parts(p.cast::<u8>(), n)).into_owned()
     };
     let (op, arg) = (text(op, op_len), if arg.is_null() { String::new() } else { text(arg, arg_len) });
-    let answer = std::panic::catch_unwind(|| lilyframe_host::scripts::host_op(&op, &arg)).ok().flatten();
+    let answer = match clipboard_op(&op, &arg) {
+        Some(answer) => answer,
+        None => std::panic::catch_unwind(|| lilyframe_host::scripts::host_op(&op, &arg)).ok().flatten(),
+    };
     // The envelopes the answer's markers name, given by file before the bridge reads the answer.
     if let Some(load_file) = api().and_then(|a| a.load_bytecode_file) {
         for path in lilyframe_host::scripts::take_bytecode_files() {
