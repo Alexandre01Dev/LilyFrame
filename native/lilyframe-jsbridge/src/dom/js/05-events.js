@@ -772,16 +772,24 @@
         dependents.push(d);
       }
     }
-    runAbortSteps(signal);
-    for (const d of dependents) runAbortSteps(d);
+    let thrown = runAbortSteps(signal);
+    for (const d of dependents) thrown = runAbortSteps(d) || thrown;
+    if (thrown) throw thrown.error;
   }
+  // The abort algorithms, then the event. An algorithm marked `rethrows` has its exception thrown to the one aborting
+  // (Observable's iterator closing), after the rest; the others are reported.
   function runAbortSteps(signal) {
     const s = signalState.get(signal);
     const algorithms = s.algorithms.splice(0);
+    let thrown = null;
     for (const a of algorithms) {
-      try { a(); } catch (e) { reportException(e); }
+      try { a(); } catch (e) {
+        if (a.rethrows && !thrown) thrown = { error: e };
+        else reportException(e);
+      }
     }
     fireEvent(signal, new Event('abort'));
+    return thrown;
   }
   const controllerSignal = new WeakMap();
   class AbortController {

@@ -35,10 +35,12 @@
     const s = subscriberState.get(subscriber);
     if (!s.active) return;
     s.active = false;
-    s.controller.abort(reason);
+    let thrown = null;
+    try { s.controller.abort(reason); } catch (e) { thrown = { error: e }; }
     for (const t of s.teardowns.splice(0).reverse()) {
       try { t(); } catch (e) { reportException(e); }
     }
+    if (thrown) throw thrown.error;
   }
   // The internal observer of what subscribe() was given: a function (next), an object (its members), nothing.
   function internalObserver(observer) {
@@ -68,20 +70,12 @@
         const asyncIterator = value[Symbol.asyncIterator];
         if (asyncIterator !== undefined && asyncIterator !== null) {
           if (typeof asyncIterator !== 'function') throw new TypeError('Symbol.asyncIterator is not a function.');
-          return new Observable((subscriber) => {
-            const method = value[Symbol.asyncIterator];
-            if (typeof method !== 'function') { subscriber.error(new TypeError('Symbol.asyncIterator is not a function.')); return; }
-            iterateAsync(value, method, subscriber);
-          });
+          return new Observable((subscriber) => iterateAsync(value, subscriber));
         }
         const iterator = value[Symbol.iterator];
         if (iterator !== undefined && iterator !== null) {
           if (typeof iterator !== 'function') throw new TypeError('Symbol.iterator is not a function.');
-          return new Observable((subscriber) => {
-            const method = value[Symbol.iterator];
-            if (typeof method !== 'function') { subscriber.error(new TypeError('Symbol.iterator is not a function.')); return; }
-            iterateSync(value, method, subscriber);
-          });
+          return new Observable((subscriber) => iterateSync(value, subscriber));
         }
         if (value instanceof Promise) {
           return new Observable((subscriber) => {
@@ -382,45 +376,139 @@
     if (outer !== undefined && outer !== null) {
       if (!(outer instanceof AbortSignal)) throw new TypeError("The signal is not an AbortSignal.");
       if (outer.aborted) closeSubscription(subscriber, outer.reason);
-      else abortAlgorithms(outer).push(() => closeSubscription(subscriber, outer.reason));
+      else {
+        const close = () => closeSubscription(subscriber, outer.reason);
+        close.rethrows = true;
+        abortAlgorithms(outer).push(close);
+      }
     }
     try { observableCallback.get(observable).call(undefined, subscriber); } catch (e) { subscriber.error(e); }
     return subscriber;
   }
-  function iterateSync(value, method, subscriber) {
-    let iterator;
-    try { iterator = method.call(value); } catch (e) { subscriber.error(e); return; }
-    if (iterator === null || typeof iterator !== 'object') { subscriber.error(new TypeError('The iterator is not an object.')); return; }
-    subscriber.addTeardown(() => {
-      if (subscriberState.get(subscriber).finished) return;
-      const r = iterator.return;
-      if (typeof r === 'function') { try { r.call(iterator); } catch (e) { reportException(e); } }
-    });
+  // GetIterator(value, sync): the iterator and its next method, or a throw.
+  function getSyncIterator(value) {
+    const method = value[Symbol.iterator];
+    if (typeof method !== 'function') throw new TypeError('Symbol.iterator is not a function.');
+    const iterator = method.call(value);
+    if (iterator === null || (typeof iterator !== 'object' && typeof iterator !== 'function')) throw new TypeError('The iterator is not an object.');
+    return { iterator, next: iterator.next };
+  }
+  // GetIterator(value, async): its async iterator, or (none) its sync one made async (CreateAsyncFromSyncIterator).
+  function getAsyncIterator(value) {
+    const method = value[Symbol.asyncIterator];
+    if (method === undefined || method === null) {
+      const sync = getSyncIterator(value);
+      const wrap = (r) => {
+        if (r === null || typeof r !== 'object') throw new TypeError('The iterator result is not an object.');
+        const done = !!r.done;
+        return Promise.resolve(r.value).then((v) => ({ value: v, done }));
+      };
+      const iterator = {
+        next(v) { try { return wrap(sync.next.call(sync.iterator, v)); } catch (e) { return Promise.reject(e); } },
+        return(v) {
+          try {
+            const r = sync.iterator.return;
+            if (r === undefined || r === null) return Promise.resolve({ value: v, done: true });
+            return wrap(r.call(sync.iterator, v));
+          } catch (e) {
+            return Promise.reject(e);
+          }
+        },
+      };
+      return { iterator, next: iterator.next };
+    }
+    if (typeof method !== 'function') throw new TypeError('Symbol.asyncIterator is not a function.');
+    const iterator = method.call(value);
+    if (iterator === null || (typeof iterator !== 'object' && typeof iterator !== 'function')) throw new TypeError('The iterator is not an object.');
+    // Its next method is read when first used: a getter that throws errors the subscription a microtask later.
+    return { iterator, next: null };
+  }
+  function iterateSync(value, subscriber) {
+    if (subscriber.signal.aborted) return;
+    let record;
+    try { record = getSyncIterator(value); } catch (e) { subscriber.error(e); return; }
+    if (subscriber.signal.aborted) return;
+    let finished = false;
+    // IteratorClose when the subscription is aborted: return()'s exception (or a non-object result) is the aborter's.
+    const close = () => {
+      if (finished) return;
+      finished = true;
+      const r = record.iterator.return;
+      if (r === undefined || r === null) return;
+      const result = r.call(record.iterator);
+      if (result === null || (typeof result !== 'object' && typeof result !== 'function')) throw new TypeError('The iterator result is not an object.');
+    };
+    close.rethrows = true;
+    abortAlgorithms(subscriber.signal).push(close);
     for (;;) {
       let step;
-      try { step = iterator.next(); } catch (e) { subscriberState.get(subscriber).finished = true; subscriber.error(e); return; }
-      if (step.done) { subscriberState.get(subscriber).finished = true; subscriber.complete(); return; }
+      try {
+        step = record.next.call(record.iterator);
+        if (step === null || (typeof step !== 'object' && typeof step !== 'function')) throw new TypeError('The iterator result is not an object.');
+      } catch (e) {
+        finished = true;
+        subscriber.error(e);
+        return;
+      }
+      if (step.done) {
+        finished = true;
+        subscriber.complete();
+        return;
+      }
       subscriber.next(step.value);
-      if (!subscriber.active) return;
+      if (subscriber.signal.aborted) return;
     }
   }
-  function iterateAsync(value, method, subscriber) {
-    let iterator;
-    try { iterator = method.call(value); } catch (e) { subscriber.error(e); return; }
-    subscriber.addTeardown(() => {
-      if (subscriberState.get(subscriber).finished) return;
-      const r = iterator.return;
-      if (typeof r === 'function') { try { Promise.resolve(r.call(iterator)).catch(() => {}); } catch (e) { reportException(e); } }
+  function iterateAsync(value, subscriber) {
+    if (subscriber.signal.aborted) return;
+    let record;
+    try { record = getAsyncIterator(value); } catch (e) { subscriber.error(e); return; }
+    if (subscriber.signal.aborted) return;
+    let finished = false;
+    // AsyncIteratorClose when aborted, with the abort reason: its failure is a rejected promise, nobody's to catch.
+    abortAlgorithms(subscriber.signal).push(() => {
+      if (finished) return;
+      finished = true;
+      let p;
+      try {
+        const r = record.iterator.return;
+        if (r === undefined || r === null) return;
+        p = Promise.resolve(r.call(record.iterator, subscriber.signal.reason));
+      } catch (e) {
+        p = Promise.reject(e);
+      }
+      p.then((result) => {
+        if (result === null || (typeof result !== 'object' && typeof result !== 'function')) throw new TypeError('The iterator result is not an object.');
+      });
     });
     const step = () => {
-      if (!subscriber.active) return;
+      if (finished || subscriber.signal.aborted) return;
       let p;
-      try { p = Promise.resolve(iterator.next()); } catch (e) { subscriberState.get(subscriber).finished = true; subscriber.error(e); return; }
+      try {
+        if (record.next === null) record.next = record.iterator.next;
+        p = Promise.resolve(record.next.call(record.iterator));
+      } catch (e) {
+        p = Promise.reject(e);
+      }
       p.then((r) => {
-        if (r.done) { subscriberState.get(subscriber).finished = true; subscriber.complete(); return; }
+        if (finished) return;
+        if (r === null || (typeof r !== 'object' && typeof r !== 'function')) {
+          finished = true;
+          subscriber.error(new TypeError('The iterator result is not an object.'));
+          return;
+        }
+        if (r.done) {
+          finished = true;
+          subscriber.complete();
+          return;
+        }
         subscriber.next(r.value);
         step();
-      }, (e) => { subscriberState.get(subscriber).finished = true; subscriber.error(e); });
+      }, (e) => {
+        if (finished) return;
+        finished = true;
+        subscriber.error(e);
+      });
     };
     step();
   }
