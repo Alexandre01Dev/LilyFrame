@@ -1,0 +1,631 @@
+//! A static site compiled as LilyFrameDesktop compiles one (the C# `StaticSite`, `PlatformFonts` and the parts of
+//! `LilyImages` it reads with): its page, its style sheets with their `url()`s made relative to the site, its images'
+//! addresses and natural sizes, the platform's fonts (Windows' registry) for faces, metrics and text widths.
+
+use crate::compiler::{compile, CompileOptions, CompiledPage, Platform};
+use crate::truetype::TrueType;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::{Mutex, OnceLock};
+
+/// `Path.GetFullPath` on Windows for an absolute path: separators as `\`, `.` and `..` resolved, repeats collapsed.
+pub fn full_path(path: &str) -> String {
+    let p = path.replace('/', "\\");
+    let (prefix, rest) = if p.len() >= 2 && p.as_bytes()[1] == b':' { (p[..2].to_uppercase(), &p[2..]) } else { (String::new(), p.as_str()) };
+    let mut parts: Vec<&str> = Vec::new();
+    for segment in rest.split('\\') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    let trailing = rest.ends_with('\\') && !parts.is_empty();
+    let mut out = format!("{prefix}\\{}", parts.join("\\"));
+    if trailing {
+        out.push('\\');
+    }
+    out
+}
+
+/// `Path.Combine(a, b)`: `b` when it is rooted, else the two joined by one separator.
+fn combine(a: &str, b: &str) -> String {
+    let rooted = b.starts_with('\\') || b.starts_with('/') || (b.len() >= 2 && b.as_bytes()[1] == b':');
+    if rooted || a.is_empty() {
+        return b.to_string();
+    }
+    if a.ends_with('\\') || a.ends_with('/') {
+        format!("{a}{b}")
+    } else {
+        format!("{a}\\{b}")
+    }
+}
+
+fn directory_of(path: &str) -> String {
+    match path.rfind(['\\', '/']) {
+        Some(i) => path[..i].to_string(),
+        None => String::new(),
+    }
+}
+
+fn starts_with_ignore_case(a: &str, prefix: &str) -> bool {
+    a.len() >= prefix.len() && a.is_char_boundary(prefix.len()) && a[..prefix.len()].to_lowercase() == prefix.to_lowercase()
+}
+
+/// `^[a-zA-Z][a-zA-Z0-9+.-]*:`.
+fn has_scheme(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.is_empty() || !b[0].is_ascii_alphabetic() {
+        return false;
+    }
+    let mut i = 1;
+    while i < b.len() && (b[i].is_ascii_alphanumeric() || matches!(b[i], b'+' | b'.' | b'-')) {
+        i += 1;
+    }
+    i < b.len() && b[i] == b':'
+}
+
+/// `Uri.UnescapeDataString`: `%XX` sequences decoded as UTF-8; what does not decode is kept.
+pub fn unescape(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit() {
+            out.push(u8::from_str_radix(&s[i + 1..i + 3], 16).unwrap());
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out.clone()).unwrap_or_else(|_| String::from_utf8_lossy(&out).into_owned())
+}
+
+/// The file `href` names in the site (a path from the site's root, or from the page's folder); None for an address
+/// on the web or outside the site.
+pub fn resolve(root: &str, directory: &str, href: &str) -> Option<String> {
+    let path = href.trim().split(['?', '#']).next().unwrap_or("");
+    if path.is_empty() || path.starts_with("//") || has_scheme(path) {
+        return None;
+    }
+    let path = unescape(path);
+    let full = full_path(&if let Some(rest) = path.strip_prefix('/') {
+        combine(root, rest.trim_start_matches('/'))
+    } else {
+        combine(directory, &path)
+    });
+    starts_with_ignore_case(&full, root).then_some(full)
+}
+
+/// An image's address: a data: URL as it is, a file of the site, None for the web (offline).
+pub fn image_address(root: &str, directory: &str, src: &str) -> Option<String> {
+    let mut address = src.trim().to_string();
+    if address.len() >= 5 && address[..5].eq_ignore_ascii_case("data:") {
+        return Some(address);
+    }
+    if address.starts_with("//") {
+        address = format!("https:{address}");
+    }
+    let lower = address.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return None;
+    }
+    resolve(root, directory, &address)
+}
+
+/// A style sheet's relative `url()`s and `@import`s made relative to the site's root (`/…`).
+pub fn rebase_urls(css: &str, sheet_directory: &str, root: &str) -> String {
+    let rebase = |address: &str| -> String {
+        let trimmed = address.trim();
+        if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with('#') || has_scheme(trimmed) {
+            return address.to_string();
+        }
+        let cut = trimmed.find(['?', '#']);
+        let (path, rest) = match cut {
+            Some(c) => (&trimmed[..c], &trimmed[c..]),
+            None => (trimmed, ""),
+        };
+        let full = full_path(&combine(sheet_directory, &unescape(path)));
+        if !starts_with_ignore_case(&full, root) {
+            return address.to_string();
+        }
+        let relative = full[root.len()..].trim_start_matches('\\').replace('\\', "/");
+        format!("/{relative}{rest}")
+    };
+    // url\(\s*(['"]?)([^'")]*)\1\s*\)
+    let b = css.as_bytes();
+    let mut out = String::with_capacity(css.len());
+    let mut copied = 0;
+    let mut i = 0;
+    let ws = |mut j: usize| {
+        while let Some(c) = css.get(j..).and_then(|r| r.chars().next()).filter(|c| c.is_whitespace()) {
+            j += c.len_utf8();
+        }
+        j
+    };
+    while i + 4 <= b.len() {
+        if !b[i..i + 4].eq_ignore_ascii_case(b"url(") {
+            i += 1;
+            continue;
+        }
+        let start = ws(i + 4);
+        let attempt = |quote: Option<u8>| -> Option<(String, usize, String)> {
+            let mut j = start;
+            if let Some(q) = quote {
+                if b.get(j) != Some(&q) {
+                    return None;
+                }
+                j += 1;
+            }
+            let from = j;
+            while j < b.len() && !matches!(b[j], b'\'' | b'"' | b')') {
+                j += 1;
+            }
+            let address = css[from..j].to_string();
+            if let Some(q) = quote {
+                if b.get(j) != Some(&q) {
+                    return None;
+                }
+                j += 1;
+            }
+            let k = ws(j);
+            (b.get(k) == Some(&b')')).then(|| (address, k + 1, quote.map(|q| (q as char).to_string()).unwrap_or_default()))
+        };
+        let found = attempt(Some(b'\'')).or_else(|| attempt(Some(b'"'))).or_else(|| attempt(None));
+        match found {
+            Some((address, end, q)) => {
+                out.push_str(&css[copied..i]);
+                out.push_str(&format!("url({q}{}{q})", rebase(&address)));
+                copied = end;
+                i = end;
+            }
+            None => i += 1,
+        }
+    }
+    out.push_str(&css[copied..]);
+    // @import\s+(['"])([^'"]+)\1
+    let css = out;
+    let b = css.as_bytes();
+    let mut out = String::with_capacity(css.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while i + 7 <= b.len() {
+        if !b[i..i + 7].eq_ignore_ascii_case(b"@import") {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 7;
+        let ws_start = j;
+        while let Some(c) = css.get(j..).and_then(|r| r.chars().next()).filter(|c| c.is_whitespace()) {
+            j += c.len_utf8();
+        }
+        if j == ws_start || j >= b.len() || !matches!(b[j], b'\'' | b'"') {
+            i += 1;
+            continue;
+        }
+        let q = b[j];
+        let from = j + 1;
+        let mut k = from;
+        while k < b.len() && !matches!(b[k], b'\'' | b'"') {
+            k += 1;
+        }
+        if k == from || k >= b.len() || b[k] != q {
+            i += 1;
+            continue;
+        }
+        out.push_str(&css[copied..i]);
+        out.push_str(&format!("@import {}{}{}", q as char, rebase(&css[from..k]), q as char));
+        copied = k + 1;
+        i = k + 1;
+    }
+    out.push_str(&css[copied..]);
+    out
+}
+
+/// Standard base64 (as .NET's `Convert.FromBase64String` takes it once white space is gone).
+fn base64(text: &str) -> Option<Vec<u8>> {
+    let b = text.as_bytes();
+    if b.len() % 4 != 0 {
+        return None;
+    }
+    let value = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => (c - b'A') as u32,
+            b'a'..=b'z' => (c - b'a' + 26) as u32,
+            b'0'..=b'9' => (c - b'0' + 52) as u32,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        })
+    };
+    let mut out = Vec::with_capacity(b.len() / 4 * 3);
+    for (n, chunk) in b.chunks(4).enumerate() {
+        let last = n == b.len() / 4 - 1;
+        let pad = chunk.iter().rev().take_while(|&&c| c == b'=').count();
+        if pad > 2 || (pad > 0 && !last) {
+            return None;
+        }
+        let mut v = 0u32;
+        for &c in &chunk[..4 - pad] {
+            v = v << 6 | value(c)?;
+        }
+        v <<= 6 * pad as u32;
+        out.push((v >> 16) as u8);
+        if pad < 2 {
+            out.push((v >> 8) as u8);
+        }
+        if pad < 1 {
+            out.push(v as u8);
+        }
+    }
+    Some(out)
+}
+
+/// A data: URL's bytes (base64, or percent-encoded text), or a file's.
+pub fn read_image(address: &str) -> Option<Vec<u8>> {
+    if address.len() >= 5 && address[..5].eq_ignore_ascii_case("data:") {
+        let comma = address.find(',')?;
+        let header = &address[5..comma];
+        let data = &address[comma + 1..];
+        return if header.to_ascii_lowercase().ends_with(";base64") {
+            base64(&unescape(data).replace([' ', '\n', '\r'], ""))
+        } else {
+            Some(unescape(data).into_bytes())
+        };
+    }
+    let bytes = std::fs::read(address).ok()?;
+    (bytes.len() <= 32 * 1024 * 1024).then_some(bytes)
+}
+
+/// An image's natural size: a PNG's, GIF's, JPEG's, WebP's or SVG's.
+pub fn image_size(address: &str) -> Option<(f64, f64)> {
+    let data = read_image(address)?;
+    let head_bytes = &data[..data.len().min(512)];
+    let head = String::from_utf8_lossy(head_bytes);
+    let head = head.trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']).to_string();
+    let lower = head.to_lowercase();
+    let svg = lower.starts_with("<svg") || (lower.starts_with("<?xml") && lower.contains("<svg"));
+    if svg { svg_size(&String::from_utf8_lossy(&data)) } else { raster_size(&data) }
+}
+
+fn be32(d: &[u8], at: usize) -> u32 {
+    u32::from_be_bytes([d[at], d[at + 1], d[at + 2], d[at + 3]])
+}
+fn be16(d: &[u8], at: usize) -> u32 {
+    u16::from_be_bytes([d[at], d[at + 1]]) as u32
+}
+fn le16(d: &[u8], at: usize) -> u32 {
+    u16::from_le_bytes([d[at], d[at + 1]]) as u32
+}
+fn le32(d: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([d[at], d[at + 1], d[at + 2], d[at + 3]])
+}
+
+fn raster_size(d: &[u8]) -> Option<(f64, f64)> {
+    if d.len() >= 24 && d[0] == 0x89 && &d[1..4] == b"PNG" {
+        return Some((be32(d, 16) as f64, be32(d, 20) as f64));
+    }
+    if d.len() >= 10 && &d[0..3] == b"GIF" {
+        return Some((le16(d, 6) as f64, le16(d, 8) as f64));
+    }
+    if d.len() >= 4 && d[0] == 0xFF && d[1] == 0xD8 {
+        let mut i = 2;
+        while i + 9 < d.len() {
+            if d[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            let marker = d[i + 1];
+            if marker == 0xD8 || marker == 0x01 || (0xD0..=0xD7).contains(&marker) || marker == 0xFF {
+                i += if marker == 0xFF { 1 } else { 2 };
+                continue;
+            }
+            let length = be16(d, i + 2) as usize;
+            if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+                return Some((be16(d, i + 7) as f64, be16(d, i + 5) as f64));
+            }
+            i += 2 + length;
+        }
+        return None;
+    }
+    if d.len() >= 30 && &d[0..4] == b"RIFF" && d[8] == b'W' && d[9] == b'E' {
+        return match &d[12..16] {
+            b"VP8 " => Some(((le16(d, 26) & 0x3FFF) as f64, (le16(d, 28) & 0x3FFF) as f64)),
+            b"VP8L" => Some((((le32(d, 21) & 0x3FFF) + 1) as f64, (((le32(d, 21) >> 14) & 0x3FFF) + 1) as f64)),
+            b"VP8X" => Some((
+                ((d[24] as u32 | (d[25] as u32) << 8 | (d[26] as u32) << 16) + 1) as f64,
+                ((d[27] as u32 | (d[28] as u32) << 8 | (d[29] as u32) << 16) + 1) as f64,
+            )),
+            _ => None,
+        };
+    }
+    None
+}
+
+/// An attribute of the svg root: `\s{name}\s*=\s*["']…["']`, its value.
+fn svg_attribute<'a>(attributes: &'a str, name: &str) -> Option<&'a str> {
+    let b = attributes.as_bytes();
+    let mut from = 0;
+    while let Some(p) = attributes[from..].find(name) {
+        let at = from + p;
+        from = at + 1;
+        if at == 0 || !(b[at - 1] as char).is_whitespace() {
+            continue;
+        }
+        let mut j = at + name.len();
+        while j < b.len() && (b[j] as char).is_whitespace() {
+            j += 1;
+        }
+        if b.get(j) != Some(&b'=') {
+            continue;
+        }
+        j += 1;
+        while j < b.len() && (b[j] as char).is_whitespace() {
+            j += 1;
+        }
+        if !matches!(b.get(j), Some(b'"') | Some(b'\'')) {
+            continue;
+        }
+        let start = j + 1;
+        let end = attributes[start..].find(['"', '\'']).map(|e| start + e)?;
+        return Some(&attributes[start..end]);
+    }
+    None
+}
+
+fn svg_size(svg: &str) -> Option<(f64, f64)> {
+    // <svg\b([^>]*)>, ignoring case.
+    let lower = svg.to_ascii_lowercase();
+    let mut from = 0;
+    let attributes = loop {
+        let p = lower[from..].find("<svg")? + from;
+        let after = p + 4;
+        let boundary = svg[after..].chars().next().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+        if boundary {
+            let end = svg[after..].find('>')? + after;
+            break &svg[after..end];
+        }
+        from = p + 1;
+    };
+    let length = |name: &str| -> Option<f64> {
+        let v = svg_attribute(attributes, name)?.trim();
+        let v = v.strip_suffix("px").map(str::trim_end).unwrap_or(v);
+        if v.is_empty() || !v.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
+            return None;
+        }
+        crate::number::parse_double(v)
+    };
+    let (width, height) = (length("width"), length("height"));
+    let mut ratio = None;
+    if let Some(view_box) = svg_attribute(attributes, "viewBox") {
+        let v: Vec<f64> = view_box.split([' ', ',']).filter(|p| !p.is_empty()).map(|p| crate::number::parse_double(p).unwrap_or(0.0)).collect();
+        if v.len() == 4 && v[2] > 0.0 && v[3] > 0.0 {
+            ratio = Some(v[2] / v[3]);
+        }
+    }
+    if let (Some(w), Some(h)) = (width, height) {
+        return Some((w, h));
+    }
+    let r = ratio?;
+    if let Some(w) = width {
+        return Some((w, w / r));
+    }
+    if let Some(h) = height {
+        return Some((h * r, h));
+    }
+    Some(if r >= 2.0 { (300.0, 300.0 / r) } else { (150.0 * r, 150.0) })
+}
+
+/// The platform's fonts: each face (lower case, as Windows' registry names it) and its file.
+pub fn platform_faces() -> &'static HashMap<String, String> {
+    static FACES: OnceLock<HashMap<String, String>> = OnceLock::new();
+    FACES.get_or_init(read_faces)
+}
+
+/// The families of the platform's faces (" bold", " italic" taken off).
+pub fn platform_families() -> HashSet<String> {
+    platform_faces().keys().map(|f| f.replace(" bold italic", "").replace(" bold", "").replace(" italic", "")).collect()
+}
+
+fn loaded_font(path: &str) -> Option<std::sync::Arc<TrueType>> {
+    static FONTS: OnceLock<Mutex<HashMap<String, Option<std::sync::Arc<TrueType>>>>> = OnceLock::new();
+    let fonts = FONTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = fonts.lock().unwrap();
+    map.entry(path.to_string()).or_insert_with(|| TrueType::load(path).map(std::sync::Arc::new)).clone()
+}
+
+/// The width of `0` and the normal line height of a face at a size.
+pub fn font_metrics(face: &str, size: f64) -> Option<(f64, f64)> {
+    let path = platform_faces().get(face)?;
+    let font = loaded_font(path)?;
+    let (ascent, descent, gap) = font.line_metrics(size);
+    Some((font.advance('0' as u32, size).unwrap_or(size / 2.0), ascent + descent + gap))
+}
+
+/// A text's width in a face at a size: its characters' advances and kerning.
+pub fn text_width(face: &str, size: f64, text: &str) -> Option<f64> {
+    let path = platform_faces().get(face)?;
+    let font = loaded_font(path)?;
+    let units: Vec<u32> = text.encode_utf16().map(u32::from).collect();
+    let mut width = 0.0;
+    for &c in &units {
+        width += font.advance(c, size).unwrap_or(0.0);
+    }
+    if units.len() > 1 {
+        let kerning: HashMap<(u32, u32), f64> = font.kerning_pairs(&units, size).into_iter().map(|(l, r, a)| ((l, r), a)).collect();
+        for i in 1..units.len() {
+            width += kerning.get(&(units[i - 1], units[i])).copied().unwrap_or(0.0);
+        }
+    }
+    Some(width)
+}
+
+#[cfg(windows)]
+fn read_faces() -> HashMap<String, String> {
+    use std::ffi::c_void;
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegOpenKeyExW(key: isize, sub: *const u16, options: u32, sam: u32, result: *mut isize) -> i32;
+        fn RegEnumValueW(key: isize, index: u32, name: *mut u16, name_len: *mut u32, reserved: *mut u32, ty: *mut u32, data: *mut u8, data_len: *mut u32) -> i32;
+        fn RegCloseKey(key: isize) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn ExpandEnvironmentStringsW(src: *const u16, dst: *mut u16, size: u32) -> u32;
+    }
+    let _ = std::ptr::null::<c_void>();
+    let windows = std::env::var("WINDIR").or_else(|_| std::env::var("SystemRoot")).unwrap_or_else(|_| "C:\\Windows".into());
+    let system = format!("{windows}\\Fonts");
+    let sub: Vec<u16> = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts\0".encode_utf16().collect();
+    let mut faces = HashMap::new();
+    for hive in [0x80000002u32 as i32 as isize, 0x80000001u32 as i32 as isize] {
+        let mut key: isize = 0;
+        // SAFETY: plain Win32 registry calls on buffers this function owns.
+        unsafe {
+            if RegOpenKeyExW(hive, sub.as_ptr(), 0, 0x20019, &mut key) != 0 {
+                continue;
+            }
+            let mut index = 0;
+            loop {
+                let mut name = vec![0u16; 16384];
+                let mut name_len = name.len() as u32;
+                let mut ty = 0u32;
+                let mut data = vec![0u8; 65536];
+                let mut data_len = data.len() as u32;
+                let r = RegEnumValueW(key, index, name.as_mut_ptr(), &mut name_len, std::ptr::null_mut(), &mut ty, data.as_mut_ptr(), &mut data_len);
+                if r != 0 {
+                    break;
+                }
+                index += 1;
+                if ty != 1 && ty != 2 {
+                    continue;
+                }
+                let name = String::from_utf16_lossy(&name[..name_len as usize]);
+                let wide: Vec<u16> = data[..data_len as usize].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
+                let mut file = String::from_utf16_lossy(&wide[..end]);
+                if ty == 2 {
+                    let src: Vec<u16> = file.encode_utf16().chain(std::iter::once(0)).collect();
+                    let mut dst = vec![0u16; 32768];
+                    let n = ExpandEnvironmentStringsW(src.as_ptr(), dst.as_mut_ptr(), dst.len() as u32);
+                    if n > 0 {
+                        file = String::from_utf16_lossy(&dst[..(n as usize - 1).min(dst.len())]);
+                    }
+                }
+                let extension = file.rfind('.').map(|i| file[i..].to_lowercase()).unwrap_or_default();
+                if name.contains('&') || (extension != ".ttf" && extension != ".otf") {
+                    continue;
+                }
+                let face = strip_font_kind(&name).trim().to_string();
+                let face = crate::compiler::lower_invariant(&face);
+                let rooted = file.starts_with('\\') || (file.len() >= 2 && file.as_bytes()[1] == b':');
+                let path = if rooted { file.clone() } else { format!("{system}\\{file}") };
+                if std::path::Path::new(&path).exists() {
+                    faces.entry(face).or_insert(path);
+                }
+            }
+            RegCloseKey(key);
+        }
+    }
+    faces
+}
+
+#[cfg(not(windows))]
+fn read_faces() -> HashMap<String, String> {
+    HashMap::new()
+}
+
+/// `\s*\((TrueType|OpenType)\)\s*$` taken off a registry name.
+fn strip_font_kind(name: &str) -> &str {
+    let t = name.trim_end();
+    for kind in ["(TrueType)", "(OpenType)"] {
+        if let Some(rest) = t.strip_suffix(kind) {
+            return rest.trim_end();
+        }
+    }
+    name
+}
+
+/// Compiles the page `page` of the site in `folder` with `options` (as `StaticSite.Compile`, offline).
+pub fn compile_site(folder: &str, page: &str, options: CompileOptions) -> std::io::Result<CompiledPage> {
+    let root = full_path(folder);
+    let file = full_path(&combine(&root, page));
+    let directory = directory_of(&file);
+    let html = String::from_utf8_lossy(&std::fs::read(&file)?).into_owned();
+    let html = html.strip_prefix('\u{FEFF}').unwrap_or(&html).to_string();
+    let (r1, d1) = (root.clone(), directory.clone());
+    let (r2, d2) = (root.clone(), directory.clone());
+    let (r3, d3) = (root.clone(), directory.clone());
+    let options = CompileOptions {
+        load_stylesheet: Some(Rc::new(move |href: &str| {
+            Some(match resolve(&r1, &d1, href) {
+                Some(css) => match std::fs::read(&css).map(|b| String::from_utf8_lossy(&b).into_owned()) {
+                    Ok(text) => {
+                        let text = text.strip_prefix('\u{FEFF}').unwrap_or(&text).to_string();
+                        rebase_urls(&text, &directory_of(&css), &r1)
+                    }
+                    Err(_) => String::new(),
+                },
+                None => String::new(),
+            })
+        })),
+        image_size: Some(Rc::new(move |src: &str| image_address(&r2, &d2, src).and_then(|a| image_size(&a)))),
+        font_metrics: options.font_metrics.clone().or_else(|| Some(Rc::new(font_metrics))),
+        text_width: options.text_width.clone().or_else(|| Some(Rc::new(text_width))),
+        resolve_image: Some(Rc::new(move |src: &str| image_address(&r3, &d3, src))),
+        ..options
+    };
+    Ok(compile(&html, options))
+}
+
+/// The options LilyFrameDesktop compiles a site with on this machine (Windows 11: its 15 px scrollbar, 10 px thin).
+pub fn desktop_options(width: f64, height: f64) -> CompileOptions {
+    CompileOptions {
+        viewport_width: width,
+        viewport_height: height,
+        scrollbar_width: 15.0,
+        thin_scrollbar_width: 10.0,
+        platform: Some(Platform { platforms: "windows windows11".into(), target: "native".into() }),
+        font_faces: Some(platform_faces().keys().cloned().collect()),
+        installed_families: Some(platform_families()),
+        best_effort: true,
+        states: true,
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_and_urls() {
+        assert_eq!(full_path("C:/a/b/../c/./d.css"), "C:\\a\\c\\d.css");
+        assert_eq!(resolve("C:\\site", "C:\\site\\css", "../img/a%20b.png?x"), Some("C:\\site\\img\\a b.png".into()));
+        assert_eq!(resolve("C:\\site", "C:\\site", "https://x/y"), None);
+        assert_eq!(rebase_urls("a{b:url(\"../img/x.png\") url(data:x) url( y.png )}", "C:\\site\\css", "C:\\site"), "a{b:url(\"/img/x.png\") url(data:x) url(/css/y.png)}");
+        assert_eq!(base64("aGVsbG8="), Some(b"hello".to_vec()));
+    }
+}
+
+/// The window LilyFrameDesktop shows the page in: the page's viewport as a box around its root (its overflow, its
+/// scrollbar's width, its canvas, white when the page leaves it transparent).
+pub fn viewport_root(page: &mut CompiledPage) -> Option<crate::node::NodeId> {
+    use crate::ui::{UiDisplay, UiStyle};
+    let root = page.root?;
+    let viewport = page.viewport.clone().unwrap_or_default();
+    let mut node = crate::node::Node::new(UiStyle {
+        display: UiDisplay::Block,
+        overflow: viewport.overflow,
+        scrollbar_width: viewport.scrollbar_width,
+        rgba: if viewport.canvas_rgba != 0 { viewport.canvas_rgba } else { 0xFFFFFFFF },
+        ..UiStyle::initial()
+    });
+    node.name = Some("#viewport".into());
+    let id = page.tree.add_node(node);
+    page.tree.add(id, &[root]);
+    Some(id)
+}

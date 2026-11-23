@@ -167,6 +167,7 @@ impl Compilation {
             node.background = backdrop;
             node.shadows = shadows;
             node.radii_percent = c.radii_percent;
+            node.media = media.clone();
             node.href = if !inside && tag == "a" { e.attr("href").map(str::to_string) } else { None };
             node.fixed = c.is_fixed;
             node.z_index = c.z_index;

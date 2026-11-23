@@ -1,6 +1,6 @@
 # The C# compiler, file by file
 
-Reference: FrogEngine-Csharp `lf-lily-desktop-host` 850d1a4b (merged into `lily/froglight-bundle` 996be0e2),
+Reference: FrogEngine-Csharp `lf-lily-desktop-host` 53643fb5 (merged into `lily/froglight-bundle` dc765746),
 `LilyFrame.FrogEngine/`. Oracle: `LilyFrameDesktop --site <dir> --size 1000x1000 --bundle x.lfb` (bundle format 3,
 the core's 784-byte style at document ABI 21); the Rust compiler writes the same `NODE` records.
 
@@ -11,8 +11,17 @@ the core's 784-byte style at document ABI 21); the Rust compiler writes the same
 | `Css/CssSelector.cs` | `selector.rs` (thread-local match state for the C# `[ThreadStatic]` fields) | ported |
 | `Css/CssCascade.cs`, `Css/CssCascade.States.cs` | `cascade.rs` (regexes written by hand) | ported |
 | `CssValidity.cs` | `validity.rs` | ported |
-| `Css/UserAgentStylesheet.cs` | `ua.rs` | to do |
+| `Css/UserAgentStylesheet.cs` | `ua.rs` (copied by the port's script) | ported |
 | `UiStyle.cs` (interop) | `ui.rs`, `ui_gen.rs` (generated) | ported |
-| `HtmlCssCompiler.cs` and its partials | `compiler/` | to do |
+| `HtmlCssCompiler.cs` | `compiler/{mod,build,compute,apply,finish}.rs`, `values.rs`, `computed.rs` | ported |
+| `HtmlCssCompiler.Paint.cs`, `.Grid.cs`, `.Hints.cs`, `.PseudoElements.cs` | `compiler/{paint,grid,hints,pseudo}.rs` | ported |
+| `HtmlCssCompiler.States.cs` (restyling for states and the viewport) | `compiler/stubs.rs` | to do |
+| `StaticSite.cs`, `PlatformFonts`, `TrueTypeMetrics` | `site.rs`, `truetype.rs` (FrogLight's) | ported |
 | `LilyNode.cs` and the node's parts | `node.rs` | ported |
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
+
+## Checked
+
+`cargo run --release --example compile_site -- <site> --oracle <bundle.lfb>`: the NODE section of the 7 sites (states,
+borders, forms, tables, html5-test-page, agency, bootstrap-cheatsheet) at 1000x1000 is identical, byte for byte, to
+the C# bundle's (75 KB to 2 MB). 70-220 ms a page in release, the platform's fonts read once.
