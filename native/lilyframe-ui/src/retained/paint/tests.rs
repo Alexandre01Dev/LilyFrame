@@ -34,6 +34,9 @@ const SET: TextStyle = TextStyle {
     font_size: 16.0,
     line_height: crate::text::LineHeight::Normal,
     letter_spacing: 0.0,
+    word_spacing: 0.0,
+    indent: crate::text::TextIndent::NONE,
+    kerning: crate::text::FontKerning::Auto,
     white_space: crate::text::WhiteSpace::Normal,
     align: crate::text::TextAlign::Start,
 };
@@ -9166,4 +9169,302 @@ fn an_absolute_stretch_height_fills_from_its_static_position() {
     };
     assert_eq!(lay_out(true), 55.0);
     assert_eq!(lay_out(false), 50.0);
+}
+
+/// An absolute table is not stretched between its insets: its width is its own, and auto margins center it (as Edge
+/// 158 lays out WPT css-position `position-absolute-center-006`: 100 wide at 50 in a 200 wide block). An absolute box
+/// its flex parent centers at its static position fits twice the room from that position's center to the nearer
+/// edge of its containing block (CSS Position 3 §4.1, `position-absolute-center-001`: centered at 30 in a 100 wide
+/// block, a text of min-content 32 and max-content 68 is 60 wide at 0).
+#[test]
+fn absolute_tables_and_centered_static_positions_keep_their_width() {
+    use crate::flex::{JustifyContent, Position};
+    let block = |width: f64, height: f64| {
+        let mut style = sized(width, height);
+        style.layout.display = Display::Block;
+        style
+    };
+    // The table between zero insets, auto margins.
+    let (mut tabled, _) = document();
+    let mut cb = block(200.0, 100.0);
+    cb.layout.position = Position::Relative;
+    let mut table = Style::default();
+    table.layout.display = Display::Table;
+    table.layout.position = Position::Absolute;
+    table.layout.inset.left = Length::Points(0.0);
+    table.layout.inset.right = Length::Points(0.0);
+    table.layout.margin.left = Length::Auto;
+    table.layout.margin.right = Length::Auto;
+    let ids = apply(
+        &mut tabled,
+        &[
+            insert(None, cb),
+            insert(Some(0), table),
+            insert(Some(1), block(100.0, 100.0)),
+        ],
+        "",
+    );
+    let rects = rects_of(&tabled, &ids);
+    assert_eq!((rects[1].0, rects[1].2), (50.0, 100.0));
+    // Without insets, a table still fits the room its containing block leaves (`absolute-tables-010`): a text of
+    // min-content 32 and max-content 68 in a 40 wide block, 40 wide.
+    let (mut fitted, font) = document();
+    let mut text = String::new();
+    let mut cb = block(40.0, 100.0);
+    cb.layout.position = Position::Relative;
+    let mut table = Style::default();
+    table.layout.display = Display::Table;
+    table.layout.position = Position::Absolute;
+    let mut cell = Style::default();
+    cell.layout.display = Display::Block;
+    let mut leaf = Style::default();
+    leaf.layout.display = Display::Block;
+    leaf.layout.inline = true;
+    let leaf = text_leaf(leaf, font, &mut text, "aaaa bbbb");
+    let ids = apply(
+        &mut fitted,
+        &[
+            insert(None, cb),
+            insert(Some(0), table),
+            insert(Some(1), cell),
+            insert(Some(2), leaf),
+        ],
+        &text,
+    );
+    let rects = rects_of(&fitted, &ids);
+    assert_eq!((rects[1].0, rects[1].2), (0.0, 40.0));
+    // The centered static position, a text of min-content 32 and max-content 68.
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut cb = block(100.0, 100.0);
+    cb.layout.position = Position::Relative;
+    let mut parent = sized(40.0, 100.0);
+    parent.layout.justify_content = JustifyContent::Center;
+    parent.layout.margin.left = Length::Points(10.0);
+    parent.layout.position = Position::Static;
+    let mut boxed = Style::default();
+    boxed.layout.display = Display::Block;
+    boxed.layout.position = Position::Absolute;
+    boxed.layout.inset.top = Length::Points(0.0);
+    let mut leaf = Style::default();
+    leaf.layout.display = Display::Block;
+    leaf.layout.inline = true;
+    let leaf = text_leaf(leaf, font, &mut text, "aaaa bbbb");
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, cb),
+            insert(Some(0), parent),
+            insert(Some(1), boxed),
+            insert(Some(2), leaf),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[2].0, rects[2].2), (0.0, 60.0));
+}
+
+// ---- Transforms (document ABI 37) ----
+
+#[test]
+fn a_translated_box_and_what_is_inside_it_are_drawn_and_hit_where_it_moved() {
+    let (mut document, _) = document();
+    let root = sized(200.0, 100.0);
+    let mut card = sized(50.0, 40.0);
+    card.rgba = 0xff00_00ff;
+    card.layout.position = Position::Static;
+    // translateX(100%) translateY(10px): the box's own width across, 10 points down.
+    card.transform = Some(crate::retained::Transform {
+        ew: 1.0,
+        f: 10.0,
+        ..crate::retained::Transform::IDENTITY
+    });
+    let mut inner = sized(20.0, 10.0);
+    inner.rgba = 0x00ff_00ff;
+    let mut after = sized(30.0, 30.0);
+    after.rgba = 0x0000_ffff;
+    // In flow (static, where the core's initial position is relative).
+    after.layout.position = Position::Static;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), card),
+            insert(Some(1), inner),
+            insert(Some(0), after),
+        ],
+        "",
+    );
+    // The box after it in flow comes first: a transformed box is a stacking context, painted with the positioned
+    // boxes (CSS Transforms 1 §3).
+    assert_eq!(
+        document.display_list().commands,
+        vec![
+            PaintCommand::Fill {
+                node: ids[3],
+                rect: rect(50.0, 0.0, 30.0, 30.0),
+                radii: Corners::default(),
+                rgba: 0x0000_ffff,
+            },
+            PaintCommand::Fill {
+                node: ids[1],
+                rect: rect(50.0, 10.0, 50.0, 40.0),
+                radii: Corners::default(),
+                rgba: 0xff00_00ff,
+            },
+            PaintCommand::Fill {
+                node: ids[2],
+                rect: rect(50.0, 10.0, 20.0, 10.0),
+                radii: Corners::default(),
+                rgba: 0x00ff_00ff,
+            },
+        ]
+    );
+    assert_eq!(document.hit_test(60.0, 15.0), Some(ids[2]));
+    assert_eq!(document.hit_test(75.0, 45.0), Some(ids[1]));
+    assert_eq!(document.hit_test(60.0, 5.0), Some(ids[3]));
+    // Where it is laid out, nothing of it is left.
+    assert_eq!(document.hit_test(5.0, 5.0), Some(ids[0]));
+}
+
+#[test]
+fn a_scaled_box_is_drawn_about_its_centre_with_its_text_at_the_drawn_size() {
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let root = sized(200.0, 100.0);
+    let mut button = sized(40.0, 20.0);
+    button.rgba = 0xff00_00ff;
+    button.border_rgba = 0x0000_00ff;
+    button.layout.border = edges(2.0);
+    button.radii = corners(4.0);
+    // scale(2) about the centre (transform-origin 50% 50%): translate(50%, 50%) scale(2) translate(-50%, -50%).
+    button.transform = Some(crate::retained::Transform {
+        a: 2.0,
+        d: 2.0,
+        ew: -0.5,
+        fh: -0.5,
+        ..crate::retained::Transform::IDENTITY
+    });
+    let label = text_leaf(Style::default(), font, &mut text, "ab");
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), button),
+            insert(Some(1), label),
+        ],
+        &text,
+    );
+    let list = document.display_list();
+    assert_eq!(
+        list.commands[..2],
+        [
+            PaintCommand::Fill {
+                node: ids[1],
+                rect: rect(-20.0, -10.0, 80.0, 40.0),
+                radii: corners(8.0),
+                rgba: 0xff00_00ff,
+            },
+            PaintCommand::Border {
+                node: ids[1],
+                rect: rect(-20.0, -10.0, 80.0, 40.0),
+                radii: corners(8.0),
+                widths: edges(4.0),
+                rgba: 0x0000_00ff,
+            },
+        ]
+    );
+    let Some(PaintCommand::Text { font_size, .. }) = list.commands.get(2) else {
+        panic!("a Text command after the box's own: {:?}", list.commands);
+    };
+    assert_eq!(*font_size, 32.0);
+    // Its content box starts at 2 (inside the border): a at 2 and b at 10 are drawn at 2 x - 20.
+    let xs: Vec<f64> = list.glyphs.iter().map(|glyph| glyph.x).collect();
+    assert_eq!(xs, vec![-16.0, 0.0]);
+    assert_eq!(document.hit_test(55.0, 25.0), Some(ids[1]));
+    assert_eq!(document.hit_test(65.0, 25.0), Some(ids[0]));
+}
+
+#[test]
+fn a_rotated_box_is_pushed_as_a_matrix_drawn_as_laid_out_inside_and_hit_through_it() {
+    let (mut document, _) = document();
+    let root = sized(200.0, 100.0);
+    let mut turned = sized(50.0, 40.0);
+    turned.rgba = 0xff00_00ff;
+    turned.layout.position = Position::Static;
+    // rotate(90deg) about the top left corner: (x, y) drawn at (-y, x).
+    turned.transform = Some(crate::retained::Transform {
+        a: 0.0,
+        b: 1.0,
+        c: -1.0,
+        d: 0.0,
+        ..crate::retained::Transform::IDENTITY
+    });
+    let mut after = sized(30.0, 30.0);
+    after.rgba = 0x0000_ffff;
+    after.layout.position = Position::Static;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), turned),
+            insert(Some(0), after),
+        ],
+        "",
+    );
+    assert_eq!(
+        document.display_list().commands,
+        vec![
+            PaintCommand::Fill {
+                node: ids[2],
+                rect: rect(50.0, 0.0, 30.0, 30.0),
+                radii: Corners::default(),
+                rgba: 0x0000_ffff,
+            },
+            PaintCommand::PushTransform {
+                node: ids[1],
+                matrix: [0.0, 1.0, -1.0, 0.0, 0.0, 0.0],
+            },
+            PaintCommand::Fill {
+                node: ids[1],
+                rect: rect(0.0, 0.0, 50.0, 40.0),
+                radii: Corners::default(),
+                rgba: 0xff00_00ff,
+            },
+            PaintCommand::PopTransform { node: ids[1] },
+        ]
+    );
+    // Where it is drawn now, left of the root: (-20, 25) is its (25, 20).
+    assert_eq!(document.hit_test(-20.0, 25.0), Some(ids[1]));
+    assert_eq!(document.hit_test(5.0, 5.0), Some(ids[0]));
+}
+
+#[test]
+fn a_transformation_patched_in_is_drawn_and_patched_out_is_gone() {
+    let (mut document, _) = document();
+    let root = sized(200.0, 100.0);
+    let mut card = sized(50.0, 40.0);
+    card.rgba = 0xff00_00ff;
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), card)],
+        "",
+    );
+    let moved = Style {
+        transform: Some(crate::retained::Transform {
+            e: 30.0,
+            ..crate::retained::Transform::IDENTITY
+        }),
+        ..card
+    };
+    let fill = |document: &UiDocument| match document.display_list().commands[0] {
+        PaintCommand::Fill { rect: r, .. } => r,
+        ref other => panic!("a fill: {other:?}"),
+    };
+    let scene = document.scene_revision();
+    apply(&mut document, &[patch(ids[1], fields::POSITION, moved)], "");
+    assert_eq!(fill(&document), rect(30.0, 0.0, 50.0, 40.0));
+    assert_ne!(document.scene_revision(), scene);
+    apply(&mut document, &[patch(ids[1], fields::POSITION, card)], "");
+    assert_eq!(fill(&document), rect(0.0, 0.0, 50.0, 40.0));
 }

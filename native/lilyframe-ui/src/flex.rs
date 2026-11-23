@@ -152,6 +152,8 @@ pub struct Strut {
     pub area: (f64, f64),
     /// The font's size (zero without a font): sub- and superscripts and `middle` refer to it.
     pub size: f64,
+    /// The container's `text-indent` (its first line's).
+    pub indent: crate::text::TextIndent,
 }
 
 #[derive(Clone, Debug)]

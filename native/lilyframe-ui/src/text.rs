@@ -19,7 +19,9 @@
 //!   letter spacing (after every character, spaces included, as browsers do; negative spacing narrows, and a width
 //!   that would be negative is 0), plus the font's kerning with the character after it (its pairs, from the host's
 //!   `kern` table or GPOS pair adjustments, scaled the same way): within a word, across a collapsed space (the pairs
-//!   with a space), and across a break after a hyphen or a slash, never across text runs;
+//!   with a space), and across a break after a hyphen or a slash; an inline run also kerns a text's last character
+//!   with the next text's first across inline box edges that take no room ([`crate::inline`], as Edge 158); with
+//!   `font-kerning: none`, no pairs;
 //! - a line's height is `normal` (the font's ascent minus its descent plus its line gap, scaled), a multiple of the
 //!   font size, or a length;
 //! - `text-align` places each line in the width it is set in ([`set`]): start, end, centered, or justified (the room
@@ -164,6 +166,13 @@ impl Font {
         !self.kerning.is_empty()
     }
 
+    /// Whether a kerning pair may start with `left`: false when none does (no pair, or an ASCII character that starts
+    /// none), so that what may follow it need not be looked at.
+    pub fn kerns_after(&self, left: char) -> bool {
+        let left = left as u32;
+        !self.kerning.is_empty() && (left >= 128 || self.kerned_ascii & (1u128 << left) != 0)
+    }
+
     /// The kerning adjustment after `left` when `right` follows it, at the font's pixel size (0 without a pair).
     pub fn kern(&self, left: char, right: char) -> f64 {
         let left = left as u32;
@@ -223,9 +232,53 @@ pub struct TextStyle {
     pub line_height: LineHeight,
     /// Added after every character; may be negative.
     pub letter_spacing: f64,
+    /// Added after every word separator (a space or a no-break space, kept or collapsed; CSS `word-spacing`); may be
+    /// negative.
+    pub word_spacing: f64,
     pub white_space: WhiteSpace,
     /// Paint only: where each line goes in the width it is set in.
     pub align: TextAlign,
+    /// A block container's `text-indent`: how far its first line starts in (CSS Text 3 §8.1); its lines' only.
+    pub indent: TextIndent,
+    /// CSS `font-kerning`: whether the font's kerning pairs apply.
+    pub kerning: FontKerning,
+}
+
+/// CSS `font-kerning`: the font's kerning pairs apply but with `none` (Edge 158 kerns with `auto`, its initial value).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FontKerning {
+    #[default]
+    Auto,
+    Normal,
+    None,
+}
+
+/// CSS `text-indent`: a length, or a percentage of the block container's width; may be negative.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TextIndent {
+    pub value: f64,
+    pub percent: bool,
+}
+
+impl TextIndent {
+    /// No indent.
+    pub const NONE: TextIndent = TextIndent {
+        value: 0.0,
+        percent: false,
+    };
+
+    /// The indent in a block container `width` wide: a percentage of an infinite width (a max-content size) is none,
+    /// as Edge 158 sizes `float: left; text-indent: 20%`; within ±2^25 px, as Chromium clamps lengths (`-1e12em`
+    /// takes the text out of sight without leaving the coordinates the document holds).
+    pub fn resolve(self, width: f64) -> f64 {
+        const LIMIT: f64 = 33_554_432.0;
+        let indent = match (self.percent, width.is_finite()) {
+            (true, true) => self.value / 100.0 * width,
+            (true, false) => 0.0,
+            (false, _) => self.value,
+        };
+        indent.clamp(-LIMIT, LIMIT)
+    }
 }
 
 /// CSS `line-height`.
@@ -335,6 +388,8 @@ impl TextStyle {
             && line_height.is_finite()
             && line_height >= 0.0
             && self.letter_spacing.is_finite()
+            && self.word_spacing.is_finite()
+            && self.indent.value.is_finite()
     }
 }
 
@@ -581,6 +636,11 @@ impl Words<'_, '_> {
     pub(crate) fn trailing(&self) -> f64 {
         if self.keeps { self.gap } else { 0.0 }
     }
+
+    /// Whether `word` (one of these words) ends the text: nothing, not even white space, comes after it.
+    pub(crate) fn ends_text(&self, word: &Word<'_>) -> bool {
+        word.text.as_bytes().as_ptr_range().end == self.text.as_bytes().as_ptr_range().end
+    }
 }
 
 impl<'t> Iterator for Words<'_, 't> {
@@ -673,6 +733,11 @@ pub(crate) fn content_area(font: &Font, style: &TextStyle) -> (f64, f64) {
     (metrics.ascent * scale, -metrics.descent * scale)
 }
 
+/// The kerning after `left` when `right` follows it in `font` with `style`, scaled.
+pub(crate) fn kern(font: &Font, style: &TextStyle, left: char, right: char) -> f64 {
+    Setter { font, style }.kern(left, right)
+}
+
 /// A collapsed space's advance in `font` with `style`.
 pub(crate) fn space_advance(font: &Font, style: &TextStyle) -> f64 {
     Setter { font, style }.character(' ')
@@ -715,11 +780,19 @@ impl<'a> Setter<'a> {
     }
 
     fn character(&self, character: char) -> f64 {
-        self.font.advance(character) * self.scale() + self.style.letter_spacing
+        let separator = if matches!(character, ' ' | '\u{a0}') {
+            self.style.word_spacing
+        } else {
+            0.0
+        };
+        self.font.advance(character) * self.scale() + self.style.letter_spacing + separator
     }
 
     /// The kerning after `left` when `right` follows it, scaled.
     fn kern(&self, left: char, right: char) -> f64 {
+        if self.style.kerning == FontKerning::None {
+            return 0.0;
+        }
         let adjustment = self.font.kern(left, right);
         if adjustment == 0.0 {
             0.0
@@ -751,7 +824,7 @@ impl<'a> Setter<'a> {
             space: self.character(' '),
             last: None,
             joined: false,
-            kerns: self.font.kerns(),
+            kerns: self.font.kerns() && self.style.kerning != FontKerning::None,
         }
     }
 
@@ -849,7 +922,7 @@ impl<'a> Setter<'a> {
 
     /// Draws `word`'s glyphs from `x`, which it leaves after them.
     fn place(&self, word: &str, x: &mut f64, sink: &mut impl LineSink) {
-        if !self.font.kerns() {
+        if !self.font.kerns() || self.style.kerning == FontKerning::None {
             for character in word.chars() {
                 sink.glyph(character, *x);
                 *x += self.character(character);

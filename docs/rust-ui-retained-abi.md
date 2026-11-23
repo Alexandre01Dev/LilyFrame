@@ -1121,3 +1121,56 @@ column (by their first line) so justified share it, as far right as the largest 
 column contributions widened by that shim; `last baseline`'s group goes to the column's end (the widest of its border
 boxes and right margins after the shared edge). In block layout both are `START`. Orthogonal items' own baselines wait
 for writing modes in the hosts. Document ABIs 1 to 35 are refused.
+
+## Document ABI 37: transforms
+
+`lf_ui_style` grows by 80 bytes (904; `lf_ui_op` 992, its semantics mask at 984) with `transform`, ten doubles under
+`LF_UI_FIELD_POSITION` (C# `UiStyle.Transform`, a `UiTransform`; Rust `Style::transform`, a `retained::Transform`):
+`a b c d e f ew fw eh fh`, the map of the points of the box's border box, relative to its top left corner,
+`x' = a x + c y + e + ew w + eh h` and `y' = b x + d y + f + fw w + fh h` for a border box `w` by `h`. The host folds CSS
+`transform`, `transform-origin`, `translate`, `rotate` and `scale` into it (Transforms 2 §6: translate(origin), the
+three properties, the list, translate(−origin)); percentages of `translate` and of the origin are the `w` and `h`
+terms, so the ten numbers hold for any size the box is laid out at. 3D functions come flattened (z dropped, as a box
+without `perspective` is drawn). All zero, or the identity, is none; a value that is not finite is refused
+(`LF_UI_INVALID_STYLE`).
+
+A transformed box is a stacking context (CSS Transforms 1 §3; z-index auto counts as 0). The display list and
+hit-testing draw it and everything inside it through its transformation when it only moves and scales along the axes
+(`b = c = 0`, `a` and `d` positive): rectangles, corner radii (by the geometric mean of the two scales), border widths
+(each by its axis), glyph positions and the `Text` command's font size (by the vertical scale) come transformed, so a
+host draws `translate(-50%, -50%)`, `translateX(100%)` or a hover's `scale(1.05)` without knowing of it. Other
+transformations (rotations, skews, flips) come as `LF_UI_PAINT_PUSH_TRANSFORM` (7) before the box's commands and
+`LF_UI_PAINT_POP_TRANSFORM` (8) after what is inside it: the matrix `a b c d` in the command's `radii` (top left, top
+right, bottom right, bottom left) and `e f` in its `rect.x`, `rect.y`, `x' = a x + c y + e`, `y' = b x + d y + f`,
+the ancestors' scroll offsets and axis-aligned transformations composed in, the commands inside as laid out (nested ones
+relative); hit-testing maps the point back through any invertible transformation. Layout does not change:
+the transformed box is not yet the containing block of its fixed and absolute descendants, and its transformed bounds
+do not add to its scroll container's scrollable overflow. Document ABIs 1 to 36 are refused.
+
+## Document ABI 38: text-indent and word-spacing
+
+`lf_ui_style` grows by 24 bytes (928; `lf_ui_op` 1016, its semantics mask at 1008), both under
+`LF_UI_FIELD_CONTENT` (C# `UiStyle.TextIndent`, `WordSpacing`; `text::TextStyle::indent`, `word_spacing`):
+
+- `text_indent` (904, an `lf_ui_length`: auto for none, points or a percentage of the container's width, any sign), a
+  block container's beside its strut fields: the first line of the run its content starts with (its first child that
+  is shown, in flow and not a float is in it) starts that far in, the others at the start (CSS Text 3 §8.1); text-align
+  places the rest of the line. The first line's indent counts in the run's max-content width, and a length's in its
+  min-content width (with the first piece).
+- `word_spacing` (920, TEXT, any sign): added after each space and no-break space, kept or collapsed (CSS Text 3
+  §7.2), as the letter spacing is after every character.
+
+Document ABIs 1 to 37 are refused.
+
+## Document ABI 39: font-kerning
+
+`lf_ui_style` grows by 8 bytes (936; `lf_ui_op` 1024, its semantics mask at 1016), under `LF_UI_FIELD_CONTENT` (C#
+`UiStyle.FontKerning`, `UiFontKerning`; `text::TextStyle::kerning`, `text::FontKerning`):
+
+- `font_kerning` (928, TEXT): `LF_UI_FONT_KERNING_AUTO` (0, the initial value), `_NORMAL` (1) or `_NONE` (2). With
+  none the text is set without the font's kerning pairs: within its words, across its collapsed spaces, and with the
+  next text across inline box edges that take no room (CSS Fonts 4 §6.5; Edge 158 kerns with auto). A text kerns
+  with the next one only when both have the same value, as Chromium shapes them apart otherwise.
+- A reserved zero word (932).
+
+Document ABIs 1 to 38 are refused.

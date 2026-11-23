@@ -262,6 +262,35 @@ pub(super) enum Sizing {
 }
 
 impl<S: LayoutSource> Pass<'_, '_, '_, S> {
+    /// Whether the run that starts at `first` holds its container's first line: the container's first child that is
+    /// shown, in flow and not a float is the run's first that is not a float (`text-indent` indents that line only).
+    pub(super) fn starts_content(&self, container: u32, first: u32) -> bool {
+        let real = |pass: &Self, child: u32| {
+            let style = pass.own_style(child);
+            style.display != Display::None
+                && !style.position.out_of_flow()
+                && style.float == crate::flex::Float::None
+        };
+        let mut child = self.source.first_child(self.source_of(container));
+        let mut budget = self.source.capacity();
+        while let Some(current) = child {
+            budget = budget.saturating_sub(1);
+            if real(self, current) || budget == 0 {
+                break;
+            }
+            child = self.source.next_sibling(current);
+        }
+        let mut run = Some(first);
+        while let Some(current) = run {
+            budget = budget.saturating_sub(1);
+            if real(self, current) || budget == 0 {
+                break;
+            }
+            run = self.source.next_sibling(current);
+        }
+        child.is_some() && child == run
+    }
+
     /// Whether a block container's child is laid out in line boxes.
     pub(super) fn inline_level(&self, node: u32) -> bool {
         let style = self.own_style(node);
@@ -549,6 +578,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 (strut.metrics, strut.align)
             });
         let em = em_of(strut);
+        // `text-indent`: the container's first line's, so only for the run its content starts with.
+        let indent = match strut {
+            Some(strut) if self.starts_content(container, run.first) => strut.indent.resolve(width),
+            _ => 0.0,
+        };
         let ws = &mut *self.ws;
         let source = RunSource {
             source: self.source,
@@ -574,6 +608,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             strut: metrics,
             align,
             em,
+            indent,
         };
         let len = ws.inline_entries.len();
         ws.run_lines.clear();
@@ -631,6 +666,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let size = if run.first == NONE {
             0.0
         } else if minimum {
+            // A percentage indent of an indefinite width is nothing.
+            let indent = match self
+                .measurer
+                .as_deref()
+                .and_then(|measurer| measurer.strut(NodeId(self.source_of(container))))
+            {
+                Some(strut) if self.starts_content(container, run.first) => {
+                    strut.indent.resolve(f64::INFINITY)
+                }
+                _ => 0.0,
+            };
             let measurer = self.measurer.as_deref();
             let ws = &*self.ws;
             let source = RunSource {
@@ -647,6 +693,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 strut: None,
                 align: TextAlign::Start,
                 em: Em::default(),
+                indent,
             }
             .widest_segment()
         } else {

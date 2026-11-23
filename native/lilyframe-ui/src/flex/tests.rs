@@ -2559,6 +2559,42 @@ fn an_absolute_box_in_a_block_takes_its_static_position_from_the_flow() {
     assert_eq!(bounds(&layout, NodeId::ROOT).height, 30.0);
 }
 
+/// An absolute box shares no baseline: at its static position in a flex row, `align-self: baseline` falls back to its
+/// own start and `last baseline` to its own end, which `wrap-reverse` does not flip (CSS Box Alignment 3 §9.3, as Edge
+/// 158 places WPT css-flexbox `abspos/flex-abspos-staticpos-align-self-001` and `-002`: 6 tall in a 10 tall row, at 0
+/// and 4; `flex-end` at 4, at 0 in wrap-reverse).
+#[test]
+fn an_absolute_box_s_baseline_static_position_falls_back_to_its_own_start() {
+    for (wrap, flex_end) in [(FlexWrap::NoWrap, 4.0), (FlexWrap::WrapReverse, 0.0)] {
+        let mut tree = FlexTree::new(Style {
+            position: Position::Relative,
+            align_items: Align::Center,
+            wrap,
+            ..container(16.0, 10.0)
+        });
+        let mut child = |align_self| {
+            tree.add(
+                NodeId::ROOT,
+                Style {
+                    position: Position::Absolute,
+                    align_self,
+                    width: p(8.0),
+                    height: p(6.0),
+                    ..Style::default()
+                },
+            )
+            .unwrap()
+        };
+        let first = child(Align::Baseline);
+        let last = child(Align::LastBaseline);
+        let end = child(Align::FlexEnd);
+        let auto = child(Align::Auto);
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let ys = [first, last, end, auto].map(|node| bounds(&layout, node).y);
+        assert_eq!(ys, [0.0, 4.0, flex_end, 2.0]);
+    }
+}
+
 /// An absolute box escapes its static ancestors to the nearest positioned one: its insets and percentages refer to
 /// that box's padding box, its bounds stay relative to its parent, and without insets it keeps the static position
 /// its static parent gives it (here a flex container's `justify-content: flex-end`).

@@ -27,6 +27,14 @@ public enum UiPaintKind : uint
     PushClip = 5,
     /// <summary>End the innermost clip.</summary>
     PopClip = 6,
+    /// <summary>
+    /// Draw what follows, until the matching <see cref="PopTransform"/>, through <see cref="UiPaintCommand.Matrix"/>
+    /// (document ABI 37): a rotated, skewed or flipped box, its commands and those inside it as laid out, within the
+    /// transformations already pushed.
+    /// </summary>
+    PushTransform = 7,
+    /// <summary>End the innermost transformation.</summary>
+    PopTransform = 8,
 }
 
 /// <summary>An absolute rectangle of the display list, in scene points (<c>lf_ui_paint_rect</c>, 16 bytes).</summary>
@@ -76,6 +84,13 @@ public readonly record struct UiPaintCommand
     public readonly float FontSize;
     /// <summary><see cref="UiPaintKind.Text"/>: the absolute y the glyphs sit on.</summary>
     public readonly float Baseline;
+
+    /// <summary>
+    /// A <see cref="UiPaintKind.PushTransform"/>'s matrix <c>(a, b, c, d, e, f)</c>: <c>x' = a x + c y + e</c>,
+    /// <c>y' = b x + d y + f</c> (carried in <see cref="Radii"/> and <see cref="Rect"/>'s position).
+    /// </summary>
+    public (float A, float B, float C, float D, float E, float F) Matrix =>
+        (Radii.TopLeft, Radii.TopRight, Radii.BottomRight, Radii.BottomLeft, Rect.X, Rect.Y);
     private readonly uint _reserved;
 }
 
