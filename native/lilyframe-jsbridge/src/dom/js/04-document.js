@@ -68,6 +68,8 @@
     get contentType() { return documents.get(this[ID])?.type ?? 'application/xml'; }
     get doctype() { for (let c = N.first(this[ID]); c; c = N.next(c)) if (N.kind(c) === 10) return wrap(c); return null; }
     get documentElement() { return wrap(documentElementOf(this[ID])); }
+    // SVG's: the document element when it is an svg element.
+    get rootElement() { const e = documentElementOf(this[ID]); return e && N.ns(e) === 2 && N.string(e, 0) === 'svg' ? wrap(e) : null; }
     getElementById(elementId) {
       elementId = String(elementId);
       if (elementId === '') return null;
@@ -371,6 +373,8 @@
       const doc = newDocument('xml', type, url);
       documents.get(doc).flavor = 'plain';
       parseXml(doc, string);
+      // XML scripting support disabled: its scripts never run, wherever they go.
+      for (const s of N.elements(doc, 1, 'script')) alreadyStarted.add(s);
       return wrap(doc);
     }
   }
