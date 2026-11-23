@@ -107,6 +107,10 @@ LILYJS_API int lilyjs_compile(lilyjs *js, const char *code, size_t length, const
  */
 LILYJS_API int lilyjs_add_bytecode(lilyjs *js, const uint8_t *data, size_t length);
 
+/* The same, the envelope mapped from its file (UTF-8 path): its pages are the file's (shared), not the world's own;
+   functions not yet called read their bodies from it. */
+LILYJS_API int lilyjs_add_bytecode_file(lilyjs *js, const char *path);
+
 /* Runs an envelope's script now (no source needed); lilyjs_text has its value as a string. */
 LILYJS_API int lilyjs_run_bytecode(lilyjs *js, const uint8_t *data, size_t length);
 

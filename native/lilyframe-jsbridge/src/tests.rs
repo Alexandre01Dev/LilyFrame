@@ -27,6 +27,9 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         "script.load" => match arg {
             "lib.js" => Some("var fromFile = 'loaded';".to_string()),
             "countUp.umd.js" => Some(include_str!("../tests/npm/countup.js-2.10.1/countUp.umd.js").to_string()),
+            // A host that gave the world this script's envelope answers its marker instead of its source.
+            "marked.js" => Some(format!("\0lfjsbc:{:016x}", unsafe { lfjs_source_hash(MARKED.as_ptr().cast(), MARKED.len()) })),
+            "unmarked.js" => Some(format!("\0lfjsbc:{:016x}", 0x1234u64)),
             "/lib/counter.js" | "/C:/site/lib/counter.js" => Some(COUNTER_MODULE.to_string()),
             "/lib/app.js" | "/C:/site/lib/app.js" => Some(APP_MODULE.to_string()),
             _ => None,
@@ -319,6 +322,61 @@ fn modules_of_the_site_run_from_their_bytecode_once_each_with_their_imports() {
     assert_eq!(w.eval("result"), "3 file:///lib/app.js");
     assert_eq!(w.eval("counterRuns"), "1");
     assert_eq!(unsafe { lfjs_bytecode_hits(w.js) }, 2);
+}
+
+const MARKED: &str = "globalThis.fromMarked = (function () { return 7 * 6; })();";
+
+#[test]
+fn a_host_answers_a_scripts_marker_instead_of_its_source_when_it_gave_its_bytecode() {
+    // The 21.7 MB of VS Code's workbench need not cross the host, the DOM and QuickJS as text when its envelope is given:
+    // the host answers "\0lfjsbc:" and the source's hash; a marker whose bytecode was not given is an error, not code.
+    let envelope = compile(MARKED, LFJS_BYTECODE_STRIP);
+    let w = World::new();
+    assert_eq!(unsafe { lfjs_load_bytecode(w.js, envelope.as_ptr(), envelope.len()) }, LFJS_OK);
+    const PAGE: &str = r##"{"href":"file:///site/marked.html","document":{"i":0,"t":"#document","c":[
+     {"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[
+      {"i":3,"t":"script","a":{"src":"marked.js"},"r":""},
+      {"i":4,"t":"script","a":{"src":"unmarked.js"},"r":""}
+     ]}]}]}}"##;
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    assert_eq!(w.eval("fromMarked"), "42", "{:?}", w.host.console);
+    assert_eq!(unsafe { lfjs_bytecode_hits(w.js) }, 1);
+    assert!(w.host.console.iter().any(|m| m.contains("the bytecode of") && m.contains("was not given")), "{:?}", w.host.console);
+}
+
+#[test]
+fn an_envelope_mapped_from_its_file_reads_each_functions_body_on_its_first_call() {
+    // Functions under the script's own are read when first called (or when anything needs their body: toString), from
+    // the envelope mapped from its file; one never called is never read.
+    const SCRIPT: &str = "function outer(n) { function inner() { return n * 2; } return inner; }\n\
+        function never() { return 'never read'; }\n\
+        function named() { return 'body text'; }\n\
+        globalThis.v = outer(21)();";
+    let dir = std::env::temp_dir().join(format!("lfjs-mapped-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (flags, file) in [(LFJS_BYTECODE_STRIP, "stripped.lfjsbc"), (0, "kept.lfjsbc")] {
+        let envelope = compile(SCRIPT, flags);
+        let path = dir.join(file);
+        std::fs::write(&path, &envelope).unwrap();
+        let w = World::new();
+        let c = CString::new(path.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { lfjs_load_bytecode_file(w.js, c.as_ptr()) }, LFJS_OK);
+        assert_eq!(w.eval(SCRIPT), "42", "{}", w.error());
+        assert_eq!(unsafe { lfjs_bytecode_hits(w.js) }, 1);
+        assert_eq!(w.eval("v"), "42");
+        assert_eq!(w.eval("outer(5)()"), "10");
+        if flags == 0 {
+            assert!(w.eval("String(named)").contains("body text"));
+        }
+        assert_eq!(w.eval("typeof never"), "function");
+        drop(w);
+    }
+    let missing = CString::new(dir.join("missing.lfjsbc").to_str().unwrap()).unwrap();
+    let w = World::new();
+    assert_eq!(unsafe { lfjs_load_bytecode_file(w.js, missing.as_ptr()) }, LFJS_BAD_BYTECODE);
+    drop(w);
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

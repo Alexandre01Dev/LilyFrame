@@ -61,6 +61,7 @@ unsafe extern "C" {
     fn lilyjs_source_hash(code: *const c_char, length: usize) -> u64;
     fn lilyjs_compile(js: *mut Lfjs, code: *const c_char, length: usize, filename: *const c_char, flags: u32) -> c_int;
     fn lilyjs_add_bytecode(js: *mut Lfjs, data: *const u8, length: usize) -> c_int;
+    fn lilyjs_add_bytecode_file(js: *mut Lfjs, path: *const c_char) -> c_int;
     fn lilyjs_run_bytecode(js: *mut Lfjs, data: *const u8, length: usize) -> c_int;
     fn lilyjs_bytecode_hits(js: *mut Lfjs) -> u32;
     fn lilyjs_set_dom_bytecode(js: *mut Lfjs, data: *const u8, length: usize);
@@ -234,6 +235,17 @@ pub unsafe extern "C" fn lfjs_compile_to_bytecode(js: *mut Lfjs, code: *const c_
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_load_bytecode(js: *mut Lfjs, data: *const u8, length: usize) -> c_int {
     unsafe { lilyjs_add_bytecode(js, data, length) }
+}
+
+/// The same, the envelope mapped from its file (`path`: UTF-8): its pages are the file's, shared and given back by the
+/// system, not the world's own memory; the functions not yet called read their bodies from it. Prefer it for a site's
+/// `.lily/bytecode` files: VS Code's workbench is a 24 MB envelope.
+///
+/// # Safety
+/// `js` is a live world; `path` is NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_load_bytecode_file(js: *mut Lfjs, path: *const c_char) -> c_int {
+    unsafe { lilyjs_add_bytecode_file(js, path) }
 }
 
 /// Runs an envelope's script now.

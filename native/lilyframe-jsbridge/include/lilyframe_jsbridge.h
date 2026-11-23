@@ -100,7 +100,12 @@ const char *lfjs_dom_source(size_t *length);
  * A site's envelopes are files <site root>/.lily/bytecode/<source hash as 16 lower-case hex digits>.lfjsbc. A host gives
  * a world the envelope of each script source it is about to run (lfjs_load_bytecode): evaluating that very source then
  * runs the bytecode, unparsed; a changed script has another hash and runs from its source; an envelope of another
- * QuickJS version or damaged is refused (LFJS_BAD_BYTECODE: the source runs). QuickJS's bytecode reader is not safe
+ * QuickJS version or damaged is refused (LFJS_BAD_BYTECODE: the source runs). A host that gave a script's envelope may
+ * answer script.load or module.load with the marker "\0lfjsbc:" and the source's hash in 16 hex digits (24 bytes)
+ * instead of the source: the text then never crosses the host, the DOM and QuickJS (VS Code's workbench: 21.7 MB); a
+ * marker whose bytecode was not given is an error. The engine field reads "0.18.0+lf2" since functions' bodies are
+ * written behind their length and read on their first call (lfjs_load_bytecode_file maps the envelope for that).
+ * QuickJS's bytecode reader is not safe
  * against hostile input: give a world only bytecode the host produced itself (its bundle's, its package's), never
  * bytecode that came from the network. The web export keeps the JavaScript sources.
  */
@@ -114,6 +119,9 @@ uint64_t lfjs_source_hash(const char *code, size_t length);
 int lfjs_compile_to_bytecode(lfjs *js, const char *code, size_t length, const char *filename, uint32_t flags);
 /* Gives the world a script's envelope, used when a script with that very source is evaluated. */
 int lfjs_load_bytecode(lfjs *js, const uint8_t *data, size_t length);
+/* The same from the envelope's file (UTF-8 path), mapped: its pages are the file's (shared), not the world's own; the
+   functions not yet called read their bodies from it (a site's .lily/bytecode files). */
+int lfjs_load_bytecode_file(lfjs *js, const char *path);
 /* Runs an envelope's script now. */
 int lfjs_run_bytecode(lfjs *js, const uint8_t *data, size_t length);
 /* How many of the world's evaluations ran bytecode instead of their source. */

@@ -206,11 +206,11 @@ fn main() {
     assert!(!js.is_null(), "the DOM did not start");
     unsafe { lfjs_set_budget(js, 20000) };
     // The site's bytecode (examples/compile --site, or FrogEngine's build): each script whose source has an envelope
-    // runs from it.
+    // runs from it, mapped from its file (its functions' bodies read from there on their first call).
     if let Ok(entries) = std::fs::read_dir(root.join(".lily").join("bytecode")) {
         for entry in entries.flatten() {
-            if let Ok(bytes) = std::fs::read(entry.path()) {
-                unsafe { lfjs_load_bytecode(js, bytes.as_ptr(), bytes.len()) };
+            if let Some(path) = entry.path().to_str().and_then(|p| std::ffi::CString::new(p).ok()) {
+                unsafe { lfjs_load_bytecode_file(js, path.as_ptr()) };
             }
         }
     }
