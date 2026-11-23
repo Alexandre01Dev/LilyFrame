@@ -93,7 +93,7 @@ fn section(out: &mut Vec<u8>, tag: &[u8; 4], body: Vec<u8>) {
 /// A bundle: nodes, and states as (hover map entries: node -> delta) with deltas as (node, record) lists.
 fn bundle(nodes: &[Node], deltas: &[Vec<(i32, Vec<u8>)>], hover: &[(usize, i32)]) -> Vec<u8> {
     let mut out = b"LFBUNDLE".to_vec();
-    out.extend_from_slice(&4u32.to_le_bytes());
+    out.extend_from_slice(&5u32.to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes());
     let mut meta = 2i32.to_le_bytes().to_vec();
     for (k, v) in [("states", "1"), ("viewport.width", "400")] {

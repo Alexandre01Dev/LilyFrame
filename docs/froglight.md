@@ -115,12 +115,13 @@ What `froglight` does:
   frame being shown stretched; between frames it waits for input (`MsgWaitForMultipleObjectsEx`) and gives the working set back
   after two quiet seconds.
 
-## The bundle (`.lfb`, format 4)
+## The bundle (`.lfb`, format 5)
 
 All numbers are little-endian. A file is:
 
-- the magic `LFBUNDLE`, then the version (u32, 4: the core's style at document ABI 23, 784 bytes; a text style's font
-  size a double, fractional as CSS computes it), then a reserved u32;
+- the magic `LFBUNDLE`, then the version (u32, 5: the core's style at document ABI 23 and on, 784 bytes; a text
+  style's font size a double, fractional as CSS computes it; a replaced element's natural size, tag 28; align normal
+  as at ABI 24), then a reserved u32;
 - sections up to `END\0`. Each section is a 4-byte tag, a reserved u32, a u64 length, then its bytes. A reader skips
   any section it does not know.
 
@@ -144,7 +145,14 @@ More detail on the record-based sections:
   tags are listed in `page::prop`: the core's 768-byte style (document ABI 17), the text and its style, the strut,
   flags, the cursor, a field, a control, the tab index, an outline, a grid, borders by side, images, radii in percent,
   hover and pressed colours, a counter, the name, the tag, the label, the link, the z-index, the selection colours, a
-  video.
+  video, a replaced element's natural size (two doubles).
+- **Replaced elements** (format 5, as the C# host since lf-lily-desktop-host a4babebe): an image, a canvas, an inline
+  svg or an iframe with a natural size is a leaf the core measures (`LF_UI_CONTENT_MEASURED`, its content a key per
+  natural width, height and ratio, its text fields zero); the host answers the core's measure requests as the C#
+  `NaturalSizes.Answer`: a side the core fixed gives the other by the ratio (none: the natural length), both fixed as
+  given, none the natural size.
+- **Big pages**: a document holds up to 2^20 nodes; the page is inserted in preorder batches of at most 10,000
+  operations, a parent from an earlier batch named by its id.
 - **States.** A delta is a list of (node, record) entries: what the state patches, as the C# compiler's own
   restyling computes it (`ILilyStates.Patched`), from rest.
 - **Combining states.** The host applies, from rest, the width variant, then hover, then active, then focus.
@@ -297,9 +305,11 @@ The difference left is the text's rasterization.
   compiled again at each such change (the whole page: fast for small pages, not incremental yet).
 - **Checkboxes and radio buttons**: the C# host draws them through its SVG renderer (LilyTogglePainter, LilySvg);
   FrogLight has no SVG renderer yet and draws their box only. List markers are drawn by neither host.
-- **The C# host's drawing since lf-lily-desktop-host 534fa760**: rectangles rounded half up, border corners split as
-  Chromium splits them, select menus, iframes: 99.84-100 % against LilyFrameDesktop at 42725793.
+- **The C# host's drawing since lf-lily-desktop-host 534fa760**: border corners and dashes as Chromium draws them,
+  select menus, iframes (rectangles now snap half up, as its SnapToPixels): 99.85-100 % against LilyFrameDesktop at
+  6768379a (same Engine.dll), what is left in dashed and dotted borders and field corners.
 - **Platform and modules**: the accessibility tree is not yet handed to the system; there are no iframes or web view;
   only Windows has been run (the engine loader and `sys` are Windows-only).
-- **Core ABIs**: FrogLight is on document ABI 23 (the Rust compiler's output) but still scrolls and places
+- **Core ABIs**: FrogLight is on document ABI 26 (the Rust compiler's output; writing modes, ABI 25, not set yet; the
+  CSSOM View reads of ABI 26 not used yet) but still scrolls and places
   `position: fixed` itself, as the C# host does; ABI 18 (`lf_ui_document_set_scroll`) and 19 would move them into the core.

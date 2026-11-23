@@ -8,8 +8,9 @@ use std::collections::HashMap;
 use crate::scrollbar::{ScrollbarKind, ScrollbarStyle};
 
 /// 2: each width range's patches packed apart (zlib).
-/// Bundle format 4: the core's style at document ABI 23 (784 bytes), a text's font size a double.
-pub const VERSION: u32 = 4;
+/// Bundle format 5: the core's style at document ABI 23 and on (784 bytes), a text's font size a double, a replaced
+/// element's natural size (tag 28) for the core to measure its leaf by, align normal (document ABI 24).
+pub const VERSION: u32 = 5;
 
 /// A little-endian reader over a byte slice; every read is checked.
 pub struct Reader<'a> {

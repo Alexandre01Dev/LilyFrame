@@ -8,7 +8,7 @@ use std::ptr;
 use crate::core::{self, NodeId, Op};
 use crate::page::{Node, Page, TextStyle};
 use crate::style::{
-    CONTENT_BREAK, CONTENT_NONE, CONTENT_TEXT, DISPLAY_INLINE, LINE_HEIGHT_NORMAL, Length, Style, field, semantic,
+    CONTENT_BREAK, CONTENT_MEASURED, CONTENT_NONE, CONTENT_TEXT, DISPLAY_INLINE, LINE_HEIGHT_NORMAL, Length, Style, field, semantic,
 };
 use crate::truetype::{TrueType, common_characters};
 
@@ -92,6 +92,39 @@ pub struct Document {
     pub scene: Vec<core::SceneItem>,
     scene_index: HashMap<NodeId, usize>,
     cursor_images: Vec<crate::page::Cursor>,
+    /// The replaced elements' natural sizes and ratios, by content key less one (boxed: the measure callback reads them
+    /// through a pointer while the document may move).
+    naturals: Box<Vec<(f64, f64, f64)>>,
+    natural_keys: HashMap<(u64, u64, u64), u64>,
+}
+
+/// What the core asks of a replaced element's leaf (the C# `NaturalSizes.Answer`): a side it fixed gives the other by
+/// the ratio (none: the natural length); both fixed, as given; none, the natural size.
+pub fn natural_answer(width: f64, height: f64, ratio: f64, across: core::MeasureAxis, down: core::MeasureAxis) -> core::Size {
+    let (fixed_width, fixed_height) = (across.mode == core::MEASURE_EXACTLY, down.mode == core::MEASURE_EXACTLY);
+    match (fixed_width, fixed_height) {
+        (true, true) => core::Size { width: across.size, height: down.size },
+        (true, false) => core::Size { width: across.size, height: if ratio > 0.0 { across.size / ratio } else { height } },
+        (false, true) => core::Size { width: if ratio > 0.0 { down.size * ratio } else { width }, height: down.size },
+        (false, false) => core::Size { width, height },
+    }
+}
+
+/// The measure callback: each request's leaf answered from its natural size; returns how many it answered.
+unsafe extern "C" fn measure_naturals(context: *mut std::ffi::c_void, requests: *const core::MeasureRequest, count: u32, sizes: *mut core::Size) -> u32 {
+    // SAFETY: the context is the document's boxed natural sizes, alive during the apply that calls this; the core passes
+    // `count` requests and as many sizes to fill.
+    let (naturals, requests, sizes) = unsafe {
+        (&*(context as *const Vec<(f64, f64, f64)>), std::slice::from_raw_parts(requests, count as usize), std::slice::from_raw_parts_mut(sizes, count as usize))
+    };
+    for (request, size) in requests.iter().zip(sizes.iter_mut()) {
+        *size = match naturals.get((request.content as usize).wrapping_sub(1)) {
+            Some(&(w, h, ratio)) if request.content > 0 => natural_answer(w, h, ratio, request.width, request.height),
+            _ => core::Size::default(),
+        };
+    }
+    // How many it answered (anything but count is LF_UI_MEASUREMENT_FAILED).
+    count
 }
 
 impl Drop for Document {
@@ -120,7 +153,7 @@ impl Document {
         core::link();
         let mut doc = ptr::null_mut();
         // SAFETY: the out pointer is valid.
-        let status = unsafe { core::lf_ui_document_create(core::DOCUMENT_ABI, node_count.min(1_000_000) as u32, &mut doc) };
+        let status = unsafe { core::lf_ui_document_create(core::DOCUMENT_ABI, (node_count as u32).min(core::DOCUMENT_MAX_NODES), &mut doc) };
         if status != core::OK || doc.is_null() {
             return Err(CoreError(format!("the core refused to create a document (status {status}; document ABI {})", unsafe {
                 core::lf_ui_document_abi_version()
@@ -148,6 +181,8 @@ impl Document {
             scene: Vec::new(),
             scene_index: HashMap::new(),
             cursor_images: Vec::new(),
+            naturals: Box::default(),
+            natural_keys: HashMap::new(),
         })
     }
 
@@ -252,6 +287,15 @@ impl Document {
     }
 
     /// A node's whole style for the core (LilyDocument.StyleOf): its style, its pointer and focus semantics, its text.
+    /// The content key of a natural size and ratio (one per distinct triple, from 1).
+    fn natural_key(&mut self, width: f64, height: f64, ratio: f64) -> u64 {
+        let naturals = &mut self.naturals;
+        *self.natural_keys.entry((width.to_bits(), height.to_bits(), ratio.to_bits())).or_insert_with(|| {
+            naturals.push((width, height, ratio));
+            naturals.len() as u64
+        })
+    }
+
     fn style_of(&mut self, page: &Page, n: usize) -> Style {
         let node: &Node = &page.nodes[n];
         let mut style = node.style.clone();
@@ -302,6 +346,20 @@ impl Document {
             }
             style.set_u32(0, DISPLAY_INLINE);
             style.set_u32(440, CONTENT_BREAK);
+        } else if node.text.is_none()
+            && let Some((width, height)) = node.natural
+            && node.children.is_empty()
+        {
+            // A replaced element: a leaf the core measures by its natural size, its ratio the style's; it has no text
+            // fields (white space, alignment and line height are its lines', and it has none).
+            let ratio = style.f64_at(64);
+            let key = self.natural_key(width, height, ratio);
+            style.set_u32(440, CONTENT_MEASURED);
+            style.set_u32(448, key as u32);
+            style.set_u32(452, (key >> 32) as u32);
+            style.set_u32(568, 0);
+            style.set_u32(572, 0);
+            style.set_u32(576, 0);
         } else if node.text.is_none()
             && let Some(strut) = node.strut.clone()
             && let Some(number) = self.by_size.get(&Self::key_of(&strut)).map(|e| e.number)
@@ -406,18 +464,32 @@ impl Document {
                 self.create_font(&key.0, f64::from_bits(key.1), std::iter::empty())?;
             }
         }
+        // The tree in preorder, in batches of at most the core's LF_UI_MAX_OPERATIONS (a page of more nodes, up to the
+        // document's 2^20, is built in several applies): a parent in an earlier batch is named by its id.
         self.text.clear();
-        let mut ops: Vec<Op> = Vec::with_capacity(page.nodes.len());
+        let mut all_ids = vec![NodeId::default(); page.nodes.len()];
+        let mut ops: Vec<Op> = Vec::with_capacity(page.nodes.len().min(core::MAX_OPERATIONS));
+        let mut batch: Vec<usize> = Vec::new();
+        let mut in_batch: HashMap<usize, u32> = HashMap::new();
         for n in page.preorder() {
+            if ops.len() == core::MAX_OPERATIONS {
+                self.flush_build(page, &mut ops, &mut batch, &mut all_ids)?;
+                in_batch.clear();
+            }
             let mut style = self.style_of(page, n);
             if n == page.root() {
                 style.set_width(Length::Points(width));
                 style.set_height(Length::Points(height));
             }
             let parent = match page.nodes[n].parent {
-                Some(p) => core::NodeRef::inserted(p as u32),
+                Some(p) => match in_batch.get(&p) {
+                    Some(&at) => core::NodeRef::inserted(at),
+                    None => core::NodeRef::existing(all_ids[p]),
+                },
                 None => core::NodeRef::default(),
             };
+            in_batch.insert(n, ops.len() as u32);
+            batch.push(n);
             ops.push(Op {
                 kind: core::OP_INSERT,
                 fields: field::ALL,
@@ -429,11 +501,26 @@ impl Document {
                 reserved: 0,
             });
         }
+        self.flush_build(page, &mut ops, &mut batch, &mut all_ids)?;
+        self.nodes_by_id = all_ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        self.ids = all_ids;
+        self.width = width;
+        self.height = height;
+        self.built = true;
+        Ok(())
+    }
+
+    /// One batch of the build applied: its nodes' ids into `all_ids`.
+    fn flush_build(&mut self, page: &Page, ops: &mut Vec<Op>, batch: &mut Vec<usize>, all_ids: &mut [NodeId]) -> Result<(), CoreError> {
+        if ops.is_empty() {
+            return Ok(());
+        }
         let mut ids = vec![NodeId::default(); ops.len()];
-        self.apply_batch(&ops, &mut ids).map_err(|e| {
-            let at = e.1;
-            let detail = at
-                .and_then(|i| page.nodes.get(i as usize))
+        self.apply_batch(ops, &mut ids).map_err(|e| {
+            let detail = e
+                .1
+                .and_then(|i| batch.get(i as usize))
+                .and_then(|&n| page.nodes.get(n))
                 .map(|n| {
                     format!(
                         " The node: {} (display {}, content {}).",
@@ -445,11 +532,12 @@ impl Document {
                 .unwrap_or_default();
             CoreError(format!("{}{detail}", e.0))
         })?;
-        self.nodes_by_id = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
-        self.ids = ids;
-        self.width = width;
-        self.height = height;
-        self.built = true;
+        for (i, &n) in batch.iter().enumerate() {
+            all_ids[n] = ids[i];
+        }
+        ops.clear();
+        batch.clear();
+        self.text.clear();
         Ok(())
     }
 
@@ -468,8 +556,8 @@ impl Document {
                 ids.len() as u32,
                 doc.commands.as_mut_ptr(),
                 doc.commands.len() as u32,
-                None,
-                ptr::null_mut(),
+                Some(measure_naturals),
+                &*doc.naturals as *const Vec<(f64, f64, f64)> as *mut std::ffi::c_void,
                 result,
             )
         };

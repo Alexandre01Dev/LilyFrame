@@ -888,6 +888,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 eprintln!("froglight: {err}");
                 first_error = Some(err.0.clone());
             }
+            // A capture of a page the core refuses would wait for it forever.
+            if capture.is_some() {
+                unsafe { (e.window_destroy)(window) };
+                std::process::exit(4);
+            }
         }
         let frame_ms = frame_started.elapsed().as_secs_f64() * 1000.0;
         if view.frames <= 2 || view.frames == 10 {

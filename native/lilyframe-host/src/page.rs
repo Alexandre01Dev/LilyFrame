@@ -167,6 +167,8 @@ pub struct Node {
     pub selection_rgba: u32,
     pub selection_text_rgba: u32,
     pub media: Option<(String, u8)>,
+    /// A replaced element's natural size (bundle format 5): the core measures its leaf by it.
+    pub natural: Option<(f64, f64)>,
 }
 
 /// The properties a bundle record carries, by tag.
@@ -198,6 +200,7 @@ pub mod prop {
     pub const Z_INDEX: u16 = 25;
     pub const SELECTION: u16 = 26;
     pub const MEDIA: u16 = 27;
+    pub const NATURAL: u16 = 28;
     pub const COUNT: usize = 28;
 }
 
@@ -382,6 +385,7 @@ impl Node {
                 self.selection_text_rgba = r.u32()?;
             }
             prop::MEDIA => self.media = Some((r.str()?, r.u8()?)),
+            prop::NATURAL => self.natural = Some((r.f64()?, r.f64()?)),
             _ => {}
         }
         Some(())
@@ -425,6 +429,7 @@ impl Node {
                 self.selection_text_rgba = from.selection_text_rgba;
             }
             prop::MEDIA => self.media = from.media.clone(),
+            prop::NATURAL => self.natural = from.natural,
             _ => {}
         }
     }
@@ -471,6 +476,7 @@ impl Node {
             (self.selection_rgba, self.selection_text_rgba) == (other.selection_rgba, other.selection_text_rgba),
         );
         check(prop::MEDIA, self.media == other.media);
+        check(prop::NATURAL, self.natural == other.natural);
         out
     }
 

@@ -148,6 +148,8 @@ pub const OVERFLOW_AUTO: u32 = 3;
 pub const POSITION_RELATIVE: u32 = 0;
 pub const POSITION_ABSOLUTE: u32 = 1;
 pub const CONTENT_NONE: u32 = 0;
+/// A leaf the host measures (a replaced element: its natural size), its content the host's key.
+pub const CONTENT_MEASURED: u32 = 1;
 pub const CONTENT_TEXT: u32 = 2;
 pub const CONTENT_BREAK: u32 = 3;
 pub const LINE_HEIGHT_NORMAL: u32 = 0;

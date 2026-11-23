@@ -1,4 +1,4 @@
-//! The core's C ABI (document ABI 23, text ABI 2) as this crate calls it: the structures of `lilyframe_ui.h`, written
+//! The core's C ABI (document ABI 26, text ABI 2) as this crate calls it: the structures of `lilyframe_ui.h`, written
 //! out with their offsets checked, and the exports, resolved against the `lilyframe_ui` crate linked into this one.
 #![allow(dead_code)]
 
@@ -6,7 +6,12 @@ use core::ffi::c_void;
 
 use crate::style::Style;
 
-pub const DOCUMENT_ABI: u32 = 23;
+pub const DOCUMENT_ABI: u32 = 26;
+/// The most operations one batch carries (`LF_UI_MAX_OPERATIONS`); a document holds up to 2^20 nodes.
+pub const MAX_OPERATIONS: usize = 10_000;
+pub const DOCUMENT_MAX_NODES: u32 = 1 << 20;
+/// `LF_UI_MEASURE_EXACTLY`: the side the core fixed.
+pub const MEASURE_EXACTLY: u32 = 1;
 pub const TEXT_ABI: u32 = 2;
 
 pub const OK: u32 = 0;

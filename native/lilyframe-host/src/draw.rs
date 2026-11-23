@@ -166,13 +166,15 @@ impl DrawList {
     }
 }
 
-/// A rectangle on whole device pixels, as Chromium paints backgrounds and borders.
+/// A rectangle on whole device pixels, as Chromium paints backgrounds and borders (the C# `SnapToPixels`): halves go up,
+/// as LayoutUnit rounds (to even would take 816.5 to 816, a pixel short).
 pub fn snap(rect: Rect, scale: f32) -> Rect {
     let s = scale.max(1.0);
-    let left = (rect.x * s).round_ties_even();
-    let top = (rect.y * s).round_ties_even();
-    let right = ((rect.x + rect.w) * s).round_ties_even();
-    let bottom = ((rect.y + rect.h) * s).round_ties_even();
+    let half_up = |v: f32| (v + 0.5).floor();
+    let left = half_up(rect.x * s);
+    let top = half_up(rect.y * s);
+    let right = half_up((rect.x + rect.w) * s);
+    let bottom = half_up((rect.y + rect.h) * s);
     Rect::new(left / s, top / s, (right - left) / s, (bottom - top) / s)
 }
 
