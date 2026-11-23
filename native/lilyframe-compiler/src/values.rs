@@ -100,7 +100,9 @@ pub fn align(value: &str, allow_auto: bool) -> Option<UiAlign> {
         "flex-start" | "start" | "self-start" => Some(UiAlign::FlexStart),
         "flex-end" | "end" | "self-end" => Some(UiAlign::FlexEnd),
         "center" => Some(UiAlign::Center),
-        "stretch" | "normal" => Some(UiAlign::Stretch),
+        // normal is not stretch (document ABI 24): in a grid it stretches only a box without a ratio; in flex it is stretch.
+        "normal" => Some(UiAlign::Normal),
+        "stretch" => Some(UiAlign::Stretch),
         "baseline" | "first baseline" => Some(UiAlign::Baseline),
         _ => None,
     }

@@ -197,7 +197,8 @@ pub fn is_valid(property: &str, value: &str) -> bool {
     }
     if NUMBER_PROPERTIES.contains(&property) {
         return tokens.len() == 1
-            && (!tokens[0].starts_with('-') || property == "order" || property == "z-index")
+            // A negative zero is zero (line-height: -0, -0px, -0em are valid in Edge 158, as lengths' are).
+            && (!tokens[0].starts_with('-') || is_zero(tokens[0]) || property == "order" || property == "z-index")
             && (is_number(tokens[0])
                 || (property == "line-height" && (tokens[0] == "normal" || is_length(tokens[0])))
                 || (property == "z-index" && tokens[0] == "auto"));

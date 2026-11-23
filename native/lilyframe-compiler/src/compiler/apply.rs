@@ -205,7 +205,7 @@ impl Compilation {
         let mut uses = false;
         let out = replace_unit_numbers(value, &mut |n, unit| {
             let n = parse_double(n)?;
-            let mut face_of = || face.get_or_init(|| self.face_of(c)).clone();
+            let face_of = || face.get_or_init(|| self.face_of(c)).clone();
             let px = match unit {
                 "em" => Some(n * font_size),
                 "rem" => Some(n * rem_size),
@@ -420,7 +420,8 @@ impl Compilation {
             "flex-grow" => set!(c.style.grow, number(value).filter(|&g| g >= 0.0)),
             "flex-shrink" => set!(c.style.shrink, number(value).filter(|&g| g >= 0.0)),
             // content is auto's; the size keywords pass (document ABI 23).
-            "flex-basis" => set!(c.style.basis, if value == "content" { Some(UiLength::Auto) } else { size(value, true) }),
+            // content: the item's max-content size (CSS Flexbox §7.2.3 as Chromium sizes it).
+            "flex-basis" => set!(c.style.basis, if value == "content" { Some(UiLength::MaxContent) } else { size(value, true) }),
             "flex" => flex(&parts, &mut c.style),
             "width" => set!(c.style.width, size(value, true)),
             "height" => set!(c.style.height, size(value, true)),

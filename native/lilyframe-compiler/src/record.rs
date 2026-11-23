@@ -33,6 +33,7 @@ pub mod prop {
     pub const Z_INDEX: u16 = 25;
     pub const SELECTION: u16 = 26;
     pub const MEDIA: u16 = 27;
+    pub const NATURAL: u16 = 28;
 }
 
 /// .NET's `BinaryWriter`, little-endian.
@@ -223,6 +224,13 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
         add(prop::MEDIA, &|b| {
             b.str(video.address.as_deref());
             b.u8((video.controls as u8) | (video.autoplay as u8) << 1 | (video.looping as u8) << 2 | (video.muted as u8) << 3);
+        });
+    }
+    // A replaced element's natural size: the host measures its leaf by it.
+    if let Some((width, height)) = n.natural {
+        add(prop::NATURAL, &|b| {
+            b.f64(width);
+            b.f64(height);
         });
     }
     let mut w = Writer::default();

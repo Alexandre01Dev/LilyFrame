@@ -108,6 +108,7 @@ impl Compilation {
             self.finish_paint(&mut style, &c, &mut paint, backdrop.is_some());
         }
         let mut picture: Option<Image> = None;
+        self.natural = None;
         // An editable field: a box of its own around the text it shows (its value, or its placeholder).
         let field = if inside { None } else { self.field_of(element, &mut style, &c, parent) };
         // A video: played by the platform's player, its pictures and controls drawn by the host.
@@ -115,7 +116,11 @@ impl Compilation {
         // An iframe: a page of its own in its content box, shown by the host (FrogLight does not show it yet).
         let iframe = !inside && tag == "iframe";
         if iframe {
-            iframe_of(&mut style);
+            // No natural ratio: the page's aspect-ratio applies to it (width: 100px; aspect-ratio: 1 is 100 by 100).
+            self.natural = Some((300.0, 150.0));
+            if style.rgba & 0xFF == 0 {
+                style.rgba = FILL_MARKER;
+            }
         }
         let replaced_tags = [
             "img", "input", "select", "textarea", "video", "audio", "canvas", "iframe", "svg", "object", "embed", "picture", "progress",
@@ -152,6 +157,38 @@ impl Compilation {
                 paint.insert("inline <svg> pictures".into());
             }
         }
+        // In block and inline flow the core does not yet size a measured leaf as a replaced box: there a replaced element
+        // whose width is auto gets its natural width as its own when its height is auto too or it has no ratio. Flex and
+        // grid items keep the measured size.
+        if let Some(flow) = self.natural {
+            let parent_display = c.parent_display.as_deref().unwrap_or(&parent.display);
+            if style.width.unit == UiLengthUnit::Auto
+                && (style.height.unit == UiLengthUnit::Auto || style.aspect_ratio <= 0.0)
+                && !matches!(parent_display, "flex" | "inline-flex" | "grid" | "inline-grid")
+            {
+                let across = if style.box_sizing == UiBoxSizing::BorderBox {
+                    points(style.padding.left) + points(style.padding.right) + style.border.left + style.border.right
+                } else {
+                    0.0
+                };
+                style.width = UiLength::Points(flow.0 + across);
+            }
+        }
+        // Nor an absolutely positioned one's height between its insets: with none of its own and no ratio, its natural
+        // height (CSS 2 §10.6.5).
+        if let Some(placed) = self.natural {
+            if (style.position == UiPosition::Absolute || style.position == UiPosition::Fixed)
+                && style.height.unit == UiLengthUnit::Auto
+                && style.aspect_ratio <= 0.0
+            {
+                let down = if style.box_sizing == UiBoxSizing::BorderBox {
+                    points(style.padding.top) + points(style.padding.bottom) + style.border.top + style.border.bottom
+                } else {
+                    0.0
+                };
+                style.height = UiLength::Points(placed.1 + down);
+            }
+        }
         if !inside && c.display == "list-item" && c.list_markers {
             paint.insert("list-item markers".into());
         }
@@ -180,6 +217,7 @@ impl Compilation {
             node.tab_index = if inside { None } else { tab_index_of(&self.dom, element) };
             node.cursor = c.cursor.clone().unwrap_or_default();
             node.outline = if inside { None } else { outline_of(&c, &style) };
+            node.natural = if inside { None } else { self.natural };
         }
         node.border_sides = if inside { None } else { self.sides_of(&c, &style, &mut paint) };
         node.grid = if style.display == UiDisplay::Grid || style.display == UiDisplay::InlineGrid {
@@ -908,23 +946,6 @@ fn shadows_of(c: &Computed) -> Option<Vec<crate::node::Shadow>> {
 /// A colour with an opacity applied to its alpha.
 pub fn fade(rgba: u32, opacity: f64) -> u32 {
     super::paint::fade(rgba, opacity)
-}
-
-/// An iframe sized as Chromium sizes a replaced element without a natural size: 300 by 150 CSS pixels for a side the
-/// page leaves auto (its content box), and a fill where the host draws its page.
-fn iframe_of(s: &mut UiStyle) {
-    let across = points(s.padding.left) + points(s.padding.right) + s.border.left + s.border.right;
-    let down = points(s.padding.top) + points(s.padding.bottom) + s.border.top + s.border.bottom;
-    let border_box = s.box_sizing == UiBoxSizing::BorderBox;
-    if s.width.unit == UiLengthUnit::Auto {
-        s.width = UiLength::Points(300.0 + if border_box { across } else { 0.0 });
-    }
-    if s.height.unit == UiLengthUnit::Auto {
-        s.height = UiLength::Points(150.0 + if border_box { down } else { 0.0 });
-    }
-    if s.rgba & 0xFF == 0 {
-        s.rgba = FILL_MARKER;
-    }
 }
 
 fn toggle_kind(ty: &str) -> Option<Control> {

@@ -421,6 +421,9 @@ pub struct Node {
     pub selection_rgba: u32,
     pub selection_text_rgba: u32,
     pub z_index: Option<i32>,
+    /// A replaced element's natural size (an image's file, a canvas's bitmap, an svg's width and height, an iframe's 300
+    /// by 150): the host has the core measure the leaf by it where the page leaves a side auto (`LilyNode.NaturalSize`).
+    pub natural: Option<(f64, f64)>,
     pub children: Vec<NodeId>,
     pub parent: Option<NodeId>,
 }
@@ -467,6 +470,7 @@ impl Node {
             selection_rgba: 0,
             selection_text_rgba: 0,
             z_index: None,
+            natural: None,
             children: Vec::new(),
             parent: None,
         }
