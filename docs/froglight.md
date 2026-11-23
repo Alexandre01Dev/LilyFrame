@@ -23,6 +23,17 @@ LilyFrameDesktop.exe --site <site folder> --size 1000x800 --bundle page.lfb
 native\froglight\target\release\froglight.exe page.lfb
 ```
 
+Or with no C# step at all: the page compiled in the process by the HTML/CSS compiler in Rust
+(`native/lilyframe-compiler`, see its `PORT.md`), and again whenever its scripts change it:
+
+```powershell
+native\froglight\target\release\froglight.exe --site <site folder> [--page index.html] --size 1000x800
+```
+
+A page compiled in the process is identical to the C# bundle's (hidden captures of states, borders, forms, tables and
+html5-test-page: 100.00 %), compiled in 48-83 ms. Images are not decoded yet: `--site` shows none (a bundle still
+carries them).
+
 FrogLight looks for `Engine.dll` in this order: `FROG_ENGINE`, beside the executable,
 `CLionProjects\FrogEngine-CPP-lf-d3d\cmake-build-release`, then the C# host's `Core\runtimes`. If the engine has
 Direct3D 11 and the interface memory profile (FrogEngine-CPP `lf-ui-d3d`), FrogLight asks for both:
@@ -92,11 +103,12 @@ What `froglight` does:
   second besides; between frames it waits for input (`MsgWaitForMultipleObjectsEx`) and gives the working set back
   after two quiet seconds.
 
-## The bundle (`.lfb`, format 2)
+## The bundle (`.lfb`, format 4)
 
 All numbers are little-endian. A file is:
 
-- the magic `LFBUNDLE`, then the version (u32, 2), then a reserved u32;
+- the magic `LFBUNDLE`, then the version (u32, 4: the core's style at document ABI 23, 784 bytes; a text style's font
+  size a double, fractional as CSS computes it), then a reserved u32;
 - sections up to `END\0`. Each section is a 4-byte tag, a reserved u32, a u64 length, then its bytes. A reader skips
   any section it does not know.
 
@@ -266,8 +278,13 @@ The difference left is the text's rasterization.
   images (PNG and JPEG). A native SVG rasterizer and image decoders would remove the C# step.
 - **Viewport units on resize**: lengths in `vh` stay at the compiled height; `vw` is sampled every 10 px.
 - **State changes the C# host also cannot apply**: a state that adds or removes boxes.
-- **Script changes beyond text**: structural changes and restyling made by scripts need the compiler in Rust.
+- **Script changes in a bundle's page**: structural changes and restyling need the compiler; with `--site` the page is
+  compiled again at each such change (the whole page: fast for small pages, not incremental yet).
+- **Checkboxes and radio buttons**: the C# host draws them through its SVG renderer (LilyTogglePainter, LilySvg);
+  FrogLight has no SVG renderer yet and draws their box only. List markers are drawn by neither host.
+- **The C# host's drawing since lf-lily-desktop-host 534fa760**: rectangles rounded half up, border corners split as
+  Chromium splits them, select menus, iframes: 99.84-100 % against LilyFrameDesktop at 42725793.
 - **Platform and modules**: the accessibility tree is not yet handed to the system; there are no iframes or web view;
   only Windows has been run (the engine loader and `sys` are Windows-only).
-- **Core ABIs**: FrogLight stays on document ABI 17, as the C# host does: scrolling and `position: fixed` are the
-  host's. ABI 18 (`lf_ui_document_set_scroll`) and ABI 19 (`position: fixed`) would move them into the core.
+- **Core ABIs**: FrogLight is on document ABI 23 (the Rust compiler's output) but still scrolls and places
+  `position: fixed` itself, as the C# host does; ABI 18 (`lf_ui_document_set_scroll`) and 19 would move them into the core.
