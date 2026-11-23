@@ -734,7 +734,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut first: Option<(i32, f64)> = None;
         let mut last: Option<(i32, f64)> = None;
         let mut aligned: Option<f64> = None;
-        let row_count = frame.size[1];
+        // The rows the baselines come from: the first and the last that hold items (CSS Grid 1 §10.8, as Edge 158).
+        let own = || {
+            self.ws.grid_items[frame.items.0..frame.items.0 + frame.items.1]
+                .iter()
+                .filter(|entry| entry.carried == NONE)
+        };
+        let first_row = own().map(|entry| entry.lines[1].0).min().unwrap_or(0);
+        let last_row = own()
+            .map(|entry| entry.lines[1].1)
+            .max()
+            .unwrap_or(frame.size[1]);
         for item in frame.items.0..frame.items.0 + frame.items.1 {
             let entry = self.ws.grid_items[item];
             // A subgrid's items are laid out by it.
@@ -782,14 +792,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             };
             // Baselines: the first row's first item's, the last row's last item's (synthesized from its border box).
             // A first row's baseline-aligned items give the grid's baseline before any other item.
-            if entry.lines[1].0 == 0 && !entry.ascent.is_nan() && aligned.is_none() {
+            if entry.lines[1].0 == first_row && !entry.ascent.is_nan() && aligned.is_none() {
                 aligned = Some(placed.y + placed.first_baseline().unwrap_or(placed.height));
             }
-            if entry.lines[1].0 == 0 && first.is_none_or(|(column, _)| entry.lines[0].0 < column) {
+            if entry.lines[1].0 == first_row
+                && first.is_none_or(|(column, _)| entry.lines[0].0 < column)
+            {
                 let baseline = placed.y + placed.first_baseline().unwrap_or(placed.height);
                 first = Some((entry.lines[0].0, baseline));
             }
-            if entry.lines[1].1 == row_count
+            if entry.lines[1].1 == last_row
                 && last.is_none_or(|(column, _)| entry.lines[0].0 >= column)
             {
                 let baseline = placed.y + self.ws.last_baseline(&placed).unwrap_or(placed.height);

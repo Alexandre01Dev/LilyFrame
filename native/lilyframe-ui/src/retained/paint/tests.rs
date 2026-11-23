@@ -8234,3 +8234,68 @@ fn line_clamp_lays_out_as_edge_does() {
         assert_eq!(rects[1].3, height);
     }
 }
+
+/// A grid's baselines come from the first and last rows that hold items (CSS Grid 1 §10.8, as Edge 158): an
+/// inline-grid of two 20 high rows beside a 50 high inline-block, its one item in its second row with a 6 high
+/// inline-block on its line, has its baseline 26 down (20 + 6), so it sits 24 down; without items, at its bottom.
+#[test]
+fn a_grid_baseline_comes_from_its_first_row_with_items() {
+    use crate::flex::{GridLine, Position};
+    use crate::retained::{Strut, grid_part};
+    let inline_block = |width: f64, height: f64| {
+        let mut style = sized(width, height);
+        style.layout.display = Display::FlowRoot;
+        style.layout.inline = true;
+        style.layout.position = Position::Static;
+        style
+    };
+    for (with_item, grid_top) in [(true, 24.0), (false, 10.0)] {
+        let (mut document, _) = self::document();
+        let mut text = String::new();
+        let mut root = sized(756.0, 600.0);
+        root.layout.display = Display::Block;
+        root.strut = Some(Strut {
+            font: 0,
+            style: SET,
+        });
+        let mut grid = grid_container(
+            &mut text,
+            30.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_ROWS, "20px 20px")],
+        );
+        grid.layout.inline = true;
+        grid.layout.position = Position::Static;
+        let mut item = grid_item(
+            10.0,
+            (GridLine::Auto, GridLine::Auto),
+            (
+                GridLine::Line {
+                    number: 2,
+                    named: false,
+                },
+                GridLine::Auto,
+            ),
+        );
+        item.layout.display = Display::Block;
+        item.strut = Some(Strut {
+            font: 0,
+            style: SET,
+        });
+        let mut ops = vec![
+            insert(None, root),
+            insert(Some(0), inline_block(10.0, 50.0)),
+            insert(Some(0), grid),
+        ];
+        if with_item {
+            ops.push(insert(Some(2), item));
+            ops.push(insert(Some(3), inline_block(5.0, 6.0)));
+        }
+        let ids = apply(&mut document, &ops, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[2], (10.0, grid_top, 30.0, 40.0), "{with_item}");
+        if with_item {
+            assert_eq!(rects[3].1, 44.0);
+        }
+    }
+}
