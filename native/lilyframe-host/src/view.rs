@@ -177,6 +177,12 @@ pub struct View {
     pub(crate) scroll_y: f32,
     pub(crate) motion: ScrollAnimation,
     pub(crate) bar: Scrollbar,
+    /// The sideways bar (a page wider than its window), its thumb's drag and its held arrow.
+    pub(crate) hbar: Scrollbar,
+    pub(crate) drag_start_x: f32,
+    pub(crate) drag_start_scroll_x: f32,
+    pub(crate) arrow_pressed_x: Instant,
+    pub(crate) arrow_repeated_x: Instant,
     pub selection: TextSelection,
     pub(crate) content_height: f32,
     /// Scrolled sideways (a page wider than its window), bounded by the content's width; a precise gesture's axis lock
@@ -316,6 +322,11 @@ impl View {
         }
         View {
             bar: Scrollbar::new(options.scrollbar.clone()),
+            hbar: Scrollbar::new_horizontal(options.scrollbar.clone()),
+            drag_start_x: 0.0,
+            drag_start_scroll_x: 0.0,
+            arrow_pressed_x: now,
+            arrow_repeated_x: now,
             page,
             doc,
             options,
@@ -394,6 +405,7 @@ impl View {
     /// The window's scrollbar in another look (the gutter the page was compiled with stays).
     pub fn bar_style(&mut self, style: ScrollbarStyle) {
         self.options.scrollbar = style.clone();
+        self.hbar.style = style.clone();
         self.bar.style = style;
     }
 
@@ -421,7 +433,24 @@ impl View {
     }
 
     pub fn max_scroll_y(&self) -> f32 {
-        (self.content_height - self.bounds.h).max(0.0)
+        (self.content_height - (self.bounds.h - self.bottom_gutter())).max(0.0)
+    }
+
+    /// The room a classic sideways bar takes at the bottom of the window, so that what is under it can still be
+    /// scrolled to; none for an overlay bar or a page that fits sideways.
+    fn bottom_gutter(&self) -> f32 {
+        if self.hbar.style.gutter > 0.0 && self.max_scroll_x() > 0.0 { self.hbar.style.gutter } else { 0.0 }
+    }
+
+    /// How thick the sideways bar is where it is shown (0 without it).
+    fn sideways_thickness(&self) -> f32 {
+        if self.max_scroll_x() <= 0.0 {
+            0.0
+        } else if self.hbar.style.gutter > 0.0 {
+            self.hbar.style.gutter
+        } else {
+            self.hbar.style.width
+        }
     }
 
     pub(crate) fn scrolls(&self) -> bool {
@@ -767,7 +796,11 @@ impl View {
 
     /// Scrolls sideways to `x`, within the page's width.
     pub fn set_scroll_x(&mut self, x: f32) {
-        self.scroll_x = x.clamp(0.0, self.max_scroll_x());
+        let x = x.clamp(0.0, self.max_scroll_x());
+        if x != self.scroll_x {
+            self.hbar.touch();
+        }
+        self.scroll_x = x;
     }
 
     /// A horizontal wheel (a tilting wheel, Shift and the wheel on a Mac): `notches` sideways (positive: right), at once.
@@ -781,7 +814,29 @@ impl View {
             return Geometry::default();
         }
         let gutter = self.page.nodes[self.page.root()].style.scrollbar_width() as f32;
-        self.bar.measure(self.bounds, gutter, self.content_height, self.scroll_y, self.max_scroll_y())
+        // Short of the corner a sideways bar takes when there is one.
+        let b = self.bounds;
+        let bounds = Rect::new(b.x, b.y, b.w, b.h - self.sideways_thickness());
+        self.bar.measure(bounds, gutter, self.content_height, self.scroll_y, self.max_scroll_y())
+    }
+
+    /// The sideways bar's parts: along the bottom of the window when the page is wider than it (a classic bar in the
+    /// room it takes there, an overlay bar over the content), short of the vertical bar's corner.
+    pub(crate) fn hbar_geometry(&self) -> Geometry {
+        if !self.scrolls() || self.max_scroll_x() <= 0.0 {
+            return Geometry::default();
+        }
+        let gutter = self.page.nodes[self.page.root()].style.scrollbar_width() as f32;
+        let vertical = self.bar.measure(self.bounds, gutter, self.content_height, 0.0, self.max_scroll_y());
+        let corner = if vertical.shown { vertical.bar.w } else { 0.0 };
+        let b = self.bounds;
+        self.hbar.measure(
+            Rect::new(b.x, b.y, b.w - corner, b.h),
+            self.hbar.style.gutter,
+            self.content_width,
+            self.scroll_x,
+            self.max_scroll_x(),
+        )
     }
 
     /// The topmost node at a point of the whole page, from the scene's boxes, inside every ancestor that clips.
@@ -955,9 +1010,11 @@ impl View {
         self.motion.running
             || self.bounce.is_some()
             || self.bar.pressed_arrow != 0
+            || self.hbar.pressed_arrow != 0
             || self.selecting
             || self.field_selecting
-            || (self.bar.style.hide_after > 0.0 && self.bar.visibility() > 0.0)
+            || (self.bar.style.hide_after > 0.0
+                && (self.bar.visibility() > 0.0 || self.max_scroll_x() > 0.0 && self.hbar.visibility() > 0.0))
     }
 
     /// When the next frame is wanted at the latest (a caret's next blink).
@@ -1488,6 +1545,23 @@ impl View {
         }
         let g = self.bar_geometry();
         self.bar.paint(list, &g, host, scale);
+        // The sideways bar, its held arrow repeating as the vertical one's.
+        if self.hbar.pressed_arrow != 0 {
+            let now = Instant::now();
+            if now.duration_since(self.arrow_pressed_x).as_secs_f64() > 0.35
+                && now.duration_since(self.arrow_repeated_x).as_secs_f64() > 0.05
+            {
+                let step = self.hbar.pressed_arrow as f32 * self.options.behavior.arrow_step as f32;
+                self.set_scroll_x(self.scroll_x + step);
+                self.arrow_repeated_x = now;
+            }
+        }
+        let gx = self.hbar_geometry();
+        self.hbar.paint(list, &gx, host, scale);
+        // Where two classic bars meet: the corner square in the track's colour, as Windows and Chromium fill it.
+        if gx.shown && g.shown && self.hbar.style.gutter > 0.0 && self.hbar.style.track != 0 {
+            list.rect(Rect::new(g.bar.x, gx.bar.y, g.bar.w + 1.0, gx.bar.h + 1.0), self.hbar.style.track, 0.0, None);
+        }
     }
 
     /// The page's outlines, over its content: a ring around each border box, outside it by the outline's offset.

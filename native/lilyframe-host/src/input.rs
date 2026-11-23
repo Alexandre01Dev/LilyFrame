@@ -336,6 +336,16 @@ impl View {
         let g = self.bar_geometry();
         let p = (e.x, e.y);
         let on_bar = g.shown && g.bar.contains(p.0, p.1);
+        // The sideways bar (a page wider than its window).
+        let gx = self.hbar_geometry();
+        let on_hbar = gx.shown && gx.bar.contains(p.0, p.1) && !on_bar;
+        let arrow_x = if gx.up.contains(p.0, p.1) {
+            -1
+        } else if gx.down.contains(p.0, p.1) {
+            1
+        } else {
+            0
+        };
         let arrow = if g.up.contains(p.0, p.1) {
             -1
         } else if g.down.contains(p.0, p.1) {
@@ -356,6 +366,34 @@ impl View {
                 // As the fingers move: at once, from where the page is (a wheel's animation still running stops), on the
                 // elastic band past an end.
                 self.scroll_pixels(e.notches);
+                true
+            }
+            PointerKind::Down if e.button == 0 && on_hbar => {
+                if arrow_x != 0 {
+                    self.hbar.pressed_arrow = arrow_x;
+                    self.arrow_pressed_x = Instant::now();
+                    self.arrow_repeated_x = self.arrow_pressed_x;
+                    self.set_scroll_x(self.scroll_x + arrow_x as f32 * self.options.behavior.arrow_step as f32);
+                } else if gx.thumb.contains(p.0, p.1) {
+                    self.hbar.dragging = true;
+                    self.drag_start_x = local.0;
+                    self.drag_start_scroll_x = self.scroll_x;
+                } else {
+                    // The track: a page to the left or the right.
+                    let page = self.bounds.w * self.options.behavior.page_fraction as f32;
+                    self.set_scroll_x(self.scroll_x + if p.0 < gx.thumb.x { -page } else { page });
+                }
+                true
+            }
+            PointerKind::Move if self.hbar.dragging => {
+                let room = gx.bar.w - gx.up.w - gx.down.w - gx.thumb.w;
+                let max = self.max_scroll_x();
+                self.set_scroll_x(self.drag_start_scroll_x + (local.0 - self.drag_start_x) * if room > 0.0 { max / room } else { 0.0 });
+                true
+            }
+            PointerKind::Up if e.button == 0 && (self.hbar.dragging || self.hbar.pressed_arrow != 0) => {
+                self.hbar.dragging = false;
+                self.hbar.pressed_arrow = 0;
                 true
             }
             PointerKind::Down if e.button == 0 && on_bar => {
@@ -392,7 +430,13 @@ impl View {
                 self.bar.hot = on_bar;
                 self.bar.over_thumb = on_bar && g.thumb.contains(p.0, p.1);
                 self.bar.over_arrow = if on_bar { arrow } else { 0 };
-                if on_bar {
+                self.hbar.hot = on_hbar;
+                self.hbar.over_thumb = on_hbar && gx.thumb.contains(p.0, p.1);
+                self.hbar.over_arrow = if on_hbar { arrow_x } else { 0 };
+                if on_hbar {
+                    self.hbar.touch();
+                }
+                if on_bar || on_hbar {
                     self.bar.touch();
                     self.hover(None);
                     self.cursor = CursorShape::Default;
