@@ -284,6 +284,7 @@ pub enum Control {
     Button,
     Checkbox,
     Radio,
+    Select,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -396,6 +397,10 @@ pub struct Node {
     pub corner_radius: f32,
     pub image: Option<Image>,
     pub background: Option<Image>,
+    /// A drop-down list's options' texts; None for anything else.
+    pub options: Option<Vec<String>>,
+    /// The chosen option of a drop-down list.
+    pub selected_index: i32,
     pub checked: bool,
     pub disabled: bool,
     pub radio_name: Option<String>,
@@ -440,6 +445,8 @@ impl Node {
             corner_radius: 0.0,
             image: None,
             background: None,
+            options: None,
+            selected_index: 0,
             checked: false,
             disabled: false,
             radio_name: None,

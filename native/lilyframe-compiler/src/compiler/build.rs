@@ -1,0 +1,893 @@
+//! `Compilation.Build` and what it calls first (the C# `HtmlCssCompiler.cs`, from `Viewport` to `VideoOf`).
+
+use super::{lower_invariant, round, upper_invariant, CompiledElement, CompiledViewport, Compilation};
+use crate::computed::{CompiledScrollbar, Computed, LineHeightKind};
+use crate::html::ElementId;
+use crate::node::{
+    BorderSides, Control, Field, FieldFocus, FieldKind, Grid, GridPlacement, Image, Media, Node, NodeId, Outline, TextStyle, Tree,
+};
+use crate::number::parse_int;
+use crate::selector::{self, eq_ci};
+use crate::ui::*;
+use crate::values::{is_collapsible, pre_text, text_of};
+use std::collections::HashSet;
+
+pub const FILL_MARKER: u32 = 0x00000001;
+
+impl Compilation {
+    /// The viewport's overflow is the html element's, or the body's when the html element's is visible; the element it
+    /// comes from keeps visible. Visible on the viewport is auto, clip is hidden.
+    pub(super) fn viewport(&mut self, elements: &[CompiledElement], scrollbar: Option<CompiledScrollbar>) -> CompiledViewport {
+        let html = elements[0].node;
+        let body = elements.iter().find(|e| e.tag == "body" && self.tree[e.node].parent == Some(html)).map(|e| e.node);
+        let from = match body {
+            Some(b) if self.tree[html].style.overflow == UiOverflow::Visible => b,
+            _ => html,
+        };
+        let overflow = match self.tree[from].style.overflow {
+            UiOverflow::Visible => UiOverflow::Auto,
+            UiOverflow::Clip => UiOverflow::Hidden,
+            other => other,
+        };
+        self.tree[from].style.overflow = UiOverflow::Visible;
+        self.moved_to_viewport.insert(from, (true, false));
+        // The canvas: the root's background, or the body's when the root's is transparent.
+        let painted = if self.tree[html].style.rgba & 0xFF != 0 {
+            Some(html)
+        } else {
+            body.filter(|&b| self.tree[b].style.rgba & 0xFF != 0)
+        };
+        let canvas = painted.map_or(0, |p| self.tree[p].style.rgba);
+        if let Some(p) = painted {
+            self.tree[p].style.rgba = 0;
+            let overflow_moved = self.moved_to_viewport.get(&p).is_some_and(|m| m.0);
+            self.moved_to_viewport.insert(p, (overflow_moved, true));
+        }
+        CompiledViewport { overflow, scrollbar_width: self.tree[html].style.scrollbar_width, canvas_rgba: canvas, scrollbar }
+    }
+
+    pub(super) fn build(&mut self, element: ElementId, parent: &Computed, is_root: bool, hidden: bool, elements: &mut Vec<CompiledElement>) -> NodeId {
+        // Restyling (a state changed): an element nothing changes for keeps its node, and what is under it.
+        if self.pass.is_some() {
+            if let Some(kept) = self.kept(element) {
+                return kept;
+            }
+        }
+        if hidden {
+            self.hidden_elements.insert(element);
+        } else {
+            self.hidden_elements.remove(&element);
+        }
+        // What this element alone cannot be compiled with, and what of its paint is not drawn.
+        let mut own: HashSet<String> = HashSet::new();
+        let mut paint: HashSet<String> = HashSet::new();
+        let mut throwaway_own = HashSet::new();
+        let mut throwaway_paint = HashSet::new();
+        let mut c = if hidden {
+            self.compute(element, parent, &mut throwaway_own, &mut throwaway_paint)
+        } else {
+            self.compute(element, parent, &mut own, &mut paint)
+        };
+        if self.pass.is_some() {
+            self.recomputed(element, &c);
+        }
+        let tag = self.dom[element].tag.clone();
+        let none = c.display == "none";
+        let best_effort = self.options.best_effort;
+        let mut style = if hidden {
+            let mut sink = HashSet::new();
+            self.finish(&mut c, parent, is_root, &tag, &mut sink, best_effort)
+        } else {
+            self.finish(&mut c, parent, is_root, &tag, &mut own, best_effort)
+        };
+        // Where its lines go (a container's text-align places the lines it lays out).
+        style.text_align = align_of(&c.text_align);
+        // A cell's colspan and rowspan, a column's or column group's span.
+        if tag == "td" || tag == "th" {
+            style.column_span = span(&self.dom[element], "colspan", 1).clamp(1, 1000) as u32;
+            // rowspan="0": to the end of its row group.
+            let rows = span(&self.dom[element], "rowspan", 1);
+            style.row_span = if rows == 0 { 65534 } else { rows.clamp(1, 65534) as u32 };
+        } else if tag == "col" || tag == "colgroup" {
+            style.column_span = span(&self.dom[element], "span", 1).clamp(1, 1000) as u32;
+        }
+        // A replaced element on a line is one atomic box.
+        if is_replaced(&tag) && style.display == UiDisplay::Inline {
+            style.display = UiDisplay::InlineBlock;
+        }
+        let inside = hidden || none;
+        // An element that is not rendered has nothing else to compile.
+        if none {
+            own.clear();
+        }
+        let backdrop = if inside { None } else { self.backdrop(&c, &mut paint) };
+        if inside {
+            self.finish_paint(&mut style, &c, &mut HashSet::new(), backdrop.is_some());
+        } else {
+            self.finish_paint(&mut style, &c, &mut paint, backdrop.is_some());
+        }
+        let mut picture: Option<Image> = None;
+        // An editable field: a box of its own around the text it shows (its value, or its placeholder).
+        let field = if inside { None } else { self.field_of(element, &mut style, &c, parent) };
+        // A video: played by the platform's player, its pictures and controls drawn by the host.
+        let media = if !inside && tag == "video" { Some(self.video_of(element, &mut style)) } else { None };
+        let replaced_tags = [
+            "img", "input", "select", "textarea", "video", "audio", "canvas", "iframe", "svg", "object", "embed", "picture", "progress",
+            "meter", "math",
+        ];
+        if !inside && field.is_none() && media.is_none() && !is_button(&self.dom, element) && replaced_tags.contains(&tag.as_str()) {
+            let e = &self.dom[element];
+            let sized = match tag.as_str() {
+                "img" => self.natural_size(element).is_some(),
+                "canvas" => true,
+                "input" => is_toggle(&self.dom, element).is_some(),
+                "select" => {
+                    !e.has_attr("multiple")
+                        && !e.has_attr("size")
+                        && self.options.text_width.as_ref().and_then(|tw| tw(&self.face_of(&c), c.font_size, "0")).is_some()
+                }
+                "svg" => !(e.has_attr("viewbox") && !e.has_attr("width") && !e.has_attr("height")),
+                _ => false,
+            };
+            if !sized {
+                if hidden {
+                    throwaway_own.insert(format!("<{tag}>"));
+                } else {
+                    own.insert(format!("<{tag}>"));
+                }
+            }
+            if sized || self.options.best_effort {
+                picture = self.replaced(element, &mut style, &c, &mut paint);
+            }
+            if sized && tag == "canvas" {
+                paint.insert("<canvas> pictures (drawn by scripts)".into());
+            }
+            if sized && tag == "svg" {
+                paint.insert("inline <svg> pictures".into());
+            }
+        }
+        if !inside && c.display == "list-item" && c.list_markers {
+            paint.insert("list-item markers".into());
+        }
+        // Its outer shadows (drawn under its background: a transparent box still gets a fill command for them).
+        let shadows = if inside { None } else { shadows_of(&c) };
+        if shadows.is_some() && style.rgba & 0xFF == 0 {
+            style.rgba = FILL_MARKER;
+        }
+        // Its strut's line height as a number, zero included: line-height: 0 is not normal.
+        style.line_height_unit = if c.line_height_kind == LineHeightKind::Normal { UiLineHeightUnit::Normal } else { UiLineHeightUnit::Number };
+        let mut node = Node::new(style);
+        {
+            let e = &self.dom[element];
+            node.line_break = !inside && tag == "br";
+            node.strut = if inside || is_replaced(&tag) { None } else { Some(self.strut_of(&c)) };
+            node.name = Some(e.id().unwrap_or(&tag).to_string());
+            node.tag = Some(tag.clone());
+            node.image = picture.or_else(|| media.as_ref().and_then(|m| m.poster.clone()));
+            node.background = backdrop;
+            node.shadows = shadows;
+            node.radii_percent = c.radii_percent;
+            node.href = if !inside && tag == "a" { e.attr("href").map(str::to_string) } else { None };
+            node.fixed = c.is_fixed;
+            node.z_index = c.z_index;
+            node.tab_index = if inside { None } else { tab_index_of(&self.dom, element) };
+            node.cursor = c.cursor.clone().unwrap_or_default();
+            node.outline = if inside { None } else { outline_of(&c, &style) };
+        }
+        node.border_sides = if inside { None } else { self.sides_of(&c, &style, &mut paint) };
+        node.grid = if style.display == UiDisplay::Grid || style.display == UiDisplay::InlineGrid {
+            Some(Grid {
+                columns: c.grid_columns.clone(),
+                rows: c.grid_rows.clone(),
+                areas: c.grid_areas.clone(),
+                auto_columns: c.grid_auto_columns.clone(),
+                auto_rows: c.grid_auto_rows.clone(),
+            })
+        } else {
+            None
+        };
+        let auto_line = crate::node::GridLine::default();
+        node.grid_placement = if c.grid_row_start == auto_line && c.grid_row_end == auto_line && c.grid_column_start == auto_line && c.grid_column_end == auto_line {
+            None
+        } else {
+            Some(GridPlacement {
+                row_start: c.grid_row_start.clone(),
+                row_end: c.grid_row_end.clone(),
+                column_start: c.grid_column_start.clone(),
+                column_end: c.grid_column_end.clone(),
+            })
+        };
+        node.control = match &field {
+            Some(f) if f.native_look => {
+                if f.kind == FieldKind::TextArea {
+                    Control::TextArea
+                } else {
+                    Control::TextField
+                }
+            }
+            _ if !inside && is_button(&self.dom, element) && native_button(&c) => Control::Button,
+            _ if !inside && is_toggle(&self.dom, element).is_some() => is_toggle(&self.dom, element).unwrap(),
+            _ if !inside && tag == "select" && !own.contains("<select>") => Control::Select,
+            _ => Control::None,
+        };
+        {
+            let e = &self.dom[element];
+            node.checked = e.has_attr("checked");
+            node.disabled = e.has_attr("disabled");
+            node.radio_name = if tag == "input" { e.attr("name").map(str::to_string) } else { None };
+            node.options = if !inside && tag == "select" { Some(option_texts(&self.dom, element)) } else { None };
+            node.selected_index = if tag == "select" { selected_option(&self.dom, element) } else { 0 };
+            node.label_for = if tag == "label" { e.attr("for").map(str::to_string) } else { None };
+        }
+        node.field = field;
+        let node_control = node.control;
+        let node_options = node.options.clone();
+        let node_selected = node.selected_index;
+        let has_field = node.field.is_some();
+        let node = self.tree.add_node(node);
+        if self.pass.is_none() && self.options.states {
+            self.node_of.insert(element, node);
+            self.element_of.insert(node, element);
+        }
+
+        // Where white-space keeps spaces or line breaks, white space is text too.
+        let preserves = matches!(c.white_space.as_str(), "pre" | "pre-wrap" | "pre-line" | "break-spaces");
+        let children_ids = self.dom[element].children.clone();
+        let text_of_child = |dom: &crate::html::Dom, ch: ElementId| dom[ch].text.clone().unwrap_or_default();
+        let has_text = children_ids.iter().any(|&ch| {
+            self.dom[ch].is_text() && {
+                let t = text_of_child(&self.dom, ch);
+                if preserves { !t.is_empty() } else { !is_collapsible(&t) }
+            }
+        });
+        let has_elements = children_ids.iter().any(|&ch| !self.dom[ch].is_text());
+        // Text beside elements: runs in the element's lines, or flex items in a flex container.
+        let d = self.tree[node].style.display;
+        let flows = matches!(d, UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::TableCell | UiDisplay::TableCaption);
+        // In lines, even white space alone between elements is a run.
+        let runs = has_elements && (has_text || flows && !inside && children_ids.iter().any(|&ch| self.dom[ch].is_text()));
+        if has_text && (!has_elements || runs) && !inside {
+            if hidden {
+                self.check_text(&c, &mut throwaway_own);
+            } else {
+                self.check_text(&c, &mut own);
+            }
+        }
+        // Its counters (CSS Lists 3 §4): what went out of scope dropped, then its own resets, increments, sets.
+        self.prune_counters(element);
+        if !inside {
+            let scope = self.dom[element].parent.unwrap_or(element);
+            self.apply_counters(scope, &c);
+        }
+        // The boxes ::before and ::after generate, whose reasons are the element's.
+        let before = if inside { None } else { self.generated(element, "before", &c, &mut own, &mut paint) };
+        let after = if inside { None } else { self.generated(element, "after", &c, &mut own, &mut paint) };
+        let after_counters = self.pending_after.take();
+        self.unsupported.extend(own.iter().cloned());
+        self.not_drawn.extend(paint.iter().cloned());
+        let mut own_sorted: Vec<String> = own.iter().cloned().collect();
+        own_sorted.sort_by(|a, b| super::ordinal(a, b));
+        let mut paint_sorted: Vec<String> = paint.iter().cloned().collect();
+        paint_sorted.sort_by(|a, b| super::ordinal(a, b));
+        elements.push(CompiledElement { tag: tag.clone(), node, unsupported: own_sorted, not_drawn: paint_sorted });
+        if has_field {
+            let leaf = self.field_text(node, &c);
+            self.tree.add(node, &[leaf]);
+            return node;
+        }
+        // An svg's content is its picture, not boxes of the page's layout.
+        if tag == "svg" {
+            return node;
+        }
+        // A drop-down list: its chosen option's text on one line; its options are elements without a box.
+        if node_control == Control::Select {
+            let mut text = c.clone();
+            text.white_space = "pre".into();
+            text.selectable = false;
+            let shown = match &node_options {
+                Some(all) if !all.is_empty() => all[(node_selected.max(0) as usize).min(all.len() - 1)].clone(),
+                _ => String::new(),
+            };
+            let leaf = self.text_leaf(if shown.is_empty() { " " } else { &shown }, &text);
+            self.tree.add(node, &[leaf]);
+            for option in descendants(&self.dom, element) {
+                let mut n = Node::new(UiStyle { display: UiDisplay::None, ..UiStyle::initial() });
+                n.name = Some(self.dom[option].id().unwrap_or(&self.dom[option].tag).to_string());
+                n.tag = Some(self.dom[option].tag.clone());
+                let id = self.tree.add_node(n);
+                elements.push(CompiledElement { tag: self.dom[option].tag.clone(), node: id, unsupported: Vec::new(), not_drawn: Vec::new() });
+            }
+            return node;
+        }
+        if !inside && tag == "input" && is_button(&self.dom, element) {
+            let e = &self.dom[element];
+            let ty = e.attr("type").unwrap_or("").trim().to_lowercase();
+            let label = e.attr("value").map(str::to_string).unwrap_or_else(|| match ty.as_str() {
+                "submit" => "Submit".into(),
+                "reset" => "Reset".into(),
+                _ => String::new(),
+            });
+            let mut text = c.clone();
+            text.text_align = "center".into();
+            let s = &mut self.tree[node].style;
+            let on_line = matches!(s.display, UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::InlineFlex);
+            s.display = if on_line { UiDisplay::InlineFlex } else { UiDisplay::Flex };
+            s.justify_content = UiJustifyContent::Center;
+            s.align_items = UiAlign::Center;
+            if !label.is_empty() {
+                let leaf = self.text_leaf(&label, &text);
+                self.tree.add(node, &[leaf]);
+            }
+            return node;
+        }
+        let mut children: Vec<NodeId> = Vec::new();
+        if let Some(b) = before {
+            children.push(b);
+        }
+        if has_text && !has_elements {
+            let joined: String = children_ids.iter().map(|&ch| text_of_child(&self.dom, ch)).collect();
+            let t = text_of(pre_text(&tag, &joined), &c.white_space, flows);
+            children.push(self.text_leaf(&t, &c));
+        }
+        for (k, &child) in children_ids.iter().enumerate() {
+            if !self.dom[child].is_text() {
+                let built = self.build(child, &c, false, inside, elements);
+                children.push(built);
+            } else if runs {
+                // In lines, a space between elements is a space; in a flex container, white space alone makes no item.
+                let t = text_of_child(&self.dom, child);
+                let keep = if flows || preserves { !t.is_empty() } else { !is_collapsible(&t) };
+                if keep {
+                    let raw = if k == 0 { pre_text(&tag, &t).to_string() } else { t };
+                    let shown = text_of(&raw, &c.white_space, flows);
+                    children.push(self.text_leaf(&shown, &c));
+                }
+            }
+        }
+        if let Some(a) = after {
+            // ::after's counters, and its content when it shows them, after the element's children.
+            if let Some((late_node, late_style, late_content)) = after_counters {
+                self.prune_counters(element);
+                self.apply_counters(element, &late_style);
+                if let Some(counted) = late_content {
+                    let text = self.content(element, &counted, &mut own).unwrap_or_default();
+                    self.add_generated_text(late_node, &text, &late_style, &mut own);
+                }
+                self.unsupported.extend(own.iter().cloned());
+            }
+            children.push(a);
+        }
+        if self.tree[node].style.display == UiDisplay::Inline && children.iter().any(|&ch| is_block_level(&self.tree, ch)) {
+            // CSS splits an inline box around a block in it (block-in-inline); here the element is a block.
+            if !inside {
+                let why = "a block inside an inline box (laid out as a block)".to_string();
+                if hidden {
+                    throwaway_own.insert(why);
+                } else {
+                    own.insert(why);
+                }
+            }
+            self.tree[node].style.display = UiDisplay::Block;
+            if hidden {
+                self.unsupported.extend(throwaway_own.iter().cloned());
+            } else {
+                self.unsupported.extend(own.iter().cloned());
+            }
+        }
+        // White space alone between blocks (or at a block's ends) makes no line.
+        let in_line = |tree: &Tree, n: NodeId| match &tree[n].text {
+            Some(t) => !is_collapsible(t),
+            None => {
+                tree[n].line_break
+                    || matches!(
+                        tree[n].style.display,
+                        UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::InlineFlex | UiDisplay::InlineTable | UiDisplay::InlineGrid
+                    )
+            }
+        };
+        if !preserves {
+            let mut i = children.len();
+            while i > 0 {
+                i -= 1;
+                let blank = self.tree[children[i]].text.as_deref().is_some_and(is_collapsible);
+                if blank && !(i > 0 && in_line(&self.tree, children[i - 1])) && !(i + 1 < children.len() && in_line(&self.tree, children[i + 1])) {
+                    children.remove(i);
+                }
+            }
+        }
+        // Table parts out of place get the anonymous boxes CSS gives them (CSS 2.1 §17.2.1).
+        if !inside {
+            let d = self.tree[node].style.display;
+            anonymous_table_boxes(&mut self.tree, d, &mut children);
+        }
+        // A <button>: its content in one anonymous block, centred in it from top to bottom.
+        let d = self.tree[node].style.display;
+        if !inside && tag == "button" && (d == UiDisplay::InlineBlock || d == UiDisplay::Block) {
+            let on_line = d == UiDisplay::InlineBlock;
+            let s = &mut self.tree[node].style;
+            s.display = if on_line { UiDisplay::InlineFlex } else { UiDisplay::Flex };
+            s.direction = UiFlexDirection::Column;
+            s.justify_content = UiJustifyContent::Center;
+            s.align_items = UiAlign::Stretch;
+            let mut content = Node::new(UiStyle { display: UiDisplay::Block, text_align: align_of(&c.text_align), shrink: 0.0, ..UiStyle::initial() });
+            content.name = Some("#button-content".into());
+            content.strut = Some(self.strut_of(&c));
+            let content = self.tree.add_node(content);
+            self.tree.add(content, &children);
+            self.tree.add(node, &[content]);
+            return node;
+        }
+        self.tree.add(node, &children);
+        node
+    }
+
+    /// A text leaf in the element's text style: its size, line height, spacing, face, colour, underline.
+    pub(crate) fn text_leaf(&mut self, text: &str, c: &Computed) -> NodeId {
+        let size = round(c.font_size) as i32;
+        let line_height = match c.line_height_kind {
+            LineHeightKind::Number => c.line_height,
+            LineHeightKind::Length => {
+                if c.font_size > 0.0 {
+                    c.line_height / c.font_size
+                } else {
+                    0.0
+                }
+            }
+            LineHeightKind::Normal => 0.0,
+        };
+        let face = self.leaf_face(c);
+        let text = match c.text_other.get("text-transform").map(String::as_str) {
+            Some("uppercase") => upper_invariant(text),
+            Some("lowercase") => lower_invariant(text),
+            _ => text.to_string(),
+        };
+        let color = fade(c.color, if c.visible { c.group_opacity() } else { 0.0 });
+        let leaf = UiStyle {
+            display: UiDisplay::Inline,
+            text_align: align_of(&c.text_align),
+            white_space: match c.white_space.as_str() {
+                "nowrap" => UiWhiteSpace::NoWrap,
+                "pre" => UiWhiteSpace::Pre,
+                "pre-wrap" => UiWhiteSpace::PreWrap,
+                "pre-line" => UiWhiteSpace::PreLine,
+                "break-spaces" => UiWhiteSpace::BreakSpaces,
+                _ => UiWhiteSpace::Normal,
+            },
+            line_height_unit: if c.line_height_kind == LineHeightKind::Normal { UiLineHeightUnit::Normal } else { UiLineHeightUnit::Number },
+            ..UiStyle::initial()
+        };
+        let ts = TextStyle {
+            font_size: size.max(1),
+            rgba: color,
+            line_height,
+            letter_spacing: c.letter_spacing,
+            face,
+            underline: c.underline_own || c.underline_inherited,
+        };
+        let mut n = Node::text(&text, ts, Some(leaf));
+        n.name = Some("#text".into());
+        n.selectable = c.selectable;
+        n.selection_rgba = c.selection_background.unwrap_or(0);
+        n.selection_text_rgba = c.selection_text.unwrap_or(0);
+        n.cursor = c.cursor.clone().unwrap_or_default();
+        self.tree.add_node(n)
+    }
+
+    /// The face of a leaf or a strut: None without the host's faces, or one it does not have in best effort.
+    fn leaf_face(&self, c: &Computed) -> Option<String> {
+        let faces = self.options.font_faces.as_ref()?;
+        let face = self.face_of(c);
+        if self.options.best_effort && !faces.contains(&face) {
+            return None;
+        }
+        Some(face)
+    }
+
+    /// An editable field (`<input>` of a text kind, `<textarea>`) as Chromium builds one (see the C# `FieldOf`).
+    fn field_of(&mut self, element: ElementId, s: &mut UiStyle, c: &Computed, parent: &Computed) -> Option<Field> {
+        let e = &self.dom[element];
+        let kind = match e.tag.as_str() {
+            "textarea" => Some(FieldKind::TextArea),
+            "input" => match e.attr("type").unwrap_or("").trim().to_lowercase().as_str() {
+                "" | "text" => Some(FieldKind::Text),
+                "password" => Some(FieldKind::Password),
+                "email" => Some(FieldKind::Email),
+                "search" => Some(FieldKind::Search),
+                "url" => Some(FieldKind::Url),
+                "tel" => Some(FieldKind::Tel),
+                "number" => Some(FieldKind::Number),
+                _ => None,
+            },
+            _ => None,
+        };
+        let k = kind?;
+        let area = k == FieldKind::TextArea;
+        let number = |name: &str, fallback: i32| e.attr(name).and_then(parse_int).filter(|&n| n > 0).unwrap_or(fallback);
+        let font_size = c.font_size;
+        let across = |st: &UiStyle| points(st.padding.left) + points(st.padding.right) + st.border.left + st.border.right;
+        let down = |st: &UiStyle| points(st.padding.top) + points(st.padding.bottom) + st.border.top + st.border.bottom;
+        if s.width.unit == UiLengthUnit::Auto {
+            let content = if area {
+                (number("cols", 20) as f64 * font_size * 0.55).ceil() + self.options.scrollbar_width
+            } else {
+                (round(font_size * 0.525) * number("size", 20) as f64).ceil() + round(font_size * 2.7) - round(font_size * 0.525)
+            };
+            s.width = UiLength::Points(content + if s.box_sizing == UiBoxSizing::BorderBox { across(s) } else { 0.0 });
+        }
+        if area && s.height.unit == UiLengthUnit::Auto {
+            let line = match c.line_height_kind {
+                LineHeightKind::Number => c.line_height * font_size,
+                LineHeightKind::Length => c.line_height,
+                LineHeightKind::Normal => round(font_size * 1.125),
+            };
+            s.height = UiLength::Points(number("rows", 2) as f64 * line + if s.box_sizing == UiBoxSizing::BorderBox { down(s) } else { 0.0 });
+        }
+        s.display = if matches!(s.display, UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::InlineFlex) { UiDisplay::InlineFlex } else { UiDisplay::Flex };
+        s.direction = if area { UiFlexDirection::Column } else { UiFlexDirection::Row };
+        s.align_items = if area { UiAlign::Stretch } else { UiAlign::Center };
+        s.overflow = if area { UiOverflow::Hidden } else { UiOverflow::Visible };
+        let value = if area { text_area_value(&self.dom, element) } else { e.attr("value").unwrap_or("").to_string() };
+        let mut placeholder = e.attr("placeholder").unwrap_or("").to_string();
+        if !area {
+            placeholder = placeholder.replace('\r', "").replace('\n', "");
+        }
+        let name = e.attr("name").map(str::to_string);
+        let read_only = e.has_attr("readonly");
+        let disabled = e.has_attr("disabled");
+        let max_length = e.attr("maxlength").and_then(parse_int).filter(|&m| m >= 0).unwrap_or(-1);
+        let placeholder_color = self.placeholder_color(element, c).unwrap_or(0x757575FF);
+        // Its look with the focus: the page's :focus rules, what they change.
+        let focused = self.focused_of(element, parent);
+        let outline = !matches!(focused.outline_style.as_str(), "none" | "hidden") && focused.outline_width > 0.0;
+        let focus = FieldFocus {
+            background: if focused.background != c.background { focused.background } else { None },
+            border: if focused.border_color_top != c.border_color_top { Some(focused.border_color_top.unwrap_or(focused.color)) } else { None },
+            text: if focused.color != c.color { Some(focused.color) } else { None },
+            outline,
+        };
+        // The platform's look: auto, and the border and background the browser's.
+        let native = matches!(c.appearance.as_str(), "auto" | "textfield" | "textarea")
+            && c.border_color_top.unwrap_or(c.color) == 0x767676FF
+            && c.background == Some(0xFFFFFFFF)
+            && c.radii == UiCorners::default();
+        let mut field = Field::new(k, &value, &placeholder);
+        field.name = name;
+        field.read_only = read_only;
+        field.disabled = disabled;
+        field.max_length = max_length;
+        field.value_rgba = fade(c.color, if c.visible { c.group_opacity() } else { 0.0 });
+        field.placeholder_rgba = fade(placeholder_color, if c.visible { c.group_opacity() } else { 0.0 });
+        field.caret_rgba = c.caret_color.unwrap_or(c.color);
+        field.focus = Some(focus);
+        field.native_look = native;
+        Some(field)
+    }
+
+    /// A box's own font: its face, size and line height, as its text would have them (its lines' strut).
+    pub(crate) fn strut_of(&self, c: &Computed) -> TextStyle {
+        let line_height = match c.line_height_kind {
+            LineHeightKind::Number => c.line_height,
+            LineHeightKind::Length => {
+                if c.font_size > 0.0 {
+                    c.line_height / c.font_size
+                } else {
+                    0.0
+                }
+            }
+            LineHeightKind::Normal => 0.0,
+        };
+        TextStyle {
+            font_size: (round(c.font_size) as i32).max(1),
+            rgba: 0,
+            line_height,
+            letter_spacing: c.letter_spacing,
+            face: self.leaf_face(c),
+            underline: false,
+        }
+    }
+
+    /// The colour `::placeholder` gives the element's placeholder, if any.
+    fn placeholder_color(&mut self, element: ElementId, c: &Computed) -> Option<u32> {
+        let pseudo = self.pseudo_of.get(&element)?.clone();
+        let mut color = None;
+        for (name, cascaded) in &pseudo {
+            if !matches!(name.as_str(), "placeholder" | "-webkit-input-placeholder" | "-moz-placeholder") || cascaded.declaration.property != "color" {
+                continue;
+            }
+            let mut value = cascaded.declaration.value.trim().to_string();
+            if value.to_ascii_lowercase().contains("var(") {
+                value = self.substitute(&value, &c.custom, 0).unwrap_or_default();
+            }
+            if let Some(read) = self.try_color(&value.to_lowercase()) {
+                color = Some(read.unwrap_or(c.color));
+            }
+        }
+        color
+    }
+
+    /// The element's values computed again with the focus on it (`:focus` and the like then match).
+    fn focused_of(&mut self, element: ElementId, parent: &Computed) -> Computed {
+        let at_rest = self.computed.get(&element).cloned();
+        let pseudo_at_rest = self.pseudo_of.get(&element).cloned();
+        self.computed.remove(&element);
+        let state = selector::MatchState { focused: Some(element), ..selector::state() };
+        let before = selector::state();
+        selector::set_state(state);
+        let out = self.compute(element, parent, &mut HashSet::new(), &mut HashSet::new());
+        selector::set_state(before);
+        if let Some(a) = at_rest {
+            self.computed.insert(element, a);
+        }
+        if let Some(p) = pseudo_at_rest {
+            self.pseudo_of.insert(element, p);
+        }
+        out
+    }
+
+    /// A `<video>`: its source, its poster, its attributes; sized as Chromium sizes one before its metadata.
+    fn video_of(&mut self, element: ElementId, s: &mut UiStyle) -> Media {
+        let e = &self.dom[element];
+        let mut src = e.attr("src").map(|v| v.trim().to_string());
+        if src.as_deref().is_none_or(str::is_empty) {
+            src = self
+                .dom
+                .elements(element)
+                .filter(|&x| self.dom[x].tag == "source")
+                .map(|x| {
+                    let s = self.dom[x].attr("src").map(|v| v.trim().to_string());
+                    let t = self.dom[x].attr("type").unwrap_or("").trim().to_lowercase();
+                    (s, t)
+                })
+                .find(|(s, t)| s.as_deref().is_some_and(|s| !s.is_empty()) && !t.contains("ogg"))
+                .and_then(|(s, _)| s);
+        }
+        let resolve = self.options.resolve_image.clone();
+        let address = match &src {
+            Some(s) if !s.is_empty() => resolve.as_ref().and_then(|r| r(s)),
+            _ => None,
+        };
+        let poster_source = e.attr("poster").map(|v| v.trim().to_string());
+        let poster = match &poster_source {
+            Some(p) if !p.is_empty() => resolve.as_ref().and_then(|r| r(p)),
+            _ => None,
+        };
+        let mut auto_width = s.width.unit == UiLengthUnit::Auto;
+        let mut auto_height = s.height.unit == UiLengthUnit::Auto;
+        if auto_width {
+            if let Some(width) = self.pixels(e.attr("width")) {
+                s.width = UiLength::Points(width);
+                auto_width = false;
+            }
+        }
+        if auto_height {
+            if let Some(height) = self.pixels(e.attr("height")) {
+                s.height = UiLength::Points(height);
+                auto_height = false;
+            }
+        }
+        if auto_width && auto_height {
+            (s.width, s.height) = (UiLength::Points(300.0), UiLength::Points(150.0));
+        } else if auto_width || auto_height {
+            s.aspect_ratio = 2.0;
+        }
+        if s.rgba & 0xFF == 0 {
+            s.rgba = FILL_MARKER;
+        }
+        let mut controls_list: Vec<String> = Vec::new();
+        for w in e.attr("controlslist").unwrap_or("").to_lowercase().split(' ').filter(|w| !w.is_empty()) {
+            if !controls_list.iter().any(|c| c == w) {
+                controls_list.push(w.to_string());
+            }
+        }
+        Media {
+            address,
+            controls: e.has_attr("controls"),
+            autoplay: e.has_attr("autoplay"),
+            looping: e.has_attr("loop"),
+            muted: e.has_attr("muted"),
+            poster: poster.map(|p| Image::new(&p)),
+            auto_width,
+            auto_height,
+            controls_list,
+            no_picture_in_picture: e.has_attr("disablepictureinpicture"),
+        }
+    }
+}
+
+pub fn points(length: UiLength) -> f64 {
+    if length.unit == UiLengthUnit::Points { length.value } else { 0.0 }
+}
+
+pub fn align_of(text_align: &str) -> UiTextAlign {
+    match text_align {
+        "center" | "-webkit-center" | "-internal-center" => UiTextAlign::Center,
+        "right" | "end" | "-webkit-right" => UiTextAlign::End,
+        "justify" => UiTextAlign::Justify,
+        _ => UiTextAlign::Start,
+    }
+}
+
+/// An element whose content is not laid out as boxes: an atomic leaf on a line.
+pub fn is_replaced(tag: &str) -> bool {
+    matches!(
+        tag,
+        "img" | "svg" | "video" | "audio" | "canvas" | "iframe" | "object" | "embed" | "picture" | "progress" | "meter" | "math" | "select"
+    )
+}
+
+/// A child that is a block in the flow (not inline-level, not out of flow, not floating).
+pub fn is_block_level(tree: &Tree, n: NodeId) -> bool {
+    let n = &tree[n];
+    n.text.is_none()
+        && !n.line_break
+        && matches!(n.style.display, UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::Flex | UiDisplay::Table | UiDisplay::Grid)
+        && n.style.position != UiPosition::Absolute
+        && n.style.position != UiPosition::Fixed
+        && n.style.float == UiFloat::None
+}
+
+/// An HTML span attribute's value (colspan, rowspan, span), or `fallback` when it has none or a bad one.
+fn span(e: &crate::html::Element, name: &str, fallback: i32) -> i32 {
+    e.attr(name).and_then(|v| parse_int(v.trim())).filter(|&n| n >= 0).unwrap_or(fallback)
+}
+
+/// CSS 2.1 §17.2.1: cells outside a row in an anonymous row, rows outside a table in an anonymous table.
+fn anonymous_table_boxes(tree: &mut Tree, parent: UiDisplay, children: &mut Vec<NodeId>) {
+    let cell = |t: &Tree, n: NodeId| t[n].text.is_none() && t[n].style.display == UiDisplay::TableCell;
+    let row_like = |t: &Tree, n: NodeId| {
+        t[n].text.is_none()
+            && matches!(t[n].style.display, UiDisplay::TableRow | UiDisplay::TableRowGroup | UiDisplay::TableHeaderGroup | UiDisplay::TableFooterGroup)
+    };
+    if parent != UiDisplay::TableRow {
+        wrap(tree, children, &cell, UiDisplay::TableRow, "#anonymous-row");
+    }
+    if !matches!(parent, UiDisplay::Table | UiDisplay::InlineTable | UiDisplay::TableRowGroup | UiDisplay::TableHeaderGroup | UiDisplay::TableFooterGroup) {
+        wrap(tree, children, &row_like, UiDisplay::Table, "#anonymous-table");
+    }
+}
+
+/// Each run of children that pass the test (white space between them included) in one anonymous box.
+fn wrap(tree: &mut Tree, children: &mut Vec<NodeId>, part: &dyn Fn(&Tree, NodeId) -> bool, display: UiDisplay, name: &str) {
+    let mut i = 0;
+    while i < children.len() {
+        if !part(tree, children[i]) {
+            i += 1;
+            continue;
+        }
+        let mut end = i;
+        for j in i + 1..children.len() {
+            if part(tree, children[j]) {
+                end = j;
+            } else if !tree[children[j]].text.as_deref().is_some_and(is_collapsible) {
+                break;
+            }
+        }
+        let mut b = Node::new(UiStyle { display, ..UiStyle::initial() });
+        b.name = Some(name.to_string());
+        let inner: Vec<NodeId> = children[i..=end].iter().copied().filter(|&n| tree[n].text.is_none()).collect();
+        let b = tree.add_node(b);
+        tree.add(b, &inner);
+        children.splice(i..=end, [b]);
+        i += 1;
+    }
+}
+
+/// The tab index HTML gives an element (see the C# `TabIndexOf`).
+fn tab_index_of(dom: &crate::html::Dom, element: ElementId) -> Option<i32> {
+    let e = &dom[element];
+    let disabled = matches!(e.tag.as_str(), "button" | "input" | "select" | "textarea") && e.has_attr("disabled");
+    if disabled || e.tag == "input" && eq_ci(e.attr("type").unwrap_or("").trim(), "hidden") {
+        return None;
+    }
+    if let Some(attribute) = e.attr("tabindex") {
+        let t = attribute.trim();
+        let digits = t.strip_prefix(['+', '-']).unwrap_or(t);
+        if !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()) {
+            if let Ok(index) = t.parse::<i32>() {
+                return Some(index);
+            }
+        }
+    }
+    let focusable = match e.tag.as_str() {
+        "a" | "area" => e.has_attr("href"),
+        "button" | "input" | "select" | "textarea" | "iframe" | "summary" => true,
+        "audio" | "video" => e.has_attr("controls"),
+        _ => e.attr("contenteditable").is_some_and(|v| !eq_ci(v.trim(), "false")),
+    };
+    focusable.then_some(0)
+}
+
+/// The element's outline (see the C# `OutlineOf`).
+fn outline_of(c: &Computed, style: &UiStyle) -> Option<Outline> {
+    if matches!(c.outline_style.as_str(), "none" | "hidden") || !c.visible {
+        return None;
+    }
+    let auto = c.outline_style == "auto";
+    if !auto && c.outline_width <= 0.0 {
+        return None;
+    }
+    let mut offset = c.outline_offset;
+    if auto {
+        let bordered = style.border.top > 0.0 || style.border.right > 0.0 || style.border.bottom > 0.0 || style.border.left > 0.0;
+        offset -= 1.0 + if bordered { 1.0 } else { 0.0 };
+    }
+    let color = fade(c.outline_color.unwrap_or(c.color), c.group_opacity());
+    let line = super::stubs::line_of(&c.outline_style);
+    let sides = if matches!(c.outline_style.as_str(), "inset" | "outset" | "groove" | "ridge") {
+        let side = |s: char| super::stubs::side_of(&c.outline_style, s, color);
+        Some(BorderSides { top: side('t'), right: side('r'), bottom: side('b'), left: side('l') })
+    } else {
+        None
+    };
+    Some(Outline { width: if auto { 2.0 } else { c.outline_width }, offset, rgba: color, auto, line, sides })
+}
+
+/// A button: `<button>`, or an `<input>` of type submit, button or reset.
+pub fn is_button(dom: &crate::html::Dom, element: ElementId) -> bool {
+    let e = &dom[element];
+    e.tag == "button" || e.tag == "input" && matches!(e.attr("type").unwrap_or("").trim().to_lowercase().as_str(), "submit" | "button" | "reset")
+}
+
+/// A button in the platform's look.
+fn native_button(c: &Computed) -> bool {
+    matches!(c.appearance.as_str(), "auto" | "button" | "push-button")
+        && c.border_style_top == "outset"
+        && c.border_color_top.unwrap_or(c.color) == 0x000000FF
+        && c.background == Some(0xF0F0F0FF)
+        && c.radii == UiCorners::default()
+}
+
+/// A text area's value: its text, less the one line break that may follow its start tag.
+fn text_area_value(dom: &crate::html::Dom, element: ElementId) -> String {
+    let text: String = dom[element].children.iter().filter(|&&ch| dom[ch].is_text()).filter_map(|&ch| dom[ch].text.clone()).collect();
+    text.strip_prefix("\r\n").or_else(|| text.strip_prefix('\n')).unwrap_or(&text).to_string()
+}
+
+/// A select's options' texts in order, their white space collapsed.
+pub fn option_texts(dom: &crate::html::Dom, select: ElementId) -> Vec<String> {
+    descendants(dom, select)
+        .into_iter()
+        .filter(|&e| dom[e].tag == "option")
+        .map(|o| crate::values::collapse(&dom[o].attr("label").map(str::to_string).unwrap_or_else(|| text_content(dom, o))))
+        .collect()
+}
+
+/// The chosen option: the last with a selected attribute, else the first not disabled.
+pub fn selected_option(dom: &crate::html::Dom, select: ElementId) -> i32 {
+    let all: Vec<ElementId> = descendants(dom, select).into_iter().filter(|&e| dom[e].tag == "option").collect();
+    if let Some(chosen) = all.iter().rposition(|&o| dom[o].has_attr("selected")) {
+        return chosen as i32;
+    }
+    all.iter().position(|&o| !dom[o].has_attr("disabled")).map_or(0, |p| p as i32)
+}
+
+/// The elements under `element`, in document order (not itself).
+pub fn descendants(dom: &crate::html::Dom, element: ElementId) -> Vec<ElementId> {
+    let mut all = dom.descendants_and_self(element);
+    all.remove(0);
+    all
+}
+
+pub fn text_content(dom: &crate::html::Dom, element: ElementId) -> String {
+    dom[element].children.iter().map(|&c| if dom[c].is_text() { dom[c].text.clone().unwrap_or_default() } else { text_content(dom, c) }).collect()
+}
+
+/// A checkbox or a radio button input; None otherwise.
+pub fn is_toggle(dom: &crate::html::Dom, element: ElementId) -> Option<Control> {
+    let e = &dom[element];
+    if e.tag != "input" {
+        return None;
+    }
+    super::stubs::toggle_kind(&e.attr("type").unwrap_or("").trim().to_lowercase())
+}
+
+/// Its box-shadows, a colour left out being the text colour.
+fn shadows_of(c: &Computed) -> Option<Vec<crate::node::Shadow>> {
+    let all = c.box_shadows.as_ref().filter(|a| !a.is_empty())?;
+    Some(all.iter().map(|s| crate::node::Shadow { rgba: Some(s.rgba.unwrap_or(c.color)), ..s.clone() }).collect())
+}
+
+/// A colour with an opacity applied to its alpha.
+pub fn fade(rgba: u32, opacity: f64) -> u32 {
+    super::stubs::fade(rgba, opacity)
+}

@@ -1,0 +1,59 @@
+//! The browser's default styles, copied from the C# `Css/UserAgentStylesheet.cs` (the HTML Standard's rendering
+//! section as Chromium applies it, and Edge 158's form controls on Windows 11).
+
+pub const CSS: &str = r#"html, address, blockquote, body, center, dialog, div, figure, figcaption, footer, form, header, hr, legend,
+listing, main, p, plaintext, pre, search, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section,
+dir, dd, dl, dt, menu, ol, ul, fieldset, details, summary, optgroup { display: block; }
+li { display: list-item; }
+table { display: table; border-collapse: separate; border-spacing: 2px; border-color: gray; box-sizing: border-box;
+  text-indent: initial; }
+caption { display: table-caption; text-align: center; }
+colgroup { display: table-column-group; }
+col { display: table-column; }
+thead { display: table-header-group; vertical-align: middle; border-color: inherit; }
+tbody { display: table-row-group; vertical-align: middle; border-color: inherit; }
+tfoot { display: table-footer-group; vertical-align: middle; border-color: inherit; }
+table > tr { vertical-align: middle; }
+tr { display: table-row; vertical-align: inherit; border-color: inherit; }
+td, th { display: table-cell; vertical-align: inherit; padding: 1px; }
+th { font-weight: bold; text-align: center; }
+area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script, style, template, title,
+[hidden]:not([hidden=until-found i]) { display: none; }
+dialog:not([open]) { display: none; }
+html { line-height: normal; }
+body { margin: 8px; }
+p, blockquote, figure, listing, plaintext, pre, xmp, dl { margin-top: 1em; margin-bottom: 1em; }
+blockquote, figure { margin-left: 40px; margin-right: 40px; }
+dd { margin-left: 40px; }
+dir, menu, ol, ul { margin-top: 1em; margin-bottom: 1em; padding-left: 40px; }
+:is(dir, dl, menu, ol, ul) :is(dir, dl, menu, ol, ul) { margin-top: 0; margin-bottom: 0; }
+h1 { margin-top: 0.67em; margin-bottom: 0.67em; font-size: 2em; font-weight: bold; }
+h2 { margin-top: 0.83em; margin-bottom: 0.83em; font-size: 1.5em; font-weight: bold; }
+h3 { margin-top: 1em; margin-bottom: 1em; font-size: 1.17em; font-weight: bold; }
+h4 { margin-top: 1.33em; margin-bottom: 1.33em; font-size: 1em; font-weight: bold; }
+h5 { margin-top: 1.67em; margin-bottom: 1.67em; font-size: 0.83em; font-weight: bold; }
+h6 { margin-top: 2.33em; margin-bottom: 2.33em; font-size: 0.67em; font-weight: bold; }
+hr { margin: 0.5em auto; border-width: 1px; border-style: inset; overflow: hidden; }
+fieldset { margin-left: 2px; margin-right: 2px; padding: 0.35em 0.75em 0.625em; border: 2px groove; }
+b, strong, th { font-weight: bolder; }
+pre, listing, xmp, plaintext, code, kbd, samp, tt { font-family: monospace; }
+pre, listing, xmp, plaintext { white-space: pre; }
+a:any-link { color: #0000ee; text-decoration: underline; cursor: pointer; }
+hr { color: gray; }
+mark { background-color: yellow; color: black; }
+input, textarea, select, button { margin: 0; font: 13.333px Arial; color: #000000; letter-spacing: normal;
+  word-spacing: normal; line-height: normal; text-transform: none; text-indent: 0; text-shadow: none;
+  display: inline-block; text-align: start; appearance: auto; }
+input { padding: 1px 2px; background-color: #ffffff; border: 2px solid #767676; }
+textarea { padding: 2px; background-color: #ffffff; border: 1px solid #767676; font-family: Consolas, monospace; }
+button { padding: 1px 6px; border: 2px outset #000000; background-color: #f0f0f0; text-align: center; box-sizing: border-box; }
+input[type="submit" i], input[type="button" i], input[type="reset" i] { padding: 1px 6px; background-color: #f0f0f0;
+  border: 2px outset #000000; text-align: center; box-sizing: border-box; }
+select, button, input[type="submit" i], input[type="button" i], input[type="reset" i] { cursor: default; }
+a:any-link:focus-visible { outline-offset: 1px; }
+input[type="hidden" i] { display: none; }
+select { display: inline-block; box-sizing: border-box; padding: 1px 16px 1px 4px; border: 1px solid #767676; background-color: #ffffff; white-space: pre; }
+select:disabled { color: rgba(16, 16, 16, 0.3); border-color: rgba(118, 118, 118, 0.3); }
+input[type="checkbox" i] { margin: 3px 3px 3px 4px; box-sizing: border-box; padding: initial; border: initial; }
+input[type="radio" i] { margin: 3px 3px 0px 5px; box-sizing: border-box; padding: initial; border: initial; }
+:focus-visible { outline: auto 1px #101010; }"#;

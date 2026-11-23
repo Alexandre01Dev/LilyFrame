@@ -45,7 +45,7 @@ struct Entry {
     conditions: Rc<[String]>,
 }
 
-pub type Loader = Box<dyn Fn(&str) -> Option<String>>;
+pub type Loader = Rc<dyn Fn(&str) -> Option<String>>;
 
 pub struct Cascade {
     conditions: Rc<[String]>,
