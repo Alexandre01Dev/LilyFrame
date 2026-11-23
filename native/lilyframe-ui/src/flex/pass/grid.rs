@@ -2144,10 +2144,12 @@ fn found_is(name: &str, suffix: &str, area: &str, edge: &str) -> bool {
 fn auto_repetitions(list: &str, available: Option<f64>, minimum: Option<f64>, gap: f64) -> u32 {
     struct Measure {
         others: f64,
-        other_count: u32,
+        other_count: f64,
         repeated: f64,
         repeated_count: u32,
         inside: bool,
+        /// How many times the repeat being read repeats its tracks (1 outside one).
+        times: f64,
         reference: Option<f64>,
     }
     impl TrackSink for Measure {
@@ -2169,15 +2171,20 @@ fn auto_repetitions(list: &str, available: Option<f64>, minimum: Option<f64>, ga
                 self.repeated += size;
                 self.repeated_count += 1;
             } else {
-                self.others += size;
-                self.other_count += 1;
+                // A track of a `repeat(<count>, ...)` counts as often as it repeats.
+                self.others += size * self.times;
+                self.other_count += self.times;
             }
         }
         fn repeat(&mut self, count: Repeat) {
             self.inside = matches!(count, Repeat::AutoFill | Repeat::AutoFit);
+            if let Repeat::Count(times) = count {
+                self.times = f64::from(times.min(strings::MAX_GRID_LINE));
+            }
         }
         fn end_repeat(&mut self) {
             self.inside = false;
+            self.times = 1.0;
         }
     }
     if !list.contains("auto-fill") && !list.contains("auto-fit") {
@@ -2185,10 +2192,11 @@ fn auto_repetitions(list: &str, available: Option<f64>, minimum: Option<f64>, ga
     }
     let mut measure = Measure {
         others: 0.0,
-        other_count: 0,
+        other_count: 0.0,
         repeated: 0.0,
         repeated_count: 0,
         inside: false,
+        times: 1.0,
         reference: available.or(minimum),
     };
     let _ = strings::track_list(list, &mut measure);
@@ -2197,7 +2205,7 @@ fn auto_repetitions(list: &str, available: Option<f64>, minimum: Option<f64>, ga
     }
     // f(n) = others + n * repeated + (other_count + n * repeated_count - 1) * gap, within `available`.
     let per = measure.repeated + gap * measure.repeated_count as f64;
-    let fixed = measure.others + (measure.other_count as f64 - 1.0) * gap;
+    let fixed = measure.others + (measure.other_count - 1.0) * gap;
     let most = (strings::MAX_GRID_LINE / measure.repeated_count).max(1);
     let count = match (available, minimum) {
         (Some(available), _) if per > 0.0 => ((available - fixed) / per).floor(),
@@ -3531,8 +3539,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let entry = self.ws.grid_items[item];
             if self.width_follows(frame, &entry) {
                 if let Some(carried) = self.carried_of(&entry).filter(|_| entry.axes & 1 != 0) {
-                    // A subgrid's item in this grid's columns and rows: its rows less its subgrids' edges.
-                    if entry.axes & 2 != 0 {
+                    // A subgrid's item in this grid's columns and rows: its rows less its subgrids' edges, when they
+                    // are fixed (Edge 158 sizes its columns before its other rows).
+                    let runs = self.runs_of(frame, 1, &entry);
+                    let fixed = self.ws.grid_tracks[runs.0..runs.1].iter().all(|track| {
+                        matches!(track.template.min, Breadth::Length(_))
+                            && matches!(track.template.max, Breadth::Length(_))
+                    });
+                    if entry.axes & 2 != 0 && fixed {
                         let ((before, after), (start, end)) = (carried.extra[1], carried.gutter[1]);
                         let height =
                             self.area_size(frame, entry, 1, gaps[1]) - before - after - start - end;
@@ -3784,18 +3798,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let margins = style.margin.resolve(Some(width));
         let available = (width - margins.horizontal()).max(0.0);
         let justify = justification(&container, &style);
-        // `normal` stretches a box without a ratio; `stretch` any (CSS Box Alignment 3 §6.1, Edge 158: WPT
-        // css-sizing `aspect-ratio/grid-aspect-ratio-*`).
+        // `normal` stretches a box's height unless it has a ratio, and its width unless it is replaced or its width comes
+        // from its height through its ratio (a height of its own, a percentage once the rows are sized, or a stretched
+        // one); `stretch` any (CSS Box Alignment 3 §6.1, as Edge 158: a 1/1 box in a 50 wide column and a 100 high row is
+        // 50 × 50, with `align-self: stretch` 100 × 100, 100 high in a 984 wide column 100 × 100, 100% high in an
+        // automatic row as wide as its column).
         let ratio = style.aspect_ratio.is_some();
-        // A subgrid fills its area in its subgridded axes (CSS Grid 2 §9).
-        let stretch_width = entry.subgrid & 1 != 0
-            || style.width.is_auto()
-                && auto_count(&style.margin, true) == 0
-                && match justify.value {
-                    Justify::Stretch => true,
-                    Justify::Auto | Justify::Normal => !ratio,
-                    _ => false,
-                };
+        let replaced = style.replaced;
         let align = alignment(&container, &style);
         let stretch_height = height.is_some()
             && (entry.subgrid & 2 != 0
@@ -3806,6 +3815,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         Align::Normal => !ratio,
                         _ => false,
                     });
+        // A subgrid fills its area in its subgridded axes (CSS Grid 2 §9).
+        let stretch_width = entry.subgrid & 1 != 0
+            || style.width.is_auto()
+                && auto_count(&style.margin, true) == 0
+                && match justify.value {
+                    Justify::Stretch => true,
+                    Justify::Auto | Justify::Normal => {
+                        let own_height = match style.height {
+                            Length::Points(_) => true,
+                            Length::Percent(_) => height.is_some(),
+                            _ => false,
+                        };
+                        !replaced && !(ratio && (stretch_height || own_height))
+                    }
+                    _ => false,
+                };
         let forced_width = if stretch_width {
             Some(available)
         } else if style.width.is_auto() && ratio && stretch_height {

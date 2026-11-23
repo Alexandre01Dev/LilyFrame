@@ -109,7 +109,7 @@ pub use pointer::{
 /// `contain_intrinsic_width` and `_height` (points, or auto for none), under `LF_UI_FIELD_DISPLAY` (`lf_ui_style` 824
 /// bytes, `lf_ui_op` 912).
 /// Version 30: `LF_UI_POSITION_STICKY` (4).
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 33;
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 34;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -165,6 +165,7 @@ const CONTENT_NONE: u32 = 0;
 const CONTENT_MEASURED: u32 = 1;
 const CONTENT_TEXT: u32 = 2;
 const CONTENT_BREAK: u32 = 3;
+const CONTENT_REPLACED: u32 = 4;
 
 /// `LF_UI_WHITE_SPACE_*`, in this order (`PRE` to `BREAK_SPACES` since document ABI 14).
 const WHITE_SPACES: [WhiteSpace; 6] = [
@@ -1752,6 +1753,10 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
                 })
             }
             CONTENT_MEASURED if no_text => style.content = Some(raw.content),
+            CONTENT_REPLACED if no_text => {
+                style.content = Some(raw.content);
+                layout.replaced = true;
+            }
             CONTENT_TEXT if raw.content == 0 => {
                 style.text = Some(Text {
                     font: raw.font,
@@ -2499,7 +2504,9 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             right: layout.border.right,
             bottom: layout.border.bottom,
         },
-        content_kind: if style.content.is_some() {
+        content_kind: if style.content.is_some() && layout.replaced {
+            CONTENT_REPLACED
+        } else if style.content.is_some() {
             CONTENT_MEASURED
         } else if style.text.is_some() {
             CONTENT_TEXT

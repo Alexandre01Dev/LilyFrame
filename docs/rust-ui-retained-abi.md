@@ -1087,3 +1087,14 @@ No structure changes: `LF_UI_WRAP_BALANCE` (3; C# `UiFlexWrap.Balance`, `flex::F
 among them (in order) so that the squares of what each line leaves add up to the least, the last line's too, a tie to
 the earlier lines' holding more, as Edge 158 breaks them (ten 20 wide items in 90: 4, 3 and 3, not 4, 4 and 2). Past
 4,096 items the lines stay as `WRAP` makes them. Document ABIs 1 to 32 are refused.
+
+## Document ABI 34: replaced elements
+
+No structure changes: `LF_UI_CONTENT_REPLACED` (4; C# `UiContentKind.Replaced`, `flex::Style::replaced`) is a measured
+leaf that is a replaced element (an image, a canvas, an iframe, an inline svg), measured as `MEASURED` and sized as CSS
+sizes replaced boxes, as Edge 158: a block-level one with an automatic width takes its natural width, not its line (CSS
+2.1 §10.3.4, `block-replaced-width-001`: 15 × 15 centred by its automatic margins in 192); in a grid, `normal`
+alignment leaves it at its natural size. Any measured leaf with a ratio and an automatic height takes its height from
+its used width through the ratio, the width's limits included (CSS 2.1 §10.4: 200 × 200 under max-width 100 is 100 ×
+100), whatever the measurer answered. Host-measured text stays `MEASURED` and fills its line. Document ABIs 1 to 33 are
+refused.

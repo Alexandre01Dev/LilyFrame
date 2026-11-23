@@ -6077,7 +6077,10 @@ fn a_column_wrap_container_is_as_wide_as_its_columns() {
 /// `aspect-ratio/grid-aspect-ratio-014`, `-028` and `-034`: an empty 1/1 box in a 100 × 100 area with
 /// `justify-self: stretch` is 100 × 100; in a 200 × 100 one with `align-self: stretch`, 100 × 100 (its width from its
 /// stretched height); a 2/1 box 100% wide with `align-self: stretch` 100 × 100 (stretched both ways); with `normal`
-/// in both axes, a box with a ratio is not stretched (0 × 0) and one without fills the area.
+/// in both axes, a box with a ratio is stretched in width only, its height from its ratio (50 × 50 in a 50 × 100
+/// area), unless it has a height of its own (`-001`: 100 high, 100 wide in a 984 wide area; a percentage only once
+/// the rows are sized, `subgrid/.../row-auto-placed-subgrid-inherited-tracks-001`), and one without a ratio
+/// fills the area.
 #[test]
 fn grid_items_with_a_ratio_stretch_only_when_told() {
     use crate::flex::{Justify, JustifyAlign};
@@ -6130,7 +6133,16 @@ fn grid_items_with_a_ratio_stretch_only_when_told() {
     wide.layout.align_self = Align::Stretch;
     wide.layout.width = Length::Percent(100.0);
     assert_eq!(lay_out("100px", "100px", wide), (100.0, 100.0));
-    assert_eq!(lay_out("100px", "100px", item(Some(1.0))), (0.0, 0.0));
+    // `normal` stretches its width (it is not replaced), its height from its ratio (as Edge 158).
+    assert_eq!(lay_out("100px", "100px", item(Some(1.0))), (100.0, 100.0));
+    assert_eq!(lay_out("50px 50px", "100px", item(Some(1.0))), (50.0, 50.0));
+    let mut high = item(Some(1.0));
+    high.layout.height = Length::Points(100.0);
+    assert_eq!(lay_out("984px", "", high), (100.0, 100.0));
+    // 100% high in an automatic row: no height of its own while the row is sized, so as wide as its column.
+    let mut full = item(Some(1.0));
+    full.layout.height = Length::Percent(100.0);
+    assert_eq!(lay_out("100px", "", full), (100.0, 100.0));
     assert_eq!(lay_out("100px", "100px", item(None)), (100.0, 100.0));
 }
 
@@ -7017,9 +7029,6 @@ fn rtl_lays_out_as_edge_does() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
-
-/// A flex item with a ratio and a definite width keeps it whatever its height's limits (WPT css-flexbox
-/// `image-as-flexitem-size-001`, row 6: `width: 30px; max-height: 10px` is 30 x 10, `width: 10px; min-height: 30px` is
 
 /// `align-items: last baseline` as Edge 158 lays it out: in a flex row and a grid row the items' last baselines meet
 /// (boxes without lines synthesize theirs at their border box's bottom) with the group at the end, the line or row as
@@ -7977,7 +7986,7 @@ fn a_flex_row_is_never_narrower_than_its_min_content() {
             insert(Some(0), zero),
             insert(Some(1), flex),
             insert(Some(2), item),
-            insert(Some(3), float.clone()),
+            insert(Some(3), float),
             insert(Some(3), float),
         ],
         "",
@@ -8058,7 +8067,7 @@ fn space_around_centers_an_absolute_flex_child() {
                 insert(Some(0), flex),
                 insert(Some(1), absolute),
                 insert(Some(0), flexed),
-                insert(Some(3), item.clone()),
+                insert(Some(3), item),
                 insert(Some(3), item),
             ],
             "",
@@ -8103,7 +8112,7 @@ fn a_column_wrap_item_fits_in_its_line() {
             insert(None, root),
             insert(Some(0), column),
             insert(Some(1), item),
-            insert(Some(2), float.clone()),
+            insert(Some(2), float),
             insert(Some(2), float),
             insert(Some(1), wide),
         ],
@@ -8386,4 +8395,235 @@ fn balanced_flex_lines_break_as_edge_does() {
         rects_of(&document, &ids)[2..],
         [(0.0, 0.0, 100.0, 50.0), (-50.0, 50.0, 200.0, 50.0)]
     );
+}
+
+/// An automatic repeat counts the tracks of a `repeat(<count>, ...)` beside it as often as they repeat (as Edge 158,
+/// WPT css-grid `subgrid/parent-repeat-auto-fit-001`): `repeat(auto-fit, 10px) repeat(100, 10px)` in 50 repeats once
+/// (the hundred others overflow already), so an item at column 3 starts after its collapsed track and one of 10.
+#[test]
+fn an_automatic_repeat_counts_the_repeats_beside_it() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let grid = grid_container(
+        &mut text,
+        50.0,
+        (0.0, 0.0),
+        &[(
+            grid_part::TEMPLATE_COLUMNS,
+            "repeat(auto-fit, 10px) repeat(100, 10px)",
+        )],
+    );
+    let item = grid_item(
+        10.0,
+        (
+            GridLine::Line {
+                number: 3,
+                named: false,
+            },
+            GridLine::Auto,
+        ),
+        (GridLine::Auto, GridLine::Auto),
+    );
+    let ids = apply(
+        &mut document,
+        &[insert(None, grid), insert(Some(0), item)],
+        &text,
+    );
+    assert_eq!(rects_of(&document, &ids)[1], (10.0, 0.0, 10.0, 10.0));
+}
+
+/// A subgrid's item with a ratio stretched to rows that are not fixed sizes nothing in its parent's columns (as Edge
+/// 158, WPT css-grid `subgrid/subgrid-item-aspect-ratio-001`): in `auto auto` columns and an automatic row a 10 × 100
+/// sibling sizes, the subgrid is 0 wide and its item 100 × 100 overflows it.
+#[test]
+fn a_subgrid_ratio_item_follows_only_fixed_rows() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(
+        &mut text,
+        1000.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "auto auto")],
+    );
+    grid.layout.justify_content = flex::JustifyContent::FlexStart;
+    let mut both = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 0.0),
+        &[
+            (grid_part::TEMPLATE_COLUMNS, "subgrid"),
+            (grid_part::TEMPLATE_ROWS, "subgrid"),
+        ],
+    );
+    both.layout.width = Length::Auto;
+    both.layout.row_gap = Length::Auto;
+    both.layout.column_gap = Length::Auto;
+    let mut square = grid_item(0.0, auto, auto);
+    square.layout.height = Length::Auto;
+    square.layout.aspect_ratio = Some(1.0);
+    square.layout.align_self = Align::Stretch;
+    let mut sizer = grid_item(
+        100.0,
+        (
+            GridLine::Line {
+                number: 2,
+                named: false,
+            },
+            GridLine::Auto,
+        ),
+        auto,
+    );
+    sizer.layout.width = Length::Points(10.0);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), both),
+            insert(Some(1), square),
+            insert(Some(0), sizer),
+        ],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids)[1..],
+        [
+            (0.0, 0.0, 0.0, 100.0),
+            (0.0, 0.0, 100.0, 100.0),
+            (0.0, 0.0, 10.0, 100.0)
+        ]
+    );
+}
+
+/// A block-level replaced box (measured content) with an automatic width takes its natural width, not its line
+/// (CSS 2.1 §10.3.4, as Edge 158 lays out WPT CSS2 `normal-flow/block-replaced-width-001`): 15 × 13 in a 192 wide
+/// block, its automatic margins centering it at 88.5.
+#[test]
+fn a_block_level_replaced_box_keeps_its_natural_width() {
+    use crate::flex::Position;
+    let (mut document, _) = document();
+    let mut root = sized(192.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut image = Style {
+        content: Some(7),
+        ..Style::default()
+    };
+    image.layout.display = Display::Block;
+    image.layout.position = Position::Static;
+    image.layout.margin.left = Length::Auto;
+    image.layout.margin.right = Length::Auto;
+    image.layout.replaced = true;
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), image)],
+        "",
+    );
+    assert_eq!(rects_of(&document, &ids)[1], (88.5, 0.0, 15.0, 13.0));
+}
+
+/// A replaced box's automatic height follows its used width through its ratio, its width's limits included (CSS 2.1
+/// §10.4, as Edge 158), whatever its measurer answers: 200 × 200 under max-width 100 is 100 × 100, 200 × 100 under it
+/// 100 × 50, 20 × 10 over min-width 60 is 60 × 30.
+#[test]
+fn a_replaced_box_height_follows_its_limited_width() {
+    use crate::flex::Position;
+    struct Natural;
+    impl Measurer for Natural {
+        fn measure(
+            &mut self,
+            _node: NodeId,
+            key: u64,
+            _request: MeasureRequest,
+        ) -> Option<flex::Size> {
+            Some(natural(key, _request))
+        }
+    }
+    fn natural(key: u64, _request: MeasureRequest) -> flex::Size {
+        let (width, height) = match key {
+            1 => (200.0, 200.0),
+            2 => (200.0, 100.0),
+            _ => (20.0, 10.0),
+        };
+        flex::Size { width, height }
+    }
+    for (key, limit, expected) in [
+        (1, Length::Points(100.0), (100.0, 100.0)),
+        (2, Length::Points(100.0), (100.0, 50.0)),
+        (3, Length::Auto, (60.0, 30.0)),
+    ] {
+        let mut document = UiDocument::new().unwrap();
+        document.verify_measurer = Some(natural);
+        let mut root = sized(300.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut image = Style {
+            content: Some(key),
+            ..Style::default()
+        };
+        image.layout.display = Display::Block;
+        image.layout.position = Position::Static;
+        image.layout.aspect_ratio = Some(if key == 1 { 1.0 } else { 2.0 });
+        image.layout.max_width = limit;
+        image.layout.replaced = true;
+        if key == 3 {
+            image.layout.min_width = Length::Points(60.0);
+        }
+        let revision = document.document_revision();
+        let ids: Vec<NodeId> = document
+            .apply_batch_text(
+                revision,
+                &[insert(None, root), insert(Some(0), image)],
+                "",
+                Some(&mut Natural),
+            )
+            .unwrap()
+            .inserted_ids
+            .into_iter()
+            .flatten()
+            .collect();
+        let rect = rects_of(&document, &ids)[1];
+        assert_eq!((rect.2, rect.3), expected, "{key}");
+    }
+}
+
+/// An absolutely positioned replaced box keeps its natural size between its insets (CSS 2.1 §10.3.8, §10.6.5, as Edge
+/// 158, WPT CSS2 `positioning/absolute-replaced-height-018`): 15 × 13 with top and bottom (or left and right) set,
+/// at its top (left) inset.
+#[test]
+fn an_absolute_replaced_box_keeps_its_natural_size() {
+    use crate::flex::Position;
+    for vertical in [true, false] {
+        let (mut document, _) = document();
+        let mut root = sized(300.0, 300.0);
+        root.layout.display = Display::Block;
+        root.layout.position = Position::Relative;
+        let mut image = Style {
+            content: Some(7),
+            ..Style::default()
+        };
+        image.layout.display = Display::Block;
+        image.layout.position = Position::Absolute;
+        image.layout.replaced = true;
+        if vertical {
+            image.layout.inset.top = Length::Points(10.0);
+            image.layout.inset.bottom = Length::Points(10.0);
+        } else {
+            image.layout.inset.left = Length::Points(10.0);
+            image.layout.inset.right = Length::Points(10.0);
+        }
+        let ids = apply(
+            &mut document,
+            &[insert(None, root), insert(Some(0), image)],
+            "",
+        );
+        let expected = if vertical {
+            (0.0, 10.0, 15.0, 13.0)
+        } else {
+            (10.0, 0.0, 15.0, 13.0)
+        };
+        assert_eq!(rects_of(&document, &ids)[1], expected, "{vertical}");
+    }
 }
