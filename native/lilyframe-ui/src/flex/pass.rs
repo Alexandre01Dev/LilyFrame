@@ -4980,7 +4980,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut forced_height = None;
         // A replaced box is sized as an inline one, not stretched between its insets (CSS 2.1 §10.3.8, §10.6.5, as
         // Edge 158): its automatic margins, else its right and bottom insets, give way.
-        let stretches = !style.replaced;
+        // So is a table (its width is its own, fit-content: auto margins center it between zero insets, as Edge 158).
+        let stretches = !style.replaced && style.display != Display::Table;
         if let (true, true, Some(left), Some(right)) =
             (stretches, style.width.is_auto(), left, right)
         {
@@ -5007,15 +5008,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         {
             forced_height = None;
         }
-        if stretches
+        // Shrink-to-fit in the room its insets leave (a table too: never wider than that room, as Edge 158 sizes WPT
+        // css-tables `absolute-tables-010`).
+        if !style.replaced
             && style.width.is_auto()
             && forced_width.is_none()
             && !(style.aspect_ratio.is_some()
                 && (forced_height.is_some() || !style.height.is_auto()))
         {
-            let available =
-                (cb_width - left.unwrap_or(0.0) - right.unwrap_or(0.0) - margins.horizontal())
-                    .max(0.0);
+            // At a static position its parent centers, it fits twice the room from its static position rectangle's
+            // center to the nearer edge of its containing block (CSS Position 3 §4.1, as Edge 158).
+            let room = match (left, right) {
+                (None, None) if static_centered(parent_style, style, true) => {
+                    let center = frame.x + frame.width / 2.0;
+                    2.0 * center.min(cb_width - center)
+                }
+                _ => cb_width - left.unwrap_or(0.0) - right.unwrap_or(0.0),
+            };
+            let available = (room - margins.horizontal()).max(0.0);
             let minimum = self.intrinsic(
                 child,
                 depth + 1,
@@ -5484,6 +5494,29 @@ fn static_position(
         available - start - size
     } else {
         start
+    }
+}
+
+/// Whether an absolute box's static position in `horizontal` (or the block axis) is centered in its static position
+/// rectangle by its parent, as `static_position` places it.
+fn static_centered(parent: &Style, child: &Style, horizontal: bool) -> bool {
+    if parent.display.is_block() {
+        return false;
+    }
+    if parent.display == Display::Grid {
+        return if horizontal {
+            justification(parent, child).value == Justify::Center
+        } else {
+            alignment(parent, child) == Align::Center
+        };
+    }
+    if is_row(parent) == horizontal {
+        matches!(
+            Distribute::from_justify(parent.justify_content),
+            Distribute::Center | Distribute::Around | Distribute::Evenly
+        )
+    } else {
+        alignment(parent, child) == Align::Center
     }
 }
 

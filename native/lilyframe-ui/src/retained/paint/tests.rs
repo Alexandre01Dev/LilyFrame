@@ -9169,3 +9169,96 @@ fn an_absolute_stretch_height_fills_from_its_static_position() {
     assert_eq!(lay_out(true), 55.0);
     assert_eq!(lay_out(false), 50.0);
 }
+
+/// An absolute table is not stretched between its insets: its width is its own, and auto margins center it (as Edge
+/// 158 lays out WPT css-position `position-absolute-center-006`: 100 wide at 50 in a 200 wide block). An absolute box
+/// its flex parent centers at its static position fits twice the room from that position's center to the nearer
+/// edge of its containing block (CSS Position 3 §4.1, `position-absolute-center-001`: centered at 30 in a 100 wide
+/// block, a text of min-content 32 and max-content 68 is 60 wide at 0).
+#[test]
+fn absolute_tables_and_centered_static_positions_keep_their_width() {
+    use crate::flex::{JustifyContent, Position};
+    let block = |width: f64, height: f64| {
+        let mut style = sized(width, height);
+        style.layout.display = Display::Block;
+        style
+    };
+    // The table between zero insets, auto margins.
+    let (mut tabled, _) = document();
+    let mut cb = block(200.0, 100.0);
+    cb.layout.position = Position::Relative;
+    let mut table = Style::default();
+    table.layout.display = Display::Table;
+    table.layout.position = Position::Absolute;
+    table.layout.inset.left = Length::Points(0.0);
+    table.layout.inset.right = Length::Points(0.0);
+    table.layout.margin.left = Length::Auto;
+    table.layout.margin.right = Length::Auto;
+    let ids = apply(
+        &mut tabled,
+        &[
+            insert(None, cb),
+            insert(Some(0), table),
+            insert(Some(1), block(100.0, 100.0)),
+        ],
+        "",
+    );
+    let rects = rects_of(&tabled, &ids);
+    assert_eq!((rects[1].0, rects[1].2), (50.0, 100.0));
+    // Without insets, a table still fits the room its containing block leaves (`absolute-tables-010`): a text of
+    // min-content 32 and max-content 68 in a 40 wide block, 40 wide.
+    let (mut fitted, font) = document();
+    let mut text = String::new();
+    let mut cb = block(40.0, 100.0);
+    cb.layout.position = Position::Relative;
+    let mut table = Style::default();
+    table.layout.display = Display::Table;
+    table.layout.position = Position::Absolute;
+    let mut cell = Style::default();
+    cell.layout.display = Display::Block;
+    let mut leaf = Style::default();
+    leaf.layout.display = Display::Block;
+    leaf.layout.inline = true;
+    let leaf = text_leaf(leaf, font, &mut text, "aaaa bbbb");
+    let ids = apply(
+        &mut fitted,
+        &[
+            insert(None, cb),
+            insert(Some(0), table),
+            insert(Some(1), cell),
+            insert(Some(2), leaf),
+        ],
+        &text,
+    );
+    let rects = rects_of(&fitted, &ids);
+    assert_eq!((rects[1].0, rects[1].2), (0.0, 40.0));
+    // The centered static position, a text of min-content 32 and max-content 68.
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut cb = block(100.0, 100.0);
+    cb.layout.position = Position::Relative;
+    let mut parent = sized(40.0, 100.0);
+    parent.layout.justify_content = JustifyContent::Center;
+    parent.layout.margin.left = Length::Points(10.0);
+    parent.layout.position = Position::Static;
+    let mut boxed = Style::default();
+    boxed.layout.display = Display::Block;
+    boxed.layout.position = Position::Absolute;
+    boxed.layout.inset.top = Length::Points(0.0);
+    let mut leaf = Style::default();
+    leaf.layout.display = Display::Block;
+    leaf.layout.inline = true;
+    let leaf = text_leaf(leaf, font, &mut text, "aaaa bbbb");
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, cb),
+            insert(Some(0), parent),
+            insert(Some(1), boxed),
+            insert(Some(2), leaf),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[2].0, rects[2].2), (0.0, 60.0));
+}
