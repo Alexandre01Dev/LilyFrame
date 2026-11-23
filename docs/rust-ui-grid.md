@@ -12,7 +12,8 @@ does not do yet.
   `repeat(n, …)` repeats its tracks and their line names; an automatic repeat (`auto-fill`, `auto-fit`) repeats as
   often as fits in the content box's definite size, else its maximum size, at least once; with only a definite
   minimum size, as few times as reach it (§7.2.3.2). An `auto-fit` repeat's tracks no item lands in are collapsed: no
-  size, no gutter on either side.
+  size, no gutter on either side; a collapsed track's lines start what follows where the next track starts (past its
+  gutter) and end what comes before where the previous one ends (as Chromium; an absolute child's area).
 - **Line names** name lines; a name in a repeat names its line in every repetition, a line named twice is named once.
 - **Limits** (Chromium's `kGridMaxTracks`, `LF_UI_MAX_GRID_LINE`): a repeat takes any positive count, and the explicit
   grid stops at 10,000,000 tracks (tracks and names past it are dropped); an item's lines are clamped within
@@ -120,9 +121,8 @@ block.
 ## Not yet
 
 - Baseline alignment in columns (`justify-self: baseline`), last-baseline alignment.
-- Items with an aspect ratio filling their area's other size (`grid_aspect_ratio_fill_child_*`), an absolute child
-  whose containing block is an ancestor grid (hoisted) and one past an auto-fit grid's collapsed gutters: four of the
-  last six of Taffy's grid fixtures. The other two, automatic repeats over a list of 21,000 tracks, and three more not
+- Items with an aspect ratio filling their area's other size (`grid_aspect_ratio_fill_child_*`) and an absolute child
+  whose containing block is an ancestor grid (hoisted): three of Taffy's grid fixtures. The other two, automatic repeats over a list of 21,000 tracks, and three more not
   compiled yet (`repeat(10001, …)`, `repeat(32768, …)`, `repeat(40000, …)`), wait for the host to send such strings;
   the core lays the first two out as Edge does (`huge_grids_lay_out_as_chromium_does`).
 - Subgrid, masonry, `direction: rtl`, writing modes.

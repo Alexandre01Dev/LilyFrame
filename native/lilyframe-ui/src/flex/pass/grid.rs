@@ -2657,6 +2657,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             position += sizes + f64::from(range.tracks - 1) * step;
             range.end = position;
         }
+        // A collapsed track's lines start what follows where the next track starts, past the gutter, and end what comes
+        // before where the previous one ends (as Chromium).
+        let mut next = position;
+        for range in self.ws.grid_ranges[ranges..ranges + range_count]
+            .iter_mut()
+            .rev()
+        {
+            if range.collapsed {
+                range.position = next;
+            } else {
+                next = range.position;
+            }
+        }
     }
 
     /// An item's area in an axis once its tracks are placed: its start in the content box and its size.
