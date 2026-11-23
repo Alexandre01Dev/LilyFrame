@@ -2235,3 +2235,43 @@ fn a_small_document_holds_little_memory() {
         "a document of six boxes allocated {used} bytes"
     );
 }
+
+/// Prints the sizes of the per-node structures (a memory audit; `cargo test -- --ignored --nocapture sizes`).
+#[test]
+#[ignore]
+fn print_per_node_sizes() {
+    use std::mem::size_of;
+    println!(
+        "Slot {} Node {} Style {} flex::Style {}",
+        size_of::<Slot>(),
+        size_of::<Node>(),
+        size_of::<Style>(),
+        size_of::<flex::Style>()
+    );
+    println!(
+        "Marks {} RetainedRect {} Placement {}",
+        size_of::<Marks>(),
+        size_of::<RetainedRect>(),
+        size_of::<Placement>()
+    );
+    println!(
+        "Text {} Strut {} Corners {} Label {} GridText {} Role {}",
+        size_of::<Option<Text>>(),
+        size_of::<Option<Strut>>(),
+        size_of::<Corners>(),
+        size_of::<Option<Label>>(),
+        size_of::<Option<GridText>>(),
+        size_of::<Role>()
+    );
+    println!(
+        "Length {} EdgeLengths {} Edges {} GridStyle {} TableStyle {} VerticalAlign {} JustifyAlign {}",
+        size_of::<flex::Length>(),
+        size_of::<flex::EdgeLengths>(),
+        size_of::<flex::Edges>(),
+        size_of::<flex::GridStyle>(),
+        size_of::<flex::TableStyle>(),
+        size_of::<flex::VerticalAlign>(),
+        size_of::<flex::JustifyAlign>()
+    );
+    crate::flex::pass::print_sizes();
+}

@@ -481,12 +481,19 @@ struct Baseline {
 }
 
 /// An era ends when a pool outgrows its baseline by this factor plus a slack for small trees (and for pools that were
-/// nearly empty when it began): as many entries as the tree has nodes, from `ERA_SLACK_MIN` to `ERA_SLACK_MAX`. Each
-/// pool reserves room for its era once it begins, slack included, so the slack follows the tree: one batch adds about
-/// as many entries as the tree has nodes, and a fixed slack of 1,024 made a document of six boxes hold 3 MB.
+/// nearly empty when it began): as many entries as the pool had, at least `ERA_SLACK_MIN`, at most as many as the tree
+/// has nodes and `ERA_SLACK_MAX`. Each pool reserves room for its era once it begins, slack included, so the slack
+/// follows the tree and the pool: a fixed slack of 1,024 made a document of six boxes hold 3 MB, and one as large as
+/// the tree for every pool made a page of 2,400 nodes reserve 9 times the layout entries it used and 270 KB of flex
+/// variants it had none of.
 const ERA_FACTOR: usize = 3;
 const ERA_SLACK_MIN: usize = 4;
 const ERA_SLACK_MAX: usize = 1024;
+
+/// A pool's slack: as many entries as it had, within `ERA_SLACK_MIN` and the era's slack (the tree's size).
+fn pool_slack(base: usize, slack: usize) -> usize {
+    base.clamp(ERA_SLACK_MIN, slack.max(ERA_SLACK_MIN))
+}
 
 /// The variants' slack: an eighth of the era's, at least 2 (a variant holds a whole style, 448 bytes; most items
 /// need none, and an item at most four).
@@ -772,11 +779,14 @@ impl Workspace {
 
     fn prepare(&mut self, capacity: usize) -> Result<(), PassError> {
         if let Some(baseline) = self.baseline {
-            let outgrown = |len: usize, base: usize| len > ERA_FACTOR * base + baseline.slack;
+            let outgrown = |len: usize, base: usize| {
+                len > ERA_FACTOR * base + pool_slack(base, baseline.slack)
+            };
             if outgrown(self.records.len(), baseline.records)
                 || outgrown(self.record_children.len(), baseline.record_children)
                 || self.variants.len()
-                    > ERA_FACTOR * baseline.variants + variant_slack(baseline.slack)
+                    > ERA_FACTOR * baseline.variants
+                        + variant_slack(pool_slack(baseline.variants, baseline.slack))
                 || outgrown(self.layout_entries.len(), baseline.layout_entries)
                 || outgrown(self.intrinsic_entries.len(), baseline.intrinsic_entries)
                 || outgrown(self.collapses.len(), baseline.collapses)
@@ -825,6 +835,7 @@ impl Workspace {
         let slack = baseline.slack;
         // An era holds at most its threshold plus one more full layout.
         fn ensure<T>(vec: &mut Vec<T>, base: usize, slack: usize) {
+            let slack = pool_slack(base, slack);
             let needed = (ERA_FACTOR + 1) * base + 2 * slack;
             if vec.capacity() < needed {
                 let generous = (ERA_FACTOR + 2) * base + 4 * slack;
@@ -832,11 +843,16 @@ impl Workspace {
             }
         }
         fn ensure_pool<T: Copy>(pool: &mut Pool<T>, base: usize, slack: usize) {
+            let slack = pool_slack(base, slack);
             pool.reserve((ERA_FACTOR + 1) * base + 2 * slack);
         }
         ensure_pool(&mut self.records, baseline.records, slack);
         ensure(&mut self.record_children, baseline.record_children, slack);
-        ensure(&mut self.variants, baseline.variants, variant_slack(slack));
+        ensure(
+            &mut self.variants,
+            baseline.variants,
+            variant_slack(pool_slack(baseline.variants, slack)),
+        );
         ensure_pool(&mut self.layout_entries, baseline.layout_entries, slack);
         ensure_pool(
             &mut self.intrinsic_entries,
@@ -4936,3 +4952,90 @@ fn auto_margins(used: Edges, specified: &EdgeLengths, row: bool, value: f64) -> 
 
 #[cfg(test)]
 const _: () = assert!(std::mem::size_of::<BoxRecord>() == 128);
+
+impl<T> Pool<T> {
+    /// Bytes its chunks hold (a memory audit).
+    #[cfg(test)]
+    fn heap_bytes(&self) -> usize {
+        self.chunks
+            .iter()
+            .map(|chunk| chunk.capacity())
+            .sum::<usize>()
+            * std::mem::size_of::<T>()
+            + self.chunks.capacity() * std::mem::size_of::<Vec<T>>()
+    }
+}
+
+impl Workspace {
+    /// Bytes each of its stores holds (a memory audit).
+    #[cfg(test)]
+    pub(crate) fn heap_report(&self) -> Vec<(&'static str, usize)> {
+        fn vec<T>(vec: &Vec<T>) -> usize {
+            vec.capacity() * std::mem::size_of::<T>()
+        }
+        vec![
+            ("records", self.records.heap_bytes()),
+            (
+                "  records used",
+                self.records.len() * std::mem::size_of::<BoxRecord>(),
+            ),
+            (
+                "  layout entries used",
+                self.layout_entries.len() * std::mem::size_of::<LayoutEntry>(),
+            ),
+            (
+                "  variants used",
+                self.variants.len() * std::mem::size_of::<VariantRecord>(),
+            ),
+            (
+                "  measures used",
+                self.measures.len() * std::mem::size_of::<MeasureEntry>(),
+            ),
+            ("record_children", vec(&self.record_children)),
+            ("sources", vec(&self.sources)),
+            ("variants", vec(&self.variants)),
+            ("layout_entries", self.layout_entries.heap_bytes()),
+            ("intrinsic_entries", self.intrinsic_entries.heap_bytes()),
+            ("collapses", self.collapses.heap_bytes()),
+            ("last_baselines", self.last_baselines.heap_bytes()),
+            ("measures", vec(&self.measures) + vec(&self.spare_measures)),
+            (
+                "scratch",
+                vec(&self.items)
+                    + vec(&self.lines)
+                    + vec(&self.line_items)
+                    + vec(&self.flow)
+                    + vec(&self.children)
+                    + vec(&self.results)
+                    + vec(&self.statics)
+                    + vec(&self.unfrozen)
+                    + vec(&self.computed_stamp)
+                    + vec(&self.computed),
+            ),
+            (
+                "inline",
+                vec(&self.inline_entries)
+                    + vec(&self.inline_extents)
+                    + vec(&self.inline_rects)
+                    + vec(&self.inline_slot),
+            ),
+        ]
+    }
+}
+
+/// The sizes of the workspace's per-node entries (a memory audit, see `retained::tests::print_per_node_sizes`).
+#[cfg(test)]
+pub(crate) fn print_sizes() {
+    use std::mem::size_of;
+    println!(
+        "BoxRecord {} LayoutEntry {} IntrinsicEntry {} SourceSlots {} Heads {} MeasureEntry {} VariantRecord {} Collapse {}",
+        size_of::<BoxRecord>(),
+        size_of::<LayoutEntry>(),
+        size_of::<IntrinsicEntry>(),
+        size_of::<SourceSlots>(),
+        size_of::<Heads>(),
+        size_of::<MeasureEntry>(),
+        size_of::<VariantRecord>(),
+        size_of::<Collapse>()
+    );
+}

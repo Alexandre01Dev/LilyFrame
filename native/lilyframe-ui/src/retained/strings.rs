@@ -19,6 +19,21 @@ pub(super) struct SlotStrings {
     stamps: Vec<u64>,
 }
 
+impl SlotStrings {
+    /// Bytes it holds: both copies' strings and their heaps, and its stamps (a memory audit).
+    #[cfg(test)]
+    pub(super) fn heap_bytes(&self) -> usize {
+        let strings = |list: &Vec<String>| {
+            list.capacity() * std::mem::size_of::<String>()
+                + list.iter().map(String::capacity).sum::<usize>()
+        };
+        strings(&self.committed)
+            + strings(&self.staged)
+            + self.journal.capacity() * 4
+            + self.stamps.capacity() * 8
+    }
+}
+
 /// The committed string of a slot.
 impl Index<usize> for SlotStrings {
     type Output = String;

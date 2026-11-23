@@ -5745,3 +5745,66 @@ fn size_keywords_size_boxes_as_edge_does() {
         [(290.0, 10.0)]
     );
 }
+
+/// A memory audit (`cargo test -- --ignored --nocapture memory_of_a_large_document`): a document of 2,401 nodes (400
+/// paragraphs of five words, as a page's text), what it holds after one batch, by store.
+#[test]
+#[ignore]
+fn memory_of_a_large_document() {
+    use crate::retained::Strut;
+    use crate::test_alloc::live_bytes;
+    let (mut document, font) = document();
+    let before = live_bytes();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 1000.0);
+    root.layout.display = Display::Block;
+    let mut operations = vec![insert(None, root)];
+    for _ in 0..400 {
+        let mut paragraph = sized(1000.0, 0.0);
+        paragraph.layout.display = Display::Block;
+        paragraph.layout.height = Length::Auto;
+        paragraph.strut = Some(Strut { font, style: SET });
+        operations.push(insert(Some(0), paragraph));
+        let index = operations.len() - 1;
+        for word in ["alpha ", "beta ", "gamma ", "delta ", "epsilon"] {
+            let mut leaf = text_leaf(Style::default(), font, &mut text, word);
+            leaf.layout.display = Display::Block;
+            leaf.layout.inline = true;
+            operations.push(insert(Some(index), leaf));
+        }
+    }
+    let batch = live_bytes();
+    let count = operations.len();
+    apply(&mut document, &operations, &text);
+    drop(operations);
+    let after = live_bytes();
+    println!(
+        "nodes {count}: {} KB live after the batch ({} KB of it the batch's own input), {} B a node",
+        (after - before) / 1024,
+        (batch - before) / 1024,
+        (after - before) / count as i64
+    );
+    for (name, bytes) in document.heap_report() {
+        println!(
+            "  {name:20} {:8} KB  {:6} B a node",
+            bytes / 1024,
+            bytes / count
+        );
+    }
+    // A small batch after it: the first batch's outputs are given back.
+    let ids: Vec<NodeId> = document
+        .snapshot()
+        .rects
+        .iter()
+        .map(|rect| rect.id)
+        .collect();
+    let mut narrower = sized(900.0, 1000.0);
+    narrower.layout.display = Display::Block;
+    apply(&mut document, &[patch(ids[0], fields::WIDTH, narrower)], "");
+    drop(ids);
+    println!(
+        "after a second batch: {} KB live, {} B a node",
+        (live_bytes() - before) / 1024,
+        (live_bytes() - before) / count as i64
+    );
+}
