@@ -1111,3 +1111,13 @@ alignment leaves it at its natural size. Any measured leaf with a ratio and an a
 its used width through the ratio, the width's limits included (CSS 2.1 §10.4: 200 × 200 under max-width 100 is 100 ×
 100), whatever the measurer answered. Host-measured text stays `MEASURED` and fills its line. Document ABIs 1 to 34 are
 refused.
+
+## Document ABI 36: justified baselines
+
+No structure changes: `LF_UI_JUSTIFY_SELF_BASELINE` (6) and `LF_UI_JUSTIFY_SELF_LAST_BASELINE` (7) (C#
+`UiJustify.Baseline`, `LastBaseline`), CSS `justify-self` / `justify-items: baseline` and `last baseline`. In a grid, a
+box parallel to it has no baseline in its columns' axis but its border box's left edge (as Edge 158): the items of a
+column (by their first line) so justified share it, as far right as the largest left margin among them puts it, their
+column contributions widened by that shim; `last baseline`'s group goes to the column's end (the widest of its border
+boxes and right margins after the shared edge). In block layout both are `START`. Orthogonal items' own baselines wait
+for writing modes in the hosts. Document ABIs 1 to 35 are refused.
