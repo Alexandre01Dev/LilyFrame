@@ -676,6 +676,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     trace("window created");
     let mut renderer = renderer::Renderer::new(e, window)?;
     trace("renderer created");
+    // A frame drawn anyway every half second at rest, for anything that changes without saying so; presented only if
+    // it changed the picture (`shown`).
+    let heartbeat_every = Duration::from_millis(500);
+    let mut shown: Option<u64> = None;
     let (mut fb_w, mut fb_h, mut win_w, mut win_h) = (0, 0, 0, 0);
     unsafe {
         (e.window_get_framebuffer_size)(window, &mut fb_w, &mut fb_h);
@@ -923,8 +927,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         let now = Instant::now();
         let script_wake = scripts.as_ref().and_then(|s| s.next_wake());
         let woken = view.wake_at().is_some_and(|t| now >= t) || script_wake.is_some_and(|t| now >= t);
-        let heartbeat = now.duration_since(last_frame) >= Duration::from_millis(500);
-        let want = capture.is_some()
+        let heartbeat = now.duration_since(last_frame) >= heartbeat_every;
+        let asked = capture.is_some()
             || bench.is_some()
             || args.self_test
             || args.redraw_always
@@ -932,8 +936,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             || settle > 0
             || view.animating()
             || host.webviews.as_ref().is_some_and(|w| w.animating())
-            || woken
-            || heartbeat;
+            || woken;
+        let want = asked || heartbeat;
+        let heartbeat_only = heartbeat && !asked;
         if !want {
             skipped += 1;
             if args.trim && !trimmed && now.duration_since(quiet_since) >= Duration::from_secs(2) {
@@ -1135,6 +1140,15 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if view.frames <= 2 || view.frames == 10 {
             trace(&format!("frame {} laid out", view.frames));
         }
+        // A frame drawn only because half a second passed (the heartbeat) that comes out as the picture already on
+        // screen is not drawn again: it would cost the GPU and, on Metal, the window's spare drawable, which rest gives
+        // back (13.6 MB at 2000x1704).
+        let picture = picture_key(&list, fb_w, fb_h, scale);
+        if heartbeat_only && target.is_none() && shown == Some(picture) {
+            last_frame = Instant::now();
+            skipped += 1;
+            continue;
+        }
         unsafe {
             match target {
                 Some(fbo) => (e.engine_bind_render_target)(fbo, fb_w, fb_h),
@@ -1228,9 +1242,31 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         // Presented even while capturing off screen: a frame never presented leaves its buffers queued in the driver.
         unsafe { (e.window_swap_buffers)(window) };
+        shown = Some(picture);
     }
     unsafe { (e.window_destroy)(window) };
     Ok(())
+}
+
+/// What a frame shows, as one number: its draw list's items and clips (plain `repr(C)` data, hashed as bytes, FNV-1a)
+/// and the framebuffer it is drawn at. Two frames with the same key show the same picture.
+fn picture_key(list: &DrawList, width: i32, height: i32, scale: f32) -> u64 {
+    fn bytes<T: Copy>(items: &[T]) -> &[u8] {
+        // SAFETY: T is the draw list's plain data (Item, Rect: repr(C), 4-byte fields, no padding); read as bytes.
+        unsafe { std::slice::from_raw_parts(items.as_ptr() as *const u8, std::mem::size_of_val(items)) }
+    }
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mut eat = |data: &[u8]| {
+        for &b in data {
+            h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+        }
+    };
+    eat(bytes(&list.items));
+    eat(bytes(&list.clips));
+    eat(&width.to_le_bytes());
+    eat(&height.to_le_bytes());
+    eat(&scale.to_bits().to_le_bytes());
+    h
 }
 
 /// The web view module beside froglight.exe (with its WebView2Loader.dll), when it is there.
