@@ -2289,10 +2289,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             && row
             && !minimum
         {
-            // Its height within its min and max heights (its maximum height when its height is indefinite).
+            // Its own height (not one its parent gave it), within its min and max heights; its maximum height when its
+            // height is indefinite.
             let gutter = scroll_gutter(&style);
-            let room = inner_height
-                .map(|inner| inner + extra_height + gutter)
+            let room = dimension(style.height, cb_height, extra_height, &style)
                 .or_else(|| dimension(style.max_height, cb_height, extra_height, &style))
                 .map(|height| {
                     (clamp_dimension(height, &style, false, cb_height, extra_height)
