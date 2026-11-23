@@ -37,6 +37,8 @@ pub mod prop {
     pub const GAUGE: u16 = 29;
     pub const CHOICE: u16 = 30;
     pub const IFRAME: u16 = 31;
+    pub const RADIO: u16 = 32;
+    pub const LABEL_FOR: u16 = 33;
 }
 
 /// .NET's `BinaryWriter`, little-endian.
@@ -246,8 +248,16 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
             b.u32(g.rgba);
         });
     }
-    // A list box's or option's choice: chosen, disabled, multiple, and the list's text colour.
-    if matches!(n.control, crate::node::Control::ListBox | crate::node::Control::ListOption) {
+    // A list box's, option's, checkbox's, radio button's or drop-down list's choice: chosen (checked), disabled, multiple, and the list's
+    // text colour (format 9 for the toggles).
+    if matches!(
+        n.control,
+        crate::node::Control::ListBox
+            | crate::node::Control::ListOption
+            | crate::node::Control::Checkbox
+            | crate::node::Control::Radio
+            | crate::node::Control::Select
+    ) {
         add(prop::CHOICE, &|b| {
             b.u8((n.checked as u8) | (n.disabled as u8) << 1 | (n.multiple as u8) << 2);
             b.u32(n.list_text_rgba);
@@ -273,6 +283,16 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
                 b.f64(v);
             }
         });
+    }
+    // A radio button's group (format 9: checking it unchecks the others of the group), a label's for (a click on it
+    // clicks that control).
+    if n.control == crate::node::Control::Radio
+        && let Some(group) = &n.radio_name
+    {
+        add(prop::RADIO, &|b| b.raw(group.as_bytes()));
+    }
+    if let Some(label_for) = &n.label_for {
+        add(prop::LABEL_FOR, &|b| b.raw(label_for.as_bytes()));
     }
     let mut w = Writer::default();
     w.u16(props.len() as u16);
