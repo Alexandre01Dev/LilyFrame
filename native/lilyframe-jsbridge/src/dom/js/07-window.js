@@ -2156,27 +2156,66 @@
     }
     return staticList(found);
   }
-  const windowProperties = new Proxy(Object.create(EventTarget.prototype), {
-    get(target, key, receiver) {
-      if (typeof key === 'string' && key !== '' && !(key in target)) {
-        const v = namedProperty(key);
-        if (v !== undefined) return v;
-      }
-      return Reflect.get(target, key, receiver);
-    },
-    has(target, key) {
-      if (key in target) return true;
-      return typeof key === 'string' && key !== '' && namedProperty(key) !== undefined;
-    },
-    getOwnPropertyDescriptor(target, key) {
-      if (typeof key === 'string' && key !== '' && !(key in target)) {
-        const v = namedProperty(key);
-        if (v !== undefined) return { value: v, writable: true, enumerable: false, configurable: true };
-      }
-      return Reflect.getOwnPropertyDescriptor(target, key);
-    },
-    set(target, key, value, receiver) { return Reflect.set(target, key, value, receiver); },
-    defineProperty() { return false; },
-  });
+  // Not a Proxy (QuickJS reads an unknown global through a proxy's get without a ReferenceError): an accessor per name
+  // the page's elements give, kept as they come, go and change their id or name.
+  const windowProperties = Object.create(EventTarget.prototype);
+  const namedCounts = new Map(); // name -> how many of the page's elements give it
+  const namedElements = new Map(); // element id -> the names it gives
+  function namesOf(e) {
+    const out = [];
+    const id = N.getAttrNS(e, '', 'id');
+    if (id) out.push(id);
+    if (N.ns(e) === 1 && NAMED_BY_NAME.has(N.string(e, 0))) {
+      const name = N.getAttrNS(e, '', 'name');
+      if (name && name !== id) out.push(name);
+    }
+    return out;
+  }
+  function addName(name) {
+    const n = (namedCounts.get(name) || 0) + 1;
+    namedCounts.set(name, n);
+    if (n === 1 && !Object.prototype.hasOwnProperty.call(windowProperties, name)) {
+      Object.defineProperty(windowProperties, name, {
+        get() { return namedProperty(name); },
+        // As for a data property of the prototype: an assignment makes the window's own.
+        set(v) { Object.defineProperty(this, name, { value: v, writable: true, enumerable: true, configurable: true }); },
+        enumerable: false, configurable: true,
+      });
+    }
+  }
+  function dropName(name) {
+    const n = (namedCounts.get(name) || 0) - 1;
+    if (n > 0) {
+      namedCounts.set(name, n);
+      return;
+    }
+    namedCounts.delete(name);
+    delete windowProperties[name];
+  }
+  function trackNamed(e) {
+    const old = namedElements.get(e);
+    const now = N.kind(e) === 1 && inDocument(e) === N.main() ? namesOf(e) : [];
+    if (old) for (const name of old) dropName(name);
+    for (const name of now) addName(name);
+    if (now.length) namedElements.set(e, now);
+    else namedElements.delete(e);
+  }
+  {
+    const previousConnected = connectedSteps;
+    connectedSteps = (id) => {
+      previousConnected(id);
+      if (N.kind(id) === 1) trackNamed(id);
+    };
+    const previousDisconnected = disconnectedSteps;
+    disconnectedSteps = (id) => {
+      previousDisconnected(id);
+      if (namedElements.has(id)) trackNamed(id);
+    };
+    const previousAttribute = attributeSteps;
+    attributeSteps = (e, local, ns, old, value) => {
+      previousAttribute(e, local, ns, old, value);
+      if (ns === null && (local === 'id' || local === 'name') && (namedElements.has(e) || isConnected(e))) trackNamed(e);
+    };
+  }
   Object.setPrototypeOf(Window.prototype, windowProperties);
   Object.setPrototypeOf(G, Window.prototype);

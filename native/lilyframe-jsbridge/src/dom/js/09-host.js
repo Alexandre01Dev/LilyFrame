@@ -309,6 +309,8 @@
       if (registered.size) queueChildList(parent, [id], [], N.prev(id), 0);
       if (N.kind(id) !== 1) continue;
       materializeHandlersOf(id);
+      trackNamed(id);
+      if (isHtml(id, 'img')) updateImageData(id);
       if (definitions.size || validCustomElementName(N.string(id, 0))) tryUpgrade(id);
       if (isHtml(id, 'iframe')) { loadFrame(id); syncFrameIndices(); }
       if (isHtml(id, 'script')) {
@@ -346,6 +348,8 @@
       if (registered.size) queueChildList(parent, [c], [], N.prev(c), 0);
       if (N.kind(c) !== 1) continue;
       materializeHandlersOf(c);
+      trackNamed(c);
+      if (isHtml(c, 'img')) updateImageData(c);
       if (definitions.size || validCustomElementName(N.string(c, 0))) tryUpgrade(c);
       if (isHtml(c, 'iframe')) { loadFrame(c); syncFrameIndices(); }
       if (isHtml(c, 'script')) {
