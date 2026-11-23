@@ -784,6 +784,7 @@ impl Workspace {
             viewport: (available.width, available.height),
             basis: None,
             clamp: None,
+            measuring: NONE,
         }
         .run(root, available);
         // Scratch is empty after a successful pass; an error leaves whatever the failed call had pushed.
@@ -1006,6 +1007,8 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     /// The lines a line-clamping box (`-webkit-line-clamp`) still lets its formatting context have: 0 once the last
     /// one is laid out, none outside such a box or in a formatting context of another.
     clamp: Option<u32>,
+    /// The box whose content height a keyword minimum or maximum height is measuring: its own limits wait.
+    measuring: u32,
 }
 
 impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
@@ -1583,8 +1586,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     .any(|length| matches!(length, Length::Percent(_))));
         // A subgrid lays out in its parent's tracks, which the key does not hold.
         // A box in a line clamp's formatting context ends where its lines run out, which the key does not hold.
-        let around =
-            around || based || self.subgridded(node) || self.clamp.is_some_and(|left| left > 0);
+        // So does a box whose content height its keyword height limit is measuring: laid out without those limits.
+        let around = around
+            || based
+            || self.subgridded(node)
+            || self.clamp.is_some_and(|left| left > 0)
+            || self.measuring == node;
         if !around && let Some(cached) = self.lookup_layout(node, bits, present) {
             return Ok(cached);
         }
@@ -1650,8 +1657,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let extra_height = padding.vertical() + style.border.vertical();
         let mut width =
             forced_width.or_else(|| dimension(style.width, cb_width, extra_width, &style));
-        let mut height =
-            forced_height.or_else(|| dimension(style.height, cb_height, extra_height, &style));
+        // A box whose content height its keyword height limit is measuring has an automatic one.
+        let own_height = if self.measuring == node {
+            None
+        } else {
+            dimension(style.height, cb_height, extra_height, &style)
+        };
+        let mut height = forced_height.or(own_height);
         // Size keywords (CSS Sizing 3 §3.2): the width from the content, within the room the box has; `stretch`
         // heights fill a definite containing block.
         // An absolute box's room is its containing block less its insets (an auto one counts 0).
@@ -1790,6 +1802,46 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 cb_height,
                 extra_height,
             ));
+        }
+        // A content keyword as the minimum or maximum height (`min-content`, `max-content`, `fit-content`): the block
+        // size the box's content gives it, as an automatic height would (CSS Sizing 3 §3.2, as Edge 158 resolves CSS
+        // WG issue 3973: `height: 0; min-height: max-content` is its content's height).
+        let content_keyword = |length: Length| {
+            matches!(
+                length,
+                Length::MinContent | Length::MaxContent | Length::FitContent
+            )
+        };
+        // A table: its maximum height never shrinks it, its minimum is its content already (as Edge 158).
+        if let (Some(value), None) = (height, forced_height)
+            && (content_keyword(style.min_height) || content_keyword(style.max_height))
+            && style.display != Display::Table
+            && self.measuring != node
+        {
+            // The box laid out at its width with an automatic height (the measuring one ignores its own).
+            let outer = std::mem::replace(&mut self.measuring, node);
+            let laid = self.compute_core(
+                node,
+                depth,
+                cb_width,
+                cb_height,
+                width,
+                None,
+                limit_width,
+                limit_height,
+                collapse,
+                indefinite_height,
+            );
+            self.measuring = outer;
+            let content = self.ws.records[laid? as usize].height;
+            let mut value = value;
+            if content_keyword(style.max_height) {
+                value = value.min(content);
+            }
+            if content_keyword(style.min_height) {
+                value = value.max(content);
+            }
+            height = Some(value);
         }
         // Scrollbars (CSS Overflow 3 §3): `scroll` reserves both; `auto` lays the box out without them, then again
         // with a vertical bar when its content is taller than its content box, and a horizontal one when wider.
@@ -2925,6 +2977,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if let Some(explicit) = dimension(minimum, reference, extra, &style) {
             return Ok(explicit);
         }
+        // A content keyword (CSS Sizing 3 §3.2): the item's min-content or max-content size in that axis, its content's
+        // block size in the block axis (as Edge 158 since CSS WG issue 3973).
+        if matches!(
+            minimum,
+            Length::MinContent | Length::MaxContent | Length::FitContent
+        ) {
+            let least = minimum == Length::MinContent;
+            return Ok(self
+                .intrinsic_content(child, depth, row, least, cb_width, cb_height, None)?
+                + extra);
+        }
         // Hidden/auto/scroll are scrollable computed overflow values; visible and clip keep the content-based
         // automatic minimum. This is intentionally not the same as every overflow other than visible.
         if !minimum.is_auto()
@@ -3204,17 +3267,29 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 }
             };
             let minimum = self.minimum_main(child, depth + 1, row, inner_width, percent_height)?;
-            let maximum = dimension(
-                if row {
-                    child_style.max_width
-                } else {
-                    child_style.max_height
-                },
-                percent_main,
-                child_extra,
-                &child_style,
-            )
-            .unwrap_or(INFINITY);
+            let main_maximum = if row {
+                child_style.max_width
+            } else {
+                child_style.max_height
+            };
+            // A content keyword as the maximum: the item's content size in that axis, as for the minimum.
+            let maximum = if matches!(
+                main_maximum,
+                Length::MinContent | Length::MaxContent | Length::FitContent
+            ) {
+                let least = main_maximum == Length::MinContent;
+                self.intrinsic_content(
+                    child,
+                    depth + 1,
+                    row,
+                    least,
+                    inner_width,
+                    percent_height,
+                    None,
+                )? + child_extra
+            } else {
+                dimension(main_maximum, percent_main, child_extra, &child_style).unwrap_or(INFINITY)
+            };
             // An item with a ratio and an indefinite cross size: its cross limits, through the ratio, bound the
             // main size before its own limits do.
             let cross_reference = if row { percent_height } else { inner_width };
