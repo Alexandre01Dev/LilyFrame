@@ -61,6 +61,19 @@ pub trait Host: Textures {
     fn is_svg(&self, address: &str) -> bool;
     fn clipboard_set(&mut self, text: &str);
     fn clipboard_get(&mut self) -> Option<String>;
+    /// The picture of an iframe's page when the host shows that iframe itself (the web view module; later a nested view
+    /// of our own pages), for its content box `content` (window coordinates, logical pixels; `scale` the device's):
+    /// drawn there in the page's painting order. `None`: the iframe shows nothing of its own.
+    fn frame_texture(&mut self, node: usize, content: Rect, scale: f32) -> Option<ImageTexture> {
+        let _ = (node, content, scale);
+        None
+    }
+    /// The pointer over an iframe's node (window coordinates, as the content box `frame_texture` was given): true when
+    /// the host's iframe took it.
+    fn frame_pointer(&mut self, node: usize, pointer: &crate::Pointer) -> bool {
+        let _ = (node, pointer);
+        false
+    }
     /// The fonts (file, size as `glyph` is asked for it) the page's display list draws its text with, the whole page's
     /// and not only what is in the window, each time it changes: a host may give back the faces it loaded for others
     /// (a window resized through font sizes in vw makes new sizes at each width).
@@ -740,6 +753,32 @@ impl View {
         {
             self.paint_images(host, list, n, rect, top, scale);
         }
+        // An iframe the host shows itself: its picture in the content box, where the page paints the iframe.
+        if let Some(n) = owner
+            && self.page.nodes[n].tag.as_deref() == Some("iframe")
+        {
+            let content = self.content_box(rect, n);
+            if content.w > 0.0
+                && content.h > 0.0
+                && let Some(picture) = host.frame_texture(n, content, scale)
+            {
+                list.image(picture.texture, content, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFFFF);
+            }
+        }
+    }
+
+    /// A node's content box from its border box `rect`: less its borders and padding (whatever the padding's units, as
+    /// the C# host reads them).
+    fn content_box(&self, rect: Rect, n: usize) -> Rect {
+        let node = &self.page.nodes[n];
+        let b = node.style.border();
+        let p: [f64; 4] = [0, 1, 2, 3].map(|i| node.style.f64_at(216 + 16 * i + 8));
+        Rect::new(
+            rect.x + (b[0] + p[0]) as f32,
+            rect.y + (b[1] + p[1]) as f32,
+            rect.w - (b[0] + b[2] + p[0] + p[2]) as f32,
+            rect.h - (b[1] + b[3] + p[1] + p[3]) as f32,
+        )
     }
 
     fn paint_border(&self, list: &mut DrawList, c: &core::PaintCommand, owner: Option<usize>, rect: Rect) {
@@ -1030,15 +1069,7 @@ impl View {
     fn paint_gauge(&self, list: &mut DrawList, rect: Rect, n: usize) {
         let node = &self.page.nodes[n];
         let Some(gauge) = node.gauge.as_ref() else { return };
-        let b = node.style.border();
-        // The padding's values whatever their units, as the C# reads them.
-        let p: [f64; 4] = [0, 1, 2, 3].map(|i| node.style.f64_at(216 + 16 * i + 8));
-        let content = Rect::new(
-            rect.x + (b[0] + p[0]) as f32,
-            rect.y + (b[1] + p[1]) as f32,
-            rect.w - (b[0] + b[2] + p[0] + p[2]) as f32,
-            rect.h - (b[1] + b[3] + p[1] + p[3]) as f32,
-        );
+        let content = self.content_box(rect, n);
         if node.control == Control::ColorWell {
             let swatch = Rect::new(content.x + 2.0, content.y + 4.0, content.w - 4.0, content.h - 8.0);
             if swatch.w > 0.0 && swatch.h > 0.0 {

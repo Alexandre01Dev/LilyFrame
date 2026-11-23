@@ -27,6 +27,8 @@ pub struct EngineHost<'a> {
     pub textures: HashMap<String, u32>,
     pub images: ImageStore,
     pub texture_bytes: usize,
+    /// The web view module, when the project turned it on: the iframes it shows.
+    pub webviews: Option<crate::webview::WebViews>,
 }
 
 impl<'a> EngineHost<'a> {
@@ -42,6 +44,7 @@ impl<'a> EngineHost<'a> {
             textures: HashMap::new(),
             images,
             texture_bytes: 0,
+            webviews: None,
         }
     }
 
@@ -227,5 +230,20 @@ impl Host for EngineHost<'_> {
         // SAFETY: GLFW owns the returned string until the next clipboard call; it is copied at once.
         let p = unsafe { (self.e.glfw_get_clipboard)(self.window) };
         (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
+    }
+
+    fn frame_texture(&mut self, node: usize, content: Rect, scale: f32) -> Option<ImageTexture> {
+        let mut views = self.webviews.take()?;
+        let (e, window) = (self.e, self.window);
+        // SAFETY: a texture of this window, deleted once.
+        let picture = views.texture(node, content, scale, &mut |w, h, rgba| self.upload(w, h, rgba), &mut |t| unsafe {
+            (e.texture_delete)(t, window)
+        });
+        self.webviews = Some(views);
+        picture.map(|(texture, width, height)| ImageTexture { texture, width, height })
+    }
+
+    fn frame_pointer(&mut self, node: usize, pointer: &lilyframe_host::Pointer) -> bool {
+        self.webviews.as_mut().is_some_and(|w| w.pointer(node, pointer))
     }
 }

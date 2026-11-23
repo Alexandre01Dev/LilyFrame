@@ -7,13 +7,14 @@
 //!             [--redraw needed|always] [--states on|off] [--scrollbar chrome|win11|win10|macos|linux|custom]
 //!             [--wheel chromium|instant|<px>|<pct>%] [--tab n] [--click x,y[;x,y…]] [--wheel-at x,y,n] [--key NAME]
 //!             [--move x,y] [--hover x,y] [--press x,y] [--select-all] [--select-word-at x,y] [--select x0,y0,x1,y1]
-//!             [--edit name=text] [--type text] [--stats]
+//!             [--edit name=text] [--type text] [--stats] [--project <folder>]
 //!   froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]
 
 mod diff;
 mod engine;
 mod host;
 mod js;
+mod webview;
 mod renderer;
 mod sys;
 
@@ -164,6 +165,9 @@ struct Args {
     capture: Option<String>,
     /// `--site <folder>`: the page compiled in the process by the Rust compiler (no bundle, no .NET).
     site: Option<String>,
+    /// `--project <folder>`: where the project's `froglet.fletproj` is looked for (at or above), for the optional
+    /// modules it turns on (`frog add lilyframe_jsbridge`); by default the site's folder, or the bundle's.
+    project: Option<String>,
     page: String,
     /// `--eval <function>`: one of the page's functions called once its scripts ran (`runScenario`).
     eval: Option<String>,
@@ -231,6 +235,7 @@ fn parse() -> Result<Args, String> {
         scroll: None,
         capture: None,
         site: None,
+        project: None,
         page: "index.html".into(),
         eval: None,
         capture_steps: None,
@@ -286,6 +291,7 @@ fn parse() -> Result<Args, String> {
             }
             "--capture" => a.capture = Some(value(&mut i)?),
             "--site" => a.site = Some(value(&mut i)?),
+            "--project" => a.project = Some(value(&mut i)?),
             "--page" => a.page = value(&mut i)?,
             "--eval" => a.eval = Some(value(&mut i)?),
             "--capture-steps" => {
@@ -660,13 +666,57 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut scenario_done = false;
     let mut dom = opened.dom.take();
     let mut bytecode = std::mem::take(&mut opened.scripts);
+    // The optional modules the project turns on, as the C# host reads them: only what its froglet.fletproj lists and
+    // .frog/packages has, each native library from its package. Without a project, the bridge is looked for as before.
+    let manifest_folder = args.project.clone().or_else(|| args.site.clone()).or_else(|| {
+        std::path::Path::new(bundle).parent().map(|p| p.to_string_lossy().into_owned()).filter(|p| !p.is_empty())
+    });
+    let modules = manifest_folder
+        .map(|f| {
+            lilyframe_host::project::load_project(
+                std::path::Path::new(&f),
+                &[lilyframe_host::project::JSBRIDGE, lilyframe_host::project::WEBVIEW],
+            )
+        })
+        .unwrap_or_default();
+    let bridge_listed = js::choose(&modules);
+    // The web view module, as the bridge: the project's package (the application's copy when it has none for this
+    // platform), FROG_WEBVIEW or beside froglight without a project; it shows the page's data-lily-webview iframes and
+    // those at web addresses (from the page's DOM).
+    let webview_path = match (&modules.project, modules.get(lilyframe_host::project::WEBVIEW)) {
+        (Some(_), Some(m)) => m.library("lilyframe_webview").or_else(beside_froglight_webview),
+        (Some(_), None) => None,
+        (None, _) => std::env::var("FROG_WEBVIEW").ok().filter(|p| !p.is_empty()).map(std::path::PathBuf::from).or_else(beside_froglight_webview),
+    };
+    if let (Some(path), Some(d)) = (webview_path, dom.as_ref()) {
+        let site = args.site.clone().unwrap_or_else(|| {
+            std::path::Path::new(bundle).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+        });
+        let frames = webview::frames_of(&d.document, &d.map, &site);
+        if !frames.is_empty() {
+            match webview::WebViews::load(&path) {
+                Ok(mut views) => {
+                    views.set_frames(frames, &mut |_| {});
+                    host.webviews = Some(views);
+                }
+                Err(why) => eprintln!("web view: {why}"),
+            }
+        }
+    }
     // A JS world only for a page that can run a script (QuickJS and the DOM in it cost megabytes).
     let has_scripts = !bytecode.is_empty() || dom.as_ref().is_some_and(|d| d.has_scripts());
     let mut world = if has_scripts && args.scripts { js::JsBridge::new() } else { None };
     if has_scripts && args.scripts && world.is_none() {
-        eprintln!(
-            "scripts: the page has scripts but no JS bridge was found (FROG_JSBRIDGE, lilyframe_jsbridge.dll beside froglight)"
-        );
+        if bridge_listed {
+            eprintln!(
+                "scripts: the page has scripts but no JS bridge was found (FROG_JSBRIDGE, lilyframe_jsbridge.dll beside froglight)"
+            );
+        } else {
+            eprintln!(
+                "scripts: the page's scripts do not run: they need the JS bridge (frog add {})",
+                lilyframe_host::project::JSBRIDGE
+            );
+        }
     }
     let mut scripts: Option<lilyframe_host::scripts::Scripts> = None;
     // Without a JS bridge the page's DOM and bytecode are of no use, nor is the site's DOM kept to be compiled again as
@@ -707,6 +757,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut quiet_since = Instant::now();
     let mut trimmed = false;
     let mut steps_done = 0usize;
+    // When the last scripted step ran: a web view repaints what it did a little later.
+    let mut last_step_at = Instant::now();
     let mut bench = args.bench.map(|(kind, frames)| Bench {
         kind,
         frames: frames.max(1),
@@ -854,6 +906,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             || dirty
             || settle > 0
             || view.animating()
+            || host.webviews.as_ref().is_some_and(|w| w.animating())
             || woken
             || heartbeat;
         if !want {
@@ -971,9 +1024,12 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             {
                 view.type_text(t);
             }
-            if frames >= 2 && (frames - 2) % 2 == 0 && ((frames - 2) / 2) as usize >= steps_done && steps_done < args.steps.len()
+            // (Held while a web view has no picture yet, up to 15 s: what a person sees before acting.)
+            let web_first = host.webviews.as_ref().is_some_and(|w| w.pending()) && started.elapsed().as_secs() < 15;
+            if !web_first && frames >= 2 && (frames - 2) % 2 == 0 && ((frames - 2) / 2) as usize >= steps_done && steps_done < args.steps.len()
             {
                 let step = args.steps[steps_done].clone();
+                last_step_at = Instant::now();
                 steps_done += 1;
                 let mv = |view: &mut lilyframe_host::view::View, host: &mut host::EngineHost, x: f32, y: f32| {
                     view.pointer(host, Pointer { kind: PointerKind::Move, x, y, button: 0, notches: 0.0, shift: false });
@@ -1116,7 +1172,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             } else {
                 world.is_none() || scripts.as_ref().is_some_and(|s| s.next_wake().is_none()) || started.elapsed().as_secs() >= 10
             };
-            if frames >= args.frames && (!view.animating() || frames >= args.frames + 600) && scripts_idle {
+            // (A web view without its page or picture yet keeps it waiting up to 15 s.)
+            // A web view still repainting after a step (or its page): up to 3 s, whatever the frames.
+            let web_settling = host.webviews.as_ref().is_some_and(|w| w.animating()) && last_step_at.elapsed() < Duration::from_secs(3);
+            let web_first = host.webviews.as_ref().is_some_and(|w| w.pending()) && started.elapsed().as_secs() < 15;
+            if frames >= args.frames && !web_first && !web_settling && steps_done >= args.steps.len() && (!view.animating() || frames >= args.frames + 600) && scripts_idle {
                 if args.memory && trimmed_at.is_none() {
                     report_memory("before the trim", Some(&host));
                     if args.trim {
@@ -1144,4 +1204,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     }
     unsafe { (e.window_destroy)(window) };
     Ok(())
+}
+
+/// The web view module beside froglight.exe (with its WebView2Loader.dll), when it is there.
+fn beside_froglight_webview() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let path = exe.parent()?.join(lilyframe_host::project::library_file("lilyframe_webview"));
+    path.is_file().then_some(path)
 }
