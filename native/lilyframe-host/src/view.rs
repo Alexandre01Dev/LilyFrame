@@ -435,31 +435,7 @@ impl View {
         for (n, fields, _) in self.animations.advance(now, &mut self.page) {
             self.send_motion(n, fields);
         }
-        let mut nodes: Vec<usize> = before.keys().copied().collect();
-        nodes.sort_unstable();
-        for n in nodes {
-            let Some((drawn, opacity)) = was.get(&n) else { continue };
-            if self.page.nodes[n].text.is_some() {
-                self.intercept_text(now, n, drawn);
-                continue;
-            }
-            // Its group opacity over its opacity transition.
-            if *opacity != self.page.nodes[n].group_opacity {
-                self.intercept_opacity(now, n, *opacity);
-            }
-            let specs = self.page.nodes[n].motion.as_ref().and_then(|m| m.transitions.clone());
-            if specs.is_none() && !self.transitions.moves(n) {
-                continue;
-            }
-            let target = crate::motion::Values::of(&self.page.nodes[n].style, 0);
-            let shown = self.transitions.intercept(now, n, specs.as_deref(), drawn, &target);
-            let fields = crate::motion::changed_fields(&target, &shown) & !crate::style::field::TEXT_RGBA;
-            if fields == 0 {
-                continue;
-            }
-            crate::motion::write(&mut self.page.nodes[n].style, &shown);
-            self.send_motion(n, fields);
-        }
+        self.restyled_over_transitions(now, was);
     }
 
     // What a transition or an animation changed of a node, sent to the core (a text leaf's colour as a recolouring, its
@@ -1394,6 +1370,19 @@ impl View {
     /// then left half changed and the page must be compiled again.
     pub fn rebase(&mut self, change: &crate::live::TreeChange) -> Result<(), String> {
         let old_parents: Vec<Option<usize>> = self.page.nodes.iter().map(|n| n.parent).collect();
+        // How the kept nodes sent again were drawn (their colours, transformation, lengths, font, group opacity): what
+        // they move from over their transitions once restyled (as `adopted` does for a page compiled again).
+        let drawn: HashMap<usize, (crate::motion::Values, Option<f64>)> = change
+            .records
+            .keys()
+            .filter_map(|&n| change.was.get(n).copied().flatten().map(|o| (n, o)))
+            .filter_map(|(n, o)| {
+                let node = self.page.nodes.get(o)?;
+                let mut values = crate::motion::Values::of(&node.style, node.text_style.rgba);
+                values.font = crate::motion::font_of(&node.text_style);
+                Some((n, (values, node.group_opacity)))
+            })
+            .collect();
         let old_to_new = self.page.rebase(change)?;
         let recorded: HashSet<usize> = change.records.keys().copied().collect();
         self.doc.rebase(&self.page, &change.was, &old_parents, &recorded).map_err(|e| e.0)?;
@@ -1443,8 +1432,40 @@ impl View {
         let now = self.motion_now();
         self.transitions.renumber(&place);
         self.animations.renumber(&place, now, &self.page, &recorded);
+        if self.animations_started && !drawn.is_empty() {
+            self.restyled_over_transitions(now, drawn);
+        }
         self.fonts_changed = true;
         Ok(())
+    }
+
+    // Nodes a change restyled (`drawn`: how each was drawn before): each one's colours, transformation, lengths, font and
+    // group opacity moved over its transitions from there, the document told.
+    fn restyled_over_transitions(&mut self, now: f64, drawn: HashMap<usize, (crate::motion::Values, Option<f64>)>) {
+        let mut nodes: Vec<usize> = drawn.keys().copied().collect();
+        nodes.sort_unstable();
+        for n in nodes {
+            let Some((values, opacity)) = drawn.get(&n) else { continue };
+            if self.page.nodes[n].text.is_some() {
+                self.intercept_text(now, n, values);
+                continue;
+            }
+            if *opacity != self.page.nodes[n].group_opacity {
+                self.intercept_opacity(now, n, *opacity);
+            }
+            let specs = self.page.nodes[n].motion.as_ref().and_then(|m| m.transitions.clone());
+            if specs.is_none() && !self.transitions.moves(n) {
+                continue;
+            }
+            let target = crate::motion::Values::of(&self.page.nodes[n].style, 0);
+            let shown = self.transitions.intercept(now, n, specs.as_deref(), values, &target);
+            let fields = crate::motion::changed_fields(&target, &shown) & !crate::style::field::TEXT_RGBA;
+            if fields == 0 {
+                continue;
+            }
+            crate::motion::write(&mut self.page.nodes[n].style, &shown);
+            self.send_motion(n, fields);
+        }
     }
 
     /// Tells the document what a change of states changed; whether something did.
