@@ -1,0 +1,170 @@
+//! The style the core lays out, once every declaration is in (the C# `Finish` and `LogicalAlignment`).
+
+use super::Compilation;
+use crate::computed::{Computed, LOGICAL_CONTENT, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF};
+use crate::ui::*;
+use std::collections::HashSet;
+
+impl Compilation {
+    pub(crate) fn finish(&mut self, c: &mut Computed, parent: &Computed, _is_root: bool, tag: &str, sink: &mut HashSet<String>, best_effort: bool) -> UiStyle {
+        finish(c, parent, tag, sink, best_effort)
+    }
+}
+
+/// Display, position, borders, overflow: what decides the core's style.
+pub fn finish(c: &mut Computed, parent: &Computed, tag: &str, sink: &mut HashSet<String>, best_effort: bool) -> UiStyle {
+    // A copy taken first, as the C# does: what follows changes `c.style.float` alone for the blockification test.
+    let mut s = c.style;
+    // An absolutely positioned or fixed box does not float; a float is blockified, as they are.
+    if c.position == "absolute" || c.position == "fixed" {
+        c.style.float = UiFloat::None;
+    }
+    let blockify = matches!(c.parent_display.as_deref().unwrap_or(&parent.display), "flex" | "inline-flex" | "grid" | "inline-grid")
+        || c.position == "absolute"
+        || c.position == "fixed"
+        || tag == "html"
+        || c.style.float != UiFloat::None;
+    let mut display = c.display.as_str();
+    // display: contents: the root's is block; a replaced element's or a form control's is none.
+    if display == "contents" {
+        if tag == "html" {
+            display = "block";
+        } else if matches!(
+            tag,
+            "img" | "svg" | "video" | "audio" | "canvas" | "iframe" | "object" | "embed" | "input" | "select" | "textarea" | "progress"
+                | "meter" | "br" | "wbr"
+        ) {
+            display = "none";
+        }
+    }
+    if blockify {
+        display = match display {
+            "inline" | "inline-block" | "list-item" => "block",
+            "inline-flex" => "flex",
+            "inline-table" => "table",
+            "inline-grid" => "grid",
+            "table-row-group" | "table-header-group" | "table-footer-group" | "table-row" | "table-cell" | "table-caption" | "table-column"
+            | "table-column-group" => "block",
+            d => d,
+        };
+    }
+    s.display = match display {
+        // The root element starts the page's formatting context (Chromium): its children's margins do not collapse
+        // through it.
+        "block" | "list-item" => {
+            if tag == "html" {
+                UiDisplay::FlowRoot
+            } else {
+                UiDisplay::Block
+            }
+        }
+        // No box: its children laid out and painted in its place (document ABI 22).
+        "contents" => UiDisplay::Contents,
+        "flow-root" => UiDisplay::FlowRoot,
+        "flex" => UiDisplay::Flex,
+        "none" => UiDisplay::None,
+        "inline" => UiDisplay::Inline,
+        "inline-block" => UiDisplay::InlineBlock,
+        "inline-flex" => UiDisplay::InlineFlex,
+        "table" => UiDisplay::Table,
+        "inline-table" => UiDisplay::InlineTable,
+        "table-row-group" => UiDisplay::TableRowGroup,
+        "table-header-group" => UiDisplay::TableHeaderGroup,
+        "table-footer-group" => UiDisplay::TableFooterGroup,
+        "table-row" => UiDisplay::TableRow,
+        "table-cell" => UiDisplay::TableCell,
+        "table-caption" => UiDisplay::TableCaption,
+        "table-column" => UiDisplay::TableColumn,
+        "table-column-group" => UiDisplay::TableColumnGroup,
+        "grid" => UiDisplay::Grid,
+        "inline-grid" => UiDisplay::InlineGrid,
+        other => {
+            sink.insert(format!("display: {other}"));
+            // Best effort: a block, of its own formatting context for an atomic inline.
+            if best_effort {
+                match other {
+                    "inline-flex" => UiDisplay::Flex,
+                    "inline-block" => UiDisplay::FlowRoot,
+                    _ => UiDisplay::Block,
+                }
+            } else {
+                s.display
+            }
+        }
+    };
+    if c.display == "none" {
+        s.display = UiDisplay::None;
+    }
+    // What tables inherit, in the fields the core reads on a table and a caption.
+    s.border_collapse = if c.border_collapse { UiBorderCollapse::Collapse } else { UiBorderCollapse::Separate };
+    (s.border_spacing_x, s.border_spacing_y) = (c.border_spacing_x, c.border_spacing_y);
+    s.caption_side = if c.caption_bottom { UiCaptionSide::Bottom } else { UiCaptionSide::Top };
+    // A grid: its flow; justify-content normal is stretch there.
+    s.grid_auto_flow = c.grid_flow;
+    if (s.display == UiDisplay::Grid || s.display == UiDisplay::InlineGrid)
+        && c.justify_keyword.as_deref().is_none_or(|k| k == "normal" || k == "stretch")
+    {
+        s.justify_content = UiJustifyContent::Stretch;
+    }
+    match c.position.as_str() {
+        "absolute" => s.position = UiPosition::Absolute,
+        "fixed" => s.position = UiPosition::Fixed,
+        "relative" => s.position = UiPosition::Relative,
+        _ => {
+            s.position = UiPosition::Static;
+            s.inset = UiEdgeLengths::Auto;
+        }
+    }
+    s.border = UiEdges::new(
+        if c.styled_left { c.border_left } else { 0.0 },
+        if c.styled_top { c.border_top } else { 0.0 },
+        if c.styled_right { c.border_right } else { 0.0 },
+        if c.styled_bottom { c.border_bottom } else { 0.0 },
+    );
+    // overflow-x and overflow-y: visible or clip beside a scrolling axis computes to auto or hidden.
+    let (mut x, mut y) = (c.overflow_x.clone(), c.overflow_y.clone());
+    if x != y {
+        let x_scrolls = matches!(x.as_str(), "hidden" | "scroll" | "auto");
+        let y_scrolls = matches!(y.as_str(), "hidden" | "scroll" | "auto");
+        if x_scrolls && !y_scrolls {
+            y = if y == "visible" { "auto".into() } else { "hidden".into() };
+        } else if y_scrolls && !x_scrolls {
+            x = if x == "visible" { "auto".into() } else { "hidden".into() };
+        }
+    }
+    if x != y {
+        sink.insert(format!("overflow-x: {x} with overflow-y: {y}"));
+    }
+    s.overflow = match x.as_str() {
+        "hidden" => UiOverflow::Hidden,
+        "scroll" => UiOverflow::Scroll,
+        "auto" | "overlay" => UiOverflow::Auto,
+        "clip" => UiOverflow::Clip,
+        _ => UiOverflow::Visible,
+    };
+    if c.direction == "rtl" {
+        sink.insert("direction: rtl".into());
+    }
+    if !matches!(c.writing_mode.as_str(), "horizontal-tb" | "lr" | "lr-tb") {
+        sink.insert(format!("writing-mode: {}", c.writing_mode));
+    }
+    logical_alignment(c, &s, parent, sink);
+    c.style = s;
+    s
+}
+
+/// A logical keyword on a reversed axis is refused (LilyFrame's alignment has only the flex ones).
+fn logical_alignment(c: &Computed, s: &UiStyle, parent: &Computed, sink: &mut HashSet<String>) {
+    if c.has(LOGICAL_JUSTIFY) && (s.direction == UiFlexDirection::RowReverse || s.direction == UiFlexDirection::ColumnReverse) {
+        sink.insert("justify-content: start or end on a reversed direction".into());
+    }
+    if c.has(LOGICAL_ITEMS) && s.wrap == UiFlexWrap::WrapReverse {
+        sink.insert("align-items: start or end with wrap-reverse".into());
+    }
+    if c.has(LOGICAL_CONTENT) && s.wrap == UiFlexWrap::WrapReverse {
+        sink.insert("align-content: start or end with wrap-reverse".into());
+    }
+    if c.has(LOGICAL_SELF) && parent.style.wrap == UiFlexWrap::WrapReverse {
+        sink.insert("align-self: start or end in a wrap-reverse container".into());
+    }
+}

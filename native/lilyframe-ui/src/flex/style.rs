@@ -8,6 +8,13 @@ pub enum Length {
     Auto,
     Points(f64),
     Percent(f64),
+    /// The intrinsic size keywords (CSS Sizing 3 §3.2), for sizes, their limits and the flex basis only: the box's
+    /// min-content or max-content size, its fit-content size within the room it has, or that room (`stretch`, CSS
+    /// Sizing 4; `-webkit-fill-available`). In the block axis, all but `stretch` behave as `auto`, as in Chromium.
+    MinContent,
+    MaxContent,
+    FitContent,
+    Stretch,
 }
 
 impl Length {
@@ -17,11 +24,19 @@ impl Length {
         matches!(self, Length::Auto)
     }
 
+    /// One of the intrinsic size keywords.
+    pub fn is_keyword(self) -> bool {
+        matches!(
+            self,
+            Length::MinContent | Length::MaxContent | Length::FitContent | Length::Stretch
+        )
+    }
+
     /// The number carried by the length; `Auto` carries 0, as in C#.
     pub(crate) fn value(self) -> f64 {
         match self {
-            Length::Auto => 0.0,
             Length::Points(value) | Length::Percent(value) => value,
+            _ => 0.0,
         }
     }
 
@@ -29,7 +44,8 @@ impl Length {
         match self {
             Length::Points(value) => Some(value),
             Length::Percent(value) => reference.map(|reference| reference * value / 100.0),
-            Length::Auto => None,
+            // Auto, or a keyword the layout sizes itself.
+            _ => None,
         }
     }
 }
@@ -122,6 +138,11 @@ pub enum Display {
     /// A grid container (CSS Grid 1; `inline` makes it an `inline-grid`): its items placed in rows and columns
     /// (`pass::grid`).
     Grid,
+    /// `display: contents` (CSS Display 3 §2.5): no box of its own; its children are laid out, set in lines and
+    /// painted in its place, as its parent's. The retained document keeps it in the tree (events, accessibility) and
+    /// gives it an empty box; a layout source never shows it to the pass, which lays a root that is one out as a
+    /// block.
+    Contents,
 }
 
 impl Display {
@@ -276,6 +297,26 @@ pub enum AlignContent {
     SpaceEvenly,
 }
 
+/// CSS `float` (CSS 2.1 §9.5): a child of a block container out of the flow, at its left or right, the line boxes
+/// beside it shortened. Ignored on a flex or grid item and on an absolute or fixed box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Float {
+    #[default]
+    None,
+    Left,
+    Right,
+}
+
+/// CSS `clear` (CSS 2.1 §9.5.2): the floats of its block formatting context a block-level box or a float goes below.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Clear {
+    #[default]
+    None,
+    Left,
+    Right,
+    Both,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Position {
     /// In flow, offset by its insets; a containing block for absolute descendants.
@@ -285,6 +326,38 @@ pub enum Position {
     Absolute,
     /// In flow, insets ignored; not a containing block: absolute descendants belong to an ancestor.
     Static,
+    /// Out of flow, placed in the root's padding box (the viewport's) whatever its ancestors (CSS 2 §9.6.1), and
+    /// a stacking context; drawn where it is laid out whatever its ancestors scroll, clipped by none of them but the
+    /// root.
+    Fixed,
+}
+
+impl Position {
+    /// Out of flow: absolutely positioned or fixed.
+    pub const fn out_of_flow(self) -> bool {
+        matches!(self, Position::Absolute | Position::Fixed)
+    }
+}
+
+impl Style {
+    /// How far a relatively positioned box moves (CSS 2 §9.4.3): `left`, else minus `right`, against `width`; `top`,
+    /// else minus `bottom`, against `height` (percentages of an unknown size are 0). Nothing for any other position.
+    pub fn relative_offset(&self, width: Option<f64>, height: Option<f64>) -> (f64, f64) {
+        if self.position != Position::Relative {
+            return (0.0, 0.0);
+        }
+        let x = self
+            .inset
+            .left
+            .resolve(width)
+            .unwrap_or_else(|| -self.inset.right.resolve(width).unwrap_or(0.0));
+        let y = self
+            .inset
+            .top
+            .resolve(height)
+            .unwrap_or_else(|| -self.inset.bottom.resolve(height).unwrap_or(0.0));
+        (x, y)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -336,6 +409,9 @@ pub struct Style {
     /// Preferred width / height ratio, in the sizing box selected by `box_sizing`.
     pub aspect_ratio: Option<f64>,
     pub position: Position,
+    /// `float` and `clear`, which go with the position.
+    pub float: Float,
+    pub clear: Clear,
     pub inset: EdgeLengths,
     pub overflow: Overflow,
     /// The width of the box's scrollbars: `overflow: scroll` reserves it on both axes (the vertical bar's from the
@@ -356,6 +432,19 @@ pub struct Style {
     pub table: TableStyle,
     /// A grid container's flow and a grid item's placement.
     pub grid: GridStyle,
+    /// CSS `margin-trim` (CSS Box 4 §3): [`margin_trim`] bits of the margins it trims at its edges. A block container
+    /// trims its first in-flow child's block-start margin and its last one's block-end margin, with every margin that
+    /// collapses with them.
+    pub margin_trim: u8,
+}
+
+/// [`Style::margin_trim`] bits.
+pub mod margin_trim {
+    pub const BLOCK_START: u8 = 1 << 0;
+    pub const INLINE_END: u8 = 1 << 1;
+    pub const BLOCK_END: u8 = 1 << 2;
+    pub const INLINE_START: u8 = 1 << 3;
+    pub const ALL: u8 = (1 << 4) - 1;
 }
 
 /// CSS `vertical-align` (CSS 2.1 §10.8.1): an inline-level box's baseline raised (positive) or lowered from its
@@ -436,6 +525,8 @@ impl Style {
         box_sizing: BoxSizing::ContentBox,
         aspect_ratio: None,
         position: Position::Relative,
+        float: Float::None,
+        clear: Clear::None,
         inset: EdgeLengths::AUTO,
         overflow: Overflow::Visible,
         scrollbar_width: 0.0,
@@ -452,6 +543,7 @@ impl Style {
         },
         grid: GridStyle::DEFAULT,
         order: 0,
+        margin_trim: 0,
     };
 
     /// The same style with every zero stored as +0, so that equal styles have equal bits.
@@ -463,7 +555,7 @@ impl Style {
             match value {
                 Length::Points(value) => Length::Points(zero(value)),
                 Length::Percent(value) => Length::Percent(zero(value)),
-                Length::Auto => Length::Auto,
+                other => other,
             }
         }
         fn edges(value: EdgeLengths) -> EdgeLengths {

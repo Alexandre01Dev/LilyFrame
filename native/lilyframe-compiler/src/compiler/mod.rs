@@ -1,0 +1,320 @@
+//! The compiler, ported from the C# `HtmlCssCompiler.cs` and its partial files: a page and its style sheets to the
+//! core's node tree. Each C# partial is a module here, each adding to `Compilation`'s `impl`.
+
+mod apply;
+mod build;
+mod compute;
+mod finish;
+mod grid;
+mod hints;
+mod paint;
+mod pseudo;
+mod stubs;
+
+use crate::casing::InvariantCase;
+use crate::cascade::{Cascade, Cascaded, Loader, Media, Origin};
+use crate::computed::{CompiledScrollbar, Computed};
+use crate::html::{self, Dom, ElementId, DOCUMENT};
+use crate::node::{NodeId, Tree};
+use crate::ui::UiOverflow;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+pub type ImageSizeFn = Rc<dyn Fn(&str) -> Option<(f64, f64)>>;
+pub type FontMetricsFn = Rc<dyn Fn(&str, f64) -> Option<(f64, f64)>>;
+pub type TextWidthFn = Rc<dyn Fn(&str, f64, &str) -> Option<f64>>;
+pub type ResolveFn = Rc<dyn Fn(&str) -> Option<String>>;
+
+/// The platform a page is compiled for (`LilyPlatform`): its attributes on the root element.
+#[derive(Clone, Debug, Default)]
+pub struct Platform {
+    pub platforms: String,
+    pub target: String,
+}
+
+pub const PLATFORM_ATTRIBUTE: &str = "data-lily-platform";
+pub const TARGET_ATTRIBUTE: &str = "data-lily-target";
+
+/// `CompileOptions`.
+#[derive(Clone)]
+pub struct CompileOptions {
+    pub stylesheets: Vec<String>,
+    pub load_stylesheet: Option<Loader>,
+    pub viewport_width: f64,
+    pub viewport_height: f64,
+    pub root_id: Option<String>,
+    pub standards_mode: Option<bool>,
+    pub xhtml: bool,
+    pub scrollbar_width: f64,
+    pub thin_scrollbar_width: f64,
+    pub font_faces: Option<HashSet<String>>,
+    pub installed_families: Option<HashSet<String>>,
+    pub best_effort: bool,
+    pub states: bool,
+    pub platform: Option<Platform>,
+    pub image_size: Option<ImageSizeFn>,
+    pub font_metrics: Option<FontMetricsFn>,
+    pub text_width: Option<TextWidthFn>,
+    pub resolve_image: Option<ResolveFn>,
+}
+
+impl Default for CompileOptions {
+    fn default() -> Self {
+        CompileOptions {
+            stylesheets: Vec::new(),
+            load_stylesheet: None,
+            viewport_width: 1000.0,
+            viewport_height: 1000.0,
+            root_id: None,
+            standards_mode: None,
+            xhtml: false,
+            scrollbar_width: 15.0,
+            thin_scrollbar_width: 10.0,
+            font_faces: None,
+            installed_families: None,
+            best_effort: false,
+            states: true,
+            platform: None,
+            image_size: None,
+            font_metrics: None,
+            text_width: None,
+            resolve_image: None,
+        }
+    }
+}
+
+/// An element's node, what it alone cannot be compiled with, and what of its paint is not drawn.
+#[derive(Clone, Debug)]
+pub struct CompiledElement {
+    pub tag: String,
+    pub node: NodeId,
+    pub unsupported: Vec<String>,
+    pub not_drawn: Vec<String>,
+}
+
+/// The viewport's overflow, scrollbar width, canvas colour and scrollbar style.
+#[derive(Clone, Debug, Default)]
+pub struct CompiledViewport {
+    pub overflow: UiOverflow,
+    pub scrollbar_width: f64,
+    pub canvas_rgba: u32,
+    pub scrollbar: Option<CompiledScrollbar>,
+}
+
+/// `CompiledPage`: the root node (None when the page is not compiled), the elements, what was reported.
+pub struct CompiledPage {
+    pub root: Option<NodeId>,
+    pub tree: Tree,
+    pub elements: Vec<CompiledElement>,
+    pub unsupported: Vec<String>,
+    pub warnings: Vec<String>,
+    pub viewport: Option<CompiledViewport>,
+    pub not_drawn: Vec<String>,
+}
+
+/// Properties that do not move a box: paint, interaction, and what only other layout modes read.
+pub const IGNORED: &[&str] = &["background", "background-color", "background-image", "background-position", "background-size", "background-repeat", "background-clip", "background-origin", "background-attachment", "background-blend-mode", "color", "border-color", "border-left-color", "border-top-color", "border-right-color", "border-bottom-color", "border-inline-color", "border-block-color", "border-radius", "border-top-left-radius", "border-top-right-radius", "border-bottom-left-radius", "border-bottom-right-radius", "border-image", "outline", "outline-color", "outline-style", "outline-width", "outline-offset", "cursor", "box-shadow", "text-shadow", "text-decoration", "text-decoration-line", "text-decoration-color", "text-decoration-style", "text-decoration-thickness", "text-underline-offset", "opacity", "z-index", "filter", "backdrop-filter", "mix-blend-mode", "isolation", "visibility", "pointer-events", "user-select", "-webkit-user-select", "will-change", "transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "caret-color", "accent-color", "appearance", "-webkit-appearance", "list-style", "list-style-type", "list-style-image", "quotes", "counter-reset", "counter-increment", "counter-set", "font-variant", "font-kerning", "font-feature-settings", "font-variant-ligatures", "font-variant-numeric", "font-synthesis", "-webkit-font-smoothing", "-moz-osx-font-smoothing", "text-rendering", "image-rendering", "object-fit", "object-position", "resize", "scroll-behavior", "scroll-snap-type", "scroll-snap-align", "scroll-margin", "scroll-padding", "scrollbar-color", "scrollbar-gutter", "overscroll-behavior", "touch-action", "mask", "mask-image", "clip-path", "print-color-adjust", "-webkit-print-color-adjust", "color-scheme", "forced-color-adjust", "unicode-bidi", "text-orientation", "text-overflow", "content", "overflow-clip-margin", "-webkit-tap-highlight-color", "animation-duration", "animation-timing-function", "animation-delay", "animation-iteration-count", "animation-direction", "animation-fill-mode", "animation-play-state", "tab-size", "orphans", "widows", "page-break-before", "page-break-after", "page-break-inside", "break-before", "break-after", "break-inside", "speak", "fill", "stroke", "stroke-width", "font-optical-sizing", "font-palette", "text-size-adjust", "-webkit-text-size-adjust", "-webkit-text-fill-color", "-webkit-text-stroke", "empty-cells", "column-rule", "column-fill", "contain-intrinsic-size", "column-span", "-webkit-box-orient", "-webkit-box-align", "-webkit-box-pack", "-webkit-box-flex", "-webkit-box-ordinal-group", "-webkit-box-direction", "-webkit-box-lines", "-webkit-box-flex-group"];
+
+/// Inherited properties the compiler reads.
+pub const INHERITED: &[&str] = &["font-size", "line-height", "font-family", "font-weight", "font-style", "text-align", "direction", "white-space", "letter-spacing", "word-spacing", "writing-mode", "text-transform", "text-indent", "word-break", "overflow-wrap", "word-wrap", "line-break", "hyphens", "text-wrap", "text-wrap-mode", "white-space-collapse", "font-stretch"];
+
+pub const INVALID_PREFIX: &str = "ignored, invalid CSS: ";
+
+/// Compiles the page `html` with `options`.
+pub fn compile(html: &str, options: CompileOptions) -> CompiledPage {
+    let mut dom = html::parse(html, options.xhtml);
+    if let Some(platform) = &options.platform {
+        if let Some(h) = dom.find(DOCUMENT, "html") {
+            dom[h].try_add_attr(PLATFORM_ATTRIBUTE, platform.platforms.clone());
+            dom[h].try_add_attr(TARGET_ATTRIBUTE, platform.target.clone());
+        }
+    }
+    let root = match &options.root_id {
+        None => dom.find(DOCUMENT, "html"),
+        Some(id) => dom.find_by_id(DOCUMENT, id),
+    };
+    let Some(root) = root else {
+        let why = match &options.root_id {
+            None => "no html element".to_string(),
+            Some(id) => format!("no element with id '{id}'"),
+        };
+        return CompiledPage {
+            root: None,
+            tree: Tree::default(),
+            elements: Vec::new(),
+            unsupported: vec![why],
+            warnings: Vec::new(),
+            viewport: None,
+            not_drawn: Vec::new(),
+        };
+    };
+    let mut compilation = Compilation::new(options, dom);
+    compilation.run(root)
+}
+
+/// One page being compiled: its cascade, and what it found.
+pub struct Compilation {
+    pub(crate) options: CompileOptions,
+    pub(crate) dom: Dom,
+    pub(crate) cascade: Cascade,
+    pub(crate) unsupported: HashSet<String>,
+    pub(crate) warnings: HashSet<String>,
+    pub(crate) not_drawn: HashSet<String>,
+    pub(crate) computed: HashMap<ElementId, Computed>,
+    pub(crate) root_font_size: f64,
+    pub(crate) tree: Tree,
+    // PseudoElements.
+    pub(crate) pseudo_of: HashMap<ElementId, Vec<(String, Cascaded)>>,
+    pub(crate) pending_after: Option<(NodeId, Computed, Option<String>)>,
+    // States.
+    pub(crate) root_element: Option<ElementId>,
+    pub(crate) root_parent: Computed,
+    pub(crate) node_of: HashMap<ElementId, NodeId>,
+    pub(crate) element_of: HashMap<NodeId, ElementId>,
+    pub(crate) hidden_elements: HashSet<ElementId>,
+    pub(crate) moved_to_viewport: HashMap<NodeId, (bool, bool)>,
+    pub(crate) pass: Option<stubs::RestylePass>,
+    pub(crate) viewport_width: f64,
+    pub(crate) viewport_height: f64,
+    pub(crate) viewport_elements: HashSet<ElementId>,
+    pub(crate) counters: Vec<pseudo::Counter>,
+    pub(crate) elements_by_id: Option<HashMap<String, ElementId>>,
+    pub(crate) uses_viewport: bool,
+}
+
+impl Compilation {
+    pub fn new(options: CompileOptions, dom: Dom) -> Compilation {
+        let mut cascade = Cascade::new(Media { width: options.viewport_width, height: options.viewport_height }, options.load_stylesheet.clone());
+        cascade.add(crate::ua::CSS, Origin::UserAgent, "the browser's defaults", None, None);
+        for (i, sheet) in options.stylesheets.iter().enumerate() {
+            cascade.add(sheet, Origin::Author, &format!("stylesheet {}", i + 1), None, None);
+        }
+        let mut unsupported = HashSet::new();
+        for element in dom.descendants_and_self(DOCUMENT) {
+            let e = &dom[element];
+            if e.tag == "style" {
+                let ty = e.attr("type").map(|t| t.trim().lower_invariant());
+                if ty.as_deref().is_none_or(|t| t.is_empty() || t == "text/css") {
+                    let text = e.text.clone().unwrap_or_default();
+                    let media = e.attr("media").map(str::to_string);
+                    cascade.add(&text, Origin::Author, "<style>", media.as_deref(), None);
+                }
+            } else if e.tag == "link" {
+                let Some(rel) = e.attr("rel") else { continue };
+                let stylesheet = rel.split(' ').filter(|w| !w.is_empty()).any(|w| crate::selector::eq_ci(w, "stylesheet"));
+                if !stylesheet || rel.to_ascii_lowercase().contains("alternate") {
+                    continue;
+                }
+                let Some(href) = e.attr("href").map(str::to_string) else { continue };
+                let media = e.attr("media").map(str::to_string);
+                match options.load_stylesheet.as_ref().and_then(|load| load(&href)) {
+                    Some(css) => cascade.add(&css, Origin::Author, &href, media.as_deref(), None),
+                    None => {
+                        unsupported.insert(format!("a stylesheet the compiler cannot load ({href})"));
+                    }
+                }
+            }
+        }
+        Compilation {
+            viewport_width: options.viewport_width,
+            viewport_height: options.viewport_height,
+            options,
+            dom,
+            cascade,
+            unsupported,
+            warnings: HashSet::new(),
+            not_drawn: HashSet::new(),
+            computed: HashMap::new(),
+            root_font_size: 16.0,
+            tree: Tree::default(),
+            pseudo_of: HashMap::new(),
+            pending_after: None,
+            root_element: None,
+            root_parent: Computed::initial(),
+            node_of: HashMap::new(),
+            element_of: HashMap::new(),
+            hidden_elements: HashSet::new(),
+            moved_to_viewport: HashMap::new(),
+            pass: None,
+            viewport_elements: HashSet::new(),
+            counters: Vec::new(),
+            elements_by_id: None,
+            uses_viewport: false,
+        }
+    }
+
+    pub fn run(&mut self, root: ElementId) -> CompiledPage {
+        // Every ancestor's computed values first: the root inherits from them, and is placed by them.
+        let mut chain = Vec::new();
+        let mut e = self.dom[root].parent;
+        while let Some(x) = e.filter(|&x| self.dom[x].tag != "#document") {
+            chain.insert(0, x);
+            e = self.dom[x].parent;
+        }
+        let mut parent = Computed::initial();
+        for ancestor in chain {
+            parent = self.compute(ancestor, &parent, &mut HashSet::new(), &mut HashSet::new());
+        }
+        self.root_element = Some(root);
+        self.root_parent = parent.clone();
+        if let Some(wrapper) = self.dom[root].parent {
+            let tag = &self.dom[wrapper].tag;
+            if tag != "body" && tag != "html" && tag != "#document" {
+                self.unsupported.insert(format!("the root element inside a <{tag}> (only the root’s subtree is compiled)"));
+            }
+        }
+        let standards = self.options.standards_mode.unwrap_or(self.options.xhtml || !html::is_quirks_mode(&self.dom));
+        if !standards {
+            self.unsupported.insert("quirks mode (a page without a standards doctype such as <!DOCTYPE html>)".into());
+        }
+        let mut elements = Vec::new();
+        let node = self.build(root, &parent, true, false, &mut elements);
+        let mut viewport = None;
+        if self.dom[root].tag == "html" {
+            // The root's scrollbar styles the window's, or else the body's.
+            let body = self.dom.elements(root).find(|&e| self.dom[e].tag == "body");
+            let of = |e: Option<ElementId>| e.and_then(|e| self.computed.get(&e)).and_then(|v| v.scrollbar.clone());
+            let scrollbar = of(Some(root)).or_else(|| of(body));
+            viewport = Some(self.viewport(&elements, scrollbar));
+        }
+        let cascade_unsupported: Vec<String> = self.cascade.unsupported.iter().cloned().collect();
+        self.unsupported.extend(cascade_unsupported);
+        let cascade_warnings: Vec<String> = self.cascade.warnings.clone();
+        self.warnings.extend(cascade_warnings);
+        let sorted = |set: &HashSet<String>| {
+            let mut v: Vec<String> = set.iter().cloned().collect();
+            v.sort_by(|a, b| ordinal(a, b));
+            v
+        };
+        let compiled = self.unsupported.is_empty() || self.options.best_effort;
+        CompiledPage {
+            root: compiled.then_some(node),
+            tree: std::mem::take(&mut self.tree),
+            elements,
+            unsupported: sorted(&self.unsupported),
+            warnings: sorted(&self.warnings),
+            viewport,
+            not_drawn: sorted(&self.not_drawn),
+        }
+    }
+}
+
+/// `StringComparer.Ordinal`: UTF-16 code unit order.
+pub fn ordinal(a: &str, b: &str) -> std::cmp::Ordering {
+    a.encode_utf16().cmp(b.encode_utf16())
+}
+
+/// C#'s `Math.Round(double)`: halves to even.
+pub fn round(v: f64) -> f64 {
+    v.round_ties_even()
+}
+
+/// `ToUpperInvariant`.
+pub fn upper_invariant(s: &str) -> String {
+    crate::casing::InvariantCase::upper_invariant(s)
+}
+
+/// `ToLowerInvariant`.
+pub fn lower_invariant(s: &str) -> String {
+    crate::casing::InvariantCase::lower_invariant(s)
+}

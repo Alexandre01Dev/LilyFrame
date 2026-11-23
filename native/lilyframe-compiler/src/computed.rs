@@ -1,0 +1,284 @@
+//! An element's computed values, ported from the C# `HtmlCssCompiler.Computed`: the core's style, and what decides
+//! it (display, position, borders…), the inherited text properties, the paint.
+
+use crate::node::{Cursor, GridLine, Shadow};
+use crate::ui::{UiCorners, UiGridFlow, UiStyle};
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+pub const BLACK: u32 = 0x000000FF;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LineHeightKind {
+    #[default]
+    Normal,
+    Number,
+    Length,
+}
+
+/// The scrollbar a box's styles give it (`CompiledScrollbar`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CompiledScrollbar {
+    pub thumb: Option<u32>,
+    pub track: Option<u32>,
+    pub thumb_radius: f64,
+    pub thumb_inset: f64,
+    pub webkit: bool,
+    pub thin: bool,
+    pub thumb_hover: Option<u32>,
+    pub thumb_active: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Computed {
+    pub style: UiStyle,
+    pub display: String,
+    pub position: String,
+    pub border_left: f64,
+    pub border_top: f64,
+    pub border_right: f64,
+    pub border_bottom: f64,
+    pub styled_left: bool,
+    pub styled_top: bool,
+    pub styled_right: bool,
+    pub styled_bottom: bool,
+    pub overflow_x: String,
+    pub overflow_y: String,
+    pub scrollbar_keyword: String,
+    pub logical: i32,
+    // Inherited.
+    pub font_size: f64,
+    /// How the font size was given (a keyword 1 to 8, else absolute or relative), inherited with it.
+    pub font_size_keyword: i32,
+    pub font_size_absolute: bool,
+    /// The display of the element whose box this one's is laid out in: its parent's, past display: contents.
+    pub parent_display: Option<String>,
+    pub counter_reset: Option<String>,
+    pub counter_increment: Option<String>,
+    pub counter_set: Option<String>,
+    pub line_height: f64,
+    pub line_height_kind: LineHeightKind,
+    pub font_family: String,
+    pub font_weight: i32,
+    pub font_style: String,
+    pub letter_spacing: f64,
+    pub text_align: String,
+    pub direction: String,
+    pub writing_mode: String,
+    pub white_space: String,
+    pub text_other: Rc<BTreeMap<String, String>>,
+    pub custom: Rc<BTreeMap<String, String>>,
+    // Paint.
+    pub color: u32,
+    pub background: Option<u32>,
+    pub border_color_top: Option<u32>,
+    pub border_color_right: Option<u32>,
+    pub border_color_bottom: Option<u32>,
+    pub border_color_left: Option<u32>,
+    pub radii: UiCorners,
+    pub radii_percent: UiCorners,
+    pub underline_own: bool,
+    pub underline_inherited: bool,
+    pub opacity: f64,
+    pub inherited_opacity: f64,
+    pub visible: bool,
+    pub list_markers: bool,
+    pub background_image: bool,
+    pub scrollbar_thumb: Option<u32>,
+    pub scrollbar_track: Option<u32>,
+    pub z_index: Option<i32>,
+    pub selectable: bool,
+    pub cursor: Option<Cursor>,
+    pub selection_background: Option<u32>,
+    pub selection_text: Option<u32>,
+    pub scrollbar: Option<CompiledScrollbar>,
+    pub is_fixed: bool,
+    pub background_url: Option<String>,
+    pub background_size: String,
+    pub background_position: String,
+    pub background_repeat: String,
+    pub appearance: String,
+    pub outline_style: String,
+    pub outline_width: f64,
+    pub outline_offset: f64,
+    pub outline_color: Option<u32>,
+    pub box_shadows: Option<Vec<Shadow>>,
+    pub border_style_top: String,
+    pub border_style_right: String,
+    pub border_style_bottom: String,
+    pub border_style_left: String,
+    // Tables (inherited).
+    pub border_collapse: bool,
+    pub border_spacing_x: f64,
+    pub border_spacing_y: f64,
+    pub caption_bottom: bool,
+    // Grid (not inherited).
+    pub grid_columns: Option<String>,
+    pub grid_rows: Option<String>,
+    pub grid_areas: Option<String>,
+    pub grid_auto_columns: Option<String>,
+    pub grid_auto_rows: Option<String>,
+    pub grid_flow: UiGridFlow,
+    pub grid_row_start: GridLine,
+    pub grid_row_end: GridLine,
+    pub grid_column_start: GridLine,
+    pub grid_column_end: GridLine,
+    pub justify_keyword: Option<String>,
+    pub caret_color: Option<u32>,
+}
+
+pub const LOGICAL_JUSTIFY: i32 = 1;
+pub const LOGICAL_ITEMS: i32 = 2;
+pub const LOGICAL_SELF: i32 = 4;
+pub const LOGICAL_CONTENT: i32 = 8;
+
+impl Computed {
+    /// The element's opacity with its ancestors'.
+    pub fn group_opacity(&self) -> f64 {
+        self.opacity * self.inherited_opacity
+    }
+
+    pub fn has(&self, flag: i32) -> bool {
+        self.logical & flag != 0
+    }
+
+    pub fn set_logical(&mut self, flag: i32, on: bool) {
+        self.logical = if on { self.logical | flag } else { self.logical & !flag };
+    }
+
+    /// CSS's initial values (the browser's defaults: Times New Roman at 16 px).
+    pub fn initial() -> Computed {
+        Computed {
+            style: UiStyle::initial(),
+            display: "inline".into(),
+            position: "static".into(),
+            border_left: 3.0,
+            border_top: 3.0,
+            border_right: 3.0,
+            border_bottom: 3.0,
+            styled_left: false,
+            styled_top: false,
+            styled_right: false,
+            styled_bottom: false,
+            overflow_x: "visible".into(),
+            overflow_y: "visible".into(),
+            scrollbar_keyword: "auto".into(),
+            logical: 0,
+            font_size: 16.0,
+            font_size_keyword: 4,
+            font_size_absolute: false,
+            parent_display: None,
+            counter_reset: None,
+            counter_increment: None,
+            counter_set: None,
+            line_height: 0.0,
+            line_height_kind: LineHeightKind::Normal,
+            font_family: "times new roman".into(),
+            font_weight: 400,
+            font_style: "normal".into(),
+            letter_spacing: 0.0,
+            text_align: "start".into(),
+            direction: "ltr".into(),
+            writing_mode: "horizontal-tb".into(),
+            white_space: "normal".into(),
+            text_other: Rc::new(BTreeMap::new()),
+            custom: Rc::new(BTreeMap::new()),
+            color: BLACK,
+            background: Some(0),
+            border_color_top: None,
+            border_color_right: None,
+            border_color_bottom: None,
+            border_color_left: None,
+            radii: UiCorners::default(),
+            radii_percent: UiCorners::default(),
+            underline_own: false,
+            underline_inherited: false,
+            opacity: 1.0,
+            inherited_opacity: 1.0,
+            visible: true,
+            list_markers: true,
+            background_image: false,
+            scrollbar_thumb: None,
+            scrollbar_track: None,
+            z_index: None,
+            selectable: true,
+            cursor: None,
+            selection_background: None,
+            selection_text: None,
+            scrollbar: None,
+            is_fixed: false,
+            background_url: None,
+            background_size: "auto".into(),
+            background_position: "0% 0%".into(),
+            background_repeat: "repeat".into(),
+            appearance: "none".into(),
+            outline_style: "none".into(),
+            outline_width: 3.0,
+            outline_offset: 0.0,
+            outline_color: None,
+            box_shadows: None,
+            border_style_top: "none".into(),
+            border_style_right: "none".into(),
+            border_style_bottom: "none".into(),
+            border_style_left: "none".into(),
+            border_collapse: false,
+            border_spacing_x: 0.0,
+            border_spacing_y: 0.0,
+            caption_bottom: false,
+            grid_columns: None,
+            grid_rows: None,
+            grid_areas: None,
+            grid_auto_columns: None,
+            grid_auto_rows: None,
+            grid_flow: UiGridFlow::Row,
+            grid_row_start: GridLine::default(),
+            grid_row_end: GridLine::default(),
+            grid_column_start: GridLine::default(),
+            grid_column_end: GridLine::default(),
+            justify_keyword: None,
+            caret_color: None,
+        }
+    }
+
+    /// The initial values, with the inherited ones (and custom properties) taken from `parent`.
+    pub fn inherit(parent: &Computed) -> Computed {
+        let mut c = Computed::initial();
+        c.font_size = parent.font_size;
+        c.font_size_keyword = parent.font_size_keyword;
+        c.font_size_absolute = parent.font_size_absolute;
+        c.parent_display = Some(if parent.display == "contents" {
+            parent.parent_display.clone().unwrap_or_else(|| "block".into())
+        } else {
+            parent.display.clone()
+        });
+        c.line_height = parent.line_height;
+        c.line_height_kind = parent.line_height_kind;
+        c.font_family = parent.font_family.clone();
+        c.font_weight = parent.font_weight;
+        c.font_style = parent.font_style.clone();
+        c.letter_spacing = parent.letter_spacing;
+        c.text_align = parent.text_align.clone();
+        c.direction = parent.direction.clone();
+        c.writing_mode = parent.writing_mode.clone();
+        c.white_space = parent.white_space.clone();
+        c.text_other = parent.text_other.clone();
+        c.custom = parent.custom.clone();
+        c.color = parent.color;
+        c.visible = parent.visible;
+        c.list_markers = parent.list_markers;
+        c.scrollbar_thumb = parent.scrollbar_thumb;
+        c.scrollbar_track = parent.scrollbar_track;
+        c.selectable = parent.selectable;
+        c.selection_background = parent.selection_background;
+        c.selection_text = parent.selection_text;
+        c.cursor = parent.cursor.clone();
+        c.underline_inherited = parent.underline_inherited || parent.underline_own;
+        c.inherited_opacity = parent.group_opacity();
+        c.caret_color = parent.caret_color;
+        c.border_collapse = parent.border_collapse;
+        c.border_spacing_x = parent.border_spacing_x;
+        c.border_spacing_y = parent.border_spacing_y;
+        c.caption_bottom = parent.caption_bottom;
+        c
+    }
+}

@@ -1,0 +1,1074 @@
+//! A declaration applied to the computed values (the C# `Apply`, `ApplyOne`, `Copy`, `Substitute`,
+//! `ResolveUnits`, `FontSizeKind`, `GenericFamilyChange`, and `ApplyDeclarations` from the pseudo-elements file).
+
+use super::{lower_invariant, Compilation, IGNORED, INHERITED, INVALID_PREFIX};
+use crate::computed::{Computed, LineHeightKind, LOGICAL_CONTENT, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF};
+use crate::css_parser::Declaration;
+use crate::node::GridLine;
+use crate::number::parse_double;
+use crate::ui::*;
+use crate::validity::{is_valid, WIDE_KEYWORDS};
+use crate::values::*;
+use std::collections::{BTreeMap, HashSet};
+use std::rc::Rc;
+
+/// `int.TryParse(value, NumberStyles.AllowLeadingSign)`: a sign and digits, nothing else.
+fn signed_int(value: &str) -> Option<i32> {
+    let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
+    if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    value.parse::<i32>().ok()
+}
+
+/// Whether `(?<![a-z])(em|ex|ch|cap|ic|lh)\b` matches: a relative font size.
+fn has_relative_unit(value: &str) -> bool {
+    let b = value.as_bytes();
+    for unit in ["em", "ex", "ch", "cap", "ic", "lh"] {
+        let mut from = 0;
+        while let Some(p) = value[from..].find(unit) {
+            let at = from + p;
+            let before_ok = at == 0 || !b[at - 1].is_ascii_lowercase();
+            let end = at + unit.len();
+            let after_ok = value[end..].chars().next().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+            if before_ok && after_ok {
+                return true;
+            }
+            from = at + 1;
+        }
+    }
+    false
+}
+
+impl Compilation {
+    pub(crate) fn apply_declarations(
+        &mut self,
+        c: &mut Computed,
+        parent: &Computed,
+        list: &[Declaration],
+        sink: &mut HashSet<String>,
+        not_drawn: &mut HashSet<String>,
+        is_root_element: bool,
+    ) {
+        for d in list.iter().filter(|d| d.property.starts_with("--")) {
+            // Custom properties inherit: unset is inherit; initial is the guaranteed-invalid value (none).
+            let value = d.value.trim();
+            let custom = Rc::make_mut(&mut c.custom);
+            match lower_invariant(value).as_str() {
+                "initial" => {
+                    custom.remove(&d.property);
+                }
+                "inherit" | "unset" => match parent.custom.get(&d.property) {
+                    Some(inherited) => {
+                        custom.insert(d.property.clone(), inherited.clone());
+                    }
+                    None => {
+                        custom.remove(&d.property);
+                    }
+                },
+                _ => {
+                    custom.insert(d.property.clone(), value.to_string());
+                }
+            }
+        }
+        // The family before the size, the size's change with the generic family, then the line height.
+        for first in ["font-family", "font-size"] {
+            for d in list.iter().filter(|d| d.property == first) {
+                self.apply(c, parent, d, sink, not_drawn, is_root_element);
+            }
+        }
+        generic_family_change(c, parent);
+        for d in list.iter().filter(|d| d.property == "line-height") {
+            self.apply(c, parent, d, sink, not_drawn, is_root_element);
+        }
+        for d in list.iter().filter(|d| {
+            !d.property.starts_with("--") && !matches!(d.property.as_str(), "font-family" | "font-size" | "line-height" | "content")
+        }) {
+            self.apply(c, parent, d, sink, not_drawn, is_root_element);
+        }
+    }
+
+    fn apply(&mut self, c: &mut Computed, parent: &Computed, d: &Declaration, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>, is_root_element: bool) {
+        let property = logical_to_physical(&d.property).to_string();
+        // visibility hides without moving a box, but collapse takes a flex item out of its line.
+        if property == "visibility" && d.value.to_ascii_lowercase().contains("collapse") {
+            sink.insert("visibility: collapse".into());
+            return;
+        }
+        if matches!(property.as_str(), "counter-reset" | "counter-increment" | "counter-set") {
+            let mut counter = d.value.trim().to_string();
+            if counter.to_ascii_lowercase().contains("var(") {
+                counter = self.substitute(&counter, &c.custom, 0).unwrap_or_else(|| "none".into());
+            }
+            let kept = match lower_invariant(&counter).as_str() {
+                "none" | "initial" | "unset" | "revert" | "revert-layer" => None,
+                "inherit" => match property.as_str() {
+                    "counter-reset" => parent.counter_reset.clone(),
+                    "counter-increment" => parent.counter_increment.clone(),
+                    _ => parent.counter_set.clone(),
+                },
+                _ => Some(counter),
+            };
+            match property.as_str() {
+                "counter-reset" => c.counter_reset = kept,
+                "counter-increment" => c.counter_increment = kept,
+                _ => c.counter_set = kept,
+            }
+            return;
+        }
+        let paint = super::paint::PAINT.contains(&property.as_str());
+        if IGNORED.contains(&property.as_str()) && !paint {
+            return;
+        }
+        let mut value = d.value.trim().to_string();
+        let mut substituted = false;
+        if value.to_ascii_lowercase().contains("var(") {
+            match self.substitute(&value, &c.custom, 0) {
+                // Invalid at computed-value time: the property is unset.
+                None => value = "unset".into(),
+                Some(result) => {
+                    value = result;
+                    substituted = true;
+                }
+            }
+        }
+        let cased = value.clone();
+        value = lower_invariant(&value);
+        if paint {
+            self.apply_paint(c, parent, &property, &value, &cased, not_drawn);
+            return;
+        }
+        if property == "display" && (value == "-webkit-flex" || value == "-webkit-inline-flex") {
+            value = value[8..].to_string();
+        }
+        if !is_valid(&property, &value) {
+            if substituted {
+                value = "unset".into();
+            } else {
+                self.warnings.insert(format!("{INVALID_PREFIX}{}: {}", d.property, lower_invariant(d.value.trim())));
+                return;
+            }
+        }
+        if matches!(property.as_str(), "border" | "border-left" | "border-top" | "border-right" | "border-bottom") {
+            self.border_shorthand_paint(c, parent, &property, &value, not_drawn);
+            self.border_styles(c, parent, &property, &value);
+        } else if matches!(property.as_str(), "border-style" | "border-top-style" | "border-right-style" | "border-bottom-style" | "border-left-style") {
+            self.border_styles(c, parent, &property, &value);
+        }
+        if WIDE_KEYWORDS.contains(&value.as_str()) {
+            if value == "revert" || value == "revert-layer" {
+                sink.insert(format!("{property}: {value}"));
+                return;
+            }
+            let inherit = value == "inherit" || (value == "unset" && INHERITED.contains(&property.as_str()));
+            let source = if inherit { parent.clone() } else { Computed::initial() };
+            if !copy(c, &source, &property) {
+                sink.insert(format!("{property}: {value}"));
+            }
+            return;
+        }
+        let reference = if property == "font-size" { parent.font_size } else { c.font_size };
+        let rem = if is_root_element { 16.0 } else { self.root_font_size };
+        let resolved = self.resolve_units(&value, reference, rem, c);
+        let resolved = resolve_math(&resolved);
+        let mut attempt = c.clone();
+        if self.apply_one(&mut attempt, parent, &property, &resolved) {
+            if property == "font-size" {
+                font_size_kind(&mut attempt, &value);
+            }
+            *c = attempt;
+        } else {
+            sink.insert(format!("{property}: {value}"));
+            if self.options.best_effort {
+                approximate(c, &property, &resolved);
+            }
+        }
+    }
+
+    /// Replaces every `var(--name, fallback)`; None when one cannot be (no value, no fallback, a cycle).
+    pub(crate) fn substitute(&self, value: &str, custom: &BTreeMap<String, String>, depth: i32) -> Option<String> {
+        substitute(value, custom, depth)
+    }
+
+    /// A length in viewport units: the element being computed depends on the viewport's size.
+    fn viewport_px(&mut self, px: f64) -> f64 {
+        self.uses_viewport = true;
+        px
+    }
+
+    /// Relative and absolute units in pixels: em, rem, ex and ch (in Ahem), lh, viewport units, cm, in, pt…
+    pub(crate) fn resolve_units(&mut self, value: &str, font_size: f64, rem_size: f64, c: &Computed) -> String {
+        let ahem = first_family(&c.font_family) == "ahem";
+        let (vw, vh) = (self.viewport_width, self.viewport_height);
+        let face = std::cell::OnceCell::new();
+        let metrics = self.options.font_metrics.clone();
+        let mut uses = false;
+        let out = replace_unit_numbers(value, &mut |n, unit| {
+            let n = parse_double(n)?;
+            let mut face_of = || face.get_or_init(|| self.face_of(c)).clone();
+            let px = match unit {
+                "em" => Some(n * font_size),
+                "rem" => Some(n * rem_size),
+                "ex" if ahem => Some(n * font_size * 0.8),
+                "ch" if ahem => Some(n * font_size),
+                "ch" => metrics.as_ref().and_then(|m| m(&face_of(), font_size)).map(|f| n * f.0),
+                "lh" if c.line_height_kind == LineHeightKind::Normal => {
+                    metrics.as_ref().and_then(|m| m(&face_of(), c.font_size)).map(|f| n * f.1)
+                }
+                "lh" if c.line_height_kind == LineHeightKind::Number => Some(n * c.line_height * c.font_size),
+                "lh" if c.line_height_kind == LineHeightKind::Length => Some(n * c.line_height),
+                "vw" | "svw" | "lvw" | "dvw" => {
+                    uses = true;
+                    Some(n * vw / 100.0)
+                }
+                "vh" | "svh" | "lvh" | "dvh" => {
+                    uses = true;
+                    Some(n * vh / 100.0)
+                }
+                "vmin" => {
+                    uses = true;
+                    Some(n * vw.min(vh) / 100.0)
+                }
+                "vmax" => {
+                    uses = true;
+                    Some(n * vw.max(vh) / 100.0)
+                }
+                "in" => Some(n * 96.0),
+                "cm" => Some(n * 96.0 / 2.54),
+                "mm" => Some(n * 96.0 / 25.4),
+                "q" => Some(n * 96.0 / 101.6),
+                "pt" => Some(n * 96.0 / 72.0),
+                "pc" => Some(n * 16.0),
+                _ => None,
+            };
+            px.map(|p| format!("{}px", format(p)))
+        });
+        if uses {
+            self.viewport_px(0.0);
+        }
+        out
+    }
+
+    /// One declaration (lower case, units resolved) applied to the computed values; false when it cannot be compiled.
+    fn apply_one(&mut self, c: &mut Computed, parent: &Computed, property: &str, value: &str) -> bool {
+        let parts: Vec<&str> = value.split(' ').filter(|p| !p.is_empty()).collect();
+        macro_rules! set {
+            ($target:expr, $value:expr) => {
+                match $value {
+                    Some(v) => {
+                        $target = v;
+                        true
+                    }
+                    None => false,
+                }
+            };
+        }
+        match property {
+            "display" => {
+                let ok = matches!(
+                    value,
+                    "block" | "flex" | "none" | "inline" | "inline-block" | "inline-flex" | "list-item" | "flow-root" | "block flex"
+                        | "block flow" | "inline flow" | "inline flex" | "block flow-root" | "flow" | "list-item block"
+                        | "block list-item" | "table" | "inline-table" | "block table" | "inline table" | "table-row-group"
+                        | "table-header-group" | "table-footer-group" | "table-row" | "table-cell" | "table-caption"
+                        | "table-column" | "table-column-group" | "grid" | "inline-grid" | "block grid" | "inline grid"
+                        | "contents"
+                );
+                if !ok {
+                    return false;
+                }
+                c.display = match value {
+                    "block grid" => "grid",
+                    "inline grid" => "inline-grid",
+                    "block table" => "table",
+                    "inline table" => "inline-table",
+                    "block flex" => "flex",
+                    "block flow" | "flow" => "block",
+                    "inline flow" => "inline",
+                    "inline flex" => "inline-flex",
+                    "block flow-root" => "flow-root",
+                    "list-item block" | "block list-item" => "list-item",
+                    v => v,
+                }
+                .to_string();
+                true
+            }
+            "position" => {
+                if !matches!(value, "static" | "relative" | "absolute" | "fixed") {
+                    return false;
+                }
+                c.position = value.to_string();
+                c.is_fixed = value == "fixed";
+                true
+            }
+            "margin-trim" => {
+                let s = &mut c.style;
+                if value == "none" {
+                    s.margin_trim = UiMarginTrim::None;
+                    return true;
+                }
+                if parts.len() == 1 && (value == "block" || value == "inline") {
+                    s.margin_trim = if value == "block" { UiMarginTrim::Block } else { UiMarginTrim::Inline };
+                    return true;
+                }
+                let mut trim = UiMarginTrim::None;
+                for part in &parts {
+                    let side = match *part {
+                        "block-start" => UiMarginTrim::BlockStart,
+                        "block-end" => UiMarginTrim::BlockEnd,
+                        "inline-start" => UiMarginTrim::InlineStart,
+                        "inline-end" => UiMarginTrim::InlineEnd,
+                        _ => UiMarginTrim::None,
+                    };
+                    if side == UiMarginTrim::None || trim.has(side) {
+                        return false;
+                    }
+                    trim |= side;
+                }
+                s.margin_trim = trim;
+                true
+            }
+            "box-sizing" => {
+                c.style.box_sizing = if value == "border-box" { UiBoxSizing::BorderBox } else { UiBoxSizing::ContentBox };
+                value == "border-box" || value == "content-box"
+            }
+            "flex-direction" => set!(
+                c.style.direction,
+                match value {
+                    "row" => Some(UiFlexDirection::Row),
+                    "row-reverse" => Some(UiFlexDirection::RowReverse),
+                    "column" => Some(UiFlexDirection::Column),
+                    "column-reverse" => Some(UiFlexDirection::ColumnReverse),
+                    _ => None,
+                }
+            ),
+            "flex-wrap" => set!(
+                c.style.wrap,
+                match value {
+                    "nowrap" => Some(UiFlexWrap::NoWrap),
+                    "wrap" => Some(UiFlexWrap::Wrap),
+                    "wrap-reverse" => Some(UiFlexWrap::WrapReverse),
+                    _ => None,
+                }
+            ),
+            "flex-flow" => {
+                c.style.direction = UiFlexDirection::Row;
+                c.style.wrap = UiFlexWrap::NoWrap;
+                for part in &parts {
+                    let p = if part.contains("wrap") { "flex-wrap" } else { "flex-direction" };
+                    if !self.apply_one(c, parent, p, part) {
+                        return false;
+                    }
+                }
+                true
+            }
+            "justify-content" => {
+                let r = match value {
+                    "flex-start" | "start" | "normal" | "left" | "stretch" => Some(UiJustifyContent::FlexStart),
+                    "flex-end" | "end" | "right" => Some(UiJustifyContent::FlexEnd),
+                    "center" => Some(UiJustifyContent::Center),
+                    "space-between" => Some(UiJustifyContent::SpaceBetween),
+                    "space-around" => Some(UiJustifyContent::SpaceAround),
+                    "space-evenly" => Some(UiJustifyContent::SpaceEvenly),
+                    _ => None,
+                };
+                c.set_logical(LOGICAL_JUSTIFY, matches!(value, "start" | "end" | "left" | "right"));
+                c.justify_keyword = Some(value.to_string());
+                set!(c.style.justify_content, r)
+            }
+            "align-items" => {
+                c.set_logical(LOGICAL_ITEMS, matches!(value, "start" | "end" | "self-start" | "self-end"));
+                set!(c.style.align_items, align(value, false))
+            }
+            "align-self" => {
+                c.set_logical(LOGICAL_SELF, matches!(value, "start" | "end" | "self-start" | "self-end"));
+                set!(c.style.align_self, align(value, true))
+            }
+            "align-content" => {
+                let r = match value {
+                    "flex-start" | "start" => Some(UiAlignContent::FlexStart),
+                    "flex-end" | "end" => Some(UiAlignContent::FlexEnd),
+                    "center" => Some(UiAlignContent::Center),
+                    "stretch" | "normal" => Some(UiAlignContent::Stretch),
+                    "space-between" => Some(UiAlignContent::SpaceBetween),
+                    "space-around" => Some(UiAlignContent::SpaceAround),
+                    "space-evenly" => Some(UiAlignContent::SpaceEvenly),
+                    _ => None,
+                };
+                c.set_logical(LOGICAL_CONTENT, value == "start" || value == "end");
+                set!(c.style.align_content, r)
+            }
+            "place-content" => {
+                (parts.len() == 1 || parts.len() == 2) && self.apply_one(c, parent, "align-content", parts[0]) && {
+                    let last = parts[parts.len() - 1];
+                    self.apply_one(c, parent, "justify-content", if last == "stretch" { "normal" } else { last })
+                }
+            }
+            "place-items" => {
+                (parts.len() == 1 || parts.len() == 2)
+                    && self.apply_one(c, parent, "align-items", parts[0])
+                    && self.apply_one(c, parent, "justify-items", parts[parts.len() - 1])
+            }
+            "place-self" => {
+                (parts.len() == 1 || parts.len() == 2)
+                    && self.apply_one(c, parent, "align-self", parts[0])
+                    && self.apply_one(c, parent, "justify-self", parts[parts.len() - 1])
+            }
+            "justify-items" => set!(c.style.justify_items, justify(value, false)),
+            "justify-self" => set!(c.style.justify_self, justify(value, true)),
+            "order" => set!(c.style.order, signed_int(value)),
+            "flex-grow" => set!(c.style.grow, number(value).filter(|&g| g >= 0.0)),
+            "flex-shrink" => set!(c.style.shrink, number(value).filter(|&g| g >= 0.0)),
+            // content is auto's; the size keywords pass (document ABI 23).
+            "flex-basis" => set!(c.style.basis, if value == "content" { Some(UiLength::Auto) } else { size(value, true) }),
+            "flex" => flex(&parts, &mut c.style),
+            "width" => set!(c.style.width, size(value, true)),
+            "height" => set!(c.style.height, size(value, true)),
+            "min-width" => set!(c.style.min_width, size(value, true)),
+            "min-height" => set!(c.style.min_height, size(value, true)),
+            "max-width" => set!(c.style.max_width, if value == "none" { Some(UiLength::Auto) } else { size(value, false) }),
+            "max-height" => set!(c.style.max_height, if value == "none" { Some(UiLength::Auto) } else { size(value, false) }),
+            "aspect-ratio" => set!(c.style.aspect_ratio, ratio(value)),
+            "gap" | "grid-gap" => {
+                if parts.is_empty() || parts.len() > 2 {
+                    return false;
+                }
+                let (Some(row), Some(column)) = (gap(parts[0]), gap(parts[parts.len() - 1])) else { return false };
+                (c.style.row_gap, c.style.column_gap) = (row, column);
+                true
+            }
+            "row-gap" | "grid-row-gap" => set!(c.style.row_gap, gap(value)),
+            "column-gap" | "grid-column-gap" => set!(c.style.column_gap, gap(value)),
+            "margin" => edges(&parts, true, &mut c.style.margin),
+            "padding" => edges(&parts, false, &mut c.style.padding),
+            "inset" => edges(&parts, true, &mut c.style.inset),
+            "margin-left" => edge(value, true, &mut c.style.margin, 0),
+            "margin-top" => edge(value, true, &mut c.style.margin, 1),
+            "margin-right" => edge(value, true, &mut c.style.margin, 2),
+            "margin-bottom" => edge(value, true, &mut c.style.margin, 3),
+            "margin-inline" | "margin-block" | "padding-inline" | "padding-block" | "inset-inline" | "inset-block" => {
+                if parts.is_empty() || parts.len() > 2 {
+                    return false;
+                }
+                let inline = property.ends_with("inline");
+                let b = &property[..property.find('-').unwrap()];
+                let (first, second) = if b == "inset" {
+                    if inline { ("left".to_string(), "right".to_string()) } else { ("top".to_string(), "bottom".to_string()) }
+                } else if inline {
+                    (format!("{b}-left"), format!("{b}-right"))
+                } else {
+                    (format!("{b}-top"), format!("{b}-bottom"))
+                };
+                self.apply_one(c, parent, &first, parts[0]) && self.apply_one(c, parent, &second, parts[parts.len() - 1])
+            }
+            "padding-left" => edge(value, false, &mut c.style.padding, 0),
+            "padding-top" => edge(value, false, &mut c.style.padding, 1),
+            "padding-right" => edge(value, false, &mut c.style.padding, 2),
+            "padding-bottom" => edge(value, false, &mut c.style.padding, 3),
+            "left" => edge(value, true, &mut c.style.inset, 0),
+            "top" => edge(value, true, &mut c.style.inset, 1),
+            "right" => edge(value, true, &mut c.style.inset, 2),
+            "bottom" => edge(value, true, &mut c.style.inset, 3),
+            "border-width" => {
+                let Some(w) = four(&parts, border_width) else { return false };
+                (c.border_top, c.border_right, c.border_bottom, c.border_left) = (w[0], w[1], w[2], w[3]);
+                true
+            }
+            "border-style" => {
+                let Some(st) = four(&parts, |p| border_style(p).map(|v| if v { 1.0 } else { 0.0 })) else { return false };
+                (c.styled_top, c.styled_right, c.styled_bottom, c.styled_left) = (st[0] > 0.0, st[1] > 0.0, st[2] > 0.0, st[3] > 0.0);
+                true
+            }
+            "border" | "border-left" | "border-top" | "border-right" | "border-bottom" => {
+                // A width, a style and a colour in any order; the ones left out are reset (medium, none).
+                let mut width = 3.0;
+                let mut styled = false;
+                for part in &parts {
+                    if let Some(visible) = border_style(part) {
+                        styled = visible;
+                    } else if let Some(w) = border_width(part) {
+                        width = w;
+                    }
+                }
+                if property == "border" || property == "border-left" {
+                    (c.border_left, c.styled_left) = (width, styled);
+                }
+                if property == "border" || property == "border-top" {
+                    (c.border_top, c.styled_top) = (width, styled);
+                }
+                if property == "border" || property == "border-right" {
+                    (c.border_right, c.styled_right) = (width, styled);
+                }
+                if property == "border" || property == "border-bottom" {
+                    (c.border_bottom, c.styled_bottom) = (width, styled);
+                }
+                true
+            }
+            "border-left-width" | "border-top-width" | "border-right-width" | "border-bottom-width" => {
+                let Some(w) = border_width(value) else { return false };
+                match property.as_bytes()[7] {
+                    b'l' => c.border_left = w,
+                    b't' => c.border_top = w,
+                    b'r' => c.border_right = w,
+                    _ => c.border_bottom = w,
+                }
+                true
+            }
+            "border-left-style" | "border-top-style" | "border-right-style" | "border-bottom-style" => {
+                let Some(visible) = border_style(value) else { return false };
+                match property.as_bytes()[7] {
+                    b'l' => c.styled_left = visible,
+                    b't' => c.styled_top = visible,
+                    b'r' => c.styled_right = visible,
+                    _ => c.styled_bottom = visible,
+                }
+                true
+            }
+            "overflow" => {
+                if parts.is_empty() || parts.len() > 2 || parts.iter().any(|p| !is_overflow(p)) {
+                    return false;
+                }
+                c.overflow_x = parts[0].to_string();
+                c.overflow_y = parts[parts.len() - 1].to_string();
+                true
+            }
+            "overflow-x" => {
+                c.overflow_x = value.to_string();
+                is_overflow(value)
+            }
+            "overflow-y" => {
+                c.overflow_y = value.to_string();
+                is_overflow(value)
+            }
+            "scrollbar-width" => {
+                c.scrollbar_keyword = value.to_string();
+                matches!(value, "auto" | "none" | "thin")
+            }
+            "font-size" => set!(c.font_size, font_size(value, parent.font_size)),
+            "line-height" => {
+                if value == "normal" {
+                    (c.line_height_kind, c.line_height) = (LineHeightKind::Normal, 0.0);
+                    return true;
+                }
+                if let Some(multiple) = number(value).filter(|&m| m >= 0.0) {
+                    (c.line_height_kind, c.line_height) = (LineHeightKind::Number, multiple);
+                    return true;
+                }
+                if let Some(percent) = value.strip_suffix('%').and_then(number).filter(|&p| p >= 0.0) {
+                    (c.line_height_kind, c.line_height) = (LineHeightKind::Length, percent / 100.0 * c.font_size);
+                    return true;
+                }
+                if let Some(p) = px(value).filter(|&p| p >= 0.0) {
+                    (c.line_height_kind, c.line_height) = (LineHeightKind::Length, p);
+                    return true;
+                }
+                false
+            }
+            "font-family" => {
+                c.font_family = value.to_string();
+                true
+            }
+            "font-weight" => {
+                c.font_weight = match value {
+                    "normal" => 400,
+                    "bold" => 700,
+                    "bolder" => {
+                        if parent.font_weight < 350 {
+                            400
+                        } else if parent.font_weight < 550 {
+                            700
+                        } else {
+                            900
+                        }
+                    }
+                    "lighter" => {
+                        if parent.font_weight < 550 {
+                            100
+                        } else if parent.font_weight < 750 {
+                            400
+                        } else {
+                            700
+                        }
+                    }
+                    _ => {
+                        if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+                            value.parse::<i32>().ok().filter(|w| (1..=1000).contains(w)).unwrap_or(-1)
+                        } else {
+                            -1
+                        }
+                    }
+                };
+                c.font_weight > 0
+            }
+            "font-style" => {
+                c.font_style = value.to_string();
+                value == "normal" || value == "italic" || value.starts_with("oblique")
+            }
+            "font-stretch" => text(c, property, value, &["normal", "100%"]),
+            "letter-spacing" => {
+                if value == "normal" {
+                    c.letter_spacing = 0.0;
+                    return true;
+                }
+                set!(c.letter_spacing, px(value))
+            }
+            "text-align" => {
+                if value.starts_with("-webkit-") {
+                    return false;
+                }
+                c.text_align = value.to_string();
+                true
+            }
+            "direction" => {
+                c.direction = value.to_string();
+                value == "ltr"
+            }
+            "writing-mode" => {
+                c.writing_mode = value.to_string();
+                matches!(value, "horizontal-tb" | "lr" | "lr-tb")
+            }
+            "white-space" => {
+                c.white_space = value.to_string();
+                true
+            }
+            "grid-template-columns" | "grid-template-rows" => {
+                let tracks = if value == "none" { None } else { super::grid::tracks(value, false) };
+                if value != "none" && tracks.is_none() {
+                    return false;
+                }
+                if property == "grid-template-columns" {
+                    c.grid_columns = tracks;
+                } else {
+                    c.grid_rows = tracks;
+                }
+                true
+            }
+            "grid-template-areas" => {
+                c.grid_areas = if value == "none" { None } else { super::grid::areas(value) };
+                value == "none" || c.grid_areas.is_some()
+            }
+            "grid-template" => {
+                let Some((rows, columns, areas)) = super::grid::template(value) else { return false };
+                (c.grid_rows, c.grid_columns, c.grid_areas) = (rows, columns, areas);
+                true
+            }
+            "grid-auto-columns" | "grid-auto-rows" => {
+                let Some(tracks) = super::grid::tracks(value, true) else { return false };
+                if property == "grid-auto-columns" {
+                    c.grid_auto_columns = Some(tracks);
+                } else {
+                    c.grid_auto_rows = Some(tracks);
+                }
+                true
+            }
+            "grid-auto-flow" => {
+                let mut flow = UiGridFlow::Row;
+                for part in &parts {
+                    match *part {
+                        "column" => flow |= UiGridFlow::Column,
+                        "dense" => flow |= UiGridFlow::Dense,
+                        "row" => {}
+                        _ => return false,
+                    }
+                }
+                c.grid_flow = flow;
+                true
+            }
+            "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
+                let Some(line) = super::grid::line(value) else { return false };
+                match property {
+                    "grid-row-start" => c.grid_row_start = line,
+                    "grid-row-end" => c.grid_row_end = line,
+                    "grid-column-start" => c.grid_column_start = line,
+                    _ => c.grid_column_end = line,
+                }
+                true
+            }
+            "grid-row" | "grid-column" => {
+                let ends: Vec<&str> = value.split('/').collect();
+                if ends.len() > 2 {
+                    return false;
+                }
+                let Some(start) = super::grid::line(ends[0].trim()) else { return false };
+                let mut end = super::grid::omitted(&start);
+                if ends.len() == 2 {
+                    let Some(given) = super::grid::line(ends[1].trim()) else { return false };
+                    end = given;
+                }
+                if property == "grid-row" {
+                    (c.grid_row_start, c.grid_row_end) = (start, end);
+                } else {
+                    (c.grid_column_start, c.grid_column_end) = (start, end);
+                }
+                true
+            }
+            "grid-area" => {
+                let values: Vec<&str> = value.split('/').collect();
+                if values.len() > 4 {
+                    return false;
+                }
+                let lines: Vec<Option<GridLine>> = values.iter().map(|v| super::grid::line(v.trim())).collect();
+                if lines.iter().any(Option::is_none) {
+                    return false;
+                }
+                let lines: Vec<GridLine> = lines.into_iter().map(Option::unwrap).collect();
+                let row_start = lines[0].clone();
+                let column_start = if lines.len() > 1 { lines[1].clone() } else { super::grid::omitted(&row_start) };
+                let row_end = if lines.len() > 2 { lines[2].clone() } else { super::grid::omitted(&row_start) };
+                let column_end = if lines.len() > 3 { lines[3].clone() } else { super::grid::omitted(&column_start) };
+                (c.grid_row_start, c.grid_column_start, c.grid_row_end, c.grid_column_end) = (row_start, column_start, row_end, column_end);
+                true
+            }
+            "grid" => {
+                if value == "none" {
+                    (c.grid_rows, c.grid_columns, c.grid_areas, c.grid_auto_rows, c.grid_auto_columns, c.grid_flow) =
+                        (None, None, None, None, None, UiGridFlow::Row);
+                    return true;
+                }
+                let Some(g) = super::grid::shorthand(value) else { return false };
+                (c.grid_rows, c.grid_columns, c.grid_areas, c.grid_auto_rows, c.grid_auto_columns, c.grid_flow) = g;
+                true
+            }
+            "table-layout" => {
+                c.style.table_layout = if value == "fixed" { UiTableLayout::Fixed } else { UiTableLayout::Auto };
+                value == "auto" || value == "fixed"
+            }
+            "border-collapse" => {
+                c.border_collapse = value == "collapse";
+                value == "separate" || value == "collapse"
+            }
+            "caption-side" => {
+                c.caption_bottom = value == "bottom" || value == "block-end";
+                true
+            }
+            "border-spacing" => {
+                let spacing: Vec<&str> = value.split(' ').filter(|p| !p.is_empty()).collect();
+                if spacing.is_empty() || spacing.len() > 2 {
+                    return false;
+                }
+                let Some(across) = px(spacing[0]).filter(|&a| a >= 0.0) else { return false };
+                let mut down = across;
+                if spacing.len() == 2 {
+                    match px(spacing[1]).filter(|&d| d >= 0.0) {
+                        Some(d) => down = d,
+                        None => return false,
+                    }
+                }
+                (c.border_spacing_x, c.border_spacing_y) = (across, down);
+                true
+            }
+            "vertical-align" => {
+                let keyword = match value {
+                    "baseline" => Some(UiVerticalAlign::Baseline),
+                    "sub" => Some(UiVerticalAlign::Sub),
+                    "super" => Some(UiVerticalAlign::Super),
+                    "text-top" => Some(UiVerticalAlign::TextTop),
+                    "text-bottom" => Some(UiVerticalAlign::TextBottom),
+                    "middle" => Some(UiVerticalAlign::Middle),
+                    "top" => Some(UiVerticalAlign::Top),
+                    "bottom" => Some(UiVerticalAlign::Bottom),
+                    _ => None,
+                };
+                if let Some(a) = keyword {
+                    c.style.set_vertical_align(a, 0.0);
+                    return true;
+                }
+                if let Some(p) = value.strip_suffix('%').and_then(number) {
+                    c.style.set_vertical_align(UiVerticalAlign::Percent, p);
+                    return true;
+                }
+                if let Some(shift) = px(value) {
+                    c.style.set_vertical_align(UiVerticalAlign::Length, shift);
+                    return true;
+                }
+                false
+            }
+            "word-spacing" | "text-transform" | "text-indent" | "word-break" | "overflow-wrap" | "word-wrap" | "line-break" | "hyphens"
+            | "text-wrap" | "text-wrap-mode" | "white-space-collapse" => {
+                text(c, property, value, &["normal", "none", "0", "0px", "manual", "wrap", "collapse"])
+            }
+            "float" => {
+                c.style.float = match value {
+                    "left" | "inline-start" => UiFloat::Left,
+                    "right" | "inline-end" => UiFloat::Right,
+                    _ => UiFloat::None,
+                };
+                matches!(value, "none" | "left" | "right" | "inline-start" | "inline-end")
+            }
+            "clear" => {
+                c.style.clear = match value {
+                    "left" | "inline-start" => UiClear::Left,
+                    "right" | "inline-end" => UiClear::Right,
+                    "both" => UiClear::Both,
+                    _ => UiClear::None,
+                };
+                matches!(value, "none" | "left" | "right" | "both" | "inline-start" | "inline-end")
+            }
+            "transform" | "translate" | "rotate" | "scale" | "perspective" => value == "none",
+            "animation" | "animation-name" => value == "none",
+            "-webkit-line-clamp" => value == "none",
+            "contain" | "container-type" | "content-visibility" | "zoom" | "columns" | "column-count" | "column-width" | "container"
+            | "container-name" | "list-style-position" | "box-decoration-break" | "shape-outside" => {
+                matches!(value, "none" | "normal" | "visible" | "auto" | "1" | "100%" | "outside" | "slice")
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Records an inherited text property; text then refuses what is not its initial value.
+fn text(c: &mut Computed, property: &str, value: &str, initial: &[&str]) -> bool {
+    let map = Rc::make_mut(&mut c.text_other);
+    if initial.contains(&value) {
+        map.remove(property);
+    } else {
+        map.insert(property.to_string(), value.to_string());
+    }
+    true
+}
+
+/// A font size's kind, from the value as written; a keyword's size in its family.
+fn font_size_kind(c: &mut Computed, value: &str) {
+    if let Some(k) = FONT_SIZE_KEYWORDS.iter().position(|w| *w == value) {
+        let keyword = k as i32 + 1;
+        c.font_size_keyword = keyword;
+        c.font_size_absolute = false;
+        c.font_size = keyword_font_size(keyword, is_monospace(&c.font_family));
+        return;
+    }
+    let relative = value == "smaller" || value == "larger" || value.contains('%') || has_relative_unit(value);
+    c.font_size_keyword = 0;
+    c.font_size_absolute = !relative;
+}
+
+/// A change of generic family between monospace and another resizes what was not given absolutely, as Blink does.
+fn generic_family_change(c: &mut Computed, parent: &Computed) {
+    let monospace = is_monospace(&c.font_family);
+    if monospace == is_monospace(&parent.font_family) || c.font_size_absolute {
+        return;
+    }
+    c.font_size = if c.font_size_keyword > 0 {
+        keyword_font_size(c.font_size_keyword, monospace)
+    } else {
+        c.font_size * if monospace { 13.0 / 16.0 } else { 16.0 / 13.0 }
+    };
+}
+
+/// Best effort: how a value the compiler refuses is laid out instead. A sticky box stays in flow.
+fn approximate(c: &mut Computed, property: &str, value: &str) {
+    if property == "position" && value == "sticky" {
+        c.position = "static".into();
+        c.is_fixed = false;
+    }
+}
+
+pub fn first_family(families: &str) -> String {
+    lower_invariant(families.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']))
+}
+
+/// Replaces every `var(--name, fallback)`; None when one cannot be.
+pub fn substitute(value: &str, custom: &BTreeMap<String, String>, depth: i32) -> Option<String> {
+    if depth > 32 {
+        return None;
+    }
+    let b = value.as_bytes();
+    let lower = value.to_ascii_lowercase();
+    let mut result = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        let Some(p) = lower[i..].find("var(") else {
+            result.push_str(&value[i..]);
+            break;
+        };
+        let at = i + p;
+        result.push_str(&value[i..at]);
+        let mut depth_count = 0;
+        let mut end = at + 3;
+        while end < b.len() {
+            if b[end] == b'(' {
+                depth_count += 1;
+            } else if b[end] == b')' {
+                depth_count -= 1;
+                if depth_count == 0 {
+                    break;
+                }
+            }
+            end += 1;
+        }
+        if end >= b.len() {
+            return None;
+        }
+        let inside = &value[at + 4..end];
+        let comma = inside.find(',');
+        let name = comma.map_or(inside, |k| &inside[..k]).trim();
+        let fallback = comma.map(|k| inside[k + 1..].trim());
+        let replacement = custom.get(name).map(String::as_str).or(fallback)?;
+        let expanded = substitute(replacement, custom, depth + 1)?;
+        result.push_str(&expanded);
+        i = end + 1;
+    }
+    Some(result.trim().to_string())
+}
+
+/// A CSS-wide keyword's value copied from `source` (the parent's or the initial values); false when it cannot be.
+pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
+    let from = source.style;
+    let s = &mut c.style;
+    match property {
+        "display" => c.display = source.display.clone(),
+        "position" => c.position = source.position.clone(),
+        "box-sizing" => s.box_sizing = from.box_sizing,
+        "margin-trim" => s.margin_trim = from.margin_trim,
+        "vertical-align" => s.set_vertical_align(from.vertical_align, from.vertical_align_value),
+        "flex-direction" => s.direction = from.direction,
+        "flex-wrap" => s.wrap = from.wrap,
+        "flex-flow" => (s.direction, s.wrap) = (from.direction, from.wrap),
+        "justify-content" => {
+            s.justify_content = from.justify_content;
+            c.set_logical(LOGICAL_JUSTIFY, source.has(LOGICAL_JUSTIFY));
+        }
+        "align-items" => {
+            s.align_items = from.align_items;
+            c.set_logical(LOGICAL_ITEMS, source.has(LOGICAL_ITEMS));
+        }
+        "align-self" => {
+            s.align_self = from.align_self;
+            c.set_logical(LOGICAL_SELF, source.has(LOGICAL_SELF));
+        }
+        "align-content" => {
+            s.align_content = from.align_content;
+            c.set_logical(LOGICAL_CONTENT, source.has(LOGICAL_CONTENT));
+        }
+        "justify-items" => s.justify_items = from.justify_items,
+        "justify-self" => s.justify_self = from.justify_self,
+        "order" => s.order = from.order,
+        "flex-grow" => s.grow = from.grow,
+        "flex-shrink" => s.shrink = from.shrink,
+        "flex-basis" => s.basis = from.basis,
+        "flex" => (s.grow, s.shrink, s.basis) = (from.grow, from.shrink, from.basis),
+        "width" => s.width = from.width,
+        "height" => s.height = from.height,
+        "min-width" => s.min_width = from.min_width,
+        "min-height" => s.min_height = from.min_height,
+        "max-width" => s.max_width = from.max_width,
+        "max-height" => s.max_height = from.max_height,
+        "aspect-ratio" => s.aspect_ratio = from.aspect_ratio,
+        "gap" => (s.row_gap, s.column_gap) = (from.row_gap, from.column_gap),
+        "row-gap" => s.row_gap = from.row_gap,
+        "column-gap" => s.column_gap = from.column_gap,
+        "margin" => s.margin = from.margin,
+        "padding" => s.padding = from.padding,
+        "inset" => s.inset = from.inset,
+        "margin-left" => s.margin.left = from.margin.left,
+        "margin-top" => s.margin.top = from.margin.top,
+        "margin-right" => s.margin.right = from.margin.right,
+        "margin-bottom" => s.margin.bottom = from.margin.bottom,
+        "padding-left" => s.padding.left = from.padding.left,
+        "padding-top" => s.padding.top = from.padding.top,
+        "padding-right" => s.padding.right = from.padding.right,
+        "padding-bottom" => s.padding.bottom = from.padding.bottom,
+        "left" => s.inset.left = from.inset.left,
+        "top" => s.inset.top = from.inset.top,
+        "right" => s.inset.right = from.inset.right,
+        "bottom" => s.inset.bottom = from.inset.bottom,
+        "border-width" => {
+            (c.border_left, c.border_top, c.border_right, c.border_bottom) = (source.border_left, source.border_top, source.border_right, source.border_bottom)
+        }
+        "border-style" => {
+            (c.styled_left, c.styled_top, c.styled_right, c.styled_bottom) = (source.styled_left, source.styled_top, source.styled_right, source.styled_bottom)
+        }
+        "border" => return copy(c, source, "border-width") && copy(c, source, "border-style"),
+        "border-left" | "border-left-width" | "border-left-style" => {
+            if !property.ends_with("style") {
+                c.border_left = source.border_left;
+            }
+            if !property.ends_with("width") {
+                c.styled_left = source.styled_left;
+            }
+        }
+        "border-top" | "border-top-width" | "border-top-style" => {
+            if !property.ends_with("style") {
+                c.border_top = source.border_top;
+            }
+            if !property.ends_with("width") {
+                c.styled_top = source.styled_top;
+            }
+        }
+        "border-right" | "border-right-width" | "border-right-style" => {
+            if !property.ends_with("style") {
+                c.border_right = source.border_right;
+            }
+            if !property.ends_with("width") {
+                c.styled_right = source.styled_right;
+            }
+        }
+        "border-bottom" | "border-bottom-width" | "border-bottom-style" => {
+            if !property.ends_with("style") {
+                c.border_bottom = source.border_bottom;
+            }
+            if !property.ends_with("width") {
+                c.styled_bottom = source.styled_bottom;
+            }
+        }
+        "overflow" => (c.overflow_x, c.overflow_y) = (source.overflow_x.clone(), source.overflow_y.clone()),
+        "overflow-x" => c.overflow_x = source.overflow_x.clone(),
+        "scrollbar-width" => c.scrollbar_keyword = source.scrollbar_keyword.clone(),
+        "overflow-y" => c.overflow_y = source.overflow_y.clone(),
+        "font-size" => (c.font_size, c.font_size_keyword, c.font_size_absolute) = (source.font_size, source.font_size_keyword, source.font_size_absolute),
+        "line-height" => (c.line_height_kind, c.line_height) = (source.line_height_kind, source.line_height),
+        "font-family" => c.font_family = source.font_family.clone(),
+        "font-weight" => c.font_weight = source.font_weight,
+        "font-style" => c.font_style = source.font_style.clone(),
+        "letter-spacing" => c.letter_spacing = source.letter_spacing,
+        "text-align" => c.text_align = source.text_align.clone(),
+        "direction" => c.direction = source.direction.clone(),
+        "writing-mode" => c.writing_mode = source.writing_mode.clone(),
+        "white-space" => c.white_space = source.white_space.clone(),
+        "table-layout" => s.table_layout = from.table_layout,
+        "grid-template-columns" => c.grid_columns = source.grid_columns.clone(),
+        "grid-template-rows" => c.grid_rows = source.grid_rows.clone(),
+        "grid-template-areas" => c.grid_areas = source.grid_areas.clone(),
+        "grid-auto-columns" => c.grid_auto_columns = source.grid_auto_columns.clone(),
+        "grid-auto-rows" => c.grid_auto_rows = source.grid_auto_rows.clone(),
+        "grid-auto-flow" => c.grid_flow = source.grid_flow,
+        "grid-row-start" => c.grid_row_start = source.grid_row_start.clone(),
+        "grid-row-end" => c.grid_row_end = source.grid_row_end.clone(),
+        "grid-column-start" => c.grid_column_start = source.grid_column_start.clone(),
+        "grid-column-end" => c.grid_column_end = source.grid_column_end.clone(),
+        "border-collapse" => c.border_collapse = source.border_collapse,
+        "border-spacing" => (c.border_spacing_x, c.border_spacing_y) = (source.border_spacing_x, source.border_spacing_y),
+        "caption-side" => c.caption_bottom = source.caption_bottom,
+        "float" => s.float = from.float,
+        "clear" => s.clear = from.clear,
+        "transform" | "translate" | "rotate" | "scale" | "animation" | "animation-name" | "contain" | "zoom" => {}
+        _ => {
+            if INHERITED.contains(&property) {
+                let v = source.text_other.get(property).cloned();
+                let map = Rc::make_mut(&mut c.text_other);
+                match v {
+                    Some(v) => {
+                        map.insert(property.to_string(), v);
+                    }
+                    None => {
+                        map.remove(property);
+                    }
+                }
+                return true;
+            }
+            return false;
+        }
+    }
+    true
+}
+
+/// A size (width, height, their minimum and maximum, flex-basis): a length or a percentage, or a size keyword
+/// (document ABI 23) and Chromium's prefixed aliases.
+fn size(value: &str, allow_auto: bool) -> Option<UiLength> {
+    match value {
+        "min-content" | "-webkit-min-content" => Some(UiLength::MinContent),
+        "max-content" | "-webkit-max-content" => Some(UiLength::MaxContent),
+        "fit-content" | "-webkit-fit-content" => Some(UiLength::FitContent),
+        "stretch" | "-webkit-fill-available" => Some(UiLength::Stretch),
+        _ => length(value, allow_auto),
+    }
+}

@@ -1,0 +1,23 @@
+//! LilyFrame's HTML/CSS compiler in Rust: the FrogEngine C# compiler (`HtmlCssCompiler`, its CSS parser, selectors
+//! and cascade, the user-agent style sheet) ported so a host without .NET compiles pages itself. What it makes is the
+//! C# compiler's node tree, written as the page bundle's node records (`NODE`), so both compare byte for byte.
+
+pub mod cascade;
+pub mod casing;
+pub mod compiler;
+pub mod computed;
+pub mod css_parser;
+pub mod entities;
+pub mod ffi;
+pub mod html;
+pub mod node;
+pub mod number;
+pub mod record;
+pub mod selector;
+pub mod site;
+pub mod truetype;
+pub mod ua;
+pub mod ui;
+mod ui_gen;
+pub mod validity;
+pub mod values;

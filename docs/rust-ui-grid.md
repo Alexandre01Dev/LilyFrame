@@ -10,9 +10,11 @@ does not do yet.
 - **Track lists** (`grid-template-columns`, `-rows`): each size a `minmax(min, max)` (a single breadth is both, an
   `fr`'s minimum is `auto`, `fit-content(x)` is `minmax(auto, max-content)` with its growth limit clamped at `x`);
   `repeat(n, …)` repeats its tracks and their line names; an automatic repeat (`auto-fill`, `auto-fit`) repeats as
-  often as fits in the content box's definite size, else its maximum size, at least once; with only a definite
+  often as fits (each track counted at its fixed maximum, or its fixed minimum when that is larger or the maximum is not
+  fixed, as Chromium: WPT `grid-auto-repeat-minmax`) in the content box's definite size, else its maximum size, at least once; with only a definite
   minimum size, as few times as reach it (§7.2.3.2). An `auto-fit` repeat's tracks no item lands in are collapsed: no
-  size, no gutter on either side.
+  size, no gutter on either side; a collapsed track's lines start what follows where the next track starts (past its
+  gutter) and end what comes before where the previous one ends (as Chromium; an absolute child's area).
 - **Line names** name lines; a name in a repeat names its line in every repetition, a line named twice is named once.
 - **Limits** (Chromium's `kGridMaxTracks`, `LF_UI_MAX_GRID_LINE`): a repeat takes any positive count, and the explicit
   grid stops at 10,000,000 tracks (tracks and names past it are dropped); an item's lines are clamped within
@@ -84,7 +86,8 @@ spans, at least its minimum one; across flexible tracks, what exceeds its inflex
 most 1), except a scroll container's, as Chromium. A `fit-content` argument caps a base size only for a scroll
 container. A growth-limit step makes every affected infinite limit finite, even with nothing to add. A grid whose height
 is automatic sizes its rows again in the height they give it (or its minimum height), its percentages resolved and its
-fractions shared in it (§7.2.1: so `0.5fr` takes half).
+fractions shared in it (§7.2.1: so `0.5fr` takes half); a maximum height smaller than the rows leaves them as they
+are, overflowing (as Chromium: WPT `grid-track-ignores-max-size-001`).
 
 Items whose widths follow their rows' height (an aspect ratio and a percentage height) have their column
 contributions asked again once the rows are sized, with that height; the columns are sized again, then the rows (CSS
@@ -115,14 +118,14 @@ spans, negative numbers) against the grid with its implicit tracks; an `auto` li
 the padding edge. A start line is where its track starts, an end line where the track before it ends (the gutters stay
 out). The child is laid out in that area as in any containing block; with `auto` insets it sits where its
 `justify-self` and `align-self` put it in the area. A grid that does not contain them leaves them to its containing
-block.
+block. One whose containing block is a grid but whose parent is not (static boxes between them) takes the area its
+lines name all the same (CSS Grid 1 §9.1, as Chromium; the grid keeps its tracks until they are laid out).
 
 ## Not yet
 
 - Baseline alignment in columns (`justify-self: baseline`), last-baseline alignment.
-- Items with an aspect ratio filling their area's other size (`grid_aspect_ratio_fill_child_*`), an absolute child
-  whose containing block is an ancestor grid (hoisted) and one past an auto-fit grid's collapsed gutters: four of the
-  last six of Taffy's grid fixtures. The other two, automatic repeats over a list of 21,000 tracks, and three more not
+- Items with an aspect ratio filling their area's other size (`grid_aspect_ratio_fill_child_*`): two of Taffy's grid
+  fixtures. The other two, automatic repeats over a list of 21,000 tracks, and three more not
   compiled yet (`repeat(10001, …)`, `repeat(32768, …)`, `repeat(40000, …)`), wait for the host to send such strings;
   the core lays the first two out as Edge does (`huge_grids_lay_out_as_chromium_does`).
 - Subgrid, masonry, `direction: rtl`, writing modes.

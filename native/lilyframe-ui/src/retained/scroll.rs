@@ -1,0 +1,268 @@
+//! Scroll offsets (document ABI 18): how far the host scrolled a scroll container, clamped to its scrollable
+//! overflow as Chromium clamps it, and what follows from it. A scroll container (`overflow` hidden, scroll or auto;
+//! `clip` is not one) draws its descendants moved up and left by its offset, inside its clip; its own box stays.
+//! Hit-testing, cursors, pointer events, the display list and the accessibility tree see the boxes where they are
+//! drawn; the layout and the scene keep them where they are laid out.
+
+use super::{NodeId, Slot, UiDocument, committed_node};
+use crate::flex::{Display, Overflow, Position};
+use crate::layout::MAX_DEPTH;
+
+/// A scroll container's scroll position and how far it scrolls (0 for a box that does not).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScrollState {
+    pub x: f64,
+    pub y: f64,
+    pub max_x: f64,
+    pub max_y: f64,
+}
+
+/// Why scroll offsets were refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollError {
+    /// An offset that is not finite.
+    Malformed,
+    AllocationFailed,
+}
+
+/// A node scrolled from its origin.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ScrollOffset {
+    slot: u32,
+    generation: u32,
+    x: f64,
+    y: f64,
+}
+
+/// Overflow values that make a scroll container (CSS Overflow 3 §3).
+pub(super) fn scrolls(overflow: Overflow) -> bool {
+    matches!(
+        overflow,
+        Overflow::Hidden | Overflow::Scroll | Overflow::Auto
+    )
+}
+
+/// Scrollable overflow this close to the scrollport is none (the layout's rounding).
+const ROOM_EPSILON: f64 = 1e-7;
+
+impl UiDocument {
+    /// A live node's scroll state, `None` for an identifier that names no live node of this document.
+    pub fn scroll(&self, node: NodeId) -> Option<ScrollState> {
+        committed_node(&self.slots, self.epoch, node)?;
+        let (x, y) = self.scroll_of(node.slot);
+        let (max_x, max_y) = self.scroll_max(node.slot);
+        Some(ScrollState { x, y, max_x, max_y })
+    }
+
+    /// Room for `count` more scrolled nodes, so that as many [`Self::set_scroll`] calls allocate nothing.
+    pub fn reserve_scrolls(&mut self, count: usize) -> Result<(), ScrollError> {
+        self.scrolls
+            .try_reserve(count)
+            .map_err(|_| ScrollError::AllocationFailed)
+    }
+
+    /// Scroll a live node to (`x`, `y`), each clamped between 0 and how far it scrolls (a box that is not a scroll
+    /// container stays at 0), and return its state; `None` for an identifier that names no live node (nothing
+    /// changes). The offset holds until the host sets another, or a batch leaves it too far (it is clamped again),
+    /// or the node is removed. The host draws the display list again.
+    pub fn set_scroll(
+        &mut self,
+        node: NodeId,
+        x: f64,
+        y: f64,
+    ) -> Result<Option<ScrollState>, ScrollError> {
+        if !(x.is_finite() && y.is_finite()) {
+            return Err(ScrollError::Malformed);
+        }
+        if committed_node(&self.slots, self.epoch, node).is_none() {
+            return Ok(None);
+        }
+        let (max_x, max_y) = self.scroll_max(node.slot);
+        let (x, y) = (x.clamp(0.0, max_x), y.clamp(0.0, max_y));
+        let index = self
+            .scrolls
+            .iter()
+            .position(|entry| entry.slot == node.slot);
+        match (index, x == 0.0 && y == 0.0) {
+            (Some(index), true) => {
+                self.scrolls.swap_remove(index);
+            }
+            (Some(index), false) => {
+                self.scrolls[index] = ScrollOffset {
+                    slot: node.slot,
+                    generation: node.generation,
+                    x,
+                    y,
+                };
+            }
+            (None, true) => {}
+            (None, false) => {
+                self.reserve_scrolls(1)?;
+                self.scrolls.push(ScrollOffset {
+                    slot: node.slot,
+                    generation: node.generation,
+                    x,
+                    y,
+                });
+            }
+        }
+        Ok(Some(ScrollState { x, y, max_x, max_y }))
+    }
+
+    /// A committed slot's own scroll offset.
+    pub(super) fn scroll_of(&self, slot: u32) -> (f64, f64) {
+        if self.scrolls.is_empty() {
+            return (0.0, 0.0);
+        }
+        self.scrolls
+            .iter()
+            .find(|entry| entry.slot == slot)
+            .map_or((0.0, 0.0), |entry| (entry.x, entry.y))
+    }
+
+    /// How far a committed slot is drawn up and left of where it is laid out: its ancestors' offsets, up to the
+    /// nearest fixed box it is or is in (which no offset moves).
+    pub(super) fn scrolled_by(&self, slot: u32) -> (f64, f64) {
+        let (mut x, mut y) = (0.0, 0.0);
+        if self.scrolls.is_empty() {
+            return (x, y);
+        }
+        let mut current = slot;
+        for _ in 0..MAX_DEPTH {
+            if self.styles[current as usize].layout.position == Position::Fixed {
+                break;
+            }
+            let Some(parent) = self.parent_slot(current) else {
+                break;
+            };
+            let (dx, dy) = self.scroll_of(parent);
+            x += dx;
+            y += dy;
+            current = parent;
+        }
+        (x, y)
+    }
+
+    fn parent_slot(&self, slot: u32) -> Option<u32> {
+        self.slots
+            .get(slot as usize)
+            .and_then(|entry: &Slot| entry.node.as_ref())
+            .and_then(|node| node.parent)
+    }
+
+    /// How far a committed slot scrolls (CSS Overflow 3 §2.2, as Chromium): what its scrollable overflow reaches past
+    /// its scrollport (its padding box less its scrollbars), right and down. Its scrollable overflow is its children's
+    /// border boxes, the in-flow ones with its end padding after them, and what their descendants reach while no box
+    /// clips them; what overflows above or to the left cannot be scrolled to, and fixed boxes do not scroll.
+    pub(super) fn scroll_max(&self, slot: u32) -> (f64, f64) {
+        let style = &self.styles[slot as usize].layout;
+        let Some(node) = self.slots[slot as usize].node.as_ref() else {
+            return (0.0, 0.0);
+        };
+        let Some(rect) = node.rect else {
+            return (0.0, 0.0);
+        };
+        if !scrolls(style.overflow) || style.display == Display::None {
+            return (0.0, 0.0);
+        }
+        let [end_x, end_y, bar_x, bar_y] = node.scroller.map(f64::from);
+        let port_right = rect.x + rect.width - style.border.right - bar_x;
+        let port_bottom = rect.y + rect.height - style.border.bottom - bar_y;
+        let (mut right, mut bottom) = (port_right, port_bottom);
+        let mut child = node.first_child;
+        let mut steps = self.live_count;
+        while let Some(current) = child {
+            let child_style = &self.styles[current as usize].layout;
+            if child_style.display != Display::None
+                && child_style.position != Position::Fixed
+                && let Some(child_rect) = self.slots[current as usize]
+                    .node
+                    .as_ref()
+                    .and_then(|node| node.rect)
+            {
+                let (pad_x, pad_y) = if !child_style.position.out_of_flow() {
+                    (end_x, end_y)
+                } else {
+                    (0.0, 0.0)
+                };
+                right = right.max(child_rect.x + child_rect.width + pad_x);
+                bottom = bottom.max(child_rect.y + child_rect.height + pad_y);
+                let (reach_x, reach_y) = self.reach(current, 0);
+                right = right.max(reach_x);
+                bottom = bottom.max(reach_y);
+            }
+            let Some(left) = steps.checked_sub(1) else {
+                break;
+            };
+            steps = left;
+            child = self.slots[current as usize]
+                .node
+                .as_ref()
+                .and_then(|node| node.next_sibling);
+        }
+        let room = |reach: f64, edge: f64| {
+            let room = reach - edge;
+            if room > ROOM_EPSILON { room } else { 0.0 }
+        };
+        (room(right, port_right), room(bottom, port_bottom))
+    }
+
+    /// The right and bottom edges of a box and of what its descendants reach while it does not clip them.
+    fn reach(&self, slot: u32, depth: usize) -> (f64, f64) {
+        let Some(node) = self.slots[slot as usize].node.as_ref() else {
+            return (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        };
+        let Some(rect) = node.rect else {
+            return (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        };
+        let (mut right, mut bottom) = (rect.x + rect.width, rect.y + rect.height);
+        if depth < MAX_DEPTH as usize
+            && self.styles[slot as usize].layout.overflow == Overflow::Visible
+        {
+            let mut child = node.first_child;
+            let mut steps = self.live_count;
+            while let Some(current) = child {
+                let layout = &self.styles[current as usize].layout;
+                if layout.display != Display::None && layout.position != Position::Fixed {
+                    let (reach_x, reach_y) = self.reach(current, depth + 1);
+                    right = right.max(reach_x);
+                    bottom = bottom.max(reach_y);
+                }
+                let Some(left) = steps.checked_sub(1) else {
+                    break;
+                };
+                steps = left;
+                child = self.slots[current as usize]
+                    .node
+                    .as_ref()
+                    .and_then(|node| node.next_sibling);
+            }
+        }
+        (right, bottom)
+    }
+
+    /// After a batch: forget the offsets of removed nodes, and clamp the others to how far their nodes scroll now.
+    pub(super) fn clamp_scrolls(&mut self) {
+        let mut index = 0;
+        while index < self.scrolls.len() {
+            let entry = self.scrolls[index];
+            let live = self
+                .slots
+                .get(entry.slot as usize)
+                .is_some_and(|slot| slot.generation == entry.generation && slot.node.is_some());
+            let (max_x, max_y) = if live {
+                self.scroll_max(entry.slot)
+            } else {
+                (0.0, 0.0)
+            };
+            let (x, y) = (entry.x.min(max_x), entry.y.min(max_y));
+            if x == 0.0 && y == 0.0 {
+                self.scrolls.swap_remove(index);
+            } else {
+                self.scrolls[index].x = x;
+                self.scrolls[index].y = y;
+                index += 1;
+            }
+        }
+    }
+}

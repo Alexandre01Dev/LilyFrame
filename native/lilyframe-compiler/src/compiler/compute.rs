@@ -1,0 +1,754 @@
+//! `Compilation.Compute` and the replaced elements, faces and pseudo-element readers around it (the C#
+//! `HtmlCssCompiler.cs`, from `FieldText` to `LogicalBorder`).
+
+use super::build::{fade, is_toggle, option_texts, FILL_MARKER};
+use super::{round, Compilation};
+use crate::cascade::Cascaded;
+use crate::computed::{CompiledScrollbar, Computed, BLACK};
+use crate::css_parser::Declaration;
+use crate::html::{ElementId, DOCUMENT};
+use crate::node::{Image, NodeId};
+use crate::number::{format_double, parse_double};
+use crate::ui::*;
+use crate::validity::WIDE_KEYWORDS;
+use crate::values::{font_shorthand, px};
+use std::collections::{BTreeMap, HashSet};
+use std::rc::Rc;
+
+/// The faces a family's weights are named by (as Windows names them: "segoe ui semibold"), and their weights.
+const WEIGHT_NAMES: &[(&str, i32)] = &[
+    ("thin", 100),
+    ("hairline", 100),
+    ("extralight", 200),
+    ("ultralight", 200),
+    ("light", 300),
+    ("semilight", 350),
+    ("", 400),
+    ("regular", 400),
+    ("medium", 500),
+    ("semibold", 600),
+    ("demibold", 600),
+    ("bold", 700),
+    ("extrabold", 800),
+    ("ultrabold", 800),
+    ("black", 900),
+    ("heavy", 900),
+];
+
+impl Compilation {
+    /// The text a field shows: its value or placeholder, not part of the page's selection.
+    pub(crate) fn field_text(&mut self, node: NodeId, c: &Computed) -> NodeId {
+        let field = self.tree[node].field.clone().unwrap();
+        let mut text = c.clone();
+        text.white_space = if field.kind == crate::node::FieldKind::TextArea { "pre-wrap".into() } else { "pre".into() };
+        text.color = if field.shows_placeholder() { field.placeholder_rgba } else { field.value_rgba };
+        text.visible = true;
+        text.opacity = 1.0;
+        text.inherited_opacity = 1.0;
+        text.selectable = false;
+        let leaf = self.text_leaf(&field.shown(), &text);
+        self.tree[leaf].style.shrink = 0.0;
+        self.tree[node].field.as_mut().unwrap().leaf = Some(leaf);
+        leaf
+    }
+
+    /// Best effort: a replaced element as an empty box; an image of its natural size (see the C# `Replaced`).
+    pub(crate) fn replaced(&mut self, element: ElementId, s: &mut UiStyle, c: &Computed, paint: &mut HashSet<String>) -> Option<Image> {
+        let tag = self.dom[element].tag.clone();
+        if tag == "br" {
+            (s.width, s.height) = (UiLength::Percent(100.0), UiLength::Zero);
+        }
+        if tag == "select" {
+            // Chromium's menu list: its widest option's text, 4 px before it and 16 px after (the arrow), its border.
+            let face = self.face_of(c);
+            let widest = option_texts(&self.dom, element)
+                .iter()
+                .map(|t| self.options.text_width.as_ref().and_then(|tw| tw(&face, c.font_size, t)).unwrap_or(0.0))
+                .fold(None, |m: Option<f64>, w| Some(m.map_or(w, |m| m.max(w))))
+                .unwrap_or(0.0);
+            if s.width.unit == UiLengthUnit::Auto {
+                s.width = UiLength::Points((widest + s.padding.left.value + s.padding.right.value + s.border.left + s.border.right).ceil());
+            }
+            return None;
+        }
+        if is_toggle(&self.dom, element).is_some() {
+            if s.width.unit == UiLengthUnit::Auto {
+                s.width = UiLength::Points(13.0);
+            }
+            if s.height.unit == UiLengthUnit::Auto {
+                s.height = UiLength::Points(13.0);
+            }
+            if s.rgba & 0xFF == 0 {
+                s.rgba = FILL_MARKER;
+            }
+            return None;
+        }
+        if tag == "canvas" {
+            let e = &self.dom[element];
+            let width = self.pixels(e.attr("width").map(str::trim)).unwrap_or(300);
+            let height = self.pixels(e.attr("height").map(str::trim)).unwrap_or(150);
+            natural(s, width as f64, height as f64);
+            return None;
+        }
+        if tag == "svg" {
+            let drawn = self.inline_svg(element, c);
+            if drawn.is_some() && s.rgba & 0xFF == 0 {
+                s.rgba = FILL_MARKER;
+            }
+            let absolute = |this: &Compilation, name: &str| -> Option<f64> {
+                let v = this.dom[element].attr(name)?.trim().to_string();
+                if v.ends_with('%') {
+                    return None;
+                }
+                let d = this.dimension(&v)?;
+                let n = d.strip_suffix("px")?;
+                parse_double(n)
+            };
+            let width = absolute(self, "width");
+            let height = absolute(self, "height");
+            let ratio = match (width, height) {
+                (Some(w), Some(h)) if w > 0.0 && h > 0.0 => w / h,
+                _ => view_box_ratio(self.dom[element].attr("viewbox")),
+            };
+            let auto_width = s.width.unit == UiLengthUnit::Auto;
+            let auto_height = s.height.unit == UiLengthUnit::Auto;
+            if ratio > 0.0 {
+                if s.aspect_ratio == 0.0 {
+                    s.aspect_ratio = ratio;
+                }
+                if auto_width && auto_height {
+                    s.width = UiLength::Points(width.unwrap_or_else(|| height.map_or(300.0, |h| h * ratio)));
+                }
+            } else {
+                if auto_width {
+                    s.width = UiLength::Points(width.unwrap_or(300.0));
+                }
+                if auto_height {
+                    s.height = UiLength::Points(height.unwrap_or(150.0));
+                }
+            }
+            return drawn;
+        }
+        if tag != "img" {
+            return None;
+        }
+        if let Some((w, h)) = self.natural_size(element) {
+            natural(s, w, h);
+        }
+        let source = self.dom[element].attr("src").filter(|s| !s.is_empty()).map(str::to_string);
+        if let Some(address) = source.and_then(|src| self.options.resolve_image.as_ref().and_then(|r| r(&src))) {
+            if s.rgba & 0xFF == 0 {
+                s.rgba = FILL_MARKER;
+            }
+            let mut image = Image::new(&address);
+            image.size = "100% 100%".into();
+            image.repeat = "no-repeat".into();
+            image.alpha = if c.visible { c.group_opacity() } else { 0.0 };
+            return Some(image);
+        }
+        if s.rgba & 0xFF == 0 {
+            s.rgba = 0xDDDDDDFF;
+        }
+        paint.insert("images that may not load here (drawn as light grey boxes)".into());
+        None
+    }
+
+    /// An inline svg as an SVG image (a data: URL): its markup, what its uses point to, the page's fill on it.
+    fn inline_svg(&mut self, svg: ElementId, c: &Computed) -> Option<Image> {
+        if self.dom[svg].children.is_empty() {
+            return None;
+        }
+        let color = format!("#{:06x}", c.color >> 8);
+        if self.elements_by_id.is_none() {
+            let mut by_id: std::collections::HashMap<String, ElementId> = std::collections::HashMap::new();
+            let mut walk = vec![DOCUMENT];
+            while let Some(e) = walk.pop() {
+                if let Some(id) = self.dom[e].id() {
+                    by_id.entry(id.to_string()).or_insert(e);
+                }
+                for &child in &self.dom[e].children {
+                    walk.push(child);
+                }
+            }
+            self.elements_by_id = Some(by_id);
+        }
+        let by_id = self.elements_by_id.as_ref().unwrap();
+        let mut referenced: Vec<String> = Vec::new();
+        fn references(dom: &crate::html::Dom, by_id: &std::collections::HashMap<String, ElementId>, e: ElementId, referenced: &mut Vec<String>) {
+            for &child in &dom[e].children {
+                if dom[child].tag == "use" {
+                    let href = dom[child].attr("href").or_else(|| dom[child].attr("xlink:href"));
+                    if let Some(href) = href.filter(|h| h.len() > 1 && h.starts_with('#')) {
+                        let id = href[1..].to_string();
+                        if !referenced.contains(&id) {
+                            referenced.push(id.clone());
+                            if let Some(&target) = by_id.get(&id) {
+                                references(dom, by_id, target, referenced);
+                            }
+                        }
+                    }
+                }
+                references(dom, by_id, child, referenced);
+            }
+        }
+        references(&self.dom, by_id, svg, &mut referenced);
+        // The page's fill on the svg, from the cascade (presentation attributes lose to it).
+        let inline = self.dom[svg].attr("style").map(str::to_string);
+        let cascaded = self.cascade.cascade(&self.dom, svg, inline.as_deref(), &mut Vec::new());
+        let fill = cascaded.iter().rev().find(|d| d.declaration.property == "fill").map(|d| d.declaration.value.trim().to_string());
+        let by_id = self.elements_by_id.as_ref().unwrap();
+        let mut markup = String::new();
+        fn write(
+            dom: &crate::html::Dom,
+            by_id: &std::collections::HashMap<String, ElementId>,
+            e: ElementId,
+            root: bool,
+            svg: ElementId,
+            color: &str,
+            fill: &Option<String>,
+            referenced: &[String],
+            markup: &mut String,
+        ) {
+            let el = &dom[e];
+            if el.is_text() {
+                markup.push_str(&html_encode(el.text.as_deref().unwrap_or("")));
+                return;
+            }
+            if el.tag == "script" || el.tag == "foreignobject" {
+                return;
+            }
+            let tag = match el.tag.as_str() {
+                "lineargradient" => "linearGradient",
+                "radialgradient" => "radialGradient",
+                "clippath" => "clipPath",
+                t => t,
+            };
+            markup.push('<');
+            markup.push_str(tag);
+            if root {
+                markup.push_str(" xmlns=\"http://www.w3.org/2000/svg\"");
+            }
+            for (name, value) in &el.attributes {
+                if root && matches!(name.as_str(), "xmlns" | "style" | "width" | "height" | "class") {
+                    continue;
+                }
+                let attribute = match name.as_str() {
+                    "viewbox" => "viewBox",
+                    "preserveaspectratio" => "preserveAspectRatio",
+                    n => n,
+                };
+                markup.push(' ');
+                markup.push_str(attribute);
+                markup.push_str("=\"");
+                markup.push_str(&html_encode(&replace_current_color(value, color)));
+                markup.push('"');
+            }
+            if root {
+                if let Some(fill) = fill {
+                    markup.push_str(" style=\"fill:");
+                    markup.push_str(&html_encode(&replace_current_color(fill, color)));
+                    markup.push('"');
+                }
+            }
+            markup.push('>');
+            if root && !referenced.is_empty() {
+                markup.push_str("<defs>");
+                for id in referenced {
+                    if let Some(&target) = by_id.get(id) {
+                        if !is_inside(dom, target, svg) {
+                            write(dom, by_id, target, false, svg, color, fill, referenced, markup);
+                        }
+                    }
+                }
+                markup.push_str("</defs>");
+            }
+            for &child in &el.children {
+                write(dom, by_id, child, false, svg, color, fill, referenced, markup);
+            }
+            markup.push_str("</");
+            markup.push_str(tag);
+            markup.push('>');
+        }
+        write(&self.dom, by_id, svg, true, svg, &color, &fill, &referenced, &mut markup);
+        let address = format!("data:image/svg+xml,{}", escape_data_string(&markup));
+        let mut image = Image::new(&address);
+        image.size = "100% 100%".into();
+        image.repeat = "no-repeat".into();
+        image.alpha = if c.visible { c.group_opacity() } else { 0.0 };
+        Some(image)
+    }
+
+    /// An image's natural size: its file's, else its width and height attributes'.
+    pub(crate) fn natural_size(&self, element: ElementId) -> Option<(f64, f64)> {
+        let e = &self.dom[element];
+        if let Some(src) = e.attr("src") {
+            if let Some((w, h)) = self.options.image_size.as_ref().and_then(|f| f(src)) {
+                if w > 0.0 && h > 0.0 {
+                    return Some((w, h));
+                }
+            }
+        }
+        let (Some(w), Some(h)) = (e.attr("width"), e.attr("height")) else { return None };
+        match (parse_double(w), parse_double(h)) {
+            (Some(aw), Some(ah)) if aw > 0.0 && ah > 0.0 => Some((aw, ah)),
+            _ => None,
+        }
+    }
+
+    /// A background image the host draws when it may load.
+    pub(crate) fn backdrop(&mut self, c: &Computed, paint: &mut HashSet<String>) -> Option<Image> {
+        let url = c.background_url.as_ref()?;
+        let Some(address) = self.options.resolve_image.as_ref().and_then(|r| r(url)) else {
+            paint.insert("background image that may not load here (a grey fill where no colour is under it)".into());
+            return None;
+        };
+        let mut image = Image::new(&address);
+        image.is_background = true;
+        image.size = c.background_size.clone();
+        image.position = c.background_position.clone();
+        image.repeat = c.background_repeat.clone();
+        image.alpha = if c.visible { c.group_opacity() } else { 0.0 };
+        Some(image)
+    }
+
+    /// What text can be measured in (see the C# `CheckText`).
+    pub(crate) fn check_text(&mut self, c: &Computed, sink: &mut HashSet<String>) {
+        let face = self.face_of(c);
+        if let Some(faces) = &self.options.font_faces {
+            if !faces.contains(&face) {
+                sink.insert(format!("text in a font the host does not measure ({face})"));
+            }
+        }
+        if !matches!(c.text_align.as_str(), "start" | "left" | "match-parent" | "center" | "right" | "end" | "justify") {
+            sink.insert(format!("text-align: {} on text", c.text_align));
+        }
+        if !matches!(c.white_space.as_str(), "normal" | "nowrap" | "pre" | "pre-wrap" | "pre-line" | "break-spaces") {
+            sink.insert(format!("white-space: {} on text", c.white_space));
+        }
+        for (property, value) in c.text_other.iter() {
+            if property != "text-transform" || !(value == "uppercase" || value == "lowercase") {
+                sink.insert(format!("{property}: {value} on text"));
+            }
+        }
+    }
+
+    /// The face a text is drawn in (see the C# `FaceOf`).
+    pub(crate) fn face_of(&self, c: &Computed) -> String {
+        let face = self.family_of(c);
+        self.weighted_face(&face, c.font_weight, c.font_style != "normal")
+    }
+
+    /// The face of `family` for `weight`, as CSS Fonts 4 §5.2 matches weights, among the faces the platform has.
+    fn weighted_face(&self, family: &str, weight: i32, italic: bool) -> String {
+        let name = |suffix: &str| format!("{}{}", if suffix.is_empty() { family.to_string() } else { format!("{family} {suffix}") }, if italic { " italic" } else { "" });
+        let fallback = format!("{family}{}{}", if weight >= 600 { " bold" } else { "" }, if italic { " italic" } else { "" });
+        let Some(faces) = &self.options.font_faces else { return fallback };
+        let available: Vec<(String, i32)> = WEIGHT_NAMES.iter().map(|&(s, w)| (name(s), w)).filter(|(n, _)| faces.contains(n)).collect();
+        if available.is_empty() {
+            return fallback;
+        }
+        // Stable orderings, as LINQ's OrderBy and OrderByDescending.
+        let up = |filter: &dyn Fn(i32) -> bool| {
+            let mut v: Vec<&(String, i32)> = available.iter().filter(|w| filter(w.1)).collect();
+            v.sort_by_key(|w| w.1);
+            v
+        };
+        let down = |filter: &dyn Fn(i32) -> bool| {
+            let mut v: Vec<&(String, i32)> = available.iter().filter(|w| filter(w.1)).collect();
+            v.sort_by_key(|w| std::cmp::Reverse(w.1));
+            v
+        };
+        let order: Vec<&(String, i32)> = if (400..=500).contains(&weight) {
+            let mut o = up(&|w| w >= weight && w <= 500);
+            o.extend(down(&|w| w < weight));
+            o.extend(up(&|w| w > 500));
+            o
+        } else if weight < 400 {
+            let mut o = down(&|w| w <= weight);
+            o.extend(up(&|w| w > weight));
+            o
+        } else {
+            let mut o = up(&|w| w >= weight);
+            o.extend(down(&|w| w < weight));
+            o
+        };
+        order[0].0.clone()
+    }
+
+    /// The family a text is drawn in, in lower case.
+    fn family_of(&self, c: &Computed) -> String {
+        for listed in c.font_family.split(',') {
+            let name = super::lower_invariant(listed.trim().trim_matches(['"', '\'']));
+            if name.is_empty() {
+                continue;
+            }
+            let generic = match name.as_str() {
+                "serif" => Some("times new roman"),
+                "sans-serif" => Some("arial"),
+                "cursive" => Some("comic sans ms"),
+                "fantasy" => Some("impact"),
+                "system-ui" => Some("segoe ui"),
+                "monospace" => Some("consolas"),
+                "courier" => Some("courier new"),
+                _ => None,
+            };
+            let Some(installed) = &self.options.installed_families else {
+                return match generic {
+                    Some(g) => g.to_string(),
+                    None if name == "-apple-system" || name == "blinkmacsystemfont" => "segoe ui".to_string(),
+                    None => name,
+                };
+            };
+            if let Some(g) = generic {
+                return g.to_string();
+            }
+            if installed.contains(&name) {
+                return name;
+            }
+        }
+        "times new roman".to_string()
+    }
+
+    /// The element's computed values: the cascade's declarations applied in order over what it inherits.
+    pub(crate) fn compute(&mut self, element: ElementId, parent: &Computed, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>) -> Computed {
+        if let Some(done) = self.computed.get(&element) {
+            return done.clone();
+        }
+        let mut c = Computed::inherit(parent);
+        self.uses_viewport = false;
+        let mut pseudo: Vec<(String, Cascaded)> = Vec::new();
+        let inline = self.dom[element].attr("style").map(str::to_string);
+        let declarations = self.cascade.cascade(&self.dom, element, inline.as_deref(), &mut pseudo);
+        check_pseudo_elements(&pseudo, sink);
+        let webkit_scrollbar = webkit_scrollbar_width(&pseudo, sink);
+        let webkit_parts = self.webkit_scrollbar_parts(&pseudo, &c.custom.clone());
+        self.selection(&pseudo, &mut c);
+        self.pseudo_of.insert(element, pseudo);
+        // HTML's presentational attributes: after the browser's style, under the page's.
+        let hints = self.hints(element);
+        let author = declarations.iter().position(|d| !d.source.starts_with("the browser's defaults"));
+        let mut ordered: Vec<Declaration> = declarations.iter().map(|d| (*d.declaration).clone()).collect();
+        let at = author.unwrap_or(ordered.len());
+        ordered.splice(at..at, hints);
+        let list = expand(ordered, sink);
+        let is_root_element = self.dom[element].parent.is_some_and(|p| self.dom[p].tag == "#document");
+        self.apply_declarations(&mut c, parent, &list, sink, not_drawn, is_root_element);
+        // Chromium (121 and later): the standard properties win over ::-webkit-scrollbar; then its width and parts.
+        let standard = c.scrollbar_keyword != "auto" || c.scrollbar_thumb.is_some() || c.scrollbar_track.is_some();
+        c.style.scrollbar_width = match c.scrollbar_keyword.as_str() {
+            "none" => 0.0,
+            "thin" => self.options.thin_scrollbar_width,
+            _ => {
+                if standard {
+                    self.options.scrollbar_width
+                } else {
+                    webkit_scrollbar.unwrap_or(self.options.scrollbar_width)
+                }
+            }
+        };
+        c.scrollbar = if !standard {
+            webkit_parts
+        } else if c.scrollbar_thumb.is_some() || c.scrollbar_track.is_some() || c.scrollbar_keyword == "thin" {
+            Some(CompiledScrollbar {
+                thumb: c.scrollbar_thumb,
+                track: c.scrollbar_track,
+                webkit: false,
+                thin: c.scrollbar_keyword == "thin",
+                ..Default::default()
+            })
+        } else {
+            None
+        };
+        if is_root_element || self.dom[element].tag == "html" {
+            self.root_font_size = c.font_size;
+        }
+        if self.uses_viewport && self.options.states {
+            self.viewport_elements.insert(element);
+        }
+        self.computed.insert(element, c.clone());
+        c
+    }
+
+    /// The colours `::selection` gives the element's selected text.
+    fn selection(&self, pseudo: &[(String, Cascaded)], c: &mut Computed) {
+        for (name, cascaded) in pseudo {
+            if name != "selection" {
+                continue;
+            }
+            let d = &cascaded.declaration;
+            let mut value = d.value.trim().to_string();
+            if value.to_ascii_lowercase().contains("var(") {
+                value = self.substitute(&value, &c.custom, 0).unwrap_or_default();
+            }
+            let value = super::lower_invariant(&value);
+            let current = c.color;
+            let color = tokens(&value).iter().filter_map(|t| self.try_color(t).map(|x| x.unwrap_or(current))).next_back();
+            let Some(color) = color else { continue };
+            if d.property == "background" || d.property == "background-color" {
+                c.selection_background = Some(color);
+            } else if d.property == "color" {
+                c.selection_text = Some(color);
+            }
+        }
+    }
+
+    /// The look `::-webkit-scrollbar-thumb` and `::-webkit-scrollbar-track` give the element's scrollbars.
+    fn webkit_scrollbar_parts(&self, pseudo: &[(String, Cascaded)], custom: &Rc<BTreeMap<String, String>>) -> Option<CompiledScrollbar> {
+        let (mut thumb, mut hover, mut active, mut track) = (None, None, None, None);
+        let (mut radius, mut border, mut padding) = (0.0, 0.0, 0.0);
+        let mut clip = "border-box".to_string();
+        let mut styled = false;
+        for (name, cascaded) in pseudo {
+            if !name.starts_with("-webkit-scrollbar-thumb") && name != "-webkit-scrollbar-track" {
+                continue;
+            }
+            let d = &cascaded.declaration;
+            let mut value = d.value.trim().to_string();
+            if value.to_ascii_lowercase().contains("var(") {
+                value = self.substitute(&value, custom, 0).unwrap_or_default();
+            }
+            let value = super::lower_invariant(&value);
+            let color = if d.property == "background" || d.property == "background-color" {
+                tokens(&value).iter().filter_map(|t| self.try_color(t).map(|x| x.unwrap_or(BLACK))).next_back()
+            } else {
+                None
+            };
+            styled |= name == "-webkit-scrollbar-thumb" || name == "-webkit-scrollbar-track";
+            match name.as_str() {
+                "-webkit-scrollbar-track" if color.is_some() => track = color,
+                "-webkit-scrollbar-thumb:hover" if color.is_some() => hover = color,
+                "-webkit-scrollbar-thumb:active" if color.is_some() => active = color,
+                "-webkit-scrollbar-thumb" => {
+                    if color.is_some() {
+                        thumb = color;
+                    }
+                    let t = tokens(&value);
+                    if d.property == "border-radius" && t.first().and_then(|r| px(r)).is_some() {
+                        radius = px(&t[0]).unwrap();
+                    } else if (d.property == "border" || d.property == "border-width") && t.iter().find_map(|x| px(x)).is_some() {
+                        border = t.iter().find_map(|x| px(x)).unwrap();
+                    } else if d.property == "padding" && t.first().and_then(|p| px(p)).is_some() {
+                        padding = px(&t[0]).unwrap();
+                    } else if d.property == "background-clip" || d.property == "-webkit-background-clip" {
+                        clip = value.clone();
+                    }
+                }
+                _ => {}
+            }
+        }
+        let inset = match clip.as_str() {
+            "content-box" => border + padding,
+            "padding-box" => border,
+            _ => 0.0,
+        };
+        styled.then(|| CompiledScrollbar { thumb, track, thumb_radius: radius, thumb_inset: inset, webkit: true, thin: false, thumb_hover: hover, thumb_active: active })
+    }
+}
+
+/// The width `::-webkit-scrollbar` gives the element's scrollbars, 0 for `display: none`; None when no rule sets it.
+fn webkit_scrollbar_width(pseudo: &[(String, Cascaded)], sink: &mut HashSet<String>) -> Option<f64> {
+    let (mut width, mut height) = (None, None);
+    let mut hidden = false;
+    for (name, cascaded) in pseudo {
+        if name != "-webkit-scrollbar" {
+            continue;
+        }
+        let d = &cascaded.declaration;
+        let value = super::lower_invariant(d.value.trim());
+        if d.property == "display" {
+            hidden = value == "none";
+        } else if d.property == "width" || d.property == "height" {
+            match px(&value).filter(|&p| p >= 0.0) {
+                None => {
+                    sink.insert(format!("::-webkit-scrollbar {}: {value}", d.property));
+                    continue;
+                }
+                Some(p) => {
+                    if d.property == "width" {
+                        width = Some(p);
+                    } else {
+                        height = Some(p);
+                    }
+                }
+            }
+        }
+    }
+    if hidden {
+        return Some(0.0);
+    }
+    if let (Some(w), Some(h)) = (width, height) {
+        if w != h {
+            sink.insert("::-webkit-scrollbar with a width and a height that differ".into());
+        }
+    }
+    width.or(height)
+}
+
+fn check_pseudo_elements(pseudo: &[(String, Cascaded)], sink: &mut HashSet<String>) {
+    for (name, cascaded) in pseudo {
+        let d = &cascaded.declaration;
+        if (name == "first-line" || name == "first-letter") && !super::IGNORED.contains(&d.property.as_str()) {
+            sink.insert(format!("::{name} styles"));
+        } else if name == "marker" && (d.property == "content" || d.property == "font-size") {
+            sink.insert("::marker content".into());
+        }
+    }
+}
+
+/// The `font` shorthand into its longhands, and the two-sided logical borders into the physical sides.
+pub(crate) fn expand(declarations: Vec<Declaration>, sink: &mut HashSet<String>) -> Vec<Declaration> {
+    let mut list = Vec::with_capacity(declarations.len());
+    let with = |d: &Declaration, property: &str, value: &str| Declaration { property: property.to_string(), value: value.to_string(), important: d.important };
+    for d in declarations {
+        if let Some(sides) = logical_border(&d) {
+            list.extend(sides);
+            continue;
+        }
+        if d.property != "font" {
+            list.push(d);
+            continue;
+        }
+        let value = super::lower_invariant(d.value.trim());
+        if value.contains("var(") {
+            sink.insert("font: var(…)".into());
+            continue;
+        }
+        if WIDE_KEYWORDS.contains(&value.as_str()) {
+            for p in ["font-style", "font-weight", "font-size", "line-height", "font-family"] {
+                list.push(with(&d, p, &value));
+            }
+            continue;
+        }
+        let Some(m) = font_shorthand(&value) else {
+            sink.insert(format!("font: {value}"));
+            continue;
+        };
+        let (mut style, mut weight) = ("normal".to_string(), "normal".to_string());
+        for word in m.pre.split(' ').filter(|w| !w.is_empty()) {
+            if word == "italic" || word == "oblique" {
+                style = word.to_string();
+            } else if matches!(word, "bold" | "bolder" | "lighter") || crate::number::parse_int(word).is_some() {
+                weight = word.to_string();
+            }
+        }
+        list.push(with(&d, "font-style", &style));
+        list.push(with(&d, "font-weight", &weight));
+        list.push(with(&d, "font-size", m.size));
+        list.push(with(&d, "line-height", m.line_height.unwrap_or("normal")));
+        list.push(with(&d, "font-family", m.family.trim()));
+    }
+    list
+}
+
+/// border-inline is border-left and border-right; border-block-width: 1px 3px the top's 1px and the bottom's 3px.
+fn logical_border(d: &Declaration) -> Option<Vec<Declaration>> {
+    let (first, second, part) = match d.property.as_str() {
+        "border-inline" => ("left", "right", ""),
+        "border-block" => ("top", "bottom", ""),
+        "border-inline-width" | "border-inline-style" | "border-inline-color" => ("left", "right", &d.property[13..]),
+        "border-block-width" | "border-block-style" | "border-block-color" => ("top", "bottom", &d.property[12..]),
+        _ => return None,
+    };
+    let value = d.value.trim();
+    let parts: Vec<&str> = if part.is_empty() || value.contains('(') { vec![value] } else { value.split(' ').filter(|p| !p.is_empty()).collect() };
+    if parts.is_empty() || parts.len() > 2 {
+        return Some(vec![d.clone()]);
+    }
+    Some(vec![
+        Declaration { property: format!("border-{first}{part}"), value: parts[0].to_string(), important: d.important },
+        Declaration { property: format!("border-{second}{part}"), value: parts[parts.len() - 1].to_string(), important: d.important },
+    ])
+}
+
+/// A replaced box of natural size `width` by `height` (see the C# `Natural`).
+pub fn natural(s: &mut UiStyle, width: f64, height: f64) {
+    let auto_width = s.width.unit == UiLengthUnit::Auto;
+    let auto_height = s.height.unit == UiLengthUnit::Auto;
+    if width > 0.0 && height > 0.0 {
+        if s.aspect_ratio == 0.0 {
+            s.aspect_ratio = width / height;
+        }
+        if auto_width && auto_height {
+            s.width = UiLength::Points(width);
+        }
+        return;
+    }
+    if auto_width {
+        s.width = UiLength::Points(width);
+    }
+    if auto_height {
+        s.height = UiLength::Points(height);
+    }
+}
+
+/// A view box's width over its height; 0 when there is none or it is degenerate.
+fn view_box_ratio(view_box: Option<&str>) -> f64 {
+    let parts: Vec<&str> = view_box.unwrap_or("").split([' ', ',']).filter(|p| !p.is_empty()).collect();
+    if parts.len() != 4 {
+        return 0.0;
+    }
+    match (parse_double(parts[2]), parse_double(parts[3])) {
+        (Some(w), Some(h)) if w > 0.0 && h > 0.0 => w / h,
+        _ => 0.0,
+    }
+}
+
+fn is_inside(dom: &crate::html::Dom, e: ElementId, ancestor: ElementId) -> bool {
+    let mut at = Some(e);
+    while let Some(x) = at {
+        if x == ancestor {
+            return true;
+        }
+        at = dom[x].parent;
+    }
+    false
+}
+
+/// `Regex.Replace(value, "currentcolor", color, RegexOptions.IgnoreCase)`.
+fn replace_current_color(value: &str, color: &str) -> String {
+    let lower = value.to_ascii_lowercase();
+    let mut out = String::new();
+    let mut i = 0;
+    while let Some(p) = lower[i..].find("currentcolor") {
+        out.push_str(&value[i..i + p]);
+        out.push_str(color);
+        i += p + 12;
+    }
+    out.push_str(&value[i..]);
+    out
+}
+
+/// .NET's `WebUtility.HtmlEncode`.
+pub fn html_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            '&' => out.push_str("&amp;"),
+            c if (160..256).contains(&(c as u32)) || c as u32 > 0xFFFF => out.push_str(&format!("&#{};", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// .NET's `Uri.EscapeDataString`: everything but RFC 3986's unreserved characters percent-encoded (UTF-8, upper case).
+pub fn escape_data_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 3);
+    for &b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// A value's tokens (see the C# `Tokens`).
+pub fn tokens(value: &str) -> Vec<String> {
+    super::paint::tokens(value)
+}

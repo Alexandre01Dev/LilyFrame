@@ -1,0 +1,75 @@
+# Floats in the Rust UI core
+
+CSS 2.1 §9.5 floats, in block containers: `flex::Style.float` (`Float::None`, `Left`, `Right`) and `flex::Style.clear`
+(`Clear::None`, `Left`, `Right`, `Both`). Document ABI 21 exposes them (`lf_ui_style.float_side` and `clear`, under
+`LF_UI_FIELD_POSITION`; C# `UiStyle.Float` and `UiStyle.Clear`, see `rust-ui-retained-abi.md`). The code is
+`native/lilyframe-ui/src/flex/pass/float.rs`, with its uses in `block()`, the inline runs and the line breaker.
+
+## The model
+
+- **Where a float is one.** A child of a block container whose `float` is not `None`, in flow otherwise (an
+  absolute or fixed box's `float` does nothing, as does a flex or grid item's). It is out of the flow: it takes no
+  room in its parent's flow, its margins never collapse, and it is a block formatting context of its own.
+- **Block formatting contexts.** Floats live in a context: the layout root, a float, a flow root, a scroll container,
+  a block with `align-content`, a table, a table cell or caption, a grid, a flex item, an absolute box start one. A
+  block in its parent's flow lays its floats out in its parent's context, so they push the lines and the boxes that
+  come after it, even outside it. The context's floats are a list of their margin boxes in the context root's border
+  box (`Exclusion`), in `Workspace::exclusions`: a context's root records where its own start, and drops them once it
+  is laid out.
+- **A float's box.** Its shrink-to-fit width (CSS 2.1 §10.3.5: the room, within its min-content and max-content
+  widths), then its place: no higher than where it comes in the flow (where the next box would start: margins that
+  collapse through the parent's top are outside the parent), nor than an earlier float's top (rule 5), nor than the
+  floats its own `clear` names; as far to its side as the floats already beside it leave room for. Where it does not
+  fit beside them, it goes down to where one of them ends, until it fits or none is beside it (then at its side, even
+  wider than the room).
+- **Lines.** A run's lines are as wide as the room the floats leave at their top (the band of the container's strut
+  height): `inline::Shape`. A line whose first piece does not fit there goes down to where a float ends. A float
+  between two pieces of a run is placed at the run's top, before the lines are broken: right when it is on the run's
+  first line, as it mostly is.
+- **Boxes that avoid floats.** A formatting context's root, measured content (an image, a measured text leaf) and a
+  table in the flow never overlap a float's margin box: it goes beside the floats (an auto width narrowed to the
+  room), or lower, where a float ends, when its border box does not fit beside them.
+- **`clear`.** A block-level box goes below the floats it names: when its top border edge would be above their
+  bottom, it goes there (clearance), and its top margin no longer collapses with the margins before it or with its
+  parent's.
+- **Holding floats.** A formatting context's root with an auto height is as tall as its floats' margin boxes reach
+  (CSS 2.1 §10.6.7); a block in its parent's context is not.
+- **Intrinsic sizes.** A block container's max-content width adds its floats up side by side, left and right, until
+  a `clear`; a run of lines and a box that avoids floats go beside the floats so far, a block does not. Its
+  min-content width is its widest float, as any child's. Edge 158 sizes the same boxes so.
+
+## Where a child is in the context
+
+A block's position is known only once it is laid out: its top margin may collapse with its children's. It is laid
+out with an estimate (where its own top margin puts it) and laid out again, once, when it lands elsewhere and floats
+are around (before it or placed by it), so its floats and its lines are where they belong. A block laid out among
+floats, or one that placed floats in its parent's context (`FLOATS`), is never taken from the layout cache: a cached
+layout would not place them again, nor see the floats it is beside.
+
+## Painting
+
+The painter breaks a run's lines again to set its glyphs. Beside floats it uses the rooms the layout gave each line
+(`Workspace::float_rooms`, era-scoped as the records, found by the container's layout identity and the run's first
+child), in the order the line breaker asked: the same lines, whatever moved since. A float paints in tree order with
+the in-flow boxes (CSS paints floats after the in-flow blocks' backgrounds and before inline content: not yet).
+
+## Not yet
+
+- A float inside an inline box (`<span><img style="float: left"></span>`) is laid out where it is, not as a float.
+- A float after a run's first line goes at the run's top, not at the line it is on.
+- The band a line checks is its strut's height: a line taller than its strut beside a float that ends within it is
+  not shortened for the rest of its height.
+- Painting order: floats with the in-flow boxes, in tree order.
+- `float: inline-start` and `inline-end`, `clear: inline-start` and `inline-end`: the host maps them by the
+  direction. Vertical writing modes.
+
+## Tests
+
+`src/retained/paint/tests.rs`: `floats_lay_out_as_edge_places_them` (nine pages, each checked in Edge 158: sides, a
+block under the floats, a flow root beside them, `clear`, no room so lower and never above an earlier float, a flow
+root holding its floats, margins, a nested block's floats pushing a later flow root, clearance swallowing a margin,
+a float shrinking to its content, a float in a block whose first child's margin collapses out of it),
+`lines_are_shortened_beside_floats` (lines beside a float, a word too wide going below it, a float in a run; the
+glyphs painted where the layout put the words, again after a paint-only patch), `floats_add_up_in_a_shrink_to_fit_width`
+(Edge's shrink-to-fit widths with floats inside). `src/ffi/document/tests.rs`: `floats_round_trip_through_the_abi`.
+C#: `FloatsAndClearGoThroughTheAbi`.

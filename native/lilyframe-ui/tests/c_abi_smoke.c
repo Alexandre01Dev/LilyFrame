@@ -25,7 +25,11 @@ _Static_assert(offsetof(lf_ui_node_id, slot) == 8 && offsetof(lf_ui_node_id, gen
 _Static_assert(sizeof(lf_ui_node_ref) == 24 && offsetof(lf_ui_node_ref, id) == 8, "node ref layout");
 _Static_assert(sizeof(lf_ui_length) == 16 && offsetof(lf_ui_length, value) == 8, "length layout");
 _Static_assert(sizeof(lf_ui_edge_lengths) == 64 && sizeof(lf_ui_edges) == 32, "edges layout");
-_Static_assert(sizeof(lf_ui_style) == 768 && _Alignof(lf_ui_style) == 8, "style size/alignment");
+_Static_assert(sizeof(lf_ui_style) == 784 && _Alignof(lf_ui_style) == 8, "style size/alignment");
+_Static_assert(LF_UI_DISPLAY_CONTENTS == 19u, "display: contents (document ABI 22)");
+_Static_assert(LF_UI_LENGTH_MIN_CONTENT == 3u && LF_UI_LENGTH_STRETCH == 6u, "size keywords (document ABI 23)");
+_Static_assert(offsetof(lf_ui_style, float_side) == 776 && offsetof(lf_ui_style, clear) == 780 && LF_UI_FLOAT_RIGHT == 2u && LF_UI_CLEAR_BOTH == 3u, "floats (document ABI 21)");
+_Static_assert(offsetof(lf_ui_style, margin_trim) == 768 && offsetof(lf_ui_style, margin_trim_reserved) == 772 && LF_UI_MARGIN_TRIM_BLOCK_START == 1u && LF_UI_MARGIN_TRIM_INLINE_END == 2u && LF_UI_MARGIN_TRIM_BLOCK_END == 4u && LF_UI_MARGIN_TRIM_INLINE_START == 8u, "margin-trim (document ABI 20)");
 _Static_assert(offsetof(lf_ui_style, cursor) == 752 && offsetof(lf_ui_style, pointer) == 764 && sizeof(lf_ui_cursor) == 24 && offsetof(lf_ui_cursor, image) == 20 && LF_UI_CURSOR_ZOOM_OUT == 36u && LF_UI_USER_SELECT_CONTAIN == 4u && LF_UI_POINTER_NONE == 2u && LF_UI_SEMANTIC_ALL == 15u, "cursors (document ABI 17)");
 _Static_assert(LF_UI_MAX_GRID_LINE == 10000000, "grid lines as far as Chromium's (document ABI 17)");
 _Static_assert(offsetof(lf_ui_style, grid_template_columns_offset) == 640 && offsetof(lf_ui_style, grid_auto_rows_length) == 676 && offsetof(lf_ui_style, grid_auto_flow) == 680 && offsetof(lf_ui_style, grid_row_start) == 688 && offsetof(lf_ui_style, grid_column_end) == 736 && sizeof(lf_ui_grid_line) == 16 && offsetof(lf_ui_grid_line, name_offset) == 8 && LF_UI_DISPLAY_INLINE_GRID == 18u && LF_UI_GRID_FLOW_DENSE == 2u && LF_UI_GRID_LINE_SPAN == 2u && LF_UI_JUSTIFY_STRETCH == 6u, "grids (document ABI 16)");
@@ -36,7 +40,9 @@ _Static_assert(sizeof(lf_ui_key_input) == 40 && offsetof(lf_ui_key_input, node) 
 _Static_assert(sizeof(lf_ui_key_event) == 48 && offsetof(lf_ui_key_event, target) == 24, "key event layout");
 _Static_assert(sizeof(lf_ui_access_node) == 56 && offsetof(lf_ui_access_node, bounds) == 40, "access node layout");
 _Static_assert(sizeof(lf_ui_access_info) == 24 && offsetof(lf_ui_access_info, focused) == 16, "access info layout");
-_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 17u, "static position (document ABI 8)");
+_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 23u, "static position (document ABI 8)");
+_Static_assert(LF_UI_POSITION_FIXED == 3u, "fixed position (document ABI 19)");
+_Static_assert(sizeof(lf_ui_scroll) == 48 && offsetof(lf_ui_scroll, x) == 16 && offsetof(lf_ui_scroll, max_y) == 40, "scroll states (document ABI 18)");
 _Static_assert(LF_UI_DISPLAY_INLINE == 4u && LF_UI_DISPLAY_INLINE_BLOCK == 5u && LF_UI_DISPLAY_INLINE_FLEX == 6u && LF_UI_CONTENT_BREAK == 3u, "inline formatting (document ABI 13)");
 _Static_assert(offsetof(lf_ui_style, vertical_align) == 588 && offsetof(lf_ui_style, vertical_align_value) == 592 && LF_UI_VERTICAL_ALIGN_MIDDLE == 5u && LF_UI_VERTICAL_ALIGN_PERCENT == 9u, "vertical-align (document ABI 14)");
 _Static_assert(LF_UI_WHITE_SPACE_PRE == 2u && LF_UI_WHITE_SPACE_PRE_WRAP == 3u && LF_UI_WHITE_SPACE_PRE_LINE == 4u && LF_UI_WHITE_SPACE_BREAK_SPACES == 5u, "white-space (document ABI 14)");
@@ -63,8 +69,8 @@ _Static_assert(sizeof(lf_ui_measure_axis) == 16 && offsetof(lf_ui_measure_axis, 
 _Static_assert(sizeof(lf_ui_measure_request) == 56 && offsetof(lf_ui_measure_request, width) == 24, "measure request layout");
 _Static_assert(offsetof(lf_ui_measure_request, content) == 16 && offsetof(lf_ui_measure_request, height) == 40, "measure request tail");
 _Static_assert(sizeof(lf_ui_size) == 16, "size layout");
-_Static_assert(sizeof(lf_ui_op) == 856 && _Alignof(lf_ui_op) == 8, "op size/alignment");
-_Static_assert(offsetof(lf_ui_op, semantics) == 848, "op semantics");
+_Static_assert(sizeof(lf_ui_op) == 872 && _Alignof(lf_ui_op) == 8, "op size/alignment");
+_Static_assert(offsetof(lf_ui_op, semantics) == 864, "op semantics");
 _Static_assert(offsetof(lf_ui_op, target) == 8 && offsetof(lf_ui_op, parent) == 32, "op refs");
 _Static_assert(offsetof(lf_ui_op, before) == 56 && offsetof(lf_ui_op, style) == 80, "op before/style");
 _Static_assert(sizeof(lf_ui_scene_command) == 88 && offsetof(lf_ui_scene_command, x) == 56, "command layout");
