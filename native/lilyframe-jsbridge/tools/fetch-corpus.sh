@@ -26,6 +26,7 @@ if [ ! -d wpt ]; then
 fi
 if [ ! -d html5lib-tests ]; then
   git clone --quiet --filter=blob:none --sparse --depth 1 https://github.com/html5lib/html5lib-tests html5lib-tests
+  git -C html5lib-tests fetch --quiet --filter=blob:none --unshallow && git -C html5lib-tests checkout --quiet 9329e64  # the last commit with the tree-construction tests (they moved to WPT)
   git -C html5lib-tests sparse-checkout set tree-construction tokenizer
 fi
 [ -f whatwg/entities.json ] || curl -sSfL -o whatwg/entities.json https://html.spec.whatwg.org/entities.json

@@ -1,0 +1,904 @@
+//! The emulated DOM's data, native (DOM.md): an arena of compact nodes, names interned, texts and attributes stored
+//! apart, the tree primitives the JavaScript surface builds on, the HTML serialization, and the record of what changed
+//! for the host. Ids are `u32`; 0 is no node.
+
+pub mod entities;
+mod html5lib;
+pub mod serialize;
+pub mod tokenizer;
+pub mod treebuilder;
+
+use std::collections::HashMap;
+
+pub type Id = u32;
+pub const NONE: Id = 0;
+
+pub const ELEMENT: u8 = 1;
+pub const TEXT: u8 = 3;
+pub const CDATA: u8 = 4;
+pub const PROCESSING_INSTRUCTION: u8 = 7;
+pub const COMMENT: u8 = 8;
+pub const DOCUMENT: u8 = 9;
+pub const DOCTYPE: u8 = 10;
+pub const FRAGMENT: u8 = 11;
+
+/// Namespaces, as small numbers.
+pub const NS_NONE: u8 = 0;
+pub const NS_HTML: u8 = 1;
+pub const NS_SVG: u8 = 2;
+pub const NS_MATHML: u8 = 3;
+pub const NS_XLINK: u8 = 4;
+pub const NS_XML: u8 = 5;
+pub const NS_XMLNS: u8 = 6;
+/// Any other namespace: its URI is the node's `ns_uri` atom.
+pub const NS_OTHER: u8 = 7;
+
+pub const NAMESPACES: [&str; 7] = [
+    "",
+    "http://www.w3.org/1999/xhtml",
+    "http://www.w3.org/2000/svg",
+    "http://www.w3.org/1998/Math/MathML",
+    "http://www.w3.org/1999/xlink",
+    "http://www.w3.org/XML/1998/namespace",
+    "http://www.w3.org/2000/xmlns/",
+];
+
+/// A node: its links in the tree, what it is, and where its data is.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Node {
+    pub parent: Id,
+    pub first: Id,
+    pub last: Id,
+    pub prev: Id,
+    pub next: Id,
+    pub kind: u8,
+    pub ns: u8,
+    pub flags: u16,
+    /// An element's local name, a processing instruction's target, a doctype's name (an atom).
+    pub name: u32,
+    /// An element's prefix (an atom, 0 for none).
+    pub prefix: u32,
+    /// A text-like node's text, an element's attribute list, a doctype's ids: an index in their store.
+    pub data: u32,
+    /// The document it belongs to.
+    pub owner: Id,
+}
+
+/// The node is free (in the arena's free list).
+pub const FREE: u16 = 1;
+/// A template element: its contents fragment is in `Dom::templates`.
+pub const TEMPLATE: u16 = 2;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attr {
+    pub ns: u8,
+    pub prefix: u32,
+    pub local: u32,
+    pub value: String,
+}
+
+/// Names and common strings, interned once per world.
+#[derive(Default)]
+pub struct Atoms {
+    names: Vec<Box<str>>,
+    index: HashMap<Box<str>, u32>,
+}
+
+impl Atoms {
+    pub fn new() -> Atoms {
+        let mut atoms = Atoms::default();
+        atoms.intern("");
+        atoms
+    }
+
+    pub fn intern(&mut self, name: &str) -> u32 {
+        if let Some(&atom) = self.index.get(name) {
+            return atom;
+        }
+        let atom = self.names.len() as u32;
+        self.names.push(name.into());
+        self.index.insert(name.into(), atom);
+        atom
+    }
+
+    pub fn find(&self, name: &str) -> Option<u32> {
+        self.index.get(name).copied()
+    }
+
+    pub fn get(&self, atom: u32) -> &str {
+        &self.names[atom as usize]
+    }
+
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+}
+
+/// What changed in the host's document since it last asked (`__lily_mutations`), as JSON records.
+#[derive(Default)]
+pub struct Records {
+    pub json: Vec<String>,
+}
+
+/// The whole emulated DOM of one world.
+pub struct Dom {
+    pub nodes: Vec<Node>,
+    free: Vec<Id>,
+    pub atoms: Atoms,
+    texts: Vec<String>,
+    free_texts: Vec<u32>,
+    attrs: Vec<Vec<Attr>>,
+    free_attrs: Vec<u32>,
+    pub templates: HashMap<Id, Id>,
+    pub shadows: HashMap<Id, Id>,
+    /// Other namespaces' URIs, by node (NS_OTHER).
+    pub ns_uris: HashMap<Id, u32>,
+    pub doctype_ids: HashMap<Id, (String, String)>,
+    /// A document's mode (treebuilder::NO_QUIRKS, QUIRKS, LIMITED_QUIRKS).
+    pub quirks: HashMap<Id, u8>,
+    /// The host's ids: the page's own nodes keep theirs; nodes script made get negative ones when the host first sees them.
+    pub host_ids: HashMap<Id, i64>,
+    next_host_id: i64,
+    /// The document the host shows, whose changes are recorded.
+    pub main: Id,
+    pub records: Records,
+    /// Bumped on every change of any tree: live collections recompute when it moved.
+    pub version: u64,
+    /// Inside a change made of smaller ones (textContent): those are not recorded one by one.
+    record_pause: u32,
+    /// A script or style element whose text changed by a removal, recorded with the next records.
+    pending_raw: Option<Id>,
+}
+
+impl Default for Dom {
+    fn default() -> Self {
+        Dom::new()
+    }
+}
+
+impl Dom {
+    pub fn new() -> Dom {
+        let mut dom = Dom {
+            nodes: vec![Node::default()],
+            free: Vec::new(),
+            atoms: Atoms::new(),
+            texts: Vec::new(),
+            free_texts: Vec::new(),
+            attrs: Vec::new(),
+            free_attrs: Vec::new(),
+            templates: HashMap::new(),
+            shadows: HashMap::new(),
+            ns_uris: HashMap::new(),
+            doctype_ids: HashMap::new(),
+            quirks: HashMap::new(),
+            host_ids: HashMap::new(),
+            next_host_id: -1,
+            main: NONE,
+            records: Records::default(),
+            version: 0,
+            record_pause: 0,
+            pending_raw: None,
+        };
+        dom.main = dom.create_document();
+        dom
+    }
+
+    pub fn node(&self, id: Id) -> &Node {
+        &self.nodes[id as usize]
+    }
+
+    fn alloc(&mut self, node: Node) -> Id {
+        if let Some(id) = self.free.pop() {
+            self.nodes[id as usize] = node;
+            id
+        } else {
+            self.nodes.push(node);
+            (self.nodes.len() - 1) as Id
+        }
+    }
+
+    fn alloc_text(&mut self, text: String) -> u32 {
+        if let Some(i) = self.free_texts.pop() {
+            self.texts[i as usize] = text;
+            i
+        } else {
+            self.texts.push(text);
+            (self.texts.len() - 1) as u32
+        }
+    }
+
+    // ---- Creating. ----
+
+    pub fn create_document(&mut self) -> Id {
+        let id = self.alloc(Node { kind: DOCUMENT, ..Node::default() });
+        self.nodes[id as usize].owner = id;
+        id
+    }
+
+    pub fn create_element(&mut self, owner: Id, ns: u8, prefix: &str, local: &str) -> Id {
+        let (name, prefix) = (self.atoms.intern(local), self.atoms.intern(prefix));
+        let data = if let Some(i) = self.free_attrs.pop() {
+            self.attrs[i as usize].clear();
+            i
+        } else {
+            self.attrs.push(Vec::new());
+            (self.attrs.len() - 1) as u32
+        };
+        let flags = if ns == NS_HTML && local == "template" { TEMPLATE } else { 0 };
+        let id = self.alloc(Node { kind: ELEMENT, ns, name, prefix, data, owner, flags, ..Node::default() });
+        if flags & TEMPLATE != 0 {
+            // Its contents belong to a document of their own (the template contents owner document), as in a browser.
+            let fragment = self.alloc(Node { kind: FRAGMENT, owner, ..Node::default() });
+            self.templates.insert(id, fragment);
+        }
+        id
+    }
+
+    pub fn set_ns_uri(&mut self, id: Id, uri: &str) {
+        let atom = self.atoms.intern(uri);
+        self.ns_uris.insert(id, atom);
+    }
+
+    pub fn create_text_like(&mut self, owner: Id, kind: u8, text: &str) -> Id {
+        let data = self.alloc_text(text.to_string());
+        self.alloc(Node { kind, data, owner, ..Node::default() })
+    }
+
+    pub fn create_processing_instruction(&mut self, owner: Id, target: &str, text: &str) -> Id {
+        let id = self.create_text_like(owner, PROCESSING_INSTRUCTION, text);
+        self.nodes[id as usize].name = self.atoms.intern(target);
+        id
+    }
+
+    pub fn create_fragment(&mut self, owner: Id) -> Id {
+        self.alloc(Node { kind: FRAGMENT, owner, ..Node::default() })
+    }
+
+    pub fn create_doctype(&mut self, owner: Id, name: &str, public: &str, system: &str) -> Id {
+        let name = self.atoms.intern(name);
+        let id = self.alloc(Node { kind: DOCTYPE, name, owner, ..Node::default() });
+        self.doctype_ids.insert(id, (public.to_string(), system.to_string()));
+        id
+    }
+
+    // ---- Reading. ----
+
+    pub fn kind(&self, id: Id) -> u8 {
+        self.nodes[id as usize].kind
+    }
+
+    pub fn local_name(&self, id: Id) -> &str {
+        self.atoms.get(self.nodes[id as usize].name)
+    }
+
+    pub fn prefix(&self, id: Id) -> &str {
+        self.atoms.get(self.nodes[id as usize].prefix)
+    }
+
+    pub fn namespace_uri(&self, id: Id) -> &str {
+        let n = &self.nodes[id as usize];
+        match n.ns {
+            NS_OTHER => self.ns_uris.get(&id).map_or("", |&a| self.atoms.get(a)),
+            ns => NAMESPACES[ns as usize],
+        }
+    }
+
+    /// An HTML element of this local name.
+    pub fn is_html(&self, id: Id, local: &str) -> bool {
+        let n = &self.nodes[id as usize];
+        n.kind == ELEMENT && n.ns == NS_HTML && self.atoms.get(n.name) == local
+    }
+
+    pub fn data(&self, id: Id) -> &str {
+        let n = &self.nodes[id as usize];
+        match n.kind {
+            TEXT | CDATA | COMMENT | PROCESSING_INSTRUCTION => &self.texts[n.data as usize],
+            _ => "",
+        }
+    }
+
+    pub fn children(&self, id: Id) -> Children<'_> {
+        Children { dom: self, next: self.nodes[id as usize].first }
+    }
+
+    /// The nodes under `root` in tree order (`root` itself not included).
+    pub fn descendants(&self, root: Id) -> Descendants<'_> {
+        Descendants { dom: self, root, next: self.nodes[root as usize].first }
+    }
+
+    pub fn following(&self, root: Id, id: Id) -> Id {
+        let n = &self.nodes[id as usize];
+        if n.first != NONE {
+            return n.first;
+        }
+        let mut at = id;
+        while at != root && at != NONE {
+            let node = &self.nodes[at as usize];
+            if node.next != NONE {
+                return node.next;
+            }
+            at = node.parent;
+        }
+        NONE
+    }
+
+    pub fn root_of(&self, id: Id) -> Id {
+        let mut at = id;
+        while self.nodes[at as usize].parent != NONE {
+            at = self.nodes[at as usize].parent;
+        }
+        at
+    }
+
+    pub fn index_of(&self, id: Id) -> u32 {
+        let mut i = 0;
+        let mut at = self.nodes[id as usize].prev;
+        while at != NONE {
+            i += 1;
+            at = self.nodes[at as usize].prev;
+        }
+        i
+    }
+
+    pub fn child_count(&self, id: Id) -> u32 {
+        self.children(id).count() as u32
+    }
+
+    pub fn child_at(&self, id: Id, index: u32) -> Id {
+        self.children(id).nth(index as usize).unwrap_or(NONE)
+    }
+
+    /// Whether `other` is `id` or under it.
+    pub fn contains(&self, id: Id, other: Id) -> bool {
+        let mut at = other;
+        while at != NONE {
+            if at == id {
+                return true;
+            }
+            at = self.nodes[at as usize].parent;
+        }
+        false
+    }
+
+    /// `textContent`: the data of every descendant text node, in tree order.
+    pub fn text_content(&self, id: Id) -> String {
+        match self.kind(id) {
+            TEXT | CDATA | COMMENT | PROCESSING_INSTRUCTION => self.data(id).to_string(),
+            ELEMENT | FRAGMENT => {
+                let mut text = String::new();
+                for d in self.descendants(id) {
+                    if matches!(self.kind(d), TEXT | CDATA) {
+                        text.push_str(self.data(d));
+                    }
+                }
+                text
+            }
+            _ => String::new(),
+        }
+    }
+
+    /// The tree order position of `a` and `b` as `compareDocumentPosition` gives it (its bit flags).
+    pub fn compare_position(&self, a: Id, b: Id) -> u32 {
+        const DISCONNECTED: u32 = 1;
+        const PRECEDING: u32 = 2;
+        const FOLLOWING: u32 = 4;
+        const CONTAINS: u32 = 8;
+        const CONTAINED_BY: u32 = 16;
+        const IMPLEMENTATION_SPECIFIC: u32 = 32;
+        if a == b {
+            return 0;
+        }
+        let path = |n: Id| {
+            let mut p = vec![n];
+            let mut at = n;
+            while self.nodes[at as usize].parent != NONE {
+                at = self.nodes[at as usize].parent;
+                p.push(at);
+            }
+            p.reverse();
+            p
+        };
+        let (pa, pb) = (path(a), path(b));
+        if pa[0] != pb[0] {
+            return DISCONNECTED | IMPLEMENTATION_SPECIFIC | if a < b { FOLLOWING } else { PRECEDING };
+        }
+        let mut i = 0;
+        while i < pa.len() && i < pb.len() && pa[i] == pb[i] {
+            i += 1;
+        }
+        if i == pa.len() {
+            return CONTAINED_BY | FOLLOWING;
+        }
+        if i == pb.len() {
+            return CONTAINS | PRECEDING;
+        }
+        // Siblings under the common ancestor: which comes first.
+        let (sa, sb) = (pa[i], pb[i]);
+        let mut at = self.nodes[sa as usize].next;
+        while at != NONE {
+            if at == sb {
+                return FOLLOWING;
+            }
+            at = self.nodes[at as usize].next;
+        }
+        PRECEDING
+    }
+
+    // ---- Attributes. ----
+
+    pub fn attrs(&self, id: Id) -> &[Attr] {
+        let n = &self.nodes[id as usize];
+        if n.kind == ELEMENT { &self.attrs[n.data as usize] } else { &[] }
+    }
+
+    fn attrs_mut(&mut self, id: Id) -> &mut Vec<Attr> {
+        let data = self.nodes[id as usize].data;
+        &mut self.attrs[data as usize]
+    }
+
+    /// The value of the attribute of this qualified name (`getAttribute`; an HTML element's names in lower case).
+    pub fn get_attr(&self, id: Id, name: &str) -> Option<&str> {
+        let n = &self.nodes[id as usize];
+        let lower;
+        let name = if n.ns == NS_HTML && name.bytes().any(|b| b.is_ascii_uppercase()) {
+            lower = name.to_ascii_lowercase();
+            lower.as_str()
+        } else {
+            name
+        };
+        self.attrs(id).iter().find(|a| self.qualified(a) == name).map(|a| a.value.as_str())
+    }
+
+    pub fn get_attr_ns(&self, id: Id, ns: u8, local: &str) -> Option<&str> {
+        let local = self.atoms.find(local)?;
+        self.attrs(id).iter().find(|a| a.ns == ns && a.local == local).map(|a| a.value.as_str())
+    }
+
+    pub fn qualified(&self, a: &Attr) -> std::borrow::Cow<'_, str> {
+        if a.prefix == 0 {
+            self.atoms.get(a.local).into()
+        } else {
+            format!("{}:{}", self.atoms.get(a.prefix), self.atoms.get(a.local)).into()
+        }
+    }
+
+    /// Sets an attribute by qualified name (`setAttribute`: lower-cased on an HTML element of an HTML document).
+    pub fn set_attr(&mut self, id: Id, name: &str, value: &str) {
+        let name = if self.nodes[id as usize].ns == NS_HTML { name.to_ascii_lowercase() } else { name.to_string() };
+        let existing = self.attrs(id).iter().position(|a| self.qualified(a) == name);
+        match existing {
+            Some(i) => self.attrs_mut(id)[i].value = value.to_string(),
+            None => {
+                let local = self.atoms.intern(&name);
+                self.attrs_mut(id).push(Attr { ns: NS_NONE, prefix: 0, local, value: value.to_string() });
+            }
+        }
+        self.changed_attr(id, &name, Some(value));
+    }
+
+    pub fn set_attr_ns(&mut self, id: Id, ns: u8, prefix: &str, local: &str, value: &str) {
+        let (local_atom, prefix_atom) = (self.atoms.intern(local), self.atoms.intern(prefix));
+        let existing = self.attrs(id).iter().position(|a| a.ns == ns && a.local == local_atom);
+        match existing {
+            Some(i) => self.attrs_mut(id)[i].value = value.to_string(),
+            None => self.attrs_mut(id).push(Attr { ns, prefix: prefix_atom, local: local_atom, value: value.to_string() }),
+        }
+        let qualified = if prefix.is_empty() { local.to_string() } else { format!("{prefix}:{local}") };
+        self.changed_attr(id, &qualified, Some(value));
+    }
+
+    /// Removes the attribute of this qualified name; whether there was one.
+    pub fn remove_attr(&mut self, id: Id, name: &str) -> bool {
+        let name = if self.nodes[id as usize].ns == NS_HTML { name.to_ascii_lowercase() } else { name.to_string() };
+        let Some(i) = self.attrs(id).iter().position(|a| self.qualified(a) == name) else { return false };
+        self.attrs_mut(id).remove(i);
+        self.changed_attr(id, &name, None);
+        true
+    }
+
+    pub fn remove_attr_ns(&mut self, id: Id, ns: u8, local: &str) -> bool {
+        let Some(local_atom) = self.atoms.find(local) else { return false };
+        let Some(i) = self.attrs(id).iter().position(|a| a.ns == ns && a.local == local_atom) else { return false };
+        let a = self.attrs_mut(id).remove(i);
+        let qualified = self.qualified(&a).into_owned();
+        self.changed_attr(id, &qualified, None);
+        true
+    }
+
+    /// Puts attributes as a parser gives them (no record: the node is not in the host's document yet).
+    pub fn push_attr(&mut self, id: Id, attr: Attr) {
+        if !self.attrs(id).iter().any(|a| a.ns == attr.ns && a.local == attr.local) {
+            self.attrs_mut(id).push(attr);
+        }
+    }
+
+    // ---- Changing. ----
+
+    /// Puts `node` (taken out of where it was) into `parent` before `child` (NONE: last). No validity check: the
+    /// JavaScript surface does the DOM's, with its exceptions.
+    pub fn insert(&mut self, parent: Id, node: Id, child: Id) {
+        if self.nodes[node as usize].kind == FRAGMENT {
+            // A fragment's children, in order.
+            while self.nodes[node as usize].first != NONE {
+                let first = self.nodes[node as usize].first;
+                self.insert(parent, first, child);
+            }
+            return;
+        }
+        self.remove(node);
+        let prev = if child == NONE { self.nodes[parent as usize].last } else { self.nodes[child as usize].prev };
+        {
+            let n = &mut self.nodes[node as usize];
+            n.parent = parent;
+            n.prev = prev;
+            n.next = child;
+        }
+        if prev == NONE {
+            self.nodes[parent as usize].first = node;
+        } else {
+            self.nodes[prev as usize].next = node;
+        }
+        if child == NONE {
+            self.nodes[parent as usize].last = node;
+        } else {
+            self.nodes[child as usize].prev = node;
+        }
+        self.adopt(node, self.nodes[parent as usize].owner_of(parent));
+        self.version += 1;
+        self.changed_insert(parent, node);
+    }
+
+    /// Takes `node` out of its parent.
+    pub fn remove(&mut self, node: Id) {
+        let n = self.nodes[node as usize];
+        if n.parent == NONE {
+            return;
+        }
+        self.changed_remove(n.parent, node);
+        if n.prev == NONE {
+            self.nodes[n.parent as usize].first = n.next;
+        } else {
+            self.nodes[n.prev as usize].next = n.next;
+        }
+        if n.next == NONE {
+            self.nodes[n.parent as usize].last = n.prev;
+        } else {
+            self.nodes[n.next as usize].prev = n.prev;
+        }
+        let m = &mut self.nodes[node as usize];
+        m.parent = NONE;
+        m.prev = NONE;
+        m.next = NONE;
+        self.version += 1;
+    }
+
+    /// Gives `node` and its subtree to `document` (`adoptNode`'s tree part).
+    pub fn adopt(&mut self, node: Id, document: Id) {
+        if self.nodes[node as usize].owner == document {
+            return;
+        }
+        self.nodes[node as usize].owner = document;
+        let under: Vec<Id> = self.descendants(node).collect();
+        for d in under {
+            self.nodes[d as usize].owner = document;
+        }
+    }
+
+    pub fn set_data(&mut self, id: Id, text: &str) {
+        let n = self.nodes[id as usize];
+        if !matches!(n.kind, TEXT | CDATA | COMMENT | PROCESSING_INSTRUCTION) {
+            return;
+        }
+        self.texts[n.data as usize] = text.to_string();
+        self.version += 1;
+        self.changed_data(id);
+    }
+
+    /// `textContent = text` on an element or fragment: its children replaced by one text node (none for "").
+    pub fn set_text_content(&mut self, id: Id, text: &str) -> Id {
+        match self.kind(id) {
+            ELEMENT | FRAGMENT => {
+                self.record_pause += 1;
+                while self.nodes[id as usize].first != NONE {
+                    let first = self.nodes[id as usize].first;
+                    self.remove(first);
+                }
+                let owner = self.nodes[id as usize].owner;
+                let created = if text.is_empty() {
+                    NONE
+                } else {
+                    let t = self.create_text_like(owner, TEXT, text);
+                    self.insert(id, t, NONE);
+                    t
+                };
+                self.record_pause -= 1;
+                self.changed_text(id, created, text);
+                created
+            }
+            _ => {
+                self.set_data(id, text);
+                NONE
+            }
+        }
+    }
+
+    /// A copy of `id` (and its subtree when `deep`), owned by `owner` (`cloneNode`, `importNode`).
+    pub fn clone_node(&mut self, id: Id, deep: bool, owner: Id) -> Id {
+        let n = self.nodes[id as usize];
+        let copy = match n.kind {
+            ELEMENT => {
+                let (prefix, local) = (self.prefix(id).to_string(), self.local_name(id).to_string());
+                let c = self.create_element(owner, n.ns, &prefix, &local);
+                if n.ns == NS_OTHER {
+                    let uri = self.namespace_uri(id).to_string();
+                    self.set_ns_uri(c, &uri);
+                }
+                let attrs = self.attrs(id).to_vec();
+                *self.attrs_mut(c) = attrs;
+                if let (Some(&from), Some(&to)) = (self.templates.get(&id), self.templates.get(&c)) {
+                    if deep {
+                        let kids: Vec<Id> = self.children(from).collect();
+                        for k in kids {
+                            let kc = self.clone_node(k, true, owner);
+                            self.insert(to, kc, NONE);
+                        }
+                    }
+                }
+                c
+            }
+            TEXT | CDATA | COMMENT => {
+                let text = self.data(id).to_string();
+                self.create_text_like(owner, n.kind, &text)
+            }
+            PROCESSING_INSTRUCTION => {
+                let (target, text) = (self.local_name(id).to_string(), self.data(id).to_string());
+                self.create_processing_instruction(owner, &target, &text)
+            }
+            DOCTYPE => {
+                let name = self.local_name(id).to_string();
+                let (public, system) = self.doctype_ids.get(&id).cloned().unwrap_or_default();
+                self.create_doctype(owner, &name, &public, &system)
+            }
+            FRAGMENT => self.create_fragment(owner),
+            _ => self.create_document(),
+        };
+        if deep {
+            let kids: Vec<Id> = self.children(id).collect();
+            for k in kids {
+                let doc = if n.kind == DOCUMENT { copy } else { owner };
+                let kc = self.clone_node(k, true, doc);
+                self.insert(copy, kc, NONE);
+            }
+        }
+        copy
+    }
+
+    // ---- What changed, for the host (its document only). ----
+
+    fn in_main(&self, id: Id) -> bool {
+        self.main != NONE && self.root_of(id) == self.main
+    }
+
+    fn host_id(&mut self, id: Id) -> i64 {
+        if let Some(&h) = self.host_ids.get(&id) {
+            return h;
+        }
+        let h = self.next_host_id;
+        self.next_host_id -= 1;
+        self.host_ids.insert(id, h);
+        h
+    }
+
+    /// The host's view of a node: an element, a script or style with its raw text, a text node; None for what the host
+    /// does not show (comments, processing instructions, doctypes).
+    fn host_node(&mut self, id: Id, out: &mut String) -> bool {
+        use std::fmt::Write;
+        let n = self.nodes[id as usize];
+        match n.kind {
+            TEXT | CDATA => {
+                let h = self.host_id(id);
+                let _ = write!(out, "{{\"i\":{h},\"x\":{}}}", json(self.data(id)));
+                true
+            }
+            ELEMENT => {
+                let h = self.host_id(id);
+                let tag = self.local_name(id).to_string();
+                let _ = write!(out, "{{\"i\":{h},\"t\":{},\"a\":{{", json(&tag));
+                let attrs: Vec<(String, String)> = self.attrs(id).iter().map(|a| (self.qualified(a).into_owned(), a.value.clone())).collect();
+                for (k, (name, value)) in attrs.iter().enumerate() {
+                    let _ = write!(out, "{}{}:{}", if k > 0 { "," } else { "" }, json(name), json(value));
+                }
+                out.push('}');
+                if n.ns == NS_HTML && (tag == "script" || tag == "style") {
+                    let _ = write!(out, ",\"r\":{}}}", json(&self.text_content(id)));
+                } else {
+                    out.push_str(",\"c\":[");
+                    let kids: Vec<Id> = self.children(id).collect();
+                    let mut first = true;
+                    for k in kids {
+                        let mut child = String::new();
+                        if self.host_node(k, &mut child) {
+                            if !first {
+                                out.push(',');
+                            }
+                            out.push_str(&child);
+                            first = false;
+                        }
+                    }
+                    out.push_str("]}");
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn raw_parent(&self, id: Id) -> Option<Id> {
+        let p = self.nodes[id as usize].parent;
+        (p != NONE && (self.is_html(p, "script") || self.is_html(p, "style"))).then_some(p)
+    }
+
+    fn record_raw(&mut self, element: Id) {
+        let h = self.host_id(element);
+        let text = self.text_content(element);
+        self.records.json.push(format!("{{\"o\":\"raw\",\"i\":{h},\"x\":{}}}", json(&text)));
+    }
+
+    fn changed_insert(&mut self, parent: Id, node: Id) {
+        if self.record_pause > 0 || !self.in_main(parent) {
+            return;
+        }
+        if self.is_html(parent, "script") || self.is_html(parent, "style") {
+            return self.record_raw(parent);
+        }
+        let mut n = String::new();
+        if !self.host_node(node, &mut n) {
+            return;
+        }
+        // The next sibling the host knows (it does not see comments and the like).
+        let mut before = self.nodes[node as usize].next;
+        while before != NONE && !matches!(self.kind(before), ELEMENT | TEXT | CDATA) {
+            before = self.nodes[before as usize].next;
+        }
+        let p = self.host_id(parent);
+        let b = if before == NONE { "null".to_string() } else { self.host_id(before).to_string() };
+        self.records.json.push(format!("{{\"o\":\"insert\",\"p\":{p},\"b\":{b},\"n\":{n}}}"));
+    }
+
+    fn changed_remove(&mut self, parent: Id, node: Id) {
+        if self.record_pause > 0 || !self.in_main(parent) || !matches!(self.kind(node), ELEMENT | TEXT | CDATA) {
+            return;
+        }
+        if self.is_html(parent, "script") || self.is_html(parent, "style") {
+            // After the removal: the parent's new text.
+            self.pending_raw = Some(parent);
+            return;
+        }
+        let (p, i) = (self.host_id(parent), self.host_id(node));
+        self.records.json.push(format!("{{\"o\":\"remove\",\"p\":{p},\"i\":{i}}}"));
+    }
+
+    fn changed_attr(&mut self, id: Id, name: &str, value: Option<&str>) {
+        self.version += 1;
+        if self.record_pause > 0 || !self.in_main(id) {
+            return;
+        }
+        let h = self.host_id(id);
+        let v = value.map_or("null".to_string(), json);
+        self.records.json.push(format!("{{\"o\":\"attr\",\"i\":{h},\"n\":{},\"v\":{v}}}", json(name)));
+    }
+
+    fn changed_data(&mut self, id: Id) {
+        if self.record_pause > 0 || !self.in_main(id) {
+            return;
+        }
+        if let Some(p) = self.raw_parent(id) {
+            return self.record_raw(p);
+        }
+        if !matches!(self.kind(id), TEXT | CDATA) {
+            return;
+        }
+        let h = self.host_id(id);
+        let x = json(self.data(id));
+        self.records.json.push(format!("{{\"o\":\"data\",\"i\":{h},\"x\":{x}}}"));
+    }
+
+    fn changed_text(&mut self, id: Id, created: Id, text: &str) {
+        if self.record_pause > 0 || !self.in_main(id) {
+            return;
+        }
+        if self.is_html(id, "script") || self.is_html(id, "style") {
+            return self.record_raw(id);
+        }
+        let h = self.host_id(id);
+        if created == NONE {
+            self.records.json.push(format!("{{\"o\":\"text\",\"i\":{h},\"x\":\"\"}}"));
+        } else {
+            let t = self.host_id(created);
+            self.records.json.push(format!("{{\"o\":\"text\",\"i\":{h},\"t\":{t},\"x\":{}}}", json(text)));
+        }
+    }
+
+    /// The records since the last call, as a JSON array.
+    pub fn take_records(&mut self) -> String {
+        if let Some(p) = self.pending_raw.take() {
+            self.record_raw(p);
+        }
+        let out = format!("[{}]", self.records.json.join(","));
+        self.records.json.clear();
+        out
+    }
+
+    /// A node of the host's page gets the host's id.
+    pub fn set_host_id(&mut self, id: Id, host: i64) {
+        self.host_ids.insert(id, host);
+    }
+
+    pub fn host_id_of(&self, id: Id) -> Option<i64> {
+        self.host_ids.get(&id).copied()
+    }
+
+    pub fn node_of_host_id(&self, host: i64) -> Id {
+        self.host_ids.iter().find(|&(_, &h)| h == host).map_or(NONE, |(&id, _)| id)
+    }
+}
+
+impl Node {
+    fn owner_of(&self, id: Id) -> Id {
+        if self.kind == DOCUMENT { id } else { self.owner }
+    }
+}
+
+pub struct Children<'a> {
+    dom: &'a Dom,
+    next: Id,
+}
+
+impl Iterator for Children<'_> {
+    type Item = Id;
+    fn next(&mut self) -> Option<Id> {
+        if self.next == NONE {
+            return None;
+        }
+        let id = self.next;
+        self.next = self.dom.nodes[id as usize].next;
+        Some(id)
+    }
+}
+
+pub struct Descendants<'a> {
+    dom: &'a Dom,
+    root: Id,
+    next: Id,
+}
+
+impl Iterator for Descendants<'_> {
+    type Item = Id;
+    fn next(&mut self) -> Option<Id> {
+        if self.next == NONE {
+            return None;
+        }
+        let id = self.next;
+        self.next = self.dom.following(self.root, id);
+        Some(id)
+    }
+}
+
+/// A JSON string literal.
+pub fn json(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
