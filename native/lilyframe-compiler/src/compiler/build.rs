@@ -655,13 +655,13 @@ impl Compilation {
         let mut auto_height = s.height.unit == UiLengthUnit::Auto;
         if auto_width {
             if let Some(width) = self.pixels(e.attr("width")) {
-                s.width = UiLength::Points(width);
+                s.width = UiLength::Points(width as f64);
                 auto_width = false;
             }
         }
         if auto_height {
             if let Some(height) = self.pixels(e.attr("height")) {
-                s.height = UiLength::Points(height);
+                s.height = UiLength::Points(height as f64);
                 auto_height = false;
             }
         }
