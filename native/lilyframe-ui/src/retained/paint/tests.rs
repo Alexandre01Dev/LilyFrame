@@ -8387,3 +8387,27 @@ fn balanced_flex_lines_break_as_edge_does() {
         [(0.0, 0.0, 100.0, 50.0), (-50.0, 50.0, 200.0, 50.0)]
     );
 }
+
+/// An automatic repeat counts the tracks of a `repeat(<count>, ...)` beside it as often as they repeat (as Edge 158,
+/// WPT css-grid `subgrid/parent-repeat-auto-fit-001`): `repeat(auto-fit, 10px) repeat(100, 10px)` in 50 repeats once
+/// (the hundred others overflow already), so an item at column 3 starts after its collapsed track and one of 10.
+#[test]
+fn an_automatic_repeat_counts_the_repeats_beside_it() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let grid = grid_container(
+        &mut text,
+        50.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "repeat(auto-fit, 10px) repeat(100, 10px)")],
+    );
+    let item = grid_item(
+        10.0,
+        (GridLine::Line { number: 3, named: false }, GridLine::Auto),
+        (GridLine::Auto, GridLine::Auto),
+    );
+    let ids = apply(&mut document, &[insert(None, grid), insert(Some(0), item)], &text);
+    assert_eq!(rects_of(&document, &ids)[1], (10.0, 0.0, 10.0, 10.0));
+}

@@ -2144,10 +2144,12 @@ fn found_is(name: &str, suffix: &str, area: &str, edge: &str) -> bool {
 fn auto_repetitions(list: &str, available: Option<f64>, minimum: Option<f64>, gap: f64) -> u32 {
     struct Measure {
         others: f64,
-        other_count: u32,
+        other_count: f64,
         repeated: f64,
         repeated_count: u32,
         inside: bool,
+        /// How many times the repeat being read repeats its tracks (1 outside one).
+        times: f64,
         reference: Option<f64>,
     }
     impl TrackSink for Measure {
@@ -2169,15 +2171,20 @@ fn auto_repetitions(list: &str, available: Option<f64>, minimum: Option<f64>, ga
                 self.repeated += size;
                 self.repeated_count += 1;
             } else {
-                self.others += size;
-                self.other_count += 1;
+                // A track of a `repeat(<count>, ...)` counts as often as it repeats.
+                self.others += size * self.times;
+                self.other_count += self.times;
             }
         }
         fn repeat(&mut self, count: Repeat) {
             self.inside = matches!(count, Repeat::AutoFill | Repeat::AutoFit);
+            if let Repeat::Count(times) = count {
+                self.times = f64::from(times.min(strings::MAX_GRID_LINE));
+            }
         }
         fn end_repeat(&mut self) {
             self.inside = false;
+            self.times = 1.0;
         }
     }
     if !list.contains("auto-fill") && !list.contains("auto-fit") {
@@ -2185,10 +2192,11 @@ fn auto_repetitions(list: &str, available: Option<f64>, minimum: Option<f64>, ga
     }
     let mut measure = Measure {
         others: 0.0,
-        other_count: 0,
+        other_count: 0.0,
         repeated: 0.0,
         repeated_count: 0,
         inside: false,
+        times: 1.0,
         reference: available.or(minimum),
     };
     let _ = strings::track_list(list, &mut measure);
@@ -2197,7 +2205,7 @@ fn auto_repetitions(list: &str, available: Option<f64>, minimum: Option<f64>, ga
     }
     // f(n) = others + n * repeated + (other_count + n * repeated_count - 1) * gap, within `available`.
     let per = measure.repeated + gap * measure.repeated_count as f64;
-    let fixed = measure.others + (measure.other_count as f64 - 1.0) * gap;
+    let fixed = measure.others + (measure.other_count - 1.0) * gap;
     let most = (strings::MAX_GRID_LINE / measure.repeated_count).max(1);
     let count = match (available, minimum) {
         (Some(available), _) if per > 0.0 => ((available - fixed) / per).floor(),
