@@ -16,8 +16,10 @@ pub(super) enum InlineKind {
     Text,
     /// An inline box: its children are in the run (an empty one with horizontal margins, borders or padding too).
     Box,
-    /// One unbreakable box: an `inline-block`, an `inline-flex`, measured content, a block inside an inline box.
+    /// One unbreakable box: an `inline-block`, an `inline-flex`, measured content.
     Atomic,
+    /// A block-level box inside an inline box: a line of its own.
+    Block,
     /// Not on the lines: out of flow, not displayed, an empty inline box.
     Other,
 }
@@ -122,6 +124,10 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
                 baseline: entry.baseline,
                 line_height: entry.strut.map_or(0.0, |strut| strut.height),
             },
+            InlineKind::Block => Item::Block {
+                width: entry.width,
+                height: entry.height,
+            },
             InlineKind::Other => Item::Skip,
         }
     }
@@ -215,6 +221,10 @@ impl inline::Sink for RunSink<'_> {
         }
     }
 
+    fn block(&mut self, node: u32, x: f64, top: f64) {
+        self.atomic(node, x, top);
+    }
+
     fn line(&mut self, top: f64, height: f64, _baseline: f64) {
         if self.lines.try_reserve(1).is_ok() {
             self.lines.push([top, height, self.line_start]);
@@ -270,7 +280,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         {
             return InlineKind::Other;
         }
-        if !style.inline || style.display != Display::Block {
+        if !style.inline {
+            return InlineKind::Block;
+        }
+        if style.display != Display::Block {
             return InlineKind::Atomic;
         }
         if self.source.first_child(node).is_some() {
@@ -420,9 +433,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 entry.area = strut.map_or((0.0, 0.0), |strut| strut.area);
                 continue;
             }
-            if entry.kind != InlineKind::Atomic {
+            if !matches!(entry.kind, InlineKind::Atomic | InlineKind::Block) {
                 continue;
             }
+            let block = entry.kind == InlineKind::Block;
             // Its own line height, for a percentage `vertical-align`.
             self.ws.inline_entries[index].strut = self
                 .measurer
@@ -446,12 +460,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 }
                 Sizing::Layout => {
                     let line = inner_width.map(|width| (width - margins.horizontal()).max(0.0));
+                    // A block in an inline box fills the line, as in its container's flow.
+                    let fill = line.filter(|_| block && style.width.is_auto());
                     let record = self.compute(
                         entry.node,
                         depth + 1,
                         inner_width,
                         inner_height,
-                        None,
+                        fill,
                         None,
                         line,
                         None,
@@ -476,7 +492,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         }
                         _ => height,
                     };
-                    (laid.width + margins.horizontal(), height, baseline, record)
+                    // A block's line is the whole line, as tall as its margin box.
+                    let width = if block {
+                        inner_width.unwrap_or(laid.width + margins.horizontal())
+                    } else {
+                        laid.width + margins.horizontal()
+                    };
+                    (width, height, if block { height } else { baseline }, record)
                 }
             };
             let entry = &mut self.ws.inline_entries[index];
@@ -689,7 +711,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         placed: true,
                     }
                 }
-                InlineKind::Atomic if extent.placed => {
+                InlineKind::Atomic | InlineKind::Block if extent.placed => {
                     let laid = self.ws.records[entry.record as usize];
                     Rect4 {
                         x: left + extent.left + entry.margins.left,
@@ -770,7 +792,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             };
             let (x, y) = (rect.x - origin_x, rect.y - origin_y);
             let record = match entry.kind {
-                InlineKind::Atomic => {
+                InlineKind::Atomic | InlineKind::Block => {
                     self.place(entry.record, x, y, entry.margins, inner_width, inner_height)?
                 }
                 InlineKind::Other => {

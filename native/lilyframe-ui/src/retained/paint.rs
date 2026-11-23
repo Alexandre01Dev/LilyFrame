@@ -904,7 +904,16 @@ impl inline::Source for PaintSource<'_> {
                     .map_or(0.0, |strut| strut.height),
             }
         };
-        if !layout.inline || layout.display != Display::Block {
+        // A block in an inline box: a line of its own, as the layout gave it (the line's width, its margin box).
+        if !layout.inline {
+            let rect = entry.rect.unwrap_or(Rect::EMPTY);
+            let margins = layout.margin.resolve(Some(self.containing));
+            return Item::Block {
+                width: rect.width + margins.horizontal(),
+                height: rect.height + margins.vertical(),
+            };
+        }
+        if layout.display != Display::Block {
             return atomic();
         }
         let boxed = || {

@@ -56,6 +56,9 @@ pub(crate) enum Item<'a> {
     },
     /// A forced line break (`<br>`), with its own font's line box, which its line holds.
     Break { strut: Option<LineMetrics> },
+    /// A block-level box inside an inline box (CSS 2.1 §9.2.1.1): a line of its own, as wide as the line, as tall as
+    /// its margin box (no strut).
+    Block { width: f64, height: f64 },
     /// An inline box: its children are items in its place, after its start edge (its left margin, border and padding)
     /// and before its end edge (right); `strut` is its own font's line box, which the lines its edges are on hold, and
     /// `em` that font, which its children align to (its parent's without one).
@@ -201,6 +204,9 @@ pub(crate) trait Sink {
     fn word(&mut self, _node: u32, _text: &str, _x: f64, _width: f64, _baseline: f64) {}
     /// An atomic inline's margin box, its top-left corner at (`x`, `top`).
     fn atomic(&mut self, _node: u32, _x: f64, _top: f64) {}
+
+    /// A block inside an inline box, on its own line at `top`.
+    fn block(&mut self, _node: u32, _x: f64, _top: f64) {}
     /// An inline box starts: its start edge (from its left margin edge) at `x`, on `baseline`.
     fn open(&mut self, _node: u32, _x: f64, _baseline: f64) {}
     /// An inline box ends: its end edge (from its right padding edge) at `x`, on `baseline`.
@@ -267,6 +273,8 @@ enum Piece<'s> {
         descent: f64,
         place: Place,
     },
+    /// A block inside an inline box: alone on its line.
+    Block { node: u32, width: f64, height: f64 },
     /// A forced break: a `<br>` (its node, its font's extent), or a text run's newline (no node, no extent).
     Break {
         node: Option<u32>,
@@ -622,6 +630,14 @@ impl<'s, S: Source> Cursor<'s, S> {
                         place,
                     });
                 }
+                Item::Block { width, height } => {
+                    self.finish(node);
+                    return Some(Piece::Block {
+                        node,
+                        width,
+                        height,
+                    });
+                }
                 Item::Break { strut } => {
                     self.finish(node);
                     let (ascent, descent) = strut_extent(strut);
@@ -963,6 +979,27 @@ impl<'s, S: Source> Breaker<'s, S> {
                     });
                 }
                 Some(Piece::Opportunity) => {}
+                Some(Piece::Block {
+                    node,
+                    width: block,
+                    height,
+                }) => {
+                    // A block in an inline box ends the line before it and takes one of its own, as tall as its
+                    // margin box (CSS 2.1 §9.2.1.1, as Chromium's block-in-inline).
+                    if placed {
+                        cursor = before;
+                        forced = true;
+                        break;
+                    }
+                    if let Some((sink, offset, _, line)) = place.as_mut() {
+                        sink.block(node, *offset + width, line.top);
+                    }
+                    width += block;
+                    extent = Extent::of(None).with(height, 0.0, Place::LINE);
+                    placed = true;
+                    forced = true;
+                    break;
+                }
                 Some(Piece::Break {
                     node,
                     ascent,

@@ -7445,3 +7445,82 @@ fn sticky_boxes_lay_out_as_edge_does() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// A block inside an inline box (CSS 2.1 §9.2.1.1), as Edge 158 lays it out: the line before it ends, the block takes
+/// a line of its own as wide as the line and as tall as its margin box (no strut), the line after it holds the rest; the
+/// inline box spans them all, as wide as the line; a block alone in an inline box makes no line before or after it.
+#[test]
+fn a_block_inside_an_inline_box_takes_a_line_of_its_own() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    let (mut split, font) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = sized(300.0, 0.0);
+    container.layout.display = Display::Block;
+    container.layout.height = Length::Auto;
+    container.strut = Some(Strut { font, style: SET });
+    let inline = |style: Style| {
+        let mut style = style;
+        style.layout.display = Display::Block;
+        style.layout.inline = true;
+        style.layout.shrink = 1.0;
+        style
+    };
+    let mut span = inline(Style::default());
+    span.layout.position = Position::Static;
+    let mut block = sized(0.0, 10.0);
+    block.layout.display = Display::Block;
+    block.layout.position = Position::Static;
+    block.layout.width = Length::Auto;
+    block.layout.margin.top = Length::Points(5.0);
+    block.layout.margin.bottom = Length::Points(5.0);
+    let before = inline(text_leaf(Style::default(), font, &mut text, "ab "));
+    let first = inline(text_leaf(Style::default(), font, &mut text, "cd "));
+    let last = inline(text_leaf(Style::default(), font, &mut text, " ef"));
+    let after = inline(text_leaf(Style::default(), font, &mut text, " gh"));
+    let ids = apply(
+        &mut split,
+        &[
+            insert(None, root),
+            insert(Some(0), container),
+            insert(Some(1), before),
+            insert(Some(1), span),
+            insert(Some(3), first),
+            insert(Some(3), block),
+            insert(Some(3), last),
+            insert(Some(1), after),
+        ],
+        &text,
+    );
+    let rects = rects_of(&split, &ids);
+    // Two lines of the strut's 18 and the block's line of 20 between them.
+    assert_eq!(rects[1], (0.0, 0.0, 300.0, 56.0));
+    assert_eq!(rects[5], (0.0, 23.0, 300.0, 10.0));
+    // The inline box spans the block's line, as wide as the line.
+    assert_eq!((rects[3].0, rects[3].2), (0.0, 300.0));
+    assert!(rects[3].1 < 18.0 && rects[3].1 + rects[3].3 > 38.0);
+    // The text after the block is on the third line.
+    assert!(rects[6].1 >= 38.0, "{:?}", rects[6]);
+
+    // A block alone in an inline box: no line before or after it.
+    let (mut document, _) = document();
+    let mut alone = sized(0.0, 10.0);
+    alone.layout.display = Display::Block;
+    alone.layout.position = Position::Static;
+    alone.layout.width = Length::Auto;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), container),
+            insert(Some(1), span),
+            insert(Some(2), alone),
+        ],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1], (0.0, 0.0, 300.0, 10.0));
+    assert_eq!(rects[3], (0.0, 0.0, 300.0, 10.0));
+}
