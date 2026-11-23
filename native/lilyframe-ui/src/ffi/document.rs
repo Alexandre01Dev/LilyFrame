@@ -16,26 +16,26 @@ use super::{BUFFER_TOO_SMALL, INVALID_ARGUMENT, OK, PANIC, checked_range, overla
 use crate::flex::{
     Align, AlignContent, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
     Float, GridLine, GridStyle, Justify, JustifyAlign, JustifyContent, Length, MeasureAxis,
-    MeasureMode, MeasureRequest, Overflow, Position, Size, TableStyle, VerticalAlign,
+    MeasureMode, MeasureRequest, Overflow, Position, Size, TableStyle, VerticalAlign, WritingMode,
 };
 
-use crate::layout::MAX_NODES;
-#[cfg(test)]
 use crate::retained::grid_part;
 use crate::retained::{
-    Corners, Failure, GridText, KeyInput, Label, MAX_OPERATIONS, MAX_TEXT_BYTES, Measurer,
-    Mutation, NodeId, NodeRef, PaintCommand, PaintGlyph, PaintSink, PointerInput, RetainedError,
-    Role, SceneCommand, Strut, Style, StylePatch, Text, UiDocument, access, cursor, fields,
-    pointer_flags, semantic_fields, user_select,
+    Corners, Failure, GridText, KeyInput, Label, MAX_DOCUMENT_NODES, MAX_OPERATIONS,
+    MAX_TEXT_BYTES, Measurer, Mutation, NodeId, NodeRef, PaintCommand, PaintGlyph, PaintSink,
+    PointerInput, RetainedError, Role, SceneCommand, Strut, Style, StylePatch, Text, UiDocument,
+    access, cursor, fields, pointer_flags, semantic_fields, user_select,
 };
 use crate::text::{LineHeight, TextAlign, TextStyle, WhiteSpace};
 
 mod accessibility;
+mod cssom;
 mod keys;
 mod pointer;
 #[cfg(feature = "record")]
 mod record;
 pub use accessibility::lf_ui_document_read_accessibility;
+pub use cssom::{lf_ui_document_read_boxes, lf_ui_document_read_styles};
 pub use keys::{lf_ui_document_focused, lf_ui_document_key_events};
 pub use pointer::{
     lf_ui_document_cursor_at, lf_ui_document_hit_test, lf_ui_document_node_states,
@@ -96,7 +96,12 @@ pub use pointer::{
 /// Version 22: `LF_UI_DISPLAY_CONTENTS` (19): no box of its own, its children in its place.
 /// Version 23: the size keywords `LF_UI_LENGTH_MIN_CONTENT`, `_MAX_CONTENT`, `_FIT_CONTENT` and `_STRETCH` (3 to 6,
 /// value zero) for the sizes, their limits and the flex basis.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 23;
+/// Version 24: `LF_UI_ALIGN_NORMAL` (6) for `align-items` and `align-self`.
+/// Version 25: `writing-mode`. The style's word at 772 (reserved since version 20) is `writing_mode`
+/// (`LF_UI_WRITING_MODE_*`), under `LF_UI_FIELD_DISPLAY`.
+/// Version 26: layout reads for an emulated DOM: `lf_ui_document_read_boxes` (`lf_ui_box`, the CSSOM View's boxes)
+/// and `lf_ui_document_read_styles` (the styles as the host sent them).
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 26;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -402,7 +407,8 @@ pub struct RawStyle {
     pub pointer: u32,
     /// `LF_UI_MARGIN_TRIM_*` bits, under `LF_UI_FIELD_MARGIN`, and a reserved zero word.
     pub margin_trim: u32,
-    pub margin_trim_reserved: u32,
+    /// `LF_UI_WRITING_MODE_*`, under `LF_UI_FIELD_DISPLAY` (document ABI 25).
+    pub writing_mode: u32,
     /// `LF_UI_FLOAT_*` and `LF_UI_CLEAR_*`, under `LF_UI_FIELD_POSITION`.
     pub float_side: u32,
     pub clear: u32,
@@ -765,7 +771,7 @@ pub unsafe extern "C" fn lf_ui_document_create(
     if abi_version != DOCUMENT_ABI_VERSION {
         return ABI_MISMATCH;
     }
-    if reserve as usize > MAX_NODES {
+    if reserve as usize > MAX_DOCUMENT_NODES {
         return INVALID_COUNT;
     }
     let result = catch_unwind(|| {
@@ -1009,7 +1015,7 @@ pub unsafe extern "C" fn lf_ui_document_read_scene(
         // Read the committed arena directly: no snapshot vector is built, nothing is allocated.
         let scene = handle.document.committed_scene();
         let count = scene.remaining();
-        // Live count is bounded by MAX_NODES, which fits in u32.
+        // Live count is bounded by MAX_DOCUMENT_NODES, which fits in u32.
         info.item_count = count as u32;
         if (item_capacity as usize) < count {
             BUFFER_TOO_SMALL
@@ -1378,7 +1384,7 @@ fn apply_checked(
         panic!("injected panic after staging");
     }
     if staged.inserted > output.inserted_capacity || staged.commands > output.command_capacity {
-        // Both counts are bounded by MAX_OPERATIONS + MAX_NODES, which fits in u32.
+        // Both counts are bounded by MAX_OPERATIONS + MAX_DOCUMENT_NODES, which fits in u32.
         report.inserted = staged.inserted as u32;
         report.commands = staged.commands as u32;
         document.discard_staged();
@@ -1498,8 +1504,10 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             (layout.display, layout.inline) = display(raw.display)?;
             layout.table = table(raw)?;
             (layout.grid, style.grid) = grid(raw)?;
+            layout.writing_mode = tag(raw.writing_mode, &WRITING_MODES)?;
         },
         raw.display == 0
+            && raw.writing_mode == 0
             && raw.table_layout == 0
             && raw.border_collapse == 0
             && raw.border_spacing_x.to_bits() == 0
@@ -1658,9 +1666,6 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         },
         zero_edges(&raw.margin) && raw.margin_trim == 0
     );
-    if raw.margin_trim_reserved != 0 {
-        return None;
-    }
     field!(
         fields::INSET,
         layout.inset = edge_lengths(&raw.inset)?,
@@ -1986,7 +1991,6 @@ fn grid(raw: &RawStyle) -> Option<(GridStyle, Option<GridText>)> {
 }
 
 /// A grid item's line, encoded with its name's range.
-#[cfg(test)]
 fn raw_grid_line(line: GridLine, name: Label) -> RawGridLine {
     let (kind, integer) = match line {
         GridLine::Auto => (GRID_LINE_AUTO, 0),
@@ -2019,7 +2023,6 @@ fn justification(value: u32) -> Option<JustifyAlign> {
     })
 }
 
-#[cfg(test)]
 fn justify_bits(value: JustifyAlign) -> u32 {
     let index = JUSTIFY_VALUES
         .iter()
@@ -2072,6 +2075,7 @@ fn align(value: u32) -> Option<Align> {
             Align::Center,
             Align::Stretch,
             Align::Baseline,
+            Align::Normal,
         ],
     )
 }
@@ -2292,8 +2296,7 @@ pub(crate) fn fixed_raw(
     }
 }
 
-/// Test-only: the raw form of a decoded style, the inverse of `decode_style` for every field.
-#[cfg(test)]
+/// The raw form of a decoded style, the inverse of `decode_style` for every field (`lf_ui_document_read_styles`).
 pub(crate) fn raw_style(style: &Style) -> RawStyle {
     let grid_parts = style
         .grid
@@ -2382,6 +2385,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 Align::Center,
                 Align::Stretch,
                 Align::Baseline,
+                Align::Normal,
             ],
         ),
         align_self: index(
@@ -2393,6 +2397,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 Align::Center,
                 Align::Stretch,
                 Align::Baseline,
+                Align::Normal,
             ],
         ),
         align_content: index(
@@ -2574,7 +2579,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         user_select: u32::from(style.user_select),
         pointer: style.pointer,
         margin_trim: u32::from(layout.margin_trim),
-        margin_trim_reserved: 0,
+        writing_mode: index(layout.writing_mode, &WRITING_MODES),
         float_side: index(layout.float, &[Float::None, Float::Left, Float::Right]),
         clear: index(
             layout.clear,
@@ -2582,6 +2587,15 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         ),
     }
 }
+
+/// `LF_UI_WRITING_MODE_*` by value.
+const WRITING_MODES: [WritingMode; 5] = [
+    WritingMode::HorizontalTb,
+    WritingMode::VerticalRl,
+    WritingMode::VerticalLr,
+    WritingMode::SidewaysRl,
+    WritingMode::SidewaysLr,
+];
 
 /// `vertical-align` from its tag and value: a keyword takes none (+0.0).
 fn vertical_align(tag: u32, value: f64) -> Option<VerticalAlign> {

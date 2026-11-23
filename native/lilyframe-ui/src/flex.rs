@@ -16,7 +16,7 @@ pub use style::{
     Align, AlignContent, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
     Float, JustifyContent, Length, Overflow, Position, Style, TableStyle, VerticalAlign,
 };
-pub use style::{GridLine, GridStyle, Justify, JustifyAlign, margin_trim};
+pub use style::{GridLine, GridStyle, Justify, JustifyAlign, WritingMode, margin_trim};
 
 /// Deepest tree accepted: the root is level 0 and level 128 is the last, as in L5.
 pub const MAX_FLEX_DEPTH: usize = 128;
@@ -377,6 +377,12 @@ impl pass::LayoutSource for FlexTree {
     fn grid_text(&self, node: u32) -> Option<&str> {
         self.nodes[node as usize].grid.as_deref()
     }
+
+    fn writing_modes(&self) -> bool {
+        self.nodes
+            .iter()
+            .any(|node| node.style.writing_mode != WritingMode::HorizontalTb)
+    }
 }
 
 /// Containing-block dimensions in points for the root. `None` is indefinite, never infinity.
@@ -465,31 +471,59 @@ pub(crate) fn compute_layout_in(
         .try_reserve_exact(tree.len())
         .map_err(|_| FlexError::AllocationFailed)?;
     nodes.resize(tree.len(), NodeLayout::default());
-    flatten(workspace, tree, root, &mut nodes);
+    flatten(
+        workspace,
+        tree,
+        root,
+        &mut nodes,
+        WritingMode::HorizontalTb,
+        (0.0, 0.0),
+    );
     Ok(FlexLayout { nodes })
 }
 
-fn flatten(workspace: &pass::Workspace, tree: &FlexTree, record: u32, nodes: &mut [NodeLayout]) {
+/// A record and its children, physical: `frame` is the writing mode its parent laid it out in, `parent` the
+/// parent's border box (width, height).
+fn flatten(
+    workspace: &pass::Workspace,
+    tree: &FlexTree,
+    record: u32,
+    nodes: &mut [NodeLayout],
+    frame: WritingMode,
+    parent: (f64, f64),
+) {
     let laid_out = *workspace.record(record);
     let node = workspace.source_of(laid_out.node) as usize;
     let style = &tree.nodes[node].style;
+    let (x, y, width, height) = pass::frame::physical_rect(
+        (laid_out.x, laid_out.y, laid_out.width, laid_out.height),
+        frame,
+        parent,
+    );
     nodes[node] = NodeLayout {
         bounds: Rect {
-            x: laid_out.x,
-            y: laid_out.y,
-            width: laid_out.width,
-            height: laid_out.height,
+            x,
+            y,
+            width,
+            height,
         },
-        padding: laid_out.padding,
+        padding: pass::frame::physical_edges(laid_out.padding, frame),
         border: if style.display == Display::None {
             Edges::default()
         } else {
             style.border
         },
-        margins: laid_out.margins,
+        margins: pass::frame::physical_edges(laid_out.margins, frame),
     };
     for &child in workspace.children_of(&laid_out) {
-        flatten(workspace, tree, child, nodes);
+        flatten(
+            workspace,
+            tree,
+            child,
+            nodes,
+            style.writing_mode,
+            (width, height),
+        );
     }
 }
 

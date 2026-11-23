@@ -13,7 +13,7 @@ The exports are declared in `native/lilyframe-ui/include/lilyframe_ui.h` and imp
 | Export | Role |
 |---|---|
 | `lf_ui_document_abi_version()` | Version of the document structures and exports (currently 3, measured leaves; see [Document ABI 2](#document-abi-2-flexbox-styles-n1) and [Document ABI 3](#document-abi-3-measured-leaves-and-the-measure-callback-n1)), separate from the stateless ABI 1. |
-| `lf_ui_document_create(abi_version, reserve, &doc)` | Refuses any `abi_version` but its own (`LF_UI_ABI_MISMATCH`); reserves up to 10,000 nodes. |
+| `lf_ui_document_create(abi_version, reserve, &doc)` | Refuses any `abi_version` but its own (`LF_UI_ABI_MISMATCH`); reserves up to `LF_UI_DOCUMENT_MAX_NODES` (1,048,576) nodes, the most one document holds (the flat layout keeps `LF_UI_MAX_NODES`, 10,000, which refused a page of Wikipedia). |
 | `lf_ui_document_apply(doc, expected_revision, ops, n, ids, ids_cap, commands, commands_cap, &result)` | One whole batch, one call. |
 | `lf_ui_document_read_scene(doc, items, cap, &info)` | Full committed scene in painter order, for a first frame or a resynchronization. |
 | `lf_ui_document_destroy(doc)` | Exactly once, before unloading the module. |
@@ -953,11 +953,61 @@ No structure changes: four `lf_ui_length` units (C# `UiLengthUnit`, `UiLength.Mi
   borders added, whatever its `box-sizing`; such a width contributes that size to its container's intrinsic sizes;
 - `_FIT_CONTENT` (5): its max-content width within the room its containing block leaves (less its margins), never
   under its min-content width;
-- `_STRETCH` (6): that room (`-webkit-fill-available`); as a height, a definite containing block's height less the
-  margins;
+- `_STRETCH` (6): that room (`-webkit-fill-available`; an absolute box's is its containing block less its insets, an
+  auto one counting 0); as a height, a definite containing block's height less the margins, but in a block a margin at
+  an edge with no border or padding collapses through it and takes nothing (Taffy `block_height_stretch_margins_*`);
+- a box with a ratio and a definite height has the width the ratio gives as its min-content, max-content and
+  fit-content widths (`flex-basis: content`, a host's `MaxContent`, WPT `aspect-ratio/flex-aspect-ratio-021`);
 - in the block axis the others behave as `auto`, as in Chromium;
 - as `min-width` or `max-width` they limit the width (a box sized by its content is laid out again at the limit); as a
   flex basis they give the base size as that width would.
 
 A box whose size reads the room (`fit-content`, `stretch`) is cached by its containing block's size. Document ABIs 1
 to 22 are refused; 86 static asserts.
+
+## Document ABI 24: align normal
+
+No structure changes: `LF_UI_ALIGN_NORMAL` (6; C# `UiAlign.Normal`, `flex::Align::Normal`) for `align_items` and
+`align_self`, CSS `normal`, as Edge 158 aligns it:
+
+- in a flex line, as `stretch`;
+- in a grid area, as `stretch` for a box without a ratio, else at the start; an explicit `stretch` stretches a box with
+  a ratio too, its other size then from the ratio (WPT css-sizing `aspect-ratio/grid-aspect-ratio-014`, `-028`,
+  `-034`); `justify-self` already had `normal` apart from `stretch`.
+
+A host maps `normal` to `NORMAL` and `stretch` to `STRETCH`: a host that sends `STRETCH` for `normal` stretches a grid
+item with a ratio. Document ABIs 1 to 23 are refused; 87 static asserts.
+
+## Document ABI 25: writing modes
+
+No structure changes: the style's word at offset 772, reserved and zero since ABI 20, is `writing_mode`
+(`LF_UI_WRITING_MODE_HORIZONTAL_TB` 0, `_VERTICAL_RL` 1, `_VERTICAL_LR` 2, `_SIDEWAYS_RL` 3, `_SIDEWAYS_LR` 4; C#
+`UiStyle.WritingMode`, `UiWritingMode`), under `LF_UI_FIELD_DISPLAY`. A box lays its content out in its writing
+mode; one whose writing mode is not its parent's is a formatting context of its own, sized and placed in its parent's
+axes (docs/rust-ui-writing-modes.md). The host sends every node's computed value (it is inherited) and makes an
+inline box whose writing mode is not its parent's an inline-block (CSS Writing Modes 3 §3.1). Text is still painted
+horizontally. Document ABIs 1 to 24 are refused; 88 static asserts.
+
+## Document ABI 26: layout reads for an emulated DOM
+
+No structure changes; two calls with the pointer calls' buffer and status rules, against the committed scene (the
+result's `scene_revision` changes whenever a box moves: a layout version for `ResizeObserver` and
+`IntersectionObserver`):
+
+- `lf_ui_document_read_boxes(doc, nodes, count, lf_ui_box *boxes, capacity, &result)` (C# `ReadBoxes`, `UiBox`,
+  `UiBoxFlags`): a node's boxes as the CSSOM View reads them, in scene coordinates. The border box where it is drawn
+  (`getBoundingClientRect`: as laid out, moved by its scroll containers' offsets up to the fixed box it is in); its used
+  margins (auto ones as distributed), border widths and used padding, physical, from the layout's record of the box;
+  its client size (the padding box less its scrollbars, `clientWidth`; zero for an inline box); its scroll size (the
+  client size plus how far it scrolls, `scrollWidth`) and where it is scrolled (`scrollLeft`); its offset parent (its
+  nearest positioned ancestor, else for a box that is not positioned its nearest table cell or table, else the root;
+  none for the root and a fixed box: a host maps the root to `body` as it needs) and its border box from that parent's
+  padding edge as laid out (`offsetLeft`). Flags: `LF_UI_BOX_LAID_OUT`, `_SCROLLS`, `_FIXED`, `_INLINE`. All zero for
+  an identifier naming no live node, and but for the node for a node without a box (`display: none` on it or an
+  ancestor, `display: contents`).
+- `lf_ui_document_read_styles(doc, nodes, count, lf_ui_style *styles, capacity, &result)` (C# `ReadStyles`): each
+  node's committed style as the host sent it (`getComputedStyle`'s declared values: display, position, sizes, colors,
+  the text's font size), its string offsets zero (they named the batch's text; lengths are kept).
+
+`elementFromPoint` is `lf_ui_document_hit_test`, and scrolling is `lf_ui_document_set_scroll` and
+`lf_ui_document_scroll_states` (ABI 18). Document ABIs 1 to 25 are refused; 89 static asserts.

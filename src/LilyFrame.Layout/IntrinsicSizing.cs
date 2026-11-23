@@ -25,6 +25,8 @@ internal sealed partial class LayoutPass
             if (other.HasValue) {
                 result = Transfer(other.Value, otherExtra, extra, ratio, !row, style.BoxSizing);
             }
+            // The other axis's limits, through the ratio (a min-height makes a min-width).
+            result = TransferredLimits(style, row, ratio, row ? cbHeight : cbWidth, otherExtra, extra).Clamp(result);
         }
         result = ClampDimension(result, style, row, reference, extra);
         _intrinsicCache.Add(key, result);
@@ -65,6 +67,39 @@ internal sealed partial class LayoutPass
             ?? (Dimension(style.Height, cbHeight, extraH, style) is double height ? height - extraH : null);
         LayoutNode[] children = node.Children.Where(child => child.Style.Position != Position.Absolute
             && child.Style.Display != Display.None).ToArray();
+        // A column-wrap container's max-content width with a definite height (or maximum height): its columns side
+        // by side as that height breaks its items, each as wide as its widest item (Chromium, and the Rust core).
+        if (style.Display == Display.Flex && !IsRow(style) && style.Wrap != FlexWrap.NoWrap && row && !minimum
+            && (Dimension(style.Height, cbHeight, extraH, style) ?? Dimension(style.MaxHeight, cbHeight, extraH, style))
+                is double outer) {
+            double room = Math.Max(0, ClampDimension(outer, style, false, cbHeight, extraH) - extraH);
+            double rowGap = style.RowGap.Resolve(room) ?? 0;
+            double columnGap = style.ColumnGap.Resolve(innerW) ?? 0;
+            double total = 0, columnMain = 0, columnCross = 0;
+            int columns = 0, inColumn = 0;
+            foreach (LayoutNode child in children) {
+                Edges margins = child.Style.Margin.Resolve(innerW);
+                double childExtra = Extra(child, false, innerW);
+                double baseSize = Dimension(child.Style.Basis, room, childExtra, child.Style)
+                    ?? Dimension(child.Style.Height, room, childExtra, child.Style)
+                    ?? Intrinsic(child, false, false, innerW, room);
+                double main = ClampDimension(baseSize, child.Style, false, room, childExtra) + Sum(margins, false);
+                double cross = Intrinsic(child, true, false, innerW, room) + Sum(margins, true);
+                if (inColumn > 0 && columnMain + rowGap + main > room + 1e-9) {
+                    total += columnCross;
+                    columns++;
+                    (columnMain, columnCross, inColumn) = (0, 0, 0);
+                }
+                columnMain += (inColumn > 0 ? rowGap : 0) + main;
+                columnCross = Math.Max(columnCross, cross);
+                inColumn++;
+            }
+            if (inColumn > 0) {
+                total += columnCross;
+                columns++;
+            }
+            return total + Math.Max(0, columns - 1) * columnGap;
+        }
         bool sum = style.Display is Display.Block or Display.FlowRoot ? !row : IsRow(style) == row;
         if (minimum && style.Display == Display.Flex && style.Wrap != FlexWrap.NoWrap && IsRow(style) == row) {
             sum = false;
