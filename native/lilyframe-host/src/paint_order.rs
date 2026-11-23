@@ -17,10 +17,12 @@ pub struct Step {
     pub pop: bool,
 }
 
-fn positioned(page: &Page, n: usize) -> bool {
+/// Whether a node is painted as a positioned box (a stacking context of its own). `core_transformed`: for a node whose
+/// transformation the core does not have yet, whether the core has it transformed.
+fn positioned_as(page: &Page, n: usize, core_transformed: &HashMap<usize, bool>) -> bool {
     let node = &page.nodes[n];
-    // A transformed box is a stacking context too (CSS Transforms 1 §3, document ABI 36).
-    node.fixed || matches!(node.style.position(), POSITION_ABSOLUTE | POSITION_RELATIVE | POSITION_STICKY) || node.style.transformed()
+    let transformed = core_transformed.get(&n).copied().unwrap_or_else(|| node.style.transformed());
+    node.fixed || matches!(node.style.position(), POSITION_ABSOLUTE | POSITION_RELATIVE | POSITION_STICKY) || transformed
 }
 
 fn z(page: &Page, n: usize) -> i32 {
@@ -28,7 +30,7 @@ fn z(page: &Page, n: usize) -> i32 {
 }
 
 /// The steps that paint the commands under the page's root in CSS's order.
-pub fn plan(page: &Page, owners: &[Option<usize>], kinds: &[u32]) -> Vec<Step> {
+pub fn plan(page: &Page, owners: &[Option<usize>], kinds: &[u32], core_transformed: &HashMap<usize, bool>) -> Vec<Step> {
     let mut spans: HashMap<usize, (usize, usize)> = HashMap::new();
     for (i, owner) in owners.iter().enumerate() {
         let mut at = *owner;
@@ -39,7 +41,7 @@ pub fn plan(page: &Page, owners: &[Option<usize>], kinds: &[u32]) -> Vec<Step> {
     }
     let mut steps = Vec::with_capacity(owners.len() + 16);
     if let Some(&(first, last)) = spans.get(&page.root()) {
-        context(page, page.root(), first, last, owners, kinds, &spans, &mut steps);
+        context(page, page.root(), first, last, owners, kinds, &spans, core_transformed, &mut steps);
     }
     steps
 }
@@ -53,6 +55,7 @@ fn context(
     owners: &[Option<usize>],
     kinds: &[u32],
     spans: &HashMap<usize, (usize, usize)>,
+    core_transformed: &HashMap<usize, bool>,
     steps: &mut Vec<Step>,
 ) {
     let mut deferred: Vec<(usize, Vec<usize>)> = Vec::new();
@@ -70,7 +73,7 @@ fn context(
                 inside = true;
                 break;
             }
-            if positioned(page, n) {
+            if positioned_as(page, n, core_transformed) {
                 layer = Some(n);
             }
             at = page.nodes[n].parent;
@@ -94,6 +97,16 @@ fn context(
         in_flow.push(i);
         i += 1;
     }
+    // A transformed context's transformation (document ABI 37): pushed before everything of it, its own box included, and
+    // popped after its layers.
+    let mut pop_transform = None;
+    if !in_flow.is_empty() && kinds[in_flow[0]] == core::PAINT_PUSH_TRANSFORM && owners[in_flow[0]] == Some(ctx) {
+        steps.push(Step { command: in_flow[0], clip: false, pop: false });
+        in_flow.remove(0);
+        if let Some(closing) = in_flow.iter().rposition(|&k| kinds[k] == core::PAINT_POP_TRANSFORM && owners[k] == Some(ctx)) {
+            pop_transform = Some(in_flow.remove(closing));
+        }
+    }
     let mut own = 0;
     while own < in_flow.len()
         && owners[in_flow[own]] == Some(ctx)
@@ -107,18 +120,21 @@ fn context(
     let mut negative: Vec<&(usize, Vec<usize>)> = deferred.iter().filter(|d| z(page, d.0) < 0).collect();
     negative.sort_by_key(|d| z(page, d.0));
     for d in negative {
-        layer(page, d.0, &d.1, owners, kinds, spans, steps);
+        layer(page, d.0, &d.1, owners, kinds, spans, core_transformed, steps);
     }
     for &c in &in_flow[own..] {
         steps.push(Step { command: c, clip: false, pop: false });
     }
     for d in deferred.iter().filter(|d| z(page, d.0) == 0) {
-        layer(page, d.0, &d.1, owners, kinds, spans, steps);
+        layer(page, d.0, &d.1, owners, kinds, spans, core_transformed, steps);
     }
     let mut positive: Vec<&(usize, Vec<usize>)> = deferred.iter().filter(|d| z(page, d.0) > 0).collect();
     positive.sort_by_key(|d| z(page, d.0));
     for d in positive {
-        layer(page, d.0, &d.1, owners, kinds, spans, steps);
+        layer(page, d.0, &d.1, owners, kinds, spans, core_transformed, steps);
+    }
+    if let Some(pop) = pop_transform {
+        steps.push(Step { command: pop, clip: false, pop: false });
     }
 }
 
@@ -129,13 +145,14 @@ fn layer(
     owners: &[Option<usize>],
     kinds: &[u32],
     spans: &HashMap<usize, (usize, usize)>,
+    core_transformed: &HashMap<usize, bool>,
     steps: &mut Vec<Step>,
 ) {
     for &c in clips {
         steps.push(Step { command: c, clip: true, pop: false });
     }
     let (first, last) = spans[&node];
-    context(page, node, first, last, owners, kinds, spans, steps);
+    context(page, node, first, last, owners, kinds, spans, core_transformed, steps);
     for _ in clips {
         steps.push(Step { command: usize::MAX, clip: false, pop: true });
     }

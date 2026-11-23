@@ -6,7 +6,7 @@ use core::ffi::c_void;
 
 use crate::style::Style;
 
-pub const DOCUMENT_ABI: u32 = 36;
+pub const DOCUMENT_ABI: u32 = 37;
 /// The most operations one batch carries (`LF_UI_MAX_OPERATIONS`); a document holds up to 2^20 nodes.
 pub const MAX_OPERATIONS: usize = 10_000;
 pub const DOCUMENT_MAX_NODES: u32 = 1 << 20;
@@ -30,6 +30,11 @@ pub const PAINT_TEXT: u32 = 3;
 pub const PAINT_CONTENT: u32 = 4;
 pub const PAINT_PUSH_CLIP: u32 = 5;
 pub const PAINT_POP_CLIP: u32 = 6;
+/// Draw what follows, until the matching POP_TRANSFORM, through a matrix (document ABI 37): a b c d in the radii (top
+/// left, top right, bottom right, bottom left), e f in the rectangle's position, x' = a x + c y + e, y' = b x + d y + f;
+/// the commands inside as laid out, within the transformations already pushed.
+pub const PAINT_PUSH_TRANSFORM: u32 = 7;
+pub const PAINT_POP_TRANSFORM: u32 = 8;
 
 pub const KEY_FOCUS_NEXT: u32 = 4;
 pub const KEY_FOCUS_PREVIOUS: u32 = 5;

@@ -258,6 +258,9 @@ pub struct View {
     /// What transitions and animations moved out of the window and the core does not have yet, by node: sent once it
     /// comes near the window (a spinner scrolled away does not lay the page out at every frame).
     motion_stale: HashMap<usize, u32>,
+    /// For a node whose transformation waits there and became transformed or stopped being so: whether the core has it
+    /// transformed (what the paint order reads, so that its stacking contexts are the core's).
+    motion_core_transformed: HashMap<usize, bool>,
     /// A capture's clock: a 60th of a second a frame, whatever the machine's speed (as LilyFrameDesktop's).
     pub motion_virtual_clock: bool,
 }
@@ -381,6 +384,7 @@ impl View {
             animations_started: false,
             motion_epoch: now,
             motion_stale: HashMap::new(),
+            motion_core_transformed: HashMap::new(),
             motion_virtual_clock: false,
         }
     }
@@ -409,8 +413,22 @@ impl View {
         if self.transitions.active() {
             moved.extend(self.transitions.advance(now, &mut self.page));
         }
-        for (n, fields) in moved {
+        for (n, fields, toggled) in moved {
             *self.motion_stale.entry(n).or_default() |= fields;
+            // Becoming transformed or no longer: until it is sent, the core still has it as it was (what the paint order
+            // reads); back as the core has it, nothing to remember.
+            if toggled {
+                let now = self.page.nodes[n].style.transformed();
+                match self.motion_core_transformed.get(&n) {
+                    Some(&core) if core == now => {
+                        self.motion_core_transformed.remove(&n);
+                    }
+                    Some(_) => {}
+                    None => {
+                        self.motion_core_transformed.insert(n, !now);
+                    }
+                }
+            }
         }
         if self.motion_stale.is_empty() {
             return;
@@ -419,6 +437,7 @@ impl View {
         let near: Vec<(usize, u32)> = self.motion_stale.iter().filter(|(n, _)| self.near_window(**n)).map(|(&n, &f)| (n, f)).collect();
         for (n, fields) in near {
             self.motion_stale.remove(&n);
+            self.motion_core_transformed.remove(&n);
             if fields & crate::style::field::TEXT_RGBA != 0 && self.page.nodes[n].text.is_some() {
                 self.doc.text_recoloured(n);
             }
@@ -833,6 +852,9 @@ impl View {
             outlines |= c.outline;
             if c.fields != 0 || c.semantics != 0 {
                 self.doc.restyle(&self.page, c.node, c.fields, c.semantics);
+                if c.fields & crate::style::field::POSITION != 0 {
+                    self.motion_core_transformed.remove(&c.node);
+                }
             }
             if c.text && self.page.nodes[c.node].text.is_some() {
                 self.doc.text_changed(&self.page, c.node);
@@ -960,7 +982,7 @@ impl View {
             _ => {
                 let owners: Vec<Option<usize>> = commands.iter().map(|c| self.doc.node_of(c.node)).collect();
                 let kinds: Vec<u32> = commands.iter().map(|c| c.kind).collect();
-                let steps = paint_order::plan(&self.page, &owners, &kinds);
+                let steps = paint_order::plan(&self.page, &owners, &kinds, &self.motion_core_transformed);
                 self.report_fonts(host, &commands, &owners);
                 (owners, steps)
             }
@@ -972,7 +994,7 @@ impl View {
                 && r.x + r.w >= bounds.x - CULL_MARGIN
                 && r.x <= bounds.x + bounds.w + CULL_MARGIN
         };
-        let mut clips = 0usize;
+        let (mut clips, mut matrices) = (0usize, 0usize);
         let scale = pixel_scale;
         for step in steps.iter().copied() {
             if step.pop {
@@ -985,8 +1007,25 @@ impl View {
             let c = &commands[step.command];
             let owner = owners[step.command];
             let dy = self.shift(owner);
+            // A rotated, skewed or flipped box (document ABI 37): what follows drawn through its matrix, which maps the page
+            // as laid out to where it is drawn; about the view's origin and the page's scroll, as the rectangles are.
+            if c.kind == core::PAINT_PUSH_TRANSFORM && !step.clip {
+                let (a, b, cc, d, e, f) = (c.radii[0], c.radii[1], c.radii[2], c.radii[3], c.rect.x, c.rect.y);
+                let (ox, oy) = (bounds.x, bounds.y + dy);
+                let m = crate::draw::multiply(&crate::draw::multiply(&[1.0, 0.0, 0.0, 1.0, -ox, -oy], &[a, b, cc, d, e, f]), &[1.0, 0.0, 0.0, 1.0, ox, oy]);
+                list.push_matrix(m);
+                matrices += 1;
+                continue;
+            }
+            if c.kind == core::PAINT_POP_TRANSFORM && !step.clip {
+                if matrices > 0 {
+                    list.pop_matrix();
+                    matrices -= 1;
+                }
+                continue;
+            }
             let mut rect = Rect::new(bounds.x + c.rect.x, bounds.y + c.rect.y + dy, c.rect.width, c.rect.height);
-            if step.clip || c.kind == core::PAINT_FILL || c.kind == core::PAINT_BORDER {
+            if (step.clip || c.kind == core::PAINT_FILL || c.kind == core::PAINT_BORDER) && matrices == 0 {
                 rect = snap(rect, scale);
             }
             if step.clip {
@@ -995,7 +1034,8 @@ impl View {
                 continue;
             }
             match c.kind {
-                core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_TEXT if !shown(&rect) => {}
+                // Inside a transformation the rectangles are not where they are drawn: all of them are drawn.
+                core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_TEXT if matrices == 0 && !shown(&rect) => {}
                 core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale),
                 core::PAINT_BORDER => self.paint_border(host, list, c, owner, rect, scale),
                 core::PAINT_TEXT => self.paint_glyphs(host, list, c, owner, dy, step.command),
@@ -1012,6 +1052,9 @@ impl View {
         }
         for _ in 0..clips {
             list.pop_clip();
+        }
+        for _ in 0..matrices {
+            list.pop_matrix();
         }
         self.doc.paint = commands;
         self.plan = Some((revision, owners, steps));
@@ -1255,24 +1298,32 @@ impl View {
     /// Tells the host which fonts this display list draws its text with (as `paint_glyphs` asks for them).
     fn report_fonts(&mut self, host: &mut dyn Host, commands: &[core::PaintCommand], owners: &[Option<usize>]) {
         // Each face, font and drawn size (a scaled box's text comes at its drawn size, document ABI 36).
-        let mut faces_and_fonts: Vec<(String, u32, f32)> = Vec::new();
+        let mut faces_and_fonts: Vec<(String, u32, f32, bool)> = Vec::new();
         {
-            let mut seen: std::collections::HashSet<(&str, u32, u32)> = std::collections::HashSet::new();
+            let mut seen: std::collections::HashSet<(&str, u32, u32, bool)> = std::collections::HashSet::new();
+            // Inside a pushed transformation (document ABI 37) a text is rasterized at three times its size.
+            let mut depth = 0usize;
             for (c, owner) in commands.iter().zip(owners) {
-                if c.kind == core::PAINT_TEXT {
-                    let face = owner.map_or("", |n| self.page.nodes[n].text_style.face.as_str());
-                    if seen.insert((face, c.font, c.font_size.to_bits())) {
-                        faces_and_fonts.push((face.to_owned(), c.font, c.font_size));
+                match c.kind {
+                    core::PAINT_PUSH_TRANSFORM => depth += 1,
+                    core::PAINT_POP_TRANSFORM => depth = depth.saturating_sub(1),
+                    core::PAINT_TEXT => {
+                        let face = owner.map_or("", |n| self.page.nodes[n].text_style.face.as_str());
+                        if seen.insert((face, c.font, c.font_size.to_bits(), depth > 0)) {
+                            faces_and_fonts.push((face.to_owned(), c.font, c.font_size, depth > 0));
+                        }
                     }
+                    _ => {}
                 }
             }
         }
         let mut fonts: Vec<(String, f32)> = Vec::new();
-        for (face, font, drawn) in faces_and_fonts {
+        for (face, font, drawn, turned) in faces_and_fonts {
             let own = self.doc.font_size_of(font);
             let drawn = drawn as f64;
             let size = if (drawn - own).abs() > 0.001 && drawn > 0.0 { drawn } else { own };
-            let used = (self.font_file(&face), crate::document::platform_size(size).max(1.0) as f32);
+            let base = crate::document::platform_size(size).max(1.0) as f32;
+            let used = (self.font_file(&face), if turned { base * 3.0 } else { base });
             if !fonts.contains(&used) {
                 fonts.push(used);
             }
@@ -1323,7 +1374,11 @@ impl View {
         let size = crate::document::platform_size(if (drawn - own).abs() > 0.001 && drawn > 0.0 { drawn } else { own }).max(1.0) as f32;
         let field_dx = self.field_offset(owner);
         let field_dy = self.field_offset_y(owner);
-        let baseline = round(self.bounds.y + c.baseline + dy) + field_dy;
+        // Turned, skewed or flipped (a matrix pushed, document ABI 37): rasterized at three times its size and not on the
+        // grid, which turns with it (a glyph resampled from a bitmap three times finer is as sharp as one rasterized at
+        // its angle), as the C# host draws it.
+        let turned = list.has_matrix();
+        let baseline = if turned { self.bounds.y + c.baseline + dy + field_dy } else { round(self.bounds.y + c.baseline + dy) + field_dy };
         let current = self.selection.is_current(self.doc.paint_revision(), (self.bounds.x, self.bounds.y));
         let line = if current { self.selection.line_of(index).cloned() } else { None };
         let selected = line.as_ref().and_then(|l| self.selection.range(&self.page, l).or_else(|| self.field_range(owner, l)));
@@ -1349,13 +1404,26 @@ impl View {
             if placed.codepoint > 0xFFFF {
                 continue;
             }
-            let Some((g, x)) = host.place_glyph(&file, size, placed.codepoint, self.bounds.x + placed.x + field_dx) else {
+            let pen = self.bounds.x + placed.x + field_dx;
+            let rect = if turned {
+                let Some(g) = host.glyph(&file, size * 3.0, placed.codepoint) else { continue };
+                if g.width <= 0.0 || g.height <= 0.0 {
+                    continue;
+                }
+                let (k, texture, uv) = (1.0 / 3.0, g.texture, g.uv);
+                let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
+                list.glyph(texture, Rect::new(pen + g.bearing_x * k, baseline - g.bearing_y * k, g.width * k, g.height * k), uv, if chosen { selected_color } else { rgba });
                 continue;
+            } else {
+                let Some((g, x)) = host.place_glyph(&file, size, placed.codepoint, pen) else {
+                    continue;
+                };
+                if g.width <= 0.0 || g.height <= 0.0 {
+                    continue;
+                }
+                (Rect::new(x, round(baseline - g.bearing_y), g.width, g.height), g)
             };
-            if g.width <= 0.0 || g.height <= 0.0 {
-                continue;
-            }
-            let rect = Rect::new(x, round(baseline - g.bearing_y), g.width, g.height);
+            let (rect, g) = rect;
             let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
             list.glyph(g.texture, rect, g.uv, if chosen { selected_color } else { rgba });
         }

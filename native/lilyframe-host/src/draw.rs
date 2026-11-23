@@ -66,7 +66,9 @@ pub struct Item {
     pub texture: u32,
     /// Index into the list's clips, -1 for none.
     pub clip: i32,
-    pub reserved: u32,
+    /// 1 + the index of the matrix it is drawn through in the list's `matrices` (a 2D affine map pushed with
+    /// `push_matrix`): its rectangle and the rest are in the space before it. 0 for none.
+    pub matrix: u32,
 }
 
 /// The draw list of one frame.
@@ -76,11 +78,16 @@ pub struct DrawList {
     pub clips: Vec<Rect>,
     stack: Vec<i32>,
     current: i32,
+    /// Matrices pushed with `push_matrix`, each composed with those around it: `[m11, m12, m21, m22, m31, m32]`, a point
+    /// p drawn at p·m (x' = m11 x + m21 y + m31, y' = m12 x + m22 y + m32). What `Item::matrix` indexes.
+    pub matrices: Vec<[f32; 6]>,
+    matrix_stack: Vec<i32>,
+    current_matrix: i32,
 }
 
 impl DrawList {
     pub fn new() -> Self {
-        Self { items: Vec::new(), clips: Vec::new(), stack: Vec::new(), current: -1 }
+        Self { items: Vec::new(), clips: Vec::new(), stack: Vec::new(), current: -1, matrices: Vec::new(), matrix_stack: Vec::new(), current_matrix: -1 }
     }
 
     pub fn clear(&mut self) {
@@ -88,10 +95,51 @@ impl DrawList {
         self.clips.clear();
         self.stack.clear();
         self.current = -1;
+        self.matrices.clear();
+        self.matrix_stack.clear();
+        self.current_matrix = -1;
+    }
+
+    /// Draws what follows, until `pop_matrix`, through `m` (`[m11, m12, m21, m22, m31, m32]`, row vectors), any 2D
+    /// affine map (a rotation, a skew, a flip), within the matrices already pushed (FrogUI's DrawList.PushMatrix). A
+    /// rectangle stays a rectangle in its own space (its rounded corners, texture and antialiasing), turned with it on
+    /// screen. Clips pushed inside are their transformed bounds.
+    pub fn push_matrix(&mut self, m: [f32; 6]) {
+        let m = if self.current_matrix >= 0 { multiply(&m, &self.matrices[self.current_matrix as usize]) } else { m };
+        self.matrix_stack.push(self.current_matrix);
+        self.matrices.push(m);
+        self.current_matrix = self.matrices.len() as i32 - 1;
+    }
+
+    pub fn pop_matrix(&mut self) {
+        if let Some(previous) = self.matrix_stack.pop() {
+            self.current_matrix = previous;
+        }
+    }
+
+    /// Whether a matrix is pushed (what is drawn now is turned, skewed or flipped on screen).
+    pub fn has_matrix(&self) -> bool {
+        self.current_matrix >= 0
+    }
+
+    /// A rectangle of the current space as the bounds of where it lands on screen.
+    fn on_screen(&self, r: Rect) -> Rect {
+        if self.current_matrix < 0 {
+            return r;
+        }
+        let m = &self.matrices[self.current_matrix as usize];
+        let p = |x: f32, y: f32| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+        let corners = [p(r.x, r.y), p(r.right(), r.y), p(r.right(), r.bottom()), p(r.x, r.bottom())];
+        let x0 = corners.iter().map(|c| c.0).fold(f32::INFINITY, f32::min);
+        let y0 = corners.iter().map(|c| c.1).fold(f32::INFINITY, f32::min);
+        let x1 = corners.iter().map(|c| c.0).fold(f32::NEG_INFINITY, f32::max);
+        let y1 = corners.iter().map(|c| c.1).fold(f32::NEG_INFINITY, f32::max);
+        Rect::new(x0, y0, x1 - x0, y1 - y0)
     }
 
     /// Clips what follows to `rect`, within the clip already in force.
     pub fn push_clip(&mut self, rect: Rect) {
+        let rect = self.on_screen(rect);
         let resolved = if self.current >= 0 { rect.intersect(&self.clips[self.current as usize]) } else { rect };
         self.stack.push(self.current);
         self.clips.push(resolved);
@@ -127,7 +175,7 @@ impl DrawList {
             thickness: 0.0,
             texture: 0,
             clip: self.current,
-            reserved: 0,
+            matrix: (self.current_matrix + 1) as u32,
         });
         self.items.last_mut()
     }
@@ -181,4 +229,16 @@ pub fn snap(rect: Rect, scale: f32) -> Rect {
 /// `MathF.Round`: halves to even, as the C# host rounds (Rust's `round` rounds them away from zero).
 pub fn round(v: f32) -> f32 {
     v.round_ties_even()
+}
+
+/// `a · b` (System.Numerics' Matrix3x2 product): `a` applied first, then `b`.
+pub fn multiply(a: &[f32; 6], b: &[f32; 6]) -> [f32; 6] {
+    [
+        a[0] * b[0] + a[1] * b[2],
+        a[0] * b[1] + a[1] * b[3],
+        a[2] * b[0] + a[3] * b[2],
+        a[2] * b[1] + a[3] * b[3],
+        a[4] * b[0] + a[5] * b[2] + b[4],
+        a[4] * b[1] + a[5] * b[3] + b[5],
+    ]
 }

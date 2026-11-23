@@ -256,13 +256,20 @@ the script); the real `frog add lilyframe_webview` / `frog remove` turn it on an
 
 ## Transforms, transitions and animations
 
-As the C# host since 4e8b440d, e9973449 and 421d29ed (document ABI 36):
+As the C# host since 4e8b440d, e9973449, 421d29ed and 1a33e6d0 (document ABI 37):
 
 - **Transforms**: the compiler folds `transform`, `translate`, `rotate`, `scale` and `transform-origin` into the core's
   ten numbers (`compiler::transform`, the C# `CssTransform`: percentages as terms of the border box, 3D flattened); the
   core draws a box that only moves and scales along the axes through it (its text at its drawn size, `PaintCommand::font_size`:
-  the host rasterizes it there); a rotation, a skew or a flip is drawn untransformed and reported; a transformed box is
-  painted as a positioned one. Hit-testing reads the untransformed boxes, as the C# host's.
+  the host rasterizes it there); a rotation, a skew or a flip comes as `PAINT_PUSH_TRANSFORM` (its matrix in the radii
+  and the rectangle's position) before the box's commands, laid out, and `PAINT_POP_TRANSFORM` after what is inside it.
+  The paint order pushes it before everything of the context and pops it after its layers; the view pushes the matrix
+  on the draw list (`DrawList::push_matrix`, composed with those around it, clips as their transformed bounds), draws
+  everything inside it (no culling, no snapping), and a turned text at three times its size off the grid. The renderer
+  draws a run of quads through its matrix by giving the Frame block the projection times the matrix (in physical pixels),
+  the quads in their own space (their rounded corners, textures and antialiasing turned with them, a rounded quad
+  grown by 1.5 px so that its edges antialias): no new shader. A transformed box is painted as a positioned one.
+  Hit-testing reads the untransformed boxes, as the C# host's.
 - **Transitions** (`lilyframe_host::motion::Transitions`, the C# `LilyTransitionRunner`): a change of state (or a resize)
   that gives an element's background, border or text colour, or its transformation, another value where its
   transitions name the property moves it there over their duration (colours in premultiplied sRGB, a reversed
@@ -271,13 +278,16 @@ As the C# host since 4e8b440d, e9973449 and 421d29ed (document ABI 36):
   frame, each animated element given its keyframes' values of the moment (delay, iterations, direction, fill); an
   animated opacity applies to everything inside the element, compiled at opacity 1.
 - **Out of the window**: what they move far from the window is not sent to the core until it comes within a screen of
-  it (a spinner scrolled away does not lay the page out at every frame; a rotation going on, which the core draws as
-  none, is not sent at all): bootstrap-cheatsheet, with 16 spinners running, scrolls from rest in 5.3 MB as a bundle and
-  7.1 MB with `--site` (4.6 and 6.3 before animations ran).
+  it (a spinner scrolled away does not lay the page out at every frame); meanwhile the paint order reads, for a node
+  that became transformed or stopped being so, what the core has (`paint_order::plan`'s `core_transformed`), so that its
+  stacking contexts stay the core's: bootstrap-cheatsheet, with 16 spinners running, scrolls from rest in 4.9 MB as a
+  bundle and 6.5 MB with `--site` (4.6 and 6.3 before animations ran).
 - **Clock**: the system's, or for a capture a 60th of a second a frame (`View::motion_virtual_clock`), as
   LilyFrameDesktop's; a capture is taken at its frame whatever transitions and animations still run.
 
-Checked against LilyFrameDesktop (lf-lily-desktop-host 421d29ed, same Engine.dll): `lily-tests/transforms` 100.00 % in
+Checked against LilyFrameDesktop (lf-lily-desktop-host 1a33e6d0, same Engine.dll): `lily-tests/rotate` (rotations, a rounded
+bordered one, a skew, a rotation with a scale, a flip, a rotation inside a rotation, an origin at the top left) 100.00 %
+in a bundle and with `--site`; `lily-tests/transforms` 100.00 % in
 a bundle and with `--site`; `lily-tests/animations` at 10, 30 and 75 frames 100.00 %; `lily-tests/transitions` hovered,
 at 12 and 40 frames, 99.6 % with the same colours at every pixel (the scaled border's inner edges differ: the C#
 host's border drawing since 534fa760, not ported).
@@ -513,9 +523,9 @@ The difference left is the text's rasterization.
   select menus, iframes (rectangles now snap half up, as its SnapToPixels): 99.85-100 % against LilyFrameDesktop at
   6768379a (same Engine.dll), what is left in dashed and dotted borders and field corners.
 - **Platform and modules**: the accessibility tree is not yet handed to the system; only Windows has been run (the engine loader and `sys` are Windows-only).
-- **Core ABIs**: FrogLight is on document ABI 36 (`lily/css-transforms` 6a4af0d, the Rust compiler at the C# host's
-  421d29ed; direction, size containment, sticky, last baseline, subgrids, line clamping, flex-wrap balance since 33,
-  transforms since 36; the fonts' removal of 34 not used yet) but still scrolls the page and
+- **Core ABIs**: FrogLight is on document ABI 37 (`lily/css-transforms` f7e5e0e, the Rust compiler at the C# host's
+  1a33e6d0; direction, size containment, sticky, last baseline, subgrids, line clamping, flex-wrap balance since 33,
+  justify-self baseline at 36, transforms at 37; the fonts' removal of 34 not used yet) but still scrolls the page and
   places `position: fixed` and `position: sticky` itself, as the C# host does (a sticky box not inside another scroll
   container, with what is under it, held by its top or bottom inset inside the window without leaving its parent's
   content box; drawn and hit there first; the C# host's b9d492c7); ABI 18 (`lf_ui_document_set_scroll`) and 19 would

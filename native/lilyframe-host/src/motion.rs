@@ -75,16 +75,15 @@ fn with(v: &mut Values, kind: Kind, value: Value) {
     }
 }
 
-/// Whether the core draws two transformations differently (document ABI 36): one that only moves and scales along the
-/// axes through it, any other as none (still a stacking context, as every transformed box). A rotation going on is
-/// written to the node but not sent to the core: nothing it draws changes.
+/// Whether the core draws two transformations differently: since document ABI 37 it draws every one (rotations, skews
+/// and flips through a pushed matrix), so whenever they differ (the identity and none drawn alike).
 pub fn drawn_differently(a: &[f64; 10], b: &[f64; 10]) -> bool {
-    let (ua, ub) = (ui(a), ui(b));
-    let shown = |t: &UiTransform| !t.is_none() && t.axis_aligned();
-    if shown(&ua) || shown(&ub) {
-        return a != b;
-    }
-    ua.is_none() != ub.is_none()
+    canonical(*a) != canonical(*b)
+}
+
+/// Whether a box goes from untransformed to transformed or back (it becomes a stacking context, or stops being one).
+fn toggles(a: &[f64; 10], b: &[f64; 10]) -> bool {
+    ui(a).is_none() != ui(b).is_none()
 }
 
 fn field_of(kind: Kind) -> u32 {
@@ -249,9 +248,10 @@ impl Transitions {
     }
 
     /// The values of this moment given to the nodes the transitions move (their styles; a text leaf's colour on its
-    /// text style); returns each node changed with the fields to send. Ended transitions are done.
-    pub fn advance(&mut self, now: f64, page: &mut Page) -> Vec<(usize, u32)> {
-        let mut fields: HashMap<usize, u32> = HashMap::new();
+    /// text style); returns each node changed with the fields to send, and whether it became transformed or stopped
+    /// being so (a stacking context then, or no longer: sent at once). Ended transitions are done.
+    pub fn advance(&mut self, now: f64, page: &mut Page) -> Vec<(usize, u32, bool)> {
+        let mut fields: HashMap<usize, (u32, bool)> = HashMap::new();
         let mut i = self.running.len();
         while i > 0 {
             i -= 1;
@@ -264,7 +264,7 @@ impl Transitions {
                 if kind == Kind::TextRgba {
                     if n.text_style.rgba != value.rgba {
                         n.text_style.rgba = value.rgba;
-                        *fields.entry(node).or_default() |= field::TEXT_RGBA;
+                        fields.entry(node).or_default().0 |= field::TEXT_RGBA;
                     }
                 } else {
                     let mut v = Values::of(&n.style, 0);
@@ -273,7 +273,9 @@ impl Transitions {
                     if v != before {
                         write(&mut n.style, &v);
                         if kind != Kind::Transform || drawn_differently(&before.transform, &v.transform) {
-                            *fields.entry(node).or_default() |= field_of(kind);
+                            let e = fields.entry(node).or_default();
+                            e.0 |= field_of(kind);
+                            e.1 |= toggles(&before.transform, &v.transform);
                         }
                     }
                 }
@@ -282,7 +284,7 @@ impl Transitions {
                 self.running.remove(i);
             }
         }
-        let mut out: Vec<(usize, u32)> = fields.into_iter().collect();
+        let mut out: Vec<(usize, u32, bool)> = fields.into_iter().map(|(n, (f, t))| (n, f, t)).collect();
         out.sort_unstable();
         out
     }
@@ -350,7 +352,7 @@ impl Animations {
     /// The values of this moment given to the animated nodes (and, for opacity, to everything inside them); returns the
     /// nodes changed with the fields to send. An animation that ended gives its nodes their own values back, or its last
     /// keyframe's with a forwards fill, and is done.
-    pub fn advance(&mut self, now: f64, page: &mut Page) -> Vec<(usize, u32)> {
+    pub fn advance(&mut self, now: f64, page: &mut Page) -> Vec<(usize, u32, bool)> {
         let mut changed = Vec::new();
         if self.playing.is_empty() {
             return changed;
@@ -479,6 +481,7 @@ impl Animations {
             }
             let current = Values::of(&node.style, 0);
             let next = Values { rgba, border_rgba: border, text_rgba: 0, transform: h.now.transform };
+            let toggled = toggles(&current.transform, &next.transform);
             if next != current {
                 f |= if next.rgba != current.rgba { field::RGBA } else { 0 }
                     | if next.border_rgba != current.border_rgba { field::BORDER_RGBA } else { 0 }
@@ -487,7 +490,7 @@ impl Animations {
             }
             (h.written.rgba, h.written.border_rgba, h.written.transform, h.has_written) = (rgba, border, h.now.transform, true);
             if f != 0 {
-                changed.push((n, f));
+                changed.push((n, f, toggled));
             }
         }
         // What no animation writes to any more is its own again (written above, this frame): forgotten.
