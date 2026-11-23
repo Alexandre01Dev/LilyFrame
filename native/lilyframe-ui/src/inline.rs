@@ -606,14 +606,25 @@ impl<'s, S: Source> Cursor<'s, S> {
                 // An empty text that keeps newlines is one empty line (an empty text field).
                 let empty = reading.empty.then(|| reading.empty_word());
                 let node = reading.node;
+                let (font, style, place) = (reading.font, reading.style, reading.place);
                 self.reading = None;
                 self.finish(node);
                 if kept_space.is_some() || empty.is_some() {
                     return give(&mut self.queued, [kept_space, empty, None]);
                 }
                 if trailing {
+                    // And with the next text's first character, as a space between words of one text does, when that
+                    // text goes on right after it (the same font, size, spacing and place, past edges of no width).
+                    let after = if !self.peeking
+                        && style.kerning != text::FontKerning::None
+                        && font.kerns_after(' ')
+                    {
+                        self.kern_after(' ', font, style, place)
+                    } else {
+                        0.0
+                    };
                     return Some(Piece::Space {
-                        width: space,
+                        width: space + after,
                         breaks,
                         kept: false,
                     });

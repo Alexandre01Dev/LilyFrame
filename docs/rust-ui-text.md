@@ -95,7 +95,8 @@ no room and the next is set in the same font, size, letter and word spacing at t
 texts as one run: `P<span>A</span>` kerns P and A, the pair in P's advance, so the span starts that much sooner;
 padding, a margin, a border, another font or spacing, or a `vertical-align` keeps them apart). `font-kerning: none`
 (document ABI 39) sets a text without its font's pairs. A collapsible space at a text's end kerns with the
-character before it (Edge 158 sets "A " before an inline-flex so); not yet with the next text's first character. Measuring, setting and inline runs all apply them, so a word's width and its glyphs'
+character before it (Edge 158 sets "A " before an inline-flex so), and with the next text's first character when that
+text goes on right after it in the same font, size, spacing and place. Measuring, setting and inline runs all apply them, so a word's width and its glyphs'
 positions agree. Lookups stop at a 128-bit mask of the ASCII characters that start a pair,
 else binary-search the pairs; a font without pairs sets text exactly as before.
 
