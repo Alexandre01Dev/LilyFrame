@@ -7855,3 +7855,86 @@ fn subgrids_lay_out_as_edge_does() {
         assert_eq!(rects_of(&document, &ids)[1..], expected);
     }
 }
+
+/// A box with a ratio stretched to its row sizes its automatic column from the row's height (as Edge 158): an empty
+/// 1/1 box beside a 10 × 100 one makes its column 100 wide; in a subgrid in both axes (WPT
+/// `subgrid-item-aspect-ratio-001`), it makes its subgrid and its parent's column 100 wide in a row of 100.
+#[test]
+fn a_stretched_ratio_sizes_its_column_from_its_row() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    let square = || {
+        let mut item = grid_item(0.0, auto, auto);
+        item.layout.height = Length::Auto;
+        item.layout.aspect_ratio = Some(1.0);
+        item.layout.align_self = Align::Stretch;
+        item
+    };
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(
+        &mut text,
+        756.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "auto auto")],
+    );
+    grid.layout.justify_content = flex::JustifyContent::FlexStart;
+    let mut sibling = grid_item(100.0, auto, auto);
+    sibling.layout.width = Length::Points(10.0);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), square()),
+            insert(Some(0), sibling),
+        ],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids)[1..],
+        [(0.0, 0.0, 100.0, 100.0), (100.0, 0.0, 10.0, 100.0)]
+    );
+
+    let (mut document, _) = self::document();
+    let mut text = String::new();
+    let mut grid = grid_container(
+        &mut text,
+        1000.0,
+        (0.0, 0.0),
+        &[
+            (grid_part::TEMPLATE_COLUMNS, "auto"),
+            (grid_part::TEMPLATE_ROWS, "100px"),
+        ],
+    );
+    grid.layout.justify_content = flex::JustifyContent::FlexStart;
+    let mut both = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 0.0),
+        &[
+            (grid_part::TEMPLATE_COLUMNS, "subgrid"),
+            (grid_part::TEMPLATE_ROWS, "subgrid"),
+        ],
+    );
+    both.layout.width = Length::Auto;
+    both.layout.row_gap = Length::Auto;
+    both.layout.column_gap = Length::Auto;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), both),
+            insert(Some(1), square()),
+        ],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids),
+        [
+            (0.0, 0.0, 1000.0, 100.0),
+            (0.0, 0.0, 100.0, 100.0),
+            (0.0, 0.0, 100.0, 100.0),
+        ]
+    );
+}

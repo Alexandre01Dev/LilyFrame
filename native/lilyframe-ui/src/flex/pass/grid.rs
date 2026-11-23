@@ -3296,6 +3296,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         } else if axis == 0 {
             let margins = style.margin.resolve(None);
             let height = (!entry.row_height.is_nan()).then_some(entry.row_height);
+            // A ratio stretched to its rows: the width its stretched height gives.
+            if let (Some(height), Some(ratio)) = (height, style.aspect_ratio)
+                && !percent_of_height(&style)
+                && self.stretched_ratio(frame, &entry)
+            {
+                let margins = style.margin.resolve(None);
+                let from = extra_of(&style, false, None);
+                let to = extra_of(&style, true, None);
+                let outer = (height - margins.vertical()).max(0.0);
+                let width = transfer(outer, from, to, ratio, false, style.box_sizing);
+                let value = clamp_dimension(width, &style, true, None, to) + margins.horizontal();
+                self.ws.grid_items[item].contributions[axis][kind] = value;
+                return Ok(value);
+            }
             // A subgrid whose width follows its rows has them from this grid once they are sized.
             let mark = self.enter_subgrid(frame, item, gaps, [false, height.is_some()], None)?;
             let width = self.intrinsic(entry.node, depth + 1, true, kind == 1, None, height);
@@ -3473,10 +3487,27 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             .any(|entry| self.width_follows(frame, entry))
     }
 
-    /// Whether an item's width follows its rows' height: a ratio and a percentage height.
-    fn width_follows(&self, _frame: &GridFrame<'s>, entry: &GridItem) -> bool {
+    /// Whether an item's width follows its rows' height: a ratio and a percentage height, or a ratio stretched to its
+    /// rows, its width and height automatic (Edge 158 transfers its rows' size to its columns).
+    fn width_follows(&self, frame: &GridFrame<'s>, entry: &GridItem) -> bool {
         let style = self.style(entry.node);
-        style.aspect_ratio.is_some() && percent_of_height(&style)
+        if style.aspect_ratio.is_none() {
+            return false;
+        }
+        percent_of_height(&style) || self.stretched_ratio(frame, entry)
+    }
+
+    /// A ratio stretched to its rows: its width and height automatic, no automatic margin there, `align-self: stretch`.
+    fn stretched_ratio(&self, frame: &GridFrame<'s>, entry: &GridItem) -> bool {
+        let style = self.style(entry.node);
+        let container = self
+            .carried_of(entry)
+            .map_or(frame.node, |carried| carried.container);
+        style.aspect_ratio.is_some()
+            && style.width.is_auto()
+            && style.height.is_auto()
+            && auto_count(&style.margin, false) == 0
+            && alignment(&self.style(container), &style) == Align::Stretch
     }
 
     /// Give the items whose widths follow their rows' height that height, forgetting their column contributions;
