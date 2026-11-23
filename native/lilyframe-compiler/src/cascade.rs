@@ -41,6 +41,8 @@ pub struct Cascaded {
 
 struct Entry {
     selector: Complex,
+    /// What the selector requires of the subject's ancestors (`selector::ancestor_keys`): the ancestor filter.
+    ancestor_keys: Box<[(u8, selector::Name)]>,
     declarations: Rc<Vec<Rc<Declaration>>>,
     origin: Origin,
     layer: Rc<[i32]>,
@@ -117,6 +119,9 @@ pub struct Cascade {
     pub warnings: Vec<String>,
     /// The page's @keyframes by name: their keyframes as style rules (selectors, declarations) whose selectors are offsets.
     pub keyframes: HashMap<String, Vec<(String, Vec<crate::css_parser::Declaration>)>>,
+    /// The style sheets' @font-face fonts: (face as the platform's are named, e.g. "codicon" or "inter bold italic",
+    /// the file's address as the sheet wrote it, rebased to the site's root).
+    pub font_faces: Vec<(String, String)>,
 }
 
 fn unlayered() -> Rc<[i32]> {
@@ -177,6 +182,7 @@ impl Cascade {
             unsupported: HashSet::new(),
             warnings: Vec::new(),
             keyframes: HashMap::new(),
+            font_faces: Vec::new(),
         }
     }
 
@@ -362,7 +368,46 @@ impl Cascade {
                     self.unsupported.insert("@property (registered custom properties)".into());
                 }
                 Rule::At { .. } => {}
+                Rule::FontFace { declarations } => self.font_face(declarations),
             }
+        }
+    }
+
+    /// An @font-face rule: its family, weight and style named as the platform's faces are, and its first TrueType or
+    /// OpenType source (a WOFF the host cannot read is passed over).
+    fn font_face(&mut self, declarations: &[crate::css_parser::Declaration]) {
+        let value = |name: &str| declarations.iter().rev().find(|d| d.property == name).map(|d| d.value.trim().to_string());
+        let Some(family) = value("font-family") else { return };
+        let family = crate::compiler::lower_invariant(family.trim_matches(['"', '\'']).trim());
+        let Some(src) = value("src") else { return };
+        let weight = value("font-weight")
+            .map(|w| match w.split_whitespace().next().unwrap_or("400") {
+                "bold" | "bolder" => 700,
+                "normal" | "lighter" => 400,
+                n => n.parse::<i32>().unwrap_or(400),
+            })
+            .unwrap_or(400);
+        let italic = value("font-style").is_some_and(|s| s.starts_with("italic") || s.starts_with("oblique"));
+        let mut file = None;
+        for part in src.split(',') {
+            let part = part.trim();
+            let Some(open) = part.find("url(") else { continue };
+            let Some(close) = part[open..].find(')') else { continue };
+            let address = part[open + 4..open + close].trim().trim_matches(['"', '\'']).to_string();
+            let format = part.to_ascii_lowercase();
+            let lower = address.to_ascii_lowercase();
+            let path = lower.split(['?', '#']).next().unwrap_or("");
+            let readable = format.contains("truetype") || format.contains("opentype")
+                || ((path.ends_with(".ttf") || path.ends_with(".otf")) && !format.contains("format("));
+            if readable {
+                file = Some(address);
+                break;
+            }
+        }
+        let Some(file) = file else { return };
+        let face = format!("{family}{}{}", if weight >= 600 { " bold" } else { "" }, if italic { " italic" } else { "" });
+        if !self.font_faces.iter().any(|(f, _)| *f == face) {
+            self.font_faces.push((face, file));
         }
     }
 
@@ -384,6 +429,7 @@ impl Cascade {
         let entry_source: Rc<str> = Rc::from(format!("{source}: {selectors}"));
         for selector in list.selectors {
             self.entries.push(Rc::new(Entry {
+                ancestor_keys: selector::ancestor_keys(&selector),
                 selector,
                 declarations: declarations.clone(),
                 origin,
@@ -440,7 +486,16 @@ impl Cascade {
             self.index = Some(Rc::new(RuleIndex::new(&self.entries, (0..self.entries.len()).collect())));
         }
         let candidates = self.index.as_ref().unwrap().candidates(dom, element);
+        // The ancestor filter: the element's ancestors' keys once, each rule needing one they lack passed over.
+        let mut ancestors = None;
         for candidate in candidates {
+            let keys = &self.entries[candidate].ancestor_keys;
+            if !keys.is_empty() {
+                let set = ancestors.get_or_insert_with(|| selector::ancestors_of(dom, element));
+                if keys.iter().any(|(kind, name)| !set.contains(&(*kind, &**name))) {
+                    continue;
+                }
+            }
             let conditions = self.entries[candidate].conditions.clone();
             if !conditions.is_empty() && !self.holds(&conditions) {
                 continue;

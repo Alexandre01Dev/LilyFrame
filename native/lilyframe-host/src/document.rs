@@ -823,9 +823,9 @@ impl Document {
             }
             if !key.0.is_empty()
                 && !self.fonts.faces.contains_key(&key.0)
-                && let Some(file) = lilyframe_compiler::site::platform_faces().get(&key.0)
+                && let Some(file) = lilyframe_compiler::site::face_file(&key.0)
             {
-                self.fonts.faces.insert(key.0.clone(), file.clone());
+                self.fonts.faces.insert(key.0.clone(), file);
             }
             let existed = self.by_size.contains_key(&key);
             if self.create_font(&key.0, f64::from_bits(key.1), chars.into_iter()).is_ok() && existed {

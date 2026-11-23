@@ -94,6 +94,7 @@ impl Compilation {
         let mut cascade = Cascade::new(self.cascade.media(), self.options.load_stylesheet.clone());
         let (inputs, unsupported) = super::sheet_inputs(&self.options, &self.dom);
         cascade.add_all(inputs, self.options.cascade_seed.as_deref());
+        super::add_site_faces(&mut self.options, &cascade);
         self.unsupported.extend(unsupported);
         self.cascade = cascade;
         self.state_rules.clear();

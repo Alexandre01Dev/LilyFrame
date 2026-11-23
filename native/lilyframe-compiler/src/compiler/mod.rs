@@ -278,11 +278,13 @@ pub struct Compilation {
 
 impl Compilation {
     pub fn new(options: CompileOptions, dom: Dom) -> Compilation {
+        let mut options = options;
         let dark = options.color_scheme_dark.unwrap_or_else(crate::site::platform_dark);
         let media = Media { width: options.viewport_width, height: options.viewport_height, dark, scripting: options.scripting };
         let mut cascade = Cascade::new(media, options.load_stylesheet.clone());
         let (inputs, unsupported) = sheet_inputs(&options, &dom);
         cascade.add_all(inputs, options.cascade_seed.as_deref());
+        add_site_faces(&mut options, &cascade);
         Compilation {
             viewport_width: options.viewport_width,
             viewport_height: options.viewport_height,
@@ -426,6 +428,28 @@ pub(crate) fn sheet_inputs(options: &CompileOptions, dom: &Dom) -> (Vec<SheetInp
         }
     }
     (inputs, unsupported)
+}
+
+/// The site's @font-face fonts (its own TrueType or OpenType files) registered as faces the host has: chosen by
+/// font-family as the platform's installed faces are, measured, loaded by the host.
+pub(crate) fn add_site_faces(options: &mut CompileOptions, cascade: &Cascade) {
+    if let Some((root, directory)) = options.site.clone() {
+        for (face, address) in &cascade.font_faces {
+            if let Some(file) = crate::site::resolve(&root, &directory, address).filter(|f| std::path::Path::new(f).is_file()) {
+                crate::site::register_site_face(face, &file);
+            }
+        }
+    }
+    let faces = crate::site::site_faces();
+    if faces.is_empty() {
+        return;
+    }
+    if let Some(known) = options.font_faces.as_mut() {
+        known.extend(faces.iter().map(|(f, _)| f.clone()));
+    }
+    if let Some(installed) = options.installed_families.as_mut() {
+        installed.extend(faces.iter().map(|(f, _)| f.replace(" bold italic", "").replace(" bold", "").replace(" italic", "")));
+    }
 }
 
 /// `StringComparer.Ordinal`: UTF-16 code unit order.

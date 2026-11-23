@@ -16,8 +16,10 @@ pub enum Rule {
     Style { selectors: String, declarations: Vec<Declaration> },
     /// A conditional or layer block: `@media`, `@supports`, `@layer name { }` and the like.
     Block { name: String, prelude: String, rules: Vec<Rule> },
-    /// An at-rule without a block, or one whose block holds no style rules (`@font-face`, `@keyframes`…).
+    /// An at-rule without a block, or one whose block holds no style rules (`@page`, `@counter-style`…).
     At { name: String, prelude: String },
+    /// `@font-face`: its descriptors (font-family, src, font-weight, font-style), a site's own font.
+    FontFace { declarations: Vec<Declaration> },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -78,6 +80,11 @@ fn parse_rules(s: &str, i: &mut usize, nested: bool) -> Vec<Rule> {
             if GROUPING_RULES.contains(&name.as_str()) || name == "keyframes" || name == "-webkit-keyframes" {
                 let inner = parse_rules(s, i, true);
                 rules.push(Rule::Block { name, prelude, rules: inner });
+            } else if name == "font-face" {
+                let end = block_end(s, *i);
+                let close = if end > *i && b[end - 1] == b'}' { end - 1 } else { end };
+                rules.push(Rule::FontFace { declarations: declarations(&s[*i..close]) });
+                *i = end;
             } else {
                 *i = block_end(s, *i);
                 rules.push(Rule::At { name, prelude });

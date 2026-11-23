@@ -359,8 +359,9 @@ impl LiveSite {
             }
         }
         for face in used {
-            if let Some(file) = faces.get(&face) {
-                bundle.faces.push((face, file.clone()));
+            // a site's own face (@font-face) before the platform's
+            if let Some(file) = lilyframe_compiler::site::face_file(&face) {
+                bundle.faces.push((face, file));
             }
         }
         bundle.meta.insert("viewport.width".into(), lilyframe_compiler::number::format_double(self.width));
