@@ -62,6 +62,11 @@ pub struct CompileOptions {
     pub font_metrics: Option<FontMetricsFn>,
     pub text_width: Option<TextWidthFn>,
     pub resolve_image: Option<ResolveFn>,
+    /// The static site the page belongs to (its folder, the page's folder): an iframe's `src` names a file of it.
+    /// None: only `srcdoc` iframes have a page.
+    pub site: Option<(String, String)>,
+    /// Whether iframes' scripts may run; true by default.
+    pub iframe_scripts: bool,
 }
 
 impl Default for CompileOptions {
@@ -87,6 +92,8 @@ impl Default for CompileOptions {
             font_metrics: None,
             text_width: None,
             resolve_image: None,
+            site: None,
+            iframe_scripts: true,
         }
     }
 }

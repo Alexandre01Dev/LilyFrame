@@ -4,8 +4,8 @@ Reference: FrogEngine-Csharp `lf-lily-desktop-host` 46cc14d1 (merged into `lily/
 document ABI 26 (`lily/moss-on-core` 0672e30 merged here: writing modes at ABI 25, set by both compilers). Pages are
 compiled as Edge shows them: scripting on (a noscript not rendered), prefers-color-scheme from the platform (the
 Windows apps' theme, `site::platform_dark`). Oracle: `LilyFrameDesktop --site <dir> --size 1000x1000 --bundle x.lfb` (bundle
-format 6: the core's 784-byte style, a text's font size a double, a replaced element's natural size as tag 28, a
-gauge as tag 29, a list box's choice as tag 30), built
+format 7: the core's 784-byte style, a text's font size a double, a replaced element's natural size as tag 28, a
+gauge as tag 29, a list box's choice as tag 30, an iframe as tag 31), built
 with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in release (the .NET build copies that
 `lilyframe_ui.dll`, it does not build it).
 
@@ -57,4 +57,7 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 
 ## Not ported yet
 
-- An iframe's own page (`LilyIframe`): its box is sized and filled as the C# does, its page is not compiled.
+- An iframe's own page: its box is sized and filled as the C# does, and its `LilyIframe` (`node::Iframe`: src, the
+  site's file or web address it names, srcdoc, name, title, scripts under a sandbox, scrolling="no", loading="lazy",
+  data-lily-webview) written as the IFRAME record (tag 31, format 7: a byte of which strings and delays follow, a byte of
+  flags, then them); its page is not compiled.

@@ -36,6 +36,7 @@ pub mod prop {
     pub const NATURAL: u16 = 28;
     pub const GAUGE: u16 = 29;
     pub const CHOICE: u16 = 30;
+    pub const IFRAME: u16 = 31;
 }
 
 /// .NET's `BinaryWriter`, little-endian.
@@ -250,6 +251,27 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
         add(prop::CHOICE, &|b| {
             b.u8((n.checked as u8) | (n.disabled as u8) << 1 | (n.multiple as u8) << 2);
             b.u32(n.list_text_rgba);
+        });
+    }
+    // An iframe's page and how it is shown (format 7): which strings and delays follow, its flags, then them.
+    if let Some(f) = n.iframe.as_deref() {
+        add(prop::IFRAME, &|b| {
+            let strings = [&f.source, &f.file, &f.url, &f.srcdoc, &f.name, &f.title];
+            let mut present = 0u8;
+            for (i, s) in strings.iter().enumerate() {
+                if s.is_some() {
+                    present |= 1 << i;
+                }
+            }
+            present |= (f.suspend_after.is_some() as u8) << 6 | (f.unload_after.is_some() as u8) << 7;
+            b.u8(present);
+            b.u8((f.scripts as u8) | (f.no_scrolling as u8) << 1 | (f.lazy as u8) << 2 | (f.webview as u8) << 3 | (f.keep_alive as u8) << 4);
+            for s in strings.into_iter().flatten() {
+                b.str(Some(s));
+            }
+            for v in [f.suspend_after, f.unload_after].into_iter().flatten() {
+                b.f64(v);
+            }
         });
     }
     let mut w = Writer::default();

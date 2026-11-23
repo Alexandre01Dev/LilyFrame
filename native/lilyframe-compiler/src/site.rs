@@ -573,6 +573,7 @@ pub fn site_options(folder: &str, page: &str, options: CompileOptions) -> (Compi
         font_metrics: options.font_metrics.clone().or_else(|| Some(Rc::new(font_metrics))),
         text_width: options.text_width.clone().or_else(|| Some(Rc::new(text_width))),
         resolve_image: Some(Rc::new(move |src: &str| image_address(&r3, &d3, src))),
+        site: Some((root.clone(), directory.clone())),
         ..options
     };
     (options, file)
@@ -601,6 +602,7 @@ pub fn compile_site(folder: &str, page: &str, options: CompileOptions) -> std::i
         font_metrics: options.font_metrics.clone().or_else(|| Some(Rc::new(font_metrics))),
         text_width: options.text_width.clone().or_else(|| Some(Rc::new(text_width))),
         resolve_image: Some(Rc::new(move |src: &str| image_address(&r3, &d3, src))),
+        site: Some((root.clone(), directory.clone())),
         ..options
     };
     Ok(compile(&html, options))

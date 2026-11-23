@@ -352,6 +352,33 @@ pub struct Gauge {
     pub rgba: u32,
 }
 
+/// An `<iframe>`: the page it shows and how (the C# `LilyIframe`, its site and options aside).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Iframe {
+    /// The `src` attribute as written (trimmed); None without one.
+    pub source: Option<String>,
+    /// The file `source` names in the site (absolute), None when it names none there.
+    pub file: Option<String>,
+    /// The http or https address `source` names.
+    pub url: Option<String>,
+    /// The `srcdoc` attribute: the page itself, which wins over `source`.
+    pub srcdoc: Option<String>,
+    pub name: Option<String>,
+    pub title: Option<String>,
+    /// Whether its scripts may run (not in a `sandbox` without `allow-scripts`).
+    pub scripts: bool,
+    /// `scrolling="no"`.
+    pub no_scrolling: bool,
+    /// `loading="lazy"`.
+    pub lazy: bool,
+    /// `data-lily-webview`: shown by the platform's web view (the web view module).
+    pub webview: bool,
+    /// A web view's delays when hidden, in seconds (None: the module's defaults), and never suspended nor unloaded.
+    pub suspend_after: Option<f64>,
+    pub unload_after: Option<f64>,
+    pub keep_alive: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outline {
     pub width: f64,
@@ -496,6 +523,8 @@ pub struct Node {
     pub multiple: bool,
     /// A list box's text colour, its options' when not chosen.
     pub list_text_rgba: u32,
+    /// An iframe's page and how it is shown.
+    pub iframe: Option<Box<Iframe>>,
     pub children: Vec<NodeId>,
     pub parent: Option<NodeId>,
 }
@@ -546,6 +575,7 @@ impl Node {
             gauge: None,
             multiple: false,
             list_text_rgba: 0,
+            iframe: None,
             children: Vec::new(),
             parent: None,
         }
