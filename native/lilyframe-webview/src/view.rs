@@ -189,9 +189,31 @@ fn create(shared: &Arc<Shared>, data_folder: Option<String>) -> Option<Box<dyn B
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn create(shared: &Arc<Shared>, data_folder: Option<String>) -> Option<Box<dyn Backend>> {
+    match crate::wkwebview::WKWebView::start(shared.clone(), data_folder) {
+        Ok(backend) => Some(Box::new(backend)),
+        Err(error) => {
+            shared.fail(error);
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn create(shared: &Arc<Shared>, data_folder: Option<String>) -> Option<Box<dyn Backend>> {
+    match crate::webkitgtk::WebKitGtk::start(shared.clone(), data_folder) {
+        Ok(backend) => Some(Box::new(backend)),
+        Err(error) => {
+            shared.fail(error);
+            None
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn create(shared: &Arc<Shared>, _data_folder: Option<String>) -> Option<Box<dyn Backend>> {
-    shared.fail("no native web view backend on this platform yet (WKWebView and WebKitGTK come next)".into());
+    shared.fail("no web view on this platform".into());
     None
 }
 
@@ -201,8 +223,16 @@ pub fn unavailable() -> Option<String> {
     {
         crate::webview2::unavailable()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
-        Some("no native web view backend on this platform yet".into())
+        crate::wkwebview::unavailable()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::webkitgtk::unavailable()
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        Some("no web view on this platform".into())
     }
 }

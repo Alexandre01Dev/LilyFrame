@@ -9,6 +9,14 @@ mod text;
 pub mod view;
 #[cfg(windows)]
 mod webview2;
+// The macOS and Linux backends; `--features check-backends` type-checks them on any platform (cargo check only:
+// they link against their platform's libraries).
+#[cfg(any(target_os = "macos", target_os = "linux", feature = "check-backends"))]
+mod dl;
+#[cfg(any(target_os = "linux", feature = "check-backends"))]
+mod webkitgtk;
+#[cfg(any(target_os = "macos", feature = "check-backends"))]
+mod wkwebview;
 
 use life::{Command, Config, Event, Life, State, Stats};
 use std::ffi::{CStr, c_char};

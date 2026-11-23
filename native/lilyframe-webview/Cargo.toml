@@ -3,7 +3,11 @@ name = "lilyframe_webview"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "LilyFrame's web view module, native: the lazy life cycle of an off-screen platform web view (created when first shown, suspended and unloaded when hidden, its last picture kept) behind a C ABI, for any host (FrogEngine's C# host, FrogLight without .NET). The platform backends come later."
+description = "LilyFrame's web view, native and with no dependency: the platform's web view off screen (WebView2 on Windows by COM written by hand; WKWebView on macOS and WebKitGTK on Linux by their C and Objective-C APIs), its pictures as RGBA for the host's texture, and its lazy life cycle, behind a C ABI for any host (FrogEngine's C# host, FrogLight without .NET)."
+
+[features]
+# Type-checks the macOS and Linux backends on any platform: cargo check --features check-backends (not a build).
+check-backends = []
 
 [lib]
 crate-type = ["cdylib", "rlib"]

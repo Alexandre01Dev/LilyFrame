@@ -16,6 +16,8 @@ PNG decoder (`src/png.rs`).
 | `src/lib.rs` | the C ABI: views (`lfwv_view_*`) and life cycles (`lfwv_life_*`) |
 | `src/view.rs` | a view as the host sees it, whatever the platform: source, pictures, events, the backend trait |
 | `src/webview2.rs` | WebView2 (Windows): a STA thread with its message loop, a STATIC popup at -32000, the controller, the DevTools screencast (`Page.startScreencast`), input through `Input.dispatch*`, a virtual host `lilyframe.site` for a site's files, `TrySuspend` with `MemoryUsageTargetLevel` low |
+| `src/wkwebview.rs` | WKWebView (macOS): the Objective-C runtime by hand (`objc_msgSend` cast per method, blocks laid out by hand, a delegate class made at run time), work on the main dispatch queue, a borderless window outside the screens, `takeSnapshotWithConfiguration:` drawn through Core Graphics, AppKit events; **not run** |
+| `src/webkitgtk.rs` | WebKitGTK 4.1 or 4.0 (Linux, X11 and Wayland): GTK, GDK, GLib, cairo and JavaScriptCore by `dlopen`, a `GtkOffscreenWindow` on a GTK thread painted in software, its cairo surface copied, GDK events; **not run** |
 | `src/life.rs` | the life cycle: Cold, Live, Suspending, Suspended, Unloaded; commands Create, Suspend, Resume, Unload, Restore |
 | `src/png.rs`, `src/text.rs` | PNG and deflate; JSON fields, base64 |
 | `examples/shot.rs` | a page off screen to a BMP, then suspend, resume and unload with the browser's memory measured |
@@ -58,7 +60,10 @@ The library itself is 381 KB. An unloaded view costs its last picture (a texture
 
 ## Not done yet
 
-- macOS (WKWebView) and Linux (WebKitGTK, off screen on Wayland too): `lfwv_unavailable` says so; FrogEngine's C#
-  host still has its C# backends for them, to move here behind the same ABI.
-- Pictures go through PNG (the screencast): a texture shared with the engine (WebView2's DirectComposition or a
+- macOS and Linux are written (ported from FrogEngine-Csharp's C# backends, behind the same ABI) and type-checked on
+  Windows (`cargo check --features check-backends`), but never built nor run on their platforms: build there with
+  `cargo build --release` and run `tests/smoke.c` (its commands are at its top). Neither WKWebView nor WebKitGTK can
+  suspend a view: the suspension is refused and the life cycle unloads it after its delay. Their pages' scroll is not
+  read back (a restored page starts at its top).
+- Pictures go through PNG on Windows (the screencast): a texture shared with the engine (WebView2's DirectComposition or a
   D3D11 surface) would avoid the encoding, with the engine's D3D backend.
