@@ -258,6 +258,8 @@ pub struct Node {
     pub iframe: Option<Box<Iframe>>,
     /// A radio button's group and a label's for (bundle format 9).
     pub form: Option<Box<FormLink>>,
+    /// Its transitions and animations, the opacity an animation moves (bundle format 10).
+    pub motion: Option<Box<lilyframe_compiler::node::NodeMotion>>,
 }
 
 /// What ties a form control to others: a radio button's group (its name: checking it unchecks the others of the group),
@@ -303,7 +305,35 @@ pub mod prop {
     pub const IFRAME: u16 = 31;
     pub const RADIO: u16 = 32;
     pub const LABEL_FOR: u16 = 33;
+    pub const TRANSITIONS: u16 = 34;
+    pub const ANIMATIONS: u16 = 35;
     pub const COUNT: usize = 28;
+}
+
+/// A timing function as the bundle writes it: 0 linear (its points), 1 cubic-bezier, 2 steps.
+fn easing(r: &mut Reader) -> Option<lilyframe_compiler::motion::Easing> {
+    use lilyframe_compiler::motion::{Easing, StepPosition};
+    Some(match r.u8()? {
+        1 => Easing::CubicBezier(r.f64()?, r.f64()?, r.f64()?, r.f64()?),
+        2 => {
+            let count = r.i32()?;
+            let position = match r.u8()? {
+                0 => StepPosition::JumpStart,
+                2 => StepPosition::JumpNone,
+                3 => StepPosition::JumpBoth,
+                _ => StepPosition::JumpEnd,
+            };
+            Easing::Steps(count.max(1), position)
+        }
+        _ => {
+            let n = r.i32()?.max(0) as usize;
+            let mut points = Vec::with_capacity(n.min(64));
+            for _ in 0..n {
+                points.push((r.f64()?, r.f64()?));
+            }
+            Easing::Linear(points)
+        }
+    })
 }
 
 fn text_style(r: &mut Reader) -> Option<TextStyle> {
@@ -533,6 +563,61 @@ impl Node {
                     unload_after,
                 }));
             }
+            prop::TRANSITIONS => {
+                let count = r.i32()?.max(0) as usize;
+                let mut specs = Vec::with_capacity(count.min(64));
+                for _ in 0..count {
+                    let property = r.str()?;
+                    let (duration, delay) = (r.f64()?, r.f64()?);
+                    let easing = easing(&mut r)?;
+                    specs.push(lilyframe_compiler::motion::TransitionSpec { property, duration, delay, easing });
+                }
+                self.motion.get_or_insert_with(Default::default).transitions = Some(specs);
+            }
+            prop::ANIMATIONS => {
+                use lilyframe_compiler::motion::{Animation, Direction, Fill, Keyframe};
+                let animated_opacity = if r.u8()? != 0 { Some(r.f64()?) } else { None };
+                let count = r.i32()?.max(0) as usize;
+                let mut animations = Vec::with_capacity(count.min(64));
+                for _ in 0..count {
+                    let name = r.str()?;
+                    let (duration, delay, iterations) = (r.f64()?, r.f64()?, r.f64()?);
+                    let direction = match r.u8()? {
+                        1 => Direction::Reverse,
+                        2 => Direction::Alternate,
+                        3 => Direction::AlternateReverse,
+                        _ => Direction::Normal,
+                    };
+                    let fill = match r.u8()? {
+                        1 => Fill::Forwards,
+                        2 => Fill::Backwards,
+                        3 => Fill::Both,
+                        _ => Fill::None,
+                    };
+                    let paused = r.u8()? != 0;
+                    let fields = r.u32()?;
+                    let frames_count = r.i32()?.max(0) as usize;
+                    let mut frames = Vec::with_capacity(frames_count.min(64));
+                    for _ in 0..frames_count {
+                        let offset = r.f64()?;
+                        let (rgba, border_rgba, text_rgba) = (r.u32()?, r.u32()?, r.u32()?);
+                        let mut m = [0f64; 10];
+                        for v in m.iter_mut() {
+                            *v = r.f64()?;
+                        }
+                        let transform = lilyframe_compiler::ui::UiTransform::new(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9]);
+                        let opacity = r.f64()?;
+                        let easing = easing(&mut r)?;
+                        frames.push(Keyframe { offset, rgba, border_rgba, text_rgba, transform, opacity, easing });
+                    }
+                    if frames.is_empty() {
+                        continue;
+                    }
+                    animations.push(Animation { name, frames, duration, delay, iterations, direction, fill, paused, fields });
+                }
+                let motion = self.motion.get_or_insert_with(Default::default);
+                (motion.animations, motion.animated_opacity) = (Some(animations), animated_opacity);
+            }
             prop::RADIO => self.form.get_or_insert_with(Default::default).radio = Some(text()?),
             prop::LABEL_FOR => self.form.get_or_insert_with(Default::default).label_for = Some(text()?),
             _ => {}
@@ -586,6 +671,7 @@ impl Node {
             }
             prop::IFRAME => self.iframe = from.iframe.clone(),
             prop::RADIO | prop::LABEL_FOR => self.form = from.form.clone(),
+            prop::TRANSITIONS | prop::ANIMATIONS => self.motion = from.motion.clone(),
             _ => {}
         }
     }
@@ -641,6 +727,7 @@ impl Node {
         );
         check(prop::IFRAME, self.iframe == other.iframe);
         check(prop::RADIO, self.form == other.form);
+        check(prop::TRANSITIONS, self.motion == other.motion);
         out
     }
 
@@ -752,7 +839,7 @@ pub struct Page {
 }
 
 /// What a change of states did to one node.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Changed {
     pub node: usize,
     pub fields: u32,
@@ -765,6 +852,8 @@ pub struct Changed {
     pub recoloured: bool,
     /// Its outline changed (the outlined nodes are gathered again).
     pub outline: bool,
+    /// Its colours and transformation before the change: what a transition starts from.
+    pub before: crate::motion::Values,
 }
 
 impl Page {
@@ -1001,6 +1090,7 @@ impl Page {
             if differing.is_empty() {
                 return None;
             }
+            let before = crate::motion::Values::of(&current.style, current.text_style.rgba);
             let (fields, semantics) = current.style.changes(&value.style);
             let text = differing.iter().any(|&t| t == prop::TEXT || t == prop::TEXT_STYLE);
             // Only its colour or its underline (a hover's): the core measures nothing again (the underline is the host's).
@@ -1026,7 +1116,7 @@ impl Page {
             self.nodes[n].children = children;
             self.nodes[n].parent = parent;
             let outline = differing.contains(&prop::OUTLINE);
-            Some(Changed { node: n, fields, semantics, host, text, recoloured, outline })
+            Some(Changed { node: n, fields, semantics, host, text, recoloured, outline, before })
         }
     }
 

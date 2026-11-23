@@ -672,6 +672,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     host.images.displayed = args.images_displayed;
     let mut view = opened.view;
     view.frame_site = frame_site(args.site.as_deref(), &args.page, bundle, &opened.meta);
+    // A capture runs transitions and animations on a clock of its own, a 60th of a second a frame (as LilyFrameDesktop).
+    view.motion_virtual_clock = capture.is_some();
     // The iframes' pages run their scripts each in a world of the JS bridge, when it is there (as the page's own).
     if args.scripts {
         view.worlds = Some(std::rc::Rc::new(|| {
@@ -1200,7 +1202,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             // A web view still repainting after a step (or its page): up to 3 s, whatever the frames.
             let web_settling = host.webviews.as_ref().is_some_and(|w| w.animating()) && last_step_at.elapsed() < Duration::from_secs(3);
             let web_first = host.webviews.as_ref().is_some_and(|w| w.pending()) && started.elapsed().as_secs() < 15;
-            if frames >= args.frames && !web_first && !web_settling && steps_done >= args.steps.len() && (!view.animating() || frames >= args.frames + 600) && scripts_idle {
+            if frames >= args.frames && !web_first && !web_settling && steps_done >= args.steps.len() && (!view.settling() || frames >= args.frames + 600) && scripts_idle {
                 if args.memory && trimmed_at.is_none() {
                     report_memory("before the trim", Some(&host));
                     if args.trim {

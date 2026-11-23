@@ -1,7 +1,9 @@
-//! The core's style record (`lf_ui_style`, document ABI 33, 824 bytes) as raw bytes, the members each patch field
+//! The core's style record (`lf_ui_style`, document ABI 36, 904 bytes) as raw bytes, the members each patch field
 //! (`LF_UI_FIELD_*`) and semantic field (`LF_UI_SEMANTIC_*`) covers, and typed reads of what the host needs.
 
-pub const STYLE_SIZE: usize = 824;
+pub const STYLE_SIZE: usize = 904;
+/// The style of bundles 8 and 9 (document ABI 33): read zero-extended.
+pub const STYLE_SIZE_ABI33: usize = 824;
 /// The record's size in bundles of format 6 and 7 (document ABI 23 to 26): what follows is zero (left to right, no
 /// containment nor line clamp, automatic intrinsic sizes).
 pub const STYLE_SIZE_ABI26: usize = 784;
@@ -63,7 +65,7 @@ const FIELD_RANGES: [&[(usize, usize)]; 32] = [
     &[(16, 20), (444, 448)],
     &[(20, 24), (508, 512), (588, 600)],
     &[(24, 28)],
-    &[(28, 32), (580, 588), (776, 784)],
+    &[(28, 32), (580, 588), (776, 784), (824, 904)],
     &[(32, 36), (560, 568)],
     &[(36, 40)],
     &[(40, 44)],
@@ -93,7 +95,7 @@ const FIELD_RANGES: [&[(usize, usize)]; 32] = [
 
 const SEMANTIC_RANGES: [&[(usize, usize)]; 4] = [&[(536, 544)], &[(544, 552)], &[(552, 560)], &[(752, 768)]];
 
-/// The core's style as its 824 bytes, read and written by offset.
+/// The core's style as its 904 bytes, read and written by offset.
 #[derive(Clone, PartialEq, Eq, Hash)]
 #[repr(C, align(8))]
 pub struct Style(pub [u8; STYLE_SIZE]);
@@ -223,9 +225,9 @@ impl Default for Style {
 
 impl Style {
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() == STYLE_SIZE_ABI26 {
+        if bytes.len() == STYLE_SIZE_ABI26 || bytes.len() == STYLE_SIZE_ABI33 {
             let mut array = [0u8; STYLE_SIZE];
-            array[..STYLE_SIZE_ABI26].copy_from_slice(bytes);
+            array[..bytes.len()].copy_from_slice(bytes);
             return Some(Style(array));
         }
         let array: [u8; STYLE_SIZE] = bytes.try_into().ok()?;
@@ -278,6 +280,23 @@ impl Style {
     pub fn display(&self) -> u32 {
         self.u32_at(0)
     }
+    /// The transformation (document ABI 36): a b c d e f ew fw eh fh; all zero for none.
+    pub fn transform(&self) -> [f64; 10] {
+        std::array::from_fn(|i| self.f64_at(824 + 8 * i))
+    }
+
+    pub fn set_transform(&mut self, t: &[f64; 10]) {
+        for (i, v) in t.iter().enumerate() {
+            self.0[824 + 8 * i..832 + 8 * i].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+
+    /// Whether it is transformed (neither all zero nor the identity).
+    pub fn transformed(&self) -> bool {
+        let t = self.transform();
+        t != [0.0; 10] && t != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    }
+
     pub fn position(&self) -> u32 {
         self.u32_at(28)
     }
