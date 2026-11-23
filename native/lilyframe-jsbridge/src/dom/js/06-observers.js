@@ -96,8 +96,12 @@
           if (!r.options.subtree) continue;
           let mine = registered.get(node);
           if (!mine) registered.set(node, (mine = []));
-          mine.push({ observer: r.observer, options: r.options, source: r });
+          // A transient observer's source is the registration it comes from at the top (observe() removes them all).
+          mine.push({ observer: r.observer, options: r.options, source: r.source || r });
           observerState.get(r.observer).nodes.add(node);
+          // The observer is notified (and its transient observers cleaned up) even if no record is queued.
+          pendingObservers.add(r.observer);
+          queueNotify();
         }
       }
     };
