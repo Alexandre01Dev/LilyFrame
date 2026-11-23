@@ -3143,7 +3143,23 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     known_height,
                 )? + extra_width
                     + gutter_width;
-                let mut natural = f64::min(natural, limit_width.unwrap_or(INFINITY));
+                // Shrink-to-fit (CSS 2.1 §10.3.5): the room, within the min-content and max-content widths.
+                let mut natural = match limit_width {
+                    Some(limit) if limit < natural => f64::max(
+                        limit,
+                        self.intrinsic_content(
+                            node,
+                            depth,
+                            true,
+                            true,
+                            cb_width,
+                            cb_height,
+                            known_height,
+                        )? + extra_width
+                            + gutter_width,
+                    ),
+                    _ => natural,
+                };
                 if let (Some(ratio), None) = (style.aspect_ratio, height) {
                     natural = transferred_limits(
                         &style,

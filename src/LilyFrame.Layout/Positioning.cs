@@ -35,7 +35,10 @@ internal sealed partial class LayoutPass
             // is definite (a stretched flex item's, say), so that a child's ratio can transfer it.
             double? knownHeight = height.HasValue && !indefiniteHeight ? Math.Max(0, height.Value - extraHeight) : null;
             double natural = IntrinsicContent(node, true, false, cbWidth, cbHeight, knownHeight) + extraWidth;
-            double limited = Math.Min(natural, limitWidth ?? double.PositiveInfinity);
+            // Shrink-to-fit (CSS 2.1 §10.3.5): the room, within the min-content and max-content widths.
+            double limited = limitWidth is double limit && limit < natural
+                ? Math.Max(limit, IntrinsicContent(node, true, true, cbWidth, cbHeight, knownHeight) + extraWidth)
+                : natural;
             if (style.AspectRatio is double ratio && !height.HasValue) {
                 limited = TransferredLimits(style, true, ratio, cbHeight, extraHeight, extraWidth).Clamp(limited);
             }
