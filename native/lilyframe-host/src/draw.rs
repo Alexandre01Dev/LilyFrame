@@ -222,6 +222,26 @@ impl DrawList {
         }
     }
 
+    /// Everything drawn so far scaled by `s` about (`cx`, `cy`): a page pinched, drawn larger or smaller around the
+    /// fingers until it is laid out at its new zoom.
+    pub fn scale_about(&mut self, cx: f32, cy: f32, s: f32) {
+        let scale = |r: &mut Rect| *r = Rect::new(cx + (r.x - cx) * s, cy + (r.y - cy) * s, r.w * s, r.h * s);
+        for item in &mut self.items {
+            scale(&mut item.rect);
+            item.radius *= s;
+            item.bottom_radius *= s;
+            item.thickness *= s;
+        }
+        for clip in &mut self.clips {
+            scale(clip);
+        }
+    }
+
+    /// The index of the clip in force (-1 for none), as an item drawn now records it.
+    pub fn current_clip_index(&self) -> i32 {
+        self.current
+    }
+
     pub fn clip_depth(&self) -> usize {
         self.stack.len()
     }
