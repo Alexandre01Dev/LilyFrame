@@ -4,7 +4,7 @@
 // usage: node edge-wpt.mjs <wpt root> <out.json> <file list (relative paths, one per line)> [seconds per file]
 import { createServer } from 'node:http';
 import { spawn, execSync } from 'node:child_process';
-import { readFileSync, existsSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { readFileSync, existsSync, writeFileSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { join, extname } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -48,7 +48,7 @@ const server = createServer((req, res) => {
     if (existsSync(js)) return send(200, 'text/html; charset=utf-8', wrap(readFileSync(js, 'utf8'), path.split('/').pop().replace(/\.html$/, '.js')));
   }
   const file = join(root, path);
-  if (!existsSync(file)) return send(404, 'text/plain', 'not found');
+  if (!existsSync(file) || !statSync(file).isFile()) return send(404, 'text/plain', 'not found');
   let body = readFileSync(file);
   if (path.includes('.sub.')) {
     body = body.toString('utf8').replace(/\{\{(GET\[([^\]]*)\]|host)\}\}/g, (m, all, name) => (all === 'host' ? 'localhost' : url.searchParams.get(name) ?? ''));
@@ -110,6 +110,8 @@ try {
     pass += p;
     total += parsed.tests.length;
     console.log(`${p}/${parsed.tests.length} ${f}${got ? '' : ' (no result)'}`);
+    // Kept as it goes: a crash loses nothing run so far.
+    writeFileSync(out, JSON.stringify(results, null, 1));
     await fetch(`http://127.0.0.1:${devtools}/json/close/${target.id}`).catch(() => {});
     ws.close();
   }

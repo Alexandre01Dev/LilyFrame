@@ -40,6 +40,7 @@ pub static DOM_SOURCE: &str = concat!(
     include_str!("dom/js/086-frames.js"),
     include_str!("dom/js/087-observable.js"),
     include_str!("dom/js/088-xpath.js"),
+    include_str!("dom/js/089-opaque-range.js"),
     include_str!("dom/js/09-host.js"),
     include_str!("dom/js/99-end.js"),
     "\0"
