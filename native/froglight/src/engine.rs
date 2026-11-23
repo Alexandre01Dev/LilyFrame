@@ -1,5 +1,5 @@
-//! FrogEngine's C ABI (`engine.h`, `engine_font.h`), loaded from `Engine.dll` at run time: no import library, no .NET.
-//! Only what FrogLight calls; every signature is the header's.
+//! FrogEngine's C ABI (`engine.h`, `engine_font.h`), loaded from `Engine.dll` (`Engine.dylib` on macOS) at run time: no
+//! import library, no .NET. Only what FrogLight calls; every signature is the header's.
 #![allow(dead_code)]
 
 use std::ffi::{CString, c_char, c_void};
@@ -21,14 +21,84 @@ pub struct VertexAttribute {
     pub divisor: u32,
 }
 
+/// The engine's library, opened once and kept for the process.
 #[cfg(windows)]
 mod os {
     use std::ffi::c_void;
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        pub fn LoadLibraryW(name: *const u16) -> *mut c_void;
-        pub fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
-        pub fn SetDllDirectoryW(path: *const u16) -> i32;
+        fn LoadLibraryW(name: *const u16) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+        fn SetDllDirectoryW(path: *const u16) -> i32;
+    }
+
+    pub struct Library(*mut c_void);
+
+    impl Library {
+        pub fn open(path: &std::path::Path) -> Result<Library, String> {
+            use std::os::windows::ffi::OsStrExt;
+            let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+            unsafe {
+                // Its own dependencies (libwinpthread-1.dll) sit beside it.
+                if let Some(dir) = path.parent() {
+                    SetDllDirectoryW(wide(dir.as_os_str()).as_ptr());
+                }
+                let module = LoadLibraryW(wide(path.as_os_str()).as_ptr());
+                if module.is_null() {
+                    return Err(format!("cannot load {}", path.display()));
+                }
+                Ok(Library(module))
+            }
+        }
+
+        /// An export, by its NUL-terminated name.
+        pub fn symbol(&self, name: &[u8]) -> Option<*mut c_void> {
+            let p = unsafe { GetProcAddress(self.0, name.as_ptr()) };
+            (!p.is_null()).then_some(p)
+        }
+    }
+}
+
+/// The engine's library on macOS and Linux, through dlopen (libSystem / libc: nothing to link).
+#[cfg(unix)]
+mod os {
+    use std::ffi::{CStr, CString, c_char, c_int, c_void};
+    unsafe extern "C" {
+        fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+        fn dlerror() -> *const c_char;
+    }
+    #[cfg(target_os = "macos")]
+    const RTLD_NOW: c_int = 0x2;
+    #[cfg(target_os = "macos")]
+    const RTLD_LOCAL: c_int = 0x4;
+    #[cfg(not(target_os = "macos"))]
+    const RTLD_NOW: c_int = 0x2;
+    #[cfg(not(target_os = "macos"))]
+    const RTLD_LOCAL: c_int = 0;
+
+    pub struct Library(*mut c_void);
+
+    impl Library {
+        pub fn open(path: &std::path::Path) -> Result<Library, String> {
+            use std::os::unix::ffi::OsStrExt;
+            let c = CString::new(path.as_os_str().as_bytes()).map_err(|_| format!("bad path {}", path.display()))?;
+            unsafe {
+                let handle = dlopen(c.as_ptr(), RTLD_NOW | RTLD_LOCAL);
+                if handle.is_null() {
+                    let why = dlerror();
+                    let why = if why.is_null() { String::new() } else { CStr::from_ptr(why).to_string_lossy().into_owned() };
+                    return Err(format!("cannot load {}: {why}", path.display()));
+                }
+                Ok(Library(handle))
+            }
+        }
+
+        /// An export, by its NUL-terminated name.
+        pub fn symbol(&self, name: &[u8]) -> Option<*mut c_void> {
+            let p = unsafe { dlsym(self.0, name.as_ptr() as *const c_char) };
+            (!p.is_null()).then_some(p)
+        }
     }
 }
 
@@ -64,24 +134,11 @@ macro_rules! engine {
         }
 
         impl Engine {
-            /// Loads `Engine.dll` from `path` and resolves every export FrogLight needs.
+            /// Loads the engine (`Engine.dll`, `Engine.dylib`) from `path` and resolves every export FrogLight needs.
             pub fn load(path: &std::path::Path) -> Result<Engine, String> {
-                #[cfg(windows)]
+                let library = os::Library::open(path)?;
                 unsafe {
-                    use std::os::windows::ffi::OsStrExt;
-                    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
-                    // Its own dependencies (libwinpthread-1.dll) sit beside it.
-                    if let Some(dir) = path.parent() {
-                        os::SetDllDirectoryW(wide(dir.as_os_str()).as_ptr());
-                    }
-                    let module = os::LoadLibraryW(wide(path.as_os_str()).as_ptr());
-                    if module.is_null() {
-                        return Err(format!("cannot load {}", path.display()));
-                    }
-                    let find = |name: &[u8]| {
-                        let p = os::GetProcAddress(module, name.as_ptr());
-                        (!p.is_null()).then_some(p)
-                    };
+                    let find = |name: &[u8]| library.symbol(name);
                     let optional = Optional {
                         engine_request_backend: find(b"engine_request_backend\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32)>(p)),
@@ -100,21 +157,18 @@ macro_rules! engine {
                         font_unload: find(b"font_unload\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, i32)>(p)),
                     };
-                    Ok(Engine {
+                    let engine = Engine {
                         optional,
                         $($name: {
-                            let symbol = os::GetProcAddress(module, concat!(stringify!($name), "\0").as_ptr());
-                            if symbol.is_null() {
+                            let Some(symbol) = find(concat!(stringify!($name), "\0").as_bytes()) else {
                                 return Err(format!("{} has no export {}", path.display(), stringify!($name)));
-                            }
+                            };
                             std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($arg),*) $(-> $ret)?>(symbol)
                         },)*
-                    })
-                }
-                #[cfg(not(windows))]
-                {
-                    let _ = path;
-                    Err("FrogLight loads Engine.dll on Windows only so far".into())
+                    };
+                    // Kept loaded for the process: every pointer above is into it.
+                    std::mem::forget(library);
+                    Ok(engine)
                 }
             }
         }
@@ -201,7 +255,10 @@ pub fn c(s: &str) -> CString {
     CString::new(s.replace('\0', "")).unwrap_or_default()
 }
 
-/// Where Engine.dll is: `FROG_ENGINE`, beside the executable, then the C# host's runtimes folders.
+/// The engine library's file name on this platform.
+pub const LIBRARY: &str = if cfg!(windows) { "Engine.dll" } else if cfg!(target_os = "macos") { "Engine.dylib" } else { "libEngine.so" };
+
+/// Where the engine is: `FROG_ENGINE`, beside the executable, then the C# host's runtimes folders.
 pub fn find() -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
     if let Ok(p) = std::env::var("FROG_ENGINE")
@@ -213,7 +270,15 @@ pub fn find() -> Option<std::path::PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        candidates.push(dir.join("Engine.dll"));
+        candidates.push(dir.join(LIBRARY));
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(home) = std::env::var("HOME") {
+        let home = PathBuf::from(home);
+        // The engine with the Metal backend (FrogEngine-CPP lf-ui-metal), then the C# hosts' runtimes folders.
+        candidates.push(home.join("CLionProjects/frogcpp-wt/lf-ui-metal/cmake-build-release/Engine.dylib"));
+        candidates.push(home.join("RiderProjects/lf-wt/lily-metal/Core/runtimes/osx-arm64/native/Engine.dylib"));
+        candidates.push(home.join("RiderProjects/lf-wt/integration/Core/runtimes/osx-arm64/native/Engine.dylib"));
     }
     if let Ok(home) = std::env::var("USERPROFILE") {
         let home = PathBuf::from(home);

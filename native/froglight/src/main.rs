@@ -1,7 +1,7 @@
 //! FrogLight: a LilyFrame page in a FrogEngine window, in Rust, with no .NET and no NativeAOT in the process
 //! (LILYFRAME_PLAN.md §2, `desktop-light`). The page comes compiled in a bundle (`LilyFrameDesktop --site <folder>
 //! --bundle page.lfb`); the LilyFrame core (linked in) lays it out; the shared host logic (`lilyframe_host`) scrolls
-//! it, restyles it, selects and edits its text; FrogEngine's C ABI (Engine.dll) opens the window and draws.
+//! it, restyles it, selects and edits its text; FrogEngine's C ABI (Engine.dll, Engine.dylib) opens the window and draws.
 //!
 //!   froglight <page.lfb> [--size WxH] [--scroll y] [--capture shot.bmp [--frames n]] [--memory] [--trim on|off]
 //!             [--redraw needed|always] [--states on|off] [--scrollbar chrome|win11|win10|macos|linux|custom]
@@ -198,8 +198,9 @@ struct Args {
     bench: Option<(BenchKind, usize)>,
     /// `--bench …:away`: the pointer left outside the window (no :hover at all while it runs).
     bench_away: bool,
-    /// None: Direct3D 11 where the engine has it; Some(false): OpenGL.
-    d3d11: Option<bool>,
+    /// The engine backend asked for (engine_request_backend: 0 OpenGL, 1 Vulkan, 2 Metal, 3 Direct3D 12, 4 Direct3D 11);
+    /// None: the platform's lightest, Direct3D 11 on Windows and Metal on macOS, where the engine has them.
+    renderer: Option<i32>,
     memory_profile: bool,
     /// Images uploaded no larger than they are drawn (--images displayed).
     images_displayed: bool,
@@ -264,7 +265,7 @@ fn parse() -> Result<Args, String> {
         exit_after: None,
         bench: None,
         bench_away: false,
-        d3d11: None,
+        renderer: None,
         memory_profile: true,
         images_displayed: false,
     };
@@ -363,7 +364,16 @@ fn parse() -> Result<Args, String> {
             "--stats" => a.stats = true,
             "--hidden" => a.hidden = true,
             "--scripts" => a.scripts = value(&mut i)? != "off",
-            "--renderer" => a.d3d11 = Some(value(&mut i)? != "opengl"),
+            "--renderer" => {
+                a.renderer = Some(match value(&mut i)?.to_ascii_lowercase().as_str() {
+                    "opengl" | "gl" => 0,
+                    "vulkan" => 1,
+                    "metal" | "mtl" => 2,
+                    "d3d12" | "dx12" => 3,
+                    "d3d11" | "dx11" => 4,
+                    other => return Err(format!("--renderer {other}: opengl, vulkan, metal, d3d11 or d3d12")),
+                })
+            }
             "--memory-profile" => a.memory_profile = value(&mut i)? != "off",
             "--images" => a.images_displayed = value(&mut i)? == "displayed",
             "--self-test" => {
@@ -580,7 +590,8 @@ fn trace(stage: &str) {
 fn run(args: Args, bundle: &str) -> Result<(), String> {
     let started = Instant::now();
     trace("start");
-    let path = engine::find().ok_or("Engine.dll not found: set FROG_ENGINE or put it beside froglight.exe")?;
+    let path = engine::find()
+        .ok_or_else(|| format!("{} not found: set FROG_ENGINE or put it beside froglight", engine::LIBRARY))?;
     let e: &'static Engine = Box::leak(Box::new(Engine::load(&path)?));
 
     let mut options = ViewOptions { states: args.states, ..ViewOptions::default() };
@@ -620,14 +631,17 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     unsafe {
         // Everything on this thread: events, layout and GL.
         (e.engine_set_threading_mode)(1);
-        // The lightest API an interface needs (Direct3D 11: no OpenGL context at all) and the engine's interface memory
-        // profile (one shared glyph atlas, no depth buffer, the working set given back), where the engine has them;
-        // FROG_RENDERER and FROG_MEMORY_PROFILE in the environment still win.
+        // The lightest API an interface needs (Direct3D 11 on Windows, Metal on macOS: no OpenGL context at all) and the
+        // engine's interface memory profile (one shared glyph atlas, no depth buffer, the working set given back), where
+        // the engine has them; FROG_RENDERER and FROG_MEMORY_PROFILE in the environment still win.
+        let lightest = if cfg!(windows) { 4 } else if cfg!(target_os = "macos") { 2 } else { 0 };
         if let Some(request) = e.optional.engine_request_backend
             && e.optional.engine_set_ui_memory_profile.is_some()
-            && args.d3d11 != Some(false)
         {
-            request(4);
+            let wanted = args.renderer.unwrap_or(lightest);
+            if wanted != 0 {
+                request(wanted);
+            }
         }
         if let Some(profile) = e.optional.engine_set_ui_memory_profile {
             profile(args.memory_profile as i32);

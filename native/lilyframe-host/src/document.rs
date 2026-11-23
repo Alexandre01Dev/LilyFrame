@@ -21,7 +21,8 @@ pub struct FontFiles {
 
 impl FontFiles {
     pub fn new(default_file: String, faces: HashMap<String, String>) -> Self {
-        Self { default_file, faces, loaded: HashMap::new() }
+        let faces = faces.into_iter().map(|(face, file)| (face, platform_font_file(&file))).collect();
+        Self { default_file: platform_font_file(&default_file), faces, loaded: HashMap::new() }
     }
 
     /// The font file a face is drawn and measured in: its own, else the page's font.
@@ -40,6 +41,49 @@ impl FontFiles {
         let file = self.file_of(face).to_owned();
         self.loaded.entry(file.clone()).or_insert_with(|| TrueType::load(&file).map(std::rc::Rc::new)).clone()
     }
+}
+
+/// A font file as this machine has it. A bundle written on Windows names Windows' files (`C:/Windows/Fonts/times.ttf`);
+/// where that file is not, macOS has the same faces under their full names in its own font folders. Unchanged when
+/// the file is there, on Windows, or when no equivalent is found.
+pub fn platform_font_file(path: &str) -> String {
+    if path.is_empty() || cfg!(windows) || std::path::Path::new(path).exists() {
+        return path.to_string();
+    }
+    let lower = path.replace('\\', "/").to_ascii_lowercase();
+    if !lower.contains("/windows/fonts/") {
+        return path.to_string();
+    }
+    let name = lower.rsplit('/').next().unwrap_or("");
+    // Windows' file names, as Windows ships them, and the same faces on macOS (Supplemental fonts).
+    const MAC: &[(&str, &str)] = &[
+        ("times.ttf", "Times New Roman.ttf"), ("timesbd.ttf", "Times New Roman Bold.ttf"),
+        ("timesi.ttf", "Times New Roman Italic.ttf"), ("timesbi.ttf", "Times New Roman Bold Italic.ttf"),
+        ("arial.ttf", "Arial.ttf"), ("arialbd.ttf", "Arial Bold.ttf"), ("ariali.ttf", "Arial Italic.ttf"),
+        ("arialbi.ttf", "Arial Bold Italic.ttf"), ("ariblk.ttf", "Arial Black.ttf"),
+        ("georgia.ttf", "Georgia.ttf"), ("georgiab.ttf", "Georgia Bold.ttf"), ("georgiai.ttf", "Georgia Italic.ttf"),
+        ("georgiaz.ttf", "Georgia Bold Italic.ttf"),
+        ("verdana.ttf", "Verdana.ttf"), ("verdanab.ttf", "Verdana Bold.ttf"), ("verdanai.ttf", "Verdana Italic.ttf"),
+        ("verdanaz.ttf", "Verdana Bold Italic.ttf"),
+        ("cour.ttf", "Courier New.ttf"), ("courbd.ttf", "Courier New Bold.ttf"), ("couri.ttf", "Courier New Italic.ttf"),
+        ("courbi.ttf", "Courier New Bold Italic.ttf"),
+        ("tahoma.ttf", "Tahoma.ttf"), ("tahomabd.ttf", "Tahoma Bold.ttf"),
+        ("trebuc.ttf", "Trebuchet MS.ttf"), ("trebucbd.ttf", "Trebuchet MS Bold.ttf"),
+        ("comic.ttf", "Comic Sans MS.ttf"), ("comicbd.ttf", "Comic Sans MS Bold.ttf"), ("impact.ttf", "Impact.ttf"),
+        // No Segoe UI or Consolas on a Mac: Arial and Courier New stand in, as macOS browsers fall back.
+        ("segoeui.ttf", "Arial.ttf"), ("segoeuib.ttf", "Arial Bold.ttf"), ("segoeuii.ttf", "Arial Italic.ttf"),
+        ("consola.ttf", "Courier New.ttf"), ("consolab.ttf", "Courier New Bold.ttf"),
+    ];
+    let Some(&(_, mac)) = MAC.iter().find(|(win, _)| *win == name) else { return path.to_string() };
+    let mut folders = vec![
+        std::path::PathBuf::from("/System/Library/Fonts/Supplemental"),
+        std::path::PathBuf::from("/System/Library/Fonts"),
+        std::path::PathBuf::from("/Library/Fonts"),
+    ];
+    if let Ok(home) = std::env::var("HOME") {
+        folders.push(std::path::Path::new(&home).join("Library/Fonts"));
+    }
+    folders.into_iter().map(|f| f.join(mac)).find(|p| p.exists()).map_or_else(|| path.to_string(), |p| p.to_string_lossy().into_owned())
 }
 
 struct FontEntry {

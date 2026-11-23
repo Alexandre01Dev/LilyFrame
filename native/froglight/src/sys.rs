@@ -1,4 +1,5 @@
-//! The few Windows calls FrogLight makes itself: memory counters, the working set given back, waiting for input.
+//! The few system calls FrogLight makes itself: memory counters, the working set given back, waiting for input. Windows,
+//! and macOS (the physical footprint, Activity Monitor's Memory column, in place of the private working set).
 #![allow(non_snake_case, clippy::upper_case_acronyms)]
 
 #[cfg(windows)]
@@ -49,8 +50,41 @@ mod win {
     }
 }
 
-/// The process's working set and private bytes.
+/// macOS: proc_pid_rusage(RUSAGE_INFO_V4), read for the resident size (at 64), the physical footprint (at 72) and the
+/// footprint's lifetime peak (at 240).
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::ffi::c_void;
+    unsafe extern "C" {
+        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut c_void) -> i32;
+        fn getpid() -> i32;
+        pub fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
+    }
+
+    /// (resident size, physical footprint, lifetime peak footprint), zeros if the call fails.
+    pub fn rusage() -> (usize, usize, usize) {
+        let mut info = [0u64; 37]; // rusage_info_v4: 296 bytes
+        let ok = unsafe { proc_pid_rusage(getpid(), 4, info.as_mut_ptr() as *mut c_void) } == 0;
+        if !ok {
+            return (0, 0, 0);
+        }
+        (info[64 / 8] as usize, info[72 / 8] as usize, info[240 / 8] as usize)
+    }
+}
+
+/// The process's working set and private bytes (macOS: the resident size and the physical footprint).
 pub fn memory() -> (usize, usize) {
+    #[cfg(target_os = "macos")]
+    {
+        let (resident, footprint, _) = mac::rusage();
+        (resident, footprint)
+    }
+    #[cfg(not(target_os = "macos"))]
+    memory_counters()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn memory_counters() -> (usize, usize) {
     #[cfg(windows)]
     unsafe {
         let mut m = win::ProcessMemoryCountersEx { cb: size_of::<win::ProcessMemoryCountersEx>() as u32, ..Default::default() };
@@ -61,8 +95,19 @@ pub fn memory() -> (usize, usize) {
     (0, 0)
 }
 
-/// The private working set (Task Manager's Memory column): the process's own pages in RAM; 0 where not reported.
+/// The private working set (Task Manager's Memory column): the process's own pages in RAM; macOS: the physical
+/// footprint (Activity Monitor's Memory column), GPU memory included; 0 where not reported.
 pub fn private_working_set() -> usize {
+    #[cfg(target_os = "macos")]
+    {
+        mac::rusage().1
+    }
+    #[cfg(not(target_os = "macos"))]
+    private_counter()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn private_counter() -> usize {
     #[cfg(windows)]
     unsafe {
         let mut m = win::ProcessMemoryCountersEx { cb: size_of::<win::ProcessMemoryCountersEx>() as u32, ..Default::default() };
@@ -73,8 +118,18 @@ pub fn private_working_set() -> usize {
     0
 }
 
-/// The peak working set and the peak private bytes of the process so far.
+/// The peak working set and the peak private bytes of the process so far (macOS: 0, and the peak footprint).
 pub fn peak_memory() -> (usize, usize) {
+    #[cfg(target_os = "macos")]
+    {
+        (0, mac::rusage().2)
+    }
+    #[cfg(not(target_os = "macos"))]
+    peak_counters()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn peak_counters() -> (usize, usize) {
     #[cfg(windows)]
     unsafe {
         let mut m = win::ProcessMemoryCountersEx { cb: size_of::<win::ProcessMemoryCountersEx>() as u32, ..Default::default() };
@@ -87,7 +142,7 @@ pub fn peak_memory() -> (usize, usize) {
 
 /// The modules mapped in the process, largest first (name, bytes).
 pub fn modules() -> Vec<(String, usize)> {
-    let mut out = Vec::new();
+    let mut out: Vec<(String, usize)> = Vec::new();
     #[cfg(windows)]
     unsafe {
         let process = win::GetCurrentProcess();
@@ -119,6 +174,11 @@ pub fn trim() {
     unsafe {
         win::HeapCompact(win::GetProcessHeap(), 0);
         win::SetProcessWorkingSetSize(win::GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+    // macOS keeps no working set to give back; what the allocator holds free is: its free pages go back to the system.
+    #[cfg(target_os = "macos")]
+    unsafe {
+        mac::malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
     }
 }
 
