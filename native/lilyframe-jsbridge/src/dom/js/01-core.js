@@ -833,8 +833,96 @@
       bind(this, N.createText(currentDocumentId(), 8, String(data)));
     }
   }
+  // A processing instruction's attributes: xml-stylesheet's pseudo-attributes, read from its data (the whole data must
+  // match PseudoAtts, names unique, else none) and written back into it (a characterData change).
+  const XML_CHAR = /^(?:[\t\n\r\u0020-\uD7FF\uE000-\uFFFD]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$/;
+  const PI_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+  function piAttributes(data) {
+    const out = [];
+    let i = 0;
+    const n = data.length;
+    const space = () => { const s = i; while (i < n && ' \t\n\r'.includes(data[i])) i++; return i > s; };
+    space();
+    while (i < n) {
+      if (out.length && !/[ \t\n\r]/.test(data[i - 1])) return [];
+      const m = /^[:A-Z_a-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02FF\u0370-\u037D\u037F-\u1FFF\u200C-\u200D\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD\uD800-\uDB7F][-.0-9:A-Z_a-z\u00B7\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u037D\u037F-\u1FFF\u200C-\u200D\u203F-\u2040\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD\uD800-\uDFFF]*/.exec(data.slice(i));
+      if (!m) return [];
+      const name = m[0];
+      i += name.length;
+      space();
+      if (data[i] !== '=') return [];
+      i++;
+      space();
+      const quote = data[i];
+      if (quote !== '"' && quote !== "'") return [];
+      i++;
+      let value = '';
+      for (;;) {
+        if (i >= n) return [];
+        const c = data[i];
+        if (c === quote) { i++; break; }
+        if (c === '<') return [];
+        if (c === '&') {
+          const r = /^&(#[0-9]+|#x[0-9a-fA-F]+|amp|lt|gt|quot|apos);/.exec(data.slice(i));
+          if (!r) return [];
+          if (r[1][0] === '#') {
+            const code = r[1][1] === 'x' ? parseInt(r[1].slice(2), 16) : parseInt(r[1].slice(1), 10);
+            if (!(code === 9 || code === 10 || code === 13 || (code >= 0x20 && code <= 0xd7ff) || (code >= 0xe000 && code <= 0xfffd) || (code >= 0x10000 && code <= 0x10ffff))) return [];
+            value += String.fromCodePoint(code);
+          } else value += PI_ENTITIES[r[1]];
+          i += r[0].length;
+          continue;
+        }
+        value += c;
+        i++;
+      }
+      if (out.some(([k]) => k === name)) return [];
+      out.push([name, value]);
+      space();
+    }
+    return out;
+  }
+  const piEscape = (v) => v.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  function writePiAttributes(id, list) {
+    const data = list.map(([k, v]) => `${k}="${piEscape(v)}"`).join(' ');
+    replaceData(id, 0, N.string(id, 3).length, data);
+  }
+  function piName(name) {
+    name = String(name);
+    // XML's Name: astral code points up to U+EFFFF only.
+    if (!NAME.test(name) || loneSurrogate(name) || /[\uDB80-\uDBFF]/.test(name)) throw fail('InvalidCharacterError', `'${name}' is not a valid attribute name.`);
+    return name;
+  }
   class ProcessingInstruction extends CharacterData {
     get target() { return N.string(this[ID], 0); }
+    hasAttributes() { return piAttributes(N.string(this[ID], 3)).length > 0; }
+    getAttributeNames() { return piAttributes(N.string(this[ID], 3)).map(([k]) => k); }
+    getAttribute(name) { const e = piAttributes(N.string(this[ID], 3)).find(([k]) => k === String(name)); return e ? e[1] : null; }
+    hasAttribute(name) { return piAttributes(N.string(this[ID], 3)).some(([k]) => k === String(name)); }
+    setAttribute(name, value) {
+      name = piName(name);
+      value = String(value);
+      if (!XML_CHAR.test(value)) throw fail('InvalidCharacterError', 'The value has a character a processing instruction cannot hold.');
+      const list = piAttributes(N.string(this[ID], 3));
+      const e = list.find(([k]) => k === name);
+      if (e) e[1] = value;
+      else list.push([name, value]);
+      writePiAttributes(this[ID], list);
+    }
+    removeAttribute(name) {
+      const list = piAttributes(N.string(this[ID], 3));
+      const k = list.findIndex(([x]) => x === String(name));
+      if (k < 0) return;
+      list.splice(k, 1);
+      writePiAttributes(this[ID], list);
+    }
+    toggleAttribute(name, force) {
+      name = piName(name);
+      const has = this.hasAttribute(name);
+      if (has && force !== true) { this.removeAttribute(name); return false; }
+      if (!has && force !== false) { this.setAttribute(name, ''); return true; }
+      return has;
+    }
   }
   class DocumentType extends Node {
     get name() { return N.string(this[ID], 0); }

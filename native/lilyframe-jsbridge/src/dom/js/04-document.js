@@ -483,7 +483,8 @@
       if (!documentElementOf(doc)) error('No root element.');
     } catch (e) {
       if (!(e instanceof SyntaxError)) throw e;
-      for (const c of childIds(doc)) N.remove(c);
+      const keep = e.message === 'No root element.';
+      if (!keep) for (const c of childIds(doc)) N.remove(c);
       const pe = N.createElement(doc, 'http://www.mozilla.org/newlayout/xml/parsererror.xml', 'parsererror');
       N.insert(pe, N.createText(doc, 3, 'XML Parsing Error: ' + e.message), 0);
       N.insert(doc, pe, 0);
