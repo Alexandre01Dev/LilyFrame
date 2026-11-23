@@ -345,6 +345,121 @@ static JSValue microtasks_call(JSContext *ctx, JSValueConst this_val, int argc, 
     }
 }
 
+/*
+ * ES modules: the DOM resolves a specifier (its import map, URLs) with the global __lily_resolve(specifier, base) and
+ * gives a module's source with __lily_module_source(url); a world without them resolves relative paths itself and asks
+ * the host for "module.load". A module whose source the host gave the bytecode of runs from it.
+ */
+static JSValue global_function(JSContext *ctx, const char *name)
+{
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue f = JS_GetPropertyStr(ctx, global, name);
+    JS_FreeValue(ctx, global);
+    if (!JS_IsFunction(ctx, f)) {
+        JS_FreeValue(ctx, f);
+        return JS_UNDEFINED;
+    }
+    return f;
+}
+
+static char *module_normalize(JSContext *ctx, const char *base, const char *name, void *opaque)
+{
+    (void)opaque;
+    JSValue resolve = global_function(ctx, "__lily_resolve");
+    if (!JS_IsUndefined(resolve)) {
+        JSValue args[2] = { JS_NewString(ctx, name), JS_NewString(ctx, base ? base : "") };
+        JSValue r = JS_Call(ctx, resolve, JS_UNDEFINED, 2, args);
+        JS_FreeValue(ctx, args[0]);
+        JS_FreeValue(ctx, args[1]);
+        JS_FreeValue(ctx, resolve);
+        if (JS_IsException(r))
+            return NULL;
+        const char *s = JS_ToCString(ctx, r);
+        JS_FreeValue(ctx, r);
+        if (s == NULL)
+            return NULL;
+        char *out = js_strdup(ctx, s);
+        JS_FreeCString(ctx, s);
+        return out;
+    }
+    /* No DOM: a path relative to the base's folder, anything else as it is. */
+    if (name[0] != '.' || base == NULL)
+        return js_strdup(ctx, name);
+    const char *slash = strrchr(base, '/');
+    size_t dir = slash ? (size_t)(slash - base) : 0;
+    size_t n = strlen(name);
+    char *out = js_malloc(ctx, dir + n + 2);
+    if (out == NULL)
+        return NULL;
+    memcpy(out, base, dir);
+    size_t at = dir;
+    const char *p = name;
+    for (;;) {
+        if (p[0] == '.' && p[1] == '/')
+            p += 2;
+        else if (p[0] == '.' && p[1] == '.' && p[2] == '/') {
+            while (at > 0 && out[at - 1] != '/')
+                at--;
+            if (at > 0)
+                at--;
+            p += 3;
+        } else
+            break;
+    }
+    if (at > 0)
+        out[at++] = '/';
+    strcpy(out + at, p);
+    return out;
+}
+
+static JSModuleDef *module_loader(JSContext *ctx, const char *name, void *opaque)
+{
+    lilyjs *js = (lilyjs *)opaque;
+    JSValue source;
+    JSValue give = global_function(ctx, "__lily_module_source");
+    if (!JS_IsUndefined(give)) {
+        JSValue arg = JS_NewString(ctx, name);
+        source = JS_Call(ctx, give, JS_UNDEFINED, 1, &arg);
+        JS_FreeValue(ctx, arg);
+        JS_FreeValue(ctx, give);
+        if (JS_IsException(source))
+            return NULL;
+    } else {
+        JSValue saved = js->result;
+        js->result = JS_UNDEFINED;
+        js->in_host++;
+        int status = js->host(js->user, js, "module.load", 11, name, strlen(name));
+        js->in_host--;
+        source = status == 0 ? js->result : JS_UNDEFINED;
+        if (status != 0)
+            JS_FreeValue(ctx, js->result);
+        js->result = saved;
+    }
+    if (!JS_IsString(source)) {
+        JS_FreeValue(ctx, source);
+        JS_ThrowReferenceError(ctx, "could not load the module '%s'", name);
+        return NULL;
+    }
+    size_t length = 0;
+    const char *code = JS_ToCStringLen(ctx, &length, source);
+    JS_FreeValue(ctx, source);
+    if (code == NULL)
+        return NULL;
+    JSValue module;
+    const struct bytecode *b = find_bytecode(js, code, length, 1);
+    if (b != NULL) {
+        js->bytecode_hits++;
+        module = JS_ReadObject(ctx, b->payload, b->length, JS_READ_OBJ_BYTECODE);
+    } else
+        module = JS_Eval(ctx, code, length, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    JS_FreeCString(ctx, code);
+    if (JS_IsException(module))
+        return NULL;
+    JSModuleDef *m = (JSModuleDef *)JS_VALUE_GET_PTR(module);
+    JS_FreeValue(ctx, module);
+    return m;
+}
+
 /* __lily_eval(code, filename, module): runs a page's script in the global scope (its top-level declarations shared
    with the other scripts, as in a browser); its exception propagates. */
 static JSValue eval_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
@@ -389,6 +504,7 @@ LILYJS_API lilyjs *lilyjs_new(lilyjs_host host, void *user, size_t memory_limit,
     if (stack_size)
         JS_SetMaxStackSize(js->rt, stack_size);
     JS_SetInterruptHandler(js->rt, interrupt_handler, js);
+    JS_SetModuleLoaderFunc(js->rt, module_normalize, module_loader, js);
     js->ctx = JS_NewContext(js->rt);
     if (js->ctx == NULL) {
         JS_FreeRuntime(js->rt);

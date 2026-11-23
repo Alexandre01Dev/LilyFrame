@@ -4,8 +4,8 @@
   const STATE_TARGET = 1 << 7, STATE_INDETERMINATE = 1 << 8, STATE_FOCUS_VISIBLE = 1 << 9, STATE_CHECKED_DIRTY = 1 << 10;
   void STATE_HOVER, STATE_ACTIVE, STATE_TARGET;
 
-  const getA = (e, a) => N.getAttr(e, a);
-  const setA = (e, a, v) => setAttributeValue(e, a, v);
+  const getA = (e, a) => N.getAttrNS(e, '', a);
+  const setA = (e, a, v) => setAttributeValue(e, a, v, null, '');
   const removeA = (e, a) => removeAttributeByName(e, a);
   const toLong = (v) => {
     const n = Number(v);

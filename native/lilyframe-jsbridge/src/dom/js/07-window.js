@@ -1439,6 +1439,16 @@
       const s = ceStates.get(id);
       if (s && s.state === 'custom' && s.definition.callbacks.disconnectedCallback) callback(s.definition.callbacks.disconnectedCallback, wrap(id), []);
     };
+    movedSteps = (id) => {
+      const s = ceStates.get(id);
+      if (!s || s.state !== 'custom') return;
+      const c = s.definition.callbacks;
+      if (c.connectedMoveCallback) callback(c.connectedMoveCallback, wrap(id), []);
+      else {
+        if (c.disconnectedCallback) callback(c.disconnectedCallback, wrap(id), []);
+        if (c.connectedCallback) callback(c.connectedCallback, wrap(id), []);
+      }
+    };
     const previousAdopted = adoptedSteps;
     adoptedSteps = (id, oldDoc, newDoc) => {
       previousAdopted(id, oldDoc, newDoc);
@@ -2034,7 +2044,7 @@
     },
   };
 
-  const navigatorObject = Object.freeze(Object.create(Object.prototype, Object.getOwnPropertyDescriptors({
+  const navigatorObject = Object.freeze(Object.create(Object.create(Object.prototype, { [Symbol.toStringTag]: { value: 'Navigator', configurable: true } }), Object.getOwnPropertyDescriptors({
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/1.0 Safari/537.36',
     appName: 'Netscape', appCodeName: 'Mozilla', appVersion: '5.0 (Windows NT 10.0; Win64; x64)', product: 'Gecko', productSub: '20030107',
     vendor: '', vendorSub: '', platform: 'Win32', language: 'fr-FR', languages: Object.freeze(['fr-FR', 'fr', 'en']), onLine: true,
@@ -2052,7 +2062,7 @@
     vibrate: () => false,
     registerProtocolHandler() {},
   })));
-  const screenObject = Object.freeze(Object.create(Object.prototype, {
+  const screenObject = Object.freeze(Object.create(Object.create(Object.prototype, { [Symbol.toStringTag]: { value: 'Screen', configurable: true } }), {
     width: { get: () => viewport[0], enumerable: true }, height: { get: () => viewport[1], enumerable: true },
     availWidth: { get: () => viewport[0], enumerable: true }, availHeight: { get: () => viewport[1], enumerable: true },
     availLeft: { value: 0, enumerable: true }, availTop: { value: 0, enumerable: true },

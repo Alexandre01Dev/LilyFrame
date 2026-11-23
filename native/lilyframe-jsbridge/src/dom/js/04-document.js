@@ -4,7 +4,7 @@
   function documentBaseURL(doc) {
     const base = N.elements(doc, 1, 'base').find((b) => N.ns(b) === 1 && N.getAttr(b, 'href') !== null);
     const url = documentURL(doc);
-    if (!base) return url === 'about:blank' && doc !== N.main() ? documentURL(N.main()) : url;
+    if (!base) return (url === 'about:blank' || url === 'about:srcdoc') && doc !== N.main() ? documentBaseURL(N.main()) : url;
     try { return new URL(N.getAttr(base, 'href'), url).href; } catch { return url; }
   }
   function documentElementOf(doc) {
@@ -42,7 +42,8 @@
     constructor() {
       allowConstruct++;
       try { super(); } finally { allowConstruct--; }
-      bind(this, newDocument('xml', 'application/xml', documentURL(currentDocumentId())));
+      bind(this, newDocument('xml', 'application/xml', 'about:blank'));
+      documents.get(this[ID]).flavor = 'plain';
     }
     get implementation() {
       let impl = implementations.get(this[ID]);
@@ -95,7 +96,7 @@
     createProcessingInstruction(target, data) {
       target = String(target);
       data = String(data);
-      if (!NAME.test(target)) throw fail('InvalidCharacterError', `'${target}' is not a valid target.`);
+      if (!NAME.test(target) || loneSurrogate(target)) throw fail('InvalidCharacterError', `'${target}' is not a valid target.`);
       if (data.includes('?>')) throw fail('InvalidCharacterError', "The data contains '?>'.");
       return wrap(N.createText(this[ID], 7, data, target));
     }
@@ -272,6 +273,11 @@
     set onvisibilitychange(v) { setHandler(this, 'visibilitychange', v); }
   }
   mixin(Document, ParentNodeMixin);
+  {
+    const u = Object.create(null);
+    for (const n of ['prepend', 'append', 'replaceChildren', 'fullscreen']) u[n] = true;
+    Object.defineProperty(Document.prototype, Symbol.unscopables, { value: u, configurable: true });
+  }
   let pageHidden = false;
   const byTag = (doc, tag) => cachedCollection(doc + '\u0004tag:' + tag, () => liveList(HTMLCollection.prototype, () => N.elements(doc, 1, tag).filter((e) => N.ns(e) === 1)));
   class HTMLDocument extends Document {}
@@ -304,7 +310,7 @@
     createDocument(namespace, qualifiedName, doctype = null) {
       namespace = namespace === undefined || namespace === null || namespace === '' ? null : String(namespace);
       const type = namespace === HTML_NS ? 'application/xhtml+xml' : namespace === SVG_NS ? 'image/svg+xml' : 'application/xml';
-      const doc = newDocument('xml', type, documentURL(implementationOwner.get(this)));
+      const doc = newDocument('xml', type, 'about:blank');
       let element = 0;
       qualifiedName = qualifiedName === null ? '' : String(qualifiedName);
       if (qualifiedName !== '') {
@@ -316,7 +322,7 @@
       return wrap(doc);
     }
     createHTMLDocument(title) {
-      const doc = newDocument('html', 'text/html', documentURL(implementationOwner.get(this)));
+      const doc = newDocument('html', 'text/html', 'about:blank');
       N.insert(doc, N.createDoctype(doc, 'html', '', ''), 0);
       const html = N.createElement(doc, HTML_NS, 'html');
       N.insert(doc, html, 0);

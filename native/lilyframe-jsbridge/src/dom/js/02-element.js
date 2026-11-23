@@ -33,7 +33,7 @@
       const local = qn;
       const old = N.getAttrNS(e, ns, local);
       N.setAttrNS(e, ns, prefix ? prefix + ':' + local : local, value);
-      changedAttribute(e, local, ns, old, value);
+      changedAttribute(e, local, ns === '' ? null : ns, old, value);
       return;
     }
     if (htmlInHtml(e)) qn = asciiLower(qn);
@@ -101,8 +101,10 @@
       replaceAll(node, id);
     }
     moveBefore(node, child) {
+      if (arguments.length < 2) throw new TypeError("Failed to execute 'moveBefore': 2 arguments required.");
       requireNode(node, 'moveBefore');
-      return this.insertBefore(node, child);
+      if (child !== null) requireNode(child, 'moveBefore');
+      moveBeforeIds(this[ID], idOf(node), child === null ? 0 : idOf(child));
     }
     querySelector(selectors) {
       const r = N.query(this[ID], String(selectors), false);
@@ -359,6 +361,50 @@
     computedStyleMap() { return new Map(); }
   }
   mixin(Element, ParentNodeMixin, ChildNodeMixin, NonDocumentTypeChildNodeMixin);
+  // The DOM Standard's move: a node of the same shadow-including tree changes place keeping its state (no removing or
+  // insertion steps; custom elements get connectedMoveCallback).
+  let movedSteps = () => {};
+  function shadowIncludingRoot(id) {
+    let root = N.root(id);
+    while (shadowRoots.has(root)) root = N.root(shadowRoots.get(root).host);
+    return root;
+  }
+  function moveBeforeIds(parent, node, child) {
+    if (child === node) child = N.next(node);
+    if (shadowIncludingRoot(parent) !== shadowIncludingRoot(node)) throw fail('HierarchyRequestError', 'The node is in another tree.');
+    if (N.contains(node, parent) || hostIncludingInclusiveAncestor(node, parent)) throw fail('HierarchyRequestError', 'The node contains the parent.');
+    if (child && N.parent(child) !== parent) throw fail('NotFoundError', 'The reference child is not a child of this node.');
+    const nk = N.kind(node);
+    if (!(nk === 1 || nk === 3 || nk === 4 || nk === 7 || nk === 8)) throw fail('HierarchyRequestError', 'Only elements and character data move.');
+    if (nk === 3 && N.kind(parent) === 9) throw fail('HierarchyRequestError', 'A document cannot have text children.');
+    if (N.kind(parent) === 9 && nk === 1) {
+      const kids = childIds(parent);
+      const at = child ? kids.indexOf(child) : kids.length;
+      if (kids.some((c) => N.kind(c) === 1 && c !== node) || (child && N.kind(child) === 10) || kids.slice(at).some((c) => N.kind(c) === 10))
+        throw fail('HierarchyRequestError', 'A document can have only one element child.');
+    }
+    const oldParent = N.parent(node);
+    if (liveRanges.size) rangesRemoving(node, oldParent);
+    if (liveIterators.size) iteratorsRemoving(node);
+    const prev = N.prev(node), next = N.next(node);
+    N.remove(node);
+    queueChildList(oldParent, [], [node], prev, next);
+    childrenChanged(oldParent);
+    const before = child ? N.prev(child) : N.last(parent);
+    N.insert(parent, node, child);
+    if (liveRanges.size) rangesInserted(parent, node);
+    queueChildList(parent, [node], [], before, child);
+    childrenChanged(parent);
+    for (const d of inclusiveDescendantsShadowIncluding(node)) movedSteps(d);
+  }
+  // ChildNode's and ParentNode's methods are unscopable (a with statement does not see them).
+  for (const [cls, names] of [[Element, ['before', 'after', 'replaceWith', 'remove', 'prepend', 'append', 'replaceChildren', 'slot']],
+    [CharacterData, ['before', 'after', 'replaceWith', 'remove']], [DocumentType, ['before', 'after', 'replaceWith', 'remove']],
+    [DocumentFragment, ['prepend', 'append', 'replaceChildren']]]) {
+    const u = Object.create(null);
+    for (const n of names) u[n] = true;
+    Object.defineProperty(cls.prototype, Symbol.unscopables, { value: u, configurable: true });
+  }
   mixin(CharacterData, ChildNodeMixin, NonDocumentTypeChildNodeMixin);
   mixin(DocumentType, ChildNodeMixin);
   mixin(DocumentFragment, ParentNodeMixin);

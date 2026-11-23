@@ -68,6 +68,7 @@
     get composed() { return state(this).composed; }
     get timeStamp() { return state(this).timeStamp; }
     initEvent(type, bubbles = false, cancelable = false) {
+      if (arguments.length === 0) throw new TypeError("Failed to execute 'initEvent': 1 argument required, but only 0 present.");
       const s = state(this);
       if (s.dispatching) return;
       s.initialized = true;
@@ -98,6 +99,7 @@
           for (const k of keys) {
             const d = members[k];
             const v = init[k];
+            if (k === 'view' && v !== undefined && v !== null && v !== G && !isFrameWindow(v)) throw new TypeError("The view is not a Window.");
             s[k] = v === undefined ? d : typeof d === 'boolean' ? !!v : typeof d === 'number' ? convertNumber(v, k) : typeof d === 'string' ? String(v) : v;
           }
         }
@@ -109,6 +111,7 @@
     G[name] = cls;
     return cls;
   }
+  let isFrameWindow = () => false;
   function convertNumber(v, key) {
     const n = Number(v);
     if (['detail', 'button', 'buttons', 'location', 'charCode', 'keyCode', 'which', 'pointerId', 'deltaMode', 'lineno', 'colno', 'twist', 'tiltX', 'tiltY'].includes(key)) return n | 0;
@@ -137,6 +140,7 @@
   };
   const CustomEvent = eventInterface('CustomEvent', Event, { detail: null }, {
     initCustomEvent(type, bubbles = false, cancelable = false, detail = null) {
+      if (arguments.length === 0) throw new TypeError("Failed to execute 'initCustomEvent': 1 argument required, but only 0 present.");
       const s = state(this);
       if (s.dispatching) return;
       this.initEvent(type, bubbles, cancelable);
@@ -230,14 +234,25 @@
   eventInterface('SecurityPolicyViolationEvent', Event, { documentURI: '', blockedURI: '', violatedDirective: '', effectiveDirective: '',
     originalPolicy: '', disposition: 'enforce', statusCode: 0 });
   eventInterface('MediaQueryListEvent', Event, { media: '', matches: false });
+  eventInterface('DeviceMotionEvent', Event, { acceleration: null, accelerationIncludingGravity: null, rotationRate: null, interval: 0 });
+  eventInterface('DeviceOrientationEvent', Event, { alpha: null, beta: null, gamma: null, absolute: false });
+  eventInterface('GamepadEvent', Event, { gamepad: null });
+  eventInterface('TextEvent', UIEvent, { data: '' }, {
+    initTextEvent(type, bubbles = false, cancelable = false, view = null, data = 'undefined') {
+      const s = state(this);
+      if (s.dispatching) return;
+      this.initUIEvent(type, bubbles, cancelable, view, 0);
+      s.data = String(data);
+    },
+  });
 
   // document.createEvent's interfaces (legacy names in lower case).
   function createLegacyEvent(name) {
     const map = { beforeunloadevent: 'BeforeUnloadEvent', compositionevent: 'CompositionEvent', customevent: 'CustomEvent',
-      devicemotionevent: 'Event', deviceorientationevent: 'Event', dragevent: 'DragEvent', event: 'Event', events: 'Event',
+      devicemotionevent: 'DeviceMotionEvent', deviceorientationevent: 'DeviceOrientationEvent', dragevent: 'DragEvent', event: 'Event', events: 'Event',
       focusevent: 'FocusEvent', hashchangeevent: 'HashChangeEvent', htmlevents: 'Event', keyboardevent: 'KeyboardEvent',
       messageevent: 'MessageEvent', mouseevent: 'MouseEvent', mouseevents: 'MouseEvent', storageevent: 'StorageEvent',
-      svgevents: 'Event', textevent: 'CompositionEvent', touchevent: 'TouchEvent', uievent: 'UIEvent', uievents: 'UIEvent' };
+      svgevents: 'Event', textevent: 'TextEvent', touchevent: 'TouchEvent', uievent: 'UIEvent', uievents: 'UIEvent' };
     const cls = map[asciiLower(name)];
     if (!cls) throw fail('NotSupportedError', `'${name}' is not a supported event interface.`);
     const C = cls === 'Event' ? Event : G[cls];
@@ -248,6 +263,17 @@
   }
 
   // ---- Listeners. ----
+
+  const handlersScanned = new Set();
+  function materializeHandlers(target) {
+    const id = idOf(target);
+    if (id === undefined || N.kind(id) !== 1 || handlersScanned.has(id)) return;
+    handlersScanned.add(id);
+    for (let i = 0, n = N.attrCount(id); i < n; i++) {
+      const q = N.attrAt(id, i, 4);
+      if (q.length > 2 && q.charCodeAt(0) === 111 && q.charCodeAt(1) === 110) handlerAttributeChanged(id, N.attrAt(id, i, 2), N.attrAt(id, i, 0) || null, N.attrAt(id, i, 3));
+    }
+  }
 
   const listeners = new WeakMap(); // target -> [listener]
   function flatten(options) {
@@ -264,9 +290,10 @@
   function addListener(target, type, callback, options) {
     target = target ?? G;
     const o = flatten(options);
+    if (o.signal !== undefined && !(o.signal instanceof AbortSignal)) throw new TypeError("The signal is not an AbortSignal.");
     if (callback === null || callback === undefined) return;
     if (typeof callback !== 'function' && typeof callback !== 'object') throw new TypeError("The listener is not an object or a function.");
-    if (o.signal !== undefined && !(o.signal instanceof AbortSignal)) throw new TypeError("The signal is not an AbortSignal.");
+    materializeHandlers(target);
     if (o.signal && o.signal.aborted) return;
     type = String(type);
     let list = listeners.get(target);
@@ -288,7 +315,7 @@
   }
   function removeListener(target, type, callback, options) {
     target = target ?? G;
-    const capture = flatten(options).capture;
+    const capture = typeof options === 'boolean' || options === undefined || options === null ? !!options : !!options.capture;
     const list = listeners.get(target);
     if (!list) return;
     const l = list.find((x) => x.type === String(type) && x.callback === callback && x.capture === capture);
@@ -337,6 +364,7 @@
     return wrap(N.parent(id));
   }
   function appendToPath(event, target, shadowAdjusted, relatedTarget, slotInClosedTree, path) {
+    materializeHandlers(target);
     const id = idOf(target);
     const root = id === undefined ? 0 : N.root(id);
     const inShadow = !!(root && shadowRoots.has(root));
@@ -359,12 +387,12 @@
       while (parent) {
         relatedTarget = s.relatedTarget ? retarget(s.relatedTarget, parent) : null;
         if (parent === G || (idOf(parent) !== undefined && shadowIncludingInclusiveAncestor(rootOf(target), idOf(parent)))) {
-          if (isActivation && !activationTarget && parent !== G && activationOf(idOf(parent))) activationTarget = parent;
+          if (isActivation && s.bubbles && !activationTarget && parent !== G && activationOf(idOf(parent))) activationTarget = parent;
           appendToPath(event, parent, null, relatedTarget, false, path);
         } else if (parent === relatedTarget) parent = null;
         else {
           target = parent;
-          if (isActivation && !activationTarget && activationOf(idOf(target))) activationTarget = target;
+          if (isActivation && s.bubbles && !activationTarget && activationOf(idOf(target))) activationTarget = target;
           appendToPath(event, parent, target, relatedTarget, false, path);
         }
         if (parent) parent = getTheParent(parent, event, path);
@@ -525,6 +553,7 @@
     return target;
   }
   function handlerOf(target, type) {
+    materializeHandlers(target);
     target = handlerTarget(target, type);
     if (!target) return null;
     const h = handlers.get(target)?.get(type);
@@ -581,9 +610,12 @@
       return null;
     }
   }
+  const HANDLER_TYPES = { webkitanimationend: 'webkitAnimationEnd', webkitanimationiteration: 'webkitAnimationIteration',
+    webkitanimationstart: 'webkitAnimationStart', webkittransitionend: 'webkitTransitionEnd' };
   function defineHandlers(proto, names) {
-    for (const type of names) {
-      Object.defineProperty(proto, 'on' + type, {
+    for (const name of names) {
+      const type = HANDLER_TYPES[name] || name;
+      Object.defineProperty(proto, 'on' + name, {
         get() { return handlerOf(this ?? G, type); },
         set(v) { setHandler(this ?? G, type, typeof v === 'function' || (typeof v === 'object' && v !== null) ? v : null); },
         enumerable: true, configurable: true,
@@ -604,7 +636,7 @@
     if (!kindOk) return;
     const body = isHtml(e, 'body') || isHtml(e, 'frameset');
     if (!HANDLER_ATTRIBUTES.has(local) && !(body && WINDOW_HANDLER_ATTRIBUTES.has(local))) return;
-    setHandler(wrap(e), local.slice(2), value === null ? null : value, value !== null, wrap(e));
+    setHandler(wrap(e), HANDLER_TYPES[local.slice(2)] || local.slice(2), value === null ? null : value, value !== null, wrap(e));
   }
 
   // ---- AbortController and AbortSignal. ----

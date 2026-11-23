@@ -48,7 +48,7 @@
     Range, StaticRange, AbstractRange,
     MutationObserver, MutationRecord, ResizeObserver, ResizeObserverEntry, IntersectionObserver, IntersectionObserverEntry, PerformanceObserver,
     AbortController, AbortSignal, MessageChannel, MessagePort, BroadcastChannel, CustomElementRegistry, Location, History, Storage,
-    URL, URLSearchParams, TextEncoder: TextEncoderImpl, TextDecoder: TextDecoderImpl, Blob, File, FileReader, FormData, Headers, Request,
+    Sanitizer, URL, URLSearchParams, TextEncoder: TextEncoderImpl, TextDecoder: TextDecoderImpl, Blob, File, FileReader, FormData, Headers, Request,
     Response, XMLHttpRequest, XMLHttpRequestEventTarget, Image, Audio, Option, Window,
     WebKitMutationObserver: MutationObserver,
   };
@@ -57,6 +57,22 @@
   for (const name of Object.keys(G)) {
     const d = Object.getOwnPropertyDescriptor(G, name);
     if (d && d.enumerable && typeof d.value === 'function' && /^(HTML|SVG)|Event$/.test(name)) Object.defineProperty(G, name, { ...d, enumerable: false });
+  }
+  // Each interface's prototype says its name (Object.prototype.toString), as WebIDL's do.
+  for (const name of Object.getOwnPropertyNames(G)) {
+    if (!/^[A-Z]/.test(name)) continue;
+    const C = Object.getOwnPropertyDescriptor(G, name)?.value;
+    if (typeof C !== 'function' || !C.prototype || typeof C.prototype !== 'object') continue;
+    if (Object.prototype.hasOwnProperty.call(C.prototype, Symbol.toStringTag)) continue;
+    if (['Image', 'Audio', 'Option', 'Array', 'Object', 'Function', 'Error', 'Promise', 'Symbol', 'Boolean', 'Number', 'String',
+      'Date', 'RegExp', 'Map', 'Set', 'WeakMap', 'WeakSet', 'Proxy', 'Reflect', 'BigInt', 'ArrayBuffer', 'DataView', 'WeakRef',
+      'FinalizationRegistry', 'Iterator', 'AsyncIterator', 'SharedArrayBuffer', 'AggregateError', 'EvalError', 'RangeError',
+      'ReferenceError', 'SyntaxError', 'TypeError', 'URIError', 'DOMException'].includes(name) || /Array$/.test(name)) continue;
+    Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
+  }
+  for (const [object, tag] of [[navigatorObject, 'Navigator'], [screenObject, 'Screen'], [cryptoObject, 'Crypto'], [performanceObject, 'Performance'],
+    [consoleObject, 'console'], [CSS, 'CSS']]) {
+    if (!Object.isFrozen(object)) Object.defineProperty(object, Symbol.toStringTag, { value: tag, configurable: true });
   }
   Object.defineProperty(G, 'origin', { get: () => new URL(currentURL()).origin, configurable: true });
   Object.defineProperty(G, 'event', { get: () => currentEvent, set(v) { Object.defineProperty(G, 'event', { value: v, writable: true, configurable: true }); }, configurable: true });
@@ -88,6 +104,69 @@
     if (t === 'importmap') return 'importmap';
     return null;
   }
+  let inlineModules = 0;
+  // Import maps (the first level and scopes), and module resolution: what QuickJS's loader asks (__lily_resolve).
+  const importMap = { imports: [], scopes: [] };
+  function addImportMap(text) {
+    let map;
+    try { map = JSON.parse(text); } catch (e) { reportException(e); return; }
+    const base = documentBaseURL(mainDocument);
+    const entries = (o) => Object.entries(o || {}).map(([k, v]) => {
+      const key = /^(\.{0,2}\/|[a-z][a-z0-9+.-]*:)/i.test(k) ? new URL(k, base).href : k;
+      let value = null;
+      try { value = new URL(String(v), base).href; } catch { value = null; }
+      return [key, value];
+    }).sort((a, b) => b[0].length - a[0].length);
+    for (const e of entries(map.imports)) if (!importMap.imports.some(([k]) => k === e[0])) importMap.imports.push(e);
+    importMap.imports.sort((a, b) => b[0].length - a[0].length);
+    for (const [scope, o] of Object.entries(map.scopes || {})) importMap.scopes.push([new URL(scope, base).href, entries(o)]);
+    importMap.scopes.sort((a, b) => b[0].length - a[0].length);
+  }
+  function resolveImportMatch(specifier, entries) {
+    for (const [key, value] of entries) {
+      if (key === specifier) {
+        if (value === null) throw new TypeError(`The import map blocks '${specifier}'.`);
+        return value;
+      }
+      if (key.endsWith('/') && specifier.startsWith(key)) {
+        if (value === null || !value.endsWith('/')) throw new TypeError(`The import map's '${key}' cannot resolve '${specifier}'.`);
+        return new URL(specifier.slice(key.length), value).href;
+      }
+    }
+    return null;
+  }
+  function resolveModule(specifier, base) {
+    let baseURL;
+    try { baseURL = new URL(base).href; } catch { baseURL = documentBaseURL(mainDocument); }
+    let asURL = null;
+    if (/^(\/|\.\/|\.\.\/)/.test(specifier)) asURL = new URL(specifier, baseURL).href;
+    else { try { asURL = new URL(specifier).href; } catch { asURL = null; } }
+    const normalized = asURL ?? specifier;
+    for (const [scope, entries] of importMap.scopes) {
+      if (scope === baseURL || (scope.endsWith('/') && baseURL.startsWith(scope))) {
+        const r = resolveImportMatch(normalized, entries);
+        if (r) return r;
+      }
+    }
+    const r = resolveImportMatch(normalized, importMap.imports);
+    if (r) return r;
+    if (asURL) return asURL;
+    throw new TypeError(`Failed to resolve module specifier "${specifier}". Relative references must start with either "/", "./", or "../".`);
+  }
+  // A URL of the page's site as the host knows it: its path when it is the page's origin, the URL otherwise.
+  function sitePath(url) {
+    try {
+      const u = new URL(url);
+      const page = new URL(currentURL());
+      if (u.protocol === page.protocol && u.host === page.host) return u.pathname + u.search;
+    } catch { /* not a URL */ }
+    return url;
+  }
+  const moduleSources = (url) => {
+    const code = hostCall('script.load', sitePath(url));
+    if (code === undefined || code === null) throw new TypeError(`Failed to fetch the module '${url}'.`);
+    return code;
+  };
   function runScriptElement(id, module) {
     const previous = currentScript;
     currentScript = module ? null : wrap(id);
@@ -103,7 +182,7 @@
         return false;
       }
     } else {
-      name = currentURL() + ' (inline script)';
+      name = module ? currentURL().split('#')[0] + '#inline-module-' + ++inlineModules : currentURL() + ' (inline script)';
       code = N.string(id, 4);
     }
     try { evalScript(code, name, module); } catch (e) { reportException(e); }
@@ -159,6 +238,7 @@
     'surfaceScale systemLanguage tableValues targetX targetY textLength viewBox viewTarget xChannelSelector yChannelSelector zoomAndPan';
   const SVG_ATTR_CASE = new Map(SVG_ATTRS.split(' ').map((t) => [t.toLowerCase(), t]));
   let pageModel = null;
+  let pageSource = null;
   let parsing = false;
   const parseInsertedByScript = [];
   function buildNode(n, ns) {
@@ -197,13 +277,16 @@
       N.setRecording(false);
       N.insert(parent, id, 0);
       N.setRecording(true);
+      if (registered.size) queueChildList(parent, [id], [], N.prev(id), 0);
       if (N.kind(id) !== 1) continue;
       for (let i = 0, k = N.attrCount(id); i < k; i++) handlerAttributeChanged(id, N.attrAt(id, i, 2), N.attrAt(id, i, 0) || null, N.attrAt(id, i, 3));
       if (definitions.size || validCustomElementName(N.string(id, 0))) tryUpgrade(id);
+      if (isHtml(id, 'iframe')) loadFrame(id);
       if (isHtml(id, 'script')) {
         parserInserted.add(id);
         const kind = scriptKind(id);
-        if (!kind || kind === 'importmap') continue;
+        if (kind === 'importmap') { addImportMap(N.string(id, 4)); continue; }
+        if (!kind) continue;
         alreadyStarted.add(id);
         if (kind === 'classic' && N.getAttr(id, 'nomodule') !== null) continue;
         const external = N.getAttr(id, 'src') !== null;
@@ -220,6 +303,37 @@
       buildChildren(c, id, childNs(id, N.ns(id) === 2 ? SVG_NS : N.ns(id) === 3 ? MATHML_NS : HTML_NS), later);
       const s = ceStates.get(id);
       if (s && s.state === 'custom' && s.definition.callbacks.connectedCallback) { /* connected when it was put in */ }
+    }
+  }
+  // The page as HTML source: the native parser builds it apart, then each node moves in as a parser would put it in
+  // (its children after it), scripts running as they are reached.
+  function moveChildren(nodes, parent, later) {
+    for (const c of nodes) {
+      const kids = childIds(c);
+      for (const k of kids) N.remove(k);
+      N.setRecording(false);
+      N.insert(parent, c, 0);
+      N.setRecording(true);
+      if (registered.size) queueChildList(parent, [c], [], N.prev(c), 0);
+      if (N.kind(c) !== 1) continue;
+      for (let i = 0, k = N.attrCount(c); i < k; i++) handlerAttributeChanged(c, N.attrAt(c, i, 2), N.attrAt(c, i, 0) || null, N.attrAt(c, i, 3));
+      if (definitions.size || validCustomElementName(N.string(c, 0))) tryUpgrade(c);
+      if (isHtml(c, 'iframe')) loadFrame(c);
+      if (isHtml(c, 'script')) {
+        for (const k of kids) N.insert(c, k, 0);
+        parserInserted.add(c);
+        const kind = scriptKind(c);
+        if (kind === 'importmap') { addImportMap(N.string(c, 4)); continue; }
+        if (!kind) continue;
+        alreadyStarted.add(c);
+        if (kind === 'classic' && N.getAttr(c, 'nomodule') !== null) continue;
+        const external = N.getAttr(c, 'src') !== null;
+        if (kind === 'module' || (external && (N.getAttr(c, 'defer') !== null || N.getAttr(c, 'async') !== null))) later.push([c, kind === 'module']);
+        else if (runScriptElement(c, false)) fireEvent(wrap(c), new Event('load'));
+        checkpoint();
+        continue;
+      }
+      moveChildren(kids, c, later);
     }
   }
   // Nodes script put in while the page was read land, in the host's copy, after the page's own later nodes: put them
@@ -275,19 +389,32 @@
       hostRecords.length = 0;
       readyState = 'loading';
       clock = 0;
-      pageModel = m.document;
+      pageModel = m.document ?? null;
+      pageSource = typeof m.html === 'string' ? m.html : null;
     },
     __lily_run() {
       const model = pageModel;
-      pageModel = null;
-      if (!model) return;
+      const source = pageSource;
+      pageModel = pageSource = null;
+      if (!model && source === null) return;
       const later = [];
       parsing = true;
-      N.insert(mainDocument, N.createDoctype(mainDocument, 'html', '', ''), 0);
-      N.setHostId(mainDocument, model.i ?? 0);
       try {
-        if (model.t === '#document' || model.t === '#fragment') buildChildren(model, mainDocument, HTML_NS, later);
-        else buildChildren({ c: [model] }, mainDocument, HTML_NS, later);
+        if (source !== null) {
+          const scratch = N.createDocument();
+          N.setHtmlDocument(scratch, true);
+          const quirks = N.parseDocument(scratch, source);
+          N.setQuirks(mainDocument, quirks);
+          const nodes = childIds(scratch);
+          for (const n of nodes) N.remove(n);
+          for (const n of nodes) N.adopt(n, mainDocument);
+          moveChildren(nodes, mainDocument, later);
+        } else {
+          N.insert(mainDocument, N.createDoctype(mainDocument, 'html', '', ''), 0);
+          N.setHostId(mainDocument, model.i ?? 0);
+          if (model.t === '#document' || model.t === '#fragment') buildChildren(model, mainDocument, HTML_NS, later);
+          else buildChildren({ c: [model] }, mainDocument, HTML_NS, later);
+        }
       } finally {
         parsing = false;
       }
@@ -376,5 +503,7 @@
       queueTask(() => fireEvent(documentObject, new Event('visibilitychange', { bubbles: true })));
     },
   };
+  hostFunctions.__lily_resolve = resolveModule;
+  hostFunctions.__lily_module_source = moduleSources;
   for (const [name, fn] of Object.entries(hostFunctions))
     Object.defineProperty(G, name, { value: fn, writable: false, configurable: false, enumerable: false });

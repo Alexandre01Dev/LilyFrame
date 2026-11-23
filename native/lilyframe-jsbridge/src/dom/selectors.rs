@@ -338,6 +338,11 @@ impl<'a> Parser<'a> {
             match self.peek() {
                 Some('#') => {
                     self.i += 1;
+                    // An ID is a hash token that would start an identifier: a raw digit cannot lead (an escaped one can).
+                    let raw = (self.peek(), self.s.get(self.i + 1).copied());
+                    if matches!(raw, (Some(d), _) if d.is_ascii_digit()) || matches!(raw, (Some('-'), Some(d)) if d.is_ascii_digit()) {
+                        return Err(());
+                    }
                     let mut id = String::new();
                     while let Some(ch) = self.peek() {
                         if ch == '\\' {
@@ -349,7 +354,7 @@ impl<'a> Parser<'a> {
                             break;
                         }
                     }
-                    if id.is_empty() || (id.starts_with(|ch: char| ch.is_ascii_digit())) {
+                    if id.is_empty() {
                         return Err(());
                     }
                     c.ids.push(id);
@@ -751,14 +756,14 @@ fn matches_compound(dom: &Dom, c: &Compound, id: Id, scope: Id) -> bool {
     }
     for want in &c.ids {
         let quirks = dom.quirks.get(&dom.node(id).owner).copied() == Some(super::treebuilder::QUIRKS);
-        match dom.get_attr(id, "id") {
+        match dom.get_attr_ns(id, NS_NONE, "id") {
             Some(v) if (quirks && v.eq_ignore_ascii_case(want)) || v == want => {}
             _ => return false,
         }
     }
     if !c.classes.is_empty() {
         let quirks = dom.quirks.get(&dom.node(id).owner).copied() == Some(super::treebuilder::QUIRKS);
-        let have = dom.get_attr(id, "class").unwrap_or("");
+        let have = dom.get_attr_ns(id, NS_NONE, "class").unwrap_or("");
         for want in &c.classes {
             if !have.split_ascii_whitespace().any(|h| if quirks { h.eq_ignore_ascii_case(want) } else { h == want }) {
                 return false;

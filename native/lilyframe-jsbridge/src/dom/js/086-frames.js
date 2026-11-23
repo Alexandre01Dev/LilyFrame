@@ -1,0 +1,124 @@
+  // ---- Iframes: a connected iframe has a document of its own in this world (its src read from the site, its srcdoc,
+  // or about:blank), a load event, contentDocument and a contentWindow. Its scripts do not run (one global here). ----
+
+  const frames = new Map(); // iframe id -> { doc, window }
+  const frameWindowOf = new Map(); // document id -> window object
+  function blankDocument(url) {
+    const doc = newDocument('html', 'text/html', url);
+    N.parseDocument(doc, '');
+    return doc;
+  }
+  function frameWindow(iframe, doc) {
+    const own = {
+      get document() { return wrap(frames.get(iframe)?.doc || 0); },
+      get frameElement() { return wrap(iframe); },
+      get parent() { return G; },
+      get top() { return G; },
+      get opener() { return null; },
+      get length() { return 0; },
+      get closed() { return !frames.has(iframe); },
+      get name() { return N.getAttr(iframe, 'name') ?? ''; },
+      location: {
+        get href() { return documentURL(frames.get(iframe)?.doc || 0); },
+        toString() { return this.href; },
+        get origin() { try { return new URL(this.href).origin; } catch { return 'null'; } },
+        get pathname() { try { return new URL(this.href).pathname; } catch { return ''; } },
+        get hash() { try { return new URL(this.href).hash; } catch { return ''; } },
+        get search() { try { return new URL(this.href).search; } catch { return ''; } },
+        assign(url) { setA(iframe, 'src', String(url)); },
+        replace(url) { setA(iframe, 'src', String(url)); },
+        reload() { loadFrame(iframe); },
+      },
+      postMessage(message, targetOrigin) {
+        void targetOrigin;
+        const data = structuredCloneValue(message);
+        const w = frames.get(iframe)?.window;
+        if (w) queueTask(() => fireEvent(w.eventTarget, new MessageEvent('message', { data, origin: G.location.origin, source: G })));
+      },
+      getComputedStyle, matchMedia, getSelection: () => null, focus() {}, blur() {}, close() {}, print() {}, stop() {},
+      eventTarget: null,
+    };
+    own.eventTarget = new EventTarget();
+    for (const k of ['addEventListener', 'removeEventListener', 'dispatchEvent']) own[k] = (...args) => own.eventTarget[k](...args);
+    const proxy = new Proxy(own, {
+      get(t, k) {
+        if (k === 'window' || k === 'self' || k === 'frames' || k === 'globalThis') return proxy;
+        if (k in t) return t[k];
+        return G[k];
+      },
+      set(t, k, v) { t[k] = v; return true; },
+      has(t, k) { return k in t || k in G; },
+    });
+    frameWindowOf.set(doc, proxy);
+    return proxy;
+  }
+  function loadFrame(iframe) {
+    const srcdoc = N.getAttr(iframe, 'srcdoc');
+    const src = N.getAttr(iframe, 'src');
+    const owner = N.owner(iframe);
+    let doc;
+    if (srcdoc !== null) {
+      doc = newDocument('html', 'text/html', 'about:srcdoc');
+      N.parseDocument(doc, srcdoc);
+    } else if (src === null || src === '' || /^about:blank/i.test(src)) {
+      doc = blankDocument('about:blank');
+    } else {
+      let url;
+      try { url = new URL(src, documentBaseURL(owner)).href; } catch { url = 'about:blank'; }
+      const path = /\.(xml|svg|xhtml|xht)(\?|#|$)/i.exec(url);
+      const source = url.startsWith('data:') ? (hostFetch(url, 'GET', new Headers(), null) || {}).bytes : undefined;
+      const text = source ? new TextDecoderImpl().decode(source) : hostCall('script.load', sitePath(url));
+      if (typeof text !== 'string') doc = blankDocument(url);
+      else if (path) {
+        const type = { svg: 'image/svg+xml', xhtml: 'application/xhtml+xml', xht: 'application/xhtml+xml' }[path[1].toLowerCase()] || 'application/xml';
+        doc = newDocument('xml', type, url);
+        parseXml(doc, text);
+      } else {
+        doc = newDocument('html', 'text/html', url);
+        N.setQuirks(doc, N.parseDocument(doc, text));
+      }
+    }
+    for (const s of N.elements(doc, 1, 'script')) alreadyStarted.add(s);
+    const previous = frames.get(iframe);
+    if (previous) frameWindowOf.delete(previous.doc);
+    const entry = { doc, window: null };
+    frames.set(iframe, entry);
+    entry.window = frameWindow(iframe, doc);
+    documents.get(doc).readyState = 'complete';
+    queueTask(() => {
+      if (frames.get(iframe) !== entry) return;
+      fireEvent(entry.window.eventTarget, new Event('DOMContentLoaded'));
+      fireEvent(wrap(iframe), new Event('load'));
+    });
+  }
+  {
+    const previousConnected = connectedSteps;
+    connectedSteps = (id) => {
+      previousConnected(id);
+      if (isHtml(id, 'iframe') && inDocument(id) === mainDocument && !frames.has(id)) loadFrame(id);
+    };
+    const previousDisconnected = disconnectedSteps;
+    disconnectedSteps = (id) => {
+      previousDisconnected(id);
+      const f = frames.get(id);
+      if (f) { frames.delete(id); frameWindowOf.delete(f.doc); }
+    };
+    const previousAttribute = attributeSteps;
+    attributeSteps = (e, local, ns, old, value) => {
+      previousAttribute(e, local, ns, old, value);
+      if (ns === null && (local === 'src' || local === 'srcdoc') && isHtml(e, 'iframe') && frames.has(e)) loadFrame(e);
+    };
+  }
+  isFrameWindow = (v) => [...frames.values()].some((f) => f.window === v);
+  Object.defineProperties(G.HTMLIFrameElement.prototype, {
+    contentDocument: { get() { return wrap(frames.get(this[ID])?.doc || 0); }, configurable: true },
+    contentWindow: { get() { return frames.get(this[ID])?.window ?? null; }, configurable: true },
+  });
+  Object.defineProperty(Document.prototype, 'defaultView', {
+    get() { return this[ID] === mainDocument ? G : frameWindowOf.get(this[ID]) ?? null; },
+    configurable: true,
+  });
+  Object.defineProperty(Document.prototype, 'readyState', {
+    get() { return this[ID] === mainDocument ? readyState : documents.get(this[ID])?.readyState ?? 'complete'; },
+    configurable: true,
+  });

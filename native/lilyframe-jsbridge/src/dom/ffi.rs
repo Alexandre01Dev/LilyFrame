@@ -489,17 +489,17 @@ pub unsafe extern "C" fn lfdom_elements(w: *mut DomWorld, root: u32, how: u32, a
                 0 => true,
                 1 => {
                     let qualified = if dom.prefix(id).is_empty() { dom.local_name(id).to_string() } else { format!("{}:{}", dom.prefix(id), dom.local_name(id)) };
-                    arg == "*" || if dom.node(id).ns == NS_HTML { qualified == lower } else { qualified == arg }
+                    arg == "*" || if dom.html_in_html(id) { qualified == lower } else { qualified == arg }
                 }
                 2 => {
-                    let have = dom.get_attr(id, "class").unwrap_or("");
+                    let have = dom.get_attr_ns(id, NS_NONE, "class").unwrap_or("");
                     let quirks = dom.quirks.get(&dom.node(id).owner).copied() == Some(super::treebuilder::QUIRKS);
                     !classes.is_empty()
                         && classes.iter().all(|c| {
                             have.split_ascii_whitespace().any(|h| if quirks { h.eq_ignore_ascii_case(c) } else { h == *c })
                         })
                 }
-                _ => dom.get_attr(id, "id") == Some(arg),
+                _ => dom.get_attr_ns(id, NS_NONE, "id") == Some(arg),
             };
             if keep {
                 ids.push(id);

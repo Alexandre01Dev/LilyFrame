@@ -75,7 +75,9 @@
   const NAME_START = /[:A-Z_a-zÀ-ÖØ-öø-˿Ͱ-ͽͿ-῿‌-‍⁰-↏Ⰰ-⿯、-퟿豈-﷏ﷰ-�]/;
   const NAME = /^[:A-Z_a-zÀ-ÖØ-öø-˿Ͱ-ͽͿ-῿‌-‍⁰-↏Ⰰ-⿯、-퟿豈-﷏ﷰ-�\uD800-\uDFFF][:A-Z_a-zÀ-ÖØ-öø-˿Ͱ-ͽͿ-῿‌-‍⁰-↏Ⰰ-⿯、-퟿豈-﷏ﷰ-�\uD800-\uDFFF\-.0-9·̀-ͯ‿-⁀]*$/;
   // The DOM's newer, laxer rules for element and attribute names (2025): no whitespace, no NUL, no / or >.
-  const validElementName = (name) => name.length > 0 && /^[A-Za-z]/.test(name) ? !/[\t\n\f\r \/>\0]/.test(name) : name.length > 0 && NAME.test(name) && NAME_START.test(name[0]);
+  const loneSurrogate = (s) => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
+  const validElementName = (name) => !loneSurrogate(name) && validElementName0(name);
+  const validElementName0 = (name) => name.length > 0 && /^[A-Za-z]/.test(name) ? !/[\t\n\f\r \/>\0]/.test(name) : name.length > 0 && NAME.test(name) && NAME_START.test(name[0]);
   const validAttributeName = (name) => name.length > 0 && !/[\t\n\f\r \/=>\0]/.test(name);
   function validateAndExtract(namespace, qualifiedName, element) {
     namespace = namespace === null || namespace === undefined || namespace === '' ? null : String(namespace);
@@ -306,7 +308,7 @@
     }
     set nodeValue(value) {
       const k = N.kind(this[ID]);
-      if (k === 3 || k === 4 || k === 7 || k === 8) replaceData(this[ID], 0, Infinity, value === null ? '' : String(value));
+      if (k === 3 || k === 4 || k === 7 || k === 8) replaceData(this[ID], 0, Infinity, value === null || value === undefined ? '' : String(value));
     }
     get textContent() {
       const k = N.kind(this[ID]);
@@ -315,7 +317,7 @@
     set textContent(value) {
       const id = this[ID];
       const k = N.kind(id);
-      value = value === null ? '' : String(value);
+      value = value === null || value === undefined ? '' : String(value);
       if (k === 1 || k === 11) {
         const removed = childIds(id);
         const wasConnected = removed.length > 0 && isConnected(id);
@@ -438,6 +440,7 @@
     }
   }
   function locateNamespace(id, prefix) {
+    if (!id) return null;
     for (let e = id; e; ) {
       if (N.kind(e) !== 1) break;
       const ns = N.string(e, 2) || null;
@@ -450,7 +453,7 @@
       const p = N.parent(e);
       e = p && N.kind(p) === 1 ? p : 0;
     }
-    return prefix === 'xml' ? XML_NS : prefix === 'xmlns' ? XMLNS_NS : null;
+    return null;
   }
   function locatePrefix(id, namespace) {
     for (let e = id; e; ) {
@@ -571,7 +574,7 @@
     if (N.kind(node) === 11) {
       if (!suppress) queueChildList(node, [], nodes, 0, 0);
       for (const c of nodes) N.remove(c);
-    } else if (N.parent(node)) removeNode(node, true);
+    } else if (N.parent(node)) removeNode(node, false);
     if (nodes.length === 0) return;
     const doc = N.kind(parent) === 9 ? parent : N.owner(parent);
     const previous = child ? N.prev(child) : N.last(parent);
@@ -644,7 +647,7 @@
     if (reference === node) reference = N.next(node);
     const previous = N.prev(child);
     const nodes = N.kind(node) === 11 ? childIds(node) : [node];
-    if (N.parent(node)) removeNode(node, true);
+    if (N.parent(node)) removeNode(node, false);
     const removed = [];
     if (N.parent(child)) {
       removed.push(child);
@@ -1013,6 +1016,9 @@
       return true;
     }
     replace(token, newToken) {
+      token = String(token);
+      newToken = String(newToken);
+      if (token === '' || newToken === '') throw fail('SyntaxError', 'The token must not be empty.');
       token = checkToken(token);
       newToken = checkToken(newToken);
       const list = tokens(this);
