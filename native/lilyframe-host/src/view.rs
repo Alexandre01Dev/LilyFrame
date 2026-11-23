@@ -110,6 +110,9 @@ pub struct ViewOptions {
     pub zoom_enabled: bool,
     /// Whether a trackpad's pinch zooms the page (macOS) as Ctrl and the wheel do, when `zoom_enabled` too. On by default.
     pub pinch_zoom: bool,
+    /// Whether the window's scrollbars grow with the page's zoom. Off by default, as Edge: the page is zoomed, its bars
+    /// keep their size (the page keeps a gutter of their width over the zoom).
+    pub scrollbar_zooms: bool,
 }
 
 impl Default for ViewOptions {
@@ -123,6 +126,7 @@ impl Default for ViewOptions {
             caret_blink: system_caret_blink(),
             zoom_enabled: true,
             pinch_zoom: true,
+            scrollbar_zooms: false,
         }
     }
 }
@@ -251,6 +255,8 @@ pub struct View {
     /// (FrogLight: the device's scale times it); `pinch` a pinch in progress (the zoom it began at, the scale the
     /// fingers made since, where they are in the window); `zoom_anchor` the page point a pinch's zoom keeps under them.
     pub(crate) zoom: f32,
+    /// The page's own gutter at zoom 1 (its compiled scrollbar width), kept once the zoom changes it.
+    pub(crate) native_gutter: Option<f32>,
     pub(crate) pinch: Option<(f32, f32, f32, f32)>,
     pub(crate) zoom_anchor: Option<(f32, f32)>,
     rest_look: HashMap<usize, (u32, u32)>,
@@ -380,6 +386,7 @@ impl View {
             momentum_absorbed: false,
             last_precise: None,
             zoom: 1.0,
+            native_gutter: None,
             pinch: None,
             zoom_anchor: None,
             rest_look: HashMap::new(),
@@ -439,7 +446,7 @@ impl View {
     /// The room a classic sideways bar takes at the bottom of the window, so that what is under it can still be
     /// scrolled to; none for an overlay bar or a page that fits sideways.
     fn bottom_gutter(&self) -> f32 {
-        if self.hbar.style.gutter > 0.0 && self.max_scroll_x() > 0.0 { self.hbar.style.gutter } else { 0.0 }
+        if self.hbar.style.gutter > 0.0 && self.max_scroll_x() > 0.0 { self.hbar.style.gutter / self.bar_zoom() } else { 0.0 }
     }
 
     /// How thick the sideways bar is where it is shown (0 without it).
@@ -568,6 +575,25 @@ impl View {
     /// Sets the page's zoom, within Chromium's levels' range (25 to 500 %).
     pub fn set_zoom(&mut self, zoom: f32) {
         self.zoom = zoom.clamp(Self::ZOOM_LEVELS[0], Self::ZOOM_LEVELS[16]);
+        self.apply_gutter();
+    }
+
+    /// The page's gutter for its zoom: its own width over the zoom when the bars keep their size (they are drawn in
+    /// window units, `bar_zoom`), so the room the page keeps is the bar's.
+    fn apply_gutter(&mut self) {
+        let root = self.page.root();
+        let native = *self.native_gutter.get_or_insert(self.page.nodes[root].style.scrollbar_width() as f32);
+        let gutter = if self.options.scrollbar_zooms { native } else { native / self.zoom };
+        if self.page.nodes[root].style.scrollbar_width() as f32 != gutter {
+            self.page.nodes[root].style.set_f64(560, gutter as f64);
+            self.doc.restyle(&self.page, root, crate::style::field::OVERFLOW, 0);
+        }
+    }
+
+    /// How many page units the bars' own units are worth: the zoom when they keep their size over a zoomed page (they
+    /// are measured and drawn in window units), 1 otherwise.
+    fn bar_zoom(&self) -> f32 {
+        if self.options.scrollbar_zooms { 1.0 } else { self.zoom }
     }
 
     /// The next zoom level up (+1) or down (-1) from the current one.
@@ -810,32 +836,53 @@ impl View {
     }
 
     pub(crate) fn bar_geometry(&self) -> Geometry {
+        Self::scaled(self.bar_geometry_in_bar_units(), 1.0 / self.bar_zoom())
+    }
+
+    /// A geometry's rectangles times `s`.
+    fn scaled(g: Geometry, s: f32) -> Geometry {
+        if s == 1.0 {
+            return g;
+        }
+        let r = |r: Rect| Rect::new(r.x * s, r.y * s, r.w * s, r.h * s);
+        Geometry { bar: r(g.bar), up: r(g.up), down: r(g.down), thumb: r(g.thumb), shown: g.shown }
+    }
+
+    /// The vertical bar in its own units (the window's when it keeps its size over a zoomed page), short of the corner a
+    /// sideways bar takes when there is one.
+    fn bar_geometry_in_bar_units(&self) -> Geometry {
         if !self.scrolls() {
             return Geometry::default();
         }
-        let gutter = self.page.nodes[self.page.root()].style.scrollbar_width() as f32;
-        // Short of the corner a sideways bar takes when there is one.
+        let z = self.bar_zoom();
+        let gutter = self.native_gutter.filter(|_| z != 1.0).unwrap_or(self.page.nodes[self.page.root()].style.scrollbar_width() as f32);
         let b = self.bounds;
-        let bounds = Rect::new(b.x, b.y, b.w, b.h - self.sideways_thickness());
-        self.bar.measure(bounds, gutter, self.content_height, self.scroll_y, self.max_scroll_y())
+        let bounds = Rect::new(b.x * z, b.y * z, b.w * z, b.h * z - self.sideways_thickness());
+        self.bar.measure(bounds, gutter, self.content_height * z, self.scroll_y * z, self.max_scroll_y() * z)
     }
 
     /// The sideways bar's parts: along the bottom of the window when the page is wider than it (a classic bar in the
     /// room it takes there, an overlay bar over the content), short of the vertical bar's corner.
     pub(crate) fn hbar_geometry(&self) -> Geometry {
+        Self::scaled(self.hbar_geometry_in_bar_units(), 1.0 / self.bar_zoom())
+    }
+
+    /// The sideways bar in its own units (see `bar_geometry_in_bar_units`).
+    fn hbar_geometry_in_bar_units(&self) -> Geometry {
         if !self.scrolls() || self.max_scroll_x() <= 0.0 {
             return Geometry::default();
         }
-        let gutter = self.page.nodes[self.page.root()].style.scrollbar_width() as f32;
-        let vertical = self.bar.measure(self.bounds, gutter, self.content_height, 0.0, self.max_scroll_y());
+        let z = self.bar_zoom();
+        let gutter = self.native_gutter.filter(|_| z != 1.0).unwrap_or(self.page.nodes[self.page.root()].style.scrollbar_width() as f32);
+        let b = Rect::new(self.bounds.x * z, self.bounds.y * z, self.bounds.w * z, self.bounds.h * z);
+        let vertical = self.bar.measure(b, gutter, self.content_height * z, 0.0, self.max_scroll_y() * z);
         let corner = if vertical.shown { vertical.bar.w } else { 0.0 };
-        let b = self.bounds;
         self.hbar.measure(
             Rect::new(b.x, b.y, b.w - corner, b.h),
             self.hbar.style.gutter,
-            self.content_width,
-            self.scroll_x,
-            self.max_scroll_x(),
+            self.content_width * z,
+            self.scroll_x * z,
+            self.max_scroll_x() * z,
         )
     }
 
@@ -1211,7 +1258,7 @@ impl View {
         if sideways != 0.0 {
             // Everything drawn moves left but what stays (its ranges, in order).
             let (mut item, mut clip) = (first_item, first_clip);
-            let mut move_items = |list: &mut DrawList, to: usize, from: &mut usize| {
+            let move_items = |list: &mut DrawList, to: usize, from: &mut usize| {
                 for i in &mut list.items[*from..to] {
                     i.rect.x -= sideways;
                 }
@@ -1543,8 +1590,13 @@ impl View {
                 self.arrow_repeated = now;
             }
         }
-        let g = self.bar_geometry();
-        self.bar.paint(list, &g, host, scale);
+        // Drawn in the bars' own units (the window's over a zoomed page), then brought to the page's: the host draws the
+        // page the zoom larger, so the bars come out at their own size.
+        let z = self.bar_zoom();
+        let mut own = DrawList::new();
+        let target: &mut DrawList = if z == 1.0 { list } else { &mut own };
+        let g = self.bar_geometry_in_bar_units();
+        self.bar.paint(target, &g, host, scale / z);
         // The sideways bar, its held arrow repeating as the vertical one's.
         if self.hbar.pressed_arrow != 0 {
             let now = Instant::now();
@@ -1556,11 +1608,16 @@ impl View {
                 self.arrow_repeated_x = now;
             }
         }
-        let gx = self.hbar_geometry();
-        self.hbar.paint(list, &gx, host, scale);
+        let gx = self.hbar_geometry_in_bar_units();
+        self.hbar.paint(target, &gx, host, scale / z);
         // Where two classic bars meet: the corner square in the track's colour, as Windows and Chromium fill it.
         if gx.shown && g.shown && self.hbar.style.gutter > 0.0 && self.hbar.style.track != 0 {
-            list.rect(Rect::new(g.bar.x, gx.bar.y, g.bar.w + 1.0, gx.bar.h + 1.0), self.hbar.style.track, 0.0, None);
+            target.rect(Rect::new(g.bar.x, gx.bar.y, g.bar.w + 1.0, gx.bar.h + 1.0), self.hbar.style.track, 0.0, None);
+        }
+        if z != 1.0 {
+            own.scale_about(0.0, 0.0, 1.0 / z);
+            let clip = list.current_clip_index();
+            list.items.extend(own.items.iter().map(|i| crate::draw::Item { clip, ..*i }));
         }
     }
 

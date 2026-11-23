@@ -119,6 +119,11 @@ impl DrawList {
         }
     }
 
+    /// The index of the clip in force (-1 for none), as an item drawn now records it.
+    pub fn current_clip_index(&self) -> i32 {
+        self.current
+    }
+
     pub fn clip_depth(&self) -> usize {
         self.stack.len()
     }

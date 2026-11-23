@@ -604,3 +604,24 @@ fn a_page_wider_than_its_window_scrolls_sideways_and_a_straight_swipe_keeps_its_
     assert_eq!(view.scroll_x(), 800.0);
     std::fs::remove_file(&path).ok();
 }
+
+#[test]
+fn a_zoomed_page_keeps_its_scrollbar_at_its_own_size_unless_the_bars_zoom() {
+    use lilyframe_host::scrollbar::ScrollbarStyle;
+    // The track drawn by a Windows 10 bar (#F0F0F0) in a 15 px gutter: 16 px wide (a pixel past the window's edge).
+    let track = |list: &DrawList| list.items.iter().find(|i| i.rgba == 0xF0F0F0FF).map(|i| i.rect.w);
+    for (zooms, expected) in [(false, 8.0), (true, 16.0)] {
+        let Some(path) = page() else { return };
+        let options = ViewOptions { scrollbar: ScrollbarStyle::windows10(), scrollbar_zooms: zooms, ..options() };
+        let mut opened = lilyframe_host::open(&path, Some(options)).unwrap();
+        let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+        opened.view.frame(&mut host, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+        assert_eq!(track(&list), Some(16.0));
+        // At 200 %, as FrogLight lays it out: the window's size over the zoom, drawn twice as large.
+        opened.view.set_zoom(2.0);
+        list.clear();
+        opened.view.frame(&mut host, &mut list, Rect::new(0.0, 0.0, 200.0, 150.0), 2.0).unwrap();
+        assert_eq!(track(&list), Some(expected), "bars zoom: {zooms}");
+        std::fs::remove_file(&path).ok();
+    }
+}
