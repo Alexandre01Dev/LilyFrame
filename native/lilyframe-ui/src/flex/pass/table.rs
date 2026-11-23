@@ -1427,8 +1427,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let column = &self.ws.table_columns[grid.columns + cell_entry.column as usize];
             let x = column.x - row_left;
             let row_height = specified_height(&self.style(entry.node));
-            let placed =
-                self.place(record, x, 0.0, Edges::default(), Some(inner_width), row_height)?;
+            let placed = self.place(
+                record,
+                x,
+                0.0,
+                Edges::default(),
+                Some(inner_width),
+                row_height,
+            )?;
             self.ws.results[base + cell_entry.index as usize] = placed;
         }
         self.finish(depth + 1, child_base, child_count, base)?;
@@ -1499,8 +1505,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let y = self.ws.table_rows[row].y - top;
                 // A relative offset in percentages refers to the group's specified height (as Chromium).
                 let group_height = specified_height(&self.style(entry.node));
-                self.ws.results[base + index] =
-                    self.place(record, 0.0, y, Edges::default(), Some(inner_width), group_height)?;
+                self.ws.results[base + index] = self.place(
+                    record,
+                    0.0,
+                    y,
+                    Edges::default(),
+                    Some(inner_width),
+                    group_height,
+                )?;
                 row += 1;
             }
         }
@@ -1531,7 +1543,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         )?;
         self.ws.results.truncate(base);
         self.ws.children.truncate(child_base);
-        self.place(record, left, top, Edges::default(), Some(inner_width), table_height)
+        self.place(
+            record,
+            left,
+            top,
+            Edges::default(),
+            Some(inner_width),
+            table_height,
+        )
     }
 
     /// A column's or a column group's record: its columns' box, from the rows' top to their bottom.

@@ -1044,7 +1044,9 @@ impl Shifts {
                 x += dx;
                 y += dy;
             }
-            let Some(parent) = document.slots[current as usize].node.and_then(|node| node.parent)
+            let Some(parent) = document.slots[current as usize]
+                .node
+                .and_then(|node| node.parent)
             else {
                 break;
             };

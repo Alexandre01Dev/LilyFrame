@@ -3805,7 +3805,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 // At the root, the fixed boxes this box (laid out just now) left pending are laid out too.
                 if outer.root && laid_out.flags & ESCAPING != 0 {
                     let (box_left, box_top) = (box_x + cb.left, box_y + cb.top);
-                    placed = self.resolve_below(placed, depth + 1, outer, box_left, box_top, None)?;
+                    placed =
+                        self.resolve_below(placed, depth + 1, outer, box_left, box_top, None)?;
                 }
                 self.ws.results[base + index] = placed;
             } else if child_record.flags & ESCAPING != 0 {
