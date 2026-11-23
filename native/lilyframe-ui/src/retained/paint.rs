@@ -153,10 +153,94 @@ struct Frame {
     /// box), against which their percentage paddings resolve, as the layout resolved them.
     content_width: f64,
     padding_width: f64,
-    /// How far its children are drawn up and left of where they are laid out: its own scroll offset and its
-    /// ancestors'; and how far its own box is.
-    inner: (f64, f64),
-    outer: (f64, f64),
+    /// Where its children are drawn from where they are laid out: its own scroll offset and its ancestors', and the
+    /// transformations of its ancestors and its own; and where its own box is.
+    inner: Map,
+    outer: Map,
+}
+
+/// How the display list moves points from where they are laid out to where they are drawn: the scroll offsets of the
+/// boxes they are inside and the axis-aligned transformations of those boxes (document ABI 36), as
+/// `x' = sx x + tx`, `y' = sy y + ty`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Map {
+    pub(super) sx: f64,
+    pub(super) sy: f64,
+    pub(super) tx: f64,
+    pub(super) ty: f64,
+}
+
+impl Map {
+    pub(super) const IDENTITY: Map = Map {
+        sx: 1.0,
+        sy: 1.0,
+        tx: 0.0,
+        ty: 0.0,
+    };
+
+    /// What is inside a box scrolled by `(x, y)`: drawn that much up and left (in the box's own space).
+    pub(super) fn scrolled(self, x: f64, y: f64) -> Map {
+        Map {
+            tx: self.tx - self.sx * x,
+            ty: self.ty - self.sy * y,
+            ..self
+        }
+    }
+
+    /// A box's own transformation (`Transform::axis_map`), applied before this.
+    pub(super) fn then(self, (sx, sy, tx, ty): (f64, f64, f64, f64)) -> Map {
+        Map {
+            sx: self.sx * sx,
+            sy: self.sy * sy,
+            tx: self.sx * tx + self.tx,
+            ty: self.sy * ty + self.ty,
+        }
+    }
+
+    pub(super) fn x(self, x: f64) -> f64 {
+        self.sx * x + self.tx
+    }
+
+    pub(super) fn y(self, y: f64) -> f64 {
+        self.sy * y + self.ty
+    }
+
+    fn rect(self, rect: PaintRect) -> PaintRect {
+        PaintRect {
+            x: self.x(rect.x),
+            y: self.y(rect.y),
+            width: rect.width * self.sx,
+            height: rect.height * self.sy,
+        }
+    }
+
+    /// Its scale for a length along no one axis (a corner's radius, a font's size): the geometric mean of the two.
+    fn scale(self) -> f64 {
+        if self.sx == self.sy {
+            self.sx
+        } else {
+            (self.sx * self.sy).sqrt()
+        }
+    }
+
+    fn corners(self, radii: Corners) -> Corners {
+        let s = self.scale();
+        Corners {
+            top_left: radii.top_left * s,
+            top_right: radii.top_right * s,
+            bottom_right: radii.bottom_right * s,
+            bottom_left: radii.bottom_left * s,
+        }
+    }
+
+    fn edges(self, edges: Edges) -> Edges {
+        Edges {
+            left: edges.left * self.sx,
+            top: edges.top * self.sy,
+            right: edges.right * self.sx,
+            bottom: edges.bottom * self.sy,
+        }
+    }
 }
 
 const NO_FRAME: Frame = Frame {
@@ -164,26 +248,16 @@ const NO_FRAME: Frame = Frame {
     clipped: false,
     content_width: 0.0,
     padding_width: 0.0,
-    inner: (0.0, 0.0),
-    outer: (0.0, 0.0),
+    inner: Map::IDENTITY,
+    outer: Map::IDENTITY,
 };
 
-/// Counts what goes to the sink, moved up and left by `shift` (the scroll offsets of the boxes it is inside).
+/// Counts what goes to the sink, moved by `shift` (the scroll offsets and transformations of the boxes it is inside).
 struct Counting<'a, S: PaintSink> {
     sink: &'a mut S,
     counts: PaintCounts,
     clips: usize,
-    shift: (f64, f64),
-}
-
-impl PaintRect {
-    fn less(self, (x, y): (f64, f64)) -> PaintRect {
-        PaintRect {
-            x: self.x - x,
-            y: self.y - y,
-            ..self
-        }
-    }
+    shift: Map,
 }
 
 impl<S: PaintSink> Counting<'_, S> {
@@ -198,7 +272,7 @@ impl<S: PaintSink> Counting<'_, S> {
         }
         self.counts.commands += 1;
         let shift = self.shift;
-        let command = if shift == (0.0, 0.0) {
+        let command = if shift == Map::IDENTITY {
             command
         } else {
             match command {
@@ -209,8 +283,8 @@ impl<S: PaintSink> Counting<'_, S> {
                     rgba,
                 } => PaintCommand::Fill {
                     node,
-                    rect: rect.less(shift),
-                    radii,
+                    rect: shift.rect(rect),
+                    radii: shift.corners(radii),
                     rgba,
                 },
                 PaintCommand::Border {
@@ -221,9 +295,9 @@ impl<S: PaintSink> Counting<'_, S> {
                     rgba,
                 } => PaintCommand::Border {
                     node,
-                    rect: rect.less(shift),
-                    radii,
-                    widths,
+                    rect: shift.rect(rect),
+                    radii: shift.corners(radii),
+                    widths: shift.edges(widths),
                     rgba,
                 },
                 PaintCommand::Text {
@@ -237,23 +311,24 @@ impl<S: PaintSink> Counting<'_, S> {
                     glyph_count,
                 } => PaintCommand::Text {
                     node,
-                    line: line.less(shift),
-                    baseline: baseline - shift.1,
+                    line: shift.rect(line),
+                    baseline: shift.y(baseline),
                     font,
-                    font_size,
+                    // A scaled box's text is set at its drawn size (its glyphs are placed by the horizontal scale).
+                    font_size: font_size * shift.sy,
                     rgba,
                     first_glyph,
                     glyph_count,
                 },
                 PaintCommand::Content { node, rect, key } => PaintCommand::Content {
                     node,
-                    rect: rect.less(shift),
+                    rect: shift.rect(rect),
                     key,
                 },
                 PaintCommand::PushClip { node, rect, radii } => PaintCommand::PushClip {
                     node,
-                    rect: rect.less(shift),
-                    radii,
+                    rect: shift.rect(rect),
+                    radii: shift.corners(radii),
                 },
                 PaintCommand::PopClip { node } => PaintCommand::PopClip { node },
             }
@@ -264,7 +339,7 @@ impl<S: PaintSink> Counting<'_, S> {
     fn glyph(&mut self, glyph: PaintGlyph) {
         self.counts.glyphs += 1;
         self.sink.glyph(PaintGlyph {
-            x: glyph.x - self.shift.0,
+            x: self.shift.x(glyph.x),
             ..glyph
         });
     }
@@ -369,10 +444,10 @@ impl UiDocument {
                 sink,
                 counts: PaintCounts::default(),
                 clips: 0,
-                shift: (0.0, 0.0),
+                shift: Map::IDENTITY,
             },
             frames: [NO_FRAME; DEPTH],
-            pending: [(0, false, (0.0, 0.0)); DEPTH],
+            pending: [(0, false, Map::IDENTITY); DEPTH],
             pending_len: 0,
             pending_floor: 0,
             layers: self.z_indexed > 0,
@@ -491,10 +566,14 @@ impl UiDocument {
     ) -> (Frame, bool) {
         let style: &Style = &self.styles[slot as usize];
         let (own_x, own_y) = self.scroll_of(slot);
-        let outer = out.shift;
+        let geometry = self.geometry(slot, containing);
+        // The box and everything inside it are drawn through its transformation (document ABI 36), about its border
+        // box as laid out.
+        let caller = out.shift;
+        let outer = self.transformed(slot, caller, geometry.as_ref().map(|g| g.border_box));
         let mut frame = Frame {
             slot,
-            inner: (outer.0 + own_x, outer.1 + own_y),
+            inner: outer.scrolled(own_x, own_y),
             outer,
             ..NO_FRAME
         };
@@ -504,10 +583,11 @@ impl UiDocument {
             content_box,
             radii,
             clips,
-        }) = self.geometry(slot, containing)
+        }) = geometry
         else {
             return (frame, false);
         };
+        out.shift = outer;
         let node = self.id_of(slot);
         let border = style.layout.border;
         frame.content_width = content_box.width;
@@ -515,6 +595,7 @@ impl UiDocument {
         // An inline box or a text run in its container's lines: its fragments are painted with the lines.
         let lined = self.in_lines(slot) && style.content.is_none();
         if lined {
+            out.shift = caller;
             return (frame, true);
         }
         if visible(style.rgba) && !border_box.is_empty() {
@@ -552,6 +633,7 @@ impl UiDocument {
         if clips {
             if padding_box.is_empty() {
                 // Everything inside is clipped away.
+                out.shift = caller;
                 return (frame, false);
             }
             out.command(PaintCommand::PushClip {
@@ -600,8 +682,19 @@ impl UiDocument {
             out.shift = frame.inner;
             self.paint_runs(slot, content_box, out);
         }
-        out.shift = outer;
+        out.shift = caller;
         (frame, true)
+    }
+
+    /// `map` with a box's transformation applied first, when it has one the display list can carry (axis-aligned),
+    /// about its border box `rect` as laid out.
+    fn transformed(&self, slot: u32, map: Map, rect: Option<PaintRect>) -> Map {
+        match (self.styles[slot as usize].transform, rect) {
+            (Some(transform), Some(rect)) if transform.axis_aligned() => {
+                map.then(transform.axis_map(rect.x, rect.y, rect.width, rect.height))
+            }
+            _ => map,
+        }
     }
 
     /// A table's border box without its captions (outside its border; in CSS, in its wrapper box): its box from
@@ -1490,7 +1583,8 @@ impl UiDocument {
         if style.layout.display == Display::Contents {
             return Layer::Flow;
         }
-        if style.layout.position == Position::Fixed {
+        // A fixed box always is a context (as Chromium); so is a transformed one (CSS Transforms 1 §3, document ABI 36).
+        if style.layout.position == Position::Fixed || style.transform.is_some() {
             return Layer::Context(style.z_index.unwrap_or(0));
         }
         let positioned = style.layout.position != Position::Static;
@@ -1538,7 +1632,7 @@ struct Painter<'d, 'a, S: PaintSink> {
     out: Counting<'a, S>,
     frames: [Frame; DEPTH],
     /// (slot, pushed, its scroll shift) for each clipping ancestor entered without painting it.
-    pending: [(u32, bool, (f64, f64)); DEPTH],
+    pending: [(u32, bool, Map); DEPTH],
     pending_len: usize,
     /// Inside a fixed box: the pending clips above it, which it is out of, are never pushed.
     pending_floor: usize,
@@ -1579,9 +1673,9 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         }
         let containing = self.containing(slot, parent);
         self.out.shift = match parent {
-            Some(_) if fixed => (0.0, 0.0),
+            Some(_) if fixed => Map::IDENTITY,
             Some(parent) => self.frames[parent].inner,
-            None => (0.0, 0.0),
+            None => Map::IDENTITY,
         };
         self.paint_context(slot, depth, containing);
         if fixed {
@@ -1592,7 +1686,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
 
     /// The clips open on the path from the root's child to the frame at `depth`, outermost first: painted frames'
     /// and pending ones already pushed, each with how far its box is moved.
-    fn open_clip(&self, at: usize) -> Option<(u32, (f64, f64))> {
+    fn open_clip(&self, at: usize) -> Option<(u32, Map)> {
         let frame = self.frames[at];
         if frame.clipped {
             return Some((frame.slot, frame.outer));
@@ -1840,14 +1934,16 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             return None;
         }
         let mark = self.pending_len;
-        let outer = self.frames[depth].inner;
+        let outer =
+            self.document
+                .transformed(slot, self.frames[depth].inner, Some(geometry.border_box));
         let (own_x, own_y) = self.document.scroll_of(slot);
         self.frames[depth + 1] = Frame {
             slot,
             clipped: false,
             content_width: geometry.content_box.width,
             padding_width: geometry.padding_box.width,
-            inner: (outer.0 + own_x, outer.1 + own_y),
+            inner: outer.scrolled(own_x, own_y),
             outer,
         };
         if geometry.clips {

@@ -8728,3 +8728,169 @@ fn fonts_are_removed_and_replaced_once_no_node_names_them() {
     assert_eq!(document.add_font(font()), Ok(first));
     assert_eq!(document.add_font(font()), Ok(4));
 }
+
+// ---- Transforms (document ABI 36) ----
+
+#[test]
+fn a_translated_box_and_what_is_inside_it_are_drawn_and_hit_where_it_moved() {
+    let (mut document, _) = document();
+    let root = sized(200.0, 100.0);
+    let mut card = sized(50.0, 40.0);
+    card.rgba = 0xff00_00ff;
+    card.layout.position = Position::Static;
+    // translateX(100%) translateY(10px): the box's own width across, 10 points down.
+    card.transform = Some(crate::retained::Transform {
+        ew: 1.0,
+        f: 10.0,
+        ..crate::retained::Transform::IDENTITY
+    });
+    let mut inner = sized(20.0, 10.0);
+    inner.rgba = 0x00ff_00ff;
+    let mut after = sized(30.0, 30.0);
+    after.rgba = 0x0000_ffff;
+    // In flow (static, where the core's initial position is relative).
+    after.layout.position = Position::Static;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), card),
+            insert(Some(1), inner),
+            insert(Some(0), after),
+        ],
+        "",
+    );
+    // The box after it in flow comes first: a transformed box is a stacking context, painted with the positioned
+    // boxes (CSS Transforms 1 §3).
+    assert_eq!(
+        document.display_list().commands,
+        vec![
+            PaintCommand::Fill {
+                node: ids[3],
+                rect: rect(50.0, 0.0, 30.0, 30.0),
+                radii: Corners::default(),
+                rgba: 0x0000_ffff,
+            },
+            PaintCommand::Fill {
+                node: ids[1],
+                rect: rect(50.0, 10.0, 50.0, 40.0),
+                radii: Corners::default(),
+                rgba: 0xff00_00ff,
+            },
+            PaintCommand::Fill {
+                node: ids[2],
+                rect: rect(50.0, 10.0, 20.0, 10.0),
+                radii: Corners::default(),
+                rgba: 0x00ff_00ff,
+            },
+        ]
+    );
+    assert_eq!(document.hit_test(60.0, 15.0), Some(ids[2]));
+    assert_eq!(document.hit_test(75.0, 45.0), Some(ids[1]));
+    assert_eq!(document.hit_test(60.0, 5.0), Some(ids[3]));
+    // Where it is laid out, nothing of it is left.
+    assert_eq!(document.hit_test(5.0, 5.0), Some(ids[0]));
+}
+
+#[test]
+fn a_scaled_box_is_drawn_about_its_centre_with_its_text_at_the_drawn_size() {
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let root = sized(200.0, 100.0);
+    let mut button = sized(40.0, 20.0);
+    button.rgba = 0xff00_00ff;
+    button.border_rgba = 0x0000_00ff;
+    button.layout.border = edges(2.0);
+    button.radii = corners(4.0);
+    // scale(2) about the centre (transform-origin 50% 50%): translate(50%, 50%) scale(2) translate(-50%, -50%).
+    button.transform = Some(crate::retained::Transform {
+        a: 2.0,
+        d: 2.0,
+        ew: -0.5,
+        fh: -0.5,
+        ..crate::retained::Transform::IDENTITY
+    });
+    let label = text_leaf(Style::default(), font, &mut text, "ab");
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), button),
+            insert(Some(1), label),
+        ],
+        &text,
+    );
+    let list = document.display_list();
+    assert_eq!(
+        list.commands[..2],
+        [
+            PaintCommand::Fill {
+                node: ids[1],
+                rect: rect(-20.0, -10.0, 80.0, 40.0),
+                radii: corners(8.0),
+                rgba: 0xff00_00ff,
+            },
+            PaintCommand::Border {
+                node: ids[1],
+                rect: rect(-20.0, -10.0, 80.0, 40.0),
+                radii: corners(8.0),
+                widths: edges(4.0),
+                rgba: 0x0000_00ff,
+            },
+        ]
+    );
+    let Some(PaintCommand::Text { font_size, .. }) = list.commands.get(2) else {
+        panic!("a Text command after the box's own: {:?}", list.commands);
+    };
+    assert_eq!(*font_size, 32.0);
+    // Its content box starts at 2 (inside the border): a at 2 and b at 10 are drawn at 2 x - 20.
+    let xs: Vec<f64> = list.glyphs.iter().map(|glyph| glyph.x).collect();
+    assert_eq!(xs, vec![-16.0, 0.0]);
+    assert_eq!(document.hit_test(55.0, 25.0), Some(ids[1]));
+    assert_eq!(document.hit_test(65.0, 25.0), Some(ids[0]));
+}
+
+#[test]
+fn a_rotated_box_is_a_stacking_context_drawn_as_laid_out_for_now() {
+    let (mut document, _) = document();
+    let root = sized(200.0, 100.0);
+    let mut turned = sized(50.0, 40.0);
+    turned.rgba = 0xff00_00ff;
+    turned.layout.position = Position::Static;
+    // rotate(90deg): not carried by the display list's rectangles yet.
+    turned.transform = Some(crate::retained::Transform {
+        a: 0.0,
+        b: 1.0,
+        c: -1.0,
+        d: 0.0,
+        ..crate::retained::Transform::IDENTITY
+    });
+    let mut after = sized(30.0, 30.0);
+    after.rgba = 0x0000_ffff;
+    // In flow (static, where the core's initial position is relative).
+    after.layout.position = Position::Static;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), turned),
+            insert(Some(0), after),
+        ],
+        "",
+    );
+    let nodes: Vec<NodeId> = document
+        .display_list()
+        .commands
+        .iter()
+        .map(|command| match command {
+            PaintCommand::Fill { node, rect: r, .. } => {
+                if *node == ids[1] {
+                    assert_eq!(*r, rect(0.0, 0.0, 50.0, 40.0));
+                }
+                *node
+            }
+            other => panic!("only fills: {other:?}"),
+        })
+        .collect();
+    assert_eq!(nodes, vec![ids[2], ids[1]]);
+}

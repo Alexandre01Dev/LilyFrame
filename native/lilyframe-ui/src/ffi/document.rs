@@ -109,7 +109,12 @@ pub use pointer::{
 /// `contain_intrinsic_width` and `_height` (points, or auto for none), under `LF_UI_FIELD_DISPLAY` (`lf_ui_style` 824
 /// bytes, `lf_ui_op` 912).
 /// Version 30: `LF_UI_POSITION_STICKY` (4).
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 35;
+/// Versions 31 to 35: see `include/lilyframe_ui.h`.
+/// Version 36: transforms. The style's `transform` (ten doubles at its end, `lf_ui_style` 904 bytes, `lf_ui_op` 992),
+/// under `LF_UI_FIELD_POSITION`: `retained::Transform`'s `a b c d e f ew fw eh fh`, all zero (or the identity) for
+/// none. A transformed box is a stacking context; the display list and hit-testing draw it through its transformation
+/// when it only moves and scales along the axes (the others are drawn untransformed for now). No layout changes.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 36;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -430,6 +435,9 @@ pub struct RawStyle {
     pub line_clamp: u32,
     pub contain_intrinsic_width: RawLength,
     pub contain_intrinsic_height: RawLength,
+    /// The transformation (document ABI 36), under `LF_UI_FIELD_POSITION`: `retained::Transform`'s
+    /// `a b c d e f ew fw eh fh`; all zero, or the identity, for none.
+    pub transform: [f64; 10],
 }
 
 /// `lf_ui_grid_line`: one end of a grid item's placement: `LF_UI_GRID_LINE_*`, an integer and a name in the batch's
@@ -686,9 +694,10 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 912);
-    assert!(std::mem::offset_of!(RawOperation, semantics) == 904);
-    assert!(size_of::<RawStyle>() == 824);
+    assert!(size_of::<RawOperation>() == 992);
+    assert!(std::mem::offset_of!(RawOperation, semantics) == 984);
+    assert!(size_of::<RawStyle>() == 904);
+    assert!(std::mem::offset_of!(RawStyle, transform) == 824);
     assert!(std::mem::offset_of!(RawStyle, contain) == 784);
     assert!(std::mem::offset_of!(RawStyle, contain_intrinsic_width) == 792);
     assert!(std::mem::offset_of!(RawStyle, contain_intrinsic_height) == 808);
@@ -1673,12 +1682,14 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
                 Z_INDEX_INTEGER => Some(raw.z_index),
                 _ => return None,
             };
+            style.transform = transform(&raw.transform)?;
         },
         raw.position == 0
             && raw.z_index_kind == 0
             && raw.z_index == 0
             && raw.float_side == 0
             && raw.clear == 0
+            && raw.transform.iter().all(|value| value.to_bits() == 0)
     );
     field!(
         fields::OVERFLOW,
@@ -2712,7 +2723,34 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         line_clamp: layout.line_clamp,
         contain_intrinsic_width: length(layout.contain_intrinsic_width),
         contain_intrinsic_height: length(layout.contain_intrinsic_height),
+        transform: style.transform.map_or([0.0; 10], |t| {
+            [t.a, t.b, t.c, t.d, t.e, t.f, t.ew, t.fw, t.eh, t.fh]
+        }),
     }
+}
+
+/// A style's transformation (document ABI 36): `None` when it is not finite; all zero or the identity is none.
+fn transform(raw: &[f64; 10]) -> Option<Option<crate::retained::Transform>> {
+    if raw.iter().all(|value| value.to_bits() == 0) {
+        return Some(None);
+    }
+    if !raw.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    let [a, b, c, d, e, f, ew, fw, eh, fh] = *raw;
+    let transform = crate::retained::Transform {
+        a,
+        b,
+        c,
+        d,
+        e,
+        f,
+        ew,
+        fw,
+        eh,
+        fh,
+    };
+    Some((transform != crate::retained::Transform::IDENTITY).then_some(transform))
 }
 
 /// `LF_UI_CONTAIN_*` bits: any of the two.

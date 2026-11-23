@@ -1111,3 +1111,24 @@ alignment leaves it at its natural size. Any measured leaf with a ratio and an a
 its used width through the ratio, the width's limits included (CSS 2.1 §10.4: 200 × 200 under max-width 100 is 100 ×
 100), whatever the measurer answered. Host-measured text stays `MEASURED` and fills its line. Document ABIs 1 to 34 are
 refused.
+
+## Document ABI 36: transforms
+
+`lf_ui_style` grows by 80 bytes (904; `lf_ui_op` 992, its semantics mask at 984) with `transform`, ten doubles under
+`LF_UI_FIELD_POSITION` (C# `UiStyle.Transform`, a `UiTransform`; Rust `Style::transform`, a `retained::Transform`):
+`a b c d e f ew fw eh fh`, the map of the points of the box's border box, relative to its top left corner,
+`x' = a x + c y + e + ew w + eh h` and `y' = b x + d y + f + fw w + fh h` for a border box `w` by `h`. The host folds CSS
+`transform`, `transform-origin`, `translate`, `rotate` and `scale` into it (Transforms 2 §6: translate(origin), the
+three properties, the list, translate(−origin)); percentages of `translate` and of the origin are the `w` and `h`
+terms, so the ten numbers hold for any size the box is laid out at. 3D functions come flattened (z dropped, as a box
+without `perspective` is drawn). All zero, or the identity, is none; a value that is not finite is refused
+(`LF_UI_INVALID_STYLE`).
+
+A transformed box is a stacking context (CSS Transforms 1 §3; z-index auto counts as 0). The display list and
+hit-testing draw it and everything inside it through its transformation when it only moves and scales along the axes
+(`b = c = 0`, `a` and `d` positive): rectangles, corner radii (by the geometric mean of the two scales), border widths
+(each by its axis), glyph positions and the `Text` command's font size (by the vertical scale) come transformed, so a
+host draws `translate(-50%, -50%)`, `translateX(100%)` or a hover's `scale(1.05)` without knowing of it. Other
+transformations (rotations, skews, flips) are drawn as none for now; the box is still a context. Layout does not change:
+the transformed box is not yet the containing block of its fixed and absolute descendants, and its transformed bounds
+do not add to its scroll container's scrollable overflow. Document ABIs 1 to 35 are refused.

@@ -33,8 +33,8 @@ public sealed class RustUiDocumentTests
         Assert.Equal(64, Unsafe.SizeOf<UiEdgeLengths>());
         Assert.Equal(32, Unsafe.SizeOf<UiEdges>());
         Assert.Equal(32, Unsafe.SizeOf<UiCorners>());
-        Assert.Equal(824, Unsafe.SizeOf<UiStyle>());
-        Assert.Equal(912, Unsafe.SizeOf<UiOperation>());
+        Assert.Equal(904, Unsafe.SizeOf<UiStyle>());
+        Assert.Equal(992, Unsafe.SizeOf<UiOperation>());
         Assert.Equal(24, Unsafe.SizeOf<UiCursorHit>());
         Assert.Equal(48, Unsafe.SizeOf<UiScroll>());
         Assert.Equal(16, Unsafe.SizeOf<UiGridLine>());
@@ -71,14 +71,15 @@ public sealed class RustUiDocumentTests
             ("GridRowEnd", 704), ("GridColumnStart", 720), ("GridColumnEnd", 736), ("Cursor", 752),
             ("CursorImage", 756), ("UserSelect", 760), ("Pointer", 764), ("MarginTrim", 768),
             ("WritingMode", 772), ("Float", 776), ("Clear", 780),
-            ("Contain", 784), ("LineClamp", 788), ("ContainIntrinsicWidth", 792), ("ContainIntrinsicHeight", 808));
+            ("Contain", 784), ("LineClamp", 788), ("ContainIntrinsicWidth", 792), ("ContainIntrinsicHeight", 808),
+            ("Transform", 824));
         Assert.Equal((1u, 3u, 2u), ((uint)UiWhiteSpace.NoWrap, (uint)UiTextAlign.Justify, (uint)UiLineHeightUnit.Length));
         Assert.Equal((2u, 3u, 4u, 5u), ((uint)UiWhiteSpace.Pre, (uint)UiWhiteSpace.PreWrap, (uint)UiWhiteSpace.PreLine,
             (uint)UiWhiteSpace.BreakSpaces));
         AssertOffsets<UiMeasureAxis>(("Mode", 0), ("_reserved", 4), ("Size", 8));
         AssertOffsets<UiMeasureRequest>(("Node", 0), ("Content", 16), ("Width", 24), ("Height", 40));
         AssertOffsets<UiOperation>(("Kind", 0), ("Fields", 4), ("Target", 8), ("Parent", 32), ("Before", 56),
-            ("Style", STYLE), ("Semantics", 904), ("_reserved", 908));
+            ("Style", STYLE), ("Semantics", 984), ("_reserved", 988));
         Assert.Equal((15u, 21u, 0x100u), ((uint)UiSemanticFields.All, (uint)UiRole.ScrollArea, (uint)UiAccess.Required));
         AssertOffsets<UiSceneCommand>(("Kind", 0), ("Rgba", 4), ("Node", 8), ("Last", 24), ("After", 40),
             ("X", 56), ("Y", 64), ("Width", 72), ("Height", 80));
@@ -106,11 +107,11 @@ public sealed class RustUiDocumentTests
     {
         using RustUiDocument document = new(Library);
         Assert.Equal(1u, document.AbiVersion);
-        Assert.Equal(35u, document.DocumentAbiVersion);
+        Assert.Equal(36u, document.DocumentAbiVersion);
         // A document holds more than the flat layout's 10,000 nodes (LF_UI_DOCUMENT_MAX_NODES).
         using (RustUiDocument large = new(Library, 10_001))
         {
-            Assert.Equal(35u, large.DocumentAbiVersion);
+            Assert.Equal(36u, large.DocumentAbiVersion);
         }
         Assert.Throws<ArgumentOutOfRangeException>(() => new RustUiDocument(Library, (1u << 20) + 1));
         Assert.Throws<ArgumentException>(() => new RustUiDocument("relative/library.dylib"));
@@ -128,16 +129,16 @@ public sealed class RustUiDocumentTests
                 NativeLibrary.GetExport(module, "lf_ui_document_create"));
             DestroyDocument destroy = Marshal.GetDelegateForFunctionPointer<DestroyDocument>(
                 NativeLibrary.GetExport(module, "lf_ui_document_destroy"));
-            Assert.Equal(35u, version());
+            Assert.Equal(36u, version());
             IntPtr sentinel = 0x5a5a;
-            foreach (uint refused in new uint[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 36, uint.MaxValue })
+            foreach (uint refused in new uint[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 37, uint.MaxValue })
             {
                 IntPtr document = sentinel;
                 Assert.Equal(UiDocumentStatus.AbiMismatch, create(refused, 0, ref document));
                 Assert.Equal(sentinel, document); // Nothing is written on a refusal.
             }
             IntPtr created = IntPtr.Zero;
-            Assert.Equal(UiDocumentStatus.Ok, create(35, 0, ref created));
+            Assert.Equal(UiDocumentStatus.Ok, create(36, 0, ref created));
             Assert.NotEqual(IntPtr.Zero, created);
             destroy(created);
         }
@@ -487,14 +488,14 @@ public sealed class RustUiDocumentTests
     {
         using RustUiDocument document = new(Library);
         byte[] shared = new byte[1100];
-        Span<UiOperation> operations = MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 912));
+        Span<UiOperation> operations = MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 992));
         operations[0] = Insert(UiNodeRef.None, 4, 4);
         byte[] before = (byte[])shared.Clone();
         Assert.Throws<ArgumentException>(() => document.Apply(0,
-            MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 912)), new UiNodeId[1],
+            MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 992)), new UiNodeId[1],
             MemoryMarshal.Cast<byte, UiSceneCommand>(shared.AsSpan(864, 176)), out _));
         Assert.Throws<ArgumentException>(() => document.Apply(0,
-            MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 912)),
+            MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 992)),
             MemoryMarshal.Cast<byte, UiNodeId>(shared.AsSpan(1040, 16)),
             MemoryMarshal.Cast<byte, UiSceneCommand>(shared.AsSpan(872, 176)), out _));
         Assert.Equal(before, shared);
