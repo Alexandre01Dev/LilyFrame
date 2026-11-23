@@ -189,6 +189,10 @@ pub fn compile_dom(mut dom: Dom, options: CompileOptions) -> CompiledPage {
         // One copy of each style for the nodes and the computed values kept.
         let mut styles = HashMap::new();
         page.tree.intern_styles(&mut styles);
+        // Room for a restyling pass's nodes (a hover builds a few, dropped once it is patched): without it the first
+        // pass copied the whole tree into one twice as large (15 MB more on big-wikipedia-earth, all of it touched).
+        // Room never used is never in memory.
+        page.tree.nodes.reserve_exact(4096);
         for c in compilation.computed.values_mut().chain(std::iter::once(&mut compilation.root_parent)) {
             c.style = c.style.interned(&mut styles);
         }
