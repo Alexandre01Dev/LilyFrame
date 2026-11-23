@@ -119,17 +119,21 @@ fn brute_force(document: &UiDocument, x: f64, y: f64) -> Option<NodeId> {
         let mut visible = true;
         let mut current = Some(slot);
         let mut is_self = true;
+        // Past a fixed box (the node or one between it and the ancestor): no clip but the root's applies.
+        let mut escaped = false;
         while let Some(index) = current {
             let style = &document.styles[index as usize];
             let node = document.slots[index as usize].node.unwrap();
             let laid = node.rect.unwrap();
+            // Moved by the offsets above it, up to the nearest fixed box it is or is in.
             let mut shift = (0.0, 0.0);
-            let mut above = node.parent;
-            while let Some(ancestor) = above {
-                let ancestor_id = document.id_of(ancestor);
-                let state = document.scroll(ancestor_id).unwrap();
+            let mut below = index;
+            while document.styles[below as usize].layout.position != flex::Position::Fixed
+                && let Some(ancestor) = document.slots[below as usize].node.unwrap().parent
+            {
+                let state = document.scroll(document.id_of(ancestor)).unwrap();
                 shift = (shift.0 + state.x, shift.1 + state.y);
-                above = document.slots[ancestor as usize].node.unwrap().parent;
+                below = ancestor;
             }
             let area = Rect {
                 x: laid.x - shift.0,
@@ -142,7 +146,9 @@ fn brute_force(document: &UiDocument, x: f64, y: f64) -> Option<NodeId> {
             let radii = clamped_radii(document, index, area);
             if is_self {
                 visible &= contains_rounded(area, radii, x, y);
-            } else if style.layout.overflow != Overflow::Visible {
+            } else if style.layout.overflow != Overflow::Visible
+                && (!escaped || node.parent.is_none())
+            {
                 let border = style.layout.border;
                 let padding_box = Rect {
                     x: area.x + border.left,
@@ -152,6 +158,7 @@ fn brute_force(document: &UiDocument, x: f64, y: f64) -> Option<NodeId> {
                 };
                 visible &= contains_rounded(padding_box, inner(radii, border), x, y);
             }
+            escaped |= style.layout.position == flex::Position::Fixed;
             is_self = false;
             current = node.parent;
         }
@@ -178,6 +185,7 @@ fn seeded_hit_tests(seed: u64, scrolled: bool) {
     let mut random = Seeded(seed);
     let mut hits = 0;
     let mut moved = 0;
+    let mut fixed = 0;
     for _document in 0..20 {
         let count = random.next(2, 40) as usize;
         let mut operations = vec![insert(None, sized(400.0, 400.0))];
@@ -205,7 +213,12 @@ fn seeded_hit_tests(seed: u64, scrolled: bool) {
             if random.next(0, 10) == 0 {
                 style.layout.display = Display::None;
             }
-            if random.next(0, 6) == 0 {
+            if random.next(0, 12) == 0 {
+                fixed += 1;
+                style.layout.position = flex::Position::Fixed;
+                style.layout.inset.left = Length::Points(random.next(0, 300) as f64 - 50.0);
+                style.layout.inset.top = Length::Points(random.next(0, 300) as f64 - 50.0);
+            } else if random.next(0, 6) == 0 {
                 style.layout.position = flex::Position::Absolute;
                 style.layout.inset.left = Length::Points(random.next(0, 300) as f64 - 50.0);
                 style.layout.inset.top = Length::Points(random.next(0, 300) as f64 - 50.0);
@@ -225,7 +238,38 @@ fn seeded_hit_tests(seed: u64, scrolled: bool) {
                 moved += usize::from(state.x > 0.0 || state.y > 0.0);
             }
         }
-        // The display list draws each box, and pushes each clip, where hit-testing finds it.
+        // The display list draws each box under the clips that apply to it (its clipping ancestors but those above
+        // a fixed box, the root's aside), and draws it and pushes each clip where hit-testing finds it.
+        let mut open: Vec<NodeId> = Vec::new();
+        for command in document.display_list().commands {
+            match command {
+                crate::retained::PaintCommand::Fill { node, .. } => {
+                    let mut expected = Vec::new();
+                    let mut escaped = document.styles[node.slot as usize].layout.position
+                        == flex::Position::Fixed;
+                    let mut above = document.slots[node.slot as usize].node.unwrap().parent;
+                    while let Some(ancestor) = above {
+                        let entry = document.slots[ancestor as usize].node.unwrap();
+                        let style = &document.styles[ancestor as usize].layout;
+                        if style.overflow != Overflow::Visible
+                            && (!escaped || entry.parent.is_none())
+                        {
+                            expected.push(document.id_of(ancestor));
+                        }
+                        escaped |= style.position == flex::Position::Fixed;
+                        above = entry.parent;
+                    }
+                    expected.reverse();
+                    assert_eq!(open, expected, "{command:?}");
+                }
+                crate::retained::PaintCommand::PushClip { node, .. } => open.push(node),
+                crate::retained::PaintCommand::PopClip { node } => {
+                    assert_eq!(open.pop(), Some(node));
+                }
+                _ => {}
+            }
+        }
+        assert!(open.is_empty());
         for command in document.display_list().commands {
             let (node, rect, clip) = match command {
                 crate::retained::PaintCommand::Fill { node, rect, .. } => (node, rect, false),
@@ -262,6 +306,7 @@ fn seeded_hit_tests(seed: u64, scrolled: bool) {
     }
     assert!(hits > 4000, "{hits}");
     assert!(!scrolled || moved > 20, "{moved}");
+    assert!(fixed > 10, "{fixed}");
 }
 
 /// Root 200x100; panel A (100x100) holds A1 (40x40); B (100x100) beside A.

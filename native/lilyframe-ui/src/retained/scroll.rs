@@ -120,21 +120,25 @@ impl UiDocument {
             .map_or((0.0, 0.0), |entry| (entry.x, entry.y))
     }
 
-    /// How far a committed slot is drawn up and left of where it is laid out: its ancestors' offsets.
+    /// How far a committed slot is drawn up and left of where it is laid out: its ancestors' offsets, up to the
+    /// nearest fixed box it is or is in (which no offset moves).
     pub(super) fn scrolled_by(&self, slot: u32) -> (f64, f64) {
         let (mut x, mut y) = (0.0, 0.0);
         if self.scrolls.is_empty() {
             return (x, y);
         }
-        let mut current = self.parent_slot(slot);
+        let mut current = slot;
         for _ in 0..MAX_DEPTH {
-            let Some(at) = current else {
+            if self.styles[current as usize].layout.position == Position::Fixed {
+                break;
+            }
+            let Some(parent) = self.parent_slot(current) else {
                 break;
             };
-            let (dx, dy) = self.scroll_of(at);
+            let (dx, dy) = self.scroll_of(parent);
             x += dx;
             y += dy;
-            current = self.parent_slot(at);
+            current = parent;
         }
         (x, y)
     }
@@ -149,7 +153,7 @@ impl UiDocument {
     /// How far a committed slot scrolls (CSS Overflow 3 §2.2, as Chromium): what its scrollable overflow reaches past
     /// its scrollport (its padding box less its scrollbars), right and down. Its scrollable overflow is its children's
     /// border boxes, the in-flow ones with its end padding after them, and what their descendants reach while no box
-    /// clips them; what overflows above or to the left cannot be scrolled to.
+    /// clips them; what overflows above or to the left cannot be scrolled to, and fixed boxes do not scroll.
     pub(super) fn scroll_max(&self, slot: u32) -> (f64, f64) {
         let style = &self.styles[slot as usize].layout;
         let Some(node) = self.slots[slot as usize].node.as_ref() else {
@@ -161,7 +165,7 @@ impl UiDocument {
         if !scrolls(style.overflow) || style.display == Display::None {
             return (0.0, 0.0);
         }
-        let [end_x, end_y, bar_x, bar_y] = node.scroller;
+        let [end_x, end_y, bar_x, bar_y] = node.scroller.map(f64::from);
         let port_right = rect.x + rect.width - style.border.right - bar_x;
         let port_bottom = rect.y + rect.height - style.border.bottom - bar_y;
         let (mut right, mut bottom) = (port_right, port_bottom);
@@ -170,12 +174,13 @@ impl UiDocument {
         while let Some(current) = child {
             let child_style = &self.styles[current as usize].layout;
             if child_style.display != Display::None
+                && child_style.position != Position::Fixed
                 && let Some(child_rect) = self.slots[current as usize]
                     .node
                     .as_ref()
                     .and_then(|node| node.rect)
             {
-                let (pad_x, pad_y) = if child_style.position != Position::Absolute {
+                let (pad_x, pad_y) = if !child_style.position.out_of_flow() {
                     (end_x, end_y)
                 } else {
                     (0.0, 0.0)
@@ -217,7 +222,8 @@ impl UiDocument {
             let mut child = node.first_child;
             let mut steps = self.live_count;
             while let Some(current) = child {
-                if self.styles[current as usize].layout.display != Display::None {
+                let layout = &self.styles[current as usize].layout;
+                if layout.display != Display::None && layout.position != Position::Fixed {
                     let (reach_x, reach_y) = self.reach(current, depth + 1);
                     right = right.max(reach_x);
                     bottom = bottom.max(reach_y);

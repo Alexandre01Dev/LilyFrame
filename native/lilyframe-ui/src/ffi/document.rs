@@ -87,7 +87,9 @@ pub use pointer::{
 /// Version 18: scrolling. `lf_ui_document_set_scroll` and `lf_ui_document_scroll_states` (`lf_ui_scroll`): a scroll
 /// container's offset, clamped to its scrollable overflow; hit-testing, cursors, pointer events, the display list and
 /// the accessibility tree see the boxes where they are drawn.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 18;
+/// Version 19: `LF_UI_POSITION_FIXED` (3): out of flow in the root's padding box, a stacking context, moved by no
+/// scroll offset and clipped by no ancestor but the root.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 19;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -2036,7 +2038,12 @@ fn align_content(value: u32) -> Option<AlignContent> {
 fn position(value: u32) -> Option<Position> {
     tag(
         value,
-        &[Position::Relative, Position::Absolute, Position::Static],
+        &[
+            Position::Relative,
+            Position::Absolute,
+            Position::Static,
+            Position::Fixed,
+        ],
     )
 }
 
@@ -2336,7 +2343,12 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         ),
         position: index(
             layout.position,
-            &[Position::Relative, Position::Absolute, Position::Static],
+            &[
+                Position::Relative,
+                Position::Absolute,
+                Position::Static,
+                Position::Fixed,
+            ],
         ),
         overflow: index(
             layout.overflow,

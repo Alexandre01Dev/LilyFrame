@@ -866,8 +866,10 @@ pub(crate) fn reference_order(document: &UiDocument) -> Vec<u32> {
         let parent = document.slots[slot as usize].node.unwrap().parent;
         let in_flex = parent
             .is_some_and(|parent| document.styles[parent as usize].layout.display == Display::Flex)
-            && !matches!(style.layout.position, Position::Absolute);
+            && !style.layout.position.out_of_flow();
         match style.z_index {
+            // A fixed box always makes a context (as Chromium).
+            z if style.layout.position == Position::Fixed => Kind::Context(z.unwrap_or(0)),
             Some(z) if positioned || in_flex => Kind::Context(z),
             _ if positioned => Kind::Positioned,
             _ => Kind::Flow,
@@ -4469,4 +4471,158 @@ fn overflow_patches_carry_the_scrollbar_width() {
         "",
     );
     assert_eq!(rects_of(&document, &ids[1..])[0].2, 85.0);
+}
+
+/// `position: fixed` (document ABI 19), the root as the viewport, with the boxes Edge 158 gives (a 756 × 488 page):
+/// without insets at its static position whatever is scrolled, with insets and percentages from the root's padding box
+/// whatever its parent, clipped by no ancestor but the root, painted with the positioned boxes in tree order; a
+/// scroll moves the page's content but not it.
+#[test]
+fn fixed_boxes_stay_where_the_root_puts_them() {
+    use crate::flex::{Display, Overflow, Position};
+    use crate::retained::PaintCommand;
+    let page = || {
+        // A block page, as the body is.
+        let mut page = sized(756.0, 488.0);
+        page.layout.display = Display::Block;
+        page.layout.overflow = Overflow::Auto;
+        page
+    };
+    // In flow, as CSS's initial position (this core's is relative).
+    let block = |width: f64, height: f64| {
+        let mut style = sized(width, height);
+        style.layout.position = Position::Static;
+        style
+    };
+    let fixed = |width: f64, height: f64| {
+        let mut style = sized(width, height);
+        style.layout.position = Position::Fixed;
+        style.rgba = INK;
+        style
+    };
+    let at = |left: f64, top: f64, mut style: Style| {
+        style.layout.inset.left = Length::Points(left);
+        style.layout.inset.top = Length::Points(top);
+        style
+    };
+    let fill = |document: &UiDocument, node: NodeId| {
+        document
+            .display_list()
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                PaintCommand::Fill { node: of, rect, .. } if *of == node => Some((rect.x, rect.y)),
+                _ => None,
+            })
+    };
+    // Static position after 150, and insets, the page scrolled 100.
+    let (mut document, _) = super::tests::document();
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, page()),
+            insert(Some(0), block(100.0, 150.0)),
+            insert(Some(0), fixed(50.0, 20.0)),
+            insert(Some(0), at(10.0, 10.0, fixed(50.0, 20.0))),
+            insert(Some(0), block(100.0, 3000.0)),
+        ],
+        "",
+    );
+    assert_eq!(
+        document.set_scroll(ids[0], 0.0, 100.0).unwrap().unwrap().y,
+        100.0
+    );
+    assert_eq!(fill(&document, ids[2]), Some((0.0, 150.0)));
+    assert_eq!(fill(&document, ids[3]), Some((10.0, 10.0)));
+    assert_eq!(document.hit_test(5.0, 155.0), Some(ids[2]));
+    assert_eq!(document.hit_test(15.0, 15.0), Some(ids[3]));
+    // The tall block, scrolled up by 100, is under them elsewhere.
+    assert_eq!(document.hit_test(5.0, 200.0), Some(ids[4]));
+    // Fixed boxes do not scroll: the page scrolls past its content only.
+    assert_eq!(document.scroll(ids[0]).unwrap().max_y, 3150.0 - 488.0);
+    // Out of an overflow: hidden box (100 × 100) at x 200: drawn and hit there.
+    let (mut document, _) = super::tests::document();
+    let mut hidden = block(100.0, 100.0);
+    hidden.layout.overflow = Overflow::Hidden;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, page()),
+            insert(Some(0), hidden),
+            insert(Some(1), at(200.0, 0.0, fixed(50.0, 20.0))),
+        ],
+        "",
+    );
+    assert_eq!(rects_of(&document, &ids[2..])[0], (200.0, 0.0, 50.0, 20.0));
+    assert_eq!(document.hit_test(210.0, 5.0), Some(ids[2]));
+    // Insets and percentages from the page, inside a relative box at (300, 40).
+    let (mut document, _) = super::tests::document();
+    let mut relative = sized(100.0, 100.0);
+    relative.layout.inset.left = Length::Points(300.0);
+    relative.layout.inset.top = Length::Points(40.0);
+    let mut share = fixed(0.0, 0.0);
+    share.layout.inset.left = Length::Points(10.0);
+    share.layout.width = Length::Percent(50.0);
+    share.layout.height = Length::Percent(10.0);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, page()),
+            insert(Some(0), relative),
+            insert(Some(1), share),
+        ],
+        "",
+    );
+    let rect = rects_of(&document, &ids[2..])[0];
+    assert_eq!((rect.0, rect.1, rect.2), (10.0, 40.0, 378.0));
+    assert!((rect.3 - 48.8).abs() < 1e-9, "{rect:?}");
+    // In a box scrolled 50: at its static position, 80 down, still.
+    let (mut document, _) = super::tests::document();
+    let mut scroller = block(756.0, 100.0);
+    scroller.layout.display = Display::Block;
+    scroller.layout.overflow = Overflow::Auto;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, page()),
+            insert(Some(0), scroller),
+            insert(Some(1), block(100.0, 80.0)),
+            insert(Some(1), fixed(50.0, 20.0)),
+            insert(Some(1), block(100.0, 500.0)),
+        ],
+        "",
+    );
+    assert_eq!(
+        document.set_scroll(ids[1], 0.0, 50.0).unwrap().unwrap().y,
+        50.0
+    );
+    assert_eq!(fill(&document, ids[3]), Some((0.0, 80.0)));
+    assert_eq!(document.hit_test(5.0, 85.0), Some(ids[3]));
+    // Tree order: under a later relative sibling, over a later static one.
+    let (mut document, _) = super::tests::document();
+    let mut later = sized(50.0, 50.0);
+    later.layout.position = Position::Relative;
+    let mut flow = sized(50.0, 50.0);
+    flow.layout.position = Position::Static;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, page()),
+            insert(Some(0), at(0.0, 0.0, fixed(50.0, 50.0))),
+            insert(Some(0), later),
+        ],
+        "",
+    );
+    assert_eq!(document.hit_test(10.0, 10.0), Some(ids[2]));
+    let (mut document, _) = super::tests::document();
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, page()),
+            insert(Some(0), at(0.0, 0.0, fixed(50.0, 50.0))),
+            insert(Some(0), flow),
+        ],
+        "",
+    );
+    assert_eq!(document.hit_test(10.0, 10.0), Some(ids[1]));
 }

@@ -310,7 +310,7 @@ fn convert(style: &flex::Style) -> taffy::Style {
     };
     converted.position = match style.position {
         flex::Position::Relative => Position::Relative,
-        flex::Position::Absolute => Position::Absolute,
+        flex::Position::Absolute | flex::Position::Fixed => Position::Absolute,
         flex::Position::Static => Position::Static,
     };
     converted.overflow = taffy::Point {

@@ -237,11 +237,16 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * pointer events (their local positions), the display list and the accessibility tree's bounds see
  * the boxes where they are drawn; the scene keeps them where they are laid out. A batch clamps the
  * offsets again; a removed node's goes. lf_ui_document_scroll_states reads them. No structure changes.
- * Document ABIs 1 to 17 are refused.
+ * Document ABI 19: LF_UI_POSITION_FIXED (3), CSS position: fixed with the root as the viewport: out of
+ * flow, laid out in the root's padding box whatever its ancestors (insets, percentages; without insets
+ * at its static position, as the layout puts it, whatever is scrolled), always a stacking context,
+ * drawn and hit where it is laid out whatever its ancestors scroll, and clipped by none of them but the
+ * root. No structure changes.
+ * Document ABIs 1 to 18 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 18u
+#define LF_UI_DOCUMENT_ABI_VERSION 19u
 #define LF_UI_MAX_OPERATIONS 10000u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
@@ -491,6 +496,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_POSITION_RELATIVE 0u /* in flow, offset by its insets; a containing block */
 #define LF_UI_POSITION_ABSOLUTE 1u /* out of flow, in its containing block's padding box */
 #define LF_UI_POSITION_STATIC 2u   /* in flow, insets ignored; not a containing block (ABI 8) */
+#define LF_UI_POSITION_FIXED 3u    /* out of flow, in the root's padding box; moved by no scroll (ABI 19) */
 #define LF_UI_OVERFLOW_VISIBLE 0u
 #define LF_UI_OVERFLOW_HIDDEN 1u
 #define LF_UI_OVERFLOW_SCROLL 2u

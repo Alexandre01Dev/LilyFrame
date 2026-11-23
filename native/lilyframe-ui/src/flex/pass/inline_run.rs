@@ -214,12 +214,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// Whether a block container's child is laid out in line boxes.
     pub(super) fn inline_level(&self, node: u32) -> bool {
         let style = self.source.style(node);
-        style.inline && style.position != Position::Absolute && style.display != Display::None
+        style.inline && !style.position.out_of_flow() && style.display != Display::None
     }
 
     fn inline_kind(&self, node: u32) -> InlineKind {
         let style = self.source.style(node);
-        if style.display == Display::None || style.position == Position::Absolute {
+        if style.display == Display::None || style.position.out_of_flow() {
             return InlineKind::Other;
         }
         if !style.inline || style.display != Display::Block {

@@ -384,6 +384,11 @@ public enum UiPosition : uint
     Absolute = 1,
     /// <summary>In flow, insets ignored; not a containing block (document ABI 8).</summary>
     Static = 2,
+    /// <summary>
+    /// CSS <c>position: fixed</c> (document ABI 19), the root as the viewport: out of flow in the root's padding box,
+    /// a stacking context, moved by no scroll offset and clipped by no ancestor but the root.
+    /// </summary>
+    Fixed = 3,
 }
 
 /// <summary>

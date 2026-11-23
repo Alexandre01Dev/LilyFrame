@@ -18,7 +18,10 @@ A point hits what the display list draws there:
   point goes into each scroll container's content moved by its offset, the container's own box and clip where they
   are. A seeded test scrolls every scroll container of 20 random documents and compares 8,000 points with the
   independent scan, each box moved by its ancestors' offsets, and the display list's boxes and clips with where the
-  boxes are hit.
+  boxes are hit;
+- a fixed box (document ABI 19) takes the point as it comes, cut off by no clip but the root's: the walk goes on below a
+  clip that does not hold the point only where a fixed box is (a flag each node keeps, set with its bounds), and the
+  seeded test has fixed boxes too, the display list's clip stack at each box checked against its clipping ancestors.
 
 The search runs the display list's stacking order backwards (document ABI 12): in a stacking context, its positive
 layers from the highest, its positioned boxes, its in-flow boxes, its negative layers, then its own box. Each walk is

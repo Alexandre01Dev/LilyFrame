@@ -864,6 +864,24 @@ it past how far its node scrolls (it is clamped again), or the node is removed. 
 after scrolling (no revision changes). Document ABIs 1 to 17 are refused; the header compiles with MSVC with the 81
 static asserts of `c_abi_smoke.c`.
 
-Not yet: `position: fixed` (not scrolled by any box), scrolling to what overflows the start of a reversed flex axis, a
+Not yet: scrolling to what overflows the start of a reversed flex axis, a
 text leaf's own text scrolling (its long words, its lines past its height: 0), smooth scrolling, scroll snapping,
 `scrollIntoView` and keyboard scrolling (the host's: it knows how far each box scrolls).
+
+## Document ABI 19: fixed position
+
+No structure changes: `LF_UI_POSITION_FIXED` (3; C# `UiPosition.Fixed`) is CSS `position: fixed` with the root as the
+viewport, as Chromium lays out and paints it (measured in Edge 158):
+
+- out of flow, laid out in the root's padding box whatever its ancestors (a positioned ancestor is not its containing
+  block): its insets and percentages refer to the root's; without insets, at its static position, where the layout
+  puts it in its parent, whatever any box is scrolled;
+- always a stacking context (its `z-index`, else 0), painted in its parent stacking context's order like any;
+- drawn, hit (`hit_test`, `cursor_at`, pointer events) and in the accessibility tree where it is laid out: no scroll
+  offset of a box it is in moves it (offsets of scroll containers inside it move what they hold), and no clip of a box
+  it is in cuts it off but the root's; the display list closes the clips open around it and opens them again after;
+- it adds nothing to the scrollable overflow of the boxes it is in.
+
+A fixed box inside a clip with no room (a scroll container of no width or height) is neither painted nor hit, which
+Chromium paints. Document ABIs 1 to 18 are refused; 82 static asserts. The managed `LilyFrame.Layout` has no fixed
+position.

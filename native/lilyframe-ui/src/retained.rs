@@ -980,8 +980,10 @@ struct Node {
     baseline: f64,
     /// A scroll container's end padding (right, bottom: its in-flow children's scrollable overflow reaches past them)
     /// and the scrollbars the layout gave it (the vertical bar's width, the horizontal bar's height); zero for any
-    /// other box.
-    scroller: [f64; 4],
+    /// other box. Single precision: padding and scrollbars in points, and nodes stay small.
+    scroller: [f32; 4],
+    /// A fixed box is below it: hit-testing does not prune it by its bounds or its clip.
+    fixed_inside: bool,
 }
 
 impl Node {
@@ -2132,23 +2134,35 @@ impl UiDocument {
                     match self.enter(child, child_record, top.rect.x, top.rect.y, top.depth + 1)? {
                         Some(frame) => self.push_placement(frame)?,
                         None => {
-                            let bounds = self.staged_node(child)?.bounds;
+                            let node = self.staged_node(child)?;
+                            let (bounds, fixed) =
+                                (node.bounds, node.fixed_inside || self.staged_fixed(child));
                             self.placement[last].bounds = self.placement[last].bounds.union(bounds);
+                            self.placement[last].fixed |= fixed;
                         }
                     }
                 }
                 None => {
                     self.placement.pop();
-                    if !self.staged_node(top.slot)?.bounds.same_bits(top.bounds) {
-                        self.node_mut(top.slot).map_err(Failure::of)?.bounds = top.bounds;
+                    let node = self.staged_node(top.slot)?;
+                    if !node.bounds.same_bits(top.bounds) || node.fixed_inside != top.fixed {
+                        let staged = self.node_mut(top.slot).map_err(Failure::of)?;
+                        staged.bounds = top.bounds;
+                        staged.fixed_inside = top.fixed;
                     }
+                    let fixed = top.fixed || self.staged_fixed(top.slot);
                     if let Some(parent) = self.placement.last_mut() {
                         parent.bounds = parent.bounds.union(top.bounds);
+                        parent.fixed |= fixed;
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    fn staged_fixed(&self, slot: u32) -> bool {
+        self.staged_styles[slot as usize].layout.position == flex::Position::Fixed
     }
 
     fn push_placement(&mut self, frame: Placement) -> Result<(), Failure> {
@@ -2208,14 +2222,14 @@ impl UiDocument {
         let scroller = if scroll::scrolls(layout.overflow) {
             let bar = |flag: u8| {
                 if laid_out.flags & flag != 0 {
-                    layout.scrollbar_width
+                    layout.scrollbar_width as f32
                 } else {
                     0.0
                 }
             };
             [
-                laid_out.padding.right,
-                laid_out.padding.bottom,
+                laid_out.padding.right as f32,
+                laid_out.padding.bottom as f32,
                 bar(crate::flex::pass::VERTICAL_BAR),
                 bar(crate::flex::pass::HORIZONTAL_BAR),
             ]
@@ -2246,6 +2260,7 @@ impl UiDocument {
             child: first_child,
             index: 0,
             bounds: Rect::EMPTY.union(rect),
+            fixed: false,
         }))
     }
 
@@ -2545,6 +2560,7 @@ impl UiDocument {
             layout: None,
             baseline: f64::NAN,
             scroller: [0.0; 4],
+            fixed_inside: false,
         };
         if self.staged_free.last().is_some() {
             self.free_low_water = self.free_low_water.min(self.staged_free.len() - 1);
@@ -3300,8 +3316,9 @@ struct Placement {
     /// The next child to place, and its position among the record's children.
     child: Option<u32>,
     index: u32,
-    /// Union of the boxes placed so far in this subtree.
+    /// Union of the boxes placed so far in this subtree, and whether a fixed box is below it.
     bounds: Rect,
+    fixed: bool,
 }
 
 mod paint;

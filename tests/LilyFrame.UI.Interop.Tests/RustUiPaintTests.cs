@@ -455,6 +455,35 @@ public sealed class RustUiPaintTests
     }
 
     [Fact]
+    public void AFixedBoxStaysWhenThePageScrolls()
+    {
+        // Document ABI 19: a fixed box at (10, 10) in a 100 × 100 page that scrolls 50 stays there; the page's content
+        // moves under it.
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle page = Box(100, 100);
+        page.Direction = UiFlexDirection.Column;
+        page.Overflow = UiOverflow.Auto;
+        UiStyle stay = Box(20, 20, 0x1122_33ffu);
+        stay.Position = UiPosition.Fixed;
+        stay.Inset = new UiEdgeLengths(UiLength.Points(10), UiLength.Points(10), UiLength.Auto, UiLength.Auto);
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+        [
+            UiOperation.Insert(UiNodeRef.None, page),
+            UiOperation.Insert(UiNodeRef.Inserted(0), stay),
+            // In flow (this core's initial position is relative, which would paint it over the fixed box).
+            UiOperation.Insert(UiNodeRef.Inserted(0), Box(100, 300, 0x4455_66ffu) with { Position = UiPosition.Static }),
+        ], text, out _));
+        UiNodeId root = fixture.Inserted[0], fixedBox = fixture.Inserted[1];
+        UiScroll[] states = new UiScroll[1];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.SetScroll([new UiScroll(root, 0, 50)], states, out _));
+        Assert.Equal(50, states[0].Y);
+        UiNodeId[] hits = new UiNodeId[1];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.HitTest([new UiPoint(15, 15)], hits, out _));
+        Assert.Equal(fixedBox, hits[0]);
+    }
+
+    [Fact]
     public void GridStringsGoThroughTheAbi()
     {
         // Document ABI 16: a grid container's track lists and areas and an item's named line, as ranges of the

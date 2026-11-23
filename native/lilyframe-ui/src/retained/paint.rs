@@ -154,8 +154,9 @@ struct Frame {
     content_width: f64,
     padding_width: f64,
     /// How far its children are drawn up and left of where they are laid out: its own scroll offset and its
-    /// ancestors'.
+    /// ancestors'; and how far its own box is.
     inner: (f64, f64),
+    outer: (f64, f64),
 }
 
 const NO_FRAME: Frame = Frame {
@@ -164,6 +165,7 @@ const NO_FRAME: Frame = Frame {
     content_width: 0.0,
     padding_width: 0.0,
     inner: (0.0, 0.0),
+    outer: (0.0, 0.0),
 };
 
 /// Counts what goes to the sink, moved up and left by `shift` (the scroll offsets of the boxes it is inside).
@@ -372,6 +374,7 @@ impl UiDocument {
             frames: [NO_FRAME; DEPTH],
             pending: [(0, false, (0.0, 0.0)); DEPTH],
             pending_len: 0,
+            pending_floor: 0,
             layers: self.z_indexed > 0,
         };
         if let Some(root) = self.root {
@@ -404,8 +407,11 @@ impl UiDocument {
     /// The width a child's percentages refer to: its parent's content box, or for an absolute box its containing
     /// block's padding box (the nearest ancestor that is not static, or the root); `parent` indexes `frames`.
     fn containing_width(&self, child: u32, frames: &[Frame], parent: usize) -> f64 {
-        if self.styles[child as usize].layout.position != Position::Absolute {
-            return frames[parent].content_width;
+        match self.styles[child as usize].layout.position {
+            Position::Absolute => {}
+            // A fixed box's is the root's padding box.
+            Position::Fixed => return frames[0].padding_width,
+            _ => return frames[parent].content_width,
         }
         let mut depth = parent;
         while depth > 0
@@ -489,6 +495,7 @@ impl UiDocument {
         let mut frame = Frame {
             slot,
             inner: (outer.0 + own_x, outer.1 + own_y),
+            outer,
             ..NO_FRAME
         };
         let Some(Geometry {
@@ -659,7 +666,7 @@ impl UiDocument {
         // `display: inline` (an inline-flex or inline-block text leaf is one box that sets its own text).
         style.layout.inline
             && style.layout.display == Display::Block
-            && style.layout.position != Position::Absolute
+            && !style.layout.position.out_of_flow()
             && self.slots[slot as usize]
                 .node
                 .and_then(|node| node.parent)
@@ -675,13 +682,11 @@ impl UiDocument {
     ) {
         let level = |child: u32| {
             let layout = &self.styles[child as usize].layout;
-            layout.inline
-                && layout.position != Position::Absolute
-                && layout.display != Display::None
+            layout.inline && !layout.position.out_of_flow() && layout.display != Display::None
         };
         let flowing = |child: u32| {
             let layout = &self.styles[child as usize].layout;
-            layout.position != Position::Absolute && layout.display != Display::None
+            !layout.position.out_of_flow() && layout.display != Display::None
         };
         let next = |child: u32| {
             self.slots[child as usize]
@@ -863,7 +868,7 @@ impl inline::Source for PaintSource<'_> {
             return Item::Skip;
         };
         let layout = &style.layout;
-        if layout.display == Display::None || layout.position == Position::Absolute {
+        if layout.display == Display::None || layout.position.out_of_flow() {
             return Item::Skip;
         }
         let atomic = || {
@@ -1400,12 +1405,15 @@ pub(super) enum Layer {
 
 impl UiDocument {
     /// Where a node is painted in its stacking context: a positioned box, or a flex item, with an integer
-    /// `z-index` makes a context of its own (CSS 2 §9.9.1, Flexbox §5.4).
+    /// `z-index` makes a context of its own (CSS 2 §9.9.1, Flexbox §5.4); a fixed box always does (as Chromium).
     pub(super) fn layer(&self, slot: u32) -> Layer {
         let style = &self.styles[slot as usize];
+        if style.layout.position == Position::Fixed {
+            return Layer::Context(style.z_index.unwrap_or(0));
+        }
         let positioned = style.layout.position != Position::Static;
         if let Some(z) = style.z_index {
-            let flex_item = style.layout.position != Position::Absolute
+            let flex_item = !style.layout.position.out_of_flow()
                 && self.slots[slot as usize]
                     .node
                     .and_then(|node| node.parent)
@@ -1450,6 +1458,8 @@ struct Painter<'d, 'a, S: PaintSink> {
     /// (slot, pushed, its scroll shift) for each clipping ancestor entered without painting it.
     pending: [(u32, bool, (f64, f64)); DEPTH],
     pending_len: usize,
+    /// Inside a fixed box: the pending clips above it, which it is out of, are never pushed.
+    pending_floor: usize,
     /// The document holds a `z-index`: layers other than 0 can exist.
     layers: bool,
 }
@@ -1474,10 +1484,85 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             .and_then(|node| node.next_sibling)
     }
 
-    /// A stacking context at `depth`: its own box, then its layers.
+    /// A stacking context at `depth`: its own box, then its layers. A fixed box is drawn where it is laid out, out of
+    /// every clip but the root's: the others open on the path are closed around it, and opened again after.
     fn context(&mut self, slot: u32, depth: usize, parent: Option<usize>) {
+        let fixed = parent.is_some()
+            && self.document.styles[slot as usize].layout.position == Position::Fixed;
+        let parent_depth = parent.unwrap_or(0);
+        let floor = self.pending_floor;
+        if fixed {
+            self.close_clips(parent_depth);
+            self.pending_floor = self.pending_len;
+        }
         let containing = self.containing(slot, parent);
-        self.out.shift = parent.map_or((0.0, 0.0), |parent| self.frames[parent].inner);
+        self.out.shift = match parent {
+            Some(_) if fixed => (0.0, 0.0),
+            Some(parent) => self.frames[parent].inner,
+            None => (0.0, 0.0),
+        };
+        self.paint_context(slot, depth, containing);
+        if fixed {
+            self.pending_floor = floor;
+            self.open_clips(parent_depth);
+        }
+    }
+
+    /// The clips open on the path from the root's child to the frame at `depth`, outermost first: painted frames'
+    /// and pending ones already pushed, each with how far its box is moved.
+    fn open_clip(&self, at: usize) -> Option<(u32, (f64, f64))> {
+        let frame = self.frames[at];
+        if frame.clipped {
+            return Some((frame.slot, frame.outer));
+        }
+        self.pending[..self.pending_len]
+            .iter()
+            .find(|(slot, pushed, _)| *pushed && *slot == frame.slot)
+            .map(|&(slot, _, shift)| (slot, shift))
+    }
+
+    /// The first depth whose clip a fixed box at `depth + 1` closes: past the nearest fixed box on the path (the clips
+    /// above it are closed already), else past the root.
+    fn clips_from(&self, depth: usize) -> usize {
+        (1..=depth)
+            .rev()
+            .find(|&at| {
+                self.document.styles[self.frames[at].slot as usize]
+                    .layout
+                    .position
+                    == Position::Fixed
+            })
+            .unwrap_or(1)
+    }
+
+    fn close_clips(&mut self, depth: usize) {
+        for at in (self.clips_from(depth)..=depth).rev() {
+            if let Some((slot, _)) = self.open_clip(at) {
+                self.out.command(PaintCommand::PopClip {
+                    node: self.document.id_of(slot),
+                });
+            }
+        }
+    }
+
+    fn open_clips(&mut self, depth: usize) {
+        for at in self.clips_from(depth)..=depth {
+            if let Some((slot, shift)) = self.open_clip(at)
+                && let Some(geometry) = self.document.geometry(slot, None)
+            {
+                let border = self.document.styles[slot as usize].layout.border;
+                self.out.shift = shift;
+                self.out.command(PaintCommand::PushClip {
+                    node: self.document.id_of(slot),
+                    rect: geometry.padding_box,
+                    radii: inner(geometry.radii, border),
+                });
+            }
+        }
+    }
+
+    /// A stacking context's own box and its layers, `out` moved for it.
+    fn paint_context(&mut self, slot: u32, depth: usize, containing: Option<f64>) {
         let (frame, enter) = self.document.paint_node(slot, containing, &mut self.out);
         self.frames[depth] = frame;
         if enter && depth + 1 < DEPTH {
@@ -1529,7 +1614,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         while let Some(current) = child {
             match self.document.layer(current) {
                 Layer::Context(0) => {
-                    self.flush();
+                    self.flush_unless_fixed(current);
                     self.context(current, depth + 1, Some(depth));
                 }
                 Layer::Context(_) => {}
@@ -1611,7 +1696,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             match self.document.layer(current) {
                 Layer::Context(layer) => {
                     if layer == z {
-                        self.flush();
+                        self.flush_unless_fixed(current);
                         self.context(current, depth + 1, Some(depth));
                     }
                 }
@@ -1653,6 +1738,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             content_width: geometry.content_box.width,
             padding_width: geometry.padding_box.width,
             inner: (outer.0 + own_x, outer.1 + own_y),
+            outer,
         };
         if geometry.clips {
             self.pending[self.pending_len] = (slot, false, outer);
@@ -1661,9 +1747,16 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         Some(mark)
     }
 
+    /// Push the pending clips before a context is painted inside them, unless it is fixed (out of them).
+    fn flush_unless_fixed(&mut self, slot: u32) {
+        if self.document.styles[slot as usize].layout.position != Position::Fixed {
+            self.flush();
+        }
+    }
+
     /// Push every pending clip not pushed yet, outermost first: something inside them is about to be painted.
     fn flush(&mut self) {
-        for index in 0..self.pending_len {
+        for index in self.pending_floor..self.pending_len {
             let (slot, pushed, shift) = self.pending[index];
             if pushed {
                 continue;

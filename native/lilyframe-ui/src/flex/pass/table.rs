@@ -1286,6 +1286,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             padding,
             None,
             (gutter_width, gutter_height),
+            false,
         )?;
         self.finish(depth, child_base, child_count, result_base)?;
         if self.contains_absolutes(node, &style) {
