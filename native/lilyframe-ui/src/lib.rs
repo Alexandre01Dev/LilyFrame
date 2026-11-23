@@ -22,9 +22,10 @@ pub use ffi::{
     lf_ui_document_destroy, lf_ui_document_focused, lf_ui_document_hit_test,
     lf_ui_document_key_events, lf_ui_document_node_states, lf_ui_document_pointer_events,
     lf_ui_document_read_accessibility, lf_ui_document_read_boxes, lf_ui_document_read_paint,
-    lf_ui_document_read_scene, lf_ui_document_read_styles, lf_ui_document_scroll_states,
-    lf_ui_document_set_scroll, lf_ui_layout_batch, lf_ui_text_abi_version, lf_ui_text_font_create,
-    lf_ui_text_font_destroy, lf_ui_text_measure,
+    lf_ui_document_read_scene, lf_ui_document_read_styles, lf_ui_document_remove_font,
+    lf_ui_document_replace_font, lf_ui_document_scroll_states, lf_ui_document_set_scroll,
+    lf_ui_layout_batch, lf_ui_text_abi_version, lf_ui_text_font_create, lf_ui_text_font_destroy,
+    lf_ui_text_measure,
 };
 pub use layout::{
     COLUMN, LayoutError, MAX_COORDINATE, MAX_DEPTH, MAX_NODES, ROOT, ROW, Scene, UiNode, UiRect,

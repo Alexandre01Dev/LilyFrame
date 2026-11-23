@@ -249,6 +249,17 @@ pub struct View {
     pub(crate) nested: bool,
     pub(crate) own_fonts: Vec<(String, f32)>,
     pub(crate) fonts_changed: bool,
+    /// The page's running transitions and animations (CSS Transitions 1, CSS Animations 1), and whether its animations
+    /// were started (with its first frame).
+    transitions: crate::motion::Transitions,
+    animations: crate::motion::Animations,
+    animations_started: bool,
+    motion_epoch: Instant,
+    /// What transitions and animations moved out of the window and the core does not have yet, by node: sent once it
+    /// comes near the window (a spinner scrolled away does not lay the page out at every frame).
+    motion_stale: HashMap<usize, u32>,
+    /// A capture's clock: a 60th of a second a frame, whatever the machine's speed (as LilyFrameDesktop's).
+    pub motion_virtual_clock: bool,
 }
 
 /// A sticky box as the core placed it (as at a scroll of 0) and what holds it.
@@ -365,6 +376,109 @@ impl View {
             nested: false,
             own_fonts: Vec::new(),
             fonts_changed: false,
+            transitions: Default::default(),
+            animations: Default::default(),
+            animations_started: false,
+            motion_epoch: now,
+            motion_stale: HashMap::new(),
+            motion_virtual_clock: false,
+        }
+    }
+
+    /// The transitions' and animations' clock, in milliseconds.
+    fn motion_now(&self) -> f64 {
+        if self.motion_virtual_clock {
+            self.frames as f64 * (1000.0 / 60.0)
+        } else {
+            self.motion_epoch.elapsed().as_secs_f64() * 1000.0
+        }
+    }
+
+    /// The page's animations started with its first frame, then the animated nodes and those transitions move given their
+    /// values of this moment, sent to the core (the C# host's frame).
+    fn advance_motion(&mut self) {
+        let now = self.motion_now();
+        if !self.animations_started {
+            self.animations_started = true;
+            self.animations.start(now, &self.page);
+        }
+        let mut moved = Vec::new();
+        if self.animations.active() {
+            moved.extend(self.animations.advance(now, &mut self.page));
+        }
+        if self.transitions.active() {
+            moved.extend(self.transitions.advance(now, &mut self.page));
+        }
+        for (n, fields) in moved {
+            *self.motion_stale.entry(n).or_default() |= fields;
+        }
+        if self.motion_stale.is_empty() {
+            return;
+        }
+        // Sent now what is in or near the window; the rest waits until it comes near it (nothing of it is seen meanwhile).
+        let near: Vec<(usize, u32)> = self.motion_stale.iter().filter(|(n, _)| self.near_window(**n)).map(|(&n, &f)| (n, f)).collect();
+        for (n, fields) in near {
+            self.motion_stale.remove(&n);
+            if fields & crate::style::field::TEXT_RGBA != 0 && self.page.nodes[n].text.is_some() {
+                self.doc.text_recoloured(n);
+            }
+            let rest = fields & !crate::style::field::TEXT_RGBA;
+            if rest != 0 {
+                self.doc.restyle(&self.page, n, rest, 0);
+            }
+        }
+    }
+
+    /// Whether a node's box, where it is laid out or where its transformation draws it, is within a screen of the window
+    /// (true while there is no box yet).
+    fn near_window(&self, n: usize) -> bool {
+        let Some(b) = self.doc.box_of(n) else { return true };
+        if self.bounds.h <= 0.0 {
+            return true;
+        }
+        let margin = self.bounds.h.max(self.bounds.w) as f64;
+        let dy = self.shift(Some(n)) as f64;
+        let (x, y, w, h) = (b.x, b.y + dy, b.width, b.height);
+        let t = self.page.nodes[n].style.transform();
+        // Where an axis-aligned transformation draws it: x' = a x + e + ew w + eh h, y' = d y + f + fw w + fh h.
+        let (tx, ty, tw, th) = if t[1] == 0.0 && t[2] == 0.0 && t[0] > 0.0 && t[3] > 0.0 {
+            (x + t[4] + t[6] * w + t[8] * h, y + t[5] + t[7] * w + t[9] * h, t[0] * w, t[3] * h)
+        } else {
+            (x, y, w, h)
+        };
+        let seen = |x: f64, y: f64, w: f64, h: f64| {
+            y + h >= -margin && y <= self.bounds.h as f64 + margin && x + w >= -margin && x <= self.bounds.w as f64 + margin
+        };
+        seen(x, y, w, h) || seen(tx, ty, tw, th)
+    }
+
+    /// What a change of state (or a resize) gives the nodes it restyles, where their transitions name what changed: the
+    /// values of this moment, moving to the new ones over time (CSS Transitions 1 §3, the C# Patch's interception).
+    fn intercept_transitions(&mut self, changes: &[crate::page::Changed]) {
+        let now = self.motion_now();
+        for c in changes {
+            let n = c.node;
+            if self.page.nodes[n].text.is_none() {
+                let specs = self.page.nodes[n].motion.as_ref().and_then(|m| m.transitions.clone());
+                if specs.is_none() && !self.transitions.moves(n) {
+                    continue;
+                }
+                let target = crate::motion::Values::of(&self.page.nodes[n].style, 0);
+                let shown = self.transitions.intercept(now, n, specs.as_deref(), false, &c.before, &target);
+                if shown != target {
+                    crate::motion::write(&mut self.page.nodes[n].style, &shown);
+                }
+            } else if c.text || c.recoloured {
+                // A text leaf's colour moves over its element's color transition.
+                let parent = self.page.nodes[n].parent;
+                let specs = parent.and_then(|p| self.page.nodes[p].motion.as_ref().and_then(|m| m.transitions.clone()));
+                if specs.is_none() && !self.transitions.moves(n) {
+                    continue;
+                }
+                let target = self.page.nodes[n].text_style.rgba;
+                let shown = self.transitions.intercept_text(now, n, specs.as_deref(), c.before.text_rgba, target);
+                self.page.nodes[n].text_style.rgba = shown;
+            }
         }
     }
 
@@ -724,6 +838,7 @@ impl View {
         if changes.is_empty() {
             return false;
         }
+        self.intercept_transitions(&changes);
         const COLOURS: u32 = crate::style::field::RGBA | crate::style::field::TEXT_RGBA | crate::style::field::BORDER_RGBA;
         let mut colours_only = true;
         let mut outlines = false;
@@ -754,6 +869,19 @@ impl View {
 
     /// Whether the window has to be drawn again although nothing happened.
     pub fn animating(&self) -> bool {
+        self.motion.running
+            || self.bar.pressed_arrow != 0
+            || self.selecting
+            || self.field_selecting
+            || (self.bar.style.hide_after > 0.0 && self.bar.visibility() > 0.0)
+            || self.frames_animating()
+            || self.transitions.active()
+            || self.animations.active()
+    }
+
+    /// Whether the window has to be drawn again for something other than transitions and animations (a scroll easing,
+    /// a drag): what a capture waits for (it takes transitions and animations where its clock has them).
+    pub fn settling(&self) -> bool {
         self.motion.running
             || self.bar.pressed_arrow != 0
             || self.selecting
@@ -792,6 +920,7 @@ impl View {
                 self.restyle(state);
             }
         }
+        self.advance_motion();
         self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
         if let Some((n, visible)) = self.refocus.take() {
             self.doc.focus(&self.page, Some(n), visible);
@@ -1138,21 +1267,25 @@ impl View {
 
     /// Tells the host which fonts this display list draws its text with (as `paint_glyphs` asks for them).
     fn report_fonts(&mut self, host: &mut dyn Host, commands: &[core::PaintCommand], owners: &[Option<usize>]) {
-        let mut faces_and_fonts: Vec<(String, u32)> = Vec::new();
+        // Each face, font and drawn size (a scaled box's text comes at its drawn size, document ABI 36).
+        let mut faces_and_fonts: Vec<(String, u32, f32)> = Vec::new();
         {
-            let mut seen: std::collections::HashSet<(&str, u32)> = std::collections::HashSet::new();
+            let mut seen: std::collections::HashSet<(&str, u32, u32)> = std::collections::HashSet::new();
             for (c, owner) in commands.iter().zip(owners) {
                 if c.kind == core::PAINT_TEXT {
                     let face = owner.map_or("", |n| self.page.nodes[n].text_style.face.as_str());
-                    if seen.insert((face, c.font)) {
-                        faces_and_fonts.push((face.to_owned(), c.font));
+                    if seen.insert((face, c.font, c.font_size.to_bits())) {
+                        faces_and_fonts.push((face.to_owned(), c.font, c.font_size));
                     }
                 }
             }
         }
         let mut fonts: Vec<(String, f32)> = Vec::new();
-        for (face, font) in faces_and_fonts {
-            let used = (self.font_file(&face), crate::document::platform_size(self.doc.font_size_of(font)).max(1.0) as f32);
+        for (face, font, drawn) in faces_and_fonts {
+            let own = self.doc.font_size_of(font);
+            let drawn = drawn as f64;
+            let size = if (drawn - own).abs() > 0.001 && drawn > 0.0 { drawn } else { own };
+            let used = (self.font_file(&face), crate::document::platform_size(size).max(1.0) as f32);
             if !fonts.contains(&used) {
                 fonts.push(used);
             }
@@ -1197,7 +1330,10 @@ impl View {
         let file = self.font_file(&face);
         // At the size of the font the browser makes for the text's (an h3's 18.72px is drawn at 18.71, a control's 13.333px
         // at 13.33: document::platform_size), fractional or not, as the C# host draws it.
-        let size = crate::document::platform_size(self.doc.font_size_of(c.font)).max(1.0) as f32;
+        // A scaled box's text (document ABI 36) comes at its drawn size in the command, its font's own size otherwise.
+        let own = self.doc.font_size_of(c.font);
+        let drawn = c.font_size as f64;
+        let size = crate::document::platform_size(if (drawn - own).abs() > 0.001 && drawn > 0.0 { drawn } else { own }).max(1.0) as f32;
         let field_dx = self.field_offset(owner);
         let field_dy = self.field_offset_y(owner);
         let baseline = round(self.bounds.y + c.baseline + dy) + field_dy;

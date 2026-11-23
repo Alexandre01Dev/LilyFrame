@@ -18,6 +18,7 @@ pub mod inflate;
 mod input;
 pub mod json;
 pub mod live;
+pub mod motion;
 pub mod page;
 pub mod paint;
 pub mod paint_order;

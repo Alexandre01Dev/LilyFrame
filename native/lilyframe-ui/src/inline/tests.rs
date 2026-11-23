@@ -488,6 +488,54 @@ fn inline_box_edges_take_room_glued_to_their_content() {
     assert_eq!(breaker.widest_segment(), 44.0);
 }
 
+/// The end edges right after the space a line breaks at end that line, past its width if need be, and count with the
+/// word before the space in the min-content width (as Edge 158: `<span style="padding-right: 10px">ab cd </span><span
+/// style="padding-left: 20px">ef</span>` at 40).
+#[test]
+fn end_edges_after_the_breaking_space_end_the_line() {
+    let mut tree = Tree::new();
+    let first = tree.add(0, Node::Boxed(0.0, 10.0));
+    let abcd = tree.add(first, Node::Text("ab cd ", STYLE));
+    let second = tree.add(0, Node::Boxed(20.0, 0.0));
+    let ef = tree.add(second, Node::Text("ef", STYLE));
+    // "ab cd" is 36: its box's end edge (10) overflows the first line; the second box starts the next one.
+    let (lines, collect) = lay_out(&tree, 40.0, None, TextAlign::Start);
+    assert_eq!(
+        collect.words,
+        [
+            word(abcd, "ab", 0.0, 13.0),
+            word(abcd, "cd", 20.0, 13.0),
+            word(ef, "ef", 20.0, 31.0)
+        ]
+    );
+    assert_eq!(
+        collect.edges,
+        [
+            (first, true, 0.0, 13.0),
+            (first, false, 36.0, 13.0),
+            (second, true, 0.0, 31.0),
+            (second, false, 36.0, 31.0)
+        ]
+    );
+    assert_eq!(lines.count, 2);
+    assert_eq!(lines.widest, 46.0);
+    let breaker = Breaker {
+        source: &tree,
+        run: Run {
+            container: 0,
+            first,
+            end: None,
+        },
+        width: 0.0,
+        shape: None,
+        strut: None,
+        align: TextAlign::Start,
+        em: Em::default(),
+    };
+    // "cd" and the end edge (26), the start edge and "ef" (36), not the edges and "ef" together (46).
+    assert_eq!(breaker.widest_segment(), 36.0);
+}
+
 /// A line may break before an inline box that starts with white space: its start edge stays where it opens, on the
 /// first line, and the box goes on on the next. Its end edge ends the line it closes on.
 #[test]

@@ -19,7 +19,8 @@ pub struct Step {
 
 fn positioned(page: &Page, n: usize) -> bool {
     let node = &page.nodes[n];
-    node.fixed || matches!(node.style.position(), POSITION_ABSOLUTE | POSITION_RELATIVE | POSITION_STICKY)
+    // A transformed box is a stacking context too (CSS Transforms 1 §3, document ABI 36).
+    node.fixed || matches!(node.style.position(), POSITION_ABSOLUTE | POSITION_RELATIVE | POSITION_STICKY) || node.style.transformed()
 }
 
 fn z(page: &Page, n: usize) -> i32 {

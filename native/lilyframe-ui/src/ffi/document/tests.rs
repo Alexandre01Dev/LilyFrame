@@ -343,7 +343,7 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 33);
+    assert_eq!(lf_ui_document_abi_version(), 36);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
     // 80 bytes shorter; 4: pointer events without paths; 5: no semantic block, records 32 bytes shorter) are refused
     // explicitly, never misread as version 9; 6 had the label range reserved, 7 every box a containing block, 8
@@ -353,11 +353,11 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
     // fixed position, 19 and 20 styles 8 and 16 bytes shorter, 21 no `display: contents`, 22 no size keywords, 23 no `align: normal`, 24 no
     // `writing-mode` (its word reserved), 25 no layout reads, 26 no
     // `direction` (its word reserved), 27 no `last baseline`, 28 styles 40 bytes shorter, 29 no `position:
-    // sticky`, 30 no subgrids, 31 no line clamp, 32 no
-    // balanced flex lines.
+    // sticky`, 30 no subgrids, 31 no line clamp, 32 no balanced flex lines, 33 no font removal, 34 no
+    // replaced elements, 35 styles 80 bytes shorter (no transforms).
     for refused in [
         1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-        26, 27, 28, 29, 30, 31, 32,
+        26, 27, 28, 29, 30, 31, 32, 33, 34, 35,
     ] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(
@@ -2105,4 +2105,26 @@ fn size_keywords_round_trip_through_the_abi() {
     ] {
         assert!(decode_style(&malformed, FIELD_ALL, semantic_fields::ALL).is_none());
     }
+}
+
+#[test]
+fn a_transformation_is_none_when_zero_or_the_identity_and_refused_when_not_finite() {
+    assert_eq!(transform(&[0.0; 10]), Some(None));
+    assert_eq!(
+        transform(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        Some(None)
+    );
+    let scaled = transform(&[2.0, 0.0, 0.0, 2.0, 0.0, 0.0, -0.5, 0.0, 0.0, -0.5]);
+    assert_eq!(
+        scaled.flatten().map(|t| (t.a, t.ew, t.fh)),
+        Some((2.0, -0.5, -0.5))
+    );
+    assert_eq!(
+        transform(&[f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        None
+    );
+    assert_eq!(
+        transform(&[1.0, 0.0, 0.0, f64::INFINITY, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        None
+    );
 }

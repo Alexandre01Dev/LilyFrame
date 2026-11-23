@@ -74,12 +74,24 @@ impl Compilation {
         }
         let tag = self.dom[element].tag.clone();
         let none = c.display == "none";
+        // An element whose opacity an animation moves is compiled at opacity 1, its own opacity kept apart: the animation
+        // gives everything inside it the opacity of each moment (the host's animation runner).
+        let mut animated_opacity = None;
+        let lists = c.motion.as_ref().and_then(|m| m.animations.as_ref());
+        if lists.is_some_and(|l| self.animates_opacity(l)) {
+            (animated_opacity, c.opacity) = (Some(c.opacity), 1.0);
+        }
+        let before_finish = (lists.is_some() && !hidden && !none).then(|| c.clone());
         let best_effort = self.options.best_effort;
         let mut style = if hidden {
             let mut sink = HashSet::new();
             self.finish(&mut c, parent, is_root, &tag, &mut sink, best_effort)
         } else {
             self.finish(&mut c, parent, is_root, &tag, &mut own, best_effort)
+        };
+        let animations = match &before_finish {
+            Some(before) => self.animations_of(before, parent, is_root, &tag, animated_opacity, &mut paint),
+            None => None,
         };
         // Where its lines go (a container's text-align places the lines it lays out).
         style.text_align = align_of(&c.text_align, &c.direction);
@@ -226,6 +238,16 @@ impl Compilation {
             node.href = if !inside && tag == "a" { e.attr("href").map(str::to_string) } else { None };
             node.fixed = c.is_fixed;
             node.z_index = c.z_index;
+            let m = c.motion.as_deref();
+            let transitions = crate::motion::TransitionSpec::of(
+                m.and_then(|m| m.transition_properties.as_deref()),
+                m.and_then(|m| m.transition_durations.as_deref()),
+                m.and_then(|m| m.transition_easings.as_deref()),
+                m.and_then(|m| m.transition_delays.as_deref()),
+            );
+            let animated_opacity = if animations.is_some() { animated_opacity } else { None };
+            node.motion = (transitions.is_some() || animations.is_some())
+                .then(|| Box::new(crate::node::NodeMotion { transitions, animations, animated_opacity }));
             node.tab_index = if inside { None } else { tab_index_of(&self.dom, element) };
             node.cursor = c.cursor.clone().unwrap_or_default();
             node.outline = if inside { None } else { outline_of(&c, &style).map(Box::new) };
@@ -1177,6 +1199,122 @@ pub fn is_toggle(dom: &crate::html::Dom, element: ElementId) -> Option<Control> 
 fn shadows_of(c: &Computed) -> Option<Vec<crate::node::Shadow>> {
     let all = c.box_shadows.as_ref().filter(|a| !a.is_empty())?;
     Some(all.iter().map(|s| crate::node::Shadow { rgba: Some(s.rgba.unwrap_or(c.color)), ..s.clone() }).collect())
+}
+
+impl Compilation {
+    /// Whether one of the page's @keyframes these animations name gives an opacity.
+    fn animates_opacity(&self, lists: &crate::motion::AnimationLists) -> bool {
+        lists.names.iter().any(|name| {
+            self.cascade.keyframes.get(name).is_some_and(|rules| rules.iter().any(|(_, ds)| ds.iter().any(|d| d.property == "opacity")))
+        })
+    }
+
+    /// An element's animations (CSS Animations 1 §4): for each name its @keyframes give, its keyframes as the element's
+    /// values there, each computed as the element is with the keyframe's declarations applied over it (the element's own
+    /// values where a keyframe, or the implicit first and last, names none). What keyframes animate that is not run yet
+    /// is reported in `not_drawn`.
+    fn animations_of(
+        &mut self,
+        before: &Computed,
+        parent: &Computed,
+        is_root: bool,
+        tag: &str,
+        own_opacity: Option<f64>,
+        not_drawn: &mut HashSet<String>,
+    ) -> Option<Vec<crate::motion::Animation>> {
+        use crate::motion::{field, fields_of, Animation, Easing, Keyframe};
+        let lists = before.motion.as_ref()?.animations.clone()?;
+        let mut result: Option<Vec<Animation>> = None;
+        for (i, name) in lists.names.iter().enumerate() {
+            if name == "none" {
+                continue;
+            }
+            let Some(rules) = self.cascade.keyframes.get(name).cloned() else { continue };
+            let timing = lists.timing(i);
+            if timing.duration <= 0.0 {
+                continue;
+            }
+            let mut by_offset: Vec<(f64, Vec<crate::css_parser::Declaration>)> = Vec::new();
+            for (selectors, declarations) in &rules {
+                for selector in selectors.split(',') {
+                    let s = selector.trim().to_lowercase();
+                    let offset = match s.as_str() {
+                        "from" => Some(0.0),
+                        "to" => Some(1.0),
+                        _ => s.strip_suffix('%').and_then(crate::number::parse_double).map(|p| p / 100.0),
+                    };
+                    let Some(o) = offset.filter(|o| (0.0..=1.0).contains(o)) else { continue };
+                    match by_offset.iter_mut().find(|e| e.0 == o) {
+                        Some(e) => e.1.extend(declarations.iter().cloned()),
+                        None => by_offset.push((o, declarations.clone())),
+                    }
+                }
+            }
+            by_offset.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut fields = field::NONE;
+            let mut frame = |this: &mut Self, offset: f64, declarations: &[crate::css_parser::Declaration], fields: &mut u32| -> Keyframe {
+                let mut k = before.clone();
+                let mut easing = timing.easing.clone();
+                let (mut ignored, mut unseen) = (HashSet::new(), HashSet::new());
+                let mut opacity = false;
+                for d in declarations {
+                    if d.property == "animation-timing-function" {
+                        easing = Easing::parse(&d.value).unwrap_or(easing);
+                        continue;
+                    }
+                    let f = fields_of(&d.property);
+                    if f == field::NONE {
+                        not_drawn.insert(format!("animation of {} (not animated yet)", d.property));
+                    }
+                    *fields |= f;
+                    opacity |= d.property == "opacity";
+                    this.apply(&mut k, parent, d, &mut ignored, &mut unseen, is_root);
+                }
+                let key_opacity = if opacity { k.opacity } else { own_opacity.unwrap_or(before.opacity) };
+                // The colours as the element is compiled (at opacity 1 when its opacity animates).
+                k.opacity = before.opacity;
+                let mut s = this.finish(&mut k, parent, is_root, tag, &mut ignored, true);
+                this.finish_paint(&mut s, &k, &mut ignored, false);
+                Keyframe {
+                    offset,
+                    rgba: s.rgba,
+                    border_rgba: s.border_rgba,
+                    text_rgba: fade(k.color, if k.visible { k.group_opacity() } else { 0.0 }),
+                    transform: s.transform,
+                    opacity: key_opacity,
+                    easing,
+                }
+            };
+            let mut frames: Vec<Keyframe> = Vec::new();
+            for (offset, declarations) in &by_offset {
+                frames.push(frame(self, *offset, declarations, &mut fields));
+            }
+            // The implicit first and last keyframes: the element's own values (§4).
+            if frames.is_empty() || frames[0].offset > 0.0 {
+                let first = frame(self, 0.0, &[], &mut fields);
+                frames.insert(0, first);
+            }
+            if frames[frames.len() - 1].offset < 1.0 {
+                let last = frame(self, 1.0, &[], &mut fields);
+                frames.push(last);
+            }
+            if fields == field::NONE {
+                continue;
+            }
+            result.get_or_insert_with(Vec::new).push(Animation {
+                name: name.clone(),
+                frames,
+                duration: timing.duration,
+                delay: timing.delay,
+                iterations: timing.iterations,
+                direction: timing.direction,
+                fill: timing.fill,
+                paused: timing.paused,
+                fields,
+            });
+        }
+        result
+    }
 }
 
 /// A colour with an opacity applied to its alpha.

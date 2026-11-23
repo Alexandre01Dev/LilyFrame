@@ -129,15 +129,16 @@ What `froglight` does:
   frame being shown stretched; between frames it waits for input (`MsgWaitForMultipleObjectsEx`) and gives the working set back
   after two quiet seconds.
 
-## The bundle (`.lfb`, format 9)
+## The bundle (`.lfb`, format 10)
 
 All numbers are little-endian. A file is:
 
-- the magic `LFBUNDLE`, then the version (u32, 9: the core's style at document ABI 33, 824 bytes; a text style's
-  font size a double, fractional as CSS computes it; a replaced element's natural size, tag 28; align normal as at ABI
-  24; a gauge, tag 29; a list box's choice, tag 30, and since 9 a checkbox's, radio button's and drop-down list's; an
-  iframe, tag 31; a radio button's group, tag 32, and a label's `for`, tag 33, since 9; FrogLight reads 6 to 9, the
-  784-byte styles of 6 and 7 zero-extended), then a reserved u32;
+- the magic `LFBUNDLE`, then the version (u32, 10: the core's style at document ABI 36, 904 bytes, its transformation
+  at 824; a text style's font size a double, fractional as CSS computes it; a replaced element's natural size, tag 28;
+  align normal as at ABI 24; a gauge, tag 29; a list box's choice, tag 30, and since 9 a checkbox's, radio button's and
+  drop-down list's; an iframe, tag 31; a radio button's group, tag 32, and a label's `for`, tag 33, since 9; an
+  element's transitions, tag 34, and animations, tag 35, since 10; FrogLight reads 6 to 10, the 784-byte styles of 6
+  and 7 and the 824-byte ones of 8 and 9 zero-extended), then a reserved u32;
 - sections up to `END\0`. Each section is a 4-byte tag, a reserved u32, a u64 length, then its bytes. A reader skips
   any section it does not know.
 
@@ -166,7 +167,12 @@ More detail on the record-based sections:
   (chosen or checked, disabled, multiple, the list's text colour), an iframe (`page::Iframe`, the C# `LilyIframe`: a byte saying which of src, the site's file it names, the
   web address it names, srcdoc, name, title, and a web view's two delays follow; a byte of flags: scripts allowed,
   scrolling="no", loading="lazy", data-lily-webview, kept alive; then those strings and doubles), a radio button's
-  group and a label's `for` (UTF-8, `page::FormLink`).
+  group and a label's `for` (UTF-8, `page::FormLink`), an element's transitions (a count, then each a property, its
+  duration and delay in milliseconds and a timing function: a byte 0 linear and its points, 1 cubic-bezier and its four
+  numbers, 2 steps and their count and position) and its animations (a byte saying whether its own opacity follows, it,
+  a count, then each its name, duration, delay, iterations, direction, fill, paused, the fields its keyframes give, and
+  its keyframes: offset, background, border and text colours, the ten numbers of the transformation, opacity, timing
+  function).
 - **Form controls** (format 6, as the C# host since lf-lily-desktop-host 46cc14d1): a list box's options are rows of
   boxes and texts in the records (a chosen one white on #767676); a click chooses one (Ctrl adds or takes one away in a
   multiple list), the arrows move the choice while it has the focus. A slider, a colour well, a progress bar and a meter
@@ -222,10 +228,10 @@ script runs from the package's library after `frog add`, not before nor after `f
 
 **What scripts change, with `--site`** (the page compiled in the process, `live.rs`):
 
-- **The site's bytecode.** A script `script.load` reads from the site (a `<script src>`, a module) gets the envelope its
-  build wrote, `<site>/.lily/bytecode/<source hash>.lfjsbc`, given to the world before the answer
-  (`scripts::take_bytecode`, as the C# host's `LilyScriptBytecode.Give`): it runs unparsed. VS Code's 21.7 MB workbench
-  was parsed at every start before (about 100 MB more at its peak).
+- **The site's bytecode.** A script `script.load` reads from the site (a `<script src>`, a module) whose envelope its
+  build wrote (`<site>/.lily/bytecode/`) is answered with the envelope's marker, the envelope given to the world by
+  file before the answer (`scripts::take_bytecode_files`, `lfjs_load_bytecode_file`): it runs unparsed, its text never
+  read. VS Code's 21.7 MB workbench was parsed at every start before (about 100 MB more at its peak).
 - **Stylesheets parsed once.** Each compilation after the scripts' changes starts from the last one's stylesheets
   (`CompileOptions::cascade_seed`, `cascade::CascadeSeed`): the ones added the same, in the same order from the first,
   keep their rules and indexes (shared, not copied); a stylesheet changed or added re-parses only from there. On the
@@ -269,6 +275,34 @@ Checked: a page with a `srcdoc` and a site-file web view iframe, 100.0000 % of t
 one (its page turns blue), 100.0000 %; a page whose script, on a click, puts a node before its iframes, repoints one,
 removes one and adds one, after a click in the first (kept blue, unreloaded), 100.0000 % (48.6 % against the page before
 the script); the real `frog add lilyframe_webview` / `frog remove` turn it on and off.
+
+## Transforms, transitions and animations
+
+As the C# host since 4e8b440d, e9973449 and 421d29ed (document ABI 36):
+
+- **Transforms**: the compiler folds `transform`, `translate`, `rotate`, `scale` and `transform-origin` into the core's
+  ten numbers (`compiler::transform`, the C# `CssTransform`: percentages as terms of the border box, 3D flattened); the
+  core draws a box that only moves and scales along the axes through it (its text at its drawn size, `PaintCommand::font_size`:
+  the host rasterizes it there); a rotation, a skew or a flip is drawn untransformed and reported; a transformed box is
+  painted as a positioned one. Hit-testing reads the untransformed boxes, as the C# host's.
+- **Transitions** (`lilyframe_host::motion::Transitions`, the C# `LilyTransitionRunner`): a change of state (or a resize)
+  that gives an element's background, border or text colour, or its transformation, another value where its
+  transitions name the property moves it there over their duration (colours in premultiplied sRGB, a reversed
+  transition shortened as CSS Transitions 1 §3.1 says); `page::Changed` carries the values before the change.
+- **Animations** (`lilyframe_host::motion::Animations`, the C# `LilyAnimationRunner`): started with the page's first
+  frame, each animated element given its keyframes' values of the moment (delay, iterations, direction, fill); an
+  animated opacity applies to everything inside the element, compiled at opacity 1.
+- **Out of the window**: what they move far from the window is not sent to the core until it comes within a screen of
+  it (a spinner scrolled away does not lay the page out at every frame; a rotation going on, which the core draws as
+  none, is not sent at all): bootstrap-cheatsheet, with 16 spinners running, scrolls from rest in 5.3 MB as a bundle and
+  7.1 MB with `--site` (4.6 and 6.3 before animations ran).
+- **Clock**: the system's, or for a capture a 60th of a second a frame (`View::motion_virtual_clock`), as
+  LilyFrameDesktop's; a capture is taken at its frame whatever transitions and animations still run.
+
+Checked against LilyFrameDesktop (lf-lily-desktop-host 421d29ed, same Engine.dll): `lily-tests/transforms` 100.00 % in
+a bundle and with `--site`; `lily-tests/animations` at 10, 30 and 75 frames 100.00 %; `lily-tests/transitions` hovered,
+at 12 and 40 frames, 99.6 % with the same colours at every pixel (the scaled border's inner edges differ: the C#
+host's border drawing since 534fa760, not ported).
 
 ## SVG images and form controls
 
@@ -501,8 +535,9 @@ The difference left is the text's rasterization.
   select menus, iframes (rectangles now snap half up, as its SnapToPixels): 99.85-100 % against LilyFrameDesktop at
   6768379a (same Engine.dll), what is left in dashed and dotted borders and field corners.
 - **Platform and modules**: the accessibility tree is not yet handed to the system; only Windows has been run (the engine loader and `sys` are Windows-only).
-- **Core ABIs**: FrogLight is on document ABI 33 (core 307c6ae, the Rust compiler at the C# host's a8137a7c: direction,
-  size containment, sticky, last baseline, subgrids, line clamping, flex-wrap balance) but still scrolls the page and
+- **Core ABIs**: FrogLight is on document ABI 36 (`lily/css-transforms` 6a4af0d, the Rust compiler at the C# host's
+  421d29ed; direction, size containment, sticky, last baseline, subgrids, line clamping, flex-wrap balance since 33,
+  transforms since 36; the fonts' removal of 34 not used yet) but still scrolls the page and
   places `position: fixed` and `position: sticky` itself, as the C# host does (a sticky box not inside another scroll
   container, with what is under it, held by its top or bottom inset inside the window without leaving its parent's
   content box; drawn and hit there first; the C# host's b9d492c7); ABI 18 (`lf_ui_document_set_scroll`) and 19 would

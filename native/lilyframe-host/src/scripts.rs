@@ -25,6 +25,12 @@ pub trait JsWorld {
     fn run_jobs(&mut self) -> Result<(), String>;
     /// `lfjs_load_bytecode`: a script's envelope, used when that very source runs. False when refused.
     fn load_bytecode(&mut self, envelope: &[u8]) -> bool;
+    /// Whether the bridge maps an envelope from its file and takes a script's marker for its source
+    /// (`lfjs_load_bytecode_file`, both came together): a site file with an envelope is then given so, and script.load
+    /// answers its marker (`take_bytecode_files`).
+    fn loads_bytecode_files(&self) -> bool {
+        false
+    }
 }
 
 /// The page's DOM as the bundle carries it (`DOMS`).
@@ -62,27 +68,15 @@ struct HostData {
     element_node: HashMap<i32, usize>,
     node_element: HashMap<usize, i32>,
     messages: Vec<(String, String)>,
+    /// The bridge takes envelopes by file and markers (`JsWorld::loads_bytecode_files`).
+    markers: bool,
+    /// Envelopes for the host to give by file before it answers (`take_bytecode_files`).
+    bytecode_files: Vec<String>,
 }
 
 thread_local! {
     // While a world is called: what its host operations answer from (the page's view and the scripts' data).
     static HOST: RefCell<Option<(Rc<RefCell<HostData>>, *mut View)>> = const { RefCell::new(None) };
-    // The site's bytecode for the script `script.load` just read, for the host to give the world before its answer.
-    static BYTECODE: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
-}
-
-/// The envelope of the script the last `script.load` read, when the site's build made one (`<site>/.lily/bytecode/
-/// <source hash>.lfjsbc`, as the C# host's `LilyScriptBytecode.Give`): the host gives it to the world
-/// (`lfjs_load_bytecode`) before it answers, so the script runs unparsed. Checked as a bundle's envelopes are.
-pub fn take_bytecode() -> Option<Vec<u8>> {
-    BYTECODE.with(|b| b.borrow_mut().take())
-}
-
-fn site_bytecode(root: &str, source: &str) -> Option<Vec<u8>> {
-    let hash = crate::bytecode::fnv1a64(source.as_bytes());
-    let path = format!("{}\\.lily\\bytecode\\{hash:016x}.lfjsbc", lilyframe_compiler::site::full_path(root));
-    let code = Bytecode::parse(std::fs::read(path).ok()?)?;
-    (code.source_hash == hash).then_some(code.envelope)
 }
 
 /// A host operation the DOM asked for (`__lily_host(op, arg)`), answered from the view being run; `None`: no answer.
@@ -134,16 +128,24 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         }
         "script.load" => {
             let src = arg.trim_matches('"');
-            let source = data
+            let known = data
                 .sources
                 .get(src)
                 .or_else(|| data.sources.iter().find(|(k, _)| src.ends_with(k.as_str())).map(|(_, v)| v))
-                .cloned()
-                .or_else(|| site_file(data.site_root.as_deref()?, src))?;
-            if let Some(root) = data.site_root.as_deref() {
-                BYTECODE.with(|b| *b.borrow_mut() = site_bytecode(root, &source));
+                .cloned();
+            if known.is_some() {
+                return known;
             }
-            Some(source)
+            let root = data.site_root.clone()?;
+            let file = site_path(&root, src)?;
+            // With an envelope from the site's build: its marker, the envelope given by file, the text never read.
+            if data.markers
+                && let Some((marker, envelope)) = bytecode_of_file(&root, &file)
+            {
+                data.bytecode_files.push(envelope);
+                return Some(marker);
+            }
+            std::fs::read(&file).ok().map(|b| lilyframe_compiler::site::decode_text(&b))
         }
         "focus" => {
             let node = *data.element_node.get(&arg.trim().parse::<i32>().ok()?)?;
@@ -259,6 +261,8 @@ impl Scripts {
                 element_node,
                 node_element,
                 messages: Vec::new(),
+                markers: world.loads_bytecode_files(),
+                bytecode_files: Vec::new(),
             })),
             text_parent,
             styles,
@@ -572,15 +576,55 @@ mod tests {
 
 /// A file of the site a module address names (`/C:/site/lib/x.js`, `file:///C:/site/lib/x.js`, percent-escaped),
 /// read only when it is inside the site's folder.
-fn site_file(root: &str, src: &str) -> Option<String> {
+/// A site file's full path from a script's address, when it is under the site's folder.
+fn site_path(root: &str, src: &str) -> Option<String> {
     let path = src.strip_prefix("file://").unwrap_or(src);
     let path = path.split(['?', '#']).next().unwrap_or("");
     let path = lilyframe_compiler::site::unescape(path);
     let path = path.strip_prefix('/').filter(|p| p.as_bytes().get(1) == Some(&b':')).unwrap_or(&path);
     let full = lilyframe_compiler::site::full_path(path);
     let root = lilyframe_compiler::site::full_path(root);
-    if !full.to_lowercase().starts_with(&root.to_lowercase()) {
+    full.to_lowercase().starts_with(&root.to_lowercase()).then_some(full)
+}
+
+/// The marker a script file's script.load answers ("\0lfjsbc:" and its source's hash, lilyframe_jsbridge.h) and its
+/// envelope's path, when the site's build made one: the hash is the file's UTF-8 bytes', read in blocks, its BOM aside
+/// (as the C# host's File.ReadAllText reads it). None without an envelope or for a UTF-16 file (its text is hashed).
+fn bytecode_of_file(root: &str, file: &str) -> Option<(String, String)> {
+    use std::io::Read;
+    let folder = std::path::Path::new(root).join(".lily").join("bytecode");
+    if !folder.is_dir() {
         return None;
     }
-    std::fs::read(&full).ok().map(|b| lilyframe_compiler::site::decode_text(&b))
+    let mut f = std::fs::File::open(file).ok()?;
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let mut first = true;
+    loop {
+        let n = f.read(&mut buffer).ok()?;
+        if n == 0 {
+            break;
+        }
+        let mut bytes = &buffer[..n];
+        if first {
+            first = false;
+            if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+                return None;
+            }
+            if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+                bytes = &bytes[3..];
+            }
+        }
+        for &b in bytes {
+            hash = (hash ^ b as u64).wrapping_mul(0x100000001b3);
+        }
+    }
+    let envelope = folder.join(format!("{hash:016x}.lfjsbc"));
+    envelope.is_file().then(|| (format!("\0lfjsbc:{hash:016x}"), envelope.to_string_lossy().into_owned()))
+}
+
+/// The envelopes script.load named in its answer, for the host to give the world by file (`lfjs_load_bytecode_file`)
+/// before it hands the answer over.
+pub fn take_bytecode_files() -> Vec<String> {
+    HOST.with(|h| h.borrow().as_ref().map(|(data, _)| std::mem::take(&mut data.borrow_mut().bytecode_files))).unwrap_or_default()
 }

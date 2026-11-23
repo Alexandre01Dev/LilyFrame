@@ -115,6 +115,8 @@ pub struct Cascade {
     pub unsupported: HashSet<String>,
     /// What the browser drops: invalid selectors and the like.
     pub warnings: Vec<String>,
+    /// The page's @keyframes by name: their keyframes as style rules (selectors, declarations) whose selectors are offsets.
+    pub keyframes: HashMap<String, Vec<(String, Vec<crate::css_parser::Declaration>)>>,
 }
 
 fn unlayered() -> Rc<[i32]> {
@@ -174,6 +176,7 @@ impl Cascade {
             state_reach: HashMap::new(),
             unsupported: HashSet::new(),
             warnings: Vec::new(),
+            keyframes: HashMap::new(),
         }
     }
 
@@ -332,6 +335,17 @@ impl Cascade {
                 Rule::Block { name, rules, .. } if name == "container" || name == "scope" => {
                     let why = unknown.map(str::to_string).unwrap_or_else(|| format!("@{name}"));
                     self.flatten(rules, origin, source, layer, layer_name, Some(&why));
+                }
+                Rule::Block { name, prelude, rules } if name == "keyframes" || name == "-webkit-keyframes" => {
+                    // The last @keyframes of a name wins (CSS Animations 1 §4); its keyframes are read per element.
+                    let frames = rules
+                        .iter()
+                        .filter_map(|r| match r {
+                            Rule::Style { selectors, declarations } => Some((selectors.clone(), declarations.clone())),
+                            _ => None,
+                        })
+                        .collect();
+                    self.keyframes.insert(prelude.trim().trim_matches(['"', '\'']).to_string(), frames);
                 }
                 Rule::Block { .. } => {}
                 Rule::At { name, prelude } if name == "layer" => {
