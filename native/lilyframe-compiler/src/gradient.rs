@@ -1,0 +1,541 @@
+//! A CSS gradient image (CSS Images 3 §3, CSS Images 4 §3.4; the C# `LilyGradient`): linear, radial or conic, repeating
+//! or not, drawn at the size it is shown at, as an image without a natural size. Its colour stops are fixed up as CSS
+//! fixes them (a missing first or last position is 0% or 100%, a position below an earlier one is raised to it, missing
+//! ones are spread evenly), interpolation hints bend the transition between two stops, and colours mix in premultiplied
+//! sRGB. The compiler writes it as an image whose address is `PREFIX` and its normalized text (colours as `#rrggbbaa`,
+//! lengths in px or %, angles as written), which `Gradient::parse` reads back.
+
+/// The address prefix of a gradient image.
+pub const PREFIX: &str = "lily-gradient:";
+
+/// Whether an image's address is a gradient's.
+pub fn is_gradient(address: &str) -> bool {
+    address.starts_with(PREFIX)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Linear,
+    Radial,
+    Conic,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Stop {
+    rgba: u32,
+    position: Option<String>,
+    hint: bool,
+}
+
+/// A gradient read from its normalized text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Gradient {
+    pub kind: Kind,
+    pub repeating: bool,
+    // Linear: an angle in degrees (0 up, clockwise), or the side or corner it goes to.
+    angle: Option<f64>,
+    to: Option<String>,
+    // Radial: circle or ellipse, its size (a keyword, or one or two lengths), its centre. Conic: its start angle, centre.
+    circle: bool,
+    extent: String,
+    size_x: Option<String>,
+    size_y: Option<String>,
+    at_x: String,
+    at_y: String,
+    from: f64,
+    stops: Vec<Stop>,
+}
+
+/// .NET's `double.TryParse` with the invariant culture, enough for a gradient's numbers.
+fn number(s: &str) -> Option<f64> {
+    let s = s.trim();
+    if s.is_empty() || s.contains(|c: char| c.is_ascii_alphabetic() && c != 'e' && c != 'E') {
+        return None;
+    }
+    s.parse::<f64>().ok()
+}
+
+fn angle(token: &str) -> Option<f64> {
+    if token == "0" {
+        return Some(0.0);
+    }
+    if let Some(v) = token.strip_suffix("deg") {
+        return number(v);
+    }
+    if let Some(v) = token.strip_suffix("grad") {
+        return number(v).map(|v| v * 0.9);
+    }
+    if let Some(v) = token.strip_suffix("rad") {
+        return number(v).map(|v| v * 180.0 / std::f64::consts::PI);
+    }
+    if let Some(v) = token.strip_suffix("turn") {
+        return number(v).map(|v| v * 360.0);
+    }
+    None
+}
+
+fn try_hex(token: &str) -> Option<u32> {
+    if token.len() != 9 {
+        return None;
+    }
+    u32::from_str_radix(&token[1..], 16).ok()
+}
+
+fn split_top_level(value: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let (mut depth, mut start) = (0i32, 0usize);
+    for (i, c) in value.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(value[start..i].trim().to_string());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(value[start..].trim().to_string());
+    parts
+}
+
+fn length(value: Option<&str>, of: f64) -> Option<f64> {
+    let value = value?;
+    if value == "0" {
+        return Some(0.0);
+    }
+    if let Some(p) = value.strip_suffix('%').and_then(number) {
+        return Some(of * p / 100.0);
+    }
+    value.strip_suffix("px").and_then(number)
+}
+
+/// A centre's coordinate: a keyword, a percentage of the box, or pixels.
+fn offset(value: &str, room: f64) -> f64 {
+    match value {
+        "left" | "top" => 0.0,
+        "center" => room / 2.0,
+        "right" | "bottom" => room,
+        _ => length(Some(value), room).unwrap_or(room / 2.0),
+    }
+}
+
+impl Gradient {
+    /// A gradient from its normalized text (with or without `PREFIX`); None when it is not one read.
+    pub fn parse(text: &str) -> Option<Gradient> {
+        let text = text.strip_prefix(PREFIX).unwrap_or(text);
+        let open = text.find('(')?;
+        if open == 0 || !text.ends_with(')') {
+            return None;
+        }
+        let name = text[..open].trim();
+        let repeating = name.starts_with("repeating-");
+        let kind = match if repeating { &name["repeating-".len()..] } else { name } {
+            "linear-gradient" => Kind::Linear,
+            "radial-gradient" => Kind::Radial,
+            "conic-gradient" => Kind::Conic,
+            _ => return None,
+        };
+        let mut g = Gradient {
+            kind,
+            repeating,
+            angle: None,
+            to: None,
+            circle: false,
+            extent: "farthest-corner".into(),
+            size_x: None,
+            size_y: None,
+            at_x: "center".into(),
+            at_y: "center".into(),
+            from: 0.0,
+            stops: Vec::new(),
+        };
+        let args = split_top_level(&text[open + 1..text.len() - 1]);
+        let mut first = 0;
+        if !args.is_empty() && !args[0].trim_start().starts_with('#') {
+            let tokens: Vec<&str> = args[0].split(' ').filter(|t| !t.is_empty()).collect();
+            if !g.configure(&tokens) {
+                return None;
+            }
+            first = 1;
+        }
+        for arg in &args[first..] {
+            let tokens: Vec<&str> = arg.split(' ').filter(|t| !t.is_empty()).collect();
+            if tokens.is_empty() {
+                return None;
+            }
+            if !tokens[0].starts_with('#') {
+                // An interpolation hint: a position alone, between two colour stops.
+                if tokens.len() != 1 || g.stops.last().is_none_or(|s| s.hint) {
+                    return None;
+                }
+                g.stops.push(Stop { rgba: 0, position: Some(tokens[0].to_string()), hint: true });
+                continue;
+            }
+            let rgba = try_hex(tokens[0])?;
+            if tokens.len() > 3 {
+                return None;
+            }
+            g.stops.push(Stop { rgba, position: tokens.get(1).map(|s| s.to_string()), hint: false });
+            if tokens.len() == 3 {
+                g.stops.push(Stop { rgba, position: Some(tokens[2].to_string()), hint: false });
+            }
+        }
+        let colours = g.stops.iter().filter(|s| !s.hint).count();
+        if colours < 1 || g.stops.last().is_some_and(|s| s.hint) {
+            return None;
+        }
+        Some(g)
+    }
+
+    // The first argument: a linear gradient's angle or side, a radial one's shape, size and centre, a conic one's start
+    // and centre.
+    fn configure(&mut self, tokens: &[&str]) -> bool {
+        let at = tokens.iter().position(|&t| t == "at");
+        let before = match at {
+            Some(a) => &tokens[..a],
+            None => tokens,
+        };
+        if let Some(a) = at {
+            let position = &tokens[a + 1..];
+            if position.is_empty() || self.kind == Kind::Linear {
+                return false;
+            }
+            let (x, y) = if position.len() == 1 {
+                if matches!(position[0], "top" | "bottom") { ("center", position[0]) } else { (position[0], "center") }
+            } else if matches!(position[0], "top" | "bottom") || matches!(position[1], "left" | "right") {
+                (position[1], position[0])
+            } else {
+                (position[0], position[1])
+            };
+            (self.at_x, self.at_y) = (x.to_string(), y.to_string());
+        }
+        match self.kind {
+            Kind::Linear => {
+                if before.first() == Some(&"to") {
+                    let sides = &before[1..];
+                    if sides.is_empty() || sides.len() > 2 {
+                        return false;
+                    }
+                    let vertical = sides.iter().find(|s| matches!(**s, "top" | "bottom")).copied().unwrap_or("");
+                    let horizontal = sides.iter().find(|s| matches!(**s, "left" | "right")).copied().unwrap_or("");
+                    let to = format!("{vertical} {horizontal}").trim().to_string();
+                    let ok = !to.is_empty();
+                    self.to = Some(to);
+                    return ok;
+                }
+                if before.len() == 1
+                    && let Some(a) = angle(before[0])
+                {
+                    self.angle = Some(a);
+                    return true;
+                }
+                false
+            }
+            Kind::Radial => {
+                let mut lengths: Vec<&str> = Vec::new();
+                for &t in before {
+                    match t {
+                        "circle" => self.circle = true,
+                        "ellipse" => self.circle = false,
+                        "closest-side" | "closest-corner" | "farthest-side" | "farthest-corner" => self.extent = t.to_string(),
+                        _ if t.ends_with("px") || t.ends_with('%') || t == "0" => lengths.push(t),
+                        _ => return false,
+                    }
+                }
+                match lengths.len() {
+                    0 => {}
+                    1 => {
+                        self.circle = !before.contains(&"ellipse");
+                        (self.size_x, self.size_y) = (Some(lengths[0].to_string()), Some(lengths[0].to_string()));
+                    }
+                    2 => (self.size_x, self.size_y) = (Some(lengths[0].to_string()), Some(lengths[1].to_string())),
+                    _ => return false,
+                }
+                true
+            }
+            Kind::Conic => {
+                if before.len() == 2
+                    && before[0] == "from"
+                    && let Some(from) = angle(before[1])
+                {
+                    self.from = from;
+                    return true;
+                }
+                before.is_empty()
+            }
+        }
+    }
+
+    /// A linear gradient along an axis: drawn as a strip one pixel thick, stretched (exactly the same pixels); `vertical`
+    /// when it goes up or down.
+    pub fn axis_aligned(&self) -> Option<bool> {
+        if self.kind != Kind::Linear {
+            return None;
+        }
+        let angle = match self.to.as_deref() {
+            None => self.angle.unwrap_or(180.0),
+            Some("top") => 0.0,
+            Some("right") => 90.0,
+            Some("bottom") => 180.0,
+            Some("left") => 270.0,
+            _ => return None,
+        };
+        let turn = ((angle % 360.0) + 360.0) % 360.0;
+        if (turn % 90.0).abs() > 1e-9 {
+            return None;
+        }
+        Some(turn == 0.0 || turn == 180.0)
+    }
+
+    /// The gradient drawn in a box of `width`×`height` CSS pixels, at `pixels_wide`×`pixels_high` pixels (each sampled at
+    /// its centre): straight RGBA, top row first. A strip (`axis_aligned`) has one pixel across.
+    pub fn render(&self, width: f64, height: f64, pixels_wide: usize, pixels_high: usize) -> Vec<u8> {
+        let (width, height) = (width.max(1e-6), height.max(1e-6));
+        // The gradient's geometry: where each point falls on its line or ray (in CSS pixels), and that line's length.
+        let along: Box<dyn Fn(f64, f64) -> f64>;
+        let line_length;
+        match self.kind {
+            Kind::Linear => {
+                let angle = self.linear_angle(width, height) * std::f64::consts::PI / 180.0;
+                let (dx, dy) = (angle.sin(), -angle.cos());
+                line_length = (width * dx).abs() + (height * dy).abs();
+                let (cx, cy, line) = (width / 2.0, height / 2.0, line_length.max(1e-9));
+                along = Box::new(move |x, y| ((x - cx) * dx + (y - cy) * dy) / line + 0.5);
+            }
+            Kind::Radial => {
+                let (cx, cy) = (offset(&self.at_x, width), offset(&self.at_y, height));
+                let (rx, ry) = self.radii(cx, cy, width, height);
+                line_length = rx;
+                let ratio = if rx <= 0.0 || ry <= 0.0 { 0.0 } else { rx / ry };
+                along = if rx <= 0.0 || ry <= 0.0 {
+                    Box::new(|_, _| f64::INFINITY)
+                } else {
+                    Box::new(move |x, y| ((x - cx) * (x - cx) + (y - cy) * ratio * ((y - cy) * ratio)).sqrt() / rx)
+                };
+            }
+            Kind::Conic => {
+                let (cx, cy, from) = (offset(&self.at_x, width), offset(&self.at_y, height), self.from);
+                line_length = 360.0;
+                along = Box::new(move |x, y| {
+                    let a = (x - cx).atan2(-(y - cy)) * 180.0 / std::f64::consts::PI - from;
+                    (((a % 360.0) + 360.0) % 360.0) / 360.0
+                });
+            }
+        }
+        let (positions, colours) = self.resolve(line_length);
+        let mut rgba = vec![0u8; pixels_wide * pixels_high * 4];
+        let (sx, sy) = (width / pixels_wide as f64, height / pixels_high as f64);
+        for py in 0..pixels_high {
+            let y = (py as f64 + 0.5) * sy;
+            for px in 0..pixels_wide {
+                let x = (px as f64 + 0.5) * sx;
+                let c = self.colour_at(along(x, y), &positions, &colours);
+                let o = (py * pixels_wide + px) * 4;
+                rgba[o..o + 4].copy_from_slice(&c.to_be_bytes());
+            }
+        }
+        rgba
+    }
+
+    // A linear gradient's angle in degrees: its own, or the one that points it to its side or corner (CSS Images 3
+    // §3.1.1: towards a corner, perpendicular to the line through the two corners beside it).
+    fn linear_angle(&self, w: f64, h: f64) -> f64 {
+        let Some(to) = self.to.as_deref() else { return self.angle.unwrap_or(180.0) };
+        let corner = h.atan2(w) * 180.0 / std::f64::consts::PI;
+        match to {
+            "top" => 0.0,
+            "right" => 90.0,
+            "bottom" => 180.0,
+            "left" => 270.0,
+            "top right" => corner,
+            "bottom right" => 180.0 - corner,
+            "bottom left" => 180.0 + corner,
+            "top left" => 360.0 - corner,
+            _ => 180.0,
+        }
+    }
+
+    // A radial gradient's ending shape: its radii along x and y (CSS Images 3 §3.2.1).
+    fn radii(&self, cx: f64, cy: f64, w: f64, h: f64) -> (f64, f64) {
+        if self.size_x.is_some() {
+            let rx = length(self.size_x.as_deref(), w).unwrap_or(0.0);
+            let ry = length(self.size_y.as_deref(), h).unwrap_or(rx);
+            return if self.circle { (rx, rx) } else { (rx, ry) };
+        }
+        let (left, right, top, bottom) = (cx.abs(), (w - cx).abs(), cy.abs(), (h - cy).abs());
+        let closest = self.extent.starts_with("closest");
+        let side_x = if closest { left.min(right) } else { left.max(right) };
+        let side_y = if closest { top.min(bottom) } else { top.max(bottom) };
+        if self.extent.ends_with("side") {
+            if self.circle {
+                let r = if closest { side_x.min(side_y) } else { side_x.max(side_y) };
+                return (r, r);
+            }
+            return (side_x, side_y);
+        }
+        // To a corner: the closest or the farthest one (its offsets the side distances chosen above).
+        if self.circle {
+            let r = (side_x * side_x + side_y * side_y).sqrt();
+            return (r, r);
+        }
+        // An ellipse through that corner, with the aspect ratio the matching side would give it.
+        if side_x <= 0.0 || side_y <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let k = side_y / side_x;
+        let radius_x = (side_x * side_x + side_y / k * (side_y / k)).sqrt();
+        (radius_x, radius_x * k)
+    }
+
+    // The stops along the line: positions as fractions of its length (fixed up as CSS fixes them) and colours, each
+    // interpolation hint replaced by stops on its curve.
+    fn resolve(&self, line_length: f64) -> (Vec<f64>, Vec<u32>) {
+        let at = |value: Option<&str>| -> Option<f64> {
+            let value = value?;
+            if self.kind == Kind::Conic
+                && let Some(degrees) = angle(value)
+                && !value.ends_with('%')
+            {
+                return Some(degrees / 360.0);
+            }
+            match length(Some(value), line_length) {
+                Some(px) if line_length > 0.0 => Some(px / line_length),
+                _ if value.ends_with('%') => Some(0.0),
+                _ => None,
+            }
+        };
+        let (mut positions, mut colours, mut hints): (Vec<Option<f64>>, Vec<u32>, Vec<f64>) = (Vec::new(), Vec::new(), Vec::new());
+        let mut pending_hint = f64::NAN;
+        for s in &self.stops {
+            if s.hint {
+                pending_hint = at(s.position.as_deref()).unwrap_or(f64::NAN);
+                continue;
+            }
+            if !colours.is_empty() {
+                hints.push(pending_hint);
+            }
+            pending_hint = f64::NAN;
+            positions.push(at(s.position.as_deref()));
+            colours.push(s.rgba);
+        }
+        let n = positions.len();
+        if positions[0].is_none() {
+            positions[0] = Some(0.0);
+        }
+        if n > 1 && positions[n - 1].is_none() {
+            positions[n - 1] = Some(1.0);
+        }
+        // Not below an earlier one.
+        let mut highest = positions[0].unwrap_or(0.0);
+        for p in positions.iter_mut().skip(1) {
+            if let Some(v) = *p {
+                if v < highest {
+                    *p = Some(highest);
+                }
+                highest = p.unwrap_or(highest);
+            }
+        }
+        // The missing ones evenly between their neighbours.
+        let mut i = 1;
+        while i < n {
+            if positions[i].is_some() {
+                i += 1;
+                continue;
+            }
+            let mut j = i;
+            while positions[j].is_none() {
+                j += 1;
+            }
+            let (a, b) = (positions[i - 1].unwrap_or(0.0), positions[j].unwrap_or(1.0));
+            for k in i..j {
+                positions[k] = Some(a + (b - a) * (k - i + 1) as f64 / (j - i + 1) as f64);
+            }
+            i = j;
+        }
+        let positions: Vec<f64> = positions.into_iter().map(|p| p.unwrap_or(0.0)).collect();
+        // Each interpolation hint replaced by nine stops on its curve, as Blink approximates it
+        // (ReplaceColorHintsWithColorStops): two on the hint's nearer side and seven from the middle of the farther one,
+        // linear between them.
+        let (mut at_list, mut paint) = (vec![positions[0]], vec![colours[0]]);
+        for i in 1..n {
+            let (left, right) = (positions[i - 1], positions[i]);
+            let mut hint = hints[i - 1];
+            if !hint.is_nan() {
+                hint = hint.clamp(left, right);
+                let (left_distance, right_distance, total) = (hint - left, right - hint, right - left);
+                if (left_distance - right_distance).abs() < 1e-6 {
+                    // At the middle: a plain linear transition.
+                } else if left_distance < 1e-6 {
+                    at_list.push(hint);
+                    paint.push(colours[i]);
+                } else if right_distance < 1e-6 {
+                    at_list.push(hint);
+                    paint.push(colours[i - 1]);
+                } else {
+                    let mut added = [0f64; 9];
+                    if left_distance > right_distance {
+                        for (y, a) in added.iter_mut().enumerate().take(7) {
+                            *a = left + left_distance * ((7.0 + y as f64) / 13.0);
+                        }
+                        added[7] = hint + right_distance / 3.0;
+                        added[8] = hint + right_distance * 2.0 / 3.0;
+                    } else {
+                        added[0] = left + left_distance / 3.0;
+                        added[1] = left + left_distance * 2.0 / 3.0;
+                        for y in 0..7 {
+                            added[y + 2] = hint + right_distance * (y as f64 / 13.0);
+                        }
+                    }
+                    let exponent = 0.5f64.ln() / (left_distance / total).ln();
+                    for p in added {
+                        at_list.push(p);
+                        paint.push(crate::motion::mix(colours[i - 1], colours[i], ((p - left) / total).powf(exponent)));
+                    }
+                }
+            }
+            at_list.push(right);
+            paint.push(colours[i]);
+        }
+        (at_list, paint)
+    }
+
+    // The colour at t along the line: between the stops around it; repeated past the last stop for a repeating gradient,
+    // the first or last colour beyond them otherwise.
+    fn colour_at(&self, t: f64, positions: &[f64], colours: &[u32]) -> u32 {
+        let n = positions.len();
+        if n == 1 || t.is_infinite() || t.is_nan() {
+            return colours[n - 1];
+        }
+        let mut t = t;
+        if self.repeating {
+            let span = positions[n - 1] - positions[0];
+            if span <= 1e-9 {
+                // A repeating gradient of no length: the average colour of its stops (CSS Images 3 §3.4.2).
+                return colours[n - 1];
+            }
+            t = positions[0] + (((t - positions[0]) % span) + span) % span;
+        }
+        // A point on a stop (to rounding) takes the colour from the stop on, as Skia does at a hard edge.
+        t = (t * 1e9).round_ties_even() / 1e9;
+        if t < positions[0] {
+            return colours[0];
+        }
+        if t >= positions[n - 1] {
+            return colours[n - 1];
+        }
+        let mut i = 1;
+        while i < n - 1 && t > positions[i] {
+            i += 1;
+        }
+        // At a stop shared by two colours (a hard edge), the later one from it on.
+        while i < n - 1 && positions[i] == positions[i + 1] && t >= positions[i] {
+            i += 1;
+        }
+        let (a, b) = (positions[i - 1], positions[i]);
+        if b - a <= 1e-12 {
+            return colours[i];
+        }
+        crate::motion::mix(colours[i - 1], colours[i], (t - a) / (b - a))
+    }
+}

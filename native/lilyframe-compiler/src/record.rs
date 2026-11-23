@@ -432,6 +432,11 @@ fn image(b: &mut Writer, image: &Image) {
     b.str(Some(&image.position));
     b.str(Some(&image.repeat));
     b.f64(image.alpha);
+    // The background layer under it (format 13), and the ones under that.
+    b.u8(image.under.is_some() as u8);
+    if let Some(under) = &image.under {
+        self::image(b, under);
+    }
 }
 
 /// The bundle's `NODE` section body: the count, then each node in pre-order with its parent's place (-1 for the

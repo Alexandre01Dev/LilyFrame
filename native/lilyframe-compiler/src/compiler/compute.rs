@@ -370,20 +370,74 @@ impl Compilation {
         }
     }
 
-    /// A background image the host draws when it may load.
+    /// The element's background images, the top one with the lower ones chained under it (`Image::under`): every
+    /// layer's url() the host may load and gradient (`gradient`), with its layer's size, position and repeat (the shorter
+    /// lists repeated, CSS Backgrounds 3 §2.2). A layer that cannot be drawn is left out and reported (the C# `Backdrop`).
     pub(crate) fn backdrop(&mut self, c: &Computed, paint: &mut HashSet<String>) -> Option<Image> {
-        let url = c.background_url.as_ref()?;
-        let Some(address) = self.options.resolve_image.as_ref().and_then(|r| r(url)) else {
+        let images: Vec<String> = match (&c.background_layers, &c.background_url) {
+            (Some(layers), _) => layers.clone(),
+            (None, Some(single)) => vec![format!("url({single})")],
+            (None, None) => Vec::new(),
+        };
+        let mut below: Option<Image> = None;
+        for i in (0..images.len()).rev() {
+            let Some(mut layer) = self.layer_image(&images[i], c, paint) else { continue };
+            let pick = |list: &Option<Vec<String>>, fallback: &String| match list {
+                Some(l) if !l.is_empty() => l[i % l.len()].clone(),
+                _ => fallback.clone(),
+            };
+            layer.is_background = true;
+            layer.size = pick(&c.background_sizes, &c.background_size);
+            layer.position = pick(&c.background_positions, &c.background_position);
+            layer.repeat = pick(&c.background_repeats, &c.background_repeat);
+            layer.alpha = if c.visible { c.group_opacity() } else { 0.0 };
+            layer.under = below.take().map(Box::new);
+            below = Some(layer);
+        }
+        below
+    }
+
+    // One layer's image: a url() the host may load, or a gradient it draws; None for none or what cannot be drawn.
+    fn layer_image(&mut self, image: &str, c: &Computed, paint: &mut HashSet<String>) -> Option<Image> {
+        let lower = image.trim().to_lowercase();
+        if lower.contains("gradient(") {
+            let canonical = self.gradient_text(&lower, c);
+            if crate::gradient::Gradient::parse(&canonical).is_some() {
+                return Some(Image::new(&format!("{}{canonical}", crate::gradient::PREFIX)));
+            }
+            paint.insert("background gradient not read (a grey fill where no colour is under it)".into());
+            return None;
+        }
+        if !lower.contains("url(") {
+            return None;
+        }
+        let url = super::paint::url(image, &mut HashSet::new())?;
+        let Some(address) = self.options.resolve_image.as_ref().and_then(|r| r(&url)) else {
             paint.insert("background image that may not load here (a grey fill where no colour is under it)".into());
             return None;
         };
-        let mut image = Image::new(&address);
-        image.is_background = true;
-        image.size = c.background_size.clone();
-        image.position = c.background_position.clone();
-        image.repeat = c.background_repeat.clone();
-        image.alpha = if c.visible { c.group_opacity() } else { 0.0 };
-        Some(image)
+        Some(Image::new(&address))
+    }
+
+    // A gradient's text for `gradient::Gradient`: its colours as #rrggbbaa (currentcolor the element's colour), its lengths
+    // in px or %, the rest as written.
+    fn gradient_text(&mut self, gradient: &str, c: &Computed) -> String {
+        let Some(open) = gradient.find('(') else { return gradient.to_string() };
+        if !gradient.ends_with(')') {
+            return gradient.to_string();
+        }
+        let mut parts = Vec::new();
+        for argument in super::paint::split_top_level(&gradient[open + 1..gradient.len() - 1], ',') {
+            let mut out = Vec::new();
+            for token in super::paint::tokens(&argument) {
+                match super::paint::try_color(&token) {
+                    Some(rgba) => out.push(format!("#{:08x}", rgba.unwrap_or(c.color))),
+                    None => out.push(self.units(&token, c)),
+                }
+            }
+            parts.push(out.join(" "));
+        }
+        format!("{}({})", gradient[..open].trim(), parts.join(", "))
     }
 
     /// What text can be measured in (see the C# `CheckText`).
