@@ -23,12 +23,6 @@ pub fn toggle_kind(ty: &str) -> Option<Control> {
 
 
 impl Compilation {
-    pub(crate) fn hints(&mut self, element: ElementId) -> Vec<crate::css_parser::Declaration> {
-        todo!("Hints")
-    }
-    pub(crate) fn dimension(&self, value: &str) -> Option<String> {
-        todo!("Dimension")
-    }
     pub(super) fn kept(&mut self, element: ElementId) -> Option<NodeId> {
         todo!("Kept")
     }
@@ -49,9 +43,5 @@ impl Compilation {
     }
     pub(crate) fn add_generated_text(&mut self, node: NodeId, text: &str, c: &Computed, own: &mut HashSet<String>) {
         todo!("AddGeneratedText")
-    }
-    /// Some(None): currentcolor.
-    pub(crate) fn pixels(&self, value: Option<&str>) -> Option<i32> {
-        todo!("Pixels")
     }
 }

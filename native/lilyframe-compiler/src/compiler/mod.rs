@@ -6,6 +6,7 @@ mod build;
 mod compute;
 mod finish;
 mod grid;
+mod hints;
 mod paint;
 mod stubs;
 
