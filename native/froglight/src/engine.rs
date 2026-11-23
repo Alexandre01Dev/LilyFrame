@@ -46,6 +46,9 @@ pub struct Optional {
     pub font_get_glyph_info_subpixel: Option<GlyphInfoSubpixelFn>,
     /// A face given back (its FreeType face, its glyphs).
     pub font_unload: Option<unsafe extern "C" fn(i32, i32)>,
+    /// The text options of every font made from now on, as FROG_TEXT_RENDERING spells them ("edge": DirectWrite ClearType
+    /// with Skia's gamma tables, as Edge draws text): 0 when taken.
+    pub font_set_render_preset: Option<unsafe extern "C" fn(*const c_char) -> i32>,
     /// A target whose attachments are chosen (colour 1 = RGBA8, depth 0 = none, samples): 0 on success.
     pub engine_create_render_target_ex: Option<CreateTargetExFn>,
     pub engine_destroy_render_target_ex: Option<unsafe extern "C" fn(u32, u32, u32)>,
@@ -107,6 +110,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, GlyphInfoSubpixelFn>(p)),
                         font_unload: find(b"font_unload\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, i32)>(p)),
+                        font_set_render_preset: find(b"font_set_render_preset\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const c_char) -> i32>(p)),
                         engine_create_render_target_ex: find(b"engine_create_render_target_ex\0")
                             .map(|p| std::mem::transmute::<*mut c_void, CreateTargetExFn>(p)),
                         engine_destroy_render_target_ex: find(b"engine_destroy_render_target_ex\0")

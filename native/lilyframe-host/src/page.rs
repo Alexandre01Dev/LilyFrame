@@ -57,6 +57,20 @@ pub struct Image {
     pub position: String,
     pub repeat: String,
     pub alpha: f64,
+    /// The background layer under this one (bundle format 13; CSS Backgrounds 3 §2.2: the first listed is on top).
+    pub under: Option<Box<Image>>,
+}
+
+impl Image {
+    /// This layer and those under it, the lowest first (the order they are painted in).
+    pub fn layers(&self) -> Vec<&Image> {
+        let mut layers = vec![self];
+        while let Some(under) = layers.last().and_then(|l| l.under.as_deref()) {
+            layers.push(under);
+        }
+        layers.reverse();
+        layers
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -369,14 +383,20 @@ fn sides(r: &mut Reader) -> Option<BorderSides> {
 }
 
 fn image(r: &mut Reader) -> Option<Image> {
-    Some(Image {
+    let mut image = Image {
         address: r.str()?,
         is_background: r.u8()? != 0,
         size: r.str()?,
         position: r.str()?,
         repeat: r.str()?,
         alpha: r.f64()?,
-    })
+        under: None,
+    };
+    // Format 13: a byte saying whether the layer under it follows, then it (a record of 12 ends here).
+    if !r.at_end() && r.u8()? != 0 {
+        image.under = Some(Box::new(self::image(r)?));
+    }
+    Some(image)
 }
 
 /// A record's properties: (tag, bytes), in the order written.

@@ -39,7 +39,7 @@ impl ImageStore {
     }
 
     pub fn has(&self, key: &str) -> bool {
-        self.images.get(key).is_some_and(|i| i.has_pixels()) || self.svg_of(key).is_some()
+        self.images.get(key).is_some_and(|i| i.has_pixels()) || self.svg_of(key).is_some() || gradient_of(key).is_some()
     }
 
     pub fn is_svg(&self, address: &str) -> bool {
@@ -86,6 +86,9 @@ impl ImageStore {
         upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32,
     ) -> Option<ImageTexture> {
         if !self.images.contains_key(key) {
+            if lilyframe_compiler::gradient::is_gradient(key) {
+                return self.gradient_image(key, upload);
+            }
             return self.svg_image(key, rounded, upload);
         }
         let image = self.images.get(key)?;
@@ -158,6 +161,30 @@ impl ImageStore {
         Some(t)
     }
 
+    /// A gradient drawn at the size its key gives (`address|PWxPH|WxH`: its pixels, and the CSS size it is drawn in), uploaded
+    /// once; its width and height are its pixels' (it has no natural size).
+    fn gradient_image(&mut self, key: &str, upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32) -> Option<ImageTexture> {
+        if let Some(t) = self.uploaded.get(key) {
+            return Some(*t);
+        }
+        let (rest, css) = key.rsplit_once('|')?;
+        let (address, pixels) = rest.rsplit_once('|')?;
+        let (pw, ph) = pixels.split_once('x')?;
+        let (w, h) = css.split_once('x')?;
+        let (pw, ph): (u32, u32) = (pw.parse().ok()?, ph.parse().ok()?);
+        let (w, h): (f32, f32) = (w.parse().ok()?, h.parse().ok()?);
+        let gradient = lilyframe_compiler::gradient::Gradient::parse(address)?;
+        let rgba = gradient.render(w as f64, h as f64, pw as usize, ph as usize);
+        let texture = upload(key, pw, ph, &rgba);
+        let t = ImageTexture { texture, width: pw, height: ph };
+        if texture != 0 {
+            self.textures += 1;
+            self.texture_bytes += rgba.len();
+        }
+        self.uploaded.insert(key.to_owned(), t);
+        Some(t)
+    }
+
     /// The natural size of an image (its raster; an SVG's at its natural size).
     pub fn size(&self, key: &str) -> Option<(u32, u32)> {
         match self.images.get(key) {
@@ -165,6 +192,18 @@ impl ImageStore {
             None => self.svg_of(key).map(|s| s.1),
         }
     }
+}
+
+/// A gradient's address, or a sized key of one (`address|PWxPH|WxH`), when it reads as one.
+fn gradient_of(key: &str) -> Option<lilyframe_compiler::gradient::Gradient> {
+    if !lilyframe_compiler::gradient::is_gradient(key) {
+        return None;
+    }
+    let address = match key.rsplit_once('|').and_then(|(rest, _)| rest.rsplit_once('|')) {
+        Some((address, _)) => address,
+        None => key,
+    };
+    lilyframe_compiler::gradient::Gradient::parse(address)
 }
 
 /// RGBA box-filtered from `w`×`h` down to `tw`×`th` (each target pixel the alpha-weighted mean of the source pixels it

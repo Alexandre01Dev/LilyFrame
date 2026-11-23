@@ -636,6 +636,14 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             return Err("the engine did not start".into());
         }
         (e.font_init)();
+        // Text as Edge draws it (DirectWrite ClearType, Skia's gamma tables, quarter-pixel pens), before the page's fonts
+        // are made; FROG_TEXT_RENDERING chooses otherwise (as the C# host since d3bc279a). An engine without text options
+        // draws its own text.
+        if std::env::var_os("FROG_TEXT_RENDERING").is_none_or(|v| v.is_empty())
+            && let Some(preset) = e.optional.font_set_render_preset
+        {
+            preset(engine::c("edge").as_ptr());
+        }
         if capture.is_some() || args.hidden {
             (e.window_set_hidden_hint)(1);
         }

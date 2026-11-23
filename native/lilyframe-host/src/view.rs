@@ -1454,10 +1454,23 @@ impl View {
     /// The node's images over its background and under its children: a picture in its content box, a background
     /// sized, placed and repeated in its padding box, clipped to its border box.
     fn paint_images(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, border: Rect, radius: f32, scale: f32) {
-        let images: Vec<Box<crate::page::Image>> =
-            [self.page.nodes[n].background.clone(), self.page.nodes[n].image.clone()].into_iter().flatten().collect();
+        // Its background layers, the lowest first (`Image::under`), then its picture.
+        let mut images: Vec<crate::page::Image> = Vec::new();
+        if let Some(background) = self.page.nodes[n].background.as_deref() {
+            images.extend(background.layers().into_iter().map(|l| crate::page::Image { under: None, ..l.clone() }));
+        }
+        if let Some(picture) = self.page.nodes[n].image.as_deref() {
+            images.push(picture.clone());
+        }
         for image in images {
-            if image.alpha <= 0.0 || !host.has_image(&image.address) {
+            // A gradient: drawn at the size it is shown at, as an image without a natural size (its area's).
+            let gradient = lilyframe_compiler::gradient::is_gradient(&image.address)
+                .then(|| lilyframe_compiler::gradient::Gradient::parse(&image.address))
+                .flatten();
+            if lilyframe_compiler::gradient::is_gradient(&image.address) && gradient.is_none() {
+                continue;
+            }
+            if image.alpha <= 0.0 || (gradient.is_none() && !host.has_image(&image.address)) {
                 continue;
             }
             let parent = self.page.nodes[n].parent.unwrap_or(n);
@@ -1468,11 +1481,12 @@ impl View {
             if area.w <= 0.0 || area.h <= 0.0 {
                 continue;
             }
-            let Some(natural) = host.image_size(&image.address) else {
+            let natural = if gradient.is_some() { Some((area.w, area.h)) } else { host.image_size(&image.address).map(|(w, h)| (w as f32, h as f32)) };
+            let Some(natural) = natural else {
                 list.rect(clip, (if image.is_background { 0x5A5A5A00 } else { 0xDDDDDD00 }) | alpha, 0.0, None);
                 continue;
             };
-            let (nw, nh) = (natural.0 as f32, natural.1 as f32);
+            let (nw, nh) = natural;
             if nw <= 0.0 || nh <= 0.0 {
                 continue;
             }
@@ -1498,7 +1512,16 @@ impl View {
                 (x, y, w, h) = paint::snap_image(x, y, w, h, density);
             }
             let mut key = image.address.clone();
-            if host.is_svg(&image.address) {
+            if let Some(gradient) = &gradient {
+                // At the screen's density, a pixel for a pixel; along an axis, a strip one pixel thick stretched across.
+                let (mut pw, mut ph) = (round(w * density).max(1.0) as u32, round(h * density).max(1.0) as u32);
+                match gradient.axis_aligned() {
+                    Some(true) => pw = 1,
+                    Some(false) => ph = 1,
+                    None => {}
+                }
+                key = format!("{}|{pw}x{ph}|{w}x{h}", image.address);
+            } else if host.is_svg(&image.address) {
                 let (pw, ph) = (round(w * density).max(1.0) as u32, round(h * density).max(1.0) as u32);
                 let sized = format!("{}|{pw}x{ph}", image.address);
                 if host.has_image(&sized) {
