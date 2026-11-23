@@ -591,6 +591,37 @@ public sealed class RustUiPaintTests
     }
 
     [Fact]
+    public void WritingModesGoThroughTheAbi()
+    {
+        // Document ABI 25: a 300 × 200 vertical-rl block stacks a 50 wide child from the right, 10 in from its margin;
+        // a patch of the display back to horizontal-tb stacks it from the top, filling the width.
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle block = Box(300, 200) with { Display = UiDisplay.Block, WritingMode = UiWritingMode.VerticalRl };
+        UiStyle child = Box(50, 0) with
+        {
+            Display = UiDisplay.Block,
+            Height = UiLength.Auto,
+            Margin = new UiEdgeLengths(UiLength.Points(0), UiLength.Points(0), UiLength.Points(10), UiLength.Points(0)),
+            WritingMode = UiWritingMode.VerticalRl,
+        };
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+            [UiOperation.Insert(UiNodeRef.None, block), UiOperation.Insert(UiNodeRef.Inserted(0), child)], text, out _));
+        UiSceneItem[] scene = new UiSceneItem[2];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        Assert.Equal((240.0, 0.0, 50.0, 200.0), (scene[1].X, scene[1].Y, scene[1].Width, scene[1].Height));
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+            [
+                UiOperation.Patch(UiNodeRef.Existing(fixture.Inserted[0]), UiStyleFields.Display,
+                    block with { WritingMode = UiWritingMode.HorizontalTb }),
+                UiOperation.Patch(UiNodeRef.Existing(fixture.Inserted[1]), UiStyleFields.Display,
+                    child with { WritingMode = UiWritingMode.HorizontalTb }),
+            ], text, out _));
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        Assert.Equal((0.0, 0.0, 50.0, 0.0), (scene[1].X, scene[1].Y, scene[1].Width, scene[1].Height));
+    }
+
+    [Fact]
     public void GridStringsGoThroughTheAbi()
     {
         // Document ABI 16: a grid container's track lists and areas and an item's named line, as ranges of the

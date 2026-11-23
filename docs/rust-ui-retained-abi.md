@@ -977,3 +977,13 @@ No structure changes: `LF_UI_ALIGN_NORMAL` (6; C# `UiAlign.Normal`, `flex::Align
 
 A host maps `normal` to `NORMAL` and `stretch` to `STRETCH`: a host that sends `STRETCH` for `normal` stretches a grid
 item with a ratio. Document ABIs 1 to 23 are refused; 87 static asserts.
+
+## Document ABI 25: writing modes
+
+No structure changes: the style's word at offset 772, reserved and zero since ABI 20, is `writing_mode`
+(`LF_UI_WRITING_MODE_HORIZONTAL_TB` 0, `_VERTICAL_RL` 1, `_VERTICAL_LR` 2, `_SIDEWAYS_RL` 3, `_SIDEWAYS_LR` 4; C#
+`UiStyle.WritingMode`, `UiWritingMode`), under `LF_UI_FIELD_DISPLAY`. A box lays its content out in its writing
+mode; one whose writing mode is not its parent's is a formatting context of its own, sized and placed in its parent's
+axes (docs/rust-ui-writing-modes.md). The host sends every node's computed value (it is inherited) and makes an
+inline box whose writing mode is not its parent's an inline-block (CSS Writing Modes 3 §3.1). Text is still painted
+horizontally. Document ABIs 1 to 24 are refused; 88 static asserts.

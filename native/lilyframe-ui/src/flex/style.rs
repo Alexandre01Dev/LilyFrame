@@ -317,6 +317,31 @@ pub enum Float {
     Right,
 }
 
+/// CSS `writing-mode` (CSS Writing Modes 3 §3.1): the axis lines run along (inline) and the way they stack (block).
+/// A box lays its content out in its own writing mode; one whose writing mode is not its parent's is a formatting
+/// context of its own (`pass::frame`). The `sideways` values lay out as the `vertical` ones (they only turn
+/// glyphs), but for `sideways-lr`, whose lines run bottom to top.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WritingMode {
+    #[default]
+    HorizontalTb,
+    /// Lines run top to bottom and stack right to left.
+    VerticalRl,
+    /// Lines run top to bottom and stack left to right.
+    VerticalLr,
+    /// As `vertical-rl`.
+    SidewaysRl,
+    /// Lines run bottom to top and stack left to right.
+    SidewaysLr,
+}
+
+impl WritingMode {
+    /// Lines run vertically: the inline axis is the physical vertical one.
+    pub fn is_vertical(self) -> bool {
+        self != WritingMode::HorizontalTb
+    }
+}
+
 /// CSS `clear` (CSS 2.1 §9.5.2): the floats of its block formatting context a block-level box or a float goes below.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Clear {
@@ -446,6 +471,8 @@ pub struct Style {
     /// trims its first in-flow child's block-start margin and its last one's block-end margin, with every margin that
     /// collapses with them.
     pub margin_trim: u8,
+    /// CSS `writing-mode`.
+    pub writing_mode: WritingMode,
 }
 
 /// [`Style::margin_trim`] bits.
@@ -554,6 +581,7 @@ impl Style {
         grid: GridStyle::DEFAULT,
         order: 0,
         margin_trim: 0,
+        writing_mode: WritingMode::HorizontalTb,
     };
 
     /// The same style with every zero stored as +0, so that equal styles have equal bits.

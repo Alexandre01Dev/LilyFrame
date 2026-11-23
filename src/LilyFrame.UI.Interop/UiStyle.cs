@@ -412,6 +412,23 @@ public enum UiFloat : uint
     Right = 2,
 }
 
+/// <summary>CSS <c>writing-mode</c> (<c>LF_UI_WRITING_MODE_*</c>, document ABI 25), patched with
+/// <see cref="UiStyleFields.Display"/>: the host sends every node's computed value (it is inherited) and makes an inline
+/// box whose writing mode is not its parent's an inline-block (CSS Writing Modes 3 §3.1).</summary>
+public enum UiWritingMode : uint
+{
+    /// <summary><c>horizontal-tb</c>.</summary>
+    HorizontalTb = 0,
+    /// <summary><c>vertical-rl</c>: lines run down and stack from the right.</summary>
+    VerticalRl = 1,
+    /// <summary><c>vertical-lr</c>: lines run down and stack from the left.</summary>
+    VerticalLr = 2,
+    /// <summary><c>sideways-rl</c>: laid out as <c>vertical-rl</c>.</summary>
+    SidewaysRl = 3,
+    /// <summary><c>sideways-lr</c>: lines run up and stack from the left.</summary>
+    SidewaysLr = 4,
+}
+
 /// <summary>CSS <c>clear</c> (<c>LF_UI_CLEAR_*</c>, document ABI 21), patched with <see cref="UiStyleFields.Position"/>.</summary>
 public enum UiClear : uint
 {
@@ -1001,7 +1018,8 @@ public record struct UiStyle
     public UiPointerFlags Pointer;
     /// <summary>CSS <c>margin-trim</c> (document ABI 20), patched with <see cref="Margin"/>.</summary>
     public UiMarginTrim MarginTrim;
-    private uint _marginTrimReserved;
+    /// <summary>CSS <c>writing-mode</c> (document ABI 25), patched with <see cref="UiStyleFields.Display"/>.</summary>
+    public UiWritingMode WritingMode;
     /// <summary>CSS <c>float</c> (document ABI 21), patched with <see cref="Position"/>.</summary>
     public UiFloat Float;
     /// <summary>CSS <c>clear</c> (document ABI 21), patched with <see cref="Position"/>.</summary>
@@ -1122,6 +1140,7 @@ public record struct UiStyle
         if ((fields & UiStyleFields.Display) != 0)
         {
             masked.Display = Display;
+            masked.WritingMode = WritingMode;
             masked.TableLayout = TableLayout;
             masked.BorderCollapse = BorderCollapse;
             masked.BorderSpacingX = BorderSpacingX;

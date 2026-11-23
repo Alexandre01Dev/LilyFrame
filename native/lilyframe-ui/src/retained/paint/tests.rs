@@ -6131,3 +6131,353 @@ fn grid_items_with_a_ratio_stretch_only_when_told() {
     assert_eq!(lay_out("100px", "100px", item(Some(1.0))), (0.0, 0.0));
     assert_eq!(lay_out("100px", "100px", item(None)), (100.0, 100.0));
 }
+
+/// Writing modes (CSS Writing Modes 3) as Edge 158 lays them out: a vertical box lays its content out with its axes
+/// turned (vertical-rl stacking blocks from the right); a box whose writing mode is not its parent's is a formatting
+/// context of its own, sized in its parent's axes, its auto inline size fitting its content within its containing
+/// block's block size; percentages and absolute insets stay physical, margins resolve against the inline size.
+#[test]
+fn writing_modes_lay_out_as_edge_does() {
+    use crate::flex::{Position, WritingMode};
+    let (rl, lr, tb) = (
+        WritingMode::VerticalRl,
+        WritingMode::VerticalLr,
+        WritingMode::HorizontalTb,
+    );
+    let length = |value: Option<f64>| value.map_or(Length::Auto, Length::Points);
+    let block = |width: Option<f64>, height: Option<f64>| {
+        let mut style = sized(0.0, 0.0);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        style.layout.shrink = 1.0;
+        style.layout.align_items = Align::Normal;
+        style.layout.width = length(width);
+        style.layout.height = length(height);
+        style
+    };
+    let mode = |mut style: Style, mode: WritingMode| {
+        style.layout.writing_mode = mode;
+        style
+    };
+    let flex = |mut style: Style| {
+        style.layout.display = Display::Flex;
+        style
+    };
+    let points = |[top, right, bottom, left]: [f64; 4]| EdgeLengths {
+        left: Length::Points(left),
+        top: Length::Points(top),
+        right: Length::Points(right),
+        bottom: Length::Points(bottom),
+    };
+    let margins = |mut style: Style, edges: [f64; 4]| {
+        style.layout.margin = points(edges);
+        style
+    };
+    let absolute = |mut style: Style| {
+        style.layout.position = Position::Absolute;
+        style
+    };
+    let relative = |mut style: Style| {
+        style.layout.position = Position::Relative;
+        style
+    };
+    // Nodes as (parent index in the list, style), the first the box measured from; rects as Edge gives them.
+    let lay_out = |nodes: &[(Option<usize>, Style)]| -> Vec<[f64; 4]> {
+        let (mut document, _) = document();
+        let mut operations = vec![insert(None, block(Some(1000.0), Some(600.0)))];
+        for &(parent, style) in nodes {
+            operations.push(insert(Some(parent.map_or(0, |parent| parent + 1)), style));
+        }
+        let ids = apply(&mut document, &operations, "");
+        rects_of(&document, &ids)[1..]
+            .iter()
+            .map(|rect| [rect.0, rect.1, rect.2, rect.3])
+            .collect()
+    };
+    let c = Some(0);
+    let mut percent = block(None, None);
+    percent.layout.width = Length::Percent(10.0);
+    percent.layout.height = Length::Percent(50.0);
+    percent.layout.margin.top = Length::Percent(10.0);
+    percent.layout.padding.left = Length::Percent(5.0);
+    let mut padded = mode(block(Some(300.0), Some(200.0)), rl);
+    padded.layout.padding = points([1.0, 2.0, 3.0, 4.0]);
+    let mut wrap = flex(mode(block(Some(300.0), Some(100.0)), rl));
+    wrap.layout.wrap = crate::flex::FlexWrap::Wrap;
+    let mut column = flex(mode(block(Some(300.0), Some(100.0)), lr));
+    column.layout.direction = crate::flex::FlexDirection::Column;
+    let mut grows = mode(block(Some(50.0), None), lr);
+    grows.layout.grow = 1.0;
+    let mut grows_down = mode(block(None, Some(50.0)), lr);
+    grows_down.layout.grow = 1.0;
+    let mut inset = absolute(mode(block(Some(50.0), Some(60.0)), lr));
+    inset.layout.inset = EdgeLengths {
+        right: Length::Points(10.0),
+        bottom: Length::Points(20.0),
+        ..EdgeLengths::AUTO
+    };
+    let mut across = absolute(mode(block(None, Some(10.0)), lr));
+    across.layout.inset = EdgeLengths {
+        left: Length::Points(0.0),
+        right: Length::Points(0.0),
+        ..EdgeLengths::AUTO
+    };
+    let mut placed = absolute(mode(block(Some(50.0), Some(60.0)), rl));
+    placed.layout.inset = EdgeLengths {
+        top: Length::Points(10.0),
+        left: Length::Points(20.0),
+        ..EdgeLengths::AUTO
+    };
+    let mut half = mode(block(Some(20.0), None), rl);
+    half.layout.height = Length::Percent(50.0);
+    let mut shrink_root = mode(block(None, Some(200.0)), rl);
+    shrink_root.layout.display = Display::FlowRoot;
+    shrink_root.layout.inline = true;
+    type Case = (&'static str, Vec<(Option<usize>, Style)>, Vec<[f64; 4]>);
+    let cases: Vec<Case> = vec![
+        (
+            "vertical-rl blocks",
+            vec![
+                (None, mode(block(Some(300.0), Some(200.0)), rl)),
+                (
+                    c,
+                    margins(
+                        mode(block(Some(50.0), Some(100.0)), rl),
+                        [0.0, 10.0, 0.0, 0.0],
+                    ),
+                ),
+                (c, mode(block(Some(30.0), None), rl)),
+                (c, margins(half, [5.0, 0.0, 0.0, 0.0])),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 200.0],
+                [240.0, 0.0, 50.0, 100.0],
+                [210.0, 0.0, 30.0, 200.0],
+                [190.0, 5.0, 20.0, 100.0],
+            ],
+        ),
+        (
+            "vertical-lr blocks",
+            vec![
+                (None, mode(block(Some(300.0), Some(200.0)), lr)),
+                (
+                    c,
+                    margins(
+                        mode(block(Some(50.0), Some(100.0)), lr),
+                        [0.0, 0.0, 0.0, 10.0],
+                    ),
+                ),
+                (c, mode(block(Some(30.0), None), lr)),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 200.0],
+                [10.0, 0.0, 50.0, 100.0],
+                [60.0, 0.0, 30.0, 200.0],
+            ],
+        ),
+        (
+            "vertical-rl inline-block sized by its content",
+            vec![
+                (None, shrink_root),
+                (c, mode(block(Some(50.0), Some(100.0)), rl)),
+                (c, mode(block(Some(30.0), None), rl)),
+            ],
+            vec![
+                [0.0, 0.0, 80.0, 200.0],
+                [30.0, 0.0, 50.0, 100.0],
+                [0.0, 0.0, 30.0, 200.0],
+            ],
+        ),
+        (
+            "orthogonal child in a horizontal block",
+            vec![
+                (None, block(Some(300.0), None)),
+                (c, mode(block(None, Some(100.0)), rl)),
+                (Some(1), mode(block(Some(40.0), None), rl)),
+                (Some(1), mode(block(Some(20.0), None), rl)),
+                (c, block(None, Some(10.0))),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 110.0],
+                [0.0, 0.0, 60.0, 100.0],
+                [20.0, 0.0, 40.0, 100.0],
+                [0.0, 0.0, 20.0, 100.0],
+                [0.0, 100.0, 300.0, 10.0],
+            ],
+        ),
+        (
+            "vertical-lr flex row",
+            vec![
+                (None, flex(mode(block(Some(100.0), Some(200.0)), lr))),
+                (c, grows_down),
+                (c, mode(block(None, Some(30.0)), lr)),
+            ],
+            vec![
+                [0.0, 0.0, 100.0, 200.0],
+                [0.0, 0.0, 100.0, 170.0],
+                [0.0, 170.0, 100.0, 30.0],
+            ],
+        ),
+        (
+            "vertical-rl margins collapse",
+            vec![
+                (None, mode(block(Some(300.0), Some(200.0)), rl)),
+                (
+                    c,
+                    margins(mode(block(Some(50.0), None), rl), [0.0, 0.0, 0.0, 20.0]),
+                ),
+                (
+                    c,
+                    margins(mode(block(Some(50.0), None), rl), [0.0, 30.0, 0.0, 0.0]),
+                ),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 200.0],
+                [250.0, 0.0, 50.0, 200.0],
+                [170.0, 0.0, 50.0, 200.0],
+            ],
+        ),
+        (
+            "vertical-rl absolute boxes",
+            vec![
+                (None, relative(mode(block(Some(300.0), Some(200.0)), rl))),
+                (c, absolute(mode(block(Some(50.0), Some(60.0)), rl))),
+                (c, placed),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 200.0],
+                [250.0, 0.0, 50.0, 60.0],
+                [20.0, 10.0, 50.0, 60.0],
+            ],
+        ),
+        (
+            "orthogonal box fits its content",
+            vec![
+                (None, block(Some(300.0), None)),
+                (c, mode(block(None, None), rl)),
+                (Some(1), mode(block(Some(40.0), Some(50.0)), rl)),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 50.0],
+                [0.0, 0.0, 40.0, 50.0],
+                [0.0, 0.0, 40.0, 50.0],
+            ],
+        ),
+        (
+            "orthogonal box wider than the viewport",
+            vec![
+                (None, block(Some(300.0), None)),
+                (c, mode(block(None, None), rl)),
+                (Some(1), mode(block(Some(40.0), Some(2000.0)), rl)),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 2000.0],
+                [0.0, 0.0, 40.0, 2000.0],
+                [0.0, 0.0, 40.0, 2000.0],
+            ],
+        ),
+        (
+            "orthogonal box in a definite height",
+            vec![
+                (None, block(Some(300.0), Some(200.0))),
+                (c, mode(block(None, None), rl)),
+                (Some(1), mode(block(Some(40.0), Some(50.0)), rl)),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 200.0],
+                [0.0, 0.0, 40.0, 50.0],
+                [0.0, 0.0, 40.0, 50.0],
+            ],
+        ),
+        (
+            "horizontal boxes in vertical-rl",
+            vec![
+                (None, mode(block(Some(300.0), Some(200.0)), rl)),
+                (c, mode(block(None, None), tb)),
+                (Some(1), block(Some(50.0), Some(20.0))),
+                (
+                    c,
+                    margins(mode(block(None, None), tb), [5.0, 6.0, 7.0, 8.0]),
+                ),
+                (Some(3), block(Some(500.0), Some(20.0))),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 200.0],
+                [250.0, 0.0, 50.0, 20.0],
+                [250.0, 0.0, 50.0, 20.0],
+                [-256.0, 5.0, 500.0, 20.0],
+                [-256.0, 5.0, 500.0, 20.0],
+            ],
+        ),
+        (
+            "flex column in vertical-lr",
+            vec![
+                (None, column),
+                (c, grows),
+                (c, mode(block(Some(30.0), None), lr)),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 100.0],
+                [0.0, 0.0, 270.0, 100.0],
+                [270.0, 0.0, 30.0, 100.0],
+            ],
+        ),
+        (
+            "wrapping flex row in vertical-rl",
+            vec![
+                (None, wrap),
+                (c, mode(block(Some(20.0), Some(60.0)), rl)),
+                (c, mode(block(Some(30.0), Some(60.0)), rl)),
+                (c, mode(block(None, Some(30.0)), rl)),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 100.0],
+                [280.0, 0.0, 20.0, 60.0],
+                [125.0, 0.0, 30.0, 60.0],
+                [0.0, 60.0, 155.0, 30.0],
+            ],
+        ),
+        (
+            "orthogonal flex item",
+            vec![
+                (None, flex(block(Some(300.0), Some(100.0)))),
+                (c, mode(block(None, None), rl)),
+                (Some(1), mode(block(Some(40.0), Some(30.0)), rl)),
+                (c, block(Some(20.0), None)),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 100.0],
+                [0.0, 0.0, 40.0, 100.0],
+                [0.0, 0.0, 40.0, 30.0],
+                [40.0, 0.0, 20.0, 100.0],
+            ],
+        ),
+        (
+            "vertical-rl percentages and padding",
+            vec![(None, padded), (c, mode(percent, rl))],
+            vec![[0.0, 0.0, 306.0, 204.0], [264.0, 21.0, 40.0, 100.0]],
+        ),
+        (
+            "vertical-lr absolute insets",
+            vec![
+                (None, relative(mode(block(Some(300.0), Some(200.0)), lr))),
+                (c, inset),
+                (c, across),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 200.0],
+                [240.0, 120.0, 50.0, 60.0],
+                [0.0, 0.0, 300.0, 10.0],
+            ],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, nodes, expected) in cases {
+        let laid_out = lay_out(&nodes);
+        if laid_out != expected {
+            failures.push(format!("{name}: {laid_out:?}, Edge {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

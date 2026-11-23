@@ -595,6 +595,8 @@ impl StylePatch {
             to.inline = from.inline;
             to.table = from.table;
             to.grid = from.grid;
+            // The writing mode goes with the display (document ABI 25).
+            to.writing_mode = from.writing_mode;
             style.grid = self.style.grid;
         }
         if has(fields::DIRECTION) {
@@ -1077,6 +1079,8 @@ struct StagedTree<'a> {
     slots: &'a [Slot],
     styles: &'a [Style],
     grids: &'a [String],
+    /// Some node has had a writing mode of its own.
+    writing_modes: bool,
 }
 
 impl UiDocument {
@@ -1246,6 +1250,10 @@ impl LayoutSource for StagedTree<'_> {
         (self.slots[index].node.is_some() && self.styles[index].grid.is_some())
             .then(|| self.grids[index].as_str())
     }
+
+    fn writing_modes(&self) -> bool {
+        self.writing_modes
+    }
 }
 
 /// Bounded retained document.
@@ -1351,6 +1359,8 @@ pub struct UiDocument {
     pub(crate) verify_commits: bool,
     /// `MAX_DOCUMENT_NODES`, lower in the tests that reach it.
     node_limit: usize,
+    /// A staged style has had a writing mode other than `horizontal-tb` (then the layout reads styles in frames).
+    writing_modes: bool,
     /// The verifier's measurer for measured leaves: a pure function of the content key, as the
     /// test's own measurer must be.
     #[cfg(test)]
@@ -1427,6 +1437,7 @@ impl UiDocument {
             #[cfg(test)]
             verify_commits: true,
             node_limit: MAX_DOCUMENT_NODES,
+            writing_modes: false,
             #[cfg(test)]
             verify_measurer: None,
             #[cfg(feature = "taffy")]
@@ -1927,6 +1938,17 @@ impl UiDocument {
                     {
                         self.invalidate_ancestry(slot)?;
                     }
+                    // Its children are frame roots, or no longer (`flex::pass::frame`).
+                    if old.layout.writing_mode != style.layout.writing_mode {
+                        let node = |slots: &[Slot], index: u32| {
+                            slots[index as usize].node.ok_or(RetainedError::InvalidTree)
+                        };
+                        let mut child = node(&self.staged_slots, slot)?.first_child;
+                        while let Some(index) = child {
+                            self.invalidate(index)?;
+                            child = node(&self.staged_slots, index)?.next_sibling;
+                        }
+                    }
                 }
             }
             Mutation::Move {
@@ -1996,6 +2018,7 @@ impl UiDocument {
             self.marks[index].restyled = self.batch;
             self.restyled.push(slot);
         }
+        self.writing_modes |= style.layout.writing_mode != flex::WritingMode::HorizontalTb;
         self.staged_styles[index] = style;
         Ok(())
     }
@@ -2217,6 +2240,7 @@ impl UiDocument {
             slots: &self.staged_slots,
             styles: &self.staged_styles,
             grids: self.grids.staged_all(),
+            writing_modes: self.writing_modes,
         };
         let mut measuring = Measuring {
             slots: &self.staged_slots,
@@ -2277,7 +2301,14 @@ impl UiDocument {
     /// unchanged too, and it is neither visited nor emitted. Bounds are recomputed on the way up.
     fn place_tree(&mut self, root: u32, record: u32) -> Result<(), Failure> {
         self.placement.clear();
-        if let Some(frame) = self.enter(root, record, 0.0, 0.0, 1)? {
+        if let Some(frame) = self.enter(
+            root,
+            record,
+            (0.0, 0.0),
+            flex::WritingMode::HorizontalTb,
+            (0.0, 0.0),
+            1,
+        )? {
             self.push_placement(frame)?;
         }
         while let Some(&top) = self.placement.last() {
@@ -2302,7 +2333,14 @@ impl UiDocument {
                     let next = self.staged_node(child)?.next_sibling;
                     self.placement[last].child = next;
                     self.placement[last].index += 1;
-                    match self.enter(child, child_record, top.rect.x, top.rect.y, top.depth + 1)? {
+                    match self.enter(
+                        child,
+                        child_record,
+                        (top.rect.x, top.rect.y),
+                        top.frame,
+                        (top.rect.width, top.rect.height),
+                        top.depth + 1,
+                    )? {
                         Some(frame) => self.push_placement(frame)?,
                         None => {
                             let node = self.staged_node(child)?;
@@ -2368,6 +2406,7 @@ impl UiDocument {
             bounds: Rect::EMPTY,
             fixed: false,
             contents: true,
+            frame: outer.frame,
         })
     }
 
@@ -2383,25 +2422,32 @@ impl UiDocument {
         Ok(())
     }
 
-    /// Place one node at `record`, relative to its parent's absolute origin. `None` when its box,
+    /// Place one node at `record`, relative to its parent's absolute origin: the record is in the writing mode its
+    /// parent laid it out in (`frame`), from the parent's border box (`parent`: width, height). `None` when its box,
     /// depth and layout identity are those already committed, so that its subtree is unchanged.
     fn enter(
         &mut self,
         slot: u32,
         record: u32,
-        origin_x: f64,
-        origin_y: f64,
+        (origin_x, origin_y): (f64, f64),
+        frame: flex::WritingMode,
+        parent: (f64, f64),
         depth: u32,
     ) -> Result<Option<Placement>, Failure> {
         let laid_out = *self.engine.record(record);
         if depth > MAX_DEPTH {
             return Err(self.failure_at(slot, RetainedError::DepthLimit));
         }
+        let (x, y, width, height) = flex::pass::frame::physical_rect(
+            (laid_out.x, laid_out.y, laid_out.width, laid_out.height),
+            frame,
+            parent,
+        );
         let rect = Rect {
-            x: origin_x + laid_out.x,
-            y: origin_y + laid_out.y,
-            width: laid_out.width,
-            height: laid_out.height,
+            x: origin_x + x,
+            y: origin_y + y,
+            width,
+            height,
         };
         let within = |value: f64| value.is_finite() && value.abs() <= MAX_COORDINATE;
         if !(within(rect.x)
@@ -2437,9 +2483,10 @@ impl UiDocument {
                     0.0
                 }
             };
+            let padding = flex::pass::frame::physical_edges(laid_out.padding, frame);
             [
-                laid_out.padding.right as f32,
-                laid_out.padding.bottom as f32,
+                padding.right as f32,
+                padding.bottom as f32,
                 bar(crate::flex::pass::VERTICAL_BAR),
                 bar(crate::flex::pass::HORIZONTAL_BAR),
             ]
@@ -2456,6 +2503,7 @@ impl UiDocument {
             return Ok(None);
         }
         let first_child = node.first_child;
+        let layout_frame = self.staged_styles[slot as usize].layout.writing_mode;
         let staged = self.node_mut(slot).map_err(Failure::of)?;
         staged.rect = Some(rect);
         staged.depth = depth;
@@ -2472,6 +2520,7 @@ impl UiDocument {
             bounds: Rect::EMPTY.union(rect),
             fixed: false,
             contents: false,
+            frame: layout_frame,
         }))
     }
 
@@ -2801,6 +2850,7 @@ impl UiDocument {
                 retired: false,
                 node: Some(node),
             });
+            self.writing_modes |= style.layout.writing_mode != flex::WritingMode::HorizontalTb;
             self.staged_styles.push(style);
             self.touch(new_slot)?;
         }
@@ -3541,8 +3591,10 @@ struct Placement {
     /// Union of the boxes placed so far in this subtree, and whether a fixed box is below it.
     bounds: Rect,
     fixed: bool,
-    /// A `display: contents` node: `record`, `rect` and `index` are the box's it is in.
+    /// A `display: contents` node: `record`, `rect`, `index` and `frame` are the box's it is in.
     contents: bool,
+    /// The writing mode its children's records are in.
+    frame: flex::WritingMode,
 }
 
 mod paint;
