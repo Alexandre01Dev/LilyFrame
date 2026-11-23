@@ -776,13 +776,20 @@ impl Hit<'_> {
         } else {
             spot
         };
-        // A transformed box (document ABI 36) is drawn through its transformation: the point goes back through it, into
+        // A transformed box (document ABI 37) is drawn through its transformation: the point goes back through it, into
         // the box's space as laid out, for the box and everything inside it (as the display list draws them).
         let spot = match (style.transform, node.rect) {
-            (Some(transform), Some(rect)) if transform.axis_aligned() => {
-                let (sx, sy, tx, ty) = transform.axis_map(rect.x, rect.y, rect.width, rect.height);
+            (Some(transform), Some(rect)) => {
+                let [a, b, c, d, e, f] =
+                    transform.absolute(rect.x, rect.y, rect.width, rect.height);
+                let det = a * d - b * c;
+                // A transformation that flattens the box to a line or a point: nothing of it can be hit.
+                if det == 0.0 || !det.is_finite() {
+                    return None;
+                }
+                let (x, y) = (spot.at.0 - e, spot.at.1 - f);
                 Spot {
-                    at: ((spot.at.0 - tx) / sx, (spot.at.1 - ty) / sy),
+                    at: ((d * x - c * y) / det, (a * y - b * x) / det),
                     ..spot
                 }
             }

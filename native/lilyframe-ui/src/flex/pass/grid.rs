@@ -123,6 +123,10 @@ pub(super) struct GridItem {
     carried: u32,
     /// A hypothetical empty item at a subgrid's edge no item of its touches, which carries its edge (CSS Grid 2 §9.3).
     empty: bool,
+    /// `justify-self: baseline` (1) or `last baseline` (2), 0 for neither, and how far right of its area's start its
+    /// margin box goes for its column's items to share their left border edges.
+    justified: u8,
+    shim_x: f64,
 }
 
 /// A subgrid's item carried up into a grid (CSS Grid 2 §9.3): the index (from the frame's first item) of the grid's
@@ -668,6 +672,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             limits,
             gaps,
         )?;
+        self.justify_shims(&frame);
         self.size_axis(
             &frame,
             0,
@@ -766,6 +771,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             );
             // A subgrid fills its area in its subgridded axes (CSS Grid 2 §9).
             let dx = if entry.subgrid & 1 != 0 { 0.0 } else { dx };
+            // Baseline-justified: on its column's shared left edge; a last baseline's group at the area's end.
+            let dx = match entry.justified {
+                1 => entry.shim_x,
+                2 => area_width - self.justify_extent(&frame, item, depth)? + entry.shim_x,
+                _ => dx,
+            };
             let dy = if entry.subgrid & 2 != 0 { 0.0 } else { dy };
             let dy = if entry.ascent.is_nan() {
                 dy
@@ -909,6 +920,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let limits = self.grid_limits(&style, cb_width, cb_height, extra_width, extra_height);
         let (child_base, child_count) = self.push_children(node)?;
         let frame = self.grid_frame(node, (child_base, child_count), [None, None], limits, gaps)?;
+        self.justify_shims(&frame);
         let space = if minimum {
             Space::MinContent
         } else {
@@ -1472,6 +1484,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     subgrid: 0,
                     carried: NONE,
                     empty: false,
+                    justified: 0,
+                    shim_x: 0.0,
                 },
             )?;
         }
@@ -3233,7 +3247,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let value = self.raw_contribution(frame, item, axis, kind, gaps, depth)?;
         // A baseline-aligned item takes the room its shim moves it down by; an automatic minimum is clamped after.
         let entry = self.ws.grid_items[item];
-        let value = if axis == 1 { value + entry.shim } else { value };
+        let value = if axis == 1 {
+            value + entry.shim
+        } else {
+            value + entry.shim_x
+        };
         let (limit, floor) = entry.clamp[axis];
         let shim = if axis == 1 { entry.shim } else { 0.0 };
         let value = if kind == 0 && !limit.is_nan() {
@@ -3597,6 +3615,77 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
     }
 
+    /// `justify-self: baseline` and `last baseline` (as Edge 158): a box parallel to its grid has no baseline in its
+    /// columns' axis but its border box's left edge, so the items of a column (by their first line) so justified share
+    /// it, each as far right as the largest left margin among them puts it; that shim widens their contributions.
+    fn justify_shims(&mut self, frame: &GridFrame<'s>) {
+        let container = self.style(frame.node);
+        let (items, count) = frame.items;
+        let mut any = false;
+        for item in items..items + count {
+            let entry = self.ws.grid_items[item];
+            if entry.carried != NONE || entry.subgrid & 1 != 0 {
+                continue;
+            }
+            let style = self.style(entry.node);
+            let kind = match justification(&container, &style).value {
+                Justify::Baseline => 1,
+                Justify::LastBaseline => 2,
+                _ => 0,
+            };
+            if kind == 0 || auto_count(&style.margin, true) > 0 {
+                continue;
+            }
+            self.ws.grid_items[item].justified = kind;
+            any = true;
+        }
+        if !any {
+            return;
+        }
+        let left = |pass: &Self, entry: &GridItem| pass.style(entry.node).margin.resolve(None).left;
+        for item in items..items + count {
+            let entry = self.ws.grid_items[item];
+            if entry.justified == 0 {
+                continue;
+            }
+            let shared = self.ws.grid_items[items..items + count]
+                .iter()
+                .filter(|other| {
+                    other.justified == entry.justified && other.lines[0].0 == entry.lines[0].0
+                })
+                .map(|other| left(self, other))
+                .fold(f64::NEG_INFINITY, f64::max);
+            self.ws.grid_items[item].shim_x = shared - left(self, &entry);
+        }
+    }
+
+    /// How far a last-baseline-justified item's group reaches from its areas' start: the shared left edge and the
+    /// widest of its items' border boxes and right margins after it.
+    fn justify_extent(
+        &mut self,
+        frame: &GridFrame<'s>,
+        item: usize,
+        depth: usize,
+    ) -> Result<f64, PassError> {
+        let entry = self.ws.grid_items[item];
+        let shared = entry.shim_x + self.style(entry.node).margin.resolve(None).left;
+        let (items, count) = frame.items;
+        let mut extent = 0.0f64;
+        for other in items..items + count {
+            let member = self.ws.grid_items[other];
+            if member.justified != entry.justified || member.lines[0].0 != entry.lines[0].0 {
+                continue;
+            }
+            let (_, width) = self.area(frame, member, 0);
+            let (_, height) = self.area(frame, member, 1);
+            let record = self.item_record(frame, other, width, Some(height), depth)?;
+            let laid = self.ws.records[record as usize].width;
+            let right = self.style(member.node).margin.resolve(Some(width)).right;
+            extent = extent.max(shared + laid + right);
+        }
+        Ok(extent)
+    }
+
     /// Baseline alignment (CSS Grid 1 §10.6, §11.5 step 1): the items `align-self: baseline` aligns, laid out at
     /// their columns' width, share their first row's baseline (the largest of their ascents: margin and first
     /// baseline, else border box bottom); each one's shim is how far that is below its own.
@@ -3882,8 +3971,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             };
         let dx = by_margins(style.margin.left, style.margin.right, free_x).unwrap_or_else(|| {
             let justify = justification(container, style);
+            // An absolute box shares no baseline: `last baseline` falls back to the end (as Edge 158, past the start
+            // too), `baseline` to the start.
             let offset = match justify.value {
-                Justify::End => free_x,
+                Justify::End | Justify::LastBaseline => free_x,
                 Justify::Center => free_x / 2.0,
                 _ => 0.0,
             };

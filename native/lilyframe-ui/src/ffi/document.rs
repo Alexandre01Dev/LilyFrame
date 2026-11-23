@@ -109,12 +109,12 @@ pub use pointer::{
 /// `contain_intrinsic_width` and `_height` (points, or auto for none), under `LF_UI_FIELD_DISPLAY` (`lf_ui_style` 824
 /// bytes, `lf_ui_op` 912).
 /// Version 30: `LF_UI_POSITION_STICKY` (4).
-/// Versions 31 to 35: see `include/lilyframe_ui.h`.
-/// Version 36: transforms. The style's `transform` (ten doubles at its end, `lf_ui_style` 904 bytes, `lf_ui_op` 992),
+/// Versions 31 to 36: see `include/lilyframe_ui.h`.
+/// Version 37: transforms. The style's `transform` (ten doubles at its end, `lf_ui_style` 904 bytes, `lf_ui_op` 992),
 /// under `LF_UI_FIELD_POSITION`: `retained::Transform`'s `a b c d e f ew fw eh fh`, all zero (or the identity) for
 /// none. A transformed box is a stacking context; the display list and hit-testing draw it through its transformation
 /// when it only moves and scales along the axes (the others are drawn untransformed for now). No layout changes.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 36;
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 37;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -255,6 +255,10 @@ const PAINT_TEXT: u32 = 3;
 const PAINT_CONTENT: u32 = 4;
 const PAINT_PUSH_CLIP: u32 = 5;
 const PAINT_POP_CLIP: u32 = 6;
+/// Document ABI 37: a transformation pushed (its matrix's `a b c d` in `radii` top left, top right, bottom right,
+/// bottom left; `e f` in `rect.x`, `rect.y`), and popped.
+const PAINT_PUSH_TRANSFORM: u32 = 7;
+const PAINT_POP_TRANSFORM: u32 = 8;
 
 /// `lf_ui_node_id`: all-zero means "no node".
 #[repr(C)]
@@ -1305,6 +1309,31 @@ fn raw_paint(command: PaintCommand) -> RawPaintCommand {
             node: raw_id(Some(node)),
             ..RawPaintCommand::default()
         },
+        PaintCommand::PushTransform {
+            node,
+            matrix: [a, b, c, d, e, f],
+        } => RawPaintCommand {
+            kind: PAINT_PUSH_TRANSFORM,
+            node: raw_id(Some(node)),
+            rect: RawPaintRect {
+                x: e as f32,
+                y: f as f32,
+                width: 0.0,
+                height: 0.0,
+            },
+            radii: RawPaintCorners {
+                top_left: a as f32,
+                top_right: b as f32,
+                bottom_right: c as f32,
+                bottom_left: d as f32,
+            },
+            ..RawPaintCommand::default()
+        },
+        PaintCommand::PopTransform { node } => RawPaintCommand {
+            kind: PAINT_POP_TRANSFORM,
+            node: raw_id(Some(node)),
+            ..RawPaintCommand::default()
+        },
     }
 }
 
@@ -2125,13 +2154,15 @@ fn raw_grid_line(line: GridLine, name: Label) -> RawGridLine {
 
 /// `LF_UI_JUSTIFY_SELF_*`, with `LF_UI_JUSTIFY_SELF_SAFE`; any other bit is malformed.
 const JUSTIFY_SAFE: u32 = 0x100;
-const JUSTIFY_VALUES: [Justify; 6] = [
+const JUSTIFY_VALUES: [Justify; 8] = [
     Justify::Auto,
     Justify::Normal,
     Justify::Stretch,
     Justify::Start,
     Justify::End,
     Justify::Center,
+    Justify::Baseline,
+    Justify::LastBaseline,
 ];
 
 fn justification(value: u32) -> Option<JustifyAlign> {

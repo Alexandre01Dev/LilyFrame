@@ -374,6 +374,12 @@ public enum UiJustify : uint
     Start = 3,
     End = 4,
     Center = 5,
+    /// <summary>
+    /// <c>baseline</c> and <c>last baseline</c> (document ABI 36): in a grid, the items of a column share their left border
+    /// edges, the group at the column's start or end; in block layout, as <see cref="Start"/>.
+    /// </summary>
+    Baseline = 6,
+    LastBaseline = 7,
     /// <summary>Or-ed into a value: safe overflow alignment.</summary>
     Safe = 0x100,
 }
@@ -651,7 +657,7 @@ public enum UiTextAlign : uint
 }
 
 /// <summary>
-/// A box's transformation (<c>lf_ui_style.transform</c>, document ABI 36): the map of the points of its border box,
+/// A box's transformation (<c>lf_ui_style.transform</c>, document ABI 37): the map of the points of its border box,
 /// relative to its top left corner, <c>x' = A x + C y + E + Ew w + Eh h</c>, <c>y' = B x + D y + F + Fw w + Fh h</c> for a
 /// border box <c>w</c> by <c>h</c> (percentages of <c>translate</c> and <c>transform-origin</c> are of it). All zero (the
 /// default) or <see cref="Identity"/> is none. The core draws and hit-tests a box through it when it only moves and
@@ -1185,7 +1191,7 @@ public record struct UiStyle
     /// <summary>See <see cref="ContainIntrinsicWidth"/>.</summary>
     public UiLength ContainIntrinsicHeight;
     /// <summary>
-    /// CSS <c>transform</c> (document ABI 36), with <c>transform-origin</c>, <c>translate</c>, <c>rotate</c> and
+    /// CSS <c>transform</c> (document ABI 37), with <c>transform-origin</c>, <c>translate</c>, <c>rotate</c> and
     /// <c>scale</c> folded in: the default (all zero) or <see cref="UiTransform.Identity"/> for none. Patched with
     /// <see cref="UiStyleFields.Position"/>; paint and hit-testing only, the box a stacking context.
     /// </summary>

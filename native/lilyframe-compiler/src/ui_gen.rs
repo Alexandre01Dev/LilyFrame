@@ -185,6 +185,8 @@ impl UiJustify {
     pub const Start: Self = Self(3);
     pub const End: Self = Self(4);
     pub const Center: Self = Self(5);
+    pub const Baseline: Self = Self(6);
+    pub const LastBaseline: Self = Self(7);
     pub const Safe: Self = Self(0x100);
 }
 
@@ -467,7 +469,7 @@ impl UiLengthUnit {
     pub const Stretch: Self = Self(6);
 }
 
-/// `lf_ui_style`, as the C# `UiStyle` lays it out (document ABI 36: 904 bytes).
+/// `lf_ui_style`, as the C# `UiStyle` lays it out (document ABI 37: 904 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct UiStyle {
