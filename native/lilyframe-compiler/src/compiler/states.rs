@@ -320,6 +320,15 @@ impl Compilation {
                 self.tree[old].strut = self.tree[fresh].strut.clone();
                 fields |= FIELD_CONTENT;
             }
+            // The after-change style's transitions are the ones that run (CSS Transitions 1 §3).
+            let transitions = self.tree[fresh].motion.as_ref().and_then(|m| m.transitions.clone());
+            if self.tree[old].motion.as_ref().and_then(|m| m.transitions.as_ref()) != transitions.as_ref() {
+                let motion = self.tree[old].motion.get_or_insert_with(Default::default);
+                motion.transitions = transitions;
+                if **motion == crate::node::NodeMotion::default() {
+                    self.tree[old].motion = None;
+                }
+            }
             let (o, f) = (&self.tree[old], &self.tree[fresh]);
             if o.grid != f.grid || o.grid_placement != f.grid_placement {
                 let (grid, placement) = (f.grid.clone(), f.grid_placement.clone());
@@ -397,7 +406,7 @@ pub fn changes(a: &UiStyle, b: &UiStyle) -> u32 {
     bit(4, a.align_items != b.align_items || a.justify_items != b.justify_items);
     bit(5, a.align_self != b.align_self || a.justify_self != b.justify_self || a.vertical_align != b.vertical_align || a.vertical_align_value != b.vertical_align_value);
     bit(6, a.align_content != b.align_content);
-    bit(7, a.position != b.position || a.zindex_kind != b.zindex_kind || a.zindex != b.zindex);
+    bit(7, a.position != b.position || a.zindex_kind != b.zindex_kind || a.zindex != b.zindex || a.transform != b.transform);
     bit(8, a.overflow != b.overflow || a.scrollbar_width != b.scrollbar_width);
     bit(9, a.box_sizing != b.box_sizing);
     bit(10, a.order != b.order);

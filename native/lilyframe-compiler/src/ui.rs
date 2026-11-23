@@ -93,6 +93,48 @@ impl UiCorners {
     }
 }
 
+/// `lf_ui_style.transform` (document ABI 36): the map of the points of a box's border box, relative to its top left
+/// corner, x' = a x + c y + e + ew w + eh h and y' = b x + d y + f + fw w + fh h for a border box w by h; all zero, or
+/// the identity, for none (the C# `UiTransform`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UiTransform {
+    pub a: f64,
+    pub b: f64,
+    pub c: f64,
+    pub d: f64,
+    pub e: f64,
+    pub f: f64,
+    pub ew: f64,
+    pub fw: f64,
+    pub eh: f64,
+    pub fh: f64,
+}
+
+#[allow(non_snake_case)]
+impl UiTransform {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, ew: f64, fw: f64, eh: f64, fh: f64) -> Self {
+        UiTransform { a, b, c, d, e, f, ew, fw, eh, fh }
+    }
+    pub const IDENTITY: UiTransform = UiTransform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0, ew: 0.0, fw: 0.0, eh: 0.0, fh: 0.0 };
+    /// None: the default (all zero) or the identity.
+    pub fn is_none(&self) -> bool {
+        *self == UiTransform::default() || *self == UiTransform::IDENTITY
+    }
+    /// It only moves and scales along the axes, without flipping: what the core draws transformed.
+    pub fn axis_aligned(&self) -> bool {
+        self.b == 0.0 && self.c == 0.0 && self.a > 0.0 && self.d > 0.0
+    }
+    pub fn zeroes_positive(&mut self) {
+        for v in [&mut self.a, &mut self.b, &mut self.c, &mut self.d, &mut self.e, &mut self.f, &mut self.ew, &mut self.fw, &mut self.eh, &mut self.fh] {
+            if *v == 0.0 {
+                *v = 0.0;
+            }
+        }
+    }
+}
+
 /// A string's place in a batch's text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UiTextRange {

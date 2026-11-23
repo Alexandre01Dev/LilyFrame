@@ -74,7 +74,8 @@ fn parse_rules(s: &str, i: &mut usize, nested: bool) -> Vec<Rule> {
                 continue;
             }
             *i = end + 1;
-            if GROUPING_RULES.contains(&name.as_str()) {
+            // @keyframes: its keyframes as style rules whose selectors are their offsets (from, to, 50%).
+            if GROUPING_RULES.contains(&name.as_str()) || name == "keyframes" || name == "-webkit-keyframes" {
                 let inner = parse_rules(s, i, true);
                 rules.push(Rule::Block { name, prelude, rules: inner });
             } else {

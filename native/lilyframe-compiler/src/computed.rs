@@ -29,6 +29,22 @@ pub struct CompiledScrollbar {
     pub thumb_active: Option<u32>,
 }
 
+/// transform, translate, rotate, scale, transform-origin as computed (folded in finish), the animation-* lists (None:
+/// none) and the transition-* lists (None: initial), apart: most elements have none of them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ComputedMotion {
+    pub transform: Option<String>,
+    pub translate: Option<String>,
+    pub rotate: Option<String>,
+    pub scale: Option<String>,
+    pub transform_origin: Option<String>,
+    pub animations: Option<crate::motion::AnimationLists>,
+    pub transition_properties: Option<Vec<String>>,
+    pub transition_durations: Option<Vec<String>>,
+    pub transition_easings: Option<Vec<String>>,
+    pub transition_delays: Option<Vec<String>>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Computed {
     /// Shared with the element's node and the elements of the same style once a page kept for its states is interned.
@@ -88,6 +104,8 @@ pub struct Computed {
     pub scrollbar_thumb: Option<u32>,
     pub scrollbar_track: Option<u32>,
     pub z_index: Option<i32>,
+    /// Transforms, animations and transitions (none for most elements).
+    pub motion: Option<Box<ComputedMotion>>,
     pub selectable: bool,
     pub cursor: Option<Cursor>,
     pub selection_background: Option<u32>,
@@ -223,6 +241,7 @@ impl Computed {
             scrollbar_thumb: None,
             scrollbar_track: None,
             z_index: None,
+            motion: None,
             selectable: true,
             cursor: None,
             selection_background: None,
@@ -264,6 +283,15 @@ impl Computed {
             justify_keyword: None,
             caret_color: None,
             clip_empty: false,
+        }
+    }
+
+    /// Changes its transforms, animations or transitions (none again when nothing is left).
+    pub fn with_motion(&mut self, f: impl FnOnce(&mut ComputedMotion)) {
+        let mut m = self.motion.take().unwrap_or_default();
+        f(&mut m);
+        if *m != ComputedMotion::default() {
+            self.motion = Some(m);
         }
     }
 

@@ -18,7 +18,7 @@ pub const PAINT: &[&str] = &[
     "border-right-color", "border-bottom-color", "border-radius", "border-top-left-radius", "border-top-right-radius",
     "border-bottom-right-radius", "border-bottom-left-radius", "text-decoration", "text-decoration-line", "opacity", "visibility",
     "box-shadow", "text-shadow", "filter", "backdrop-filter", "mix-blend-mode", "clip-path", "mask", "mask-image", "border-image",
-    "transition", "transition-property", "transition-duration", "list-style", "list-style-type", "list-style-image",
+    "transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "list-style", "list-style-type", "list-style-image",
     "background-size", "background-position", "background-repeat", "scrollbar-color", "z-index", "user-select", "appearance",
     "-webkit-appearance", "outline", "outline-style", "outline-width", "outline-color", "outline-offset", "caret-color", "cursor",
     "clip", "-webkit-mask", "-webkit-mask-image", "-webkit-mask-size", "-webkit-mask-position", "-webkit-mask-repeat", "mask-size",
@@ -464,14 +464,46 @@ impl Compilation {
                     not_drawn.insert("clip: rect() of some area (drawn unclipped)".into());
                 }
             }
-            "transition" | "transition-property" | "transition-duration" => {
-                if !wide
-                    && !matches!(value, "none" | "0s" | "all 0s" | "all")
-                    && !tokens(value).iter().all(|t| matches!(t.as_str(), "0s" | "none" | "all"))
-                {
-                    not_drawn.insert("transition (the page is shown at rest)".into());
+            "transition" => {
+                // Run by the host's transition runner when a state changes what they name (not inherited).
+                if wide {
+                    let from = if inherit { parent.motion.as_deref().cloned().unwrap_or_default() } else { Default::default() };
+                    c.with_motion(|m| {
+                        (m.transition_properties, m.transition_durations, m.transition_easings, m.transition_delays) =
+                            (from.transition_properties, from.transition_durations, from.transition_easings, from.transition_delays)
+                    });
+                    return;
                 }
+                let Some((p, d, e, l)) = crate::motion::TransitionSpec::shorthand(value) else {
+                    self.invalid(property, value);
+                    return;
+                };
+                c.with_motion(|m| (m.transition_properties, m.transition_durations, m.transition_easings, m.transition_delays) = (Some(p), Some(d), Some(e), Some(l)));
             }
+            "transition-property" | "transition-duration" | "transition-timing-function" | "transition-delay" => {
+                let from = parent.motion.as_deref();
+                let v = if wide {
+                    if inherit {
+                        from.and_then(|m| match property {
+                            "transition-property" => m.transition_properties.clone(),
+                            "transition-duration" => m.transition_durations.clone(),
+                            "transition-timing-function" => m.transition_easings.clone(),
+                            _ => m.transition_delays.clone(),
+                        })
+                    } else {
+                        None
+                    }
+                } else {
+                    Some(crate::motion::list(value))
+                };
+                c.with_motion(|m| match property {
+                    "transition-property" => m.transition_properties = v,
+                    "transition-duration" => m.transition_durations = v,
+                    "transition-timing-function" => m.transition_easings = v,
+                    _ => m.transition_delays = v,
+                });
+            }
+            "transition-behavior" => {}
             _ => {
                 // Shadows, filters, blending, clipping, masks, border images: drawn by a browser, not by the host yet.
                 if !wide && value != "none" && value != "normal" {

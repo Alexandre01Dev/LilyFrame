@@ -92,7 +92,7 @@ impl Compilation {
         }
     }
 
-    fn apply(&mut self, c: &mut Computed, parent: &Computed, d: &Declaration, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>, is_root_element: bool) {
+    pub(crate) fn apply(&mut self, c: &mut Computed, parent: &Computed, d: &Declaration, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>, is_root_element: bool) {
         let property = crate::values::logical_to_physical_in(&d.property, &c.writing_mode, &c.direction);
         // visibility hides without moving a box, but collapse takes a flex item out of its line.
         if property == "visibility" && d.value.to_ascii_lowercase().contains("collapse") {
@@ -843,8 +843,68 @@ impl Compilation {
                 };
                 matches!(value, "none" | "left" | "right" | "both" | "inline-start" | "inline-end")
             }
-            "transform" | "translate" | "rotate" | "scale" | "perspective" => value == "none",
-            "animation" | "animation-name" => value == "none",
+            "transform" => {
+                // Folded with translate, rotate, scale and transform-origin into the core's transformation (document ABI
+                // 36, see finish).
+                if value != "none" && super::transform::functions(value, &super::transform::compiled_length).is_none() {
+                    return false;
+                }
+                c.with_motion(|m| m.transform = (value != "none").then(|| value.to_string()));
+                true
+            }
+            "translate" | "rotate" | "scale" => {
+                let one = (value != "none").then_some(value);
+                if let Some(one) = one {
+                    let pick = |name: &str| (property == name).then_some(one);
+                    if super::transform::of(None, pick("translate"), pick("rotate"), pick("scale"), None, &super::transform::compiled_length).is_none() {
+                        return false;
+                    }
+                }
+                let one = one.map(str::to_string);
+                c.with_motion(|m| match property {
+                    "translate" => m.translate = one,
+                    "rotate" => m.rotate = one,
+                    _ => m.scale = one,
+                });
+                true
+            }
+            "transform-origin" => {
+                if super::transform::transform_origin(Some(value), &super::transform::compiled_length).is_none() {
+                    return false;
+                }
+                c.with_motion(|m| m.transform_origin = Some(value.to_string()));
+                true
+            }
+            // Nothing a flat box shows changes with it: its children are flattened as without it.
+            "perspective" => value == "none" || length(value, false).is_some(),
+            "animation" => {
+                // Run by the host's animation runner from the element's keyframes (see animations_of).
+                if value == "none" {
+                    c.with_motion(|m| m.animations = None);
+                    return true;
+                }
+                let Some(lists) = crate::motion::AnimationLists::shorthand(value) else { return false };
+                c.with_motion(|m| m.animations = Some(lists));
+                true
+            }
+            "animation-name" | "animation-duration" | "animation-timing-function" | "animation-delay" | "animation-iteration-count"
+            | "animation-direction" | "animation-fill-mode" | "animation-play-state" => {
+                let list = crate::motion::list(value);
+                c.with_motion(|m| {
+                    let had = m.animations.get_or_insert_with(Default::default);
+                    match property {
+                        "animation-name" => had.names = list.iter().map(|n| n.trim_matches(['"', '\'']).to_string()).collect(),
+                        "animation-duration" => had.durations = list,
+                        "animation-timing-function" => had.easings = list,
+                        "animation-delay" => had.delays = list,
+                        "animation-iteration-count" => had.iterations = list,
+                        "animation-direction" => had.directions = list,
+                        "animation-fill-mode" => had.fills = list,
+                        _ => had.states = list,
+                    }
+                });
+                true
+            }
             "contain" => {
                 // Size containment (document ABI 29): size and strict in both axes, inline-size in the inline one; paint
                 // containment (paint, content, strict) clips to the padding box; layout and style change nothing drawn.
@@ -1129,7 +1189,28 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "caption-side" => c.caption_bottom = source.caption_bottom,
         "float" => s.float = from.float,
         "clear" => s.clear = from.clear,
-        "transform" | "translate" | "rotate" | "scale" | "animation" | "animation-name" | "contain" | "zoom" => {}
+        "transform" | "translate" | "rotate" | "scale" | "transform-origin" => {
+            let v = source.motion.as_ref().and_then(|m| match property {
+                "transform" => m.transform.clone(),
+                "translate" => m.translate.clone(),
+                "rotate" => m.rotate.clone(),
+                "scale" => m.scale.clone(),
+                _ => m.transform_origin.clone(),
+            });
+            c.with_motion(|m| match property {
+                "transform" => m.transform = v,
+                "translate" => m.translate = v,
+                "rotate" => m.rotate = v,
+                "scale" => m.scale = v,
+                _ => m.transform_origin = v,
+            });
+        }
+        "animation" | "animation-name" | "animation-duration" | "animation-timing-function" | "animation-delay" | "animation-iteration-count"
+        | "animation-direction" | "animation-fill-mode" | "animation-play-state" => {
+            let v = source.motion.as_ref().and_then(|m| m.animations.clone());
+            c.with_motion(|m| m.animations = v);
+        }
+        "contain" | "zoom" | "perspective" => {}
         _ => {
             if INHERITED.contains(&property) {
                 let v = source.text_other.get(property).cloned();
