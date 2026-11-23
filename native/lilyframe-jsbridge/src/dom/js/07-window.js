@@ -43,8 +43,14 @@
     renderingWanted = true;
     if (frameDue === null) frameDue = clock + 16;
   }
+  // Iframes' realms: their event loops run on this one's clock, after its own tasks.
+  const childRealms = new Set();
   function nextDue() {
     let due = tasks.length ? clock : Infinity;
+    for (const r of childRealms) {
+      const d = parseFloat(r.__lily_next());
+      if (d < due) due = d;
+    }
     for (const t of timers.values()) if (t.due < due) due = t.due;
     if (frameDue !== null && frameDue < due) due = frameDue;
     return due === Infinity ? '' : String(due);
@@ -66,7 +72,11 @@
         runFrame();
         continue;
       }
-      if (!id) break;
+      if (!id) {
+        for (const r of childRealms) r.__lily_pump(String(clock));
+        if (tasks.length) continue;
+        break;
+      }
       const t = timers.get(id);
       if (t.interval) t.due = Math.max(clock, t.due) + t.interval;
       else timers.delete(id);

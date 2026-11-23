@@ -1,7 +1,10 @@
   // ---- Iframes: a connected iframe has a document of its own in this world (its src read from the site, its srcdoc,
   // or about:blank), a load event, contentDocument and a contentWindow. Its scripts do not run (one global here). ----
 
-  const frames = new Map(); // iframe id -> { doc, window }
+  const frames = new Map(); // iframe id -> { doc, window, realm }
+  // Whether iframes' pages run their scripts here, each in a realm of its own (the host's choice: FrogEngine's host runs
+  // an iframe's page in a world of its own; a test runner wants them here).
+  let frameScripts = false;
   const frameWindowOf = new Map(); // document id -> window object
   function blankDocument(url) {
     const doc = newDocument('html', 'text/html', url);
@@ -57,6 +60,8 @@
     const src = N.getAttr(iframe, 'src');
     const owner = N.owner(iframe);
     let doc;
+    if (frameScripts && newRealm && (srcdoc !== null || src === null || src === '' || /^about:blank/i.test(src)))
+      return loadRealm(iframe, srcdoc !== null ? 'about:srcdoc' : 'about:blank', srcdoc ?? '');
     if (srcdoc !== null) {
       doc = newDocument('html', 'text/html', 'about:srcdoc');
       N.parseDocument(doc, srcdoc);
@@ -68,6 +73,7 @@
       const path = /\.(xml|svg|xhtml|xht)(\?|#|$)/i.exec(url);
       const source = url.startsWith('data:') ? (hostFetch(url, 'GET', new Headers(), null) || {}).bytes : undefined;
       const text = source ? new TextDecoderImpl().decode(source) : hostCall('script.load', sitePath(url));
+      if (typeof text === 'string' && !path && frameScripts && newRealm) return loadRealm(iframe, url, text);
       if (typeof text !== 'string') doc = blankDocument(url);
       else if (path) {
         const type = { svg: 'image/svg+xml', xhtml: 'application/xhtml+xml', xht: 'application/xhtml+xml' }[path[1].toLowerCase()] || 'application/xml';
@@ -91,6 +97,26 @@
       fireEvent(wrap(iframe), new Event('load'));
     });
   }
+  // An iframe's page in a realm of its own: its document is built and its scripts run there.
+  function loadRealm(iframe, url, html) {
+    const doc = newDocument('html', 'text/html', url);
+    const previous = frames.get(iframe);
+    if (previous) { frameWindowOf.delete(previous.doc); if (previous.realm) childRealms.delete(previous.realm); }
+    const realm = newRealm(doc, G);
+    const entry = { doc, window: realm, realm };
+    frames.set(iframe, entry);
+    frameWindowOf.set(doc, realm);
+    childRealms.add(realm);
+    Object.defineProperty(realm, 'frameElement', { value: wrap(iframe), configurable: true, writable: true });
+    Object.defineProperty(realm, 'name', { value: N.getAttr(iframe, 'name') ?? '', configurable: true, writable: true });
+    documents.get(doc).readyState = 'complete';
+    realm.__lily_load(JSON.stringify({ href: url, html, viewport, frameScripts }));
+    realm.__lily_run();
+    queueTask(() => {
+      if (frames.get(iframe) !== entry) return;
+      fireEvent(wrap(iframe), new Event('load'));
+    });
+  }
   {
     const previousConnected = connectedSteps;
     connectedSteps = (id) => {
@@ -101,7 +127,7 @@
     disconnectedSteps = (id) => {
       previousDisconnected(id);
       const f = frames.get(id);
-      if (f) { frames.delete(id); frameWindowOf.delete(f.doc); }
+      if (f) { frames.delete(id); frameWindowOf.delete(f.doc); if (f.realm) childRealms.delete(f.realm); }
     };
     const previousAttribute = attributeSteps;
     attributeSteps = (e, local, ns, old, value) => {
@@ -111,7 +137,7 @@
   }
   isFrameWindow = (v) => [...frames.values()].some((f) => f.window === v);
   Object.defineProperties(G.HTMLIFrameElement.prototype, {
-    contentDocument: { get() { return wrap(frames.get(this[ID])?.doc || 0); }, configurable: true },
+    contentDocument: { get() { const f = frames.get(this[ID]); return f ? (f.realm ? f.realm.document : wrap(f.doc)) : null; }, configurable: true },
     contentWindow: { get() { return frames.get(this[ID])?.window ?? null; }, configurable: true },
   });
   Object.defineProperty(Document.prototype, 'defaultView', {

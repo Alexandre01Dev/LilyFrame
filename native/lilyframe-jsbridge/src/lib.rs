@@ -59,6 +59,7 @@ unsafe extern "C" {
     fn lilyjs_add_bytecode(js: *mut Lfjs, data: *const u8, length: usize) -> c_int;
     fn lilyjs_run_bytecode(js: *mut Lfjs, data: *const u8, length: usize) -> c_int;
     fn lilyjs_bytecode_hits(js: *mut Lfjs) -> u32;
+    fn lilyjs_set_dom_bytecode(js: *mut Lfjs, data: *const u8, length: usize);
     fn lilyjs_install_dom(js: *mut Lfjs, dom: *mut c_void);
 }
 
@@ -101,6 +102,10 @@ pub unsafe extern "C" fn lfjs_new(host: LfjsHost, user: *mut c_void, memory_limi
                 std::slice::from_raw_parts(text as *const u8, length).to_vec()
             })
         });
+        if let Some(bytes) = bytecode {
+            // Kept for the process: iframes' realms run it too.
+            lilyjs_set_dom_bytecode(js, bytes.as_ptr(), bytes.len());
+        }
         let mut status = match bytecode {
             Some(bytes) => lilyjs_run_bytecode(js, bytes.as_ptr(), bytes.len()),
             None => LFJS_BAD_BYTECODE,

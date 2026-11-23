@@ -19,7 +19,7 @@
   };
 
   const globals = {
-    window: G, self: G, frames: G, top: G, parent: G, opener: null, frameElement: null, closed: false, length: 0,
+    window: G, self: G, frames: G, top: realmParent ? realmParent.top : G, parent: realmParent || G, opener: null, frameElement: null, closed: false, length: 0,
     document: documentObject, location, history, navigator: navigatorObject, screen: screenObject, console: consoleObject,
     performance: performanceObject, crypto: cryptoObject, customElements: (() => { allowConstruct++; try { return new CustomElementRegistry(); } finally { allowConstruct--; } })(),
     localStorage: makeStorage('local'), sessionStorage: makeStorage('session'), CSS, visualViewport: null, isSecureContext: true,
@@ -405,8 +405,10 @@
       N.setRecording(false);
       for (const c of childIds(mainDocument)) N.remove(c);
       N.setRecording(true);
-      N.takeRecords();
+      // The host's records are the main realm's (an iframe's realm leaves them).
+      if (!realmMain) N.takeRecords();
       hostRecords.length = 0;
+      frameScripts = !!m.frameScripts;
       readyState = 'loading';
       clock = 0;
       pageModel = m.document ?? null;

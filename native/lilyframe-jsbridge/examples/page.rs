@@ -149,7 +149,8 @@ fn main() {
         }
     }
     let href = format!("http://web-platform.test:8000/{page}");
-    let load = format!("{{\"href\":{},\"viewport\":[800,600,1],\"html\":{}}}", json_string(&href), json_string(&html));
+    // A test runs its iframes' scripts here (each iframe a realm of its own).
+    let load = format!("{{\"href\":{},\"viewport\":[800,600,1],\"frameScripts\":{wpt},\"html\":{}}}", json_string(&href), json_string(&html));
     call(js, "__lily_load", &load);
     let start = std::time::Instant::now();
     call(js, "__lily_run", "");

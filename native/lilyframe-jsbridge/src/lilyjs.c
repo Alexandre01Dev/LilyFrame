@@ -48,6 +48,12 @@ struct lilyjs {
     uint32_t bytecode_hits;
     /* The native DOM (src/dom), when the world has one; freed with the world. */
     void *dom;
+    /* The DOM's bytecode (an envelope the Rust side keeps for the process), for the realms of iframes. */
+    const uint8_t *dom_bytecode;
+    size_t dom_bytecode_length;
+    /* Other realms (contexts of this runtime): an iframe's window each; freed with the world. */
+    JSContext **realms;
+    size_t realm_count, realm_capacity;
     /* Compiling (lilyjs_compile): a module's imports are placeholders, resolved for real when it runs. */
     int compiling;
 };
@@ -64,6 +70,12 @@ LILYJS_API void lilyjs_install_dom(lilyjs *js, void *dom)
 {
     js->dom = dom;
     dombind_install(js->ctx);
+}
+
+LILYJS_API void lilyjs_set_dom_bytecode(lilyjs *js, const uint8_t *data, size_t length)
+{
+    js->dom_bytecode = data;
+    js->dom_bytecode_length = length;
 }
 
 /* ---- Bytecode envelopes (lilyjs.h). ---- */
@@ -166,14 +178,22 @@ static const struct bytecode *find_bytecode(lilyjs *js, const char *code, size_t
 }
 
 /* A script by its source, or by its bytecode when the host gave the bytecode of that very source. */
+static JSValue evaluate_in(lilyjs *js, JSContext *ctx, const char *code, size_t length, const char *filename, int module);
+
 static JSValue evaluate(lilyjs *js, const char *code, size_t length, const char *filename, int module)
+{
+    return evaluate_in(js, js->ctx, code, length, filename, module);
+}
+
+/* A script by its source, or by its bytecode, in a realm. */
+static JSValue evaluate_in(lilyjs *js, JSContext *ctx, const char *code, size_t length, const char *filename, int module)
 {
     const struct bytecode *b = find_bytecode(js, code, length, module);
     if (b != NULL) {
         js->bytecode_hits++;
-        return run_payload(js->ctx, b->payload, b->length, b->flags);
+        return run_payload(ctx, b->payload, b->length, b->flags);
     }
-    return JS_Eval(js->ctx, code, length, filename ? filename : "<script>", module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL);
+    return JS_Eval(ctx, code, length, filename ? filename : "<script>", module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL);
 }
 
 static void set_buffer(char **buffer, size_t *length, const char *text, size_t text_length)
@@ -533,11 +553,69 @@ static JSValue eval_call(JSContext *ctx, JSValueConst this_val, int argc, JSValu
         return JS_EXCEPTION;
     const char *name = argc > 1 ? JS_ToCString(ctx, argv[1]) : NULL;
     int module = argc > 2 && JS_ToBool(ctx, argv[2]);
-    JSValue value = evaluate((lilyjs *)JS_GetContextOpaque(ctx), code, length, name, module);
+    JSValue value = evaluate_in((lilyjs *)JS_GetContextOpaque(ctx), ctx, code, length, name, module);
     JS_FreeCString(ctx, code);
     if (name)
         JS_FreeCString(ctx, name);
     return value;
+}
+
+static void install_globals(lilyjs *js, JSContext *ctx);
+
+/*
+ * __lily_new_realm(document, parent): an iframe's window. A new context of the world's runtime (its own globals and
+ * intrinsics; objects pass between them), with the same native DOM, running the DOM's bytecode with document as its
+ * main document and parent as its window's parent. Its global object is returned.
+ */
+static JSValue new_realm_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    (void)this_val;
+    lilyjs *js = (lilyjs *)JS_GetContextOpaque(ctx);
+    const uint8_t *payload;
+    size_t payload_length;
+    uint32_t flags;
+    uint64_t hash;
+    if (js->dom == NULL || js->dom_bytecode == NULL
+        || !open_envelope(js->dom_bytecode, js->dom_bytecode_length, &payload, &payload_length, &flags, &hash))
+        return JS_ThrowTypeError(ctx, "this world has no DOM for a realm");
+    if (js->realm_count == js->realm_capacity) {
+        size_t capacity = js->realm_capacity ? js->realm_capacity * 2 : 4;
+        JSContext **realms = (JSContext **)realloc(js->realms, capacity * sizeof *realms);
+        if (realms == NULL)
+            return JS_ThrowOutOfMemory(ctx);
+        js->realms = realms;
+        js->realm_capacity = capacity;
+    }
+    JSContext *realm = JS_NewContext(js->rt);
+    if (realm == NULL)
+        return JS_ThrowOutOfMemory(ctx);
+    js->realms[js->realm_count++] = realm;
+    JS_SetContextOpaque(realm, js);
+    JS_AddIntrinsicDOMException(realm);
+    install_globals(js, realm);
+    JSValue global = JS_GetGlobalObject(realm);
+    JS_SetPropertyStr(realm, global, "__lily_realm_main", argc > 0 ? JS_DupValue(ctx, argv[0]) : JS_UNDEFINED);
+    JS_SetPropertyStr(realm, global, "__lily_realm_parent", argc > 1 ? JS_DupValue(ctx, argv[1]) : JS_UNDEFINED);
+    dombind_install(realm);
+    JSValue done = run_payload(realm, payload, payload_length, flags);
+    if (JS_IsException(done)) {
+        JS_FreeValue(realm, global);
+        return JS_Throw(ctx, JS_GetException(realm));
+    }
+    JS_FreeValue(realm, done);
+    return global;
+}
+
+/* The globals a realm's DOM takes (and deletes): the host, eval, the microtask checkpoint, new realms. */
+static void install_globals(lilyjs *js, JSContext *ctx)
+{
+    (void)js;
+    JSValue global = JS_GetGlobalObject(ctx);
+    JS_SetPropertyStr(ctx, global, "__lily_host", JS_NewCFunction(ctx, host_call, "__lily_host", 2));
+    JS_SetPropertyStr(ctx, global, "__lily_eval", JS_NewCFunction(ctx, eval_call, "__lily_eval", 3));
+    JS_SetPropertyStr(ctx, global, "__lily_microtasks", JS_NewCFunction(ctx, microtasks_call, "__lily_microtasks", 0));
+    JS_SetPropertyStr(ctx, global, "__lily_new_realm", JS_NewCFunction(ctx, new_realm_call, "__lily_new_realm", 2));
+    JS_FreeValue(ctx, global);
 }
 
 LILYJS_API int lilyjs_abi_version(void) { return LILYJS_ABI_VERSION; }
@@ -574,11 +652,7 @@ LILYJS_API lilyjs *lilyjs_new(lilyjs_host host, void *user, size_t memory_limit,
     JS_SetContextOpaque(js->ctx, js);
     /* The web's DOMException (QuickJS-ng has it, off by default). */
     JS_AddIntrinsicDOMException(js->ctx);
-    JSValue global = JS_GetGlobalObject(js->ctx);
-    JS_SetPropertyStr(js->ctx, global, "__lily_host", JS_NewCFunction(js->ctx, host_call, "__lily_host", 2));
-    JS_SetPropertyStr(js->ctx, global, "__lily_eval", JS_NewCFunction(js->ctx, eval_call, "__lily_eval", 3));
-    JS_SetPropertyStr(js->ctx, global, "__lily_microtasks", JS_NewCFunction(js->ctx, microtasks_call, "__lily_microtasks", 0));
-    JS_FreeValue(js->ctx, global);
+    install_globals(js, js->ctx);
     return js;
 }
 
@@ -588,6 +662,9 @@ LILYJS_API void lilyjs_free(lilyjs *js)
         return;
     JS_UpdateStackTop(js->rt);
     JS_FreeValue(js->ctx, js->result);
+    for (size_t i = 0; i < js->realm_count; i++)
+        JS_FreeContext(js->realms[i]);
+    free(js->realms);
     JS_FreeContext(js->ctx);
     JS_FreeRuntime(js->rt);
     free(js->text);

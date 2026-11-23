@@ -3,12 +3,15 @@
 // The files of src/dom/js are concatenated in order into one script, this one opening its scope.
 (function () {
   'use strict';
-  const N = globalThis.__dom;
+  // An iframe's realm (__lily_new_realm) runs this same script with its document as the main one and its parent's
+  // window: the native DOM is the world's, shared; the interfaces and wrappers are the realm's own.
+  const realmMain = globalThis.__lily_realm_main;
+  const realmParent = globalThis.__lily_realm_parent;
+  const newRealm = globalThis.__lily_new_realm;
+  const N = realmMain ? Object.create(globalThis.__dom, { main: { value: () => realmMain } }) : globalThis.__dom;
   const host = globalThis.__lily_host;
   const evalScript = globalThis.__lily_eval;
-  delete globalThis.__dom;
-  delete globalThis.__lily_host;
-  delete globalThis.__lily_eval;
+  for (const k of ['__dom', '__lily_host', '__lily_eval', '__lily_realm_main', '__lily_realm_parent', '__lily_new_realm']) delete globalThis[k];
   const G = globalThis;
   const hostCall = (op, arg) => host(op, arg === undefined ? undefined : typeof arg === 'string' ? arg : JSON.stringify(arg));
   const hostJson = (op, arg) => {
@@ -100,8 +103,13 @@
 
   // ---- Wrappers: one per node, made the first time script reaches it. ----
 
-  const ID = Symbol('lily.node');
-  const wrappers = new Map();
+  // The node's id under a key every realm shares (Symbol.for), and one table of wrappers for the world: a node keeps
+  // the wrapper (and so the realm) it was first given, whichever realm reaches it later (an iframe's or its parent's).
+  const ID = Symbol.for('lily.node');
+  const SHARED_KEY = Symbol.for('lily.shared');
+  const shared = (realmParent && realmParent[SHARED_KEY]) || { wrappers: new Map() };
+  Object.defineProperty(globalThis, SHARED_KEY, { value: shared, configurable: false, enumerable: false });
+  const wrappers = shared.wrappers;
   let allowConstruct = 0;
   const idOf = (node) => (node !== null && typeof node === 'object' ? node[ID] : undefined);
   function bind(object, id) {

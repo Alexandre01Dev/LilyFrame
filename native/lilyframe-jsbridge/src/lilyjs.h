@@ -113,6 +113,9 @@ LILYJS_API int lilyjs_run_bytecode(lilyjs *js, const uint8_t *data, size_t lengt
 /* Gives the world the native DOM (src/dom: lfdom_new) and its __dom glue; the world frees it. */
 LILYJS_API void lilyjs_install_dom(lilyjs *js, void *dom);
 
+/* The DOM's bytecode (an envelope that outlives the world), so that iframes get realms of their own. */
+LILYJS_API void lilyjs_set_dom_bytecode(lilyjs *js, const uint8_t *data, size_t length);
+
 /* How many evaluations ran bytecode instead of their source. */
 LILYJS_API uint32_t lilyjs_bytecode_hits(lilyjs *js);
 
