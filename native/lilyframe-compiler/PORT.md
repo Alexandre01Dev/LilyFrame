@@ -14,5 +14,5 @@ the core's 784-byte style at document ABI 21); the Rust compiler writes the same
 | `Css/UserAgentStylesheet.cs` | `ua.rs` | to do |
 | `UiStyle.cs` (interop) | `ui.rs`, `ui_gen.rs` (generated) | ported |
 | `HtmlCssCompiler.cs` and its partials | `compiler/` | to do |
-| `LilyNode.cs` and the node's parts | `node.rs` | to do |
-| `LilyBundle.cs` (records) | `record.rs` | to do |
+| `LilyNode.cs` and the node's parts | `node.rs` | ported |
+| `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |

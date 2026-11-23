@@ -1,0 +1,276 @@
+//! A node as the page bundle writes it (the C# `LilyBundle.Record`): the core's style record, then what the host
+//! draws or does beside it, each property a tag and its bytes, little-endian as .NET's `BinaryWriter` writes them.
+
+use crate::node::{BorderSides, Image, NodeId, TextStyle, Tree};
+use std::collections::HashMap;
+
+/// The bundle's property tags (`LilyBundle.Prop`).
+pub mod prop {
+    pub const STYLE: u16 = 1;
+    pub const TEXT: u16 = 2;
+    pub const TEXT_STYLE: u16 = 3;
+    pub const STRUT: u16 = 4;
+    pub const FLAGS: u16 = 5;
+    pub const CURSOR: u16 = 6;
+    pub const FIELD: u16 = 7;
+    pub const CONTROL: u16 = 8;
+    pub const TAB_INDEX: u16 = 9;
+    pub const OUTLINE: u16 = 10;
+    pub const GRID: u16 = 11;
+    pub const GRID_PLACEMENT: u16 = 12;
+    pub const BORDER_SIDES: u16 = 13;
+    pub const CORNER_RADIUS: u16 = 14;
+    pub const IMAGE: u16 = 15;
+    pub const BACKGROUND: u16 = 16;
+    pub const RADII_PERCENT: u16 = 17;
+    pub const HOVER: u16 = 18;
+    pub const PRESSED: u16 = 19;
+    pub const COUNTER: u16 = 20;
+    pub const NAME: u16 = 21;
+    pub const TAG: u16 = 22;
+    pub const LABEL: u16 = 23;
+    pub const HREF: u16 = 24;
+    pub const Z_INDEX: u16 = 25;
+    pub const SELECTION: u16 = 26;
+    pub const MEDIA: u16 = 27;
+}
+
+/// .NET's `BinaryWriter`, little-endian.
+#[derive(Default)]
+pub struct Writer {
+    pub bytes: Vec<u8>,
+}
+
+impl Writer {
+    pub fn u8(&mut self, v: u8) {
+        self.bytes.push(v);
+    }
+    pub fn u16(&mut self, v: u16) {
+        self.bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn i32(&mut self, v: i32) {
+        self.bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn u32(&mut self, v: u32) {
+        self.bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn f32(&mut self, v: f32) {
+        self.bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn f64(&mut self, v: f64) {
+        self.bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn raw(&mut self, v: &[u8]) {
+        self.bytes.extend_from_slice(v);
+    }
+    /// `Str`: the UTF-8 bytes' count, then the bytes (null as empty).
+    pub fn str(&mut self, s: Option<&str>) {
+        let s = s.unwrap_or("");
+        self.i32(s.len() as i32);
+        self.raw(s.as_bytes());
+    }
+}
+
+const FLAG_LINE_BREAK: u32 = 1;
+const FLAG_SELECTABLE: u32 = 2;
+const FLAG_FIXED: u32 = 4;
+const FLAG_CLICK: u32 = 8;
+
+/// The node's record; `index` gives a node's place in the bundle's list (for a field's leaf, a counter's label).
+pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> {
+    let n = &tree[id];
+    let mut props: Vec<(u16, Vec<u8>)> = Vec::new();
+    let mut add = |tag: u16, body: &dyn Fn(&mut Writer)| {
+        let mut w = Writer::default();
+        body(&mut w);
+        props.push((tag, w.bytes));
+    };
+    add(prop::STYLE, &|b| b.raw(n.style.as_bytes()));
+    if let Some(text) = &n.text {
+        add(prop::TEXT, &|b| b.raw(text.as_bytes()));
+        add(prop::TEXT_STYLE, &|b| text_style(b, &n.text_style));
+    }
+    if let Some(strut) = &n.strut {
+        add(prop::STRUT, &|b| text_style(b, strut));
+    }
+    let flags = if n.line_break { FLAG_LINE_BREAK } else { 0 }
+        | if n.selectable { FLAG_SELECTABLE } else { 0 }
+        | if n.fixed { FLAG_FIXED } else { 0 }
+        | if n.click { FLAG_CLICK } else { 0 };
+    add(prop::FLAGS, &|b| b.u32(flags));
+    if n.cursor.keyword != crate::node::CursorKind::Auto || !n.cursor.images.is_empty() {
+        add(prop::CURSOR, &|b| {
+            b.u8(n.cursor.keyword as u8);
+            b.i32(n.cursor.images.len() as i32);
+            for image in &n.cursor.images {
+                b.str(Some(&image.address));
+                b.f64(image.hotspot_x.unwrap_or(f64::NAN));
+                b.f64(image.hotspot_y.unwrap_or(f64::NAN));
+            }
+        });
+    }
+    if let Some(field) = &n.field {
+        add(prop::FIELD, &|b| {
+            b.u8(field.kind as u8);
+            b.str(Some(&field.value));
+            b.str(Some(&field.placeholder));
+            b.str(field.name.as_deref());
+            b.u8((field.read_only as u8) | (field.disabled as u8) << 1 | (field.native_look as u8) << 2);
+            b.i32(field.max_length);
+            b.u32(field.value_rgba);
+            b.u32(field.placeholder_rgba);
+            b.u32(field.caret_rgba);
+            let focus = field.focus.as_ref();
+            b.u8(match focus {
+                None => 0,
+                Some(f) => {
+                    1 | if f.background.is_none() { 0 } else { 2 }
+                        | if f.border.is_none() { 0 } else { 4 }
+                        | if f.text.is_none() { 0 } else { 8 }
+                        | if f.outline { 16 } else { 0 }
+                }
+            });
+            b.u32(focus.and_then(|f| f.background).unwrap_or(0));
+            b.u32(focus.and_then(|f| f.border).unwrap_or(0));
+            b.u32(focus.and_then(|f| f.text).unwrap_or(0));
+            b.i32(field.leaf.and_then(|l| index.get(&l).copied()).unwrap_or(-1));
+        });
+    }
+    if n.control != crate::node::Control::None {
+        add(prop::CONTROL, &|b| b.u8(n.control as u8));
+    }
+    if let Some(tab) = n.tab_index {
+        add(prop::TAB_INDEX, &|b| b.i32(tab));
+    }
+    if let Some(outline) = &n.outline {
+        add(prop::OUTLINE, &|b| {
+            b.f64(outline.width);
+            b.f64(outline.offset);
+            b.u32(outline.rgba);
+            b.u8(outline.auto as u8);
+            b.u8(outline.line as u8);
+            b.u8(outline.sides.is_some() as u8);
+            if let Some(sides) = &outline.sides {
+                sides_of(b, sides);
+            }
+        });
+    }
+    if let Some(grid) = &n.grid {
+        add(prop::GRID, &|b| {
+            for s in [&grid.columns, &grid.rows, &grid.areas, &grid.auto_columns, &grid.auto_rows] {
+                b.str(s.as_deref());
+            }
+        });
+    }
+    if let Some(place) = &n.grid_placement {
+        add(prop::GRID_PLACEMENT, &|b| {
+            for line in [&place.row_start, &place.row_end, &place.column_start, &place.column_end] {
+                b.u32(line.kind.0);
+                b.i32(line.integer);
+                b.str(line.name.as_deref());
+            }
+        });
+    }
+    if let Some(sides) = &n.border_sides {
+        add(prop::BORDER_SIDES, &|b| sides_of(b, sides));
+    }
+    if n.corner_radius != 0.0 {
+        add(prop::CORNER_RADIUS, &|b| b.f32(n.corner_radius));
+    }
+    if let Some(picture) = &n.image {
+        add(prop::IMAGE, &|b| image(b, picture));
+    }
+    if let Some(background) = &n.background {
+        add(prop::BACKGROUND, &|b| image(b, background));
+    }
+    if n.radii_percent != Default::default() {
+        let pct = n.radii_percent;
+        add(prop::RADII_PERCENT, &|b| {
+            b.f64(pct.top_left);
+            b.f64(pct.top_right);
+            b.f64(pct.bottom_right);
+            b.f64(pct.bottom_left);
+        });
+    }
+    if n.hover_rgba != 0 {
+        add(prop::HOVER, &|b| b.u32(n.hover_rgba));
+    }
+    if n.pressed_rgba != 0 {
+        add(prop::PRESSED, &|b| b.u32(n.pressed_rgba));
+    }
+    if let Some(counter) = &n.counter {
+        add(prop::COUNTER, &|b| {
+            b.i32(index.get(&counter.label).copied().unwrap_or(-1));
+            b.str(Some(&counter.one));
+            b.str(Some(&counter.many));
+        });
+    }
+    for (tag, value) in [(prop::NAME, &n.name), (prop::TAG, &n.tag), (prop::LABEL, &n.label), (prop::HREF, &n.href)] {
+        if let Some(v) = value {
+            add(tag, &|b| b.raw(v.as_bytes()));
+        }
+    }
+    if let Some(z) = n.z_index {
+        add(prop::Z_INDEX, &|b| b.i32(z));
+    }
+    if n.selection_rgba != 0 || n.selection_text_rgba != 0 {
+        add(prop::SELECTION, &|b| {
+            b.u32(n.selection_rgba);
+            b.u32(n.selection_text_rgba);
+        });
+    }
+    if let Some(video) = &n.media {
+        add(prop::MEDIA, &|b| {
+            b.str(video.address.as_deref());
+            b.u8((video.controls as u8) | (video.autoplay as u8) << 1 | (video.looping as u8) << 2 | (video.muted as u8) << 3);
+        });
+    }
+    let mut w = Writer::default();
+    w.u16(props.len() as u16);
+    for (tag, bytes) in props {
+        w.u16(tag);
+        w.i32(bytes.len() as i32);
+        w.raw(&bytes);
+    }
+    w.bytes
+}
+
+fn text_style(b: &mut Writer, t: &TextStyle) {
+    b.i32(t.font_size);
+    b.u32(t.rgba);
+    b.f64(t.line_height);
+    b.f64(t.letter_spacing);
+    b.u8(t.underline as u8);
+    b.str(t.face.as_deref());
+}
+
+fn sides_of(b: &mut Writer, sides: &BorderSides) {
+    for side in [&sides.top, &sides.right, &sides.bottom, &sides.left] {
+        b.u8(side.line as u8);
+        b.u32(side.rgba);
+        b.u32(side.inner_rgba);
+    }
+}
+
+fn image(b: &mut Writer, image: &Image) {
+    b.str(Some(&image.address));
+    b.u8(image.is_background as u8);
+    b.str(Some(&image.size));
+    b.str(Some(&image.position));
+    b.str(Some(&image.repeat));
+    b.f64(image.alpha);
+}
+
+/// The bundle's `NODE` section body: the count, then each node in pre-order with its parent's place (-1 for the
+/// root) and its record.
+pub fn node_section(tree: &Tree, root: NodeId) -> Vec<u8> {
+    let nodes = tree.descendants_and_self(root);
+    let index: HashMap<NodeId, i32> = nodes.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
+    let mut w = Writer::default();
+    w.i32(nodes.len() as i32);
+    for &n in &nodes {
+        w.i32(tree[n].parent.and_then(|p| index.get(&p).copied()).unwrap_or(-1));
+        w.raw(&record(tree, n, &index));
+    }
+    w.bytes
+}

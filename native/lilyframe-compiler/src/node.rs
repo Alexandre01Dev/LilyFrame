@@ -1,0 +1,539 @@
+//! The compiler's output, ported from the C# `LilyNode` and its parts (`LilyNode.cs`, `LilyBorders.cs`,
+//! `LilyCursor.cs`, `LilyField.cs`, `LilyImages.cs`, `LilyMedia.cs`, `LilyShadowPainter.cs`, the grid records): a
+//! tree of boxes and text leaves in an arena, each with the core's style and what the host draws or does beside it.
+
+use crate::ui::{UiCorners, UiGridLineKind, UiStyle};
+
+pub type NodeId = usize;
+
+/// How a text leaf looks (`LilyTextStyle`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TextStyle {
+    pub font_size: i32,
+    pub rgba: u32,
+    pub line_height: f64,
+    pub letter_spacing: f64,
+    pub face: Option<String>,
+    pub underline: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum BorderLine {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+    Double,
+    TwoTone,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BorderSide {
+    pub line: BorderLine,
+    pub rgba: u32,
+    pub inner_rgba: u32,
+    pub css_style: Option<String>,
+    pub css_rgba: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BorderSides {
+    pub top: BorderSide,
+    pub right: BorderSide,
+    pub bottom: BorderSide,
+    pub left: BorderSide,
+}
+
+/// Chromium's lighter or darker shade of a colour (groove, ridge, inset, outset), `LilyBorderSides.Shade`.
+pub fn shade(rgba: u32, light: bool) -> u32 {
+    let alpha = rgba & 0xFF;
+    let r = (rgba >> 24) as i32;
+    let g = ((rgba >> 16) & 0xFF) as i32;
+    let b = ((rgba >> 8) & 0xFF) as i32;
+    if r == 0 && g == 0 && b == 0 {
+        return (if light { 0xA8A8A800u32 } else { 0x54545400u32 }) | alpha;
+    }
+    let far = if light {
+        (255 - r) * (255 - r) + (255 - g) * (255 - g) + (255 - b) * (255 - b)
+    } else {
+        r * r + g * g + b * b
+    };
+    if far <= if light { 3 * 20 * 20 } else { 3 * 32 * 32 } {
+        return rgba;
+    }
+    let v = r.max(g.max(b)) as f32 / 255f32;
+    let multiplier = if light { (v + 0.33f32).min(1f32) / v } else { ((v - 0.33f32) / v).max(0f32) };
+    const SCALE: f32 = 255.99998f32;
+    let channel = |c: i32| -> u32 { ((multiplier * (c as f32 / 255f32) * SCALE) as i32).clamp(0, 255) as u32 };
+    channel(r) << 24 | channel(g) << 16 | channel(b) << 8 | alpha
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CursorKind {
+    #[default]
+    Auto,
+    Default,
+    None,
+    ContextMenu,
+    Help,
+    Pointer,
+    Progress,
+    Wait,
+    Cell,
+    Crosshair,
+    Text,
+    VerticalText,
+    Alias,
+    Copy,
+    Move,
+    NoDrop,
+    NotAllowed,
+    Grab,
+    Grabbing,
+    AllScroll,
+    ColResize,
+    RowResize,
+    NResize,
+    EResize,
+    SResize,
+    WResize,
+    NeResize,
+    NwResize,
+    SeResize,
+    SwResize,
+    EwResize,
+    NsResize,
+    NeswResize,
+    NwseResize,
+    ZoomIn,
+    ZoomOut,
+}
+
+/// The CSS keyword of each cursor kind, in the enumeration's order.
+pub const CURSOR_NAMES: &[&str] = &[
+    "auto", "default", "none", "context-menu", "help", "pointer", "progress", "wait", "cell", "crosshair", "text",
+    "vertical-text", "alias", "copy", "move", "no-drop", "not-allowed", "grab", "grabbing", "all-scroll", "col-resize",
+    "row-resize", "n-resize", "e-resize", "s-resize", "w-resize", "ne-resize", "nw-resize", "se-resize", "sw-resize",
+    "ew-resize", "ns-resize", "nesw-resize", "nwse-resize", "zoom-in", "zoom-out",
+];
+
+impl CursorKind {
+    pub fn from_index(i: usize) -> CursorKind {
+        // SAFETY: CursorKind is repr(u8) with 36 variants numbered from 0, and i is checked.
+        assert!(i < CURSOR_NAMES.len());
+        unsafe { std::mem::transmute::<u8, CursorKind>(i as u8) }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CursorImage {
+    pub address: String,
+    pub hotspot_x: Option<f64>,
+    pub hotspot_y: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cursor {
+    pub keyword: CursorKind,
+    pub images: Vec<CursorImage>,
+}
+
+impl Cursor {
+    pub fn auto() -> Cursor {
+        Cursor::default()
+    }
+
+    /// `LilyCursor.Parse`: a `cursor` value (lower case) and as written (for the urls).
+    pub fn parse(value: &str, cased: &str, resolve: &dyn Fn(&str) -> Option<String>) -> Option<Cursor> {
+        let parts = top_level_commas(value);
+        let cased_parts = top_level_commas(cased);
+        if parts.is_empty() || parts.len() != cased_parts.len() {
+            return None;
+        }
+        let last = parts.last().unwrap().trim();
+        let last = match last {
+            "-webkit-grab" => "grab",
+            "-webkit-grabbing" => "grabbing",
+            "-webkit-zoom-in" => "zoom-in",
+            "-webkit-zoom-out" => "zoom-out",
+            other => other,
+        };
+        let keyword = CursorKind::from_index(CURSOR_NAMES.iter().position(|n| *n == last)?);
+        let mut images = Vec::new();
+        for part in &cased_parts[..cased_parts.len() - 1] {
+            let part = part.trim();
+            if part.len() < 4 || !part[..4].eq_ignore_ascii_case("url(") {
+                return None;
+            }
+            let close = part.find(')').filter(|&c| c > 0)?;
+            let url = part[4..close].trim().trim_matches(['"', '\'']);
+            let hotspot: Vec<&str> = part[close + 1..].split(' ').filter(|s| !s.is_empty()).collect();
+            let (mut x, mut y) = (None, None);
+            if hotspot.len() == 2 {
+                match (crate::number::parse_double(hotspot[0]), crate::number::parse_double(hotspot[1])) {
+                    (Some(hx), Some(hy)) => (x, y) = (Some(hx), Some(hy)),
+                    _ => return None,
+                }
+            } else if !hotspot.is_empty() {
+                return None;
+            }
+            if let Some(address) = resolve(url) {
+                images.push(CursorImage { address, hotspot_x: x, hotspot_y: y });
+            }
+        }
+        Some(Cursor { keyword, images })
+    }
+}
+
+fn top_level_commas(value: &str) -> Vec<&str> {
+    let b = value.as_bytes();
+    let mut parts = Vec::new();
+    let mut depth = 0;
+    let mut start = 0;
+    for i in 0..b.len() {
+        match b[i] {
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            b',' if depth == 0 => {
+                parts.push(&value[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&value[start..]);
+    parts
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FieldKind {
+    #[default]
+    Text,
+    Password,
+    Email,
+    Search,
+    Url,
+    Tel,
+    Number,
+    TextArea,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FieldFocus {
+    pub background: Option<u32>,
+    pub border: Option<u32>,
+    pub text: Option<u32>,
+    pub outline: bool,
+}
+
+/// An editable field (`LilyField`), as the compiler makes it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Field {
+    pub kind: FieldKind,
+    pub value: String,
+    pub placeholder: String,
+    pub name: Option<String>,
+    pub read_only: bool,
+    pub disabled: bool,
+    pub max_length: i32,
+    pub value_rgba: u32,
+    pub placeholder_rgba: u32,
+    pub caret_rgba: u32,
+    pub focus: Option<FieldFocus>,
+    pub native_look: bool,
+    /// The text leaf it shows its text in.
+    pub leaf: Option<NodeId>,
+}
+
+impl Field {
+    pub fn new(kind: FieldKind, value: &str, placeholder: &str) -> Field {
+        Field { kind, value: clean(kind, value), placeholder: placeholder.to_string(), max_length: -1, ..Default::default() }
+    }
+
+    pub fn shows_placeholder(&self) -> bool {
+        self.value.is_empty()
+    }
+
+    /// What the field shows: its placeholder when empty, a password's bullets, else its value.
+    pub fn shown(&self) -> String {
+        if self.value.is_empty() {
+            self.placeholder.clone()
+        } else if self.kind == FieldKind::Password {
+            "•".repeat(self.value.encode_utf16().count())
+        } else {
+            self.value.clone()
+        }
+    }
+}
+
+fn clean(kind: FieldKind, text: &str) -> String {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    if kind == FieldKind::TextArea { text } else { text.replace('\n', "") }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Control {
+    #[default]
+    None,
+    TextField,
+    TextArea,
+    Button,
+    Checkbox,
+    Radio,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Outline {
+    pub width: f64,
+    pub offset: f64,
+    pub rgba: u32,
+    pub auto: bool,
+    pub line: BorderLine,
+    pub sides: Option<BorderSides>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Grid {
+    pub columns: Option<String>,
+    pub rows: Option<String>,
+    pub areas: Option<String>,
+    pub auto_columns: Option<String>,
+    pub auto_rows: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GridLine {
+    pub kind: UiGridLineKind,
+    pub integer: i32,
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GridPlacement {
+    pub row_start: GridLine,
+    pub row_end: GridLine,
+    pub column_start: GridLine,
+    pub column_end: GridLine,
+}
+
+/// A picture (`LilyImage`): an image element's, or a background.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Image {
+    pub address: String,
+    pub is_background: bool,
+    pub size: String,
+    pub position: String,
+    pub repeat: String,
+    pub alpha: f64,
+}
+
+impl Image {
+    pub fn new(address: &str) -> Image {
+        Image {
+            address: address.to_string(),
+            is_background: false,
+            size: "auto".into(),
+            position: "0% 0%".into(),
+            repeat: "repeat".into(),
+            alpha: 1.0,
+        }
+    }
+}
+
+/// A video (`LilyMedia`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Media {
+    pub address: Option<String>,
+    pub controls: bool,
+    pub autoplay: bool,
+    pub looping: bool,
+    pub muted: bool,
+    pub poster: Option<Image>,
+    pub auto_width: bool,
+    pub auto_height: bool,
+    pub controls_list: Vec<String>,
+    pub no_picture_in_picture: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shadow {
+    pub x: f64,
+    pub y: f64,
+    pub blur: f64,
+    pub spread: f64,
+    pub rgba: Option<u32>,
+    pub inset: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Counter {
+    pub label: NodeId,
+    pub one: String,
+    pub many: String,
+}
+
+/// One node: a box, or a text leaf.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+    pub style: UiStyle,
+    pub text: Option<String>,
+    pub text_style: TextStyle,
+    pub field: Option<Field>,
+    pub cursor: Cursor,
+    pub strut: Option<TextStyle>,
+    pub line_break: bool,
+    pub control: Control,
+    pub tab_index: Option<i32>,
+    pub outline: Option<Outline>,
+    pub grid: Option<Grid>,
+    pub grid_placement: Option<GridPlacement>,
+    pub media: Option<Media>,
+    pub border_sides: Option<BorderSides>,
+    pub corner_radius: f32,
+    pub image: Option<Image>,
+    pub background: Option<Image>,
+    pub checked: bool,
+    pub disabled: bool,
+    pub radio_name: Option<String>,
+    pub label_for: Option<String>,
+    pub shadows: Option<Vec<Shadow>>,
+    pub radii_percent: UiCorners,
+    pub hover_rgba: u32,
+    pub pressed_rgba: u32,
+    pub click: bool,
+    pub counter: Option<Counter>,
+    pub name: Option<String>,
+    pub tag: Option<String>,
+    pub label: Option<String>,
+    pub href: Option<String>,
+    pub fixed: bool,
+    pub selectable: bool,
+    pub selection_rgba: u32,
+    pub selection_text_rgba: u32,
+    pub z_index: Option<i32>,
+    pub children: Vec<NodeId>,
+    pub parent: Option<NodeId>,
+}
+
+impl Node {
+    /// A box.
+    pub fn new(style: UiStyle) -> Node {
+        Node {
+            style,
+            text: None,
+            text_style: TextStyle::default(),
+            field: None,
+            cursor: Cursor::auto(),
+            strut: None,
+            line_break: false,
+            control: Control::None,
+            tab_index: None,
+            outline: None,
+            grid: None,
+            grid_placement: None,
+            media: None,
+            border_sides: None,
+            corner_radius: 0.0,
+            image: None,
+            background: None,
+            checked: false,
+            disabled: false,
+            radio_name: None,
+            label_for: None,
+            shadows: None,
+            radii_percent: UiCorners::default(),
+            hover_rgba: 0,
+            pressed_rgba: 0,
+            click: false,
+            counter: None,
+            name: None,
+            tag: None,
+            label: None,
+            href: None,
+            fixed: false,
+            selectable: true,
+            selection_rgba: 0,
+            selection_text_rgba: 0,
+            z_index: None,
+            children: Vec::new(),
+            parent: None,
+        }
+    }
+
+    /// A text leaf.
+    pub fn text(text: &str, text_style: TextStyle, style: Option<UiStyle>) -> Node {
+        let mut n = Node::new(style.unwrap_or_else(UiStyle::initial));
+        n.text = Some(text.to_string());
+        n.text_style = text_style;
+        n
+    }
+
+    pub fn is_clickable(&self) -> bool {
+        self.click || self.counter.is_some() || self.href.is_some()
+    }
+
+    pub fn is_focusable(&self) -> bool {
+        self.is_clickable() || self.field.as_ref().is_some_and(|f| !f.disabled) || self.control == Control::Button || self.tab_index.is_some()
+    }
+
+    pub fn is_interactive(&self) -> bool {
+        self.hover_rgba != 0
+            || self.pressed_rgba != 0
+            || self.is_clickable()
+            || self.field.is_some()
+            || self.control != Control::None
+            || self.tag.as_deref() == Some("label")
+    }
+}
+
+/// The nodes a compilation makes.
+#[derive(Clone, Debug, Default)]
+pub struct Tree {
+    pub nodes: Vec<Node>,
+}
+
+impl std::ops::Index<NodeId> for Tree {
+    type Output = Node;
+    fn index(&self, id: NodeId) -> &Node {
+        &self.nodes[id]
+    }
+}
+
+impl std::ops::IndexMut<NodeId> for Tree {
+    fn index_mut(&mut self, id: NodeId) -> &mut Node {
+        &mut self.nodes[id]
+    }
+}
+
+impl Tree {
+    pub fn add_node(&mut self, node: Node) -> NodeId {
+        self.nodes.push(node);
+        self.nodes.len() - 1
+    }
+
+    /// Appends `children` to `parent` (each without a parent yet).
+    pub fn add(&mut self, parent: NodeId, children: &[NodeId]) {
+        for &c in children {
+            debug_assert!(self.nodes[c].parent.is_none(), "a node has one parent");
+            self.nodes[c].parent = Some(parent);
+            self.nodes[parent].children.push(c);
+        }
+    }
+
+    /// This node and every node under it, in pre-order.
+    pub fn descendants_and_self(&self, id: NodeId) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        let mut stack = vec![id];
+        while let Some(n) = stack.pop() {
+            out.push(n);
+            for &c in self.nodes[n].children.iter().rev() {
+                stack.push(c);
+            }
+        }
+        out
+    }
+}
