@@ -896,7 +896,7 @@ pub fn is_toggle(dom: &crate::html::Dom, element: ElementId) -> Option<Control> 
     if e.tag != "input" {
         return None;
     }
-    super::stubs::toggle_kind(&e.attr("type").unwrap_or("").trim().lower_invariant())
+    toggle_kind(&e.attr("type").unwrap_or("").trim().lower_invariant())
 }
 
 /// Its box-shadows, a colour left out being the text colour.
@@ -924,5 +924,13 @@ fn iframe_of(s: &mut UiStyle) {
     }
     if s.rgba & 0xFF == 0 {
         s.rgba = FILL_MARKER;
+    }
+}
+
+fn toggle_kind(ty: &str) -> Option<Control> {
+    match ty {
+        "checkbox" => Some(Control::Checkbox),
+        "radio" => Some(Control::Radio),
+        _ => None,
     }
 }

@@ -9,7 +9,7 @@ mod grid;
 mod hints;
 mod paint;
 mod pseudo;
-mod stubs;
+mod states;
 
 use crate::casing::InvariantCase;
 use crate::cascade::{Cascade, Cascaded, Loader, Media, Origin};
@@ -114,6 +114,8 @@ pub struct CompiledPage {
     pub dom: Dom,
     /// The node each element became when the page was built.
     pub built: HashMap<ElementId, NodeId>,
+    /// What the page's states (`:hover`, `:focus`, media queries…) restyle from: None when it has none.
+    pub(crate) compilation: Option<Box<Compilation>>,
 }
 
 /// Properties that do not move a box: paint, interaction, and what only other layout modes read.
@@ -156,10 +158,22 @@ pub fn compile_dom(mut dom: Dom, options: CompileOptions) -> CompiledPage {
             not_drawn: Vec::new(),
             dom,
             built: HashMap::new(),
+            compilation: None,
         };
     };
     let mut compilation = Compilation::new(options, dom);
-    compilation.run(root)
+    let mut page = compilation.run(root);
+    // The compilation stays with the page when it has states, with only what they read kept.
+    if page.root.is_some()
+        && compilation.options.states
+        && (compilation.cascade.has_states() || compilation.cascade.has_conditions() || !compilation.viewport_elements.is_empty())
+    {
+        std::mem::swap(&mut compilation.dom, &mut page.dom);
+        compilation.trim();
+        std::mem::swap(&mut compilation.dom, &mut page.dom);
+        page.compilation = Some(Box::new(compilation));
+    }
+    page
 }
 
 /// One page being compiled: its cascade, and what it found.
@@ -183,7 +197,12 @@ pub struct Compilation {
     pub(crate) element_of: HashMap<NodeId, ElementId>,
     pub(crate) hidden_elements: HashSet<ElementId>,
     pub(crate) moved_to_viewport: HashMap<NodeId, (bool, bool)>,
-    pub(crate) pass: Option<stubs::RestylePass>,
+    pub(crate) pass: Option<states::RestylePass>,
+    pub(crate) state_rules: HashMap<ElementId, Vec<usize>>,
+    pub(crate) document_order: Option<HashMap<ElementId, usize>>,
+    pub(crate) page_state: states::PageState,
+    pub(crate) conditions_of: HashMap<ElementId, Vec<Rc<[String]>>>,
+    pub(crate) unapplied: u32,
     pub(crate) viewport_width: f64,
     pub(crate) viewport_height: f64,
     pub(crate) viewport_elements: HashSet<ElementId>,
@@ -248,6 +267,11 @@ impl Compilation {
             hidden_elements: HashSet::new(),
             moved_to_viewport: HashMap::new(),
             pass: None,
+            state_rules: HashMap::new(),
+            document_order: None,
+            page_state: (None, None, None, false),
+            conditions_of: HashMap::new(),
+            unapplied: 0,
             viewport_elements: HashSet::new(),
             counters: Vec::new(),
             elements_by_id: None,
@@ -310,6 +334,7 @@ impl Compilation {
             not_drawn: sorted(&self.not_drawn),
             dom: std::mem::take(&mut self.dom),
             built: std::mem::take(&mut self.built),
+            compilation: None,
         }
     }
 }

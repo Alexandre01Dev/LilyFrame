@@ -1,0 +1,468 @@
+//! A compiled page's dynamic states, ported from the C# `HtmlCssCompiler.States.cs`: where the pointer is
+//! (`:hover`), what a press is on (`:active`), what has the focus (`:focus`, `:focus-visible`, `:focus-within`), and
+//! the viewport's size (media queries, viewport units). Each change restyles only what a rule naming a state (or a
+//! flipped media condition) applies to differently, and what inherits from it: the elements are built again and the
+//! page's nodes patched with what differs.
+
+use super::{CompiledPage, Compilation};
+use crate::cascade::Media;
+use crate::computed::Computed;
+use crate::html::{ElementId, DOCUMENT};
+use crate::node::{Node, NodeId};
+use crate::selector::{self, MatchState};
+use crate::ui::UiStyle;
+use std::collections::{HashMap, HashSet};
+
+/// One change of state being applied: what it restyles, and what it found on the way.
+#[derive(Default)]
+pub struct RestylePass {
+    restyled: HashSet<ElementId>,
+    visited: HashSet<ElementId>,
+    inherit_changed: HashSet<ElementId>,
+    before: HashMap<ElementId, Computed>,
+}
+
+/// A node the pass keeps as it is (it and what is under it): nothing changed for it.
+const KEPT_NAME: &str = "\0kept";
+
+/// The pointer's element, the press's, the focus's, and whether the focus is visible.
+pub type PageState = (Option<ElementId>, Option<ElementId>, Option<ElementId>, bool);
+
+fn set_states(s: PageState) {
+    selector::set_state(MatchState { hovered: s.0, active: s.1, focused: s.2, focus_visible: s.3, any_state: false });
+}
+
+impl Compilation {
+    /// While a pass builds again: None for an element it rebuilds, otherwise a stand-in for its node, kept as it is.
+    pub(super) fn kept(&mut self, element: ElementId) -> Option<NodeId> {
+        let parent = self.dom[element].parent;
+        let old = self.node_of.get(&element).copied();
+        let pass = self.pass.as_mut().unwrap();
+        if pass.restyled.contains(&element) || parent.is_some_and(|p| pass.inherit_changed.contains(&p)) || old.is_none() {
+            pass.visited.insert(element);
+            if let Some(before) = self.computed.remove(&element) {
+                pass.before.insert(element, before);
+            }
+            return None;
+        }
+        let old = old.unwrap();
+        // A stand-in that looks like the node to the build around it (a block, a line break…).
+        let mut stand_in = Node::new(self.tree[old].style);
+        stand_in.name = Some(KEPT_NAME.into());
+        stand_in.line_break = self.tree[old].line_break;
+        Some(self.tree.add_node(stand_in))
+    }
+
+    /// An element computed again: what is under it is built again too when what it inherits changed.
+    pub(super) fn recomputed(&mut self, element: ElementId, now: &Computed) {
+        let pass = self.pass.as_mut().unwrap();
+        if !pass.before.get(&element).is_some_and(|before| inherits_same(before, now)) {
+            pass.inherit_changed.insert(element);
+        }
+    }
+
+    /// The element a node is (a text leaf or a generated box: the element it is part of); None outside the page.
+    fn element_of_node(&self, node: Option<NodeId>) -> Option<ElementId> {
+        let mut n = node;
+        while let Some(x) = n {
+            if let Some(&e) = self.element_of.get(&x) {
+                return Some(e);
+            }
+            n = self.tree[x].parent;
+        }
+        None
+    }
+
+    fn chain(&self, inner: Option<ElementId>) -> HashSet<ElementId> {
+        let mut chain = HashSet::new();
+        let mut e = inner;
+        while let Some(x) = e.filter(|&x| self.dom[x].tag != "#document") {
+            chain.insert(x);
+            if self.dom[x].tag == "label" {
+                if let Some(control) = selector::labelled_control(&self.dom, x) {
+                    chain.insert(control);
+                }
+            }
+            e = self.dom[x].parent;
+        }
+        chain
+    }
+
+    /// The elements in one of the two chains and not the other.
+    fn chain_change(&self, before: Option<ElementId>, after: Option<ElementId>, changed: &mut HashSet<ElementId>) {
+        if before == after {
+            return;
+        }
+        let (was, now) = (self.chain(before), self.chain(after));
+        changed.extend(was.difference(&now).copied());
+        changed.extend(now.difference(&was).copied());
+    }
+
+    /// Restyles the page for these states (nodes of the page; a text leaf or a generated box stands for its element);
+    /// returns how many nodes changed, and adds them to `patched`.
+    fn apply_states(&mut self, hovered: Option<NodeId>, active: Option<NodeId>, focused: Option<NodeId>, focus_visible: bool, patched: &mut HashSet<NodeId>) -> usize {
+        let focus = self.element_of_node(focused);
+        let next: PageState = (self.element_of_node(hovered), self.element_of_node(active), focus, focus.is_some() && focus_visible);
+        if next == self.page_state {
+            return 0;
+        }
+        let before = self.page_state;
+        self.page_state = next;
+        // The elements whose state changed: in or out of the pointer's chain, the press's, the focus's.
+        let mut changed = HashSet::new();
+        self.chain_change(before.0, next.0, &mut changed);
+        self.chain_change(before.1, next.1, &mut changed);
+        if before.2 != next.2 || before.3 != next.3 {
+            self.chain_change(before.2, next.2, &mut changed);
+            changed.extend(before.2);
+            changed.extend(next.2);
+        }
+        // What a rule can reach from them: their subtrees and their next siblings'.
+        let mut region: HashSet<ElementId> = HashSet::new();
+        for &element in &changed {
+            if region.contains(&element) {
+                continue;
+            }
+            region.extend(self.dom.descendants_and_self(element));
+            for sibling in self.dom.next_elements(element) {
+                region.extend(self.dom.descendants_and_self(sibling));
+            }
+        }
+        // The elements some rule naming a state applies to differently now.
+        let mut restyled = HashSet::new();
+        for &element in &region {
+            if !self.node_of.contains_key(&element) {
+                continue;
+            }
+            if !self.state_rules.contains_key(&element) {
+                let rules = self.cascade.state_rules_for(&self.dom, element);
+                self.state_rules.insert(element, rules);
+            }
+            let rules = self.state_rules[&element].clone();
+            for rule in rules {
+                set_states(before);
+                let was = self.cascade.state_rule_matches(rule, &self.dom, element);
+                set_states(next);
+                if self.cascade.state_rule_matches(rule, &self.dom, element) != was {
+                    restyled.insert(element);
+                    break;
+                }
+            }
+        }
+        set_states((None, None, None, false));
+        if restyled.is_empty() { 0 } else { self.rebuild(restyled, patched) }
+    }
+
+    /// The page for a viewport of this size: the rules whose media condition now answers otherwise, and the lengths in
+    /// viewport units, restyled; returns how many nodes changed.
+    fn resize(&mut self, width: f64, height: f64, patched: &mut HashSet<NodeId>) -> usize {
+        if width <= 0.0 || height <= 0.0 || (width, height) == (self.viewport_width, self.viewport_height) {
+            return 0;
+        }
+        let (before, after) = (self.cascade.media(), Media { width, height });
+        let flipped = self.cascade.flipped(before, after);
+        (self.viewport_width, self.viewport_height) = (width, height);
+        self.cascade.set_media(after);
+        // What a flipped condition may apply to, and what is sized in viewport units.
+        let mut restyled: HashSet<ElementId> = self.viewport_elements.clone();
+        if !flipped.is_empty() {
+            let elements: Vec<ElementId> = self.node_of.keys().copied().collect();
+            for element in elements {
+                if !self.conditions_of.contains_key(&element) {
+                    let lists = self.cascade.conditions_for(&self.dom, element);
+                    self.conditions_of.insert(element, lists);
+                }
+                if self.conditions_of[&element].iter().any(|list| list.iter().any(|c| flipped.contains(c))) {
+                    restyled.insert(element);
+                }
+            }
+        }
+        if restyled.is_empty() { 0 } else { self.rebuild(restyled, patched) }
+    }
+
+    /// The window widths from `from` to `to` where a media condition answers otherwise than one pixel narrower.
+    fn media_breaks(&mut self, height: f64, from: f64, to: f64) -> Vec<f64> {
+        let mut breaks = Vec::new();
+        if !self.cascade.has_conditions() {
+            return breaks;
+        }
+        let mut previous = Media { width: from, height };
+        let mut width = from + 1.0;
+        while width <= to {
+            let next = Media { width, height };
+            if !self.cascade.flipped(previous, next).is_empty() {
+                breaks.push(width);
+            }
+            previous = next;
+            width += 1.0;
+        }
+        breaks
+    }
+
+    /// Each element built again in the current state and viewport, from the outermost, its node patched with what changed.
+    fn rebuild(&mut self, restyled: HashSet<ElementId>, patched: &mut HashSet<NodeId>) -> usize {
+        set_states(self.page_state);
+        if self.document_order.is_none() {
+            let root = self.root_element.unwrap_or(DOCUMENT);
+            self.document_order = Some(self.dom.descendants_and_self(root).into_iter().enumerate().map(|(i, e)| (e, i)).collect());
+        }
+        let order = self.document_order.as_ref().unwrap();
+        let mut ordered: Vec<ElementId> = restyled.iter().copied().collect();
+        ordered.sort_by_key(|e| order.get(e).copied().unwrap_or(0));
+        self.pass = Some(RestylePass { restyled, ..Default::default() });
+        // The nodes built for the pass go after the page's, and are dropped once it is patched.
+        let arena = self.tree.nodes.len();
+        let mut count = 0;
+        for element in ordered {
+            if self.pass.as_ref().unwrap().visited.contains(&element) || !self.node_of.contains_key(&element) {
+                continue;
+            }
+            let is_root = Some(element) == self.root_element;
+            let parent = if is_root {
+                self.root_parent.clone()
+            } else if let Some(p) = self.dom[element].parent.and_then(|p| self.computed.get(&p)) {
+                p.clone()
+            } else {
+                continue;
+            };
+            let hidden = self.hidden_elements.contains(&element);
+            let fresh = self.build(element, &parent, is_root, hidden, &mut Vec::new());
+            let old = self.node_of[&element];
+            count += self.patch(old, fresh, patched);
+        }
+        self.pass = None;
+        set_states((None, None, None, false));
+        self.trim();
+        self.tree.nodes.truncate(arena);
+        count
+    }
+
+    /// Keeps between changes only what a change reads: the computed values of the elements with elements under them;
+    /// the pseudo-elements' declarations are read only while their element is built.
+    pub(super) fn trim(&mut self) {
+        self.pseudo_of.clear();
+        let leaves: Vec<ElementId> =
+            self.computed.keys().copied().filter(|&e| !self.dom[e].children.iter().any(|&c| !self.dom[c].is_text())).collect();
+        for leaf in leaves {
+            self.computed.remove(&leaf);
+        }
+    }
+
+    /// Gives `old`, and what is under it, what `fresh` has that differs; returns how many nodes changed.
+    fn patch(&mut self, old: NodeId, fresh: NodeId, patched: &mut HashSet<NodeId>) -> usize {
+        if self.tree[fresh].name.as_deref() == Some(KEPT_NAME) {
+            return 0;
+        }
+        if self.tree[old].text.is_some() != self.tree[fresh].text.is_some() {
+            self.unapplied += 1;
+            return 0;
+        }
+        let mut count = 0;
+        let mut style = self.tree[fresh].style;
+        // The root's overflow and the canvas's background stay the viewport's.
+        if let Some(&(overflow, canvas)) = self.moved_to_viewport.get(&old) {
+            if overflow {
+                style.overflow = self.tree[old].style.overflow;
+            }
+            if canvas {
+                style.rgba = self.tree[old].style.rgba;
+            }
+        }
+        let mut fields = 0u32;
+        let mut changed = false;
+        if self.tree[old].text.is_some() {
+            // A field's own text is the field's.
+            if self.tree[old].parent.is_some_and(|p| self.tree[p].field.is_some()) {
+                return 0;
+            }
+            if self.tree[old].text != self.tree[fresh].text || self.tree[old].text_style != self.tree[fresh].text_style {
+                let (text, text_style) = (self.tree[fresh].text.clone(), self.tree[fresh].text_style.clone());
+                self.tree[old].text = text;
+                self.tree[old].text_style = text_style;
+                changed = true;
+            }
+        } else {
+            let (o, f) = (&self.tree[old], &self.tree[fresh]);
+            if o.outline != f.outline || o.border_sides != f.border_sides || o.fixed != f.fixed || o.z_index != f.z_index {
+                let (outline, sides, fixed, z) = (f.outline.clone(), f.border_sides.clone(), f.fixed, f.z_index);
+                let o = &mut self.tree[old];
+                (o.outline, o.border_sides, o.fixed, o.z_index) = (outline, sides, fixed, z);
+                changed = true;
+            }
+            let (o, f) = (&self.tree[old], &self.tree[fresh]);
+            if o.image != f.image || o.background != f.background || o.radii_percent != f.radii_percent {
+                let (image, background, radii) = (f.image.clone(), f.background.clone(), f.radii_percent);
+                let o = &mut self.tree[old];
+                (o.image, o.background, o.radii_percent) = (image, background, radii);
+                changed = true;
+            }
+            if self.tree[old].strut != self.tree[fresh].strut {
+                self.tree[old].strut = self.tree[fresh].strut.clone();
+                fields |= FIELD_CONTENT;
+            }
+            let (o, f) = (&self.tree[old], &self.tree[fresh]);
+            if o.grid != f.grid || o.grid_placement != f.grid_placement {
+                let (grid, placement) = (f.grid.clone(), f.grid_placement.clone());
+                let o = &mut self.tree[old];
+                (o.grid, o.grid_placement) = (grid, placement);
+                fields |= FIELD_DISPLAY;
+            }
+            let (old_children, fresh_children) = (self.tree[old].children.clone(), self.tree[fresh].children.clone());
+            if old_children.len() == fresh_children.len() {
+                for (o, f) in old_children.into_iter().zip(fresh_children) {
+                    count += self.patch(o, f, patched);
+                }
+            } else {
+                self.unapplied += 1;
+            }
+        }
+        fields |= changes(&self.tree[old].style, &style);
+        if fields != 0 {
+            self.tree[old].style = style;
+            changed = true;
+        }
+        if changed {
+            patched.insert(old);
+        }
+        count + changed as usize
+    }
+}
+
+/// Whether what an element's children take from it is the same: what they inherit, and the box they are in.
+fn inherits_same(a: &Computed, b: &Computed) -> bool {
+    a.font_size == b.font_size
+        && a.line_height == b.line_height
+        && a.line_height_kind == b.line_height_kind
+        && a.font_family == b.font_family
+        && a.font_weight == b.font_weight
+        && a.font_style == b.font_style
+        && a.letter_spacing == b.letter_spacing
+        && a.text_align == b.text_align
+        && a.direction == b.direction
+        && a.writing_mode == b.writing_mode
+        && a.white_space == b.white_space
+        && *a.text_other == *b.text_other
+        && *a.custom == *b.custom
+        && a.color == b.color
+        && a.visible == b.visible
+        && a.list_markers == b.list_markers
+        && a.scrollbar_thumb == b.scrollbar_thumb
+        && a.scrollbar_track == b.scrollbar_track
+        && a.selectable == b.selectable
+        && a.selection_background == b.selection_background
+        && a.selection_text == b.selection_text
+        && (a.underline_inherited || a.underline_own) == (b.underline_inherited || b.underline_own)
+        && a.group_opacity() == b.group_opacity()
+        && a.caret_color == b.caret_color
+        && a.display == b.display
+        && a.style.display == b.style.display
+        && a.style.wrap == b.style.wrap
+}
+
+const FIELD_DISPLAY: u32 = 1 << 0;
+const FIELD_CONTENT: u32 = 1 << 28;
+
+/// The fields of a patch that carry what differs between two styles (the C# `Changes`, grouped as the core takes them).
+pub fn changes(a: &UiStyle, b: &UiStyle) -> u32 {
+    let mut f = 0u32;
+    let mut bit = |i: u32, differs: bool| {
+        if differs {
+            f |= 1 << i;
+        }
+    };
+    bit(0, a.display != b.display);
+    bit(1, a.direction != b.direction);
+    bit(2, a.wrap != b.wrap);
+    bit(3, a.justify_content != b.justify_content);
+    bit(4, a.align_items != b.align_items || a.justify_items != b.justify_items);
+    bit(5, a.align_self != b.align_self || a.justify_self != b.justify_self || a.vertical_align != b.vertical_align || a.vertical_align_value != b.vertical_align_value);
+    bit(6, a.align_content != b.align_content);
+    bit(7, a.position != b.position || a.zindex_kind != b.zindex_kind || a.zindex != b.zindex);
+    bit(8, a.overflow != b.overflow || a.scrollbar_width != b.scrollbar_width);
+    bit(9, a.box_sizing != b.box_sizing);
+    bit(10, a.order != b.order);
+    bit(11, a.rgba != b.rgba);
+    bit(12, a.grow != b.grow);
+    bit(13, a.shrink != b.shrink);
+    bit(14, a.aspect_ratio != b.aspect_ratio);
+    bit(15, a.basis != b.basis);
+    bit(16, a.width != b.width);
+    bit(17, a.height != b.height);
+    bit(18, a.min_width != b.min_width);
+    bit(19, a.min_height != b.min_height);
+    bit(20, a.max_width != b.max_width);
+    bit(21, a.max_height != b.max_height);
+    bit(22, a.row_gap != b.row_gap);
+    bit(23, a.column_gap != b.column_gap);
+    bit(24, a.padding != b.padding);
+    bit(25, a.margin != b.margin);
+    bit(26, a.inset != b.inset);
+    bit(27, a.border != b.border);
+    bit(
+        28,
+        a.content_kind != b.content_kind
+            || a.content != b.content
+            || a.font != b.font
+            || a.text_offset != b.text_offset
+            || a.text_length != b.text_length
+            || a.font_size != b.font_size
+            || a.line_height != b.line_height
+            || a.letter_spacing != b.letter_spacing
+            || a.white_space != b.white_space
+            || a.text_align != b.text_align
+            || a.line_height_unit != b.line_height_unit,
+    );
+    bit(29, a.border_rgba != b.border_rgba);
+    bit(30, a.radii != b.radii);
+    bit(31, a.text_rgba != b.text_rgba);
+    f
+}
+
+/// A compiled page's states, as the C# `LilyPageStates` gives them: each call restyles the page's nodes in place.
+impl CompiledPage {
+    /// Whether the page has states (a rule naming one, a media condition, a length in viewport units).
+    pub fn has_states(&self) -> bool {
+        self.compilation.is_some()
+    }
+
+    fn with_compilation<T>(&mut self, f: impl FnOnce(&mut Compilation) -> T) -> Option<T> {
+        let c = self.compilation.as_mut()?;
+        std::mem::swap(&mut c.dom, &mut self.dom);
+        std::mem::swap(&mut c.tree, &mut self.tree);
+        let out = f(c);
+        std::mem::swap(&mut c.dom, &mut self.dom);
+        std::mem::swap(&mut c.tree, &mut self.tree);
+        Some(out)
+    }
+
+    /// Restyles the page for these states (`hovered` the deepest node under the pointer, `active` the node a press is
+    /// on, `focused` the node with the focus, `focus_visible` when the keyboard gave it): how many nodes changed, and
+    /// which.
+    pub fn apply_states(&mut self, hovered: Option<NodeId>, active: Option<NodeId>, focused: Option<NodeId>, focus_visible: bool) -> (usize, HashSet<NodeId>) {
+        let mut patched = HashSet::new();
+        let count = self.with_compilation(|c| c.apply_states(hovered, active, focused, focus_visible, &mut patched)).unwrap_or(0);
+        (count, patched)
+    }
+
+    /// The page for a viewport of this size: how many nodes changed, and which.
+    pub fn resize(&mut self, width: f64, height: f64) -> (usize, HashSet<NodeId>) {
+        let mut patched = HashSet::new();
+        let count = self.with_compilation(|c| c.resize(width, height, &mut patched)).unwrap_or(0);
+        (count, patched)
+    }
+
+    /// The window widths from `from` to `to` where a media condition answers otherwise than one pixel narrower.
+    pub fn media_breaks(&mut self, height: f64, from: f64, to: f64) -> Vec<f64> {
+        self.with_compilation(|c| c.media_breaks(height, from, to)).unwrap_or_default()
+    }
+
+    /// Whether some box is sized in viewport units (a resize restyles it at every size).
+    pub fn uses_viewport_units(&self) -> bool {
+        self.compilation.as_ref().is_some_and(|c| !c.viewport_elements.is_empty())
+    }
+
+    /// The boxes states should have added or removed, which are not.
+    pub fn unapplied(&self) -> u32 {
+        self.compilation.as_ref().map_or(0, |c| c.unapplied)
+    }
+}
