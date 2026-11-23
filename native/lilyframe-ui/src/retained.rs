@@ -750,9 +750,11 @@ impl StylePatch {
         if has(fields::BORDER) {
             to.border = from.border;
         }
-        // z-index goes with the position (it is the paint order of positioned boxes).
+        // z-index goes with the position (it is the paint order of positioned boxes), and so does the transformation
+        // (document ABI 36: a stacking context, drawn where it moves the box).
         if has(fields::POSITION) {
             style.z_index = self.style.z_index;
+            style.transform = self.style.transform;
         }
         if has(fields::RGBA) {
             style.rgba = self.style.rgba;
@@ -1124,6 +1126,7 @@ fn same_text_layout(left: Option<Text>, right: Option<Text>) -> bool {
 /// which versions the display list.
 fn same_paint(left: &Style, right: &Style) -> bool {
     left.z_index == right.z_index
+        && left.transform == right.transform
         && left.strut == right.strut
         && left.line_break == right.line_break
         && left.rgba == right.rgba

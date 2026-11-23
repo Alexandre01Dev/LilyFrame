@@ -8894,3 +8894,33 @@ fn a_rotated_box_is_a_stacking_context_drawn_as_laid_out_for_now() {
         .collect();
     assert_eq!(nodes, vec![ids[2], ids[1]]);
 }
+
+#[test]
+fn a_transformation_patched_in_is_drawn_and_patched_out_is_gone() {
+    let (mut document, _) = document();
+    let root = sized(200.0, 100.0);
+    let mut card = sized(50.0, 40.0);
+    card.rgba = 0xff00_00ff;
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), card)],
+        "",
+    );
+    let moved = Style {
+        transform: Some(crate::retained::Transform {
+            e: 30.0,
+            ..crate::retained::Transform::IDENTITY
+        }),
+        ..card
+    };
+    let fill = |document: &UiDocument| match document.display_list().commands[0] {
+        PaintCommand::Fill { rect: r, .. } => r,
+        ref other => panic!("a fill: {other:?}"),
+    };
+    let scene = document.scene_revision();
+    apply(&mut document, &[patch(ids[1], fields::POSITION, moved)], "");
+    assert_eq!(fill(&document), rect(30.0, 0.0, 50.0, 40.0));
+    assert_ne!(document.scene_revision(), scene);
+    apply(&mut document, &[patch(ids[1], fields::POSITION, card)], "");
+    assert_eq!(fill(&document), rect(0.0, 0.0, 50.0, 40.0));
+}
