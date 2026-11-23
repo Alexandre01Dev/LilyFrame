@@ -528,6 +528,11 @@ pub struct Node {
     /// The element's transitions and animations, and the opacity an animation moves (the C# `Transitions`,
     /// `Animations`, `AnimatedOpacity`).
     pub motion: Option<Box<NodeMotion>>,
+    /// An element drawn as one picture faded as a whole (CSS's group opacity: its opacity under 1, or moved by an
+    /// animation): its own opacity, everything inside it compiled unfaded (the C# `LilyNode.GroupOpacity`).
+    pub group_opacity: Option<f64>,
+    /// A text leaf whose line height is a length: it keeps its pixels while a transition moves its size.
+    pub line_height_fixed: bool,
     pub children: Vec<NodeId>,
     pub parent: Option<NodeId>,
 }
@@ -591,6 +596,8 @@ impl Node {
             list_text_rgba: 0,
             iframe: None,
             motion: None,
+            group_opacity: None,
+            line_height_fixed: false,
             children: Vec::new(),
             parent: None,
         }

@@ -300,6 +300,7 @@ impl Compilation {
             if self.tree[old].text != self.tree[fresh].text || self.tree[old].text_style != self.tree[fresh].text_style {
                 let (text, text_style) = (self.tree[fresh].text.clone(), self.tree[fresh].text_style.clone());
                 self.tree[old].text = text;
+                self.tree[old].line_height_fixed = self.tree[fresh].line_height_fixed;
                 self.tree[old].text_style = text_style;
                 changed = true;
             }
@@ -321,6 +322,11 @@ impl Compilation {
             if self.tree[old].strut != self.tree[fresh].strut {
                 self.tree[old].strut = self.tree[fresh].strut.clone();
                 fields |= FIELD_CONTENT;
+            }
+            // Its group opacity (a state fading it; the host moves it over its opacity transition).
+            if self.tree[old].group_opacity != self.tree[fresh].group_opacity {
+                self.tree[old].group_opacity = self.tree[fresh].group_opacity;
+                changed = true;
             }
             // A state giving it animations or taking them away (CSS Animations 1 §3): the host starts the new ones, carries
             // on those still listed and cancels the others; nothing to restyle, but the node is reported (its state's delta
