@@ -327,6 +327,12 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
                 b.u8(a.fill as u8);
                 b.u8(a.paused as u8);
                 b.u32(a.fields);
+                // The lengths its keyframes move (format 11).
+                let kinds = a.lengths.as_deref().unwrap_or(&[]);
+                b.i32(kinds.len() as i32);
+                for &kind in kinds {
+                    b.u8(kind);
+                }
                 b.i32(a.frames.len() as i32);
                 for k in &a.frames {
                     b.f64(k.offset);
@@ -339,6 +345,13 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
                     }
                     b.f64(k.opacity);
                     easing_of(b, &k.easing);
+                    // Its lengths in the order of the length kinds (format 11), when it has them.
+                    let lengths = k.lengths.as_deref().unwrap_or(&[]);
+                    b.i32(lengths.len() as i32);
+                    for l in lengths {
+                        b.u32(l.unit.0);
+                        b.f64(l.value);
+                    }
                 }
             }
         });
