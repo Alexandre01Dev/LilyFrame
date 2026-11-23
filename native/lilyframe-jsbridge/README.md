@@ -1,17 +1,20 @@
 # lilyframe-jsbridge
 
 LilyFrame's JS bridge, the plan's `LilyFrame.JsBridge` (F3): QuickJS (quickjs-ng 0.18.0, MIT, its release amalgamation in
-`vendor/quickjs-ng`) and an emulated DOM (`src/dom.js`, embedded), behind a versioned C ABI of UTF-8 strings
-(`include/lilyframe_jsbridge.h`). Native, so every host uses the same library: FrogEngine's C# host through a thin
-P/Invoke layer (`LilyFrame.JsBridge` in FrogEngine-Csharp), FrogLight from Rust or C without .NET. Optional: an
-application has it with `frog add lilyframe_jsbridge`; a LilyFrame page of the site needs none of it.
+`vendor/quickjs-ng`) and an emulated DOM (a native core in Rust, `src/dom/`, and its JavaScript surface, `src/dom/js/`),
+behind a versioned C ABI of UTF-8 strings (`include/lilyframe_jsbridge.h`). Native, so every host uses the same library:
+FrogEngine's C# host through a thin P/Invoke layer (`LilyFrame.JsBridge` in FrogEngine-Csharp), FrogLight from Rust or C
+without .NET. Optional: an application has it with `frog add lilyframe_jsbridge`; a LilyFrame page of the site needs
+none of it.
 
 ```sh
 cargo build --release        # target/release/lilyframe_jsbridge.dll, liblilyframe_jsbridge.dylib, liblilyframe_jsbridge.so
-cargo test --release         # the DOM from Rust alone (page scripts in order, events, timers, selectors, countup.js, bytecode)
+cargo test --release         # the DOM from Rust alone: page scripts, events, timers, selectors, countup.js, bytecode, modules, html5lib
 pwsh -File tests/smoke.ps1   # Windows: the library loaded by a plain C program (commands for macOS and Linux in smoke.c)
-cargo run --release --example compile -- site/lib.js --out site/.lily/bytecode   # a build's bytecode, no .NET
-cargo run --release --example bench -- <library.js>[=dom]...                     # source vs bytecode: time, memory
+cargo run --release --example compile -- --site <site folder>                   # a site's build: <site>/.lily/bytecode, no .NET
+cargo run --release --example compile -- site/lib.js --out site/.lily/bytecode  # some scripts only
+cargo run --release --example page -- <site root> <page.html> [--wpt] [--ms n]  # a page (or a web-platform test) and its console
+cargo run --release --example bench -- <library.js>[=dom]...                    # source vs bytecode: time, memory
 ```
 
 ## Bytecode compiled ahead of time
@@ -24,56 +27,66 @@ script then runs from it (`JS_ReadObject`, `JS_EvalFunction`) with nothing parse
 another hash and runs from its source; an envelope of another QuickJS or damaged is refused and the source runs.
 QuickJS's bytecode reader is not safe against hostile input: only bytecode the host produced (its bundle's, its
 package's) is ever given, never bytecode from the network. The emulated DOM itself is compiled once per process: the
-first world compiles `dom.js`, every next one runs its bytecode. A site's envelopes live in
+first world compiles it, every next one runs its bytecode. A site's envelopes live in
 `<site root>/.lily/bytecode/<source hash, 16 hex digits>.lfjsbc`, which FrogEngine's host (`LilyScriptBytecode`,
-`LilyFrameDesktop --compile-scripts`) and FrogLight read the same way; the web export keeps the sources.
+`LilyFrameDesktop --compile-scripts`), `examples/compile --site` and FrogLight (its bundle's JSBC section) read the same
+way; the web export keeps the sources.
+
+ES modules too: a module of the page's site is named by its path in the site (`/lib/x.js`) at build and at run time
+alike (QuickJS knows a module by its name), so its bytecode serves its imports; the loader uses an envelope only when
+the names agree, and `import.meta.url` is the module's address. A module keeps its debug information (no source):
+`import.meta` finds its module by the name its functions carry. Compiling a module resolves nothing: QuickJS resolves a
+module's imports as it creates it, so placeholders stand in and the bytecode keeps the specifiers.
 
 Measured (`examples/bench`, Windows 11, release build, median of 15 fresh worlds; memory: QuickJS's allocations after
 the script, less an empty world's):
 
 | script | source | bytecode (stripped) | start from source | from bytecode | faster | memory after, from source | from bytecode |
 |---|---|---|---|---|---|---|---|
-| the emulated DOM (dom.js) | 53 KB | 46 KB | 5.53 ms | 0.85 ms | 6.5x | 335 KB | 239 KB |
+| the emulated DOM (a world's start) | 449 KB | 341 KB | 50.8 ms (the first world compiles it) | 11.4 ms | 4.5x | - | 1991 KB |
 | countup.js 2.10.1 | 6 KB | 5 KB | 0.53 ms | 0.04 ms | 12.6x | 25 KB | 15 KB |
 | lodash 4.17.21 (`lodash.js`, not minified) | 531 KB | 96 KB | 15.39 ms | 2.37 ms | 6.5x | 1365 KB | 608 KB |
 | marked 16.4.2 (`marked.umd.js`, minified) | 40 KB | 80 KB | 5.83 ms | 2.70 ms | 2.2x | 392 KB | 317 KB |
 
-A minified library's bytecode is bigger than its source, yet it starts faster and takes less memory. jQuery 3.7.1 does
-not load in the emulated DOM yet (its selector engine finds no `document` where it expects one).
+The todo apps (below) from their site's bytecode (`examples/compile --site`: 121 envelopes, none failing; `examples/page`,
+median of 7): React 18 75 -> 48 ms and 3106 -> 2924 KB, Vue 3 86 -> 35 ms and 3559 -> 3197 KB, Lit 3 (16 modules) about
+the same. A minified library's bytecode is bigger than its source, yet it starts faster and takes less memory.
 
-`build.rs` compiles quickjs-ng and `src/lilyjs.c` with the platform's C compiler through the `cc` crate (its only
-dependency, build time only). No quickjs-libc: scripts get no file, network or process access; one world per page,
-a memory limit, a stack limit and a time budget per call (an endless loop is stopped, the world goes on).
+`build.rs` compiles quickjs-ng, `src/lilyjs.c` and `src/dombind.c` with the platform's C compiler through the `cc` crate
+(its only dependency, build time only). No quickjs-libc: scripts get no file, network or process access; one world per
+page, a memory limit, a stack limit and a time budget per call (an endless loop is stopped, the world goes on).
 
 ## The emulated DOM
 
-The DOM holds the page's tree; the host gives it the page (`__lily_load`), runs its scripts (`__lily_run`), sends
-events and the time (`__lily_event`, `__lily_pump`) and applies the changes it reports (`__lily_mutations`: attribute,
-text, insert, remove…) to its own document. The protocol is in the header.
+Its design is in [DOM.md](DOM.md). Rust holds the data and the heavy algorithms: an arena of compact nodes with
+interned names, the WHATWG HTML parser (no crate; html5lib tree construction 1 757 of 1 765), the HTML serialization,
+Selectors 4, the records of what changed in the host's document. `src/dombind.c` is the glue (`__dom`). The JavaScript
+surface (`src/dom/js/*.js`, one scope, compiled to bytecode once per process) is exact to the DOM, HTML and related
+standards: every interface object with its prototype chain and `toStringTag`, one wrapper per node, live collections,
+`Attr` and `NamedNodeMap`, `DOMTokenList`, the HTML element interfaces with their reflected attributes, forms (values,
+checkedness, selectedness, activation behavior, `FormData`), styles (`CSSStyleDeclaration` over the style attribute,
+constructed and element style sheets), `dataset`, focus, `Document`, `DOMImplementation`, `DOMParser` (HTML natively, XML
+in a small parser), `XMLSerializer` (DOM Parsing's algorithm), `NodeIterator`, `TreeWalker`, `Range` and `StaticRange`
+kept live, the event dispatch algorithm with shadow retargeting, event handlers, `AbortController`, `MutationObserver`
+(transient observers, slotchange), `ResizeObserver` and `IntersectionObserver` fed by the host's boxes, `Observable`
+(WICG's), custom elements (upgrades and reactions), Shadow DOM and slots, `moveBefore`, `setHTML` and the positional
+`*HTML` methods with a Sanitizer, the event loop on the host's clock (a microtask checkpoint after each task,
+`requestAnimationFrame` frames, `MessageChannel`), `URL` and `URLSearchParams`, `TextEncoder`/`TextDecoder`, `Blob`,
+`fetch` and `XMLHttpRequest` over the host, `location` and `history` (same-document navigation, hashes, `pushState`),
+storage, cookies, `matchMedia`, ES modules with import maps, and iframes: each connected iframe has its document, and
+when the host asks for it (`"frameScripts"`) a realm of its own (a QuickJS context on the world's runtime, the same
+native DOM, its own globals) where its page's scripts run.
 
-Covered: `window` (the global object, an `EventTarget`), `document` (`getElementById`, `querySelector(All)`,
-`getElementsByTagName/ClassName/Name`, `createElement`, `createTextNode`, `createDocumentFragment`, `body`, `head`,
-`documentElement`, `title`, `readyState`, `activeElement`, `currentScript`), nodes (tree navigation, `textContent`,
-`appendChild`, `insertBefore`, `removeChild`, `replaceChild`, `remove`, `append`, `prepend`, `before`, `after`,
-`replaceWith`, `replaceChildren`, `cloneNode`, `contains`, `compareDocumentPosition`, `isEqualNode`), elements
-(`tagName`, attributes and their reflected properties, `classList`, `dataset`, `style` over the inline style,
-`innerHTML`/`outerHTML` with an HTML fragment parser, `insertAdjacentHTML/Text/Element`, `matches`, `closest`,
-`getBoundingClientRect` and the offset/client sizes from the host's layout, `click()`, `focus()`, `value`, `checked`,
-`disabled`, `hidden`), selectors (type, universal, id, class, attributes with every operator and `i`, the four
-combinators, structural pseudo-classes, `:not`, `:is`, `:where`, `:has`, `:empty`, `:root`, `:scope`, form states),
-events (listeners with capture, `once`, `on…` properties and attributes, capture → target → bubble,
-`stopPropagation`, `preventDefault`, `Event`, `CustomEvent`, `MouseEvent`, `KeyboardEvent`, `InputEvent`,
-`FocusEvent`; a label clicks its control), timers on the host's clock (`setTimeout`, `setInterval`,
-`requestAnimationFrame`, `requestIdleCallback`, `queueMicrotask`, `performance.now()`), `console`, `fetch` (what the host
-answers: FrogEngine's, the site's own files), `localStorage`/`sessionStorage` (in memory), `location`, `history` (inert),
-`navigator`, `screen`, `matchMedia` (never matches), `innerWidth/innerHeight/devicePixelRatio`. Scripts run in document
-order, each seeing only the elements before it, their top-level declarations shared; then `defer`/`async`/module
-scripts, `DOMContentLoaded`, `load`.
+The host's protocol: it gives the page (`__lily_load`: the tree it parsed, or the HTML itself), runs it (`__lily_run`:
+the nodes put in as a parser would, each script seeing what precedes it), sends events and the time (`__lily_event`,
+`__lily_pump`, `__lily_next`) and applies what changed (`__lily_mutations`: attr, text, data, raw, insert, remove, and
+prop for a control's value or checkedness). The DOM asks it for boxes, focus, scrolls, files and fetches.
 
-Proof with a real npm library: countup.js 2.10.1 (MIT, no dependency; `tests/npm`) counts 0 to 1,234 in about 63 frames
-of the host's clock (`a_real_npm_library_counts_up_in_the_emulated_dom`).
+Measured: the same todo app in Preact 10, React 18, Vue 3, Alpine 3, jQuery 3, Lit 3 and Solid 1.9, driven as a user
+would (`tests/frameworks`), equals Edge 158's serialization at each of its 9 steps: 63 of 63 (1 of 45 for the first
+DOM); WPT in [DOM.md](DOM.md). countup.js 2.10.1 counts 0 to 1,234 in about 63 frames of the host's clock.
 
-Not covered (yet): `getComputedStyle` (the inline style only), layout reads beyond the box, scrolling positions,
-`MutationObserver`, `IntersectionObserver`, `ResizeObserver`, canvas, `XMLHttpRequest`, `WebSocket`, cookies, the shadow
-DOM and custom elements, SVG's own interfaces, forms' submission and validation, `Range`/`Selection`, navigation by
-script, `window.parent` (the frame's own window) and `postMessage`, ES modules importing other files.
+Not yet: an iframe's realm shares the wrappers of the parent's nodes, but brand checks across realms (`instanceof` of
+the other realm's classes) differ from a browser's; WritableStream and the streaming HTML methods; processing
+instructions in the HTML parser (WICG's declarative partial updates); layout reads beyond the box (the core's next
+ABI); a detached node's memory is not given back yet.

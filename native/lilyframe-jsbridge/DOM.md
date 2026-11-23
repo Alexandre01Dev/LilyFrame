@@ -13,6 +13,33 @@ events 28.2 %, collections 14.3 %, traversal 3.8 %, ranges 0.4 %, abort and obse
 apps: Preact 1 of 9 steps equal to Edge, React 18, Vue 3, Alpine 3, jQuery 3: 0 (no MutationObserver, no
 createHTMLDocument, no real interface objects for `instanceof`, nodes not usable as WeakMap keys).
 
+## Where we are (2026-11-23, the same day)
+
+The native core and the JavaScript surface below are written; the old `dom.js` is gone.
+
+- The todo apps in Preact 10, React 18, Vue 3, Alpine 3, jQuery 3, Lit 3 (a LitElement, ES modules) and Solid 1.9
+  (solid-js/html): equal to Edge 158 at each of the 9 steps, 63 of 63, from their sources and from their bytecode.
+- WPT e00a7b14 (`LilyFrameWpt`, iframes in realms of their own): 20 249 of 24 617 subtests (82.3 %) before Observable and
+  the XML serializer landed; more of each file now runs to its end, so the counts are larger than at the start.
+
+  | folder | start | now |
+  |---|---|---|
+  | dom (the folder's own files) | 51.8 % | 96.8 % |
+  | dom/abort | 0 % | 94.6 % |
+  | dom/collections | 14.3 % | 68.3 % |
+  | dom/events | 28.2 % | 73.0 % |
+  | dom/lists | 57.4 % | 98.4 % |
+  | dom/nodes | 21.8 % | 86.6 % |
+  | dom/observable | 0 % | 208 of 242 with the page runner |
+  | dom/ranges | 0.4 % | 95.8 % |
+  | dom/traversal | 3.8 % | 99.3 % |
+  | domparsing | 1.9 % | 28.6 % (most of the rest: the streaming methods, which need WritableStream) |
+
+- Left, by size: the streaming HTML methods and Streams; processing instructions in the HTML parser (WICG's
+  declarative partial updates, about 900 subtests); brand checks across realms; tests needing WPT's `/common/` (not
+  downloaded); real scrolling and layout reads (the core's next ABI); a few dozen exact rules here and there.
+- A world with the DOM: 341 KB of bytecode, 11.4 ms and about 2 MB to start (`examples/bench`).
+
 ## The split
 
 - **Rust (`src/dom/`)**: the data and the algorithms that are heavy or must be exact.
@@ -30,7 +57,7 @@ createHTMLDocument, no real interface objects for `instanceof`, nodes not usable
     `normalize`, `cloneNode`, `compareDocumentPosition`, tree order indexes for ranges and collections.
 - **C (`src/dombind.c`)**: the glue, as thin as the C# P/Invoke layer: QuickJS functions that turn their arguments into
   ids and UTF-8 slices, call the Rust functions, and turn the results back into values. No logic.
-- **JavaScript (`src/dom/*.js`, embedded and compiled to bytecode once per process)**: the interface surface, exact to
+- **JavaScript (`src/dom/js/*.js`, embedded and compiled to bytecode once per process)**: the interface surface, exact to
   the specifications, over the native core: every interface object (`EventTarget`, `Node`, `CharacterData`, `Text`,
   `Comment`, `Element`, `HTMLElement` and the HTML element interfaces with their reflected attributes, `SVGElement`,
   `Document`, `DocumentFragment`, `ShadowRoot`, `Attr`, `NamedNodeMap`, `DOMTokenList`, `HTMLCollection` and `NodeList`
@@ -47,10 +74,11 @@ costs nothing to start. The parts that are big, hot or memory-bound are Rust.
 
 ## Wrappers and memory
 
-A node's wrapper is created the first time script reaches the node and kept strongly while the node is connected (so
-expandos survive: React keeps its fiber on the node); a detached node's wrapper is held weakly (`WeakRef`), and when it
-is collected (`FinalizationRegistry`) the detached node and its subtree are freed in the arena. Nodes script never
-touched have no wrapper at all. Strings are interned per world (tag and attribute names, class names, common values).
+A node's wrapper is created the first time script reaches the node (so expandos survive: React keeps its fiber on the
+node), in one table the world's realms share (an iframe's realm and its parent see the same wrapper; the node keeps the
+realm it was first given), under `Symbol.for('lily.node')`. Nodes script never touched have no wrapper at all. Today the
+table holds its wrappers strongly; planned: a detached node's wrapper held weakly (`WeakRef`), and when it is collected
+(`FinalizationRegistry`) the detached node and its subtree freed in the arena. Strings are interned per world (tag and attribute names, class names, common values).
 
 ## The host
 
