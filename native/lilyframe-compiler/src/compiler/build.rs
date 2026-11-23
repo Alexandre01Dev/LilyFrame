@@ -7,7 +7,7 @@ use crate::html::ElementId;
 use crate::node::{
     BorderSides, Control, Field, FieldFocus, FieldKind, Grid, GridPlacement, Image, Media, Node, NodeId, Outline, TextStyle, Tree,
 };
-use crate::number::parse_int;
+use crate::number::{parse_double, parse_int};
 use crate::selector::{self, eq_ci};
 use crate::ui::*;
 use crate::values::{is_collapsible, pre_text, text_of};
@@ -93,7 +93,7 @@ impl Compilation {
             style.column_span = span(&self.dom[element], "span", 1).clamp(1, 1000) as u32;
         }
         // A replaced element on a line is one atomic box.
-        if is_replaced(&tag) && style.display == UiDisplay::Inline {
+        if is_replaced(&self.dom, element) && style.display == UiDisplay::Inline {
             style.display = UiDisplay::InlineBlock;
         }
         let inside = hidden || none;
@@ -126,16 +126,28 @@ impl Compilation {
             "img", "input", "select", "textarea", "video", "audio", "canvas", "iframe", "svg", "object", "embed", "picture", "progress",
             "meter", "math",
         ];
-        if !inside && field.is_none() && media.is_none() && !iframe && !is_button(&self.dom, element) && replaced_tags.contains(&tag.as_str()) {
+        if !inside
+            && field.is_none()
+            && media.is_none()
+            && !iframe
+            && !is_button(&self.dom, element)
+            && replaced_tags.contains(&tag.as_str())
+            && (tag != "object" || self.dom[element].has_attr("data"))
+        {
             let e = &self.dom[element];
             let sized = match tag.as_str() {
                 "img" => self.natural_size(element).is_some(),
+                // An object showing an image: as an img (its data's natural size).
+                "object" => self.object_size(element).is_some(),
                 "canvas" => true,
-                "input" => is_toggle(&self.dom, element).is_some(),
+                "input" => is_toggle(&self.dom, element).is_some() || matches!(input_type(&self.dom, element).as_deref(), Some("range" | "color")),
+                // Sized by the browser's sheet.
+                "progress" | "meter" => true,
+                // A drop-down list or a list box, when its text can be measured.
                 "select" => {
-                    !e.has_attr("multiple")
-                        && !e.has_attr("size")
-                        && self.options.text_width.as_ref().and_then(|tw| tw(&self.face_of(&c), c.font_size, "0")).is_some()
+                    self.options.text_width.as_ref().and_then(|tw| tw(&self.face_of(&c), c.font_size, "0")).is_some()
+                        && (!is_list_box(&self.dom, element)
+                            || self.options.font_metrics.as_ref().and_then(|m| m(&self.face_of(&c), c.font_size)).is_some())
                 }
                 "svg" => !(e.has_attr("viewbox") && !e.has_attr("width") && !e.has_attr("height")),
                 _ => false,
@@ -203,7 +215,7 @@ impl Compilation {
         {
             let e = &self.dom[element];
             node.line_break = !inside && tag == "br";
-            node.strut = if inside || is_replaced(&tag) { None } else { Some(self.strut_of(&c)) };
+            node.strut = if inside || is_replaced(&self.dom, element) { None } else { Some(self.strut_of(&c)) };
             node.name = Some(e.id().unwrap_or(&tag).to_string());
             node.tag = Some(tag.clone());
             node.image = picture.or_else(|| media.as_ref().and_then(|m| m.poster.clone()));
@@ -252,12 +264,20 @@ impl Compilation {
             }
             _ if !inside && is_button(&self.dom, element) && native_button(&c) => Control::Button,
             _ if !inside && is_toggle(&self.dom, element).is_some() => is_toggle(&self.dom, element).unwrap(),
-            _ if !inside && tag == "select" && !own.contains("<select>") => Control::Select,
+            _ if !inside && tag == "select" && !own.contains("<select>") && !is_list_box(&self.dom, element) => Control::Select,
+            _ if !inside && tag == "select" && !own.contains("<select>") => Control::ListBox,
+            _ if !inside && input_type(&self.dom, element).as_deref() == Some("range") => Control::Range,
+            _ if !inside && input_type(&self.dom, element).as_deref() == Some("color") => Control::ColorWell,
+            _ if !inside && tag == "progress" => Control::Progress,
+            _ if !inside && tag == "meter" => Control::Meter,
             _ => Control::None,
         };
         {
             let e = &self.dom[element];
             node.checked = e.has_attr("checked");
+            node.multiple = tag == "select" && e.has_attr("multiple");
+            node.gauge = if inside { None } else { gauge_of(&self.dom, element) };
+            node.list_text_rgba = if tag == "select" { fade(c.color, if c.visible { c.group_opacity() } else { 0.0 }) } else { 0 };
             node.disabled = e.has_attr("disabled");
             node.radio_name = if tag == "input" { e.attr("name").map(str::to_string) } else { None };
             node.options = if !inside && tag == "select" { Some(option_texts(&self.dom, element)) } else { None };
@@ -327,8 +347,9 @@ impl Compilation {
             self.tree.add(node, &[leaf]);
             return node;
         }
-        // What an iframe holds in the HTML is never rendered (its page replaces it).
-        if tag == "iframe" {
+        // What an iframe holds in the HTML is never rendered (its page replaces it), nor an object's fallback when it shows
+        // its data.
+        if tag == "iframe" || (tag == "object" && self.dom[element].has_attr("data")) {
             return node;
         }
         // An svg's content is its picture, not boxes of the page's layout.
@@ -341,6 +362,15 @@ impl Compilation {
             if self.dom[element].has_attr("shadowrootmode") || self.dom[element].has_attr("shadowroot") {
                 self.unsupported.insert("declarative shadow DOM (template shadowrootmode)".into());
             }
+            return node;
+        }
+        // A list box: its options in rows (a group's label in bold, its options 20 px in).
+        if !inside && tag == "select" && is_list_box(&self.dom, element) && !own.contains("<select>") {
+            let row = self.list_box_row(&c);
+            let mut text = c.clone();
+            text.white_space = "pre".into();
+            text.selectable = false;
+            self.list_rows(element, node, row, &text, elements);
             return node;
         }
         // A drop-down list: its chosen option's text on one line; its options are elements without a box.
@@ -776,11 +806,162 @@ pub fn align_of(text_align: &str) -> UiTextAlign {
 }
 
 /// An element whose content is not laid out as boxes: an atomic leaf on a line.
-pub fn is_replaced(tag: &str) -> bool {
-    matches!(
-        tag,
-        "img" | "svg" | "video" | "audio" | "canvas" | "iframe" | "object" | "embed" | "picture" | "progress" | "meter" | "math" | "select"
-    )
+/// An element whose content is not laid out as boxes; an object only when it shows its data (its fallback otherwise).
+pub fn is_replaced(dom: &crate::html::Dom, element: ElementId) -> bool {
+    let tag = dom[element].tag.as_str();
+    if tag == "object" {
+        return dom[element].has_attr("data");
+    }
+    matches!(tag, "img" | "svg" | "video" | "audio" | "canvas" | "iframe" | "embed" | "picture" | "progress" | "meter" | "math" | "select")
+}
+
+/// An input's type, lower case ("" for none); None for another element.
+pub fn input_type(dom: &crate::html::Dom, element: ElementId) -> Option<String> {
+    (dom[element].tag == "input").then(|| dom[element].attr("type").unwrap_or("").trim().lower_invariant())
+}
+
+/// Chromium's list box: the scrollbar's width it always keeps.
+pub const LIST_BOX_SCROLLBAR: f64 = 15.0;
+
+/// A select shown as a list box: multiple, or a size over one.
+pub fn is_list_box(dom: &crate::html::Dom, select: ElementId) -> bool {
+    let e = &dom[select];
+    e.has_attr("multiple") || e.attr("size").and_then(|s| parse_int(s.trim())).is_some_and(|size| size > 1)
+}
+
+/// How many rows a list box shows: its size, 4 for a multiple one without.
+pub fn list_box_rows(dom: &crate::html::Dom, select: ElementId) -> i32 {
+    let e = &dom[select];
+    match e.attr("size").and_then(|s| parse_int(s.trim())) {
+        Some(size) if size > 0 => size.max(if e.has_attr("multiple") { 1 } else { 2 }),
+        _ => 4,
+    }
+}
+
+/// A slider's, progress bar's or meter's value and range, HTML's defaults resolved; a colour well's colour.
+pub fn gauge_of(dom: &crate::html::Dom, element: ElementId) -> Option<crate::node::Gauge> {
+    use crate::node::Gauge;
+    let e = &dom[element];
+    let number = |name: &str| e.attr(name).and_then(|v| parse_double(v.trim())).filter(|n| n.is_finite());
+    let clamp = |v: f64, lo: f64, hi: f64| if v < lo { lo } else if v > hi { hi } else { v };
+    let kind = if e.tag == "input" { format!("input-{}", input_type(dom, element).unwrap_or_default()) } else { e.tag.clone() };
+    match kind.as_str() {
+        "input-range" => {
+            let min = number("min").unwrap_or(0.0);
+            let max = min.max(number("max").unwrap_or(100.0));
+            Some(Gauge { value: clamp(number("value").unwrap_or((min + max) / 2.0), min, max), min, max, ..Default::default() })
+        }
+        "input-color" => {
+            let value = e.attr("value").unwrap_or("").trim();
+            let rgb = (value.chars().count() == 7 && value.starts_with('#'))
+                .then(|| value[1..].trim_matches(|c: char| c.is_ascii_whitespace()))
+                .filter(|h| !h.is_empty() && h.len() <= 8 && h.bytes().all(|c| c.is_ascii_hexdigit()))
+                .and_then(|h| u32::from_str_radix(h, 16).ok());
+            Some(Gauge { value: 0.0, min: 0.0, max: 1.0, rgba: rgb.map_or(0x000000FF, |rgb| (rgb << 8) | 0xFF), ..Default::default() })
+        }
+        "progress" => {
+            let max = number("max").filter(|&m| m > 0.0).unwrap_or(1.0);
+            Some(match number("value") {
+                Some(v) => Gauge { value: clamp(v, 0.0, max), min: 0.0, max, ..Default::default() },
+                None => Gauge { value: 0.0, min: 0.0, max, indeterminate: true, ..Default::default() },
+            })
+        }
+        "meter" => {
+            let min = number("min").unwrap_or(0.0);
+            let max = min.max(number("max").unwrap_or(1.0));
+            let low = clamp(number("low").unwrap_or(min), min, max);
+            let high = clamp(number("high").unwrap_or(max), low, max);
+            let optimum = clamp(number("optimum").unwrap_or((min + max) / 2.0), min, max);
+            Some(Gauge { value: clamp(number("value").unwrap_or(0.0), min, max), min, max, low, high, optimum, ..Default::default() })
+        }
+        _ => None,
+    }
+}
+
+impl Compilation {
+    /// A list box's row: its font's normal line height and 2 px, as Edge 158 lays one out.
+    pub(crate) fn list_box_row(&self, c: &Computed) -> f64 {
+        let face = self.face_of(c);
+        self.options.font_metrics.as_ref().and_then(|m| m(&face, c.font_size)).map_or((c.font_size * 1.15).round_ties_even(), |m| m.1) + 2.0
+    }
+
+    /// The natural size of the image an object shows (its data's file); None for none or another kind of data.
+    pub(crate) fn object_size(&self, element: ElementId) -> Option<(f64, f64)> {
+        let data = self.dom[element].attr("data")?;
+        self.options.image_size.as_ref().and_then(|f| f(data)).filter(|&(w, h)| w > 0.0 && h > 0.0)
+    }
+
+    /// A list box's options and groups under `parent_node`, a row each (a group's label in bold).
+    fn list_rows(&mut self, parent_element: ElementId, parent_node: NodeId, row: f64, text: &Computed, elements: &mut Vec<CompiledElement>) {
+        let items: Vec<ElementId> = self.dom.elements(parent_element).filter(|&e| matches!(self.dom[e].tag.as_str(), "option" | "optgroup")).collect();
+        let grouped = self.dom[parent_element].tag == "optgroup";
+        let parent_disabled = self.dom[parent_element].has_attr("disabled");
+        for item in items {
+            let group = self.dom[item].tag == "optgroup";
+            let style = UiStyle {
+                display: UiDisplay::Block,
+                // An option: its row less its 1 px at the bottom; 2 px on each side (20 before it in a group).
+                height: if group { UiLength::Auto } else { UiLength::Points(row - 1.0) },
+                padding: if group {
+                    UiEdgeLengths::default()
+                } else {
+                    UiEdgeLengths {
+                        left: UiLength::Points(if grouped { 20.0 } else { 2.0 }),
+                        top: UiLength::Points(0.0),
+                        right: UiLength::Points(2.0),
+                        bottom: UiLength::Points(1.0),
+                    }
+                },
+                shrink: 0.0,
+                ..UiStyle::initial()
+            };
+            let mut n = Node::new(style);
+            {
+                let e = &self.dom[item];
+                n.name = Some(e.id().unwrap_or(&e.tag).to_string());
+                n.tag = Some(e.tag.clone());
+                n.control = if group { Control::None } else { Control::ListOption };
+                n.checked = !group && e.has_attr("selected");
+                n.disabled = e.has_attr("disabled") || parent_disabled;
+            }
+            let selected = !group && self.dom[item].has_attr("selected");
+            let b = self.tree.add_node(n);
+            self.tree.add(parent_node, &[b]);
+            elements.push(CompiledElement { tag: self.dom[item].tag.clone(), node: b, unsupported: Vec::new(), not_drawn: Vec::new() });
+            if group {
+                // A group's label: a row of its own, in bold.
+                let mut bold = text.clone();
+                bold.font_weight = 700;
+                let label = Node::new(UiStyle {
+                    display: UiDisplay::Block,
+                    height: UiLength::Points(row - 1.0),
+                    padding: UiEdgeLengths {
+                        left: UiLength::Points(2.0),
+                        top: UiLength::Points(0.0),
+                        right: UiLength::Points(2.0),
+                        bottom: UiLength::Points(1.0),
+                    },
+                    ..UiStyle::initial()
+                });
+                let label = self.tree.add_node(label);
+                let shown = self.dom[item].attr("label").filter(|l| !l.is_empty()).unwrap_or(" ").to_string();
+                let leaf = self.text_leaf(&shown, &bold);
+                self.tree.add(label, &[leaf]);
+                self.tree.add(b, &[label]);
+                self.list_rows(item, b, row, text, elements);
+            } else {
+                // A selected option, the list not focused: white on #767676 (Edge 158).
+                let mut look = text.clone();
+                if selected {
+                    self.tree[b].style.rgba = 0x767676FF;
+                    look.color = 0xFFFFFFFF;
+                }
+                let shown = crate::values::collapse(&self.dom[item].attr("label").map(str::to_string).unwrap_or_else(|| text_content(&self.dom, item)));
+                let leaf = self.text_leaf(if shown.is_empty() { " " } else { &shown }, &look);
+                self.tree.add(b, &[leaf]);
+            }
+        }
+    }
 }
 
 /// A child that is a block in the flow (not inline-level, not out of flow, not floating).

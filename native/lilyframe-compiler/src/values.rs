@@ -841,7 +841,10 @@ pub fn font_shorthand(value: &str) -> Option<FontShorthand<'_>> {
             j += 1;
         }
         if let Some(end) = scan_number(b, j, false).filter(|_| j >= b.len() || b[j] != b'-') {
-            for unit in ["px", "em", "rem", "%", "pt", "vw", "vh", "ex", "ch"] {
+            for unit in [
+                "px", "em", "rem", "%", "pt", "pc", "in", "cm", "mm", "q", "vw", "vh", "vmin", "vmax", "vi", "vb", "svw", "svh", "lvw", "lvh",
+                "dvw", "dvh", "ex", "ch", "lh", "rlh", "cap", "ic",
+            ] {
                 if value[end..].starts_with(unit) {
                     size_end = Some(end + unit.len());
                     break;
