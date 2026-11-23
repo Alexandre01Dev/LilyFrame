@@ -222,6 +222,10 @@ pub struct View {
     pub frames: u64,
     wake: Option<Instant>,
     fonts_for_faces: HashMap<String, String>,
+    /// What the content's height was walked for (the boxes' revision, what is fixed and clipped).
+    height_for: Option<(u64, u64)>,
+    /// Bumped each time what is fixed and clipped is looked for again.
+    subtrees_version: u64,
 }
 
 impl View {
@@ -304,6 +308,8 @@ impl View {
             frames: 0,
             wake: None,
             fonts_for_faces: HashMap::new(),
+            height_for: None,
+            subtrees_version: 0,
         }
     }
 
@@ -531,17 +537,26 @@ impl View {
         if changes.is_empty() {
             return false;
         }
+        const COLOURS: u32 = crate::style::field::RGBA | crate::style::field::TEXT_RGBA | crate::style::field::BORDER_RGBA;
+        let mut colours_only = true;
         for c in &changes {
             if c.fields != 0 || c.semantics != 0 {
                 self.doc.restyle(&self.page, c.node, c.fields, c.semantics);
             }
             if c.text && self.page.nodes[c.node].text.is_some() {
                 self.doc.text_changed(&self.page, c.node);
+            } else if c.recoloured && self.page.nodes[c.node].text.is_some() {
+                self.doc.text_recoloured(c.node);
             }
+            colours_only &= c.fields & !COLOURS == 0 && c.semantics == 0 && !c.text && !c.host;
         }
-        self.fixed = None;
-        self.clipped = None;
-        self.outlined = None;
+        // What is fixed or clips, and what has an outline, can change only with more than colours.
+        if !colours_only {
+            self.fixed = None;
+            self.clipped = None;
+            self.outlined = None;
+            self.subtrees_version += 1;
+        }
         true
     }
 
@@ -599,7 +614,15 @@ impl View {
                 true,
             ));
         }
-        self.content_height = if self.scrolls() { self.content_height() } else { 0.0 };
+        // The content's height: walked again only when boxes may have moved or what is fixed and clipped changed.
+        let height_key = (self.doc.geometry_revision(), self.subtrees_version);
+        if !self.scrolls() {
+            self.content_height = 0.0;
+            self.height_for = None;
+        } else if self.height_for != Some(height_key) {
+            self.content_height = self.content_height();
+            self.height_for = Some(height_key);
+        }
         if self.motion.running {
             let p = self.motion.position();
             self.move_to(p);
@@ -740,12 +763,15 @@ impl View {
                     && self.page.nodes[n].gauge.is_some() =>
             {
                 if c.rgba != FILL_MARKER {
-                    list.rect(rect, c.rgba, 0.0, None);
+                    list.rect(rect, self.doc.fill_rgba(c), 0.0, None);
                 }
                 self.paint_gauge(list, rect, n);
             }
-            Some(n) if self.page.nodes[n].control != Control::None => self.paint_control_face(list, rect, n, c.rgba),
-            _ if c.rgba != FILL_MARKER => list.rect(fill, c.rgba, top, (bottom != top).then_some(bottom)),
+            Some(n) if self.page.nodes[n].control != Control::None => {
+                let rgba = self.doc.fill_rgba(c);
+                self.paint_control_face(list, rect, n, rgba)
+            }
+            _ if c.rgba != FILL_MARKER => list.rect(fill, self.doc.fill_rgba(c), top, (bottom != top).then_some(bottom)),
             _ => {}
         }
         if let Some(n) = owner
@@ -959,7 +985,8 @@ impl View {
         let current = self.selection.is_current(self.doc.paint_revision(), (self.bounds.x, self.bounds.y));
         let line = if current { self.selection.line_of(index).cloned() } else { None };
         let selected = line.as_ref().and_then(|l| self.selection.range(&self.page, l).or_else(|| self.field_range(owner, l)));
-        let mut selected_color = c.rgba;
+        let rgba = self.doc.text_rgba(c);
+        let mut selected_color = rgba;
         if let (Some(l), Some((start, end))) = (&line, selected) {
             let from = l.starts[start] + field_dx;
             let to = (if end < l.starts.len() { l.starts[end] } else { l.end }) + field_dx;
@@ -988,7 +1015,7 @@ impl View {
             }
             let rect = Rect::new(x, round(baseline - g.bearing_y), g.width, g.height);
             let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
-            list.glyph(g.texture, rect, g.uv, if chosen { selected_color } else { c.rgba });
+            list.glyph(g.texture, rect, g.uv, if chosen { selected_color } else { rgba });
         }
         if let Some(n) = owner
             && self.page.nodes[n].text_style.underline
@@ -996,7 +1023,7 @@ impl View {
             let size = self.page.nodes[n].text_style.font_size as f32;
             let thickness = round(size / 14.0).max(1.0);
             let y = baseline + round(size * 0.1).max(1.0);
-            list.rect(Rect::new(round(self.bounds.x + c.rect.x), y, c.rect.width, thickness), c.rgba, 0.0, None);
+            list.rect(Rect::new(round(self.bounds.x + c.rect.x), y, c.rect.width, thickness), rgba, 0.0, None);
         }
     }
 

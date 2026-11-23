@@ -196,6 +196,8 @@ struct Args {
     self_test: bool,
     exit_after: Option<f64>,
     bench: Option<(BenchKind, usize)>,
+    /// `--bench …:away`: the pointer left outside the window (no :hover at all while it runs).
+    bench_away: bool,
     /// None: Direct3D 11 where the engine has it; Some(false): OpenGL.
     d3d11: Option<bool>,
     memory_profile: bool,
@@ -261,6 +263,7 @@ fn parse() -> Result<Args, String> {
         self_test: false,
         exit_after: None,
         bench: None,
+        bench_away: false,
         d3d11: None,
         memory_profile: true,
         images_displayed: false,
@@ -369,14 +372,22 @@ fn parse() -> Result<Args, String> {
             }
             "--exit-after" => a.exit_after = value(&mut i)?.parse().ok(),
             "--bench" => {
+                const USAGE: &str = "--bench scroll[:N][:away] or resize[:N][:away]";
                 let v = value(&mut i)?;
-                let (kind, n) = v.split_once(':').map_or((v.as_str(), "300"), |(k, n)| (k, n));
-                let kind = match kind {
+                let mut parts = v.split(':');
+                let kind = match parts.next().unwrap_or("") {
                     "scroll" => BenchKind::Scroll,
                     "resize" => BenchKind::Resize,
-                    _ => return Err("--bench scroll[:N] or resize[:N]".into()),
+                    _ => return Err(USAGE.into()),
                 };
-                a.bench = Some((kind, n.parse().map_err(|_| "--bench scroll[:N] or resize[:N]")?));
+                let mut n = 300;
+                for part in parts {
+                    match part {
+                        "away" => a.bench_away = true,
+                        _ => n = part.parse().map_err(|_| USAGE)?,
+                    }
+                }
+                a.bench = Some((kind, n));
             }
             s if !s.starts_with("--") && a.bundle.is_none() => a.bundle = Some(s.to_owned()),
             s => return Err(format!("unknown argument '{s}'")),
@@ -959,9 +970,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     sys::trim();
                     b.rest_private_ws = Some(sys::private_working_set());
                 }
-                let (cx, cy) = (bounds.w / 2.0, bounds.h / 2.0);
-                pointer = (cx, cy);
-                view.pointer(&mut host, Pointer { kind: PointerKind::Move, x: cx, y: cy, button: 0, notches: 0.0, shift: false });
+                if !args.bench_away {
+                    let (cx, cy) = (bounds.w / 2.0, bounds.h / 2.0);
+                    pointer = (cx, cy);
+                    view.pointer(&mut host, Pointer { kind: PointerKind::Move, x: cx, y: cy, button: 0, notches: 0.0, shift: false });
+                }
                 (b.width, b.height) = (win_w, win_h);
             } else if b.started {
                 match b.kind {

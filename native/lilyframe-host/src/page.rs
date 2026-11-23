@@ -674,6 +674,8 @@ pub struct Changed {
     pub host: bool,
     /// The text or its look changed: the text leaf is sent again.
     pub text: bool,
+    /// Only the text's colour changed (and perhaps its underline, which the host draws): its colour sent alone.
+    pub recoloured: bool,
 }
 
 impl Page {
@@ -912,6 +914,13 @@ impl Page {
             }
             let (fields, semantics) = current.style.changes(&value.style);
             let text = differing.iter().any(|&t| t == prop::TEXT || t == prop::TEXT_STYLE);
+            // Only its colour or its underline (a hover's): the core measures nothing again (the underline is the host's).
+            let colour_only = text
+                && !differing.contains(&prop::TEXT)
+                && TextStyle { rgba: current.text_style.rgba, underline: current.text_style.underline, ..value.text_style.clone() }
+                    == current.text_style;
+            let recoloured = colour_only && value.text_style.rgba != current.text_style.rgba;
+            let text = text && !colour_only;
             let host = differing.iter().any(|&t| t != prop::STYLE && t != prop::TEXT && t != prop::TEXT_STYLE);
             let strut = differing.contains(&prop::STRUT);
             let grid = differing.contains(&prop::GRID) || differing.contains(&prop::GRID_PLACEMENT);
@@ -927,7 +936,7 @@ impl Page {
             self.nodes[n] = value;
             self.nodes[n].children = children;
             self.nodes[n].parent = parent;
-            Some(Changed { node: n, fields, semantics, host, text })
+            Some(Changed { node: n, fields, semantics, host, text, recoloured })
         }
     }
 

@@ -96,6 +96,16 @@ pub struct Document {
     /// through a pointer while the document may move).
     naturals: Box<Vec<(f64, f64, f64)>>,
     natural_keys: HashMap<(u64, u64, u64), u64>,
+    /// Bumped by every batch but those that only recolour (a background, a text, a border's colour): what depends on the
+    /// boxes' places and sizes (the scene, the content's height) is read again only when this changes.
+    geometry_revision: u64,
+    scene_geometry: u64,
+    /// The colours given since the display list was read (a fill's, a text's, by node), while every batch since was
+    /// colours only and the list current before them: the list stands, drawn with them (`fill_rgba`, `text_rgba`).
+    recoloured: HashMap<NodeId, (Option<u32>, Option<u32>)>,
+    recolour_current: bool,
+    /// The nodes with a fill in the list last read (a colour can only be given to a fill that is drawn).
+    filled: Option<std::collections::HashSet<NodeId>>,
 }
 
 /// What the core asks of a replaced element's leaf (the C# `NaturalSizes.Answer`): a side it fixed gives the other by
@@ -178,6 +188,11 @@ impl Document {
             paint: Vec::new(),
             glyphs: Vec::new(),
             scene_revision: u64::MAX,
+            geometry_revision: 0,
+            scene_geometry: u64::MAX,
+            recoloured: HashMap::new(),
+            recolour_current: false,
+            filled: None,
             scene: Vec::new(),
             scene_index: HashMap::new(),
             cursor_images: Vec::new(),
@@ -549,6 +564,14 @@ impl Document {
     }
 
     fn apply_batch(&mut self, ops: &[Op], ids: &mut [NodeId]) -> Result<(), (String, Option<u32>)> {
+        self.apply_batch_moving(ops, ids, true)
+    }
+
+    /// A batch; `moves`: whether it may move boxes (false for one that only recolours).
+    fn apply_batch_moving(&mut self, ops: &[Op], ids: &mut [NodeId], moves: bool) -> Result<(), (String, Option<u32>)> {
+        if moves {
+            self.geometry_revision += 1;
+        }
         let mut result = core::BatchResult::default();
         let mut call = |doc: &mut Document, result: &mut core::BatchResult| unsafe {
             // SAFETY: every buffer is live and sized as passed.
@@ -618,6 +641,71 @@ impl Document {
         p.rgba = Some(rgba);
     }
 
+    /// A text leaf's colour changed, nothing else of it: its colour sent alone (nothing measured again).
+    pub fn text_recoloured(&mut self, n: usize) {
+        self.pending_for(n).fields |= field::TEXT_RGBA;
+    }
+
+    /// Whether a pending change is a colour the display list can take without being read again: a background that is
+    /// drawn (it has a fill) and is no image's or control's marker, a text leaf's colour, a border's colour on a border
+    /// of no width (currentColor following the text).
+    fn recolourable(&mut self, page: &Page, n: usize, p: &Pending, rgba: u32) -> bool {
+        const COLOURS: u32 = field::RGBA | field::TEXT_RGBA | field::BORDER_RGBA;
+        if p.fields & !COLOURS != 0 || p.semantics != 0 {
+            return false;
+        }
+        let node = &page.nodes[n];
+        if p.fields & field::TEXT_RGBA != 0 && node.text.is_none() {
+            return false;
+        }
+        if p.fields & field::BORDER_RGBA != 0 && node.style.border().iter().any(|&w| w != 0.0) {
+            return false;
+        }
+        if p.fields & field::RGBA != 0 {
+            if rgba == crate::view::FILL_MARKER || node.style.rgba() == crate::view::FILL_MARKER {
+                return false;
+            }
+            let paint = &self.paint;
+            let filled = self.filled.get_or_insert_with(|| {
+                paint.iter().filter(|c| c.kind == core::PAINT_FILL && c.rgba != crate::view::FILL_MARKER).map(|c| c.node).collect()
+            });
+            // A background not drawn stays so while it stays transparent; one that appears needs the list read again.
+            if !filled.contains(&self.ids[n]) && rgba & 0xFF != 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// A fill command's colour as it is now (a colour given since the list was read wins).
+    pub fn fill_rgba(&self, c: &core::PaintCommand) -> u32 {
+        match self.recoloured.get(&c.node) {
+            Some(&(Some(fill), _)) => fill,
+            _ => c.rgba,
+        }
+    }
+
+    /// A text command's colour as it is now (a colour given since the list was read wins).
+    pub fn text_rgba(&self, c: &core::PaintCommand) -> u32 {
+        match self.recoloured.get(&c.node) {
+            Some(&(_, Some(text))) => text,
+            _ => c.rgba,
+        }
+    }
+
+    /// The boxes' revision: changed by every batch that may move them, not by one that only recolours.
+    pub fn geometry_revision(&self) -> u64 {
+        self.geometry_revision
+    }
+
+    /// The core's document revision as it is now (a probe of its scene, nothing read).
+    fn core_revision(&self) -> u64 {
+        let mut info = core::SceneInfo::default();
+        // SAFETY: no buffer, the info only.
+        unsafe { core::lf_ui_document_read_scene(self.doc, ptr::null_mut(), 0, &mut info) };
+        info.document_revision
+    }
+
     /// A text leaf's text or look changed: sent again (with a new font when it has a character the old one lacks).
     pub fn text_changed(&mut self, page: &Page, n: usize) {
         let node = &page.nodes[n];
@@ -648,6 +736,11 @@ impl Document {
         let pending = std::mem::take(&mut self.pending);
         self.pending_index.clear();
         let mut ops = Vec::with_capacity(pending.len());
+        const COLOURS: u32 = field::RGBA | field::TEXT_RGBA | field::BORDER_RGBA;
+        let moves = pending.iter().any(|(_, p)| p.fields & !COLOURS != 0 || p.semantics != 0);
+        // Colours only, on a list read and current: drawn from here, the list not read again (see refresh_paint).
+        let current = self.paint_revision != u64::MAX && (self.paint_revision == self.revision || self.recolour_current);
+        let mut given: Option<Vec<(NodeId, Option<u32>, Option<u32>)>> = (current && !moves).then(Vec::new);
         for (n, p) in pending {
             let mut style = if p.fields & (field::CONTENT | field::TEXT_RGBA | field::DISPLAY) != 0 || p.semantics != 0 {
                 self.style_of(page, n)
@@ -661,6 +754,15 @@ impl Document {
                 style.set_width(Length::Points(self.width));
                 style.set_height(Length::Points(self.height));
             }
+            if given.is_some() {
+                if self.recolourable(page, n, &p, style.rgba()) {
+                    let fill = (p.fields & field::RGBA != 0).then(|| style.rgba());
+                    let text = (p.fields & field::TEXT_RGBA != 0).then(|| page.nodes[n].text_style.rgba);
+                    given.as_mut().unwrap().push((self.ids[n], fill, text));
+                } else {
+                    given = None;
+                }
+            }
             ops.push(Op {
                 kind: core::OP_PATCH,
                 fields: p.fields,
@@ -672,7 +774,18 @@ impl Document {
                 reserved: 0,
             });
         }
-        self.apply_batch(&ops, &mut []).map_err(|e| CoreError(e.0))
+        self.apply_batch_moving(&ops, &mut [], moves).map_err(|e| CoreError(e.0))?;
+        match given {
+            Some(given) => {
+                for (node, fill, text) in given {
+                    let was = self.recoloured.get(&node).copied().unwrap_or_default();
+                    self.recoloured.insert(node, (fill.or(was.0), text.or(was.1)));
+                }
+                self.recolour_current = true;
+            }
+            None => self.recolour_current = false,
+        }
+        Ok(())
     }
 
     /// The display list of the committed document (read again only when it changed).
@@ -685,6 +798,14 @@ impl Document {
         if self.paint_revision == self.revision {
             return Ok(());
         }
+        // Only colours changed since the list was read (a hover's), and nothing else in the core: the list stands, drawn
+        // with them. Reading a big page's list again walked its whole document in the core, all of it back in memory.
+        if self.recolour_current && self.core_revision() == self.revision {
+            return Ok(());
+        }
+        self.recolour_current = false;
+        self.recoloured.clear();
+        self.filled = None;
         let mut info = core::PaintInfo::default();
         let read = |doc: &mut Document, info: &mut core::PaintInfo| unsafe {
             // SAFETY: the buffers are live and sized as passed.
@@ -720,7 +841,8 @@ impl Document {
 
     /// The committed scene, in painter order: every node's border box.
     pub fn refresh_scene(&mut self) -> Result<(), CoreError> {
-        if self.scene_revision == self.revision {
+        // The boxes: read again only when a batch may have moved them (not after a recolour).
+        if self.scene_revision == self.revision || self.scene_geometry == self.geometry_revision {
             return Ok(());
         }
         let mut info = core::SceneInfo::default();
@@ -739,6 +861,7 @@ impl Document {
         self.scene.truncate(info.item_count as usize);
         self.scene_index = self.scene.iter().enumerate().map(|(i, s)| (s.id, i)).collect();
         self.scene_revision = self.revision;
+        self.scene_geometry = self.geometry_revision;
         Ok(())
     }
 
