@@ -320,3 +320,42 @@ fn modules_of_the_site_run_from_their_bytecode_once_each_with_their_imports() {
     assert_eq!(w.eval("counterRuns"), "1");
     assert_eq!(unsafe { lfjs_bytecode_hits(w.js) }, 2);
 }
+
+#[test]
+fn module_specifiers_resolve_as_their_urls_do() {
+    // The resolver's path arithmetic for plain relative specifiers and import.meta.url, against URL parsing, on an http
+    // page and on file: pages (with a drive letter, which a path without one takes and which is never climbed past;
+    // without one; with a host); then an import map whose key is a URL takes the specifier elsewhere.
+    let expected = "(s, b) => { const u = new URL(s, new URL(b, location.href)); return u.hash ? u.href : u.pathname + u.search; }";
+    let cases = [
+        ("./b.js", "/lib/x/a.js"), ("../b.js", "/lib/x/a.js"), ("../../../../b.js", "/lib/x/a.js"), ("./", "/lib/a.js"),
+        ("../", "/lib/x/a.js"), (".//b.js", "/lib/a.js"), ("./a/./b/../c.js", "/lib/a.js"), ("./b%2e.js", "/lib/a.js"),
+        ("./b c.js", "/lib/a.js"), ("./b.js?x#y", "/lib/a.js"), ("./%2e%2e/b.js", "/lib/x/a.js"), ("../..", "/lib/x/a.js"),
+        ("../../../b.js", "/C:/site/a.js"), ("./b.js", "/C:/a.js"), ("../b.js", "/C:/a.js"),
+    ];
+    for href in ["http://site.test/app/m.html", "file:///C:/site/m.html", "file:///m.html", "file://server/share/m.html"] {
+        let w = World::new();
+        let page = format!(r##"{{"href":"{href}","document":{{"i":0,"t":"#document","c":[{{"i":1,"t":"html","a":{{}},"c":[{{"i":2,"t":"body","a":{{}},"c":[]}}]}}]}}}}"##);
+        w.call("__lily_load", &page);
+        w.call("__lily_run", "");
+        for (specifier, base) in cases {
+            let ours = w.eval(&format!("__lily_resolve({specifier:?}, {base:?})"));
+            let url = w.eval(&format!("({expected})({specifier:?}, {base:?})"));
+            assert_eq!(ours, url, "{specifier} from {base} on {href}");
+        }
+        for name in ["/lib/a.js", "/C:/x/a.js", "/C:", "/lib/a%20b.js", "/a.js?q"] {
+            let ours = w.eval(&format!("__lily_module_url({name:?})"));
+            let url = w.eval(&format!("new URL({name:?}, location.href).href"));
+            assert_eq!(ours, url, "import.meta.url of {name} on {href}");
+        }
+    }
+    let w = World::new();
+    const MAPPED: &str = r##"{"href":"http://site.test/m.html","document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[
+     {"i":3,"t":"script","a":{"type":"importmap"},"r":"{\"imports\":{\"/lib/b.js\":\"/other/b.js\",\"dep\":\"/lib/dep/index.js\"}}"}
+    ]}]}]}}"##;
+    w.call("__lily_load", MAPPED);
+    w.call("__lily_run", "");
+    assert_eq!(w.eval("__lily_resolve('./b.js', '/lib/a.js')"), "/other/b.js", "{:?}", w.host.console);
+    assert_eq!(w.eval("__lily_resolve('dep', '/lib/a.js')"), "/lib/dep/index.js");
+    assert_eq!(w.eval("__lily_module_url('/lib/a.js')"), "http://site.test/lib/a.js");
+}

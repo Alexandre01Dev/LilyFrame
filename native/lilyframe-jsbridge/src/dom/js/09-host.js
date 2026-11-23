@@ -111,13 +111,21 @@
   }
   let inlineModules = 0;
   // Import maps (the first level and scopes), and module resolution: what QuickJS's loader asks (__lily_resolve).
-  const importMap = { imports: [], scopes: [] };
+  const importMap = { imports: [], scopes: [], urlKeys: false };
+  // A module graph's resolution, kept until an import map or the page's address changes it: the name of each (specifier,
+  // base) pair, and of each URL an import map gives.
+  const resolvedModules = new Map();
+  const moduleNames = new Map();
+  let resolvedFor = null;
   function addImportMap(text) {
     let map;
     try { map = JSON.parse(text); } catch (e) { reportException(e); return; }
+    resolvedFor = null;
     const base = documentBaseURL(mainDocument);
     const entries = (o) => Object.entries(o || {}).map(([k, v]) => {
-      const key = /^(\.{0,2}\/|[a-z][a-z0-9+.-]*:)/i.test(k) ? new URL(k, base).href : k;
+      const isURL = /^(\.{0,2}\/|[a-z][a-z0-9+.-]*:)/i.test(k);
+      if (isURL) importMap.urlKeys = true;
+      const key = isURL ? new URL(k, base).href : k;
       let value = null;
       try { value = new URL(String(v), base).href; } catch { value = null; }
       return [key, value];
@@ -150,21 +158,84 @@
     } catch { /* not a URL */ }
     return url;
   }
+  // A file: path from the root takes the page's Windows drive letter, unless it has its own: only then does it differ
+  // from a path on an http page.
+  const FILE_PAGE_DRIVE = /^file:\/\/[^/?#]*\/[A-Za-z]:(\/|[?#]|$)/i;
+  const OWN_DRIVE = /^\/[A-Za-z]:(\/|$)/;
+  const pathAsWritten = (page, path) => !/^file:/i.test(page) || OWN_DRIVE.test(path) || !FILE_PAGE_DRIVE.test(page);
+  // import.meta.url: a plain site path after the page's origin (http, https, file), any other name parsed.
+  let originOf = null, originFor = null;
   function moduleURL(name) {
-    try { return new URL(name, currentURL()).href; } catch { return name; }
+    const page = currentURL();
+    if (PLAIN_SITE_PATH.test(name) && /^(https?|file):/i.test(page) && pathAsWritten(page, name)) {
+      if (originFor !== page) {
+        const u = new URL(page);
+        originOf = u.protocol + '//' + u.host;
+        originFor = page;
+      }
+      return originOf + name;
+    }
+    try { return new URL(name, page).href; } catch { return name; }
   }
   function resolveModule(specifier, base) {
-    return moduleName(resolveModuleURL(specifier, base));
+    const page = currentURL();
+    if (resolvedFor !== page) {
+      resolvedModules.clear();
+      moduleNames.clear();
+      resolvedFor = page;
+    }
+    const key = base + '\u0000' + specifier;
+    let name = resolvedModules.get(key);
+    if (name === undefined) {
+      name = plainRelative(specifier, base, page);
+      if (name === null) {
+        const url = resolveModuleURL(specifier, base);
+        name = moduleNames.get(url);
+        if (name === undefined) moduleNames.set(url, (name = moduleName(url)));
+      }
+      resolvedModules.set(key, name);
+    }
+    return name;
+  }
+  // Most of a module graph, exactly and without a URL parsed: a relative specifier of plain characters (nothing to
+  // percent-encode, no %, \, ? or #) from a module of the page's site, resolved on the site's paths, when no entry of
+  // the import map is a URL or a scope (either could send it elsewhere).
+  const PLAIN_SPECIFIER = /^\.\.?\/[A-Za-z0-9._~!$&'()*+,;=:@/-]*$/;
+  const PLAIN_SITE_PATH = /^\/[A-Za-z0-9._~!$&'()*+,;=:@/-]*$/;
+  function plainRelative(specifier, base, page) {
+    if (importMap.urlKeys || importMap.scopes.length || !PLAIN_SPECIFIER.test(specifier) || !PLAIN_SITE_PATH.test(base)) return null;
+    if (!pathAsWritten(page, base)) return null;
+    const file = /^file:/i.test(page);
+    const segments = base.split('/');
+    segments.pop();
+    const parts = specifier.split('/');
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      const last = i === parts.length - 1;
+      if (part === '..') {
+        // The URL's shortening: never above the root, nor (file:) past a lone Windows drive letter.
+        if (segments.length > 1 && !(file && segments.length === 2 && /^[A-Za-z]:$/.test(segments[1]))) segments.pop();
+        if (last) segments.push('');
+      } else if (part === '.') {
+        if (last) segments.push('');
+      } else segments.push(part);
+    }
+    return segments.join('/');
   }
   function resolveModuleURL(specifier, base) {
-    let baseURL;
-    try { baseURL = base.startsWith('/') ? new URL(base, currentURL()).href : new URL(base).href; } catch { baseURL = documentBaseURL(mainDocument); }
+    let baseURL = null;
+    const baseOf = () => {
+      if (baseURL === null) {
+        try { baseURL = base.startsWith('/') ? new URL(base, currentURL()).href : new URL(base).href; } catch { baseURL = documentBaseURL(mainDocument); }
+      }
+      return baseURL;
+    };
     let asURL = null;
-    if (/^(\/|\.\/|\.\.\/)/.test(specifier)) asURL = new URL(specifier, baseURL).href;
-    else { try { asURL = new URL(specifier).href; } catch { asURL = null; } }
+    if (/^(\/|\.\/|\.\.\/)/.test(specifier)) asURL = new URL(specifier, baseOf()).href;
+    else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(specifier)) { try { asURL = new URL(specifier).href; } catch { asURL = null; } }
     const normalized = asURL ?? specifier;
     for (const [scope, entries] of importMap.scopes) {
-      if (scope === baseURL || (scope.endsWith('/') && baseURL.startsWith(scope))) {
+      if (scope === baseOf() || (scope.endsWith('/') && baseOf().startsWith(scope))) {
         const r = resolveImportMatch(normalized, entries);
         if (r) return r;
       }
