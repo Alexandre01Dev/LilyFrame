@@ -9125,3 +9125,45 @@ fn a_flex_item_content_keyword_limit_is_its_content_size() {
     assert_eq!(lay_out(true).1, 100.0);
     assert_eq!(lay_out(false).0, 100.0);
 }
+
+/// An absolute box `height: stretch` fills its containing block's padding box less its margins and insets, and with
+/// both block insets automatic, from its static position to the far edge (as Edge 158, WPT css-sizing
+/// `stretch/stretch-block-size-001`): in a relative block 50 high with 5 of padding above and below, a box with
+/// margins 2 and 3 is 55 high with zero insets, 50 with none (its static position is the content box's top).
+#[test]
+fn an_absolute_stretch_height_fills_from_its_static_position() {
+    use crate::flex::Position;
+    let lay_out = |zero: bool| {
+        let (mut document, _) = document();
+        let mut root = sized(400.0, 400.0);
+        root.layout.display = Display::Block;
+        let mut cb = sized(40.0, 50.0);
+        cb.layout.display = Display::Block;
+        cb.layout.box_sizing = BoxSizing::ContentBox;
+        cb.layout.position = Position::Relative;
+        cb.layout.padding.top = Length::Points(5.0);
+        cb.layout.padding.bottom = Length::Points(5.0);
+        let mut child = sized(20.0, 0.0);
+        child.layout.display = Display::Block;
+        child.layout.position = Position::Absolute;
+        child.layout.height = Length::Stretch;
+        if zero {
+            child.layout.inset.top = Length::Points(0.0);
+            child.layout.inset.bottom = Length::Points(0.0);
+        }
+        child.layout.margin.top = Length::Points(2.0);
+        child.layout.margin.bottom = Length::Points(3.0);
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, root),
+                insert(Some(0), cb),
+                insert(Some(1), child),
+            ],
+            "",
+        );
+        rects_of(&document, &ids)[2].3
+    };
+    assert_eq!(lay_out(true), 55.0);
+    assert_eq!(lay_out(false), 50.0);
+}

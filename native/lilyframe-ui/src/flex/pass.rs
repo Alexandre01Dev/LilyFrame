@@ -4991,6 +4991,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         {
             forced_height = Some((cb_height - top - bottom - margins.vertical()).max(0.0));
         }
+        // A `stretch` height with both block insets automatic fills from the static position to the containing block's
+        // far edge (as Edge 158, WPT css-sizing `stretch/stretch-block-size-001`: in a block, 5 less than with zero
+        // insets when the static position is 5 below the padding box's top).
+        if let (true, Length::Stretch, None, None, Some(block_y)) =
+            (stretches, style.height, top, bottom, frame.block_y)
+        {
+            forced_height = Some((cb_height - block_y - margins.vertical()).max(0.0));
+        }
         // With both pairs of insets and both sizes auto, the insets give the width and the ratio the height.
         if style.aspect_ratio.is_some()
             && style.width.is_auto()
