@@ -5482,12 +5482,17 @@ fn static_position(
         };
         (distribution(distribute, free, 1).0, is_reverse(parent))
     } else {
-        let start = match alignment(parent, child) {
-            Align::FlexEnd | Align::Baseline | Align::LastBaseline => free,
+        // An absolute box shares no baseline: `baseline` falls back to its own start, `last baseline` to its own end,
+        // which `wrap-reverse` does not flip (CSS Box Alignment 3 §9.3, as Edge 158 places WPT css-flexbox
+        // `abspos/flex-abspos-staticpos-align-self-001` and `-002`).
+        let alignment = alignment(parent, child);
+        let start = match alignment {
+            Align::FlexEnd | Align::LastBaseline => free,
             Align::Center => free / 2.0,
             _ => 0.0,
         };
-        (start, parent.wrap == FlexWrap::WrapReverse)
+        let baseline = matches!(alignment, Align::Baseline | Align::LastBaseline);
+        (start, parent.wrap == FlexWrap::WrapReverse && !baseline)
     };
     start += start_edge(margins, horizontal, reverse);
     if reverse {
