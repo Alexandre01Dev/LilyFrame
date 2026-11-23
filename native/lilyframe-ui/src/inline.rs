@@ -744,6 +744,18 @@ impl<'s, S: Source> Cursor<'s, S> {
     }
 }
 
+/// Whether a word or an atomic inline comes next from `cursor`, past inline box edges.
+fn continues<S: Source>(cursor: &Cursor<'_, S>) -> bool {
+    let mut cursor = cursor.clone();
+    loop {
+        match cursor.next() {
+            Some(Piece::Open { .. } | Piece::Close { .. }) => {}
+            Some(Piece::Word { .. } | Piece::Atomic { .. }) => return true,
+            _ => return false,
+        }
+    }
+}
+
 /// Read `piece` ahead.
 fn queue<'s>(queued: &mut [Option<Piece<'s>>; 2], piece: Piece<'s>) {
     let slot = usize::from(queued[0].is_some());
@@ -956,11 +968,13 @@ impl<'s, S: Source> Breaker<'s, S> {
                     (width, extent, false)
                 }
                 // A nowrap run's space joins what is around it.
+                // A nowrap run's space joins what is around it, when something follows it: at the run's end (or a
+                // break) it is white space at a line's end, which collapses (Edge 158, WPT CSS2 `float-nowrap-3`).
                 Some(Piece::Space {
                     width,
                     breaks: false,
                     ..
-                }) if word => (width, Extent::NONE, false),
+                }) if word && continues(&cursor) => (width, Extent::NONE, false),
                 _ => {
                     cursor = before;
                     break;
