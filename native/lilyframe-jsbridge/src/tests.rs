@@ -414,3 +414,42 @@ fn a_pages_encoding_is_what_its_meta_declares_as_the_html_parsers_prescan_finds_
         );
     }
 }
+
+#[test]
+fn xpath_gives_what_edge_gives() {
+    // document.evaluate on an HTML page: each expression's result as Edge 158 gives it (its axes, predicates, core
+    // functions, comparisons, an HTML document's names whatever their case, SVG's elements in their own namespace, and
+    // its errors).
+    let w = World::new();
+    let html = "<!DOCTYPE html><html><head><title>T</title></head><body>\
+        <div id=\"a\" class=\"x\">one <b>two</b> three<!-- c --></div>\
+        <ul id=\"list\"><li value=\"1\">A</li><li value=\"2\" data-k=\"z\">B</li><li value=\"3\">C</li></ul>\
+        <p id=\"p\">Hello <span id=\"s\" title=\"t\">world</span></p>\
+        <svg id=\"g\" xmlns=\"http://www.w3.org/2000/svg\"><circle r=\"5\"/></svg></body></html>";
+    w.call("__lily_load", &format!("{{\"href\":\"http://site.test/x.html\",\"html\":{html:?}}}"));
+    w.call("__lily_run", "");
+    let cases = [
+        ("count(//DIV)", "1"), ("name(//li[2])", "\"li\""), ("string(//li[2]/@data-k)", "\"z\""), ("count(//li[@value > 1])", "2"),
+        ("string(//li[last()])", "\"C\""), ("string(//b/..)", "\"one two three\""), ("name(//b/ancestor::*[1])", "\"div\""),
+        ("string(//li[3]/preceding-sibling::li[1])", "\"B\""), ("translate('abcabc', 'abc', 'AB')", "\"ABAB\""),
+        ("substring('12345', 1.5, 2.6)", "\"234\""), ("substring('12345', -42, 1 div 0)", "\"12345\""), ("round(-0.5)", "0"),
+        ("number('1e3')", "NaN"), ("sum(//li/@value)", "6"), ("string(id('s'))", "\"world\""), ("count(id('a s list'))", "3"),
+        ("count(//svg)", "0"), ("count(//*[local-name()='circle'])", "1"), ("-7 mod 3", "-1"), ("//li != 'B'", "true"),
+        ("true() = 'x'", "true"), ("count(//li | //b)", "4"), ("string($x)", "\"\""), ("1.5e3", "SyntaxError"),
+        ("count($x)", "SyntaxError"), ("x:y", "NamespaceError"), ("//li[@value =]", "SyntaxError"),
+    ];
+    for (expression, expected) in cases {
+        let got = w.eval(&format!(
+            "(() => {{ try {{ const r = document.evaluate({expression:?}, document, null, 0, null); \
+             return r.resultType === 1 ? String(r.numberValue) : r.resultType === 2 ? JSON.stringify(r.stringValue) : String(r.booleanValue); \
+             }} catch (e) {{ return e.name; }} }})()"
+        ));
+        assert_eq!(got, expected, "{expression}");
+    }
+    // Iterators go invalid when the document changes; snapshots stay.
+    assert_eq!(
+        w.eval("const it = document.evaluate('//li', document, null, XPathResult.ORDERED_NODE_ITERATOR_TYPE, null); it.iterateNext().textContent + it.invalidIteratorState"),
+        "Afalse"
+    );
+    assert_eq!(w.eval("document.body.append('x'); [it.invalidIteratorState, (() => { try { it.iterateNext(); } catch (e) { return e.name; } })()].join()"), "true,InvalidStateError");
+}
