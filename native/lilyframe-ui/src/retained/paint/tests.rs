@@ -6077,7 +6077,10 @@ fn a_column_wrap_container_is_as_wide_as_its_columns() {
 /// `aspect-ratio/grid-aspect-ratio-014`, `-028` and `-034`: an empty 1/1 box in a 100 × 100 area with
 /// `justify-self: stretch` is 100 × 100; in a 200 × 100 one with `align-self: stretch`, 100 × 100 (its width from its
 /// stretched height); a 2/1 box 100% wide with `align-self: stretch` 100 × 100 (stretched both ways); with `normal`
-/// in both axes, a box with a ratio is not stretched (0 × 0) and one without fills the area.
+/// in both axes, a box with a ratio is stretched in width only, its height from its ratio (50 × 50 in a 50 × 100
+/// area), unless it has a height of its own (`-001`: 100 high, 100 wide in a 984 wide area; a percentage only once
+/// the rows are sized, `subgrid/.../row-auto-placed-subgrid-inherited-tracks-001`), and one without a ratio
+/// fills the area.
 #[test]
 fn grid_items_with_a_ratio_stretch_only_when_told() {
     use crate::flex::{Justify, JustifyAlign};
@@ -6130,7 +6133,16 @@ fn grid_items_with_a_ratio_stretch_only_when_told() {
     wide.layout.align_self = Align::Stretch;
     wide.layout.width = Length::Percent(100.0);
     assert_eq!(lay_out("100px", "100px", wide), (100.0, 100.0));
-    assert_eq!(lay_out("100px", "100px", item(Some(1.0))), (0.0, 0.0));
+    // `normal` stretches its width (it is not replaced), its height from its ratio (as Edge 158).
+    assert_eq!(lay_out("100px", "100px", item(Some(1.0))), (100.0, 100.0));
+    assert_eq!(lay_out("50px 50px", "100px", item(Some(1.0))), (50.0, 50.0));
+    let mut high = item(Some(1.0));
+    high.layout.height = Length::Points(100.0);
+    assert_eq!(lay_out("984px", "", high), (100.0, 100.0));
+    // 100% high in an automatic row: no height of its own while the row is sized, so as wide as its column.
+    let mut full = item(Some(1.0));
+    full.layout.height = Length::Percent(100.0);
+    assert_eq!(lay_out("100px", "", full), (100.0, 100.0));
     assert_eq!(lay_out("100px", "100px", item(None)), (100.0, 100.0));
 }
 
@@ -7017,9 +7029,6 @@ fn rtl_lays_out_as_edge_does() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
-
-/// A flex item with a ratio and a definite width keeps it whatever its height's limits (WPT css-flexbox
-/// `image-as-flexitem-size-001`, row 6: `width: 30px; max-height: 10px` is 30 x 10, `width: 10px; min-height: 30px` is
 
 /// `align-items: last baseline` as Edge 158 lays it out: in a flex row and a grid row the items' last baselines meet
 /// (boxes without lines synthesize theirs at their border box's bottom) with the group at the end, the line or row as
@@ -7977,7 +7986,7 @@ fn a_flex_row_is_never_narrower_than_its_min_content() {
             insert(Some(0), zero),
             insert(Some(1), flex),
             insert(Some(2), item),
-            insert(Some(3), float.clone()),
+            insert(Some(3), float),
             insert(Some(3), float),
         ],
         "",
@@ -8058,7 +8067,7 @@ fn space_around_centers_an_absolute_flex_child() {
                 insert(Some(0), flex),
                 insert(Some(1), absolute),
                 insert(Some(0), flexed),
-                insert(Some(3), item.clone()),
+                insert(Some(3), item),
                 insert(Some(3), item),
             ],
             "",
@@ -8103,7 +8112,7 @@ fn a_column_wrap_item_fits_in_its_line() {
             insert(None, root),
             insert(Some(0), column),
             insert(Some(1), item),
-            insert(Some(2), float.clone()),
+            insert(Some(2), float),
             insert(Some(2), float),
             insert(Some(1), wide),
         ],
@@ -8386,4 +8395,532 @@ fn balanced_flex_lines_break_as_edge_does() {
         rects_of(&document, &ids)[2..],
         [(0.0, 0.0, 100.0, 50.0), (-50.0, 50.0, 200.0, 50.0)]
     );
+}
+
+/// An automatic repeat counts the tracks of a `repeat(<count>, ...)` beside it as often as they repeat (as Edge 158,
+/// WPT css-grid `subgrid/parent-repeat-auto-fit-001`): `repeat(auto-fit, 10px) repeat(100, 10px)` in 50 repeats once
+/// (the hundred others overflow already), so an item at column 3 starts after its collapsed track and one of 10.
+#[test]
+fn an_automatic_repeat_counts_the_repeats_beside_it() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let grid = grid_container(
+        &mut text,
+        50.0,
+        (0.0, 0.0),
+        &[(
+            grid_part::TEMPLATE_COLUMNS,
+            "repeat(auto-fit, 10px) repeat(100, 10px)",
+        )],
+    );
+    let item = grid_item(
+        10.0,
+        (
+            GridLine::Line {
+                number: 3,
+                named: false,
+            },
+            GridLine::Auto,
+        ),
+        (GridLine::Auto, GridLine::Auto),
+    );
+    let ids = apply(
+        &mut document,
+        &[insert(None, grid), insert(Some(0), item)],
+        &text,
+    );
+    assert_eq!(rects_of(&document, &ids)[1], (10.0, 0.0, 10.0, 10.0));
+}
+
+/// A subgrid's item with a ratio stretched to rows that are not fixed sizes nothing in its parent's columns (as Edge
+/// 158, WPT css-grid `subgrid/subgrid-item-aspect-ratio-001`): in `auto auto` columns and an automatic row a 10 × 100
+/// sibling sizes, the subgrid is 0 wide and its item 100 × 100 overflows it.
+#[test]
+fn a_subgrid_ratio_item_follows_only_fixed_rows() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(
+        &mut text,
+        1000.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "auto auto")],
+    );
+    grid.layout.justify_content = flex::JustifyContent::FlexStart;
+    let mut both = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 0.0),
+        &[
+            (grid_part::TEMPLATE_COLUMNS, "subgrid"),
+            (grid_part::TEMPLATE_ROWS, "subgrid"),
+        ],
+    );
+    both.layout.width = Length::Auto;
+    both.layout.row_gap = Length::Auto;
+    both.layout.column_gap = Length::Auto;
+    let mut square = grid_item(0.0, auto, auto);
+    square.layout.height = Length::Auto;
+    square.layout.aspect_ratio = Some(1.0);
+    square.layout.align_self = Align::Stretch;
+    let mut sizer = grid_item(
+        100.0,
+        (
+            GridLine::Line {
+                number: 2,
+                named: false,
+            },
+            GridLine::Auto,
+        ),
+        auto,
+    );
+    sizer.layout.width = Length::Points(10.0);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), both),
+            insert(Some(1), square),
+            insert(Some(0), sizer),
+        ],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids)[1..],
+        [
+            (0.0, 0.0, 0.0, 100.0),
+            (0.0, 0.0, 100.0, 100.0),
+            (0.0, 0.0, 10.0, 100.0)
+        ]
+    );
+}
+
+/// A block-level replaced box (measured content) with an automatic width takes its natural width, not its line
+/// (CSS 2.1 §10.3.4, as Edge 158 lays out WPT CSS2 `normal-flow/block-replaced-width-001`): 15 × 13 in a 192 wide
+/// block, its automatic margins centering it at 88.5.
+#[test]
+fn a_block_level_replaced_box_keeps_its_natural_width() {
+    use crate::flex::Position;
+    let (mut document, _) = document();
+    let mut root = sized(192.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut image = Style {
+        content: Some(7),
+        ..Style::default()
+    };
+    image.layout.display = Display::Block;
+    image.layout.position = Position::Static;
+    image.layout.margin.left = Length::Auto;
+    image.layout.margin.right = Length::Auto;
+    image.layout.replaced = true;
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), image)],
+        "",
+    );
+    assert_eq!(rects_of(&document, &ids)[1], (88.5, 0.0, 15.0, 13.0));
+}
+
+/// A replaced box's automatic height follows its used width through its ratio, its width's limits included (CSS 2.1
+/// §10.4, as Edge 158), whatever its measurer answers: 200 × 200 under max-width 100 is 100 × 100, 200 × 100 under it
+/// 100 × 50, 20 × 10 over min-width 60 is 60 × 30.
+#[test]
+fn a_replaced_box_height_follows_its_limited_width() {
+    use crate::flex::Position;
+    struct Natural;
+    impl Measurer for Natural {
+        fn measure(
+            &mut self,
+            _node: NodeId,
+            key: u64,
+            _request: MeasureRequest,
+        ) -> Option<flex::Size> {
+            Some(natural(key, _request))
+        }
+    }
+    fn natural(key: u64, _request: MeasureRequest) -> flex::Size {
+        let (width, height) = match key {
+            1 => (200.0, 200.0),
+            2 => (200.0, 100.0),
+            _ => (20.0, 10.0),
+        };
+        flex::Size { width, height }
+    }
+    for (key, limit, expected) in [
+        (1, Length::Points(100.0), (100.0, 100.0)),
+        (2, Length::Points(100.0), (100.0, 50.0)),
+        (3, Length::Auto, (60.0, 30.0)),
+    ] {
+        let mut document = UiDocument::new().unwrap();
+        document.verify_measurer = Some(natural);
+        let mut root = sized(300.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut image = Style {
+            content: Some(key),
+            ..Style::default()
+        };
+        image.layout.display = Display::Block;
+        image.layout.position = Position::Static;
+        image.layout.aspect_ratio = Some(if key == 1 { 1.0 } else { 2.0 });
+        image.layout.max_width = limit;
+        image.layout.replaced = true;
+        if key == 3 {
+            image.layout.min_width = Length::Points(60.0);
+        }
+        let revision = document.document_revision();
+        let ids: Vec<NodeId> = document
+            .apply_batch_text(
+                revision,
+                &[insert(None, root), insert(Some(0), image)],
+                "",
+                Some(&mut Natural),
+            )
+            .unwrap()
+            .inserted_ids
+            .into_iter()
+            .flatten()
+            .collect();
+        let rect = rects_of(&document, &ids)[1];
+        assert_eq!((rect.2, rect.3), expected, "{key}");
+    }
+}
+
+/// An absolutely positioned replaced box keeps its natural size between its insets (CSS 2.1 §10.3.8, §10.6.5, as Edge
+/// 158, WPT CSS2 `positioning/absolute-replaced-height-018`): 15 × 13 with top and bottom (or left and right) set,
+/// at its top (left) inset.
+#[test]
+fn an_absolute_replaced_box_keeps_its_natural_size() {
+    use crate::flex::Position;
+    for vertical in [true, false] {
+        let (mut document, _) = document();
+        let mut root = sized(300.0, 300.0);
+        root.layout.display = Display::Block;
+        root.layout.position = Position::Relative;
+        let mut image = Style {
+            content: Some(7),
+            ..Style::default()
+        };
+        image.layout.display = Display::Block;
+        image.layout.position = Position::Absolute;
+        image.layout.replaced = true;
+        if vertical {
+            image.layout.inset.top = Length::Points(10.0);
+            image.layout.inset.bottom = Length::Points(10.0);
+        } else {
+            image.layout.inset.left = Length::Points(10.0);
+            image.layout.inset.right = Length::Points(10.0);
+        }
+        let ids = apply(
+            &mut document,
+            &[insert(None, root), insert(Some(0), image)],
+            "",
+        );
+        let expected = if vertical {
+            (0.0, 10.0, 15.0, 13.0)
+        } else {
+            (10.0, 0.0, 15.0, 13.0)
+        };
+        assert_eq!(rects_of(&document, &ids)[1], expected, "{vertical}");
+    }
+}
+
+/// Fonts given back (document ABI 34): refused while a committed node's text or strut names them, their numbers given
+/// out again by `add_font`, a replacement laid out by the next batch that names it, a removed font refused in a batch.
+#[test]
+fn fonts_are_removed_and_replaced_once_no_node_names_them() {
+    use crate::retained::Strut;
+    let wide = {
+        let mut glyphs: Vec<(u32, f64)> = vec![(' ' as u32, 5.0)];
+        glyphs.extend(('a'..='z').map(|letter| (letter as u32, 10.0)));
+        let metrics = FontMetrics {
+            pixel_size: 16.0,
+            ascent: 12.0,
+            descent: -4.0,
+            line_gap: 2.0,
+            missing_advance: 0.0,
+        };
+        Arc::new(Font::new(metrics, &glyphs).unwrap())
+    };
+    let (mut document, first) = document();
+    let second = document.add_font(font()).unwrap();
+    let third = document.add_font(font()).unwrap();
+    assert_eq!((first, second, third), (1, 2, 3));
+    let mut text = String::new();
+    let mut root = sized(400.0, 100.0);
+    root.strut = Some(Strut {
+        font: third,
+        style: SET,
+    });
+    let leaf = text_leaf(Style::default(), first, &mut text, "hello");
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), leaf)],
+        &text,
+    );
+    assert_eq!(document.snapshot().rects[1].width, 40.0);
+
+    // Named by the leaf's text and the root's strut.
+    assert_eq!(document.remove_font(first), Err(RetainedError::FontInUse));
+    assert_eq!(
+        document.replace_font(first, Arc::clone(&wide)),
+        Err(RetainedError::FontInUse)
+    );
+    assert_eq!(document.remove_font(third), Err(RetainedError::FontInUse));
+    assert_eq!(document.remove_font(0), Err(RetainedError::InvalidFont));
+    assert_eq!(document.remove_font(9), Err(RetainedError::InvalidFont));
+
+    // Font 2 is named by nothing: removed once, its number given out again.
+    assert_eq!(document.remove_font(second), Ok(()));
+    assert!(document.font(second).is_none());
+    assert_eq!(
+        document.remove_font(second),
+        Err(RetainedError::InvalidFont)
+    );
+    let mut renamed = text.clone();
+    let named = text_leaf(Style::default(), second, &mut renamed, "hello");
+    let revision = document.document_revision();
+    assert_eq!(
+        document
+            .apply_batch_text(
+                revision,
+                &[patch(ids[1], fields::CONTENT, named)],
+                &renamed,
+                Some(&mut Host)
+            )
+            .unwrap_err(),
+        RetainedError::InvalidFont
+    );
+    assert_eq!(document.add_font(Arc::clone(&wide)), Ok(second));
+    apply(
+        &mut document,
+        &[patch(ids[1], fields::CONTENT, named)],
+        &renamed,
+    );
+    assert_eq!(document.snapshot().rects[1].width, 50.0);
+
+    // Font 1 is free now: replaced in place, then named again and laid out in its replacement.
+    assert_eq!(document.replace_font(first, Arc::clone(&wide)), Ok(()));
+    let mut again = renamed.clone();
+    let back = text_leaf(Style::default(), first, &mut again, "hello");
+    apply(
+        &mut document,
+        &[patch(ids[1], fields::CONTENT, back)],
+        &again,
+    );
+    assert_eq!(document.snapshot().rects[1].width, 50.0);
+    assert!(Arc::ptr_eq(document.font(first).unwrap(), &wide));
+
+    // A removed node names nothing.
+    apply(
+        &mut document,
+        &[Mutation::RemoveSubtree {
+            target: NodeRef::Existing(ids[1]),
+        }],
+        "",
+    );
+    assert_eq!(document.remove_font(first), Ok(()));
+    assert_eq!(document.remove_font(second), Ok(()));
+    assert_eq!(document.add_font(font()), Ok(second));
+    assert_eq!(document.add_font(font()), Ok(first));
+    assert_eq!(document.add_font(font()), Ok(4));
+}
+
+// ---- Transforms (document ABI 36) ----
+
+#[test]
+fn a_translated_box_and_what_is_inside_it_are_drawn_and_hit_where_it_moved() {
+    let (mut document, _) = document();
+    let root = sized(200.0, 100.0);
+    let mut card = sized(50.0, 40.0);
+    card.rgba = 0xff00_00ff;
+    card.layout.position = Position::Static;
+    // translateX(100%) translateY(10px): the box's own width across, 10 points down.
+    card.transform = Some(crate::retained::Transform {
+        ew: 1.0,
+        f: 10.0,
+        ..crate::retained::Transform::IDENTITY
+    });
+    let mut inner = sized(20.0, 10.0);
+    inner.rgba = 0x00ff_00ff;
+    let mut after = sized(30.0, 30.0);
+    after.rgba = 0x0000_ffff;
+    // In flow (static, where the core's initial position is relative).
+    after.layout.position = Position::Static;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), card),
+            insert(Some(1), inner),
+            insert(Some(0), after),
+        ],
+        "",
+    );
+    // The box after it in flow comes first: a transformed box is a stacking context, painted with the positioned
+    // boxes (CSS Transforms 1 §3).
+    assert_eq!(
+        document.display_list().commands,
+        vec![
+            PaintCommand::Fill {
+                node: ids[3],
+                rect: rect(50.0, 0.0, 30.0, 30.0),
+                radii: Corners::default(),
+                rgba: 0x0000_ffff,
+            },
+            PaintCommand::Fill {
+                node: ids[1],
+                rect: rect(50.0, 10.0, 50.0, 40.0),
+                radii: Corners::default(),
+                rgba: 0xff00_00ff,
+            },
+            PaintCommand::Fill {
+                node: ids[2],
+                rect: rect(50.0, 10.0, 20.0, 10.0),
+                radii: Corners::default(),
+                rgba: 0x00ff_00ff,
+            },
+        ]
+    );
+    assert_eq!(document.hit_test(60.0, 15.0), Some(ids[2]));
+    assert_eq!(document.hit_test(75.0, 45.0), Some(ids[1]));
+    assert_eq!(document.hit_test(60.0, 5.0), Some(ids[3]));
+    // Where it is laid out, nothing of it is left.
+    assert_eq!(document.hit_test(5.0, 5.0), Some(ids[0]));
+}
+
+#[test]
+fn a_scaled_box_is_drawn_about_its_centre_with_its_text_at_the_drawn_size() {
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let root = sized(200.0, 100.0);
+    let mut button = sized(40.0, 20.0);
+    button.rgba = 0xff00_00ff;
+    button.border_rgba = 0x0000_00ff;
+    button.layout.border = edges(2.0);
+    button.radii = corners(4.0);
+    // scale(2) about the centre (transform-origin 50% 50%): translate(50%, 50%) scale(2) translate(-50%, -50%).
+    button.transform = Some(crate::retained::Transform {
+        a: 2.0,
+        d: 2.0,
+        ew: -0.5,
+        fh: -0.5,
+        ..crate::retained::Transform::IDENTITY
+    });
+    let label = text_leaf(Style::default(), font, &mut text, "ab");
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), button),
+            insert(Some(1), label),
+        ],
+        &text,
+    );
+    let list = document.display_list();
+    assert_eq!(
+        list.commands[..2],
+        [
+            PaintCommand::Fill {
+                node: ids[1],
+                rect: rect(-20.0, -10.0, 80.0, 40.0),
+                radii: corners(8.0),
+                rgba: 0xff00_00ff,
+            },
+            PaintCommand::Border {
+                node: ids[1],
+                rect: rect(-20.0, -10.0, 80.0, 40.0),
+                radii: corners(8.0),
+                widths: edges(4.0),
+                rgba: 0x0000_00ff,
+            },
+        ]
+    );
+    let Some(PaintCommand::Text { font_size, .. }) = list.commands.get(2) else {
+        panic!("a Text command after the box's own: {:?}", list.commands);
+    };
+    assert_eq!(*font_size, 32.0);
+    // Its content box starts at 2 (inside the border): a at 2 and b at 10 are drawn at 2 x - 20.
+    let xs: Vec<f64> = list.glyphs.iter().map(|glyph| glyph.x).collect();
+    assert_eq!(xs, vec![-16.0, 0.0]);
+    assert_eq!(document.hit_test(55.0, 25.0), Some(ids[1]));
+    assert_eq!(document.hit_test(65.0, 25.0), Some(ids[0]));
+}
+
+#[test]
+fn a_rotated_box_is_a_stacking_context_drawn_as_laid_out_for_now() {
+    let (mut document, _) = document();
+    let root = sized(200.0, 100.0);
+    let mut turned = sized(50.0, 40.0);
+    turned.rgba = 0xff00_00ff;
+    turned.layout.position = Position::Static;
+    // rotate(90deg): not carried by the display list's rectangles yet.
+    turned.transform = Some(crate::retained::Transform {
+        a: 0.0,
+        b: 1.0,
+        c: -1.0,
+        d: 0.0,
+        ..crate::retained::Transform::IDENTITY
+    });
+    let mut after = sized(30.0, 30.0);
+    after.rgba = 0x0000_ffff;
+    // In flow (static, where the core's initial position is relative).
+    after.layout.position = Position::Static;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), turned),
+            insert(Some(0), after),
+        ],
+        "",
+    );
+    let nodes: Vec<NodeId> = document
+        .display_list()
+        .commands
+        .iter()
+        .map(|command| match command {
+            PaintCommand::Fill { node, rect: r, .. } => {
+                if *node == ids[1] {
+                    assert_eq!(*r, rect(0.0, 0.0, 50.0, 40.0));
+                }
+                *node
+            }
+            other => panic!("only fills: {other:?}"),
+        })
+        .collect();
+    assert_eq!(nodes, vec![ids[2], ids[1]]);
+}
+
+#[test]
+fn a_transformation_patched_in_is_drawn_and_patched_out_is_gone() {
+    let (mut document, _) = document();
+    let root = sized(200.0, 100.0);
+    let mut card = sized(50.0, 40.0);
+    card.rgba = 0xff00_00ff;
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), card)],
+        "",
+    );
+    let moved = Style {
+        transform: Some(crate::retained::Transform {
+            e: 30.0,
+            ..crate::retained::Transform::IDENTITY
+        }),
+        ..card
+    };
+    let fill = |document: &UiDocument| match document.display_list().commands[0] {
+        PaintCommand::Fill { rect: r, .. } => r,
+        ref other => panic!("a fill: {other:?}"),
+    };
+    let scene = document.scene_revision();
+    apply(&mut document, &[patch(ids[1], fields::POSITION, moved)], "");
+    assert_eq!(fill(&document), rect(30.0, 0.0, 50.0, 40.0));
+    assert_ne!(document.scene_revision(), scene);
+    apply(&mut document, &[patch(ids[1], fields::POSITION, card)], "");
+    assert_eq!(fill(&document), rect(0.0, 0.0, 50.0, 40.0));
 }

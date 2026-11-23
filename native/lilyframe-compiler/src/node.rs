@@ -525,8 +525,22 @@ pub struct Node {
     pub list_text_rgba: u32,
     /// An iframe's page and how it is shown.
     pub iframe: Option<Box<Iframe>>,
+    /// The element's transitions and animations, and the opacity an animation moves (the C# `Transitions`,
+    /// `Animations`, `AnimatedOpacity`).
+    pub motion: Option<Box<NodeMotion>>,
     pub children: Vec<NodeId>,
     pub parent: Option<NodeId>,
+}
+
+/// What moves an element's values over time.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NodeMotion {
+    /// Its transitions (CSS Transitions 1), from its computed `transition-*` lists; None for none.
+    pub transitions: Option<Vec<crate::motion::TransitionSpec>>,
+    /// Its animations (CSS Animations 1), its keyframes as its values; None for none.
+    pub animations: Option<Vec<crate::motion::Animation>>,
+    /// An element whose opacity an animation moves: its own opacity, the element compiled at opacity 1.
+    pub animated_opacity: Option<f64>,
 }
 
 impl Node {
@@ -576,6 +590,7 @@ impl Node {
             multiple: false,
             list_text_rgba: 0,
             iframe: None,
+            motion: None,
             children: Vec::new(),
             parent: None,
         }

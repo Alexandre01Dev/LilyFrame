@@ -323,11 +323,30 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * Document ABI 33: LF_UI_WRAP_BALANCE (3), CSS flex-wrap: balance: as many lines as WRAP makes, the
  * items shared among them so that the squares of what each line leaves add up to the least (the last
  * line's too; a tie to the earlier lines' holding more), as Edge 158. No structure changes.
- * Document ABIs 1 to 32 are refused.
+ * Document ABI 34: fonts can be removed and replaced (lf_ui_document_remove_font,
+ * lf_ui_document_replace_font) while no committed node's text or strut names them (else
+ * LF_UI_FONT_IN_USE); lf_ui_document_add_font gives a removed font's number out again first. No
+ * structure changes.
+ * Document ABI 35: LF_UI_CONTENT_REPLACED (4), a measured leaf that is a replaced element (an image,
+ * a canvas, an iframe, an inline svg): measured as MEASURED, sized as CSS sizes replaced boxes. A
+ * block-level one with an automatic width takes its natural width, not its line (CSS 2.1 §10.3.4); in
+ * a grid, normal alignment does not stretch it. Any measured leaf with a ratio and an automatic height
+ * takes its height from its used width through the ratio, the width's limits included (CSS 2.1
+ * §10.4), whatever the measurer answered. No structure changes.
+ * Document ABI 36: transforms. lf_ui_style grows by 80 bytes (904; lf_ui_op 992, its semantics mask at
+ * 984) with transform, ten doubles under LF_UI_FIELD_POSITION: a b c d e f ew fw eh fh, the map of the
+ * points of the box's border box, relative to its top left corner, x' = a x + c y + e + ew w + eh h and
+ * y' = b x + d y + f + fw w + fh h for a border box w by h (CSS transform with transform-origin,
+ * translate, rotate and scale folded in by the host, 3D flattened); all zero, or the identity, for none.
+ * A transformed box is a stacking context (as z-index: 0 when auto). The display list and hit-testing
+ * draw it and everything inside it through its transformation when it only moves and scales along the
+ * axes (b = c = 0, a and d positive): rectangles, radii, border widths, glyph positions and font sizes
+ * come transformed; other transformations are drawn as none for now. Layout does not change. Document
+ * ABIs 1 to 35 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 33u
+#define LF_UI_DOCUMENT_ABI_VERSION 36u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -359,6 +378,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 /* Shared with the text ABI below: LF_UI_INVALID_FONT (32) for a text leaf naming a font the document
  * does not hold (error_node) or a NULL font, LF_UI_INVALID_TEXT (33) for a batch text that is not
  * UTF-8 or a text leaf's range outside it or inside a character (error_operation). */
+#define LF_UI_FONT_IN_USE 37u           /* a font to remove or replace is named by a node's text or strut (ABI 34) */
 
 #define LF_UI_OP_INSERT 1u
 #define LF_UI_OP_PATCH 2u
@@ -627,6 +647,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_CONTENT_MEASURED 1u       /* a leaf the measure callback sizes; content is the host's key */
 #define LF_UI_CONTENT_TEXT 2u           /* a text leaf: font, text range and text style; content zero */
 #define LF_UI_CONTENT_BREAK 3u          /* a forced line break (ABI 13): a leaf; content zero, text fields its font */
+#define LF_UI_CONTENT_REPLACED 4u       /* a replaced element (ABI 35): MEASURED, sized as CSS replaced boxes */
 #define LF_UI_WHITE_SPACE_NORMAL 0u     /* spaces collapse; lines break at them */
 #define LF_UI_WHITE_SPACE_NOWRAP 1u     /* spaces collapse; one line */
 #define LF_UI_WHITE_SPACE_PRE 2u        /* ABI 14: spaces and tabs kept, newlines break lines; no wrapping */
@@ -851,7 +872,8 @@ typedef struct lf_ui_style {
     uint32_t line_clamp;        /* offset 788: lines, 0 for none (ABI 32, FIELD_DISPLAY) */
     lf_ui_length contain_intrinsic_width;  /* offset 792: POINTS, or AUTO for none */
     lf_ui_length contain_intrinsic_height; /* offset 808 */
-} lf_ui_style;                  /* size 824 */
+    double transform[10];       /* offset 824: a b c d e f ew fw eh fh (ABI 36, FIELD_POSITION); zero for none */
+} lf_ui_style;                  /* size 904 */
 
 /*
  * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).
@@ -870,9 +892,9 @@ typedef struct lf_ui_op {
     lf_ui_node_ref parent;  /* offset 32 */
     lf_ui_node_ref before;  /* offset 56 */
     lf_ui_style style;      /* offset 80 */
-    uint32_t semantics;     /* offset 904: LF_UI_SEMANTIC_* mask */
-    uint32_t reserved;      /* offset 908: zero */
-} lf_ui_op;                 /* size 912 */
+    uint32_t semantics;     /* offset 984: LF_UI_SEMANTIC_* mask */
+    uint32_t reserved;      /* offset 988: zero */
+} lf_ui_op;                 /* size 992 */
 
 /* One axis of a measure request: LF_UI_MEASURE_*; size is set for EXACTLY and AT_MOST, else 0. */
 typedef struct lf_ui_measure_axis {
@@ -1471,11 +1493,23 @@ typedef struct lf_ui_paint_info {
     uint32_t reserved;           /* offset 28: zero */
 } lf_ui_paint_info;              /* size 32 */
 
-/* Holds font for the document's text leaves and writes its number (from 1, at most 1024 fonts, then
- * LF_UI_INVALID_FONT) to *out_font (0 on error). The document shares the font: it may be destroyed
+/* Holds font for the document's text leaves and writes its number (from 1, at most 1024 fonts held at
+ * once, then LF_UI_INVALID_FONT) to *out_font (0 on error): a removed font's number when there is one. The document shares the font: it may be destroyed
  * with lf_ui_text_font_destroy afterwards, the document keeps it until its own destruction. font must
  * come from this loaded library. NULL font: LF_UI_INVALID_FONT. */
 uint32_t lf_ui_document_add_font(lf_ui_document *document, const lf_ui_text_font *font, uint32_t *out_font);
+
+/* Stops holding the font numbered font (ABI 34): the document drops its share of it, and
+ * lf_ui_document_add_font gives the number out again. No committed node's text or strut may name it
+ * (LF_UI_FONT_IN_USE); LF_UI_INVALID_FONT when no font has that number. Between batches, as add_font. */
+uint32_t lf_ui_document_remove_font(lf_ui_document *document, uint32_t font);
+
+/* Holds replacement under the number of the font numbered font, dropping the document's share of the
+ * one it held (ABI 34). No committed node's text or strut may name it (LF_UI_FONT_IN_USE): a host
+ * recycles the numbers of fonts it no longer sets text in. LF_UI_INVALID_FONT when no font has that
+ * number, or for a NULL replacement. */
+uint32_t lf_ui_document_replace_font(lf_ui_document *document, uint32_t font,
+                                     const lf_ui_text_font *replacement);
 
 /* Writes the display list: commands and glyphs while the buffers have room (NULL when the capacity
  * is 0), and out_info for every status but INVALID_ARGUMENT. BUFFER_TOO_SMALL: out_info holds the

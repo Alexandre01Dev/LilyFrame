@@ -168,6 +168,25 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
         s.display = UiDisplay::InlineBlock;
     }
     logical_alignment(c, &mut s, parent);
+    // transform, translate, rotate, scale and transform-origin, folded into one 2D map (document ABI 36). The core draws a
+    // box that only moves and scales along the axes through it; a rotation, a skew or a flip is drawn untransformed for
+    // now.
+    if let Some(m) = c.motion.as_deref()
+        && (m.transform.is_some() || m.translate.is_some() || m.rotate.is_some() || m.scale.is_some())
+        && let Some(transform) = super::transform::of(
+            m.transform.as_deref(),
+            m.translate.as_deref(),
+            m.rotate.as_deref(),
+            m.scale.as_deref(),
+            m.transform_origin.as_deref(),
+            &super::transform::compiled_length,
+        )
+    {
+        s.transform = transform.to_ui();
+        if !transform.is_identity() && !transform.is_axis_aligned() {
+            sink.insert("transform: a rotation, skew or flip (drawn untransformed)".into());
+        }
+    }
     c.style = s.into();
     s
 }

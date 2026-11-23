@@ -22,7 +22,7 @@ namespace LilyFrame.UI.Interop;
 public sealed unsafe class RustUiDocument : IDisposable
 {
     private const uint EXPECTED_ABI_VERSION = 1;
-    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 33;
+    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 36;
     private const uint MAX_RESERVE = 1 << 20;
 
     // The measurer of the Apply running on this thread, for the trampoline (saved and restored, so a measurer may
@@ -38,6 +38,8 @@ public sealed unsafe class RustUiDocument : IDisposable
         UiSceneCommand*, uint, delegate* unmanaged[Cdecl]<IntPtr, UiMeasureRequest*, uint, UiSize*, uint>, IntPtr,
         UiBatchResult*, UiDocumentStatus> _apply;
     private readonly delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint*, UiDocumentStatus> _addFont;
+    private readonly delegate* unmanaged[Cdecl]<IntPtr, uint, UiDocumentStatus> _removeFont;
+    private readonly delegate* unmanaged[Cdecl]<IntPtr, uint, IntPtr, UiDocumentStatus> _replaceFont;
     private readonly delegate* unmanaged[Cdecl]<IntPtr, UiPaintCommand*, uint, UiPaintGlyph*, uint, UiPaintInfo*,
         UiDocumentStatus> _readPaint;
     private readonly delegate* unmanaged[Cdecl]<IntPtr, UiSceneItem*, uint, UiSceneInfo*, UiDocumentStatus>
@@ -109,6 +111,10 @@ public sealed unsafe class RustUiDocument : IDisposable
                 IntPtr, UiBatchResult*, UiDocumentStatus>)owner.Export("lf_ui_document_apply", path);
             _addFont = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint*, UiDocumentStatus>)
                 owner.Export("lf_ui_document_add_font", path);
+            _removeFont = (delegate* unmanaged[Cdecl]<IntPtr, uint, UiDocumentStatus>)
+                owner.Export("lf_ui_document_remove_font", path);
+            _replaceFont = (delegate* unmanaged[Cdecl]<IntPtr, uint, IntPtr, UiDocumentStatus>)
+                owner.Export("lf_ui_document_replace_font", path);
             _readPaint = (delegate* unmanaged[Cdecl]<IntPtr, UiPaintCommand*, uint, UiPaintGlyph*, uint, UiPaintInfo*,
                 UiDocumentStatus>)owner.Export("lf_ui_document_read_paint", path);
             _readScene = (delegate* unmanaged[Cdecl]<IntPtr, UiSceneItem*, uint, UiSceneInfo*, UiDocumentStatus>)
@@ -709,6 +715,50 @@ public sealed unsafe class RustUiDocument : IDisposable
             });
             GC.KeepAlive(_owner);
             number = added;
+            return status;
+        }
+    }
+
+    /// <summary>
+    /// Stops holding the font numbered <paramref name="number"/>: the document drops its share of it, and
+    /// <see cref="AddFont"/> gives the number out again. No committed node's text or strut may name it
+    /// (<see cref="UiDocumentStatus.FontInUse"/>); <see cref="UiDocumentStatus.InvalidFont"/> when no font has that
+    /// number. Between batches (document ABI 34).
+    /// </summary>
+    /// <exception cref="ObjectDisposedException">This document has been disposed.</exception>
+    public UiDocumentStatus RemoveFont(uint number)
+    {
+        lock (_lifetime)
+        {
+            Enter();
+            UiDocumentStatus status = _removeFont(_owner.Document, number);
+            GC.KeepAlive(_owner);
+            return status;
+        }
+    }
+
+    /// <summary>
+    /// Holds <paramref name="replacement"/> under the number of the font numbered <paramref name="number"/>, dropping
+    /// the document's share of the one it held: a host recycles the numbers of fonts it no longer sets text in. No
+    /// committed node's text or strut may name it (<see cref="UiDocumentStatus.FontInUse"/>);
+    /// <see cref="UiDocumentStatus.InvalidFont"/> when no font has that number (document ABI 34).
+    /// </summary>
+    /// <exception cref="ArgumentException">The font comes from another loaded library.</exception>
+    /// <exception cref="ObjectDisposedException">This document, the font or its engine has been disposed.</exception>
+    public UiDocumentStatus ReplaceFont(uint number, RustTextFont replacement)
+    {
+        ArgumentNullException.ThrowIfNull(replacement);
+        lock (_lifetime)
+        {
+            Enter();
+            if (replacement.Engine.Module != _owner.DangerousGetHandle())
+            {
+                throw new ArgumentException("The font was created by another loaded library.", nameof(replacement));
+            }
+            IntPtr document = _owner.Document;
+            var replaceFont = _replaceFont;
+            UiDocumentStatus status = replacement.Engine.Use(replacement, handle => replaceFont(document, number, handle));
+            GC.KeepAlive(_owner);
             return status;
         }
     }
