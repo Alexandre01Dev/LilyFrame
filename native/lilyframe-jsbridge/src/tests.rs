@@ -134,6 +134,18 @@ fn a_click_bubbles_through_capture_target_inline_handler_and_window() {
 }
 
 #[test]
+fn the_hosts_css_animation_and_transition_events_are_animation_and_transition_events() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval("var css = []; document.body.addEventListener('animationend', e => css.push([e.constructor.name, e.type, e.animationName, e.elapsedTime, e.bubbles, e.cancelable, e.composed].join()));
+        document.body.addEventListener('transitionend', e => css.push([e.constructor.name, e.propertyName, e.elapsedTime, e.target.id, e.eventPhase].join()))");
+    w.call("__lily_event", r#"{"target":10,"type":"animationend","class":"animation","cancelable":false,"init":{"animationName":"spin","elapsedTime":1.5,"pseudoElement":""}}"#);
+    w.call("__lily_event", r#"{"target":10,"type":"transitionend","class":"transition","cancelable":false,"init":{"propertyName":"opacity","elapsedTime":0.2,"pseudoElement":""}}"#);
+    assert_eq!(w.eval("css.join(' | ')"), "AnimationEvent,animationend,spin,1.5,true,false,false | TransitionEvent,opacity,0.2,bold,3");
+}
+
+#[test]
 fn timers_run_on_the_hosts_clock_and_tree_changes_are_recorded() {
     let w = World::new();
     w.call("__lily_load", PAGE);

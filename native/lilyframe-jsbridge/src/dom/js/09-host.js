@@ -597,8 +597,12 @@
         checkpoint();
         return '';
       }
+      // The host's CSS animations and transitions (animationstart…, transitionend…): AnimationEvent, TransitionEvent,
+      // not composed (CSS Animations 1 §4.2, CSS Transitions 1 §6).
+      if (m.class === 'animation' || m.class === 'transition') init.composed = false;
       const C = m.class === 'mouse' ? (/^(pointer|click|auxclick|contextmenu)/.test(m.type) ? PointerEvent : MouseEvent)
-        : m.class === 'keyboard' ? KeyboardEvent : m.class === 'wheel' ? G.WheelEvent : m.class === 'focus' ? FocusEvent : Event;
+        : m.class === 'keyboard' ? KeyboardEvent : m.class === 'wheel' ? G.WheelEvent : m.class === 'focus' ? FocusEvent
+        : m.class === 'animation' ? G.AnimationEvent : m.class === 'transition' ? G.TransitionEvent : Event;
       if (C === PointerEvent && init.pointerType === undefined) init.pointerType = 'mouse';
       if (C === PointerEvent && init.isPrimary === undefined) init.isPrimary = true;
       if (m.class === 'mouse' && (m.type === 'mouseenter' || m.type === 'mouseleave' || m.type === 'pointerenter' || m.type === 'pointerleave')) init.bubbles = false;
