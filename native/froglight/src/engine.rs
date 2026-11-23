@@ -125,6 +125,12 @@ pub struct Optional {
     pub window_set_magnify_callback: Option<unsafe extern "C" fn(i32, Option<MagnifyFn>)>,
     /// Tests: a pinch delivered to the window's pinch callback (engine_debug_post_magnify).
     pub engine_debug_post_magnify: Option<unsafe extern "C" fn(i32, f64, f64, f64, i32) -> i32>,
+    /// A target whose attachments are chosen (colour 1 = RGBA8, depth 0 = none, samples): 0 on success.
+    pub engine_create_render_target_ex: Option<CreateTargetExFn>,
+    pub engine_destroy_render_target_ex: Option<unsafe extern "C" fn(u32, u32, u32)>,
+    /// Draws into a target until it is popped (its size, what it is cleared to), on the render thread's order.
+    pub render_target_push_rt: Option<unsafe extern "C" fn(u32, i32, i32, u32, f32, f32, f32, f32, f32)>,
+    pub render_target_pop_rt: Option<unsafe extern "C" fn()>,
 }
 
 /// A trackpad's pinch: (window, magnification, x, y, phase), the zoom growing by 1 + magnification.
@@ -132,6 +138,8 @@ pub type MagnifyFn = unsafe extern "C" fn(i32, f64, f64, f64, i32);
 
 /// window_scroll_event(dx, dy, flags): flags bit 0 precise, bits 1-3 the fingers' phase, bits 4-6 the momentum's.
 pub type ScrollEventFn = unsafe extern "C" fn(*mut f64, *mut f64, *mut i32) -> i32;
+
+pub type CreateTargetExFn = unsafe extern "C" fn(i32, i32, i32, i32, i32, *mut u32, *mut u32, *mut u32) -> i32;
 
 /// font_get_glyph_info_subpixel(font, codepoint, quarter, texture, width, height, bearing x, bearing y, advance, u0, v0,
 /// u1, v1).
@@ -179,6 +187,15 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, Option<MagnifyFn>)>(p)),
                         engine_debug_post_magnify: find(b"engine_debug_post_magnify\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, f64, f64, f64, i32) -> i32>(p)),
+                        engine_create_render_target_ex: find(b"engine_create_render_target_ex\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, CreateTargetExFn>(p)),
+                        engine_destroy_render_target_ex: find(b"engine_destroy_render_target_ex\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32, u32, u32)>(p)),
+                        render_target_push_rt: find(b"render_target_push_rt\0").map(|p| {
+                            std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32, i32, i32, u32, f32, f32, f32, f32, f32)>(p)
+                        }),
+                        render_target_pop_rt: find(b"render_target_pop_rt\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn()>(p)),
                     };
                     let engine = Engine {
                         optional,

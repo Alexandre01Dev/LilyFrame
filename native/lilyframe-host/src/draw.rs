@@ -49,6 +49,18 @@ pub enum ItemKind {
     Image = 2,
     /// A glyph: the texture's red channel is its coverage.
     Glyph = 3,
+    /// A layer opens (`DrawList::push_layer`): what follows, to its end, is one picture drawn at its alpha (in
+    /// `thickness`). Not a quad.
+    LayerBegin = 4,
+    /// The layer opened last closes (`DrawList::pop_layer`). Not a quad.
+    LayerEnd = 5,
+}
+
+impl ItemKind {
+    /// A layer's mark rather than a quad.
+    pub fn is_layer_mark(self) -> bool {
+        matches!(self, ItemKind::LayerBegin | ItemKind::LayerEnd)
+    }
 }
 
 /// One quad (64 bytes, the C ABI's `lfh_draw_item`).
@@ -83,11 +95,24 @@ pub struct DrawList {
     pub matrices: Vec<[f32; 6]>,
     matrix_stack: Vec<i32>,
     current_matrix: i32,
+    /// Layers open, and whether one was pushed since the list was cleared.
+    layers: u32,
+    pub has_layers: bool,
 }
 
 impl DrawList {
     pub fn new() -> Self {
-        Self { items: Vec::new(), clips: Vec::new(), stack: Vec::new(), current: -1, matrices: Vec::new(), matrix_stack: Vec::new(), current_matrix: -1 }
+        Self {
+            items: Vec::new(),
+            clips: Vec::new(),
+            stack: Vec::new(),
+            current: -1,
+            matrices: Vec::new(),
+            matrix_stack: Vec::new(),
+            current_matrix: -1,
+            layers: 0,
+            has_layers: false,
+        }
     }
 
     pub fn clear(&mut self) {
@@ -98,6 +123,51 @@ impl DrawList {
         self.matrices.clear();
         self.matrix_stack.clear();
         self.current_matrix = -1;
+        self.layers = 0;
+        self.has_layers = false;
+    }
+
+    /// Draws what follows, until `pop_layer`, as one picture laid over what is under it at `alpha` (CSS's group opacity):
+    /// where its items overlap, the upper covers the lower inside the picture, which is then faded as a whole. The
+    /// renderer draws it into a target of its own, or folds the alpha into the items when none of them overlaps another
+    /// (the same picture), or without render targets (FrogUI's DrawList.PushLayer).
+    pub fn push_layer(&mut self, alpha: f32) {
+        self.has_layers = true;
+        self.layers += 1;
+        let (clip, matrix) = (self.current, (self.current_matrix + 1) as u32);
+        self.items.push(Item {
+            kind: ItemKind::LayerBegin,
+            rgba: 0,
+            rect: Rect::default(),
+            uv: Rect::default(),
+            radius: 0.0,
+            bottom_radius: 0.0,
+            thickness: alpha.clamp(0.0, 1.0),
+            texture: 0,
+            clip,
+            matrix,
+        });
+    }
+
+    /// Closes the layer opened last.
+    pub fn pop_layer(&mut self) {
+        if self.layers == 0 {
+            return;
+        }
+        self.layers -= 1;
+        let (clip, matrix) = (self.current, (self.current_matrix + 1) as u32);
+        self.items.push(Item {
+            kind: ItemKind::LayerEnd,
+            rgba: 0,
+            rect: Rect::default(),
+            uv: Rect::default(),
+            radius: 0.0,
+            bottom_radius: 0.0,
+            thickness: 0.0,
+            texture: 0,
+            clip,
+            matrix,
+        });
     }
 
     /// Draws what follows, until `pop_matrix`, through `m` (`[m11, m12, m21, m22, m31, m32]`, row vectors), any 2D

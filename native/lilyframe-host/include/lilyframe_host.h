@@ -37,6 +37,8 @@ typedef struct lfh_rect {
 #define LFH_ITEM_RING 1u          /* a rounded ring `thickness` wide inside rect */
 #define LFH_ITEM_IMAGE 2u         /* an RGBA texture tinted by rgba */
 #define LFH_ITEM_GLYPH 3u         /* a glyph: the texture's red channel is its coverage */
+#define LFH_ITEM_LAYER_BEGIN 4u   /* not a quad: what follows, to its LAYER_END, is one picture drawn at alpha = thickness */
+#define LFH_ITEM_LAYER_END 5u     /* not a quad: the layer opened last closes */
 
 typedef struct lfh_draw_item {
     uint32_t kind;                /* offset 0: LFH_ITEM_* */

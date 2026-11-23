@@ -1,14 +1,15 @@
 # The C# compiler, file by file
 
-Reference: FrogEngine-Csharp `lf-lily-desktop-host` 0693f6fb (merged into `lily/froglight-bundle`), the core at
+Reference: FrogEngine-Csharp `lf-lily-desktop-host` f8936d9f (merged into `lily/froglight-bundle`), the core at
 document ABI 37 (`lily/css-transforms` f7e5e0e merged here: transforms, rotations drawn; justify-self baseline at 36; direction, size containment, sticky, last
 baseline, subgrids, line clamping, flex-wrap balance since ABI 33; writing modes since ABI 25). Pages are
 compiled as Edge shows them: scripting on (a noscript not rendered), prefers-color-scheme from the platform (the
 Windows apps' theme, `site::platform_dark`). Oracle: `LilyFrameDesktop --site <dir> --size 1000x1000 --bundle x.lfb` (bundle
-format 11: the core's 904-byte style, a text's font size a double, a replaced element's natural size as tag 28, a
+format 12: the core's 904-byte style, a text's font size a double, a replaced element's natural size as tag 28, a
 gauge as tag 29, a list box's, option's, checkbox's, radio button's or drop-down list's choice as tag 30, an iframe as
 tag 31, a radio button's group as tag 32, a label's for as tag 33, an element's transitions as tag 34 and animations
-as tag 35, with the lengths they move since 11), built
+as tag 35, with the lengths they move since 11 and the keyframes' fonts since 12, an element's group opacity as tag 36
+and a text leaf's fixed line height as FLAGS 16 since 12), built
 with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in release (the .NET build copies that
 `lilyframe_ui.dll`, it does not build it).
 

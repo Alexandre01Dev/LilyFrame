@@ -260,6 +260,11 @@ pub struct Node {
     pub form: Option<Box<FormLink>>,
     /// Its transitions and animations, the opacity an animation moves (bundle format 10).
     pub motion: Option<Box<lilyframe_compiler::node::NodeMotion>>,
+    /// An element drawn as one picture faded as a whole (its opacity under 1, or moved): its opacity, everything inside
+    /// it compiled unfaded (bundle format 12, the C# `LilyNode.GroupOpacity`); a stacking context drawn as a layer.
+    pub group_opacity: Option<f64>,
+    /// A text leaf whose line height is a length: it keeps its pixels while its size moves (bundle format 12).
+    pub line_height_fixed: bool,
 }
 
 /// What ties a form control to others: a radio button's group (its name: checking it unchecks the others of the group),
@@ -307,6 +312,7 @@ pub mod prop {
     pub const LABEL_FOR: u16 = 33;
     pub const TRANSITIONS: u16 = 34;
     pub const ANIMATIONS: u16 = 35;
+    pub const GROUP_OPACITY: u16 = 36;
     pub const COUNT: usize = 28;
 }
 
@@ -410,6 +416,7 @@ impl Node {
                 self.selectable = flags & 2 != 0;
                 self.fixed = flags & 4 != 0;
                 self.click = flags & 8 != 0;
+                self.line_height_fixed = flags & 16 != 0;
             }
             prop::CURSOR => {
                 let keyword = r.u8()?;
@@ -576,10 +583,14 @@ impl Node {
             }
             prop::ANIMATIONS => {
                 // Format 11 gives an animation's lengths, format 10 none: read as 11, else as 10 (the record read whole).
-                let (animations, animated_opacity) = animations(bytes, true).or_else(|| animations(bytes, false))?;
+                // Format 12 gives an animation's lengths and its keyframes' fonts, 11 its lengths (their kinds 4 less), 10
+                // neither: read as 12, else as 11, else as 10 (the record read whole).
+                let (animations, animated_opacity) =
+                    animations(bytes, 12).or_else(|| animations(bytes, 11)).or_else(|| animations(bytes, 10))?;
                 let motion = self.motion.get_or_insert_with(Default::default);
                 (motion.animations, motion.animated_opacity) = (Some(animations), animated_opacity);
             }
+            prop::GROUP_OPACITY => self.group_opacity = Some(r.f64()?),
             prop::RADIO => self.form.get_or_insert_with(Default::default).radio = Some(text()?),
             prop::LABEL_FOR => self.form.get_or_insert_with(Default::default).label_for = Some(text()?),
             _ => {}
@@ -591,8 +602,11 @@ impl Node {
 /// An element's animations from their record (ANIMATIONS), with their lengths (format 11) or without (format 10); None
 /// unless the record reads whole so.
 #[allow(clippy::type_complexity)]
-fn animations(bytes: &[u8], lengths: bool) -> Option<(Vec<lilyframe_compiler::motion::Animation>, Option<f64>)> {
-    use lilyframe_compiler::motion::{Animation, Direction, Fill, Keyframe};
+fn animations(bytes: &[u8], format: u32) -> Option<(Vec<lilyframe_compiler::motion::Animation>, Option<f64>)> {
+    use lilyframe_compiler::motion::{Animation, Direction, Fill, Keyframe, KeyframeFont};
+    let lengths = format >= 11;
+    // Format 11 numbered the lengths from 4 (before the font kinds came between).
+    let shift = if format == 11 { 4 } else { 0 };
     use lilyframe_compiler::ui::{UiLength, UiLengthUnit};
     let mut r = Reader::new(bytes);
     let animated_opacity = if r.u8()? != 0 { Some(r.f64()?) } else { None };
@@ -623,7 +637,7 @@ fn animations(bytes: &[u8], lengths: bool) -> Option<(Vec<lilyframe_compiler::mo
             }
             let mut list = Vec::with_capacity(n as usize);
             for _ in 0..n {
-                list.push(r.u8()?);
+                list.push(r.u8()?.checked_add(shift)?);
             }
             kinds = (!list.is_empty()).then_some(list);
         }
@@ -652,7 +666,11 @@ fn animations(bytes: &[u8], lengths: bool) -> Option<(Vec<lilyframe_compiler::mo
                 }
                 values = (!list.is_empty()).then_some(list);
             }
-            frames.push(Keyframe { offset, rgba, border_rgba, text_rgba, transform, opacity, easing, lengths: values });
+            let mut font = None;
+            if format >= 12 && r.u8()? != 0 {
+                font = Some(KeyframeFont { size: r.f64()?, line_height: r.f64()?, letter_spacing: r.f64()? });
+            }
+            frames.push(Keyframe { offset, rgba, border_rgba, text_rgba, transform, opacity, easing, lengths: values, font });
         }
         if frames.is_empty() {
             continue;
@@ -676,6 +694,7 @@ impl Node {
                 self.selectable = from.selectable;
                 self.fixed = from.fixed;
                 self.click = from.click;
+                self.line_height_fixed = from.line_height_fixed;
             }
             prop::CURSOR => self.cursor = from.cursor.clone(),
             prop::FIELD => self.field = from.field.clone(),
@@ -711,6 +730,7 @@ impl Node {
             prop::IFRAME => self.iframe = from.iframe.clone(),
             prop::RADIO | prop::LABEL_FOR => self.form = from.form.clone(),
             prop::TRANSITIONS | prop::ANIMATIONS => self.motion = from.motion.clone(),
+            prop::GROUP_OPACITY => self.group_opacity = from.group_opacity,
             _ => {}
         }
     }
@@ -729,8 +749,8 @@ impl Node {
         check(prop::STRUT, self.strut == other.strut);
         check(
             prop::FLAGS,
-            (self.line_break, self.selectable, self.fixed, self.click)
-                == (other.line_break, other.selectable, other.fixed, other.click),
+            (self.line_break, self.selectable, self.fixed, self.click, self.line_height_fixed)
+                == (other.line_break, other.selectable, other.fixed, other.click, other.line_height_fixed),
         );
         check(prop::CURSOR, self.cursor == other.cursor);
         check(prop::FIELD, self.field == other.field);
@@ -767,6 +787,7 @@ impl Node {
         check(prop::IFRAME, self.iframe == other.iframe);
         check(prop::RADIO, self.form == other.form);
         check(prop::TRANSITIONS, self.motion == other.motion);
+        check(prop::GROUP_OPACITY, self.group_opacity == other.group_opacity);
         out
     }
 
@@ -895,6 +916,8 @@ pub struct Changed {
     pub before: crate::motion::Values,
     /// Its animations changed (a state gave it some, took them away or changed them): started or stopped.
     pub animations: bool,
+    /// Its group opacity changed (a state fading it): what it was (None: none).
+    pub opacity: Option<Option<f64>>,
 }
 
 impl Page {
@@ -1131,11 +1154,13 @@ impl Page {
             if differing.is_empty() {
                 return None;
             }
-            let before = crate::motion::Values::of(&current.style, current.text_style.rgba);
+            let mut before = crate::motion::Values::of(&current.style, current.text_style.rgba);
+            before.font = crate::motion::font_of(&current.text_style);
             let animations = !lilyframe_compiler::motion::same_animations(
                 current.motion.as_ref().and_then(|m| m.animations.as_deref()),
                 value.motion.as_ref().and_then(|m| m.animations.as_deref()),
             );
+            let opacity = (current.group_opacity != value.group_opacity).then_some(current.group_opacity);
             let (fields, semantics) = current.style.changes(&value.style);
             let text = differing.iter().any(|&t| t == prop::TEXT || t == prop::TEXT_STYLE);
             // Only its colour or its underline (a hover's): the core measures nothing again (the underline is the host's).
@@ -1161,7 +1186,7 @@ impl Page {
             self.nodes[n].children = children;
             self.nodes[n].parent = parent;
             let outline = differing.contains(&prop::OUTLINE);
-            Some(Changed { node: n, fields, semantics, host, text, recoloured, outline, before, animations })
+            Some(Changed { node: n, fields, semantics, host, text, recoloured, outline, before, animations, opacity })
         }
     }
 
@@ -1262,6 +1287,7 @@ mod animation_record_tests {
             opacity: 1.0,
             easing: Easing::linear(),
             lengths: Some(lengths),
+            font: Some(lilyframe_compiler::motion::KeyframeFont { size: 16.0, line_height: 1.25, letter_spacing: 0.5 }),
         }
     }
 
@@ -1280,7 +1306,7 @@ mod animation_record_tests {
         }
     }
 
-    /// The ANIMATIONS property of a node with `animation`, as the compiler writes it (format 11).
+    /// The ANIMATIONS property of a node with `animation`, as the compiler writes it (format 12).
     fn record(animation: Animation) -> Vec<u8> {
         let mut tree = Tree::default();
         let mut node = CompiledNode::new(UiStyle::initial());
@@ -1299,21 +1325,26 @@ mod animation_record_tests {
 
     #[test]
     fn a_format_10_animation_reads_without_lengths() {
-        // Format 10's layout: the format 11 record without its kinds' count and its keyframes' lengths.
-        let a = Animation { lengths: None, frames: animation().frames.into_iter().map(|k| Keyframe { lengths: None, ..k }).collect(), ..animation() };
+        // Format 10's layout: the format 12 record without its kinds' count, its keyframes' lengths and fonts.
+        let a = Animation {
+            lengths: None,
+            frames: animation().frames.into_iter().map(|k| Keyframe { lengths: None, font: None, ..k }).collect(),
+            ..animation()
+        };
         let bytes = record(a.clone());
         let props = super::props(&bytes).expect("its properties");
         let (_, body) = props.iter().find(|(tag, _)| *tag == super::prop::ANIMATIONS).copied().expect("ANIMATIONS");
         let mut old = body.to_vec();
-        // The trailing i32 0 of each keyframe (its lengths' count), then the i32 0 after the fields (the kinds' count).
+        // The trailing i32 0 and byte 0 of each keyframe (its lengths' count, no font), then the i32 0 after the fields
+        // (the kinds' count).
         let frame = 8 + 12 + 80 + 8 + 1 + 4;
-        let frames_at = old.len() - 2 * (frame + 4) - 4;
+        let frames_at = old.len() - 2 * (frame + 5) - 4;
         for k in (0..2).rev() {
-            let end = frames_at + 4 + (k + 1) * (frame + 4);
-            old.drain(end - 4..end);
+            let end = frames_at + 4 + (k + 1) * (frame + 5);
+            old.drain(end - 5..end);
         }
         old.drain(frames_at - 4..frames_at);
-        let (animations, opacity) = super::animations(&old, true).or_else(|| super::animations(&old, false)).expect("format 10 reads");
+        let (animations, opacity) = super::animations(&old, 12).or_else(|| super::animations(&old, 11)).or_else(|| super::animations(&old, 10)).expect("format 10 reads");
         assert_eq!((animations, opacity), (vec![a], None));
     }
 }

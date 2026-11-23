@@ -47,6 +47,11 @@ pub trait Host: Textures {
     fn snap(&self, v: f32) -> f32 {
         round(v)
     }
+    /// Whether the engine draws this font's text corrected (FROG_TEXT_RENDERING=edge: one setting for every font of the
+    /// process), at a size it is drawn at: turned text is then rasterized at twice its size, as Edge's weight.
+    fn text_corrected(&mut self, _font_file: &str, _size: f32) -> bool {
+        false
+    }
     /// The glyph for a pen at `pen_x` (logical px) and the x of its quad: rounded to the device pixel by default, as the
     /// C# host's CachedFont.Snap; a host whose engine draws text as Edge does places it at a quarter-pixel pen instead
     /// (FrogLight's EngineHost, the C# host's CachedFont.PlaceGlyph).
@@ -310,6 +315,8 @@ pub struct View {
     motion_core_transformed: HashMap<usize, bool>,
     /// A capture's clock: a 60th of a second a frame, whatever the machine's speed (as LilyFrameDesktop's).
     pub motion_virtual_clock: bool,
+    /// Whether the engine draws text corrected (asked once, at the first turned text).
+    text_corrected: Option<bool>,
     /// An iframe's page: its parent's clock of this frame (an iframe's animations follow it, a capture's virtual one).
     pub(crate) motion_clock: Option<f64>,
     /// The page this one replaced (compiled again), until its elements are matched with this page's (`adopt`).
@@ -330,7 +337,7 @@ struct Previous {
 struct Adoption {
     animations: crate::motion::Animations,
     before: HashMap<usize, usize>,
-    was: HashMap<usize, crate::motion::Values>,
+    was: HashMap<usize, (crate::motion::Values, Option<f64>)>,
 }
 
 /// A sticky box as the core placed it (as at a scroll of 0) and what holds it.
@@ -390,7 +397,9 @@ impl View {
         let mut add = |new: usize, prev: usize, before: &mut HashMap<usize, usize>| {
             before.insert(new, prev);
             let n = &old[prev];
-            was.insert(new, crate::motion::Values::of(&n.style, n.text_style.rgba));
+            let mut values = crate::motion::Values::of(&n.style, n.text_style.rgba);
+            values.font = crate::motion::font_of(&n.text_style);
+            was.insert(new, (values, n.group_opacity));
         };
         for (prev, node) in old.iter().enumerate() {
             if node.text.is_some() {
@@ -429,20 +438,14 @@ impl View {
         let mut nodes: Vec<usize> = before.keys().copied().collect();
         nodes.sort_unstable();
         for n in nodes {
-            let Some(drawn) = was.get(&n) else { continue };
+            let Some((drawn, opacity)) = was.get(&n) else { continue };
             if self.page.nodes[n].text.is_some() {
-                let parent = self.page.nodes[n].parent;
-                let specs = parent.and_then(|p| self.page.nodes[p].motion.as_ref().and_then(|m| m.transitions.clone()));
-                if specs.is_none() && !self.transitions.moves(n) {
-                    continue;
-                }
-                let target = self.page.nodes[n].text_style.rgba;
-                let shown = self.transitions.intercept_text(now, n, parent, specs.as_deref(), drawn.text_rgba, target);
-                if shown != target {
-                    self.page.nodes[n].text_style.rgba = shown;
-                    self.doc.text_recoloured(n);
-                }
+                self.intercept_text(now, n, drawn);
                 continue;
+            }
+            // Its group opacity over its opacity transition.
+            if *opacity != self.page.nodes[n].group_opacity {
+                self.intercept_opacity(now, n, *opacity);
             }
             let specs = self.page.nodes[n].motion.as_ref().and_then(|m| m.transitions.clone());
             if specs.is_none() && !self.transitions.moves(n) {
@@ -459,17 +462,64 @@ impl View {
         }
     }
 
-    // What a transition or an animation changed of a node, sent to the core (a text leaf's colour as a recolouring).
+    // What a transition or an animation changed of a node, sent to the core (a text leaf's colour as a recolouring, its
+    // font as its text measured again).
     fn send_motion(&mut self, n: usize, fields: u32) {
+        use crate::style::field;
         self.motion_stale.remove(&n);
         self.motion_core_transformed.remove(&n);
-        if fields & crate::style::field::TEXT_RGBA != 0 && self.page.nodes[n].text.is_some() {
-            self.doc.text_recoloured(n);
+        if self.page.nodes[n].text.is_some() {
+            if fields & field::CONTENT != 0 {
+                self.doc.text_changed(&self.page, n);
+            } else if fields & field::TEXT_RGBA != 0 {
+                self.doc.text_recoloured(n);
+            }
+            return;
         }
-        let rest = fields & !crate::style::field::TEXT_RGBA;
+        let rest = fields & !field::TEXT_RGBA;
         if rest != 0 {
             self.doc.restyle(&self.page, n, rest, 0);
         }
+    }
+
+    // A text leaf going from `current` (its colour and font before) to its text style now, over its element's
+    // transitions: given its colour and font of this moment; its element's strut held with it. The document is told.
+    fn intercept_text(&mut self, now: f64, n: usize, current: &crate::motion::Values) {
+        let parent = self.page.nodes[n].parent;
+        let specs = parent.and_then(|p| self.page.nodes[p].motion.as_ref().and_then(|m| m.transitions.clone()));
+        if specs.is_none() && !self.transitions.moves(n) {
+            return;
+        }
+        let target_style = self.page.nodes[n].text_style.clone();
+        let target = crate::motion::Values::of_text(&target_style);
+        let fixed = self.page.nodes[n].line_height_fixed;
+        let shown = self.transitions.intercept_text(now, n, parent, specs.as_deref(), fixed, current, &target);
+        if shown != target {
+            let t = &mut self.page.nodes[n].text_style;
+            (t.rgba, t.font_size, t.line_height, t.letter_spacing) = (shown.text_rgba, shown.font[0], shown.font[1], shown.font[2]);
+            if shown.font != target.font {
+                self.doc.text_changed(&self.page, n);
+            } else {
+                self.doc.text_recoloured(n);
+            }
+        }
+        if let Some(p) = parent
+            && crate::motion::align_strut(&mut self.page, n, &target_style)
+        {
+            self.doc.restyle(&self.page, p, crate::style::field::CONTENT, 0);
+        }
+    }
+
+    // An element's group opacity going from `current` to what it has now, over its opacity transition; the paint order
+    // planned again when it gains or loses one.
+    fn intercept_opacity(&mut self, now: f64, n: usize, current: Option<f64>) {
+        let target = self.page.nodes[n].group_opacity;
+        let specs = self.page.nodes[n].motion.as_ref().and_then(|m| m.transitions.clone());
+        let shown = self.transitions.intercept_opacity(now, n, specs.as_deref(), current, target);
+        if current.is_none() != shown.is_none() || target.is_none() != shown.is_none() {
+            self.plan = None;
+        }
+        self.page.nodes[n].group_opacity = shown;
     }
 
     /// The clock the page's scripts run on in a capture (its transitions' and animations', a 60th of a second a frame,
@@ -594,6 +644,7 @@ impl View {
             motion_core_transformed: HashMap::new(),
             motion_virtual_clock: false,
             motion_clock: None,
+            text_corrected: None,
             previous: None,
             adoption: None,
         }
@@ -629,6 +680,10 @@ impl View {
         }
         if self.transitions.active() {
             moved.extend(self.transitions.advance(now, &mut self.page));
+        }
+        // A box that gained or lost a group opacity: a stacking context more or less, the paint order planned again.
+        if std::mem::take(&mut self.animations.layers_changed) | std::mem::take(&mut self.transitions.layers_changed) {
+            self.plan = None;
         }
         for (n, fields, toggled) in moved {
             *self.motion_stale.entry(n).or_default() |= fields;
@@ -686,6 +741,10 @@ impl View {
         let now = self.motion_now();
         for c in changes {
             let n = c.node;
+            // Its group opacity (a state fading it) over its opacity transition.
+            if let Some(was) = c.opacity {
+                self.intercept_opacity(now, n, was);
+            }
             if self.page.nodes[n].text.is_none() {
                 let specs = self.page.nodes[n].motion.as_ref().and_then(|m| m.transitions.clone());
                 if specs.is_none() && !self.transitions.moves(n) {
@@ -697,15 +756,23 @@ impl View {
                     crate::motion::write(&mut self.page.nodes[n].style, &shown);
                 }
             } else if c.text || c.recoloured {
-                // A text leaf's colour moves over its element's color transition.
+                // A text leaf's colour and font move over its element's transitions (the document is told after).
                 let parent = self.page.nodes[n].parent;
                 let specs = parent.and_then(|p| self.page.nodes[p].motion.as_ref().and_then(|m| m.transitions.clone()));
                 if specs.is_none() && !self.transitions.moves(n) {
                     continue;
                 }
-                let target = self.page.nodes[n].text_style.rgba;
-                let shown = self.transitions.intercept_text(now, n, parent, specs.as_deref(), c.before.text_rgba, target);
-                self.page.nodes[n].text_style.rgba = shown;
+                let target_style = self.page.nodes[n].text_style.clone();
+                let target = crate::motion::Values::of_text(&target_style);
+                let fixed = self.page.nodes[n].line_height_fixed;
+                let shown = self.transitions.intercept_text(now, n, parent, specs.as_deref(), fixed, &c.before, &target);
+                let t = &mut self.page.nodes[n].text_style;
+                (t.rgba, t.font_size, t.line_height, t.letter_spacing) = (shown.text_rgba, shown.font[0], shown.font[1], shown.font[2]);
+                if let Some(p) = parent
+                    && crate::motion::align_strut(&mut self.page, n, &target_style)
+                {
+                    self.doc.restyle(&self.page, p, crate::style::field::CONTENT, 0);
+                }
             }
         }
     }
@@ -1508,7 +1575,7 @@ impl View {
                 && r.x + r.w >= bounds.x - CULL_MARGIN
                 && r.x <= bounds.x + bounds.w + CULL_MARGIN
         };
-        let (mut clips, mut matrices) = (0usize, 0usize);
+        let (mut clips, mut matrices, mut layers) = (0usize, 0usize, 0usize);
         let scale = pixel_scale;
         // Scrolled sideways: what scrolls is moved left once drawn, on whole device pixels; what is fixed in the window
         // (and the window's own box, the scrollbar) stays (`still` keeps their items' and clips' ranges).
@@ -1516,6 +1583,19 @@ impl View {
         let (first_item, first_clip) = (list.items.len(), list.clips.len());
         let mut still: Vec<(usize, usize, usize, usize)> = Vec::new();
         for step in steps.iter().copied() {
+            // A box faded as a whole (its group opacity): what it draws, one picture at its opacity.
+            if let Some(faded) = step.layer {
+                if step.layer_end {
+                    if layers > 0 {
+                        list.pop_layer();
+                        layers -= 1;
+                    }
+                } else {
+                    list.push_layer(self.page.nodes[faded].group_opacity.unwrap_or(1.0) as f32);
+                    layers += 1;
+                }
+                continue;
+            }
             if step.pop {
                 if clips > 0 {
                     list.pop_clip();
@@ -1584,6 +1664,9 @@ impl View {
         }
         for _ in 0..matrices {
             list.pop_matrix();
+        }
+        for _ in 0..layers {
+            list.pop_layer();
         }
         self.doc.paint = commands;
         self.plan = Some((revision, owners, steps));
@@ -1853,6 +1936,20 @@ impl View {
     }
 
     /// Tells the host which fonts this display list draws its text with (as `paint_glyphs` asks for them).
+    /// How much finer turned text is rasterized: twice its size when the engine draws text corrected (its coverage looked
+    /// up by its colour after sampling keeps Edge's weight there: within 0.5 to 6% of Edge's ink against 4 to 12% at three
+    /// times), three times otherwise; LILY_TURNED_TEXT_SCALE overrides (the C# host's f8936d9f).
+    fn turned_text_scale(&mut self, host: &mut dyn Host, font_file: &str, size: f32) -> f32 {
+        static OVERRIDE: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+        if let Some(scale) = *OVERRIDE.get_or_init(|| {
+            std::env::var("LILY_TURNED_TEXT_SCALE").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|&s| s >= 1.0)
+        }) {
+            return scale;
+        }
+        let corrected = *self.text_corrected.get_or_insert_with(|| host.text_corrected(font_file, size));
+        if corrected { 2.0 } else { 3.0 }
+    }
+
     fn report_fonts(&mut self, host: &mut dyn Host, commands: &[core::PaintCommand], owners: &[Option<usize>]) {
         // Each face, font and drawn size (a scaled box's text comes at its drawn size, document ABI 36).
         let mut faces_and_fonts: Vec<(String, u32, f32, bool)> = Vec::new();
@@ -1880,7 +1977,13 @@ impl View {
             let drawn = drawn as f64;
             let size = if (drawn - own).abs() > 0.001 && drawn > 0.0 { drawn } else { own };
             let base = crate::document::platform_size(size).max(1.0) as f32;
-            let used = (self.font_file(&face), if turned { base * 3.0 } else { base });
+            let file = self.font_file(&face);
+            let used = if turned {
+                let k = self.turned_text_scale(host, &file, base);
+                (file, base * k)
+            } else {
+                (file, base)
+            };
             if !fonts.contains(&used) {
                 fonts.push(used);
             }
@@ -1931,10 +2034,11 @@ impl View {
         let size = crate::document::platform_size(if (drawn - own).abs() > 0.001 && drawn > 0.0 { drawn } else { own }).max(1.0) as f32;
         let field_dx = self.field_offset(owner);
         let field_dy = self.field_offset_y(owner);
-        // Turned, skewed or flipped (a matrix pushed, document ABI 37): rasterized at three times its size and not on the
-        // grid, which turns with it (a glyph resampled from a bitmap three times finer is as sharp as one rasterized at
-        // its angle), as the C# host draws it.
+        // Turned, skewed or flipped (a matrix pushed, document ABI 37): rasterized finer and not on the grid, which turns
+        // with it (a glyph resampled from a finer bitmap is as sharp as one rasterized at its angle), as the C# host draws
+        // it: at twice its size when the engine draws text corrected, three times otherwise.
         let turned = list.has_matrix();
+        let turned_scale = if turned { self.turned_text_scale(host, &file, size) } else { 1.0 };
         let baseline = if turned { self.bounds.y + c.baseline + dy + field_dy } else { round(self.bounds.y + c.baseline + dy) + field_dy };
         let current = self.selection.is_current(self.doc.paint_revision(), (self.bounds.x, self.bounds.y));
         let line = if current { self.selection.line_of(index).cloned() } else { None };
@@ -1963,11 +2067,11 @@ impl View {
             }
             let pen = self.bounds.x + placed.x + field_dx;
             let rect = if turned {
-                let Some(g) = host.glyph(&file, size * 3.0, placed.codepoint) else { continue };
+                let Some(g) = host.glyph(&file, size * turned_scale, placed.codepoint) else { continue };
                 if g.width <= 0.0 || g.height <= 0.0 {
                     continue;
                 }
-                let (k, texture, uv) = (1.0 / 3.0, g.texture, g.uv);
+                let (k, texture, uv) = (1.0 / turned_scale, g.texture, g.uv);
                 let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
                 list.glyph(texture, Rect::new(pen + g.bearing_x * k, baseline - g.bearing_y * k, g.width * k, g.height * k), uv, if chosen { selected_color } else { rgba });
                 continue;

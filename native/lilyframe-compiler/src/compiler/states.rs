@@ -239,7 +239,14 @@ impl Compilation {
             let parent = if is_root {
                 self.root_parent.clone()
             } else if let Some(p) = self.dom[element].parent.and_then(|p| self.computed.get(&p)) {
-                p.clone()
+                // As a parent, an element faded as a whole (group opacity) gives what is under it its values at opacity 1,
+                // as the build compiles it (the C# TryComputedOf).
+                let mut p = p.clone();
+                let animates = p.motion.as_ref().and_then(|m| m.animations.as_ref()).is_some_and(|l| self.animates_opacity(l));
+                if p.opacity < 1.0 || animates {
+                    p.opacity = 1.0;
+                }
+                p
             } else {
                 continue;
             };
@@ -300,6 +307,7 @@ impl Compilation {
             if self.tree[old].text != self.tree[fresh].text || self.tree[old].text_style != self.tree[fresh].text_style {
                 let (text, text_style) = (self.tree[fresh].text.clone(), self.tree[fresh].text_style.clone());
                 self.tree[old].text = text;
+                self.tree[old].line_height_fixed = self.tree[fresh].line_height_fixed;
                 self.tree[old].text_style = text_style;
                 changed = true;
             }
@@ -321,6 +329,11 @@ impl Compilation {
             if self.tree[old].strut != self.tree[fresh].strut {
                 self.tree[old].strut = self.tree[fresh].strut.clone();
                 fields |= FIELD_CONTENT;
+            }
+            // Its group opacity (a state fading it; the host moves it over its opacity transition).
+            if self.tree[old].group_opacity != self.tree[fresh].group_opacity {
+                self.tree[old].group_opacity = self.tree[fresh].group_opacity;
+                changed = true;
             }
             // A state giving it animations or taking them away (CSS Animations 1 §3): the host starts the new ones, carries
             // on those still listed and cancels the others; nothing to restyle, but the node is reported (its state's delta

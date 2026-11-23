@@ -74,12 +74,17 @@ impl Compilation {
         }
         let tag = self.dom[element].tag.clone();
         let none = c.display == "none";
-        // An element whose opacity an animation moves is compiled at opacity 1, its own opacity kept apart: the animation
-        // gives everything inside it the opacity of each moment (the host's animation runner).
-        let mut animated_opacity = None;
+        // An element of opacity under 1, or whose opacity an animation moves, is one picture faded as a whole (CSS Color 4
+        // §4, group opacity): compiled at opacity 1, everything inside it unfaded, its own opacity on its node for the host
+        // to draw it as a layer (and for its transitions and animations to move).
+        let (mut group_opacity, mut animated_opacity) = (None, None);
         let lists = c.motion.as_ref().and_then(|m| m.animations.as_ref());
-        if lists.is_some_and(|l| self.animates_opacity(l)) {
-            (animated_opacity, c.opacity) = (Some(c.opacity), 1.0);
+        let animates_opacity = lists.is_some_and(|l| self.animates_opacity(l));
+        if c.opacity < 1.0 || animates_opacity {
+            (group_opacity, c.opacity) = (Some(c.opacity), 1.0);
+        }
+        if animates_opacity {
+            animated_opacity = group_opacity;
         }
         let before_finish = (lists.is_some() && !hidden && !none).then(|| c.clone());
         let best_effort = self.options.best_effort;
@@ -219,6 +224,7 @@ impl Compilation {
             let animated_opacity = if animations.is_some() { animated_opacity } else { None };
             node.motion = (transitions.is_some() || animations.is_some())
                 .then(|| Box::new(crate::node::NodeMotion { transitions, animations, animated_opacity }));
+            node.group_opacity = if none { None } else { group_opacity };
             node.tab_index = if inside { None } else { tab_index_of(&self.dom, element) };
             node.cursor = c.cursor.clone().unwrap_or_default();
             node.outline = if inside { None } else { outline_of(&c, &style).map(Box::new) };
@@ -566,6 +572,7 @@ impl Compilation {
         let mut n = Node::text(&text, ts, Some(leaf));
         n.name = Some("#text".into());
         n.selectable = c.selectable;
+        n.line_height_fixed = c.line_height_kind == LineHeightKind::Length;
         n.selection_rgba = c.selection_background.unwrap_or(0);
         n.selection_text_rgba = c.selection_text.unwrap_or(0);
         n.cursor = c.cursor.clone().unwrap_or_default();
@@ -1180,7 +1187,7 @@ fn shadows_of(c: &Computed) -> Option<Vec<crate::node::Shadow>> {
 
 impl Compilation {
     /// Whether one of the page's @keyframes these animations name gives an opacity.
-    fn animates_opacity(&self, lists: &crate::motion::AnimationLists) -> bool {
+    pub(super) fn animates_opacity(&self, lists: &crate::motion::AnimationLists) -> bool {
         lists.names.iter().any(|name| {
             self.cascade.keyframes.get(name).is_some_and(|rules| rules.iter().any(|(_, ds)| ds.iter().any(|d| d.property == "opacity")))
         })
@@ -1269,6 +1276,14 @@ impl Compilation {
                     opacity: key_opacity,
                     easing,
                     lengths: Some(crate::motion::lengths(&s)),
+                    font: Some({
+                        let strut = this.strut_of(&k);
+                        crate::motion::KeyframeFont {
+                            size: strut.font_size,
+                            line_height: strut.line_height,
+                            letter_spacing: strut.letter_spacing,
+                        }
+                    }),
                 }
             };
             let mut frames: Vec<Keyframe> = Vec::new();

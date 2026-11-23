@@ -1,20 +1,21 @@
 //! Transitions and animations while they run (the C# host's LilyTransitionRunner, LilyAnimationRunner and LilyCssEvents),
 //! on the page's nodes by index: each frame gives the nodes they move their values of that moment (background, border and
-//! text colours, the transformation, the lengths: sizes, padding, margins, insets, gaps, border widths, radii; an animated
-//! opacity applied to everything inside its element), which the view sends to the core, and queues their events
-//! (`animationstart`… `transitionend`) for the page's scripts. Their specs come compiled (`lilyframe_compiler::motion`,
-//! the bundle's TRANSITIONS and ANIMATIONS).
+//! text colours, the transformation, the lengths: sizes, padding, margins, insets, gaps, border widths, radii; a text
+//! leaf's font size, letter spacing and line height, its box's own font with them; an element's group opacity, which the
+//! view draws as its layer's alpha), which the view sends to the core, and queues their events (`animationstart`…
+//! `transitionend`) for the page's scripts. Their specs come compiled (`lilyframe_compiler::motion`, the bundle's
+//! TRANSITIONS and ANIMATIONS).
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use lilyframe_compiler::motion::{
-    field as afield, interpolable, interpolate_transform, length, length_field, length_property, lengths_of, mix, mix_length, Animation,
-    Easing, Fill, Keyframe, TransitionSpec,
+    field as afield, interpolable, interpolate_transform, kind, length, length_field, length_property, lengths_of, mix, mix_font_size,
+    mix_length, Animation, Easing, Fill, Keyframe, TransitionSpec,
 };
 use lilyframe_compiler::ui::{UiLength, UiLengthUnit, UiTransform};
 
-use crate::page::Page;
+use crate::page::{Page, TextStyle};
 use crate::style::{field, Style};
 
 /// An event of the page's CSS animations and transitions, for its scripts (CSS Animations 1 §4.2, CSS Transitions 1 §6):
@@ -59,8 +60,15 @@ impl Events {
     }
 }
 
+/// A text style's moving values: its font size, its line height (a multiple of the size, 0 for normal), its letter
+/// spacing.
+pub fn font_of(t: &TextStyle) -> [f64; 3] {
+    [t.font_size, t.line_height, t.letter_spacing]
+}
+
 /// A node's values a transition or an animation moves: its colours, its transformation, its lengths (the kind
-/// `length::WIDTH + i` at `i`); before a change, what a transition starts from (`page::Changed::before`).
+/// `length::WIDTH + i` at `i`), a text leaf's font (`font_of`); before a change, what a transition starts from
+/// (`page::Changed::before`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Values {
     pub rgba: u32,
@@ -68,11 +76,12 @@ pub struct Values {
     pub text_rgba: u32,
     pub transform: [f64; 10],
     pub lengths: [UiLength; length::COUNT],
+    pub font: [f64; 3],
 }
 
 impl Default for Values {
     fn default() -> Self {
-        Values { rgba: 0, border_rgba: 0, text_rgba: 0, transform: [0.0; 10], lengths: [UiLength::default(); length::COUNT] }
+        Values { rgba: 0, border_rgba: 0, text_rgba: 0, transform: [0.0; 10], lengths: [UiLength::default(); length::COUNT], font: [0.0; 3] }
     }
 }
 
@@ -84,13 +93,19 @@ impl Values {
             text_rgba,
             transform: style.transform(),
             lengths: std::array::from_fn(|i| style.length_of(length::WIDTH + i as u8)),
+            font: [0.0; 3],
         }
+    }
+
+    /// A text leaf's: its colour and its font.
+    pub fn of_text(t: &TextStyle) -> Values {
+        Values { text_rgba: t.rgba, font: font_of(t), ..Values::default() }
     }
 }
 
 /// A node's colours, transformation and lengths written into its (shared) style.
 pub fn write(style: &mut crate::style::SharedStyle, v: &Values) {
-    if Values::of(style, 0) == (Values { text_rgba: 0, ..*v }) {
+    if Values::of(style, 0) == (Values { text_rgba: 0, font: [0.0; 3], ..*v }) {
         return;
     }
     let s: &mut Style = style;
@@ -103,18 +118,28 @@ pub fn write(style: &mut crate::style::SharedStyle, v: &Values) {
 }
 
 // The fields a transition moves (the C# LilyTransitionRunner.Kind): the background, the border's colour, a text leaf's
-// colour, the transformation, then the lengths (length::WIDTH = 4 to 31).
-const RGBA: u8 = 0;
-const BORDER: u8 = 1;
-const TEXT: u8 = 2;
-const TRANSFORM: u8 = 3;
-const KINDS: std::ops::RangeInclusive<u8> = 0..=31;
+// colour, the transformation, an element's group opacity, a text leaf's font size, letter spacing and line height, then
+// the lengths (length::WIDTH = 8 to 35).
+const RGBA: u8 = kind::RGBA;
+const BORDER: u8 = kind::BORDER_RGBA;
+const TEXT: u8 = kind::TEXT_RGBA;
+const TRANSFORM: u8 = kind::TRANSFORM;
+const OPACITY: u8 = kind::OPACITY;
+const FONT_SIZE: u8 = kind::FONT_SIZE;
+const LETTER_SPACING: u8 = kind::LETTER_SPACING;
+const LINE_HEIGHT: u8 = kind::LINE_HEIGHT;
+const KINDS: std::ops::RangeInclusive<u8> = 0..=(length::WIDTH + length::COUNT as u8 - 1);
 
 fn is_length(kind: u8) -> bool {
     kind >= length::WIDTH
 }
 
-/// A field's value: a colour (packed RGBA), a transformation or a length.
+/// A text leaf's kind (its text style's): its colour, font size, letter spacing, line height.
+fn is_text(kind: u8) -> bool {
+    matches!(kind, TEXT | FONT_SIZE | LETTER_SPACING | LINE_HEIGHT)
+}
+
+/// A field's value: a colour (packed RGBA), a transformation, or a length (a font's numbers and an opacity as pixels).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Value {
     rgba: u32,
@@ -137,12 +162,22 @@ fn canonical(t: [f64; 10]) -> [f64; 10] {
     if ui(&t).is_none() { [0.0; 10] } else { t }
 }
 
+fn points(v: f64) -> Value {
+    Value { length: UiLength::Points(v), ..NONE }
+}
+
 fn of(kind: u8, v: &Values) -> Value {
     match kind {
         RGBA => Value { rgba: v.rgba, ..NONE },
         BORDER => Value { rgba: v.border_rgba, ..NONE },
         TEXT => Value { rgba: v.text_rgba, ..NONE },
         TRANSFORM => Value { transform: canonical(v.transform), ..NONE },
+        OPACITY => points(1.0),
+        FONT_SIZE => points(v.font[0]),
+        LETTER_SPACING => points(v.font[2]),
+        // In pixels (a multiple of the size; normal is none, which moves to nothing).
+        LINE_HEIGHT if v.font[1] > 0.0 => points(v.font[1] * v.font[0]),
+        LINE_HEIGHT => NONE,
         _ => Value { length: v.lengths[(kind - length::WIDTH) as usize], ..NONE },
     }
 }
@@ -153,6 +188,12 @@ fn with(v: &mut Values, kind: u8, value: Value) {
         BORDER => v.border_rgba = value.rgba,
         TEXT => v.text_rgba = value.rgba,
         TRANSFORM => v.transform = value.transform,
+        OPACITY => {}
+        FONT_SIZE => v.font[0] = value.length.value,
+        LETTER_SPACING => v.font[2] = value.length.value,
+        LINE_HEIGHT => {
+            v.font[1] = if value.length.unit == UiLengthUnit::Auto || v.font[0] <= 0.0 { 0.0 } else { value.length.value / v.font[0] };
+        }
         _ => v.lengths[(kind - length::WIDTH) as usize] = value.length,
     }
 }
@@ -163,6 +204,7 @@ fn field_of(kind: u8) -> u32 {
         BORDER => field::BORDER_RGBA,
         TEXT => field::TEXT_RGBA,
         TRANSFORM => field::POSITION,
+        OPACITY | FONT_SIZE | LETTER_SPACING | LINE_HEIGHT => 0,
         _ => length_field(kind),
     }
 }
@@ -184,14 +226,28 @@ fn toggles(a: &[f64; 10], b: &[f64; 10]) -> bool {
     ui(a).is_none() != ui(b).is_none()
 }
 
-/// Between two values at an eased progress: colours in premultiplied sRGB, transformations number by number, lengths of
-/// one unit by number (else the first before halfway, the second after).
+/// Between two values at an eased progress: colours in premultiplied sRGB, transformations number by number, a font size
+/// on quarter pixels, lengths (and spacings, line heights, opacities) of one unit by number, else the first before
+/// halfway and the second after.
 fn interpolate(kind: u8, from: Value, to: Value, p: f64) -> Value {
     if is_length(kind) {
         return Value { length: mix_length(kind, &from.length, &to.length, p), ..NONE };
     }
-    if kind == TRANSFORM {
-        return Value { transform: canonical(raw(&interpolate_transform(&ui(&from.transform), &ui(&to.transform), p))), ..NONE };
+    match kind {
+        FONT_SIZE => return points(mix_font_size(from.length.value, to.length.value, p)),
+        LETTER_SPACING | LINE_HEIGHT | OPACITY => {
+            return if interpolable(&from.length, &to.length) {
+                points(from.length.value + (to.length.value - from.length.value) * p)
+            } else if p < 0.5 {
+                from
+            } else {
+                to
+            };
+        }
+        TRANSFORM => {
+            return Value { transform: canonical(raw(&interpolate_transform(&ui(&from.transform), &ui(&to.transform), p))), ..NONE };
+        }
+        _ => {}
     }
     Value { rgba: mix(from.rgba, to.rgba, p), ..NONE }
 }
@@ -206,6 +262,9 @@ fn spec(specs: &[TransitionSpec], kind: u8, text_leaf: bool) -> Option<&Transiti
         return specs.iter().rev().find(|s| s.property == "all" || lengths_of(&s.property).contains(&kind));
     }
     let names: &[&str] = match kind {
+        FONT_SIZE if text_leaf => &["font-size", "font"],
+        LETTER_SPACING if text_leaf => &["letter-spacing"],
+        LINE_HEIGHT if text_leaf => &["line-height", "font"],
         RGBA if !text_leaf => &["background-color", "background", "opacity"],
         BORDER if !text_leaf => &["border-color", "border", "border-top-color", "border-left-color", "opacity"],
         TEXT => &["color", "opacity"],
@@ -216,16 +275,19 @@ fn spec(specs: &[TransitionSpec], kind: u8, text_leaf: bool) -> Option<&Transiti
 }
 
 /// The CSS properties a field's transition is of, as Chromium names them in its events: the longhands it moves (a
-/// border's colour is its four sides'), `opacity` for one folded into the colours.
+/// border's colour is its four sides'), `opacity` for one folded into the colours or a group opacity.
 fn properties_of(kind: u8, property: &str) -> Vec<String> {
     if is_length(kind) {
         return vec![length_property(kind).to_string()];
     }
-    if property == "opacity" {
+    if property == "opacity" || kind == OPACITY {
         return vec!["opacity".into()];
     }
     let names = |list: &[&str]| -> Vec<String> { list.iter().map(|s| s.to_string()).collect() };
     match kind {
+        FONT_SIZE => names(&["font-size"]),
+        LETTER_SPACING => names(&["letter-spacing"]),
+        LINE_HEIGHT => names(&["line-height"]),
         RGBA => names(&["background-color"]),
         BORDER if matches!(property, "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color") => {
             vec![property.to_string()]
@@ -235,6 +297,49 @@ fn properties_of(kind: u8, property: &str) -> Vec<String> {
         _ if matches!(property, "translate" | "rotate" | "scale") => vec![property.to_string()],
         _ => names(&["transform"]),
     }
+}
+
+/// A node's group opacity set (a layer's alpha); true when it gained or lost one (the paint order's layers change).
+fn set_group_opacity(page: &mut Page, n: usize, value: Option<f64>) -> bool {
+    let Some(node) = page.nodes.get_mut(n) else { return false };
+    if node.group_opacity == value {
+        return false;
+    }
+    let toggled = node.group_opacity.is_none() != value.is_none();
+    node.group_opacity = value;
+    toggled
+}
+
+/// A text leaf whose size or line height moved: its element's own font (its strut, which the line's height is at least)
+/// goes with it when it was the text's (the C# `FollowStrut`). True when the strut changed (sent with CONTENT).
+fn follow_strut(page: &mut Page, leaf: usize, before: &TextStyle, after: &TextStyle) -> bool {
+    let Some(parent) = page.nodes[leaf].parent else { return false };
+    if before.font_size == after.font_size && before.line_height == after.line_height {
+        return false;
+    }
+    let Some(strut) = page.nodes[parent].strut.as_deref_mut() else { return false };
+    if strut.font_size != before.font_size || strut.line_height != before.line_height || strut.face != before.face {
+        return false;
+    }
+    (strut.font_size, strut.line_height) = (after.font_size, after.line_height);
+    true
+}
+
+/// A text leaf restyled to `target` but held where its transition is: its element's strut, given the target's font,
+/// goes where the text is drawn instead (the C# `AlignStrut`). True when it changed.
+pub fn align_strut(page: &mut Page, leaf: usize, target: &TextStyle) -> bool {
+    let Some(parent) = page.nodes[leaf].parent else { return false };
+    let (shown_size, shown_line) = (page.nodes[leaf].text_style.font_size, page.nodes[leaf].text_style.line_height);
+    let Some(strut) = page.nodes[parent].strut.as_deref_mut() else { return false };
+    if strut.font_size != target.font_size
+        || strut.line_height != target.line_height
+        || strut.face != target.face
+        || (shown_size == strut.font_size && shown_line == strut.line_height)
+    {
+        return false;
+    }
+    (strut.font_size, strut.line_height) = (shown_size, shown_line);
+    true
 }
 
 struct Running {
@@ -271,6 +376,8 @@ pub struct Transitions {
     running: Vec<Running>,
     /// Their events (run, start, end, cancel) since they were last taken.
     pub events: Events,
+    /// A node gained a group opacity or lost one since this was last cleared (the paint order's layers change).
+    pub layers_changed: bool,
 }
 
 impl Transitions {
@@ -329,50 +436,50 @@ impl Transitions {
     /// transitioned fields where they are at this moment (the transitions started or retargeted to the target), the
     /// others at the target. `specs` are the after-change style's transitions.
     pub fn intercept(&mut self, now: f64, node: usize, specs: Option<&[TransitionSpec]>, current: &Values, target: &Values) -> Values {
-        self.intercept_only(now, node, node, specs, false, current, target, None)
+        self.intercept_kinds(now, node, node, specs, false, current, target)
     }
 
-    /// A text leaf's colour going from `current` to `target` (`parent` its element, which its events go to, whose
-    /// transitions `specs` are): its colour at this moment.
+    /// A text leaf's colour and font going from `current` to `target` (`parent` its element, which its events go to, whose
+    /// transitions `specs` are): its colour and font at this moment (`Values::of_text`). A line height of a length, not
+    /// moving itself, keeps the target's pixels over the size drawn now.
+    #[allow(clippy::too_many_arguments)]
     pub fn intercept_text(
         &mut self,
         now: f64,
         leaf: usize,
         parent: Option<usize>,
         specs: Option<&[TransitionSpec]>,
-        current: u32,
-        target: u32,
-    ) -> u32 {
-        let (c, t) = (Values { text_rgba: current, ..Values::default() }, Values { text_rgba: target, ..Values::default() });
-        self.intercept_only(now, leaf, parent.unwrap_or(leaf), specs, true, &c, &t, Some(TEXT)).text_rgba
+        line_height_fixed: bool,
+        current: &Values,
+        target: &Values,
+    ) -> Values {
+        let mut shown = self.intercept_kinds(now, leaf, parent.unwrap_or(leaf), specs, true, current, target);
+        if line_height_fixed && self.find(leaf, LINE_HEIGHT).is_none() && target.font[1] > 0.0 && shown.font[0] > 0.0 {
+            shown.font[1] = target.font[1] * target.font[0] / shown.font[0];
+        }
+        shown
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn intercept_only(
+    fn intercept_kinds(
         &mut self,
         now: f64,
         node: usize,
         event_target: usize,
         specs: Option<&[TransitionSpec]>,
-        text_leaf: bool,
+        leaf_kinds: bool,
         current: &Values,
         target: &Values,
-        only: Option<u8>,
     ) -> Values {
         let mut shown = *target;
         let Some(specs) = specs.filter(|s| !s.is_empty()) else {
-            match only {
-                Some(kind) => self.remove(now, node, kind),
-                None => self.remove_where(now, |r| r.node == node && r.kind != TEXT),
-            }
+            self.remove_where(now, |r| r.node == node && is_text(r.kind) == leaf_kinds);
             return shown;
         };
         for kind in KINDS {
-            // A text leaf's colour is its text style's (intercept_text); an element's style carries none of it.
-            if match only {
-                Some(single) => kind != single,
-                None => kind == TEXT,
-            } {
+            // A text leaf's colour and font are its text style's (intercept_text); a box's style carries none of these,
+            // nor its group opacity (intercept_opacity).
+            if is_text(kind) != leaf_kinds || kind == OPACITY {
                 continue;
             }
             let old = self.find(node, kind);
@@ -384,12 +491,13 @@ impl Transitions {
             if from == to && old.is_none() {
                 continue;
             }
-            let Some(spec) = spec(specs, kind, text_leaf) else {
+            let Some(spec) = spec(specs, kind, leaf_kinds) else {
                 self.remove(now, node, kind);
                 continue;
             };
-            // auto, or pixels against a percentage: no transition, the new length at once (§2.1).
-            if is_length(kind) && !interpolable(&from.length, &to.length) {
+            // auto, or pixels against a percentage (a line height of normal): no transition, the new value at once
+            // (§2.1).
+            if (is_length(kind) || kind == LINE_HEIGHT) && !interpolable(&from.length, &to.length) {
                 self.remove(now, node, kind);
                 continue;
             }
@@ -400,52 +508,96 @@ impl Transitions {
                 with(&mut shown, kind, from);
                 continue;
             }
-            let (mut duration, mut delay, mut shortening, mut reversing_start) = (spec.duration, spec.delay, 1.0, from);
-            // Back towards where the running one started (§3.1): as long as the way back took to come, no longer.
-            if let Some(i) = old
-                && self.running[i].reversing_start == to
-            {
-                let r = &self.running[i];
-                let progress = ((now - r.start) / r.duration).clamp(0.0, 1.0);
-                let output = r.easing.at(progress);
-                shortening = (output * r.shortening + (1.0 - r.shortening)).abs().clamp(0.0, 1.0);
-                duration *= shortening;
-                if delay < 0.0 {
-                    delay *= shortening;
-                }
-                reversing_start = r.to;
-            }
+            let Some((duration, delay, shortening, reversing_start)) = self.timing(now, old, spec, from, to) else { continue };
             self.remove(now, node, kind);
             if duration <= 0.0 || from == to {
                 continue;
             }
-            let started = Running {
-                node,
-                kind,
-                from,
-                to,
-                start: now + delay,
-                duration,
-                delay,
-                easing: spec.easing.clone(),
-                reversing_start,
-                shortening,
-                target: event_target,
-                properties: properties_of(kind, &spec.property),
-                started: false,
-            };
-            Self::emit(&mut self.events, &started, "transitionrun", now);
-            self.running.push(started);
+            self.begin(now, node, kind, from, to, (duration, delay, shortening, reversing_start), spec, event_target);
             with(&mut shown, kind, from);
         }
         shown
     }
 
-    /// The values of this moment given to the nodes the transitions move (their styles; a text leaf's colour on its text
-    /// style); returns each node changed with the fields to send, and whether it became transformed or stopped being so
-    /// (a stacking context then, or no longer). Ended transitions are done (their nodes at their targets).
+    // A new transition's duration and delay, shortened when it goes back towards where the running one started (§3.1:
+    // as long as the way back took to come, no longer), its shortening factor and where it starts from.
+    fn timing(&self, now: f64, old: Option<usize>, spec: &TransitionSpec, from: Value, to: Value) -> Option<(f64, f64, f64, Value)> {
+        let (mut duration, mut delay, mut shortening, mut reversing_start) = (spec.duration, spec.delay, 1.0, from);
+        if let Some(i) = old
+            && self.running[i].reversing_start == to
+        {
+            let r = &self.running[i];
+            let progress = ((now - r.start) / r.duration).clamp(0.0, 1.0);
+            let output = r.easing.at(progress);
+            shortening = (output * r.shortening + (1.0 - r.shortening)).abs().clamp(0.0, 1.0);
+            duration *= shortening;
+            if delay < 0.0 {
+                delay *= shortening;
+            }
+            reversing_start = r.to;
+        }
+        Some((duration, delay, shortening, reversing_start))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn begin(&mut self, now: f64, node: usize, kind: u8, from: Value, to: Value, timing: (f64, f64, f64, Value), spec: &TransitionSpec, target: usize) {
+        let (duration, delay, shortening, reversing_start) = timing;
+        let started = Running {
+            node,
+            kind,
+            from,
+            to,
+            start: now + delay,
+            duration,
+            delay,
+            easing: spec.easing.clone(),
+            reversing_start,
+            shortening,
+            target,
+            properties: properties_of(kind, &spec.property),
+            started: false,
+        };
+        Self::emit(&mut self.events, &started, "transitionrun", now);
+        self.running.push(started);
+    }
+
+    /// A box's group opacity going from `current` to `target` (None: none, 1): the opacity to give it now, where its
+    /// opacity transition is at this moment when its element's transitions name `opacity`; the target otherwise. The node
+    /// keeps a group opacity while one moves (the C# `InterceptOpacity`).
+    pub fn intercept_opacity(&mut self, now: f64, node: usize, specs: Option<&[TransitionSpec]>, current: Option<f64>, target: Option<f64>) -> Option<f64> {
+        let old = self.find(node, OPACITY);
+        let from = match old {
+            Some(i) => self.running[i].at(now),
+            None => points(current.unwrap_or(1.0)),
+        };
+        let to = points(target.unwrap_or(1.0));
+        let spec = specs.unwrap_or(&[]).iter().rev().find(|s| s.property == "opacity" || s.property == "all");
+        let Some(spec) = spec.filter(|_| from != to) else {
+            self.remove(now, node, OPACITY);
+            return target;
+        };
+        if let Some(i) = old
+            && self.running[i].to == to
+        {
+            return Some(from.length.value);
+        }
+        let Some(timing) = self.timing(now, old, spec, from, to) else { return target };
+        self.remove(now, node, OPACITY);
+        if timing.0 <= 0.0 {
+            return target;
+        }
+        self.begin(now, node, OPACITY, from, to, timing, spec, node);
+        Some(from.length.value)
+    }
+
+    /// The values of this moment given to the nodes the transitions move (their styles; a text leaf's colour and font on
+    /// its text style, its element's strut with it; a box's group opacity); returns each node changed with the fields to
+    /// send (a text leaf's colour alone as TEXT_RGBA, its font as CONTENT), and whether it became transformed or stopped
+    /// being so (a stacking context then, or no longer). Ended transitions are done (their nodes at their targets).
     pub fn advance(&mut self, now: f64, page: &mut Page) -> Vec<(usize, u32, bool)> {
         let mut fields: HashMap<usize, (u32, bool)> = HashMap::new();
+        // Text leaves: their text style's values, given at once (a line height in pixels over the size of this moment).
+        let mut texts: Vec<(usize, Values, Option<f64>)> = Vec::new();
         let mut i = self.running.len();
         while i > 0 {
             i -= 1;
@@ -454,13 +606,24 @@ impl Transitions {
             let value = if progress >= 1.0 { r.to } else { r.at(now) };
             let (node, kind) = (r.node, r.kind);
             if node < page.nodes.len() {
-                let n = &mut page.nodes[node];
-                if kind == TEXT {
-                    if n.text_style.rgba != value.rgba {
-                        n.text_style.rgba = value.rgba;
-                        fields.entry(node).or_default().0 |= field::TEXT_RGBA;
+                if kind == OPACITY {
+                    // Its group opacity: drawn as its layer's alpha (the window is drawn again while this runs).
+                    self.layers_changed |= set_group_opacity(page, node, Some(value.length.value));
+                } else if is_text(kind) {
+                    let at = match texts.iter().position(|t| t.0 == node) {
+                        Some(at) => at,
+                        None => {
+                            texts.push((node, Values::of_text(&page.nodes[node].text_style), None));
+                            texts.len() - 1
+                        }
+                    };
+                    if kind == LINE_HEIGHT {
+                        texts[at].2 = Some(if value.length.unit == UiLengthUnit::Auto { 0.0 } else { value.length.value });
+                    } else {
+                        with(&mut texts[at].1, kind, value);
                     }
                 } else {
+                    let n = &mut page.nodes[node];
                     let before = Values::of(&n.style, 0);
                     let mut v = before;
                     with(&mut v, kind, value);
@@ -485,6 +648,28 @@ impl Transitions {
                 Self::emit(&mut self.events, &r, "transitionend", now);
             }
         }
+        for (leaf, mut working, line) in texts {
+            let before = page.nodes[leaf].text_style.clone();
+            if let Some(px) = line {
+                working.font[1] = if px > 0.0 && working.font[0] > 0.0 { px / working.font[0] } else { 0.0 };
+            } else if page.nodes[leaf].line_height_fixed && before.line_height > 0.0 && working.font[0] > 0.0 && working.font[0] != before.font_size {
+                working.font[1] = before.line_height * before.font_size / working.font[0];
+            }
+            let mut after = before.clone();
+            (after.rgba, after.font_size, after.line_height, after.letter_spacing) = (working.text_rgba, working.font[0], working.font[1], working.font[2]);
+            if after == before {
+                continue;
+            }
+            // Its colour alone is a recolouring; its font or spacing measures it again.
+            let f = if font_of(&after) != font_of(&before) { field::CONTENT } else { field::TEXT_RGBA };
+            page.nodes[leaf].text_style = after.clone();
+            fields.entry(leaf).or_default().0 |= f;
+            if follow_strut(page, leaf, &before, &after)
+                && let Some(parent) = page.nodes[leaf].parent
+            {
+                fields.entry(parent).or_default().0 |= field::CONTENT;
+            }
+        }
         let mut out: Vec<(usize, u32, bool)> = fields.into_iter().map(|(n, (f, t))| (n, f, t)).collect();
         out.sort_unstable();
         out
@@ -502,14 +687,6 @@ impl Transitions {
             true
         });
     }
-}
-
-/// A colour with its alpha multiplied by `factor`.
-fn faded(rgba: u32, factor: f64) -> u32 {
-    if factor >= 1.0 {
-        return rgba;
-    }
-    (rgba & 0xFFFF_FF00) | ((rgba & 0xFF) as f64 * factor).round_ties_even().clamp(0.0, 255.0) as u32
 }
 
 #[derive(Clone)]
@@ -538,8 +715,8 @@ fn ended(a: &Animation, time: f64) -> bool {
 }
 
 /// A node an animation writes to: its own values (what the page and its states give it, noted again whenever they differ
-/// from what this last wrote), what this last wrote, and this frame's before the opacity factor; its lengths once an
-/// animation moves one.
+/// from what this last wrote), what this last wrote, and this frame's; its lengths once an animation moves one; a text
+/// leaf's font, a box's strut.
 #[derive(Default)]
 struct Held {
     own: Values,
@@ -547,7 +724,9 @@ struct Held {
     has_written: bool,
     lengths: bool,
     now: Values,
-    factor: f64,
+    own_strut: [f64; 3],
+    written_strut: [f64; 3],
+    strut: [f64; 3],
 }
 
 /// What an advance gathers: the nodes written to this frame (in order), the opacity of each element whose opacity an
@@ -573,6 +752,8 @@ pub struct Animations {
     next_id: u64,
     /// Their events (start, iteration, end, cancel) since they were last taken.
     pub events: Events,
+    /// A node gained a group opacity or lost one since this was last cleared (the paint order's layers change).
+    pub layers_changed: bool,
 }
 
 /// The node's held values, from its own at the first write of the frame.
@@ -595,6 +776,19 @@ fn hold<'a>(held: &'a mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, 
         if !h.has_written || current.transform != h.written.transform {
             h.own.transform = current.transform;
         }
+        if node.text.is_some() {
+            let font = font_of(&node.text_style);
+            if !h.has_written || font != h.written.font {
+                h.own.font = font;
+            }
+        }
+        if let Some(strut) = node.strut.as_deref() {
+            let own = font_of(strut);
+            if !h.has_written || own != h.written_strut {
+                h.own_strut = own;
+            }
+            h.strut = h.own_strut;
+        }
         if h.lengths {
             for i in 0..length::COUNT {
                 if !h.has_written || current.lengths[i] != h.written.lengths[i] {
@@ -602,7 +796,7 @@ fn hold<'a>(held: &'a mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, 
                 }
             }
         }
-        (h.now, h.factor) = (h.own, 1.0);
+        h.now = h.own;
     }
     h
 }
@@ -636,19 +830,33 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
             }
         }
     }
+    let leaves = move || page.nodes[p.node].children.iter().copied().filter(move |&c| page.nodes[c].text.is_some());
     if a.fields & afield::TEXT_RGBA != 0 {
-        for &c in &page.nodes[p.node].children {
-            if page.nodes[c].text.is_none() {
-                continue;
-            }
+        for c in leaves() {
             let t = hold(held, frame, page, c);
             if let Some(k) = at {
                 t.now.text_rgba = k.text_rgba;
             }
         }
     }
-    // Everything inside the element, which was compiled at opacity 1: at the opacity of this moment, or at the element's
-    // own once the animation has no effect (a later animation's over an earlier one's).
+    // Its text's size, spacing and line height (the keyframe's font), and its box's own font with them.
+    if a.fields & afield::TEXT != 0 {
+        let font = at.and_then(|k| k.font).map(|f| [f.size, f.line_height, f.letter_spacing]);
+        for c in leaves() {
+            let t = hold(held, frame, page, c);
+            if let Some(f) = font {
+                t.now.font = f;
+            }
+        }
+        if page.nodes[p.node].strut.is_some()
+            && let Some(f) = font
+            && let Some(h) = held.get_mut(&p.node)
+        {
+            h.strut = f;
+        }
+    }
+    // Its group opacity: at the opacity of this moment, or at its own once the animation has no effect (a later
+    // animation's over an earlier one's).
     if a.fields & afield::OPACITY != 0 {
         let own = page.nodes[p.node].motion.as_ref().and_then(|m| m.animated_opacity).unwrap_or(1.0);
         let opacity = at.map_or(own, |k| k.opacity);
@@ -810,9 +1018,11 @@ impl Animations {
         }
     }
 
-    /// The values of this moment given to the animated nodes (and, for opacity, to everything inside them); returns the
-    /// nodes changed with the fields to send (a text leaf's colour as TEXT_RGBA), and whether each became transformed or
-    /// stopped being so. An animation that ended gives its nodes their own values back, or its end with a forwards fill.
+    /// The values of this moment given to the animated nodes; returns the nodes changed with the fields to send (a text
+    /// leaf's colour alone as TEXT_RGBA, its font as CONTENT, a box's strut as CONTENT), and whether each became
+    /// transformed or stopped being so. An opacity animation moves its element's group opacity (the layer it is drawn as
+    /// fades, nothing inside it is restyled). An animation that ended gives its nodes their own values back, or its end
+    /// with a forwards fill.
     pub fn advance(&mut self, now: f64, page: &mut Page) -> Vec<(usize, u32, bool)> {
         let mut changed = Vec::new();
         if !self.active() {
@@ -854,27 +1064,35 @@ impl Animations {
                 }
             }
         }
+        // An opacity animation moves its element's group opacity: the layer it is drawn as fades (the window is drawn
+        // again while it runs).
         for (element, opacity) in std::mem::take(&mut frame.opacities) {
-            for under in subtree(page, element) {
-                hold(&mut self.held, &mut frame, page, under).factor *= opacity;
-            }
+            self.layers_changed |= set_group_opacity(page, element, Some(opacity));
         }
         for &n in &frame.order {
             let h = self.held.get_mut(&n).expect("held");
-            let (rgba, border) = (faded(h.now.rgba, h.factor), faded(h.now.border_rgba, h.factor));
             let node = &mut page.nodes[n];
             let mut f = 0u32;
             if node.text.is_some() {
-                let text = faded(h.now.text_rgba, h.factor);
-                if node.text_style.rgba != text {
-                    node.text_style.rgba = text;
-                    f |= field::TEXT_RGBA;
+                let before = node.text_style.clone();
+                let mut next = before.clone();
+                (next.rgba, next.font_size, next.line_height, next.letter_spacing) = (h.now.text_rgba, h.now.font[0], h.now.font[1], h.now.font[2]);
+                if next != before {
+                    f |= if font_of(&next) != font_of(&before) { field::CONTENT } else { field::TEXT_RGBA };
+                    node.text_style = next;
                 }
-                h.written.text_rgba = text;
+                (h.written.text_rgba, h.written.font) = (h.now.text_rgba, h.now.font);
+            }
+            if let Some(strut) = node.strut.as_deref_mut() {
+                if font_of(strut) != h.strut {
+                    (strut.font_size, strut.line_height, strut.letter_spacing) = (h.strut[0], h.strut[1], h.strut[2]);
+                    f |= field::CONTENT;
+                }
+                h.written_strut = h.strut;
             }
             let current = Values::of(&node.style, 0);
             let lengths = if h.lengths { h.now.lengths } else { current.lengths };
-            let next = Values { rgba, border_rgba: border, text_rgba: 0, transform: h.now.transform, lengths };
+            let next = Values { rgba: h.now.rgba, border_rgba: h.now.border_rgba, text_rgba: 0, transform: h.now.transform, lengths, font: [0.0; 3] };
             let toggled = toggles(&current.transform, &next.transform);
             if next != current {
                 f |= changed_fields(&current, &next);
@@ -883,7 +1101,7 @@ impl Animations {
             if h.lengths {
                 h.written.lengths = h.now.lengths;
             }
-            (h.written.rgba, h.written.border_rgba, h.written.transform, h.has_written) = (rgba, border, h.now.transform, true);
+            (h.written.rgba, h.written.border_rgba, h.written.transform, h.has_written) = (h.now.rgba, h.now.border_rgba, h.now.transform, true);
             if f != 0 {
                 changed.push((n, f, toggled));
             }
@@ -894,17 +1112,6 @@ impl Animations {
         }
         changed
     }
-}
-
-/// A node and every node under it.
-fn subtree(page: &Page, n: usize) -> Vec<usize> {
-    let mut out = Vec::new();
-    let mut stack = vec![n];
-    while let Some(m) = stack.pop() {
-        out.push(m);
-        stack.extend(page.nodes[m].children.iter().rev().copied());
-    }
-    out
 }
 
 #[cfg(test)]
@@ -949,6 +1156,7 @@ mod tests {
                 opacity: 1.0,
                 easing: Easing::linear(),
                 lengths: Some(lengths),
+                font: None,
             }
         };
         Animation {

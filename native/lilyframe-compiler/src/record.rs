@@ -41,6 +41,8 @@ pub mod prop {
     pub const LABEL_FOR: u16 = 33;
     pub const TRANSITIONS: u16 = 34;
     pub const ANIMATIONS: u16 = 35;
+    /// An element's group opacity (format 12).
+    pub const GROUP_OPACITY: u16 = 36;
 }
 
 /// .NET's `BinaryWriter`, little-endian.
@@ -83,6 +85,8 @@ const FLAG_LINE_BREAK: u32 = 1;
 const FLAG_SELECTABLE: u32 = 2;
 const FLAG_FIXED: u32 = 4;
 const FLAG_CLICK: u32 = 8;
+/// A text leaf whose line height is a length (format 12).
+const FLAG_LINE_HEIGHT_FIXED: u32 = 16;
 
 /// The node's record; `index` gives a node's place in the bundle's list (for a field's leaf, a counter's label).
 pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> {
@@ -104,7 +108,8 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
     let flags = if n.line_break { FLAG_LINE_BREAK } else { 0 }
         | if n.selectable { FLAG_SELECTABLE } else { 0 }
         | if n.fixed { FLAG_FIXED } else { 0 }
-        | if n.click { FLAG_CLICK } else { 0 };
+        | if n.click { FLAG_CLICK } else { 0 }
+        | if n.line_height_fixed { FLAG_LINE_HEIGHT_FIXED } else { 0 };
     add(prop::FLAGS, &|b| b.u32(flags));
     if n.cursor.keyword != crate::node::CursorKind::Auto || !n.cursor.images.is_empty() {
         add(prop::CURSOR, &|b| {
@@ -309,6 +314,10 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
         });
     }
     // Its animations (format 10), its keyframes as its values, and its own opacity when one animates it.
+    // Its group opacity (format 12): an element drawn as one picture faded as a whole, compiled at opacity 1.
+    if let Some(group) = n.group_opacity {
+        add(prop::GROUP_OPACITY, &|b| b.f64(group));
+    }
     if let Some(motion) = n.motion.as_deref()
         && let Some(animations) = motion.animations.as_ref().filter(|a| !a.is_empty())
     {
@@ -351,6 +360,13 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
                     for l in lengths {
                         b.u32(l.unit.0);
                         b.f64(l.value);
+                    }
+                    // Its font's size, line height and letter spacing (format 12), when it has one.
+                    b.u8(k.font.is_some() as u8);
+                    if let Some(font) = &k.font {
+                        b.f64(font.size);
+                        b.f64(font.line_height);
+                        b.f64(font.letter_spacing);
                     }
                 }
             }
