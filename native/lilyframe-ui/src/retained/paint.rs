@@ -160,7 +160,7 @@ struct Frame {
 }
 
 /// How the display list moves points from where they are laid out to where they are drawn: the scroll offsets of the
-/// boxes they are inside and the axis-aligned transformations of those boxes (document ABI 36), as
+/// boxes they are inside and the axis-aligned transformations of those boxes (document ABI 37), as
 /// `x' = sx x + tx`, `y' = sy y + ty`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Map {
@@ -567,7 +567,7 @@ impl UiDocument {
         let style: &Style = &self.styles[slot as usize];
         let (own_x, own_y) = self.scroll_of(slot);
         let geometry = self.geometry(slot, containing);
-        // The box and everything inside it are drawn through its transformation (document ABI 36), about its border
+        // The box and everything inside it are drawn through its transformation (document ABI 37), about its border
         // box as laid out.
         let caller = out.shift;
         let outer = self.transformed(slot, caller, geometry.as_ref().map(|g| g.border_box));
@@ -1583,7 +1583,7 @@ impl UiDocument {
         if style.layout.display == Display::Contents {
             return Layer::Flow;
         }
-        // A fixed box always is a context (as Chromium); so is a transformed one (CSS Transforms 1 §3, document ABI 36).
+        // A fixed box always is a context (as Chromium); so is a transformed one (CSS Transforms 1 §3, document ABI 37).
         if style.layout.position == Position::Fixed || style.transform.is_some() {
             return Layer::Context(style.z_index.unwrap_or(0));
         }

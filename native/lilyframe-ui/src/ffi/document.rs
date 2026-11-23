@@ -109,12 +109,12 @@ pub use pointer::{
 /// `contain_intrinsic_width` and `_height` (points, or auto for none), under `LF_UI_FIELD_DISPLAY` (`lf_ui_style` 824
 /// bytes, `lf_ui_op` 912).
 /// Version 30: `LF_UI_POSITION_STICKY` (4).
-/// Versions 31 to 35: see `include/lilyframe_ui.h`.
-/// Version 36: transforms. The style's `transform` (ten doubles at its end, `lf_ui_style` 904 bytes, `lf_ui_op` 992),
+/// Versions 31 to 36: see `include/lilyframe_ui.h`.
+/// Version 37: transforms. The style's `transform` (ten doubles at its end, `lf_ui_style` 904 bytes, `lf_ui_op` 992),
 /// under `LF_UI_FIELD_POSITION`: `retained::Transform`'s `a b c d e f ew fw eh fh`, all zero (or the identity) for
 /// none. A transformed box is a stacking context; the display list and hit-testing draw it through its transformation
 /// when it only moves and scales along the axes (the others are drawn untransformed for now). No layout changes.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 36;
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 37;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -2125,13 +2125,15 @@ fn raw_grid_line(line: GridLine, name: Label) -> RawGridLine {
 
 /// `LF_UI_JUSTIFY_SELF_*`, with `LF_UI_JUSTIFY_SELF_SAFE`; any other bit is malformed.
 const JUSTIFY_SAFE: u32 = 0x100;
-const JUSTIFY_VALUES: [Justify; 6] = [
+const JUSTIFY_VALUES: [Justify; 8] = [
     Justify::Auto,
     Justify::Normal,
     Justify::Stretch,
     Justify::Start,
     Justify::End,
     Justify::Center,
+    Justify::Baseline,
+    Justify::LastBaseline,
 ];
 
 fn justification(value: u32) -> Option<JustifyAlign> {

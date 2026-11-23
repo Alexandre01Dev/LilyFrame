@@ -776,7 +776,7 @@ impl Hit<'_> {
         } else {
             spot
         };
-        // A transformed box (document ABI 36) is drawn through its transformation: the point goes back through it, into
+        // A transformed box (document ABI 37) is drawn through its transformation: the point goes back through it, into
         // the box's space as laid out, for the box and everything inside it (as the display list draws them).
         let spot = match (style.transform, node.rect) {
             (Some(transform), Some(rect)) if transform.axis_aligned() => {
