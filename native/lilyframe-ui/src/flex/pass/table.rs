@@ -1158,13 +1158,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 }
                 height.max(content + extra_height + gutter_height)
             }
-            None => clamp_dimension(
-                content + extra_height + gutter_height,
-                &style,
-                false,
-                cb_height,
-                extra_height,
-            ),
+            None => {
+                // A minimum height above the content gives the rows the rest too (as Chromium); a maximum never
+                // makes the grid box shorter than its content.
+                let natural = content + extra_height + gutter_height;
+                let clamped =
+                    clamp_dimension(natural, &style, false, cb_height, extra_height).max(natural);
+                let room = clamped - natural;
+                if room > 0.0 && row_count > 0 {
+                    self.spread_rows(grid.rows..grid.rows + row_count, room);
+                }
+                clamped
+            }
         };
         let used_height = top_captions + box_height + bottom_captions;
         let grid_top = top_captions + border.top + padding.top;

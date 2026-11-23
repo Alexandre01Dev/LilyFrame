@@ -4795,3 +4795,34 @@ fn a_fixed_box_in_a_pending_absolute_box_is_laid_out() {
     );
     assert_eq!(rects_of(&document, &ids[3..])[0], (3.0, 21.0, 96.0, 48.0));
 }
+
+/// A table's `min-height` above its content gives its rows the rest, and its `max-height` never makes it shorter than
+/// its content (WPT css-tables `min-height-table`, `max-height-table`; Edge 158: a 312 box with a 300 row, a 17 box).
+#[test]
+fn a_table_min_height_grows_its_rows_and_max_height_never_shrinks_it() {
+    use crate::flex::BoxSizing;
+    let (_, font) = document();
+    for (limit, row_height, table_height) in [(Some(312.0), 300.0, 312.0), (None, 5.0, 17.0)] {
+        let mut tables = Tables::new(font, 400.0);
+        let mut table = Style::default();
+        table.layout.display = Display::Table;
+        table.layout.box_sizing = BoxSizing::BorderBox;
+        table.layout.border = edges(1.0);
+        table.layout.padding = flex::EdgeLengths::all(Length::Points(5.0));
+        match limit {
+            Some(min) => table.layout.min_height = Length::Points(min),
+            None => table.layout.max_height = Length::Points(0.0),
+        }
+        let table = tables.add(0, table);
+        let row = tables.part(table, Display::TableRow);
+        let cell = tables.part(row, Display::TableCell);
+        let mut block = sized(if limit.is_some() { 300.0 } else { 5.0 }, 5.0);
+        block.layout.display = Display::Block;
+        tables.add(cell, block);
+        let (document, ids) = table_rects(&tables);
+        let at = |index| rect_in(&document, &ids, index);
+        assert_eq!(at(table).3, table_height);
+        assert_eq!(at(row).3, row_height);
+        assert_eq!(at(cell).3, row_height);
+    }
+}
