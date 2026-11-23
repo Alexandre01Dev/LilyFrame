@@ -1,0 +1,215 @@
+# FrogLight: a LilyFrame page in a FrogEngine window, in Rust, without .NET
+
+FrogLight is LILYFRAME_PLAN.md §2's `desktop-light` host. It is a Rust program with no .NET runtime and no NativeAOT
+in its process. It shows a LilyFrame page the way the C# host (`desktop-managed`, FrogEngine-Csharp
+`LilyFrame.FrogEngine`) shows it, pixel for pixel:
+
+- the LilyFrame core (`native/lilyframe-ui`) is linked in and lays the page out;
+- the behaviour of the C# host is ported to a shared Rust crate (`native/lilyframe-host`);
+- FrogEngine's C ABI (`Engine.dll`, `engine.h`) opens the window and draws.
+
+## Run it
+
+```powershell
+# Once: build FrogLight, and the C# tool that compiles a page into a bundle (it may use .NET; FrogLight does not).
+cd native\froglight; cargo build --release
+cd <FrogEngine-Csharp, branch lily/froglight-bundle>; $env:LILYFRAME_ROOT = "<this repository>"
+dotnet build Tools\LilyFrameDesktop\LilyFrameDesktop.csproj -c Release -p:SkipNativeEngineBuild=true
+# Copy native\lilyframe-ui\target\release\lilyframe_ui.dll next to LilyFrameDesktop.exe (it lays the page out once,
+# to rasterize SVG images at the size they are shown at).
+
+# A page, compiled ahead of time, then shown:
+LilyFrameDesktop.exe --site <site folder> --size 1000x800 --bundle page.lfb
+native\froglight\target\release\froglight.exe page.lfb
+```
+
+FrogLight looks for `Engine.dll` in this order: `FROG_ENGINE`, beside the executable,
+`CLionProjects\FrogEngine-CPP-lf-d3d\cmake-build-release`, then the C# host's `Core\runtimes`. If the engine has
+Direct3D 11 and the interface memory profile (FrogEngine-CPP `lf-ui-d3d`), FrogLight asks for both:
+
+- `engine_request_backend(4)`: Direct3D 11, no OpenGL context at all;
+- `engine_set_ui_memory_profile(1)`: one shared glyph atlas, no depth buffer, the working set given back.
+
+Without them it draws on OpenGL. `--renderer opengl` and `--memory-profile off` go back to the old behaviour, and
+`FROG_RENDERER` and `FROG_MEMORY_PROFILE` still take precedence.
+
+### Options
+
+The options are LilyFrameDesktop's, so that one capture command runs on both hosts:
+
+- **Window and look**: `--size WxH`, `--scroll y`, `--scrollbar chrome|win11|win10|macos|linux|custom`,
+  `--wheel chromium|instant|<px>|<pct>%`, `--states on|off`.
+- **Drawing and memory**: `--redraw needed|always` (needed by default), `--trim on|off`.
+- **Hidden captures**: `--capture shot.bmp [--frames n]` draws off screen in a hidden window and waits for scroll
+  animations to finish before reading the picture; `--memory` prints the working set and private bytes before the
+  trim, right after it, and three frames later.
+- **Scripted input for captures**: `--tab n`, `--click x,y[;x,y…]`, `--wheel-at x,y,n`, `--key NAME`, `--move x,y`,
+  `--hover x,y`, `--press x,y`, `--select-all`, `--select-word-at x,y`, `--select x0,y0,x1,y1`, `--edit name=text`,
+  `--type text`.
+- **Diagnostics**: `--stats` (frames drawn and skipped, and memory, every second); `--hidden --exit-after s` (the real
+  loop in a hidden window, for memory at rest); `--self-test` (Win32 messages posted to the hidden window — the
+  pointer, the wheel, End, Home, Tab — go through GLFW's callbacks to the page and are checked).
+- **Comparing pictures**: `froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]` compares the engine's BMP
+  captures and PNG screenshots over their common area: the share of identical pixels, the share within 8, the mean
+  difference, and a picture of where they differ.
+
+## The pieces
+
+| Piece | Role |
+|---|---|
+| `LilyBundle.cs` (FrogEngine-Csharp `lily/froglight-bundle`, `LilyFrameDesktop --bundle`) | Compiles the page with `HtmlCssCompiler` exactly as LilyFrameDesktop does, and writes everything the host needs: the `LilyNode` tree, its CSS states and width variants computed in advance, its images, its fonts' files, its scripts' QuickJS bytecode. |
+| `lilyframe_host::bundle`, `page` | Read the bundle. The page model is the C# `LilyNode` (the core's style plus what the host draws beside it). States come from the precomputed patches. |
+| `lilyframe_host::document` | Port of `LilyDocument`: one core font per face and size, measured from the font file (`truetype`, the port of `TrueTypeMetrics` and `TrueTypeKerning`); the page built in one batch, later changes sent as patches; the display list and the scene read back. |
+| `lilyframe_host::view`, `input` | Port of `LilyFrameView`, its `.Selection` and `.Fields` parts, and the input handling described below. |
+| `lilyframe_host::draw` | The draw list: rounded rectangles, rings, images and glyphs under rectangular clips, the shape of FrogUI's DrawList. |
+| `lilyframe_host::ffi` (`include/lilyframe_host.h`) | Host ABI 1, for the C# host to become a thin layer: `lfh_view_open`, `_frame`, `_items`, `_clips`, `_pointer`, `_key`, `_text`, `_cursor`, `_animating`, `_scroll_y`. The engine calls are a table of callbacks: glyphs, texture uploads, the clipboard. |
+| `froglight` | The program, described below. |
+
+What `view` and `input` do, as the C# host does it:
+
+- **Painting**: the display list in CSS 2 Appendix E's order (`paint_order`, port of `LilyPaintOrder`), boxes snapped
+  to device pixels, borders per side and every line style (`paint`, port of `LilyBorderPainter`), images sized, placed
+  and repeated with rounded corners (port of `LilyImagePainter`), outlines, the focus ring, Edge's form controls,
+  underlines, the selection and the caret.
+- **Scrolling**: Chromium's wheel and keyboard scrolling and easing (`scroll`), and the scrollbar in its six looks
+  (`scrollbar`, arrows rasterized by `raster`).
+- **Text**: selection as Blink places it (`selection`) and field editing (`field`).
+- **States and cursors**: `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within` from the precomputed
+  patches, and the CSS cursor.
+- **Keyboard and links**: Tab, Enter and Space, `#id` links, Ctrl+A and Ctrl+C, the caret's blink at the system's rate.
+
+What `froglight` does:
+
+- loads `Engine.dll` at run time (no import library) and runs everything on one thread;
+- draws the list with the engine's `ui` übershader as FrogUI's UIRenderer draws it (20 floats a vertex, one upload a
+  frame, one draw per run of quads sharing a texture and a clip);
+- rasterizes glyphs from the engine's FreeType fonts and uploads images as engine textures;
+- draws only when needed: after input or a resize, while something animates, at the caret's next blink, and twice a
+  second besides; between frames it waits for input (`MsgWaitForMultipleObjectsEx`) and gives the working set back
+  after two quiet seconds.
+
+## The bundle (`.lfb`, format 2)
+
+All numbers are little-endian. A file is:
+
+- the magic `LFBUNDLE`, then the version (u32, 2), then a reserved u32;
+- sections up to `END\0`. Each section is a 4-byte tag, a reserved u32, a u64 length, then its bytes. A reader skips
+  any section it does not know.
+
+A string is an i32 UTF-8 length followed by its bytes.
+
+| Section | Contents |
+|---|---|
+| `META` | Key/value strings: `viewport.width`, `viewport.height`, `selection.*`, `states`, `site`, `page`, `platform`, `scroll`, `wheel.*`. |
+| `SBAR` | The window's scrollbar style, the page's own colours merged in (`LilyScrollbarStyle`). |
+| `FACE` | (face, font file) pairs; the first is the page's own font, face "". |
+| `NODE` | The nodes in pre-order (the core's insertion order): i32 parent (-1 for the root), then a record. |
+| `STAT` | The states: deltas, then four per-node maps (hover, active, focus visible, focus hidden), each giving a delta's index or -1. |
+| `MDIA` | Window-width ranges (from, to), each with its patches packed apart with zlib. |
+| `IMGS` | Images by address: RGBA decoded and bled as `LilyImages` decodes them, packed with zlib. An SVG is stored at its natural size, and at `address|WxH` for each size it is shown at in the compiled viewport. |
+| `JSBC` | The scripts' QuickJS bytecode. |
+
+More detail on the record-based sections:
+
+- **Records.** A record is a u16 property count, then for each property a u16 tag, a u32 length and its bytes. The
+  tags are listed in `page::prop`: the core's 768-byte style (document ABI 17), the text and its style, the strut,
+  flags, the cursor, a field, a control, the tab index, an outline, a grid, borders by side, images, radii in percent,
+  hover and pressed colours, a counter, the name, the tag, the label, the link, the z-index, the selection colours, a
+  video.
+- **States.** A delta is a list of (node, record) entries: what the state patches, as the C# compiler's own
+  restyling computes it (`ILilyStates.Patched`), from rest.
+- **Combining states.** The host applies, from rest, the width variant, then hover, then active, then focus.
+  Properties combine one by one, and style fields one by one (`style::Style::copy_fields`). Where two states change
+  the same property, the later one wins: an approximation of the cascade for rules that combine states, such as
+  `:hover:focus`.
+- **Width variants.** A range starts exactly where a media condition flips. A page sized in viewport units changes at
+  every pixel, so it is sampled besides: every 10 px from 320 to 2560 px, and every 40 px elsewhere.
+- **Bytecode.** `JSBC` holds an i32 count, then for each script a u64 source hash (`lfjs_source_hash`), an i32 length
+  and the JS bridge's envelope verbatim (`lilyframe_jsbridge.h`: the 48-byte LFJSBC header, then the payload). Only the
+  envelopes the site's own build wrote into `<site>/.lily/bytecode` go in, each checked twice:
+  - **When written**: the magic, the version, the payload's length and FNV-1a 64 hash, and a file name equal to the
+    source hash.
+  - **When read**: the same checks again (`bytecode::Bytecode::parse`).
+
+  A host passes `Bytecode::for_source(source)` to `lfjs_load_bytecode` before running that source. QuickJS's
+  bytecode reader is not safe against hostile input, so nothing from the network is ever loaded.
+
+## Measured (this machine: Windows 11, RX 7800 XT, 2026-11-23)
+
+### Pixels against the C# host (LilyFrameDesktop, same commits)
+
+The C# host was captured hidden, with `FROG_WINDOW_HIDDEN_ON_CREATE=1`. Both ran at 1000×1000, FrogLight on
+Direct3D 11 and the C# host on OpenGL.
+
+- **The seven sites at rest** (states, borders, tables, forms, html5-test-page, agency, bootstrap-cheatsheet): 100.00 %
+  identical pixels.
+- **22 interaction cases**:
+  - 20 at 100.00 % identical: hovering a link, a button and agency's navigation; pressing a button; Tab 3 and 8 times;
+    Tab then Enter; scrolling to 1000, 2000, 3000 and 5000 px; three wheel notches (animated); Page Down then Down; End;
+    clicking an `#id` link; clicking a field then typing; selecting all; selecting a word; selecting by dragging; the
+    window widened to 1300 px across a media query.
+  - 2 below: agency at 700×900 (99.76 %), because of `vh` units shown at the compiled height; and the cheatsheet at
+    700×900 (100 % at a sampled width, 98.5 % at 705 px between two samples).
+- **Against Edge 158**: FrogLight gives exactly the same figures as the C# host. For example agency at the top: 60.88 %
+  identical, 95.48 % within 8; the cheatsheet at the top: 97.36 %. The remaining difference is the core's and the
+  compiler's, not the host's.
+
+### Memory
+
+Measured on a hidden window, in the real loop, at rest after the trim (`--hidden --exit-after 5`):
+
+| Page | Direct3D 11 + profile: working set / private | OpenGL: working set / private |
+|---|---|---|
+| states | 5.6 / 37.8 MB | 5.6 / 230 MB |
+| agency | 11.9 / 119 MB | 12.0 / 276 MB |
+| bootstrap-cheatsheet | 28.3 / 86.8 MB | 27.1 / 254 MB |
+
+For comparison, the C# host after its trim was at 19.8 MB working set and 301 MB private on agency (OpenGL), and
+41 MB working set on the cheatsheet (Direct3D 11, from the D3D session).
+
+The target is 20 to 25 MB. FrogLight is under it in working set on small pages, and not yet in private bytes. Where
+the private bytes go (`FROGLIGHT_TRACE_MEMORY=1`, `examples/memory_probe`):
+
+- **Direct3D 11**: about 27 MB for the device and the swap chain.
+- **The engine's fonts**: several MB for each face and size `font_load` opens, 27 of them on the cheatsheet.
+- **Images**: agency uploads 26.8 MB of RGBA.
+- **The core document**: about 15 MB for the cheatsheet's 2,439 nodes.
+- **FrogLight's own page**: 7 MB for the cheatsheet, down from 13 MB.
+
+Two traps found along the way:
+
+- A frame that is never presented leaves the vertex buffer's renames queued: 4.5 MB of private bytes a frame on
+  Direct3D 11. Captures therefore present every frame too.
+- Building each font from the C# host's ~250 common characters multiplies the kerning pairs; FrogLight uses printable
+  ASCII plus the page's own characters, which measures nothing differently.
+
+### Speed
+
+- A bundle opens in 0.2 to 0.35 s.
+- A frame takes 0.2 ms (states) to 4 ms (cheatsheet, 8,078 quads).
+- At rest, two frames a second are drawn and the CPU otherwise sleeps.
+
+### Tests
+
+`cargo test` in `native/lilyframe-host` runs 19 tests:
+
+- **Unit tests**: inflate, styles, TrueType against Arial, the scroll curves, the polygon raster, fields, shades,
+  image placement, bytecode envelopes.
+- **End-to-end tests** (`tests/end_to_end.rs`, no window): a bundle written in Rust is opened, laid out and drawn;
+  they cover a precomputed hover, the wheel and keys, selection and copy, the C ABI, a refused file, and bytecode
+  carried with a tampered envelope dropped.
+
+## Not yet (FrogLight debt)
+
+- **Video**: `<video>`, its controls and menu.
+- **Smaller C# features**: middle-click autoscroll, macOS look-up, cursor `url()` images (the keyword shows instead).
+- **Work still done by the build tool**: rasterizing SVG (drawn at the compiled size and scaled otherwise), decoding
+  images (PNG and JPEG). A native SVG rasterizer and image decoders would remove the C# step.
+- **Viewport units on resize**: lengths in `vh` stay at the compiled height; `vw` is sampled every 10 px.
+- **State changes the C# host also cannot apply**: a state that adds or removes boxes.
+- **Scripts**: they are carried as bytecode but not run yet. That needs the JS bridge (`native/lilyframe-jsbridge`),
+  with its DOM mutations applied to the page.
+- **Platform and modules**: the accessibility tree is not yet handed to the system; there are no iframes or web view;
+  only Windows has been run (the engine loader and `sys` are Windows-only).
+- **Core ABIs**: FrogLight stays on document ABI 17, as the C# host does: scrolling and `position: fixed` are the
+  host's. ABI 18 (`lf_ui_document_set_scroll`) and ABI 19 (`position: fixed`) would move them into the core.
