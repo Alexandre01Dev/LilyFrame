@@ -260,16 +260,44 @@
     }
     return value;
   }
+  // The properties by every name script uses (backgroundColor, background-color, webkitTransform, WebkitTransform):
+  // a declaration is a proxy reading them from this table (one table, not a getter and setter per property).
+  const CSS_NAMES = new Map();
   for (const p of CSS_PROPERTIES) {
-    const accessor = {
-      get() { return this.getPropertyValue(p); },
-      set(v) { this.setProperty(p, v); },
-      enumerable: true, configurable: true,
-    };
     if (p === 'float') continue;
-    Object.defineProperty(CSSStyleDeclaration.prototype, camel(p), accessor);
-    if (p.startsWith('-webkit-')) Object.defineProperty(CSSStyleDeclaration.prototype, 'W' + camel(p).slice(1), accessor);
-    if (p.includes('-')) Object.defineProperty(CSSStyleDeclaration.prototype, p, accessor);
+    CSS_NAMES.set(camel(p), p);
+    if (p.startsWith('-webkit-')) CSS_NAMES.set('W' + camel(p).slice(1), p);
+    if (p.includes('-')) CSS_NAMES.set(p, p);
+  }
+  const styleHandler = {
+    get(t, k, r) {
+      if (typeof k === 'string' && !(k in t)) {
+        const p = CSS_NAMES.get(k);
+        if (p) return CSSStyleDeclaration.prototype.getPropertyValue.call(r, p);
+      }
+      return Reflect.get(t, k, r);
+    },
+    set(t, k, v, r) {
+      if (typeof k === 'string' && !(k in t)) {
+        const p = CSS_NAMES.get(k);
+        if (p) { CSSStyleDeclaration.prototype.setProperty.call(r, p, v); return true; }
+      }
+      return Reflect.set(t, k, v, r);
+    },
+    has(t, k) { return (typeof k === 'string' && CSS_NAMES.has(k)) || k in t; },
+    getOwnPropertyDescriptor(t, k) {
+      if (typeof k === 'string' && CSS_NAMES.has(k) && !(k in t)) return { value: CSSStyleDeclaration.prototype.getPropertyValue.call(declarationOfTarget.get(t), CSS_NAMES.get(k)), writable: true, enumerable: true, configurable: true };
+      return Reflect.getOwnPropertyDescriptor(t, k);
+    },
+  };
+  const declarationOfTarget = new WeakMap();
+  function makeDeclaration(state) {
+    const target = Object.create(CSSStyleDeclaration.prototype);
+    const decl = new Proxy(target, styleHandler);
+    styleState.set(target, state);
+    styleState.set(decl, state);
+    declarationOfTarget.set(target, decl);
+    return decl;
   }
   function declarations(decl) {
     const s = styleState.get(decl);
@@ -295,15 +323,13 @@
   function styleOf(id) {
     let decl = styles.get(id);
     if (!decl) {
-      decl = Object.create(CSSStyleDeclaration.prototype);
-      styleState.set(decl, { element: id, text: null, decls: [] });
+      decl = makeDeclaration({ element: id, text: null, decls: [] });
       styles.set(id, decl);
     }
     return decl;
   }
   function computedStyle(id) {
-    const decl = Object.create(CSSStyleDeclaration.prototype);
-    styleState.set(decl, {
+    const decl = makeDeclaration({
       readOnly: true,
       computed: () => {
         const answer = hostJson('style', String(N.hostId(id)));

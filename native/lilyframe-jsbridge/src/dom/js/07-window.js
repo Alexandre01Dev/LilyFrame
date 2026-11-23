@@ -1858,7 +1858,7 @@
       cssText: { value: text, enumerable: true },
       type: { value: type, enumerable: true },
       selectorText: { value: type === 1 ? text.slice(0, brace).trim() : undefined, enumerable: true },
-      style: { value: type === 1 ? (() => { const d = Object.create(CSSStyleDeclaration.prototype); styleState.set(d, { element: 0, text: null, decls: parseDeclarations(text.slice(brace + 1, -1)) }); return d; })() : undefined },
+      style: { value: type === 1 ? makeDeclaration({ element: 0, text: null, decls: parseDeclarations(text.slice(brace + 1, -1)) }) : undefined },
     });
     return rule;
   }
