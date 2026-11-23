@@ -177,9 +177,22 @@ More detail on the record-based sections:
 ## Scripts
 
 A bundle compiled from HTML carries the page's DOM (`DOMS`). FrogLight loads the JS bridge (`lilyframe_jsbridge.dll`,
-ABI `lfjs_*`: QuickJS-ng and the emulated DOM) at run time. It looks in `FROG_JSBRIDGE`, beside the executable, then
-the bridge's own build; it is an optional module, and nothing is linked at build time. Then, through
-`lilyframe_host::scripts` (shared, behind the `JsWorld` trait a host implements):
+ABI `lfjs_*`: QuickJS-ng and the emulated DOM) at run time; it is an optional module, and nothing is linked at build
+time. Where it comes from:
+
+- **A project** (`froglet.fletproj` at or above `--project <folder>`, else the site's folder, else the bundle's):
+  only what the project lists and has installed is turned on, as on the FrogEngine C# host (`LilyModules.LoadProject`).
+  `frog add lilyframe_jsbridge` puts the package in `.frog/packages/lilyframe_jsbridge/`, and its manifest's
+  `native lilyframe_jsbridge <rid> <path>` line names this platform's library, loaded from there. Not listed: the
+  scripts do not run (`scripts: … need the JS bridge (frog add lilyframe_jsbridge)`). Listed but not installed, or a
+  package without this platform's library: the C# host's warnings. Shared code: `lilyframe_host::project`.
+- **No project**: `FROG_JSBRIDGE`, beside the executable, then the bridge's own build.
+
+Checked with the real `frog publish` (a folder registry), `frog add` and `frog remove` on a sample project: the
+script runs from the package's library after `frog add`, not before nor after `frog remove`. The web view package
+(`lilyframe_webview`) is reported as one FrogLight is not built with until FrogLight shows iframes.
+
+Then, through `lilyframe_host::scripts` (shared, behind the `JsWorld` trait a host implements):
 
 - **After the first frame**: the DOM goes to `__lily_load`, the bundle's bytecode envelopes to `lfjs_load_bytecode`,
   then `__lily_run` runs the scripts.

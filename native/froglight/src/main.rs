@@ -7,7 +7,7 @@
 //!             [--redraw needed|always] [--states on|off] [--scrollbar chrome|win11|win10|macos|linux|custom]
 //!             [--wheel chromium|instant|<px>|<pct>%] [--tab n] [--click x,y[;x,y…]] [--wheel-at x,y,n] [--key NAME]
 //!             [--move x,y] [--hover x,y] [--press x,y] [--select-all] [--select-word-at x,y] [--select x0,y0,x1,y1]
-//!             [--edit name=text] [--type text] [--stats]
+//!             [--edit name=text] [--type text] [--stats] [--project <folder>]
 //!   froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]
 
 mod diff;
@@ -97,6 +97,9 @@ struct Args {
     capture: Option<String>,
     /// `--site <folder>`: the page compiled in the process by the Rust compiler (no bundle, no .NET).
     site: Option<String>,
+    /// `--project <folder>`: where the project's `froglet.fletproj` is looked for (at or above), for the optional
+    /// modules it turns on (`frog add lilyframe_jsbridge`); by default the site's folder, or the bundle's.
+    project: Option<String>,
     page: String,
     /// `--eval <function>`: one of the page's functions called once its scripts ran (`runScenario`).
     eval: Option<String>,
@@ -163,6 +166,7 @@ fn parse() -> Result<Args, String> {
         scroll: None,
         capture: None,
         site: None,
+        project: None,
         page: "index.html".into(),
         eval: None,
         capture_steps: None,
@@ -217,6 +221,7 @@ fn parse() -> Result<Args, String> {
             }
             "--capture" => a.capture = Some(value(&mut i)?),
             "--site" => a.site = Some(value(&mut i)?),
+            "--project" => a.project = Some(value(&mut i)?),
             "--page" => a.page = value(&mut i)?,
             "--eval" => a.eval = Some(value(&mut i)?),
             "--capture-steps" => {
@@ -576,11 +581,27 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut scenario_done = false;
     let dom = opened.dom.take();
     let bytecode = std::mem::take(&mut opened.scripts);
+    // The optional modules the project turns on, as the C# host reads them: only what its froglet.fletproj lists and
+    // .frog/packages has, each native library from its package. Without a project, the bridge is looked for as before.
+    let manifest_folder = args.project.clone().or_else(|| args.site.clone()).or_else(|| {
+        std::path::Path::new(bundle).parent().map(|p| p.to_string_lossy().into_owned()).filter(|p| !p.is_empty())
+    });
+    let modules = manifest_folder
+        .map(|f| lilyframe_host::project::load_project(std::path::Path::new(&f), &[lilyframe_host::project::JSBRIDGE]))
+        .unwrap_or_default();
+    let bridge_listed = js::choose(&modules);
     let mut world = if dom.is_some() && args.scripts { js::JsBridge::new() } else { None };
     if dom.is_some() && args.scripts && world.is_none() {
-        eprintln!(
-            "scripts: the page has scripts but no JS bridge was found (FROG_JSBRIDGE, lilyframe_jsbridge.dll beside froglight)"
-        );
+        if bridge_listed {
+            eprintln!(
+                "scripts: the page has scripts but no JS bridge was found (FROG_JSBRIDGE, lilyframe_jsbridge.dll beside froglight)"
+            );
+        } else {
+            eprintln!(
+                "scripts: the page's scripts do not run: they need the JS bridge (frog add {})",
+                lilyframe_host::project::JSBRIDGE
+            );
+        }
     }
     let mut scripts: Option<lilyframe_host::scripts::Scripts> = None;
     let mut down_node: Option<usize> = None;

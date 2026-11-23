@@ -20,6 +20,7 @@ pub mod live;
 pub mod page;
 pub mod paint;
 pub mod paint_order;
+pub mod project;
 pub mod raster;
 pub mod scripts;
 pub mod scroll;

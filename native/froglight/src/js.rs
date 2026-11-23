@@ -1,5 +1,5 @@
 //! The JS bridge (`lilyframe_jsbridge.dll`, ABI `lfjs_*`), loaded at run time like Engine.dll when a page has scripts:
-//! an optional module, as `frog add lilyframe-jsbridge` makes it for the C# host. No .NET, no crate.
+//! an optional module, `frog add lilyframe_jsbridge`, as for the C# host (a project's package, `choose`). No .NET, no crate.
 
 use std::ffi::{c_char, c_void};
 use std::sync::OnceLock;
@@ -25,8 +25,50 @@ static API: OnceLock<Option<Api>> = OnceLock::new();
 
 const LFJS_DOM: u32 = 1;
 
-/// Where the bridge is: `FROG_JSBRIDGE`, beside the executable, the bridge's own build, the C# module's runtimes.
+/// Where the bridge comes from when a project says (`choose`): its package's library, or none.
+enum Source {
+    File(std::path::PathBuf),
+    Off,
+}
+
+static SOURCE: OnceLock<Source> = OnceLock::new();
+
+/// The project's word on the bridge, before the first world (`lilyframe_host::project::load_project`): listed and
+/// installed, the package's library (the application's own copy when the package has none for this platform); not
+/// listed, none; no project, looked for as before. True unless the project leaves the bridge out.
+pub fn choose(modules: &lilyframe_host::project::ProjectModules) -> bool {
+    let Some(root) = &modules.project else {
+        return true;
+    };
+    let names: Vec<&str> = modules.installed.iter().map(|m| m.package.as_str()).collect();
+    eprintln!("froglight: modules of {}: {}", root.display(), if names.is_empty() { "none".to_string() } else { names.join(", ") });
+    for warning in &modules.warnings {
+        eprintln!("froglight: {warning}");
+    }
+    match modules.get(lilyframe_host::project::JSBRIDGE) {
+        Some(module) => {
+            if let Some(file) = module.library("lilyframe_jsbridge") {
+                let _ = SOURCE.set(Source::File(file));
+            }
+            true
+        }
+        None => {
+            let _ = SOURCE.set(Source::Off);
+            false
+        }
+    }
+}
+
 fn find() -> Option<std::path::PathBuf> {
+    match SOURCE.get() {
+        Some(Source::File(file)) => Some(file.clone()),
+        Some(Source::Off) => None,
+        None => search(),
+    }
+}
+
+/// Where the bridge is without a project: `FROG_JSBRIDGE`, beside the executable, the bridge's own build, the C# module's runtimes.
+fn search() -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
     if let Ok(p) = std::env::var("FROG_JSBRIDGE")
         && !p.is_empty()
