@@ -129,16 +129,17 @@ What `froglight` does:
   frame being shown stretched; between frames it waits for input (`MsgWaitForMultipleObjectsEx`) and gives the working set back
   after two quiet seconds.
 
-## The bundle (`.lfb`, format 11)
+## The bundle (`.lfb`, format 12)
 
 All numbers are little-endian. A file is:
 
-- the magic `LFBUNDLE`, then the version (u32, 11: the core's style at document ABI 36, 904 bytes, its transformation
+- the magic `LFBUNDLE`, then the version (u32, 12: the core's style at document ABI 36, 904 bytes, its transformation
   at 824; a text style's font size a double, fractional as CSS computes it; a replaced element's natural size, tag 28;
   align normal as at ABI 24; a gauge, tag 29; a list box's choice, tag 30, and since 9 a checkbox's, radio button's and
   drop-down list's; an iframe, tag 31; a radio button's group, tag 32, and a label's `for`, tag 33, since 9; an
-  element's transitions, tag 34, and animations, tag 35, since 10, with their lengths since 11; FrogLight reads 6 to 11
-  (an animation record of 10 read without lengths), the 784-byte styles of 6
+  element's transitions, tag 34, and animations, tag 35, since 10, with their lengths since 11 and their fonts since 12;
+  an element's group opacity, tag 36, and a text leaf's fixed line height (FLAGS 16) since 12; FrogLight reads 6 to 12
+  (an animation record of 11 read with its kinds renumbered, of 10 without lengths), the 784-byte styles of 6
   and 7 and the 824-byte ones of 8 and 9 zero-extended), then a reserved u32;
 - sections up to `END\0`. Each section is a 4-byte tag, a reserved u32, a u64 length, then its bytes. A reader skips
   any section it does not know.
@@ -172,11 +173,12 @@ More detail on the record-based sections:
   duration and delay in milliseconds and a timing function: a byte 0 linear and its points, 1 cubic-bezier and its four
   numbers, 2 steps and their count and position) and its animations (a byte saying whether its own opacity follows, it,
   a count, then each its name, duration, delay, iterations, direction, fill, paused, the fields its keyframes give, the
-  lengths they move since 11 (an i32 count, then each kind as a byte: `lilyframe_compiler::motion::length`, width 4 to
-  the bottom-left radius 31), and its keyframes: offset, background, border and text colours, the ten numbers of the
-  transformation, opacity, timing function, and since 11 its lengths (an i32 count, then each unit and value, in the
-  order of the kinds, or none)). A state whose only change is an element's animations has its delta too (the bundle
-  writer goes by the nodes patched).
+  lengths they move since 11 (an i32 count, then each kind as a byte: `lilyframe_compiler::motion::length`, numbered as
+  the C# `LilyTransitionRunner.Kind`: width 8 to the bottom-left radius 35 since 12, 4 to 31 in 11), and its keyframes:
+  offset, background, border and text colours, the ten numbers of the transformation, opacity, timing function, since
+  11 its lengths (an i32 count, then each unit and value, in the order of the kinds, or none), and since 12 its font (a
+  byte, then its size, line height as a multiple of it, and letter spacing)), an element's group opacity (a double).
+  A state whose only change is an element's animations has its delta too (the bundle writer goes by the nodes patched).
 - **Form controls** (format 6, as the C# host since lf-lily-desktop-host 46cc14d1): a list box's options are rows of
   boxes and texts in the records (a chosen one white on #767676); a click chooses one (Ctrl adds or takes one away in a
   multiple list), the arrows move the choice while it has the focus. A slider, a colour well, a progress bar and a meter
@@ -260,7 +262,7 @@ the script); the real `frog add lilyframe_webview` / `frog remove` turn it on an
 
 ## Transforms, transitions and animations
 
-As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0 and 0693f6fb (document ABI 37):
+As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0, 0693f6fb and f8936d9f (document ABI 37):
 
 - **Transforms**: the compiler folds `transform`, `translate`, `rotate`, `scale` and `transform-origin` into the core's
   ten numbers (`compiler::transform`, the C# `CssTransform`: percentages as terms of the border box, 3D flattened); the
@@ -269,21 +271,36 @@ As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0 and 0693f6fb (docume
   and the rectangle's position) before the box's commands, laid out, and `PAINT_POP_TRANSFORM` after what is inside it.
   The paint order pushes it before everything of the context and pops it after its layers; the view pushes the matrix
   on the draw list (`DrawList::push_matrix`, composed with those around it, clips as their transformed bounds), draws
-  everything inside it (no culling, no snapping), and a turned text at three times its size off the grid. The renderer
+  everything inside it (no culling, no snapping), and a turned text off the grid at twice its size when the engine draws
+  text corrected (`FROG_TEXT_RENDERING=edge`, Edge's weight), three times otherwise (`LILY_TURNED_TEXT_SCALE`
+  overrides). A turned image is nine quads, its outer ring fading over one device pixel. The renderer
   draws a run of quads through its matrix by giving the Frame block the projection times the matrix (in physical pixels),
   the quads in their own space (their rounded corners, textures and antialiasing turned with them, a rounded quad
   grown by 1.5 px so that its edges antialias): no new shader. A transformed box is painted as a positioned one.
   Hit-testing reads the untransformed boxes, as the C# host's.
+- **Group opacity** (CSS Color 4 §4, the C# host's b2bd4e11): an element of opacity under 1, or whose opacity an
+  animation moves, is compiled at opacity 1, everything inside it unfaded, its opacity on its node
+  (`page::Node::group_opacity`). It is a stacking context, painted as if positioned at z-index 0, its commands between
+  a layer's push and pop (`paint_order::Step::layer`, `DrawList::push_layer`). The renderer draws a layer whose items
+  overlap into a render target of its own (blend mode 12: the colour as usual, the alpha as coverage), then lays it
+  over what is under it premultiplied at its alpha (mode 4); a layer whose items do not overlap gets its alpha folded
+  into them, an empty or invisible one is not drawn, and an engine without render targets folds every layer
+  (`FROG_UI_LAYER_TRACE=1` prints the decisions). Another node's drawing inside a positioned context's run is drawn
+  before the context, outside its transformation and its layer.
 - **Transitions** (`lilyframe_host::motion::Transitions`, the C# `LilyTransitionRunner`): a change of state (or a resize)
-  that gives an element's background, border or text colour, its transformation or a length another value where its
-  transitions name the property moves it there over their duration (colours in premultiplied sRGB, a reversed
-  transition shortened as CSS Transitions 1 §3.1 says); `page::Changed` carries the values before the change.
+  that gives an element's background, border or text colour, its transformation, a length, its group opacity
+  (`intercept_opacity`) or a text leaf's font size, letter spacing or line height another value where its transitions
+  name the property moves it there over their duration (colours in premultiplied sRGB, font sizes on quarter pixels,
+  a reversed transition shortened as CSS Transitions 1 §3.1 says); `page::Changed` carries the values before the
+  change. A line height given as a length keeps its pixels while the size moves, and the element's own font (its
+  strut) follows its text.
 - **Lengths** (the C# `LilyLengths`): sizes, padding, margins and insets side by side, gaps, border widths and corner
   radii move as the colours do (`Style::length_of`, by the core's offsets): two of one unit by number (not below zero,
   but for margins and insets), auto or pixels against a percentage at once for a transition, at halfway in keyframes.
 - **Animations** (`lilyframe_host::motion::Animations`, the C# `LilyAnimationRunner`): started with the page's first
-  frame, each animated element given its keyframes' values of the moment (delay, iterations, direction, fill); an
-  animated opacity applies to everything inside the element, compiled at opacity 1. The last animation listed wins
+  frame, each animated element given its keyframes' values of the moment (delay, iterations, direction, fill, a text's
+  font size, letter spacing and line height with its box's strut); an animated opacity moves the element's group
+  opacity, its layer's alpha (nothing inside it is restyled). The last animation listed wins
   over the earlier ones of a node; an ended one filling forwards stays under the running ones; `animation-play-state:
   paused` holds an animation's time, running goes on from there. A state giving an element animations or taking them
   away (`page::Changed::animations`, a `:hover`'s) starts the new names, carries on those still listed and cancels the
@@ -320,7 +337,11 @@ animations of width, height, padding, margins, radii, border widths, insets and 
 `hoverwidth` (width and padding transitioned on hover) at 10, 20 and 40 frames and `hoveranim` (an animation given by
 `:hover`) at 6, 12 and 40 frames 100.00 % in a bundle and with `--site`; `cssevents` (an iframe whose script starts
 a transition and an animation and logs their events) gives the same events with the same elapsed times, 100.00 % at
-60 frames (at 20 the animation is a frame apart: the C# host's timers run on the system's clock).
+60 frames (at 20 the animation is a frame apart: the C# host's timers run on the system's clock). Against
+lf-lily-desktop-host f8936d9f: `hoveropacity` (cards at opacity 0.4 with a box inside, an opacity animation given by
+`:hover`: drawn through render targets), `fonts` (paused animations of font size, letter spacing and line heights),
+`rotimg` (turned and skewed images) and the earlier pages 100.00 % in a bundle (`rotimg` 91 % with `--site`, which does
+not decode raster images yet).
 
 ## SVG images and form controls
 

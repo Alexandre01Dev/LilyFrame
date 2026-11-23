@@ -182,6 +182,11 @@ impl Host for EngineHost<'_> {
         Some((g, whole + g.bearing_x))
     }
 
+    fn text_corrected(&mut self, font_file: &str, size: f32) -> bool {
+        let font = self.font(font_file, size);
+        font >= 0 && self.is_corrected(font)
+    }
+
     fn glyph(&mut self, font_file: &str, size: f32, codepoint: u32) -> Option<Glyph> {
         let font = self.font(font_file, size);
         if font < 0 {

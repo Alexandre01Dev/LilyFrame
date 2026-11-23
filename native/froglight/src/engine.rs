@@ -46,7 +46,15 @@ pub struct Optional {
     pub font_get_glyph_info_subpixel: Option<GlyphInfoSubpixelFn>,
     /// A face given back (its FreeType face, its glyphs).
     pub font_unload: Option<unsafe extern "C" fn(i32, i32)>,
+    /// A target whose attachments are chosen (colour 1 = RGBA8, depth 0 = none, samples): 0 on success.
+    pub engine_create_render_target_ex: Option<CreateTargetExFn>,
+    pub engine_destroy_render_target_ex: Option<unsafe extern "C" fn(u32, u32, u32)>,
+    /// Draws into a target until it is popped (its size, what it is cleared to), on the render thread's order.
+    pub render_target_push_rt: Option<unsafe extern "C" fn(u32, i32, i32, u32, f32, f32, f32, f32, f32)>,
+    pub render_target_pop_rt: Option<unsafe extern "C" fn()>,
 }
+
+pub type CreateTargetExFn = unsafe extern "C" fn(i32, i32, i32, i32, i32, *mut u32, *mut u32, *mut u32) -> i32;
 
 /// font_get_glyph_info_subpixel(font, codepoint, quarter, texture, width, height, bearing x, bearing y, advance, u0, v0,
 /// u1, v1).
@@ -99,6 +107,15 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, GlyphInfoSubpixelFn>(p)),
                         font_unload: find(b"font_unload\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, i32)>(p)),
+                        engine_create_render_target_ex: find(b"engine_create_render_target_ex\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, CreateTargetExFn>(p)),
+                        engine_destroy_render_target_ex: find(b"engine_destroy_render_target_ex\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32, u32, u32)>(p)),
+                        render_target_push_rt: find(b"render_target_push_rt\0").map(|p| {
+                            std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32, i32, i32, u32, f32, f32, f32, f32, f32)>(p)
+                        }),
+                        render_target_pop_rt: find(b"render_target_pop_rt\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn()>(p)),
                     };
                     Ok(Engine {
                         optional,
