@@ -104,6 +104,9 @@ pub struct Document {
     /// colours only and the list current before them: the list stands, drawn with them (`fill_rgba`, `text_rgba`).
     recoloured: HashMap<NodeId, (Option<u32>, Option<u32>)>,
     recolour_current: bool,
+    /// Those colours' patches, not sent to the core yet: they go with the next batch that does more (the core applying
+    /// even a colour patch walked its whole document, all of it back in memory).
+    deferred: Vec<(usize, Pending)>,
     /// The nodes with a fill in the list last read (a colour can only be given to a fill that is drawn).
     filled: Option<std::collections::HashSet<NodeId>>,
 }
@@ -192,6 +195,7 @@ impl Document {
             scene_geometry: u64::MAX,
             recoloured: HashMap::new(),
             recolour_current: false,
+            deferred: Vec::new(),
             filled: None,
             scene: Vec::new(),
             scene_index: HashMap::new(),
@@ -731,38 +735,81 @@ impl Document {
         self.pending_for(n).fields |= field::CONTENT | field::TEXT_RGBA;
     }
 
+    /// The style a pending patch sends for node `n`.
+    fn pending_style(&mut self, page: &Page, n: usize, p: &Pending) -> Style {
+        let mut style = if p.fields & (field::CONTENT | field::TEXT_RGBA | field::DISPLAY) != 0 || p.semantics != 0 {
+            self.style_of(page, n)
+        } else {
+            (*page.nodes[n].style).clone()
+        };
+        if let Some(rgba) = p.rgba {
+            style.set_rgba(rgba);
+        }
+        if n == page.root() {
+            style.set_width(Length::Points(self.width));
+            style.set_height(Length::Points(self.height));
+        }
+        style
+    }
+
     fn apply_pending(&mut self, page: &Page) -> Result<(), CoreError> {
         self.text.clear();
-        let pending = std::mem::take(&mut self.pending);
+        let mut pending = std::mem::take(&mut self.pending);
         self.pending_index.clear();
-        let mut ops = Vec::with_capacity(pending.len());
         const COLOURS: u32 = field::RGBA | field::TEXT_RGBA | field::BORDER_RGBA;
         let moves = pending.iter().any(|(_, p)| p.fields & !COLOURS != 0 || p.semantics != 0);
-        // Colours only, on a list read and current: drawn from here, the list not read again (see refresh_paint).
+        // Colours only, on a list read and current: drawn from here with them (see refresh_paint), and kept from the core
+        // until a batch that does more.
         let current = self.paint_revision != u64::MAX && (self.paint_revision == self.revision || self.recolour_current);
-        let mut given: Option<Vec<(NodeId, Option<u32>, Option<u32>)>> = (current && !moves).then(Vec::new);
-        for (n, p) in pending {
-            let mut style = if p.fields & (field::CONTENT | field::TEXT_RGBA | field::DISPLAY) != 0 || p.semantics != 0 {
-                self.style_of(page, n)
-            } else {
-                (*page.nodes[n].style).clone()
-            };
-            if let Some(rgba) = p.rgba {
-                style.set_rgba(rgba);
-            }
-            if n == page.root() {
-                style.set_width(Length::Points(self.width));
-                style.set_height(Length::Points(self.height));
-            }
-            if given.is_some() {
-                if self.recolourable(page, n, &p, style.rgba()) {
-                    let fill = (p.fields & field::RGBA != 0).then(|| style.rgba());
-                    let text = (p.fields & field::TEXT_RGBA != 0).then(|| page.nodes[n].text_style.rgba);
-                    given.as_mut().unwrap().push((self.ids[n], fill, text));
-                } else {
-                    given = None;
+        if current && !moves {
+            let mut given = Vec::with_capacity(pending.len());
+            for (n, p) in &pending {
+                let style = self.pending_style(page, *n, p);
+                if !self.recolourable(page, *n, p, style.rgba()) {
+                    given.clear();
+                    break;
                 }
+                let fill = (p.fields & field::RGBA != 0).then(|| style.rgba());
+                let text = (p.fields & field::TEXT_RGBA != 0).then(|| page.nodes[*n].text_style.rgba);
+                given.push((self.ids[*n], fill, text));
             }
+            if given.len() == pending.len() {
+                for (node, fill, text) in given {
+                    let was = self.recoloured.get(&node).copied().unwrap_or_default();
+                    self.recoloured.insert(node, (fill.or(was.0), text.or(was.1)));
+                }
+                self.recolour_current = true;
+                for (n, p) in pending {
+                    match self.deferred.iter_mut().find(|d| d.0 == n) {
+                        Some(d) => {
+                            // A later background wins, the page's own (None) too.
+                            if p.fields & field::RGBA != 0 {
+                                d.1.rgba = p.rgba;
+                            }
+                            d.1.fields |= p.fields;
+                        }
+                        None => self.deferred.push((n, p)),
+                    }
+                }
+                return Ok(());
+            }
+        }
+        // Anything else: the colours held back go with it (the node's later values winning).
+        for (n, d) in std::mem::take(&mut self.deferred) {
+            match pending.iter_mut().find(|p| p.0 == n) {
+                Some(p) => {
+                    // The held-back background stands only where this batch gives none (None is the page's own).
+                    if p.1.fields & field::RGBA == 0 {
+                        p.1.rgba = d.rgba;
+                    }
+                    p.1.fields |= d.fields;
+                }
+                None => pending.push((n, d)),
+            }
+        }
+        let mut ops = Vec::with_capacity(pending.len());
+        for (n, p) in pending {
+            let style = self.pending_style(page, n, &p);
             ops.push(Op {
                 kind: core::OP_PATCH,
                 fields: p.fields,
@@ -775,16 +822,8 @@ impl Document {
             });
         }
         self.apply_batch_moving(&ops, &mut [], moves).map_err(|e| CoreError(e.0))?;
-        match given {
-            Some(given) => {
-                for (node, fill, text) in given {
-                    let was = self.recoloured.get(&node).copied().unwrap_or_default();
-                    self.recoloured.insert(node, (fill.or(was.0), text.or(was.1)));
-                }
-                self.recolour_current = true;
-            }
-            None => self.recolour_current = false,
-        }
+        // The list no longer stands: read again (and its colours given since forgotten) at the next paint.
+        self.recolour_current = false;
         Ok(())
     }
 

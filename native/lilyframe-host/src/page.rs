@@ -735,6 +735,8 @@ pub struct Changed {
     pub text: bool,
     /// Only the text's colour changed (and perhaps its underline, which the host draws): its colour sent alone.
     pub recoloured: bool,
+    /// Its outline changed (the outlined nodes are gathered again).
+    pub outline: bool,
 }
 
 impl Page {
@@ -995,7 +997,8 @@ impl Page {
             self.nodes[n] = value;
             self.nodes[n].children = children;
             self.nodes[n].parent = parent;
-            Some(Changed { node: n, fields, semantics, host, text, recoloured })
+            let outline = differing.contains(&prop::OUTLINE);
+            Some(Changed { node: n, fields, semantics, host, text, recoloured, outline })
         }
     }
 

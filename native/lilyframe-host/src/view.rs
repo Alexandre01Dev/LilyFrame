@@ -539,7 +539,9 @@ impl View {
         }
         const COLOURS: u32 = crate::style::field::RGBA | crate::style::field::TEXT_RGBA | crate::style::field::BORDER_RGBA;
         let mut colours_only = true;
+        let mut outlines = false;
         for c in &changes {
+            outlines |= c.outline;
             if c.fields != 0 || c.semantics != 0 {
                 self.doc.restyle(&self.page, c.node, c.fields, c.semantics);
             }
@@ -550,12 +552,15 @@ impl View {
             }
             colours_only &= c.fields & !COLOURS == 0 && c.semantics == 0 && !c.text && !c.host;
         }
-        // What is fixed or clips, and what has an outline, can change only with more than colours.
+        // What is fixed or clips can change only with more than colours; the outlined nodes, only when an outline did
+        // (gathering them walks every node).
         if !colours_only {
             self.fixed = None;
             self.clipped = None;
-            self.outlined = None;
             self.subtrees_version += 1;
+        }
+        if outlines {
+            self.outlined = None;
         }
         true
     }

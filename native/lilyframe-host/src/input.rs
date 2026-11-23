@@ -80,7 +80,11 @@ fn distance(a: (f32, f32), b: (f32, f32)) -> f32 {
 impl View {
     /// A pointer event; returns whether the view used it. `cursor` is what the pointer looks like afterwards.
     pub fn pointer(&mut self, host: &mut dyn Host, e: Pointer) -> bool {
-        self.measure_lines();
+        // The text's lines for a press, a release or a drag (a move over the page needs none: the text cursor is found from
+        // the text commands' boxes; measuring every line of a big page at each move brought all of it back in memory).
+        if e.kind != PointerKind::Move || self.selecting || self.field_selecting {
+            self.measure_lines();
+        }
         let local = (e.x - self.bounds.x, e.y - self.bounds.y);
         if e.kind == PointerKind::Up && e.button == 0 {
             self.states_active = None;
@@ -256,12 +260,29 @@ impl View {
         }
     }
 
+    /// Whether a point of the window is over the page's selectable text: its lines when they are current, otherwise its
+    /// text commands' boxes (the C# LilyTextSelection.Over).
+    fn over_text(&self, x: f32, y: f32) -> bool {
+        let origin = (self.bounds.x, self.bounds.y);
+        if self.selection.is_current(self.doc.paint_revision(), origin) {
+            return self.selection.over(&self.page, x, y);
+        }
+        self.doc.paint.iter().any(|c| {
+            if c.kind != crate::core::PAINT_TEXT {
+                return false;
+            }
+            let Some(leaf) = self.doc.node_of(c.node).filter(|&n| self.page.nodes[n].selectable) else { return false };
+            let (left, top) = (origin.0 + c.rect.x, origin.1 + c.rect.y + self.shift(Some(leaf)));
+            y >= top && y < top + c.rect.height && x >= left && x < left + c.rect.width
+        })
+    }
+
     fn cursor_for(&self, over: Option<usize>, p: (f32, f32)) -> CursorShape {
         let Some(n) = over else { return CursorShape::Default };
         let keyword = self.page.nodes[n].cursor.keyword;
         if keyword == 0 {
             if self.field_node_of(Some(n)).is_some()
-                || self.options.selection.enabled && self.selection.over(&self.page, p.0, p.1)
+                || self.options.selection.enabled && self.over_text(p.0, p.1)
             {
                 return CursorShape::Keyword(CURSOR_TEXT);
             }

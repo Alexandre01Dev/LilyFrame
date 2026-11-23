@@ -66,6 +66,8 @@ pub fn open_site(folder: &str, page: &str, width: f64, height: f64, options: Opt
 /// Builds a bundle's page and document.
 pub fn open_bundle(mut bundle: bundle::Bundle, options: Option<view::ViewOptions>) -> Result<Opened, String> {
     let page = page::Page::from_bundle(&bundle)?.with_live(bundle.live.take());
+    // The records and states read into the page: given back before the core builds its document (the load's peak).
+    (bundle.nodes, bundle.deltas) = (Vec::new(), Vec::new());
     let default_file = bundle.faces.iter().find(|f| f.0.is_empty()).map(|f| f.1.clone()).unwrap_or_default();
     let default_file = if default_file.is_empty() { "C:/Windows/Fonts/times.ttf".to_owned() } else { default_file };
     let faces: HashMap<String, String> = bundle.faces.iter().filter(|f| !f.0.is_empty()).cloned().collect();
