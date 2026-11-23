@@ -2866,11 +2866,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 // A run of inline-level boxes: its widest unbreakable piece, its one line, or its lines' height.
                 let end = self.run_end(child_base, index, count);
                 run_end = end;
-                // The run's own floats are beside its lines too.
+                // The run's own floats are beside its lines too, those inside its inline boxes as well.
                 for at in index..end {
                     let member = self.ws.children[child_base + at];
                     if self.floating(member) {
                         let contribution = self.float_contribution(
+                            member,
+                            depth,
+                            (row, minimum),
+                            (inner_width, inner_height),
+                            beside.then_some((&mut lefts, &mut rights)),
+                        )?;
+                        value = f64::max(value, contribution);
+                    } else if self.inline_box(member) {
+                        let contribution = self.nested_float_contribution(
                             member,
                             depth,
                             (row, minimum),
@@ -2934,6 +2943,48 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let value = value.max(0.0);
         self.store_intrinsic(node, flags, bits, present, value)?;
+        Ok(value)
+    }
+
+    /// Whether `node` is an inline box (not an atomic inline, nor a float): what it holds is on its container's lines.
+    fn inline_box(&self, node: u32) -> bool {
+        let style = self.own_style(node);
+        style.inline
+            && style.display == Display::Block
+            && style.float == Float::None
+            && !style.position.out_of_flow()
+    }
+
+    /// The floats inside the inline box `boxed` and the inline boxes in it, as its container's own:
+    /// the widest contribution; for a max-content width (`sides`), each beside the floats so far.
+    fn nested_float_contribution(
+        &mut self,
+        boxed: u32,
+        depth: usize,
+        sizes: (bool, bool),
+        inner: (Option<f64>, Option<f64>),
+        mut sides: Option<(&mut f64, &mut f64)>,
+    ) -> Result<f64, PassError> {
+        if depth > MAX_FLEX_DEPTH {
+            return Err(self.fail(boxed, FlexError::DepthLimit));
+        }
+        let (base, count) = self.push_children(boxed)?;
+        let mut value = 0.0f64;
+        for index in 0..count {
+            let child = self.ws.children[base + index];
+            let sides = sides
+                .as_mut()
+                .map(|(lefts, rights)| (&mut **lefts, &mut **rights));
+            let contribution = if self.floating(child) {
+                self.float_contribution(child, depth, sizes, inner, sides)?
+            } else if self.inline_box(child) {
+                self.nested_float_contribution(child, depth + 1, sizes, inner, sides)?
+            } else {
+                continue;
+            };
+            value = value.max(contribution);
+        }
+        self.ws.children.truncate(base);
         Ok(value)
     }
 
