@@ -285,6 +285,7 @@ impl Compilation {
             node.label_for = if tag == "label" { e.attr("for").map(str::to_string) } else { None };
         }
         node.field = field.map(Box::new);
+        node.iframe = if iframe { Some(Box::new(self.iframe_of(element))) } else { None };
         let node_control = node.control;
         let node_options = node.options.clone();
         let node_selected = node.selected_index;
@@ -723,6 +724,43 @@ impl Compilation {
     }
 
     /// A `<video>`: its source, its poster, its attributes; sized as Chromium sizes one before its metadata.
+    /// An `<iframe>`'s page and how it is shown (the C# `IframeOf`; its box is sized where it is built).
+    fn iframe_of(&self, element: ElementId) -> crate::node::Iframe {
+        let e = &self.dom[element];
+        let src = e.attr("src").map(str::trim);
+        let (mut file, mut url) = (None, None);
+        if let Some(src) = src.filter(|s| !s.is_empty()) {
+            let address = if src.starts_with("//") { format!("https:{src}") } else { src.to_string() };
+            let lower = address.to_ascii_lowercase();
+            if lower.starts_with("http://") || lower.starts_with("https://") {
+                url = Some(address);
+            } else if let Some((root, directory)) = &self.options.site {
+                file = crate::site::resolve(root, directory, &address).filter(|path| std::path::Path::new(path).is_file());
+            }
+        }
+        // A sandbox without allow-scripts keeps its scripts from running (HTML §4.8.5).
+        let mut scripts = self.options.iframe_scripts;
+        if let Some(sandbox) = e.attr("sandbox")
+            && !sandbox.split([' ', '\t', '\n', '\r', '\x0C']).filter(|t| !t.is_empty()).any(|t| t.eq_ignore_ascii_case("allow-scripts"))
+        {
+            scripts = false;
+        }
+        let is = |name: &str, value: &str| e.attr(name).unwrap_or("").trim().eq_ignore_ascii_case(value);
+        crate::node::Iframe {
+            source: src.filter(|s| !s.is_empty()).map(str::to_string),
+            file,
+            url,
+            srcdoc: e.attr("srcdoc").map(str::to_string),
+            name: e.attr("name").map(str::to_string),
+            title: e.attr("title").map(str::to_string),
+            scripts,
+            no_scrolling: is("scrolling", "no"),
+            lazy: is("loading", "lazy"),
+            webview: e.has_attr("data-lily-webview"),
+            ..Default::default()
+        }
+    }
+
     fn video_of(&mut self, element: ElementId, s: &mut UiStyle) -> Media {
         let e = &self.dom[element];
         let mut src = e.attr("src").map(|v| v.trim().to_string());
