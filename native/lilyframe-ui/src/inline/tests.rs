@@ -42,7 +42,7 @@ const NOWRAP: TextStyle = TextStyle {
 enum Node {
     Container,
     Text(&'static str, TextStyle),
-    /// A text run in the kerned font (a space A -0.5, a space -0.25).
+    /// A text run in the kerned font (a space A -0.5, P A -1.5, a space -0.25).
     Kerned(&'static str),
     Atomic(f64, f64, f64),
     Break,
@@ -828,10 +828,55 @@ fn kerned() -> &'static Font {
         let metrics = font().metrics();
         let pairs = [
             (' ' as u32, 'A' as u32, -0.5),
+            ('P' as u32, 'A' as u32, -1.5),
             ('a' as u32, ' ' as u32, -0.25),
         ];
         Font::kerned(metrics, &glyphs, &pairs).unwrap()
     })
+}
+
+/// Text kerns across inline boxes that take no room, as Edge 158 shapes it in one run: in `P<span>A</span>` P and A
+/// kern, the kerning in P's advance (the span starts 1.5 sooner, at 6.5). An edge with a width, another font or a
+/// `vertical-align` keeps them apart.
+#[test]
+fn text_kerns_across_inline_boxes_that_take_no_room() {
+    let mut tree = Tree::new();
+    let p = tree.add(0, Node::Kerned("P"));
+    let span = tree.add(0, Node::Inline);
+    let a = tree.add(span, Node::Kerned("A"));
+    let (lines, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(
+        collect.words,
+        [word(p, "P", 0.0, 13.0), word(a, "A", 6.5, 13.0)]
+    );
+    assert_eq!(collect.edges[0], (span, true, 6.5, 13.0));
+    assert_eq!(lines.widest, 14.5);
+    // Within one text, the same.
+    let mut tree = Tree::new();
+    tree.add(0, Node::Kerned("PA"));
+    let (lines, _) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(lines.widest, 14.5);
+    // A start edge 1 wide.
+    let mut tree = Tree::new();
+    tree.add(0, Node::Kerned("P"));
+    let span = tree.add(0, Node::Boxed(1.0, 0.0));
+    let a = tree.add(span, Node::Kerned("A"));
+    let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(collect.words[1], word(a, "A", 9.0, 13.0));
+    // Another font.
+    let mut tree = Tree::new();
+    tree.add(0, Node::Kerned("P"));
+    let span = tree.add(0, Node::Inline);
+    let a = tree.add(span, Node::Text("A", STYLE));
+    let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!((collect.words[1].0, collect.words[1].2), (a, 8.0));
+    // A raised box.
+    let mut tree = Tree::new();
+    tree.add(0, Node::Kerned("P"));
+    let span = tree.aligned(0, Node::Inline, VerticalAlign::Super);
+    let a = tree.add(span, Node::Kerned("A"));
+    let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!((collect.words[1].0, collect.words[1].2), (a, 8.0));
 }
 
 /// A run's collapsed space carries the font's kerning with the characters around it.

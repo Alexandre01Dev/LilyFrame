@@ -50,6 +50,10 @@ The layout pass and the painter each implement both, so the same code decides li
   follows it and its end edge to what precedes it; a start edge followed by white space stays where it opens, so a
   box that starts with a space can begin at the end of one line and go on on the next.
 - Lines fill greedily. A piece wider than the line overflows it on a line of its own, at the start.
+- Kerning across texts: a text's last character kerns with the next text's first (the font's pair, in the first
+  one's advance) when only inline box edges that take no room come between them and the next is set in the same
+  font, size, letter and word spacing at the same place (Edge 158 shapes such texts as one run: `P<span>A</span>`
+  kerns P and A; padding, a margin, a border, another font or spacing, or a `vertical-align` keeps them apart).
 - Vertical: every piece sits on the line's baseline (`vertical-align: baseline`). A text run gives its line box
   (its line height with the glyphs centered in it); an atomic inline its margin box, its baseline (below) if it has
   one and `overflow` is visible, else its bottom margin edge; the strut its empty line. The line is as tall as the

@@ -12,6 +12,9 @@
 //! - Lines break at the opportunities of each text run (spaces, zero-width spaces, after a hyphen or a slash before a
 //!   letter), before and after an atomic inline, and after a forced break; words of two runs with nothing between
 //!   them are one word. Lines fill greedily; what is wider than the line overflows it on a line of its own.
+//! - A text's last character kerns with the next text's first (the font's pair, in the first one's advance) when only
+//!   inline box edges that take no room come between them and the next is set in the same font, size and spacing at
+//!   the same place, as Edge 158 shapes such texts as one run.
 //! - An inline box's start edge (its left margin, border and padding) and end edge (right) take room on the lines
 //!   it starts and ends on, glued to the content after and before them (`box-decoration-break: slice`). End edges
 //!   right after the space a line breaks at end that line, past its width if need be (as Edge 158).
@@ -356,6 +359,8 @@ struct Cursor<'s, S: Source> {
     /// The container's context, and the innermost open inline box's.
     root: Context,
     context: Context,
+    /// A look-ahead for the kerning after a text's last word: it does not look further.
+    peeking: bool,
 }
 
 impl<S: Source> Clone for Cursor<'_, S> {
@@ -370,6 +375,7 @@ impl<S: Source> Clone for Cursor<'_, S> {
             closing: self.closing,
             root: self.root,
             context: self.context,
+            peeking: self.peeking,
         }
     }
 }
@@ -390,6 +396,42 @@ impl<'s, S: Source> Cursor<'s, S> {
             closing: None,
             root,
             context: root,
+            peeking: false,
+        }
+    }
+
+    /// The kerning after `last`, the last character of a text in `font` with `style` at `place`, with the first
+    /// character of the next one: when only edges of no width come between them and the next is set in the same font,
+    /// size and spacing at the same place (Edge 158 shapes text across inline boxes that take no room, as one run:
+    /// `P<span>A</span>` kerns P and A, the kerning in P's advance; padding, a margin, a border, another font or
+    /// spacing, or a `vertical-align` keeps them apart).
+    fn kern_after(&self, last: char, font: &Font, style: &TextStyle, place: Place) -> f64 {
+        let mut peek = self.clone();
+        peek.peeking = true;
+        loop {
+            match peek.next_raw() {
+                Some(Piece::Open { width, .. } | Piece::Close { width, .. }) if width == 0.0 => {}
+                Some(Piece::Word {
+                    text,
+                    place: next_place,
+                    ..
+                }) if next_place == place => {
+                    let (Some(reading), Some(first)) = (peek.reading.as_ref(), text.chars().next())
+                    else {
+                        return 0.0;
+                    };
+                    let same = std::ptr::eq(reading.font, font)
+                        && reading.style.font_size == style.font_size
+                        && reading.style.letter_spacing == style.letter_spacing
+                        && reading.style.word_spacing == style.word_spacing;
+                    return if same {
+                        text::kern(font, style, last, first)
+                    } else {
+                        0.0
+                    };
+                }
+                _ => return 0.0,
+            }
         }
     }
 
@@ -479,20 +521,37 @@ impl<'s, S: Source> Cursor<'s, S> {
                 if let Some(word) = reading.words.next() {
                     let first = std::mem::replace(&mut reading.first, false);
                     reading.worded = true;
+                    // The text's last word, nothing after it (no white space, no newline): it may kern with the next.
+                    let ends = reading.words.ends_text(&word)
+                        && reading
+                            .segments
+                            .as_ref()
+                            .is_none_or(|segments| segments.clone().next().is_none());
+                    let (font, style, place, metrics) =
+                        (reading.font, reading.style, reading.place, reading.metrics);
+                    let (node, keeps, breaks) = (reading.node, reading.keeps, reading.breaks);
+                    let mut width = word.width;
+                    if ends
+                        && !self.peeking
+                        && font.kerns()
+                        && let Some(last) = word.text.chars().next_back()
+                    {
+                        width += self.kern_after(last, font, style, place);
+                    }
                     let piece = Piece::Word {
-                        node: reading.node,
+                        node,
                         text: word.text,
-                        width: word.width,
-                        ascent: reading.metrics.baseline,
-                        descent: reading.metrics.height - reading.metrics.baseline,
-                        place: reading.place,
+                        width,
+                        ascent: metrics.baseline,
+                        descent: metrics.height - metrics.baseline,
+                        place,
                     };
-                    if reading.keeps {
+                    if keeps {
                         if word.joiner > 0.0 {
                             queue(&mut self.queued, piece);
                             return Some(Piece::Space {
                                 width: word.joiner,
-                                breaks: reading.breaks,
+                                breaks,
                                 kept: true,
                             });
                         }
@@ -501,12 +560,12 @@ impl<'s, S: Source> Cursor<'s, S> {
                         queue(&mut self.queued, piece);
                         return Some(Piece::Space {
                             width: word.joiner,
-                            breaks: reading.breaks,
+                            breaks,
                             kept: false,
                         });
                     }
                     // A break inside the word (a zero-width space, after a hyphen), where lines wrap.
-                    if !first && reading.breaks {
+                    if !first && breaks {
                         queue(&mut self.queued, piece);
                         return Some(Piece::Opportunity);
                     }

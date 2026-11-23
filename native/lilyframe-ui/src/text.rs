@@ -19,7 +19,8 @@
 //!   letter spacing (after every character, spaces included, as browsers do; negative spacing narrows, and a width
 //!   that would be negative is 0), plus the font's kerning with the character after it (its pairs, from the host's
 //!   `kern` table or GPOS pair adjustments, scaled the same way): within a word, across a collapsed space (the pairs
-//!   with a space), and across a break after a hyphen or a slash, never across text runs;
+//!   with a space), and across a break after a hyphen or a slash; an inline run also kerns a text's last character
+//!   with the next text's first across inline box edges that take no room ([`crate::inline`], as Edge 158);
 //! - a line's height is `normal` (the font's ascent minus its descent plus its line gap, scaled), a multiple of the
 //!   font size, or a length;
 //! - `text-align` places each line in the width it is set in ([`set`]): start, end, centered, or justified (the room
@@ -616,6 +617,11 @@ impl Words<'_, '_> {
     pub(crate) fn trailing(&self) -> f64 {
         if self.keeps { self.gap } else { 0.0 }
     }
+
+    /// Whether `word` (one of these words) ends the text: nothing, not even white space, comes after it.
+    pub(crate) fn ends_text(&self, word: &Word<'_>) -> bool {
+        word.text.as_bytes().as_ptr_range().end == self.text.as_bytes().as_ptr_range().end
+    }
 }
 
 impl<'t> Iterator for Words<'_, 't> {
@@ -706,6 +712,11 @@ pub(crate) fn content_area(font: &Font, style: &TextStyle) -> (f64, f64) {
     let metrics = font.metrics;
     let scale = style.font_size / metrics.pixel_size;
     (metrics.ascent * scale, -metrics.descent * scale)
+}
+
+/// The kerning after `left` when `right` follows it in `font` with `style`, scaled.
+pub(crate) fn kern(font: &Font, style: &TextStyle, left: char, right: char) -> f64 {
+    Setter { font, style }.kern(left, right)
 }
 
 /// A collapsed space's advance in `font` with `style`.
