@@ -5,6 +5,7 @@
 pub mod entities;
 pub mod ffi;
 mod html5lib;
+pub mod selectors;
 pub mod serialize;
 pub mod tokenizer;
 pub mod treebuilder;
@@ -135,6 +136,10 @@ pub struct Dom {
     /// Other namespaces' URIs, by node (NS_OTHER).
     pub ns_uris: HashMap<Id, u32>,
     pub doctype_ids: HashMap<Id, (String, String)>,
+    /// Parsed selectors, by their text.
+    pub selectors: HashMap<String, std::rc::Rc<selectors::Selector>>,
+    /// The HTML documents (the others are XML documents: names keep their case).
+    pub html_documents: std::collections::HashSet<Id>,
     /// A document's mode (treebuilder::NO_QUIRKS, QUIRKS, LIMITED_QUIRKS).
     pub quirks: HashMap<Id, u8>,
     /// The host's ids: the page's own nodes keep theirs; nodes script made get negative ones when the host first sees them.
@@ -174,6 +179,8 @@ impl Dom {
             ns_uris: HashMap::new(),
             doctype_ids: HashMap::new(),
             quirks: HashMap::new(),
+            selectors: HashMap::new(),
+            html_documents: std::collections::HashSet::new(),
             host_ids: HashMap::new(),
             next_host_id: -1,
             main: NONE,
@@ -184,6 +191,7 @@ impl Dom {
             pending_raw: None,
         };
         dom.main = dom.create_document();
+        dom.html_documents.insert(dom.main);
         dom
     }
 

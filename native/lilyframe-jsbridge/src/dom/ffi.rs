@@ -498,3 +498,66 @@ pub unsafe extern "C" fn lfdom_elements(w: *mut DomWorld, root: u32, how: u32, a
     }
     out_ids(w, ids, length)
 }
+
+/// The elements under `root` matching `selector` (all, or the first); `error` set for an invalid selector.
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `selector` has `n` bytes; `error` and `length` are writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_query(w: *mut DomWorld, root: u32, selector: *const c_char, n: usize, all: u32, error: *mut u32, length: *mut usize) -> *const u32 {
+    let w = world!(w);
+    let found = w.dom.query(root, unsafe { s(selector, n) }, all != 0);
+    unsafe { *error = found.is_none() as u32 };
+    out_ids(w, found.unwrap_or_default(), length)
+}
+
+/// 1 when `id` matches, 0 when not, 2 for an invalid selector.
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `selector` has `n` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_matches(w: *mut DomWorld, id: u32, selector: *const c_char, n: usize) -> u32 {
+    let w = world!(w);
+    match w.dom.matches_selector(id, unsafe { s(selector, n) }) {
+        Some(m) => m as u32,
+        None => 2,
+    }
+}
+
+/// The closest inclusive ancestor matching; `error` set for an invalid selector.
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `selector` has `n` bytes; `error` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_closest(w: *mut DomWorld, id: u32, selector: *const c_char, n: usize, error: *mut u32) -> u32 {
+    let w = world!(w);
+    let found = w.dom.closest(id, unsafe { s(selector, n) });
+    unsafe { *error = found.is_none() as u32 };
+    found.unwrap_or(NONE)
+}
+
+/// Element states for the state pseudo-classes (selectors::CHECKED, FOCUS...).
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_set_state(w: *mut DomWorld, id: u32, bits: u32, on: u32) {
+    let w = world!(w);
+    if valid(w, id) {
+        w.dom.set_state(id, bits as u16, on != 0);
+    }
+}
+
+/// Marks a document as an HTML document (names folded to lower case, HTML's rules) or an XML one.
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_set_html_document(w: *mut DomWorld, doc: u32, html: u32) {
+    let w = world!(w);
+    if html != 0 {
+        w.dom.html_documents.insert(doc);
+    } else {
+        w.dom.html_documents.remove(&doc);
+    }
+}

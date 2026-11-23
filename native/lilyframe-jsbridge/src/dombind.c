@@ -51,6 +51,11 @@ uint32_t lfdom_by_host_id(DomWorld *w, double host);
 void lfdom_set_recording(DomWorld *w, uint32_t on);
 const char *lfdom_take_records(DomWorld *w, size_t *length);
 double lfdom_version(DomWorld *w);
+const uint32_t *lfdom_query(DomWorld *w, uint32_t root, const char *sel, size_t n, uint32_t all, uint32_t *error, size_t *length);
+uint32_t lfdom_matches(DomWorld *w, uint32_t id, const char *sel, size_t n);
+uint32_t lfdom_closest(DomWorld *w, uint32_t id, const char *sel, size_t n, uint32_t *error);
+void lfdom_set_state(DomWorld *w, uint32_t id, uint32_t bits, uint32_t on);
+void lfdom_set_html_document(DomWorld *w, uint32_t doc, uint32_t html);
 const uint32_t *lfdom_elements(DomWorld *w, uint32_t root, uint32_t how, const char *arg, size_t n, size_t *length);
 
 #define W lilyjs_dom_of(ctx)
@@ -362,7 +367,57 @@ FN(elements)
     return array;
 }
 
+/* A selector error: a SyntaxError DOMException is thrown by the surface when this returns null. */
+FN(query)
+{
+    (void)this_val;
+    str sel;
+    if (sarg(ctx, argc, argv, 1, &sel))
+        return JS_EXCEPTION;
+    uint32_t error = 0;
+    size_t n = 0;
+    const uint32_t *ids = lfdom_query(W, u(ctx, argc, argv, 0), sel.p, sel.n, argc > 2 && JS_ToBool(ctx, argv[2]), &error, &n);
+    sfree(ctx, &sel);
+    if (error)
+        return JS_NULL;
+    JSValue array = JS_NewArray(ctx);
+    for (size_t i = 0; i < n; i++)
+        JS_SetPropertyUint32(ctx, array, (uint32_t)i, JS_NewUint32(ctx, ids[i]));
+    return array;
+}
+
+FN(matches)
+{
+    (void)this_val;
+    str sel;
+    if (sarg(ctx, argc, argv, 1, &sel))
+        return JS_EXCEPTION;
+    uint32_t r = lfdom_matches(W, u(ctx, argc, argv, 0), sel.p, sel.n);
+    sfree(ctx, &sel);
+    return r == 2 ? JS_NULL : JS_NewBool(ctx, r);
+}
+
+FN(closest)
+{
+    (void)this_val;
+    str sel;
+    if (sarg(ctx, argc, argv, 1, &sel))
+        return JS_EXCEPTION;
+    uint32_t error = 0;
+    uint32_t id = lfdom_closest(W, u(ctx, argc, argv, 0), sel.p, sel.n, &error);
+    sfree(ctx, &sel);
+    return error ? JS_NULL : JS_NewUint32(ctx, id);
+}
+
+FN(set_state) { (void)this_val; lfdom_set_state(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1), argc > 2 && JS_ToBool(ctx, argv[2])); return JS_UNDEFINED; }
+FN(set_html_document) { (void)this_val; lfdom_set_html_document(W, u(ctx, argc, argv, 0), argc > 1 && JS_ToBool(ctx, argv[1])); return JS_UNDEFINED; }
+
 static const JSCFunctionListEntry dom_functions[] = {
+    JS_CFUNC_DEF("query", 3, js_query),
+    JS_CFUNC_DEF("matches", 2, js_matches),
+    JS_CFUNC_DEF("closest", 2, js_closest),
+    JS_CFUNC_DEF("setState", 3, js_set_state),
+    JS_CFUNC_DEF("setHtmlDocument", 2, js_set_html_document),
     JS_CFUNC_DEF("parent", 1, js_parent),
     JS_CFUNC_DEF("first", 1, js_first),
     JS_CFUNC_DEF("last", 1, js_last),
