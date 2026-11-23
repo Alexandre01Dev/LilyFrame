@@ -564,6 +564,39 @@ pub struct UiStyle {
 }
 const _: () = assert!(core::mem::size_of::<UiStyle>() == 824);
 
+impl UiStyle {
+    /// Its negative zeros made positive: .NET compares doubles so (-0.0 equals 0.0), and the C# compiler shares equal
+    /// styles by that equality (`LilyNode.SharingStyles`).
+    pub fn zeroes_positive(&mut self) {
+        if self.grow == 0.0 { self.grow = 0.0; }
+        if self.shrink == 0.0 { self.shrink = 0.0; }
+        if self.aspect_ratio == 0.0 { self.aspect_ratio = 0.0; }
+        self.basis.zeroes_positive();
+        self.width.zeroes_positive();
+        self.height.zeroes_positive();
+        self.min_width.zeroes_positive();
+        self.min_height.zeroes_positive();
+        self.max_width.zeroes_positive();
+        self.max_height.zeroes_positive();
+        self.row_gap.zeroes_positive();
+        self.column_gap.zeroes_positive();
+        self.padding.zeroes_positive();
+        self.margin.zeroes_positive();
+        self.inset.zeroes_positive();
+        self.border.zeroes_positive();
+        self.radii.zeroes_positive();
+        if self.font_size == 0.0 { self.font_size = 0.0; }
+        if self.line_height == 0.0 { self.line_height = 0.0; }
+        if self.letter_spacing == 0.0 { self.letter_spacing = 0.0; }
+        if self.scrollbar_width == 0.0 { self.scrollbar_width = 0.0; }
+        if self.vertical_align_value == 0.0 { self.vertical_align_value = 0.0; }
+        if self.border_spacing_x == 0.0 { self.border_spacing_x = 0.0; }
+        if self.border_spacing_y == 0.0 { self.border_spacing_y = 0.0; }
+        self.contain_intrinsic_width.zeroes_positive();
+        self.contain_intrinsic_height.zeroes_positive();
+    }
+}
+
 /// Each field of the record and where it starts, for diagnostics.
 pub const STYLE_FIELDS: &[(&str, usize)] = &[
     ("display", core::mem::offset_of!(UiStyle, display)),

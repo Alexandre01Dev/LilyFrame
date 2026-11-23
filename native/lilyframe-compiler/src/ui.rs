@@ -128,6 +128,43 @@ pub struct UiTextStyle {
     pub letter_spacing: f64,
 }
 
+impl UiLength {
+    /// Its value's negative zero made positive (see `UiStyle::zeroes_positive`).
+    pub fn zeroes_positive(&mut self) {
+        if self.value == 0.0 {
+            self.value = 0.0;
+        }
+    }
+}
+
+impl UiEdgeLengths {
+    pub fn zeroes_positive(&mut self) {
+        for side in [&mut self.left, &mut self.top, &mut self.right, &mut self.bottom] {
+            side.zeroes_positive();
+        }
+    }
+}
+
+impl UiEdges {
+    pub fn zeroes_positive(&mut self) {
+        for side in [&mut self.left, &mut self.top, &mut self.right, &mut self.bottom] {
+            if *side == 0.0 {
+                *side = 0.0;
+            }
+        }
+    }
+}
+
+impl UiCorners {
+    pub fn zeroes_positive(&mut self) {
+        for corner in [&mut self.top_left, &mut self.top_right, &mut self.bottom_right, &mut self.bottom_left] {
+            if *corner == 0.0 {
+                *corner = 0.0;
+            }
+        }
+    }
+}
+
 impl UiStyle {
     /// `UiStyle.Initial`: CSS's initial values the core does not default to (stretch, shrink 1, zero gaps, padding
     /// and margins).

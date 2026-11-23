@@ -1,10 +1,11 @@
 # The C# compiler, file by file
 
-Reference: FrogEngine-Csharp `lf-lily-desktop-host` 46cc14d1 (merged into `lily/froglight-bundle`), the core at
-document ABI 26 (`lily/moss-on-core` 0672e30 merged here: writing modes at ABI 25, set by both compilers). Pages are
+Reference: FrogEngine-Csharp `lf-lily-desktop-host` a8137a7c (merged into `lily/froglight-bundle`), the core at
+document ABI 33 (`lily/moss-on-core` 307c6ae merged here: direction, size containment, sticky, last baseline, subgrids,
+line clamping, flex-wrap balance; writing modes since ABI 25). Pages are
 compiled as Edge shows them: scripting on (a noscript not rendered), prefers-color-scheme from the platform (the
 Windows apps' theme, `site::platform_dark`). Oracle: `LilyFrameDesktop --site <dir> --size 1000x1000 --bundle x.lfb` (bundle
-format 7: the core's 784-byte style, a text's font size a double, a replaced element's natural size as tag 28, a
+format 8: the core's 824-byte style, a text's font size a double, a replaced element's natural size as tag 28, a
 gauge as tag 29, a list box's choice as tag 30, an iframe as tag 31), built
 with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in release (the .NET build copies that
 `lilyframe_ui.dll`, it does not build it).
@@ -28,7 +29,19 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported |
 
-## Checked (at 46cc14d1)
+## Checked (at a8137a7c, document ABI 33)
+
+- The 7 sites, iframe, media-video-iframe and iframe-dynamic: NODE, STAT and MDIA identical; big-bootstrap-docs-navbar
+  and big-wikipedia-earth NODE identical (their oracles are written without states: the C# writes empty state maps a
+  node each, this port none).
+- WPT: CSS2 8,165, css-flexbox 1,189, css-grid 2,066, css-tables 192, css-overflow 641, css-sizing 636, css-display
+  294 tests identical (13,183), none differs.
+- One more .NET trait: the C# shares equal styles while it compiles a page (`LilyNode.SharingStyles`), by .NET's
+  equality, where -0.0 equals 0.0: a node whose style differs from an earlier one's only by a zero's sign carries the
+  earlier one's. `compile_dom` does the same once the page is built (`UiStyle::zeroes_positive`, generated);
+  `syntax/signed-numbers-002` needs it.
+
+## Checked before (at 46cc14d1, document ABI 26)
 
 - Sites: `cargo run --release --example compile_site -- <site> --oracle <bundle.lfb>`: the NODE section of states,
   borders, forms, tables, html5-test-page, agency and bootstrap-cheatsheet at 1000x1000 identical, byte for byte; their

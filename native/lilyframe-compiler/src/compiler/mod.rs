@@ -178,6 +178,19 @@ pub fn compile_dom(mut dom: Dom, options: CompileOptions) -> CompiledPage {
     };
     let mut compilation = Compilation::new(options, dom);
     let mut page = compilation.run(root);
+    // The C# compiler shares equal styles while it compiles a page (LilyNode.SharingStyles), by .NET's equality: a node
+    // whose style differs from an earlier one's only by a zero's sign carries the earlier one's (`margin-left: -0.00px`
+    // after `+00px`).
+    let mut first: HashMap<Vec<u8>, crate::ui::UiStyle> = HashMap::new();
+    for node in &mut page.tree.nodes {
+        let mut key = *node.style;
+        key.zeroes_positive();
+        let shared = *first.entry(key.as_bytes().to_vec()).or_insert(*node.style);
+        if shared.as_bytes() != node.style.as_bytes() {
+            node.style = shared.into();
+        }
+    }
+    drop(first);
     // The compilation stays with the page when it has states, with only what they read kept.
     if page.root.is_some()
         && compilation.options.states
