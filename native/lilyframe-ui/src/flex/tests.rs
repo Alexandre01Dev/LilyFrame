@@ -2408,6 +2408,42 @@ fn vertical(top: f64, bottom: f64) -> EdgeLengths {
     }
 }
 
+/// An `overflow: auto` box whose content overflows its definite height has a vertical scrollbar, which its inline
+/// size contribution holds (Edge 158, WPT css-overflow `inline-block-with-scrollable-descendant`): a 10 wide, 80 high
+/// content with 15 px bars, 79 high, contributes 25; 81 high, or of an automatic height, 10.
+#[test]
+fn an_auto_scrollbar_counts_in_the_inline_size_contribution() {
+    let lay_out = |height: Length| {
+        let mut tree = FlexTree::new(container(200.0, 200.0));
+        let scroller = tree
+            .add(
+                NodeId::ROOT,
+                block(Style {
+                    overflow: Overflow::Auto,
+                    scrollbar_width: 15.0,
+                    height,
+                    shrink: 0.0,
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        tree.add(
+            scroller,
+            block(Style {
+                width: p(10.0),
+                height: p(80.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        bounds(&layout, scroller).width
+    };
+    assert_eq!(lay_out(p(79.0)), 25.0);
+    assert_eq!(lay_out(p(81.0)), 10.0);
+    assert_eq!(lay_out(Length::Auto), 10.0);
+}
+
 /// A content keyword limits an absolute box's height between its insets too (Edge 158, WPT css-position
 /// `position-absolute-fit-content`): `top: 0; bottom: 0` in a 200 high block around a 100 high child, `max-height:
 /// fit-content` makes it 100 high; in a 50 high block, `min-height: max-content` makes it 100.

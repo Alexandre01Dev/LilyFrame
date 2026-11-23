@@ -346,10 +346,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let node = self.ws.table_cells[cell].node;
             let cell_style = self.style(node);
             let extra = extra_of(&cell_style, true, None);
-            let min =
-                self.intrinsic_content(node, depth + 1, true, true, None, None, None)? + extra;
-            let max =
-                self.intrinsic_content(node, depth + 1, true, false, None, None, None)? + extra;
+            self.cells += 1;
+            let measured = self
+                .intrinsic_content(node, depth + 1, true, true, None, None, None)
+                .and_then(|min| {
+                    Ok((
+                        min,
+                        self.intrinsic_content(node, depth + 1, true, false, None, None, None)?,
+                    ))
+                });
+            self.cells -= 1;
+            let (min, max) = measured?;
+            let (min, max) = (min + extra, max + extra);
             let (fixed, percent) = match cell_style.width {
                 Length::Points(_) => (
                     dimension(cell_style.width, None, extra, &cell_style).unwrap_or(f64::NAN),

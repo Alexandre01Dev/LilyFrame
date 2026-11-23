@@ -9510,3 +9510,40 @@ fn a_font_size_of_zero_closes_the_gaps_between_inline_blocks() {
     assert_eq!((rects[3].0, rects[3].1), (50.0, 0.0));
     assert_eq!(rects[0].3, 10.0);
 }
+
+/// In a table's cells, an `overflow: auto` box's scrollbar does not count in its min- and max-content widths (Edge
+/// 158, WPT css-overflow `table-max-content-with-scrollable-descendant`): a 10 wide, 80 high content in a 79 high
+/// scroller with 15 px bars makes a 10 wide table, as an inline-block around the same scroller is 25 wide.
+#[test]
+fn an_auto_scrollbar_does_not_count_in_a_table_cell_s_widths() {
+    use crate::flex::Overflow;
+    let (_, font) = document();
+    let scroller = || {
+        let mut style = Style::default();
+        style.layout.display = Display::Block;
+        style.layout.overflow = Overflow::Auto;
+        style.layout.scrollbar_width = 15.0;
+        style.layout.height = Length::Points(79.0);
+        style
+    };
+    let content = || {
+        let mut style = sized(10.0, 80.0);
+        style.layout.display = Display::Block;
+        style
+    };
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    let row = tables.part(table, Display::TableRow);
+    let cell = tables.part(row, Display::TableCell);
+    let inner = tables.add(cell, scroller());
+    tables.add(inner, content());
+    let mut wrapper = Style::default();
+    wrapper.layout.display = Display::FlowRoot;
+    wrapper.layout.inline = true;
+    let inline_block = tables.add(0, wrapper);
+    let other = tables.add(inline_block, scroller());
+    tables.add(other, content());
+    let (laid, ids) = table_rects(&tables);
+    assert_eq!(rect_in(&laid, &ids, table).2, 10.0);
+    assert_eq!(rect_in(&laid, &ids, inline_block).2, 25.0);
+}
