@@ -396,3 +396,52 @@ fn scripts_change_a_text_in_place_and_count_what_needs_the_compiler() {
     assert_eq!(list.items.iter().filter(|i| i.kind == ItemKind::Glyph).count(), 16, "Bonjour wide world: 16 glyphs");
     std::fs::remove_file(path).ok();
 }
+
+/// A host drawing at 2x: glyphs rasterized in device pixels, so their bearings are halves of logical pixels.
+struct RetinaHost(FakeHost);
+
+impl Textures for RetinaHost {
+    fn texture(&mut self, key: &str, w: u32, h: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+        self.0.texture(key, w, h, make)
+    }
+}
+
+impl Host for RetinaHost {
+    fn glyph(&mut self, _: &str, _: f32, _: u32) -> Option<Glyph> {
+        // A narrow glyph ('l' in Arial at 16px on a 2x screen): 3 device px wide, its ink 3 device px right of the pen.
+        Some(Glyph { texture: 7, width: 1.5, height: 11.5, bearing_x: 1.5, bearing_y: 11.5, uv: Rect::new(0.0, 0.0, 1.0, 1.0) })
+    }
+    fn snap(&self, v: f32) -> f32 {
+        (v * 2.0).round_ties_even() / 2.0
+    }
+    fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>, _: (f32, f32)) -> Option<ImageTexture> {
+        None
+    }
+    fn image_size(&self, _: &str) -> Option<(u32, u32)> {
+        None
+    }
+    fn has_image(&self, _: &str) -> bool {
+        false
+    }
+    fn is_svg(&self, _: &str) -> bool {
+        false
+    }
+    fn clipboard_set(&mut self, _: &str) {}
+    fn clipboard_get(&mut self) -> Option<String> {
+        None
+    }
+}
+
+#[test]
+fn glyphs_are_placed_on_the_device_pixel_grid_not_the_logical_one() {
+    // At 1x the pen and the bearing round to the whole pixel, as before.
+    let mut one = FakeHost::default();
+    assert_eq!(one.place_glyph("f", 16.0, 'l' as u32, 10.4).map(|(_, x)| x), Some(10.0));
+    assert_eq!(one.place_glyph("f", 16.0, 'l' as u32, 10.6).map(|(_, x)| x), Some(11.0));
+    // At 2x to the half pixel: the pen's error is at most a quarter of a logical pixel (it was half of one, and the
+    // bearing's rounding to logical pixels added as much: the uneven gaps around narrow glyphs).
+    let mut two = RetinaHost(FakeHost::default());
+    assert_eq!(two.place_glyph("f", 16.0, 'l' as u32, 10.1).map(|(_, x)| x), Some(11.5));
+    assert_eq!(two.place_glyph("f", 16.0, 'l' as u32, 10.3).map(|(_, x)| x), Some(12.0));
+    assert_eq!(two.snap(20.0 - 11.5), 8.5);
+}

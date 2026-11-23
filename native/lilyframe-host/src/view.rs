@@ -42,12 +42,17 @@ pub trait Host: Textures {
     /// A glyph of a font file at a pixel size (fractional or not: 13.333, an h3's 18.72), rasterized; `None` when the
     /// font has none.
     fn glyph(&mut self, font_file: &str, size: f32, codepoint: u32) -> Option<Glyph>;
-    /// The glyph for a pen at `pen_x` (logical px) and the x of its quad: rounded to the pixel by default, as the C#
-    /// host's CachedFont.Snap; a host whose engine draws text as Edge does places it at a quarter-pixel pen instead
+    /// A logical coordinate on the device's pixel grid: the nearest whole pixel by default (scale 1); a host drawing at a
+    /// scale snaps to its device pixels (half a logical pixel at 2x), where its glyphs are rasterized.
+    fn snap(&self, v: f32) -> f32 {
+        round(v)
+    }
+    /// The glyph for a pen at `pen_x` (logical px) and the x of its quad: rounded to the device pixel by default, as the
+    /// C# host's CachedFont.Snap; a host whose engine draws text as Edge does places it at a quarter-pixel pen instead
     /// (FrogLight's EngineHost, the C# host's CachedFont.PlaceGlyph).
     fn place_glyph(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32) -> Option<(Glyph, f32)> {
         let g = self.glyph(font_file, size, codepoint)?;
-        Some((g, round(pen_x + g.bearing_x)))
+        Some((g, self.snap(pen_x + g.bearing_x)))
     }
     /// An image of the page (an address, or `address|WxH` for an SVG drawn at that size), uploaded; with `rounded`
     /// (shown width, height, corner radius) its corners cut round; `shown` is the size it is drawn at in physical pixels
@@ -1168,7 +1173,7 @@ impl View {
             if g.width <= 0.0 || g.height <= 0.0 {
                 continue;
             }
-            let rect = Rect::new(x, round(baseline - g.bearing_y), g.width, g.height);
+            let rect = Rect::new(x, host.snap(baseline - g.bearing_y), g.width, g.height);
             let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
             list.glyph(g.texture, rect, g.uv, if chosen { selected_color } else { rgba });
         }
