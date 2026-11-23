@@ -6084,7 +6084,10 @@ fn grid_items_with_a_ratio_stretch_only_when_told() {
         let (mut document, _) = document();
         let mut text = String::new();
         let mut parts = [Label::default(); grid_part::COUNT];
-        for (part, string) in [(grid_part::TEMPLATE_COLUMNS, columns), (grid_part::TEMPLATE_ROWS, rows)] {
+        for (part, string) in [
+            (grid_part::TEMPLATE_COLUMNS, columns),
+            (grid_part::TEMPLATE_ROWS, rows),
+        ] {
             let start = text.len() as u32;
             text.push_str(string);
             parts[part] = Label {
@@ -6097,7 +6100,11 @@ fn grid_items_with_a_ratio_stretch_only_when_told() {
         grid.layout.height = Length::Auto;
         grid.layout.align_items = Align::Normal;
         grid.grid = Some(GridText { parts });
-        let ids = apply(&mut document, &[insert(None, grid), insert(Some(0), item)], &text);
+        let ids = apply(
+            &mut document,
+            &[insert(None, grid), insert(Some(0), item)],
+            &text,
+        );
         let rect = rects_of(&document, &ids)[1];
         (rect.2, rect.3)
     };
