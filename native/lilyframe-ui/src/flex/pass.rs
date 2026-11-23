@@ -3258,6 +3258,21 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     line.baseline_items = true;
                     line.cross_size = f64::max(line.cross_size, line.ascent + line.descent);
                 }
+                // Last-baseline alignment: the same at the line's end, from the items' last baselines.
+                if row
+                    && !cross_reverse
+                    && alignment(&style, &item_style) == Align::LastBaseline
+                    && !has_auto_margins(&item_style.margin, !row)
+                {
+                    let laid = &self.ws.records[record as usize];
+                    let below = item.margins.bottom + laid.height
+                        - self.ws.last_baseline(laid).unwrap_or(laid.height);
+                    let line = &mut self.ws.lines[line];
+                    line.last_descent = f64::max(line.last_descent, below);
+                    line.last_ascent = f64::max(line.last_ascent, outer_cross - below);
+                    line.cross_size =
+                        f64::max(line.cross_size, line.last_ascent + line.last_descent);
+                }
                 self.ws.items[item_index].record = record;
             }
         }
@@ -3472,6 +3487,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         ascent: 0.0,
                         descent: 0.0,
                         baseline_items: false,
+                        last_ascent: 0.0,
+                        last_descent: 0.0,
                     },
                 )?;
                 occupied = 0.0;
@@ -3646,6 +3663,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             cross_size: line_cross,
             ascent: line_ascent,
             baseline_items,
+            last_descent: line_last_descent,
             ..
         } = self.ws.lines[line];
         // The line's baseline, from the container's border-box top: the shared baseline of its baseline-aligned
@@ -3762,6 +3780,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                                 cross_reverse,
                             )
                     }
+                    // Its last baseline on the line's shared last baseline; else (a column, wrap-reverse) at the end.
+                    Align::LastBaseline if row && !cross_reverse => {
+                        let laid = &self.ws.records[record as usize];
+                        let below = margins.bottom + laid.height
+                            - self.ws.last_baseline(laid).unwrap_or(laid.height);
+                        line_cross - line_last_descent - (item_cross + sum(margins, !row) - below)
+                    }
+                    Align::LastBaseline => cross_free,
                     _ => 0.0,
                 };
             }
@@ -4873,6 +4899,10 @@ struct FlexLine {
     ascent: f64,
     descent: f64,
     baseline_items: bool,
+    /// Last-baseline-aligned items: the largest distance from their last baseline to a margin-box bottom, and above
+    /// it.
+    last_ascent: f64,
+    last_descent: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -5019,7 +5049,7 @@ fn static_position(
         )
     } else {
         let start = match alignment(parent, child) {
-            Align::FlexEnd | Align::Baseline => free,
+            Align::FlexEnd | Align::Baseline | Align::LastBaseline => free,
             Align::Center => free / 2.0,
             _ => 0.0,
         };

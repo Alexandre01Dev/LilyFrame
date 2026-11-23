@@ -440,6 +440,9 @@ public enum UiAlign : uint
     /// <summary>CSS <c>normal</c> (document ABI 24): <see cref="Stretch"/> in a flex line; in a grid area, stretched for
     /// a box without a ratio, else at the start.</summary>
     Normal = 6,
+    /// <summary>CSS <c>last baseline</c> (document ABI 28): on the line's or row's shared last baseline, the group at
+    /// the end; in a flex column, at the end.</summary>
+    LastBaseline = 7,
 }
 
 /// <summary>Cross-axis distribution of flex lines (<c>LF_UI_ALIGN_CONTENT_*</c>).</summary>

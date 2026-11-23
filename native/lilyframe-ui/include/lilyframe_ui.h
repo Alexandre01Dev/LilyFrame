@@ -287,11 +287,16 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * lines. float and clear stay line-relative, insets physical. A box in another direction than its
  * parent's is placed in its parent's; its margins still collapse with its parent's. Text runs are not
  * reordered (no bidi): a line's content goes from the inline start. No structure changes.
- * Document ABIs 1 to 26 are refused.
+ * Document ABI 28: LF_UI_ALIGN_LAST_BASELINE (7) for align_items and align_self, CSS last baseline: in
+ * a flex row or a grid row, the items' last baselines meet (a box without lines synthesizes its own at
+ * its border box's bottom), the group at the end, the line or row as tall as the largest distance
+ * above that baseline plus the largest below; in a flex column or a wrap-reverse line, at the end. No
+ * structure changes.
+ * Document ABIs 1 to 27 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 27u
+#define LF_UI_DOCUMENT_ABI_VERSION 28u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -541,6 +546,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_ALIGN_STRETCH 4u
 #define LF_UI_ALIGN_BASELINE 5u         /* laid out as FLEX_END: there is no text baseline yet */
 #define LF_UI_ALIGN_NORMAL 6u           /* ABI 24: STRETCH in a flex line; in a grid, STRETCH but for a box with a ratio */
+#define LF_UI_ALIGN_LAST_BASELINE 7u
 #define LF_UI_ALIGN_CONTENT_FLEX_START 0u
 #define LF_UI_ALIGN_CONTENT_FLEX_END 1u
 #define LF_UI_ALIGN_CONTENT_CENTER 2u

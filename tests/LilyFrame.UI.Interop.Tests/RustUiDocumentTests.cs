@@ -105,11 +105,11 @@ public sealed class RustUiDocumentTests
     {
         using RustUiDocument document = new(Library);
         Assert.Equal(1u, document.AbiVersion);
-        Assert.Equal(27u, document.DocumentAbiVersion);
+        Assert.Equal(28u, document.DocumentAbiVersion);
         // A document holds more than the flat layout's 10,000 nodes (LF_UI_DOCUMENT_MAX_NODES).
         using (RustUiDocument large = new(Library, 10_001))
         {
-            Assert.Equal(27u, large.DocumentAbiVersion);
+            Assert.Equal(28u, large.DocumentAbiVersion);
         }
         Assert.Throws<ArgumentOutOfRangeException>(() => new RustUiDocument(Library, (1u << 20) + 1));
         Assert.Throws<ArgumentException>(() => new RustUiDocument("relative/library.dylib"));
@@ -127,16 +127,16 @@ public sealed class RustUiDocumentTests
                 NativeLibrary.GetExport(module, "lf_ui_document_create"));
             DestroyDocument destroy = Marshal.GetDelegateForFunctionPointer<DestroyDocument>(
                 NativeLibrary.GetExport(module, "lf_ui_document_destroy"));
-            Assert.Equal(27u, version());
+            Assert.Equal(28u, version());
             IntPtr sentinel = 0x5a5a;
-            foreach (uint refused in new uint[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, uint.MaxValue })
+            foreach (uint refused in new uint[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 29, uint.MaxValue })
             {
                 IntPtr document = sentinel;
                 Assert.Equal(UiDocumentStatus.AbiMismatch, create(refused, 0, ref document));
                 Assert.Equal(sentinel, document); // Nothing is written on a refusal.
             }
             IntPtr created = IntPtr.Zero;
-            Assert.Equal(UiDocumentStatus.Ok, create(27, 0, ref created));
+            Assert.Equal(UiDocumentStatus.Ok, create(28, 0, ref created));
             Assert.NotEqual(IntPtr.Zero, created);
             destroy(created);
         }
@@ -349,7 +349,7 @@ public sealed class RustUiDocumentTests
             UiOperation.Insert(parent, box with { Direction = (UiFlexDirection)4 }),
             UiOperation.Insert(parent, box with { Wrap = (UiFlexWrap)3 }),
             UiOperation.Insert(parent, box with { JustifyContent = (UiJustifyContent)7 }),
-            UiOperation.Insert(parent, box with { AlignItems = (UiAlign)7 }),
+            UiOperation.Insert(parent, box with { AlignItems = (UiAlign)8 }),
             UiOperation.Insert(parent, box with { AlignSelf = (UiAlign)uint.MaxValue }),
             UiOperation.Insert(parent, box with { AlignContent = (UiAlignContent)7 }),
             UiOperation.Insert(parent, box with { Position = (UiPosition)4 }),

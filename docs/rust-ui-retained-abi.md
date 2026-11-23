@@ -1023,3 +1023,12 @@ lines; `float` and `clear` stay line-relative and insets physical; a box in anot
 placed in its parent's and its margins still collapse with its parent's. Text runs are not reordered (no bidi yet):
 a line's content goes from the inline start. The host sends every node's computed value (it is inherited; body's goes
 to html) and maps `text-align: left`/`right` by it. Document ABIs 1 to 26 are refused; 90 static asserts.
+
+## Document ABI 28: last baseline
+
+No structure changes: `LF_UI_ALIGN_LAST_BASELINE` (7; C# `UiAlign.LastBaseline`, `flex::Align::LastBaseline`) for
+`align_items` and `align_self`, CSS `last baseline`, as Edge 158 aligns it: in a flex row or a grid row the items'
+last baselines meet (a box without lines synthesizes its own at its border box's bottom), the group at the end, the line
+or the row as tall as the largest distance above that baseline plus the largest below (in a grid, a shim below the item
+as `baseline` has one above); in a flex column or a wrap-reverse line, at the end
+(`last_baseline_alignment_lays_out_as_edge_does`). Document ABIs 1 to 27 are refused; 91 static asserts.

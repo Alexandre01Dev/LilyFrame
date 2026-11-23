@@ -102,9 +102,10 @@ pub use pointer::{
 /// (`LF_UI_WRITING_MODE_*`), under `LF_UI_FIELD_DISPLAY`.
 /// Version 26: layout reads for an emulated DOM: `lf_ui_document_read_boxes` (`lf_ui_box`, the CSSOM View's boxes)
 /// and `lf_ui_document_read_styles` (the styles as the host sent them).
-/// Version 27: `direction`. The style's word at 636 (reserved since version 15) is `text_direction` (`LF_UI_TEXT_DIRECTION_*`),
-/// under `LF_UI_FIELD_DISPLAY`.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 27;
+/// Version 27: `direction`. The style's word at 636 (reserved since version 15) is `text_direction`
+/// (`LF_UI_TEXT_DIRECTION_*`), under `LF_UI_FIELD_DISPLAY`.
+/// Version 28: `LF_UI_ALIGN_LAST_BASELINE` (7) for `align-items` and `align-self`.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 28;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -2082,6 +2083,7 @@ fn align(value: u32) -> Option<Align> {
             Align::Stretch,
             Align::Baseline,
             Align::Normal,
+            Align::LastBaseline,
         ],
     )
 }

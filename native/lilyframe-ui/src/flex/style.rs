@@ -287,6 +287,8 @@ pub enum Align {
     /// `normal`: as `stretch` in a flex line; in a grid area, as `stretch` for a box without a ratio, else as
     /// `start` (an explicit `stretch` stretches a box with a ratio too).
     Normal,
+    /// `last baseline`: on its line's (row's) shared last baseline, the group at the end; in a column, at the end.
+    LastBaseline,
 }
 
 impl Align {

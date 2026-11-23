@@ -7053,3 +7053,115 @@ fn a_definite_width_with_a_ratio_ignores_the_height_limits() {
         (10.0, 30.0)
     );
 }
+
+/// `align-items: last baseline` as Edge 158 lays it out: in a flex row and a grid row the items' last baselines meet
+/// (boxes without lines synthesize theirs at their border box's bottom) with the group at the end, the line or row as
+/// tall as the largest distance above that baseline plus the largest below; in a flex column, at the end.
+#[test]
+fn last_baseline_alignment_lays_out_as_edge_does() {
+    use crate::retained::{GridText, Label, grid_part};
+    let item = |height: f64, top: f64, bottom: f64| {
+        let mut style = sized(40.0, height);
+        style.layout.display = Display::Block;
+        style.layout.margin.top = Length::Points(top);
+        style.layout.margin.bottom = Length::Points(bottom);
+        style
+    };
+    let lay_out = |container: Style, text: &str| {
+        let (mut document, _) = document();
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, container),
+                insert(Some(0), item(50.0, 0.0, 5.0)),
+                insert(Some(0), item(30.0, 0.0, 0.0)),
+                insert(Some(0), item(20.0, 10.0, 0.0)),
+            ],
+            text,
+        );
+        rects_of(&document, &ids)
+            .iter()
+            .map(|rect| [rect.0, rect.1, rect.2, rect.3])
+            .collect::<Vec<_>>()
+    };
+    let flex = |height: Option<f64>, column: bool| {
+        let mut style = sized(300.0, height.unwrap_or(0.0));
+        style.layout.height = height.map_or(Length::Auto, Length::Points);
+        style.layout.align_items = Align::LastBaseline;
+        if column {
+            style.layout.direction = crate::flex::FlexDirection::Column;
+        }
+        style
+    };
+    assert_eq!(
+        lay_out(flex(None, false), ""),
+        vec![
+            [0.0, 0.0, 300.0, 55.0],
+            [0.0, 0.0, 40.0, 50.0],
+            [40.0, 20.0, 40.0, 30.0],
+            [80.0, 30.0, 40.0, 20.0],
+        ]
+    );
+    assert_eq!(
+        lay_out(flex(Some(100.0), false), ""),
+        vec![
+            [0.0, 0.0, 300.0, 100.0],
+            [0.0, 45.0, 40.0, 50.0],
+            [40.0, 65.0, 40.0, 30.0],
+            [80.0, 75.0, 40.0, 20.0],
+        ]
+    );
+    assert_eq!(
+        lay_out(flex(None, true), ""),
+        vec![
+            [0.0, 0.0, 300.0, 115.0],
+            [260.0, 0.0, 40.0, 50.0],
+            [260.0, 55.0, 40.0, 30.0],
+            [260.0, 95.0, 40.0, 20.0],
+        ]
+    );
+    let grid = |rows: &str| {
+        let mut text = String::new();
+        let mut parts = [Label::default(); grid_part::COUNT];
+        for (part, string) in [
+            (grid_part::TEMPLATE_COLUMNS, "50px 50px 50px"),
+            (grid_part::TEMPLATE_ROWS, rows),
+        ] {
+            if string.is_empty() {
+                continue;
+            }
+            let start = text.len() as u32;
+            text.push_str(string);
+            parts[part] = Label {
+                start,
+                length: string.len() as u32,
+            };
+        }
+        let mut style = sized(300.0, 0.0);
+        style.layout.display = Display::Grid;
+        style.layout.height = Length::Auto;
+        style.layout.align_items = Align::LastBaseline;
+        style.grid = Some(GridText { parts });
+        (style, text)
+    };
+    let (auto, text) = grid("");
+    assert_eq!(
+        lay_out(auto, &text),
+        vec![
+            [0.0, 0.0, 300.0, 55.0],
+            [0.0, 0.0, 40.0, 50.0],
+            [50.0, 20.0, 40.0, 30.0],
+            [100.0, 30.0, 40.0, 20.0],
+        ]
+    );
+    let (tall, text) = grid("100px");
+    assert_eq!(
+        lay_out(tall, &text),
+        vec![
+            [0.0, 0.0, 300.0, 100.0],
+            [0.0, 45.0, 40.0, 50.0],
+            [50.0, 65.0, 40.0, 30.0],
+            [100.0, 75.0, 40.0, 20.0],
+        ]
+    );
+}
