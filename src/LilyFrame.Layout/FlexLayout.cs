@@ -52,6 +52,16 @@ internal sealed partial class LayoutPass
         bool indefiniteHeight) {
         LayoutStyle style = node.Style;
         bool row = IsRow(style);
+        // A column container sized by its content takes its items' intrinsic contributions (fit-content within the
+        // room), before they are flexed, as Chromium (and the Rust core).
+        if (!row && !width.HasValue) {
+            double? knownHeight = height.HasValue && !indefiniteHeight ? Math.Max(0, height.Value - extraHeight) : null;
+            double max = IntrinsicContent(node, true, false, cbWidth, cbHeight, knownHeight) + extraWidth;
+            double fit = limitWidth is double limit && limit < max
+                ? Math.Max(limit, IntrinsicContent(node, true, true, cbWidth, cbHeight, knownHeight) + extraWidth)
+                : max;
+            width = ClampDimension(fit, style, true, cbWidth, extraWidth);
+        }
         bool reverse = IsReverse(style);
         bool crossReverse = style.Wrap == FlexWrap.WrapReverse;
         double? innerW = width.HasValue ? Math.Max(0, width.Value - extraWidth) : null;

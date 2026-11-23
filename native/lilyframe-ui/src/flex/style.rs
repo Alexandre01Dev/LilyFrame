@@ -284,6 +284,16 @@ pub enum Align {
     Center,
     Stretch,
     Baseline,
+    /// `normal`: as `stretch` in a flex line; in a grid area, as `stretch` for a box without a ratio, else as
+    /// `start` (an explicit `stretch` stretches a box with a ratio too).
+    Normal,
+}
+
+impl Align {
+    /// Stretched in a flex line.
+    pub(crate) fn stretches(self) -> bool {
+        matches!(self, Align::Stretch | Align::Normal)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

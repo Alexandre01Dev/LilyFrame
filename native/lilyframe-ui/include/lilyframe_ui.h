@@ -267,11 +267,14 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * and _STRETCH (that room; -webkit-fill-available). In the block axis all but STRETCH (a definite
  * containing block's height less the margins) behave as auto, as in Chromium. As min-width or
  * max-width they limit the width; as a flex basis they size the base size. No structure changes.
- * Document ABIs 1 to 22 are refused.
+ * Document ABI 24: LF_UI_ALIGN_NORMAL (6) for align_items and align_self, CSS normal: as STRETCH in a
+ * flex line; in a grid area as STRETCH for a box without a ratio, else at the start (an explicit
+ * STRETCH stretches a box with a ratio too, the other axis then from the ratio). No structure changes.
+ * Document ABIs 1 to 23 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 23u
+#define LF_UI_DOCUMENT_ABI_VERSION 24u
 #define LF_UI_MAX_OPERATIONS 10000u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
@@ -518,6 +521,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_ALIGN_CENTER 3u
 #define LF_UI_ALIGN_STRETCH 4u
 #define LF_UI_ALIGN_BASELINE 5u         /* laid out as FLEX_END: there is no text baseline yet */
+#define LF_UI_ALIGN_NORMAL 6u           /* ABI 24: STRETCH in a flex line; in a grid, STRETCH but for a box with a ratio */
 #define LF_UI_ALIGN_CONTENT_FLEX_START 0u
 #define LF_UI_ALIGN_CONTENT_FLEX_END 1u
 #define LF_UI_ALIGN_CONTENT_CENTER 2u

@@ -376,6 +376,9 @@ public enum UiAlign : uint
     Stretch = 4,
     /// <summary>Laid out as <see cref="FlexEnd"/>: there is no text baseline yet.</summary>
     Baseline = 5,
+    /// <summary>CSS <c>normal</c> (document ABI 24): <see cref="Stretch"/> in a flex line; in a grid area, stretched for
+    /// a box without a ratio, else at the start.</summary>
+    Normal = 6,
 }
 
 /// <summary>Cross-axis distribution of flex lines (<c>LF_UI_ALIGN_CONTENT_*</c>).</summary>
