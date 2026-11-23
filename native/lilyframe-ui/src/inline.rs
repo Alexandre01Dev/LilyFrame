@@ -595,6 +595,14 @@ impl<'s, S: Source> Cursor<'s, S> {
                     return give(&mut self.queued, [kept_space, empty, Some(Piece::NEWLINE)]);
                 }
                 let (trailing, space, breaks) = (reading.trailing, reading.space, reading.breaks);
+                // The collapsible space after its last word kerns with that word's last character (as Edge 158 sets
+                // "A " before an inline-flex in WPT css-flexbox `flexbox-baseline-single-item-001a`).
+                let space = match reading.words.last_char() {
+                    Some(last) if trailing && reading.style.kerning != text::FontKerning::None => {
+                        space + text::kern(reading.font, reading.style, last, ' ')
+                    }
+                    _ => space,
+                };
                 // An empty text that keeps newlines is one empty line (an empty text field).
                 let empty = reading.empty.then(|| reading.empty_word());
                 let node = reading.node;
