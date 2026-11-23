@@ -1,7 +1,9 @@
-//! The core's style record (`lf_ui_style`, document ABI 36, 904 bytes) as raw bytes, the members each patch field
+//! The core's style record (`lf_ui_style`, document ABI 40, 936 bytes) as raw bytes, the members each patch field
 //! (`LF_UI_FIELD_*`) and semantic field (`LF_UI_SEMANTIC_*`) covers, and typed reads of what the host needs.
 
-pub const STYLE_SIZE: usize = 904;
+pub const STYLE_SIZE: usize = 936;
+/// The style before document ABI 38 (text-indent, word-spacing, font-kerning), as bundles of format 12 hold it.
+pub const STYLE_SIZE_ABI37: usize = 904;
 /// The style of bundles 8 and 9 (document ABI 33): read zero-extended.
 pub const STYLE_SIZE_ABI33: usize = 824;
 /// The record's size in bundles of format 6 and 7 (document ABI 23 to 26): what follows is zero (left to right, no
@@ -87,7 +89,8 @@ const FIELD_RANGES: [&[(usize, usize)]; 32] = [
     &[(344, 408)],
     &[(408, 440)],
     // CONTENT: kind, key, font, text range, size, line height, letter spacing, white space, alignment, line height unit.
-    &[(440, 444), (448, 456), (496, 508), (512, 536), (568, 580)],
+    // Then text-indent and word-spacing (ABI 38), font-kerning and its reserved word (ABI 39).
+    &[(440, 444), (448, 456), (496, 508), (512, 536), (568, 580), (904, 936)],
     &[(456, 460)],
     &[(464, 496)],
     &[(460, 464)],
@@ -95,7 +98,7 @@ const FIELD_RANGES: [&[(usize, usize)]; 32] = [
 
 const SEMANTIC_RANGES: [&[(usize, usize)]; 4] = [&[(536, 544)], &[(544, 552)], &[(552, 560)], &[(752, 768)]];
 
-/// The core's style as its 904 bytes, read and written by offset.
+/// The core's style as its 936 bytes, read and written by offset.
 #[derive(Clone, PartialEq, Eq, Hash)]
 #[repr(C, align(8))]
 pub struct Style(pub [u8; STYLE_SIZE]);
@@ -241,7 +244,8 @@ impl Default for Style {
 
 impl Style {
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() == STYLE_SIZE_ABI26 || bytes.len() == STYLE_SIZE_ABI33 {
+        // An older style: the members added since are zero (text-indent auto, word-spacing 0, font-kerning auto).
+        if bytes.len() == STYLE_SIZE_ABI26 || bytes.len() == STYLE_SIZE_ABI33 || bytes.len() == STYLE_SIZE_ABI37 {
             let mut array = [0u8; STYLE_SIZE];
             array[..bytes.len()].copy_from_slice(bytes);
             return Some(Style(array));
