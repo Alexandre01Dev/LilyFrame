@@ -265,9 +265,30 @@
   const USERINFO_SET = (c) => PATH_SET(c) || c === 0x2f || c === 0x3a || c === 0x3b || c === 0x3d || c === 0x40 || (c >= 0x5b && c <= 0x5d) || c === 0x7c;
   const FORM_SET = (c) => !((c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || c === 0x2a || c === 0x2d || c === 0x2e || c === 0x5f);
   const utf8 = (s) => new TextEncoderImpl().encode(s);
+  // Each set's ASCII as a table: most of a URL needs no encoding and is given back as it is (a module graph's
+  // resolution parses thousands of URLs).
+  const encodeTables = new Map();
+  function encodeTable(set) {
+    let table = encodeTables.get(set);
+    if (table === undefined) {
+      table = new Uint8Array(128);
+      for (let c = 0; c < 128; c++) table[c] = set(c) ? 1 : 0;
+      encodeTables.set(set, table);
+    }
+    return table;
+  }
   function percentEncode(s, set, spaceAsPlus) {
-    let out = '';
-    for (const ch of s) {
+    const table = encodeTable(set);
+    const n = s.length;
+    let i = 0;
+    while (i < n) {
+      const c = s.charCodeAt(i);
+      if (c >= 0x80 || table[c] === 1 || (spaceAsPlus && c === 0x20)) break;
+      i++;
+    }
+    if (i === n) return s;
+    let out = s.slice(0, i);
+    for (const ch of s.slice(i)) {
       const cp = ch.codePointAt(0);
       if (spaceAsPlus && cp === 0x20) { out += '+'; continue; }
       if (cp < 0x80 && !set(cp)) { out += ch; continue; }
