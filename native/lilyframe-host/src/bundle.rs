@@ -11,8 +11,9 @@ use crate::scrollbar::{ScrollbarKind, ScrollbarStyle};
 /// Bundle format 6: the core's style at document ABI 23 and on (784 bytes), a text's font size a double, a replaced
 /// element's natural size (tag 28) for the core to measure its leaf by, align normal (document ABI 24); a gauge (tag
 /// 29) and a list box's choice (tag 30).
-/// The format this reader writes of and takes (6 too: format 7 only adds the IFRAME record, tag 31).
-pub const VERSION: u32 = 7;
+/// The format this reader takes (8: the core's style at document ABI 33, 824 bytes; 7 added the IFRAME record, tag 31;
+/// 6 and 7 still read, their 784-byte styles zero-extended).
+pub const VERSION: u32 = 8;
 pub const OLDEST_VERSION: u32 = 6;
 
 /// A little-endian reader over a byte slice; every read is checked.

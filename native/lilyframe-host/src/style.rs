@@ -1,7 +1,10 @@
-//! The core's style record (`lf_ui_style`, document ABI 23, 784 bytes) as raw bytes, the members each patch field
+//! The core's style record (`lf_ui_style`, document ABI 33, 824 bytes) as raw bytes, the members each patch field
 //! (`LF_UI_FIELD_*`) and semantic field (`LF_UI_SEMANTIC_*`) covers, and typed reads of what the host needs.
 
-pub const STYLE_SIZE: usize = 784;
+pub const STYLE_SIZE: usize = 824;
+/// The record's size in bundles of format 6 and 7 (document ABI 23 to 26): what follows is zero (left to right, no
+/// containment nor line clamp, automatic intrinsic sizes).
+pub const STYLE_SIZE_ABI26: usize = 784;
 
 /// `LF_UI_FIELD_*` bits.
 pub mod field {
@@ -51,8 +54,9 @@ pub mod semantic {
 
 /// The byte ranges of `lf_ui_style` each field bit covers (its decoder reads them, a patch zeroes them outside its mask).
 const FIELD_RANGES: [&[(usize, usize)]; 32] = [
-    // DISPLAY: display, a table's fields, a grid's strings and an item's lines, the writing mode (ABI 25).
-    &[(0, 4), (600, 636), (640, 684), (688, 752), (772, 776)],
+    // DISPLAY: display, a table's fields, a grid's strings and an item's lines, the writing mode (ABI 25), the direction
+    // (ABI 27), size containment and its intrinsic sizes (ABI 29), the line clamp (ABI 32).
+    &[(0, 4), (600, 640), (640, 684), (688, 752), (772, 776), (784, 824)],
     &[(4, 8)],
     &[(8, 12)],
     &[(12, 16)],
@@ -89,7 +93,7 @@ const FIELD_RANGES: [&[(usize, usize)]; 32] = [
 
 const SEMANTIC_RANGES: [&[(usize, usize)]; 4] = [&[(536, 544)], &[(544, 552)], &[(552, 560)], &[(752, 768)]];
 
-/// The core's style as its 784 bytes, read and written by offset.
+/// The core's style as its 824 bytes, read and written by offset.
 #[derive(Clone, PartialEq, Eq, Hash)]
 #[repr(C, align(8))]
 pub struct Style(pub [u8; STYLE_SIZE]);
@@ -197,6 +201,10 @@ pub const OVERFLOW_SCROLL: u32 = 2;
 pub const OVERFLOW_AUTO: u32 = 3;
 pub const POSITION_RELATIVE: u32 = 0;
 pub const POSITION_ABSOLUTE: u32 = 1;
+pub const POSITION_FIXED: u32 = 3;
+/// In flow, kept inside its scrollport by its insets (document ABI 30).
+pub const POSITION_STICKY: u32 = 4;
+pub const FLOAT_NONE: u32 = 0;
 pub const CONTENT_NONE: u32 = 0;
 /// A leaf the host measures (a replaced element: its natural size), its content the host's key.
 pub const CONTENT_MEASURED: u32 = 1;
@@ -215,6 +223,11 @@ impl Default for Style {
 
 impl Style {
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() == STYLE_SIZE_ABI26 {
+            let mut array = [0u8; STYLE_SIZE];
+            array[..STYLE_SIZE_ABI26].copy_from_slice(bytes);
+            return Some(Style(array));
+        }
         let array: [u8; STYLE_SIZE] = bytes.try_into().ok()?;
         Some(Style(array))
     }
@@ -285,6 +298,17 @@ impl Style {
     }
     pub fn set_height(&mut self, l: Length) {
         self.set_length(104, l)
+    }
+    /// Margins left, top, right, bottom.
+    pub fn margin(&self) -> [Length; 4] {
+        [self.length_at(280), self.length_at(296), self.length_at(312), self.length_at(328)]
+    }
+    /// Insets left, top, right, bottom.
+    pub fn inset(&self) -> [Length; 4] {
+        [self.length_at(344), self.length_at(360), self.length_at(376), self.length_at(392)]
+    }
+    pub fn float(&self) -> u32 {
+        self.u32_at(776)
     }
     /// Padding left, top, right, bottom.
     pub fn padding(&self) -> [Length; 4] {
@@ -381,9 +405,9 @@ mod tests {
                 }
             }
         }
-        // Only the reserved words are under no field: 636..640 and 684..688.
+        // Only the reserved word is under no field: 684..688.
         let free: Vec<usize> = (0..STYLE_SIZE).filter(|&i| owner[i] == 0).collect();
-        assert_eq!(free, vec![636, 637, 638, 639, 684, 685, 686, 687]);
+        assert_eq!(free, vec![684, 685, 686, 687]);
     }
 
     #[test]
