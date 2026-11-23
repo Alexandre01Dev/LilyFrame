@@ -1025,6 +1025,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
 
     /// A box whose writing mode is not the frame's (CSS Writing Modes 3 §3.1, §7.3): laid out in its own as the root
     /// of a formatting context, its sizes and constraints turned across, its record turned back into the frame's.
+    #[allow(clippy::too_many_arguments)]
     fn across(
         &mut self,
         node: u32,
