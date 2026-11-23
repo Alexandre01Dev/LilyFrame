@@ -383,7 +383,7 @@
       trackNamed(id);
       if (isHtml(id, 'img')) updateImageData(id);
       if (definitions.size || validCustomElementName(N.string(id, 0))) tryUpgrade(id);
-      if (isHtml(id, 'iframe')) { loadFrame(id); syncFrameIndices(); }
+      if (isHtml(id, 'iframe')) { loadFrame(id, true); syncFrameIndices(); }
       if (isHtml(id, 'script')) {
         parserInserted.add(id);
         const kind = scriptKind(id);
@@ -422,7 +422,7 @@
       trackNamed(c);
       if (isHtml(c, 'img')) updateImageData(c);
       if (definitions.size || validCustomElementName(N.string(c, 0))) tryUpgrade(c);
-      if (isHtml(c, 'iframe')) { loadFrame(c); syncFrameIndices(); }
+      if (isHtml(c, 'iframe')) { loadFrame(c, true); syncFrameIndices(); }
       if (isHtml(c, 'script')) {
         for (const k of kids) N.insert(c, k, 0);
         parserInserted.add(c);

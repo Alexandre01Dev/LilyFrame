@@ -47,7 +47,15 @@
     timers.set(id, { handler, args, due: clock + ms, interval: repeat ? Math.max(ms, 1) : 0, nesting: 0 });
     return id;
   }
-  const clearTimer = (id) => { timers.delete(Number(id)); };
+  // The engine's own delayed work (an iframe's page arriving): timers numbered below zero, so that the page's timer ids
+  // stay as a browser gives them and the page cannot clear these.
+  let nextInternalTimer = 0;
+  function addInternalTimer(handler, ms) {
+    const id = --nextInternalTimer;
+    timers.set(id, { handler, args: [], due: clock + ms, interval: 0, nesting: 0 });
+    return id;
+  }
+  const clearTimer = (id) => { id = Number(id); if (id > 0) timers.delete(id); };
   function queueRenderingStep() {
     renderingWanted = true;
     if (frameDue === null) frameDue = clock + 16;
