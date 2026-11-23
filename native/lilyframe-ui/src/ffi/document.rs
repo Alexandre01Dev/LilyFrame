@@ -118,7 +118,8 @@ pub use pointer::{
 /// `LF_UI_FIELD_CONTENT` (`lf_ui_style` 928 bytes, `lf_ui_op` 1016).
 /// Version 39: `font_kerning` (928, `LF_UI_FONT_KERNING_*`) and a reserved zero word, under `LF_UI_FIELD_CONTENT`
 /// (`lf_ui_style` 936 bytes, `lf_ui_op` 1024).
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 39;
+/// Version 40: a text's or strut's `font_size` may be 0 (CSS `font-size: 0`). No structure changes.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 40;
 
 /// `LF_UI_FONT_KERNING_*`: CSS `font-kerning`.
 const FONT_KERNINGS: [FontKerning; 3] = [FontKerning::Auto, FontKerning::Normal, FontKerning::None];

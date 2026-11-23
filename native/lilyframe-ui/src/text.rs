@@ -371,7 +371,7 @@ impl TextStyle {
 /// What is wrong with a measurement's input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextError {
-    /// A non-finite or out-of-range style value (font size not positive, a negative line height, NaN or infinite
+    /// A non-finite or out-of-range style value (a negative font size, a negative line height, NaN or infinite
     /// letter spacing).
     InvalidStyle,
     /// A request size is non-finite or negative.
@@ -379,12 +379,12 @@ pub enum TextError {
 }
 
 impl TextStyle {
-    /// Whether every value is in range: a positive finite font size, a finite line height, zero or positive, and a
-    /// finite letter spacing.
+    /// Whether every value is in range: a finite font size, zero (CSS `font-size: 0`: no advance, no line height) or
+    /// positive, a finite line height, zero or positive, and finite letter and word spacings and indent.
     pub fn is_valid(&self) -> bool {
         let line_height = self.line_height_value();
         self.font_size.is_finite()
-            && self.font_size > 0.0
+            && self.font_size >= 0.0
             && line_height.is_finite()
             && line_height >= 0.0
             && self.letter_spacing.is_finite()

@@ -1174,3 +1174,11 @@ Document ABIs 1 to 37 are refused.
 - A reserved zero word (932).
 
 Document ABIs 1 to 38 are refused.
+
+## Document ABI 40: a font size of 0
+
+A text's or strut's `font_size` may be 0 (CSS `font-size: 0`, which pages use to close the gaps between
+inline-blocks): its characters advance by their letter and word spacing only, and a `normal` or numeric line height
+is 0, so its lines are as tall as their other content (Edge 158: two 50 wide inline-blocks in a `font-size: 0` block
+side by side at 0 and 50, on the block's top). No structure changes; the text ABI still refuses it
+(`LF_UI_INVALID_TEXT_STYLE`). Document ABIs 1 to 39 are refused.
