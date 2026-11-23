@@ -22,7 +22,7 @@ namespace LilyFrame.UI.Interop;
 public sealed unsafe class RustUiDocument : IDisposable
 {
     private const uint EXPECTED_ABI_VERSION = 1;
-    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 17;
+    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 23;
     private const uint MAX_RESERVE = 10_000;
 
     // The measurer of the Apply running on this thread, for the trampoline (saved and restored, so a measurer may
@@ -57,6 +57,10 @@ public sealed unsafe class RustUiDocument : IDisposable
         UiDocumentStatus> _hitTest;
     private readonly delegate* unmanaged[Cdecl]<IntPtr, UiPoint*, uint, UiCursorHit*, uint, UiPointerResult*,
         UiDocumentStatus> _cursorAt;
+    private readonly delegate* unmanaged[Cdecl]<IntPtr, UiScroll*, uint, UiScroll*, uint, UiPointerResult*,
+        UiDocumentStatus> _setScroll;
+    private readonly delegate* unmanaged[Cdecl]<IntPtr, UiNodeId*, uint, UiScroll*, uint, UiPointerResult*,
+        UiDocumentStatus> _scrollStates;
 
     /// <summary>Loads the trusted module, checks both ABI versions, and creates an empty document.</summary>
     /// <param name="trustedAbsoluteLibraryPath">Absolute path of a trusted build of the Rust UI library.</param>
@@ -120,6 +124,10 @@ public sealed unsafe class RustUiDocument : IDisposable
                 UiDocumentStatus>)owner.Export("lf_ui_document_hit_test", path);
             _cursorAt = (delegate* unmanaged[Cdecl]<IntPtr, UiPoint*, uint, UiCursorHit*, uint, UiPointerResult*,
                 UiDocumentStatus>)owner.Export("lf_ui_document_cursor_at", path);
+            _setScroll = (delegate* unmanaged[Cdecl]<IntPtr, UiScroll*, uint, UiScroll*, uint, UiPointerResult*,
+                UiDocumentStatus>)owner.Export("lf_ui_document_set_scroll", path);
+            _scrollStates = (delegate* unmanaged[Cdecl]<IntPtr, UiNodeId*, uint, UiScroll*, uint, UiPointerResult*,
+                UiDocumentStatus>)owner.Export("lf_ui_document_scroll_states", path);
             // Install the destructor before creating the document; the single SafeHandle owns both resources.
             owner.SetDestroy(destroy);
             IntPtr document = IntPtr.Zero;
@@ -488,8 +496,8 @@ public sealed unsafe class RustUiDocument : IDisposable
     }
 
     /// <summary>
-    /// Hit-tests each point against the committed scene: one identity per point, <see cref="UiNodeId.None"/>
-    /// where no node contains it. <paramref name="hits"/> must hold at least as many entries as points.
+    /// The cursor at each point (document ABI 17): the node hit-testing finds there and its computed cursor, <c>auto</c>
+    /// resolved as Chromium. <paramref name="cursors"/> must hold at least as many entries as points.
     /// </summary>
     /// <exception cref="ArgumentException">The spans overlap in memory.</exception>
     /// <exception cref="ObjectDisposedException">This document has been disposed.</exception>
@@ -509,6 +517,67 @@ public sealed unsafe class RustUiDocument : IDisposable
                     throw new ArgumentException("Points and cursors must not overlap.");
                 }
                 status = _cursorAt(_owner.Document, input, (uint)points.Length, output, (uint)cursors.Length, &local);
+            }
+            GC.KeepAlive(_owner);
+            result = local;
+            return status;
+        }
+    }
+
+    /// <summary>
+    /// Scrolls nodes (document ABI 18): each entry's node to its <see cref="UiScroll.X"/> and <see cref="UiScroll.Y"/>,
+    /// clamped to how far it scrolls, in order, writing one state per entry (all zero for a node that is not live,
+    /// which changes nothing). A non-finite offset is <see cref="UiDocumentStatus.MalformedInput"/> at its entry and
+    /// changes nothing. Hit-testing, cursors, pointer events, the display list and the accessibility tree then see the
+    /// scrolled boxes where they are drawn; draw the display list again.
+    /// </summary>
+    /// <exception cref="ArgumentException">The spans overlap in memory.</exception>
+    /// <exception cref="ObjectDisposedException">This document has been disposed.</exception>
+    public UiDocumentStatus SetScroll(ReadOnlySpan<UiScroll> scrolls, Span<UiScroll> states, out UiPointerResult result)
+    {
+        lock (_lifetime)
+        {
+            Enter();
+            UiPointerResult local = default;
+            UiDocumentStatus status;
+            fixed (UiScroll* input = scrolls)
+            fixed (UiScroll* output = states)
+            {
+                if (Overlaps((nuint)input, (nuint)scrolls.Length * (nuint)sizeof(UiScroll), (nuint)output,
+                    (nuint)states.Length * (nuint)sizeof(UiScroll)))
+                {
+                    throw new ArgumentException("Scrolls and states must not overlap.");
+                }
+                status = _setScroll(_owner.Document, input, (uint)scrolls.Length, output, (uint)states.Length, &local);
+            }
+            GC.KeepAlive(_owner);
+            result = local;
+            return status;
+        }
+    }
+
+    /// <summary>
+    /// Each node's scroll state (document ABI 18): where it is scrolled and how far it scrolls, all zero for a node that
+    /// is not live. <paramref name="states"/> must hold at least as many entries as nodes.
+    /// </summary>
+    /// <exception cref="ArgumentException">The spans overlap in memory.</exception>
+    /// <exception cref="ObjectDisposedException">This document has been disposed.</exception>
+    public UiDocumentStatus ScrollStates(ReadOnlySpan<UiNodeId> nodes, Span<UiScroll> states, out UiPointerResult result)
+    {
+        lock (_lifetime)
+        {
+            Enter();
+            UiPointerResult local = default;
+            UiDocumentStatus status;
+            fixed (UiNodeId* input = nodes)
+            fixed (UiScroll* output = states)
+            {
+                if (Overlaps((nuint)input, (nuint)nodes.Length * (nuint)sizeof(UiNodeId), (nuint)output,
+                    (nuint)states.Length * (nuint)sizeof(UiScroll)))
+                {
+                    throw new ArgumentException("Nodes and states must not overlap.");
+                }
+                status = _scrollStates(_owner.Document, input, (uint)nodes.Length, output, (uint)states.Length, &local);
             }
             GC.KeepAlive(_owner);
             result = local;

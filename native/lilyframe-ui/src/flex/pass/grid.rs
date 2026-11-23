@@ -12,7 +12,8 @@ use super::*;
 use crate::flex::GridLine;
 use crate::grid::{self as strings, Breadth, Repeat, TrackSink, TrackSize};
 
-/// A track of the grid being laid out (CSS Grid 1 §11.4).
+/// Tracks of the grid being laid out (CSS Grid 1 §11.4): `count` alike ones, which the sizing treats as one, each
+/// getting what one of them gets (a set of a range, as Chromium's). A template track is one.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct GridTrack {
     /// Its sizing function as the template gives it, and as this sizing resolves it (percentages).
@@ -31,8 +32,8 @@ pub(super) struct GridTrack {
     touched: bool,
     /// An empty track of an `auto-fit` repeat (§7.2.3.2): no size, no gutter.
     collapsed: bool,
-    /// Its start in the content box, once sized and aligned.
-    position: f64,
+    /// How many tracks it stands for.
+    count: u32,
 }
 
 impl GridTrack {
@@ -48,8 +49,13 @@ impl GridTrack {
             growable: false,
             touched: false,
             collapsed: false,
-            position: 0.0,
+            count: 1,
         }
+    }
+
+    /// Its tracks, as a float.
+    fn tracks(&self) -> f64 {
+        f64::from(self.count)
     }
 
     fn flex(&self) -> Option<f64> {
@@ -88,8 +94,10 @@ pub(super) struct GridItem {
     /// Its index among its container's children.
     index: u32,
     /// Its area's lines, columns then rows: origin-zero lines while it is placed (an automatic axis holds `(0, span)`),
-    /// track indexes after.
+    /// track indexes after (the grid's first track 0).
     lines: [(i32, i32); 2],
+    /// The ranges its area covers, per axis (indexes among the axis's ranges, end exclusive), once the tracks are built.
+    spans: [(u32, u32); 2],
     /// An axis still to be placed automatically.
     automatic: [bool; 2],
     /// Its contributions, columns then rows, NaN until asked: minimum, min-content, max-content (margin box).
@@ -105,13 +113,74 @@ pub(super) struct GridItem {
     row_height: f64,
 }
 
-/// A name of a line of the explicit grid: its axis, its line (from 0) and its byte range in the container's string.
+/// A name of lines of the explicit grid: its axis, the lines (from 0) it names, `times` of them `period` apart from
+/// `line` (a name in a repeat names a line of each repetition; outside one, `period` 0 and one line), and its byte
+/// range in the container's string. Lines past the explicit grid are not named.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct GridName {
     column: bool,
     line: u32,
+    period: u32,
+    times: u32,
     start: u32,
     end: u32,
+}
+
+impl GridName {
+    /// The last line it names.
+    fn last(&self) -> u64 {
+        u64::from(self.line) + u64::from(self.period) * u64::from(self.times - 1)
+    }
+
+    /// Whether it names `line`.
+    fn names(&self, line: u64) -> bool {
+        let first = u64::from(self.line);
+        if line < first || line > self.last() {
+            return false;
+        }
+        self.period == 0 || (line - first).is_multiple_of(u64::from(self.period))
+    }
+
+    /// How many lines up to `line` it names.
+    fn up_to(&self, line: u64) -> u64 {
+        let first = u64::from(self.line);
+        if line < first {
+            0
+        } else if self.period == 0 {
+            1
+        } else {
+            ((line - first) / u64::from(self.period) + 1).min(u64::from(self.times))
+        }
+    }
+}
+
+/// A run of a track list: `size` template tracks from `first`, repeated from line `line` of the explicit grid up to
+/// the next run's (or the template's end); a track outside any repeat is a run of one. `fit` for an `auto-fit` repeat.
+/// Lines past `u32::MAX` are `u32::MAX`, past the explicit grid.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct GridRepeat {
+    first: u32,
+    size: u32,
+    line: u32,
+    fit: bool,
+}
+
+/// Tracks of an axis between two lines where something starts or ends (an item, a repeat, the explicit grid), which
+/// the sizing treats alike: `tracks` from line `line` (a track index), their sizes `period` apart (a repeat's size, the
+/// auto tracks' count), held as one [`GridTrack`] per distinct size, from `first` (in the axis's tracks) in the order
+/// they first come in. Once placed: where its first track starts and its last ends, and the room from a track's end
+/// to the next one's start.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct GridRange {
+    line: i32,
+    tracks: u32,
+    period: u32,
+    first: u32,
+    runs: u32,
+    collapsed: bool,
+    position: f64,
+    end: f64,
+    step: f64,
 }
 
 /// A named template area: its name's byte range in the container's string and its lines.
@@ -122,6 +191,14 @@ pub(super) struct GridArea {
     lines: [(u32, u32); 2],
 }
 
+/// A grid as the containing block of absolute boxes: its frame, padding and padding box (less its scrollbars).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct GridBlock<'s> {
+    frame: GridFrame<'s>,
+    padding: Edges,
+    padding_box: [f64; 2],
+}
+
 /// A grid being laid out: where its parts are in the pools.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct GridFrame<'s> {
@@ -129,9 +206,14 @@ pub(super) struct GridFrame<'s> {
     node: u32,
     /// The container's grid strings (empty without any).
     text: &'s str,
-    /// The template and auto tracks: template columns, template rows, auto columns, auto rows, one after the other.
+    /// The template and auto tracks (the repeats' sizes once): template columns, template rows, auto columns, auto
+    /// rows, one after the other.
     templates: usize,
     counts: [usize; 4],
+    /// The template's runs, columns from `repeats`, rows after them, and the tracks they make per axis.
+    repeats: usize,
+    repeat_count: [usize; 2],
+    template_tracks: [u32; 2],
     /// Explicit tracks per axis (the templates, widened by the areas).
     explicit: [u32; 2],
     names: (usize, usize),
@@ -139,10 +221,14 @@ pub(super) struct GridFrame<'s> {
     items: (usize, usize),
     cells: usize,
     order: usize,
-    /// The tracks: columns from `tracks`, rows after them.
+    /// The tracks (one per distinct size of each range): columns from `tracks`, rows after them.
     tracks: usize,
     count: [usize; 2],
-    /// Implicit tracks before the explicit grid, per axis.
+    /// The ranges: columns from `ranges`, rows after them.
+    ranges: usize,
+    range_count: [usize; 2],
+    /// Tracks per axis, and the implicit ones before the explicit grid.
+    size: [i32; 2],
     leading: [i32; 2],
 }
 
@@ -153,6 +239,24 @@ impl GridFrame<'_> {
             (self.tracks, self.count[0])
         } else {
             (self.tracks + self.count[0], self.count[1])
+        }
+    }
+
+    /// An axis's ranges: their first index in the pool and their count.
+    fn range_axis(&self, axis: usize) -> (usize, usize) {
+        if axis == 0 {
+            (self.ranges, self.range_count[0])
+        } else {
+            (self.ranges + self.range_count[0], self.range_count[1])
+        }
+    }
+
+    /// An axis's repeats in the pool.
+    fn repeat_axis(&self, axis: usize) -> (usize, usize) {
+        if axis == 0 {
+            (self.repeats, self.repeat_count[0])
+        } else {
+            (self.repeats + self.repeat_count[0], self.repeat_count[1])
         }
     }
 }
@@ -232,30 +336,47 @@ fn offset_in(text: &str, part: &str) -> usize {
     }
 }
 
-/// Collects a track list into the pools: its tracks, its names and its automatic repeat.
+/// A line past `u32::MAX` as `u32::MAX` (past the explicit grid either way).
+fn line_u32(line: u64) -> u32 {
+    u32::try_from(line).unwrap_or(u32::MAX)
+}
+
+/// Collects a track list into the pools without repeating anything: its tracks once, its runs, its names.
 struct Collect<'w> {
     tracks: &'w mut Vec<GridTrack>,
+    repeats: &'w mut Vec<GridRepeat>,
     names: &'w mut Vec<GridName>,
     column: bool,
     /// The list's byte offset in the container's string, and the list itself.
     offset: usize,
     list: &'w str,
-    base: usize,
-    /// A repeat being read: its count and where its tracks and names start.
+    /// The next track's line.
+    line: u64,
+    /// A repeat being read: its count and where its tracks and names start (its names hold their offset in it).
     repeat: Option<(Repeat, usize, usize)>,
     /// The automatic repeat's repetitions.
     repetitions: u32,
-    /// An auto-fit repeat's tracks once repeated: their first and their count.
-    fit: Option<(usize, usize)>,
     failed: bool,
+}
+
+impl Collect<'_> {
+    fn text(&self, entry: &GridName) -> &str {
+        &self.list[entry.start as usize - self.offset..entry.end as usize - self.offset]
+    }
 }
 
 impl TrackSink for Collect<'_> {
     fn name(&mut self, name: &str) {
         let start = name.as_ptr() as usize - self.list.as_ptr() as usize + self.offset;
+        let line = match self.repeat {
+            Some((_, tracks, _)) => (self.tracks.len() - tracks) as u32,
+            None => line_u32(self.line),
+        };
         let entry = GridName {
             column: self.column,
-            line: (self.tracks.len() - self.base) as u32,
+            line,
+            period: 0,
+            times: 1,
             start: start as u32,
             end: (start + name.len()) as u32,
         };
@@ -263,6 +384,16 @@ impl TrackSink for Collect<'_> {
     }
 
     fn track(&mut self, size: TrackSize) {
+        if self.repeat.is_none() {
+            let run = GridRepeat {
+                first: self.tracks.len() as u32,
+                size: 1,
+                line: line_u32(self.line),
+                fit: false,
+            };
+            self.failed |= push(self.repeats, run).is_err();
+            self.line += 1;
+        }
         self.failed |= push(self.tracks, GridTrack::new(size)).is_err();
     }
 
@@ -274,26 +405,58 @@ impl TrackSink for Collect<'_> {
         let Some((count, tracks, names)) = self.repeat.take() else {
             return;
         };
-        let (track_count, name_count) = (self.tracks.len() - tracks, self.names.len() - names);
+        let size = (self.tracks.len() - tracks) as u32;
+        // A count past the most tracks there are makes as many as one at it.
         let times = match count {
-            Repeat::Count(times) => times,
+            Repeat::Count(times) => times.min(strings::MAX_GRID_LINE),
             Repeat::AutoFill | Repeat::AutoFit => self.repetitions,
         };
-        // The repeated tracks and their names once more for each further repetition.
-        for time in 1..times {
-            for index in 0..track_count {
-                let track = self.tracks[tracks + index];
-                self.failed |= push(self.tracks, track).is_err();
-            }
-            for index in 0..name_count {
-                let mut name = self.names[names + index];
-                name.line += time * track_count as u32;
-                self.failed |= push(self.names, name).is_err();
+        let run = GridRepeat {
+            first: tracks as u32,
+            size,
+            line: line_u32(self.line),
+            fit: count == Repeat::AutoFit,
+        };
+        self.failed |= push(self.repeats, run).is_err();
+        // Each name of the repeat names its line in every repetition. A name twice at one offset names its lines once;
+        // one at the end of the repetition and at its start names one more line than either.
+        // (Names come in the order of their offsets: the same offset's are together, the start's first.)
+        const AGAIN: u32 = u32::MAX;
+        for index in names..self.names.len() {
+            let entry = self.names[index];
+            let text = self.text(&entry);
+            let again = (names..index)
+                .rev()
+                .take_while(|&other| self.names[other].line == entry.line)
+                .any(|other| self.text(&self.names[other]) == text);
+            if again {
+                self.names[index].period = AGAIN;
             }
         }
-        if count == Repeat::AutoFit {
-            self.fit = Some((tracks, track_count * times as usize));
+        let mut kept = names;
+        for index in names..self.names.len() {
+            let entry = self.names[index];
+            if entry.period == AGAIN {
+                continue;
+            }
+            let text = self.text(&entry);
+            if entry.line == size
+                && let Some(start) = (names..kept)
+                    .take_while(|&other| self.names[other].line == 0)
+                    .find(|&other| self.text(&self.names[other]) == text)
+            {
+                self.names[start].times += 1;
+                continue;
+            }
+            self.names[kept] = GridName { times, ..entry };
+            kept += 1;
         }
+        self.names.truncate(kept);
+        for entry in &mut self.names[names..] {
+            entry.line = line_u32(self.line + u64::from(entry.line));
+            entry.period = size;
+        }
+        self.line += u64::from(size) * u64::from(times);
     }
 }
 
@@ -337,8 +500,8 @@ impl strings::AreaSink for Areas<'_> {
 /// How an end of an item's placement resolves on its own.
 #[derive(Clone, Copy, Debug)]
 enum End {
-    Line(i32),
-    Span(i32, bool),
+    Line(i64),
+    Span(i64, bool),
     Auto,
 }
 
@@ -431,9 +594,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     extra_height,
                 );
                 // The rows are sized again in the height they give (or a minimum height they do not fill), their
-                // percentages resolved against it (§7.2.1), their fractions in it.
+                // percentages resolved against it (§7.2.1), their fractions in it; a maximum height smaller than they
+                // are leaves them as they are (they overflow, as Chromium).
                 let inner = (used - inset_height).max(0.0);
-                self.size_axis(&frame, 1, Space::Definite(inner), gaps, Some(inner), depth)?;
+                let space = inner.max(rows_height);
+                self.size_axis(&frame, 1, Space::Definite(space), gaps, Some(inner), depth)?;
                 used
             }
         };
@@ -464,7 +629,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut first: Option<(i32, f64)> = None;
         let mut last: Option<(i32, f64)> = None;
         let mut aligned: Option<f64> = None;
-        let row_count = frame.count[1] as i32;
+        let row_count = frame.size[1];
         for item in frame.items.0..frame.items.0 + frame.items.1 {
             let entry = self.ws.grid_items[item];
             let (x, area_width) = self.area(&frame, entry, 0);
@@ -526,23 +691,34 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 padding,
                 (gutter_width, gutter_height),
             )?;
-        } else {
-            self.position_absolute(
-                node,
-                depth,
-                child_base,
-                child_count,
-                result_base,
-                used_width,
-                used_height,
-                padding,
-                None,
-                (gutter_width, gutter_height),
-            )?;
         }
-        self.end_grid_frame(&frame);
+        // Fixed children (and absolute ones when the grid does not contain them): the root's, or pending.
+        let contains = self.contains_absolutes(node, &style);
+        self.position_absolute(
+            node,
+            depth,
+            child_base,
+            child_count,
+            result_base,
+            used_width,
+            used_height,
+            padding,
+            None,
+            (gutter_width, gutter_height),
+            contains,
+        )?;
         self.finish(depth, child_base, child_count, result_base)?;
+        // Absolute descendants whose containing block it is take the areas their lines name: the frame lives until
+        // they are laid out.
         if self.contains_absolutes(node, &style) {
+            let grid = GridBlock {
+                frame,
+                padding,
+                padding_box: [
+                    (used_width - style.border.horizontal() - gutter_width).max(0.0),
+                    (used_height - style.border.vertical() - gutter_height).max(0.0),
+                ],
+            };
             self.resolve_escaping(
                 node,
                 depth,
@@ -550,8 +726,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 child_count,
                 (used_width, used_height),
                 (gutter_width, gutter_height),
+                Some(grid),
             )?;
         }
+        self.end_grid_frame(&frame);
         let record = self.new_box(
             node,
             Size {
@@ -653,6 +831,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
 
     /// Truncate the grid pools back to before `frame`.
     fn end_grid_frame(&mut self, frame: &GridFrame<'s>) {
+        self.ws.grid_ranges.truncate(frame.ranges);
+        self.ws.grid_repeats.truncate(frame.repeats);
         self.ws.grid_tracks.truncate(frame.tracks);
         self.ws.grid_order.truncate(frame.order);
         self.ws.grid_cells.truncate(frame.cells);
@@ -677,24 +857,26 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let text = self.grid_text(node);
         let parts = parts(text);
         let templates = self.ws.grid_templates.len();
+        let repeats = self.ws.grid_repeats.len();
         let names = self.ws.grid_names.len();
         let mut counts = [0usize; 4];
-        let mut fits = [None; 2];
+        let mut repeat_count = [0usize; 2];
+        let mut template_tracks = [0u32; 2];
         for axis in 0..2 {
             let list = parts[axis];
             let available = inner[axis].or(limits[axis].1);
             let repetitions = auto_repetitions(list, available, limits[axis].0, gaps[axis]);
-            let start = self.ws.grid_templates.len();
+            let (start, runs) = (self.ws.grid_templates.len(), self.ws.grid_repeats.len());
             let mut collect = Collect {
                 tracks: &mut self.ws.grid_templates,
+                repeats: &mut self.ws.grid_repeats,
                 names: &mut self.ws.grid_names,
                 column: axis == 0,
                 offset: offset_in(text, list),
                 list,
-                base: start,
+                line: 0,
                 repeat: None,
                 repetitions,
-                fit: None,
                 failed: false,
             };
             // The list was checked when the batch was applied.
@@ -702,8 +884,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if collect.failed {
                 return Err(allocation_failed());
             }
-            fits[axis] = collect.fit.map(|(first, count)| (first - start, count));
+            template_tracks[axis] = line_u32(collect.line).min(strings::MAX_GRID_LINE);
             counts[axis] = self.ws.grid_templates.len() - start;
+            repeat_count[axis] = self.ws.grid_repeats.len() - runs;
         }
         for axis in 0..2 {
             let start = self.ws.grid_templates.len();
@@ -736,9 +919,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             text,
             templates,
             counts,
+            repeats,
+            repeat_count,
+            template_tracks,
             explicit: [
-                (counts[0] as u32).max(area_columns),
-                (counts[1] as u32).max(area_rows),
+                template_tracks[0].max(area_columns),
+                template_tracks[1].max(area_rows),
             ],
             names: (names, self.ws.grid_names.len() - names),
             areas: (areas, self.ws.grid_areas.len() - areas),
@@ -747,6 +933,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             order: self.ws.grid_order.len(),
             tracks: self.ws.grid_tracks.len(),
             count: [0, 0],
+            ranges: self.ws.grid_ranges.len(),
+            range_count: [0, 0],
+            size: [0, 0],
             leading: [0, 0],
         };
         let style = self.style(node);
@@ -755,75 +944,147 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             children,
             (style.grid.flow_column, style.grid.dense),
         )?;
-        self.build_tracks(&mut frame, fits)?;
+        self.build_tracks(&mut frame)?;
         Ok(frame)
     }
 
-    /// Whether line `line` of an axis is named `name` (with `suffix`: an area's `-start` or `-end`).
-    fn line_named(
+    /// How many lines of an axis from 0 to `line` (within the explicit grid) are named `name` with `suffix` (an area's
+    /// `-start` or `-end`): each name's lines and each area edge so named, a line several of them name once. Those are
+    /// the ends of names' lines (a name in a repeat is never twice at one offset, see `Collect`) and area edges.
+    fn named_up_to(
         &self,
         frame: &GridFrame<'s>,
         axis: usize,
-        line: i32,
-        name: &str,
-        suffix: &str,
-    ) -> bool {
+        (name, suffix): (&str, &str),
+        line: i64,
+    ) -> i64 {
         if line < 0 {
-            return false;
+            return 0;
         }
+        let line = line.min(i64::from(frame.explicit[axis])) as u64;
         let text = frame.text;
-        let matches = |found: &str| {
-            found.len() == name.len() + suffix.len()
+        let entries = &self.ws.grid_names[frame.names.0..frame.names.0 + frame.names.1];
+        let areas = &self.ws.grid_areas[frame.areas.0..frame.areas.0 + frame.areas.1];
+        let named = |entry: &&GridName| {
+            let found = &text[entry.start as usize..entry.end as usize];
+            entry.column == (axis == 0)
+                && found.len() == name.len() + suffix.len()
                 && found.starts_with(name)
                 && found.ends_with(suffix)
         };
-        let named = self.ws.grid_names[frame.names.0..frame.names.0 + frame.names.1]
+        let edges = |area: &GridArea| {
+            let area_name = &text[area.start as usize..area.end as usize];
+            let (start, end) = area.lines[axis];
+            [
+                found_is(name, suffix, area_name, "-start").then_some(u64::from(start)),
+                found_is(name, suffix, area_name, "-end").then_some(u64::from(end)),
+            ]
+        };
+        let specials = || {
+            entries
+                .iter()
+                .filter(named)
+                .flat_map(|entry| [u64::from(entry.line), entry.last()])
+                .chain(areas.iter().flat_map(edges).flatten())
+        };
+        let mut count: u64 = entries
             .iter()
-            .any(|entry| {
-                entry.column == (axis == 0)
-                    && entry.line == line as u32
-                    && matches(&text[entry.start as usize..entry.end as usize])
-            });
-        if named {
-            return true;
+            .filter(named)
+            .map(|entry| entry.up_to(line))
+            .sum();
+        count += areas
+            .iter()
+            .flat_map(edges)
+            .flatten()
+            .filter(|&edge| edge <= line)
+            .count() as u64;
+        for (index, point) in specials().enumerate() {
+            if point > line || specials().take(index).any(|other| other == point) {
+                continue;
+            }
+            let many = entries
+                .iter()
+                .filter(named)
+                .filter(|entry| entry.names(point))
+                .count()
+                + areas
+                    .iter()
+                    .flat_map(edges)
+                    .flatten()
+                    .filter(|&edge| edge == point)
+                    .count();
+            count -= many.saturating_sub(1) as u64;
         }
-        // The lines an area names: `<area>-start` and `<area>-end`.
-        self.ws.grid_areas[frame.areas.0..frame.areas.0 + frame.areas.1]
-            .iter()
-            .any(|area| {
-                let area_name = &text[area.start as usize..area.end as usize];
-                let full = |edge: &str, at: u32| {
-                    at == line as u32 && found_is(name, suffix, area_name, edge)
-                };
-                full("-start", area.lines[axis].0) || full("-end", area.lines[axis].1)
-            })
+        count as i64
+    }
+
+    /// The `count`-th line named `name` with `suffix` after line `after`, or how many there are after it when they are
+    /// too few.
+    fn named_after(
+        &self,
+        frame: &GridFrame<'s>,
+        axis: usize,
+        names: (&str, &str),
+        count: i64,
+        after: i64,
+    ) -> Result<i64, i64> {
+        let last = i64::from(frame.explicit[axis]);
+        let before = self.named_up_to(frame, axis, names, after);
+        let found = self.named_up_to(frame, axis, names, last) - before;
+        if found < count {
+            return Err(found);
+        }
+        let (mut low, mut high) = ((after + 1).max(0), last);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if self.named_up_to(frame, axis, names, middle) - before >= count {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        Ok(low)
+    }
+
+    /// The `count`-th line named `name` before line `before` (backwards), or how many there are before it when they
+    /// are too few.
+    fn named_before(
+        &self,
+        frame: &GridFrame<'s>,
+        axis: usize,
+        name: &str,
+        count: i64,
+        before: i64,
+    ) -> Result<i64, i64> {
+        let last = i64::from(frame.explicit[axis]);
+        let upper = (before - 1).min(last);
+        let found = self.named_up_to(frame, axis, (name, ""), upper);
+        if found < count {
+            return Err(found);
+        }
+        // The largest line with `count` named lines from it to `upper`.
+        let (mut low, mut high) = (0, upper);
+        while low < high {
+            let middle = low + (high - low + 1) / 2;
+            if found - self.named_up_to(frame, axis, (name, ""), middle - 1) >= count {
+                low = middle;
+            } else {
+                high = middle - 1;
+            }
+        }
+        Ok(low)
     }
 
     /// The `count`-th line named `name` from the start (positive) or the end (negative), lines past the explicit
     /// grid counting as named when there are too few (CSS Grid 1 §8.3.1).
-    fn nth_named(&self, frame: &GridFrame<'s>, axis: usize, name: &str, count: i32) -> i32 {
-        let last = frame.explicit[axis] as i32;
-        let mut found = 0;
+    fn nth_named(&self, frame: &GridFrame<'s>, axis: usize, name: &str, count: i64) -> i64 {
+        let last = i64::from(frame.explicit[axis]);
         if count > 0 {
-            for line in 0..=last {
-                if self.line_named(frame, axis, line, name, "") {
-                    found += 1;
-                    if found == count {
-                        return line;
-                    }
-                }
-            }
-            last + (count - found)
+            self.named_after(frame, axis, (name, ""), count, -1)
+                .unwrap_or_else(|found| last + (count - found))
         } else {
-            for line in (0..=last).rev() {
-                if self.line_named(frame, axis, line, name, "") {
-                    found += 1;
-                    if found == -count {
-                        return line;
-                    }
-                }
-            }
-            -(-count - found)
+            self.named_before(frame, axis, name, -count, last + 1)
+                .unwrap_or_else(|found| -(-count - found))
         }
     }
 
@@ -834,32 +1095,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         frame: &GridFrame<'s>,
         axis: usize,
         name: &str,
-        from: i32,
-        count: i32,
+        from: i64,
+        count: i64,
         forward: bool,
-    ) -> i32 {
-        let last = frame.explicit[axis] as i32;
-        let mut found = 0;
+    ) -> i64 {
+        let last = i64::from(frame.explicit[axis]);
         if forward {
-            for line in (from + 1).max(0)..=last {
-                if self.line_named(frame, axis, line, name, "") {
-                    found += 1;
-                    if found == count {
-                        return line;
-                    }
-                }
-            }
-            from.max(last) + (count - found)
+            self.named_after(frame, axis, (name, ""), count, from)
+                .unwrap_or_else(|found| from.max(last) + (count - found))
         } else {
-            for line in (0..from.min(last + 1)).rev() {
-                if self.line_named(frame, axis, line, name, "") {
-                    found += 1;
-                    if found == count {
-                        return line;
-                    }
-                }
-            }
-            from.min(0) - (count - found)
+            self.named_before(frame, axis, name, count, from)
+                .unwrap_or_else(|found| from.min(0) - (count - found))
         }
     }
 
@@ -872,16 +1118,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         name: &str,
         end: bool,
     ) -> End {
-        let last = frame.explicit[axis] as i32;
+        let last = i64::from(frame.explicit[axis]);
         match line {
             GridLine::Auto => End::Auto,
             GridLine::Line {
                 number,
                 named: false,
             } => End::Line(if number > 0 {
-                number - 1
+                i64::from(number) - 1
             } else {
-                last + 1 + number
+                last + 1 + i64::from(number)
             }),
             GridLine::Line {
                 number: 0,
@@ -889,22 +1135,21 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } => {
                 // `<custom-ident>`: an area's edge (`<name>-start`, `<name>-end`), else the first line so named.
                 let suffix = if end { "-end" } else { "-start" };
-                for line in 0..=last {
-                    if self.line_named(frame, axis, line, name, suffix) {
-                        return End::Line(line);
-                    }
+                match self.named_after(frame, axis, (name, suffix), 1, -1) {
+                    Ok(line) => End::Line(line),
+                    Err(_) => End::Line(self.nth_named(frame, axis, name, 1)),
                 }
-                End::Line(self.nth_named(frame, axis, name, 1))
             }
             GridLine::Line {
                 number,
                 named: true,
-            } => End::Line(self.nth_named(frame, axis, name, number)),
-            GridLine::Span { count, named } => End::Span((count.max(1)) as i32, named),
+            } => End::Line(self.nth_named(frame, axis, name, i64::from(number))),
+            GridLine::Span { count, named } => End::Span(i64::from(count.max(1)), named),
         }
     }
 
-    /// An item's placement in one axis (CSS Grid 1 §8.3): definite lines, or automatic with a span.
+    /// An item's placement in one axis (CSS Grid 1 §8.3): definite lines, or automatic with a span; lines within
+    /// `MAX_GRID_LINE` of the explicit grid's first line, spans at most that many tracks (as Chromium's `GridSpan`).
     fn grid_axis(
         &self,
         frame: &GridFrame<'s>,
@@ -914,29 +1159,33 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     ) -> ((i32, i32), bool) {
         let first = self.grid_end(frame, axis, start, start_name, false);
         let second = self.grid_end(frame, axis, end, end_name, true);
+        let most = i64::from(strings::MAX_GRID_LINE);
+        let definite = |(a, b): (i64, i64)| {
+            let start = a.clamp(-most, most - 1);
+            let end = b.clamp(start + 1, most);
+            ((start as i32, end as i32), false)
+        };
         match (first, second) {
             (End::Line(a), End::Line(b)) => {
                 if a == b {
-                    ((a, a + 1), false)
+                    definite((a, a + 1))
                 } else {
-                    ((a.min(b), a.max(b)), false)
+                    definite((a.min(b), a.max(b)))
                 }
             }
-            (End::Line(a), End::Span(count, false)) => ((a, a + count), false),
-            (End::Line(a), End::Span(count, true)) => (
-                (a, self.span_named(frame, axis, end_name, a, count, true)),
-                false,
-            ),
-            (End::Span(count, false), End::Line(b)) => ((b - count, b), false),
-            (End::Span(count, true), End::Line(b)) => (
-                (self.span_named(frame, axis, start_name, b, count, false), b),
-                false,
-            ),
-            (End::Line(a), End::Auto) => ((a, a + 1), false),
-            (End::Auto, End::Line(b)) => ((b - 1, b), false),
+            (End::Line(a), End::Span(count, false)) => definite((a, a + count)),
+            (End::Line(a), End::Span(count, true)) => {
+                definite((a, self.span_named(frame, axis, end_name, a, count, true)))
+            }
+            (End::Span(count, false), End::Line(b)) => definite((b - count, b)),
+            (End::Span(count, true), End::Line(b)) => {
+                definite((self.span_named(frame, axis, start_name, b, count, false), b))
+            }
+            (End::Line(a), End::Auto) => definite((a, a + 1)),
+            (End::Auto, End::Line(b)) => definite((b - 1, b)),
             // Automatic: a span alone (a named span counts as 1).
             (End::Span(count, named), _) | (End::Auto, End::Span(count, named)) => {
-                ((0, if named { 1 } else { count }), true)
+                ((0, if named { 1 } else { count.min(most) as i32 }), true)
             }
             (End::Auto, End::Auto) => ((0, 1), true),
         }
@@ -982,6 +1231,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     node: child,
                     index,
                     lines: [columns, rows],
+                    spans: [(0, 0); 2],
                     automatic: [auto_columns, auto_rows],
                     contributions: [[f64::NAN; 3]; 2],
                     ascent: f64::NAN,
@@ -1037,7 +1287,11 @@ fn auto_repetitions(list: &str, available: Option<f64>, minimum: Option<f64>, ga
                 }
                 _ => None,
             };
-            let size = fixed(size.max).or(fixed(size.min)).unwrap_or(0.0);
+            // A maximum smaller than the minimum is the minimum (as `minmax()` sizes, and Chromium counts).
+            let size = match (fixed(size.max), fixed(size.min)) {
+                (Some(max), Some(min)) => max.max(min),
+                (max, min) => max.or(min).unwrap_or(0.0),
+            };
             if self.inside {
                 self.repeated += size;
                 self.repeated_count += 1;
@@ -1088,6 +1342,30 @@ fn occupied(cells: &[u8], width: usize, rows: (usize, usize), columns: (usize, u
         .any(|row| (columns.0..columns.1.min(width)).any(|column| cells[row * width + column] != 0))
 }
 
+/// The most cells an auto-placement's occupancy grid may have: a grid that would need more (a huge explicit grid,
+/// lines far apart) is placed against its items instead, as Chromium's, which holds no cells.
+const MAX_CELLS: i64 = 1 << 20;
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: place against the items even when an occupancy grid would do.
+    pub(crate) static PLACE_AGAINST_ITEMS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// How an auto-placement knows the places taken.
+#[derive(Clone, Copy, Debug)]
+enum Occupancy {
+    /// An occupancy grid in `grid_cells` from `base`, `width` minor lines from `lo`, rows from `major_lo`.
+    Cells {
+        base: usize,
+        width: usize,
+        lo: i32,
+        major_lo: i32,
+    },
+    /// The placed items.
+    Items,
+}
+
 impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// Take cells of the occupancy grid (it grows by whole rows).
     fn occupy(
@@ -1106,6 +1384,100 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
         }
         Ok(())
+    }
+
+    /// Mark an item placed in `rows` (major lines) and `columns` (minor lines).
+    fn taken_by(
+        &mut self,
+        how: Occupancy,
+        rows: (i32, i32),
+        columns: (i32, i32),
+    ) -> Result<(), PassError> {
+        match how {
+            Occupancy::Cells {
+                base,
+                width,
+                lo,
+                major_lo,
+            } => {
+                let cell = |line: (i32, i32), from: i32| {
+                    ((line.0 - from) as usize, (line.1 - from) as usize)
+                };
+                self.occupy(base, width, cell(rows, major_lo), cell(columns, lo))
+            }
+            Occupancy::Items => Ok(()),
+        }
+    }
+
+    /// Whether `rows` × `columns` (major and minor lines) is taken: if so, the next minor line and the next major line
+    /// worth trying (one on in an occupancy grid; past the furthest item that takes it otherwise: every place before
+    /// overlaps that item too).
+    fn taken(
+        &self,
+        how: Occupancy,
+        (items, count): (usize, usize),
+        major: usize,
+        rows: (i32, i32),
+        columns: (i32, i32),
+    ) -> Option<(i32, i32)> {
+        match how {
+            Occupancy::Cells {
+                base,
+                width,
+                lo,
+                major_lo,
+            } => {
+                let cell = |line: (i32, i32), from: i32| {
+                    ((line.0 - from) as usize, (line.1 - from) as usize)
+                };
+                occupied(
+                    &self.ws.grid_cells[base..],
+                    width,
+                    cell(rows, major_lo),
+                    cell(columns, lo),
+                )
+                .then_some((columns.0 + 1, rows.0 + 1))
+            }
+            Occupancy::Items => {
+                let minor = 1 - major;
+                let mut found: Option<(i32, i32)> = None;
+                for entry in &self.ws.grid_items[items..items + count] {
+                    if entry.automatic[0] || entry.automatic[1] {
+                        continue;
+                    }
+                    let (taken_rows, taken_columns) = (entry.lines[major], entry.lines[minor]);
+                    if taken_rows.0 < rows.1
+                        && taken_rows.1 > rows.0
+                        && taken_columns.0 < columns.1
+                        && taken_columns.1 > columns.0
+                    {
+                        found = Some(
+                            found.map_or((taken_columns.1, taken_rows.1), |(next, below)| {
+                                (next.max(taken_columns.1), below.max(taken_rows.1))
+                            }),
+                        );
+                    }
+                }
+                found
+            }
+        }
+    }
+
+    /// The nearest major end of the placed items that overlap `rows` (major lines): a row full from its start stays
+    /// full until then.
+    fn nearest_end(
+        &self,
+        (items, count): (usize, usize),
+        major: usize,
+        rows: (i32, i32),
+    ) -> Option<i32> {
+        self.ws.grid_items[items..items + count]
+            .iter()
+            .filter(|entry| !entry.automatic[0] && !entry.automatic[1])
+            .map(|entry| entry.lines[major])
+            .filter(|taken| taken.0 < rows.1 && taken.1 > rows.0)
+            .map(|taken| taken.1)
+            .min()
     }
 
     /// Auto-placement (CSS Grid 1 §8.5) in rows (or columns, `flow.0`), sparse (or dense, `flow.1`).
@@ -1128,22 +1500,42 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 major_lo = major_lo.min(entry.lines[major].0);
             }
         }
+        // The rows the items may take at most: the definite ones and one more per automatic item.
+        let mut rows = 0i64;
+        let mut major_hi = major_lo;
         for item in items..items + count {
             let entry = self.ws.grid_items[item];
             if entry.automatic[minor] {
                 hi = hi.max(lo + entry.lines[minor].1);
             }
+            if entry.automatic[major] {
+                rows += i64::from(entry.lines[major].1);
+            } else {
+                major_hi = major_hi.max(entry.lines[major].1);
+            }
         }
+        rows += i64::from(major_hi) - i64::from(major_lo);
         let width = (hi - lo).max(1) as usize;
         let base = frame.cells;
-        let cell =
-            |line: (i32, i32), from: i32| ((line.0 - from) as usize, (line.1 - from) as usize);
+        let against_items = width as i64 * rows.max(1) > MAX_CELLS;
+        #[cfg(test)]
+        let against_items = against_items || PLACE_AGAINST_ITEMS.with(|force| force.get());
+        let how = if against_items {
+            Occupancy::Items
+        } else {
+            Occupancy::Cells {
+                base,
+                width,
+                lo,
+                major_lo,
+            }
+        };
+        let placed = (items, count);
         // 1. Definite positions.
         for item in items..items + count {
             let entry = self.ws.grid_items[item];
             if !entry.automatic[major] && !entry.automatic[minor] {
-                let (rows, columns) = (entry.lines[major], entry.lines[minor]);
-                self.occupy(base, width, cell(rows, major_lo), cell(columns, lo))?;
+                self.taken_by(how, entry.lines[major], entry.lines[minor])?;
             }
         }
         // 2. Locked to a major line: the first free minor place, after the previous ones in that line when sparse.
@@ -1165,25 +1557,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 }
             }
             let mut column = start;
-            while column + span <= hi
-                && occupied(
-                    &self.ws.grid_cells[base..],
-                    width,
-                    cell(rows, major_lo),
-                    cell((column, column + span), lo),
-                )
-            {
-                column += 1;
+            while column + span <= hi {
+                match self.taken(how, placed, major, rows, (column, column + span)) {
+                    Some((next, _)) => column = next.min(hi - span + 1).max(column + 1),
+                    None => break,
+                }
             }
             let entry = &mut self.ws.grid_items[item];
             entry.lines[minor] = (column, column + span);
             entry.automatic[minor] = false;
-            self.occupy(
-                base,
-                width,
-                cell(rows, major_lo),
-                cell((column, column + span), lo),
-            )?;
+            self.taken_by(how, rows, (column, column + span))?;
             push(&mut self.ws.grid_order, item as u32)?;
         }
         self.ws.grid_order.truncate(order);
@@ -1203,13 +1586,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     cursor_major += 1;
                 }
                 let mut row = cursor_major;
-                while occupied(
-                    &self.ws.grid_cells[base..],
-                    width,
-                    cell((row, row + major_span), major_lo),
-                    cell(columns, lo),
-                ) {
-                    row += 1;
+                while let Some((_, below)) =
+                    self.taken(how, placed, major, (row, row + major_span), columns)
+                {
+                    row = below.max(row + 1);
                 }
                 if !dense {
                     cursor_major = row;
@@ -1222,50 +1602,65 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     cursor_major = major_lo;
                     cursor_minor = lo;
                 }
+                // Whether the row is tried from its start.
+                let mut whole = cursor_minor == lo;
                 loop {
                     if cursor_minor + span > hi {
-                        cursor_major += 1;
+                        let rows = (cursor_major, cursor_major + major_span);
+                        let next = match how {
+                            Occupancy::Items if whole => self
+                                .nearest_end(placed, major, rows)
+                                .unwrap_or(cursor_major + 1),
+                            _ => cursor_major + 1,
+                        };
+                        cursor_major = next.max(cursor_major + 1);
                         cursor_minor = lo;
+                        whole = true;
                         continue;
                     }
-                    let rows = cell((cursor_major, cursor_major + major_span), major_lo);
-                    let columns = cell((cursor_minor, cursor_minor + span), lo);
-                    if !occupied(&self.ws.grid_cells[base..], width, rows, columns) {
-                        break;
+                    let rows = (cursor_major, cursor_major + major_span);
+                    match self.taken(
+                        how,
+                        placed,
+                        major,
+                        rows,
+                        (cursor_minor, cursor_minor + span),
+                    ) {
+                        Some((next, _)) => {
+                            cursor_minor = next.min(hi - span + 1).max(cursor_minor + 1)
+                        }
+                        None => break,
                     }
-                    cursor_minor += 1;
                 }
-                let placed = (cursor_major, (cursor_minor, cursor_minor + span));
+                let spot = (cursor_major, (cursor_minor, cursor_minor + span));
                 if !dense {
                     cursor_minor += span;
                 }
-                placed
+                spot
             };
             let rows = (row, row + major_span);
             let entry = &mut self.ws.grid_items[item];
             entry.lines[major] = rows;
             entry.lines[minor] = columns;
             entry.automatic = [false, false];
-            self.occupy(base, width, cell(rows, major_lo), cell(columns, lo))?;
+            self.taken_by(how, rows, columns)?;
         }
         self.ws.grid_cells.truncate(base);
         Ok(())
     }
 
     /// The tracks of both axes: the explicit ones and the implicit ones the items reach, before (cycling the auto
-    /// tracks backwards) and after the explicit grid; the items' lines become track indexes. An auto-fit repeat's
-    /// tracks no item spans stay collapsed.
-    fn build_tracks(
-        &mut self,
-        frame: &mut GridFrame<'s>,
-        fits: [Option<(usize, usize)>; 2],
-    ) -> Result<(), PassError> {
+    /// tracks backwards) and after the explicit grid, in ranges cut wherever an item, a repeat or the explicit grid
+    /// starts or ends, so that an item spans whole ranges and a range's tracks repeat its sizes: each range holds one
+    /// [`GridTrack`] per distinct size, with how many tracks it stands for (as Chromium's ranges and sets). The items'
+    /// lines become track indexes. An auto-fit repeat's tracks no item spans stay collapsed.
+    fn build_tracks(&mut self, frame: &mut GridFrame<'s>) -> Result<(), PassError> {
         let (items, count) = frame.items;
-        let template_base = [frame.templates, frame.templates + frame.counts[0]];
         let auto_base = [
             frame.templates + frame.counts[0] + frame.counts[1],
             frame.templates + frame.counts[0] + frame.counts[1] + frame.counts[2],
         ];
+        let mut fits = [false; 2];
         for axis in 0..2 {
             let (mut lo, mut hi) = (0i32, frame.explicit[axis] as i32);
             for item in items..items + count {
@@ -1274,39 +1669,135 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 hi = hi.max(lines.1);
             }
             frame.leading[axis] = -lo;
-            frame.count[axis] = (hi - lo) as usize;
-            let templates = frame.counts[axis] as i32;
-            let autos = frame.counts[2 + axis].max(1) as i32;
-            for line in lo..hi {
-                let source = if (0..templates).contains(&line) {
-                    template_base[axis] + line as usize
-                } else if line >= templates {
-                    auto_base[axis] + ((line - templates) % autos) as usize
-                } else {
-                    auto_base[axis] + ((autos - (-line % autos)) % autos) as usize
-                };
-                let track = self.ws.grid_templates[source];
-                push(&mut self.ws.grid_tracks, track)?;
+            frame.size[axis] = hi - lo;
+            let templates = frame.template_tracks[axis] as i32;
+            let (repeats, repeat_count) = frame.repeat_axis(axis);
+            // Where ranges start, as track indexes (scratch above the item orders).
+            let cuts = self.ws.grid_order.len();
+            let cut = |pass: &mut Self, line: i32| -> Result<(), PassError> {
+                if line > lo && line < hi {
+                    push(&mut pass.ws.grid_order, (line - lo) as u32)?;
+                }
+                Ok(())
+            };
+            if hi > lo {
+                push(&mut self.ws.grid_order, 0)?;
             }
+            cut(self, 0)?;
+            cut(self, frame.explicit[axis] as i32)?;
+            cut(self, templates)?;
+            for index in repeats..repeats + repeat_count {
+                let repeat = self.ws.grid_repeats[index];
+                fits[axis] |= repeat.fit;
+                if (repeat.line as i64) < i64::from(templates) {
+                    cut(self, repeat.line as i32)?;
+                }
+            }
+            for item in items..items + count {
+                let lines = self.ws.grid_items[item].lines[axis];
+                cut(self, lines.0)?;
+                cut(self, lines.1)?;
+            }
+            self.ws.grid_order[cuts..].sort_unstable();
+            let mut kept = cuts;
+            for index in cuts..self.ws.grid_order.len() {
+                if kept == cuts || self.ws.grid_order[kept - 1] != self.ws.grid_order[index] {
+                    self.ws.grid_order[kept] = self.ws.grid_order[index];
+                    kept += 1;
+                }
+            }
+            self.ws.grid_order.truncate(kept);
+            // The ranges, each with its tracks.
+            let (track_base, range_base) = (self.ws.grid_tracks.len(), self.ws.grid_ranges.len());
+            for index in cuts..kept {
+                let start = self.ws.grid_order[index] as i32;
+                let end = if index + 1 < kept {
+                    self.ws.grid_order[index + 1] as i32
+                } else {
+                    hi - lo
+                };
+                let line = start + lo;
+                let tracks = (end - start) as u32;
+                // The sizes it cycles through and where in them it starts: its repeat's (the last one starting at or
+                // before it), else the auto tracks', backwards before the explicit grid.
+                let (pattern, period, phase, fit) = if (0..templates).contains(&line) {
+                    let (mut low, mut high) = (repeats, repeats + repeat_count);
+                    while high - low > 1 {
+                        let middle = low + (high - low) / 2;
+                        if self.ws.grid_repeats[middle].line as i64 <= i64::from(line) {
+                            low = middle;
+                        } else {
+                            high = middle;
+                        }
+                    }
+                    let repeat = self.ws.grid_repeats[low];
+                    let phase = (line as u32 - repeat.line) % repeat.size;
+                    (repeat.first as usize, repeat.size, phase, repeat.fit)
+                } else {
+                    let autos = frame.counts[2 + axis].max(1) as u32;
+                    let phase = if line >= templates {
+                        (line - templates) as u32 % autos
+                    } else {
+                        (autos - line.unsigned_abs() % autos) % autos
+                    };
+                    (auto_base[axis], autos, phase, false)
+                };
+                let runs = period.min(tracks);
+                let first = (self.ws.grid_tracks.len() - track_base) as u32;
+                for offset in 0..runs {
+                    let mut track =
+                        self.ws.grid_templates[pattern + ((phase + offset) % period) as usize];
+                    track.count = (tracks - offset).div_ceil(period);
+                    track.collapsed = fit;
+                    push(&mut self.ws.grid_tracks, track)?;
+                }
+                let range = GridRange {
+                    line: start,
+                    tracks,
+                    period,
+                    first,
+                    runs,
+                    collapsed: fit,
+                    position: 0.0,
+                    end: 0.0,
+                    step: 0.0,
+                };
+                push(&mut self.ws.grid_ranges, range)?;
+            }
+            frame.count[axis] = self.ws.grid_tracks.len() - track_base;
+            frame.range_count[axis] = self.ws.grid_ranges.len() - range_base;
+            self.ws.grid_order.truncate(cuts);
         }
-        for (axis, fit) in fits.iter().enumerate() {
-            let (first, _) = frame.axis(axis);
-            if let Some((start, length)) = *fit {
-                let start = first + frame.leading[axis] as usize + start;
-                for track in &mut self.ws.grid_tracks[start..start + length] {
-                    track.collapsed = true;
+        // The items' lines as track indexes and the ranges they span, which they keep from collapsing.
+        for item in items..items + count {
+            for (axis, fit) in fits.into_iter().enumerate() {
+                let (ranges, range_count) = frame.range_axis(axis);
+                let leading = frame.leading[axis];
+                let lines = &mut self.ws.grid_items[item].lines[axis];
+                lines.0 += leading;
+                lines.1 += leading;
+                let (start, end) = *lines;
+                let axis_ranges = &self.ws.grid_ranges[ranges..ranges + range_count];
+                let first = axis_ranges.partition_point(|range| range.line <= start) - 1;
+                let last = axis_ranges.partition_point(|range| range.line < end);
+                self.ws.grid_items[item].spans[axis] = (first as u32, last as u32);
+                if fit {
+                    for range in &mut self.ws.grid_ranges[ranges + first..ranges + last] {
+                        range.collapsed = false;
+                    }
                 }
             }
         }
-        for item in items..items + count {
-            for axis in 0..2 {
+        for (axis, fit) in fits.into_iter().enumerate() {
+            if fit {
+                let (ranges, range_count) = frame.range_axis(axis);
                 let (first, _) = frame.axis(axis);
-                let lines = &mut self.ws.grid_items[item].lines[axis];
-                lines.0 += frame.leading[axis];
-                lines.1 += frame.leading[axis];
-                let (start, end) = (lines.0 as usize, lines.1 as usize);
-                for track in &mut self.ws.grid_tracks[first + start..first + end] {
-                    track.collapsed = false;
+                for index in ranges..ranges + range_count {
+                    let range = self.ws.grid_ranges[index];
+                    let runs = first + range.first as usize;
+                    for track in &mut self.ws.grid_tracks[runs..runs + range.runs as usize] {
+                        track.collapsed = range.collapsed;
+                    }
                 }
             }
         }
@@ -1315,23 +1806,42 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
 
     // ───────────────────────────── track sizing ─────────────────────────────
 
-    /// The gutters between an axis's tracks `range` that are not collapsed.
-    fn gutters(&self, first: usize, range: (usize, usize), gap: f64) -> f64 {
-        let live = self.ws.grid_tracks[first + range.0..first + range.1]
+    /// The gutters between the tracks `runs` (indexes in the pool) that are not collapsed.
+    fn gutters(&self, runs: (usize, usize), gap: f64) -> f64 {
+        let live: u64 = self.ws.grid_tracks[runs.0..runs.1]
             .iter()
             .filter(|track| !track.collapsed)
-            .count();
+            .map(|track| u64::from(track.count))
+            .sum();
         gap * live.saturating_sub(1) as f64
+    }
+
+    /// The tracks (indexes in the pool) an item's area spans in an axis.
+    fn runs_of(&self, frame: &GridFrame<'s>, axis: usize, entry: &GridItem) -> (usize, usize) {
+        let (first, _) = frame.axis(axis);
+        let (ranges, _) = frame.range_axis(axis);
+        let (start, end) = entry.spans[axis];
+        let from = self.ws.grid_ranges[ranges + start as usize];
+        let to = self.ws.grid_ranges[ranges + end as usize - 1];
+        (
+            first + from.first as usize,
+            first + (to.first + to.runs) as usize,
+        )
+    }
+
+    /// The sizes of the tracks `runs` and the gutters between them.
+    fn runs_size(&self, runs: (usize, usize), gap: f64) -> f64 {
+        let tracks: f64 = self.ws.grid_tracks[runs.0..runs.1]
+            .iter()
+            .map(|track| track.base * track.tracks())
+            .sum();
+        tracks + self.gutters(runs, gap)
     }
 
     /// An axis's size: its tracks' and the gutters between them.
     fn axis_size(&self, frame: &GridFrame<'s>, axis: usize, gap: f64) -> f64 {
         let (first, count) = frame.axis(axis);
-        let tracks: f64 = self.ws.grid_tracks[first..first + count]
-            .iter()
-            .map(|track| track.base)
-            .sum();
-        tracks + self.gutters(first, (0, count), gap)
+        self.runs_size((first, first + count), gap)
     }
 
     /// The track sizing algorithm for one axis (CSS Grid 1 §11.3–§11.8), in `space`; `percent` is what percentages
@@ -1388,8 +1898,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let (items, item_count) = frame.items;
         let order = self.ws.grid_order.len();
         let crosses_flex = |pass: &Self, item: usize| {
-            let lines = pass.ws.grid_items[item].lines[axis];
-            pass.ws.grid_tracks[first + lines.0 as usize..first + lines.1 as usize]
+            let runs = pass.runs_of(frame, axis, &pass.ws.grid_items[item]);
+            pass.ws.grid_tracks[runs.0..runs.1]
                 .iter()
                 .any(|track| track.flex().is_some())
         };
@@ -1478,12 +1988,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             .iter()
             .any(|track| track.flex().is_some() && !track.collapsed);
         if flexible {
+            let all = (first, first + count);
             let fraction = match space {
-                Space::Definite(available) => self.find_fr(
-                    first,
-                    (0, count),
-                    available - self.gutters(first, (0, count), gap),
-                ),
+                Space::Definite(available) => self.find_fr(all, available - self.gutters(all, gap)),
                 Space::MinContent => 0.0,
                 Space::MaxContent => {
                     let mut fraction = 0.0f64;
@@ -1499,10 +2006,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     for index in order..end {
                         let item = self.ws.grid_order[index] as usize;
                         let contribution = self.contribution(frame, item, axis, 2, gaps, depth)?;
-                        let lines = self.ws.grid_items[item].lines[axis];
-                        let range = (lines.0 as usize, lines.1 as usize);
-                        let room = contribution - self.gutters(first, range, gap);
-                        fraction = fraction.max(self.find_fr(first, range, room));
+                        let runs = self.runs_of(frame, axis, &self.ws.grid_items[item]);
+                        let room = contribution - self.gutters(runs, gap);
+                        fraction = fraction.max(self.find_fr(runs, room));
                     }
                     fraction
                 }
@@ -1517,12 +2023,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // 8. Stretch auto tracks (§11.8).
         if let (true, Space::Definite(available)) = (stretch, space) {
             let free = available - self.axis_size(frame, axis, gap);
-            let autos = self.ws.grid_tracks[first..first + count]
+            let autos: f64 = self.ws.grid_tracks[first..first + count]
                 .iter()
                 .filter(|track| track.max == Breadth::Auto && !track.collapsed)
-                .count();
-            if free > 0.0 && autos > 0 {
-                let share = free / autos as f64;
+                .map(GridTrack::tracks)
+                .sum();
+            if free > 0.0 && autos > 0.0 {
+                let share = free / autos;
                 for track in &mut self.ws.grid_tracks[first..first + count] {
                     if track.max == Breadth::Auto && !track.collapsed {
                         track.base += share;
@@ -1538,8 +2045,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let open = |track: &GridTrack| !track.collapsed && track.limit - track.base > EPSILON;
         loop {
             let tracks = &mut self.ws.grid_tracks[first..first + count];
-            let open_count = tracks.iter().filter(|track| open(track)).count();
-            if open_count == 0 || free <= EPSILON {
+            let open_count: f64 = tracks
+                .iter()
+                .filter(|track| open(track))
+                .map(GridTrack::tracks)
+                .sum();
+            if open_count == 0.0 || free <= EPSILON {
                 return;
             }
             let smallest = tracks
@@ -1547,27 +2058,29 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 .filter(|track| open(track))
                 .map(|track| track.limit - track.base)
                 .fold(f64::INFINITY, f64::min);
-            let give = (free / open_count as f64).min(smallest);
+            let give = (free / open_count).min(smallest);
             for track in tracks.iter_mut() {
                 if open(track) {
                     track.base += give;
-                    free -= give;
+                    free -= give * track.tracks();
                 }
             }
         }
     }
 
-    /// The size of an `fr` filling `space` with the tracks `range` (§11.7.1): a track a flexible share would leave
+    /// The size of an `fr` filling `space` with the tracks `runs` (§11.7.1): a track a flexible share would leave
     /// below its base size counts as inflexible.
-    fn find_fr(&self, first: usize, range: (usize, usize), space: f64) -> f64 {
-        let tracks = &self.ws.grid_tracks[first + range.0..first + range.1];
+    fn find_fr(&self, runs: (usize, usize), space: f64) -> f64 {
+        let tracks = &self.ws.grid_tracks[runs.0..runs.1];
         let mut fraction = f64::INFINITY;
         loop {
             let (mut leftover, mut factors) = (space, 0.0);
             for track in tracks.iter().filter(|track| !track.collapsed) {
                 match track.flex() {
-                    Some(factor) if fraction * factor >= track.base => factors += factor,
-                    _ => leftover -= track.base,
+                    Some(factor) if fraction * factor >= track.base => {
+                        factors += factor * track.tracks()
+                    }
+                    _ => leftover -= track.base * track.tracks(),
                 }
             }
             if factors == 0.0 {
@@ -1612,9 +2125,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         for index in group.0..group.1 {
             let item = self.ws.grid_order[index] as usize;
-            let lines = self.ws.grid_items[item].lines[axis];
-            let range = (lines.0 as usize, lines.1 as usize);
-            let span = (first + range.0, first + range.1);
+            let span = self.runs_of(frame, axis, &self.ws.grid_items[item]);
             if !self.ws.grid_tracks[span.0..span.1].iter().any(affected) {
                 continue;
             }
@@ -1633,7 +2144,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 && !scroller
             {
                 let min_content = self.contribution(frame, item, axis, 1, gaps, depth)?;
-                let limited = match self.fixed_limit(first, range, gap) {
+                let limited = match self.fixed_limit(span, gap) {
                     Some(limit) => min_content.min(limit),
                     None => min_content,
                 }
@@ -1643,9 +2154,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     let inflexible: f64 = tracks
                         .iter()
                         .filter(|track| track.flex().is_none())
-                        .map(|track| track.base)
+                        .map(|track| track.base * track.tracks())
                         .sum();
-                    let factors: f64 = tracks.iter().filter_map(GridTrack::flex).sum();
+                    let factors: f64 = tracks
+                        .iter()
+                        .filter_map(|track| track.flex().map(|factor| factor * track.tracks()))
+                        .sum();
                     let excess = (limited - inflexible).max(0.0);
                     contribution.max(inflexible + excess * factors.min(1.0))
                 } else {
@@ -1655,14 +2169,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let sizes: f64 = self.ws.grid_tracks[span.0..span.1]
                 .iter()
                 .map(|track| {
-                    if limits && track.limit.is_finite() {
+                    let size = if limits && track.limit.is_finite() {
                         track.limit
                     } else {
                         track.base
-                    }
+                    };
+                    size * track.tracks()
                 })
                 .sum();
-            let mut space = contribution - sizes - self.gutters(first, range, gap);
+            let mut space = contribution - sizes - self.gutters(span, gap);
             if space <= 0.0 {
                 continue;
             }
@@ -1706,7 +2221,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let open = |track: &GridTrack| {
                     affected(track) && room(track) > EPSILON && weight(track) > 0.0
                 };
-                let total: f64 = tracks.iter().filter(|track| open(track)).map(weight).sum();
+                let total: f64 = tracks
+                    .iter()
+                    .filter(|track| open(track))
+                    .map(|track| weight(track) * track.tracks())
+                    .sum();
                 if total <= 0.0 || space <= EPSILON {
                     break;
                 }
@@ -1723,7 +2242,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     if open(track) {
                         let amount = unit * weight(track);
                         track.increase += amount;
-                        space -= amount;
+                        space -= amount * track.tracks();
                     }
                 }
             }
@@ -1743,7 +2262,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let total: f64 = self.ws.grid_tracks[span.0..span.1]
                     .iter()
                     .filter(|track| target(track))
-                    .map(weight)
+                    .map(|track| weight(track) * track.tracks())
                     .sum();
                 if total > 0.0 {
                     for track in &mut self.ws.grid_tracks[span.0..span.1] {
@@ -1780,29 +2299,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(())
     }
 
-    /// The tracks `range`'s fixed maximums and the gutters between them, when they all have one.
-    fn fixed_limit(&self, first: usize, range: (usize, usize), gap: f64) -> Option<f64> {
+    /// The tracks `runs`' fixed maximums and the gutters between them, when they all have one.
+    fn fixed_limit(&self, runs: (usize, usize), gap: f64) -> Option<f64> {
         let mut limit = 0.0;
-        for track in &self.ws.grid_tracks[first + range.0..first + range.1] {
+        for track in &self.ws.grid_tracks[runs.0..runs.1] {
             match track.max {
-                Breadth::Length(value) => limit += value,
+                Breadth::Length(value) => limit += value * track.tracks(),
                 _ => return None,
             }
         }
-        Some(limit + self.gutters(first, range, gap))
+        Some(limit + self.gutters(runs, gap))
     }
 
     /// An item's area in an axis from its tracks' sizes (before they are placed): its tracks' sizes and the gutters
     /// between them.
     fn area_size(&self, frame: &GridFrame<'s>, entry: GridItem, axis: usize, gap: f64) -> f64 {
-        let (first, _) = frame.axis(axis);
-        let lines = entry.lines[axis];
-        let range = (lines.0 as usize, lines.1 as usize);
-        let tracks: f64 = self.ws.grid_tracks[first + range.0..first + range.1]
-            .iter()
-            .map(|track| track.base)
-            .sum();
-        tracks + self.gutters(first, range, gap)
+        self.runs_size(self.runs_of(frame, axis, &entry), gap)
     }
 
     /// An item's contribution to an axis (`kind`: its minimum, min-content or max-content one, margin box), kept once
@@ -1870,19 +2382,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else if scroll_container(&style) {
                 outer
             } else {
-                let (first, _) = frame.axis(axis);
-                let lines = entry.lines[axis];
-                let tracks =
-                    &self.ws.grid_tracks[first + lines.0 as usize..first + lines.1 as usize];
+                let runs = self.runs_of(frame, axis, &entry);
+                let tracks = &self.ws.grid_tracks[runs.0..runs.1];
                 let spans_auto = tracks.iter().any(|track| track.min == Breadth::Auto);
                 let spans_flex = tracks.iter().any(|track| track.flex().is_some());
-                if !spans_auto || (tracks.len() > 1 && spans_flex) {
+                let lines = entry.lines[axis];
+                if !spans_auto || (lines.1 - lines.0 > 1 && spans_flex) {
                     outer
                 } else {
                     // Its content-based minimum, within the fixed maximums it spans (§6.6), never below its own
                     // padding and border (clamped by `contribution`, after any shim).
-                    let range = (lines.0 as usize, lines.1 as usize);
-                    if let Some(limit) = self.fixed_limit(first, range, gaps[axis]) {
+                    if let Some(limit) = self.fixed_limit(runs, gaps[axis]) {
                         let floor = outer + extra_of(&style, axis == 0, reference);
                         self.ws.grid_items[item].clamp[axis] = (limit, floor);
                     }
@@ -1904,27 +2414,50 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(value)
     }
 
-    /// Where line `line` (a track index; `count` is past the last track) starts a span and where it ends one, in the
-    /// content box: the start of its track after it, the end of its track before it (the gutters stay out).
-    fn line_start(&self, first: usize, count: usize, line: usize) -> f64 {
-        match self.ws.grid_tracks[first..first + count].get(line) {
-            Some(track) => track.position,
-            None => count.checked_sub(1).map_or(0.0, |last| {
-                let track = self.ws.grid_tracks[first + last];
-                track.position + track.base
-            }),
+    /// Where line `line` (a track index; the axis's size is past the last track) starts a span and where it ends one,
+    /// in the content box: the start of its track after it, the end of its track before it (the gutters stay out).
+    fn line_start(&self, frame: &GridFrame<'s>, axis: usize, line: i32) -> f64 {
+        let (ranges, range_count) = frame.range_axis(axis);
+        let axis_ranges = &self.ws.grid_ranges[ranges..ranges + range_count];
+        let Some(last) = axis_ranges.last() else {
+            return 0.0;
+        };
+        if line >= frame.size[axis] {
+            return last.end;
         }
+        let range = axis_ranges[axis_ranges.partition_point(|range| range.line <= line) - 1];
+        if range.collapsed || line == range.line {
+            return range.position;
+        }
+        // Within its range: the tracks before it there, each size as often as it comes in them.
+        let (first, _) = frame.axis(axis);
+        let before = (line - range.line) as u32;
+        let runs = first + range.first as usize;
+        let sizes: f64 = self.ws.grid_tracks[runs..runs + range.runs as usize]
+            .iter()
+            .zip(0u32..)
+            .filter(|&(_, offset)| before > offset)
+            .map(|(track, offset)| f64::from((before - offset).div_ceil(range.period)) * track.base)
+            .sum();
+        range.position + sizes + f64::from(before) * range.step
     }
 
-    fn line_end(&self, first: usize, count: usize, line: usize) -> f64 {
-        match line.checked_sub(1) {
-            Some(before) if before < count => {
-                let track = self.ws.grid_tracks[first + before];
-                track.position + track.base
-            }
-            _ => self.ws.grid_tracks[first..first + count]
-                .first()
-                .map_or(0.0, |track| track.position),
+    fn line_end(&self, frame: &GridFrame<'s>, axis: usize, line: i32) -> f64 {
+        let (ranges, range_count) = frame.range_axis(axis);
+        let axis_ranges = &self.ws.grid_ranges[ranges..ranges + range_count];
+        let Some(first) = axis_ranges.first() else {
+            return 0.0;
+        };
+        if line <= 0 {
+            return first.position;
+        }
+        let line = line.min(frame.size[axis]);
+        // The range holding the track before it.
+        let range = axis_ranges[axis_ranges.partition_point(|range| range.line < line) - 1];
+        if range.collapsed || line == range.line + range.tracks as i32 {
+            range.end
+        } else {
+            self.line_start(frame, axis, line) - range.step
         }
     }
 
@@ -1941,19 +2474,54 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         gutters: (f64, f64),
     ) -> Result<(), PassError> {
         let style = self.style(frame.node);
-        let padding_box = [
-            (width - style.border.horizontal() - gutters.0).max(0.0),
-            (height - style.border.vertical() - gutters.1).max(0.0),
-        ];
+        let grid = GridBlock {
+            frame: *frame,
+            padding,
+            padding_box: [
+                (width - style.border.horizontal() - gutters.0).max(0.0),
+                (height - style.border.vertical() - gutters.1).max(0.0),
+            ],
+        };
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
             let child_style = self.style(child);
             if child_style.position != Position::Absolute || child_style.display == Display::None {
                 continue;
             }
-            let names = parts(self.grid_text(child));
-            let grid = child_style.grid;
-            let mut area = [(0.0, padding_box[0]), (0.0, padding_box[1])];
+            let area = self.absolute_area(&grid, child);
+            let static_frame = StaticFrame {
+                x: 0.0,
+                y: 0.0,
+                width: area[0].1,
+                height: area[1].1,
+                block_y: None,
+            };
+            let (record, x, y, margins) =
+                self.absolute_box(child, depth, area[0].1, area[1].1, &style, static_frame)?;
+            let laid_out = self.ws.records[record as usize];
+            let placed = self.push_record(BoxRecord {
+                x: style.border.left + area[0].0 + x,
+                y: style.border.top + area[1].0 + y,
+                margins,
+                ..laid_out
+            })?;
+            self.ws.results[result_base + index] = placed;
+        }
+        Ok(())
+    }
+
+    /// The area an absolute box whose containing block is the grid `grid` takes (CSS Grid 1 §9.1), whether a child of
+    /// it or a descendant: per axis, where it starts in the grid's padding box and its size. Its lines resolve as an
+    /// item's against the grid with its implicit tracks; an `auto` line, or one past the grid's lines, is the padding
+    /// edge; a start line is where its track starts, an end line where the track before it ends.
+    pub(super) fn absolute_area(&self, grid: &GridBlock<'s>, child: u32) -> [(f64, f64); 2] {
+        let (frame, padding, padding_box) = (&grid.frame, grid.padding, grid.padding_box);
+        let child_style = self.style(child);
+        let names = parts(self.grid_text(child));
+        let lines_of = child_style.grid;
+        let mut area = [(0.0, padding_box[0]), (0.0, padding_box[1])];
+        {
+            let grid = lines_of;
             for (axis, (lines, line_names)) in [
                 ((grid.column_start, grid.column_end), (names[7], names[8])),
                 ((grid.row_start, grid.row_end), (names[5], names[6])),
@@ -1980,41 +2548,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     (_, End::Line(b)) => (None, Some(b)),
                     _ => (None, None),
                 };
-                let (first, count) = frame.axis(axis);
-                let leading = frame.leading[axis];
-                let line = |line: Option<i32>| {
-                    line.map(|line| line + leading)
-                        .filter(|line| (0..=count as i32).contains(line))
-                        .map(|line| line as usize)
+                let (leading, size) = (i64::from(frame.leading[axis]), i64::from(frame.size[axis]));
+                let most = i64::from(strings::MAX_GRID_LINE);
+                let line = |line: Option<i64>| {
+                    line.map(|line| line.clamp(-most, most) + leading)
+                        .filter(|line| (0..=size).contains(line))
+                        .map(|line| line as i32)
                 };
                 let start_padding = if axis == 0 { padding.left } else { padding.top };
                 let from = line(a).map_or(0.0, |line| {
-                    start_padding + self.line_start(first, count, line)
+                    start_padding + self.line_start(frame, axis, line)
                 });
                 let to = line(b).map_or(padding_box[axis], |line| {
-                    start_padding + self.line_end(first, count, line)
+                    start_padding + self.line_end(frame, axis, line)
                 });
                 area[axis] = (from, (to - from).max(0.0));
             }
-            let static_frame = StaticFrame {
-                x: 0.0,
-                y: 0.0,
-                width: area[0].1,
-                height: area[1].1,
-                block_y: None,
-            };
-            let (record, x, y, margins) =
-                self.absolute_box(child, depth, area[0].1, area[1].1, &style, static_frame)?;
-            let laid_out = self.ws.records[record as usize];
-            let placed = self.push_record(BoxRecord {
-                x: style.border.left + area[0].0 + x,
-                y: style.border.top + area[1].0 + y,
-                margins,
-                ..laid_out
-            })?;
-            self.ws.results[result_base + index] = placed;
         }
-        Ok(())
+        area
     }
 
     /// Whether an item's width follows its rows' height: a ratio and a percentage height.
@@ -2115,36 +2666,62 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         gap: f64,
         alignment: Distribute,
     ) {
-        let (first, count) = frame.axis(axis);
+        let (first, _) = frame.axis(axis);
+        let (ranges, range_count) = frame.range_axis(axis);
         let free = space - self.axis_size(frame, axis, gap);
-        let live = self.ws.grid_tracks[first..first + count]
+        let live: u64 = self.ws.grid_ranges[ranges..ranges + range_count]
             .iter()
-            .filter(|track| !track.collapsed)
-            .count();
-        let (start, between) = distribution(alignment, free, live);
+            .filter(|range| !range.collapsed)
+            .map(|range| u64::from(range.tracks))
+            .sum();
+        let (start, between) = distribution(alignment, free, live as usize);
+        let step = gap + between;
         let mut position = start;
         let mut started = false;
-        for track in &mut self.ws.grid_tracks[first..first + count] {
-            if track.collapsed {
-                track.position = position;
+        for index in ranges..ranges + range_count {
+            let range = self.ws.grid_ranges[index];
+            let runs = first + range.first as usize;
+            let sizes: f64 = self.ws.grid_tracks[runs..runs + range.runs as usize]
+                .iter()
+                .map(|track| track.base * track.tracks())
+                .sum();
+            let range = &mut self.ws.grid_ranges[index];
+            range.step = step;
+            if range.collapsed {
+                range.position = position;
+                range.end = position;
                 continue;
             }
             if started {
-                position += gap + between;
+                position += step;
             }
             started = true;
-            track.position = position;
-            position += track.base;
+            range.position = position;
+            position += sizes + f64::from(range.tracks - 1) * step;
+            range.end = position;
+        }
+        // A collapsed track's lines start what follows where the next track starts, past the gutter, and end what comes
+        // before where the previous one ends (as Chromium).
+        let mut next = position;
+        for range in self.ws.grid_ranges[ranges..ranges + range_count]
+            .iter_mut()
+            .rev()
+        {
+            if range.collapsed {
+                range.position = next;
+            } else {
+                next = range.position;
+            }
         }
     }
 
     /// An item's area in an axis once its tracks are placed: its start in the content box and its size.
     fn area(&self, frame: &GridFrame<'s>, entry: GridItem, axis: usize) -> (f64, f64) {
-        let (first, _) = frame.axis(axis);
-        let lines = entry.lines[axis];
-        let start = self.ws.grid_tracks[first + lines.0 as usize];
-        let end = self.ws.grid_tracks[first + lines.1 as usize - 1];
-        (start.position, end.position + end.base - start.position)
+        let (ranges, _) = frame.range_axis(axis);
+        let (start, end) = entry.spans[axis];
+        let from = self.ws.grid_ranges[ranges + start as usize];
+        let to = self.ws.grid_ranges[ranges + end as usize - 1];
+        (from.position, to.end - from.position)
     }
 
     /// Lay an item out for an area `width` wide (and `height` high once rows are sized): stretched when its

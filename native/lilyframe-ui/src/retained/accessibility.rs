@@ -11,7 +11,8 @@
 //! (button, check box, radio, switch, link, heading, tab, menu item, list item, text), the names of its descendants
 //! in tree order (a labelled descendant gives its label, a text leaf its string). White space is collapsed into
 //! single spaces and trimmed. States are the node's accessibility states plus whether it takes focus and is focused.
-//! Entries come in tree (pre)order, each naming its parent's entry; bounds are border boxes in scene coordinates.
+//! Entries come in tree (pre)order, each naming its parent's entry; bounds are border boxes in scene coordinates,
+//! where they are drawn (moved by the scroll offsets of the boxes they are in, document ABI 18).
 #![forbid(unsafe_code)]
 
 use super::paint::PaintRect;
@@ -216,6 +217,8 @@ impl UiDocument {
                         counts.focused = Some(counts.nodes);
                     }
                     let rect = node.rect.unwrap_or(super::Rect::EMPTY);
+                    // Where it is drawn: its scrolling ancestors move it.
+                    let (scrolled_x, scrolled_y) = self.scrolled_by(id.slot);
                     let entry = saturate(counts.nodes);
                     sink.node(AccessNode {
                         node: id,
@@ -230,8 +233,8 @@ impl UiDocument {
                         name_start: saturate(name_start),
                         name_length: saturate(name_length),
                         bounds: PaintRect {
-                            x: rect.x,
-                            y: rect.y,
+                            x: rect.x - scrolled_x,
+                            y: rect.y - scrolled_y,
                             width: rect.width,
                             height: rect.height,
                         },

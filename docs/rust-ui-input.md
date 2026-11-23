@@ -12,7 +12,16 @@ A point hits what the display list draws there:
   one of its rounded corners (the same clamped radii the display list draws);
 - a node whose overflow is not `visible` clips its descendants to its padding box, with the inner radii, as its
   `PUSH_CLIP` does: a child overflowing its clipping parent is not hit outside the clip;
-- a `display: none` subtree is never hit.
+- a `display: none` subtree is never hit;
+- a node with `pointer-events: none` is never hit, its children still can be (document ABI 17);
+- a scroll container's descendants are hit where they are drawn, moved by its scroll offset (document ABI 18): the
+  point goes into each scroll container's content moved by its offset, the container's own box and clip where they
+  are. A seeded test scrolls every scroll container of 20 random documents and compares 8,000 points with the
+  independent scan, each box moved by its ancestors' offsets, and the display list's boxes and clips with where the
+  boxes are hit;
+- a fixed box (document ABI 19) takes the point as it comes, cut off by no clip but the root's: the walk goes on below a
+  clip that does not hold the point only where a fixed box is (a flag each node keeps, set with its bounds), and the
+  seeded test has fixed boxes too, the display list's clip stack at each box checked against its clipping ancestors.
 
 The search runs the display list's stacking order backwards (document ABI 12): in a stacking context, its positive
 layers from the highest, its positioned boxes, its in-flow boxes, its negative layers, then its own box. Each walk is
@@ -101,5 +110,5 @@ Windows 11, x64, release, through C# (`examples/RustUiRetainedBench`, 200 calls 
 
 ## Not yet
 
-Pointer capture (`setPointerCapture`), wheel and scroll offsets, `pointer-events: none`, double clicks and click
-counts, gestures, touch-action. Keyboard and focus are the next step.
+Pointer capture (`setPointerCapture`), wheel input (the host turns it into scroll offsets, document ABI 18), double
+clicks and click counts, gestures, touch-action.

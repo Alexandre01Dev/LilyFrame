@@ -229,12 +229,49 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * under the new LF_UI_SEMANTIC_POINTER. A node's computed cursor is its own, else its nearest
  * ancestor's, else auto; lf_ui_document_cursor_at gives it at points, auto resolved as Chromium.
  * pointer-events: none keeps a node from being hit (hit-testing, pointer events, cursors); its
- * children still can be.
- * Document ABIs 1 to 16 are refused.
+ * children still can be. Grids as large as Chromium's: repeat() takes any positive count and a grid
+ * line any integer, clamped as Chromium (LF_UI_MAX_GRID_LINE, now 10000000; ABI 16 refused past 10000).
+ * Document ABI 18: scrolling. lf_ui_document_set_scroll scrolls a scroll container (overflow hidden,
+ * scroll or auto) to an offset, clamped to its scrollable overflow as Chromium clamps it; its
+ * descendants are drawn moved up and left by it, its own box and clip stay. Hit-testing, cursors,
+ * pointer events (their local positions), the display list and the accessibility tree's bounds see
+ * the boxes where they are drawn; the scene keeps them where they are laid out. A batch clamps the
+ * offsets again; a removed node's goes. lf_ui_document_scroll_states reads them. No structure changes.
+ * Document ABI 19: LF_UI_POSITION_FIXED (3), CSS position: fixed with the root as the viewport: out of
+ * flow, laid out in the root's padding box whatever its ancestors (insets, percentages; without insets
+ * at its static position, as the layout puts it, whatever is scrolled), always a stacking context,
+ * drawn and hit where it is laid out whatever its ancestors scroll, and clipped by none of them but the
+ * root. No structure changes.
+ * Document ABI 20: margin-trim. lf_ui_style grows by 8 bytes (776; lf_ui_op 864, its semantics mask at
+ * 856) with margin_trim (LF_UI_MARGIN_TRIM_* bits, under LF_UI_FIELD_MARGIN) and a reserved zero word.
+ * A block container trims its first in-flow children's block-start margins and its last ones'
+ * block-end margins, with every margin collapsing with them (CSS Box 4 margin-trim, as Chromium); the
+ * boxes collapsing through at a trimmed end sit at the content's end. The inline bits are kept and do
+ * nothing yet (flex and grid containers).
+ * Document ABI 21: floats. lf_ui_style grows by 8 bytes (784; lf_ui_op 872, its semantics mask at 864)
+ * with float_side (LF_UI_FLOAT_*, CSS float) and clear (LF_UI_CLEAR_*), under LF_UI_FIELD_POSITION.
+ * A float child of a block container is out of the flow at its left or right, at its shrink-to-fit
+ * width, as high as it may and as far to its side as earlier floats leave room for (lower where it
+ * does not fit); line boxes beside floats are shortened, formatting context roots and measured
+ * content go beside them, clear puts a box below them, and a formatting context's root holds its
+ * floats. A flex or grid item's float, and an absolute or fixed box's, does nothing.
+ * Document ABI 22: LF_UI_DISPLAY_CONTENTS (19), CSS display: contents: the node has no box of its own;
+ * its children are laid out, set in lines and painted in its place, as its parent's (flex items of a
+ * flex parent, inline content of its block's lines). It stays in the tree for events, focus and the
+ * accessibility tree, with an empty box at the origin (as Chromium's getBoundingClientRect); its own
+ * box properties do nothing. A root that is one is laid out as a block. No structure changes.
+ * Document ABI 23: the size keywords (CSS Sizing 3 §3.2, CSS Sizing 4 stretch) as lf_ui_length units,
+ * value 0, for width, height, their min and max and the flex basis only (elsewhere malformed):
+ * LF_UI_LENGTH_MIN_CONTENT and _MAX_CONTENT (the box's min-content or max-content width), _FIT_CONTENT
+ * (its max-content width within the room its containing block leaves, never under its min-content one)
+ * and _STRETCH (that room; -webkit-fill-available). In the block axis all but STRETCH (a definite
+ * containing block's height less the margins) behave as auto, as in Chromium. As min-width or
+ * max-width they limit the width; as a flex basis they size the base size. No structure changes.
+ * Document ABIs 1 to 22 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 17u
+#define LF_UI_DOCUMENT_ABI_VERSION 23u
 #define LF_UI_MAX_OPERATIONS 10000u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
@@ -365,6 +402,12 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_POINTER_EDITABLE (1u << 0)    /* editable content with its subtree: its auto cursor is text */
 #define LF_UI_POINTER_NONE (1u << 1)        /* pointer-events: none: never hit; its children still can be */
 
+/* lf_ui_style.margin_trim (ABI 20, under LF_UI_FIELD_MARGIN): CSS margin-trim; block is both block bits. */
+#define LF_UI_MARGIN_TRIM_BLOCK_START (1u << 0)
+#define LF_UI_MARGIN_TRIM_INLINE_END (1u << 1)
+#define LF_UI_MARGIN_TRIM_BLOCK_END (1u << 2)
+#define LF_UI_MARGIN_TRIM_INLINE_START (1u << 3)
+
 /* lf_ui_style.focus. */
 #define LF_UI_FOCUS_NONE 0u                 /* takes no focus; tab_index 0 */
 #define LF_UI_FOCUS_FOCUSABLE 1u            /* takes focus; tab_index as HTML's tabindex */
@@ -425,6 +468,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_DISPLAY_TABLE_COLUMN 15u
 #define LF_UI_DISPLAY_TABLE_COLUMN_GROUP 16u
 #define LF_UI_DISPLAY_GRID 17u                /* ABI 16: a grid container (CSS Grid 1) */
+#define LF_UI_DISPLAY_CONTENTS 19u            /* ABI 22: no box; its children in its place */
 #define LF_UI_DISPLAY_INLINE_GRID 18u         /* an inline-level grid: one unbreakable box in a line */
 #define LF_UI_TABLE_LAYOUT_AUTO 0u
 #define LF_UI_TABLE_LAYOUT_FIXED 1u
@@ -439,11 +483,13 @@ void lf_ui_context_destroy(lf_ui_context *context);
 /* A grid item's line (lf_ui_grid_line.kind): AUTO (integer 0, no name); LINE, the integer-th line,
  * negative from the end, never 0 without a name (with a name: the integer-th line so named, 0 the name
  * alone); SPAN, integer tracks, at least 1 without a name (with a name: up to the integer-th line so
- * named, 0 meaning 1). |integer| <= LF_UI_MAX_GRID_LINE. */
+ * named, 0 meaning 1). Any integer (since ABI 17): the lines an item resolves to are clamped within
+ * LF_UI_MAX_GRID_LINE of the explicit grid's first line, its spans to as many tracks, and the explicit
+ * grid stops at as many tracks (Chromium's kGridMaxTracks); repeat() takes any positive count. */
 #define LF_UI_GRID_LINE_AUTO 0u
 #define LF_UI_GRID_LINE_LINE 1u
 #define LF_UI_GRID_LINE_SPAN 2u
-#define LF_UI_MAX_GRID_LINE 10000
+#define LF_UI_MAX_GRID_LINE 10000000
 /* justify-self / justify-items of a block-level box in block layout (ABI 10), with LF_UI_JUSTIFY_SAFE */
 #define LF_UI_JUSTIFY_SELF_AUTO 0u   /* justify-self: the parent's justify-items; justify-items: normal */
 #define LF_UI_JUSTIFY_SELF_NORMAL 1u /* fill the line */
@@ -482,6 +528,15 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_POSITION_RELATIVE 0u /* in flow, offset by its insets; a containing block */
 #define LF_UI_POSITION_ABSOLUTE 1u /* out of flow, in its containing block's padding box */
 #define LF_UI_POSITION_STATIC 2u   /* in flow, insets ignored; not a containing block (ABI 8) */
+#define LF_UI_POSITION_FIXED 3u    /* out of flow, in the root's padding box; moved by no scroll (ABI 19) */
+/* lf_ui_style.float_side and clear (ABI 21, under LF_UI_FIELD_POSITION). */
+#define LF_UI_FLOAT_NONE 0u
+#define LF_UI_FLOAT_LEFT 1u
+#define LF_UI_FLOAT_RIGHT 2u
+#define LF_UI_CLEAR_NONE 0u
+#define LF_UI_CLEAR_LEFT 1u
+#define LF_UI_CLEAR_RIGHT 2u
+#define LF_UI_CLEAR_BOTH 3u
 #define LF_UI_OVERFLOW_VISIBLE 0u
 #define LF_UI_OVERFLOW_HIDDEN 1u
 #define LF_UI_OVERFLOW_SCROLL 2u
@@ -492,6 +547,10 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_LENGTH_AUTO 0u
 #define LF_UI_LENGTH_POINTS 1u
 #define LF_UI_LENGTH_PERCENT 2u         /* 0..100, of the containing block (margins and padding: its width) */
+#define LF_UI_LENGTH_MIN_CONTENT 3u     /* ABI 23, sizes only, value 0: the min-content size */
+#define LF_UI_LENGTH_MAX_CONTENT 4u     /* the max-content size */
+#define LF_UI_LENGTH_FIT_CONTENT 5u     /* the max-content size within the room, never under the min-content one */
+#define LF_UI_LENGTH_STRETCH 6u         /* the room the containing block leaves (-webkit-fill-available) */
 #define LF_UI_CONTENT_NONE 0u           /* laid out by its style */
 #define LF_UI_CONTENT_MEASURED 1u       /* a leaf the measure callback sizes; content is the host's key */
 #define LF_UI_CONTENT_TEXT 2u           /* a text leaf: font, text range and text style; content zero */
@@ -709,7 +768,13 @@ typedef struct lf_ui_style {
     uint32_t cursor_image;      /* offset 756: the host's image, 0 for none (needs a keyword) */
     uint32_t user_select;       /* offset 760: LF_UI_USER_SELECT_* */
     uint32_t pointer;           /* offset 764: LF_UI_POINTER_* bits */
-} lf_ui_style;                  /* size 768 */
+    /* ABI 20, FIELD_MARGIN */
+    uint32_t margin_trim;       /* offset 768: LF_UI_MARGIN_TRIM_* bits */
+    uint32_t margin_trim_reserved; /* offset 772: zero */
+    /* ABI 21, FIELD_POSITION */
+    uint32_t float_side;        /* offset 776: LF_UI_FLOAT_* */
+    uint32_t clear;             /* offset 780: LF_UI_CLEAR_* */
+} lf_ui_style;                  /* size 784 */
 
 /*
  * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).
@@ -728,9 +793,9 @@ typedef struct lf_ui_op {
     lf_ui_node_ref parent;  /* offset 32 */
     lf_ui_node_ref before;  /* offset 56 */
     lf_ui_style style;      /* offset 80 */
-    uint32_t semantics;     /* offset 848: LF_UI_SEMANTIC_* mask */
-    uint32_t reserved;      /* offset 852: zero */
-} lf_ui_op;                 /* size 856 */
+    uint32_t semantics;     /* offset 864: LF_UI_SEMANTIC_* mask */
+    uint32_t reserved;      /* offset 868: zero */
+} lf_ui_op;                 /* size 872 */
 
 /* One axis of a measure request: LF_UI_MEASURE_*; size is set for EXACTLY and AT_MOST, else 0. */
 typedef struct lf_ui_measure_axis {
@@ -994,6 +1059,33 @@ uint32_t lf_ui_document_cursor_at(lf_ui_document *document, const lf_ui_point *p
 uint32_t lf_ui_document_hit_test(lf_ui_document *document, const lf_ui_point *points,
                                  uint32_t point_count, lf_ui_node_id *hits, uint32_t hit_capacity,
                                  lf_ui_pointer_result *out_result);
+
+/* A node's scroll position (ABI 18): where to scroll it (max_x and max_y ignored), or where it is
+ * scrolled and how far it scrolls: its scrollable overflow (its children's border boxes, the in-flow
+ * ones with its end padding after them, and what their descendants reach while no box clips them)
+ * past its scrollport (its padding box less its scrollbars), right and down; 0 for a box that is not
+ * a scroll container. */
+typedef struct lf_ui_scroll {
+    lf_ui_node_id node;     /* offset 0 */
+    double x;               /* offset 16 */
+    double y;               /* offset 24 */
+    double max_x;           /* offset 32 */
+    double max_y;           /* offset 40 */
+} lf_ui_scroll;             /* size 48 */
+
+/* Scroll each entry's node to its x and y, each clamped between 0 and how far it scrolls, in order,
+ * and write one state per entry (all zero for an identifier naming no live node, which changes
+ * nothing); state_capacity must be at least scroll_count. A non-finite offset is
+ * LF_UI_MALFORMED_INPUT at its entry (out_result->error_input) and changes nothing. The host draws
+ * the display list again. Buffer and status rules as for hit-testing. */
+uint32_t lf_ui_document_set_scroll(lf_ui_document *document, const lf_ui_scroll *scrolls,
+                                   uint32_t scroll_count, lf_ui_scroll *states, uint32_t state_capacity,
+                                   lf_ui_pointer_result *out_result);
+
+/* Each node's scroll state, all zero for an identifier naming no live node. */
+uint32_t lf_ui_document_scroll_states(lf_ui_document *document, const lf_ui_node_id *nodes,
+                                      uint32_t node_count, lf_ui_scroll *states, uint32_t state_capacity,
+                                      lf_ui_pointer_result *out_result);
 
 /*
  * Focus and keyboard (document ABI 6). A node takes focus when its focus is FOCUSABLE, it is not

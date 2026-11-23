@@ -10,10 +10,16 @@ does not do yet.
 - **Track lists** (`grid-template-columns`, `-rows`): each size a `minmax(min, max)` (a single breadth is both, an
   `fr`'s minimum is `auto`, `fit-content(x)` is `minmax(auto, max-content)` with its growth limit clamped at `x`);
   `repeat(n, …)` repeats its tracks and their line names; an automatic repeat (`auto-fill`, `auto-fit`) repeats as
-  often as fits in the content box's definite size, else its maximum size, at least once; with only a definite
+  often as fits (each track counted at its fixed maximum, or its fixed minimum when that is larger or the maximum is not
+  fixed, as Chromium: WPT `grid-auto-repeat-minmax`) in the content box's definite size, else its maximum size, at least once; with only a definite
   minimum size, as few times as reach it (§7.2.3.2). An `auto-fit` repeat's tracks no item lands in are collapsed: no
-  size, no gutter on either side.
-- **Line names** are kept per line; adjacent lists merge.
+  size, no gutter on either side; a collapsed track's lines start what follows where the next track starts (past its
+  gutter) and end what comes before where the previous one ends (as Chromium; an absolute child's area).
+- **Line names** name lines; a name in a repeat names its line in every repetition, a line named twice is named once.
+- **Limits** (Chromium's `kGridMaxTracks`, `LF_UI_MAX_GRID_LINE`): a repeat takes any positive count, and the explicit
+  grid stops at 10,000,000 tracks (tracks and names past it are dropped); an item's lines are clamped within
+  10,000,000 of the explicit grid's first line (a start at most one before the far end), its spans to as many tracks;
+  so an axis has at most 20,000,000 tracks. Edge 158 gives these boxes (see the tests).
 - **Template areas** make the explicit grid at least as large as they are, and name the lines at their edges
   `<area>-start` and `<area>-end`. Tracks the areas add beyond the template lists are sized by `grid-auto-*`.
 
@@ -31,6 +37,24 @@ does not do yet.
   minor axis is as wide as the explicit grid, the definite placements and the widest automatic span.
 - The implicit grid holds every item: tracks before the explicit grid (negative lines) cycle `grid-auto-*` backwards,
   tracks after it forwards.
+
+## Large grids: ranges of tracks
+
+Nothing is held per track (as Chromium's ranges and sets): an axis's tracks are cut into ranges wherever an item, a
+repeat or the explicit grid starts or ends, so that every item spans whole ranges and a range's tracks cycle through
+one list of sizes (a repeat's, or the auto tracks'). A range holds one track per distinct size with how many tracks it
+stands for; the sizing treats those alike (each gets what one gets, sums and shares count them), and places the
+ranges, a line inside a range found from its sizes and their counts. Templates are held once, not repeated; a name in
+a repeat is the lines it names, `times` of them a repetition apart, and the n-th line so named is found by counting
+(each name's lines and area edges, less the lines several name, which are their ends) and halving. Auto-placement
+takes cells only while the occupancy grid would hold at most 2^20 of them; past that (a huge explicit grid, lines far
+apart) it places against the items, each place tried jumping past the furthest item that takes it, a row tried from
+its start past the nearest end of what overlaps it. So `repeat(10000000, 1px)` costs what `1px` does: 300 auto-placed
+items in it take 1.0 ms in release, as in `1fr 4fr 1fr` (1.4 to 1.5; `grid_timings`, with the stateless check of the
+tests), and the pools hold the ranges, not the tracks. Ordinary grids lay out as fast as before (300 items in `1fr 4fr
+1fr`, `repeat(12, minmax(0px, 1fr))` with spans, `auto-fill`, intrinsic columns: 1.0 to 1.5 ms either way; 3000 items
+in ten columns 10.6 to 11.9 ms before, 9.0 to 9.9 after); a list of 42,000 tracks written out, names on each line,
+26.7 ms both.
 
 ## Track sizing (§11)
 
@@ -62,7 +86,8 @@ spans, at least its minimum one; across flexible tracks, what exceeds its inflex
 most 1), except a scroll container's, as Chromium. A `fit-content` argument caps a base size only for a scroll
 container. A growth-limit step makes every affected infinite limit finite, even with nothing to add. A grid whose height
 is automatic sizes its rows again in the height they give it (or its minimum height), its percentages resolved and its
-fractions shared in it (§7.2.1: so `0.5fr` takes half).
+fractions shared in it (§7.2.1: so `0.5fr` takes half); a maximum height smaller than the rows leaves them as they
+are, overflowing (as Chromium: WPT `grid-track-ignores-max-size-001`).
 
 Items whose widths follow their rows' height (an aspect ratio and a percentage height) have their column
 contributions asked again once the rows are sized, with that height; the columns are sized again, then the rows (CSS
@@ -93,14 +118,16 @@ spans, negative numbers) against the grid with its implicit tracks; an `auto` li
 the padding edge. A start line is where its track starts, an end line where the track before it ends (the gutters stay
 out). The child is laid out in that area as in any containing block; with `auto` insets it sits where its
 `justify-self` and `align-self` put it in the area. A grid that does not contain them leaves them to its containing
-block.
+block. One whose containing block is a grid but whose parent is not (static boxes between them) takes the area its
+lines name all the same (CSS Grid 1 §9.1, as Chromium; the grid keeps its tracks until they are laid out).
 
 ## Not yet
 
 - Baseline alignment in columns (`justify-self: baseline`), last-baseline alignment.
-- Items with an aspect ratio filling their area's other size (`grid_aspect_ratio_fill_child_*`), automatic repeats
-  over a very long track list, an absolute child whose containing block is an ancestor grid (hoisted) and one past an
-  auto-fit grid's collapsed gutters: the last six of Taffy's grid fixtures.
+- Items with an aspect ratio filling their area's other size (`grid_aspect_ratio_fill_child_*`): two of Taffy's grid
+  fixtures. The other two, automatic repeats over a list of 21,000 tracks, and three more not
+  compiled yet (`repeat(10001, …)`, `repeat(32768, …)`, `repeat(40000, …)`), wait for the host to send such strings;
+  the core lays the first two out as Edge does (`huge_grids_lay_out_as_chromium_does`).
 - Subgrid, masonry, `direction: rtl`, writing modes.
 
 ## Tests and the bench
@@ -114,3 +141,12 @@ padding box. The conformance bench (`rust-ui-layout-conformance.md`) runs Taffy'
 laid out as a block); 489 of 539 with the sizing fixes after it, 514 with absolutely positioned children in their
 areas, 524 with baseline alignment (grid-in-flex 11 of 11), 528 with the
 columns and rows sized again, 533 with the baseline details (auto margins, the shim's floor, relative offsets).
+
+With ranges of tracks: `huge_grids_lay_out_as_chromium_does` (sixteen grids with the boxes Edge 158 gives them: lines 20,000 and
+10,000,005, a span of 20,000,000, counts of 10,000,001, 2^32 and 10^14, pairs repeated 3,000,000 and 6,000,000 times,
+names in repeats of 100,000 from the start, the end and as spans, auto-placement in 10,000,000 columns, automatic
+repeats after 10,000 tracks and of 21,000), `repeats_lay_out_as_their_tracks_written_out` (400 random grids: repeats
+of one to three sizes with names, items by numbers, names and spans, every alignment, rows or columns, sparse or dense,
+the same boxes as the tracks written out one by one, and the same placed against the items as in cells; it fails when
+a share forgets its count or a jump overshoots), the parser taking any count. Bench unchanged: grid 533 of 539, all
+Taffy 1404 of 1422, WPT 571.

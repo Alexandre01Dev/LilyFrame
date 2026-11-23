@@ -14,11 +14,11 @@ use std::slice;
 use super::text::UiTextFont;
 use super::{BUFFER_TOO_SMALL, INVALID_ARGUMENT, OK, PANIC, checked_range, overlaps};
 use crate::flex::{
-    Align, AlignContent, BoxSizing, Display, EdgeLengths, Edges, FlexDirection, FlexWrap, GridLine,
-    GridStyle, Justify, JustifyAlign, JustifyContent, Length, MeasureAxis, MeasureMode,
-    MeasureRequest, Overflow, Position, Size, TableStyle, VerticalAlign,
+    Align, AlignContent, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
+    Float, GridLine, GridStyle, Justify, JustifyAlign, JustifyContent, Length, MeasureAxis,
+    MeasureMode, MeasureRequest, Overflow, Position, Size, TableStyle, VerticalAlign,
 };
-use crate::grid::MAX_GRID_LINE;
+
 use crate::layout::MAX_NODES;
 #[cfg(test)]
 use crate::retained::grid_part;
@@ -39,7 +39,7 @@ pub use accessibility::lf_ui_document_read_accessibility;
 pub use keys::{lf_ui_document_focused, lf_ui_document_key_events};
 pub use pointer::{
     lf_ui_document_cursor_at, lf_ui_document_hit_test, lf_ui_document_node_states,
-    lf_ui_document_pointer_events,
+    lf_ui_document_pointer_events, lf_ui_document_scroll_states, lf_ui_document_set_scroll,
 };
 
 /// Version of the retained-document structures and exports, checked by `lf_ui_document_create`.
@@ -84,7 +84,19 @@ pub use pointer::{
 /// image), `user_select` (`LF_UI_USER_SELECT_*`) and `pointer` (`LF_UI_POINTER_*`: editable, `pointer-events:
 /// none`) under the new semantics bit `LF_UI_SEMANTIC_POINTER` (`lf_ui_style` 768 bytes, `lf_ui_op` 856);
 /// `lf_ui_document_cursor_at`.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 17;
+/// Version 18: scrolling. `lf_ui_document_set_scroll` and `lf_ui_document_scroll_states` (`lf_ui_scroll`): a scroll
+/// container's offset, clamped to its scrollable overflow; hit-testing, cursors, pointer events, the display list and
+/// the accessibility tree see the boxes where they are drawn.
+/// Version 19: `LF_UI_POSITION_FIXED` (3): out of flow in the root's padding box, a stacking context, moved by no
+/// scroll offset and clipped by no ancestor but the root.
+/// Version 20: `margin-trim`. The style's `margin_trim` (`LF_UI_MARGIN_TRIM_*` bits, under `LF_UI_FIELD_MARGIN`)
+/// and a reserved word (`lf_ui_style` 776 bytes, `lf_ui_op` 864).
+/// Version 21: floats. The style's `float_side` (`LF_UI_FLOAT_*`) and `clear` (`LF_UI_CLEAR_*`), under
+/// `LF_UI_FIELD_POSITION` (`lf_ui_style` 784 bytes, `lf_ui_op` 872).
+/// Version 22: `LF_UI_DISPLAY_CONTENTS` (19): no box of its own, its children in its place.
+/// Version 23: the size keywords `LF_UI_LENGTH_MIN_CONTENT`, `_MAX_CONTENT`, `_FIT_CONTENT` and `_STRETCH` (3 to 6,
+/// value zero) for the sizes, their limits and the flex basis.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 23;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -203,6 +215,10 @@ const REF_INSERTED: u32 = 2;
 const LENGTH_AUTO: u32 = 0;
 const LENGTH_POINTS: u32 = 1;
 const LENGTH_PERCENT: u32 = 2;
+const LENGTH_MIN_CONTENT: u32 = 3;
+const LENGTH_MAX_CONTENT: u32 = 4;
+const LENGTH_FIT_CONTENT: u32 = 5;
+const LENGTH_STRETCH: u32 = 6;
 
 const SCENE_INSERT: u32 = 1;
 const SCENE_REMOVE: u32 = 2;
@@ -384,6 +400,12 @@ pub struct RawStyle {
     pub cursor_image: u32,
     pub user_select: u32,
     pub pointer: u32,
+    /// `LF_UI_MARGIN_TRIM_*` bits, under `LF_UI_FIELD_MARGIN`, and a reserved zero word.
+    pub margin_trim: u32,
+    pub margin_trim_reserved: u32,
+    /// `LF_UI_FLOAT_*` and `LF_UI_CLEAR_*`, under `LF_UI_FIELD_POSITION`.
+    pub float_side: u32,
+    pub clear: u32,
 }
 
 /// `lf_ui_grid_line`: one end of a grid item's placement: `LF_UI_GRID_LINE_*`, an integer and a name in the batch's
@@ -640,9 +662,12 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 856);
-    assert!(std::mem::offset_of!(RawOperation, semantics) == 848);
-    assert!(size_of::<RawStyle>() == 768);
+    assert!(size_of::<RawOperation>() == 872);
+    assert!(std::mem::offset_of!(RawOperation, semantics) == 864);
+    assert!(size_of::<RawStyle>() == 784);
+    assert!(DISPLAYS.len() == 20);
+    assert!(std::mem::offset_of!(RawStyle, margin_trim) == 768);
+    assert!(std::mem::offset_of!(RawStyle, float_side) == 776);
     assert!(std::mem::offset_of!(RawStyle, cursor) == 752);
     assert!(std::mem::offset_of!(RawStyle, pointer) == 764);
     assert!(std::mem::offset_of!(RawStyle, grid_template_columns_offset) == 640);
@@ -1527,13 +1552,22 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         fields::POSITION,
         {
             layout.position = position(raw.position)?;
+            layout.float = tag(raw.float_side, &[Float::None, Float::Left, Float::Right])?;
+            layout.clear = tag(
+                raw.clear,
+                &[Clear::None, Clear::Left, Clear::Right, Clear::Both],
+            )?;
             style.z_index = match raw.z_index_kind {
                 Z_INDEX_AUTO if raw.z_index == 0 => None,
                 Z_INDEX_INTEGER => Some(raw.z_index),
                 _ => return None,
             };
         },
-        raw.position == 0 && raw.z_index_kind == 0 && raw.z_index == 0
+        raw.position == 0
+            && raw.z_index_kind == 0
+            && raw.z_index == 0
+            && raw.float_side == 0
+            && raw.clear == 0
     );
     field!(
         fields::OVERFLOW,
@@ -1568,37 +1602,37 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     );
     field!(
         fields::BASIS,
-        layout.basis = length(&raw.basis)?,
+        layout.basis = size(&raw.basis)?,
         zero_length(&raw.basis)
     );
     field!(
         fields::WIDTH,
-        layout.width = length(&raw.width)?,
+        layout.width = size(&raw.width)?,
         zero_length(&raw.width)
     );
     field!(
         fields::HEIGHT,
-        layout.height = length(&raw.height)?,
+        layout.height = size(&raw.height)?,
         zero_length(&raw.height)
     );
     field!(
         fields::MIN_WIDTH,
-        layout.min_width = length(&raw.min_width)?,
+        layout.min_width = size(&raw.min_width)?,
         zero_length(&raw.min_width)
     );
     field!(
         fields::MIN_HEIGHT,
-        layout.min_height = length(&raw.min_height)?,
+        layout.min_height = size(&raw.min_height)?,
         zero_length(&raw.min_height)
     );
     field!(
         fields::MAX_WIDTH,
-        layout.max_width = length(&raw.max_width)?,
+        layout.max_width = size(&raw.max_width)?,
         zero_length(&raw.max_width)
     );
     field!(
         fields::MAX_HEIGHT,
-        layout.max_height = length(&raw.max_height)?,
+        layout.max_height = size(&raw.max_height)?,
         zero_length(&raw.max_height)
     );
     field!(
@@ -1618,9 +1652,15 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     );
     field!(
         fields::MARGIN,
-        layout.margin = edge_lengths(&raw.margin)?,
-        zero_edges(&raw.margin)
+        {
+            layout.margin = edge_lengths(&raw.margin)?;
+            layout.margin_trim = margin_trim_bits(raw.margin_trim)?;
+        },
+        zero_edges(&raw.margin) && raw.margin_trim == 0
     );
+    if raw.margin_trim_reserved != 0 {
+        return None;
+    }
     field!(
         fields::INSET,
         layout.inset = edge_lengths(&raw.inset)?,
@@ -1775,6 +1815,11 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     Some(style)
 }
 
+/// `margin-trim` bits: any of the four `LF_UI_MARGIN_TRIM_*`.
+fn margin_trim_bits(raw: u32) -> Option<u8> {
+    (raw & !u32::from(crate::flex::margin_trim::ALL) == 0).then_some(raw as u8)
+}
+
 fn length(raw: &RawLength) -> Option<Length> {
     if raw.reserved != 0 {
         return None;
@@ -1785,6 +1830,21 @@ fn length(raw: &RawLength) -> Option<Length> {
         LENGTH_PERCENT => Some(Length::Percent(raw.value)),
         _ => None,
     }
+}
+
+/// A size, its limits or the flex basis: a length, or a size keyword (value zero).
+fn size(raw: &RawLength) -> Option<Length> {
+    if raw.reserved != 0 {
+        return None;
+    }
+    let keyword = match raw.unit {
+        LENGTH_MIN_CONTENT => Length::MinContent,
+        LENGTH_MAX_CONTENT => Length::MaxContent,
+        LENGTH_FIT_CONTENT => Length::FitContent,
+        LENGTH_STRETCH => Length::Stretch,
+        _ => return length(raw),
+    };
+    (raw.value.to_bits() == 0).then_some(keyword)
 }
 
 fn zero_length(raw: &RawLength) -> bool {
@@ -1812,7 +1872,7 @@ fn tag<T: Copy>(value: u32, table: &[T]) -> Option<T> {
 }
 
 /// `LF_UI_DISPLAY_*`: the inner display, and whether the outer one is inline.
-const DISPLAYS: [(Display, bool); 19] = [
+const DISPLAYS: [(Display, bool); 20] = [
     (Display::Flex, false),
     (Display::Block, false),
     (Display::None, false),
@@ -1832,6 +1892,7 @@ const DISPLAYS: [(Display, bool); 19] = [
     (Display::TableColumnGroup, false),
     (Display::Grid, false),
     (Display::Grid, true),
+    (Display::Contents, false),
 ];
 
 /// A table's and its parts' fields: known tags, spans within HTML's limits (the spacing's range is the style's
@@ -1874,19 +1935,17 @@ fn grid(raw: &RawStyle) -> Option<(GridStyle, Option<GridText>)> {
     let line = |raw: RawGridLine| -> Option<(GridLine, Label)> {
         let name = range(raw.name_offset, raw.name_length)?;
         let named = name.length != 0;
-        let within = raw.integer.unsigned_abs() <= MAX_GRID_LINE;
+        // Any integer: the layout clamps the lines it resolves to (`LF_UI_MAX_GRID_LINE`).
         let line = match raw.kind {
             GRID_LINE_AUTO if raw.integer == 0 && !named => GridLine::Auto,
-            GRID_LINE_LINE if within && (raw.integer != 0 || named) => GridLine::Line {
+            GRID_LINE_LINE if raw.integer != 0 || named => GridLine::Line {
                 number: raw.integer,
                 named,
             },
-            GRID_LINE_SPAN if within && (raw.integer > 0 || named && raw.integer == 0) => {
-                GridLine::Span {
-                    count: raw.integer as u32,
-                    named,
-                }
-            }
+            GRID_LINE_SPAN if raw.integer > 0 || named && raw.integer == 0 => GridLine::Span {
+                count: raw.integer as u32,
+                named,
+            },
             _ => return None,
         };
         Some((line, name))
@@ -2035,7 +2094,12 @@ fn align_content(value: u32) -> Option<AlignContent> {
 fn position(value: u32) -> Option<Position> {
     tag(
         value,
-        &[Position::Relative, Position::Absolute, Position::Static],
+        &[
+            Position::Relative,
+            Position::Absolute,
+            Position::Static,
+            Position::Fixed,
+        ],
     )
 }
 
@@ -2247,6 +2311,16 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 reserved: 0,
                 value,
             },
+            keyword => RawLength {
+                unit: match keyword {
+                    Length::MinContent => LENGTH_MIN_CONTENT,
+                    Length::MaxContent => LENGTH_MAX_CONTENT,
+                    Length::FitContent => LENGTH_FIT_CONTENT,
+                    _ => LENGTH_STRETCH,
+                },
+                reserved: 0,
+                value: 0.0,
+            },
         }
     }
     fn edges(value: EdgeLengths) -> RawEdgeLengths {
@@ -2335,7 +2409,12 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         ),
         position: index(
             layout.position,
-            &[Position::Relative, Position::Absolute, Position::Static],
+            &[
+                Position::Relative,
+                Position::Absolute,
+                Position::Static,
+                Position::Fixed,
+            ],
         ),
         overflow: index(
             layout.overflow,
@@ -2494,6 +2573,13 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         cursor_image: style.cursor_image,
         user_select: u32::from(style.user_select),
         pointer: style.pointer,
+        margin_trim: u32::from(layout.margin_trim),
+        margin_trim_reserved: 0,
+        float_side: index(layout.float, &[Float::None, Float::Left, Float::Right]),
+        clear: index(
+            layout.clear,
+            &[Clear::None, Clear::Left, Clear::Right, Clear::Both],
+        ),
     }
 }
 

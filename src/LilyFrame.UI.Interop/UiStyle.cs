@@ -51,6 +51,9 @@ public enum UiDisplay : uint
     Grid = 17,
     /// <summary>An inline-level grid: one unbreakable box in a line.</summary>
     InlineGrid = 18,
+    /// <summary>CSS <c>display: contents</c> (document ABI 22): no box of its own; its children are laid out and painted
+    /// in its place, as its parent's. It stays in the tree (events, focus, accessibility) with an empty box.</summary>
+    Contents = 19,
 }
 
 /// <summary>
@@ -163,12 +166,42 @@ public enum UiPointerFlags : uint
     PointerEventsNone = 2,
 }
 
+/// <summary>CSS <c>margin-trim</c> (<c>LF_UI_MARGIN_TRIM_*</c>, document ABI 20), patched with
+/// <see cref="UiStyleFields.Margin"/>. A block container trims its first in-flow children's block-start margins and
+/// its last ones' block-end margins, with every margin collapsing with them; the inline bits do nothing yet.</summary>
+[Flags]
+public enum UiMarginTrim : uint
+{
+    /// <summary><c>none</c>.</summary>
+    None = 0,
+    /// <summary><c>block-start</c>.</summary>
+    BlockStart = 1,
+    /// <summary><c>inline-end</c>.</summary>
+    InlineEnd = 2,
+    /// <summary><c>block-end</c>.</summary>
+    BlockEnd = 4,
+    /// <summary><c>inline-start</c>.</summary>
+    InlineStart = 8,
+    /// <summary><c>block</c>: both block edges.</summary>
+    Block = BlockStart | BlockEnd,
+    /// <summary><c>inline</c>: both inline edges.</summary>
+    Inline = InlineStart | InlineEnd,
+}
+
 /// <summary>
 /// The cursor at a point (<c>lf_ui_cursor</c>, 24 bytes, document ABI 17): the node hit (<see cref="UiNodeId.None"/>
 /// for none), its cursor with <c>auto</c> resolved, and the host's image for it (0 for none).
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 public readonly record struct UiCursorHit(UiNodeId Node, UiCursor Cursor, uint Image);
+
+/// <summary>
+/// A node's scroll position (<c>lf_ui_scroll</c>, 48 bytes, document ABI 18): where to scroll it (<see cref="MaxX"/>
+/// and <see cref="MaxY"/> ignored), or where it is scrolled and how far it scrolls: its scrollable overflow past its
+/// scrollport, right and down (0 for a box that is not a scroll container).
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public readonly record struct UiScroll(UiNodeId Node, double X, double Y, double MaxX = 0, double MaxY = 0);
 
 /// <summary>A grid container's CSS <c>grid-auto-flow</c> (<c>LF_UI_GRID_FLOW_*</c>, document ABI 16).</summary>
 [Flags]
@@ -204,7 +237,8 @@ public record struct UiGridLine
     /// <summary>What it is.</summary>
     public UiGridLineKind Kind;
     /// <summary>The line's number (from 1; negative from the end; not 0), the span's count (at least 1), or with a name
-    /// the count of lines so named (0: the name alone, or a span of 1); at most 10000 either way.</summary>
+    /// the count of lines so named (0: the name alone, or a span of 1). Any value: the layout clamps the lines it
+    /// resolves to within 10,000,000 of the explicit grid's first line, as Chromium (document ABI 17).</summary>
     public int Integer;
     /// <summary>The name's first byte in the batch's text; 0 without a name.</summary>
     public uint NameOffset;
@@ -363,6 +397,31 @@ public enum UiAlignContent : uint
     SpaceEvenly = 6,
 }
 
+/// <summary>CSS <c>float</c> (<c>LF_UI_FLOAT_*</c>, document ABI 21), patched with <see cref="UiStyleFields.Position"/>:
+/// a child of a block container out of the flow at its left or right; a flex or grid item's does nothing.</summary>
+public enum UiFloat : uint
+{
+    /// <summary><c>none</c>.</summary>
+    None = 0,
+    /// <summary><c>left</c> (the host maps <c>inline-start</c> by the direction).</summary>
+    Left = 1,
+    /// <summary><c>right</c>.</summary>
+    Right = 2,
+}
+
+/// <summary>CSS <c>clear</c> (<c>LF_UI_CLEAR_*</c>, document ABI 21), patched with <see cref="UiStyleFields.Position"/>.</summary>
+public enum UiClear : uint
+{
+    /// <summary><c>none</c>.</summary>
+    None = 0,
+    /// <summary>Below the left floats.</summary>
+    Left = 1,
+    /// <summary>Below the right floats.</summary>
+    Right = 2,
+    /// <summary>Below every float.</summary>
+    Both = 3,
+}
+
 /// <summary>Positioning scheme (<c>LF_UI_POSITION_*</c>).</summary>
 public enum UiPosition : uint
 {
@@ -375,6 +434,11 @@ public enum UiPosition : uint
     Absolute = 1,
     /// <summary>In flow, insets ignored; not a containing block (document ABI 8).</summary>
     Static = 2,
+    /// <summary>
+    /// CSS <c>position: fixed</c> (document ABI 19), the root as the viewport: out of flow in the root's padding box,
+    /// a stacking context, moved by no scroll offset and clipped by no ancestor but the root.
+    /// </summary>
+    Fixed = 3,
 }
 
 /// <summary>
@@ -615,6 +679,15 @@ public enum UiLengthUnit : uint
     Points = 1,
     /// <summary>0 to 100 of the containing block (margins and padding: of its width).</summary>
     Percent = 2,
+    /// <summary>Document ABI 23, sizes, their limits and the flex basis only (value 0): the min-content size.</summary>
+    MinContent = 3,
+    /// <summary>The max-content size.</summary>
+    MaxContent = 4,
+    /// <summary>The max-content size within the room the containing block leaves, never under the min-content one.
+    /// </summary>
+    FitContent = 5,
+    /// <summary>The room the containing block leaves (<c>-webkit-fill-available</c>).</summary>
+    Stretch = 6,
 }
 
 /// <summary>A CSS length (<c>lf_ui_length</c>, 16 bytes). The default value is <see cref="Auto"/>.</summary>
@@ -645,6 +718,18 @@ public readonly record struct UiLength
 
     /// <summary>A percentage, 0 to 100 (not 0 to 1).</summary>
     public static UiLength Percent(double value) => new(UiLengthUnit.Percent, value);
+
+    /// <summary><c>min-content</c> (document ABI 23; sizes, their limits and the flex basis only).</summary>
+    public static UiLength MinContent => new(UiLengthUnit.MinContent, 0);
+
+    /// <summary><c>max-content</c>.</summary>
+    public static UiLength MaxContent => new(UiLengthUnit.MaxContent, 0);
+
+    /// <summary><c>fit-content</c>.</summary>
+    public static UiLength FitContent => new(UiLengthUnit.FitContent, 0);
+
+    /// <summary><c>stretch</c> (<c>-webkit-fill-available</c>).</summary>
+    public static UiLength Stretch => new(UiLengthUnit.Stretch, 0);
 }
 
 /// <summary>Physical edge lengths (<c>lf_ui_edge_lengths</c>, 64 bytes).</summary>
@@ -706,7 +791,7 @@ public readonly record struct UiEdges
 }
 
 /// <summary>
-/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 768 bytes, document ABI 17): the fields of
+/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 784 bytes, document ABI 21): the fields of
 /// LilyFrame.Layout's <c>LayoutStyle</c>; the paint (<see cref="Rgba"/>, <see cref="BorderRgba"/>,
 /// <see cref="Radii"/>, <see cref="TextRgba"/>), which never affects layout; and the content: none, a measured leaf
 /// (<see cref="ContentKind"/> and <see cref="Content"/>), or a text leaf (<see cref="SetText"/>). Start from
@@ -911,6 +996,13 @@ public record struct UiStyle
     public UiUserSelect UserSelect;
     /// <summary>Editable content, <c>pointer-events: none</c>.</summary>
     public UiPointerFlags Pointer;
+    /// <summary>CSS <c>margin-trim</c> (document ABI 20), patched with <see cref="Margin"/>.</summary>
+    public UiMarginTrim MarginTrim;
+    private uint _marginTrimReserved;
+    /// <summary>CSS <c>float</c> (document ABI 21), patched with <see cref="Position"/>.</summary>
+    public UiFloat Float;
+    /// <summary>CSS <c>clear</c> (document ABI 21), patched with <see cref="Position"/>.</summary>
+    public UiClear Clear;
 
     /// <summary>
     /// Sets a grid container's strings, ranges of the batch's text (from <see cref="UiBatchText.Append(string)"/>; an
@@ -1066,6 +1158,8 @@ public record struct UiStyle
         if ((fields & UiStyleFields.AlignContent) != 0) masked.AlignContent = AlignContent;
         if ((fields & UiStyleFields.Position) != 0) {
             masked.Position = Position;
+            masked.Float = Float;
+            masked.Clear = Clear;
             masked.ZIndexKind = ZIndexKind;
             masked.ZIndex = ZIndex;
         }
@@ -1089,7 +1183,11 @@ public record struct UiStyle
         if ((fields & UiStyleFields.RowGap) != 0) masked.RowGap = RowGap;
         if ((fields & UiStyleFields.ColumnGap) != 0) masked.ColumnGap = ColumnGap;
         if ((fields & UiStyleFields.Padding) != 0) masked.Padding = Padding;
-        if ((fields & UiStyleFields.Margin) != 0) masked.Margin = Margin;
+        if ((fields & UiStyleFields.Margin) != 0)
+        {
+            masked.Margin = Margin;
+            masked.MarginTrim = MarginTrim;
+        }
         if ((fields & UiStyleFields.Inset) != 0) masked.Inset = Inset;
         if ((fields & UiStyleFields.Border) != 0) masked.Border = Border;
         if ((fields & UiStyleFields.Content) != 0)

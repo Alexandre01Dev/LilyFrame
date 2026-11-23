@@ -1,0 +1,297 @@
+//! Floats (CSS 2.1 §9.5) in block formatting contexts.
+//!
+//! A block container that is not a formatting context of its own lays its floats out in its parent's: the parent
+//! hands it the context ([`FloatSpace`]: where the context's floats start in `Workspace::exclusions`, and where the
+//! child's border box is in the context) just before laying it out, and the floats it places stay in the list for the
+//! boxes after it. A formatting context's root (the layout root, a float, a flow root, a scroll container, a flex,
+//! grid or table item, an absolute box…) starts a context of its own, drops its floats when it is done, and is as
+//! tall as they are.
+//!
+//! - A float is laid out at its shrink-to-fit width, then placed as high as it may (not above the place it comes in
+//!   the flow, nor above an earlier float) and as far to its side as the floats already there leave room for; where
+//!   it does not fit beside them, it goes down to where one of them ends, until it fits or none is beside it.
+//! - Line boxes beside floats are shortened ([`crate::inline::Shape`]); the boxes that avoid floats (formatting
+//!   context roots, measured content, tables) are laid out beside them, an auto width narrowed to the room.
+//! - `clear` puts a box's border box (a float's margin box) below the floats of the side(s) it names.
+//!
+//! The context's coordinates are its root's border box. A child's place in the context is known only once it is
+//! laid out (its top margin may collapse with its children's), so a child laid out with floats around is laid out
+//! again when it lands somewhere else than it was told.
+
+use super::*;
+use crate::flex::{Clear, Float};
+
+/// Pieces of the context closer than this are the same place.
+const EPSILON: f64 = 1e-9;
+
+/// A float's margin box in its block formatting context.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Exclusion {
+    pub left: f64,
+    pub right: f64,
+    pub top: f64,
+    pub bottom: f64,
+    /// A right float (else a left one).
+    pub right_side: bool,
+}
+
+/// The block formatting context of the box being laid out: where its floats start in `Workspace::exclusions`, and
+/// where the box's border box is in it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct FloatSpace {
+    pub base: usize,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// The floats a band of a context's height overlaps: the room they leave of `left..right`, and the highest of their
+/// bottoms (where the room changes), `None` when no float overlaps the band.
+fn opening(
+    exclusions: &[Exclusion],
+    top: f64,
+    height: f64,
+    left: f64,
+    right: f64,
+) -> (f64, f64, Option<f64>) {
+    let (mut from, mut to, mut next) = (left, right, None::<f64>);
+    for exclusion in exclusions {
+        if exclusion.bottom <= exclusion.top
+            || exclusion.bottom <= top + EPSILON
+            || (exclusion.top >= top + height - EPSILON && exclusion.top > top + EPSILON)
+        {
+            continue;
+        }
+        if exclusion.right_side {
+            to = to.min(exclusion.left);
+        } else {
+            from = from.max(exclusion.right);
+        }
+        next = Some(next.map_or(exclusion.bottom, |next: f64| next.min(exclusion.bottom)));
+    }
+    (from, to, next)
+}
+
+/// The rooms a run's lines got beside floats (`FloatLines`): its container's record's children (its layout
+/// identity, [`NONE`] until the record is made), the run's first child, and its rooms in `Workspace::float_rooms`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FloatLines {
+    pub children: u32,
+    pub first: u32,
+    pub start: u32,
+    pub count: u32,
+}
+
+/// One answer of a [`crate::inline::Shape`]: the room's left and width, and where it changes (NaN for never).
+pub(crate) type Room = [f64; 3];
+
+/// A shape that keeps its answers, in the order the line breaker asks.
+pub(super) struct RecordingShape<'a> {
+    pub inner: FloatShape<'a>,
+    pub rooms: std::cell::RefCell<&'a mut Vec<Room>>,
+    pub failed: std::cell::Cell<bool>,
+}
+
+impl crate::inline::Shape for RecordingShape<'_> {
+    fn room(&self, top: f64, height: f64) -> (f64, f64, Option<f64>) {
+        let answer = crate::inline::Shape::room(&self.inner, top, height);
+        let mut rooms = self.rooms.borrow_mut();
+        if rooms.try_reserve(1).is_err() {
+            self.failed.set(true);
+        } else {
+            rooms.push([answer.0, answer.1, answer.2.unwrap_or(f64::NAN)]);
+        }
+        answer
+    }
+}
+
+/// A run's rooms given back in the order they were asked (the painter breaks the same lines as the layout did);
+/// past them, the whole width.
+pub(crate) struct ReplayShape<'a> {
+    pub rooms: &'a [Room],
+    pub width: f64,
+    pub next: std::cell::Cell<usize>,
+}
+
+impl crate::inline::Shape for ReplayShape<'_> {
+    fn room(&self, _top: f64, _height: f64) -> (f64, f64, Option<f64>) {
+        let index = self.next.get();
+        self.next.set(index + 1);
+        match self.rooms.get(index) {
+            Some(&[left, width, below]) => (left, width, (!below.is_nan()).then_some(below)),
+            None => (0.0, self.width, None),
+        }
+    }
+}
+
+/// The lines' room in a run beside a context's floats: the run's top and content box's left and width, in the
+/// context.
+pub(super) struct FloatShape<'a> {
+    pub exclusions: &'a [Exclusion],
+    pub left: f64,
+    pub top: f64,
+    pub width: f64,
+}
+
+impl crate::inline::Shape for FloatShape<'_> {
+    fn room(&self, top: f64, height: f64) -> (f64, f64, Option<f64>) {
+        let (from, to, next) = opening(
+            self.exclusions,
+            self.top + top,
+            height,
+            self.left,
+            self.left + self.width,
+        );
+        (
+            from - self.left,
+            (to - from).max(0.0),
+            next.map(|next| next - self.top),
+        )
+    }
+}
+
+impl<S: LayoutSource> Pass<'_, '_, '_, S> {
+    /// A float child of a block container (a flex or grid item's `float` does nothing).
+    pub(super) fn floating(&self, node: u32) -> bool {
+        let style = self.source.style(node);
+        style.float != Float::None
+            && !style.position.out_of_flow()
+            && style.display != Display::None
+    }
+
+    /// A block-level box whose border box never overlaps floats: it is laid out beside them (CSS 2.1 §9.5).
+    pub(super) fn avoids_floats(&self, node: u32) -> bool {
+        let style = self.source.style(node);
+        independent_context(style)
+            || matches!(style.display, Display::Flex | Display::Table)
+            || self.is_measured(node)
+    }
+
+    /// The current context's floats.
+    pub(super) fn exclusions(&self) -> &[Exclusion] {
+        &self.ws.exclusions[self.floats.base..]
+    }
+
+    /// Whether the current context holds floats.
+    pub(super) fn has_floats(&self) -> bool {
+        self.ws.exclusions.len() > self.floats.base
+    }
+
+    /// The room the current context's floats leave of `left..right` over a band (context coordinates).
+    pub(super) fn opening(
+        &self,
+        top: f64,
+        height: f64,
+        left: f64,
+        right: f64,
+    ) -> (f64, f64, Option<f64>) {
+        opening(self.exclusions(), top, height, left, right)
+    }
+
+    /// The bottom of the current context's floats `clear` names, `None` without any.
+    pub(super) fn clearance_line(&self, clear: Clear) -> Option<f64> {
+        let (left, right) = match clear {
+            Clear::None => return None,
+            Clear::Left => (true, false),
+            Clear::Right => (false, true),
+            Clear::Both => (true, true),
+        };
+        self.exclusions()
+            .iter()
+            .filter(|exclusion| if exclusion.right_side { right } else { left })
+            .map(|exclusion| exclusion.bottom)
+            .reduce(f64::max)
+    }
+
+    /// The lowest bottom of the current context's floats, `None` without any.
+    pub(super) fn floats_bottom(&self) -> Option<f64> {
+        self.exclusions()
+            .iter()
+            .map(|exclusion| exclusion.bottom)
+            .reduce(f64::max)
+    }
+
+    /// Place a float's margin box (`width` × `height`) at `top` or lower, within `left..right` (context
+    /// coordinates), and add it to the context: where its margin box goes.
+    fn place_float(
+        &mut self,
+        right_side: bool,
+        (width, height): (f64, f64),
+        top: f64,
+        (left, right): (f64, f64),
+        clear: Clear,
+    ) -> Result<(f64, f64), PassError> {
+        // Not above an earlier float's top (rule 5), nor above the floats it clears.
+        let mut top = self
+            .exclusions()
+            .iter()
+            .map(|exclusion| exclusion.top)
+            .fold(top, f64::max);
+        if let Some(line) = self.clearance_line(clear) {
+            top = top.max(line);
+        }
+        let x = loop {
+            let (from, to, next) = self.opening(top, height, left, right);
+            match next {
+                Some(next) if to - from < width - EPSILON && next > top => top = next,
+                _ => break if right_side { to - width } else { from },
+            }
+        };
+        push(
+            &mut self.ws.exclusions,
+            Exclusion {
+                left: x,
+                right: x + width,
+                top,
+                bottom: top + height,
+                right_side,
+            },
+        )?;
+        Ok((x, top))
+    }
+
+    /// Lay out a float child of a block container whose content box starts at `content_left` (in the container) and
+    /// is `inner_width` wide, the float coming at `top` in the flow (in the container): its placed record.
+    pub(super) fn lay_out_float(
+        &mut self,
+        child: u32,
+        depth: usize,
+        (inner_width, inner_height): (f64, Option<f64>),
+        content_left: f64,
+        top: f64,
+    ) -> Result<u32, PassError> {
+        let style = self.source.style(child);
+        let margins = style.margin.resolve(Some(inner_width));
+        let record = self.compute(
+            child,
+            depth + 1,
+            Some(inner_width),
+            inner_height,
+            None,
+            None,
+            Some((inner_width - margins.horizontal()).max(0.0)),
+            None,
+            false,
+            false,
+        )?;
+        let laid = self.ws.records[record as usize];
+        let space = self.floats;
+        let (x, y) = self.place_float(
+            style.float == Float::Right,
+            (
+                (laid.width + margins.horizontal()).max(0.0),
+                (laid.height + margins.vertical()).max(0.0),
+            ),
+            space.y + top,
+            (space.x + content_left, space.x + content_left + inner_width),
+            style.clear,
+        )?;
+        self.place(
+            record,
+            x - space.x + margins.left,
+            y - space.y + margins.top,
+            margins,
+            Some(inner_width),
+            inner_height,
+        )
+    }
+}
