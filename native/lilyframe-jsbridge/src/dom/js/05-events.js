@@ -451,6 +451,43 @@
     return !s.canceled;
   }
   let currentEvent;
+  // A listener runs in its own realm (WebIDL's callback context): that realm's window.event is set, its TypeError is
+  // thrown for a listener that cannot be called, and the exception is reported at its global. Each realm registers its
+  // hooks under its Object.prototype; a listener's realm is found at the end of its prototype chain.
+  if (!shared.realmHooks) { shared.realmHooks = new WeakMap(); shared.realmCount = 0; }
+  const ownHooks = {
+    swapEvent(e) { const p = currentEvent; currentEvent = e; return p; },
+    report: (e) => reportException(e),
+    TypeError,
+    apply: Reflect.apply,
+  };
+  shared.realmHooks.set(Object.prototype, ownHooks);
+  shared.realmCount++;
+  // An event handler's listener stands for the handler: its realm is the handler function's.
+  const handlerListeners = shared.handlerListeners || (shared.handlerListeners = new WeakMap()); // listener -> handler record
+  function callbackSource(cb) {
+    const h = typeof cb === 'function' ? handlerListeners.get(cb) : undefined;
+    return h && h.value !== null && typeof h.value !== 'string' ? h.value : cb;
+  }
+  function targetInactive(t) {
+    const id = idOf(t);
+    if (id !== undefined) {
+      const dead = shared.deadDocs;
+      return dead !== undefined && dead.size > 0 && dead.has(N.kind(id) === 9 ? id : N.owner(id));
+    }
+    return listenerHooks(t).dead === true;
+  }
+  function listenerHooks(cb) {
+    if (shared.realmCount < 2) return ownHooks;
+    let o = cb;
+    let top = null;
+    try {
+      for (let k = 0; k < 256 && o !== null && (typeof o === 'object' || typeof o === 'function'); k++) { top = o; o = Object.getPrototypeOf(o); }
+    } catch {
+      return ownHooks;
+    }
+    return (top !== null && shared.realmHooks.get(top)) || ownHooks;
+  }
   function invoke(path, i, event, phase) {
     const s = state(event);
     const struct = path[i];
@@ -483,30 +520,37 @@
   function innerInvoke(event, list, phase, inShadow) {
     const s = state(event);
     let found = false;
-    const dead = shared.deadRealms;
-    if (dead && dead.length && dead.some((r) => s.currentTarget instanceof r.EventTarget)) return false;
     for (const l of list) {
       if (l.removed || l.type !== s.type) continue;
-      if (dead && dead.length && (typeof l.callback === 'function' || typeof l.callback === 'object') && dead.some((r) => l.callback instanceof r.Object)) continue;
+      // A listener runs only while its target's global (for a node, its node document's) and its callback's realm are
+      // fully active; checked for each listener, as one may remove the iframe.
+      if (shared.realmCount > 1 && (targetInactive(s.currentTarget) || listenerHooks(callbackSource(l.callback)).dead)) continue;
       found = true;
       if ((phase === 'capturing' && !l.capture) || (phase === 'bubbling' && l.capture)) continue;
       if (l.once) removeListenerObject(s.currentTarget, l);
-      const previous = currentEvent;
-      currentEvent = inShadow ? undefined : event;
+      const cb = l.callback;
+      const hooks = listenerHooks(callbackSource(cb));
+      const previous = hooks.swapEvent(inShadow ? undefined : event);
       if (l.passive) s.passive = true;
       try {
-        const cb = l.callback;
-        if (typeof cb === 'function') cb.call(s.currentTarget, event);
+        if (hooks === ownHooks) {
+          if (typeof cb === 'function') cb.call(s.currentTarget, event);
+          else {
+            const handle = cb.handleEvent;
+            if (typeof handle !== 'function') throw new TypeError("The listener's handleEvent is not a function.");
+            handle.call(cb, event);
+          }
+        } else if (typeof cb === 'function') hooks.apply(cb, s.currentTarget, [event]);
         else {
           const handle = cb.handleEvent;
-          if (typeof handle !== 'function') throw new TypeError("The listener's handleEvent is not a function.");
-          handle.call(cb, event);
+          if (typeof handle !== 'function') throw new hooks.TypeError("The listener's handleEvent is not a function.");
+          hooks.apply(handle, cb, [event]);
         }
       } catch (e) {
-        reportException(e);
+        hooks.report(e);
       }
       s.passive = false;
-      currentEvent = previous;
+      hooks.swapEvent(previous);
       if (s.stopImmediate) break;
     }
     return found;
@@ -597,6 +641,7 @@
     h.element = element;
     if (!h.listener) {
       h.listener = function (event) { return runHandler(target, type, event); };
+      handlerListeners.set(h.listener, h);
       addListener(target, type, h.listener, false);
     }
   }

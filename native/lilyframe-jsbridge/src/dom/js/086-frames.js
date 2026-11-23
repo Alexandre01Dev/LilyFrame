@@ -55,6 +55,24 @@
     frameWindowOf.set(doc, proxy);
     return proxy;
   }
+  // The page a frame navigates away from is no longer fully active: its listeners stop running.
+  function retire(previous) {
+    if (!previous) return;
+    frameWindowOf.delete(previous.doc);
+    (shared.deadDocs || (shared.deadDocs = new Set())).add(previous.doc);
+    if (previous.realm) {
+      childRealms.delete(previous.realm);
+      const hooks = shared.realmHooks.get(previous.realm.Object.prototype);
+      if (hooks) {
+        hooks.dead = true;
+        // And so are the pages of the frames inside it.
+        if (hooks.retireFrames) hooks.retireFrames();
+      }
+    } else {
+      for (const [iframe, f] of frames) if (N.owner(iframe) === previous.doc) { frames.delete(iframe); retire(f); }
+    }
+  }
+  ownHooks.retireFrames = () => { for (const f of [...frames.values()]) retire(f); frames.clear(); };
   function loadFrame(iframe) {
     const srcdoc = N.getAttr(iframe, 'srcdoc');
     const src = N.getAttr(iframe, 'src');
@@ -73,7 +91,8 @@
       const path = /\.(xml|svg|xhtml|xht)(\?|#|$)/i.exec(url);
       const source = url.startsWith('data:') ? (hostFetch(url, 'GET', new Headers(), null) || {}).bytes : undefined;
       const text = source ? new TextDecoderImpl().decode(source) : hostCall('script.load', sitePath(url));
-      if (typeof text === 'string' && !path && frameScripts && newRealm) return loadRealm(iframe, url, text);
+      // A page that is not there is still a document of its own (a browser's error page), in a realm of its own.
+      if (!path && frameScripts && newRealm) return loadRealm(iframe, url, typeof text === 'string' ? text : '');
       if (typeof text !== 'string') doc = blankDocument(url);
       else if (path) {
         const type = { svg: 'image/svg+xml', xhtml: 'application/xhtml+xml', xht: 'application/xhtml+xml' }[path[1].toLowerCase()] || 'application/xml';
@@ -85,8 +104,7 @@
       }
     }
     for (const s of N.elements(doc, 1, 'script')) alreadyStarted.add(s);
-    const previous = frames.get(iframe);
-    if (previous) frameWindowOf.delete(previous.doc);
+    retire(frames.get(iframe));
     const entry = { doc, window: null };
     frames.set(iframe, entry);
     entry.window = frameWindow(iframe, doc);
@@ -100,8 +118,7 @@
   // An iframe's page in a realm of its own: its document is built and its scripts run there.
   function loadRealm(iframe, url, html) {
     const doc = newDocument('html', 'text/html', url);
-    const previous = frames.get(iframe);
-    if (previous) { frameWindowOf.delete(previous.doc); if (previous.realm) childRealms.delete(previous.realm); }
+    retire(frames.get(iframe));
     const realm = newRealm(doc, G);
     const entry = { doc, window: realm, realm };
     frames.set(iframe, entry);
@@ -129,11 +146,7 @@
       const f = frames.get(id);
       if (f) {
         frames.delete(id);
-        frameWindowOf.delete(f.doc);
-        if (f.realm) {
-          childRealms.delete(f.realm);
-          (shared.deadRealms || (shared.deadRealms = [])).push({ EventTarget: f.realm.EventTarget, Object: f.realm.Object });
-        }
+        retire(f);
       }
     };
     const previousAttribute = attributeSteps;
