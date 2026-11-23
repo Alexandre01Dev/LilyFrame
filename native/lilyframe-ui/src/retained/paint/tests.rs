@@ -4921,6 +4921,18 @@ fn margin_trim_drops_the_margins_at_a_block_container_s_edges() {
         insert(Some(1), block(100.0, Some(50.0), 50.0, 200.0)),
     ]);
     assert_eq!((rects[1].1, rects[1].3), (50.0, 300.0));
+    // block-end, every child collapsing through: their margins are trimmed, the ones joining the container's top
+    // margin too (`-block-end-self-collapsing-block-start-margin`): the container at its own 70, the next box there.
+    let rects = lay_out(&[
+        insert(None, block(1000.0, None, 0.0, 0.0)),
+        insert(
+            Some(0),
+            trimmed(block(100.0, None, 70.0, 0.0), margin_trim::BLOCK_END),
+        ),
+        insert(Some(1), block(100.0, Some(0.0), 222.0, 0.0)),
+        insert(Some(0), block(100.0, Some(30.0), 0.0, 0.0)),
+    ]);
+    assert_eq!((rects[1].1, rects[1].3, rects[3].1), (70.0, 0.0, 70.0));
 }
 
 /// A patch of the margins carries `margin-trim` (document ABI 20) and lays out again.
