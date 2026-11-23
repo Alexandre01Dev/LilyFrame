@@ -42,15 +42,15 @@ pub trait Host: Textures {
     /// A glyph of a font file at a pixel size (fractional or not: 13.333, an h3's 18.72), rasterized; `None` when the
     /// font has none.
     fn glyph(&mut self, font_file: &str, size: f32, codepoint: u32) -> Option<Glyph>;
-    /// Whether the engine draws this font's text corrected (FROG_TEXT_RENDERING=edge: one setting for every font of the
-    /// process), at a size it is drawn at: turned text is then rasterized at twice its size, as Edge's weight.
-    fn text_corrected(&mut self, _font_file: &str, _size: f32) -> bool {
-        false
-    }
     /// A logical coordinate on the device's pixel grid: the nearest whole pixel by default (scale 1); a host drawing at a
     /// scale snaps to its device pixels (half a logical pixel at 2x), where its glyphs are rasterized.
     fn snap(&self, v: f32) -> f32 {
         round(v)
+    }
+    /// Whether the engine draws this font's text corrected (FROG_TEXT_RENDERING=edge: one setting for every font of the
+    /// process), at a size it is drawn at: turned text is then rasterized at twice its size, as Edge's weight.
+    fn text_corrected(&mut self, _font_file: &str, _size: f32) -> bool {
+        false
     }
     /// The glyph for a pen at `pen_x` (logical px) and the x of its quad: rounded to the device pixel by default, as the
     /// C# host's CachedFont.Snap; a host whose engine draws text as Edge does places it at a quarter-pixel pen instead
