@@ -1381,7 +1381,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             forced_height.or_else(|| dimension(style.height, cb_height, extra_height, &style));
         // Size keywords (CSS Sizing 3 §3.2): the width from the content, within the room the box has; `stretch`
         // heights fill a definite containing block.
-        let room = cb_width.map(|cb| (cb - margin.horizontal()).max(0.0));
+        // An absolute box's room is its containing block less its insets (an auto one counts 0).
+        let insets = if style.position.out_of_flow() {
+            let inset = style.inset.resolve(cb_width);
+            (
+                inset.horizontal(),
+                style.inset.resolve(cb_height).vertical(),
+            )
+        } else {
+            (0.0, 0.0)
+        };
+        let room = cb_width.map(|cb| (cb - insets.0 - margin.horizontal()).max(0.0));
         if width.is_none() && style.width.is_keyword() {
             width = self.keyword_width(
                 node,
@@ -1393,7 +1403,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             )?;
         }
         if height.is_none() && style.height == Length::Stretch {
-            height = cb_height.map(|cb| (cb - margin.vertical()).max(extra_height));
+            // In a block, a margin at an edge with no border or padding collapses through it and takes nothing of
+            // the room (Chromium).
+            let (top, bottom) = self.stretch_margins(node, margin);
+            height = cb_height.map(|cb| (cb - insets.1 - top - bottom).max(extra_height));
         }
         let limits = if style.min_width.is_keyword() || style.max_width.is_keyword() {
             Some(self.keyword_limits(
@@ -1810,6 +1823,47 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(record)
     }
 
+    /// The margins a `stretch` height leaves out: both, but in a block one at an edge of the block with no border or
+    /// padding (it collapses through that edge).
+    fn stretch_margins(&self, node: u32, margin: Edges) -> (f64, f64) {
+        let source = self.source;
+        let own = source.style(self.source_of(node));
+        let Some(parent_node) = source.parent(self.source_of(node)) else {
+            return (margin.top, margin.bottom);
+        };
+        let parent = source.style(parent_node);
+        // Margins collapse through the parent only for a box in its flow, in a block of its parent's formatting
+        // context: not a float or an absolute box, not in the root, a flow root, a scroll container, a float or a
+        // flex or grid item (Taffy `block_height_stretch_margins_*`).
+        let item = source.parent(parent_node).is_some_and(|above| {
+            matches!(source.style(above).display, Display::Flex | Display::Grid)
+        });
+        if own.float != Float::None
+            || own.position.out_of_flow()
+            || parent.display != Display::Block
+            || independent_context(parent)
+            || parent.float != Float::None
+            || parent.position.out_of_flow()
+            || source.parent(parent_node).is_none()
+            || item
+        {
+            return (margin.top, margin.bottom);
+        }
+        let separated = |border: f64, padding: Length| border != 0.0 || padding.value() != 0.0;
+        (
+            if separated(parent.border.top, parent.padding.top) {
+                margin.top
+            } else {
+                0.0
+            },
+            if separated(parent.border.bottom, parent.padding.bottom) {
+                margin.bottom
+            } else {
+                0.0
+            },
+        )
+    }
+
     /// The border-box width a size keyword gives a box: its min-content or max-content width, its fit-content width
     /// within `room`, or `room` itself (`stretch`; none without a definite room).
     fn keyword_width(
@@ -1821,7 +1875,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         extra: f64,
         room: Option<f64>,
     ) -> Result<Option<f64>, PassError> {
-        let gutter = scroll_gutter(&self.style(node));
+        let style = self.style(node);
+        let gutter = scroll_gutter(&style);
+        // A box with a ratio and a definite height: its intrinsic widths are the width the ratio gives (CSS Sizing 4
+        // §5.1), as Edge 158 sizes `flex-basis: content` and the like.
+        if let Some(ratio) = style.aspect_ratio
+            && matches!(
+                keyword,
+                Length::MinContent | Length::MaxContent | Length::FitContent
+            )
+        {
+            let extra_height = extra_of(&style, false, cb_width);
+            if let Some(height) = dimension(style.height, cb_height, extra_height, &style) {
+                let width = transfer(height, extra_height, extra, ratio, false, style.box_sizing);
+                return Ok(Some(width.max(extra)));
+            }
+        }
         let content = |this: &mut Self, minimum: bool| -> Result<f64, PassError> {
             Ok(
                 this.intrinsic_content(node, depth, true, minimum, cb_width, cb_height, None)?

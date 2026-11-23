@@ -5808,3 +5808,98 @@ fn memory_of_a_large_document() {
         (live_bytes() - before) / count as i64
     );
 }
+
+/// A box with a ratio and a definite height has the width the ratio gives as its intrinsic widths: a flex item with
+/// `flex-basis: content` (max-content), a 20 width, a 100 height and a 1/1 ratio is 100 wide, as Edge 158 lays out
+/// WPT css-sizing `aspect-ratio/flex-aspect-ratio-021`.
+#[test]
+fn keyword_sizes_of_a_box_with_a_ratio_come_from_its_height() {
+    let (mut document, _) = document();
+    let mut row = sized(984.0, 0.0);
+    row.layout.height = Length::Auto;
+    row.layout.align_items = Align::Stretch;
+    let mut item = sized(20.0, 100.0);
+    item.layout.display = Display::Block;
+    item.layout.basis = Length::MaxContent;
+    item.layout.aspect_ratio = Some(1.0);
+    item.layout.min_width = Length::Points(0.0);
+    item.layout.shrink = 1.0;
+    let ids = apply(
+        &mut document,
+        &[insert(None, row), insert(Some(0), item)],
+        "",
+    );
+    assert_eq!(rects_of(&document, &ids)[1], (0.0, 0.0, 100.0, 100.0));
+}
+
+/// `stretch` (document ABI 23) as Edge 158 sizes the Taffy fixtures `block_height_stretch_margins_*` and
+/// `block_absolute_width_stretch_inset_margin`: in a block 100 tall, a stretch height with 10 margins takes the whole
+/// 100 where no border or padding separates its margins from the block's edges (they collapse through), 85 with a
+/// bottom border of 5 (border-box) or a top padding of 5; an absolute box's stretch width is its containing block less
+/// its insets (an auto one counts 0) and margins.
+#[test]
+fn stretch_sizes_fill_the_room_their_margins_leave() {
+    use crate::flex::Position;
+    let stretched = |border_bottom: f64, padding_top: f64| {
+        let (mut document, _) = document();
+        let mut root = sized(100.0, 0.0);
+        root.layout.display = Display::Block;
+        root.layout.height = Length::Auto;
+        let mut parent = sized(100.0, 100.0);
+        parent.layout.display = Display::Block;
+        parent.layout.position = Position::Static;
+        parent.layout.border.bottom = border_bottom;
+        parent.layout.padding.top = Length::Points(padding_top);
+        let mut child = Style::default();
+        child.layout.display = Display::Block;
+        child.layout.height = Length::Stretch;
+        child.layout.margin = flex::EdgeLengths::all(Length::Points(10.0));
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, root),
+                insert(Some(0), parent),
+                insert(Some(1), child),
+            ],
+            "",
+        );
+        rects_of(&document, &ids)[2].3
+    };
+    assert_eq!(
+        (
+            stretched(0.0, 0.0),
+            stretched(5.0, 0.0),
+            stretched(0.0, 5.0)
+        ),
+        (100.0, 85.0, 85.0)
+    );
+    let (mut document, _) = document();
+    let mut root = sized(120.0, 120.0);
+    root.layout.display = Display::Block;
+    let absolute = |left: Length, right: Length, margin_right: f64| {
+        let mut style = Style::default();
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Absolute;
+        style.layout.inset.top = Length::Points(0.0);
+        style.layout.inset.left = left;
+        style.layout.inset.right = right;
+        style.layout.margin.right = Length::Points(margin_right);
+        style.layout.width = Length::Stretch;
+        style.layout.height = Length::Points(10.0);
+        style
+    };
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), absolute(Length::Points(10.0), Length::Auto, 5.0)),
+            insert(Some(0), absolute(Length::Auto, Length::Points(20.0), 0.0)),
+        ],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(
+        ((rects[1].0, rects[1].2), (rects[2].0, rects[2].2)),
+        ((10.0, 105.0), (0.0, 100.0))
+    );
+}
