@@ -34,7 +34,7 @@ public sealed class DocumentLayoutOracleTests
         // The grid displays (document ABI 16) and `contents` (22) too.
         AssertSameMembers<Display, UiDisplay>(uiOnly: 16);
         AssertSameMembers<FlexDirection, UiFlexDirection>();
-        AssertSameMembers<FlexWrap, UiFlexWrap>();
+        AssertSameMembers<FlexWrap, UiFlexWrap>(uiOnly: 1);
         // Stretch (document ABI 16) is the UI's only.
         AssertSameMembers<JustifyContent, UiJustifyContent>(uiOnly: 1);
         // Normal (document ABI 24) and LastBaseline (28) are the UI's only.

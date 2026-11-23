@@ -260,6 +260,9 @@ pub enum FlexWrap {
     NoWrap,
     Wrap,
     WrapReverse,
+    /// `flex-wrap: balance` (CSS Flexbox 2): as many lines as `wrap` makes, the items shared among them so that what
+    /// they leave is as even as it can be.
+    Balance,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -594,6 +594,9 @@ pub(crate) struct Workspace {
     /// their content starts.
     float_anchors: Vec<(u32, Option<[f64; 3]>, Clear)>,
     run_lines: Vec<[f64; 3]>,
+    /// `flex-wrap: balance`'s least costs and the breaks that give them, per line count and item (`collect_lines`).
+    balance_costs: Vec<f64>,
+    balance_breaks: Vec<u32>,
     /// The rooms runs' lines got beside floats, for the painter (era-scoped, as the records they go with).
     float_lines: Vec<float::FloatLines>,
     float_rooms: Vec<float::Room>,
@@ -796,6 +799,8 @@ impl Workspace {
         self.float_children.clear();
         self.float_anchors.clear();
         self.run_lines.clear();
+        self.balance_costs.clear();
+        self.balance_breaks.clear();
         if !self.inline_entries.is_empty() {
             // A failed pass left a run open: no node is in a run any more.
             self.inline_entries.clear();
@@ -3604,6 +3609,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         for item_index in item_base..item_base + item_count {
             let item = self.ws.items[item_index];
             let size = item.hypothetical() + sum(item.margins, row);
+            // Balancing counts an item at nothing at least: negative margins do not let it share a line (as Edge 158).
+            let size = if wrap == FlexWrap::Balance {
+                size.max(0.0)
+            } else {
+                size
+            };
             let breaks = if self.ws.lines.len() == line_base {
                 true
             } else {
@@ -3638,7 +3649,85 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.ws.lines[last].count += 1;
             occupied += size;
         }
+        let count = self.ws.lines.len() - line_base;
+        if wrap == FlexWrap::Balance
+            && count > 1
+            && let Some(available) = available
+        {
+            self.balance_lines(line_base, count, available, gap, row)?;
+        }
         Ok((line_base, self.ws.lines.len() - line_base))
+    }
+
+    /// `flex-wrap: balance` (as Edge 158 breaks them): the `count` lines `wrap` made, their items shared again so
+    /// that the squares of what each line leaves of `available` add up to the least (the last line's too), a tie to
+    /// the earlier lines' holding more. Lines are left as they are past 4,096 items or 1,048,576 entries.
+    fn balance_lines(
+        &mut self,
+        line_base: usize,
+        count: usize,
+        available: f64,
+        gap: f64,
+        row: bool,
+    ) -> Result<(), PassError> {
+        let first = self.ws.lines[line_base].start as usize;
+        let items = self.ws.line_items.len() - first;
+        if items > 4096 || (count + 1) * (items + 1) > 1 << 20 {
+            return Ok(());
+        }
+        let size = |pass: &Self, at: usize| {
+            let item = pass.ws.items[pass.ws.line_items[first + at] as usize];
+            (item.hypothetical() + sum(item.margins, row)).max(0.0)
+        };
+        // costs[k * (items + 1) + j]: the least cost of the first j items in k lines; breaks: where its last starts.
+        let width = items + 1;
+        self.ws.balance_costs.clear();
+        self.ws.balance_breaks.clear();
+        for _ in 0..(count + 1) * width {
+            push(&mut self.ws.balance_costs, f64::INFINITY)?;
+            push(&mut self.ws.balance_breaks, 0)?;
+        }
+        self.ws.balance_costs[0] = 0.0;
+        for lines in 1..=count {
+            for end in 1..=items {
+                // The line from `start` to `end`, its items as long as they fit (one alone always does).
+                let mut length = 0.0;
+                let mut best = (f64::INFINITY, 0u32);
+                for start in (0..end).rev() {
+                    length += size(self, start) + if start + 1 < end { gap } else { 0.0 };
+                    if start + 1 < end && length > available + EPSILON {
+                        break;
+                    }
+                    let before = self.ws.balance_costs[(lines - 1) * width + start];
+                    if before.is_infinite() {
+                        continue;
+                    }
+                    let slack = (available - length).max(0.0);
+                    let cost = before + slack * slack;
+                    // A tie goes to the later start: the earlier lines hold more.
+                    if cost < best.0 - EPSILON
+                        || (cost <= best.0 + EPSILON && start as u32 > best.1)
+                    {
+                        best = (cost, start as u32);
+                    }
+                }
+                self.ws.balance_costs[lines * width + end] = best.0;
+                self.ws.balance_breaks[lines * width + end] = best.1;
+            }
+        }
+        if self.ws.balance_costs[count * width + items].is_infinite() {
+            return Ok(());
+        }
+        // The lines again, from the last: each one's start.
+        let mut end = items;
+        for line in (0..count).rev() {
+            let start = self.ws.balance_breaks[(line + 1) * width + end] as usize;
+            let entry = &mut self.ws.lines[line_base + line];
+            entry.start = (first + start) as u32;
+            entry.count = (end - start) as u32;
+            end = start;
+        }
+        Ok(())
     }
 
     fn drop_lines(&mut self, line_base: usize) {

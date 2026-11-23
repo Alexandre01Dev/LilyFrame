@@ -8299,3 +8299,91 @@ fn a_grid_baseline_comes_from_its_first_row_with_items() {
         }
     }
 }
+
+/// `flex-wrap: balance` (document ABI 33) as Edge 158 breaks lines: as many as `wrap` makes, the items shared so that
+/// the squares of what each line leaves add up to the least (the last line's too), a tie to the earlier lines' holding
+/// more: five 40 wide items in 170 make 3 and 2 (not 4 and 1), ten 20 wide ones in 90 make 4, 3 and 3 (not 4, 4 and 2),
+/// seven 40 wide ones in 170 make 4 and 3, and 30, 90 and 30 in 120 make 2 and 1; a gap counts.
+#[test]
+fn balanced_flex_lines_break_as_edge_does() {
+    use crate::flex::FlexWrap;
+    let lay_out = |widths: &[f64], width: f64, gap: f64| {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut flex = sized(width, 0.0);
+        flex.layout.height = Length::Auto;
+        flex.layout.wrap = FlexWrap::Balance;
+        flex.layout.column_gap = Length::Points(gap);
+        flex.layout.align_content = flex::AlignContent::FlexStart;
+        let mut ops = vec![insert(None, root), insert(Some(0), flex)];
+        for &item_width in widths {
+            let mut item = sized(item_width, 10.0);
+            item.layout.grow = 0.0;
+            item.layout.shrink = 0.0;
+            ops.push(insert(Some(1), item));
+        }
+        let ids = apply(&mut document, &ops, "");
+        rects_of(&document, &ids)[2..]
+            .iter()
+            .map(|rect| (rect.0, rect.1))
+            .collect::<Vec<_>>()
+    };
+    let rows = |lines: &[usize], width: f64, step: f64| {
+        let mut out = Vec::new();
+        for (line, &count) in lines.iter().enumerate() {
+            for at in 0..count {
+                out.push((at as f64 * (width + step), line as f64 * 10.0));
+            }
+        }
+        out
+    };
+    assert_eq!(lay_out(&[40.0; 5], 170.0, 0.0), rows(&[3, 2], 40.0, 0.0));
+    assert_eq!(lay_out(&[20.0; 10], 90.0, 0.0), rows(&[4, 3, 3], 20.0, 0.0));
+    assert_eq!(lay_out(&[40.0; 7], 170.0, 0.0), rows(&[4, 3], 40.0, 0.0));
+    assert_eq!(lay_out(&[40.0; 5], 200.0, 10.0), rows(&[3, 2], 40.0, 10.0));
+    assert_eq!(
+        lay_out(&[30.0, 90.0, 30.0], 120.0, 0.0),
+        [(0.0, 0.0), (30.0, 0.0), (0.0, 10.0)]
+    );
+    assert_eq!(
+        lay_out(&[50.0, 30.0, 30.0, 30.0, 60.0], 120.0, 0.0),
+        [
+            (0.0, 0.0),
+            (50.0, 0.0),
+            (80.0, 0.0),
+            (0.0, 10.0),
+            (30.0, 10.0)
+        ]
+    );
+    // An item counts at nothing at least (WPT `balance/balance-negative-margin-001`): 0 wide with margins of -50 it does
+    // not share the line of a 150 wide one in 100, and grows to 200 on its own.
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut flex = sized(100.0, 100.0);
+    flex.layout.wrap = FlexWrap::Balance;
+    flex.layout.align_content = flex::AlignContent::FlexStart;
+    let mut wide = sized(150.0, 50.0);
+    wide.layout.grow = 1.0;
+    wide.layout.shrink = 1.0;
+    let mut thin = sized(0.0, 50.0);
+    thin.layout.grow = 1.0;
+    thin.layout.shrink = 1.0;
+    thin.layout.margin.left = Length::Points(-50.0);
+    thin.layout.margin.right = Length::Points(-50.0);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), flex),
+            insert(Some(1), wide),
+            insert(Some(1), thin),
+        ],
+        "",
+    );
+    assert_eq!(
+        rects_of(&document, &ids)[2..],
+        [(0.0, 0.0, 100.0, 50.0), (-50.0, 50.0, 200.0, 50.0)]
+    );
+}
