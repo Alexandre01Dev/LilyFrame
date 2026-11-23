@@ -39,8 +39,16 @@ pub struct ImageTexture {
 
 /// What a view asks of its host.
 pub trait Host: Textures {
-    /// A glyph of a font file at a pixel size, rasterized; `None` when the font has none.
-    fn glyph(&mut self, font_file: &str, size: i32, codepoint: u32) -> Option<Glyph>;
+    /// A glyph of a font file at a pixel size (fractional or not: 13.333, an h3's 18.72), rasterized; `None` when the
+    /// font has none.
+    fn glyph(&mut self, font_file: &str, size: f32, codepoint: u32) -> Option<Glyph>;
+    /// The glyph for a pen at `pen_x` (logical px) and the x of its quad: rounded to the pixel by default, as the C#
+    /// host's CachedFont.Snap; a host whose engine draws text as Edge does places it at a quarter-pixel pen instead
+    /// (FrogLight's EngineHost, the C# host's CachedFont.PlaceGlyph).
+    fn place_glyph(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32) -> Option<(Glyph, f32)> {
+        let g = self.glyph(font_file, size, codepoint)?;
+        Some((g, round(pen_x + g.bearing_x)))
+    }
     /// An image of the page (an address, or `address|WxH` for an SVG drawn at that size), uploaded; with `rounded`
     /// (shown width, height, corner radius) its corners cut round; `shown` is the size it is drawn at in physical pixels
     /// (a host may upload it no larger). Its width and height are always its natural ones. `None` when it is not there.
@@ -785,8 +793,8 @@ impl View {
     ) {
         let face = owner.map(|n| self.page.nodes[n].text_style.face.clone()).unwrap_or_default();
         let file = self.font_file(&face);
-        // FrogEngine rasterizes whole sizes: a fractional one (13.333px) is drawn at the nearest (the C# host's rule).
-        let size = (self.doc.font_size_of(c.font).round_ties_even() as i32).max(1);
+        // At the text's own size, fractional or not (an h3's 18.72px, a control's 13.333px), as the C# host draws it.
+        let size = self.doc.font_size_of(c.font).max(1.0) as f32;
         let field_dx = self.field_offset(owner);
         let field_dy = self.field_offset_y(owner);
         let baseline = round(self.bounds.y + c.baseline + dy) + field_dy;
@@ -813,16 +821,13 @@ impl View {
             if placed.codepoint > 0xFFFF {
                 continue;
             }
-            let Some(g) = host.glyph(&file, size, placed.codepoint) else { continue };
+            let Some((g, x)) = host.place_glyph(&file, size, placed.codepoint, self.bounds.x + placed.x + field_dx) else {
+                continue;
+            };
             if g.width <= 0.0 || g.height <= 0.0 {
                 continue;
             }
-            let rect = Rect::new(
-                round(self.bounds.x + placed.x + field_dx + g.bearing_x),
-                round(baseline - g.bearing_y),
-                g.width,
-                g.height,
-            );
+            let rect = Rect::new(x, round(baseline - g.bearing_y), g.width, g.height);
             let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
             list.glyph(g.texture, rect, g.uv, if chosen { selected_color } else { c.rgba });
         }

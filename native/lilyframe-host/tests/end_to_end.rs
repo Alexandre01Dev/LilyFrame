@@ -166,7 +166,7 @@ impl Textures for FakeHost {
 }
 
 impl Host for FakeHost {
-    fn glyph(&mut self, _: &str, _: i32, codepoint: u32) -> Option<Glyph> {
+    fn glyph(&mut self, _: &str, _: f32, codepoint: u32) -> Option<Glyph> {
         (codepoint != ' ' as u32).then_some(Glyph {
             texture: 7,
             width: 8.0,
