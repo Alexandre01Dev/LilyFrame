@@ -892,27 +892,24 @@ impl Animations {
     }
 
     /// The page's nodes numbered again (its scripts changed its tree): each animation follows its node, those of the
-    /// nodes taken out end; the nodes in `fresh` (new, or styled again) start theirs now.
+    /// nodes taken out end; the nodes in `fresh` (new, or styled again) are restyled: an animation whose name the node
+    /// still lists goes on, the new ones start now, the others are cancelled.
     pub fn renumber(&mut self, place: &dyn Fn(usize) -> Option<usize>, now: f64, page: &Page, fresh: &HashSet<usize>) {
-        for list in [&mut self.playing, &mut self.filled] {
+        for list in [&mut self.playing, &mut self.filled, &mut self.done, &mut self.removed] {
             list.retain_mut(|p| match place(p.node) {
-                Some(n) if !fresh.contains(&n) => {
+                Some(n) => {
                     p.node = n;
                     true
                 }
-                _ => false,
+                None => false,
             });
         }
         self.held = std::mem::take(&mut self.held).into_iter().filter_map(|(n, h)| place(n).filter(|m| !fresh.contains(m)).map(|m| (m, h))).collect();
         let mut fresh: Vec<usize> = fresh.iter().copied().collect();
         fresh.sort_unstable();
         for n in fresh {
-            let Some(animations) = page.nodes.get(n).and_then(|node| node.motion.as_ref()).and_then(|m| m.animations.as_ref()) else { continue };
-            for (i, a) in animations.iter().enumerate() {
-                if !a.paused {
-                    self.playing.push(Playing { node: n, animation: i, start: now });
-                }
-            }
+            let animations = page.nodes.get(n).and_then(|node| node.motion.as_ref()).and_then(|m| m.animations.as_deref());
+            self.restyle(now, n, animations);
         }
     }
 

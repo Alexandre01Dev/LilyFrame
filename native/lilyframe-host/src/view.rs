@@ -47,12 +47,17 @@ pub trait Host: Textures {
     fn text_corrected(&mut self, _font_file: &str, _size: f32) -> bool {
         false
     }
-    /// The glyph for a pen at `pen_x` (logical px) and the x of its quad: rounded to the pixel by default, as the C#
-    /// host's CachedFont.Snap; a host whose engine draws text as Edge does places it at a quarter-pixel pen instead
+    /// A logical coordinate on the device's pixel grid: the nearest whole pixel by default (scale 1); a host drawing at a
+    /// scale snaps to its device pixels (half a logical pixel at 2x), where its glyphs are rasterized.
+    fn snap(&self, v: f32) -> f32 {
+        round(v)
+    }
+    /// The glyph for a pen at `pen_x` (logical px) and the x of its quad: rounded to the device pixel by default, as the
+    /// C# host's CachedFont.Snap; a host whose engine draws text as Edge does places it at a quarter-pixel pen instead
     /// (FrogLight's EngineHost, the C# host's CachedFont.PlaceGlyph).
     fn place_glyph(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32) -> Option<(Glyph, f32)> {
         let g = self.glyph(font_file, size, codepoint)?;
-        Some((g, round(pen_x + g.bearing_x)))
+        Some((g, self.snap(pen_x + g.bearing_x)))
     }
     /// An image of the page (an address, or `address|WxH` for an SVG drawn at that size), uploaded; with `rounded`
     /// (shown width, height, corner radius) its corners cut round; `shown` is the size it is drawn at in physical pixels
@@ -105,6 +110,14 @@ pub struct ViewOptions {
     pub states: bool,
     pub focus_ring_rgba: u32,
     pub caret_blink: Duration,
+    /// Whether the page can be zoomed, as a browser's: Ctrl and the wheel, Ctrl + - and 0 (Cmd on a Mac too), and the
+    /// trackpad's pinch when `pinch_zoom`. On by default; off, Ctrl and the wheel scrolls.
+    pub zoom_enabled: bool,
+    /// Whether a trackpad's pinch zooms the page (macOS) as Ctrl and the wheel do, when `zoom_enabled` too. On by default.
+    pub pinch_zoom: bool,
+    /// Whether the window's scrollbars grow with the page's zoom. Off by default, as Edge: the page is zoomed, its bars
+    /// keep their size (the page keeps a gutter of their width over the zoom).
+    pub scrollbar_zooms: bool,
 }
 
 impl Default for ViewOptions {
@@ -116,6 +129,9 @@ impl Default for ViewOptions {
             states: true,
             focus_ring_rgba: 0x4CC2FFFF,
             caret_blink: system_caret_blink(),
+            zoom_enabled: true,
+            pinch_zoom: true,
+            scrollbar_zooms: false,
         }
     }
 }
@@ -170,8 +186,19 @@ pub struct View {
     pub(crate) scroll_y: f32,
     pub(crate) motion: ScrollAnimation,
     pub(crate) bar: Scrollbar,
+    /// The sideways bar (a page wider than its window), its thumb's drag and its held arrow.
+    pub(crate) hbar: Scrollbar,
+    pub(crate) drag_start_x: f32,
+    pub(crate) drag_start_scroll_x: f32,
+    pub(crate) arrow_pressed_x: Instant,
+    pub(crate) arrow_repeated_x: Instant,
     pub selection: TextSelection,
     pub(crate) content_height: f32,
+    /// Scrolled sideways (a page wider than its window), bounded by the content's width; a precise gesture's axis lock
+    /// (None until its first movement; 0 free, 1 sideways only, 2 up and down only), as a Mac locks a straight swipe.
+    pub(crate) scroll_x: f32,
+    pub(crate) content_width: f32,
+    pub(crate) axis_lock: Option<u8>,
     pub(crate) fixed: Option<HashSet<usize>>,
     pub(crate) clipped: Option<HashSet<usize>>,
     outlined: Option<Vec<usize>>,
@@ -217,6 +244,26 @@ pub struct View {
     pub(crate) reveal_caret: bool,
     pub(crate) field_scroll: HashMap<usize, f32>,
     pub(crate) field_scroll_y: HashMap<usize, f32>,
+    /// The scroller the current precise gesture is latched to (see `precise_scroll`).
+    pub(crate) scroll_latch: Option<crate::input::ScrollLatch>,
+    /// The current precise scroll's phases (the fingers', the momentum's), as `precise_scroll` was given them.
+    pub(crate) precise_phase: (u8, u8),
+    /// The window's elastic band past an end (macOS's rubber band): pixels the page is drawn past its scroll (negative:
+    /// pulled down past the top), never a scroll position; `stretch_raw` the fingers' pull before the band's resistance;
+    /// `bounce` its way back; `momentum_absorbed` once a momentum reached an end (the rest of it is not applied).
+    pub(crate) stretch: f32,
+    pub(crate) stretch_raw: f32,
+    pub(crate) bounce: Option<crate::scroll::Bounce>,
+    pub(crate) momentum_absorbed: bool,
+    pub(crate) last_precise: Option<Instant>,
+    /// The page's zoom (1 for 100 %): a host lays it out for its window's size over it and draws it that much larger
+    /// (FrogLight: the device's scale times it); `pinch` a pinch in progress (the zoom it began at, the scale the
+    /// fingers made since, where they are in the window); `zoom_anchor` the page point a pinch's zoom keeps under them.
+    pub(crate) zoom: f32,
+    /// The page's own gutter at zoom 1 (its compiled scrollbar width), kept once the zoom changes it.
+    pub(crate) native_gutter: Option<f32>,
+    pub(crate) pinch: Option<(f32, f32, f32, f32)>,
+    pub(crate) zoom_anchor: Option<(f32, f32)>,
     rest_look: HashMap<usize, (u32, u32)>,
     pub(crate) field_selecting: bool,
     pub(crate) field_presses: u32,
@@ -502,6 +549,11 @@ impl View {
         }
         View {
             bar: Scrollbar::new(options.scrollbar.clone()),
+            hbar: Scrollbar::new_horizontal(options.scrollbar.clone()),
+            drag_start_x: 0.0,
+            drag_start_scroll_x: 0.0,
+            arrow_pressed_x: now,
+            arrow_repeated_x: now,
             page,
             doc,
             options,
@@ -511,6 +563,9 @@ impl View {
             motion: ScrollAnimation::default(),
             selection: TextSelection::default(),
             content_height: 0.0,
+            scroll_x: 0.0,
+            content_width: 0.0,
+            axis_lock: None,
             fixed: None,
             clipped: None,
             outlined: None,
@@ -544,6 +599,17 @@ impl View {
             reveal_caret: false,
             field_scroll: HashMap::new(),
             field_scroll_y: HashMap::new(),
+            scroll_latch: None,
+            precise_phase: (0, 0),
+            stretch: 0.0,
+            stretch_raw: 0.0,
+            bounce: None,
+            momentum_absorbed: false,
+            last_precise: None,
+            zoom: 1.0,
+            native_gutter: None,
+            pinch: None,
+            zoom_anchor: None,
             rest_look: HashMap::new(),
             field_selecting: false,
             field_presses: 0,
@@ -714,6 +780,7 @@ impl View {
     /// The window's scrollbar in another look (the gutter the page was compiled with stays).
     pub fn bar_style(&mut self, style: ScrollbarStyle) {
         self.options.scrollbar = style.clone();
+        self.hbar.style = style.clone();
         self.bar.style = style;
     }
 
@@ -741,11 +808,212 @@ impl View {
     }
 
     pub fn max_scroll_y(&self) -> f32 {
-        (self.content_height - self.bounds.h).max(0.0)
+        (self.content_height - (self.bounds.h - self.bottom_gutter())).max(0.0)
+    }
+
+    /// The room a classic sideways bar takes at the bottom of the window, so that what is under it can still be
+    /// scrolled to; none for an overlay bar or a page that fits sideways.
+    fn bottom_gutter(&self) -> f32 {
+        if self.hbar.style.gutter > 0.0 && self.max_scroll_x() > 0.0 { self.hbar.style.gutter / self.bar_zoom() } else { 0.0 }
+    }
+
+    /// How thick the sideways bar is where it is shown (0 without it).
+    fn sideways_thickness(&self) -> f32 {
+        if self.max_scroll_x() <= 0.0 {
+            0.0
+        } else if self.hbar.style.gutter > 0.0 {
+            self.hbar.style.gutter
+        } else {
+            self.hbar.style.width
+        }
     }
 
     pub(crate) fn scrolls(&self) -> bool {
         matches!(self.page.nodes[self.page.root()].style.overflow(), OVERFLOW_AUTO | OVERFLOW_SCROLL)
+    }
+
+    /// A precise scroll (a trackpad, a Magic Mouse) as macOS gives it (the engine's window_scroll_event): `dy` pixels,
+    /// positive down, applied at once and never animated, the system's momentum carrying it on after the fingers leave;
+    /// `phase` and `momentum` its codes (`input::scroll_phase`). A gesture is latched to the scroller it began over,
+    /// momentum included, until the next one begins. Returns whether something scrolled or took it.
+    ///
+    /// Past an end the window's page follows the fingers on an elastic band (more and more resistance) and springs back
+    /// when they leave; a momentum that reaches an end bounces with the speed it had (macOS's rubber band).
+    pub fn precise_scroll(&mut self, host: &mut dyn Host, x: f32, y: f32, dx: f32, dy: f32, phase: u8, momentum: u8) -> bool {
+        use crate::input::scroll_phase::{BEGAN, CANCELLED, ENDED, MAY_BEGIN};
+        if (phase == MAY_BEGIN || phase == BEGAN) && momentum == 0 {
+            self.scroll_latch = None;
+            self.axis_lock = None;
+            self.momentum_absorbed = false;
+            // Fingers that grab a band on its way back carry on from where it is.
+            if self.bounce.take().is_some() {
+                self.stretch_raw = crate::scroll::rubber_band_pull(self.stretch, self.bounds.h);
+            }
+        }
+        // The fingers leave: a band let go springs back (a momentum after them, if any, is absorbed).
+        if (phase == ENDED || phase == CANCELLED) && momentum == 0 && self.stretch != 0.0 {
+            self.bounce = Some(crate::scroll::Bounce { from: self.stretch, velocity: 0.0, started: Instant::now() });
+            self.stretch_raw = 0.0;
+            self.momentum_absorbed = true;
+        }
+        self.precise_phase = (phase, momentum);
+        // In the page's units: a zoomed page moves by the fingers' points over its zoom. A nearly straight swipe is
+        // locked to its axis from its first movement, momentum included (a Mac's).
+        let (mut dx, mut dy) = (dx / self.zoom, dy / self.zoom);
+        if self.axis_lock.is_none() && (dx != 0.0 || dy != 0.0) {
+            self.axis_lock = Some(if dx.abs() > 2.0 * dy.abs() { 1 } else if dy.abs() > 2.0 * dx.abs() { 2 } else { 0 });
+        }
+        match self.axis_lock {
+            Some(1) => dy = 0.0,
+            Some(2) => dx = 0.0,
+            _ => {}
+        }
+        if dx != 0.0 && self.scrolls() {
+            self.set_scroll_x(self.scroll_x + dx);
+        }
+        let handled = dy != 0.0
+            && self.pointer(host, crate::input::Pointer { kind: crate::input::PointerKind::Pixels, x, y, button: 0, notches: dy, shift: false });
+        self.last_precise = Some(Instant::now());
+        handled
+    }
+
+    /// The window's page moved by a precise scroll (see `precise_scroll`): by the fingers, on the band past an end; by
+    /// the momentum, up to an end, where the page bounces.
+    pub(crate) fn scroll_pixels(&mut self, delta: f32) {
+        self.motion.stop();
+        let max = self.max_scroll_y();
+        if self.precise_phase.1 == 0 {
+            // The fingers: the band they pulled past an end gives back first, then the page moves.
+            self.bounce = None;
+            let mut d = delta;
+            if self.stretch_raw != 0.0 {
+                let raw = self.stretch_raw + d;
+                if raw != 0.0 && raw.signum() == self.stretch_raw.signum() {
+                    (self.stretch_raw, d) = (raw, 0.0);
+                } else {
+                    (self.stretch_raw, d) = (0.0, raw);
+                }
+            }
+            if d != 0.0 {
+                let to = self.scroll_y + d;
+                if to < 0.0 {
+                    self.set_scroll_y(0.0);
+                    self.stretch_raw = to;
+                } else if to > max {
+                    self.set_scroll_y(max);
+                    self.stretch_raw = to - max;
+                } else {
+                    self.set_scroll_y(to);
+                }
+            }
+            self.stretch = crate::scroll::rubber_band(self.stretch_raw, self.bounds.h);
+            return;
+        }
+        if self.momentum_absorbed {
+            return;
+        }
+        let to = self.scroll_y + delta;
+        if to < 0.0 || to > max {
+            // At an end: the page bounces with the momentum's speed (from the time between its last two events).
+            self.set_scroll_y(to.clamp(0.0, max));
+            let dt = self.last_precise.map_or(1.0 / 60.0, |t| t.elapsed().as_secs_f32()).clamp(1.0 / 240.0, 1.0 / 30.0);
+            let velocity = (delta / dt).clamp(-3000.0, 3000.0);
+            self.bounce = Some(crate::scroll::Bounce { from: self.stretch, velocity, started: Instant::now() });
+            self.momentum_absorbed = true;
+        } else {
+            self.set_scroll_y(to);
+        }
+    }
+
+    /// Whether the window's page is drawn past an end (its elastic band stretched or springing back).
+    pub fn stretched(&self) -> f32 {
+        self.stretch
+    }
+
+    /// Chromium's zoom levels (Ctrl and the wheel, Ctrl + and -; Ctrl 0 back to 100 %), as the C# host's.
+    pub const ZOOM_LEVELS: [f32; 17] =
+        [0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
+
+    /// The page's zoom, as a browser's (1 for 100 %). The host lays the page out for its window's size over it and
+    /// draws it that much larger: FrogLight passes `frame` bounds divided by it and a pixel scale multiplied by it.
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// Sets the page's zoom, within Chromium's levels' range (25 to 500 %).
+    pub fn set_zoom(&mut self, zoom: f32) {
+        self.zoom = zoom.clamp(Self::ZOOM_LEVELS[0], Self::ZOOM_LEVELS[16]);
+        self.apply_gutter();
+    }
+
+    /// The page's gutter for its zoom: its own width over the zoom when the bars keep their size (they are drawn in
+    /// window units, `bar_zoom`), so the room the page keeps is the bar's.
+    fn apply_gutter(&mut self) {
+        let root = self.page.root();
+        let native = *self.native_gutter.get_or_insert(self.page.nodes[root].style.scrollbar_width() as f32);
+        let gutter = if self.options.scrollbar_zooms { native } else { native / self.zoom };
+        if self.page.nodes[root].style.scrollbar_width() as f32 != gutter {
+            self.page.nodes[root].style.set_f64(560, gutter as f64);
+            self.doc.restyle(&self.page, root, crate::style::field::OVERFLOW, 0);
+        }
+    }
+
+    /// How many page units the bars' own units are worth: the zoom when they keep their size over a zoomed page (they
+    /// are measured and drawn in window units), 1 otherwise.
+    fn bar_zoom(&self) -> f32 {
+        if self.options.scrollbar_zooms { 1.0 } else { self.zoom }
+    }
+
+    /// The next zoom level up (+1) or down (-1) from the current one.
+    pub fn zoom_step(&mut self, direction: i32) {
+        let levels = &Self::ZOOM_LEVELS;
+        let mut at = 0;
+        while at < levels.len() - 1 && levels[at] < self.zoom - 0.001 {
+            at += 1;
+        }
+        let next = if direction > 0 {
+            if levels[at] > self.zoom + 0.001 { at } else { at + 1 }
+        } else {
+            at.saturating_sub(1)
+        };
+        self.set_zoom(levels[next.min(levels.len() - 1)]);
+    }
+
+    /// A trackpad's pinch (macOS): the page zooms as Ctrl and the wheel zoom it, when the options allow it
+    /// (`zoom_enabled`, `pinch_zoom`). `scale` what the fingers made since the last call, (`x`, `y`) where they are in
+    /// the window, `phases` `input::pinch_phase` bits. While they move the page is drawn scaled around them
+    /// (`pinch_scale`; a layout of a big page costs more than a frame); when they lift the zoom is applied and the point
+    /// that was under them put back there. Returns whether the zoom changed.
+    pub fn pinch(&mut self, scale: f32, x: f32, y: f32, phases: u8) -> bool {
+        use crate::input::pinch_phase::{BEGAN, CHANGED, ENDED};
+        if !self.options.zoom_enabled || !self.options.pinch_zoom {
+            self.pinch = None;
+            return false;
+        }
+        if self.pinch.is_none() && phases & (BEGAN | CHANGED) != 0 {
+            self.pinch = Some((self.zoom, 1.0, x, y));
+        }
+        let Some((start, made, _, _)) = self.pinch else { return false };
+        let zoom = (start * made * if scale > 0.0 { scale } else { 1.0 }).clamp(Self::ZOOM_LEVELS[0], Self::ZOOM_LEVELS[16]);
+        self.pinch = Some((start, zoom / start, x, y));
+        if phases & ENDED == 0 {
+            return false;
+        }
+        self.pinch = None;
+        if (zoom - self.zoom).abs() < 0.001 {
+            return false;
+        }
+        // The page point under the fingers: its share of the content height, put back under them once laid out.
+        let window_y = y - self.bounds.y * self.zoom;
+        let page_y = self.scroll_y + window_y / self.zoom;
+        self.zoom_anchor = Some((if self.content_height > 0.0 { page_y / self.content_height } else { 0.0 }, window_y));
+        self.set_zoom(zoom);
+        true
+    }
+
+    /// The scale a pinch in progress draws the page at, and about which point of the window (1 when none).
+    pub fn pinch_scale(&self) -> (f32, f32, f32) {
+        self.pinch.map_or((1.0, 0.0, 0.0), |(_, s, x, y)| (s, x, y))
     }
 
     /// Scrolls by `delta` from where the motion is going, animated as the wheel or the keyboard animates.
@@ -774,9 +1042,9 @@ impl View {
                     && let Some(box_node) = self.sticky_of.get(&n)
                     && let Some(&offset) = self.sticky_offsets.get(box_node)
                 {
-                    return offset - self.scroll_y;
+                    return offset - self.scroll_y - self.stretch;
                 }
-                -self.scroll_y
+                -self.scroll_y - self.stretch
             }
             _ => 0.0,
         }
@@ -871,7 +1139,7 @@ impl View {
         for b in &self.sticky_boxes {
             let Some(&offset) = self.sticky_offsets.get(&b.node).filter(|&&o| o != 0.0) else { continue };
             let under = |n: usize| self.sticky_of.get(&n) == Some(&b.node);
-            let mut hit = self.hit_test_page(x, y + self.scroll_y - offset, &under);
+            let mut hit = self.hit_test_page(x + self.scroll_x, y + self.scroll_y - offset, &under);
             if interactive {
                 while let Some(n) = hit.filter(|&n| !self.page.nodes[n].is_interactive()) {
                     hit = self.page.nodes[n].parent.filter(|&p| under(p));
@@ -895,25 +1163,95 @@ impl View {
         out
     }
 
-    fn content_height(&self) -> f32 {
-        let mut bottom = 0f64;
+    fn content_extent(&self) -> (f32, f32) {
+        let (mut right, mut bottom) = (0f64, 0f64);
         let (fixed, clipped) = (self.fixed.as_ref().unwrap(), self.clipped.as_ref().unwrap());
         for item in &self.doc.scene {
             let Some(n) = self.doc.node_of(item.id) else { continue };
             if n == self.page.root() || fixed.contains(&n) || clipped.contains(&n) {
                 continue;
             }
+            right = right.max(item.x + item.width);
             bottom = bottom.max(item.y + item.height);
         }
-        bottom as f32
+        (right as f32, bottom as f32)
+    }
+
+    /// How far the page is scrolled sideways (a page wider than its window).
+    pub fn scroll_x(&self) -> f32 {
+        self.scroll_x
+    }
+
+    /// How far it can scroll sideways: its content's width past the window's (0 when it fits).
+    pub fn max_scroll_x(&self) -> f32 {
+        let room = self.content_width - (self.bounds.w - self.page.nodes[self.page.root()].style.scrollbar_width() as f32);
+        if self.scrolls() && room >= 1.0 { room } else { 0.0 }
+    }
+
+    /// Scrolls sideways to `x`, within the page's width.
+    pub fn set_scroll_x(&mut self, x: f32) {
+        let x = x.clamp(0.0, self.max_scroll_x());
+        if x != self.scroll_x {
+            self.hbar.touch();
+        }
+        self.scroll_x = x;
+    }
+
+    /// A horizontal wheel (a tilting wheel, Shift and the wheel on a Mac): `notches` sideways (positive: right), at once.
+    pub fn wheel_sideways(&mut self, notches: f32) {
+        let delta = self.options.behavior.wheel_delta(notches as f64, self.bounds.w as f64) as f32;
+        self.set_scroll_x(self.scroll_x + delta);
     }
 
     pub(crate) fn bar_geometry(&self) -> Geometry {
+        Self::scaled(self.bar_geometry_in_bar_units(), 1.0 / self.bar_zoom())
+    }
+
+    /// A geometry's rectangles times `s`.
+    fn scaled(g: Geometry, s: f32) -> Geometry {
+        if s == 1.0 {
+            return g;
+        }
+        let r = |r: Rect| Rect::new(r.x * s, r.y * s, r.w * s, r.h * s);
+        Geometry { bar: r(g.bar), up: r(g.up), down: r(g.down), thumb: r(g.thumb), shown: g.shown }
+    }
+
+    /// The vertical bar in its own units (the window's when it keeps its size over a zoomed page), short of the corner a
+    /// sideways bar takes when there is one.
+    fn bar_geometry_in_bar_units(&self) -> Geometry {
         if !self.scrolls() {
             return Geometry::default();
         }
-        let gutter = self.page.nodes[self.page.root()].style.scrollbar_width() as f32;
-        self.bar.measure(self.bounds, gutter, self.content_height, self.scroll_y, self.max_scroll_y())
+        let z = self.bar_zoom();
+        let gutter = self.native_gutter.filter(|_| z != 1.0).unwrap_or(self.page.nodes[self.page.root()].style.scrollbar_width() as f32);
+        let b = self.bounds;
+        let bounds = Rect::new(b.x * z, b.y * z, b.w * z, b.h * z - self.sideways_thickness());
+        self.bar.measure(bounds, gutter, self.content_height * z, self.scroll_y * z, self.max_scroll_y() * z)
+    }
+
+    /// The sideways bar's parts: along the bottom of the window when the page is wider than it (a classic bar in the
+    /// room it takes there, an overlay bar over the content), short of the vertical bar's corner.
+    pub(crate) fn hbar_geometry(&self) -> Geometry {
+        Self::scaled(self.hbar_geometry_in_bar_units(), 1.0 / self.bar_zoom())
+    }
+
+    /// The sideways bar in its own units (see `bar_geometry_in_bar_units`).
+    fn hbar_geometry_in_bar_units(&self) -> Geometry {
+        if !self.scrolls() || self.max_scroll_x() <= 0.0 {
+            return Geometry::default();
+        }
+        let z = self.bar_zoom();
+        let gutter = self.native_gutter.filter(|_| z != 1.0).unwrap_or(self.page.nodes[self.page.root()].style.scrollbar_width() as f32);
+        let b = Rect::new(self.bounds.x * z, self.bounds.y * z, self.bounds.w * z, self.bounds.h * z);
+        let vertical = self.bar.measure(b, gutter, self.content_height * z, 0.0, self.max_scroll_y() * z);
+        let corner = if vertical.shown { vertical.bar.w } else { 0.0 };
+        self.hbar.measure(
+            Rect::new(b.x, b.y, b.w - corner, b.h),
+            self.hbar.style.gutter,
+            self.content_width * z,
+            self.scroll_x * z,
+            self.max_scroll_x() * z,
+        )
     }
 
     /// The topmost node at a point of the whole page, from the scene's boxes, inside every ancestor that clips.
@@ -966,7 +1304,7 @@ impl View {
             return Some(held);
         }
         let fixed = self.fixed.as_ref();
-        self.hit_test_page(x, y + self.scroll_y, &|n| !fixed.is_some_and(|f| f.contains(&n)))
+        self.hit_test_page(x + self.scroll_x, y + self.scroll_y, &|n| !fixed.is_some_and(|f| f.contains(&n)))
     }
 
     /// The nearest node at a point that reacts to the pointer.
@@ -992,7 +1330,7 @@ impl View {
             return Some(held);
         }
         let fixed = self.fixed.as_ref();
-        interactive(self.hit_test_page(x, y + self.scroll_y, &|n| !fixed.is_some_and(|f| f.contains(&n))))
+        interactive(self.hit_test_page(x + self.scroll_x, y + self.scroll_y, &|n| !fixed.is_some_and(|f| f.contains(&n))))
     }
 
     pub(crate) fn focusable_at(&self, x: f32, y: f32) -> Option<usize> {
@@ -1158,10 +1496,13 @@ impl View {
     /// Whether the window has to be drawn again although nothing happened.
     pub fn animating(&self) -> bool {
         self.motion.running
+            || self.bounce.is_some()
             || self.bar.pressed_arrow != 0
+            || self.hbar.pressed_arrow != 0
             || self.selecting
             || self.field_selecting
-            || (self.bar.style.hide_after > 0.0 && self.bar.visibility() > 0.0)
+            || (self.bar.style.hide_after > 0.0
+                && (self.bar.visibility() > 0.0 || self.max_scroll_x() > 0.0 && self.hbar.visibility() > 0.0))
             || self.frames_animating()
             || self.transitions.active()
             || self.animations.active()
@@ -1172,10 +1513,13 @@ impl View {
     /// a drag): what a capture waits for (it takes transitions and animations where its clock has them).
     pub fn settling(&self) -> bool {
         self.motion.running
+            || self.bounce.is_some()
             || self.bar.pressed_arrow != 0
+            || self.hbar.pressed_arrow != 0
             || self.selecting
             || self.field_selecting
-            || (self.bar.style.hide_after > 0.0 && self.bar.visibility() > 0.0)
+            || (self.bar.style.hide_after > 0.0
+                && (self.bar.visibility() > 0.0 || self.max_scroll_x() > 0.0 && self.hbar.visibility() > 0.0))
             || self.frames_animating()
     }
 
@@ -1236,17 +1580,29 @@ impl View {
         // The content's height: walked again only when boxes may have moved or what is fixed and clipped changed.
         let height_key = (self.doc.geometry_revision(), self.subtrees_version);
         if !self.scrolls() {
-            self.content_height = 0.0;
+            (self.content_width, self.content_height) = (0.0, 0.0);
             self.height_for = None;
         } else if self.height_for != Some(height_key) {
-            self.content_height = self.content_height();
+            (self.content_width, self.content_height) = self.content_extent();
             self.height_for = Some(height_key);
         }
         if self.motion.running {
             let p = self.motion.position();
             self.move_to(p);
         }
+        if let Some(b) = self.bounce {
+            match b.at(Instant::now()) {
+                Some(x) => self.stretch = x,
+                None => (self.stretch, self.bounce) = (0.0, None),
+            }
+        }
+        // Laid out at the zoom a pinch applied: the point that was under the fingers is put back under them.
+        if let Some((fraction, window_y)) = self.zoom_anchor.take() {
+            let to = fraction * self.content_height - window_y / self.zoom;
+            self.move_to(to.clamp(0.0, self.max_scroll_y()) as f64);
+        }
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
+        self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
         self.place_sticky();
         self.select_step();
 
@@ -1281,6 +1637,11 @@ impl View {
         };
         let (mut clips, mut matrices, mut layers) = (0usize, 0usize, 0usize);
         let scale = pixel_scale;
+        // Scrolled sideways: what scrolls is moved left once drawn, on whole device pixels; what is fixed in the window
+        // (and the window's own box, the scrollbar) stays (`still` keeps their items' and clips' ranges).
+        let sideways = if self.scrolls() { round(self.scroll_x * scale) / scale } else { 0.0 };
+        let (first_item, first_clip) = (list.items.len(), list.clips.len());
+        let mut still: Vec<(usize, usize, usize, usize)> = Vec::new();
         for step in steps.iter().copied() {
             // A box faded as a whole (its group opacity): what it draws, one picture at its opacity.
             if let Some(faded) = step.layer {
@@ -1326,14 +1687,21 @@ impl View {
             if (step.clip || c.kind == core::PAINT_FILL || c.kind == core::PAINT_BORDER) && matrices == 0 {
                 rect = snap(rect, scale);
             }
+            let fixed_here = sideways != 0.0
+                && owner.is_none_or(|n| n == self.page.root() || self.fixed.as_ref().is_some_and(|f| f.contains(&n)));
+            let (items_before, clips_before) = (list.items.len(), list.clips.len());
             if step.clip {
                 list.push_clip(rect);
                 clips += 1;
+                if fixed_here {
+                    still.push((items_before, list.items.len(), clips_before, list.clips.len()));
+                }
                 continue;
             }
+            let seen = if sideways != 0.0 && !fixed_here { Rect::new(rect.x - sideways, rect.y, rect.w, rect.h) } else { rect };
             match c.kind {
                 // Inside a transformation the rectangles are not where they are drawn: all of them are drawn.
-                core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_TEXT if matrices == 0 && !shown(&rect) => {}
+                core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_TEXT if matrices == 0 && !shown(&seen) => {}
                 core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale),
                 core::PAINT_BORDER => self.paint_border(host, list, c, owner, rect, scale),
                 core::PAINT_TEXT => self.paint_glyphs(host, list, c, owner, dy, step.command),
@@ -1346,6 +1714,9 @@ impl View {
                     clips -= 1;
                 }
                 _ => {}
+            }
+            if fixed_here {
+                still.push((items_before, list.items.len(), clips_before, list.clips.len()));
             }
         }
         for _ in 0..clips {
@@ -1360,7 +1731,11 @@ impl View {
         self.doc.paint = commands;
         self.plan = Some((revision, owners, steps));
         self.paint_caret(list, scale);
+        let (bar_items, bar_clips) = (list.items.len(), list.clips.len());
         self.paint_scrollbar(host, list, scale);
+        if sideways != 0.0 {
+            still.push((bar_items, list.items.len(), bar_clips, list.clips.len()));
+        }
         self.paint_outlines(list, scale);
         // A page without states of its own: the host's ring on what the keyboard focused.
         if !(self.options.states && self.page.has_states) {
@@ -1383,6 +1758,30 @@ impl View {
                     let radius = node.corner_radius.max(node.style.radii()[0] as f32);
                     list.ring(ring, self.options.focus_ring_rgba, WIDTH, if radius > 0.0 { radius + GAP + WIDTH } else { 0.0 });
                 }
+            }
+        }
+        if sideways != 0.0 {
+            // Everything drawn moves left but what stays (its ranges, in order).
+            let (mut item, mut clip) = (first_item, first_clip);
+            let move_items = |list: &mut DrawList, to: usize, from: &mut usize| {
+                for i in &mut list.items[*from..to] {
+                    i.rect.x -= sideways;
+                }
+                *from = to;
+            };
+            for &(i0, i1, c0, c1) in &still {
+                move_items(list, i0, &mut item);
+                item = i1;
+                for c in &mut list.clips[clip..c0] {
+                    c.x -= sideways;
+                }
+                clip = c1;
+            }
+            let end = list.items.len();
+            move_items(list, end, &mut item);
+            let clip_end = list.clips.len();
+            for c in &mut list.clips[clip..clip_end] {
+                c.x -= sideways;
             }
         }
         // The iframes not drawn: loaded as Edge loads them; the fonts their pages draw with reported with the page's.
@@ -1743,7 +2142,7 @@ impl View {
                 if g.width <= 0.0 || g.height <= 0.0 {
                     continue;
                 }
-                (Rect::new(x, round(baseline - g.bearing_y), g.width, g.height), g)
+                (Rect::new(x, host.snap(baseline - g.bearing_y), g.width, g.height), g)
             };
             let (rect, g) = rect;
             let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
@@ -1771,8 +2170,35 @@ impl View {
                 self.arrow_repeated = now;
             }
         }
-        let g = self.bar_geometry();
-        self.bar.paint(list, &g, host, scale);
+        // Drawn in the bars' own units (the window's over a zoomed page), then brought to the page's: the host draws the
+        // page the zoom larger, so the bars come out at their own size.
+        let z = self.bar_zoom();
+        let mut own = DrawList::new();
+        let target: &mut DrawList = if z == 1.0 { list } else { &mut own };
+        let g = self.bar_geometry_in_bar_units();
+        self.bar.paint(target, &g, host, scale / z);
+        // The sideways bar, its held arrow repeating as the vertical one's.
+        if self.hbar.pressed_arrow != 0 {
+            let now = Instant::now();
+            if now.duration_since(self.arrow_pressed_x).as_secs_f64() > 0.35
+                && now.duration_since(self.arrow_repeated_x).as_secs_f64() > 0.05
+            {
+                let step = self.hbar.pressed_arrow as f32 * self.options.behavior.arrow_step as f32;
+                self.set_scroll_x(self.scroll_x + step);
+                self.arrow_repeated_x = now;
+            }
+        }
+        let gx = self.hbar_geometry_in_bar_units();
+        self.hbar.paint(target, &gx, host, scale / z);
+        // Where two classic bars meet: the corner square in the track's colour, as Windows and Chromium fill it.
+        if gx.shown && g.shown && self.hbar.style.gutter > 0.0 && self.hbar.style.track != 0 {
+            target.rect(Rect::new(g.bar.x, gx.bar.y, g.bar.w + 1.0, gx.bar.h + 1.0), self.hbar.style.track, 0.0, None);
+        }
+        if z != 1.0 {
+            own.scale_about(0.0, 0.0, 1.0 / z);
+            let clip = list.current_clip_index();
+            list.items.extend(own.items.iter().map(|i| crate::draw::Item { clip, ..*i }));
+        }
     }
 
     /// The page's outlines, over its content: a ring around each border box, outside it by the outline's offset.

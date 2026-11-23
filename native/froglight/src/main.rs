@@ -1,7 +1,7 @@
 //! FrogLight: a LilyFrame page in a FrogEngine window, in Rust, with no .NET and no NativeAOT in the process
 //! (LILYFRAME_PLAN.md §2, `desktop-light`). The page comes compiled in a bundle (`LilyFrameDesktop --site <folder>
 //! --bundle page.lfb`); the LilyFrame core (linked in) lays it out; the shared host logic (`lilyframe_host`) scrolls
-//! it, restyles it, selects and edits its text; FrogEngine's C ABI (Engine.dll) opens the window and draws.
+//! it, restyles it, selects and edits its text; FrogEngine's C ABI (Engine.dll, Engine.dylib) opens the window and draws.
 //!
 //!   froglight <page.lfb> [--size WxH] [--scroll y] [--capture shot.bmp [--frames n]] [--memory] [--trim on|off]
 //!             [--redraw needed|always] [--states on|off] [--scrollbar chrome|win11|win10|macos|linux|custom]
@@ -41,7 +41,13 @@ enum Event {
     Char(u32),
     Button(i32, i32, i32),
     Move(f64, f64),
-    Scroll(f64),
+    /// A wheel's notches: sideways (positive: left, as GLFW's) and up or down (positive: up).
+    Scroll(f64, f64),
+    /// A precise scroll (a trackpad): pixels sideways and down (positive: right, down), with the gesture's and the
+    /// momentum's phases.
+    Precise(f64, f64, u8, u8),
+    /// A trackpad's pinch: its magnification, where the fingers are (window), its phase (window_scroll_event's codes).
+    Pinch(f64, f64, f64, i32),
     Resize,
 }
 
@@ -52,6 +58,8 @@ thread_local! {
     static LIVE_RESIZE: std::cell::Cell<Option<*mut dyn FnMut()>> = const { std::cell::Cell::new(None) };
     /// How many frames were drawn from the resize callback (reported at --exit-after).
     static LIVE_FRAMES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The engine's window_scroll_event, read inside the scroll callback (the event it describes is the one delivered).
+    static SCROLL_EVENT: std::cell::Cell<Option<engine::ScrollEventFn>> = const { std::cell::Cell::new(None) };
 }
 
 fn push(e: Event) {
@@ -70,8 +78,20 @@ unsafe extern "C" fn on_button(_: *mut GlfwWindow, button: i32, action: i32, mod
 unsafe extern "C" fn on_move(_: *mut GlfwWindow, x: f64, y: f64) {
     push(Event::Move(x, y));
 }
-unsafe extern "C" fn on_scroll(_: *mut GlfwWindow, _dx: f64, dy: f64) {
-    push(Event::Scroll(dy));
+unsafe extern "C" fn on_scroll(_: *mut GlfwWindow, dx: f64, dy: f64) {
+    // A trackpad's scroll as macOS gives it: its points 1:1 and its phases (GLFW's offsets are a tenth of them).
+    if let Some(info) = SCROLL_EVENT.with(|f| f.get()) {
+        let (mut px, mut py, mut flags) = (0.0, 0.0, 0);
+        // SAFETY: the out pointers are valid; called while the event is delivered, as the export asks.
+        if unsafe { info(&mut px, &mut py, &mut flags) } == 1 && flags & 1 == 1 {
+            push(Event::Precise(-px, -py, ((flags >> 1) & 7) as u8, ((flags >> 4) & 7) as u8));
+            return;
+        }
+    }
+    push(Event::Scroll(dx, dy));
+}
+unsafe extern "C" fn on_magnify(_: i32, magnification: f64, x: f64, y: f64, phase: i32) {
+    push(Event::Pinch(magnification, x, y, phase));
 }
 unsafe extern "C" fn on_resize(_: i32, _: i32, _: i32) {
     push(Event::Resize);
@@ -155,6 +175,13 @@ impl Bench {
 enum Step {
     Click(f32, f32),
     Wheel(f32, f32, f32),
+    /// A trackpad gesture put in the application's queue (engine_debug_post_scroll): `count` events of `px` pixels
+    /// (positive: down), then a momentum from `first` pixels decaying over `momentum` events; held: the fingers stay
+    /// (no end, no momentum).
+    Trackpad(f32, u32, f32, u32, bool),
+    /// A trackpad pinch to `scale` in `steps` events at the window's centre (engine_debug_post_magnify); held: the
+    /// fingers stay on (the page drawn scaled, not laid out at the new zoom yet).
+    Pinch(f32, u32, bool),
     Key(i32),
     Move(f32, f32),
     /// The page laid out from now on at this size in the window (a window resized, for a hidden capture).
@@ -183,6 +210,13 @@ struct Args {
     trim: bool,
     redraw_always: bool,
     states: bool,
+    /// --page-zoom on|off: the page can be zoomed (Ctrl and the wheel, Ctrl + - 0, the pinch); --pinch-zoom on|off: the
+    /// trackpad's pinch zooms it; --zoom <percent>: the zoom it opens at.
+    page_zoom: bool,
+    pinch_zoom: bool,
+    zoom: Option<f32>,
+    /// --trackpad px,count,x: the gesture is sideways.
+    trackpad_sideways: bool,
     scrollbar: Option<ScrollbarStyle>,
     wheel: Option<ScrollBehavior>,
     tabs: u32,
@@ -203,8 +237,9 @@ struct Args {
     bench: Option<(BenchKind, usize)>,
     /// `--bench …:away`: the pointer left outside the window (no :hover at all while it runs).
     bench_away: bool,
-    /// None: Direct3D 11 where the engine has it; Some(false): OpenGL.
-    d3d11: Option<bool>,
+    /// The engine backend asked for (engine_request_backend: 0 OpenGL, 1 Vulkan, 2 Metal, 3 Direct3D 12, 4 Direct3D 11);
+    /// None: the platform's lightest, Direct3D 11 on Windows and Metal on macOS, where the engine has them.
+    renderer: Option<i32>,
     memory_profile: bool,
     /// Images uploaded no larger than they are drawn (--images displayed).
     images_displayed: bool,
@@ -251,6 +286,10 @@ fn parse() -> Result<Args, String> {
         trim: true,
         redraw_always: false,
         states: true,
+        page_zoom: true,
+        pinch_zoom: true,
+        zoom: None,
+        trackpad_sideways: false,
         scrollbar: None,
         wheel: None,
         tabs: 0,
@@ -269,7 +308,7 @@ fn parse() -> Result<Args, String> {
         exit_after: None,
         bench: None,
         bench_away: false,
-        d3d11: None,
+        renderer: None,
         memory_profile: true,
         images_displayed: false,
     };
@@ -314,6 +353,18 @@ fn parse() -> Result<Args, String> {
             "--trim" => a.trim = value(&mut i)? != "off",
             "--redraw" => a.redraw_always = value(&mut i)? == "always",
             "--states" => a.states = value(&mut i)? != "off",
+            "--page-zoom" => a.page_zoom = value(&mut i)? != "off",
+            "--pinch-zoom" => a.pinch_zoom = value(&mut i)? != "off",
+            "--zoom" => a.zoom = value(&mut i)?.trim_end_matches('%').parse::<f32>().ok().map(|p| p / 100.0),
+            "--pinch" => {
+                // scale,steps[,hold]: a trackpad pinch through the engine (engine_debug_post_magnify).
+                let text = value(&mut i)?;
+                let v: Vec<f32> = text.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                match v.as_slice() {
+                    [s, n] if *s > 0.0 && *n >= 1.0 => a.steps.push(Step::Pinch(*s, *n as u32, text.ends_with(",hold"))),
+                    _ => return Err("--pinch scale,steps[,hold]".into()),
+                }
+            }
             "--scrollbar" => {
                 a.scrollbar =
                     Some(ScrollbarStyle::parse(&value(&mut i)?).ok_or("--scrollbar chrome|win11|win10|macos|linux|custom")?)
@@ -325,6 +376,19 @@ fn parse() -> Result<Args, String> {
                     if let [x, y] = floats(p)[..] {
                         a.steps.push(Step::Click(x, y));
                     }
+                }
+            }
+            "--trackpad" => {
+                // px,count[,first,momentum events], px,count,hold or px,count,x (sideways): a trackpad gesture through
+                // the engine's real event path.
+                let text = value(&mut i)?;
+                let hold = text.ends_with(",hold");
+                a.trackpad_sideways = text.ends_with(",x");
+                let v: Vec<f32> = text.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                match v.as_slice() {
+                    [px, n] => a.steps.push(Step::Trackpad(*px, *n as u32, 0.0, 0, hold)),
+                    [px, n, first, m] => a.steps.push(Step::Trackpad(*px, *n as u32, *first, *m as u32, false)),
+                    _ => return Err("--trackpad px,count[,first,momentum events] or px,count,hold".into()),
                 }
             }
             "--wheel-at" => {
@@ -368,7 +432,16 @@ fn parse() -> Result<Args, String> {
             "--stats" => a.stats = true,
             "--hidden" => a.hidden = true,
             "--scripts" => a.scripts = value(&mut i)? != "off",
-            "--renderer" => a.d3d11 = Some(value(&mut i)? != "opengl"),
+            "--renderer" => {
+                a.renderer = Some(match value(&mut i)?.to_ascii_lowercase().as_str() {
+                    "opengl" | "gl" => 0,
+                    "vulkan" => 1,
+                    "metal" | "mtl" => 2,
+                    "d3d12" | "dx12" => 3,
+                    "d3d11" | "dx11" => 4,
+                    other => return Err(format!("--renderer {other}: opengl, vulkan, metal, d3d11 or d3d12")),
+                })
+            }
             "--memory-profile" => a.memory_profile = value(&mut i)? != "off",
             "--images" => a.images_displayed = value(&mut i)? == "displayed",
             "--self-test" => {
@@ -402,7 +475,24 @@ fn parse() -> Result<Args, String> {
     Ok(a)
 }
 
+/// macOS: the system allocator in its space-efficient mode (`MallocSpaceEfficient`): what is freed goes back to the
+/// system at once and its caches stay small. libmalloc reads the variable before `main`, so the process starts itself
+/// again with it (`exec`: the same process, its arguments and its descriptors). Wikipedia at rest 128 -> 88-100 MB,
+/// its scrolling peak 176-182 -> 121-137 MB, the same CPU time. `FROGLIGHT_MALLOC_DEFAULT` keeps the default allocator.
+#[cfg(target_os = "macos")]
+fn space_efficient_malloc() {
+    use std::os::unix::process::CommandExt;
+    if std::env::var_os("MallocSpaceEfficient").is_some() || std::env::var_os("FROGLIGHT_MALLOC_DEFAULT").is_some() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else { return };
+    let error = std::process::Command::new(exe).args(std::env::args_os().skip(1)).env("MallocSpaceEfficient", "1").exec();
+    eprintln!("froglight: not restarted with MallocSpaceEfficient ({error}); going on with the default allocator");
+}
+
 fn main() {
+    #[cfg(target_os = "macos")]
+    space_efficient_malloc();
     let raw: Vec<String> = std::env::args().collect();
     if raw.get(1).map(String::as_str) == Some("--diff") {
         let (Some(a), Some(b)) = (raw.get(2), raw.get(3)) else {
@@ -585,10 +675,12 @@ fn trace(stage: &str) {
 fn run(args: Args, bundle: &str) -> Result<(), String> {
     let started = Instant::now();
     trace("start");
-    let path = engine::find().ok_or("Engine.dll not found: set FROG_ENGINE or put it beside froglight.exe")?;
+    let path = engine::find()
+        .ok_or_else(|| format!("{} not found: set FROG_ENGINE or put it beside froglight", engine::LIBRARY))?;
     let e: &'static Engine = Box::leak(Box::new(Engine::load(&path)?));
 
-    let mut options = ViewOptions { states: args.states, ..ViewOptions::default() };
+    let mut options =
+        ViewOptions { states: args.states, zoom_enabled: args.page_zoom, pinch_zoom: args.pinch_zoom, ..ViewOptions::default() };
     if let Some(w) = args.wheel.clone() {
         options.behavior = w;
     }
@@ -611,6 +703,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     if let Some(y) = args.scroll {
         opened.view.set_scroll_y(y);
     }
+    if let Some(zoom) = args.zoom {
+        opened.view.set_zoom(zoom);
+    }
     let (width, height) = args.size.unwrap_or((opened.viewport.0 as i32, opened.viewport.1 as i32));
     let capture = args.capture.clone();
     let title = format!(
@@ -625,14 +720,17 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     unsafe {
         // Everything on this thread: events, layout and GL.
         (e.engine_set_threading_mode)(1);
-        // The lightest API an interface needs (Direct3D 11: no OpenGL context at all) and the engine's interface memory
-        // profile (one shared glyph atlas, no depth buffer, the working set given back), where the engine has them;
-        // FROG_RENDERER and FROG_MEMORY_PROFILE in the environment still win.
+        // The lightest API an interface needs (Direct3D 11 on Windows, Metal on macOS: no OpenGL context at all) and the
+        // engine's interface memory profile (one shared glyph atlas, no depth buffer, the working set given back), where
+        // the engine has them; FROG_RENDERER and FROG_MEMORY_PROFILE in the environment still win.
+        let lightest = if cfg!(windows) { 4 } else if cfg!(target_os = "macos") { 2 } else { 0 };
         if let Some(request) = e.optional.engine_request_backend
             && e.optional.engine_set_ui_memory_profile.is_some()
-            && args.d3d11 != Some(false)
         {
-            request(4);
+            let wanted = args.renderer.unwrap_or(lightest);
+            if wanted != 0 {
+                request(wanted);
+            }
         }
         if let Some(profile) = e.optional.engine_set_ui_memory_profile {
             profile(args.memory_profile as i32);
@@ -658,6 +756,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         (e.glfw_set_mouse_button_callback)(window, Some(on_button));
         (e.glfw_set_cursor_pos_callback)(window, Some(on_move));
         (e.glfw_set_scroll_callback)(window, Some(on_scroll));
+        SCROLL_EVENT.with(|f| f.set(e.optional.window_scroll_event));
+        if let Some(set) = e.optional.window_set_magnify_callback {
+            set(window, Some(on_magnify));
+        }
         (e.window_set_resize_callback)(Some(on_resize));
     }
     let api = unsafe {
@@ -667,6 +769,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     trace("window created");
     let mut renderer = renderer::Renderer::new(e, window)?;
     trace("renderer created");
+    // A frame drawn anyway every half second at rest, for anything that changes without saying so; presented only if
+    // it changed the picture (`shown`).
+    let heartbeat_every = Duration::from_millis(500);
+    let mut shown: Option<u64> = None;
     let (mut fb_w, mut fb_h, mut win_w, mut win_h) = (0, 0, 0, 0);
     unsafe {
         (e.window_get_framebuffer_size)(window, &mut fb_w, &mut fb_h);
@@ -808,10 +914,15 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
             let (ws, private) = sys::memory();
             println!(
-                "exit: working set {}, private {}; {} frames drawn while the window was resized",
+                "exit: working set {}, private {}; {} frames drawn while the window was resized; scrolled {:.1} (sideways {:.1} of {:.1}), zoom {:.0} %, pinch {:.2}",
                 sys::mb(ws),
                 sys::mb(private),
-                LIVE_FRAMES.with(|n| n.get())
+                LIVE_FRAMES.with(|n| n.get()),
+                view.scroll_y(),
+                view.scroll_x(),
+                view.max_scroll_x(),
+                view.zoom() * 100.0,
+                view.pinch_scale().0
             );
             break;
         }
@@ -826,10 +937,12 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 if fw <= 0 || fh <= 0 {
                     return;
                 }
-                let scale = if ww > 0 { fw as f32 / ww as f32 } else { 1.0 };
+                // Zoomed: laid out for the window over the zoom, drawn at the device's scale times it.
+                let z = view.zoom();
+                let scale = if ww > 0 { fw as f32 / ww as f32 } else { 1.0 } * z;
                 host.scale = scale;
                 let bounds = match viewport {
-                    Some((w, h)) => Rect::new(0.0, 0.0, w, h),
+                    Some((w, h)) => Rect::new(0.0, 0.0, w / z, h / z),
                     None => Rect::new(0.0, 0.0, fw as f32 / scale, fh as f32 / scale),
                 };
                 list.clear();
@@ -856,6 +969,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         let events: Vec<Event> = EVENTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
         let dirty = !events.is_empty();
+        let traced: Vec<String> = if std::env::var_os("FROGLIGHT_TRACE_FRAMES").is_some() {
+            events.iter().map(|e| format!("{e:?}")).collect()
+        } else {
+            Vec::new()
+        };
         for ev in events {
             match ev {
                 Event::Key(key, action, mods) => {
@@ -887,7 +1005,14 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         Pointer { kind: PointerKind::Move, x: pointer.0, y: pointer.1, button: 0, notches: 0.0, shift: false },
                     );
                 }
-                Event::Scroll(dy) => {
+                Event::Scroll(dx, dy) => {
+                    // A horizontal wheel (a tilting wheel, Shift and the wheel on a Mac): sideways, at once.
+                    if dx != 0.0 {
+                        view.wheel_sideways(-dx as f32);
+                    }
+                    if dy == 0.0 {
+                        continue;
+                    }
                     view.pointer(
                         &mut host,
                         Pointer {
@@ -899,6 +1024,18 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                             shift: false,
                         },
                     );
+                }
+                Event::Precise(dx, dy, phase, momentum) => {
+                    view.precise_scroll(&mut host, pointer.0, pointer.1, dx as f32, dy as f32, phase, momentum);
+                }
+                Event::Pinch(magnification, x, y, phase) => {
+                    use lilyframe_host::pinch_phase::{BEGAN, CHANGED, ENDED};
+                    let bits = match phase {
+                        1 | 2 => BEGAN,
+                        5 | 6 => ENDED,
+                        _ => CHANGED,
+                    };
+                    view.pinch((1.0 + magnification) as f32, x as f32, y as f32, bits);
                 }
                 Event::Resize => {}
             }
@@ -922,8 +1059,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         let now = Instant::now();
         let script_wake = scripts.as_ref().and_then(|s| s.next_wake());
         let woken = view.wake_at().is_some_and(|t| now >= t) || script_wake.is_some_and(|t| now >= t);
-        let heartbeat = now.duration_since(last_frame) >= Duration::from_millis(500);
-        let want = capture.is_some()
+        let heartbeat = now.duration_since(last_frame) >= heartbeat_every;
+        let asked = capture.is_some()
             || bench.is_some()
             || args.self_test
             || args.redraw_always
@@ -931,8 +1068,13 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             || settle > 0
             || view.animating()
             || host.webviews.as_ref().is_some_and(|w| w.animating())
-            || woken
-            || heartbeat;
+            || woken;
+        let want = asked || heartbeat;
+        let heartbeat_only = heartbeat && !asked;
+        if want && !heartbeat_only && std::env::var_os("FROGLIGHT_TRACE_FRAMES").is_some() {
+            eprintln!("frame {} at {:.2}s: dirty {dirty} ({:?}) settle {settle} animating {} woken {woken}", view.frames,
+                started.elapsed().as_secs_f64(), traced, view.animating());
+        }
         if !want {
             skipped += 1;
             if args.trim && !trimmed && now.duration_since(quiet_since) >= Duration::from_secs(2) {
@@ -965,10 +1107,13 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             sys::wait_for_input(50);
             continue;
         }
-        let scale = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 };
+        // Zoomed: the page laid out for the window's size over its zoom and drawn at the device's scale times it (text
+        // and images rasterized at their drawn size, as a browser's).
+        let zoom = view.zoom();
+        let scale = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 } * zoom;
         host.scale = scale;
         let bounds = match viewport {
-            Some((w, h)) => Rect::new(0.0, 0.0, w, h),
+            Some((w, h)) => Rect::new(0.0, 0.0, w / zoom, h / zoom),
             None => Rect::new(0.0, 0.0, fb_w as f32 / scale, fb_h as f32 / scale),
         };
         let frames = view.frames;
@@ -1073,6 +1218,54 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         );
                     }
                     Step::Move(x, y) => mv(&mut view, &mut host, x, y),
+                    Step::Trackpad(px, count, first, momentum, hold) => match e.optional.engine_debug_post_scroll {
+                        // The events the system would give (may begin, began, changed..., ended, then the momentum), in
+                        // the window's own queue: handled by the next poll, through window_scroll_event.
+                        Some(post) => unsafe {
+                            let sideways = args.trackpad_sideways;
+                            let mut send = |d: f64, phase: i32, m: i32| {
+                                if sideways { post(window, -d, 0.0, 1, phase, m) } else { post(window, 0.0, -d, 1, phase, m) }
+                            };
+                            send(0.0, 1, 0);
+                            send(0.0, 2, 0);
+                            for _ in 0..count {
+                                send(px as f64, 3, 0);
+                            }
+                            if hold {
+                                println!("trackpad: posted, held");
+                            } else {
+                                send(0.0, 5, 0);
+                            }
+                            let mut v = first as f64;
+                            for k in 0..momentum {
+                                send(v.round(), 0, if k == 0 { 2 } else { 3 });
+                                v *= 0.9;
+                            }
+                            if momentum > 0 {
+                                send(0.0, 0, 5);
+                            }
+                            if !hold {
+                                println!("trackpad: posted");
+                            }
+                        },
+                        None => println!("trackpad: this engine has no engine_debug_post_scroll"),
+                    },
+                    Step::Pinch(scale, count, hold) => match e.optional.engine_debug_post_magnify {
+                        Some(post) => unsafe {
+                            // As the trackpad gives it: began, `count` events each scaling by the same factor, ended.
+                            let (cx, cy) = (win_w as f64 / 2.0, win_h as f64 / 2.0);
+                            let each = (scale as f64).powf(1.0 / count as f64) - 1.0;
+                            post(window, 0.0, cx, cy, 2);
+                            for _ in 0..count {
+                                post(window, each, cx, cy, 3);
+                            }
+                            if !hold {
+                                post(window, 0.0, cx, cy, 5);
+                            }
+                            println!("pinch: posted");
+                        },
+                        None => println!("pinch: this engine has no engine_debug_post_magnify"),
+                    },
                     Step::Wheel(x, y, n) => {
                         mv(&mut view, &mut host, x, y);
                         view.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x, y, button: 0, notches: n, shift: false });
@@ -1144,9 +1337,23 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 std::process::exit(4);
             }
         }
+        // A pinch in progress: the page drawn scaled around the fingers (laid out at the new zoom once they lift).
+        let (pinch, pinch_x, pinch_y) = view.pinch_scale();
+        if pinch != 1.0 {
+            list.scale_about(pinch_x / zoom, pinch_y / zoom, pinch);
+        }
         let frame_ms = frame_started.elapsed().as_secs_f64() * 1000.0;
         if view.frames <= 2 || view.frames == 10 {
             trace(&format!("frame {} laid out", view.frames));
+        }
+        // A frame drawn only because half a second passed (the heartbeat) that comes out as the picture already on
+        // screen is not drawn again: it would cost the GPU and, on Metal, the window's spare drawable, which rest gives
+        // back (13.6 MB at 2000x1704).
+        let picture = picture_key(&list, fb_w, fb_h, scale);
+        if heartbeat_only && target.is_none() && shown == Some(picture) {
+            last_frame = Instant::now();
+            skipped += 1;
+            continue;
         }
         unsafe {
             match target {
@@ -1179,8 +1386,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if args.stats && stats_at.elapsed() >= Duration::from_secs(1) {
             let (ws, private) = sys::memory();
             println!(
-                "stats: {drawn} frames drawn, {skipped} skipped; animating {}; last frame {frame_ms:.2} ms, {} quads; working set {}, private {}",
+                "stats: {drawn} frames drawn, {skipped} skipped; animating {}; scrolled {:.1} of {:.1}; last frame {frame_ms:.2} ms, {} quads; working set {}, private {}",
                 view.animating(),
+                view.scroll_y(),
+                view.max_scroll_y(),
                 list.items.len(),
                 sys::mb(ws),
                 sys::mb(private)
@@ -1243,9 +1452,31 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         // Presented even while capturing off screen: a frame never presented leaves its buffers queued in the driver.
         unsafe { (e.render_swap_buffers)(window) };
+        shown = Some(picture);
     }
     unsafe { (e.window_destroy)(window) };
     Ok(())
+}
+
+/// What a frame shows, as one number: its draw list's items and clips (plain `repr(C)` data, hashed as bytes, FNV-1a)
+/// and the framebuffer it is drawn at. Two frames with the same key show the same picture.
+fn picture_key(list: &DrawList, width: i32, height: i32, scale: f32) -> u64 {
+    fn bytes<T: Copy>(items: &[T]) -> &[u8] {
+        // SAFETY: T is the draw list's plain data (Item, Rect: repr(C), 4-byte fields, no padding); read as bytes.
+        unsafe { std::slice::from_raw_parts(items.as_ptr() as *const u8, std::mem::size_of_val(items)) }
+    }
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mut eat = |data: &[u8]| {
+        for &b in data {
+            h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+        }
+    };
+    eat(bytes(&list.items));
+    eat(bytes(&list.clips));
+    eat(&width.to_le_bytes());
+    eat(&height.to_le_bytes());
+    eat(&scale.to_bits().to_le_bytes());
+    h
 }
 
 /// The web view module beside froglight.exe (with its WebView2Loader.dll), when it is there.
