@@ -4626,3 +4626,313 @@ fn fixed_boxes_stay_where_the_root_puts_them() {
     );
     assert_eq!(document.hit_test(10.0, 10.0), Some(ids[1]));
 }
+
+/// An absolute box whose containing block is a grid but whose parent is not (a static box between them) takes the
+/// area its lines name all the same (CSS Grid 1 §9.1, Taffy's `grid_absolute_hoisted_descendant_grid_area`, boxes from
+/// Edge 158): rows 2 / 3 and columns 2 / 4 of 40-point tracks, the grid's padding 10 20 30 40, insets 1 2 3 4.
+#[test]
+fn a_hoisted_absolute_box_takes_its_grid_area() {
+    use crate::flex::{GridLine, Position};
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 0.0),
+        &[
+            (grid_part::TEMPLATE_COLUMNS, "40px 40px 40px"),
+            (grid_part::TEMPLATE_ROWS, "40px 40px 40px"),
+        ],
+    );
+    grid.layout.width = Length::Auto;
+    grid.layout.padding = EdgeLengths {
+        left: Length::Points(40.0),
+        top: Length::Points(10.0),
+        right: Length::Points(20.0),
+        bottom: Length::Points(30.0),
+    };
+    let mut between = grid_item(
+        0.0,
+        (GridLine::Auto, GridLine::Auto),
+        (GridLine::Auto, GridLine::Auto),
+    );
+    between.layout.height = Length::Auto;
+    between.layout.position = Position::Static;
+    let line = |number| GridLine::Line {
+        number,
+        named: false,
+    };
+    let mut hoisted = grid_item(0.0, (line(2), line(4)), (line(2), line(3)));
+    hoisted.layout.height = Length::Auto;
+    hoisted.layout.position = Position::Absolute;
+    hoisted.layout.inset = EdgeLengths {
+        left: Length::Points(3.0),
+        top: Length::Points(1.0),
+        right: Length::Points(4.0),
+        bottom: Length::Points(2.0),
+    };
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), between),
+            insert(Some(1), hoisted),
+        ],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids),
+        [
+            (0.0, 0.0, 180.0, 160.0),
+            (40.0, 10.0, 40.0, 40.0),
+            (83.0, 51.0, 73.0, 37.0)
+        ]
+    );
+}
+
+/// A relatively positioned inline box moves with what it holds (CSS 2 §9.4.3), its percentages against its container's
+/// content box (WPT css-position `position-relative-003` and `-005`): a span at top: 100%; left: 100% of a 100 × 100
+/// block moves 100 down and right, a span inside it at -20 comes back by 20, and the text inside is laid out and painted
+/// with them.
+#[test]
+fn relative_inline_boxes_move_what_they_hold() {
+    use crate::flex::Position;
+    use crate::retained::{PaintCommand, Strut};
+    let lay = |moved: bool| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(100.0, 100.0);
+        block.layout.display = Display::Block;
+        block.strut = Some(Strut { font, style: SET });
+        let inline = |style: Style| {
+            let mut style = style;
+            style.layout.display = Display::Block;
+            style.layout.inline = true;
+            style.layout.width = Length::Auto;
+            style.layout.height = Length::Auto;
+            style.layout.shrink = 1.0;
+            style.layout.position = Position::Static;
+            style
+        };
+        let mut outer = inline(Style::default());
+        outer.strut = Some(Strut { font, style: SET });
+        let mut inner = outer;
+        if moved {
+            outer.layout.position = Position::Relative;
+            outer.layout.inset.top = Length::Percent(100.0);
+            outer.layout.inset.left = Length::Percent(100.0);
+            inner.layout.position = Position::Relative;
+            inner.layout.inset.top = Length::Points(-20.0);
+            inner.layout.inset.left = Length::Points(-20.0);
+        }
+        let words = inline(text_leaf(Style::default(), font, &mut text, "ab"));
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, block),
+                insert(Some(0), outer),
+                insert(Some(1), inner),
+                insert(Some(2), words),
+            ],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        let line = document
+            .display_list()
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                PaintCommand::Text { node, line, .. } if *node == ids[3] => Some((line.x, line.y)),
+                _ => None,
+            })
+            .unwrap();
+        (rects, line)
+    };
+    let (still, still_line) = lay(false);
+    let (moved, moved_line) = lay(true);
+    let by = |index: usize| {
+        (
+            moved[index].0 - still[index].0,
+            moved[index].1 - still[index].1,
+        )
+    };
+    assert_eq!(by(0), (0.0, 0.0));
+    assert_eq!(by(1), (100.0, 100.0));
+    assert_eq!(by(2), (80.0, 80.0));
+    assert_eq!(by(3), (80.0, 80.0));
+    assert_eq!(
+        (moved_line.0 - still_line.0, moved_line.1 - still_line.1),
+        (80.0, 80.0)
+    );
+}
+
+/// A fixed box inside an absolute box that waits for the root itself (a static box between them) is laid out with it,
+/// at its static position (WPT CSS2 `absolute-non-replaced-max-height-001`, Edge 158's box: 96 × 48 at the absolute
+/// box's content start).
+#[test]
+fn a_fixed_box_in_a_pending_absolute_box_is_laid_out() {
+    use crate::flex::Position;
+    let (mut document, _) = document();
+    let mut page = sized(1000.0, 600.0);
+    page.layout.display = Display::Block;
+    page.layout.position = Position::Static;
+    let mut body = sized(1000.0, 0.0);
+    body.layout.display = Display::Block;
+    body.layout.height = Length::Auto;
+    body.layout.position = Position::Static;
+    let mut absolute = sized(198.0, 198.0);
+    absolute.layout.display = Display::Block;
+    absolute.layout.position = Position::Absolute;
+    absolute.layout.border = edges(3.0);
+    absolute.layout.inset.top = Length::Points(18.0);
+    let mut fixed = sized(96.0, 96.0);
+    fixed.layout.display = Display::Block;
+    fixed.layout.position = Position::Fixed;
+    fixed.layout.box_sizing = BoxSizing::ContentBox;
+    fixed.layout.max_height = Length::Points(48.0);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, page),
+            insert(Some(0), body),
+            insert(Some(1), absolute),
+            insert(Some(2), fixed),
+        ],
+        "",
+    );
+    assert_eq!(rects_of(&document, &ids[3..])[0], (3.0, 21.0, 96.0, 48.0));
+}
+
+/// A table's `min-height` above its content gives its rows the rest, and its `max-height` never makes it shorter than
+/// its content (WPT css-tables `min-height-table`, `max-height-table`; Edge 158: a 312 box with a 300 row, a 17 box).
+#[test]
+fn a_table_min_height_grows_its_rows_and_max_height_never_shrinks_it() {
+    use crate::flex::BoxSizing;
+    let (_, font) = document();
+    for (limit, row_height, table_height) in [(Some(312.0), 300.0, 312.0), (None, 5.0, 17.0)] {
+        let mut tables = Tables::new(font, 400.0);
+        let mut table = Style::default();
+        table.layout.display = Display::Table;
+        table.layout.box_sizing = BoxSizing::BorderBox;
+        table.layout.border = edges(1.0);
+        table.layout.padding = flex::EdgeLengths::all(Length::Points(5.0));
+        match limit {
+            Some(min) => table.layout.min_height = Length::Points(min),
+            None => table.layout.max_height = Length::Points(0.0),
+        }
+        let table = tables.add(0, table);
+        let row = tables.part(table, Display::TableRow);
+        let cell = tables.part(row, Display::TableCell);
+        let mut block = sized(if limit.is_some() { 300.0 } else { 5.0 }, 5.0);
+        block.layout.display = Display::Block;
+        tables.add(cell, block);
+        let (document, ids) = table_rects(&tables);
+        let at = |index| rect_in(&document, &ids, index);
+        assert_eq!(at(table).3, table_height);
+        assert_eq!(at(row).3, row_height);
+        assert_eq!(at(cell).3, row_height);
+    }
+}
+
+/// `margin-trim` on block containers (CSS Box 4 §3), the boxes Edge 158 gives WPT css-box `margin-trim` pages:
+/// block-start trims the first children's top margins with those collapsing through before them
+/// (`block-container-block-start-self-collapsing-item-larger-block-start`), block-end the last ones' bottom margins and
+/// puts the boxes collapsing through at the end at the content's end (`-block-end-self-collapsing-item-has-larger-
+/// block-start`, `-block-end-self-collapsing-children-offsets`), even past padding (`-non-adjoining-item`); the
+/// container's own margins stay.
+#[test]
+fn margin_trim_drops_the_margins_at_a_block_container_s_edges() {
+    use crate::flex::{Position, margin_trim};
+    let block = |width: f64, height: Option<f64>, top: f64, bottom: f64| {
+        let mut style = sized(width, height.unwrap_or(0.0));
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        if height.is_none() {
+            style.layout.height = Length::Auto;
+        }
+        style.layout.margin.top = Length::Points(top);
+        style.layout.margin.bottom = Length::Points(bottom);
+        style
+    };
+    let trimmed = |style: Style, trim: u8| {
+        let mut style = style;
+        style.layout.margin_trim = trim;
+        style
+    };
+    let lay_out = |operations: &[Mutation]| {
+        let (mut document, _) = document();
+        let ids = apply(&mut document, operations, "");
+        rects_of(&document, &ids)
+    };
+    let both = margin_trim::BLOCK_START | margin_trim::BLOCK_END;
+    // block-start: a box collapsing through (top 100) then a box (top 40) start where the container does, 10 below
+    // the 50 box before it.
+    let rects = lay_out(&[
+        insert(None, block(1000.0, None, 0.0, 0.0)),
+        insert(Some(0), block(50.0, Some(50.0), 0.0, 0.0)),
+        insert(Some(0), trimmed(block(1000.0, None, 10.0, 0.0), both)),
+        insert(Some(2), block(50.0, Some(0.0), 100.0, 0.0)),
+        insert(Some(2), block(50.0, Some(50.0), 40.0, 0.0)),
+    ]);
+    assert_eq!((rects[2].1, rects[2].3), (60.0, 50.0));
+    assert_eq!((rects[3].1, rects[4].1), (60.0, 60.0));
+    // block-end: the 50 box's bottom 40 and the box collapsing through after it (top 100) go, the container's own 10
+    // stays; boxes collapsing through at the end sit at the content's end.
+    let rects = lay_out(&[
+        insert(None, block(1000.0, None, 0.0, 0.0)),
+        insert(Some(0), trimmed(block(1000.0, None, 0.0, 10.0), both)),
+        insert(Some(1), block(50.0, Some(50.0), 0.0, 40.0)),
+        insert(Some(1), block(50.0, Some(0.0), 100.0, 40.0)),
+        insert(Some(1), block(50.0, Some(0.0), 50.0, 40.0)),
+        insert(Some(0), block(50.0, Some(50.0), 0.0, 40.0)),
+    ]);
+    assert_eq!(rects[1].3, 50.0);
+    assert_eq!((rects[3].1, rects[4].1), (50.0, 50.0));
+    assert_eq!(rects[5].1, 60.0);
+    // Past padding: the child's 50 above and 200 below go, the padding (50) and the container's 100 stay.
+    let mut padded = trimmed(block(100.0, None, 0.0, 100.0), both);
+    padded.layout.padding.bottom = Length::Points(50.0);
+    let rects = lay_out(&[
+        insert(None, block(1000.0, None, 0.0, 0.0)),
+        insert(Some(0), padded),
+        insert(Some(1), block(100.0, Some(50.0), 50.0, 200.0)),
+        insert(Some(0), block(100.0, Some(10.0), 0.0, 0.0)),
+    ]);
+    assert_eq!((rects[1].1, rects[1].3, rects[2].1), (0.0, 100.0, 0.0));
+    assert_eq!(rects[3].1, 200.0);
+    // Without margin-trim, the same container keeps them.
+    let mut padded = block(100.0, None, 0.0, 100.0);
+    padded.layout.padding.bottom = Length::Points(50.0);
+    let rects = lay_out(&[
+        insert(None, block(1000.0, None, 0.0, 0.0)),
+        insert(Some(0), padded),
+        insert(Some(1), block(100.0, Some(50.0), 50.0, 200.0)),
+    ]);
+    assert_eq!((rects[1].1, rects[1].3), (50.0, 300.0));
+}
+
+/// A patch of the margins carries `margin-trim` (document ABI 20) and lays out again.
+#[test]
+fn margin_patches_carry_margin_trim() {
+    use crate::flex::{Position, margin_trim};
+    let (mut document, _) = document();
+    let mut container = sized(100.0, 0.0);
+    container.layout.display = Display::Block;
+    container.layout.position = Position::Static;
+    container.layout.height = Length::Auto;
+    container.layout.padding.top = Length::Points(1.0);
+    let mut child = sized(100.0, 50.0);
+    child.layout.display = Display::Block;
+    child.layout.margin.top = Length::Points(20.0);
+    let ids = apply(
+        &mut document,
+        &[insert(None, container), insert(Some(0), child)],
+        "",
+    );
+    assert_eq!(rects_of(&document, &ids[1..])[0].1, 21.0);
+    let mut trimmed = container;
+    trimmed.layout.margin_trim = margin_trim::BLOCK_START;
+    apply(&mut document, &[patch(ids[0], fields::MARGIN, trimmed)], "");
+    assert_eq!(rects_of(&document, &ids[1..])[0].1, 1.0);
+}

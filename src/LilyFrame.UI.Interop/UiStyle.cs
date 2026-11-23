@@ -163,6 +163,28 @@ public enum UiPointerFlags : uint
     PointerEventsNone = 2,
 }
 
+/// <summary>CSS <c>margin-trim</c> (<c>LF_UI_MARGIN_TRIM_*</c>, document ABI 20), patched with
+/// <see cref="UiStyleFields.Margin"/>. A block container trims its first in-flow children's block-start margins and
+/// its last ones' block-end margins, with every margin collapsing with them; the inline bits do nothing yet.</summary>
+[Flags]
+public enum UiMarginTrim : uint
+{
+    /// <summary><c>none</c>.</summary>
+    None = 0,
+    /// <summary><c>block-start</c>.</summary>
+    BlockStart = 1,
+    /// <summary><c>inline-end</c>.</summary>
+    InlineEnd = 2,
+    /// <summary><c>block-end</c>.</summary>
+    BlockEnd = 4,
+    /// <summary><c>inline-start</c>.</summary>
+    InlineStart = 8,
+    /// <summary><c>block</c>: both block edges.</summary>
+    Block = BlockStart | BlockEnd,
+    /// <summary><c>inline</c>: both inline edges.</summary>
+    Inline = InlineStart | InlineEnd,
+}
+
 /// <summary>
 /// The cursor at a point (<c>lf_ui_cursor</c>, 24 bytes, document ABI 17): the node hit (<see cref="UiNodeId.None"/>
 /// for none), its cursor with <c>auto</c> resolved, and the host's image for it (0 for none).
@@ -720,7 +742,7 @@ public readonly record struct UiEdges
 }
 
 /// <summary>
-/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 768 bytes, document ABI 17): the fields of
+/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 776 bytes, document ABI 20): the fields of
 /// LilyFrame.Layout's <c>LayoutStyle</c>; the paint (<see cref="Rgba"/>, <see cref="BorderRgba"/>,
 /// <see cref="Radii"/>, <see cref="TextRgba"/>), which never affects layout; and the content: none, a measured leaf
 /// (<see cref="ContentKind"/> and <see cref="Content"/>), or a text leaf (<see cref="SetText"/>). Start from
@@ -925,6 +947,9 @@ public record struct UiStyle
     public UiUserSelect UserSelect;
     /// <summary>Editable content, <c>pointer-events: none</c>.</summary>
     public UiPointerFlags Pointer;
+    /// <summary>CSS <c>margin-trim</c> (document ABI 20), patched with <see cref="Margin"/>.</summary>
+    public UiMarginTrim MarginTrim;
+    private uint _marginTrimReserved;
 
     /// <summary>
     /// Sets a grid container's strings, ranges of the batch's text (from <see cref="UiBatchText.Append(string)"/>; an
@@ -1103,7 +1128,11 @@ public record struct UiStyle
         if ((fields & UiStyleFields.RowGap) != 0) masked.RowGap = RowGap;
         if ((fields & UiStyleFields.ColumnGap) != 0) masked.ColumnGap = ColumnGap;
         if ((fields & UiStyleFields.Padding) != 0) masked.Padding = Padding;
-        if ((fields & UiStyleFields.Margin) != 0) masked.Margin = Margin;
+        if ((fields & UiStyleFields.Margin) != 0)
+        {
+            masked.Margin = Margin;
+            masked.MarginTrim = MarginTrim;
+        }
         if ((fields & UiStyleFields.Inset) != 0) masked.Inset = Inset;
         if ((fields & UiStyleFields.Border) != 0) masked.Border = Border;
         if ((fields & UiStyleFields.Content) != 0)

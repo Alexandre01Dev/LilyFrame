@@ -298,6 +298,27 @@ impl Position {
     }
 }
 
+impl Style {
+    /// How far a relatively positioned box moves (CSS 2 §9.4.3): `left`, else minus `right`, against `width`; `top`,
+    /// else minus `bottom`, against `height` (percentages of an unknown size are 0). Nothing for any other position.
+    pub fn relative_offset(&self, width: Option<f64>, height: Option<f64>) -> (f64, f64) {
+        if self.position != Position::Relative {
+            return (0.0, 0.0);
+        }
+        let x = self
+            .inset
+            .left
+            .resolve(width)
+            .unwrap_or_else(|| -self.inset.right.resolve(width).unwrap_or(0.0));
+        let y = self
+            .inset
+            .top
+            .resolve(height)
+            .unwrap_or_else(|| -self.inset.bottom.resolve(height).unwrap_or(0.0));
+        (x, y)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Overflow {
     #[default]
@@ -367,6 +388,19 @@ pub struct Style {
     pub table: TableStyle,
     /// A grid container's flow and a grid item's placement.
     pub grid: GridStyle,
+    /// CSS `margin-trim` (CSS Box 4 §3): [`margin_trim`] bits of the margins it trims at its edges. A block container
+    /// trims its first in-flow child's block-start margin and its last one's block-end margin, with every margin that
+    /// collapses with them.
+    pub margin_trim: u8,
+}
+
+/// [`Style::margin_trim`] bits.
+pub mod margin_trim {
+    pub const BLOCK_START: u8 = 1 << 0;
+    pub const INLINE_END: u8 = 1 << 1;
+    pub const BLOCK_END: u8 = 1 << 2;
+    pub const INLINE_START: u8 = 1 << 3;
+    pub const ALL: u8 = (1 << 4) - 1;
 }
 
 /// CSS `vertical-align` (CSS 2.1 §10.8.1): an inline-level box's baseline raised (positive) or lowered from its
@@ -463,6 +497,7 @@ impl Style {
         },
         grid: GridStyle::DEFAULT,
         order: 0,
+        margin_trim: 0,
     };
 
     /// The same style with every zero stored as +0, so that equal styles have equal bits.

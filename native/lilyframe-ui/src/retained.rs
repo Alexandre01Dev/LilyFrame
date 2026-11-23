@@ -666,8 +666,10 @@ impl StylePatch {
         if has(fields::PADDING) {
             to.padding = from.padding;
         }
+        // margin-trim goes with the margins (document ABI 20).
         if has(fields::MARGIN) {
             to.margin = from.margin;
+            to.margin_trim = from.margin_trim;
         }
         if has(fields::INSET) {
             to.inset = from.inset;

@@ -242,11 +242,17 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * at its static position, as the layout puts it, whatever is scrolled), always a stacking context,
  * drawn and hit where it is laid out whatever its ancestors scroll, and clipped by none of them but the
  * root. No structure changes.
- * Document ABIs 1 to 18 are refused.
+ * Document ABI 20: margin-trim. lf_ui_style grows by 8 bytes (776; lf_ui_op 864, its semantics mask at
+ * 856) with margin_trim (LF_UI_MARGIN_TRIM_* bits, under LF_UI_FIELD_MARGIN) and a reserved zero word.
+ * A block container trims its first in-flow children's block-start margins and its last ones'
+ * block-end margins, with every margin collapsing with them (CSS Box 4 margin-trim, as Chromium); the
+ * boxes collapsing through at a trimmed end sit at the content's end. The inline bits are kept and do
+ * nothing yet (flex and grid containers).
+ * Document ABIs 1 to 19 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 19u
+#define LF_UI_DOCUMENT_ABI_VERSION 20u
 #define LF_UI_MAX_OPERATIONS 10000u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
@@ -376,6 +382,12 @@ void lf_ui_context_destroy(lf_ui_context *context);
 /* lf_ui_style.pointer bits (ABI 17) */
 #define LF_UI_POINTER_EDITABLE (1u << 0)    /* editable content with its subtree: its auto cursor is text */
 #define LF_UI_POINTER_NONE (1u << 1)        /* pointer-events: none: never hit; its children still can be */
+
+/* lf_ui_style.margin_trim (ABI 20, under LF_UI_FIELD_MARGIN): CSS margin-trim; block is both block bits. */
+#define LF_UI_MARGIN_TRIM_BLOCK_START (1u << 0)
+#define LF_UI_MARGIN_TRIM_INLINE_END (1u << 1)
+#define LF_UI_MARGIN_TRIM_BLOCK_END (1u << 2)
+#define LF_UI_MARGIN_TRIM_INLINE_START (1u << 3)
 
 /* lf_ui_style.focus. */
 #define LF_UI_FOCUS_NONE 0u                 /* takes no focus; tab_index 0 */
@@ -724,7 +736,10 @@ typedef struct lf_ui_style {
     uint32_t cursor_image;      /* offset 756: the host's image, 0 for none (needs a keyword) */
     uint32_t user_select;       /* offset 760: LF_UI_USER_SELECT_* */
     uint32_t pointer;           /* offset 764: LF_UI_POINTER_* bits */
-} lf_ui_style;                  /* size 768 */
+    /* ABI 20, FIELD_MARGIN */
+    uint32_t margin_trim;       /* offset 768: LF_UI_MARGIN_TRIM_* bits */
+    uint32_t margin_trim_reserved; /* offset 772: zero */
+} lf_ui_style;                  /* size 776 */
 
 /*
  * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).
@@ -743,9 +758,9 @@ typedef struct lf_ui_op {
     lf_ui_node_ref parent;  /* offset 32 */
     lf_ui_node_ref before;  /* offset 56 */
     lf_ui_style style;      /* offset 80 */
-    uint32_t semantics;     /* offset 848: LF_UI_SEMANTIC_* mask */
-    uint32_t reserved;      /* offset 852: zero */
-} lf_ui_op;                 /* size 856 */
+    uint32_t semantics;     /* offset 856: LF_UI_SEMANTIC_* mask */
+    uint32_t reserved;      /* offset 860: zero */
+} lf_ui_op;                 /* size 864 */
 
 /* One axis of a measure request: LF_UI_MEASURE_*; size is set for EXACTLY and AT_MOST, else 0. */
 typedef struct lf_ui_measure_axis {

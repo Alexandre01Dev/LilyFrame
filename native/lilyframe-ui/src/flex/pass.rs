@@ -18,7 +18,7 @@ use std::borrow::Cow;
 
 use super::style::{
     Align, AlignContent, BoxSizing, Display, EdgeLengths, Edges, FlexDirection, FlexWrap, Justify,
-    JustifyAlign, JustifyContent, Length, Overflow, Position, Style,
+    JustifyAlign, JustifyContent, Length, Overflow, Position, Style, margin_trim,
 };
 use super::{
     Constraints, ContentMeasurer, FlexError, MAX_FLEX_DEPTH, MeasureAxis, MeasureMode,
@@ -2663,6 +2663,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 child_count,
                 (final_width, final_height),
                 (gutter_width, gutter_height),
+                None,
             )?;
         }
         let record = self.new_box(
@@ -3298,9 +3299,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 }
             };
             let child_collapse = self.collapse_of(&laid_out);
-            let top = child_collapse.top.with(child_margin.top);
-            let bottom = child_collapse.bottom.with(child_margin.bottom);
+            let mut top = child_collapse.top.with(child_margin.top);
+            let mut bottom = child_collapse.bottom.with(child_margin.bottom);
             let through = child_collapse.through;
+            // margin-trim: block-start trims the first in-flow child's top margin with all that collapses with it
+            // (the children before it that collapse through, theirs too).
+            if collapsing_first && style.margin_trim & margin_trim::BLOCK_START != 0 {
+                top = MarginSet::ZERO;
+                if through {
+                    bottom = MarginSet::ZERO;
+                }
+            }
             // Margins that collapse with this box's own top margin are outside it.
             let offset = if collapsing_first && own_top {
                 0.0
@@ -3308,20 +3317,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 active.join(top).resolve()
             };
             let x = style.border.left + padding.left + child_margin.left + justified;
+            let child_top = committed + offset;
             let placed = self.place(
                 record,
                 x,
-                committed + offset,
+                child_top,
                 child_margin,
                 Some(inner_width),
                 inner_height,
             )?;
             self.ws.results[result_base + index] = placed;
             let placed_record = &self.ws.records[placed as usize];
+            // The container's baselines come from where its children are before their relative offsets (as Chromium).
             if first_baseline.is_none() {
                 first_baseline = placed_record
                     .first_baseline()
-                    .map(|baseline| placed_record.y + baseline);
+                    .map(|baseline| child_top + baseline);
             }
             let last = if inline_block {
                 self.inline_block_part(child, placed_record)
@@ -3329,7 +3340,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 self.ws.last_baseline(placed_record)
             };
             if let Some(last) = last {
-                last_baseline = Some(placed_record.y + last);
+                last_baseline = Some(child_top + last);
             }
             if collapsing_first {
                 first = first.join(top);
@@ -3350,8 +3361,31 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 static_y = committed + active.resolve();
             }
         }
-        // Margins that collapsed through every child into this box's top margin are not counted again below.
-        let trailing = if collapsing_first && own_top {
+        let trim_end = style.margin_trim & margin_trim::BLOCK_END != 0;
+        if trim_end {
+            // The boxes that collapse through after the last one that does not lose their margins too: they sit at
+            // the content's end (Edge 158).
+            for index in (0..child_count).rev() {
+                let child = self.ws.children[child_base + index];
+                if !self.in_flow(child) {
+                    continue;
+                }
+                let placed = self.ws.results[result_base + index];
+                if self.inline_level(child) || placed == NONE {
+                    break;
+                }
+                if !self.collapse_of(&self.ws.records[placed as usize]).through {
+                    break;
+                }
+                let (_, shift) = source
+                    .style(child)
+                    .relative_offset(Some(inner_width), inner_height);
+                self.ws.records[placed as usize].y = committed + shift;
+            }
+        }
+        // Margins that collapsed through every child into this box's top margin are not counted again below; a
+        // block-end margin-trim drops the last child's bottom margin and all that collapses with it.
+        let trailing = if (collapsing_first && own_top) || trim_end {
             MarginSet::ZERO
         } else {
             active
@@ -3454,6 +3488,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 child_count,
                 (width, height),
                 (gutter_width, gutter_height),
+                None,
             )?;
         }
         let record = self.new_box(
@@ -3687,7 +3722,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// A containing block (`node`, laid out `width` × `height`) lays out the absolute boxes its static
     /// descendants left [`PENDING`] (the root, the fixed ones too): each child record that is [`ESCAPING`] is replaced
     /// by a copy without them.
-    fn resolve_escaping(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn resolve_escaping(
         &mut self,
         node: u32,
         depth: usize,
@@ -3695,6 +3731,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         count: usize,
         (width, height): (f64, f64),
         gutters: (f64, f64),
+        grid: Option<grid::GridBlock<'s>>,
     ) -> Result<(), PassError> {
         let style = self.style(node);
         let cb = ContainingBlock {
@@ -3708,7 +3745,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let child = self.ws.results[result_base + index];
             let record = self.ws.records[child as usize];
             if record.flags & ESCAPING != 0 {
-                let resolved = self.resolve_below(child, depth + 1, cb, record.x, record.y)?;
+                let resolved =
+                    self.resolve_below(child, depth + 1, cb, record.x, record.y, grid)?;
                 self.ws.results[result_base + index] = resolved;
             }
         }
@@ -3725,6 +3763,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         cb: ContainingBlock,
         x: f64,
         y: f64,
+        grid: Option<grid::GridBlock<'s>>,
     ) -> Result<u32, PassError> {
         let parent = self.ws.records[record as usize];
         if depth > MAX_FLEX_DEPTH {
@@ -3754,6 +3793,21 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // A fixed box stays pending up to the root.
             let fixed = self.style(child_record.node).position == Position::Fixed;
             if child_record.flags & PENDING != 0 && (cb.root || !fixed) {
+                let outer = cb;
+                // In a grid, an absolute box's containing block is the area its lines name (CSS Grid 1 §9.1).
+                let cb = match grid {
+                    Some(grid) if !fixed => {
+                        let area = self.absolute_area(&grid, child_record.node);
+                        ContainingBlock {
+                            width: area[0].1,
+                            height: area[1].1,
+                            left: cb.left + area[0].0,
+                            top: cb.top + area[1].0,
+                            root: cb.root,
+                        }
+                    }
+                    _ => cb,
+                };
                 let frame = StaticFrame {
                     x: x + border.left + padding.left - cb.left,
                     y: y + border.top + padding.top - cb.top,
@@ -3773,12 +3827,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     frame,
                 )?;
                 let laid_out = self.ws.records[laid as usize];
-                let placed = self.push_record(BoxRecord {
+                let mut placed = self.push_record(BoxRecord {
                     x: box_x + cb.left - x,
                     y: box_y + cb.top - y,
                     margins,
                     ..laid_out
                 })?;
+                // At the root, the fixed boxes this box (laid out just now) left pending are laid out too.
+                if outer.root && laid_out.flags & ESCAPING != 0 {
+                    let (box_left, box_top) = (box_x + cb.left, box_y + cb.top);
+                    placed =
+                        self.resolve_below(placed, depth + 1, outer, box_left, box_top, None)?;
+                }
                 self.ws.results[base + index] = placed;
             } else if child_record.flags & ESCAPING != 0 {
                 let resolved = self.resolve_below(
@@ -3787,6 +3847,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     cb,
                     x + child_record.x,
                     y + child_record.y,
+                    grid,
                 )?;
                 self.ws.results[base + index] = resolved;
             }

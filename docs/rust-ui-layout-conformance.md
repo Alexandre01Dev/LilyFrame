@@ -44,8 +44,9 @@ No fixture that matched before a step stopped matching after it.
   never less than their widest item (L5 used the longest line).
 - **Baseline alignment** (Flexbox §8.5, §9.4 step 8). Every box record carries its first baseline: a text leaf's first
   line (`text::first_baseline`, through the new provided `ContentMeasurer::baseline`), a flex container's first
-  line's shared baseline or first item's, a block's first in-flow child's that has one; a scroll container clamps it
-  to its box. Baseline-aligned items of a row line share the line's baseline, the line is as tall as the largest
+  line's shared baseline or first item's, a block's first in-flow child's that has one, from where that child is
+  before its relative offset (as Chromium: `block_container_baseline_ignores_relative_offset`, Taffy 1407 to 1408 of
+  1425); a scroll container clamps it to its box. Baseline-aligned items of a row line share the line's baseline, the line is as tall as the largest
   distance above it plus the largest below it, a box without a baseline gets one at its border-box bottom,
   `wrap-reverse` measures from the bottom, and a column aligns baseline items at the start.
 - **Block margin collapsing** (CSS 2.1 §8.3.1). Adjoining margins collapse into the largest positive one plus the most

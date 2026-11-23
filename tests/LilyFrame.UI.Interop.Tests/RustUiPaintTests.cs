@@ -484,6 +484,33 @@ public sealed class RustUiPaintTests
     }
 
     [Fact]
+    public void MarginTrimDropsTheFirstChildsMarginAndPatchesWithTheMargins()
+    {
+        // Document ABI 20: a block container trimming its block-start edge puts its first child's 20 margin away; a
+        // patch of the margins without it gives the margin back.
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle container = Box(100, 0) with { Display = UiDisplay.Block, Position = UiPosition.Static, Height = UiLength.Auto };
+        container.Padding = new UiEdgeLengths(UiLength.Points(0), UiLength.Points(1), UiLength.Points(0), UiLength.Points(0));
+        container.MarginTrim = UiMarginTrim.Block;
+        UiStyle child = Box(100, 50) with { Display = UiDisplay.Block };
+        child.Margin = new UiEdgeLengths(UiLength.Points(0), UiLength.Points(20), UiLength.Points(0), UiLength.Points(30));
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+        [
+            UiOperation.Insert(UiNodeRef.None, container),
+            UiOperation.Insert(UiNodeRef.Inserted(0), child),
+        ], text, out _));
+        UiSceneItem[] scene = new UiSceneItem[2];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        Assert.Equal((1.0, 51.0), (scene[1].Y, scene[0].Height));
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+            [UiOperation.Patch(UiNodeRef.Existing(fixture.Inserted[0]), UiStyleFields.Margin,
+                container with { MarginTrim = UiMarginTrim.None })], text, out _));
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        Assert.Equal(21.0, scene[1].Y);
+    }
+
+    [Fact]
     public void GridStringsGoThroughTheAbi()
     {
         // Document ABI 16: a grid container's track lists and areas and an item's named line, as ranges of the

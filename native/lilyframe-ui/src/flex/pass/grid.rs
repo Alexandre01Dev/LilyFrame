@@ -191,6 +191,14 @@ pub(super) struct GridArea {
     lines: [(u32, u32); 2],
 }
 
+/// A grid as the containing block of absolute boxes: its frame, padding and padding box (less its scrollbars).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct GridBlock<'s> {
+    frame: GridFrame<'s>,
+    padding: Edges,
+    padding_box: [f64; 2],
+}
+
 /// A grid being laid out: where its parts are in the pools.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct GridFrame<'s> {
@@ -586,9 +594,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     extra_height,
                 );
                 // The rows are sized again in the height they give (or a minimum height they do not fill), their
-                // percentages resolved against it (§7.2.1), their fractions in it.
+                // percentages resolved against it (§7.2.1), their fractions in it; a maximum height smaller than they
+                // are leaves them as they are (they overflow, as Chromium).
                 let inner = (used - inset_height).max(0.0);
-                self.size_axis(&frame, 1, Space::Definite(inner), gaps, Some(inner), depth)?;
+                let space = inner.max(rows_height);
+                self.size_axis(&frame, 1, Space::Definite(space), gaps, Some(inner), depth)?;
                 used
             }
         };
@@ -697,9 +707,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             (gutter_width, gutter_height),
             contains,
         )?;
-        self.end_grid_frame(&frame);
         self.finish(depth, child_base, child_count, result_base)?;
+        // Absolute descendants whose containing block it is take the areas their lines name: the frame lives until
+        // they are laid out.
         if self.contains_absolutes(node, &style) {
+            let grid = GridBlock {
+                frame,
+                padding,
+                padding_box: [
+                    (used_width - style.border.horizontal() - gutter_width).max(0.0),
+                    (used_height - style.border.vertical() - gutter_height).max(0.0),
+                ],
+            };
             self.resolve_escaping(
                 node,
                 depth,
@@ -707,8 +726,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 child_count,
                 (used_width, used_height),
                 (gutter_width, gutter_height),
+                Some(grid),
             )?;
         }
+        self.end_grid_frame(&frame);
         let record = self.new_box(
             node,
             Size {
@@ -1266,7 +1287,11 @@ fn auto_repetitions(list: &str, available: Option<f64>, minimum: Option<f64>, ga
                 }
                 _ => None,
             };
-            let size = fixed(size.max).or(fixed(size.min)).unwrap_or(0.0);
+            // A maximum smaller than the minimum is the minimum (as `minmax()` sizes, and Chromium counts).
+            let size = match (fixed(size.max), fixed(size.min)) {
+                (Some(max), Some(min)) => max.max(min),
+                (max, min) => max.or(min).unwrap_or(0.0),
+            };
             if self.inside {
                 self.repeated += size;
                 self.repeated_count += 1;
@@ -2449,19 +2474,54 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         gutters: (f64, f64),
     ) -> Result<(), PassError> {
         let style = self.style(frame.node);
-        let padding_box = [
-            (width - style.border.horizontal() - gutters.0).max(0.0),
-            (height - style.border.vertical() - gutters.1).max(0.0),
-        ];
+        let grid = GridBlock {
+            frame: *frame,
+            padding,
+            padding_box: [
+                (width - style.border.horizontal() - gutters.0).max(0.0),
+                (height - style.border.vertical() - gutters.1).max(0.0),
+            ],
+        };
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
             let child_style = self.style(child);
             if child_style.position != Position::Absolute || child_style.display == Display::None {
                 continue;
             }
-            let names = parts(self.grid_text(child));
-            let grid = child_style.grid;
-            let mut area = [(0.0, padding_box[0]), (0.0, padding_box[1])];
+            let area = self.absolute_area(&grid, child);
+            let static_frame = StaticFrame {
+                x: 0.0,
+                y: 0.0,
+                width: area[0].1,
+                height: area[1].1,
+                block_y: None,
+            };
+            let (record, x, y, margins) =
+                self.absolute_box(child, depth, area[0].1, area[1].1, &style, static_frame)?;
+            let laid_out = self.ws.records[record as usize];
+            let placed = self.push_record(BoxRecord {
+                x: style.border.left + area[0].0 + x,
+                y: style.border.top + area[1].0 + y,
+                margins,
+                ..laid_out
+            })?;
+            self.ws.results[result_base + index] = placed;
+        }
+        Ok(())
+    }
+
+    /// The area an absolute box whose containing block is the grid `grid` takes (CSS Grid 1 §9.1), whether a child of
+    /// it or a descendant: per axis, where it starts in the grid's padding box and its size. Its lines resolve as an
+    /// item's against the grid with its implicit tracks; an `auto` line, or one past the grid's lines, is the padding
+    /// edge; a start line is where its track starts, an end line where the track before it ends.
+    pub(super) fn absolute_area(&self, grid: &GridBlock<'s>, child: u32) -> [(f64, f64); 2] {
+        let (frame, padding, padding_box) = (&grid.frame, grid.padding, grid.padding_box);
+        let child_style = self.style(child);
+        let names = parts(self.grid_text(child));
+        let lines_of = child_style.grid;
+        let mut area = [(0.0, padding_box[0]), (0.0, padding_box[1])];
+        {
+            let grid = lines_of;
             for (axis, (lines, line_names)) in [
                 ((grid.column_start, grid.column_end), (names[7], names[8])),
                 ((grid.row_start, grid.row_end), (names[5], names[6])),
@@ -2504,25 +2564,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 });
                 area[axis] = (from, (to - from).max(0.0));
             }
-            let static_frame = StaticFrame {
-                x: 0.0,
-                y: 0.0,
-                width: area[0].1,
-                height: area[1].1,
-                block_y: None,
-            };
-            let (record, x, y, margins) =
-                self.absolute_box(child, depth, area[0].1, area[1].1, &style, static_frame)?;
-            let laid_out = self.ws.records[record as usize];
-            let placed = self.push_record(BoxRecord {
-                x: style.border.left + area[0].0 + x,
-                y: style.border.top + area[1].0 + y,
-                margins,
-                ..laid_out
-            })?;
-            self.ws.results[result_base + index] = placed;
         }
-        Ok(())
+        area
     }
 
     /// Whether an item's width follows its rows' height: a ratio and a percentage height.
@@ -2656,6 +2699,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             range.position = position;
             position += sizes + f64::from(range.tracks - 1) * step;
             range.end = position;
+        }
+        // A collapsed track's lines start what follows where the next track starts, past the gutter, and end what comes
+        // before where the previous one ends (as Chromium).
+        let mut next = position;
+        for range in self.ws.grid_ranges[ranges..ranges + range_count]
+            .iter_mut()
+            .rev()
+        {
+            if range.collapsed {
+                range.position = next;
+            } else {
+                next = range.position;
+            }
         }
     }
 

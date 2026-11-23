@@ -339,16 +339,16 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 19);
+    assert_eq!(lf_ui_document_abi_version(), 20);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
     // 80 bytes shorter; 4: pointer events without paths; 5: no semantic block, records 32 bytes shorter) are refused
     // explicitly, never misread as version 9; 6 had the label range reserved, 7 every box a containing block, 8
     // styles 8 bytes shorter, 9 reserved words where the justification is, 10 styles 16 bytes shorter and a line
     // height of 0 for normal, 11 styles 8 bytes shorter and tree-order painting, 12 no line boxes (a container's text
     // fields had to be zero), 13 styles 8 bytes shorter, 14 styles 40 bytes shorter, 15 styles 112 bytes shorter, 16 styles 16 bytes shorter, 17 no scrolling, 18 no
-    // fixed position.
+    // fixed position, 19 styles 8 bytes shorter.
     for refused in [
-        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
     ] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(
@@ -1938,4 +1938,41 @@ fn pointer_fields_round_trip_through_the_abi() {
         )
         .is_some()
     );
+}
+
+/// `margin_trim` (document ABI 20) decodes with the margins and encodes back; an unknown bit or a nonzero reserved
+/// word is malformed, and outside `LF_UI_FIELD_MARGIN` it must be zero.
+#[test]
+fn margin_trim_round_trips_through_the_abi() {
+    use crate::flex::margin_trim;
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let raw = RawStyle {
+        margin_trim: u32::from(margin_trim::BLOCK_START | margin_trim::INLINE_START),
+        ..base
+    };
+    let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+    assert_eq!(style.layout.margin_trim, 9);
+    assert_eq!(raw_style(&style), raw);
+    for malformed in [
+        RawStyle {
+            margin_trim: 16,
+            ..raw
+        },
+        RawStyle {
+            margin_trim_reserved: 1,
+            ..raw
+        },
+    ] {
+        assert!(decode_style(&malformed, FIELD_ALL, semantic_fields::ALL).is_none());
+    }
+    let outside = RawStyle {
+        margin: RawEdgeLengths::default(),
+        ..raw
+    };
+    assert!(decode_style(&outside, FIELD_ALL & !fields::MARGIN, semantic_fields::ALL).is_none());
+    let outside = RawStyle {
+        margin_trim: 0,
+        ..outside
+    };
+    assert!(decode_style(&outside, FIELD_ALL & !fields::MARGIN, semantic_fields::ALL).is_some());
 }

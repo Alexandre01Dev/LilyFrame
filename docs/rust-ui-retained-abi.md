@@ -881,7 +881,33 @@ viewport, as Chromium lays out and paints it (measured in Edge 158):
   offset of a box it is in moves it (offsets of scroll containers inside it move what they hold), and no clip of a box
   it is in cuts it off but the root's; the display list closes the clips open around it and opens them again after;
 - it adds nothing to the scrollable overflow of the boxes it is in.
+- in an absolute box that the root lays out (no positioned box between them), it is laid out right after that box,
+  at its static position in it.
+
+That last case: WPT CSS2 positioning 335 -> 338 of 417 compiled (`absolute-non-replaced-height-001`,
+`absolute-non-replaced-max-height-001`, `abspos-023`), css-position failures 19 -> 16
+(`hypothetical-dynamic-change-001`, `-002`, `position-fixed-scroll-nested-fixed`); css-flexbox and Taffy unchanged.
 
 A fixed box inside a clip with no room (a scroll container of no width or height) is neither painted nor hit, which
 Chromium paints. Document ABIs 1 to 18 are refused; 82 static asserts. The managed `LilyFrame.Layout` has no fixed
 position.
+
+## Document ABI 20: margin-trim
+
+`lf_ui_style` grows by 8 bytes (776; `lf_ui_op` 864, its semantics mask at 856): `margin_trim`
+(`LF_UI_MARGIN_TRIM_BLOCK_START` 1, `_INLINE_END` 2, `_BLOCK_END` 4, `_INLINE_START` 8; C# `UiStyle.MarginTrim`,
+`[Flags] UiMarginTrim` with `Block` and `Inline` for both edges of an axis) and a reserved zero word, under
+`LF_UI_FIELD_MARGIN`: a patch of the margins carries it. An unknown bit or a nonzero reserved word is malformed.
+
+CSS Box 4 `margin-trim` on a block container, as Edge 158 lays out WPT css-box `margin-trim`:
+
+- block-start trims its first in-flow children's top margins, with every margin collapsing with them: the boxes
+  collapsing through before its first box that does not, their bottom margins too;
+- block-end trims its last in-flow children's bottom margins with every margin collapsing with them, and the boxes
+  collapsing through after its last box that does not sit at the content's end, without their margins;
+- past its padding and border too (the margins never adjoin its own); its own margins stay, and the boundaries of
+  collapsing hold: a descendant's margin that does not collapse with its trimmed child (a border, padding, a height,
+  a minimum height above the content, a formatting context of its own) stays.
+
+The inline bits are kept and do nothing yet (they trim flex and grid items). The compiler of the bench does not send
+`margin-trim` yet, so its WPT pages are counted when it does. Document ABIs 1 to 19 are refused; 83 static asserts.
