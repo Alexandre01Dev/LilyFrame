@@ -37,6 +37,11 @@ pub(super) struct Exclusion {
     pub bottom: f64,
     /// A right float (else a left one).
     pub right_side: bool,
+    /// The top of the line a float of a run went on beside content before it there, NaN for other floats.
+    /// Chromium places such a float while it breaks that line, whose place is already chosen: the line stays there
+    /// even where its content does not fit beside the float (Edge 158, WPT CSS2 `float-nowrap-7`: a nowrap line
+    /// overflows the float at its top instead of going below it).
+    pub pinned: f64,
 }
 
 /// The block formatting context of the box being laid out: where its floats start in `Workspace::exclusions`, and
@@ -183,17 +188,23 @@ pub(super) struct FloatShape<'a> {
 
 impl crate::inline::Shape for FloatShape<'_> {
     fn room(&self, top: f64, height: f64) -> (f64, f64, Option<f64>) {
+        let at = self.top + top;
         let (from, to, next) = opening(
             self.exclusions,
-            self.top + top,
+            at,
             height,
             self.left,
             self.left + self.width,
         );
+        // The line a float went on beside its content does not go lower: no change below it to go to.
+        let pinned = self
+            .exclusions
+            .iter()
+            .any(|exclusion| (exclusion.pinned - at).abs() <= EPSILON);
         (
             from - self.left,
             (to - from).max(0.0),
-            next.map(|next| next - self.top),
+            next.filter(|_| !pinned).map(|next| next - self.top),
         )
     }
 
@@ -317,6 +328,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 top,
                 bottom: top + height,
                 right_side,
+                pinned: f64::NAN,
             },
         )?;
         Ok((x, top))
@@ -365,6 +377,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let space = self.floats;
         let width = (laid.width + margins.horizontal()).max(0.0);
         let (left, right) = (space.x + content_left, space.x + content_left + inner_width);
+        // The line it goes on beside content before it, which keeps its place (`Exclusion::pinned`).
+        let mut beside = None;
         let top = match anchor {
             None => top,
             Some([line_top, line_bottom, used]) => {
@@ -375,6 +389,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     right,
                 );
                 if used + width <= to - from + EPSILON {
+                    if used > EPSILON {
+                        beside = Some(space.y + top + line_top);
+                    }
                     top + line_top
                 } else {
                     top + line_bottom
@@ -388,6 +405,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             (left, right),
             union(style.clear, cleared),
         )?;
+        if let Some(line) = beside
+            && (y - line).abs() <= EPSILON
+            && let Some(placed) = self.ws.exclusions.last_mut()
+        {
+            placed.pinned = line;
+        }
         self.place(
             record,
             x - space.x + margins.left,

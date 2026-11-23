@@ -9933,3 +9933,62 @@ fn a_scroller_s_end_padding_goes_after_its_child_s_margin_box() {
     );
     assert_eq!(rects_of(&document, &ids)[1].2, 100.0);
 }
+
+/// A float met inside a line, as Edge 158 lays out WPT CSS2 `float-nowrap-4`, `-7` and `-9` (Chromium's line
+/// breaker): in an 80 wide block, a 40 x 40 right float after "s" in one nowrap line is at that line's top and the
+/// line stays there, overflowing it; at the start of a nowrap span that goes to the second line, after "some ", it is
+/// that line's (at 18) and the line goes below it (its text at 59); after "text " on the span's line, it is beside it
+/// and the line stays at 18 (its text at 19).
+#[test]
+fn a_float_met_inside_a_line_keeps_that_line_where_it_is() {
+    use crate::flex::{Float, Position};
+    use crate::retained::Strut;
+    use crate::text::WhiteSpace;
+    // `before` in the block, then a span with `inside` (nowrap), the float, and `after` (nowrap).
+    let lay_out = |before: &str, inside: &str, after: &str| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(80.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        let nowrap = |text: &mut String, string: &str| {
+            let mut leaf = inline_level(text_leaf(Style::default(), font, text, string));
+            leaf.text.as_mut().unwrap().style.white_space = WhiteSpace::NoWrap;
+            leaf
+        };
+        let mut span = inline_level(Style::default());
+        span.layout.display = Display::Block;
+        let mut float = sized(40.0, 40.0);
+        float.layout.display = Display::Block;
+        float.layout.float = Float::Right;
+        let mut operations = vec![insert(None, block)];
+        if !before.is_empty() {
+            operations.push(insert(
+                Some(0),
+                inline_level(text_leaf(Style::default(), font, &mut text, before)),
+            ));
+        }
+        let span_at = operations.len();
+        operations.push(insert(Some(0), span));
+        if !inside.is_empty() {
+            operations.push(insert(Some(span_at), nowrap(&mut text, inside)));
+        }
+        let float_at = operations.len();
+        operations.push(insert(Some(span_at), float));
+        operations.push(insert(Some(span_at), nowrap(&mut text, after)));
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        (rects[0].3, rects[float_at], rects[float_at + 1])
+    };
+    let (height, float, after) = lay_out("", "s", "ome text that overflows");
+    assert_eq!((float.0, float.1), (40.0, 0.0));
+    assert_eq!((after.0, after.1, height), (8.0, 1.0, 40.0));
+    let (height, float, after) = lay_out("some ", "", "text that overflows");
+    assert_eq!((float.0, float.1), (40.0, 18.0));
+    assert_eq!((after.0, after.1, height), (0.0, 59.0, 76.0));
+    let (height, float, after) = lay_out("some ", "text ", "that overflows");
+    assert_eq!((float.0, float.1), (40.0, 18.0));
+    assert_eq!((after.0, after.1, height), (36.0, 19.0, 58.0));
+}
