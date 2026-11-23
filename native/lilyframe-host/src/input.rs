@@ -97,6 +97,13 @@ impl View {
             self.states_active = self.deepest_at(local.0, local.1);
         }
         let over = self.hit_at(local.0, local.1);
+        // Over an iframe the host shows itself (a web view): its page's pointer.
+        if let Some(frame) = self.deepest_at(local.0, local.1)
+            && self.page.nodes[frame].tag.as_deref() == Some("iframe")
+            && host.frame_pointer(frame, &e)
+        {
+            return true;
+        }
         if self.field_pointer(host, &e, (e.x, e.y), over) {
             return true;
         }

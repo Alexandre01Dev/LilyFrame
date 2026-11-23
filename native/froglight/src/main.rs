@@ -14,6 +14,7 @@ mod diff;
 mod engine;
 mod host;
 mod js;
+mod webview;
 mod renderer;
 mod sys;
 
@@ -655,9 +656,37 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         std::path::Path::new(bundle).parent().map(|p| p.to_string_lossy().into_owned()).filter(|p| !p.is_empty())
     });
     let modules = manifest_folder
-        .map(|f| lilyframe_host::project::load_project(std::path::Path::new(&f), &[lilyframe_host::project::JSBRIDGE]))
+        .map(|f| {
+            lilyframe_host::project::load_project(
+                std::path::Path::new(&f),
+                &[lilyframe_host::project::JSBRIDGE, lilyframe_host::project::WEBVIEW],
+            )
+        })
         .unwrap_or_default();
     let bridge_listed = js::choose(&modules);
+    // The web view module, as the bridge: the project's package (the application's copy when it has none for this
+    // platform), FROG_WEBVIEW or beside froglight without a project; it shows the page's data-lily-webview iframes and
+    // those at web addresses (from the page's DOM).
+    let webview_path = match (&modules.project, modules.get(lilyframe_host::project::WEBVIEW)) {
+        (Some(_), Some(m)) => m.library("lilyframe_webview").or_else(beside_froglight_webview),
+        (Some(_), None) => None,
+        (None, _) => std::env::var("FROG_WEBVIEW").ok().filter(|p| !p.is_empty()).map(std::path::PathBuf::from).or_else(beside_froglight_webview),
+    };
+    if let (Some(path), Some(d)) = (webview_path, dom.as_ref()) {
+        let site = args.site.clone().unwrap_or_else(|| {
+            std::path::Path::new(bundle).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+        });
+        let frames = webview::frames_of(&d.document, &d.map, &site);
+        if !frames.is_empty() {
+            match webview::WebViews::load(&path) {
+                Ok(mut views) => {
+                    views.set_frames(frames, &mut |_| {});
+                    host.webviews = Some(views);
+                }
+                Err(why) => eprintln!("web view: {why}"),
+            }
+        }
+    }
     let mut world = if dom.is_some() && args.scripts { js::JsBridge::new() } else { None };
     if dom.is_some() && args.scripts && world.is_none() {
         if bridge_listed {
@@ -701,6 +730,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut quiet_since = Instant::now();
     let mut trimmed = false;
     let mut steps_done = 0usize;
+    // When the last scripted step ran: a web view repaints what it did a little later.
+    let mut last_step_at = Instant::now();
     let mut bench = args.bench.map(|(kind, frames)| Bench {
         kind,
         frames: frames.max(1),
@@ -846,6 +877,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             || dirty
             || settle > 0
             || view.animating()
+            || host.webviews.as_ref().is_some_and(|w| w.animating())
             || woken
             || heartbeat;
         if !want {
@@ -957,9 +989,12 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             {
                 view.type_text(t);
             }
-            if frames >= 2 && (frames - 2) % 2 == 0 && ((frames - 2) / 2) as usize >= steps_done && steps_done < args.steps.len()
+            // (Held while a web view has no picture yet, up to 15 s: what a person sees before acting.)
+            let web_first = host.webviews.as_ref().is_some_and(|w| w.pending()) && started.elapsed().as_secs() < 15;
+            if !web_first && frames >= 2 && (frames - 2) % 2 == 0 && ((frames - 2) / 2) as usize >= steps_done && steps_done < args.steps.len()
             {
                 let step = args.steps[steps_done].clone();
+                last_step_at = Instant::now();
                 steps_done += 1;
                 let mv = |view: &mut lilyframe_host::view::View, host: &mut host::EngineHost, x: f32, y: f32| {
                     view.pointer(host, Pointer { kind: PointerKind::Move, x, y, button: 0, notches: 0.0, shift: false });
@@ -1096,7 +1131,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             } else {
                 world.is_none() || scripts.as_ref().is_some_and(|s| s.next_wake().is_none()) || started.elapsed().as_secs() >= 10
             };
-            if frames >= args.frames && (!view.animating() || frames >= args.frames + 600) && scripts_idle {
+            // (A web view without its page or picture yet keeps it waiting up to 15 s.)
+            // A web view still repainting after a step (or its page): up to 3 s, whatever the frames.
+            let web_settling = host.webviews.as_ref().is_some_and(|w| w.animating()) && last_step_at.elapsed() < Duration::from_secs(3);
+            let web_first = host.webviews.as_ref().is_some_and(|w| w.pending()) && started.elapsed().as_secs() < 15;
+            if frames >= args.frames && !web_first && !web_settling && steps_done >= args.steps.len() && (!view.animating() || frames >= args.frames + 600) && scripts_idle {
                 if args.memory && trimmed_at.is_none() {
                     report_memory("before the trim", Some(&host));
                     if args.trim {
@@ -1124,4 +1163,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     }
     unsafe { (e.window_destroy)(window) };
     Ok(())
+}
+
+/// The web view module beside froglight.exe (with its WebView2Loader.dll), when it is there.
+fn beside_froglight_webview() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let path = exe.parent()?.join(lilyframe_host::project::library_file("lilyframe_webview"));
+    path.is_file().then_some(path)
 }

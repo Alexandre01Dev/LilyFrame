@@ -207,8 +207,29 @@ time. Where it comes from:
 - **No project**: `FROG_JSBRIDGE`, beside the executable, then the bridge's own build.
 
 Checked with the real `frog publish` (a folder registry), `frog add` and `frog remove` on a sample project: the
-script runs from the package's library after `frog add`, not before nor after `frog remove`. The web view package
-(`lilyframe_webview`) is reported as one FrogLight is not built with until FrogLight shows iframes.
+script runs from the package's library after `frog add`, not before nor after `frog remove`.
+
+## The web view (`frog add lilyframe_webview`)
+
+`froglight/src/webview.rs` loads `lilyframe_webview.dll` (ABI `lfwv_*`, with WebView2Loader.dll beside it) the same way:
+the project's package (`native lilyframe_webview <rid> <path>`), else `FROG_WEBVIEW` or beside froglight without a project.
+It shows what the C# host gives its web view: `<iframe data-lily-webview>` (its `srcdoc` as HTML, its `src` as a site
+file) and iframes whose `src` is a web address; an iframe of our own site without the attribute is not its (FrogLight will
+show those natively). A view starts the first time its iframe is drawn (`lfwv_view_new`, `resize`, then `load`).
+
+- **Drawing**: `Host::frame_texture(node, content box, scale)`, asked by `View::paint_fill` for an iframe node: its newest
+  picture (`lfwv_view_frame`, straight RGBA) uploaded as a texture and drawn in the content box in the page's painting
+  order. The hook is generic: a nested view of our own pages can draw through it too.
+- **Pointer**: `Host::frame_pointer`, asked by `View::pointer` over an iframe node: moves, presses, releases and the
+  wheel (100 CSS pixels a notch, as Chromium on Windows), in CSS pixels from the content box. Keys are not given yet.
+- **Frames and captures**: frames keep being drawn while a view may still repaint (`lfwv_view_animating`); scripted
+  steps and `--capture` wait for each started view's page and first picture (up to 15 s), and a capture for the views
+  to repaint after the last step (up to 3 s).
+- **Which iframes**: read from the page's DOM (`DOMS`) at start. The bundle's IFRAME record (format 7, planned) will
+  replace it, so that iframes a script adds or repoints are followed too.
+
+Checked: a page with a `srcdoc` and a site-file web view iframe, 100.0000 % of the pixels as Edge 158; after a click in
+one (its page turns blue), 100.0000 %; the real `frog add lilyframe_webview` / `frog remove` turn it on and off.
 
 Then, through `lilyframe_host::scripts` (shared, behind the `JsWorld` trait a host implements):
 
