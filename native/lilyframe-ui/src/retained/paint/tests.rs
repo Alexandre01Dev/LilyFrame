@@ -628,7 +628,7 @@ fn invalid_text_leaves_and_paint_are_refused() {
     // Text styles out of range.
     for style in [
         TextStyle {
-            font_size: 0.0,
+            font_size: -1.0,
             ..SET
         },
         TextStyle {
@@ -9467,4 +9467,46 @@ fn a_transformation_patched_in_is_drawn_and_patched_out_is_gone() {
     assert_ne!(document.scene_revision(), scene);
     apply(&mut document, &[patch(ids[1], fields::POSITION, card)], "");
     assert_eq!(fill(&document), rect(0.0, 0.0, 50.0, 40.0));
+}
+
+/// A font size of 0 (CSS `font-size: 0`, document ABI 40) closes the gaps between inline-blocks: the space between
+/// them advances by nothing and the line's strut has no height (Edge 158, WPT css-sizing
+/// `fit-content-length-percentage-003`: two 50 wide inline-blocks at 0 and 50, on the block's top).
+#[test]
+fn a_font_size_of_zero_closes_the_gaps_between_inline_blocks() {
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let zero = TextStyle {
+        font_size: 0.0,
+        ..SET
+    };
+    let mut block = sized(300.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: zero });
+    let inline_block = || {
+        let mut style = sized(50.0, 10.0);
+        style.layout.display = Display::FlowRoot;
+        style.layout.inline = true;
+        style
+    };
+    let mut space = inline_level(text_leaf(Style::default(), font, &mut text, " "));
+    if let Some(leaf) = space.text.as_mut() {
+        leaf.style = zero;
+    }
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block),
+            insert(Some(0), inline_block()),
+            insert(Some(0), space),
+            insert(Some(0), inline_block()),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[1].0, rects[1].1), (0.0, 0.0));
+    assert_eq!((rects[3].0, rects[3].1), (50.0, 0.0));
+    assert_eq!(rects[0].3, 10.0);
 }

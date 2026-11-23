@@ -1812,8 +1812,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 Length::MinContent | Length::MaxContent | Length::FitContent
             )
         };
-        // A table: its maximum height never shrinks it, its minimum is its content already (as Edge 158).
-        if let (Some(value), None) = (height, forced_height)
+        // A table: its maximum height never shrinks it, its minimum is its content already (as Edge 158). An absolute
+        // box's height between its insets is limited too (Edge 158, WPT css-position `position-absolute-fit-content`:
+        // `top: 0; bottom: 0; max-height: fit-content` in a 200 high block, around a 100 high child, is 100 high).
+        if let Some(value) = height
+            && (forced_height.is_none() || style.position.out_of_flow())
             && (content_keyword(style.min_height) || content_keyword(style.max_height))
             && style.display != Display::Table
             && self.measuring != node
@@ -4733,6 +4736,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             )
         };
         let mut own_bottom = own_bottom;
+        // The last child's bottom margin was dropped: neither in the box nor after it.
+        let mut dropped = false;
         let height = match height {
             // The automatic minimum height of a box whose height comes from its ratio is its content's height,
             // within its maximum.
@@ -4759,14 +4764,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let used =
                     clamp_dimension(content_end(offset), &style, false, cb_height, extra_height);
                 if own_bottom && used != content_end(0.0) {
-                    // A minimum height that makes the box taller than its content keeps the last child's bottom
-                    // margin inside it (Chromium), so the margins no longer adjoin.
+                    // A minimum or maximum height that changes the box's height drops its last child's bottom
+                    // margin: the margins no longer adjoin, and it does not count inside either (LayoutNG drops the
+                    // end margin strut; Edge 158: a 49 high child with a 10 margin in a `min-height: 50px` box,
+                    // 50 high, the next box right after it; WPT CSS2 `min-height-separates-margin`).
                     own_bottom = false;
-                    let offset = trailing.resolve();
-                    clamp_dimension(content_end(offset), &style, false, cb_height, extra_height)
-                } else {
-                    used
+                    dropped = true;
                 }
+                used
             }
         };
         let collapse = Collapse {
@@ -4787,7 +4792,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         // align-content on a block container (CSS Box Alignment §5.4) moves the content as a whole within the free
         // space, never above the content box (safe); distributed values fall back to start or center.
-        let slack = height - content_end(if own_bottom { 0.0 } else { trailing.resolve() });
+        let slack = height
+            - content_end(if own_bottom || dropped {
+                0.0
+            } else {
+                trailing.resolve()
+            });
         let shift = match style.align_content {
             AlignContent::FlexEnd => slack,
             AlignContent::Center | AlignContent::SpaceAround | AlignContent::SpaceEvenly => {

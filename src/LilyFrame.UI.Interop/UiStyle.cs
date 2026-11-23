@@ -1076,7 +1076,7 @@ public record struct UiStyle
     /// <summary>How a block-level box is placed in its block container's inline axis; patched with
     /// <see cref="UiStyleFields.AlignSelf"/>.</summary>
     public UiJustify JustifySelf;
-    /// <summary>A text leaf's font size, positive.</summary>
+    /// <summary>A text leaf's font size, zero (CSS <c>font-size: 0</c>, document ABI 40) or positive.</summary>
     public double FontSize;
     /// <summary>A text leaf's line height, zero or positive, as <see cref="LineHeightUnit"/> says: 0 for
     /// <c>normal</c>, a multiple of <see cref="FontSize"/>, or a length.</summary>

@@ -362,10 +362,13 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * mask at 1016): font_kerning (928, TEXT: LF_UI_FONT_KERNING_AUTO, _NORMAL or _NONE; none sets text
  * without the font's kerning pairs, within its words and with the next text) and a reserved zero word
  * (932). Document ABIs 1 to 38 are refused.
+ * Document ABI 40: a text's or strut's font_size may be 0 (CSS font-size: 0): its characters advance
+ * by their letter and word spacing only, and a normal or numeric line height is 0. The text ABI still
+ * refuses it (LF_UI_INVALID_TEXT_STYLE). No structure changes. Document ABIs 1 to 39 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 39u
+#define LF_UI_DOCUMENT_ABI_VERSION 40u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -765,7 +768,7 @@ typedef struct lf_ui_corners {
  * document keeps the callback's answers for a leaf until its style or key changes: give changed
  * content a new key (a revision counter in some bits, for example). Or TEXT (content 0): font is a
  * document font (from 1), the string is text_length bytes at text_offset in the batch's text (on
- * character boundaries; the document copies it), set with font_size (> 0), line_height (>= 0, as
+ * character boundaries; the document copies it), set with font_size (>= 0, ABI 40), line_height (>= 0, as
  * line_height_unit says: LF_UI_LINE_HEIGHT_NORMAL with +0.0, a multiple of font_size, or a length),
  * letter_spacing (any sign), all at most LF_UI_MAX_COORDINATE in magnitude, white_space and
  * text_align (paint only: changing it alone lays nothing out again; in a line, its container's
@@ -775,7 +778,7 @@ typedef struct lf_ui_corners {
  * font's content area at the end of its line's text), as an inline box's. The text
  * fields are zero for MEASURED. For NONE, the text range is empty (offset and length 0) and the other
  * text fields are the container's strut and line alignment (ABI 13): font 0 (with every other field
- * zero, the usual case) is no strut, else a document font set with font_size (> 0) and line_height
+ * zero, the usual case) is no strut, else a document font set with font_size (>= 0) and line_height
  * as for TEXT; letter_spacing and white_space are kept but change nothing. reserved is zero.
  * Paint: rgba is the background, border_rgba colors every side of the border (its widths are the
  * layout's), radii round the border box, text_rgba colors a text leaf's glyphs.

@@ -269,7 +269,7 @@ fn invalid_fonts_styles_and_requests_are_refused() {
     );
     for style in [
         TextStyle {
-            font_size: 0.0,
+            font_size: -1.0,
             ..STYLE
         },
         TextStyle {
@@ -301,6 +301,19 @@ fn invalid_fonts_styles_and_requests_are_refused() {
         let error = measure(font(), "ab", &STYLE, request(MeasureMode::Exactly, size)).unwrap_err();
         assert_eq!(error, TextError::InvalidRequest);
     }
+    // A font size of 0 (CSS `font-size: 0`): no advance but the letter spacing, no line height.
+    let zero = TextStyle {
+        font_size: 0.0,
+        ..STYLE
+    };
+    let size = measure(font(), "ab c", &zero, request(MeasureMode::Undefined, 0.0)).unwrap();
+    assert_eq!((size.width, size.height), (0.0, 0.0));
+    let spaced = TextStyle {
+        letter_spacing: 1.0,
+        ..zero
+    };
+    let size = measure(font(), "ab", &spaced, request(MeasureMode::Undefined, 0.0)).unwrap();
+    assert_eq!((size.width, size.height), (2.0, 0.0));
 }
 
 #[test]
