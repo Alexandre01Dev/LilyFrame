@@ -142,7 +142,7 @@ fn timers_run_on_the_hosts_clock_and_tree_changes_are_recorded() {
     w.eval("var ticks = 0; var id = setInterval(() => { if (++ticks === 3) clearInterval(id); }, 10);
             setTimeout(() => { const li = document.createElement('li'); li.className = 'new'; li.textContent = 'Item';
                                document.body.appendChild(li); li.setAttribute('data-x', '1'); }, 25);
-            requestAnimationFrame(t => console.log('frame at', t));");
+            requestAnimationFrame(t => console.log('frame at', t)); // 16 ms in, at the page's time of 17");
     assert_eq!(w.call("__lily_pump", "0"), "10");
     // The interval runs again 10 ms after it ran (at 16: 26); the timeout is due at 25.
     assert_eq!(w.call("__lily_pump", "16"), "25");
@@ -151,7 +151,7 @@ fn timers_run_on_the_hosts_clock_and_tree_changes_are_recorded() {
     assert_eq!(w.eval("ticks"), "2");
     assert_eq!(w.call("__lily_pump", "110"), "");
     assert_eq!(w.eval("ticks"), "3");
-    assert!(w.host.console.iter().any(|m| m.contains("frame at 16")), "{:?}", w.host.console);
+    assert!(w.host.console.iter().any(|m| m.contains("frame at 17")), "{:?}", w.host.console);
     let changes = w.call("__lily_mutations", "");
     assert!(changes.contains(r#"{"o":"insert","p":3,"b":null,"n":{"i":-"#), "{changes}");
     assert!(changes.contains(r#""t":"li","a":{"class":"new"},"c":[{"i":-"#), "{changes}");

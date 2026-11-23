@@ -4,6 +4,7 @@
   const runMicrotasks = G.__lily_microtasks;
   delete G.__lily_microtasks;
   let clock = 0;
+  const PAGE_TIME_OFFSET = 1;
   let viewport = [300, 150, 1];
   const timers = new Map();
   let nextTimer = 1;
@@ -91,7 +92,7 @@
     frameDue = null;
     const callbacks = [...frameCallbacks];
     frameCallbacks.clear();
-    for (const [, cb] of callbacks) runTask(() => cb(time));
+    for (const [, cb] of callbacks) runTask(() => cb(time + PAGE_TIME_OFFSET));
     if (renderingWanted) {
       renderingWanted = false;
       runTask(updateLayoutObservers);
@@ -2012,7 +2013,8 @@
 
   const performanceEntries = [];
   const performanceObject = Object.create(EventTarget.prototype, {
-    now: { value: () => clock, enumerable: true },
+    // The page's time starts a millisecond after its origin (a browser's first script never sees 0).
+    now: { value: () => clock + PAGE_TIME_OFFSET, enumerable: true },
     timeOrigin: { get: () => timeOrigin, enumerable: true },
     mark: { value: (name, options = {}) => { const e = { name: String(name), entryType: 'mark', startTime: options.startTime ?? clock, duration: 0, detail: options.detail ?? null }; performanceEntries.push(e); return e; }, enumerable: true },
     measure: { value: (name, start, end) => {
