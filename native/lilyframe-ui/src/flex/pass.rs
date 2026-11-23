@@ -1140,8 +1140,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         self.source.is_measured(self.source_of(node))
     }
 
+    /// A child's own style, the source's or a variant's (an anonymous table among a block's children), for what does
+    /// not depend on the frame: its display, position, float and inline level.
+    pub(super) fn own_style(&self, node: u32) -> &Style {
+        if node & VARIANT == 0 {
+            self.source.style(node)
+        } else {
+            &self.ws.variants[(node & !VARIANT) as usize].style
+        }
+    }
+
     fn in_flow(&self, node: u32) -> bool {
-        let style = self.source.style(node);
+        let style = self.own_style(node);
         !style.position.out_of_flow() && style.display != Display::None
     }
 
@@ -1181,6 +1191,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             budget -= 1;
             push(&mut self.ws.children, index)?;
             child = source.next_sibling(index);
+        }
+        // A block of table parts no table holds: one anonymous table holds them, its only child (CSS 2.1 §17.2.1).
+        let count = self.ws.children.len() - base;
+        if count > 0
+            && !self.is_table_wrapper(node)
+            && self.wraps_table_parts(self.source_of(node), base, count)
+        {
+            let wrapper = self.table_wrapper(self.source_of(node))?;
+            self.ws.children.truncate(base);
+            push(&mut self.ws.children, wrapper)?;
         }
         Ok((base, self.ws.children.len() - base))
     }
@@ -1580,6 +1600,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             collapse,
             indefinite_height,
         )?;
+        // A block of table parts lays out its anonymous table; its parts are its children again.
+        let record = self.without_wrapper(record)?;
         let result = self.ws.records[record as usize];
         if !result.width.is_finite() || !result.height.is_finite() {
             return Err(self.fail(node, FlexError::NotFinite));
@@ -2697,7 +2719,6 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             sum_up = false;
         }
         let (child_base, count) = self.push_children(node)?;
-        let source = self.source;
         let mut value = 0.0;
         #[cfg(test)]
         if count > 0 {
@@ -2772,7 +2793,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 continue;
             }
             if beside {
-                clear_sides(source.style(child).clear, &mut lefts, &mut rights);
+                clear_sides(self.own_style(child).clear, &mut lefts, &mut rights);
             }
             let contribution =
                 self.intrinsic(child, depth + 1, row, minimum, inner_width, inner_height)?

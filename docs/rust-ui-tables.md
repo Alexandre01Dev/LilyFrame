@@ -26,9 +26,10 @@ do not do yet.
     an anonymous group; so does a row of no cell (the cell a variant of the table or row styled as a cell, its
     children's records moved into their parent's);
   - cells directly in a table or a row group, while they follow one another, make an anonymous row.
-  Still the host's: a cell, a row or a group outside a table lays out as a block (no anonymous table around it); a
-  table's or a row's content mixed with its parts (a block between rows, text between cells) is laid out as hidden
-  boxes.
+  - a block whose children are all table parts (white space between them aside) holds them in an anonymous table
+    (a variant of the block, its record flattened into the block's).
+  Not yet: table parts mixed with other content outside a table, in an inline box or in a cell (laid out as blocks);
+  a table's or a row's content mixed with its parts (a block between rows) is laid out as hidden boxes.
 
 ## The grid
 

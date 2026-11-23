@@ -264,7 +264,7 @@ pub(super) enum Sizing {
 impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// Whether a block container's child is laid out in line boxes.
     pub(super) fn inline_level(&self, node: u32) -> bool {
-        let style = self.source.style(node);
+        let style = self.own_style(node);
         style.inline
             && !style.position.out_of_flow()
             && style.display != Display::None
@@ -272,7 +272,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     fn inline_kind(&self, node: u32) -> InlineKind {
-        let style = self.source.style(node);
+        let style = self.own_style(node);
         // A float is not on the lines: the container places it (`float.rs`).
         if style.display == Display::None
             || style.position.out_of_flow()
