@@ -71,7 +71,7 @@ impl Compilation {
         }
         let backdrop = self.backdrop(&p, &mut not_drawn);
         self.finish_paint(&mut style, &p, &mut not_drawn, backdrop.is_some());
-        style.text_align = align_of(&p.text_align);
+        style.text_align = align_of(&p.text_align, &p.direction);
         let shadows = p.box_shadows.as_ref().filter(|a| !a.is_empty()).map(|all| {
             all.iter().map(|s| crate::node::Shadow { rgba: Some(s.rgba.unwrap_or(p.color)), ..s.clone() }).collect::<Vec<_>>()
         });

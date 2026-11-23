@@ -9,8 +9,14 @@ use crate::validity::scan_number;
 /// A logical property (CSS Logical 1) as the physical one it is in the element's writing mode, left to right: in
 /// vertical-rl the inline start is the top and the block start the right, in vertical-lr the block start is the left,
 /// in sideways-lr the inline start is the bottom; inline-size is the height in a vertical mode.
-pub fn logical_to_physical_in(property: &str, writing_mode: &str) -> String {
-    let named = logical_to_physical(property);
+pub fn logical_to_physical_in(property: &str, writing_mode: &str, direction: &str) -> String {
+    let mut named = logical_to_physical(property).to_string();
+    // Right to left: the inline sides the left-to-right mapping chose swap (inline-start is the right; a corner's
+    // start-start is the top right), before a vertical writing mode turns them.
+    if direction == "rtl" && named != property {
+        named = named.replace("left", "\u{E000}").replace("right", "left").replace('\u{E000}', "right");
+    }
+    let named = named.as_str();
     if named == property || matches!(writing_mode, "horizontal-tb" | "lr" | "lr-tb" | "rl" | "rl-tb") {
         return named.to_string();
     }
@@ -156,6 +162,8 @@ pub fn align(value: &str, allow_auto: bool) -> Option<UiAlign> {
         "normal" => Some(UiAlign::Normal),
         "stretch" => Some(UiAlign::Stretch),
         "baseline" | "first baseline" => Some(UiAlign::Baseline),
+        // The last line's baseline (document ABI 28).
+        "last baseline" => Some(UiAlign::LastBaseline),
         _ => None,
     }
 }
@@ -329,8 +337,9 @@ pub fn ratio(value: &str) -> Option<f64> {
 }
 
 pub fn gap(value: &str) -> Option<UiLength> {
+    // normal is the core's auto (document ABI 31): none, but in a subgrid's subgridded axis its parent grid's gap.
     if value == "normal" {
-        return Some(UiLength::Zero);
+        return Some(UiLength::Auto);
     }
     length(value, false)
 }
