@@ -21,6 +21,8 @@ pub const PAINT: &[&str] = &[
     "transition", "transition-property", "transition-duration", "list-style", "list-style-type", "list-style-image",
     "background-size", "background-position", "background-repeat", "scrollbar-color", "z-index", "user-select", "appearance",
     "-webkit-appearance", "outline", "outline-style", "outline-width", "outline-color", "outline-offset", "caret-color", "cursor",
+    "clip", "-webkit-mask", "-webkit-mask-image", "-webkit-mask-size", "-webkit-mask-position", "-webkit-mask-repeat", "mask-size",
+    "mask-position", "mask-repeat",
 ];
 
 const BORDER_STYLE_WORDS: &[&str] = &["none", "hidden", "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset"];
@@ -426,6 +428,40 @@ impl Compilation {
             "list-style-image" => {
                 if !wide && value != "none" {
                     not_drawn.insert("list-style-image".into());
+                }
+            }
+            "clip" => {
+                // CSS 2 §11.1.2: an absolutely positioned box shows only the rectangle; one of no area (the visually
+                // hidden pattern) shows nothing of it; another is not drawn clipped yet.
+                c.clip_empty = false;
+                if wide || value == "auto" {
+                    return;
+                }
+                if !value.starts_with("rect(") || !value.ends_with(')') {
+                    self.invalid(property, value);
+                    return;
+                }
+                let sides: Vec<String> = value[5..value.len() - 1].split([',', ' ']).filter(|s| !s.is_empty()).map(str::to_string).collect();
+                if sides.len() != 4 {
+                    self.invalid(property, value);
+                    return;
+                }
+                let (font_size, rem) = (c.font_size, self.root_font_size);
+                let mut side = |i: usize| -> Option<f64> {
+                    if sides[i] == "auto" {
+                        return None;
+                    }
+                    let px = crate::values::resolve_math(&self.resolve_units(&sides[i], font_size, rem, c));
+                    Some(if px == "0" {
+                        0.0
+                    } else {
+                        px.strip_suffix("px").and_then(parse_double).unwrap_or(f64::NAN)
+                    })
+                };
+                let (top, right, bottom, left) = (side(0), side(1), side(2), side(3));
+                c.clip_empty = matches!((right, left), (Some(r), Some(l)) if r <= l) || matches!((bottom, top), (Some(b), Some(t)) if b <= t);
+                if !c.clip_empty {
+                    not_drawn.insert("clip: rect() of some area (drawn unclipped)".into());
                 }
             }
             "transition" | "transition-property" | "transition-duration" => {
@@ -845,12 +881,19 @@ fn round4(x: f64) -> f64 {
     (x * 10000.0).round_ties_even() / 10000.0
 }
 
-/// A CSS colour (lower case) as straight 0xRRGGBBAA; Some(None) for currentcolor.
+/// A CSS colour (lower case) as straight 0xRRGGBBAA: a named or system colour, hex, and every CSS Color 4 and 5
+/// function (`css_color.rs`); Some(None) for currentcolor.
 pub fn try_color(value: &str) -> Option<Option<u32>> {
     let value = value.trim();
     if value == "currentcolor" {
         return Some(None);
     }
+    let color = crate::css_color::try_parse(value, &simple)?;
+    Some(Some(crate::css_color::pack(color)))
+}
+
+/// A colour without a function: hex, a named or system colour, transparent (straight 0xRRGGBBAA).
+fn simple(value: &str) -> Option<u32> {
     if let Some(digits) = value.strip_prefix('#') {
         if !matches!(digits.len(), 3 | 4 | 6 | 8) || !digits.bytes().all(|c| c.is_ascii_hexdigit()) {
             return None;
@@ -858,91 +901,9 @@ pub fn try_color(value: &str) -> Option<Option<u32>> {
         let digits: String = if digits.len() <= 4 { digits.chars().flat_map(|c| [c, c]).collect() } else { digits.to_string() };
         let channel_at = |i: usize| u8::from_str_radix(&digits[i * 2..i * 2 + 2], 16).unwrap();
         let alpha = if digits.len() == 8 { channel_at(3) as f64 / 255.0 } else { 1.0 };
-        return Some(Some(pack(channel_at(0), channel_at(1), channel_at(2), round4(alpha))));
+        return Some(pack(channel_at(0), channel_at(1), channel_at(2), round4(alpha)));
     }
-    if let Some(&named) = named_colors().get(value) {
-        return Some(Some(named));
-    }
-    let open = value.find('(')?;
-    if !value.ends_with(')') {
-        return None;
-    }
-    let function = &value[..open];
-    let inner = value[open + 1..value.len() - 1].replace(',', " ").replace('/', " / ");
-    let args: Vec<&str> = inner.split(' ').filter(|a| !a.is_empty() && *a != "/").collect();
-    if args.len() < 3 || args.len() > 4 {
-        return None;
-    }
-    let mut alpha = 1.0;
-    if args.len() == 4 {
-        alpha = fraction(args[3], 1.0)?;
-    }
-    match function {
-        "rgb" | "rgba" => {
-            let (r, g, b) = (fraction(args[0], 255.0)?, fraction(args[1], 255.0)?, fraction(args[2], 255.0)?);
-            Some(Some(pack(channel(r * 255.0), channel(g * 255.0), channel(b * 255.0), alpha)))
-        }
-        "hsl" | "hsla" => {
-            let (h, s, l) = (hue(args[0])?, fraction(args[1], 100.0)?, fraction(args[2], 100.0)?);
-            let (r, g, b, a) = from_hsl(h, s, l, alpha);
-            Some(Some(pack(r, g, b, a)))
-        }
-        _ => None,
-    }
-}
-
-/// `Color.FromHsl` (LilyFrame.Style).
-fn from_hsl(hue: f64, saturation: f64, lightness: f64, alpha: f64) -> (u8, u8, u8, f64) {
-    let h = ((hue % 360.0) + 360.0) % 360.0 / 360.0;
-    let s = saturation.clamp(0.0, 1.0);
-    let l = lightness.clamp(0.0, 1.0);
-    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - (l * s) };
-    let p = (2.0 * l) - q;
-    let ch = |t: f64| {
-        let t = if t < 0.0 {
-            t + 1.0
-        } else if t > 1.0 {
-            t - 1.0
-        } else {
-            t
-        };
-        let v = if t < 1.0 / 6.0 {
-            p + ((q - p) * 6.0 * t)
-        } else if t < 0.5 {
-            q
-        } else if t < 2.0 / 3.0 {
-            p + ((q - p) * ((2.0 / 3.0) - t) * 6.0)
-        } else {
-            p
-        };
-        (v * 255.0).round()
-    };
-    (ch(h + 1.0 / 3.0) as u8, ch(h) as u8, ch(h - 1.0 / 3.0) as u8, round4(alpha.clamp(0.0, 1.0)))
-}
-
-/// A number of a scale (255 for a channel, 1 for alpha, 100 for a lightness) or a percentage, as 0..1.
-fn fraction(text: &str, scale: f64) -> Option<f64> {
-    if text == "none" {
-        return Some(0.0);
-    }
-    let percent = text.ends_with('%');
-    let n = parse_double(if percent { &text[..text.len() - 1] } else { text })?;
-    Some((if percent { n / 100.0 } else { n / scale }).clamp(0.0, 1.0))
-}
-
-fn hue(text: &str) -> Option<f64> {
-    let (number, factor) = if let Some(n) = text.strip_suffix("deg") {
-        (n, 1.0)
-    } else if let Some(n) = text.strip_suffix("grad") {
-        (n, 0.9)
-    } else if let Some(n) = text.strip_suffix("rad") {
-        (n, 180.0 / std::f64::consts::PI)
-    } else if let Some(n) = text.strip_suffix("turn") {
-        (n, 360.0)
-    } else {
-        (text, 1.0)
-    };
-    parse_double(number).map(|n| n * factor)
+    named_colors().get(value).copied()
 }
 
 /// `(byte)Math.Clamp(Math.Round(value, MidpointRounding.AwayFromZero), 0, 255)`.

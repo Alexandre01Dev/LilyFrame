@@ -22,17 +22,17 @@ area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, 
 dialog:not([open]) { display: none; }
 html { line-height: normal; }
 body { margin: 8px; }
-p, blockquote, figure, listing, plaintext, pre, xmp, dl { margin-top: 1em; margin-bottom: 1em; }
-blockquote, figure { margin-left: 40px; margin-right: 40px; }
-dd { margin-left: 40px; }
-dir, menu, ol, ul { margin-top: 1em; margin-bottom: 1em; padding-left: 40px; }
-:is(dir, dl, menu, ol, ul) :is(dir, dl, menu, ol, ul) { margin-top: 0; margin-bottom: 0; }
-h1 { margin-top: 0.67em; margin-bottom: 0.67em; font-size: 2em; font-weight: bold; }
-h2 { margin-top: 0.83em; margin-bottom: 0.83em; font-size: 1.5em; font-weight: bold; }
-h3 { margin-top: 1em; margin-bottom: 1em; font-size: 1.17em; font-weight: bold; }
-h4 { margin-top: 1.33em; margin-bottom: 1.33em; font-size: 1em; font-weight: bold; }
-h5 { margin-top: 1.67em; margin-bottom: 1.67em; font-size: 0.83em; font-weight: bold; }
-h6 { margin-top: 2.33em; margin-bottom: 2.33em; font-size: 0.67em; font-weight: bold; }
+p, blockquote, figure, listing, plaintext, pre, xmp, dl { margin-block-start: 1em; margin-block-end: 1em; }
+blockquote, figure { margin-inline-start: 40px; margin-inline-end: 40px; }
+dd { margin-inline-start: 40px; }
+dir, menu, ol, ul { margin-block-start: 1em; margin-block-end: 1em; padding-inline-start: 40px; }
+:is(dir, dl, menu, ol, ul) :is(dir, dl, menu, ol, ul) { margin-block-start: 0; margin-block-end: 0; }
+h1 { margin-block-start: 0.67em; margin-block-end: 0.67em; font-size: 2em; font-weight: bold; }
+h2 { margin-block-start: 0.83em; margin-block-end: 0.83em; font-size: 1.5em; font-weight: bold; }
+h3 { margin-block-start: 1em; margin-block-end: 1em; font-size: 1.17em; font-weight: bold; }
+h4 { margin-block-start: 1.33em; margin-block-end: 1.33em; font-size: 1em; font-weight: bold; }
+h5 { margin-block-start: 1.67em; margin-block-end: 1.67em; font-size: 0.83em; font-weight: bold; }
+h6 { margin-block-start: 2.33em; margin-block-end: 2.33em; font-size: 0.67em; font-weight: bold; }
 hr { margin: 0.5em auto; border-width: 1px; border-style: inset; overflow: hidden; }
 iframe { border: 2px inset; }
 fieldset { margin-left: 2px; margin-right: 2px; padding: 0.35em 0.75em 0.625em; border: 2px groove; }

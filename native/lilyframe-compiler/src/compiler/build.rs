@@ -335,6 +335,14 @@ impl Compilation {
         if tag == "svg" {
             return node;
         }
+        // A template's content is a fragment of its own, not its children in the DOM (nor rendered); a declarative shadow
+        // root is its parent's shadow tree, which the compiler does not build yet.
+        if tag == "template" {
+            if self.dom[element].has_attr("shadowrootmode") || self.dom[element].has_attr("shadowroot") {
+                self.unsupported.insert("declarative shadow DOM (template shadowrootmode)".into());
+            }
+            return node;
+        }
         // A drop-down list: its chosen option's text on one line; its options are elements without a box.
         if node_control == Control::Select {
             let mut text = c.clone();
@@ -351,6 +359,8 @@ impl Compilation {
                 n.name = Some(self.dom[option].id().unwrap_or(&self.dom[option].tag).to_string());
                 n.tag = Some(self.dom[option].tag.clone());
                 let id = self.tree.add_node(n);
+                // Under the list in the tree too, as in the DOM.
+                self.tree.add(node, &[id]);
                 elements.push(CompiledElement { tag: self.dom[option].tag.clone(), node: id, unsupported: Vec::new(), not_drawn: Vec::new() });
             }
             return node;
@@ -510,6 +520,8 @@ impl Compilation {
                 _ => UiWhiteSpace::Normal,
             },
             line_height_unit: if c.line_height_kind == LineHeightKind::Normal { UiLineHeightUnit::Normal } else { UiLineHeightUnit::Number },
+            // Inherited: the core lays its lines out in it (document ABI 25).
+            writing_mode: super::finish::writing_mode_of(&c.writing_mode),
             ..UiStyle::initial()
         };
         let ts = TextStyle {

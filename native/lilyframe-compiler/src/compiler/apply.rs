@@ -71,7 +71,11 @@ impl Compilation {
                 }
             }
         }
-        // The family before the size, the size's change with the generic family, then the line height.
+        // The writing mode before anything (the logical properties map in it), the family before the size, the size's
+        // change with the generic family, then the line height.
+        for d in list.iter().filter(|d| d.property == "writing-mode") {
+            self.apply(c, parent, d, sink, not_drawn, is_root_element);
+        }
         for first in ["font-family", "font-size"] {
             for d in list.iter().filter(|d| d.property == first) {
                 self.apply(c, parent, d, sink, not_drawn, is_root_element);
@@ -82,14 +86,14 @@ impl Compilation {
             self.apply(c, parent, d, sink, not_drawn, is_root_element);
         }
         for d in list.iter().filter(|d| {
-            !d.property.starts_with("--") && !matches!(d.property.as_str(), "font-family" | "font-size" | "line-height" | "content")
+            !d.property.starts_with("--") && !matches!(d.property.as_str(), "font-family" | "font-size" | "line-height" | "content" | "writing-mode")
         }) {
             self.apply(c, parent, d, sink, not_drawn, is_root_element);
         }
     }
 
     fn apply(&mut self, c: &mut Computed, parent: &Computed, d: &Declaration, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>, is_root_element: bool) {
-        let property = logical_to_physical(&d.property).to_string();
+        let property = crate::values::logical_to_physical_in(&d.property, &c.writing_mode);
         // visibility hides without moving a box, but collapse takes a flex item out of its line.
         if property == "visibility" && d.value.to_ascii_lowercase().contains("collapse") {
             sink.insert("visibility: collapse".into());
@@ -451,15 +455,9 @@ impl Compilation {
                 if parts.is_empty() || parts.len() > 2 {
                     return false;
                 }
-                let inline = property.ends_with("inline");
-                let b = &property[..property.find('-').unwrap()];
-                let (first, second) = if b == "inset" {
-                    if inline { ("left".to_string(), "right".to_string()) } else { ("top".to_string(), "bottom".to_string()) }
-                } else if inline {
-                    (format!("{b}-left"), format!("{b}-right"))
-                } else {
-                    (format!("{b}-top"), format!("{b}-bottom"))
-                };
+                // Start then end, as their longhands map in the element's writing mode.
+                let first = crate::values::logical_to_physical_in(&format!("{property}-start"), &c.writing_mode);
+                let second = crate::values::logical_to_physical_in(&format!("{property}-end"), &c.writing_mode);
                 self.apply_one(c, parent, &first, parts[0]) && self.apply_one(c, parent, &second, parts[parts.len() - 1])
             }
             "padding-left" => edge(value, false, &mut c.style.padding, 0),
@@ -625,8 +623,12 @@ impl Compilation {
                 value == "ltr"
             }
             "writing-mode" => {
+                // Laid out by the core (document ABI 25); the SVG 1.1 names as Chromium reads them.
                 c.writing_mode = value.to_string();
-                matches!(value, "horizontal-tb" | "lr" | "lr-tb")
+                matches!(
+                    value,
+                    "horizontal-tb" | "lr" | "lr-tb" | "rl" | "rl-tb" | "vertical-rl" | "tb-rl" | "tb" | "vertical-lr" | "sideways-rl" | "sideways-lr"
+                )
             }
             "white-space" => {
                 c.white_space = value.to_string();

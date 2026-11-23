@@ -26,6 +26,9 @@ pub enum Origin {
 pub struct Media {
     pub width: f64,
     pub height: f64,
+    /// prefers-color-scheme answers dark (the platform's, or the app's choice).
+    pub dark: bool,
+    pub scripting: bool,
 }
 
 /// A declaration that won its place in an element's cascade, with the rule it came from.
@@ -581,15 +584,17 @@ impl Cascade {
         Some(match (key, value) {
             ("orientation", Some("portrait")) => self.viewport.height >= self.viewport.width,
             ("orientation", Some("landscape")) => self.viewport.width > self.viewport.height,
-            ("prefers-color-scheme", Some("light"))
-            | ("prefers-reduced-motion", Some("no-preference"))
+            ("prefers-color-scheme", Some("light")) => !self.viewport.dark,
+            ("prefers-color-scheme", Some("dark")) => self.viewport.dark,
+            ("scripting", Some("enabled")) => self.viewport.scripting,
+            ("scripting", Some("none")) => !self.viewport.scripting,
+            ("prefers-reduced-motion", Some("no-preference"))
             | ("prefers-reduced-transparency", Some("no-preference"))
             | ("prefers-contrast", Some("no-preference"))
             | ("forced-colors", Some("none"))
             | ("inverted-colors", Some("none"))
             | ("hover" | "any-hover", Some("hover"))
             | ("pointer" | "any-pointer", Some("fine"))
-            | ("scripting", Some("enabled"))
             | ("update", Some("fast"))
             | ("display-mode", Some("browser"))
             | ("color-gamut", Some("srgb"))
@@ -1131,7 +1136,7 @@ mod tests {
     fn cascade_orders_layers_and_media() {
         let dom = parse("<p id=x class=a style='color: green'>t</p>", false);
         let p = dom.find_by_id(DOCUMENT, "x").unwrap();
-        let mut c = Cascade::new(Media { width: 800.0, height: 600.0 }, None);
+        let mut c = Cascade::new(Media { width: 800.0, height: 600.0, dark: false, scripting: true }, None);
         c.add("p { color: red } @layer base { .a { color: blue !important } } @media (max-width: 500px) { #x { color: pink } } #x { margin: 0 }", Origin::Author, "a.css", None, None);
         let mut pseudo = Vec::new();
         let found = c.cascade(&dom, p, Some("color: green"), &mut pseudo);

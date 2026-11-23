@@ -1,7 +1,7 @@
 /* LilyFrame's HTML/CSS compiler in Rust (native/lilyframe-compiler), C ABI version 2.
  *
  * A static site's page compiled as LilyFrameDesktop compiles it: its node records are the page bundle's NODE section
- * body (bundle format 4: the count, then each node in pre-order with its parent's place, -1 for the root, and its
+ * body (bundle format 5: the count, then each node in pre-order with its parent's place, -1 for the root, and its
  * properties, the first the core's style record), the page in its window (a #viewport box around the html element).
  * Version 2 adds its states: the STAT section body (each distinct delta, then per node the delta hovering, pressing,
  * focusing it from the keyboard and otherwise, -1 for none) and the MDIA section body (each window width range with

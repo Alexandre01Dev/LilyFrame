@@ -42,6 +42,12 @@ pub struct CompileOptions {
     pub load_stylesheet: Option<Loader>,
     pub viewport_width: f64,
     pub viewport_height: f64,
+    /// The colour scheme `prefers-color-scheme` is answered with: Some(true) dark, Some(false) light, None the
+    /// platform's (as Edge follows the system's theme: `site::platform_dark`).
+    pub color_scheme_dark: Option<bool>,
+    /// Shown as a browser running its scripts shows it (Edge; the default): a noscript is not rendered, its content
+    /// raw text as the HTML parser reads it then.
+    pub scripting: bool,
     pub root_id: Option<String>,
     pub standards_mode: Option<bool>,
     pub xhtml: bool,
@@ -65,6 +71,8 @@ impl Default for CompileOptions {
             load_stylesheet: None,
             viewport_width: 1000.0,
             viewport_height: 1000.0,
+            color_scheme_dark: None,
+            scripting: true,
             root_id: None,
             standards_mode: None,
             xhtml: false,
@@ -119,7 +127,7 @@ pub struct CompiledPage {
 }
 
 /// Properties that do not move a box: paint, interaction, and what only other layout modes read.
-pub const IGNORED: &[&str] = &["background", "background-color", "background-image", "background-position", "background-size", "background-repeat", "background-clip", "background-origin", "background-attachment", "background-blend-mode", "color", "border-color", "border-left-color", "border-top-color", "border-right-color", "border-bottom-color", "border-inline-color", "border-block-color", "border-radius", "border-top-left-radius", "border-top-right-radius", "border-bottom-left-radius", "border-bottom-right-radius", "border-image", "outline", "outline-color", "outline-style", "outline-width", "outline-offset", "cursor", "box-shadow", "text-shadow", "text-decoration", "text-decoration-line", "text-decoration-color", "text-decoration-style", "text-decoration-thickness", "text-underline-offset", "opacity", "z-index", "filter", "backdrop-filter", "mix-blend-mode", "isolation", "visibility", "pointer-events", "user-select", "-webkit-user-select", "will-change", "transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "caret-color", "accent-color", "appearance", "-webkit-appearance", "list-style", "list-style-type", "list-style-image", "quotes", "counter-reset", "counter-increment", "counter-set", "font-variant", "font-kerning", "font-feature-settings", "font-variant-ligatures", "font-variant-numeric", "font-synthesis", "-webkit-font-smoothing", "-moz-osx-font-smoothing", "text-rendering", "image-rendering", "object-fit", "object-position", "resize", "scroll-behavior", "scroll-snap-type", "scroll-snap-align", "scroll-margin", "scroll-padding", "scrollbar-color", "scrollbar-gutter", "overscroll-behavior", "touch-action", "mask", "mask-image", "clip-path", "print-color-adjust", "-webkit-print-color-adjust", "color-scheme", "forced-color-adjust", "unicode-bidi", "text-orientation", "text-overflow", "content", "overflow-clip-margin", "-webkit-tap-highlight-color", "animation-duration", "animation-timing-function", "animation-delay", "animation-iteration-count", "animation-direction", "animation-fill-mode", "animation-play-state", "tab-size", "orphans", "widows", "page-break-before", "page-break-after", "page-break-inside", "break-before", "break-after", "break-inside", "speak", "fill", "stroke", "stroke-width", "font-optical-sizing", "font-palette", "text-size-adjust", "-webkit-text-size-adjust", "-webkit-text-fill-color", "-webkit-text-stroke", "empty-cells", "column-rule", "column-fill", "contain-intrinsic-size", "column-span", "-webkit-box-orient", "-webkit-box-align", "-webkit-box-pack", "-webkit-box-flex", "-webkit-box-ordinal-group", "-webkit-box-direction", "-webkit-box-lines", "-webkit-box-flex-group"];
+pub const IGNORED: &[&str] = &["background", "background-color", "background-image", "background-position", "background-size", "background-repeat", "background-clip", "background-origin", "background-attachment", "background-blend-mode", "color", "border-color", "border-left-color", "border-top-color", "border-right-color", "border-bottom-color", "border-inline-color", "border-block-color", "border-radius", "border-top-left-radius", "border-top-right-radius", "border-bottom-left-radius", "border-bottom-right-radius", "border-image", "outline", "outline-color", "outline-style", "outline-width", "outline-offset", "cursor", "box-shadow", "text-shadow", "text-decoration", "text-decoration-line", "text-decoration-color", "text-decoration-style", "text-decoration-thickness", "text-underline-offset", "opacity", "z-index", "filter", "backdrop-filter", "mix-blend-mode", "isolation", "visibility", "pointer-events", "user-select", "-webkit-user-select", "will-change", "transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "caret-color", "accent-color", "appearance", "-webkit-appearance", "list-style", "list-style-type", "list-style-image", "quotes", "counter-reset", "counter-increment", "counter-set", "font-variant", "font-kerning", "font-feature-settings", "font-variant-ligatures", "font-variant-numeric", "font-synthesis", "-webkit-font-smoothing", "-moz-osx-font-smoothing", "text-rendering", "image-rendering", "object-fit", "object-position", "resize", "scroll-behavior", "scroll-snap-type", "scroll-snap-align", "scroll-margin", "scroll-padding", "scrollbar-color", "scrollbar-gutter", "overscroll-behavior", "touch-action", "mask", "mask-image", "clip-path", "print-color-adjust", "-webkit-print-color-adjust", "color-scheme", "forced-color-adjust", "unicode-bidi", "text-orientation", "text-overflow", "content", "overflow-clip-margin", "-webkit-tap-highlight-color", "animation-duration", "animation-timing-function", "animation-delay", "animation-iteration-count", "animation-direction", "animation-fill-mode", "animation-play-state", "tab-size", "orphans", "widows", "page-break-before", "page-break-after", "page-break-inside", "break-before", "break-after", "break-inside", "speak", "fill", "stroke", "stroke-width", "font-optical-sizing", "font-palette", "text-size-adjust", "-webkit-text-size-adjust", "-webkit-text-fill-color", "-webkit-text-stroke", "empty-cells", "column-rule", "column-fill", "contain-intrinsic-size", "scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left", "scroll-margin-block", "scroll-margin-inline", "scroll-margin-block-start", "scroll-margin-block-end", "scroll-margin-inline-start", "scroll-margin-inline-end", "scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left", "scroll-padding-block", "scroll-padding-inline", "overflow-anchor", "overscroll-behavior-x", "overscroll-behavior-y", "overscroll-behavior-block", "overscroll-behavior-inline", "transform-origin", "-webkit-transform-origin", "backface-visibility", "-webkit-backface-visibility", "text-anchor", "text-underline-position", "font-variant-alternates", "-webkit-transition", "text-decoration-skip-ink", "column-span", "-webkit-box-orient", "-webkit-box-align", "-webkit-box-pack", "-webkit-box-flex", "-webkit-box-ordinal-group", "-webkit-box-direction", "-webkit-box-lines", "-webkit-box-flex-group"];
 
 /// Inherited properties the compiler reads.
 pub const INHERITED: &[&str] = &["font-size", "line-height", "font-family", "font-weight", "font-style", "text-align", "direction", "white-space", "letter-spacing", "word-spacing", "writing-mode", "text-transform", "text-indent", "word-break", "overflow-wrap", "word-wrap", "line-break", "hyphens", "text-wrap", "text-wrap-mode", "white-space-collapse", "font-stretch"];
@@ -128,7 +136,7 @@ pub const INVALID_PREFIX: &str = "ignored, invalid CSS: ";
 
 /// Compiles the page `html` with `options`.
 pub fn compile(html: &str, options: CompileOptions) -> CompiledPage {
-    compile_dom(html::parse(html, options.xhtml), options)
+    compile_dom(html::parse_with(html, options.xhtml, options.scripting), options)
 }
 
 /// Compiles a document already read (or changed since: scripts change it, and it is compiled again).
@@ -217,8 +225,14 @@ pub struct Compilation {
 
 impl Compilation {
     pub fn new(options: CompileOptions, dom: Dom) -> Compilation {
-        let mut cascade = Cascade::new(Media { width: options.viewport_width, height: options.viewport_height }, options.load_stylesheet.clone());
+        let dark = options.color_scheme_dark.unwrap_or_else(crate::site::platform_dark);
+        let media = Media { width: options.viewport_width, height: options.viewport_height, dark, scripting: options.scripting };
+        let mut cascade = Cascade::new(media, options.load_stylesheet.clone());
         cascade.add(crate::ua::CSS, Origin::UserAgent, "the browser's defaults", None, None);
+        // A browser running scripts renders no noscript (Chromium's sheet for scripting).
+        if options.scripting {
+            cascade.add("noscript { display: none !important; }", Origin::UserAgent, "the browser's defaults with scripts", None, None);
+        }
         for (i, sheet) in options.stylesheets.iter().enumerate() {
             cascade.add(sheet, Origin::Author, &format!("stylesheet {}", i + 1), None, None);
         }

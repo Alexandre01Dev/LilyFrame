@@ -6,13 +6,13 @@ use crate::ui::*;
 use std::collections::HashSet;
 
 impl Compilation {
-    pub(crate) fn finish(&mut self, c: &mut Computed, parent: &Computed, _is_root: bool, tag: &str, sink: &mut HashSet<String>, best_effort: bool) -> UiStyle {
-        finish(c, parent, tag, sink, best_effort)
+    pub(crate) fn finish(&mut self, c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sink: &mut HashSet<String>, best_effort: bool) -> UiStyle {
+        finish(c, parent, is_root, tag, sink, best_effort)
     }
 }
 
 /// Display, position, borders, overflow: what decides the core's style.
-pub fn finish(c: &mut Computed, parent: &Computed, tag: &str, sink: &mut HashSet<String>, best_effort: bool) -> UiStyle {
+pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sink: &mut HashSet<String>, best_effort: bool) -> UiStyle {
     // A copy taken first, as the C# does: what follows changes `c.style.float` alone for the blockification test.
     let mut s = c.style;
     // An absolutely positioned or fixed box does not float; a float is blockified, as they are.
@@ -145,8 +145,11 @@ pub fn finish(c: &mut Computed, parent: &Computed, tag: &str, sink: &mut HashSet
     if c.direction == "rtl" {
         sink.insert("direction: rtl".into());
     }
-    if !matches!(c.writing_mode.as_str(), "horizontal-tb" | "lr" | "lr-tb") {
-        sink.insert(format!("writing-mode: {}", c.writing_mode));
+    // The writing mode (document ABI 25): the core lays the box's content out in it.
+    s.writing_mode = writing_mode_of(&c.writing_mode);
+    // An inline box of another writing mode than its parent's is an inline-block (CSS Writing Modes 3 §3.1).
+    if s.display == UiDisplay::Inline && writing_mode_of(&parent.writing_mode) != writing_mode_of(&c.writing_mode) && !is_root {
+        s.display = UiDisplay::InlineBlock;
     }
     logical_alignment(c, &mut s, parent);
     c.style = s;
@@ -188,5 +191,16 @@ fn logical_alignment(c: &Computed, s: &mut UiStyle, parent: &Computed) {
     }
     if c.has(LOGICAL_SELF) && parent.style.wrap == UiFlexWrap::WrapReverse {
         s.align_self = flipped(s.align_self);
+    }
+}
+
+/// The core's writing mode for a computed one (SVG 1.1's names as Chromium reads them).
+pub fn writing_mode_of(writing_mode: &str) -> UiWritingMode {
+    match writing_mode {
+        "vertical-rl" | "tb-rl" | "tb" => UiWritingMode::VerticalRl,
+        "vertical-lr" => UiWritingMode::VerticalLr,
+        "sideways-rl" => UiWritingMode::SidewaysRl,
+        "sideways-lr" => UiWritingMode::SidewaysLr,
+        _ => UiWritingMode::HorizontalTb,
     }
 }

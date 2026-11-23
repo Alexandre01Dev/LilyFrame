@@ -159,7 +159,8 @@ impl Compilation {
         if width <= 0.0 || height <= 0.0 || (width, height) == (self.viewport_width, self.viewport_height) {
             return 0;
         }
-        let (before, after) = (self.cascade.media(), Media { width, height });
+        let before = self.cascade.media();
+        let after = Media { width, height, ..before };
         let flipped = self.cascade.flipped(before, after);
         (self.viewport_width, self.viewport_height) = (width, height);
         self.cascade.set_media(after);
@@ -186,10 +187,11 @@ impl Compilation {
         if !self.cascade.has_conditions() {
             return breaks;
         }
-        let mut previous = Media { width: from, height };
+        let base = self.cascade.media();
+        let mut previous = Media { width: from, height, ..base };
         let mut width = from + 1.0;
         while width <= to {
-            let next = Media { width, height };
+            let next = Media { width, height, ..base };
             if !self.cascade.flipped(previous, next).is_empty() {
                 breaks.push(width);
             }
