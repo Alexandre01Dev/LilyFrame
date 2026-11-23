@@ -85,7 +85,8 @@ spans, at least its minimum one; across flexible tracks, what exceeds its inflex
 most 1), except a scroll container's, as Chromium. A `fit-content` argument caps a base size only for a scroll
 container. A growth-limit step makes every affected infinite limit finite, even with nothing to add. A grid whose height
 is automatic sizes its rows again in the height they give it (or its minimum height), its percentages resolved and its
-fractions shared in it (§7.2.1: so `0.5fr` takes half).
+fractions shared in it (§7.2.1: so `0.5fr` takes half); a maximum height smaller than the rows leaves them as they
+are, overflowing (as Chromium: WPT `grid-track-ignores-max-size-001`).
 
 Items whose widths follow their rows' height (an aspect ratio and a percentage height) have their column
 contributions asked again once the rows are sized, with that height; the columns are sized again, then the rows (CSS

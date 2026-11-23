@@ -594,9 +594,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     extra_height,
                 );
                 // The rows are sized again in the height they give (or a minimum height they do not fill), their
-                // percentages resolved against it (§7.2.1), their fractions in it.
+                // percentages resolved against it (§7.2.1), their fractions in it; a maximum height smaller than they
+                // are leaves them as they are (they overflow, as Chromium).
                 let inner = (used - inset_height).max(0.0);
-                self.size_axis(&frame, 1, Space::Definite(inner), gaps, Some(inner), depth)?;
+                let space = inner.max(rows_height);
+                self.size_axis(&frame, 1, Space::Definite(space), gaps, Some(inner), depth)?;
                 used
             }
         };
