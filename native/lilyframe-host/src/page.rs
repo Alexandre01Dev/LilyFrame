@@ -575,46 +575,8 @@ impl Node {
                 self.motion.get_or_insert_with(Default::default).transitions = Some(specs);
             }
             prop::ANIMATIONS => {
-                use lilyframe_compiler::motion::{Animation, Direction, Fill, Keyframe};
-                let animated_opacity = if r.u8()? != 0 { Some(r.f64()?) } else { None };
-                let count = r.i32()?.max(0) as usize;
-                let mut animations = Vec::with_capacity(count.min(64));
-                for _ in 0..count {
-                    let name = r.str()?;
-                    let (duration, delay, iterations) = (r.f64()?, r.f64()?, r.f64()?);
-                    let direction = match r.u8()? {
-                        1 => Direction::Reverse,
-                        2 => Direction::Alternate,
-                        3 => Direction::AlternateReverse,
-                        _ => Direction::Normal,
-                    };
-                    let fill = match r.u8()? {
-                        1 => Fill::Forwards,
-                        2 => Fill::Backwards,
-                        3 => Fill::Both,
-                        _ => Fill::None,
-                    };
-                    let paused = r.u8()? != 0;
-                    let fields = r.u32()?;
-                    let frames_count = r.i32()?.max(0) as usize;
-                    let mut frames = Vec::with_capacity(frames_count.min(64));
-                    for _ in 0..frames_count {
-                        let offset = r.f64()?;
-                        let (rgba, border_rgba, text_rgba) = (r.u32()?, r.u32()?, r.u32()?);
-                        let mut m = [0f64; 10];
-                        for v in m.iter_mut() {
-                            *v = r.f64()?;
-                        }
-                        let transform = lilyframe_compiler::ui::UiTransform::new(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9]);
-                        let opacity = r.f64()?;
-                        let easing = easing(&mut r)?;
-                        frames.push(Keyframe { offset, rgba, border_rgba, text_rgba, transform, opacity, easing });
-                    }
-                    if frames.is_empty() {
-                        continue;
-                    }
-                    animations.push(Animation { name, frames, duration, delay, iterations, direction, fill, paused, fields });
-                }
+                // Format 11 gives an animation's lengths, format 10 none: read as 11, else as 10 (the record read whole).
+                let (animations, animated_opacity) = animations(bytes, true).or_else(|| animations(bytes, false))?;
                 let motion = self.motion.get_or_insert_with(Default::default);
                 (motion.animations, motion.animated_opacity) = (Some(animations), animated_opacity);
             }
@@ -624,6 +586,83 @@ impl Node {
         }
         Some(())
     }
+}
+
+/// An element's animations from their record (ANIMATIONS), with their lengths (format 11) or without (format 10); None
+/// unless the record reads whole so.
+#[allow(clippy::type_complexity)]
+fn animations(bytes: &[u8], lengths: bool) -> Option<(Vec<lilyframe_compiler::motion::Animation>, Option<f64>)> {
+    use lilyframe_compiler::motion::{Animation, Direction, Fill, Keyframe};
+    use lilyframe_compiler::ui::{UiLength, UiLengthUnit};
+    let mut r = Reader::new(bytes);
+    let animated_opacity = if r.u8()? != 0 { Some(r.f64()?) } else { None };
+    let count = r.i32()?.max(0) as usize;
+    let mut animations = Vec::with_capacity(count.min(64));
+    for _ in 0..count {
+        let name = r.str()?;
+        let (duration, delay, iterations) = (r.f64()?, r.f64()?, r.f64()?);
+        let direction = match r.u8()? {
+            1 => Direction::Reverse,
+            2 => Direction::Alternate,
+            3 => Direction::AlternateReverse,
+            _ => Direction::Normal,
+        };
+        let fill = match r.u8()? {
+            1 => Fill::Forwards,
+            2 => Fill::Backwards,
+            3 => Fill::Both,
+            _ => Fill::None,
+        };
+        let paused = r.u8()? != 0;
+        let fields = r.u32()?;
+        let mut kinds = None;
+        if lengths {
+            let n = r.i32()?;
+            if !(0..=64).contains(&n) {
+                return None;
+            }
+            let mut list = Vec::with_capacity(n as usize);
+            for _ in 0..n {
+                list.push(r.u8()?);
+            }
+            kinds = (!list.is_empty()).then_some(list);
+        }
+        let frames_count = r.i32()?.max(0) as usize;
+        let mut frames = Vec::with_capacity(frames_count.min(64));
+        for _ in 0..frames_count {
+            let offset = r.f64()?;
+            let (rgba, border_rgba, text_rgba) = (r.u32()?, r.u32()?, r.u32()?);
+            let mut m = [0f64; 10];
+            for v in m.iter_mut() {
+                *v = r.f64()?;
+            }
+            let transform = lilyframe_compiler::ui::UiTransform::new(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9]);
+            let opacity = r.f64()?;
+            let easing = easing(&mut r)?;
+            let mut values = None;
+            if lengths {
+                let n = r.i32()?;
+                if !(0..=64).contains(&n) {
+                    return None;
+                }
+                let mut list = Vec::with_capacity(n as usize);
+                for _ in 0..n {
+                    let unit = UiLengthUnit(r.u32()?);
+                    list.push(UiLength { unit, reserved: 0, value: r.f64()? });
+                }
+                values = (!list.is_empty()).then_some(list);
+            }
+            frames.push(Keyframe { offset, rgba, border_rgba, text_rgba, transform, opacity, easing, lengths: values });
+        }
+        if frames.is_empty() {
+            continue;
+        }
+        animations.push(Animation { name, frames, duration, delay, iterations, direction, fill, paused, fields, lengths: kinds });
+    }
+    r.at_end().then_some((animations, animated_opacity))
+}
+
+impl Node {
 
     /// Copies one property (by tag) from another node.
     fn copy_prop(&mut self, from: &Node, tag: u16) {
@@ -852,8 +891,10 @@ pub struct Changed {
     pub recoloured: bool,
     /// Its outline changed (the outlined nodes are gathered again).
     pub outline: bool,
-    /// Its colours and transformation before the change: what a transition starts from.
+    /// Its colours, transformation and lengths before the change: what a transition starts from.
     pub before: crate::motion::Values,
+    /// Its animations changed (a state gave it some, took them away or changed them): started or stopped.
+    pub animations: bool,
 }
 
 impl Page {
@@ -1091,6 +1132,10 @@ impl Page {
                 return None;
             }
             let before = crate::motion::Values::of(&current.style, current.text_style.rgba);
+            let animations = !lilyframe_compiler::motion::same_animations(
+                current.motion.as_ref().and_then(|m| m.animations.as_deref()),
+                value.motion.as_ref().and_then(|m| m.animations.as_deref()),
+            );
             let (fields, semantics) = current.style.changes(&value.style);
             let text = differing.iter().any(|&t| t == prop::TEXT || t == prop::TEXT_STYLE);
             // Only its colour or its underline (a hover's): the core measures nothing again (the underline is the host's).
@@ -1116,7 +1161,7 @@ impl Page {
             self.nodes[n].children = children;
             self.nodes[n].parent = parent;
             let outline = differing.contains(&prop::OUTLINE);
-            Some(Changed { node: n, fields, semantics, host, text, recoloured, outline, before })
+            Some(Changed { node: n, fields, semantics, host, text, recoloured, outline, before, animations })
         }
     }
 
@@ -1195,5 +1240,80 @@ mod iframe_record_tests {
         let f = round_trip(Iframe { url: Some("https://example.com/".into()), lazy: true, ..Default::default() });
         assert_eq!(f.url.as_deref(), Some("https://example.com/"));
         assert!(f.source.is_none() && f.srcdoc.is_none() && f.lazy && !f.scripts);
+    }
+}
+
+#[cfg(test)]
+mod animation_record_tests {
+    use super::Node;
+    use lilyframe_compiler::motion::{length, Animation, Direction, Easing, Fill, Keyframe};
+    use lilyframe_compiler::node::{Node as CompiledNode, NodeMotion, Tree};
+    use lilyframe_compiler::ui::{UiLength, UiStyle, UiTransform};
+
+    fn keyframe(offset: f64, width: f64) -> Keyframe {
+        let mut lengths = vec![UiLength::default(); length::COUNT];
+        lengths[0] = UiLength::Points(width);
+        Keyframe {
+            offset,
+            rgba: 0x3366_CCFF,
+            border_rgba: 0,
+            text_rgba: 0,
+            transform: UiTransform::default(),
+            opacity: 1.0,
+            easing: Easing::linear(),
+            lengths: Some(lengths),
+        }
+    }
+
+    fn animation() -> Animation {
+        Animation {
+            name: "w".into(),
+            frames: vec![keyframe(0.0, 100.0), keyframe(1.0, 300.0)],
+            duration: 1000.0,
+            delay: -500.0,
+            iterations: 1.0,
+            direction: Direction::Normal,
+            fill: Fill::None,
+            paused: true,
+            fields: lilyframe_compiler::motion::field::LENGTH,
+            lengths: Some(vec![length::WIDTH]),
+        }
+    }
+
+    /// The ANIMATIONS property of a node with `animation`, as the compiler writes it (format 11).
+    fn record(animation: Animation) -> Vec<u8> {
+        let mut tree = Tree::default();
+        let mut node = CompiledNode::new(UiStyle::initial());
+        node.motion = Some(Box::new(NodeMotion { transitions: None, animations: Some(vec![animation]), animated_opacity: None }));
+        let id = tree.add_node(node);
+        let index = std::collections::HashMap::from([(id, 0)]);
+        lilyframe_compiler::record::record(&tree, id, &index)
+    }
+
+    #[test]
+    fn an_animation_with_lengths_reads_as_written() {
+        let read = Node::from_record(&record(animation())).expect("the record reads");
+        let animations = read.motion.and_then(|m| m.animations).expect("its animations");
+        assert_eq!(animations, vec![animation()]);
+    }
+
+    #[test]
+    fn a_format_10_animation_reads_without_lengths() {
+        // Format 10's layout: the format 11 record without its kinds' count and its keyframes' lengths.
+        let a = Animation { lengths: None, frames: animation().frames.into_iter().map(|k| Keyframe { lengths: None, ..k }).collect(), ..animation() };
+        let bytes = record(a.clone());
+        let props = super::props(&bytes).expect("its properties");
+        let (_, body) = props.iter().find(|(tag, _)| *tag == super::prop::ANIMATIONS).copied().expect("ANIMATIONS");
+        let mut old = body.to_vec();
+        // The trailing i32 0 of each keyframe (its lengths' count), then the i32 0 after the fields (the kinds' count).
+        let frame = 8 + 12 + 80 + 8 + 1 + 4;
+        let frames_at = old.len() - 2 * (frame + 4) - 4;
+        for k in (0..2).rev() {
+            let end = frames_at + 4 + (k + 1) * (frame + 4);
+            old.drain(end - 4..end);
+        }
+        old.drain(frames_at - 4..frames_at);
+        let (animations, opacity) = super::animations(&old, true).or_else(|| super::animations(&old, false)).expect("format 10 reads");
+        assert_eq!((animations, opacity), (vec![a], None));
     }
 }

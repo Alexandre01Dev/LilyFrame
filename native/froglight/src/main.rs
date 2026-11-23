@@ -1087,9 +1087,19 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         list.clear();
         let frame_started = Instant::now();
+        // The CSS animations' and transitions' events of the last frame, to the page's scripts (kept until they start;
+        // dropped without any).
+        if world.is_none() {
+            view.take_css_events();
+        }
         if let Some(w) = world.as_mut() {
             match scripts.as_mut() {
-                Some(s) => s.frame(w, &mut view),
+                Some(s) => {
+                    for ev in view.take_css_events() {
+                        s.css(w, &mut view, &ev);
+                    }
+                    s.frame(w, &mut view)
+                }
                 None if view.frames >= 1 => {
                     let s = lilyframe_host::scripts::Scripts::start_with(
                         w,

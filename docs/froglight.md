@@ -129,15 +129,16 @@ What `froglight` does:
   frame being shown stretched; between frames it waits for input (`MsgWaitForMultipleObjectsEx`) and gives the working set back
   after two quiet seconds.
 
-## The bundle (`.lfb`, format 10)
+## The bundle (`.lfb`, format 11)
 
 All numbers are little-endian. A file is:
 
-- the magic `LFBUNDLE`, then the version (u32, 10: the core's style at document ABI 36, 904 bytes, its transformation
+- the magic `LFBUNDLE`, then the version (u32, 11: the core's style at document ABI 36, 904 bytes, its transformation
   at 824; a text style's font size a double, fractional as CSS computes it; a replaced element's natural size, tag 28;
   align normal as at ABI 24; a gauge, tag 29; a list box's choice, tag 30, and since 9 a checkbox's, radio button's and
   drop-down list's; an iframe, tag 31; a radio button's group, tag 32, and a label's `for`, tag 33, since 9; an
-  element's transitions, tag 34, and animations, tag 35, since 10; FrogLight reads 6 to 10, the 784-byte styles of 6
+  element's transitions, tag 34, and animations, tag 35, since 10, with their lengths since 11; FrogLight reads 6 to 11
+  (an animation record of 10 read without lengths), the 784-byte styles of 6
   and 7 and the 824-byte ones of 8 and 9 zero-extended), then a reserved u32;
 - sections up to `END\0`. Each section is a 4-byte tag, a reserved u32, a u64 length, then its bytes. A reader skips
   any section it does not know.
@@ -170,9 +171,12 @@ More detail on the record-based sections:
   group and a label's `for` (UTF-8, `page::FormLink`), an element's transitions (a count, then each a property, its
   duration and delay in milliseconds and a timing function: a byte 0 linear and its points, 1 cubic-bezier and its four
   numbers, 2 steps and their count and position) and its animations (a byte saying whether its own opacity follows, it,
-  a count, then each its name, duration, delay, iterations, direction, fill, paused, the fields its keyframes give, and
-  its keyframes: offset, background, border and text colours, the ten numbers of the transformation, opacity, timing
-  function).
+  a count, then each its name, duration, delay, iterations, direction, fill, paused, the fields its keyframes give, the
+  lengths they move since 11 (an i32 count, then each kind as a byte: `lilyframe_compiler::motion::length`, width 4 to
+  the bottom-left radius 31), and its keyframes: offset, background, border and text colours, the ten numbers of the
+  transformation, opacity, timing function, and since 11 its lengths (an i32 count, then each unit and value, in the
+  order of the kinds, or none)). A state whose only change is an element's animations has its delta too (the bundle
+  writer goes by the nodes patched).
 - **Form controls** (format 6, as the C# host since lf-lily-desktop-host 46cc14d1): a list box's options are rows of
   boxes and texts in the records (a chosen one white on #767676); a click chooses one (Ctrl adds or takes one away in a
   multiple list), the arrows move the choice while it has the focus. A slider, a colour well, a progress bar and a meter
@@ -256,7 +260,7 @@ the script); the real `frog add lilyframe_webview` / `frog remove` turn it on an
 
 ## Transforms, transitions and animations
 
-As the C# host since 4e8b440d, e9973449, 421d29ed and 1a33e6d0 (document ABI 37):
+As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0 and 0693f6fb (document ABI 37):
 
 - **Transforms**: the compiler folds `transform`, `translate`, `rotate`, `scale` and `transform-origin` into the core's
   ten numbers (`compiler::transform`, the C# `CssTransform`: percentages as terms of the border box, 3D flattened); the
@@ -271,26 +275,52 @@ As the C# host since 4e8b440d, e9973449, 421d29ed and 1a33e6d0 (document ABI 37)
   grown by 1.5 px so that its edges antialias): no new shader. A transformed box is painted as a positioned one.
   Hit-testing reads the untransformed boxes, as the C# host's.
 - **Transitions** (`lilyframe_host::motion::Transitions`, the C# `LilyTransitionRunner`): a change of state (or a resize)
-  that gives an element's background, border or text colour, or its transformation, another value where its
+  that gives an element's background, border or text colour, its transformation or a length another value where its
   transitions name the property moves it there over their duration (colours in premultiplied sRGB, a reversed
   transition shortened as CSS Transitions 1 §3.1 says); `page::Changed` carries the values before the change.
+- **Lengths** (the C# `LilyLengths`): sizes, padding, margins and insets side by side, gaps, border widths and corner
+  radii move as the colours do (`Style::length_of`, by the core's offsets): two of one unit by number (not below zero,
+  but for margins and insets), auto or pixels against a percentage at once for a transition, at halfway in keyframes.
 - **Animations** (`lilyframe_host::motion::Animations`, the C# `LilyAnimationRunner`): started with the page's first
   frame, each animated element given its keyframes' values of the moment (delay, iterations, direction, fill); an
-  animated opacity applies to everything inside the element, compiled at opacity 1.
+  animated opacity applies to everything inside the element, compiled at opacity 1. The last animation listed wins
+  over the earlier ones of a node; an ended one filling forwards stays under the running ones; `animation-play-state:
+  paused` holds an animation's time, running goes on from there. A state giving an element animations or taking them
+  away (`page::Changed::animations`, a `:hover`'s) starts the new names, carries on those still listed and cancels the
+  others, their values gone (`Animations::restyle`).
+- **A page compiled again** (its scripts changed it, `View::adopt` from `live::recompile_into`): its transitions go
+  on on their elements' new nodes (an element's text leaves by their order), and with its first frame, after its
+  states, its animations carry on by element and name (started, ended-filling and done ones are not started again;
+  new names start, gone ones are cancelled), then what the change restyles moves over the transitions its elements
+  now have, from how the previous nodes were drawn.
+- **Events** (`motion::CssEvent`, the C# `LilyCssEvent`): `animationstart`, `animationiteration` (one a frame),
+  `animationend`, `animationcancel`, `transitionrun`, `transitionstart`, `transitionend`, `transitioncancel`, each
+  once a frame for its element and name, with its elapsed time (a border colour's are its four longhands', a text
+  colour's its element's); `View::take_css_events` gives them, and the next frame sends them to the page's scripts
+  before their timers (`Scripts::css`: `__lily_event` with the class `animation` or `transition`, which the JS bridge
+  makes an `AnimationEvent` or a `TransitionEvent`; `lily/jsbridge` f03c8e5 and later), an iframe's to its own.
 - **Out of the window**: what they move far from the window is not sent to the core until it comes within a screen of
   it (a spinner scrolled away does not lay the page out at every frame); meanwhile the paint order reads, for a node
   that became transformed or stopped being so, what the core has (`paint_order::plan`'s `core_transformed`), so that its
   stacking contexts stay the core's: bootstrap-cheatsheet, with 16 spinners running, scrolls from rest in 4.9 MB as a
   bundle and 6.5 MB with `--site` (4.6 and 6.3 before animations ran).
 - **Clock**: the system's, or for a capture a 60th of a second a frame (`View::motion_virtual_clock`), as
-  LilyFrameDesktop's; a capture is taken at its frame whatever transitions and animations still run.
+  LilyFrameDesktop's; a capture is taken at its frame whatever transitions and animations still run. A capture's
+  scripts run on that clock too (`View::script_clock`: their timers as LilyFrameDesktop's, which draws at the screen's
+  rate, where FrogLight's hidden frames come much faster), and an iframe's page on its parent's (its animations,
+  transitions and scripts).
 
 Checked against LilyFrameDesktop (lf-lily-desktop-host 1a33e6d0, same Engine.dll): `lily-tests/rotate` (rotations, a rounded
 bordered one, a skew, a rotation with a scale, a flip, a rotation inside a rotation, an origin at the top left) 100.00 %
 in a bundle and with `--site`; `lily-tests/transforms` 100.00 % in
 a bundle and with `--site`; `lily-tests/animations` at 10, 30 and 75 frames 100.00 %; `lily-tests/transitions` hovered,
 at 12 and 40 frames, 99.6 % with the same colours at every pixel (the scaled border's inner edges differ: the C#
-host's border drawing since 534fa760, not ported).
+host's border drawing since 534fa760, not ported). Against lf-lily-desktop-host 0693f6fb: `lily-tests/lengths` (paused
+animations of width, height, padding, margins, radii, border widths, insets and a gap) at 10 and 30 frames,
+`hoverwidth` (width and padding transitioned on hover) at 10, 20 and 40 frames and `hoveranim` (an animation given by
+`:hover`) at 6, 12 and 40 frames 100.00 % in a bundle and with `--site`; `cssevents` (an iframe whose script starts
+a transition and an animation and logs their events) gives the same events with the same elapsed times, 100.00 % at
+60 frames (at 20 the animation is a frame apart: the C# host's timers run on the system's clock).
 
 ## SVG images and form controls
 
@@ -524,7 +554,7 @@ The difference left is the text's rasterization.
   6768379a (same Engine.dll), what is left in dashed and dotted borders and field corners.
 - **Platform and modules**: the accessibility tree is not yet handed to the system; only Windows has been run (the engine loader and `sys` are Windows-only).
 - **Core ABIs**: FrogLight is on document ABI 37 (`lily/css-transforms` f7e5e0e, the Rust compiler at the C# host's
-  1a33e6d0; direction, size containment, sticky, last baseline, subgrids, line clamping, flex-wrap balance since 33,
+  0693f6fb; replaced elements sent as replaced, ABI 35; direction, size containment, sticky, last baseline, subgrids, line clamping, flex-wrap balance since 33,
   justify-self baseline at 36, transforms at 37; the fonts' removal of 34 not used yet) but still scrolls the page and
   places `position: fixed` and `position: sticky` itself, as the C# host does (a sticky box not inside another scroll
   container, with what is under it, held by its top or bottom inset inside the window without leaving its parent's

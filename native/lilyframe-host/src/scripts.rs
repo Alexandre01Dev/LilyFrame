@@ -292,7 +292,7 @@ impl Scripts {
             view.recompile_wanted = false;
             self.recompile(view);
         }
-        let now = self.started.elapsed().as_secs_f64() * 1000.0;
+        let now = view.script_clock().unwrap_or_else(|| self.started.elapsed().as_secs_f64() * 1000.0);
         if self.next_due.is_some_and(|due| due > now) {
             return;
         }
@@ -327,6 +327,25 @@ impl Scripts {
             json::quote(kind)
         );
         self.call(world, view, "__lily_event", &event) == "prevented"
+    }
+
+    /// An event of the page's CSS animations or transitions on its element (CSS Animations 1 §4.2, CSS Transitions 1
+    /// §6): an `AnimationEvent` or a `TransitionEvent`, which bubbles and cannot be cancelled (the C# host's
+    /// `LilyFrameScripts.Css`); dropped when its element is not the DOM's.
+    pub fn css(&mut self, world: &mut dyn JsWorld, view: &mut View, e: &crate::motion::CssEvent) {
+        let target = {
+            let data = self.data.borrow();
+            element_of(&view.page, &data.node_element, e.target)
+        };
+        let Some(target) = target else { return };
+        let (class, name) = if e.is_animation() { ("animation", "animationName") } else { ("transition", "propertyName") };
+        let elapsed = if e.elapsed == 0.0 { 0.0 } else { e.elapsed };
+        let event = format!(
+            "{{\"target\":{target},\"type\":{},\"class\":\"{class}\",\"cancelable\":false,\"init\":{{\"{name}\":{},\"elapsedTime\":{elapsed},\"pseudoElement\":\"\"}}}}",
+            json::quote(e.kind),
+            json::quote(&e.name)
+        );
+        self.call(world, view, "__lily_event", &event);
     }
 
     /// A key event on the focused element (or the document's body).

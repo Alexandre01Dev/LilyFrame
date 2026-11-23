@@ -78,6 +78,9 @@ pub fn recompile_into(
     if let Some(d) = &dom {
         let element_node: HashMap<i32, usize> = d.map.iter().map(|&(e, n)| (e, n as usize)).collect();
         view.refocus = focused.and_then(|e| element_node.get(&e).map(|&n| (n, visible)));
+        // What ran on the previous page goes on on its elements' new nodes (its transitions now, its animations with the
+        // first frame).
+        view.adopt(&|old| node_element.get(&old).and_then(|e| element_node.get(e).copied()));
         if !frames.is_empty() {
             view.give_frames(frames, &|old| node_element.get(&old).and_then(|e| element_node.get(e).copied()));
         }

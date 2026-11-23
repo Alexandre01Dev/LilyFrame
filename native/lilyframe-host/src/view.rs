@@ -263,6 +263,27 @@ pub struct View {
     motion_core_transformed: HashMap<usize, bool>,
     /// A capture's clock: a 60th of a second a frame, whatever the machine's speed (as LilyFrameDesktop's).
     pub motion_virtual_clock: bool,
+    /// An iframe's page: its parent's clock of this frame (an iframe's animations follow it, a capture's virtual one).
+    pub(crate) motion_clock: Option<f64>,
+    /// The page this one replaced (compiled again), until its elements are matched with this page's (`adopt`).
+    previous: Option<Box<Previous>>,
+    /// What the replaced page had running, carried on with the first frame (its states applied).
+    adoption: Option<Box<Adoption>>,
+}
+
+/// The page a view showed before it was compiled again: its nodes, its transitions and animations.
+struct Previous {
+    nodes: Vec<crate::page::Node>,
+    transitions: crate::motion::Transitions,
+    animations: crate::motion::Animations,
+}
+
+/// A page compiled again (its scripts changed it): the previous page's animations, this page's nodes to the previous
+/// page's (an element's, its text leaves in their order), and how those were drawn.
+struct Adoption {
+    animations: crate::motion::Animations,
+    before: HashMap<usize, usize>,
+    was: HashMap<usize, crate::motion::Values>,
 }
 
 /// A sticky box as the core placed it (as at a scroll of 0) and what holds it.
@@ -291,14 +312,134 @@ impl View {
         let doc = Document::new(fonts, page.nodes.len()).map_err(|e| e.0)?;
         let (bounds, scroll, pointer, serial) = (self.bounds, self.scroll_y, self.states_at, self.page_serial);
         let (site, worlds, nested) = (self.frame_site.take(), self.worlds.take(), self.nested);
-        *self = View::new(page, doc, self.options.clone());
+        let options = self.options.clone();
+        let mut old = std::mem::replace(self, View::new(page, doc, options));
         (self.frame_site, self.worlds, self.nested) = (site, worlds, nested);
+        // The same clock (its frames, a capture's virtual one), and what ran on the previous page until `adopt` matches it.
+        (self.frames, self.motion_epoch, self.motion_virtual_clock, self.motion_clock) =
+            (old.frames, old.motion_epoch, old.motion_virtual_clock, old.motion_clock);
+        self.previous = Some(Box::new(Previous {
+            nodes: std::mem::take(&mut old.page.nodes),
+            transitions: std::mem::take(&mut old.transitions),
+            animations: std::mem::take(&mut old.animations),
+        }));
+        drop(old);
         self.bounds = bounds;
         self.scroll_y = scroll;
         self.page_serial = serial + 1;
         // The pointer is where it was: what it is over is looked for again in the new page.
         self.states_at = pointer;
         Ok(())
+    }
+
+    /// The page compiled again (`replace_page`) matched with the one it replaced, `now` giving each previous element's
+    /// node its new one (CSS Animations 1 §3, CSS Transitions 1 §3): its transitions go on on their elements' new nodes
+    /// now; on the first frame, after the states, its animations go on where their elements still list their names (the
+    /// others start, or are cancelled), and what the change restyles moves over the transitions its elements now have.
+    pub fn adopt(&mut self, now: &dyn Fn(usize) -> Option<usize>) {
+        let Some(previous) = self.previous.take() else { return };
+        let Previous { nodes: old, mut transitions, animations } = *previous;
+        let (mut before, mut was) = (HashMap::new(), HashMap::new());
+        let mut add = |new: usize, prev: usize, before: &mut HashMap<usize, usize>| {
+            before.insert(new, prev);
+            let n = &old[prev];
+            was.insert(new, crate::motion::Values::of(&n.style, n.text_style.rgba));
+        };
+        for (prev, node) in old.iter().enumerate() {
+            if node.text.is_some() {
+                continue;
+            }
+            let Some(new) = now(prev).filter(|&n| n < self.page.nodes.len() && self.page.nodes[n].text.is_none()) else { continue };
+            add(new, prev, &mut before);
+            // Its text leaves, in their order, when it has as many (a colour's transition is theirs).
+            let leaves = |nodes: &[crate::page::Node], n: usize| -> Vec<usize> {
+                nodes[n].children.iter().copied().filter(|&c| nodes[c].text.is_some()).collect()
+            };
+            let (now_leaves, were) = (leaves(&self.page.nodes, new), leaves(&old, prev));
+            if now_leaves.len() == were.len() {
+                for (a, b) in now_leaves.into_iter().zip(were) {
+                    add(a, b, &mut before);
+                }
+            }
+        }
+        let after: HashMap<usize, usize> = before.iter().map(|(&n, &o)| (o, n)).collect();
+        let parents: Vec<Option<usize>> = self.page.nodes.iter().map(|n| n.parent).collect();
+        transitions.remap(&|o| after.get(&o).copied(), &|n| parents.get(n).copied().flatten());
+        self.transitions = transitions;
+        self.animations_started = true;
+        self.adoption = Some(Box::new(Adoption { animations, before, was }));
+    }
+
+    // The first frame of a page compiled again, its states applied: the animations carried on and written, then each
+    // element's colours, transformation and lengths compared with its previous node's as drawn, over its transitions.
+    fn adopted(&mut self, adoption: Adoption) {
+        let now = self.motion_now();
+        let Adoption { animations, before, was } = adoption;
+        self.animations.continue_from(now, animations, &self.page, &before);
+        for (n, fields, _) in self.animations.advance(now, &mut self.page) {
+            self.send_motion(n, fields);
+        }
+        let mut nodes: Vec<usize> = before.keys().copied().collect();
+        nodes.sort_unstable();
+        for n in nodes {
+            let Some(drawn) = was.get(&n) else { continue };
+            if self.page.nodes[n].text.is_some() {
+                let parent = self.page.nodes[n].parent;
+                let specs = parent.and_then(|p| self.page.nodes[p].motion.as_ref().and_then(|m| m.transitions.clone()));
+                if specs.is_none() && !self.transitions.moves(n) {
+                    continue;
+                }
+                let target = self.page.nodes[n].text_style.rgba;
+                let shown = self.transitions.intercept_text(now, n, parent, specs.as_deref(), drawn.text_rgba, target);
+                if shown != target {
+                    self.page.nodes[n].text_style.rgba = shown;
+                    self.doc.text_recoloured(n);
+                }
+                continue;
+            }
+            let specs = self.page.nodes[n].motion.as_ref().and_then(|m| m.transitions.clone());
+            if specs.is_none() && !self.transitions.moves(n) {
+                continue;
+            }
+            let target = crate::motion::Values::of(&self.page.nodes[n].style, 0);
+            let shown = self.transitions.intercept(now, n, specs.as_deref(), drawn, &target);
+            let fields = crate::motion::changed_fields(&target, &shown) & !crate::style::field::TEXT_RGBA;
+            if fields == 0 {
+                continue;
+            }
+            crate::motion::write(&mut self.page.nodes[n].style, &shown);
+            self.send_motion(n, fields);
+        }
+    }
+
+    // What a transition or an animation changed of a node, sent to the core (a text leaf's colour as a recolouring).
+    fn send_motion(&mut self, n: usize, fields: u32) {
+        self.motion_stale.remove(&n);
+        self.motion_core_transformed.remove(&n);
+        if fields & crate::style::field::TEXT_RGBA != 0 && self.page.nodes[n].text.is_some() {
+            self.doc.text_recoloured(n);
+        }
+        let rest = fields & !crate::style::field::TEXT_RGBA;
+        if rest != 0 {
+            self.doc.restyle(&self.page, n, rest, 0);
+        }
+    }
+
+    /// The clock the page's scripts run on in a capture (its transitions' and animations', a 60th of a second a frame,
+    /// as LilyFrameDesktop draws at the screen's rate); None for the system's.
+    pub fn script_clock(&self) -> Option<f64> {
+        self.motion_virtual_clock.then(|| self.motion_now())
+    }
+
+    /// The events the page's CSS animations and transitions gave since the last time (for its scripts, in their order:
+    /// the animations', then the transitions').
+    pub fn take_css_events(&mut self) -> Vec<crate::motion::CssEvent> {
+        if !self.animations.events.any() && !self.transitions.events.any() {
+            return Vec::new();
+        }
+        let mut events = self.animations.events.take();
+        events.extend(self.transitions.events.take());
+        events
     }
 
     pub fn new(page: Page, doc: Document, options: ViewOptions) -> View {
@@ -386,11 +527,17 @@ impl View {
             motion_stale: HashMap::new(),
             motion_core_transformed: HashMap::new(),
             motion_virtual_clock: false,
+            motion_clock: None,
+            previous: None,
+            adoption: None,
         }
     }
 
     /// The transitions' and animations' clock, in milliseconds.
-    fn motion_now(&self) -> f64 {
+    pub(crate) fn motion_now(&self) -> f64 {
+        if let Some(parent) = self.motion_clock {
+            return parent;
+        }
         if self.motion_virtual_clock {
             self.frames as f64 * (1000.0 / 60.0)
         } else {
@@ -402,9 +549,13 @@ impl View {
     /// values of this moment, sent to the core (the C# host's frame).
     fn advance_motion(&mut self) {
         let now = self.motion_now();
+        // A page compiled again carries on its previous page's (`adopted`, after its states).
         if !self.animations_started {
             self.animations_started = true;
-            self.animations.start(now, &self.page);
+            self.previous = None;
+            if self.adoption.is_none() {
+                self.animations.start(now, &self.page);
+            }
         }
         let mut moved = Vec::new();
         if self.animations.active() {
@@ -436,15 +587,7 @@ impl View {
         // Sent now what is in or near the window; the rest waits until it comes near it (nothing of it is seen meanwhile).
         let near: Vec<(usize, u32)> = self.motion_stale.iter().filter(|(n, _)| self.near_window(**n)).map(|(&n, &f)| (n, f)).collect();
         for (n, fields) in near {
-            self.motion_stale.remove(&n);
-            self.motion_core_transformed.remove(&n);
-            if fields & crate::style::field::TEXT_RGBA != 0 && self.page.nodes[n].text.is_some() {
-                self.doc.text_recoloured(n);
-            }
-            let rest = fields & !crate::style::field::TEXT_RGBA;
-            if rest != 0 {
-                self.doc.restyle(&self.page, n, rest, 0);
-            }
+            self.send_motion(n, fields);
         }
     }
 
@@ -483,7 +626,7 @@ impl View {
                     continue;
                 }
                 let target = crate::motion::Values::of(&self.page.nodes[n].style, 0);
-                let shown = self.transitions.intercept(now, n, specs.as_deref(), false, &c.before, &target);
+                let shown = self.transitions.intercept(now, n, specs.as_deref(), &c.before, &target);
                 if shown != target {
                     crate::motion::write(&mut self.page.nodes[n].style, &shown);
                 }
@@ -495,7 +638,7 @@ impl View {
                     continue;
                 }
                 let target = self.page.nodes[n].text_style.rgba;
-                let shown = self.transitions.intercept_text(now, n, specs.as_deref(), c.before.text_rgba, target);
+                let shown = self.transitions.intercept_text(now, n, parent, specs.as_deref(), c.before.text_rgba, target);
                 self.page.nodes[n].text_style.rgba = shown;
             }
         }
@@ -844,6 +987,15 @@ impl View {
         if changes.is_empty() {
             return false;
         }
+        // A state giving an element animations or taking them away (CSS Animations 1 §3): the new ones started, those
+        // still listed carried on, the others cancelled (before the first frame, the page's are all started then).
+        if self.animations_started {
+            let now = self.motion_now();
+            for c in changes.iter().filter(|c| c.animations) {
+                let list = self.page.nodes[c.node].motion.as_ref().and_then(|m| m.animations.clone());
+                self.animations.restyle(now, c.node, list.as_deref());
+            }
+        }
         self.intercept_transitions(&changes);
         const COLOURS: u32 = crate::style::field::RGBA | crate::style::field::TEXT_RGBA | crate::style::field::BORDER_RGBA;
         let mut colours_only = true;
@@ -886,6 +1038,7 @@ impl View {
             || self.frames_animating()
             || self.transitions.active()
             || self.animations.active()
+            || self.adoption.is_some()
     }
 
     /// Whether the window has to be drawn again for something other than transitions and animations (a scroll easing,
@@ -935,6 +1088,11 @@ impl View {
             self.doc.focus(&self.page, Some(n), visible);
         }
         if self.options.states && self.page.has_states && self.apply_states() {
+            self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
+        }
+        // The first frame of a page compiled again, its states applied: what the previous page had running carried on.
+        if let Some(adoption) = self.adoption.take() {
+            self.adopted(*adoption);
             self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
         }
         self.doc.refresh_scene()?;

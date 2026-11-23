@@ -126,10 +126,25 @@ impl View {
     }
 
     fn draw_frame(&mut self, host: &mut dyn Host, list: &mut DrawList, f: &mut Frame, scale: f32) {
-        // Its timers due, and what its scripts changed compiled (its scroll kept), before it is drawn.
+        // Its CSS animations' and transitions' events of the last frame, to its scripts (dropped without any); then its
+        // timers due, and what its scripts changed compiled (its scroll kept), before it is drawn.
+        if let Some(view) = f.view.as_mut() {
+            let events = view.take_css_events();
+            if let Some(s) = f.scripts.as_mut() {
+                for e in &events {
+                    s.scripts.css(s.world.as_mut(), view, e);
+                }
+            }
+        }
+        if let Some(view) = f.view.as_mut() {
+            (view.motion_clock, view.motion_virtual_clock) = (Some(self.motion_now()), self.motion_virtual_clock);
+        }
         f.pump();
         let scripted = f.scripts.is_some();
+        // Its animations, transitions and scripts follow this page's clock (a capture's virtual one).
+        let (clock, virtual_clock) = (self.motion_now(), self.motion_virtual_clock);
         let Some(view) = f.view.as_mut() else { return };
+        (view.motion_clock, view.motion_virtual_clock) = (Some(clock), virtual_clock);
         let content = f.content;
         list.push_clip(content);
         let drawn = view.frame(host, list, content, scale);

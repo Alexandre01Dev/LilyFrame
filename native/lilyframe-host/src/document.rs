@@ -8,7 +8,7 @@ use std::ptr;
 use crate::core::{self, NodeId, Op};
 use crate::page::{Node, Page, TextStyle};
 use crate::style::{
-    CONTENT_BREAK, CONTENT_MEASURED, CONTENT_NONE, CONTENT_TEXT, DISPLAY_INLINE, LINE_HEIGHT_NORMAL, Length, Style, field, semantic,
+    CONTENT_BREAK, CONTENT_NONE, CONTENT_REPLACED, CONTENT_TEXT, DISPLAY_INLINE, LINE_HEIGHT_NORMAL, Length, Style, field, semantic,
 };
 use crate::truetype::{TrueType, common_characters};
 
@@ -379,11 +379,12 @@ impl Document {
             && let Some(&(width, height)) = node.natural.as_deref()
             && node.children.is_empty()
         {
-            // A replaced element: a leaf the core measures by its natural size, its ratio the style's; it has no text
-            // fields (white space, alignment and line height are its lines', and it has none).
+            // A replaced element: a leaf the core measures by its natural size, its ratio the style's, and sizes as CSS
+            // sizes replaced boxes (document ABI 35); it has no text fields (white space, alignment and line height are
+            // its lines', and it has none).
             let ratio = style.f64_at(64);
             let key = self.natural_key(width, height, ratio);
-            style.set_u32(440, CONTENT_MEASURED);
+            style.set_u32(440, CONTENT_REPLACED);
             style.set_u32(448, key as u32);
             style.set_u32(452, (key >> 32) as u32);
             style.set_u32(568, 0);
