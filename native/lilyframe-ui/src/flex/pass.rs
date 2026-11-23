@@ -4683,6 +4683,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         },
                     ));
                 }
+                // An aligned box (a table) beside floats is as wide as its content within the room they leave (as
+                // Edge 158 lays out WPT CSS2 `floats-wrap-bfc-002-left-table`: a 300 wide table beside a 100 px float
+                // in 300, 200 wide).
+                let limit = if avoids && aligned {
+                    line.min((room - child_margin.horizontal()).max(0.0))
+                } else {
+                    line
+                };
                 let record = self.compute(
                     child,
                     depth + 1,
@@ -4690,7 +4698,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     inner_height,
                     fill_width,
                     None,
-                    Some(line),
+                    Some(limit),
                     None,
                     child_style.display.is_block(),
                     false,

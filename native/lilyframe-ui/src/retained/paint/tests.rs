@@ -9852,3 +9852,44 @@ fn a_box_that_avoids_floats_goes_beside_them_over_its_height() {
     assert_eq!((rects[3].0, rects[3].1), (50.0, 0.0));
     assert_eq!((rects[4].0, rects[4].1), (100.0, 50.0));
 }
+
+/// A table beside floats is as wide as its content within the room they leave (as Edge 158 lays out WPT CSS2
+/// `floats-wrap-bfc-002-left-table`): beside a 100 x 100 left float in a 300 wide block, a table holding two 150 x 50
+/// inline-blocks is 200 wide at 100, the second one on its second line.
+#[test]
+fn a_table_beside_floats_fits_the_room_they_leave() {
+    use crate::flex::{Float, Position, VerticalAlign};
+    use crate::retained::Strut;
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 300.0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[0] {
+        style.layout.position = Position::Static;
+        style.strut = Some(Strut { font, style: SET });
+    }
+    let mut float = sized(100.0, 100.0);
+    float.layout.display = Display::Block;
+    float.layout.float = Float::Left;
+    tables.add(0, float);
+    let table = tables.table(0, 0.0);
+    let row = tables.part(table, Display::TableRow);
+    let cell = tables.part(row, Display::TableCell);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[cell] {
+        style.strut = Some(Strut { font, style: SET });
+    }
+    let inline_block = || {
+        let mut style = sized(150.0, 50.0);
+        style.layout.display = Display::FlowRoot;
+        style.layout.inline = true;
+        style.layout.vertical_align = VerticalAlign::Bottom;
+        style
+    };
+    tables.add(cell, inline_block());
+    let second = tables.add(cell, inline_block());
+    let (laid, ids) = table_rects(&tables);
+    let table_rect = rect_in(&laid, &ids, table);
+    assert_eq!(
+        (table_rect.0, table_rect.1, table_rect.2),
+        (100.0, 0.0, 200.0)
+    );
+    assert_eq!(rect_in(&laid, &ids, second).0, 100.0);
+}
