@@ -5754,6 +5754,8 @@ fn memory_of_a_large_document() {
     use crate::retained::Strut;
     use crate::test_alloc::live_bytes;
     let (mut document, font) = document();
+    // What a host holds: no second copy of the arena for the tests' rollback checks.
+    document.verify_commits = false;
     let before = live_bytes();
     let mut text = String::new();
     let mut root = sized(1000.0, 1000.0);
