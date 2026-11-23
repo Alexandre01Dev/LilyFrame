@@ -2,7 +2,10 @@
 //! `MDIA` unpacked), with a C# bundle's.
 //!
 //! `cargo run --release --example compile_site -- <site folder> [--page index.html] [--size 1000x1000]
-//!  [--oracle page.lfb] [--out nodes.bin] [--show N]`
+//!  [--oracle page.lfb] [--out nodes.bin] [--show N] [--resize WxH]`
+//!
+//! `--resize`: the page compiled at `--size`, then resized (its media queries and viewport units restyled in place, as
+//! a window resized), against the page compiled at that size.
 
 use lilyframe_compiler::record::{node_section, prop};
 use lilyframe_compiler::site::{compile_site, desktop_options, viewport_root};
@@ -82,6 +85,7 @@ fn prop_name(tag: u16) -> &'static str {
         prop::Z_INDEX => "z-index",
         prop::SELECTION => "selection",
         prop::MEDIA => "media",
+        prop::NATURAL => "natural",
         _ => "?",
     }
 }
@@ -102,6 +106,8 @@ fn main() {
     let mut oracle = None;
     let mut out = None;
     let mut show = 12usize;
+    let mut resize = None;
+    let mut with_states = true;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -126,6 +132,12 @@ fn main() {
                 show = args[i + 1].parse().unwrap();
                 i += 1;
             }
+            "--no-states" => with_states = false,
+            "--resize" => {
+                let (w, h) = args[i + 1].split_once('x').unwrap();
+                resize = Some((w.parse::<f64>().unwrap(), h.parse::<f64>().unwrap()));
+                i += 1;
+            }
             other => site = Some(other.to_string()),
         }
         i += 1;
@@ -147,7 +159,7 @@ fn main() {
     let breaks = compiled.media_breaks(height, 200.0, 3840.0);
     println!("media breaks: {} in {:.1} ms", breaks.len(), clock.elapsed().as_secs_f64() * 1000.0);
     let clock = Instant::now();
-    let states = state_sections(&mut compiled, root, width, height);
+    let states = if with_states { state_sections(&mut compiled, root, width, height) } else { StateSections::default() };
     let states_time = clock.elapsed();
     println!(
         "states: {} deltas, {} media ranges in {:.1} ms ({} unapplied)",
@@ -159,6 +171,32 @@ fn main() {
     // The page back at rest after its states: its records as compiled.
     if node_section(&compiled.tree, root) != ours {
         println!("  the page did not come back to rest after its states");
+    }
+    if let Some((w, h)) = resize {
+        let clock = Instant::now();
+        let (count, _) = compiled.resize(w, h);
+        let elapsed = clock.elapsed();
+        let resized = node_section(&compiled.tree, root);
+        let mut direct = compile_site(&site, &page, desktop_options(w, h)).expect("the page");
+        let direct_root = viewport_root(&mut direct).expect("compiled");
+        let fresh = node_section(&direct.tree, direct_root);
+        let (a, b) = (nodes(&resized), nodes(&fresh));
+        let differing: Vec<usize> = (0..a.len().min(b.len())).filter(|&k| a[k] != b[k]).collect();
+        println!(
+            "resized to {w}x{h}: {count} nodes restyled in {:.1} ms; against the page compiled at that size: {} nodes here, {} there, {} differ ({} boxes a resize does not add or remove)",
+            elapsed.as_secs_f64() * 1000.0,
+            a.len(),
+            b.len(),
+            differing.len(),
+            compiled.unapplied()
+        );
+        for line in lilyframe_compiler::record::describe_differences(&resized, &fresh, show) {
+            println!("  {line}");
+        }
+        compiled.resize(width, height);
+        if node_section(&compiled.tree, root) != ours {
+            println!("  the page did not come back as compiled after resizing back");
+        }
     }
     let Some(oracle) = oracle else { return };
     let bundle = std::fs::read(&oracle).expect("the oracle bundle");

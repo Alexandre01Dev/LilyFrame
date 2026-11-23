@@ -1,14 +1,14 @@
 //! `Compilation.Compute` and the replaced elements, faces and pseudo-element readers around it (the C#
 //! `HtmlCssCompiler.cs`, from `FieldText` to `LogicalBorder`).
 
-use super::build::{fade, is_toggle, option_texts, FILL_MARKER};
-use super::{round, Compilation};
+use super::build::{is_toggle, option_texts, FILL_MARKER};
+use super::Compilation;
 use crate::cascade::Cascaded;
 use crate::computed::{CompiledScrollbar, Computed, BLACK};
 use crate::css_parser::Declaration;
 use crate::html::{ElementId, DOCUMENT};
 use crate::node::{Image, NodeId};
-use crate::number::{format_double, parse_double};
+use crate::number::parse_double;
 use crate::ui::*;
 use crate::validity::WIDE_KEYWORDS;
 use crate::values::{font_shorthand, px};
@@ -87,7 +87,7 @@ impl Compilation {
             let e = &self.dom[element];
             let width = self.pixels(e.attr("width").map(str::trim)).unwrap_or(300);
             let height = self.pixels(e.attr("height").map(str::trim)).unwrap_or(150);
-            natural(s, width as f64, height as f64);
+            self.natural(s, width as f64, height as f64);
             return None;
         }
         if tag == "svg" {
@@ -110,22 +110,14 @@ impl Compilation {
                 (Some(w), Some(h)) if w > 0.0 && h > 0.0 => w / h,
                 _ => view_box_ratio(self.dom[element].attr("viewbox")),
             };
-            let auto_width = s.width.unit == UiLengthUnit::Auto;
-            let auto_height = s.height.unit == UiLengthUnit::Auto;
             if ratio > 0.0 {
                 if s.aspect_ratio == 0.0 {
                     s.aspect_ratio = ratio;
                 }
-                if auto_width && auto_height {
-                    s.width = UiLength::Points(width.unwrap_or_else(|| height.map_or(300.0, |h| h * ratio)));
-                }
+                let across = width.unwrap_or_else(|| height.map_or(300.0, |h| h * ratio));
+                self.natural = Some((across, height.unwrap_or(across / ratio)));
             } else {
-                if auto_width {
-                    s.width = UiLength::Points(width.unwrap_or(300.0));
-                }
-                if auto_height {
-                    s.height = UiLength::Points(height.unwrap_or(150.0));
-                }
+                self.natural = Some((width.unwrap_or(300.0), height.unwrap_or(150.0)));
             }
             return drawn;
         }
@@ -133,7 +125,7 @@ impl Compilation {
             return None;
         }
         if let Some((w, h)) = self.natural_size(element) {
-            natural(s, w, h);
+            self.natural(s, w, h);
         }
         let source = self.dom[element].attr("src").filter(|s| !s.is_empty()).map(str::to_string);
         if let Some(address) = source.and_then(|src| self.options.resolve_image.as_ref().and_then(|r| r(&src))) {
@@ -660,24 +652,15 @@ fn logical_border(d: &Declaration) -> Option<Vec<Declaration>> {
     ])
 }
 
-/// A replaced box of natural size `width` by `height` (see the C# `Natural`).
-pub fn natural(s: &mut UiStyle, width: f64, height: f64) {
-    let auto_width = s.width.unit == UiLengthUnit::Auto;
-    let auto_height = s.height.unit == UiLengthUnit::Auto;
-    if width > 0.0 && height > 0.0 {
-        if s.aspect_ratio == 0.0 {
+impl Compilation {
+    /// A replaced box of natural size `width` by `height` (the C# `Natural`): the core measures it by that size where
+    /// the page leaves a side auto, and its natural ratio is its ratio unless the page gives one; with a zero side, no
+    /// ratio.
+    fn natural(&mut self, s: &mut UiStyle, width: f64, height: f64) {
+        self.natural = Some((width, height));
+        if width > 0.0 && height > 0.0 && s.aspect_ratio == 0.0 {
             s.aspect_ratio = width / height;
         }
-        if auto_width && auto_height {
-            s.width = UiLength::Points(width);
-        }
-        return;
-    }
-    if auto_width {
-        s.width = UiLength::Points(width);
-    }
-    if auto_height {
-        s.height = UiLength::Points(height);
     }
 }
 

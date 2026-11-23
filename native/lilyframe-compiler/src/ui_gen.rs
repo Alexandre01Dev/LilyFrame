@@ -116,6 +116,21 @@ impl UiMarginTrim { pub fn has(self, o: Self) -> bool { self.0 & o.0 != 0 } }
 
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiBoxFlags(pub u32);
+impl UiBoxFlags {
+    pub const None: Self = Self(0);
+    pub const LaidOut: Self = Self(1);
+    pub const Scrolls: Self = Self(2);
+    pub const Fixed: Self = Self(4);
+    pub const Inline: Self = Self(8);
+}
+impl core::ops::BitOr for UiBoxFlags { type Output = Self; fn bitor(self, o: Self) -> Self { Self(self.0 | o.0) } }
+impl core::ops::BitOrAssign for UiBoxFlags { fn bitor_assign(&mut self, o: Self) { self.0 |= o.0; } }
+impl core::ops::BitAnd for UiBoxFlags { type Output = Self; fn bitand(self, o: Self) -> Self { Self(self.0 & o.0) } }
+impl UiBoxFlags { pub fn has(self, o: Self) -> bool { self.0 & o.0 != 0 } }
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct UiGridFlow(pub u32);
 impl UiGridFlow {
     pub const Row: Self = Self(0);
@@ -215,6 +230,7 @@ impl UiAlign {
     pub const Center: Self = Self(3);
     pub const Stretch: Self = Self(4);
     pub const Baseline: Self = Self(5);
+    pub const Normal: Self = Self(6);
 }
 
 #[repr(transparent)]
@@ -237,6 +253,17 @@ impl UiFloat {
     pub const None: Self = Self(0);
     pub const Left: Self = Self(1);
     pub const Right: Self = Self(2);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiWritingMode(pub u32);
+impl UiWritingMode {
+    pub const HorizontalTb: Self = Self(0);
+    pub const VerticalRl: Self = Self(1);
+    pub const VerticalLr: Self = Self(2);
+    pub const SidewaysRl: Self = Self(3);
+    pub const SidewaysLr: Self = Self(4);
 }
 
 #[repr(transparent)]
@@ -502,7 +529,7 @@ pub struct UiStyle {
     pub user_select: UiUserSelect,
     pub pointer: UiPointerFlags,
     pub margin_trim: UiMarginTrim,
-    pub margin_trim_reserved: u32,
+    pub writing_mode: UiWritingMode,
     pub float: UiFloat,
     pub clear: UiClear,
 }
@@ -594,7 +621,7 @@ pub const STYLE_FIELDS: &[(&str, usize)] = &[
     ("user_select", core::mem::offset_of!(UiStyle, user_select)),
     ("pointer", core::mem::offset_of!(UiStyle, pointer)),
     ("margin_trim", core::mem::offset_of!(UiStyle, margin_trim)),
-    ("margin_trim_reserved", core::mem::offset_of!(UiStyle, margin_trim_reserved)),
+    ("writing_mode", core::mem::offset_of!(UiStyle, writing_mode)),
     ("float", core::mem::offset_of!(UiStyle, float)),
     ("clear", core::mem::offset_of!(UiStyle, clear)),
 ];

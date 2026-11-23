@@ -149,7 +149,8 @@ impl Computed {
     /// CSS's initial values (the browser's defaults: Times New Roman at 16 px).
     pub fn initial() -> Computed {
         Computed {
-            style: UiStyle::initial(),
+            // align-items' initial value is normal (document ABI 24), not stretch.
+            style: UiStyle { align_items: crate::ui::UiAlign::Normal, ..UiStyle::initial() },
             display: "inline".into(),
             position: "static".into(),
             border_left: 3.0,

@@ -148,23 +148,45 @@ pub fn finish(c: &mut Computed, parent: &Computed, tag: &str, sink: &mut HashSet
     if !matches!(c.writing_mode.as_str(), "horizontal-tb" | "lr" | "lr-tb") {
         sink.insert(format!("writing-mode: {}", c.writing_mode));
     }
-    logical_alignment(c, &s, parent, sink);
+    logical_alignment(c, &mut s, parent);
     c.style = s;
     s
 }
 
-/// A logical keyword on a reversed axis is refused (LilyFrame's alignment has only the flex ones).
-fn logical_alignment(c: &Computed, s: &UiStyle, parent: &Computed, sink: &mut HashSet<String>) {
-    if c.has(LOGICAL_JUSTIFY) && (s.direction == UiFlexDirection::RowReverse || s.direction == UiFlexDirection::ColumnReverse) {
-        sink.insert("justify-content: start or end on a reversed direction".into());
+/// `start` and `end` follow the writing mode, `flex-start` and `flex-end` the flex lines: a logical keyword on a
+/// reversed axis is the other flex one (start on row-reverse is flex-end); on a column's main axis, left and right are
+/// start (CSS Box Alignment 3 §6.1).
+fn logical_alignment(c: &Computed, s: &mut UiStyle, parent: &Computed) {
+    let flipped = |a: UiAlign| {
+        if a == UiAlign::FlexStart {
+            UiAlign::FlexEnd
+        } else if a == UiAlign::FlexEnd {
+            UiAlign::FlexStart
+        } else {
+            a
+        }
+    };
+    if c.has(LOGICAL_JUSTIFY) {
+        if (s.direction == UiFlexDirection::Column || s.direction == UiFlexDirection::ColumnReverse) && c.justify_keyword.as_deref() == Some("right") {
+            s.justify_content = UiJustifyContent::FlexStart;
+        }
+        if s.direction == UiFlexDirection::RowReverse || s.direction == UiFlexDirection::ColumnReverse {
+            s.justify_content = if s.justify_content == UiJustifyContent::FlexStart { UiJustifyContent::FlexEnd } else { UiJustifyContent::FlexStart };
+        }
     }
     if c.has(LOGICAL_ITEMS) && s.wrap == UiFlexWrap::WrapReverse {
-        sink.insert("align-items: start or end with wrap-reverse".into());
+        s.align_items = flipped(s.align_items);
     }
     if c.has(LOGICAL_CONTENT) && s.wrap == UiFlexWrap::WrapReverse {
-        sink.insert("align-content: start or end with wrap-reverse".into());
+        s.align_content = if s.align_content == UiAlignContent::FlexStart {
+            UiAlignContent::FlexEnd
+        } else if s.align_content == UiAlignContent::FlexEnd {
+            UiAlignContent::FlexStart
+        } else {
+            s.align_content
+        };
     }
     if c.has(LOGICAL_SELF) && parent.style.wrap == UiFlexWrap::WrapReverse {
-        sink.insert("align-self: start or end in a wrap-reverse container".into());
+        s.align_self = flipped(s.align_self);
     }
 }

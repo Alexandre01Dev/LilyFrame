@@ -1,7 +1,7 @@
 use std::ptr::{null, null_mut};
 
 use super::*;
-use crate::layout::MAX_COORDINATE;
+use crate::layout::{MAX_COORDINATE, MAX_NODES};
 use crate::test_alloc::allocations;
 
 const ROOT_STYLE: (f64, f64) = (2000.0, 200.0);
@@ -330,7 +330,11 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
         assert_eq!(lf_ui_document_create(0, 0, &mut handle), ABI_MISMATCH);
         assert_eq!(
-            lf_ui_document_create(DOCUMENT_ABI_VERSION, MAX_NODES as u32 + 1, &mut handle),
+            lf_ui_document_create(
+                DOCUMENT_ABI_VERSION,
+                MAX_DOCUMENT_NODES as u32 + 1,
+                &mut handle
+            ),
             INVALID_COUNT
         );
         assert_eq!(
@@ -339,16 +343,17 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 23);
+    assert_eq!(lf_ui_document_abi_version(), 26);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
     // 80 bytes shorter; 4: pointer events without paths; 5: no semantic block, records 32 bytes shorter) are refused
     // explicitly, never misread as version 9; 6 had the label range reserved, 7 every box a containing block, 8
     // styles 8 bytes shorter, 9 reserved words where the justification is, 10 styles 16 bytes shorter and a line
     // height of 0 for normal, 11 styles 8 bytes shorter and tree-order painting, 12 no line boxes (a container's text
     // fields had to be zero), 13 styles 8 bytes shorter, 14 styles 40 bytes shorter, 15 styles 112 bytes shorter, 16 styles 16 bytes shorter, 17 no scrolling, 18 no
-    // fixed position, 19 and 20 styles 8 and 16 bytes shorter, 21 no `display: contents`, 22 no size keywords.
+    // fixed position, 19 and 20 styles 8 and 16 bytes shorter, 21 no `display: contents`, 22 no size keywords, 23 no `align: normal`, 24 no
+    // `writing-mode` (its word reserved), 25 no layout reads.
     for refused in [
-        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     ] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(
@@ -602,7 +607,7 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
             ..child.style
         }),
         with_style(RawStyle {
-            align_items: 6,
+            align_items: 7,
             ..child.style
         }),
         with_style(RawStyle {
@@ -1959,7 +1964,7 @@ fn margin_trim_round_trips_through_the_abi() {
             ..raw
         },
         RawStyle {
-            margin_trim_reserved: 1,
+            writing_mode: 5,
             ..raw
         },
     ] {
