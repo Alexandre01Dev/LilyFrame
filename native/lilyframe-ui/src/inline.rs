@@ -13,7 +13,8 @@
 //!   letter), before and after an atomic inline, and after a forced break; words of two runs with nothing between
 //!   them are one word. Lines fill greedily; what is wider than the line overflows it on a line of its own.
 //! - An inline box's start edge (its left margin, border and padding) and end edge (right) take room on the lines
-//!   it starts and ends on, glued to the content after and before them (`box-decoration-break: slice`).
+//!   it starts and ends on, glued to the content after and before them (`box-decoration-break: slice`). End edges
+//!   right after the space a line breaks at end that line, past its width if need be (as Edge 158).
 //! - A line box is as tall as what it holds, on a common baseline: each text run's line box (its line height, the
 //!   glyphs centered in it), each atomic inline's margin box (its baseline, or its bottom margin edge), the line box
 //!   of an inline box's own font on the lines its edges are on, and the container's strut (its own font's line box)
@@ -708,6 +709,8 @@ struct Line<'s, S: Source> {
     start: Cursor<'s, S>,
     end: Cursor<'s, S>,
     width: f64,
+    /// The end edges after the space it breaks at, in `width`: they never make it too wide beside floats.
+    hanging: f64,
     ascent: f64,
     descent: f64,
     /// Collapsed spaces between its content (justification opportunities).
@@ -959,6 +962,7 @@ impl<'s, S: Source> Breaker<'s, S> {
         let mut placed = false;
         let mut forced = false;
         let mut clear = Clear::None;
+        let mut hanging = 0.0;
         loop {
             let before = cursor.clone();
             match cursor.next() {
@@ -1044,6 +1048,23 @@ impl<'s, S: Source> Breaker<'s, S> {
                     }
                     let space = if placed { pending.unwrap_or(0.0) } else { 0.0 };
                     if placed && width + space + segment > line_width + FIT_EPSILON {
+                        if pending.is_some() {
+                            // The end edges right after the space the line breaks at end it, past its width if need
+                            // be: the space goes at the line's end, the edges are glued to the content before it (as
+                            // Edge 158 breaks `<span>ab </span><span>cd`).
+                            let (closes, edges, edges_extent, after) = self.closes(&before);
+                            if closes > 0 {
+                                if let Some((sink, offset, share, line)) = place.as_mut() {
+                                    let x = *offset + width + *share * spaces as f64;
+                                    self.emit(&before, closes, x, *line, &mut **sink);
+                                }
+                                width += edges;
+                                hanging = edges;
+                                extent = extent.join(edges_extent);
+                                cursor = after;
+                                break;
+                            }
+                        }
                         cursor = before;
                         break;
                     }
@@ -1072,12 +1093,37 @@ impl<'s, S: Source> Breaker<'s, S> {
             start,
             end: cursor,
             width,
+            hanging,
             ascent,
             descent,
             spaces,
             forced,
             clear,
         })
+    }
+
+    /// The inline boxes' end edges at `from`, the collapsed spaces between them skipped: how many, their width and
+    /// extent, and the cursor after them.
+    fn closes(&self, from: &Cursor<'s, S>) -> (usize, f64, Extent, Cursor<'s, S>) {
+        let mut cursor = from.clone();
+        let (mut count, mut width, mut extent) = (0, 0.0, Extent::NONE);
+        loop {
+            let before = cursor.clone();
+            match cursor.next() {
+                Some(Piece::Close {
+                    width: edge,
+                    ascent,
+                    descent,
+                    place,
+                    ..
+                }) => {
+                    count += 1;
+                    width += edge;
+                    extent = extent.join(Extent::NONE.with(ascent, descent, place));
+                }
+                _ => return (count, width, extent, before),
+            }
+        }
     }
 
     /// Put `pieces` pieces from `from` at `x` in `line`.
@@ -1149,7 +1195,9 @@ impl<'s, S: Source> Breaker<'s, S> {
             let (left, width, below) = shape.room(*top, least);
             let line = self.walk(from, None, forced_start, width)?;
             match below {
-                Some(below) if line.width > width + FIT_EPSILON && below > *top => *top = below,
+                Some(below) if line.width - line.hanging > width + FIT_EPSILON && below > *top => {
+                    *top = below
+                }
                 _ => return Some((line, left, width)),
             }
         }
@@ -1209,10 +1257,15 @@ impl<'s, S: Source> Breaker<'s, S> {
         lines
     }
 
-    /// The widest piece that cannot be broken (the run's min-content width).
+    /// The widest piece that cannot be broken (the run's min-content width). End edges after a space count with the
+    /// piece before the space, as the line they end (Edge 158: `<span style="padding-right: 30px">ab </span>cd` is as
+    /// wide as "ab" and 30).
     pub(crate) fn widest_segment(&self) -> f64 {
         let mut cursor = Cursor::new(self.source, self.run, self.em);
         let mut widest = 0.0f64;
+        // The last piece's width, while only white space came after it.
+        let mut last: Option<f64> = None;
+        let mut spaced = false;
         loop {
             let before = cursor.clone();
             match cursor.next() {
@@ -1223,11 +1276,25 @@ impl<'s, S: Source> Breaker<'s, S> {
                     | Piece::Open { .. }
                     | Piece::Close { .. },
                 ) => {
-                    let segment = self.segment(&before);
+                    let mut from = before;
+                    let mut ended = None;
+                    if let (true, Some(last)) = (spaced, last) {
+                        let (closes, edges, _, after) = self.closes(&from);
+                        if closes > 0 {
+                            widest = widest.max(last + edges);
+                            ended = Some(last + edges);
+                            from = after;
+                        }
+                    }
+                    spaced = false;
+                    let segment = self.segment(&from);
                     widest = widest.max(segment.width);
+                    last = if segment.pieces == 0 { ended } else { Some(segment.width) };
                     cursor = segment.after;
                 }
-                Some(_) => {}
+                Some(Piece::Space { .. }) => spaced = true,
+                Some(Piece::Opportunity) => {}
+                Some(_) => last = None,
             }
         }
     }
