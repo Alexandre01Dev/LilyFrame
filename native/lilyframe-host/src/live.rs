@@ -79,7 +79,8 @@ impl LiveSite {
     pub fn open(folder: &str, page: &str, width: f64, height: f64) -> Result<LiveSite, String> {
         let (options, file) = site_options(folder, page, desktop_options(width, height));
         let bytes = std::fs::read(&file).map_err(|e| format!("{file}: {e}"))?;
-        let dom = html::parse(&decode_text(&bytes), options.xhtml);
+        // As a browser running scripts reads it (a noscript's content raw text), as the C# compiler does.
+        let dom = html::parse_with(&decode_text(&bytes), options.xhtml, options.scripting);
         let root = lilyframe_compiler::site::full_path(folder);
         let mut live = LiveSite { options, root, file, dom, ids: HashMap::new(), by_id: HashMap::new(), width, height, compiles: 0 };
         // Ids in document order, the document 0 (the C# bundle writer's numbering).

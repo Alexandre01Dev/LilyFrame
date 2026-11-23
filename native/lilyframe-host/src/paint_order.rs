@@ -59,10 +59,14 @@ fn context(
     let mut open: Vec<usize> = Vec::new();
     let mut i = first;
     while i <= last {
+        // A command in the context's run whose node is not inside it (the list is not always in tree order there) is
+        // drawn in flow: deferring it to a box outside the context would paint that box again, around it, forever.
         let mut layer = None;
         let mut at = owners[i];
+        let mut inside = false;
         while let Some(n) = at {
             if n == ctx {
+                inside = true;
                 break;
             }
             if positioned(page, n) {
@@ -70,8 +74,12 @@ fn context(
             }
             at = page.nodes[n].parent;
         }
+        if !inside {
+            layer = None;
+        }
         if let Some(l) = layer
             && let Some(&(_, span_last)) = spans.get(&l)
+            && span_last >= i
         {
             deferred.push((l, open.clone()));
             i = span_last + 1;

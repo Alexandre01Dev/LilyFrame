@@ -34,6 +34,9 @@ A page compiled in the process is identical to the C# bundle's (hidden captures 
 html5-test-page: 100.00 %), compiled in 48-83 ms. Images are not decoded yet: `--site` shows none (a bundle still
 carries them).
 
+A page compiled in the process is compiled as Edge shows it: its scripts on (a noscript not rendered), prefers-color-scheme
+from the system's theme (the Windows apps' theme), as LilyFrameDesktop compiles it since lf-lily-desktop-host 188ed84d.
+
 Its states come from its compilation, kept with the page, as the C# host's `LilyPageStates` does a page it compiled:
 `:hover`, `:active`, `:focus`, `:focus-visible` and `:focus-within` restyle it in place, and a resized window
 restyles its media queries and viewport units (width and height) before it is laid out. Where a resize would add or
@@ -310,6 +313,6 @@ The difference left is the text's rasterization.
   6768379a (same Engine.dll), what is left in dashed and dotted borders and field corners.
 - **Platform and modules**: the accessibility tree is not yet handed to the system; there are no iframes or web view;
   only Windows has been run (the engine loader and `sys` are Windows-only).
-- **Core ABIs**: FrogLight is on document ABI 26 (the Rust compiler's output; writing modes, ABI 25, not set yet; the
-  CSSOM View reads of ABI 26 not used yet) but still scrolls and places
+- **Core ABIs**: FrogLight is on document ABI 26 (the Rust compiler's output, writing modes set as the C# compiler sets
+  them, patched with the display fields; the CSSOM View reads of ABI 26 not used yet) but still scrolls and places
   `position: fixed` itself, as the C# host does; ABI 18 (`lf_ui_document_set_scroll`) and 19 would move them into the core.

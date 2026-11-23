@@ -51,8 +51,8 @@ pub mod semantic {
 
 /// The byte ranges of `lf_ui_style` each field bit covers (its decoder reads them, a patch zeroes them outside its mask).
 const FIELD_RANGES: [&[(usize, usize)]; 32] = [
-    // DISPLAY: display, a table's fields, a grid's strings and an item's lines.
-    &[(0, 4), (600, 636), (640, 684), (688, 752)],
+    // DISPLAY: display, a table's fields, a grid's strings and an item's lines, the writing mode (ABI 25).
+    &[(0, 4), (600, 636), (640, 684), (688, 752), (772, 776)],
     &[(4, 8)],
     &[(8, 12)],
     &[(12, 16)],
@@ -77,7 +77,7 @@ const FIELD_RANGES: [&[(usize, usize)]; 32] = [
     &[(184, 200)],
     &[(200, 216)],
     &[(216, 280)],
-    &[(280, 344), (768, 776)],
+    &[(280, 344), (768, 772)],
     &[(344, 408)],
     &[(408, 440)],
     // CONTENT: kind, key, font, text range, size, line height, letter spacing, white space, alignment, line height unit.
