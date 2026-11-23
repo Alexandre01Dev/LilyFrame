@@ -2,6 +2,7 @@
   // or about:blank), a load event, contentDocument and a contentWindow. Its scripts do not run (one global here). ----
 
   const frames = new Map(); // iframe id -> { doc, window, realm }
+  isFrameDocument = (doc) => frameWindowOf.has(doc);
   // Whether iframes' pages run their scripts here, each in a realm of its own (the host's choice: FrogEngine's host runs
   // an iframe's page in a world of its own; a test runner wants them here).
   let frameScripts = false;

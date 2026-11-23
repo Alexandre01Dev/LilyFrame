@@ -390,9 +390,9 @@ pub unsafe extern "C" fn lfdom_template_content(w: *mut DomWorld, id: u32) -> u3
 /// # Safety
 /// `w` came from `lfdom_new`; `html` has `n` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lfdom_parse_fragment(w: *mut DomWorld, context: u32, owner: u32, html: *const c_char, n: usize) -> u32 {
+pub unsafe extern "C" fn lfdom_parse_fragment(w: *mut DomWorld, context: u32, owner: u32, html: *const c_char, n: usize, no_scripting: u32) -> u32 {
     let w = world!(w);
-    parse_fragment(&mut w.dom, context, owner, unsafe { s(html, n) })
+    parse_fragment(&mut w.dom, context, owner, unsafe { s(html, n) }, no_scripting == 0)
 }
 
 /// A whole document parsed into `doc` (empty); its quirks mode (0 no quirks, 1 quirks, 2 limited).
@@ -400,9 +400,9 @@ pub unsafe extern "C" fn lfdom_parse_fragment(w: *mut DomWorld, context: u32, ow
 /// # Safety
 /// `w` came from `lfdom_new`; `html` has `n` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lfdom_parse_document(w: *mut DomWorld, doc: u32, html: *const c_char, n: usize) -> u32 {
+pub unsafe extern "C" fn lfdom_parse_document(w: *mut DomWorld, doc: u32, html: *const c_char, n: usize, no_scripting: u32) -> u32 {
     let w = world!(w);
-    parse_document(&mut w.dom, doc, unsafe { s(html, n) }) as u32
+    parse_document(&mut w.dom, doc, unsafe { s(html, n) }, no_scripting == 0) as u32
 }
 
 /// # Safety

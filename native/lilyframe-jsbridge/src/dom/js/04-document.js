@@ -354,7 +354,7 @@
       type = String(type);
       if (type === 'text/html') {
         const doc = newDocument('html', 'text/html', documentURL(currentDocumentId()));
-        N.parseDocument(doc, string);
+        N.parseDocument(doc, string, 1);
         for (const s of N.elements(doc, 1, 'script')) alreadyStarted.add(s);
         return wrap(doc);
       }

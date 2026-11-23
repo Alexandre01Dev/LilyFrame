@@ -117,7 +117,7 @@
   function fragmentFor(context, html, options, safe) {
     options = options || {};
     const owner = N.owner(context) || currentDocumentId();
-    const fragment = N.parseFragment(context, owner, String(html));
+    const fragment = N.parseFragment(context, owner, String(html), noScripting(owner));
     if (safe || options.sanitizer !== undefined) sanitizeTree(fragment, options.sanitizer === 'default' ? null : options.sanitizer, safe);
     if (safe || !options.runScripts) for (const s of N.elements(fragment, 1, 'script')) alreadyStarted.add(s);
     return fragment;
@@ -189,7 +189,7 @@
   for (const safe of [true, false]) {
     Document['parseHTML' + (safe ? '' : 'Unsafe')] = function (html, options) {
       const doc = newDocument('html', 'text/html', documentURL(currentDocumentId()));
-      N.parseDocument(doc, String(html));
+      N.parseDocument(doc, String(html), 1);
       for (const s of N.elements(doc, 1, 'script')) alreadyStarted.add(s);
       if (safe || (options && options.sanitizer !== undefined)) {
         const html = documentElementOf(doc);

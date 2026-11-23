@@ -220,7 +220,7 @@
       if (element && N.kind(element) !== 1) element = 0;
       const doc = N.kind(s.sn) === 9 ? s.sn : N.owner(s.sn);
       if (!element || (isHtmlDocument(doc) && isHtml(element, 'html'))) element = N.createElement(doc, HTML_NS, 'body');
-      return wrap(N.parseFragment(element, doc, String(fragment)));
+      return wrap(N.parseFragment(element, doc, String(fragment), noScripting(doc)));
     }
   }
   constants(Range, { START_TO_START: 0, START_TO_END: 1, END_TO_END: 2, END_TO_START: 3 });

@@ -60,6 +60,11 @@ struct Builder<'a> {
     skip_lf: bool,
     quirks: u8,
     done: bool,
+    /// A processing instruction goes through the tree builder as a comment would, and is inserted as one.
+    pi_target: Option<String>,
+    /// The scripting flag: off for a document with no browsing context (DOMParser's, a template's), where noscript is
+    /// parsed as ordinary markup.
+    scripting: bool,
 }
 
 const SPECIAL: &[&str] = &[
@@ -79,25 +84,28 @@ fn ws(c: char) -> bool {
 }
 
 /// Parses a whole document into `doc` (an empty document of `dom`); its quirks mode back.
-pub fn parse_document(dom: &mut Dom, doc: Id, html: &str) -> u8 {
+pub fn parse_document(dom: &mut Dom, doc: Id, html: &str, scripting: bool) -> u8 {
     let mut b = Builder::new(dom, doc, html);
+    b.scripting = scripting;
     b.run();
     b.quirks
 }
 
 /// The fragment parsing algorithm: `html` parsed in the context of `context` (an element); the nodes it made, in a
 /// fragment owned by `owner`.
-pub fn parse_fragment(dom: &mut Dom, context: Id, owner: Id, html: &str) -> Id {
+pub fn parse_fragment(dom: &mut Dom, context: Id, owner: Id, html: &str, scripting: bool) -> Id {
     let scratch = dom.create_document();
     let quirks = dom.quirks.get(&owner).copied().unwrap_or(NO_QUIRKS);
     let mut b = Builder::new(dom, scratch, html);
     b.quirks = quirks;
+    b.scripting = scripting;
     b.context = context;
     let (cns, cname) = (b.dom.node(context).ns, b.dom.local_name(context).to_string());
     if cns == NS_HTML {
         b.tok.state = match cname.as_str() {
             "title" | "textarea" => State::Rcdata,
-            "style" | "xmp" | "iframe" | "noembed" | "noframes" | "noscript" => State::Rawtext,
+            "style" | "xmp" | "iframe" | "noembed" | "noframes" => State::Rawtext,
+            "noscript" if scripting => State::Rawtext,
             "script" => State::ScriptData,
             "plaintext" => State::Plaintext,
             _ => State::Data,
@@ -150,20 +158,27 @@ impl<'a> Builder<'a> {
             skip_lf: false,
             quirks: NO_QUIRKS,
             done: false,
+            pi_target: None,
+            scripting: true,
         }
     }
 
     fn run(&mut self) {
         while !self.done {
             self.tok.allow_cdata = self.adjusted_current().is_some_and(|n| self.dom.node(n).ns != NS_HTML);
-            let token = self.tok.next_token();
+            let mut token = self.tok.next_token();
             if self.skip_lf {
                 self.skip_lf = false;
                 if token == Token::Character('\n') {
                     continue;
                 }
             }
+            if let Token::ProcessingInstruction(target, data) = token {
+                self.pi_target = Some(target);
+                token = Token::Comment(data);
+            }
             self.dispatch(token);
+            self.pi_target = None;
         }
         self.dom.quirks.insert(self.doc, self.quirks);
     }
@@ -385,7 +400,10 @@ impl<'a> Builder<'a> {
 
     fn insert_comment(&mut self, text: &str, place: Option<(Id, Id)>) {
         let place = place.unwrap_or_else(|| self.insertion_place(None));
-        let c = self.dom.create_text_like(self.doc, COMMENT, text);
+        let c = match self.pi_target.take() {
+            Some(target) => self.dom.create_processing_instruction(self.doc, &target, text),
+            None => self.dom.create_text_like(self.doc, COMMENT, text),
+        };
         self.dom.insert(place.0, c, place.1);
     }
 
@@ -721,6 +739,10 @@ impl<'a> Builder<'a> {
                 self.open.pop();
             }
             Token::Tag(t) if !t.end && t.name == "title" => self.generic_text(&t, State::Rcdata),
+            Token::Tag(t) if !t.end && t.name == "noscript" && !self.scripting => {
+                self.insert_html(&t);
+                self.mode = Mode::InHeadNoscript;
+            }
             Token::Tag(t) if !t.end && matches!(t.name.as_str(), "noscript" | "noframes" | "style") => self.generic_text(&t, State::Rawtext),
             Token::Tag(t) if !t.end && t.name == "script" => {
                 let place = self.insertion_place(None);
@@ -843,6 +865,8 @@ impl<'a> Builder<'a> {
 
     fn in_body(&mut self, token: Token) {
         match token {
+            // Turned into a comment before dispatch (run).
+            Token::ProcessingInstruction(..) => {}
             Token::Character('\0') => {}
             Token::Character(c) if ws(c) => {
                 self.reconstruct_formatting();
@@ -1084,6 +1108,10 @@ impl<'a> Builder<'a> {
             "iframe" => {
                 self.frameset_ok = false;
                 self.generic_text(&t, State::Rawtext);
+            }
+            "noscript" if !self.scripting => {
+                self.reconstruct_formatting();
+                self.insert_html(&t);
             }
             "noembed" | "noscript" => self.generic_text(&t, State::Rawtext),
             "select" => {
@@ -1629,6 +1657,8 @@ impl<'a> Builder<'a> {
 
     fn in_template(&mut self, token: Token) {
         match token {
+            // Turned into a comment before dispatch (run).
+            Token::ProcessingInstruction(..) => {}
             Token::Character(_) | Token::Comment(_) | Token::Doctype(_) => self.in_body(token),
             Token::Tag(ref t)
                 if (!t.end
@@ -1747,6 +1777,8 @@ impl<'a> Builder<'a> {
 
     fn foreign(&mut self, token: Token) {
         match token {
+            // Turned into a comment before dispatch (run).
+            Token::ProcessingInstruction(..) => {}
             Token::Character('\0') => self.insert_char('\u{fffd}'),
             Token::Character(c) => {
                 if !ws(c) {

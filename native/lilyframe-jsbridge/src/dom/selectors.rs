@@ -1040,7 +1040,7 @@ mod tests {
     fn page(html: &str) -> Dom {
         let mut dom = Dom::new();
         let main = dom.main;
-        parse_document(&mut dom, main, html);
+        parse_document(&mut dom, main, html, true);
         dom
     }
 

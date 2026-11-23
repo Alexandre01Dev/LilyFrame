@@ -42,8 +42,8 @@ void lfdom_insert(DomWorld *w, uint32_t parent, uint32_t node, uint32_t before);
 void lfdom_remove(DomWorld *w, uint32_t node);
 uint32_t lfdom_clone(DomWorld *w, uint32_t id, uint32_t deep, uint32_t owner);
 void lfdom_adopt(DomWorld *w, uint32_t id, uint32_t doc);
-uint32_t lfdom_parse_fragment(DomWorld *w, uint32_t context, uint32_t owner, const char *html, size_t n);
-uint32_t lfdom_parse_document(DomWorld *w, uint32_t doc, const char *html, size_t n);
+uint32_t lfdom_parse_fragment(DomWorld *w, uint32_t context, uint32_t owner, const char *html, size_t n, uint32_t no_scripting);
+uint32_t lfdom_parse_document(DomWorld *w, uint32_t doc, const char *html, size_t n, uint32_t no_scripting);
 void lfdom_set_quirks(DomWorld *w, uint32_t doc, uint32_t mode);
 void lfdom_set_host_id(DomWorld *w, uint32_t id, double host);
 double lfdom_host_id(DomWorld *w, uint32_t id);
@@ -300,7 +300,7 @@ FN(parse_fragment)
     str html;
     if (sarg(ctx, argc, argv, 2, &html))
         return JS_EXCEPTION;
-    uint32_t id = lfdom_parse_fragment(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1), html.p, html.n);
+    uint32_t id = lfdom_parse_fragment(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1), html.p, html.n, u(ctx, argc, argv, 3));
     sfree(ctx, &html);
     return JS_NewUint32(ctx, id);
 }
@@ -311,7 +311,7 @@ FN(parse_document)
     str html;
     if (sarg(ctx, argc, argv, 1, &html))
         return JS_EXCEPTION;
-    uint32_t q = lfdom_parse_document(W, u(ctx, argc, argv, 0), html.p, html.n);
+    uint32_t q = lfdom_parse_document(W, u(ctx, argc, argv, 0), html.p, html.n, u(ctx, argc, argv, 2));
     sfree(ctx, &html);
     return JS_NewUint32(ctx, q);
 }

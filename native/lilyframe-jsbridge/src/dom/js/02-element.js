@@ -480,9 +480,13 @@
     throw fail('SyntaxError', `'${where}' is not a valid position.`);
   }
 
+  // The scripting flag of a parse into doc: on only for a document with a browsing context (the page's, a frame's).
+  let isFrameDocument = () => false;
+  const noScripting = (doc) => (doc === N.main() || isFrameDocument(doc) ? 0 : 1);
   // The HTML fragment parsing algorithm (native), its scripts marked already started so they do not run.
   function parseHtmlFragment(context, html) {
-    const fragment = N.parseFragment(context, N.owner(context) || currentDocumentId(), html);
+    const owner = N.owner(context) || currentDocumentId();
+    const fragment = N.parseFragment(context, owner, html, noScripting(owner));
     for (const s of N.elements(fragment, 1, 'script')) alreadyStarted.add(s);
     return fragment;
   }

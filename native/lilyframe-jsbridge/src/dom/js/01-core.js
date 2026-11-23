@@ -838,6 +838,8 @@
   const XML_CHAR = /^(?:[\t\n\r\u0020-\uD7FF\uE000-\uFFFD]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$/;
   const PI_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
   function piAttributes(data) {
+    // Data that is not all XML characters (a NUL, a lone surrogate) has no attributes.
+    if (!XML_CHAR.test(data)) return [];
     const out = [];
     let i = 0;
     const n = data.length;

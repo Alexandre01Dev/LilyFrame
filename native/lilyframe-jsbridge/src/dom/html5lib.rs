@@ -121,7 +121,7 @@ fn run_case(case: &Case) -> String {
     match &case.fragment {
         None => {
             let doc = dom.create_document();
-            parse_document(&mut dom, doc, &case.data);
+            parse_document(&mut dom, doc, &case.data, !case.script_off);
             dump(&dom, doc, 0, &mut out);
         }
         Some(context) => {
@@ -132,7 +132,7 @@ fn run_case(case: &Case) -> String {
                 _ => (NS_HTML, context.as_str()),
             };
             let element = dom.create_element(doc, ns, "", name);
-            let fragment = parse_fragment(&mut dom, element, doc, &case.data);
+            let fragment = parse_fragment(&mut dom, element, doc, &case.data, !case.script_off);
             dump(&dom, fragment, 0, &mut out);
         }
     }
@@ -154,9 +154,6 @@ fn html5lib_tree_construction() {
         let text = std::fs::read_to_string(&file).unwrap().replace("\r\n", "\n");
         let (mut p, mut t) = (0, 0);
         for case in cases(&text) {
-            if case.script_off {
-                continue;
-            }
             t += 1;
             let got = std::panic::catch_unwind(|| run_case(&case)).unwrap_or_else(|_| "(panicked)\n".to_string());
             if got.trim_end() == case.expected.trim_end() {

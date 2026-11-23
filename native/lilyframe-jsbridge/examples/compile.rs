@@ -56,7 +56,7 @@ fn files(root: &Path, at: &Path, out: &mut Vec<PathBuf>) {
 fn inline_scripts(html: &str) -> Vec<(String, bool)> {
     let mut dom = Dom::new();
     let main = dom.main;
-    parse_document(&mut dom, main, html);
+    parse_document(&mut dom, main, html, true);
     let mut out = Vec::new();
     let all: Vec<u32> = dom.descendants(main).collect();
     for id in all {

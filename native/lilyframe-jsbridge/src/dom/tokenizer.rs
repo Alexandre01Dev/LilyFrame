@@ -26,6 +26,8 @@ pub enum Token {
     Doctype(Doctype),
     Tag(Tag),
     Comment(String),
+    /// A processing instruction (`<?target data?>`, as Chromium parses them in HTML): its target and data.
+    ProcessingInstruction(String, String),
     Character(char),
     Eof,
 }
@@ -269,6 +271,63 @@ impl Tokenizer {
         self.emit(Token::Doctype(d));
     }
 
+    /// After `<?`: a processing instruction, as Chromium (Edge 158) tokenizes them. Its target is an ASCII letter or
+    /// `_`, then ASCII letters, digits, `_` and `-`, ended by whitespace, `?` or `>`, and not `xml` in any case; its
+    /// data is what follows the whitespace up to the first `>`, less one `?` before it (NUL becomes U+FFFD). A target
+    /// that breaks these rules leaves a bogus comment (false is returned, nothing consumed); the end of the input inside
+    /// one drops it whole.
+    fn processing_instruction(&mut self) -> bool {
+        let n = self.input.len();
+        let mut i = self.pos;
+        if i >= n {
+            self.pos = n + 1;
+            self.eof = true;
+            return true;
+        }
+        let first = self.input[i];
+        if !(first.is_ascii_alphabetic() || first == '_') {
+            return false;
+        }
+        let start = i;
+        while i < n && (self.input[i].is_ascii_alphanumeric() || self.input[i] == '_' || self.input[i] == '-') {
+            i += 1;
+        }
+        if i >= n {
+            self.pos = n + 1;
+            self.eof = true;
+            return true;
+        }
+        let end = self.input[i];
+        if !(ws(end) || end == '?' || end == '>') {
+            return false;
+        }
+        let target: String = self.input[start..i].iter().collect();
+        if target.eq_ignore_ascii_case("xml") {
+            return false;
+        }
+        while i < n && ws(self.input[i]) {
+            i += 1;
+        }
+        let data_start = i;
+        while i < n && self.input[i] != '>' {
+            i += 1;
+        }
+        if i >= n {
+            self.pos = n + 1;
+            self.eof = true;
+            return true;
+        }
+        let mut data_end = i;
+        if data_end > data_start && self.input[data_end - 1] == '?' {
+            data_end -= 1;
+        }
+        let data: String = self.input[data_start..data_end].iter().map(|&c| if c == '\0' { REPLACEMENT } else { c }).collect();
+        self.pos = i + 1;
+        self.state = State::Data;
+        self.emit(Token::ProcessingInstruction(target, data));
+        true
+    }
+
     fn emit_comment(&mut self) {
         let c = std::mem::take(&mut self.comment);
         self.emit(Token::Comment(c));
@@ -432,9 +491,11 @@ impl Tokenizer {
                     self.state = TagName;
                 }
                 Some('?') => {
-                    self.comment.clear();
-                    self.reconsume();
-                    self.state = BogusComment;
+                    if !self.processing_instruction() {
+                        self.comment.clear();
+                        self.reconsume();
+                        self.state = BogusComment;
+                    }
                 }
                 None => {
                     self.emit_char('<');

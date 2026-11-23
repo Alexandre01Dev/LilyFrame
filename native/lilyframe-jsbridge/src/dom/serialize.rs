@@ -73,7 +73,8 @@ impl Dom {
                 out.push_str(self.local_name(id));
                 out.push(' ');
                 out.push_str(self.data(id));
-                out.push('>');
+                // Chromium writes ?> (its HTML parser reads processing instructions back).
+                out.push_str("?>");
             }
             DOCTYPE => {
                 out.push_str("<!DOCTYPE ");
