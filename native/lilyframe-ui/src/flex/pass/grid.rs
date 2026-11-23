@@ -2740,15 +2740,30 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let margins = style.margin.resolve(Some(width));
         let available = (width - margins.horizontal()).max(0.0);
         let justify = justification(&container, &style);
+        // `normal` stretches a box without a ratio; `stretch` any (CSS Box Alignment 3 §6.1, Edge 158: WPT
+        // css-sizing `aspect-ratio/grid-aspect-ratio-*`).
+        let ratio = style.aspect_ratio.is_some();
         let stretch_width = style.width.is_auto()
-            && style.aspect_ratio.is_none()
             && auto_count(&style.margin, true) == 0
-            && matches!(
-                justify.value,
-                Justify::Auto | Justify::Normal | Justify::Stretch
-            );
+            && match justify.value {
+                Justify::Stretch => true,
+                Justify::Auto | Justify::Normal => !ratio,
+                _ => false,
+            };
+        let align = alignment(&container, &style);
+        let stretch_height = height.is_some()
+            && style.height.is_auto()
+            && auto_count(&style.margin, false) == 0
+            && match align {
+                Align::Stretch => true,
+                Align::Normal => !ratio,
+                _ => false,
+            };
         let forced_width = if stretch_width {
             Some(available)
+        } else if style.width.is_auto() && ratio && stretch_height {
+            // Its width from its stretched height, through its ratio.
+            None
         } else if style.width.is_auto() {
             let max = self.intrinsic(entry.node, depth + 1, true, false, Some(width), height)?;
             let min = self.intrinsic(entry.node, depth + 1, true, true, Some(width), height)?;
@@ -2757,14 +2772,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             None
         };
         let forced_height = match height {
-            Some(height)
-                if style.height.is_auto()
-                    && style.aspect_ratio.is_none()
-                    && auto_count(&style.margin, false) == 0
-                    && alignment(&container, &style) == Align::Stretch =>
-            {
-                Some((height - margins.vertical()).max(0.0))
-            }
+            Some(height) if stretch_height => Some((height - margins.vertical()).max(0.0)),
             _ => None,
         };
         self.compute(

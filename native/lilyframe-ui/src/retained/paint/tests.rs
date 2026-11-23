@@ -6070,3 +6070,57 @@ fn a_column_wrap_container_is_as_wide_as_its_columns() {
     let rects = rects_of(&document, &ids);
     assert_eq!((rects[1].2, rects[2].0, rects[3].0), (100.0, 0.0, 50.0));
 }
+
+/// `align-self: normal` and `stretch` in a grid area (document ABI 24), as Edge 158 lays out WPT css-sizing
+/// `aspect-ratio/grid-aspect-ratio-014`, `-028` and `-034`: an empty 1/1 box in a 100 × 100 area with
+/// `justify-self: stretch` is 100 × 100; in a 200 × 100 one with `align-self: stretch`, 100 × 100 (its width from its
+/// stretched height); a 2/1 box 100% wide with `align-self: stretch` 100 × 100 (stretched both ways); with `normal`
+/// in both axes, a box with a ratio is not stretched (0 × 0) and one without fills the area.
+#[test]
+fn grid_items_with_a_ratio_stretch_only_when_told() {
+    use crate::flex::{Justify, JustifyAlign};
+    use crate::retained::{GridText, Label, grid_part};
+    let lay_out = |columns: &str, rows: &str, item: Style| {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let mut parts = [Label::default(); grid_part::COUNT];
+        for (part, string) in [(grid_part::TEMPLATE_COLUMNS, columns), (grid_part::TEMPLATE_ROWS, rows)] {
+            let start = text.len() as u32;
+            text.push_str(string);
+            parts[part] = Label {
+                start,
+                length: string.len() as u32,
+            };
+        }
+        let mut grid = sized(984.0, 0.0);
+        grid.layout.display = Display::Grid;
+        grid.layout.height = Length::Auto;
+        grid.layout.align_items = Align::Normal;
+        grid.grid = Some(GridText { parts });
+        let ids = apply(&mut document, &[insert(None, grid), insert(Some(0), item)], &text);
+        let rect = rects_of(&document, &ids)[1];
+        (rect.2, rect.3)
+    };
+    let item = |ratio: Option<f64>| {
+        let mut style = Style::default();
+        style.layout.display = Display::Block;
+        style.layout.aspect_ratio = ratio;
+        style.layout.align_self = Align::Auto;
+        style
+    };
+    let mut justified = item(Some(1.0));
+    justified.layout.justify_self = JustifyAlign {
+        value: Justify::Stretch,
+        safe: false,
+    };
+    assert_eq!(lay_out("100px", "100px", justified), (100.0, 100.0));
+    let mut aligned = item(Some(1.0));
+    aligned.layout.align_self = Align::Stretch;
+    assert_eq!(lay_out("200px", "100px", aligned), (100.0, 100.0));
+    let mut wide = item(Some(2.0));
+    wide.layout.align_self = Align::Stretch;
+    wide.layout.width = Length::Percent(100.0);
+    assert_eq!(lay_out("100px", "100px", wide), (100.0, 100.0));
+    assert_eq!(lay_out("100px", "100px", item(Some(1.0))), (0.0, 0.0));
+    assert_eq!(lay_out("100px", "100px", item(None)), (100.0, 100.0));
+}

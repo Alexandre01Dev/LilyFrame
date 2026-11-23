@@ -289,6 +289,7 @@ fn convert(style: &flex::Style) -> taffy::Style {
             flex::Align::Center => Some(AlignItems::CENTER),
             flex::Align::Stretch => Some(AlignItems::STRETCH),
             flex::Align::Baseline => Some(AlignItems::BASELINE),
+            flex::Align::Normal => None,
         }
     }
     let overflow = match style.overflow {

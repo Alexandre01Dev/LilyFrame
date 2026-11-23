@@ -22,7 +22,7 @@ namespace LilyFrame.UI.Interop;
 public sealed unsafe class RustUiDocument : IDisposable
 {
     private const uint EXPECTED_ABI_VERSION = 1;
-    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 23;
+    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 24;
     private const uint MAX_RESERVE = 10_000;
 
     // The measurer of the Apply running on this thread, for the trampoline (saved and restored, so a measurer may

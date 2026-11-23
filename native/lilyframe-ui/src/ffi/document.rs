@@ -96,7 +96,8 @@ pub use pointer::{
 /// Version 22: `LF_UI_DISPLAY_CONTENTS` (19): no box of its own, its children in its place.
 /// Version 23: the size keywords `LF_UI_LENGTH_MIN_CONTENT`, `_MAX_CONTENT`, `_FIT_CONTENT` and `_STRETCH` (3 to 6,
 /// value zero) for the sizes, their limits and the flex basis.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 23;
+/// Version 24: `LF_UI_ALIGN_NORMAL` (6) for `align-items` and `align-self`.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 24;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -2072,6 +2073,7 @@ fn align(value: u32) -> Option<Align> {
             Align::Center,
             Align::Stretch,
             Align::Baseline,
+            Align::Normal,
         ],
     )
 }
@@ -2382,6 +2384,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 Align::Center,
                 Align::Stretch,
                 Align::Baseline,
+                Align::Normal,
             ],
         ),
         align_self: index(
@@ -2393,6 +2396,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 Align::Center,
                 Align::Stretch,
                 Align::Baseline,
+                Align::Normal,
             ],
         ),
         align_content: index(

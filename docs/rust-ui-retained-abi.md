@@ -964,3 +964,16 @@ No structure changes: four `lf_ui_length` units (C# `UiLengthUnit`, `UiLength.Mi
 
 A box whose size reads the room (`fit-content`, `stretch`) is cached by its containing block's size. Document ABIs 1
 to 22 are refused; 86 static asserts.
+
+## Document ABI 24: align normal
+
+No structure changes: `LF_UI_ALIGN_NORMAL` (6; C# `UiAlign.Normal`, `flex::Align::Normal`) for `align_items` and
+`align_self`, CSS `normal`, as Edge 158 aligns it:
+
+- in a flex line, as `stretch`;
+- in a grid area, as `stretch` for a box without a ratio, else at the start; an explicit `stretch` stretches a box with
+  a ratio too, its other size then from the ratio (WPT css-sizing `aspect-ratio/grid-aspect-ratio-014`, `-028`,
+  `-034`); `justify-self` already had `normal` apart from `stretch`.
+
+A host maps `normal` to `NORMAL` and `stretch` to `STRETCH`: a host that sends `STRETCH` for `normal` stretches a grid
+item with a ratio. Document ABIs 1 to 23 are refused; 87 static asserts.

@@ -3444,7 +3444,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let mut item_cross = cross_of(&self.ws.records[record as usize], row);
             let mut cross_free = line_cross - item_cross - sum(item.margins, !row);
             let auto_cross = has_auto_margins(&style.margin, !row);
-            if align == Align::Stretch
+            if align.stretches()
                 && !auto_cross
                 && (if row { style.height } else { style.width }).is_auto()
             {
@@ -4690,7 +4690,7 @@ fn initial_cross(
     match cross_size {
         Some(cross_size)
             if parent.wrap == FlexWrap::NoWrap
-                && alignment(parent, child) == Align::Stretch
+                && alignment(parent, child).stretches()
                 && (if row { child.height } else { child.width }).is_auto()
                 && !has_auto_margins(&child.margin, !row) =>
         {
