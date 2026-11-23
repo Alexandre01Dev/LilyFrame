@@ -1,0 +1,211 @@
+//! Whether the browser keeps a declaration (what `@supports` asks), ported from the C# `CssValidity.cs`.
+
+const ALIGN: &[&str] = &[
+    "normal", "stretch", "baseline", "center", "start", "end", "self-start", "self-end", "flex-start", "flex-end",
+    "anchor-center", "left", "right", "space-between", "space-around", "space-evenly",
+];
+const BORDER_STYLES: &[&str] = &["none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset"];
+const FONT_SIZE_KEYWORDS: &[&str] =
+    &["xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large", "smaller", "larger", "math"];
+
+fn keywords(property: &str) -> Option<Vec<&'static str>> {
+    let with = |extra: &[&'static str]| -> Vec<&'static str> { ALIGN.iter().chain(extra.iter()).copied().collect() };
+    Some(match property {
+        "display" => vec![
+            "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid", "flow-root", "none",
+            "contents", "table", "inline-table", "table-row", "table-cell", "table-row-group", "table-header-group",
+            "table-footer-group", "table-column", "table-column-group", "table-caption", "list-item", "ruby", "math",
+            "flow", "-webkit-box", "-webkit-inline-box",
+        ],
+        "position" => vec!["static", "relative", "absolute", "fixed", "sticky"],
+        "box-sizing" => vec!["content-box", "border-box"],
+        "margin-trim" => vec!["none", "block", "inline", "block-start", "block-end", "inline-start", "inline-end"],
+        "flex-direction" => vec!["row", "row-reverse", "column", "column-reverse"],
+        "flex-wrap" => vec!["nowrap", "wrap", "wrap-reverse", "balance"],
+        "flex-flow" => vec!["row", "row-reverse", "column", "column-reverse", "nowrap", "wrap", "wrap-reverse", "balance"],
+        "direction" => vec!["ltr", "rtl"],
+        "overflow" | "overflow-x" | "overflow-y" => vec!["visible", "hidden", "clip", "scroll", "auto", "overlay"],
+        "justify-content" => with(&["safe", "unsafe"]),
+        "align-items" => with(&["safe", "unsafe", "first", "last"]),
+        "align-self" => with(&["auto", "safe", "unsafe", "first", "last"]),
+        "align-content" => with(&["safe", "unsafe", "first", "last"]),
+        "justify-items" => with(&["auto", "safe", "unsafe", "legacy", "first", "last", "self-start", "self-end"]),
+        "justify-self" => with(&["auto", "safe", "unsafe", "first", "last", "self-start", "self-end"]),
+        "text-align" => vec![
+            "start", "end", "left", "right", "center", "justify", "match-parent", "justify-all", "-webkit-left",
+            "-webkit-right", "-webkit-center", "-webkit-match-parent",
+        ],
+        "writing-mode" => vec!["horizontal-tb", "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr"],
+        "float" => vec!["left", "right", "none", "inline-start", "inline-end"],
+        "clear" => vec!["left", "right", "both", "none", "inline-start", "inline-end"],
+        "border-style" | "border-left-style" | "border-top-style" | "border-right-style" | "border-bottom-style"
+        | "border-inline-start-style" | "border-inline-end-style" | "border-block-start-style" | "border-block-end-style" => {
+            BORDER_STYLES.to_vec()
+        }
+        "font-style" => vec!["normal", "italic", "oblique"],
+        "table-layout" => vec!["auto", "fixed"],
+        "border-collapse" => vec!["separate", "collapse"],
+        "caption-side" => vec!["top", "bottom", "block-start", "block-end"],
+        _ => return None,
+    })
+}
+
+const LENGTH_PROPERTIES: &[&str] = &[
+    "width", "height", "min-width", "min-height", "max-width", "max-height", "flex-basis", "gap", "row-gap",
+    "column-gap", "margin", "margin-left", "margin-top", "margin-right", "margin-bottom", "margin-inline-start",
+    "margin-inline-end", "margin-block-start", "margin-block-end", "padding", "padding-left", "padding-top",
+    "padding-right", "padding-bottom", "inset", "left", "top", "right", "bottom", "border-width",
+    "border-left-width", "border-top-width", "border-right-width", "border-bottom-width", "font-size",
+    "inset-inline-start", "inset-inline-end", "inset-block-start", "inset-block-end", "margin-inline", "margin-block",
+    "padding-inline", "padding-block", "padding-inline-start", "padding-inline-end", "padding-block-start",
+    "padding-block-end", "inset-inline", "inset-block", "inline-size", "block-size", "min-inline-size",
+    "min-block-size", "max-inline-size", "max-block-size", "border-inline-start-width", "border-inline-end-width",
+    "border-block-start-width", "border-block-end-width", "grid-gap", "grid-row-gap", "grid-column-gap",
+    "letter-spacing", "word-spacing", "text-indent", "border-spacing",
+];
+
+const NUMBER_PROPERTIES: &[&str] = &["flex-grow", "flex-shrink", "order", "line-height", "z-index", "opacity"];
+
+const OTHER_PROPERTIES: &[&str] = &[
+    "flex", "aspect-ratio", "border", "border-left", "border-top", "border-right", "border-bottom", "grid",
+    "grid-template-columns", "grid-template-rows", "grid-template-areas", "grid-template", "grid-auto-columns",
+    "grid-auto-rows", "grid-auto-flow", "grid-row", "grid-column", "grid-row-start", "grid-row-end",
+    "grid-column-start", "grid-column-end", "grid-area", "place-items", "place-content", "place-self", "transform",
+    "contain", "visibility", "white-space", "word-break", "overflow-wrap", "vertical-align", "font", "font-weight",
+    "scrollbar-width", "scrollbar-gutter", "content-visibility", "box-shadow", "flex-line-count", "font-family",
+    "font-stretch", "text-transform", "line-break", "hyphens", "text-wrap", "text-wrap-mode", "white-space-collapse",
+    "zoom", "columns", "column-count", "column-width", "container", "container-name", "container-type",
+    "list-style-position", "box-decoration-break", "shape-outside", "-webkit-box-sizing", "animation",
+    "animation-name", "translate", "rotate", "scale", "perspective", "word-wrap", "border-inline-start",
+    "border-inline-end", "border-block-start", "border-block-end", "content", "unicode-bidi", "text-orientation",
+    "-webkit-line-clamp", "line-clamp",
+];
+
+pub const WIDE_KEYWORDS: &[&str] = &["inherit", "initial", "unset", "revert", "revert-layer"];
+
+const LENGTH_UNITS: &[&str] = &[
+    "px", "em", "rem", "%", "vw", "vh", "vmin", "vmax", "ch", "ex", "cm", "mm", "in", "pt", "pc", "q", "fr", "lh",
+    "rlh", "cqw", "cqh", "svh", "lvh", "dvh", "svw", "lvw", "dvw",
+];
+
+/// The end of `[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?` from `i`, if a number starts there.
+pub fn scan_number(s: &[u8], i: usize, exponent: bool) -> Option<usize> {
+    let mut j = i;
+    if j < s.len() && (s[j] == b'+' || s[j] == b'-') {
+        j += 1;
+    }
+    let digits = j;
+    while j < s.len() && s[j].is_ascii_digit() {
+        j += 1;
+    }
+    if j > digits {
+        if j < s.len() && s[j] == b'.' {
+            j += 1;
+            while j < s.len() && s[j].is_ascii_digit() {
+                j += 1;
+            }
+        }
+    } else {
+        if j >= s.len() || s[j] != b'.' {
+            return None;
+        }
+        j += 1;
+        let frac = j;
+        while j < s.len() && s[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j == frac {
+            return None;
+        }
+    }
+    if exponent && j < s.len() && s[j] == b'e' {
+        let mut k = j + 1;
+        if k < s.len() && (s[k] == b'+' || s[k] == b'-') {
+            k += 1;
+        }
+        let e = k;
+        while k < s.len() && s[k].is_ascii_digit() {
+            k += 1;
+        }
+        if k > e {
+            j = k;
+        }
+    }
+    Some(j)
+}
+
+fn is_length(t: &str) -> bool {
+    let b = t.as_bytes();
+    if let Some(end) = scan_number(b, 0, true) {
+        if LENGTH_UNITS.contains(&&t[end..]) {
+            return true;
+        }
+    }
+    t == "0" || t == "+0" || t == "-0"
+}
+
+fn is_number(t: &str) -> bool {
+    scan_number(t.as_bytes(), 0, true) == Some(t.len())
+}
+
+fn starts_with_function(value: &str) -> bool {
+    ["calc(", "min(", "max(", "clamp(", "fit-content(", "var(", "env(", "minmax(", "repeat("].iter().any(|f| value.starts_with(f))
+}
+
+pub fn is_valid(property: &str, value: &str) -> bool {
+    if value.is_empty() {
+        return false;
+    }
+    // A CSS-wide keyword, or a value with a function in it (calc(), var(), min()…): valid when the property is.
+    if WIDE_KEYWORDS.contains(&value) || starts_with_function(value) || value.contains('(') {
+        return known(property);
+    }
+    if property == "font-size" && FONT_SIZE_KEYWORDS.contains(&value) {
+        return true;
+    }
+    let tokens: Vec<&str> = value.split(' ').filter(|t| !t.is_empty()).collect();
+    if let Some(keywords) = keywords(property) {
+        return tokens.iter().all(|t| keywords.contains(t));
+    }
+    if LENGTH_PROPERTIES.contains(&property) {
+        return tokens.len() <= 4
+            && tokens.iter().all(|t| {
+                (is_length(t) && allowed(property, t))
+                    || matches!(
+                        *t,
+                        "auto" | "none" | "max-content" | "min-content" | "fit-content" | "stretch" | "normal"
+                            | "-webkit-fill-available" | "thin" | "medium" | "thick" | "content"
+                    )
+            });
+    }
+    if NUMBER_PROPERTIES.contains(&property) {
+        return tokens.len() == 1
+            && (!tokens[0].starts_with('-') || property == "order" || property == "z-index")
+            && (is_number(tokens[0])
+                || (property == "line-height" && (tokens[0] == "normal" || is_length(tokens[0])))
+                || (property == "z-index" && tokens[0] == "auto"));
+    }
+    OTHER_PROPERTIES.contains(&property)
+}
+
+/// A negative length only where CSS takes one; a negative zero is zero.
+fn allowed(property: &str, length: &str) -> bool {
+    (!length.starts_with('-')
+        || is_zero(length)
+        || property.starts_with("margin")
+        || property.starts_with("inset")
+        || matches!(property, "left" | "top" | "right" | "bottom" | "letter-spacing" | "word-spacing" | "text-indent"))
+        && (!length.ends_with('%') || !property.starts_with("border"))
+}
+
+fn is_zero(length: &str) -> bool {
+    let end = length.bytes().position(|c| !(c.is_ascii_digit() || c == b'+' || c == b'-' || c == b'.')).unwrap_or(length.len());
+    crate::number::parse_double(&length[..end]) == Some(0.0)
+}
+
+fn known(property: &str) -> bool {
+    keywords(property).is_some()
+        || LENGTH_PROPERTIES.contains(&property)
+        || NUMBER_PROPERTIES.contains(&property)
+        || OTHER_PROPERTIES.contains(&property)
+}

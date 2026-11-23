@@ -1,0 +1,504 @@
+//! The core's style record and its tags, generated from the C# interop (`src/LilyFrame.UI.Interop/UiStyle.cs`) by
+//! the port's generator: every enumeration a `u32` newtype whose constants keep the C# member names, so the ported
+//! compiler reads as the C# one. Do not edit by hand.
+#![allow(non_upper_case_globals, dead_code)]
+use crate::ui::{UiCorners, UiEdgeLengths, UiEdges, UiGridLine, UiLength};
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiDisplay(pub u32);
+impl UiDisplay {
+    pub const Flex: Self = Self(0);
+    pub const Block: Self = Self(1);
+    pub const None: Self = Self(2);
+    pub const FlowRoot: Self = Self(3);
+    pub const Inline: Self = Self(4);
+    pub const InlineBlock: Self = Self(5);
+    pub const InlineFlex: Self = Self(6);
+    pub const Table: Self = Self(7);
+    pub const InlineTable: Self = Self(8);
+    pub const TableRowGroup: Self = Self(9);
+    pub const TableHeaderGroup: Self = Self(10);
+    pub const TableFooterGroup: Self = Self(11);
+    pub const TableRow: Self = Self(12);
+    pub const TableCell: Self = Self(13);
+    pub const TableCaption: Self = Self(14);
+    pub const TableColumn: Self = Self(15);
+    pub const TableColumnGroup: Self = Self(16);
+    pub const Grid: Self = Self(17);
+    pub const InlineGrid: Self = Self(18);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiCursor(pub u32);
+impl UiCursor {
+    pub const Inherit: Self = Self(0);
+    pub const Auto: Self = Self(1);
+    pub const Default: Self = Self(2);
+    pub const None: Self = Self(3);
+    pub const ContextMenu: Self = Self(4);
+    pub const Help: Self = Self(5);
+    pub const Pointer: Self = Self(6);
+    pub const Progress: Self = Self(7);
+    pub const Wait: Self = Self(8);
+    pub const Cell: Self = Self(9);
+    pub const Crosshair: Self = Self(10);
+    pub const Text: Self = Self(11);
+    pub const VerticalText: Self = Self(12);
+    pub const Alias: Self = Self(13);
+    pub const Copy: Self = Self(14);
+    pub const Move: Self = Self(15);
+    pub const NoDrop: Self = Self(16);
+    pub const NotAllowed: Self = Self(17);
+    pub const Grab: Self = Self(18);
+    pub const Grabbing: Self = Self(19);
+    pub const AllScroll: Self = Self(20);
+    pub const ColResize: Self = Self(21);
+    pub const RowResize: Self = Self(22);
+    pub const NResize: Self = Self(23);
+    pub const EResize: Self = Self(24);
+    pub const SResize: Self = Self(25);
+    pub const WResize: Self = Self(26);
+    pub const NeResize: Self = Self(27);
+    pub const NwResize: Self = Self(28);
+    pub const SeResize: Self = Self(29);
+    pub const SwResize: Self = Self(30);
+    pub const EwResize: Self = Self(31);
+    pub const NsResize: Self = Self(32);
+    pub const NeswResize: Self = Self(33);
+    pub const NwseResize: Self = Self(34);
+    pub const ZoomIn: Self = Self(35);
+    pub const ZoomOut: Self = Self(36);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiUserSelect(pub u32);
+impl UiUserSelect {
+    pub const Auto: Self = Self(0);
+    pub const None: Self = Self(1);
+    pub const Text: Self = Self(2);
+    pub const All: Self = Self(3);
+    pub const Contain: Self = Self(4);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiPointerFlags(pub u32);
+impl UiPointerFlags {
+    pub const None: Self = Self(0);
+    pub const Editable: Self = Self(1);
+    pub const PointerEventsNone: Self = Self(2);
+}
+impl core::ops::BitOr for UiPointerFlags { type Output = Self; fn bitor(self, o: Self) -> Self { Self(self.0 | o.0) } }
+impl core::ops::BitOrAssign for UiPointerFlags { fn bitor_assign(&mut self, o: Self) { self.0 |= o.0; } }
+impl core::ops::BitAnd for UiPointerFlags { type Output = Self; fn bitand(self, o: Self) -> Self { Self(self.0 & o.0) } }
+impl UiPointerFlags { pub fn has(self, o: Self) -> bool { self.0 & o.0 != 0 } }
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiMarginTrim(pub u32);
+impl UiMarginTrim {
+    pub const None: Self = Self(0);
+    pub const BlockStart: Self = Self(1);
+    pub const InlineEnd: Self = Self(2);
+    pub const BlockEnd: Self = Self(4);
+    pub const InlineStart: Self = Self(8);
+    pub const Block: Self = Self(Self::BlockStart.0 | Self::BlockEnd.0);
+    pub const Inline: Self = Self(Self::InlineStart.0 | Self::InlineEnd.0);
+}
+impl core::ops::BitOr for UiMarginTrim { type Output = Self; fn bitor(self, o: Self) -> Self { Self(self.0 | o.0) } }
+impl core::ops::BitOrAssign for UiMarginTrim { fn bitor_assign(&mut self, o: Self) { self.0 |= o.0; } }
+impl core::ops::BitAnd for UiMarginTrim { type Output = Self; fn bitand(self, o: Self) -> Self { Self(self.0 & o.0) } }
+impl UiMarginTrim { pub fn has(self, o: Self) -> bool { self.0 & o.0 != 0 } }
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiGridFlow(pub u32);
+impl UiGridFlow {
+    pub const Row: Self = Self(0);
+    pub const Column: Self = Self(1);
+    pub const Dense: Self = Self(2);
+}
+impl core::ops::BitOr for UiGridFlow { type Output = Self; fn bitor(self, o: Self) -> Self { Self(self.0 | o.0) } }
+impl core::ops::BitOrAssign for UiGridFlow { fn bitor_assign(&mut self, o: Self) { self.0 |= o.0; } }
+impl core::ops::BitAnd for UiGridFlow { type Output = Self; fn bitand(self, o: Self) -> Self { Self(self.0 & o.0) } }
+impl UiGridFlow { pub fn has(self, o: Self) -> bool { self.0 & o.0 != 0 } }
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiGridLineKind(pub u32);
+impl UiGridLineKind {
+    pub const Auto: Self = Self(0);
+    pub const Line: Self = Self(1);
+    pub const Span: Self = Self(2);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiTableLayout(pub u32);
+impl UiTableLayout {
+    pub const Auto: Self = Self(0);
+    pub const Fixed: Self = Self(1);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiBorderCollapse(pub u32);
+impl UiBorderCollapse {
+    pub const Separate: Self = Self(0);
+    pub const Collapse: Self = Self(1);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiCaptionSide(pub u32);
+impl UiCaptionSide {
+    pub const Top: Self = Self(0);
+    pub const Bottom: Self = Self(1);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiJustify(pub u32);
+impl UiJustify {
+    pub const Auto: Self = Self(0);
+    pub const Normal: Self = Self(1);
+    pub const Stretch: Self = Self(2);
+    pub const Start: Self = Self(3);
+    pub const End: Self = Self(4);
+    pub const Center: Self = Self(5);
+    pub const Safe: Self = Self(0x100);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiFlexDirection(pub u32);
+impl UiFlexDirection {
+    pub const Row: Self = Self(0);
+    pub const RowReverse: Self = Self(1);
+    pub const Column: Self = Self(2);
+    pub const ColumnReverse: Self = Self(3);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiFlexWrap(pub u32);
+impl UiFlexWrap {
+    pub const NoWrap: Self = Self(0);
+    pub const Wrap: Self = Self(1);
+    pub const WrapReverse: Self = Self(2);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiJustifyContent(pub u32);
+impl UiJustifyContent {
+    pub const FlexStart: Self = Self(0);
+    pub const FlexEnd: Self = Self(1);
+    pub const Center: Self = Self(2);
+    pub const SpaceBetween: Self = Self(3);
+    pub const SpaceAround: Self = Self(4);
+    pub const SpaceEvenly: Self = Self(5);
+    pub const Stretch: Self = Self(6);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiAlign(pub u32);
+impl UiAlign {
+    pub const Auto: Self = Self(0);
+    pub const FlexStart: Self = Self(1);
+    pub const FlexEnd: Self = Self(2);
+    pub const Center: Self = Self(3);
+    pub const Stretch: Self = Self(4);
+    pub const Baseline: Self = Self(5);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiAlignContent(pub u32);
+impl UiAlignContent {
+    pub const FlexStart: Self = Self(0);
+    pub const FlexEnd: Self = Self(1);
+    pub const Center: Self = Self(2);
+    pub const Stretch: Self = Self(3);
+    pub const SpaceBetween: Self = Self(4);
+    pub const SpaceAround: Self = Self(5);
+    pub const SpaceEvenly: Self = Self(6);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiFloat(pub u32);
+impl UiFloat {
+    pub const None: Self = Self(0);
+    pub const Left: Self = Self(1);
+    pub const Right: Self = Self(2);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiClear(pub u32);
+impl UiClear {
+    pub const None: Self = Self(0);
+    pub const Left: Self = Self(1);
+    pub const Right: Self = Self(2);
+    pub const Both: Self = Self(3);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiPosition(pub u32);
+impl UiPosition {
+    pub const Relative: Self = Self(0);
+    pub const Absolute: Self = Self(1);
+    pub const Static: Self = Self(2);
+    pub const Fixed: Self = Self(3);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiOverflow(pub u32);
+impl UiOverflow {
+    pub const Visible: Self = Self(0);
+    pub const Hidden: Self = Self(1);
+    pub const Scroll: Self = Self(2);
+    pub const Auto: Self = Self(3);
+    pub const Clip: Self = Self(4);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiBoxSizing(pub u32);
+impl UiBoxSizing {
+    pub const ContentBox: Self = Self(0);
+    pub const BorderBox: Self = Self(1);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiContentKind(pub u32);
+impl UiContentKind {
+    pub const None: Self = Self(0);
+    pub const Measured: Self = Self(1);
+    pub const Text: Self = Self(2);
+    pub const Break: Self = Self(3);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiWhiteSpace(pub u32);
+impl UiWhiteSpace {
+    pub const Normal: Self = Self(0);
+    pub const NoWrap: Self = Self(1);
+    pub const Pre: Self = Self(2);
+    pub const PreWrap: Self = Self(3);
+    pub const PreLine: Self = Self(4);
+    pub const BreakSpaces: Self = Self(5);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiTextAlign(pub u32);
+impl UiTextAlign {
+    pub const Start: Self = Self(0);
+    pub const End: Self = Self(1);
+    pub const Center: Self = Self(2);
+    pub const Justify: Self = Self(3);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiZIndexKind(pub u32);
+impl UiZIndexKind {
+    pub const Auto: Self = Self(0);
+    pub const Integer: Self = Self(1);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiVerticalAlign(pub u32);
+impl UiVerticalAlign {
+    pub const Baseline: Self = Self(0);
+    pub const Sub: Self = Self(1);
+    pub const Super: Self = Self(2);
+    pub const TextTop: Self = Self(3);
+    pub const TextBottom: Self = Self(4);
+    pub const Middle: Self = Self(5);
+    pub const Top: Self = Self(6);
+    pub const Bottom: Self = Self(7);
+    pub const Length: Self = Self(8);
+    pub const Percent: Self = Self(9);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiLineHeightUnit(pub u32);
+impl UiLineHeightUnit {
+    pub const Normal: Self = Self(0);
+    pub const Number: Self = Self(1);
+    pub const Length: Self = Self(2);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiFocus(pub u32);
+impl UiFocus {
+    pub const None: Self = Self(0);
+    pub const Focusable: Self = Self(1);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiRole(pub u32);
+impl UiRole {
+    pub const None: Self = Self(0);
+    pub const Button: Self = Self(1);
+    pub const Checkbox: Self = Self(2);
+    pub const Radio: Self = Self(3);
+    pub const Switch: Self = Self(4);
+    pub const Link: Self = Self(5);
+    pub const Text: Self = Self(6);
+    pub const TextField: Self = Self(7);
+    pub const Heading: Self = Self(8);
+    pub const Image: Self = Self(9);
+    pub const List: Self = Self(10);
+    pub const ListItem: Self = Self(11);
+    pub const Group: Self = Self(12);
+    pub const Dialog: Self = Self(13);
+    pub const Slider: Self = Self(14);
+    pub const ProgressBar: Self = Self(15);
+    pub const Tab: Self = Self(16);
+    pub const TabList: Self = Self(17);
+    pub const TabPanel: Self = Self(18);
+    pub const Menu: Self = Self(19);
+    pub const MenuItem: Self = Self(20);
+    pub const ScrollArea: Self = Self(21);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiAccess(pub u32);
+impl UiAccess {
+    pub const None: Self = Self(0);
+    pub const Disabled: Self = Self(1 << 0);
+    pub const Checked: Self = Self(1 << 1);
+    pub const Mixed: Self = Self(1 << 2);
+    pub const Selected: Self = Self(1 << 3);
+    pub const Expandable: Self = Self(1 << 4);
+    pub const Expanded: Self = Self(1 << 5);
+    pub const Hidden: Self = Self(1 << 6);
+    pub const ReadOnly: Self = Self(1 << 7);
+    pub const Required: Self = Self(1 << 8);
+    pub const Focusable: Self = Self(1 << 16);
+    pub const Focused: Self = Self(1 << 17);
+}
+impl core::ops::BitOr for UiAccess { type Output = Self; fn bitor(self, o: Self) -> Self { Self(self.0 | o.0) } }
+impl core::ops::BitOrAssign for UiAccess { fn bitor_assign(&mut self, o: Self) { self.0 |= o.0; } }
+impl core::ops::BitAnd for UiAccess { type Output = Self; fn bitand(self, o: Self) -> Self { Self(self.0 & o.0) } }
+impl UiAccess { pub fn has(self, o: Self) -> bool { self.0 & o.0 != 0 } }
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiLengthUnit(pub u32);
+impl UiLengthUnit {
+    pub const Auto: Self = Self(0);
+    pub const Points: Self = Self(1);
+    pub const Percent: Self = Self(2);
+}
+
+/// `lf_ui_style`, as the C# `UiStyle` lays it out (document ABI 21: 784 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UiStyle {
+    pub display: UiDisplay,
+    pub direction: UiFlexDirection,
+    pub wrap: UiFlexWrap,
+    pub justify_content: UiJustifyContent,
+    pub align_items: UiAlign,
+    pub align_self: UiAlign,
+    pub align_content: UiAlignContent,
+    pub position: UiPosition,
+    pub overflow: UiOverflow,
+    pub box_sizing: UiBoxSizing,
+    pub order: i32,
+    pub rgba: u32,
+    pub grow: f64,
+    pub shrink: f64,
+    pub aspect_ratio: f64,
+    pub basis: UiLength,
+    pub width: UiLength,
+    pub height: UiLength,
+    pub min_width: UiLength,
+    pub min_height: UiLength,
+    pub max_width: UiLength,
+    pub max_height: UiLength,
+    pub row_gap: UiLength,
+    pub column_gap: UiLength,
+    pub padding: UiEdgeLengths,
+    pub margin: UiEdgeLengths,
+    pub inset: UiEdgeLengths,
+    pub border: UiEdges,
+    pub content_kind: UiContentKind,
+    pub justify_items: UiJustify,
+    pub content: u64,
+    pub border_rgba: u32,
+    pub text_rgba: u32,
+    pub radii: UiCorners,
+    pub font: u32,
+    pub text_offset: u32,
+    pub text_length: u32,
+    pub justify_self: UiJustify,
+    pub font_size: f64,
+    pub line_height: f64,
+    pub letter_spacing: f64,
+    pub focus: UiFocus,
+    pub tab_index: i32,
+    pub role: UiRole,
+    pub access: UiAccess,
+    pub label_offset: u32,
+    pub label_length: u32,
+    pub scrollbar_width: f64,
+    pub white_space: UiWhiteSpace,
+    pub text_align: UiTextAlign,
+    pub line_height_unit: UiLineHeightUnit,
+    pub zindex_kind: UiZIndexKind,
+    pub zindex: i32,
+    pub vertical_align: UiVerticalAlign,
+    pub vertical_align_value: f64,
+    pub table_layout: UiTableLayout,
+    pub border_collapse: UiBorderCollapse,
+    pub border_spacing_x: f64,
+    pub border_spacing_y: f64,
+    pub caption_side: UiCaptionSide,
+    pub column_span: u32,
+    pub row_span: u32,
+    pub reserved: u32,
+    pub grid_template_columns_offset: u32,
+    pub grid_template_columns_length: u32,
+    pub grid_template_rows_offset: u32,
+    pub grid_template_rows_length: u32,
+    pub grid_template_areas_offset: u32,
+    pub grid_template_areas_length: u32,
+    pub grid_auto_columns_offset: u32,
+    pub grid_auto_columns_length: u32,
+    pub grid_auto_rows_offset: u32,
+    pub grid_auto_rows_length: u32,
+    pub grid_auto_flow: UiGridFlow,
+    pub grid_reserved: u32,
+    pub grid_row_start: UiGridLine,
+    pub grid_row_end: UiGridLine,
+    pub grid_column_start: UiGridLine,
+    pub grid_column_end: UiGridLine,
+    pub cursor: UiCursor,
+    pub cursor_image: u32,
+    pub user_select: UiUserSelect,
+    pub pointer: UiPointerFlags,
+    pub margin_trim: UiMarginTrim,
+    pub margin_trim_reserved: u32,
+    pub float: UiFloat,
+    pub clear: UiClear,
+}
+const _: () = assert!(core::mem::size_of::<UiStyle>() == 784);
