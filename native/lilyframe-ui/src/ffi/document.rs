@@ -19,7 +19,6 @@ use crate::flex::{
     MeasureMode, MeasureRequest, Overflow, Position, Size, TableStyle, VerticalAlign, WritingMode,
 };
 
-#[cfg(test)]
 use crate::retained::grid_part;
 use crate::retained::{
     Corners, Failure, GridText, KeyInput, Label, MAX_DOCUMENT_NODES, MAX_OPERATIONS,
@@ -30,11 +29,13 @@ use crate::retained::{
 use crate::text::{LineHeight, TextAlign, TextStyle, WhiteSpace};
 
 mod accessibility;
+mod cssom;
 mod keys;
 mod pointer;
 #[cfg(feature = "record")]
 mod record;
 pub use accessibility::lf_ui_document_read_accessibility;
+pub use cssom::{lf_ui_document_read_boxes, lf_ui_document_read_styles};
 pub use keys::{lf_ui_document_focused, lf_ui_document_key_events};
 pub use pointer::{
     lf_ui_document_cursor_at, lf_ui_document_hit_test, lf_ui_document_node_states,
@@ -98,7 +99,9 @@ pub use pointer::{
 /// Version 24: `LF_UI_ALIGN_NORMAL` (6) for `align-items` and `align-self`.
 /// Version 25: `writing-mode`. The style's word at 772 (reserved since version 20) is `writing_mode`
 /// (`LF_UI_WRITING_MODE_*`), under `LF_UI_FIELD_DISPLAY`.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 25;
+/// Version 26: layout reads for an emulated DOM: `lf_ui_document_read_boxes` (`lf_ui_box`, the CSSOM View's boxes)
+/// and `lf_ui_document_read_styles` (the styles as the host sent them).
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 26;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -1988,7 +1991,6 @@ fn grid(raw: &RawStyle) -> Option<(GridStyle, Option<GridText>)> {
 }
 
 /// A grid item's line, encoded with its name's range.
-#[cfg(test)]
 fn raw_grid_line(line: GridLine, name: Label) -> RawGridLine {
     let (kind, integer) = match line {
         GridLine::Auto => (GRID_LINE_AUTO, 0),
@@ -2021,7 +2023,6 @@ fn justification(value: u32) -> Option<JustifyAlign> {
     })
 }
 
-#[cfg(test)]
 fn justify_bits(value: JustifyAlign) -> u32 {
     let index = JUSTIFY_VALUES
         .iter()
@@ -2295,8 +2296,7 @@ pub(crate) fn fixed_raw(
     }
 }
 
-/// Test-only: the raw form of a decoded style, the inverse of `decode_style` for every field.
-#[cfg(test)]
+/// The raw form of a decoded style, the inverse of `decode_style` for every field (`lf_ui_document_read_styles`).
 pub(crate) fn raw_style(style: &Style) -> RawStyle {
     let grid_parts = style
         .grid

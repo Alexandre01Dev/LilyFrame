@@ -6481,3 +6481,107 @@ fn writing_modes_lay_out_as_edge_does() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// What an emulated DOM reads of the layout (document ABI 26): a box where it is drawn in a scrolled container, its
+/// offset parent and offsets as laid out, its client and scroll sizes, used auto margins, and nothing for a node
+/// without a box.
+#[test]
+fn boxes_read_as_the_cssom_view_reads_them() {
+    use crate::flex::Position;
+    use crate::retained::{NodeBoxes, box_flags};
+    let points = |value: f64| Length::Points(value);
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut scroller = sized(200.0, 100.0);
+    scroller.layout.display = Display::Block;
+    scroller.layout.margin.left = points(10.0);
+    scroller.layout.border = edges(2.0);
+    scroller.layout.padding = EdgeLengths {
+        left: points(5.0),
+        top: points(5.0),
+        right: points(5.0),
+        bottom: points(5.0),
+    };
+    scroller.layout.overflow = Overflow::Hidden;
+    let mut content = sized(300.0, 400.0);
+    content.layout.display = Display::Block;
+    content.layout.position = Position::Static;
+    let mut hidden = content;
+    hidden.layout.display = Display::None;
+    let mut centered = sized(100.0, 10.0);
+    centered.layout.display = Display::Block;
+    centered.layout.margin.left = Length::Auto;
+    centered.layout.margin.right = Length::Auto;
+    let mut fixed = sized(20.0, 20.0);
+    fixed.layout.position = Position::Fixed;
+    let (mut document, _) = document();
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), scroller),
+            insert(Some(1), content),
+            insert(Some(1), hidden),
+            insert(Some(0), centered),
+            insert(Some(0), fixed),
+        ],
+        "",
+    );
+    let scrolled = document.set_scroll(ids[1], 30.0, 40.0).unwrap().unwrap();
+    assert_eq!(
+        (scrolled.x, scrolled.y, scrolled.max_x, scrolled.max_y),
+        (30.0, 40.0, 114.0, 314.0)
+    );
+    let boxes = |index: usize| document.node_boxes(ids[index]).unwrap();
+    let rect = |boxes: NodeBoxes| {
+        let rect = boxes.border_box;
+        (rect.x, rect.y, rect.width, rect.height)
+    };
+
+    let container = boxes(1);
+    assert_eq!(container.flags, box_flags::LAID_OUT | box_flags::SCROLLS);
+    assert_eq!(rect(container), (10.0, 0.0, 200.0, 100.0));
+    assert_eq!(
+        (
+            container.margin.left,
+            container.border.top,
+            container.padding.right
+        ),
+        (10.0, 2.0, 5.0)
+    );
+    assert_eq!(container.client, (196.0, 96.0));
+    assert_eq!(container.scroll_size, (310.0, 410.0));
+    assert_eq!(container.scroll, (30.0, 40.0));
+    assert_eq!(container.offset_parent, Some(ids[0]));
+    assert_eq!(container.offset, (10.0, 0.0));
+
+    // Drawn where the scroll moved it; its offsets as laid out, from its positioned container's padding edge.
+    let inner = boxes(2);
+    assert_eq!(inner.flags, box_flags::LAID_OUT);
+    assert_eq!(rect(inner), (17.0 - 30.0, 7.0 - 40.0, 300.0, 400.0));
+    assert_eq!(inner.offset_parent, Some(ids[1]));
+    assert_eq!(inner.offset, (5.0, 5.0));
+    assert_eq!(
+        (inner.client, inner.scroll_size),
+        ((300.0, 400.0), (300.0, 400.0))
+    );
+
+    assert_eq!(boxes(3), NodeBoxes::default());
+    // Auto margins as the layout distributed them.
+    let middle = boxes(4);
+    assert_eq!((middle.margin.left, middle.margin.right), (450.0, 450.0));
+    assert_eq!(rect(middle).0, 450.0);
+    let pinned = boxes(5);
+    assert_eq!(pinned.flags, box_flags::LAID_OUT | box_flags::FIXED);
+    assert_eq!(pinned.offset_parent, None);
+
+    // A removed node is no longer live.
+    apply(
+        &mut document,
+        &[Mutation::RemoveSubtree {
+            target: NodeRef::Existing(ids[3]),
+        }],
+        "",
+    );
+    assert_eq!(document.node_boxes(ids[3]), None);
+}

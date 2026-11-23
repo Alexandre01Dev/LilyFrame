@@ -203,6 +203,67 @@ public readonly record struct UiCursorHit(UiNodeId Node, UiCursor Cursor, uint I
 [StructLayout(LayoutKind.Sequential)]
 public readonly record struct UiScroll(UiNodeId Node, double X, double Y, double MaxX = 0, double MaxY = 0);
 
+/// <summary>What <see cref="UiBox"/> says of a node's box (<c>LF_UI_BOX_*</c>, document ABI 26).</summary>
+[Flags]
+public enum UiBoxFlags : uint
+{
+    /// <summary>No box (<c>display: none</c> on it or an ancestor, <c>display: contents</c>), or no live node.</summary>
+    None = 0,
+    /// <summary>It has a box.</summary>
+    LaidOut = 1,
+    /// <summary>A scroll container (<c>overflow</c> hidden, scroll or auto).</summary>
+    Scrolls = 2,
+    /// <summary>A fixed box or inside one: no scroll offset moves it.</summary>
+    Fixed = 4,
+    /// <summary>An inline box: its client sizes are zero.</summary>
+    Inline = 8,
+}
+
+/// <summary>A node's boxes as the CSSOM View reads them (<c>lf_ui_box</c>, document ABI 26), in scene coordinates.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public readonly record struct UiBox
+{
+    /// <summary>The node, <see cref="UiNodeId.None"/> for one that is not live.</summary>
+    public readonly UiNodeId Node;
+    /// <summary>What the box is.</summary>
+    public readonly UiBoxFlags Flags;
+    private readonly uint _reserved;
+    /// <summary>The border box where it is drawn (<c>getBoundingClientRect</c>): as laid out, moved by its scroll
+    /// containers' offsets.</summary>
+    public readonly double X;
+    /// <summary>See <see cref="X"/>.</summary>
+    public readonly double Y;
+    /// <summary>See <see cref="X"/>.</summary>
+    public readonly double Width;
+    /// <summary>See <see cref="X"/>.</summary>
+    public readonly double Height;
+    /// <summary>Used margins, physical (auto ones as distributed).</summary>
+    public readonly UiEdges Margin;
+    /// <summary>Border widths (<c>clientLeft</c>, <c>clientTop</c>).</summary>
+    public readonly UiEdges Border;
+    /// <summary>Used padding.</summary>
+    public readonly UiEdges Padding;
+    /// <summary>The padding box less the scrollbars (<c>clientWidth</c>); 0 for an inline box.</summary>
+    public readonly double ClientWidth;
+    /// <summary>See <see cref="ClientWidth"/>.</summary>
+    public readonly double ClientHeight;
+    /// <summary>The client size plus how far it scrolls (<c>scrollWidth</c>).</summary>
+    public readonly double ScrollWidth;
+    /// <summary>See <see cref="ScrollWidth"/>.</summary>
+    public readonly double ScrollHeight;
+    /// <summary>Where it is scrolled (<c>scrollLeft</c>).</summary>
+    public readonly double ScrollX;
+    /// <summary>See <see cref="ScrollX"/>.</summary>
+    public readonly double ScrollY;
+    /// <summary>Its nearest positioned ancestor, else (when it is not positioned) its nearest table cell or table, else
+    /// the root; <see cref="UiNodeId.None"/> for the root and a fixed box.</summary>
+    public readonly UiNodeId OffsetParent;
+    /// <summary>Its border box from the offset parent's padding edge, as laid out (<c>offsetLeft</c>).</summary>
+    public readonly double OffsetX;
+    /// <summary>See <see cref="OffsetX"/>.</summary>
+    public readonly double OffsetY;
+}
+
 /// <summary>A grid container's CSS <c>grid-auto-flow</c> (<c>LF_UI_GRID_FLOW_*</c>, document ABI 16).</summary>
 [Flags]
 public enum UiGridFlow : uint

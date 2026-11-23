@@ -718,6 +718,15 @@ impl Workspace {
         &self.records[index as usize]
     }
 
+    /// The record of a laid-out box's child: by the box's record's children (its layout identity) and the child's
+    /// index among them.
+    pub(crate) fn child_record(&self, children: u32, index: u32) -> Option<&BoxRecord> {
+        let record = *self
+            .record_children
+            .get(children as usize + index as usize)?;
+        ((record as usize) < self.records.len()).then(|| &self.records[record as usize])
+    }
+
     pub(crate) fn children_of(&self, record: &BoxRecord) -> &[u32] {
         let start = record.children as usize;
         &self.record_children[start..start + record.child_count as usize]

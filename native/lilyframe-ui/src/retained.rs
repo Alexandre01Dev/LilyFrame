@@ -3616,6 +3616,8 @@ pub use focus::{
 
 mod scroll;
 pub use scroll::{ScrollError, ScrollState};
+mod cssom;
+pub use cssom::{NodeBoxes, box_flags};
 
 mod pointer;
 pub use pointer::{
