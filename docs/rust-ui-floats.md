@@ -49,6 +49,15 @@ are around (before it or placed by it), so its floats and its lines are where th
 floats, or one that placed floats in its parent's context (`FLOATS`), is never taken from the layout cache: a cached
 layout would not place them again, nor see the floats it is beside.
 
+## Forced breaks
+
+A float after a forced break (`<br>`, spaces collapsed after it included) goes on the line after it, not beside the
+content before the break. A break's `clear` (`br { clear: both }`) puts the next line below the floats it names that
+come before it (floats that start above the break line's bottom), and the first float after it too; the floats after
+that one stay on that line, beside it (rule 5 keeps them no higher). A clearing break that ends a run puts its clearance
+in the run's height, as Edge 158 does (`a_clearing_break_puts_the_next_line_below_the_floats`,
+`a_float_after_a_break_and_spaces_goes_on_the_next_line`). The painter replays the clearance with the rooms.
+
 ## Painting
 
 The painter breaks a run's lines again to set its glyphs. Beside floats it uses the rooms the layout gave each line

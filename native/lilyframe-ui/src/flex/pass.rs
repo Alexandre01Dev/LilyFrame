@@ -19,7 +19,7 @@ use std::borrow::Cow;
 use super::style::{
     Align, AlignContent, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
     Float, Justify, JustifyAlign, JustifyContent, Length, Overflow, Position, Style, WritingMode,
-    margin_trim,
+    contain, margin_trim,
 };
 use super::{
     Constraints, ContentMeasurer, FlexError, MAX_FLEX_DEPTH, MeasureAxis, MeasureMode,
@@ -75,7 +75,8 @@ pub(crate) trait LayoutSource {
     fn grid_text(&self, _node: u32) -> Option<&str> {
         None
     }
-    /// Whether any node's writing mode is not `horizontal-tb`: without, the pass reads every style as it is.
+    /// Whether any node's writing mode is not `horizontal-tb` or its direction `ltr`: without, the pass reads every
+    /// style as it is.
     fn writing_modes(&self) -> bool {
         false
     }
@@ -432,8 +433,8 @@ struct VariantRecord {
     source: u32,
     heads: Heads,
     style: Style,
-    /// The writing mode its style is in (its container's).
-    frame: WritingMode,
+    /// The frame its style is in (its container's).
+    frame: frame::Frame,
 }
 
 /// A flex basis that is a size keyword stands for the preferred size it would be; any other, for none.
@@ -577,6 +578,13 @@ pub(crate) struct Workspace {
     grid_cells: Vec<u8>,
     grid_order: Vec<u32>,
     grid_area_scratch: crate::grid::AreaScratch,
+    /// The subgrids being placed or laid out (CSS Grid 2 §9), nested ones above, and where their tracks start and
+    /// end in their content boxes once their parents' are sized.
+    grid_subgrids: Vec<grid::Subgrid>,
+    grid_subgrid_lines: Vec<grid::SubgridLine>,
+    /// What the grids' items carried up from their subgrids hold besides, and room to carry a subgrid's in.
+    grid_carried: Vec<grid::GridCarried>,
+    grid_carried_scratch: Vec<grid::GridCarried>,
     /// The floats of the block formatting contexts being laid out (`float.rs`), nested ones above, and a run's
     /// floats (by child index) with their placed records until its lines are laid out.
     exclusions: Vec<float::Exclusion>,
@@ -584,8 +592,11 @@ pub(crate) struct Workspace {
     /// A run's floats (by child index) and where the content before them ends: the line's top and bottom and how
     /// wide that content is there, from the run's top (`None` before any); a run's lines' tops, heights and where
     /// their content starts.
-    float_anchors: Vec<(u32, Option<[f64; 3]>)>,
+    float_anchors: Vec<(u32, Option<[f64; 3]>, Clear)>,
     run_lines: Vec<[f64; 3]>,
+    /// `flex-wrap: balance`'s least costs and the breaks that give them, per line count and item (`collect_lines`).
+    balance_costs: Vec<f64>,
+    balance_breaks: Vec<u32>,
     /// The rooms runs' lines got beside floats, for the painter (era-scoped, as the records they go with).
     float_lines: Vec<float::FloatLines>,
     float_rooms: Vec<float::Room>,
@@ -768,9 +779,11 @@ impl Workspace {
             content: (0.0, 0.0),
             floats: FloatSpace::default(),
             shared: None,
-            frame: WritingMode::HorizontalTb,
+            frame: frame::Frame::HORIZONTAL,
             uniform: !source.writing_modes(),
             viewport: (available.width, available.height),
+            basis: None,
+            clamp: None,
         }
         .run(root, available);
         // Scratch is empty after a successful pass; an error leaves whatever the failed call had pushed.
@@ -786,6 +799,8 @@ impl Workspace {
         self.float_children.clear();
         self.float_anchors.clear();
         self.run_lines.clear();
+        self.balance_costs.clear();
+        self.balance_breaks.clear();
         if !self.inline_entries.is_empty() {
             // A failed pass left a run open: no node is in a run any more.
             self.inline_entries.clear();
@@ -807,6 +822,10 @@ impl Workspace {
         self.grid_areas.clear();
         self.grid_cells.clear();
         self.grid_order.clear();
+        self.grid_subgrids.clear();
+        self.grid_subgrid_lines.clear();
+        self.grid_carried.clear();
+        self.grid_carried_scratch.clear();
         if result.is_ok() && self.baseline.is_none() {
             self.settle();
         }
@@ -917,19 +936,39 @@ fn key<const N: usize>(values: [Option<f64>; N]) -> ([u64; N], u8) {
     (bits, present)
 }
 
+/// A size-contained axis's content size (CSS Contain 2 §3.2): its `contain-intrinsic-size` there, else 0; `None` for
+/// an axis not contained.
+fn contained(style: &Style, row: bool) -> Option<f64> {
+    let bit = if row {
+        contain::INLINE_SIZE
+    } else {
+        contain::BLOCK_SIZE
+    };
+    (style.contain & bit != 0).then(|| {
+        match if row {
+            style.contain_intrinsic_width
+        } else {
+            style.contain_intrinsic_height
+        } {
+            Length::Points(value) => value.max(0.0),
+            _ => 0.0,
+        }
+    })
+}
+
 /// A source node's style in `frame`'s terms (`frame.rs`); as it is in a document of one writing mode.
 fn view<'s, S: LayoutSource>(
     source: &'s S,
     node: u32,
     uniform: bool,
-    frame: WritingMode,
+    frame: frame::Frame,
 ) -> Cow<'s, Style> {
     let style = source.style(node);
     if uniform {
         return Cow::Borrowed(style);
     }
     let root = source.writing_root(node);
-    if !root && frame == WritingMode::HorizontalTb {
+    if !root && frame == frame::Frame::HORIZONTAL {
         Cow::Borrowed(style)
     } else {
         Cow::Owned(frame::logical(style, frame, root))
@@ -954,13 +993,19 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     /// about to lay its floats out in (`float.rs`).
     floats: FloatSpace,
     shared: Option<(u32, FloatSpace)>,
-    /// The writing mode of the box being laid out: styles are read in its terms (`frame.rs`).
-    frame: WritingMode,
+    /// The frame (writing mode and direction) of the box being laid out: styles are read in its terms (`frame.rs`).
+    frame: frame::Frame,
     /// No node has a writing mode of its own: styles are read as they are.
     uniform: bool,
     /// The available size the pass was given (physical): an orthogonal box's room where its containing block gives
     /// none.
     viewport: (Option<f64>, Option<f64>),
+    /// The orthogonal box being laid out in its own frame and the size its own percentage margins and padding resolve
+    /// against: its containing block's inline size, in the containing block's writing mode (`across`).
+    basis: Option<(u32, Option<f64>)>,
+    /// The lines a line-clamping box (`-webkit-line-clamp`) still lets its formatting context have: 0 once the last
+    /// one is laid out, none outside such a box or in a formatting context of another.
+    clamp: Option<u32>,
 }
 
 impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
@@ -979,18 +1024,28 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
     }
 
-    /// The writing mode a node lays its content out in.
-    fn writing_mode(&self, node: u32) -> WritingMode {
-        self.source.style(self.source_of(node)).writing_mode
+    /// What a node's own percentage margins and padding resolve against: its containing block's width, but for an
+    /// orthogonal box laid out in its own frame (`across`).
+    fn edge_basis(&self, node: u32, cb_width: Option<f64>) -> Option<f64> {
+        match self.basis {
+            Some((root, basis)) if root == node => basis,
+            _ => cb_width,
+        }
+    }
+
+    /// The frame a node lays its content out in.
+    fn frame_of(&self, node: u32) -> frame::Frame {
+        frame::Frame::of(self.source.style(self.source_of(node)))
     }
 
     /// Whether a child's block size is along this frame's inline axis (`frame.rs`).
     fn orthogonal(&self, child: u32) -> bool {
-        !self.uniform && self.writing_mode(child).is_vertical() != self.frame.is_vertical()
+        !self.uniform && self.frame_of(child).is_vertical() != self.frame.is_vertical()
     }
 
     /// A box whose writing mode is not the frame's (CSS Writing Modes 3 §3.1, §7.3): laid out in its own as the root
     /// of a formatting context, its sizes and constraints turned across, its record turned back into the frame's.
+    #[allow(clippy::too_many_arguments)]
     fn across(
         &mut self,
         node: u32,
@@ -998,11 +1053,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         (cb_width, cb_height): (Option<f64>, Option<f64>),
         (forced_width, forced_height): (Option<f64>, Option<f64>),
         (limit_width, limit_height): (Option<f64>, Option<f64>),
+        collapse: bool,
         indefinite_height: bool,
     ) -> Result<u32, PassError> {
         let outer = self.frame;
-        let inner = self.writing_mode(node);
+        let inner = self.frame_of(node);
         let swap = outer.is_vertical() != inner.is_vertical();
+        // Another direction only: the block axis and its margins and baselines are the parent's.
+        let same_block = outer.mode == inner.mode;
+        let saved = self.basis;
+        if swap {
+            self.basis = Some((node, cb_width));
+        }
         let turn = |pair: (Option<f64>, Option<f64>)| if swap { (pair.1, pair.0) } else { pair };
         let (cb_width, cb_height) = turn((cb_width, cb_height));
         let (forced_width, forced_height) = turn((forced_width, forced_height));
@@ -1027,16 +1089,26 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             forced_height,
             limit_width,
             limit_height,
-            false,
+            collapse && same_block,
             indefinite_height && !swap,
         );
         self.frame = outer;
+        self.basis = saved;
         let record = self.ws.records[result? as usize];
         let (width, height) = if swap {
             (record.height, record.width)
         } else {
             (record.width, record.height)
         };
+        if same_block {
+            return self.push_record(BoxRecord {
+                x: 0.0,
+                y: 0.0,
+                padding: frame::reframe(record.padding, inner, outer),
+                margins: frame::reframe(record.margins, inner, outer),
+                ..record
+            });
+        }
         let mut flags = record.flags & !(THROUGH | VERTICAL_BAR | HORIZONTAL_BAR);
         if swap {
             if record.flags & VERTICAL_BAR != 0 {
@@ -1437,13 +1509,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if depth > MAX_FLEX_DEPTH {
             return Err(self.fail(node, FlexError::DepthLimit));
         }
-        if !self.uniform && self.writing_mode(node) != self.frame {
+        if !self.uniform && self.frame_of(node) != self.frame {
             return self.across(
                 node,
                 depth,
                 (cb_width, cb_height),
                 (forced_width, forced_height),
                 (limit_width, limit_height),
+                collapse,
                 indefinite_height,
             );
         }
@@ -1476,6 +1549,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // time (`float.rs`).
         let around = matches!(self.shared, Some((shared, space))
             if shared == node && self.ws.exclusions.len() > space.base);
+        // An orthogonal root's percentage margins and padding read a basis the key does not hold.
+        let based = self.basis.is_some_and(|(root, _)| root == node)
+            && (style
+                .margin
+                .lengths()
+                .into_iter()
+                .any(|length| matches!(length, Length::Percent(_)))
+                || style
+                    .padding
+                    .lengths()
+                    .into_iter()
+                    .any(|length| matches!(length, Length::Percent(_))));
+        // A subgrid lays out in its parent's tracks, which the key does not hold.
+        // A box in a line clamp's formatting context ends where its lines run out, which the key does not hold.
+        let around =
+            around || based || self.subgridded(node) || self.clamp.is_some_and(|left| left > 0);
         if !around && let Some(cached) = self.lookup_layout(node, bits, present) {
             return Ok(cached);
         }
@@ -1532,8 +1621,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if style.display == Display::None {
             return self.hidden(node, depth);
         }
-        let padding = style.padding.resolve(cb_width);
-        let margin = style.margin.resolve(cb_width);
+        let basis = self.edge_basis(node, cb_width);
+        let padding = style.padding.resolve(basis);
+        let margin = style.margin.resolve(basis);
         let extra_width = padding.horizontal() + style.border.horizontal();
         let extra_height = padding.vertical() + style.border.vertical();
         let mut width =
@@ -1724,6 +1814,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 break record;
             }
             gutters = next;
+        };
+        // Size containment: an automatic block size is the contained content's.
+        let record = if style.contain & contain::BLOCK_SIZE != 0 && height.is_none() {
+            self.contain_height(node, record, &style, cb_height, extra_height + gutters.1)?
+        } else {
+            record
         };
         // A width the content gave, outside a keyword limit: laid out again at the limit.
         if !sized && let Some(limits) = limits {
@@ -1962,17 +2058,44 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.content = (content.width, content.height);
             record
         } else if style.display == Display::Table {
-            self.table(node, depth, sizes, limit_width)?
+            let outer = self.clamp.take();
+            let record = self.table(node, depth, sizes, limit_width);
+            self.clamp = outer;
+            record?
         } else if style.display == Display::Grid {
-            self.grid(node, depth, sizes, limit_width)?
+            let outer = self.clamp.take();
+            let record = self.grid(node, depth, sizes, limit_width);
+            self.clamp = outer;
+            record?
         } else if style.display.is_block()
             || style.display.is_table_part()
             // A layout source never shows a `display: contents` node, but for a root: laid out as a block.
             || style.display == Display::Contents
         {
-            self.block(node, depth, sizes, limit_width, collapse)?
+            // A line clamp counts the lines of its own formatting context: a clamping box with an automatic height
+            // opens one (`-webkit-line-clamp`), a block in it joins it, any other box lays its content out without.
+            let outer = self.clamp;
+            let opens = style.line_clamp > 0 && sizes.height.is_none();
+            let joins = style.display == Display::Block
+                && !style.inline
+                && !independent_context(style)
+                && style.float == Float::None
+                && !style.position.out_of_flow();
+            if opens {
+                self.clamp = Some(style.line_clamp);
+            } else if !joins {
+                self.clamp = None;
+            }
+            let record = self.block(node, depth, sizes, limit_width, collapse);
+            if opens || !joins {
+                self.clamp = outer;
+            }
+            record?
         } else {
-            self.flex(node, depth, sizes, limit_width)?
+            let outer = self.clamp.take();
+            let record = self.flex(node, depth, sizes, limit_width);
+            self.clamp = outer;
+            record?
         };
         let record_mut = &mut self.ws.records[record as usize];
         if gutter_width > 0.0 {
@@ -1986,6 +2109,30 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
 
     /// The margins a `stretch` height leaves out: both, but in a block one at an edge of the block with no border or
     /// padding (it collapses through that edge).
+    /// A size-contained box's record with its automatic block size from `contain-intrinsic-size` (else nothing) and its
+    /// padding, border and scrollbar: its children are laid out in it all the same. Apart from `compute_core`, whose
+    /// frame every tree level holds.
+    #[inline(never)]
+    fn contain_height(
+        &mut self,
+        node: u32,
+        record: u32,
+        style: &Style,
+        cb_height: Option<f64>,
+        extra: f64,
+    ) -> Result<u32, PassError> {
+        if self.is_measured(node) {
+            return Ok(record);
+        }
+        let laid = self.ws.records[record as usize];
+        let content = contained(style, false).unwrap_or(0.0);
+        let height = clamp_dimension(content + extra, style, false, cb_height, extra);
+        if height == laid.height {
+            return Ok(record);
+        }
+        self.push_record(BoxRecord { height, ..laid })
+    }
+
     fn stretch_margins(&self, node: u32, margin: Edges) -> (f64, f64) {
         let source = self.source;
         let own = self.style(self.source_of(node));
@@ -2101,7 +2248,42 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// Ask the measurer, or answer from the leaf's cache: a measurer is deterministic, so a request it answered for
     /// this content is answered again without calling it (L5 calls it whenever its own caches miss). The list is
     /// kept most recently used first, so the answers every layout asks for (max- and min-content) stay in it.
+    /// The measurer's answer in the frame's axes: replaced content (an image, a canvas) has a physical natural size,
+    /// asked and given across in a vertical frame; text is measured along its lines, as it is laid out.
     fn measure(&mut self, node: u32, request: MeasureRequest) -> Result<Size, PassError> {
+        let style = self.style(node);
+        if style.contain != 0 {
+            let size = self.measure_framed(node, request)?;
+            return Ok(Size {
+                width: constrain(contained(&style, true).unwrap_or(size.width), request.width),
+                height: constrain(
+                    contained(&style, false).unwrap_or(size.height),
+                    request.height,
+                ),
+            });
+        }
+        self.measure_framed(node, request)
+    }
+
+    fn measure_framed(&mut self, node: u32, request: MeasureRequest) -> Result<Size, PassError> {
+        if !self.uniform
+            && self.frame.is_vertical()
+            && self.source.is_replaced(self.source_of(node))
+        {
+            let turned = MeasureRequest {
+                width: request.height,
+                height: request.width,
+            };
+            let size = self.measure_physical(node, turned)?;
+            return Ok(Size {
+                width: size.height,
+                height: size.width,
+            });
+        }
+        self.measure_physical(node, request)
+    }
+
+    fn measure_physical(&mut self, node: u32, request: MeasureRequest) -> Result<Size, PassError> {
         let source = self.source_of(node);
         let (modes, sizes) = measure_key(request);
         let head = self.ws.sources[source as usize].measures;
@@ -2215,16 +2397,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             return Err(self.fail(node, FlexError::DepthLimit));
         }
         // A box in another writing mode contributes in its own: an inline size across is a block size there.
-        if !self.uniform && self.writing_mode(node) != self.frame {
+        if !self.uniform && self.frame_of(node) != self.frame {
             let outer = self.frame;
-            let inner = self.writing_mode(node);
+            let inner = self.frame_of(node);
+            let saved = self.basis;
             self.frame = inner;
             let result = if inner.is_vertical() != outer.is_vertical() {
+                self.basis = Some((node, cb_width));
                 self.intrinsic(node, depth, !row, minimum, cb_height, cb_width)
             } else {
                 self.intrinsic(node, depth, row, minimum, cb_width, cb_height)
             };
             self.frame = outer;
+            self.basis = saved;
             return result;
         }
         let (bits, present) = intrinsic_key(&self.style(node), row, true, cb_width, cb_height);
@@ -2236,7 +2421,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if style.display == Display::None {
             return Ok(0.0);
         }
-        let extra = extra_of(&style, row, cb_width);
+        let extra = extra_of(&style, row, self.edge_basis(node, cb_width));
         // A replaced box with a percentage width or maximum width contributes as if they resolved against zero to a
         // min-content width (CSS Sizing 3 §5.2.2, compressible replaced elements; Edge 158).
         let compressible = row
@@ -2260,7 +2445,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // A definite size, or the size its ratio gives, is the contribution: the content's would be thrown away.
         let transferred = match (specified, style.aspect_ratio) {
             (None, Some(ratio)) => {
-                let other_extra = extra_of(&style, !row, cb_width);
+                let other_extra = extra_of(&style, !row, self.edge_basis(node, cb_width));
                 dimension(
                     if row { style.height } else { style.width },
                     if row { cb_height } else { cb_width },
@@ -2287,7 +2472,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         // A ratio transfers the other axis's limits (CSS Sizing 4 §5.2.1): a min-height makes a min-width.
         if let (Some(ratio), None) = (style.aspect_ratio, specified) {
-            let other = extra_of(&style, !row, cb_width);
+            let other = extra_of(&style, !row, self.edge_basis(node, cb_width));
             result = transferred_limits(
                 &style,
                 row,
@@ -2309,6 +2494,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     }
 
     fn lookup_intrinsic(&self, node: u32, flags: u8, bits: [u64; 2], present: u8) -> Option<f64> {
+        // A subgrid's sizes follow its parent's placement, which the key does not hold.
+        if self.subgridded(node) {
+            return None;
+        }
         let mut entry = self.heads(node).intrinsic;
         while entry != NONE {
             let candidate = &self.ws.intrinsic_entries[entry as usize];
@@ -2328,6 +2517,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         present: u8,
         value: f64,
     ) -> Result<(), PassError> {
+        if self.subgridded(node) {
+            return Ok(());
+        }
         let next = self.heads(node).intrinsic;
         let index = self.ws.intrinsic_entries.len();
         if index >= NONE as usize {
@@ -2358,6 +2550,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         known_height: Option<f64>,
     ) -> Result<f64, PassError> {
         let style = self.style(node);
+        // Size containment: the content is as if there were none (or as `contain-intrinsic-size` says).
+        if let Some(size) = contained(&style, row) {
+            return Ok(size);
+        }
         if self.is_measured(node) {
             let along = MeasureAxis::new(
                 if minimum {
@@ -2367,7 +2563,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 },
                 0.0,
             );
-            let extra_other = extra_of(&style, !row, cb_width);
+            let extra_other = extra_of(&style, !row, self.edge_basis(node, cb_width));
             let other_reference = if row { cb_height } else { cb_width };
             // The leaf is measured at its definite cross size, within its min and max sizes (Chromium measures
             // `width: 100%; max-width: 200px` text at 200).
@@ -2384,7 +2580,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 None
             } else {
                 cb_width.map(|width| {
-                    let available = width - sum(style.margin.resolve(cb_width), true);
+                    let available =
+                        width - sum(style.margin.resolve(self.edge_basis(node, cb_width)), true);
                     let maximum = dimension(style.max_width, cb_width, extra_other, &style);
                     f64::min(available, maximum.unwrap_or(INFINITY)).max(0.0)
                 })
@@ -2417,14 +2614,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if let Some(value) = self.lookup_intrinsic(node, flags, bits, present) {
             return Ok(value);
         }
-        let extra_width = extra_of(&style, true, cb_width);
-        let extra_height = extra_of(&style, false, cb_width);
+        let extra_width = extra_of(&style, true, self.edge_basis(node, cb_width));
+        let extra_height = extra_of(&style, false, self.edge_basis(node, cb_width));
         // The inner width the children see: the definite width within the min and max widths; for a block size
         // with an auto width, the containing block's width the container fills (less its margins).
         let inner_width = dimension(style.width, cb_width, extra_width, &style)
             .or_else(|| {
                 (!row).then_some(cb_width).flatten().map(|width| {
-                    (width - sum(style.margin.resolve(cb_width), true)).max(extra_width)
+                    (width - sum(style.margin.resolve(self.edge_basis(node, cb_width)), true))
+                        .max(extra_width)
                 })
             })
             .map(|width| {
@@ -2616,7 +2814,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(*lefts + *rights)
     }
 
-    /// A column-wrap flex container's max-content width, its items broken into columns of `room` (its inner height):
+    /// A column-wrap flex container's max-content width, its items (in `order`) broken into columns of `room` (its inner height):
     /// each item as tall as its flex base size within its min and max heights, each column as wide as its widest
     /// item's max-content contribution, the columns and their gaps added up.
     fn column_wrap_width(
@@ -2630,13 +2828,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let row_gap = style.row_gap.resolve(Some(room)).unwrap_or(0.0);
         let column_gap = style.column_gap.resolve(inner_width).unwrap_or(0.0);
         let (child_base, count) = self.push_children(node)?;
-        let (mut total, mut columns) = (0.0f64, 0usize);
-        let (mut column_main, mut column_cross, mut in_column) = (0.0f64, 0.0f64, 0usize);
+        let flow_base = self.ws.flow.len();
         for index in 0..count {
             let child = self.ws.children[child_base + index];
-            if !self.in_flow(child) {
-                continue;
+            if self.in_flow(child) {
+                push(&mut self.ws.flow, (child, index as u32))?;
             }
+        }
+        self.sort_flow(flow_base);
+        let (mut total, mut columns) = (0.0f64, 0usize);
+        let (mut column_main, mut column_cross, mut in_column) = (0.0f64, 0.0f64, 0usize);
+        for flow in flow_base..self.ws.flow.len() {
+            let (child, _) = self.ws.flow[flow];
             let child_style = self.style(child);
             let child_style = &*child_style;
             let margins = child_style.margin.resolve(inner_width);
@@ -2664,6 +2867,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             total += column_cross;
             columns += 1;
         }
+        self.ws.flow.truncate(flow_base);
         self.ws.children.truncate(child_base);
         Ok(total + columns.saturating_sub(1) as f64 * column_gap)
     }
@@ -3083,6 +3287,28 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             ) - main_inset)
                 .max(0.0);
         }
+        // A single-line row sized by its content in less room than it wants is fit-content wide: never below its
+        // min-content width (CSS Sizing 3 §5.1, as Chromium), its maximum still winning.
+        if row
+            && definite_main.is_none()
+            && style.wrap == FlexWrap::NoWrap
+            && let Some(limit) = limit_width
+            && (limit - main_inset).max(0.0) < natural_main - EPSILON
+        {
+            let minimum = self
+                .intrinsic_content(node, depth, true, true, cb_width, cb_height, None)?
+                .min(natural_main);
+            if main_size < minimum - EPSILON {
+                main_size = (clamp_dimension(
+                    minimum + main_inset,
+                    &style,
+                    row,
+                    main_reference,
+                    main_extra,
+                ) - main_inset)
+                    .max(0.0);
+            }
+        }
         if row && definite_main.is_none() && style.wrap != FlexWrap::NoWrap {
             // A wrapping row sized by its content is fit-content wide, as CSS and Chromium size it: its max-content
             // width (every item on one line) within the space it has, but never less than its widest item. Its
@@ -3173,6 +3399,21 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     line.descent = f64::max(line.descent, outer_cross - ascent);
                     line.baseline_items = true;
                     line.cross_size = f64::max(line.cross_size, line.ascent + line.descent);
+                }
+                // Last-baseline alignment: the same at the line's end, from the items' last baselines.
+                if row
+                    && !cross_reverse
+                    && alignment(&style, &item_style) == Align::LastBaseline
+                    && !has_auto_margins(&item_style.margin, !row)
+                {
+                    let laid = &self.ws.records[record as usize];
+                    let below = item.margins.bottom + laid.height
+                        - self.ws.last_baseline(laid).unwrap_or(laid.height);
+                    let line = &mut self.ws.lines[line];
+                    line.last_descent = f64::max(line.last_descent, below);
+                    line.last_ascent = f64::max(line.last_ascent, outer_cross - below);
+                    line.cross_size =
+                        f64::max(line.cross_size, line.last_ascent + line.last_descent);
                 }
                 self.ws.items[item_index].record = record;
             }
@@ -3368,6 +3609,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         for item_index in item_base..item_base + item_count {
             let item = self.ws.items[item_index];
             let size = item.hypothetical() + sum(item.margins, row);
+            // Balancing counts an item at nothing at least: negative margins do not let it share a line (as Edge 158).
+            let size = if wrap == FlexWrap::Balance {
+                size.max(0.0)
+            } else {
+                size
+            };
             let breaks = if self.ws.lines.len() == line_base {
                 true
             } else {
@@ -3388,6 +3635,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         ascent: 0.0,
                         descent: 0.0,
                         baseline_items: false,
+                        last_ascent: 0.0,
+                        last_descent: 0.0,
                     },
                 )?;
                 occupied = 0.0;
@@ -3400,7 +3649,85 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.ws.lines[last].count += 1;
             occupied += size;
         }
+        let count = self.ws.lines.len() - line_base;
+        if wrap == FlexWrap::Balance
+            && count > 1
+            && let Some(available) = available
+        {
+            self.balance_lines(line_base, count, available, gap, row)?;
+        }
         Ok((line_base, self.ws.lines.len() - line_base))
+    }
+
+    /// `flex-wrap: balance` (as Edge 158 breaks them): the `count` lines `wrap` made, their items shared again so
+    /// that the squares of what each line leaves of `available` add up to the least (the last line's too), a tie to
+    /// the earlier lines' holding more. Lines are left as they are past 4,096 items or 1,048,576 entries.
+    fn balance_lines(
+        &mut self,
+        line_base: usize,
+        count: usize,
+        available: f64,
+        gap: f64,
+        row: bool,
+    ) -> Result<(), PassError> {
+        let first = self.ws.lines[line_base].start as usize;
+        let items = self.ws.line_items.len() - first;
+        if items > 4096 || (count + 1) * (items + 1) > 1 << 20 {
+            return Ok(());
+        }
+        let size = |pass: &Self, at: usize| {
+            let item = pass.ws.items[pass.ws.line_items[first + at] as usize];
+            (item.hypothetical() + sum(item.margins, row)).max(0.0)
+        };
+        // costs[k * (items + 1) + j]: the least cost of the first j items in k lines; breaks: where its last starts.
+        let width = items + 1;
+        self.ws.balance_costs.clear();
+        self.ws.balance_breaks.clear();
+        for _ in 0..(count + 1) * width {
+            push(&mut self.ws.balance_costs, f64::INFINITY)?;
+            push(&mut self.ws.balance_breaks, 0)?;
+        }
+        self.ws.balance_costs[0] = 0.0;
+        for lines in 1..=count {
+            for end in 1..=items {
+                // The line from `start` to `end`, its items as long as they fit (one alone always does).
+                let mut length = 0.0;
+                let mut best = (f64::INFINITY, 0u32);
+                for start in (0..end).rev() {
+                    length += size(self, start) + if start + 1 < end { gap } else { 0.0 };
+                    if start + 1 < end && length > available + EPSILON {
+                        break;
+                    }
+                    let before = self.ws.balance_costs[(lines - 1) * width + start];
+                    if before.is_infinite() {
+                        continue;
+                    }
+                    let slack = (available - length).max(0.0);
+                    let cost = before + slack * slack;
+                    // A tie goes to the later start: the earlier lines hold more.
+                    if cost < best.0 - EPSILON
+                        || (cost <= best.0 + EPSILON && start as u32 > best.1)
+                    {
+                        best = (cost, start as u32);
+                    }
+                }
+                self.ws.balance_costs[lines * width + end] = best.0;
+                self.ws.balance_breaks[lines * width + end] = best.1;
+            }
+        }
+        if self.ws.balance_costs[count * width + items].is_infinite() {
+            return Ok(());
+        }
+        // The lines again, from the last: each one's start.
+        let mut end = items;
+        for line in (0..count).rev() {
+            let start = self.ws.balance_breaks[(line + 1) * width + end] as usize;
+            let entry = &mut self.ws.lines[line_base + line];
+            entry.start = (first + start) as u32;
+            entry.count = (end - start) as u32;
+            end = start;
+        }
+        Ok(())
     }
 
     fn drop_lines(&mut self, line_base: usize) {
@@ -3562,6 +3889,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             cross_size: line_cross,
             ascent: line_ascent,
             baseline_items,
+            last_descent: line_last_descent,
             ..
         } = self.ws.lines[line];
         // The line's baseline, from the container's border-box top: the shared baseline of its baseline-aligned
@@ -3649,6 +3977,33 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 };
                 item_cross = cross_of(&self.ws.records[record as usize], row);
                 cross_free = line_cross - item_cross - sum(item.margins, !row);
+            } else if !row
+                && parent.wrap != FlexWrap::NoWrap
+                && !auto_cross
+                && style.width.is_auto()
+                && line_cross > frame.cross_size + EPSILON
+                && item_cross + sum(item.margins, !row) < line_cross - EPSILON
+            {
+                // A multi-line column's line wider than the container: an item not stretched fits in the line, not
+                // in the container (as Chromium).
+                let room = (line_cross - sum(item.margins, !row)).max(0.0);
+                let indefinite = frame.indefinite_main
+                    && !item.definite_basis
+                    && self.reads_percent_height(item.node);
+                record = self.compute(
+                    item.node,
+                    frame.depth,
+                    frame.cb_width,
+                    frame.cb_height,
+                    None,
+                    Some(item.target),
+                    Some(room),
+                    None,
+                    false,
+                    indefinite,
+                )?;
+                item_cross = cross_of(&self.ws.records[record as usize], row);
+                cross_free = line_cross - item_cross - sum(item.margins, !row);
             }
             let mut margins = item.margins;
             let mut cross_offset = 0.0;
@@ -3678,6 +4033,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                                 cross_reverse,
                             )
                     }
+                    // Its last baseline on the line's shared last baseline; else (a column, wrap-reverse) at the end.
+                    Align::LastBaseline if row && !cross_reverse => {
+                        let laid = &self.ws.records[record as usize];
+                        let below = margins.bottom + laid.height
+                            - self.ws.last_baseline(laid).unwrap_or(laid.height);
+                        line_cross - line_last_descent - (item_cross + sum(margins, !row) - below)
+                    }
+                    Align::LastBaseline => cross_free,
                     _ => 0.0,
                 };
             }
@@ -3854,6 +4217,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             own && padding.bottom == 0.0 && style.border.bottom == 0.0 && height.is_none();
         // `committed` is where the next box would start without the margins still pending in `active`.
         let mut committed = style.border.top + padding.top;
+        // Where the line clamp's last line ends in this box, when it is in it.
+        let mut clamp_end: Option<f64> = None;
         let mut active = MarginSet::ZERO;
         let mut first = MarginSet::ZERO;
         let mut collapsing_first = true;
@@ -3918,7 +4283,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 )?;
                 if self.ws.float_anchors.len() > anchors {
                     for at in anchors..self.ws.float_anchors.len() {
-                        let (member, anchor) = self.ws.float_anchors[at];
+                        let (member, anchor, cleared) = self.ws.float_anchors[at];
                         let child = self.ws.children[child_base + member as usize];
                         let placed = self.lay_out_float_after(
                             child,
@@ -3926,7 +4291,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                             (inner_width, inner_height),
                             content_left,
                             run_top,
-                            anchor,
+                            (anchor, cleared),
                         )?;
                         push(&mut self.ws.float_children, (member, placed))?;
                     }
@@ -3947,6 +4312,23 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     self.ws.results[result_base + member as usize] = placed;
                 }
                 self.ws.float_children.truncate(scratch);
+                // The run's lines count against a line clamp: the last one it lets in ends this box there.
+                if let Some(left) = self.clamp
+                    && left > 0
+                    && lines.count > 0
+                {
+                    let count = u32::try_from(lines.count).unwrap_or(u32::MAX);
+                    if count >= left {
+                        if let Some([top, height, _]) =
+                            self.ws.run_lines.get(left as usize - 1).copied()
+                        {
+                            clamp_end = clamp_end.or(Some(run_top + top + height));
+                        }
+                        self.clamp = Some(0);
+                    } else {
+                        self.clamp = Some(left - count);
+                    }
+                }
                 if lines.count > 0 {
                     if first_baseline.is_none() {
                         first_baseline = lines.first_baseline.map(|baseline| run_top + baseline);
@@ -3984,7 +4366,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // A table is as wide as its content, within the line (CSS 2.1 §17.5.2), as if aligned.
             let aligned = aligned || child_style.display == Display::Table;
             // An orthogonal box's width is its block size, from its content (`frame.rs`).
-            let fill = if child_style.width.is_auto()
+            // `stretch` fills the line as `auto` does, beside the floats a box that avoids them is beside.
+            let fill = if (child_style.width.is_auto() || child_style.width == Length::Stretch)
                 && !ratio_width
                 && !aligned
                 && !self.orthogonal(child)
@@ -4020,8 +4403,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 (space.x + content_left, space.x + content_left + inner_width);
             let mut tries = 0usize;
             let mut shift = 0.0;
+            // Each try lays the box out with the lines the clamp had left before it.
+            let clamp_before = self.clamp;
             loop {
                 tries += 1;
+                self.clamp = clamp_before;
                 let mut fill_width = fill;
                 let mut room = inner_width;
                 if avoids {
@@ -4139,6 +4525,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     inner_height,
                 )?;
                 self.ws.results[result_base + index] = placed;
+                // The clamp's last line in this child: this box ends where the child does.
+                if clamp_end.is_none()
+                    && clamp_before.is_some_and(|left| left > 0)
+                    && self.clamp == Some(0)
+                {
+                    clamp_end = Some(child_top + laid_out.height);
+                }
                 let placed_record = &self.ws.records[placed as usize];
                 // The container's baselines come from where its children are before their relative offsets (as Chromium).
                 if first_baseline.is_none() {
@@ -4238,6 +4631,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 ),
             ),
             Some(height) => height,
+            // Clamped: its content ends after the last line the clamp lets in, its margins kept inside.
+            None if clamp_end.is_some() => {
+                own_bottom = false;
+                let end =
+                    clamp_end.unwrap_or(0.0) + padding.bottom + style.border.bottom + gutter_height;
+                clamp_dimension(end.max(0.0), &style, false, cb_height, extra_height)
+            }
             None => {
                 let offset = if own_bottom { 0.0 } else { trailing.resolve() };
                 let used =
@@ -4788,6 +5188,10 @@ struct FlexLine {
     ascent: f64,
     descent: f64,
     baseline_items: bool,
+    /// Last-baseline-aligned items: the largest distance from their last baseline to a margin-box bottom, and above
+    /// it.
+    last_ascent: f64,
+    last_descent: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -4928,13 +5332,15 @@ fn static_position(
         return offset + start_edge(margins, horizontal, false);
     }
     let (mut start, reverse) = if main_axis {
-        (
-            distribution(Distribute::from_justify(parent.justify_content), free, 1).0,
-            is_reverse(parent),
-        )
+        // Alone on its line: `space-around` and `space-evenly` center it, though it overflows (as Edge).
+        let distribute = match Distribute::from_justify(parent.justify_content) {
+            Distribute::Around | Distribute::Evenly => Distribute::Center,
+            other => other,
+        };
+        (distribution(distribute, free, 1).0, is_reverse(parent))
     } else {
         let start = match alignment(parent, child) {
-            Align::FlexEnd | Align::Baseline => free,
+            Align::FlexEnd | Align::Baseline | Align::LastBaseline => free,
             Align::Center => free / 2.0,
             _ => 0.0,
         };
@@ -5108,6 +5514,8 @@ fn reads_room(style: &Style, row: bool) -> bool {
         reads(style.width) || reads(style.min_width) || reads(style.max_width)
     } else {
         style.height == Length::Stretch
+            || style.min_height == Length::Stretch
+            || style.max_height == Length::Stretch
     }
 }
 
@@ -5132,27 +5540,31 @@ fn clamp_dimension(
     {
         return value.max(extra);
     }
-    let minimum = dimension(
-        if row {
-            style.min_width
-        } else {
-            style.min_height
-        },
-        reference,
-        extra,
-        style,
-    )
+    // A `stretch` minimum or maximum height (CSS Sizing 3 §3.2): the containing block's definite height less the box's
+    // margins (and an absolute box's insets), none with an indefinite one.
+    let limit = |length: Length| {
+        if !row && length == Length::Stretch {
+            let insets = if style.position.out_of_flow() {
+                style.inset.resolve(reference).vertical()
+            } else {
+                0.0
+            };
+            let margins = style.margin.resolve(None).vertical();
+            return reference.map(|cb| (cb - insets - margins).max(extra));
+        }
+        dimension(length, reference, extra, style)
+    };
+    let minimum = limit(if row {
+        style.min_width
+    } else {
+        style.min_height
+    })
     .unwrap_or(extra);
-    let maximum = dimension(
-        if row {
-            style.max_width
-        } else {
-            style.max_height
-        },
-        reference,
-        extra,
-        style,
-    )
+    let maximum = limit(if row {
+        style.max_width
+    } else {
+        style.max_height
+    })
     .unwrap_or(INFINITY);
     f64::max(minimum, f64::min(value, maximum))
 }
