@@ -30,6 +30,7 @@ pub mod scrollbar;
 pub mod selection;
 pub mod style;
 pub mod svg;
+pub mod trace;
 pub mod truetype;
 pub mod view;
 

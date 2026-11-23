@@ -19,6 +19,10 @@ pub const BUFFER_TOO_SMALL: u32 = 7;
 
 pub const OP_INSERT: u32 = 1;
 pub const OP_PATCH: u32 = 2;
+/// Moves `target` under `parent` (before `before`, or last); fields and semantics 0, a zero style.
+pub const OP_MOVE: u32 = 3;
+/// Takes `target` and everything under it out of the document.
+pub const OP_REMOVE_SUBTREE: u32 = 4;
 pub const REF_NONE: u32 = 0;
 pub const REF_EXISTING: u32 = 1;
 pub const REF_INSERTED: u32 = 2;

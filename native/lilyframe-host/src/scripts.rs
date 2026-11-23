@@ -25,6 +25,12 @@ pub trait JsWorld {
     fn run_jobs(&mut self) -> Result<(), String>;
     /// `lfjs_load_bytecode`: a script's envelope, used when that very source runs. False when refused.
     fn load_bytecode(&mut self, envelope: &[u8]) -> bool;
+    /// Whether the bridge maps an envelope from its file and takes a script's marker for its source
+    /// (`lfjs_load_bytecode_file`, both came together): a site file with an envelope is then given so, and script.load
+    /// answers its marker (`take_bytecode_files`).
+    fn loads_bytecode_files(&self) -> bool {
+        false
+    }
 }
 
 /// The page's DOM as the bundle carries it (`DOMS`).
@@ -62,6 +68,10 @@ struct HostData {
     element_node: HashMap<i32, usize>,
     node_element: HashMap<usize, i32>,
     messages: Vec<(String, String)>,
+    /// The bridge takes envelopes by file and markers (`JsWorld::loads_bytecode_files`).
+    markers: bool,
+    /// Envelopes for the host to give by file before it answers (`take_bytecode_files`).
+    bytecode_files: Vec<String>,
 }
 
 thread_local! {
@@ -118,11 +128,24 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         }
         "script.load" => {
             let src = arg.trim_matches('"');
-            data.sources
+            let known = data
+                .sources
                 .get(src)
                 .or_else(|| data.sources.iter().find(|(k, _)| src.ends_with(k.as_str())).map(|(_, v)| v))
-                .cloned()
-                .or_else(|| site_file(data.site_root.as_deref()?, src))
+                .cloned();
+            if known.is_some() {
+                return known;
+            }
+            let root = data.site_root.clone()?;
+            let file = site_path(&root, src)?;
+            // With an envelope from the site's build: its marker, the envelope given by file, the text never read.
+            if data.markers
+                && let Some((marker, envelope)) = bytecode_of_file(&root, &file)
+            {
+                data.bytecode_files.push(envelope);
+                return Some(marker);
+            }
+            std::fs::read(&file).ok().map(|b| lilyframe_compiler::site::decode_text(&b))
         }
         "focus" => {
             let node = *data.element_node.get(&arg.trim().parse::<i32>().ok()?)?;
@@ -160,6 +183,9 @@ pub struct Scripts {
     /// Records the page could not take without the compiler (structure, restyling attributes, style sheets).
     pub needs_compile: u32,
     pub texts_in_place: u32,
+    /// Batches of changes compiled into the page's tree in place, and those that had to compile the whole page again.
+    pub structures_in_place: u32,
+    pub structures_compiled: u32,
     pub bytecode_given: u32,
     reported: bool,
     /// The page compiled in the process: the records are applied to its DOM, which is compiled again when they may
@@ -235,6 +261,8 @@ impl Scripts {
                 element_node,
                 node_element,
                 messages: Vec::new(),
+                markers: world.loads_bytecode_files(),
+                bytecode_files: Vec::new(),
             })),
             text_parent,
             styles,
@@ -242,6 +270,8 @@ impl Scripts {
             next_due: None,
             needs_compile: 0,
             texts_in_place: 0,
+            structures_in_place: 0,
+            structures_compiled: 0,
             bytecode_given: 0,
             reported: false,
             live,
@@ -429,6 +459,50 @@ impl Scripts {
         }
     }
 
+    /// The DOM's changes compiled into the page's tree and shown (`LiveStates::restructure`, `View::rebase`); false when
+    /// that cannot be done (the page is then compiled again: the view may be half changed).
+    fn restructure(&mut self, view: &mut View, changes: &lilyframe_compiler::compiler::DomChanges, list: &Json) -> bool {
+        let Some(live) = self.live.as_ref() else { return false };
+        let started = Instant::now();
+        let Some(states) = view.page.live_mut() else { return false };
+        let change = match states.restructure(live.dom(), changes) {
+            Ok(c) => c,
+            Err(why) => {
+                self.structures_compiled += 1;
+                if crate::trace::enabled() {
+                    eprintln!("trace: {} compiled again: {why}", batch_kinds(list));
+                }
+                return false;
+            }
+        };
+        let compiled = started.elapsed().as_secs_f64() * 1000.0;
+        if let Err(e) = view.rebase(&change) {
+            self.structures_compiled += 1;
+            eprintln!("scripts: the page's changes could not be shown in place ({e}): compiled again");
+            return false;
+        }
+        // The elements' nodes now, for the scripts' questions (a box, the focus).
+        let mut data = self.data.borrow_mut();
+        data.element_node = change.element_places.iter().filter_map(|&(e, n)| live.js_id(e).map(|id| (id, n))).collect();
+        data.node_element = data.element_node.iter().map(|(&e, &n)| (n, e)).collect();
+        drop(data);
+        self.structures_in_place += 1;
+        if crate::trace::enabled() {
+            let added = change.was.iter().filter(|w| w.is_none()).count();
+            eprintln!(
+                "trace: {} in place in {:.1} ms (compiled {:.1}): {} nodes, {} new, {} sent again ({:.1} MB)",
+                batch_kinds(list),
+                started.elapsed().as_secs_f64() * 1000.0,
+                compiled,
+                change.was.len(),
+                added,
+                change.records.len() - added,
+                crate::trace::private_mb()
+            );
+        }
+        true
+    }
+
     /// The element and text maps of a DOM (after the page is compiled again).
     fn bind(&mut self, dom: &Dom) {
         let mut data = self.data.borrow_mut();
@@ -483,8 +557,17 @@ impl Scripts {
                 _ => {}
             }
         }
+        // What the records changed, compiled into the page's tree in place (as a browser restyles and lays out only what
+        // changed); the whole page compiled again only when that cannot be done.
+        let changes = self.live.as_mut().map(|l| l.take_changes()).unwrap_or_default();
+        if (self.needs_compile > before || props) && compile && !changes.is_empty() && self.restructure(view, &changes, &list) {
+            return;
+        }
         // A page compiled in the process is compiled again, with what changed (a text changed in place needs nothing).
         if (self.needs_compile > before || props) && compile {
+            if crate::trace::enabled() {
+                eprintln!("trace: batch {}", batch_kinds(&list));
+            }
             self.recompile(view);
             return;
         }
@@ -497,6 +580,19 @@ impl Scripts {
             );
         }
     }
+}
+
+/// A batch's kinds of change and how many of each (a class and an inline style apart from other attributes).
+fn batch_kinds(list: &Json) -> String {
+    let mut kinds: HashMap<&str, u32> = HashMap::new();
+    for m in list.array() {
+        let o = m.get("o").and_then(Json::str).unwrap_or("?");
+        let key = if o == "attr" { m.get("n").and_then(Json::str).map(|n| if n == "class" || n == "style" { n } else { "attr" }).unwrap_or("attr") } else { o };
+        *kinds.entry(key).or_default() += 1;
+    }
+    let mut kinds: Vec<_> = kinds.into_iter().collect();
+    kinds.sort();
+    format!("{kinds:?}")
 }
 
 #[cfg(test)]
@@ -512,15 +608,55 @@ mod tests {
 
 /// A file of the site a module address names (`/C:/site/lib/x.js`, `file:///C:/site/lib/x.js`, percent-escaped),
 /// read only when it is inside the site's folder.
-fn site_file(root: &str, src: &str) -> Option<String> {
+/// A site file's full path from a script's address, when it is under the site's folder.
+fn site_path(root: &str, src: &str) -> Option<String> {
     let path = src.strip_prefix("file://").unwrap_or(src);
     let path = path.split(['?', '#']).next().unwrap_or("");
     let path = lilyframe_compiler::site::unescape(path);
     let path = path.strip_prefix('/').filter(|p| p.as_bytes().get(1) == Some(&b':')).unwrap_or(&path);
     let full = lilyframe_compiler::site::full_path(path);
     let root = lilyframe_compiler::site::full_path(root);
-    if !full.to_lowercase().starts_with(&root.to_lowercase()) {
+    full.to_lowercase().starts_with(&root.to_lowercase()).then_some(full)
+}
+
+/// The marker a script file's script.load answers ("\0lfjsbc:" and its source's hash, lilyframe_jsbridge.h) and its
+/// envelope's path, when the site's build made one: the hash is the file's UTF-8 bytes', read in blocks, its BOM aside
+/// (as the C# host's File.ReadAllText reads it). None without an envelope or for a UTF-16 file (its text is hashed).
+fn bytecode_of_file(root: &str, file: &str) -> Option<(String, String)> {
+    use std::io::Read;
+    let folder = std::path::Path::new(root).join(".lily").join("bytecode");
+    if !folder.is_dir() {
         return None;
     }
-    std::fs::read(&full).ok().map(|b| lilyframe_compiler::site::decode_text(&b))
+    let mut f = std::fs::File::open(file).ok()?;
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let mut first = true;
+    loop {
+        let n = f.read(&mut buffer).ok()?;
+        if n == 0 {
+            break;
+        }
+        let mut bytes = &buffer[..n];
+        if first {
+            first = false;
+            if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+                return None;
+            }
+            if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+                bytes = &bytes[3..];
+            }
+        }
+        for &b in bytes {
+            hash = (hash ^ b as u64).wrapping_mul(0x100000001b3);
+        }
+    }
+    let envelope = folder.join(format!("{hash:016x}.lfjsbc"));
+    envelope.is_file().then(|| (format!("\0lfjsbc:{hash:016x}"), envelope.to_string_lossy().into_owned()))
+}
+
+/// The envelopes script.load named in its answer, for the host to give the world by file (`lfjs_load_bytecode_file`)
+/// before it hands the answer over.
+pub fn take_bytecode_files() -> Vec<String> {
+    HOST.with(|h| h.borrow().as_ref().map(|(data, _)| std::mem::take(&mut data.borrow_mut().bytecode_files))).unwrap_or_default()
 }

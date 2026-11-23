@@ -3,8 +3,31 @@
 
 use crate::casing::InvariantCase;
 use crate::html::{class_words, Dom, ElementId};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
+use std::collections::HashSet;
+use std::sync::Arc;
+
+/// A name in a selector (a type, an id, a class, a pseudo-element), interned: a page's style sheets repeat the same
+/// names thousands of times (VS Code's `.monaco-workbench`), each kept once.
+pub type Name = Arc<str>;
+
+thread_local! {
+    static NAMES: RefCell<HashSet<Name>> = RefCell::new(HashSet::new());
+}
+
+/// The interned name equal to `s`.
+pub fn intern(s: &str) -> Name {
+    NAMES.with(|names| {
+        let mut names = names.borrow_mut();
+        if let Some(n) = names.get(s) {
+            return n.clone();
+        }
+        let n: Name = Arc::from(s);
+        names.insert(n.clone());
+        n
+    })
+}
 
 /// Selector specificity (ids, classes and the like, types), compared in that order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -50,13 +73,22 @@ pub enum Match {
     Unknown,
 }
 
+/// One simple selector; the rare kinds boxed so that the common ones (a type, an id, a class) take 24 bytes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Simple {
-    Type(String),
-    Id(String),
-    Class(String),
-    Attribute { name: String, op: Option<String>, value: String, ignore_case: bool },
-    Pseudo(PseudoClass),
+    Type(Name),
+    Id(Name),
+    Class(Name),
+    Attribute(Box<AttributeSelector>),
+    Pseudo(Box<PseudoClass>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttributeSelector {
+    pub name: String,
+    pub op: Option<String>,
+    pub value: String,
+    pub ignore_case: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -70,15 +102,15 @@ pub struct PseudoClass {
 /// Simple selectors that all apply to one element, and the pseudo-element the compound targets, if any.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Compound {
-    pub parts: Vec<Simple>,
-    pub pseudo_element: Option<String>,
+    pub parts: Box<[Simple]>,
+    pub pseudo_element: Option<Name>,
 }
 
 /// Compounds joined by combinators (`' '`, `'>'`, `'+'`, `'~'`), left to right.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Complex {
-    pub compounds: Vec<Compound>,
-    pub combinators: Vec<u8>,
+    pub compounds: Box<[Compound]>,
+    pub combinators: Box<[u8]>,
     pub specificity: Specificity,
 }
 
@@ -284,12 +316,10 @@ pub fn match_list(dom: &Dom, list: &SelectorList, element: ElementId, unknown: &
 
 fn match_simple(dom: &Dom, part: &Simple, element: ElementId, unknown: &mut Option<String>) -> Match {
     match part {
-        Simple::Type(name) => of(name == "*" || dom[element].tag == *name),
-        Simple::Id(name) => of(dom[element].id() == Some(name.as_str())),
+        Simple::Type(name) => of(&**name == "*" || dom[element].tag.as_str() == &**name),
+        Simple::Id(name) => of(dom[element].id() == Some(&**name)),
         Simple::Class(name) => of(dom[element].has_class(name)),
-        Simple::Attribute { name, op, value, ignore_case } => {
-            of(match_attribute(dom, element, name, op.as_deref(), value, *ignore_case))
-        }
+        Simple::Attribute(a) => of(match_attribute(dom, element, &a.name, a.op.as_deref(), &a.value, a.ignore_case)),
         Simple::Pseudo(pseudo) => match_pseudo(dom, pseudo, element, unknown),
     }
 }
@@ -595,7 +625,7 @@ fn parse_complex(s: &str) -> Result<Complex, ParseError> {
     for compound in &compounds {
         specificity = specificity + compound_specificity(compound);
     }
-    Ok(Complex { compounds, combinators, specificity })
+    Ok(Complex { compounds: compounds.into_boxed_slice(), combinators: combinators.into_boxed_slice(), specificity })
 }
 
 fn compound_specificity(compound: &Compound) -> Specificity {
@@ -603,17 +633,15 @@ fn compound_specificity(compound: &Compound) -> Specificity {
     for part in &compound.parts {
         total = total
             + match part {
-                Simple::Type(n) if n == "*" => Specificity::default(),
+                Simple::Type(n) if &**n == "*" => Specificity::default(),
                 Simple::Type(_) => Specificity::new(0, 0, 1),
                 Simple::Id(_) => Specificity::new(1, 0, 0),
                 Simple::Pseudo(p) if p.name == "where" => Specificity::default(),
                 Simple::Pseudo(p) if matches!(p.name.as_str(), "not" | "is" | "matches" | "has") => {
                     max_of(p.selectors.as_ref().unwrap())
                 }
-                Simple::Pseudo(PseudoClass { name, selectors: Some(list), .. })
-                    if name == "nth-child" || name == "nth-last-child" =>
-                {
-                    Specificity::new(0, 1, 0) + max_of(list)
+                Simple::Pseudo(p) if p.selectors.is_some() && (p.name == "nth-child" || p.name == "nth-last-child") => {
+                    Specificity::new(0, 1, 0) + max_of(p.selectors.as_ref().unwrap())
                 }
                 _ => Specificity::new(0, 1, 0),
             };
@@ -642,7 +670,7 @@ fn parse_compound(s: &str, i: &mut usize) -> Result<Compound, ParseError> {
             if !parts.is_empty() {
                 return invalid("a universal selector after another selector");
             }
-            parts.push(Simple::Type("*".into()));
+            parts.push(Simple::Type(intern("*")));
         } else if is_ident_start(s, *i) {
             let name = name(s, i);
             if *i < b.len() && b[*i] == b'|' {
@@ -651,7 +679,7 @@ fn parse_compound(s: &str, i: &mut usize) -> Result<Compound, ParseError> {
             if !parts.is_empty() {
                 return invalid("a type selector after another selector");
             }
-            parts.push(Simple::Type(name.lower_invariant()));
+            parts.push(Simple::Type(intern(&name.lower_invariant())));
         } else if c == b'#' {
             *i += 1;
             if *i >= b.len() || !is_name_char(char_at(s, *i).unwrap()) && b[*i] != b'\\' {
@@ -661,13 +689,13 @@ fn parse_compound(s: &str, i: &mut usize) -> Result<Compound, ParseError> {
             if n.as_bytes().first().is_some_and(u8::is_ascii_digit) {
                 return invalid("an id selector starting with a digit");
             }
-            parts.push(Simple::Id(n));
+            parts.push(Simple::Id(intern(&n)));
         } else if c == b'.' {
             *i += 1;
             if !is_ident_start(s, *i) {
                 return invalid("an empty class selector");
             }
-            parts.push(Simple::Class(name(s, i)));
+            parts.push(Simple::Class(intern(&name(s, i))));
         } else if c == b'[' {
             parts.push(parse_attribute(s, i)?);
         } else if c == b':' {
@@ -701,7 +729,7 @@ fn parse_compound(s: &str, i: &mut usize) -> Result<Compound, ParseError> {
                 }
                 continue;
             }
-            parts.push(Simple::Pseudo(parse_pseudo_class(&pname, argument)?));
+            parts.push(Simple::Pseudo(Box::new(parse_pseudo_class(&pname, argument)?)));
         } else if c == b'&' {
             return unsupported("a nesting selector &");
         } else if c == b'|' {
@@ -717,7 +745,7 @@ fn parse_compound(s: &str, i: &mut usize) -> Result<Compound, ParseError> {
             invalid("an empty selector")
         };
     }
-    Ok(Compound { parts, pseudo_element })
+    Ok(Compound { parts: parts.into_boxed_slice(), pseudo_element: pseudo_element.map(|p| intern(&p)) })
 }
 
 fn parse_pseudo_class(name: &str, argument: Option<String>) -> Result<PseudoClass, ParseError> {
@@ -883,7 +911,7 @@ fn parse_attribute(s: &str, i: &mut usize) -> Result<Simple, ParseError> {
     }
     skip_whitespace(inner, &mut j);
     if j >= ib.len() {
-        return Ok(Simple::Attribute { name: attr_name, op: None, value: String::new(), ignore_case: false });
+        return Ok(Simple::Attribute(Box::new(AttributeSelector { name: attr_name, op: None, value: String::new(), ignore_case: false })));
     }
     let op;
     if ib[j] == b'=' {
@@ -929,7 +957,7 @@ fn parse_attribute(s: &str, i: &mut usize) -> Result<Simple, ParseError> {
         }
         ignore_case = flag == "i";
     }
-    Ok(Simple::Attribute { name: attr_name, op: Some(op), value, ignore_case })
+    Ok(Simple::Attribute(Box::new(AttributeSelector { name: attr_name, op: Some(op), value, ignore_case })))
 }
 
 fn close(s: &str, open: usize) -> Option<usize> {

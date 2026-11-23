@@ -16,10 +16,14 @@ use std::collections::{HashMap, HashSet};
 /// One change of state being applied: what it restyles, and what it found on the way.
 #[derive(Default)]
 pub struct RestylePass {
-    restyled: HashSet<ElementId>,
-    visited: HashSet<ElementId>,
-    inherit_changed: HashSet<ElementId>,
-    before: HashMap<ElementId, Computed>,
+    pub(super) restyled: HashSet<ElementId>,
+    pub(super) visited: HashSet<ElementId>,
+    pub(super) inherit_changed: HashSet<ElementId>,
+    pub(super) before: HashMap<ElementId, Computed>,
+    /// The element each fresh node was built for (a structural change adopts some: `structure.rs`).
+    pub(super) fresh: HashMap<NodeId, ElementId>,
+    /// Each stand-in and the node it stands for.
+    pub(super) stand_ins: HashMap<NodeId, NodeId>,
 }
 
 /// A node the pass keeps as it is (it and what is under it): nothing changed for it.
@@ -28,7 +32,7 @@ const KEPT_NAME: &str = "\0kept";
 /// The pointer's element, the press's, the focus's, and whether the focus is visible.
 pub type PageState = (Option<ElementId>, Option<ElementId>, Option<ElementId>, bool);
 
-fn set_states(s: PageState) {
+pub(super) fn set_states(s: PageState) {
     selector::set_state(MatchState { hovered: s.0, active: s.1, focused: s.2, focus_visible: s.3, any_state: false });
 }
 
@@ -50,7 +54,9 @@ impl Compilation {
         let mut stand_in = Node::new(*self.tree[old].style);
         stand_in.name = Some(KEPT_NAME.into());
         stand_in.line_break = self.tree[old].line_break;
-        Some(self.tree.add_node(stand_in))
+        let id = self.tree.add_node(stand_in);
+        self.pass.as_mut().unwrap().stand_ins.insert(id, old);
+        Some(id)
     }
 
     /// An element computed again: what is under it is built again too when what it inherits changed.
@@ -208,7 +214,7 @@ impl Compilation {
 
     /// An element's place in the document: its index among its parent's children, at every level from the top (compared
     /// as a list, an ancestor comes before what is under it: document order).
-    fn document_path(&self, element: ElementId) -> Vec<usize> {
+    pub(super) fn document_path(&self, element: ElementId) -> Vec<usize> {
         let mut path = Vec::new();
         let mut e = element;
         while let Some(parent) = self.dom[e].parent {
@@ -501,6 +507,30 @@ impl CompiledPage {
         let mut patched = HashSet::new();
         let count = self.with_compilation(|c| c.apply_states(hovered, active, focused, focus_visible, &mut patched)).unwrap_or(0);
         (count, patched)
+    }
+
+    /// The page after its scripts changed attributes of its elements (by their ids in its DOM; the value, None when the
+    /// attribute was removed): the DOM changed, then the change compiled into the tree (`restructure`); how many nodes
+    /// changed or were added, and which kept ones changed. None when that cannot be done in place.
+    pub fn restyle_attributes(&mut self, changes: &[(ElementId, String, Option<String>)]) -> Option<(usize, HashSet<NodeId>)> {
+        let mut dom_changes = super::DomChanges::default();
+        for (e, name, value) in changes {
+            if *e >= self.dom.nodes.len() || self.dom[*e].is_text() {
+                return None;
+            }
+            match value {
+                Some(v) => self.dom[*e].set_attr(name, v.clone()),
+                None => {
+                    self.dom[*e].remove_attr(name);
+                }
+            }
+            if matches!(self.dom[*e].tag.as_str(), "style" | "link") {
+                dom_changes.sheets = true;
+            }
+            dom_changes.attributes.insert(*e);
+        }
+        let r = self.restructure(&dom_changes).ok()?;
+        Some((r.count, r.patched))
     }
 
     /// The page for a viewport of this size: how many nodes changed, and which.

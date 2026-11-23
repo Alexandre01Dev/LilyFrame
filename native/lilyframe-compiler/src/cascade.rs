@@ -11,6 +11,7 @@ use crate::number::parse_double;
 use crate::selector::{self, Complex, Match, MatchState, Simple, Specificity};
 use crate::validity;
 use std::cmp::Ordering;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -51,19 +52,56 @@ struct Entry {
 
 pub type Loader = Rc<dyn Fn(&str) -> Option<String>>;
 
-pub struct Cascade {
-    conditions: Rc<[String]>,
-    index: Option<RuleIndex>,
-    holds: HashMap<String, bool>,
-    viewport: Media,
-    load: Option<Loader>,
-    entries: Vec<Entry>,
+/// A stylesheet as a compilation adds it (`Cascade::add`'s arguments, without a layer).
+#[derive(Clone, PartialEq)]
+pub struct SheetInput {
+    pub css: Rc<str>,
+    pub origin: Origin,
+    pub source: String,
+    pub media: Option<String>,
+}
+
+/// A cascade's state once a stylesheet is added.
+#[derive(Clone)]
+struct SheetState {
+    entries: usize,
     layers: HashMap<String, Rc<[i32]>>,
     child_count: HashMap<String, i32>,
     anonymous: i32,
     order: i32,
-    stateful: Option<RuleIndex>,
-    conditional: Option<RuleIndex>,
+    unsupported: HashSet<String>,
+    warnings: Vec<String>,
+}
+
+/// What a page's stylesheets made in its cascade, kept from one compilation of the page to the next (a page compiled
+/// again after its scripts changed its DOM): the same stylesheets are not parsed again, nor their rules indexed. A
+/// stylesheet an `@import` loads is part of the one importing it (read again only when that one changes).
+#[derive(Default)]
+pub struct CascadeSeed {
+    inputs: Vec<SheetInput>,
+    /// The cascade's state after each input.
+    states: Vec<SheetState>,
+    entries: Vec<Rc<Entry>>,
+    index: Option<Rc<RuleIndex>>,
+    stateful: Option<Rc<RuleIndex>>,
+    conditional: Option<Rc<RuleIndex>>,
+    /// How many compilations started from it.
+    pub reused: u32,
+}
+
+pub struct Cascade {
+    conditions: Rc<[String]>,
+    index: Option<Rc<RuleIndex>>,
+    holds: HashMap<String, bool>,
+    viewport: Media,
+    load: Option<Loader>,
+    entries: Vec<Rc<Entry>>,
+    layers: HashMap<String, Rc<[i32]>>,
+    child_count: HashMap<String, i32>,
+    anonymous: i32,
+    order: i32,
+    stateful: Option<Rc<RuleIndex>>,
+    conditional: Option<Rc<RuleIndex>>,
     all_conditions: Option<Vec<String>>,
     /// The compounds of the state rules that name a state before a combinator (`.nav:hover .item`, `tr:hover td`,
     /// `a:focus + span`), and whether a sibling combinator follows: only an element one of them matches reaches beyond
@@ -139,6 +177,62 @@ impl Cascade {
             unsupported: HashSet::new(),
             warnings: Vec::new(),
             keyframes: HashMap::new(),
+        }
+    }
+
+    /// Adds the stylesheets `inputs` in order (`add` for each), to a cascade that has none yet. With a seed, the ones
+    /// the seed's last compilation added the same, in the same order from the first, are not parsed again: their rules
+    /// are the seed's (shared), and the seed keeps this cascade's for the next compilation.
+    pub fn add_all(&mut self, inputs: Vec<SheetInput>, seed: Option<&RefCell<CascadeSeed>>) {
+        let Some(seed) = seed else {
+            for i in &inputs {
+                self.add(&i.css, i.origin, &i.source, i.media.as_deref(), None);
+            }
+            return;
+        };
+        let mut seed = seed.borrow_mut();
+        let common = seed.inputs.iter().zip(&inputs).take_while(|(a, b)| a == b).count();
+        if common > 0 {
+            let at = &seed.states[common - 1];
+            self.entries = seed.entries[..at.entries].to_vec();
+            self.layers = at.layers.clone();
+            self.child_count = at.child_count.clone();
+            self.anonymous = at.anonymous;
+            self.order = at.order;
+            self.unsupported = at.unsupported.clone();
+            self.warnings = at.warnings.clone();
+            if common == inputs.len() && common == seed.inputs.len() {
+                (self.index, self.stateful, self.conditional) = (seed.index.clone(), seed.stateful.clone(), seed.conditional.clone());
+            }
+            seed.reused += 1;
+        }
+        let mut states = seed.states[..common].to_vec();
+        for i in &inputs[common..] {
+            self.add(&i.css, i.origin, &i.source, i.media.as_deref(), None);
+            states.push(SheetState {
+                entries: self.entries.len(),
+                layers: self.layers.clone(),
+                child_count: self.child_count.clone(),
+                anonymous: self.anonymous,
+                order: self.order,
+                unsupported: self.unsupported.clone(),
+                warnings: self.warnings.clone(),
+            });
+        }
+        if common < inputs.len() || common < seed.inputs.len() {
+            (seed.index, seed.stateful, seed.conditional) = (None, None, None);
+        }
+        seed.inputs = inputs;
+        seed.states = states;
+        seed.entries = self.entries.clone();
+    }
+
+    /// Gives the seed this cascade's rule indexes (built while the page was compiled), for the next compilation that
+    /// adds the same stylesheets.
+    pub fn keep_indexes(&self, seed: &RefCell<CascadeSeed>) {
+        let mut seed = seed.borrow_mut();
+        if seed.entries.len() == self.entries.len() && seed.entries.iter().zip(&self.entries).all(|(a, b)| Rc::ptr_eq(a, b)) {
+            (seed.index, seed.stateful, seed.conditional) = (self.index.clone(), self.stateful.clone(), self.conditional.clone());
         }
     }
 
@@ -289,7 +383,7 @@ impl Cascade {
         let declarations: Rc<Vec<Rc<Declaration>>> = Rc::new(declarations.iter().cloned().map(Rc::new).collect());
         let entry_source: Rc<str> = Rc::from(format!("{source}: {selectors}"));
         for selector in list.selectors {
-            self.entries.push(Entry {
+            self.entries.push(Rc::new(Entry {
                 selector,
                 declarations: declarations.clone(),
                 origin,
@@ -298,7 +392,7 @@ impl Cascade {
                 unknown: unknown.map(str::to_string),
                 source: entry_source.clone(),
                 conditions: self.conditions.clone(),
-            });
+            }));
         }
         self.index = None;
         self.stateful = None;
@@ -343,7 +437,7 @@ impl Cascade {
         let mut found: Vec<Found> = Vec::new();
         let mut generated: Vec<(String, Found)> = Vec::new();
         if self.index.is_none() {
-            self.index = Some(RuleIndex::new(&self.entries, (0..self.entries.len()).collect()));
+            self.index = Some(Rc::new(RuleIndex::new(&self.entries, (0..self.entries.len()).collect())));
         }
         let candidates = self.index.as_ref().unwrap().candidates(dom, element);
         for candidate in candidates {
@@ -685,7 +779,7 @@ impl Cascade {
         if self.stateful.is_none() {
             let rules: Vec<usize> =
                 (0..self.entries.len()).filter(|&i| self.entries[i].unknown.is_none() && selector::uses_state(&self.entries[i].selector)).collect();
-            self.stateful = Some(RuleIndex::new(&self.entries, rules));
+            self.stateful = Some(Rc::new(RuleIndex::new(&self.entries, rules)));
         }
         self.stateful.as_ref().unwrap()
     }
@@ -694,7 +788,7 @@ impl Cascade {
         if self.conditional.is_none() {
             let rules: Vec<usize> =
                 (0..self.entries.len()).filter(|&i| self.entries[i].unknown.is_none() && !self.entries[i].conditions.is_empty()).collect();
-            self.conditional = Some(RuleIndex::new(&self.entries, rules));
+            self.conditional = Some(Rc::new(RuleIndex::new(&self.entries, rules)));
         }
         self.conditional.as_ref().unwrap()
     }
@@ -715,6 +809,11 @@ impl Cascade {
         self.stateful();
         let index = self.stateful.as_ref().unwrap();
         index.may_match(&self.entries, dom, element)
+    }
+
+    /// Forgets what was found about `element` for its states (its attributes changed: what it matches may have).
+    pub fn forget(&mut self, element: ElementId) {
+        self.state_reach.remove(&element);
     }
 
     /// Whether a change of `element`'s state (hovered, pressed, focused, or no longer) can restyle what is under it (a rule
@@ -748,7 +847,7 @@ impl Cascade {
                         continue;
                     }
                     let siblings = selector.combinators[c..].iter().any(|&k| k != b' ' && k != b'>');
-                    found.push((Complex { compounds: vec![compound.clone()], combinators: Vec::new(), specificity: Specificity::default() }, siblings));
+                    found.push((Complex { compounds: Box::new([compound.clone()]), combinators: Box::new([]), specificity: Specificity::default() }, siblings));
                 }
             }
             self.state_ancestors = Some(found);
@@ -1144,21 +1243,21 @@ fn state_on_ancestor(selector: &Complex) -> bool {
 struct RuleIndex {
     /// The entries indexed, by their place in the cascade's list.
     rules: Vec<usize>,
-    by_id: HashMap<String, Vec<usize>>,
-    by_class: HashMap<String, Vec<usize>>,
-    by_tag: HashMap<String, Vec<usize>>,
+    by_id: HashMap<selector::Name, Vec<usize>>,
+    by_class: HashMap<selector::Name, Vec<usize>>,
+    by_tag: HashMap<selector::Name, Vec<usize>>,
     anywhere: Vec<usize>,
 }
 
 impl RuleIndex {
-    fn new(entries: &[Entry], rules: Vec<usize>) -> RuleIndex {
+    fn new(entries: &[Rc<Entry>], rules: Vec<usize>) -> RuleIndex {
         let mut index =
             RuleIndex { rules, by_id: HashMap::new(), by_class: HashMap::new(), by_tag: HashMap::new(), anywhere: Vec::new() };
         for i in 0..index.rules.len() {
             let last = entries[index.rules[i]].selector.compounds.last().unwrap();
             let id = last.parts.iter().find_map(|p| if let Simple::Id(n) = p { Some(n) } else { None });
             let class = last.parts.iter().find_map(|p| if let Simple::Class(n) = p { Some(n) } else { None });
-            let ty = last.parts.iter().find_map(|p| if let Simple::Type(n) = p { (n != "*").then_some(n) } else { None });
+            let ty = last.parts.iter().find_map(|p| if let Simple::Type(n) = p { (&**n != "*").then_some(n) } else { None });
             if let Some(id) = id {
                 index.by_id.entry(id.clone()).or_default().push(i);
             } else if let Some(class) = class {
@@ -1195,7 +1294,7 @@ impl RuleIndex {
                 found.extend_from_slice(named);
             }
         }
-        if let Some(tagged) = self.by_tag.get(&dom[element].tag) {
+        if let Some(tagged) = self.by_tag.get(dom[element].tag.as_str()) {
             found.extend_from_slice(tagged);
         }
         found.extend_from_slice(&self.anywhere);
@@ -1204,7 +1303,7 @@ impl RuleIndex {
     }
 
     /// The rules that may apply to `element` in some state (its states unknown), in order (indices in this index).
-    fn may_match(&self, entries: &[Entry], dom: &Dom, element: ElementId) -> Vec<usize> {
+    fn may_match(&self, entries: &[Rc<Entry>], dom: &Dom, element: ElementId) -> Vec<usize> {
         if self.rules.is_empty() {
             return Vec::new();
         }
@@ -1227,7 +1326,7 @@ impl RuleIndex {
             for name in Self::distinct_classes(dom, element) {
                 try_bucket(self.by_class.get(name));
             }
-            try_bucket(self.by_tag.get(&dom[element].tag));
+            try_bucket(self.by_tag.get(dom[element].tag.as_str()));
             try_bucket(Some(&self.anywhere));
         });
         found.sort_unstable();

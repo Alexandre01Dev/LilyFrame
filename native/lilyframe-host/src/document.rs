@@ -2,7 +2,7 @@
 //! page's nodes in one batch, one core font per face and size (measured as a browser measures, from the font file,
 //! kerned), every later change sent as one patch batch, and the display list and scene read back.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ptr;
 
 use crate::core::{self, NodeId, Op};
@@ -743,6 +743,179 @@ impl Document {
         self.pending_for(n).fields |= field::CONTENT | field::TEXT_RGBA;
     }
 
+    /// The page's tree changed (its scripts' changes compiled into it, `Page::rebase` done): the subtrees taken out
+    /// removed from the core, the new nodes inserted (in pre-order, each before the next kept sibling), the changed ones
+    /// sent again whole, and what is kept by place numbered again. `was`: each new place's old one; `old_parents`: each
+    /// old place's parent; `recorded`: the new places made from records (new nodes and changed ones).
+    pub fn rebase(&mut self, page: &Page, was: &[Option<usize>], old_parents: &[Option<usize>], recorded: &HashSet<usize>) -> Result<(), CoreError> {
+        let count = page.nodes.len();
+        let mut old_to_new: Vec<Option<usize>> = vec![None; old_parents.len()];
+        for (p, w) in was.iter().enumerate() {
+            if let Some(o) = *w {
+                old_to_new[o] = Some(p);
+            }
+        }
+        let place = |o: usize| old_to_new.get(o).copied().flatten();
+        let pending: Vec<(usize, Pending)> = std::mem::take(&mut self.pending).into_iter().filter_map(|(n, p)| place(n).map(|m| (m, p))).collect();
+        self.pending_index = pending.iter().enumerate().map(|(i, (n, _))| (*n, i)).collect();
+        self.pending = pending;
+        self.deferred = std::mem::take(&mut self.deferred).into_iter().filter_map(|(n, p)| place(n).map(|m| (m, p))).collect();
+        self.filled = None;
+        if !self.built {
+            // Built from the page as it is at the first layout.
+            return Ok(());
+        }
+        // A kept node is under kept ones only (the core would have removed it with an ancestor taken out).
+        for (p, w) in was.iter().enumerate() {
+            let Some(o) = *w else { continue };
+            let mut at = old_parents[o];
+            while let Some(a) = at {
+                if old_to_new[a].is_none() {
+                    return Err(CoreError(format!("node {p} kept under node {a} taken out")));
+                }
+                at = old_parents[a];
+            }
+            if page.nodes[p].parent.and_then(|q| was[q]) != old_parents[o] {
+                return Err(CoreError(format!("node {p} kept under another parent")));
+            }
+        }
+        // The topmost of each subtree taken out.
+        let mut ops: Vec<Op> = Vec::new();
+        for (o, now) in old_to_new.iter().enumerate() {
+            if now.is_none() && old_parents[o].is_some_and(|p| old_to_new[p].is_some()) {
+                self.recoloured.remove(&self.ids[o]);
+                ops.push(Op {
+                    kind: core::OP_REMOVE_SUBTREE,
+                    fields: 0,
+                    target: core::NodeRef::existing(self.ids[o]),
+                    parent: core::NodeRef::default(),
+                    before: core::NodeRef::default(),
+                    style: Style::default(),
+                    semantics: 0,
+                    reserved: 0,
+                });
+            }
+        }
+        let mut ids = vec![NodeId::default(); count];
+        for p in 0..count {
+            if let Some(o) = was[p] {
+                ids[p] = self.ids[o];
+            }
+        }
+        self.ids = ids;
+        // The fonts the new and changed texts, struts and line breaks need (a face the page did not use yet, a character
+        // a font lacks: the font made again, its texts sent again).
+        let mut wanted: HashMap<(String, u64), BTreeSet<u32>> = HashMap::new();
+        for &p in recorded {
+            let n = &page.nodes[p];
+            match (&n.text, &n.strut) {
+                (Some(t), _) => wanted.entry(Self::key_of(&n.text_style)).or_default().extend(t.chars().map(|c| c as u32)),
+                (None, Some(s)) => { wanted.entry(Self::key_of(s)).or_default(); }
+                _ => {}
+            };
+        }
+        for (key, chars) in wanted {
+            let missing = match self.by_size.get(&key) {
+                Some(entry) => chars.iter().any(|&c| c <= 0xFFFF && !entry.characters.contains(&c)),
+                None => true,
+            };
+            if !missing {
+                continue;
+            }
+            if !key.0.is_empty()
+                && !self.fonts.faces.contains_key(&key.0)
+                && let Some(file) = lilyframe_compiler::site::platform_faces().get(&key.0)
+            {
+                self.fonts.faces.insert(key.0.clone(), file.clone());
+            }
+            let existed = self.by_size.contains_key(&key);
+            if self.create_font(&key.0, f64::from_bits(key.1), chars.into_iter()).is_ok() && existed {
+                for other in self.by_size[&key].nodes.clone() {
+                    if other < count {
+                        self.pending_for(other).fields |= field::CONTENT | field::TEXT_RGBA;
+                    }
+                }
+            }
+        }
+        // Each font's texts, as the page has them now.
+        for entry in self.by_size.values_mut() {
+            entry.nodes.clear();
+        }
+        for n in 0..count {
+            if page.nodes[n].text.is_some()
+                && let Some(entry) = self.by_size.get_mut(&Self::key_of(&page.nodes[n].text_style))
+            {
+                entry.nodes.push(n);
+            }
+        }
+        // The new nodes in pre-order, a batch at most LF_UI_MAX_OPERATIONS long (a parent in an earlier batch is named by
+        // its id).
+        self.text.clear();
+        let mut batch: Vec<usize> = Vec::new();
+        let mut in_batch: HashMap<usize, u32> = HashMap::new();
+        for p in 0..count {
+            if was[p].is_some() {
+                continue;
+            }
+            if ops.len() >= core::MAX_OPERATIONS {
+                self.flush_inserts(page, &mut ops, &mut batch)?;
+                in_batch.clear();
+            }
+            let Some(q) = page.nodes[p].parent else {
+                return Err(CoreError("a new root".into()));
+            };
+            let parent = match in_batch.get(&q) {
+                Some(&at) => core::NodeRef::inserted(at),
+                None => core::NodeRef::existing(self.ids[q]),
+            };
+            // Before the next kept sibling (the new ones after it go before it too, in order); last under a new parent.
+            let before = if in_batch.contains_key(&q) || was[q].is_none() {
+                core::NodeRef::default()
+            } else {
+                let siblings = &page.nodes[q].children;
+                let at = siblings.iter().position(|&c| c == p).unwrap_or(siblings.len());
+                siblings[at + 1..].iter().find(|&&s| was[s].is_some()).map_or(core::NodeRef::default(), |&s| core::NodeRef::existing(self.ids[s]))
+            };
+            let style = self.style_of(page, p);
+            in_batch.insert(p, ops.len() as u32);
+            batch.push(p);
+            ops.push(Op { kind: core::OP_INSERT, fields: field::ALL, target: core::NodeRef::default(), parent, before, style, semantics: semantic::ALL, reserved: 0 });
+        }
+        self.flush_inserts(page, &mut ops, &mut batch)?;
+        self.text.clear();
+        self.nodes_by_id = self.ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        // The kept nodes whose content changed: sent again whole at the next layout.
+        for &p in recorded {
+            if was[p].is_some() {
+                let pending = self.pending_for(p);
+                pending.fields |= field::ALL;
+                pending.semantics |= semantic::FOCUS | semantic::ROLE | semantic::POINTER;
+            }
+        }
+        Ok(())
+    }
+
+    /// One batch of a rebase applied (removals, then insertions): the inserted nodes' ids given to their places.
+    fn flush_inserts(&mut self, page: &Page, ops: &mut Vec<Op>, batch: &mut Vec<usize>) -> Result<(), CoreError> {
+        if ops.is_empty() {
+            return Ok(());
+        }
+        let mut ids = vec![NodeId::default(); ops.len()];
+        self.apply_batch(ops, &mut ids).map_err(|e| {
+            let detail = e.1.and_then(|i| ops.get(i as usize)).map(|op| format!(" (operation kind {})", op.kind)).unwrap_or_default();
+            CoreError(format!("{}{detail} while compiling the scripts' changes in", e.0))
+        })?;
+        // The core writes the inserted nodes' ids in the order of the insert operations (the removals before them none).
+        for (i, &p) in batch.iter().enumerate() {
+            self.ids[p] = ids[i];
+        }
+        let _ = page;
+        ops.clear();
+        batch.clear();
+        self.text.clear();
+        Ok(())
+    }
+
     /// The style a pending patch sends for node `n`.
     fn pending_style(&mut self, page: &Page, n: usize, p: &Pending) -> Style {
         let mut style = if p.fields & (field::CONTENT | field::TEXT_RGBA | field::DISPLAY) != 0 || p.semantics != 0 {
@@ -829,7 +1002,11 @@ impl Document {
                 reserved: 0,
             });
         }
-        self.apply_batch_moving(&ops, &mut [], moves).map_err(|e| CoreError(e.0))?;
+        let places: Vec<usize> = ops.iter().map(|op| self.nodes_by_id.get(&op.target.id).copied().unwrap_or(usize::MAX)).collect();
+        self.apply_batch_moving(&ops, &mut [], moves).map_err(|e| {
+            let which = e.1.and_then(|i| places.get(i as usize)).map(|p| format!(" (node {p})")).unwrap_or_default();
+            CoreError(format!("{}{which}", e.0))
+        })?;
         // The list no longer stands: read again (and its colours given since forgotten) at the next paint.
         self.recolour_current = false;
         Ok(())

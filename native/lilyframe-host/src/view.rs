@@ -1049,6 +1049,66 @@ impl View {
         self.restyled(changes)
     }
 
+    /// The page's tree changed (its scripts' changes compiled into it, `LiveStates::restructure`): the page's nodes in
+    /// their new places, the core's document told (subtrees removed, new nodes inserted, changed ones sent again: laid
+    /// out again only there), and what the view keeps by node following its node (a field's text and scroll, an
+    /// iframe's page, the hovered and pressed nodes, transitions and animations; the selection goes). Err: the view is
+    /// then left half changed and the page must be compiled again.
+    pub fn rebase(&mut self, change: &crate::live::TreeChange) -> Result<(), String> {
+        let old_parents: Vec<Option<usize>> = self.page.nodes.iter().map(|n| n.parent).collect();
+        let old_to_new = self.page.rebase(change)?;
+        let recorded: HashSet<usize> = change.records.keys().copied().collect();
+        self.doc.rebase(&self.page, &change.was, &old_parents, &recorded).map_err(|e| e.0)?;
+        let place = |o: usize| old_to_new.get(o).copied().flatten();
+        let remap_map = |m: HashMap<usize, f32>| -> HashMap<usize, f32> { m.into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect() };
+        // Fields: a kept one keeps what was typed and where it scrolled; a new one starts as its page says.
+        let mut fields = HashMap::new();
+        for (o, f) in std::mem::take(&mut self.fields) {
+            if let Some(n) = place(o)
+                && self.page.nodes[n].field.is_some()
+            {
+                fields.insert(n, f);
+            }
+        }
+        for (n, node) in self.page.nodes.iter().enumerate() {
+            if let Some(spec) = &node.field {
+                fields.entry(n).or_insert_with(|| Field::new((**spec).clone()));
+            }
+        }
+        self.fields = fields;
+        self.field_scroll = remap_map(std::mem::take(&mut self.field_scroll));
+        self.field_scroll_y = remap_map(std::mem::take(&mut self.field_scroll_y));
+        self.sticky_offsets = remap_map(std::mem::take(&mut self.sticky_offsets));
+        self.rest_look = std::mem::take(&mut self.rest_look).into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect();
+        self.clicks = std::mem::take(&mut self.clicks).into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect();
+        self.motion_stale = std::mem::take(&mut self.motion_stale).into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect();
+        self.sticky_of.clear();
+        self.sticky_boxes.clear();
+        self.sticky_for = (u64::MAX, u64::MAX);
+        self.hovered = self.hovered.and_then(place);
+        self.pressed = self.pressed.and_then(place);
+        self.states_active = self.states_active.and_then(place);
+        self.states_hover = self.states_hover.and_then(place);
+        self.editing = self.editing.and_then(place);
+        self.refocus = self.refocus.and_then(|(n, v)| place(n).map(|p| (p, v)));
+        // The page's iframes still showing the same page go on in their new places.
+        let frames = self.take_frames();
+        if !frames.is_empty() {
+            self.give_frames(frames, &place);
+        }
+        self.iframe_nodes = None;
+        self.selection = TextSelection::default();
+        (self.fixed, self.clipped, self.outlined, self.plan, self.height_for) = (None, None, None, None, None);
+        self.subtrees_version += 1;
+        // The hover found again where the pointer is.
+        self.states_key = (None, -1.0, u64::MAX);
+        let now = self.motion_now();
+        self.transitions.renumber(&place);
+        self.animations.renumber(&place, now, &self.page, &recorded);
+        self.fonts_changed = true;
+        Ok(())
+    }
+
     /// Tells the document what a change of states changed; whether something did.
     fn restyled(&mut self, changes: Vec<crate::page::Changed>) -> bool {
         if changes.is_empty() {
