@@ -459,6 +459,13 @@
     s.target = t;
     s.relatedTarget = struct.relatedTarget;
     if (s.stop) return;
+    // Chromium (HTMLFormElement::HandleLocalEvents): a submit or reset event bubbling from a nested form stops at the
+    // outer form, whose listeners do not see it.
+    if (phase === 'bubbling' && (s.type === 'submit' || s.type === 'reset') && struct.invocationTarget !== t) {
+      const ct = struct.invocationTarget;
+      const cid = ct && typeof ct === 'object' ? ct[ID] : undefined;
+      if (typeof cid === 'number' && isHtml(cid, 'form')) { s.stop = true; return; }
+    }
     s.currentTarget = struct.invocationTarget;
     const list = listeners.get(struct.invocationTarget);
     if (!list || !list.length) return;

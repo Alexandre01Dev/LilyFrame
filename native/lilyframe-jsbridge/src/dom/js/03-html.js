@@ -1123,6 +1123,25 @@
   });
   let slotsChanged = () => {};
   iface('HTMLDetailsElement', 'details', (c) => reflect(c, 'open:b name'));
+  // A details element's open state changing queues a toggle event (coalesced: the first old state, the last new one).
+  const pendingToggles = new Map();
+  {
+    const previous = attributeSteps;
+    attributeSteps = (e, local, ns, old, value) => {
+      previous(e, local, ns, old, value);
+      if (ns !== null || local !== 'open' || !isHtml(e, 'details') || (old === null) === (value === null)) return;
+      const oldState = old === null ? 'closed' : 'open';
+      const newState = value === null ? 'closed' : 'open';
+      const pending = pendingToggles.get(e);
+      if (pending) { pending.newState = newState; return; }
+      const entry = { oldState, newState };
+      pendingToggles.set(e, entry);
+      queueTask(() => {
+        pendingToggles.delete(e);
+        if (entry.oldState !== entry.newState) fireEvent(wrap(e), new ToggleEvent('toggle', { oldState: entry.oldState, newState: entry.newState }));
+      });
+    };
+  }
   iface('HTMLDialogElement', 'dialog', (c) => {
     reflect(c, 'open:b');
     Object.defineProperty(c.prototype, 'returnValue', { get() { return control(this[ID]).returnValue ?? ''; }, set(v) { control(this[ID]).returnValue = String(v); }, configurable: true });
