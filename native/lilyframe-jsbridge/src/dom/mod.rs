@@ -74,6 +74,8 @@ pub const TEMPLATE: u16 = 2;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attr {
     pub ns: u8,
+    /// The namespace URI's atom when `ns` is NS_OTHER (0 otherwise).
+    pub uri: u32,
     pub prefix: u32,
     pub local: u32,
     pub value: String,
@@ -448,11 +450,16 @@ impl Dom {
         &mut self.attrs[data as usize]
     }
 
+    /// An HTML element in an HTML document: its attribute names are matched in lower case.
+    pub fn html_in_html(&self, id: Id) -> bool {
+        let n = &self.nodes[id as usize];
+        n.ns == NS_HTML && self.html_documents.contains(&n.owner)
+    }
+
     /// The value of the attribute of this qualified name (`getAttribute`; an HTML element's names in lower case).
     pub fn get_attr(&self, id: Id, name: &str) -> Option<&str> {
-        let n = &self.nodes[id as usize];
         let lower;
-        let name = if n.ns == NS_HTML && name.bytes().any(|b| b.is_ascii_uppercase()) {
+        let name = if self.html_in_html(id) && name.bytes().any(|b| b.is_ascii_uppercase()) {
             lower = name.to_ascii_lowercase();
             lower.as_str()
         } else {
@@ -462,8 +469,18 @@ impl Dom {
     }
 
     pub fn get_attr_ns(&self, id: Id, ns: u8, local: &str) -> Option<&str> {
+        self.get_attr_uri(id, ns, 0, local)
+    }
+
+    /// The attribute of this namespace (its code, and its URI's atom for NS_OTHER) and local name.
+    pub fn get_attr_uri(&self, id: Id, ns: u8, uri: u32, local: &str) -> Option<&str> {
         let local = self.atoms.find(local)?;
-        self.attrs(id).iter().find(|a| a.ns == ns && a.local == local).map(|a| a.value.as_str())
+        self.attrs(id).iter().find(|a| a.ns == ns && a.uri == uri && a.local == local).map(|a| a.value.as_str())
+    }
+
+    /// The URI of an attribute's namespace.
+    pub fn attr_namespace(&self, a: &Attr) -> &str {
+        if a.ns == NS_OTHER { self.atoms.get(a.uri) } else { NAMESPACES[a.ns as usize] }
     }
 
     pub fn qualified(&self, a: &Attr) -> std::borrow::Cow<'_, str> {
@@ -476,24 +493,28 @@ impl Dom {
 
     /// Sets an attribute by qualified name (`setAttribute`: lower-cased on an HTML element of an HTML document).
     pub fn set_attr(&mut self, id: Id, name: &str, value: &str) {
-        let name = if self.nodes[id as usize].ns == NS_HTML { name.to_ascii_lowercase() } else { name.to_string() };
+        let name = if self.html_in_html(id) { name.to_ascii_lowercase() } else { name.to_string() };
         let existing = self.attrs(id).iter().position(|a| self.qualified(a) == name);
         match existing {
             Some(i) => self.attrs_mut(id)[i].value = value.to_string(),
             None => {
                 let local = self.atoms.intern(&name);
-                self.attrs_mut(id).push(Attr { ns: NS_NONE, prefix: 0, local, value: value.to_string() });
+                self.attrs_mut(id).push(Attr { ns: NS_NONE, uri: 0, prefix: 0, local, value: value.to_string() });
             }
         }
         self.changed_attr(id, &name, Some(value));
     }
 
     pub fn set_attr_ns(&mut self, id: Id, ns: u8, prefix: &str, local: &str, value: &str) {
+        self.set_attr_uri(id, ns, 0, prefix, local, value)
+    }
+
+    pub fn set_attr_uri(&mut self, id: Id, ns: u8, uri: u32, prefix: &str, local: &str, value: &str) {
         let (local_atom, prefix_atom) = (self.atoms.intern(local), self.atoms.intern(prefix));
-        let existing = self.attrs(id).iter().position(|a| a.ns == ns && a.local == local_atom);
+        let existing = self.attrs(id).iter().position(|a| a.ns == ns && a.uri == uri && a.local == local_atom);
         match existing {
             Some(i) => self.attrs_mut(id)[i].value = value.to_string(),
-            None => self.attrs_mut(id).push(Attr { ns, prefix: prefix_atom, local: local_atom, value: value.to_string() }),
+            None => self.attrs_mut(id).push(Attr { ns, uri, prefix: prefix_atom, local: local_atom, value: value.to_string() }),
         }
         let qualified = if prefix.is_empty() { local.to_string() } else { format!("{prefix}:{local}") };
         self.changed_attr(id, &qualified, Some(value));
@@ -501,7 +522,7 @@ impl Dom {
 
     /// Removes the attribute of this qualified name; whether there was one.
     pub fn remove_attr(&mut self, id: Id, name: &str) -> bool {
-        let name = if self.nodes[id as usize].ns == NS_HTML { name.to_ascii_lowercase() } else { name.to_string() };
+        let name = if self.html_in_html(id) { name.to_ascii_lowercase() } else { name.to_string() };
         let Some(i) = self.attrs(id).iter().position(|a| self.qualified(a) == name) else { return false };
         self.attrs_mut(id).remove(i);
         self.changed_attr(id, &name, None);
@@ -509,8 +530,12 @@ impl Dom {
     }
 
     pub fn remove_attr_ns(&mut self, id: Id, ns: u8, local: &str) -> bool {
+        self.remove_attr_uri(id, ns, 0, local)
+    }
+
+    pub fn remove_attr_uri(&mut self, id: Id, ns: u8, uri: u32, local: &str) -> bool {
         let Some(local_atom) = self.atoms.find(local) else { return false };
-        let Some(i) = self.attrs(id).iter().position(|a| a.ns == ns && a.local == local_atom) else { return false };
+        let Some(i) = self.attrs(id).iter().position(|a| a.ns == ns && a.uri == uri && a.local == local_atom) else { return false };
         let a = self.attrs_mut(id).remove(i);
         let qualified = self.qualified(&a).into_owned();
         self.changed_attr(id, &qualified, None);

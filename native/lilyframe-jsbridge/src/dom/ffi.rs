@@ -198,7 +198,7 @@ pub unsafe extern "C" fn lfdom_attr_at(w: *mut DomWorld, id: u32, index: u32, wh
     let w = world!(w);
     let text = match w.dom.attrs(id).get(index as usize) {
         Some(a) => match which {
-            0 => NAMESPACES.get(a.ns as usize).copied().unwrap_or("").to_string(),
+            0 => w.dom.attr_namespace(a).to_string(),
             1 => w.dom.atoms.get(a.prefix).to_string(),
             2 => w.dom.atoms.get(a.local).to_string(),
             3 => a.value.clone(),
@@ -225,12 +225,21 @@ fn ns_code(uri: &str) -> u8 {
     NAMESPACES.iter().position(|n| *n == uri).map_or(NS_OTHER, |i| i as u8)
 }
 
+/// A namespace for an attribute: its code, and its URI's atom for another namespace (None: no attribute can have it).
+fn attr_ns(w: &mut DomWorld, uri: &str, intern: bool) -> Option<(u8, u32)> {
+    match ns_code(uri) {
+        NS_OTHER if intern => Some((NS_OTHER, w.dom.atoms.intern(uri))),
+        NS_OTHER => w.dom.atoms.find(uri).map(|a| (NS_OTHER, a)),
+        code => Some((code, 0)),
+    }
+}
+
 /// # Safety
 /// `w` came from `lfdom_new`; the strings have their byte lengths; `found` and `length` are writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_get_attr_ns(w: *mut DomWorld, id: u32, ns: *const c_char, nn: usize, local: *const c_char, ln: usize, found: *mut u32, length: *mut usize) -> *const c_char {
     let w = world!(w);
-    let value = w.dom.get_attr_ns(id, ns_code(unsafe { s(ns, nn) }), unsafe { s(local, ln) }).map(str::to_string);
+    let value = attr_ns(w, unsafe { s(ns, nn) }, false).and_then(|(code, uri)| w.dom.get_attr_uri(id, code, uri, unsafe { s(local, ln) })).map(str::to_string);
     unsafe { *found = value.is_some() as u32 };
     out_text(w, value.as_deref().unwrap_or(""), length)
 }
@@ -255,7 +264,8 @@ pub unsafe extern "C" fn lfdom_set_attr_ns(w: *mut DomWorld, id: u32, ns: *const
     }
     let qualified = unsafe { s(qualified, qn) };
     let (prefix, local) = qualified.split_once(':').unwrap_or(("", qualified));
-    w.dom.set_attr_ns(id, ns_code(unsafe { s(ns, nn) }), prefix, local, unsafe { s(value, vn) });
+    let (code, uri) = attr_ns(w, unsafe { s(ns, nn) }, true).unwrap_or((NS_NONE, 0));
+    w.dom.set_attr_uri(id, code, uri, prefix, local, unsafe { s(value, vn) });
 }
 
 /// # Safety
@@ -271,7 +281,10 @@ pub unsafe extern "C" fn lfdom_remove_attr(w: *mut DomWorld, id: u32, name: *con
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_remove_attr_ns(w: *mut DomWorld, id: u32, ns: *const c_char, nn: usize, local: *const c_char, ln: usize) -> u32 {
     let w = world!(w);
-    (valid(w, id) && w.dom.remove_attr_ns(id, ns_code(unsafe { s(ns, nn) }), unsafe { s(local, ln) })) as u32
+    if !valid(w, id) {
+        return 0;
+    }
+    attr_ns(w, unsafe { s(ns, nn) }, false).is_some_and(|(code, uri)| w.dom.remove_attr_uri(id, code, uri, unsafe { s(local, ln) })) as u32
 }
 
 /// An element in `doc`: its namespace URI and qualified name (its prefix and local name split there).
@@ -560,4 +573,14 @@ pub unsafe extern "C" fn lfdom_set_html_document(w: *mut DomWorld, doc: u32, htm
     } else {
         w.dom.html_documents.remove(&doc);
     }
+}
+
+/// `host`'s shadow root is `root` (a fragment): the core knows shadow trees (for `:host`, and the host's view later).
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_set_shadow(w: *mut DomWorld, host: u32, root: u32) {
+    let w = world!(w);
+    w.dom.shadows.insert(host, root);
 }

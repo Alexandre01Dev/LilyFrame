@@ -74,12 +74,42 @@ fn report(name: &str, source: &str, dom: bool) {
     );
 }
 
+/// The emulated DOM runs on its native core (`__dom`), so it is measured as a world's start: the first world of the
+/// process compiles the DOM and runs it, the next ones run its bytecode; memory is a DOM world's less a plain world's.
+fn report_dom(source: &str) {
+    let bytecode = compile(source);
+    let start = Instant::now();
+    let first = world(true);
+    let first_ms = start.elapsed().as_secs_f64() * 1000.0;
+    unsafe { lfjs_free(first) };
+    let plain = world(false);
+    let empty = unsafe { lfjs_memory_used(plain) };
+    unsafe { lfjs_free(plain) };
+    let mut times = Vec::new();
+    let mut memory = 0;
+    for _ in 0..15 {
+        let start = Instant::now();
+        let js = world(true);
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
+        memory = unsafe { lfjs_memory_used(js) }.saturating_sub(empty);
+        unsafe { lfjs_free(js) };
+    }
+    let ms = median(times);
+    println!(
+        "| the emulated DOM (src/dom/js, a world's start) | {} KB | {} KB | {first_ms:.2} ms (first world: compiles) | {ms:.2} ms | {:.1}x | - | {} KB |",
+        source.len() / 1024,
+        bytecode.len() / 1024,
+        first_ms / ms,
+        memory / 1024
+    );
+}
+
 fn main() {
     println!("| script | source | bytecode (stripped) | start from source | from bytecode | faster | memory after, source | bytecode |");
     println!("|---|---|---|---|---|---|---|---|");
     let mut length = 0;
     let dom = unsafe { std::slice::from_raw_parts(lfjs_dom_source(&mut length) as *const u8, length) };
-    report("the emulated DOM (dom.js)", std::str::from_utf8(dom).unwrap(), false);
+    report_dom(std::str::from_utf8(dom).unwrap());
     report("countup.js 2.10.1", include_str!("../tests/npm/countup.js-2.10.1/countUp.umd.js"), true);
     for arg in std::env::args().skip(1) {
         let (path, dom) = match arg.strip_suffix("=dom") {

@@ -56,6 +56,7 @@ uint32_t lfdom_matches(DomWorld *w, uint32_t id, const char *sel, size_t n);
 uint32_t lfdom_closest(DomWorld *w, uint32_t id, const char *sel, size_t n, uint32_t *error);
 void lfdom_set_state(DomWorld *w, uint32_t id, uint32_t bits, uint32_t on);
 void lfdom_set_html_document(DomWorld *w, uint32_t doc, uint32_t html);
+void lfdom_set_shadow(DomWorld *w, uint32_t host, uint32_t root);
 const uint32_t *lfdom_elements(DomWorld *w, uint32_t root, uint32_t how, const char *arg, size_t n, size_t *length);
 
 #define W lilyjs_dom_of(ctx)
@@ -411,6 +412,7 @@ FN(closest)
 
 FN(set_state) { (void)this_val; lfdom_set_state(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1), argc > 2 && JS_ToBool(ctx, argv[2])); return JS_UNDEFINED; }
 FN(set_html_document) { (void)this_val; lfdom_set_html_document(W, u(ctx, argc, argv, 0), argc > 1 && JS_ToBool(ctx, argv[1])); return JS_UNDEFINED; }
+FN(set_shadow) { (void)this_val; lfdom_set_shadow(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1)); return JS_UNDEFINED; }
 
 static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("query", 3, js_query),
@@ -418,6 +420,7 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("closest", 2, js_closest),
     JS_CFUNC_DEF("setState", 3, js_set_state),
     JS_CFUNC_DEF("setHtmlDocument", 2, js_set_html_document),
+    JS_CFUNC_DEF("setShadow", 2, js_set_shadow),
     JS_CFUNC_DEF("parent", 1, js_parent),
     JS_CFUNC_DEF("first", 1, js_first),
     JS_CFUNC_DEF("last", 1, js_last),

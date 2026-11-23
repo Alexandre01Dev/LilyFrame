@@ -24,8 +24,21 @@ pub const LFJS_INTERRUPTED: c_int = 2;
 pub const LFJS_NO_FUNCTION: c_int = 3;
 pub const LFJS_DOM: u32 = 1;
 
-/// The emulated DOM, run first in a world created with `LFJS_DOM`.
-pub static DOM_SOURCE: &str = concat!(include_str!("dom.js"), "\0");
+/// The emulated DOM, run first in a world created with `LFJS_DOM`: its JavaScript surface (src/dom/js, one scope) over
+/// the native DOM (src/dom, reached through `__dom`).
+pub static DOM_SOURCE: &str = concat!(
+    include_str!("dom/js/01-core.js"),
+    include_str!("dom/js/02-element.js"),
+    include_str!("dom/js/03-html.js"),
+    include_str!("dom/js/04-document.js"),
+    include_str!("dom/js/05-events.js"),
+    include_str!("dom/js/06-observers.js"),
+    include_str!("dom/js/07-window.js"),
+    include_str!("dom/js/08-range.js"),
+    include_str!("dom/js/09-host.js"),
+    include_str!("dom/js/99-end.js"),
+    "\0"
+);
 
 unsafe extern "C" {
     fn lilyjs_engine_version() -> *const c_char;
@@ -78,7 +91,9 @@ pub unsafe extern "C" fn lfjs_new(host: LfjsHost, user: *mut c_void, memory_limi
         lilyjs_install_dom(js, dom::ffi::lfdom_new() as *mut c_void);
         let name = c"lily-dom.js";
         let bytecode = DOM_BYTECODE.get_or_init(|| {
-            (lilyjs_compile(js, DOM_SOURCE.as_ptr().cast(), DOM_SOURCE.len() - 1, name.as_ptr(), LFJS_BYTECODE_STRIP) == LFJS_OK).then(|| {
+            // LFJS_DOM_DEBUG keeps the DOM's line numbers in stack traces (lily-dom.js: src/dom/js concatenated).
+            let strip = if std::env::var_os("LFJS_DOM_DEBUG").is_some() { 0 } else { LFJS_BYTECODE_STRIP };
+            (lilyjs_compile(js, DOM_SOURCE.as_ptr().cast(), DOM_SOURCE.len() - 1, name.as_ptr(), strip) == LFJS_OK).then(|| {
                 let mut length = 0;
                 let text = lilyjs_text(js, &mut length);
                 std::slice::from_raw_parts(text as *const u8, length).to_vec()

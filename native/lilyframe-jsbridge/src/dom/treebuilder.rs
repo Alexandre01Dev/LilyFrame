@@ -346,7 +346,7 @@ impl<'a> Builder<'a> {
             };
             let local_atom = self.dom.atoms.intern(&local);
             let prefix_atom = self.dom.atoms.intern(prefix);
-            self.dom.push_attr(id, Attr { ns: ans, prefix: prefix_atom, local: local_atom, value: value.clone() });
+            self.dom.push_attr(id, Attr { ns: ans, uri: 0, prefix: prefix_atom, local: local_atom, value: value.clone() });
         }
         id
     }
@@ -878,7 +878,7 @@ impl<'a> Builder<'a> {
                 for (k, v) in &t.attrs {
                     if self.dom.get_attr(html, k).is_none() {
                         let local = self.dom.atoms.intern(k);
-                        self.dom.push_attr(html, Attr { ns: NS_NONE, prefix: 0, local, value: v.clone() });
+                        self.dom.push_attr(html, Attr { ns: NS_NONE, uri: 0, prefix: 0, local, value: v.clone() });
                     }
                 }
             }
@@ -894,7 +894,7 @@ impl<'a> Builder<'a> {
                 for (k, v) in &t.attrs {
                     if self.dom.get_attr(body, k).is_none() {
                         let local = self.dom.atoms.intern(k);
-                        self.dom.push_attr(body, Attr { ns: NS_NONE, prefix: 0, local, value: v.clone() });
+                        self.dom.push_attr(body, Attr { ns: NS_NONE, uri: 0, prefix: 0, local, value: v.clone() });
                     }
                 }
             }

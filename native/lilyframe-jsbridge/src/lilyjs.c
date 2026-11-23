@@ -325,6 +325,26 @@ static JSValue host_call(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     return result;
 }
 
+/* __lily_microtasks(): a microtask checkpoint from script (the DOM's event loop runs one after each task). Runs the
+   pending jobs; undefined once none is left, or { error } when one threw (the caller reports it and calls again). */
+static JSValue microtasks_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    for (;;) {
+        JSContext *job_ctx;
+        int ran = JS_ExecutePendingJob(JS_GetRuntime(ctx), &job_ctx);
+        if (ran == 0)
+            return JS_UNDEFINED;
+        if (ran < 0) {
+            JSValue result = JS_NewObject(ctx);
+            JS_SetPropertyStr(ctx, result, "error", JS_GetException(job_ctx));
+            return result;
+        }
+    }
+}
+
 /* __lily_eval(code, filename, module): runs a page's script in the global scope (its top-level declarations shared
    with the other scripts, as in a browser); its exception propagates. */
 static JSValue eval_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
@@ -376,9 +396,12 @@ LILYJS_API lilyjs *lilyjs_new(lilyjs_host host, void *user, size_t memory_limit,
         return NULL;
     }
     JS_SetContextOpaque(js->ctx, js);
+    /* The web's DOMException (QuickJS-ng has it, off by default). */
+    JS_AddIntrinsicDOMException(js->ctx);
     JSValue global = JS_GetGlobalObject(js->ctx);
     JS_SetPropertyStr(js->ctx, global, "__lily_host", JS_NewCFunction(js->ctx, host_call, "__lily_host", 2));
     JS_SetPropertyStr(js->ctx, global, "__lily_eval", JS_NewCFunction(js->ctx, eval_call, "__lily_eval", 3));
+    JS_SetPropertyStr(js->ctx, global, "__lily_microtasks", JS_NewCFunction(js->ctx, microtasks_call, "__lily_microtasks", 0));
     JS_FreeValue(js->ctx, global);
     return js;
 }

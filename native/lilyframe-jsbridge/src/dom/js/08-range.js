@@ -1,0 +1,362 @@
+  // ---- Ranges: AbstractRange, StaticRange, Range (live: their boundaries follow the tree's changes). ----
+
+  const rangeState = new WeakMap(); // range -> { sn, so, en, eo } (node ids, offsets)
+  const nodeLength = (id) => {
+    const k = N.kind(id);
+    if (k === 10) return 0;
+    if (k === 3 || k === 4 || k === 7 || k === 8) return N.string(id, 3).length;
+    return N.childCount(id);
+  };
+  const isCharacterData = (id) => { const k = N.kind(id); return k === 3 || k === 4 || k === 7 || k === 8; };
+  const indexOf = (id) => N.index(id);
+  const inclusiveAncestor = (a, b) => a === b || N.contains(a, b);
+  // The position of boundary point (a, ao) relative to (b, bo): -1 before, 0 equal, 1 after.
+  function comparePoints(a, ao, b, bo) {
+    if (a === b) return ao === bo ? 0 : ao < bo ? -1 : 1;
+    if (N.compare(b, a) & 4) return -comparePoints(b, bo, a, ao);
+    if (N.contains(a, b)) {
+      let child = b;
+      while (N.parent(child) !== a) child = N.parent(child);
+      if (indexOf(child) < ao) return 1;
+    }
+    return -1;
+  }
+  class AbstractRange {
+    constructor() { throw new TypeError('Illegal constructor'); }
+    get startContainer() { return wrap(rangeState.get(this).sn); }
+    get startOffset() { return rangeState.get(this).so; }
+    get endContainer() { return wrap(rangeState.get(this).en); }
+    get endOffset() { return rangeState.get(this).eo; }
+    get collapsed() { const s = rangeState.get(this); return s.sn === s.en && s.so === s.eo; }
+  }
+  class StaticRange extends AbstractRange {
+    constructor(init) {
+      if (!init || typeof init !== 'object') throw new TypeError("Failed to construct 'StaticRange': the init is required.");
+      for (const k of ['startContainer', 'startOffset', 'endContainer', 'endOffset']) if (!(k in init)) throw new TypeError(`Failed to construct 'StaticRange': '${k}' is required.`);
+      const sn = idOf(init.startContainer), en = idOf(init.endContainer);
+      if (sn === undefined || en === undefined) {
+        if (init.startContainer instanceof Attr || init.endContainer instanceof Attr) throw fail('InvalidNodeTypeError', 'An attribute cannot be a boundary.');
+        throw new TypeError("Failed to construct 'StaticRange': the containers must be nodes.");
+      }
+      if (N.kind(sn) === 10 || N.kind(en) === 10) throw fail('InvalidNodeTypeError', 'A doctype cannot be a boundary.');
+      const self = Object.create(new.target.prototype);
+      rangeState.set(self, { sn, so: Number(init.startOffset) >>> 0, en, eo: Number(init.endOffset) >>> 0 });
+      return self;
+    }
+  }
+  class Range extends AbstractRange {
+    constructor() {
+      const self = Object.create(new.target.prototype);
+      const doc = currentDocumentId();
+      rangeState.set(self, { sn: doc, so: 0, en: doc, eo: 0 });
+      liveRanges.add(new WeakRef(self));
+      return self;
+    }
+    get commonAncestorContainer() {
+      const s = rangeState.get(this);
+      let c = s.sn;
+      while (!inclusiveAncestor(c, s.en)) c = N.parent(c);
+      return wrap(c);
+    }
+    setStart(node, offset) { setBoundary(this, node, offset, true); }
+    setEnd(node, offset) { setBoundary(this, node, offset, false); }
+    setStartBefore(node) { const id = rangeNode(node); const p = N.parent(id); if (!p) throw fail('InvalidNodeTypeError', 'The node has no parent.'); setBoundary(this, wrap(p), indexOf(id), true); }
+    setStartAfter(node) { const id = rangeNode(node); const p = N.parent(id); if (!p) throw fail('InvalidNodeTypeError', 'The node has no parent.'); setBoundary(this, wrap(p), indexOf(id) + 1, true); }
+    setEndBefore(node) { const id = rangeNode(node); const p = N.parent(id); if (!p) throw fail('InvalidNodeTypeError', 'The node has no parent.'); setBoundary(this, wrap(p), indexOf(id), false); }
+    setEndAfter(node) { const id = rangeNode(node); const p = N.parent(id); if (!p) throw fail('InvalidNodeTypeError', 'The node has no parent.'); setBoundary(this, wrap(p), indexOf(id) + 1, false); }
+    collapse(toStart = false) {
+      const s = rangeState.get(this);
+      if (toStart) { s.en = s.sn; s.eo = s.so; } else { s.sn = s.en; s.so = s.eo; }
+    }
+    selectNode(node) {
+      const id = rangeNode(node);
+      const p = N.parent(id);
+      if (!p) throw fail('InvalidNodeTypeError', 'The node has no parent.');
+      const i = indexOf(id);
+      Object.assign(rangeState.get(this), { sn: p, so: i, en: p, eo: i + 1 });
+    }
+    selectNodeContents(node) {
+      const id = rangeNode(node);
+      if (N.kind(id) === 10) throw fail('InvalidNodeTypeError', 'A doctype has no contents.');
+      Object.assign(rangeState.get(this), { sn: id, so: 0, en: id, eo: nodeLength(id) });
+    }
+    compareBoundaryPoints(how, sourceRange) {
+      how = Number(how) & 0xffff;
+      if (how > 3) throw fail('NotSupportedError', 'The comparison is not one of the four.');
+      if (!(sourceRange instanceof Range)) throw new TypeError("Failed to execute 'compareBoundaryPoints': parameter 2 is not of type 'Range'.");
+      const a = rangeState.get(this), b = rangeState.get(sourceRange);
+      if (N.root(a.sn) !== N.root(b.sn)) throw fail('WrongDocumentError', 'The ranges are in different trees.');
+      switch (how) {
+        case 0: return comparePoints(a.sn, a.so, b.sn, b.so);
+        case 1: return comparePoints(a.en, a.eo, b.sn, b.so);
+        case 2: return comparePoints(a.en, a.eo, b.en, b.eo);
+        case 3: return comparePoints(a.sn, a.so, b.en, b.eo);
+      }
+      return 0;
+    }
+    deleteContents() {
+      const s = rangeState.get(this);
+      if (s.sn === s.en && s.so === s.eo) return;
+      const { sn, so, en, eo } = s;
+      if (sn === en && isCharacterData(sn)) { replaceData(sn, so, eo - so, ''); return; }
+      const toRemove = [];
+      const walk = (n) => {
+        for (let c = N.first(n); c; c = N.next(c)) {
+          if (contained(this, c)) toRemove.push(c);
+          else walk(c);
+        }
+      };
+      let common = sn;
+      while (!inclusiveAncestor(common, en)) common = N.parent(common);
+      walk(common);
+      let newNode, newOffset;
+      if (inclusiveAncestor(sn, en)) { newNode = sn; newOffset = so; }
+      else {
+        let ref = sn;
+        while (N.parent(ref) && !inclusiveAncestor(N.parent(ref), en)) ref = N.parent(ref);
+        newNode = N.parent(ref);
+        newOffset = indexOf(ref) + 1;
+      }
+      if (isCharacterData(sn)) replaceData(sn, so, nodeLength(sn) - so, '');
+      for (const n of toRemove) if (N.parent(n)) removeNode(n);
+      if (isCharacterData(en)) replaceData(en, 0, eo, '');
+      Object.assign(s, { sn: newNode, so: newOffset, en: newNode, eo: newOffset });
+    }
+    extractContents() { return wrap(extractOrClone(this, true)); }
+    cloneContents() { return wrap(extractOrClone(this, false)); }
+    insertNode(node) {
+      requireNode(node, 'insertNode');
+      const s = rangeState.get(this);
+      const id = idOf(node);
+      const sk = N.kind(s.sn);
+      if (sk === 7 || sk === 8 || (sk === 3 && !N.parent(s.sn)) || s.sn === id) throw fail('HierarchyRequestError', 'The node cannot be inserted there.');
+      let reference = sk === 3 || sk === 4 ? s.sn : N.childAt(s.sn, s.so);
+      const parent = reference ? N.parent(reference) : s.sn;
+      ensurePreInsertionValidity(id, parent, reference);
+      if (sk === 3 || sk === 4) reference = idOf(wrap(s.sn).splitText(s.so));
+      if (id === reference) reference = N.next(id);
+      if (N.parent(id)) removeNode(id);
+      let newOffset = reference ? indexOf(reference) : nodeLength(parent);
+      newOffset += N.kind(id) === 11 ? nodeLength(id) : 1;
+      preInsert(id, parent, reference);
+      if (s.sn === s.en && s.so === s.eo) { s.en = parent; s.eo = newOffset; }
+    }
+    surroundContents(newParent) {
+      requireNode(newParent, 'surroundContents');
+      const s = rangeState.get(this);
+      const check = (n) => !isCharacterData(n) || N.kind(n) !== 3;
+      for (let n = s.sn; n; n = N.parent(n)) if (!inclusiveAncestor(n, s.en) && check(n) && N.kind(n) !== 3) throw fail('InvalidStateError', 'The range partially contains a non-text node.');
+      for (let n = s.en; n; n = N.parent(n)) if (!inclusiveAncestor(n, s.sn) && N.kind(n) !== 3) throw fail('InvalidStateError', 'The range partially contains a non-text node.');
+      const id = idOf(newParent);
+      const k = N.kind(id);
+      if (k === 9 || k === 10 || k === 11) throw fail('InvalidNodeTypeError', 'The node cannot surround contents.');
+      const fragment = extractOrClone(this, true);
+      if (N.first(id)) replaceAll(0, id);
+      this.insertNode(newParent);
+      preInsert(fragment, id, 0);
+      this.selectNode(newParent);
+    }
+    cloneRange() {
+      const r = new Range();
+      Object.assign(rangeState.get(r), rangeState.get(this));
+      return r;
+    }
+    detach() {}
+    isPointInRange(node, offset) {
+      const id = rangeNode(node);
+      const s = rangeState.get(this);
+      if (N.root(id) !== N.root(s.sn)) return false;
+      if (N.kind(id) === 10) throw fail('InvalidNodeTypeError', 'A doctype is not a boundary.');
+      offset = Number(offset) >>> 0;
+      if (offset > nodeLength(id)) throw fail('IndexSizeError', 'The offset is out of range.');
+      return comparePoints(id, offset, s.sn, s.so) >= 0 && comparePoints(id, offset, s.en, s.eo) <= 0;
+    }
+    comparePoint(node, offset) {
+      const id = rangeNode(node);
+      const s = rangeState.get(this);
+      if (N.root(id) !== N.root(s.sn)) throw fail('WrongDocumentError', 'The node is in another tree.');
+      if (N.kind(id) === 10) throw fail('InvalidNodeTypeError', 'A doctype is not a boundary.');
+      offset = Number(offset) >>> 0;
+      if (offset > nodeLength(id)) throw fail('IndexSizeError', 'The offset is out of range.');
+      if (comparePoints(id, offset, s.sn, s.so) < 0) return -1;
+      if (comparePoints(id, offset, s.en, s.eo) > 0) return 1;
+      return 0;
+    }
+    intersectsNode(node) {
+      const id = rangeNode(node);
+      const s = rangeState.get(this);
+      if (N.root(id) !== N.root(s.sn)) return false;
+      const p = N.parent(id);
+      if (!p) return true;
+      const i = indexOf(id);
+      return comparePoints(p, i, s.en, s.eo) < 0 && comparePoints(p, i + 1, s.sn, s.so) > 0;
+    }
+    toString() {
+      const s = rangeState.get(this);
+      if (s.sn === s.en && N.kind(s.sn) === 3) return N.string(s.sn, 3).slice(s.so, s.eo);
+      let out = '';
+      if (N.kind(s.sn) === 3) out += N.string(s.sn, 3).slice(s.so);
+      const walk = (n) => {
+        for (let c = N.first(n); c; c = N.next(c)) {
+          if (N.kind(c) === 3 && contained(this, c)) out += N.string(c, 3);
+          walk(c);
+        }
+      };
+      let common = s.sn;
+      while (!inclusiveAncestor(common, s.en)) common = N.parent(common);
+      walk(common);
+      if (N.kind(s.en) === 3) out += N.string(s.en, 3).slice(0, s.eo);
+      return out;
+    }
+    getBoundingClientRect() {
+      const s = rangeState.get(this);
+      const e = N.kind(s.sn) === 1 ? s.sn : N.parent(s.sn);
+      return e ? boxOf(e) : new DOMRect();
+    }
+    getClientRects() { return [this.getBoundingClientRect()]; }
+    createContextualFragment(fragment) {
+      const s = rangeState.get(this);
+      let element = N.kind(s.sn) === 1 ? s.sn : [3, 4, 7, 8].includes(N.kind(s.sn)) ? N.parent(s.sn) : 0;
+      if (element && N.kind(element) !== 1) element = 0;
+      const doc = N.kind(s.sn) === 9 ? s.sn : N.owner(s.sn);
+      if (!element || (isHtmlDocument(doc) && isHtml(element, 'html'))) element = N.createElement(doc, HTML_NS, 'body');
+      return wrap(N.parseFragment(element, doc, String(fragment)));
+    }
+  }
+  constants(Range, { START_TO_START: 0, START_TO_END: 1, END_TO_END: 2, END_TO_START: 3 });
+  function rangeNode(node) {
+    const id = idOf(node);
+    if (id === undefined) throw new TypeError("The parameter is not of type 'Node'.");
+    return id;
+  }
+  function setBoundary(range, node, offset, start) {
+    const id = rangeNode(node);
+    if (N.kind(id) === 10) throw fail('InvalidNodeTypeError', 'A doctype is not a boundary.');
+    offset = Number(offset) >>> 0;
+    if (offset > nodeLength(id)) throw fail('IndexSizeError', 'The offset is out of range.');
+    const s = rangeState.get(range);
+    if (start) {
+      if (N.root(s.sn) !== N.root(id) || comparePoints(id, offset, s.en, s.eo) > 0) { s.en = id; s.eo = offset; }
+      s.sn = id;
+      s.so = offset;
+    } else {
+      if (N.root(s.sn) !== N.root(id) || comparePoints(id, offset, s.sn, s.so) < 0) { s.sn = id; s.so = offset; }
+      s.en = id;
+      s.eo = offset;
+    }
+  }
+  function contained(range, id) {
+    const s = rangeState.get(range);
+    return N.root(id) === N.root(s.sn) && comparePoints(id, 0, s.sn, s.so) > 0 && comparePoints(id, nodeLength(id), s.en, s.eo) < 0;
+  }
+  // Extract (move) or clone the range's contents into a new fragment; its id.
+  function extractOrClone(range, extract) {
+    const s = rangeState.get(range);
+    const doc = N.kind(s.sn) === 9 ? s.sn : N.owner(s.sn);
+    const fragment = N.createFragment(doc);
+    if (s.sn === s.en && s.so === s.eo) return fragment;
+    const { sn, so, en, eo } = s;
+    if (sn === en && isCharacterData(sn)) {
+      const clone = N.clone(sn, 0, doc);
+      N.setData(clone, N.string(sn, 3).slice(so, eo));
+      insertNode(clone, fragment, 0, false);
+      if (extract) replaceData(sn, so, eo - so, '');
+      return fragment;
+    }
+    let common = sn;
+    while (!inclusiveAncestor(common, en)) common = N.parent(common);
+    let first = 0, last = 0;
+    if (!inclusiveAncestor(sn, en)) for (let c = N.first(common); c; c = N.next(c)) if (inclusiveAncestor(c, sn)) { first = c; break; }
+    if (!inclusiveAncestor(en, sn)) for (let c = N.last(common); c; c = N.prev(c)) if (inclusiveAncestor(c, en)) { last = c; break; }
+    const children = childIds(common).filter((c) => contained(range, c));
+    if (children.some((c) => N.kind(c) === 10)) throw fail('HierarchyRequestError', 'A doctype cannot be extracted.');
+    let newNode = 0, newOffset = 0;
+    if (extract) {
+      if (inclusiveAncestor(sn, en)) { newNode = sn; newOffset = so; }
+      else {
+        let ref = sn;
+        while (N.parent(ref) && !inclusiveAncestor(N.parent(ref), en)) ref = N.parent(ref);
+        newNode = N.parent(ref);
+        newOffset = indexOf(ref) + 1;
+      }
+    }
+    if (first && isCharacterData(first)) {
+      const clone = N.clone(sn, 0, doc);
+      N.setData(clone, N.string(sn, 3).slice(so));
+      insertNode(clone, fragment, 0, false);
+      if (extract) replaceData(sn, so, nodeLength(sn) - so, '');
+    } else if (first) {
+      const clone = cloneId(first, false, doc);
+      insertNode(clone, fragment, 0, false);
+      const sub = new Range();
+      Object.assign(rangeState.get(sub), { sn, so, en: first, eo: nodeLength(first) });
+      insertNode(extractOrClone(sub, extract), clone, 0, false);
+    }
+    for (const c of children) {
+      if (extract) insertNode(c, fragment, 0, false);
+      else insertNode(cloneId(c, true, doc), fragment, 0, false);
+    }
+    if (last && isCharacterData(last)) {
+      const clone = N.clone(en, 0, doc);
+      N.setData(clone, N.string(en, 3).slice(0, eo));
+      insertNode(clone, fragment, 0, false);
+      if (extract) replaceData(en, 0, eo, '');
+    } else if (last) {
+      const clone = cloneId(last, false, doc);
+      insertNode(clone, fragment, 0, false);
+      const sub = new Range();
+      Object.assign(rangeState.get(sub), { sn: last, so: 0, en, eo });
+      insertNode(extractOrClone(sub, extract), clone, 0, false);
+    }
+    if (extract) Object.assign(s, { sn: newNode, so: newOffset, en: newNode, eo: newOffset });
+    return fragment;
+  }
+  function makeRange(doc) {
+    const r = new Range();
+    Object.assign(rangeState.get(r), { sn: doc, so: 0, en: doc, eo: 0 });
+    return r;
+  }
+  const eachRange = (f) => {
+    for (const ref of liveRanges) {
+      const r = ref.deref();
+      if (!r) { liveRanges.delete(ref); continue; }
+      f(rangeState.get(r));
+    }
+  };
+  rangesInserted = (parent, node) => {
+    const i = indexOf(node);
+    eachRange((s) => {
+      if (s.sn === parent && s.so > i) s.so++;
+      if (s.en === parent && s.eo > i) s.eo++;
+    });
+  };
+  rangesRemoving = (node, parent) => {
+    const i = indexOf(node);
+    eachRange((s) => {
+      if (inclusiveAncestor(node, s.sn)) { s.sn = parent; s.so = i; }
+      if (inclusiveAncestor(node, s.en)) { s.en = parent; s.eo = i; }
+      if (s.sn === parent && s.so > i) s.so--;
+      if (s.en === parent && s.eo > i) s.eo--;
+    });
+  };
+  rangesReplaceData = (node, offset, count, length) => {
+    eachRange((s) => {
+      if (s.sn === node && s.so > offset && s.so <= offset + count) s.so = offset;
+      if (s.en === node && s.eo > offset && s.eo <= offset + count) s.eo = offset;
+      if (s.sn === node && s.so > offset + count) s.so += length - count;
+      if (s.en === node && s.eo > offset + count) s.eo += length - count;
+    });
+  };
+  rangesSplit = (node, newNode, offset) => {
+    const parent = N.parent(node);
+    const i = indexOf(node);
+    eachRange((s) => {
+      if (s.sn === node && s.so > offset) { s.sn = newNode; s.so -= offset; }
+      if (s.en === node && s.eo > offset) { s.en = newNode; s.eo -= offset; }
+      if (parent && s.sn === parent && s.so === i + 1) s.so++;
+      if (parent && s.en === parent && s.eo === i + 1) s.eo++;
+    });
+  };
+  G.Range = Range;
+  G.StaticRange = StaticRange;
+  G.AbstractRange = AbstractRange;

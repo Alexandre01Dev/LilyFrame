@@ -1,0 +1,816 @@
+  // ---- Documents: Document, HTMLDocument, XMLDocument, DOMImplementation, DOMParser, XMLSerializer, traversal. ----
+
+  const documentURL = (doc) => documents.get(doc)?.url ?? 'about:blank';
+  function documentBaseURL(doc) {
+    const base = N.elements(doc, 1, 'base').find((b) => N.ns(b) === 1 && N.getAttr(b, 'href') !== null);
+    const url = documentURL(doc);
+    if (!base) return url === 'about:blank' && doc !== N.main() ? documentURL(N.main()) : url;
+    try { return new URL(N.getAttr(base, 'href'), url).href; } catch { return url; }
+  }
+  function documentElementOf(doc) {
+    for (let c = N.first(doc); c; c = N.next(c)) if (N.kind(c) === 1) return c;
+    return 0;
+  }
+  const htmlChild = (parent, local) => {
+    if (!parent) return 0;
+    for (let c = N.first(parent); c; c = N.next(c)) if (isHtml(c, local)) return c;
+    return 0;
+  };
+  function bodyOf(doc) {
+    const html = documentElementOf(doc);
+    if (!html || !isHtml(html, 'html')) return 0;
+    for (let c = N.first(html); c; c = N.next(c)) if (isHtml(c, 'body') || isHtml(c, 'frameset')) return c;
+    return 0;
+  }
+  const headOf = (doc) => {
+    const html = documentElementOf(doc);
+    return html && isHtml(html, 'html') ? htmlChild(html, 'head') : 0;
+  };
+  function newDocument(kind, type, url) {
+    const doc = N.createDocument();
+    documents.set(doc, { kind, type, url: url ?? documentURL(currentDocumentId()) });
+    N.setHtmlDocument(doc, kind === 'html');
+    return doc;
+  }
+  const isDocument = (id) => N.kind(id) === 9;
+
+  let createElementFor = (doc, ns, qn, is) => N.createElement(doc, ns, qn);
+  let readyState = 'loading';
+  let currentScript = null;
+
+  class Document extends Node {
+    constructor() {
+      allowConstruct++;
+      try { super(); } finally { allowConstruct--; }
+      bind(this, newDocument('xml', 'application/xml', documentURL(currentDocumentId())));
+    }
+    get implementation() {
+      let impl = implementations.get(this[ID]);
+      if (!impl) {
+        impl = Object.create(DOMImplementation.prototype);
+        implementationOwner.set(impl, this[ID]);
+        implementations.set(this[ID], impl);
+      }
+      return impl;
+    }
+    get URL() { return documentURL(this[ID]); }
+    get documentURI() { return documentURL(this[ID]); }
+    get compatMode() { return N.quirks(this[ID]) === 1 ? 'BackCompat' : 'CSS1Compat'; }
+    get characterSet() { return 'UTF-8'; }
+    get charset() { return 'UTF-8'; }
+    get inputEncoding() { return 'UTF-8'; }
+    get contentType() { return documents.get(this[ID])?.type ?? 'application/xml'; }
+    get doctype() { for (let c = N.first(this[ID]); c; c = N.next(c)) if (N.kind(c) === 10) return wrap(c); return null; }
+    get documentElement() { return wrap(documentElementOf(this[ID])); }
+    getElementById(elementId) {
+      elementId = String(elementId);
+      if (elementId === '') return null;
+      return wrap(N.elements(this[ID], 3, elementId)[0] || 0);
+    }
+    createElement(localName, options) {
+      localName = String(localName);
+      if (!validElementName(localName)) throw fail('InvalidCharacterError', `'${localName}' is not a valid element name.`);
+      const doc = this[ID];
+      const d = documents.get(doc);
+      if (d?.kind !== 'xml') localName = asciiLower(localName);
+      const is = typeof options === 'string' ? options : options && options.is !== undefined ? String(options.is) : null;
+      const ns = d?.kind !== 'xml' || d?.type === 'application/xhtml+xml' ? HTML_NS : '';
+      return wrap(createElementFor(doc, ns, localName, is));
+    }
+    createElementNS(namespace, qualifiedName, options) {
+      const { namespace: ns, prefix, local } = validateAndExtract(namespace, qualifiedName, true);
+      void prefix, local;
+      const is = typeof options === 'string' ? options : options && options.is !== undefined ? String(options.is) : null;
+      return wrap(createElementFor(this[ID], ns ?? '', String(qualifiedName), is));
+    }
+    createDocumentFragment() { return wrap(N.createFragment(this[ID])); }
+    createTextNode(data) { return wrap(N.createText(this[ID], 3, String(data))); }
+    createCDATASection(data) {
+      if (documents.get(this[ID])?.kind === 'html') throw fail('NotSupportedError', 'CDATA sections are for XML documents.');
+      data = String(data);
+      if (data.includes(']]>')) throw fail('InvalidCharacterError', "The data contains ']]>'.");
+      return wrap(N.createText(this[ID], 4, data));
+    }
+    createComment(data) { return wrap(N.createText(this[ID], 8, String(data))); }
+    createProcessingInstruction(target, data) {
+      target = String(target);
+      data = String(data);
+      if (!NAME.test(target)) throw fail('InvalidCharacterError', `'${target}' is not a valid target.`);
+      if (data.includes('?>')) throw fail('InvalidCharacterError', "The data contains '?>'.");
+      return wrap(N.createText(this[ID], 7, data, target));
+    }
+    importNode(node, options) {
+      const deep = typeof options === 'boolean' ? options : !!(options && options.deep !== undefined ? options.deep : options === undefined ? false : false);
+      if (node instanceof Attr) {
+        const s = attrState.get(node);
+        return makeAttr(0, s.ns, s.prefix, s.local, node.value, this[ID]);
+      }
+      requireNode(node, 'importNode');
+      const id = idOf(node);
+      if (N.kind(id) === 9 || shadowRoots.has(id)) throw fail('NotSupportedError', 'Documents and shadow roots cannot be imported.');
+      return wrap(cloneId(id, deep, this[ID]));
+    }
+    adoptNode(node) {
+      if (node instanceof Attr) {
+        const s = attrState.get(node);
+        if (s.element) wrap(s.element).removeAttributeNode(node);
+        s.document = this[ID];
+        return node;
+      }
+      requireNode(node, 'adoptNode');
+      const id = idOf(node);
+      if (N.kind(id) === 9) throw fail('NotSupportedError', 'A document cannot be adopted.');
+      if (shadowRoots.has(id)) throw fail('HierarchyRequestError', 'A shadow root cannot be adopted.');
+      if (N.parent(id)) removeNode(id);
+      adoptInto(id, this[ID]);
+      return node;
+    }
+    createAttribute(localName) {
+      localName = String(localName);
+      if (!validAttributeName(localName)) throw fail('InvalidCharacterError', `'${localName}' is not a valid attribute name.`);
+      if (documents.get(this[ID])?.kind !== 'xml') localName = asciiLower(localName);
+      return makeAttr(0, null, null, localName, '', this[ID]);
+    }
+    createAttributeNS(namespace, qualifiedName) {
+      const { namespace: ns, prefix, local } = validateAndExtract(namespace, qualifiedName, false);
+      return makeAttr(0, ns, prefix, local, '', this[ID]);
+    }
+    createEvent(interfaceName) { return createLegacyEvent(String(interfaceName)); }
+    createRange() { return makeRange(this[ID]); }
+    createNodeIterator(root, whatToShow = 0xffffffff, filter = null) {
+      requireNode(root, 'createNodeIterator');
+      return makeIterator(root, whatToShow >>> 0, filter);
+    }
+    createTreeWalker(root, whatToShow = 0xffffffff, filter = null) {
+      requireNode(root, 'createTreeWalker');
+      return makeWalker(root, whatToShow >>> 0, filter);
+    }
+    // HTML's Document.
+    get location() { return this[ID] === N.main() ? G.location : null; }
+    set location(v) { if (this[ID] === N.main()) G.location.href = v; }
+    get domain() { try { return new URL(documentURL(this[ID])).hostname; } catch { return ''; } }
+    set domain(v) { void v; }
+    get referrer() { return ''; }
+    get cookie() { return this[ID] === N.main() ? cookieString() : ''; }
+    set cookie(v) { if (this[ID] === N.main()) setCookie(String(v)); }
+    get lastModified() {
+      const d = new Date();
+      const p = (n) => String(n).padStart(2, '0');
+      return `${p(d.getMonth() + 1)}/${p(d.getDate())}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+    }
+    get readyState() { return this[ID] === N.main() ? readyState : 'complete'; }
+    get title() {
+      const root = documentElementOf(this[ID]);
+      if (root && N.ns(root) === 2 && N.string(root, 0) === 'svg') {
+        const t = childIds(root).find((c) => N.ns(c) === 2 && N.string(c, 0) === 'title');
+        return t ? N.string(t, 4) : '';
+      }
+      const t = N.elements(this[ID], 1, 'title').find((e) => N.ns(e) === 1);
+      return t ? N.string(t, 4).replace(/[\t\n\f\r ]+/g, ' ').trim() : '';
+    }
+    set title(v) {
+      const doc = this[ID];
+      const root = documentElementOf(doc);
+      if (!root) return;
+      let t = N.elements(doc, 1, 'title').find((e) => N.ns(e) === 1);
+      if (!t) {
+        const head = headOf(doc);
+        if (!head) return;
+        t = N.createElement(doc, HTML_NS, 'title');
+        preInsert(t, head, 0);
+      }
+      wrap(t).textContent = v;
+    }
+    get dir() { const h = documentElementOf(this[ID]); return h && isHtml(h, 'html') ? wrap(h).dir : ''; }
+    set dir(v) { const h = documentElementOf(this[ID]); if (h && isHtml(h, 'html')) wrap(h).dir = v; }
+    get body() { return wrap(bodyOf(this[ID])); }
+    set body(v) {
+      const doc = this[ID];
+      const id = idOf(v);
+      if (!id || !(isHtml(id, 'body') || isHtml(id, 'frameset'))) throw fail('HierarchyRequestError', 'The body must be a body or frameset element.');
+      const old = bodyOf(doc);
+      if (old === id) return;
+      if (old) { replaceChildId(old, id, N.parent(old)); return; }
+      const root = documentElementOf(doc);
+      if (!root) throw fail('HierarchyRequestError', 'The document has no element.');
+      preInsert(id, root, 0);
+    }
+    get head() { return wrap(headOf(this[ID])); }
+    get images() { return byTag(this[ID], 'img'); }
+    get embeds() { return byTag(this[ID], 'embed'); }
+    get plugins() { return byTag(this[ID], 'embed'); }
+    get scripts() { return byTag(this[ID], 'script'); }
+    get forms() { return byTag(this[ID], 'form'); }
+    get links() {
+      const doc = this[ID];
+      return cachedCollection(doc + '\u0004links', () => liveList(HTMLCollection.prototype, () =>
+        N.elements(doc, 0, '').filter((e) => (isHtml(e, 'a') || isHtml(e, 'area')) && N.getAttr(e, 'href') !== null)));
+    }
+    get anchors() {
+      const doc = this[ID];
+      return cachedCollection(doc + '\u0004anchors', () => liveList(HTMLCollection.prototype, () =>
+        N.elements(doc, 1, 'a').filter((e) => N.ns(e) === 1 && N.getAttr(e, 'name') !== null)));
+    }
+    get applets() { return liveList(HTMLCollection.prototype, () => []); }
+    get all() { return allCollection(this[ID]); }
+    getElementsByName(name) {
+      const doc = this[ID];
+      name = String(name);
+      return cachedCollection(doc + '\u0005' + name, () => liveList(NodeList.prototype, () =>
+        N.elements(doc, 0, '').filter((e) => N.ns(e) === 1 && N.getAttr(e, 'name') === name)));
+    }
+    get currentScript() { return this[ID] === N.main() ? currentScript : null; }
+    open() {
+      if (documents.get(this[ID])?.kind === 'xml') throw fail('InvalidStateError', 'open() is for HTML documents.');
+      return this;
+    }
+    close() {}
+    write(...text) { documentWrite(this[ID], text.join('')); }
+    writeln(...text) { documentWrite(this[ID], text.join('') + '\n'); }
+    get defaultView() { return this[ID] === N.main() ? G : null; }
+    hasFocus() { return this[ID] === N.main(); }
+    get activeElement() {
+      if (focused && N.owner(focused) === this[ID]) return retargetedActive(this[ID]) || wrap(bodyOf(this[ID]) || documentElementOf(this[ID]));
+      return wrap(bodyOf(this[ID]) || documentElementOf(this[ID]));
+    }
+    get designMode() { return documents.get(this[ID])?.designMode ? 'on' : 'off'; }
+    set designMode(v) { const d = documents.get(this[ID]); if (d) d.designMode = asciiLower(String(v)) === 'on'; }
+    execCommand() { return false; }
+    queryCommandEnabled() { return false; }
+    queryCommandState() { return false; }
+    queryCommandSupported() { return false; }
+    queryCommandValue() { return ''; }
+    get visibilityState() { return pageHidden ? 'hidden' : 'visible'; }
+    get hidden() { return pageHidden; }
+    get styleSheets() { return styleSheetsOf(this[ID]); }
+    get adoptedStyleSheets() { return documents.get(this[ID])?.sheets || []; }
+    set adoptedStyleSheets(v) { const d = documents.get(this[ID]); if (d) d.sheets = Array.from(v); adoptedSheetsChanged(this[ID]); }
+    get fonts() { return fontFaceSet; }
+    get scrollingElement() { return wrap(documents.get(this[ID])?.kind === 'xml' ? 0 : N.quirks(this[ID]) === 1 ? bodyOf(this[ID]) : documentElementOf(this[ID])); }
+    get fullscreenElement() { return null; }
+    get fullscreenEnabled() { return false; }
+    get pointerLockElement() { return null; }
+    get pictureInPictureElement() { return null; }
+    exitFullscreen() { return Promise.resolve(); }
+    exitPointerLock() {}
+    elementFromPoint(x, y) {
+      const h = hostCall('hit', JSON.stringify([+x, +y]));
+      return h ? wrap(N.byHostId(+h)) : null;
+    }
+    elementsFromPoint(x, y) { const e = this.elementFromPoint(x, y); const out = []; for (let n = e && e[ID]; n && N.kind(n) === 1; n = N.parent(n)) out.push(wrap(n)); return out; }
+    caretPositionFromPoint() { return null; }
+    getSelection() { return this[ID] === N.main() ? G.getSelection() : null; }
+    getAnimations() { return []; }
+    get timeline() { return { currentTime: G.performance.now() }; }
+    startViewTransition(callback) {
+      const done = Promise.resolve().then(() => callback && callback());
+      return { finished: done, ready: done, updateCallbackDone: done, skipTransition() {} };
+    }
+    get onreadystatechange() { return handlerOf(this, 'readystatechange'); }
+    set onreadystatechange(v) { setHandler(this, 'readystatechange', v); }
+    get onvisibilitychange() { return handlerOf(this, 'visibilitychange'); }
+    set onvisibilitychange(v) { setHandler(this, 'visibilitychange', v); }
+  }
+  mixin(Document, ParentNodeMixin);
+  let pageHidden = false;
+  const byTag = (doc, tag) => cachedCollection(doc + '\u0004tag:' + tag, () => liveList(HTMLCollection.prototype, () => N.elements(doc, 1, tag).filter((e) => N.ns(e) === 1)));
+  class HTMLDocument extends Document {}
+  class XMLDocument extends Document {
+    load() { return false; }
+  }
+  function documentPrototype(id) {
+    if (id === N.main()) return HTMLDocument.prototype;
+    const d = documents.get(id);
+    return d && d.kind === 'html' ? HTMLDocument.prototype : d && d.flavor === 'plain' ? Document.prototype : XMLDocument.prototype;
+  }
+  // document.all: an HTMLAllCollection (not falsy here: QuickJS has no [[IsHTMLDDA]]).
+  function allCollection(doc) {
+    return cachedCollection(doc + '\u0004all', () => liveList(HTMLCollection.prototype, () => N.elements(doc, 0, '')));
+  }
+  // document.write while the page is read: the markup goes in after the running script; later, it replaces nothing.
+  let documentWrite = (doc, text) => { void doc, text; };
+  const fontFaceSet = {
+    ready: Promise.resolve(), status: 'loaded', size: 0, check: () => true, load: () => Promise.resolve([]), add() {}, delete() {}, clear() {},
+    forEach() {}, has: () => false, addEventListener() {}, removeEventListener() {}, [Symbol.iterator]: function* () {},
+  };
+
+  class DOMImplementation {
+    constructor() { throw new TypeError('Illegal constructor'); }
+    createDocumentType(qualifiedName, publicId, systemId) {
+      qualifiedName = String(qualifiedName);
+      if (/[\t\n\f\r >\0]/.test(qualifiedName)) throw fail('InvalidCharacterError', `'${qualifiedName}' is not a valid doctype name.`);
+      return wrap(N.createDoctype(implementationOwner.get(this), qualifiedName, String(publicId), String(systemId)));
+    }
+    createDocument(namespace, qualifiedName, doctype = null) {
+      namespace = namespace === undefined || namespace === null || namespace === '' ? null : String(namespace);
+      const type = namespace === HTML_NS ? 'application/xhtml+xml' : namespace === SVG_NS ? 'image/svg+xml' : 'application/xml';
+      const doc = newDocument('xml', type, documentURL(implementationOwner.get(this)));
+      let element = 0;
+      qualifiedName = qualifiedName === null ? '' : String(qualifiedName);
+      if (qualifiedName !== '') {
+        validateAndExtract(namespace, qualifiedName, true);
+        element = N.createElement(doc, namespace ?? '', qualifiedName);
+      }
+      if (doctype) insertNode(idOf(doctype), doc, 0, true);
+      if (element) insertNode(element, doc, 0, true);
+      return wrap(doc);
+    }
+    createHTMLDocument(title) {
+      const doc = newDocument('html', 'text/html', documentURL(implementationOwner.get(this)));
+      N.insert(doc, N.createDoctype(doc, 'html', '', ''), 0);
+      const html = N.createElement(doc, HTML_NS, 'html');
+      N.insert(doc, html, 0);
+      const head = N.createElement(doc, HTML_NS, 'head');
+      N.insert(html, head, 0);
+      if (title !== undefined) {
+        const t = N.createElement(doc, HTML_NS, 'title');
+        N.insert(head, t, 0);
+        N.insert(t, N.createText(doc, 3, String(title)), 0);
+      }
+      N.insert(html, N.createElement(doc, HTML_NS, 'body'), 0);
+      return wrap(doc);
+    }
+    hasFeature() { return true; }
+  }
+  const implementations = new Map();
+  const implementationOwner = new WeakMap();
+
+  // ---- DOMParser and XMLSerializer. ----
+
+  class DOMParser {
+    parseFromString(string, type) {
+      string = String(string);
+      type = String(type);
+      if (type === 'text/html') {
+        const doc = newDocument('html', 'text/html', documentURL(currentDocumentId()));
+        N.parseDocument(doc, string);
+        for (const s of N.elements(doc, 1, 'script')) alreadyStarted.add(s);
+        return wrap(doc);
+      }
+      if (!['text/xml', 'application/xml', 'application/xhtml+xml', 'image/svg+xml'].includes(type))
+        throw new TypeError(`'${type}' is not a supported type.`);
+      const doc = newDocument('xml', type, documentURL(currentDocumentId()));
+      parseXml(doc, string);
+      return wrap(doc);
+    }
+  }
+
+  // An XML parser for DOMParser (namespaces, CDATA, comments, processing instructions, the five entities and character
+  // references); a not well-formed document becomes a parsererror element, as browsers do.
+  function parseXml(doc, text) {
+    const XML_ENTITIES = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" };
+    let i = 0;
+    const n = text.length;
+    const error = (message) => { throw new SyntaxError(message); };
+    const decode = (s) => s.replace(/&(#x[0-9a-fA-F]+|#\d+|[A-Za-z_][\w.-]*);/g, (m, e) => {
+      if (e[0] === '#') return String.fromCodePoint(e[1] === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10));
+      if (e in XML_ENTITIES) return XML_ENTITIES[e];
+      error(`Undefined entity '${e}'.`);
+      return m;
+    });
+    const stack = [{ id: doc, ns: new Map([['xml', XML_NS], ['xmlns', XMLNS_NS]]) }];
+    const top = () => stack[stack.length - 1];
+    try {
+      if (text.startsWith('﻿')) i = 1;
+      while (i < n) {
+        if (text.startsWith('<?', i)) {
+          const end = text.indexOf('?>', i);
+          if (end < 0) error('Unterminated processing instruction.');
+          const body = text.slice(i + 2, end);
+          i = end + 2;
+          const m = /^([^\s?]+)\s*([\s\S]*)$/.exec(body);
+          if (!m) error('Bad processing instruction.');
+          if (m[1].toLowerCase() === 'xml') continue;
+          N.insert(top().id, N.createText(doc, 7, m[2], m[1]), 0);
+        } else if (text.startsWith('<!--', i)) {
+          const end = text.indexOf('-->', i + 4);
+          if (end < 0) error('Unterminated comment.');
+          N.insert(top().id, N.createText(doc, 8, text.slice(i + 4, end)), 0);
+          i = end + 3;
+        } else if (text.startsWith('<![CDATA[', i)) {
+          const end = text.indexOf(']]>', i);
+          if (end < 0 || stack.length === 1) error('Bad CDATA section.');
+          N.insert(top().id, N.createText(doc, 4, text.slice(i + 9, end)), 0);
+          i = end + 3;
+        } else if (text.startsWith('<!DOCTYPE', i)) {
+          let depth = 0, j = i;
+          for (; j < n; j++) {
+            if (text[j] === '[') depth++;
+            else if (text[j] === ']') depth--;
+            else if (text[j] === '>' && depth <= 0) break;
+          }
+          const m = /^<!DOCTYPE\s+([^\s>[]+)(?:\s+(?:PUBLIC\s+(["'])(.*?)\2\s+(["'])(.*?)\4|SYSTEM\s+(["'])(.*?)\6))?/.exec(text.slice(i, j + 1));
+          if (m) N.insert(doc, N.createDoctype(doc, m[1], m[3] || '', m[5] || m[7] || ''), 0);
+          i = j + 1;
+        } else if (text.startsWith('</', i)) {
+          const end = text.indexOf('>', i);
+          const name = text.slice(i + 2, end).trim();
+          const open = top();
+          if (stack.length === 1 || open.name !== name) error(`Mismatched end tag '${name}'.`);
+          stack.pop();
+          i = end + 1;
+        } else if (text[i] === '<') {
+          const m = /^<([^\s/>]+)/.exec(text.slice(i, i + 256));
+          if (!m) error('Bad tag.');
+          const name = m[1];
+          i += m[0].length;
+          const attrs = [];
+          for (;;) {
+            const s = /^\s*/.exec(text.slice(i, i + 64))[0];
+            i += s.length;
+            if (text[i] === '>' || text.startsWith('/>', i)) break;
+            const a = /^([^\s=/>]+)\s*=\s*(["'])/.exec(text.slice(i, i + 512));
+            if (!a || !s) error('Bad attribute.');
+            const end = text.indexOf(a[2], i + a[0].length);
+            if (end < 0) error('Unterminated attribute value.');
+            const raw = text.slice(i + a[0].length, end);
+            if (raw.includes('<')) error('A < in an attribute value.');
+            if (attrs.some((x) => x[0] === a[1])) error(`Duplicate attribute '${a[1]}'.`);
+            attrs.push([a[1], decode(raw).replace(/[\t\n\r]/g, ' ')]);
+            i = end + 1;
+          }
+          const selfClosing = text.startsWith('/>', i);
+          i += selfClosing ? 2 : 1;
+          const scope = new Map(top().ns);
+          for (const [k, v] of attrs) {
+            if (k === 'xmlns') scope.set('', v);
+            else if (k.startsWith('xmlns:')) scope.set(k.slice(6), v);
+          }
+          const colon = name.indexOf(':');
+          const prefix = colon < 0 ? '' : name.slice(0, colon);
+          const ns = scope.get(prefix) ?? (prefix ? error(`Unbound prefix '${prefix}'.`) : '');
+          if (stack.length === 1 && documentElementOf(doc)) error('More than one root element.');
+          const e = N.createElement(doc, ns || '', name);
+          for (const [k, v] of attrs) {
+            const c = k.indexOf(':');
+            if (k === 'xmlns' || k.startsWith('xmlns:')) N.setAttrNS(e, XMLNS_NS, k, v);
+            else if (c < 0) N.setAttrNS(e, '', k, v);
+            else {
+              const p = k.slice(0, c);
+              const uri = scope.get(p);
+              if (uri === undefined) error(`Unbound prefix '${p}'.`);
+              N.setAttrNS(e, uri, k, v);
+            }
+          }
+          N.insert(top().id, e, 0);
+          if (!selfClosing) stack.push({ id: e, ns: scope, name });
+        } else {
+          const end = text.indexOf('<', i);
+          const raw = text.slice(i, end < 0 ? n : end);
+          i = end < 0 ? n : end;
+          if (stack.length === 1) {
+            if (raw.trim()) error('Text outside the root element.');
+            continue;
+          }
+          if (raw.includes(']]>')) error("']]>' in text.");
+          N.insert(top().id, N.createText(doc, 3, decode(raw)), 0);
+        }
+      }
+      if (stack.length > 1) error('Unclosed element.');
+      if (!documentElementOf(doc)) error('No root element.');
+    } catch (e) {
+      if (!(e instanceof SyntaxError)) throw e;
+      for (const c of childIds(doc)) N.remove(c);
+      const pe = N.createElement(doc, 'http://www.mozilla.org/newlayout/xml/parsererror.xml', 'parsererror');
+      N.insert(pe, N.createText(doc, 3, 'XML Parsing Error: ' + e.message), 0);
+      N.insert(doc, pe, 0);
+    }
+  }
+
+  // The XML serialization algorithm (namespaces kept well-formed: prefixes recorded, generated when missing).
+  class XMLSerializer {
+    serializeToString(root) {
+      if (root instanceof Attr) return '';
+      requireNode(root, 'serializeToString');
+      return serializeXml(idOf(root), true);
+    }
+  }
+  const escapeXml = (s, attr) => {
+    s = s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    return attr ? s.replace(/"/g, '&quot;').replace(/\t/g, '&#x9;').replace(/\n/g, '&#xA;').replace(/\r/g, '&#xD;') : s;
+  };
+  function serializeXml(id, requireWellFormed) {
+    void requireWellFormed;
+    let out = '';
+    let generated = 1;
+    const VOID_HTML = new Set(['area', 'base', 'basefont', 'bgsound', 'br', 'col', 'embed', 'frame', 'hr', 'img', 'input', 'keygen', 'link',
+      'meta', 'param', 'source', 'track', 'wbr']);
+    const walk = (node, ns, prefixes, localPrefixes) => {
+      switch (N.kind(node)) {
+        case 9: case 11:
+          for (let c = N.first(node); c; c = N.next(c)) walk(c, ns, prefixes, localPrefixes);
+          return;
+        case 10: {
+          const pub = N.string(node, 7), sys = N.string(node, 8);
+          out += '<!DOCTYPE ' + N.string(node, 0);
+          if (pub) out += ' PUBLIC "' + pub + '"';
+          else if (sys) out += ' SYSTEM';
+          if (sys) out += ' "' + sys + '"';
+          out += '>';
+          return;
+        }
+        case 3: out += escapeXml(N.string(node, 3), false); return;
+        case 4: out += '<![CDATA[' + N.string(node, 3) + ']]>'; return;
+        case 8: out += '<!--' + N.string(node, 3) + '-->'; return;
+        case 7: out += '<?' + N.string(node, 0) + ' ' + N.string(node, 3) + '?>'; return;
+        case 1: break;
+        default: return;
+      }
+      const map = new Map(prefixes);
+      const elNs = N.string(node, 2) || null;
+      const local = N.string(node, 0);
+      let prefix = N.string(node, 1) || null;
+      let attrs = '';
+      let inheritedNs = ns;
+      // Namespace declarations the element has.
+      const count = N.attrCount(node);
+      const declared = new Map();
+      for (let i = 0; i < count; i++) {
+        if (N.attrAt(node, i, 0) !== XMLNS_NS) continue;
+        const p = N.attrAt(node, i, 1) ? N.attrAt(node, i, 2) : '';
+        declared.set(p, N.attrAt(node, i, 3));
+        if (p) map.set(p, N.attrAt(node, i, 3));
+      }
+      let qname = local;
+      let ignoreDefault = false;
+      if (elNs === ns && !prefix) {
+        if (declared.has('') && declared.get('') !== (elNs ?? '')) ignoreDefault = true;
+      } else if (elNs === XML_NS) qname = 'xml:' + local;
+      else {
+        let candidate = prefix && map.get(prefix) === elNs ? prefix : null;
+        if (!candidate) for (const [p, u] of map) if (u === elNs && p) { candidate = p; break; }
+        if (candidate && elNs !== null && (!prefix || prefix === candidate)) {
+          qname = candidate + ':' + local;
+        } else if (prefix && elNs !== null) {
+          if (map.has(prefix) && map.get(prefix) !== elNs) prefix = 'ns' + generated++;
+          map.set(prefix, elNs);
+          qname = prefix + ':' + local;
+          attrs += ` xmlns:${prefix}="${escapeXml(elNs, true)}"`;
+        } else if (elNs === null || declared.get('') !== elNs) {
+          if (!(elNs === null && ns === null)) {
+            attrs += ` xmlns="${escapeXml(elNs ?? '', true)}"`;
+            ignoreDefault = true;
+          }
+          inheritedNs = elNs;
+        } else inheritedNs = elNs;
+      }
+      if (elNs === ns || (elNs !== null && qname === local)) inheritedNs = elNs;
+      for (let i = 0; i < count; i++) {
+        const ans = N.attrAt(node, i, 0) || null;
+        const alocal = N.attrAt(node, i, 2);
+        const value = N.attrAt(node, i, 3);
+        let aq = alocal;
+        if (ans === XMLNS_NS) {
+          const p = N.attrAt(node, i, 1) ? alocal : '';
+          if (p === '' && ignoreDefault) continue;
+          aq = p ? 'xmlns:' + p : 'xmlns';
+        } else if (ans === XML_NS) aq = 'xml:' + alocal;
+        else if (ans !== null) {
+          let p = N.attrAt(node, i, 1) || null;
+          let found = null;
+          for (const [k, u] of map) if (u === ans && k) { found = k; break; }
+          if (found) p = found;
+          else {
+            if (!p || (map.has(p) && map.get(p) !== ans)) p = 'ns' + generated++;
+            map.set(p, ans);
+            attrs += ` xmlns:${p}="${escapeXml(ans, true)}"`;
+          }
+          aq = p + ':' + alocal;
+        }
+        attrs += ` ${aq}="${escapeXml(value, true)}"`;
+      }
+      out += '<' + qname + attrs;
+      const html = elNs === HTML_NS;
+      const content = N.templateContent(node) || node;
+      if (!N.first(content) && (!html || VOID_HTML.has(local))) {
+        out += html ? ' />' : '/>';
+        return;
+      }
+      if (html && VOID_HTML.has(local)) {
+        out += ' />';
+        return;
+      }
+      out += '>';
+      for (let c = N.first(content); c; c = N.next(c)) walk(c, inheritedNs, map, localPrefixes);
+      out += '</' + qname + '>';
+    };
+    const ns0 = N.kind(id) === 9 ? null : null;
+    walk(id, ns0, new Map([['xml', XML_NS]]), new Map());
+    return out;
+  }
+
+  // ---- Traversal: NodeFilter, NodeIterator, TreeWalker. ----
+
+  const NodeFilter = { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xffffffff, SHOW_ELEMENT: 0x1, SHOW_ATTRIBUTE: 0x2,
+    SHOW_TEXT: 0x4, SHOW_CDATA_SECTION: 0x8, SHOW_ENTITY_REFERENCE: 0x10, SHOW_ENTITY: 0x20, SHOW_PROCESSING_INSTRUCTION: 0x40,
+    SHOW_COMMENT: 0x80, SHOW_DOCUMENT: 0x100, SHOW_DOCUMENT_TYPE: 0x200, SHOW_DOCUMENT_FRAGMENT: 0x400, SHOW_NOTATION: 0x800 };
+  const traversal = new WeakMap();
+  function filterNode(t, node) {
+    if (t.active) throw fail('InvalidStateError', 'The filter is already running.');
+    const kind = node instanceof Attr ? 2 : N.kind(idOf(node));
+    if (!((1 << (kind - 1)) & t.whatToShow)) return 3;
+    if (t.filter === null) return 1;
+    t.active = true;
+    try {
+      const f = t.filter;
+      const result = typeof f === 'function' ? f.call(undefined, node) : (() => {
+        const accept = f.acceptNode;
+        if (typeof accept !== 'function') throw new TypeError('The filter has no acceptNode function.');
+        return accept.call(f, node);
+      })();
+      return Number(result) >>> 0 & 0xffff;
+    } finally {
+      t.active = false;
+    }
+  }
+  class NodeIterator {
+    constructor() { throw new TypeError('Illegal constructor'); }
+    get root() { return traversal.get(this).root; }
+    get referenceNode() { return traversal.get(this).reference; }
+    get pointerBeforeReferenceNode() { return traversal.get(this).before; }
+    get whatToShow() { return traversal.get(this).whatToShow; }
+    get filter() { return traversal.get(this).filter; }
+    nextNode() { return iterate(this, true); }
+    previousNode() { return iterate(this, false); }
+    detach() {}
+  }
+  function makeIterator(root, whatToShow, filter) {
+    const it = Object.create(NodeIterator.prototype);
+    traversal.set(it, { root, reference: root, before: true, whatToShow, filter, active: false });
+    liveIterators.add(new WeakRef(it));
+    return it;
+  }
+  const following = (id, root) => {
+    if (N.first(id)) return N.first(id);
+    for (let n = id; n && n !== root; n = N.parent(n)) if (N.next(n)) return N.next(n);
+    return 0;
+  };
+  const preceding = (id, root) => {
+    if (id === root) return 0;
+    let p = N.prev(id);
+    if (!p) return N.parent(id);
+    while (N.last(p)) p = N.last(p);
+    return p;
+  };
+  function iterate(it, forward) {
+    const t = traversal.get(it);
+    const root = idOf(t.root);
+    let node = idOf(t.reference);
+    let before = t.before;
+    for (;;) {
+      if (forward) {
+        if (!before) {
+          const next = following(node, root);
+          if (!next) return null;
+          node = next;
+        } else before = false;
+      } else if (before) {
+        const prev = preceding(node, root);
+        if (!prev) return null;
+        node = prev;
+      } else before = true;
+      const result = filterNode(t, wrap(node));
+      if (result === 1) break;
+    }
+    t.reference = wrap(node);
+    t.before = before;
+    return t.reference;
+  }
+  iteratorsRemoving = (removed) => {
+    for (const ref of liveIterators) {
+      const it = ref.deref();
+      if (!it) { liveIterators.delete(ref); continue; }
+      const t = traversal.get(it);
+      const root = idOf(t.root);
+      const reference = idOf(t.reference);
+      if (!N.contains(removed, reference) || N.contains(removed, root)) continue;
+      if (t.before) {
+        let next = following(removed, root);
+        // The first node following removed that is not one of its descendants.
+        let n = removed;
+        next = 0;
+        for (; n && n !== root; n = N.parent(n)) if (N.next(n)) { next = N.next(n); break; }
+        if (next) { t.reference = wrap(next); continue; }
+        t.before = false;
+      }
+      let p = N.prev(removed);
+      if (!p) t.reference = wrap(N.parent(removed));
+      else {
+        while (N.last(p)) p = N.last(p);
+        t.reference = wrap(p);
+      }
+    }
+  };
+  class TreeWalker {
+    constructor() { throw new TypeError('Illegal constructor'); }
+    get root() { return traversal.get(this).root; }
+    get whatToShow() { return traversal.get(this).whatToShow; }
+    get filter() { return traversal.get(this).filter; }
+    get currentNode() { return traversal.get(this).current; }
+    set currentNode(node) { requireNode(node, 'currentNode'); traversal.get(this).current = node; }
+    parentNode() {
+      const t = traversal.get(this);
+      const root = idOf(t.root);
+      let node = idOf(t.current);
+      while (node && node !== root) {
+        node = N.parent(node);
+        if (node && filterNode(t, wrap(node)) === 1) return (t.current = wrap(node));
+      }
+      return null;
+    }
+    firstChild() { return walkChildren(this, true); }
+    lastChild() { return walkChildren(this, false); }
+    nextSibling() { return walkSiblings(this, true); }
+    previousSibling() { return walkSiblings(this, false); }
+    previousNode() {
+      const t = traversal.get(this);
+      const root = idOf(t.root);
+      let node = idOf(t.current);
+      while (node !== root) {
+        let sibling = N.prev(node);
+        while (sibling) {
+          node = sibling;
+          let result = filterNode(t, wrap(node));
+          while (result !== 2 && N.last(node)) {
+            node = N.last(node);
+            result = filterNode(t, wrap(node));
+          }
+          if (result === 1) return (t.current = wrap(node));
+          sibling = N.prev(node);
+        }
+        if (node === root || !N.parent(node)) return null;
+        node = N.parent(node);
+        if (filterNode(t, wrap(node)) === 1) return (t.current = wrap(node));
+      }
+      return null;
+    }
+    nextNode() {
+      const t = traversal.get(this);
+      const root = idOf(t.root);
+      let node = idOf(t.current);
+      let result = 1;
+      for (;;) {
+        while (result !== 2 && N.first(node)) {
+          node = N.first(node);
+          result = filterNode(t, wrap(node));
+          if (result === 1) return (t.current = wrap(node));
+        }
+        let sibling = 0;
+        let temporary = node;
+        while (temporary) {
+          if (temporary === root) return null;
+          sibling = N.next(temporary);
+          if (sibling) { node = sibling; break; }
+          temporary = N.parent(temporary);
+        }
+        if (!temporary) return null;
+        result = filterNode(t, wrap(node));
+        if (result === 1) return (t.current = wrap(node));
+      }
+    }
+  }
+  function makeWalker(root, whatToShow, filter) {
+    const w = Object.create(TreeWalker.prototype);
+    traversal.set(w, { root, current: root, whatToShow, filter, active: false });
+    return w;
+  }
+  function walkChildren(walker, first) {
+    const t = traversal.get(walker);
+    const root = idOf(t.root);
+    let node = first ? N.first(idOf(t.current)) : N.last(idOf(t.current));
+    while (node) {
+      const result = filterNode(t, wrap(node));
+      if (result === 1) return (t.current = wrap(node));
+      if (result === 3) {
+        const child = first ? N.first(node) : N.last(node);
+        if (child) { node = child; continue; }
+      }
+      while (node) {
+        const sibling = first ? N.next(node) : N.prev(node);
+        if (sibling) { node = sibling; break; }
+        const parent = N.parent(node);
+        if (!parent || parent === root || parent === idOf(t.current)) return null;
+        node = parent;
+      }
+    }
+    return null;
+  }
+  function walkSiblings(walker, next) {
+    const t = traversal.get(walker);
+    const root = idOf(t.root);
+    let node = idOf(t.current);
+    if (node === root) return null;
+    for (;;) {
+      let sibling = next ? N.next(node) : N.prev(node);
+      while (sibling) {
+        node = sibling;
+        const result = filterNode(t, wrap(node));
+        if (result === 1) return (t.current = wrap(node));
+        sibling = next ? N.first(node) : N.last(node);
+        if (result === 2 || !sibling) sibling = next ? N.next(node) : N.prev(node);
+      }
+      node = N.parent(node);
+      if (!node || node === root) return null;
+      if (filterNode(t, wrap(node)) === 1) return null;
+    }
+  }

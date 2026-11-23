@@ -10,14 +10,15 @@ pub const CHECKED: u16 = 1 << 2;
 pub const FOCUS: u16 = 1 << 3;
 pub const HOVER: u16 = 1 << 4;
 pub const ACTIVE: u16 = 1 << 5;
-pub const UNDEFINED_CUSTOM: u16 = 1 << 6;
+/// A custom element that is defined (constructed or upgraded): `:defined` matches it.
+pub const CUSTOM_DEFINED: u16 = 1 << 6;
 pub const TARGET: u16 = 1 << 7;
 pub const INDETERMINATE: u16 = 1 << 8;
 pub const FOCUS_VISIBLE: u16 = 1 << 9;
 /// Set once script changed an input's checkedness (or an option's selectedness): CHECKED is then the truth, not the
 /// `checked` (`selected`) attribute.
 pub const CHECKED_DIRTY: u16 = 1 << 10;
-pub const STATES: u16 = CHECKED | FOCUS | HOVER | ACTIVE | UNDEFINED_CUSTOM | TARGET | INDETERMINATE | FOCUS_VISIBLE | CHECKED_DIRTY;
+pub const STATES: u16 = CHECKED | FOCUS | HOVER | ACTIVE | CUSTOM_DEFINED | TARGET | INDETERMINATE | FOCUS_VISIBLE | CHECKED_DIRTY;
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -906,7 +907,8 @@ fn matches_pseudo(dom: &Dom, p: &Pseudo, id: Id, scope: Id) -> bool {
             }
             false
         }
-        Pseudo::Defined => flags & UNDEFINED_CUSTOM == 0,
+        // Every element but an autonomous custom one (a name with a hyphen) not yet defined.
+        Pseudo::Defined => flags & CUSTOM_DEFINED != 0 || dom.node(id).ns != NS_HTML || !dom.local_name(id).contains('-'),
         Pseudo::Lang(want) => {
             let mut at = id;
             while at != NONE {
