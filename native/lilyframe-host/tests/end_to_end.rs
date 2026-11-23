@@ -176,7 +176,10 @@ impl Host for FakeHost {
             uv: Rect::new(0.0, 0.0, 1.0, 1.0),
         })
     }
-    fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>) -> Option<ImageTexture> {
+    fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>, _: (f32, f32)) -> Option<ImageTexture> {
+        None
+    }
+    fn image_size(&self, _: &str) -> Option<(u32, u32)> {
         None
     }
     fn has_image(&self, _: &str) -> bool {
@@ -194,7 +197,9 @@ impl Host for FakeHost {
 }
 
 fn write(name: &str, bytes: &[u8]) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("lilyframe-host-{name}-{}.lfb", std::process::id()));
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("lilyframe-host-{name}-{}-{n}.lfb", std::process::id()));
     std::fs::write(&path, bytes).unwrap();
     path
 }

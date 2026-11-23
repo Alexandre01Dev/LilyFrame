@@ -77,6 +77,11 @@ impl<'a> Reader<'a> {
         self.data.get(start..self.at)
     }
 
+    /// How far the reader is in its slice.
+    pub fn position(&self) -> usize {
+        self.at
+    }
+
     pub fn done(&self) -> bool {
         self.at == self.data.len()
     }
@@ -87,19 +92,40 @@ impl<'a> Reader<'a> {
 pub struct BundleImage {
     pub width: u32,
     pub height: u32,
+    /// The packed pixels in memory: only for a bundle parsed from memory; one read from a file reads them again from it.
     pub packed: Vec<u8>,
     pub error: String,
+    /// Where the packed pixels are in the bundle file (path, offset, length), read when the image is first shown.
+    pub file: Option<(std::sync::Arc<std::path::PathBuf>, u64, usize)>,
+    /// Their offset and length in the bundle (set while parsing).
+    pub at: (u64, usize),
 }
 
 impl BundleImage {
     /// Its pixels, unpacked (width × height × 4 bytes).
     pub fn rgba(&self) -> Option<Vec<u8>> {
-        if self.packed.is_empty() || self.width == 0 || self.height == 0 {
+        if self.width == 0 || self.height == 0 {
             return None;
         }
         let size = self.width as usize * self.height as usize * 4;
-        let pixels = crate::inflate::zlib(&self.packed, size).ok()?;
+        let pixels = match &self.file {
+            Some((path, offset, len)) if self.packed.is_empty() => {
+                use std::io::{Read, Seek, SeekFrom};
+                let mut f = std::fs::File::open(path.as_path()).ok()?;
+                f.seek(SeekFrom::Start(*offset)).ok()?;
+                let mut packed = vec![0u8; *len];
+                f.read_exact(&mut packed).ok()?;
+                crate::inflate::zlib(&packed, size).ok()?
+            }
+            _ if !self.packed.is_empty() => crate::inflate::zlib(&self.packed, size).ok()?,
+            _ => return None,
+        };
         (pixels.len() == size).then_some(pixels)
+    }
+
+    /// Whether it has pixels to show.
+    pub fn has_pixels(&self) -> bool {
+        self.width > 0 && self.height > 0 && (!self.packed.is_empty() || self.file.is_some())
     }
 }
 
@@ -127,7 +153,16 @@ pub struct Bundle {
 impl Bundle {
     pub fn read_file(path: &std::path::Path) -> Result<Bundle, String> {
         let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Self::parse(&data).map_err(|e| format!("{}: {e}", path.display()))
+        let mut bundle = Self::parse(&data).map_err(|e| format!("{}: {e}", path.display()))?;
+        // Images are read again from the file when first shown: their packed pixels need not stay in memory.
+        let path = std::sync::Arc::new(path.to_path_buf());
+        for image in bundle.images.values_mut() {
+            if !image.packed.is_empty() {
+                image.file = Some((path.clone(), image.at.0, image.at.1));
+                image.packed = Vec::new();
+            }
+        }
+        Ok(bundle)
     }
 
     pub fn parse(data: &[u8]) -> Result<Bundle, String> {
@@ -148,6 +183,7 @@ impl Bundle {
             if tag == b"END\0" {
                 break;
             }
+            let body_at = r.position();
             let body = r.bytes(len).ok_or_else(|| format!("section {} truncated", String::from_utf8_lossy(tag)))?;
             let mut s = Reader::new(body);
             let ok = match tag {
@@ -157,7 +193,7 @@ impl Bundle {
                 b"NODE" => read_nodes(&mut s, &mut bundle),
                 b"STAT" => read_states(&mut s, &mut bundle),
                 b"MDIA" => read_media(&mut s, &mut bundle),
-                b"IMGS" => read_images(&mut s, &mut bundle),
+                b"IMGS" => read_images(&mut s, &mut bundle, body_at),
                 b"JSBC" => read_scripts(&mut s, &mut bundle),
                 _ => Some(()),
             };
@@ -253,14 +289,15 @@ fn read_scripts(s: &mut Reader, b: &mut Bundle) -> Option<()> {
     Some(())
 }
 
-fn read_images(s: &mut Reader, b: &mut Bundle) -> Option<()> {
+fn read_images(s: &mut Reader, b: &mut Bundle, base: usize) -> Option<()> {
     for _ in 0..s.i32()? {
         let address = s.str()?;
         let (width, height) = (s.i32()?.max(0) as u32, s.i32()?.max(0) as u32);
         let error = s.str()?;
         let len = s.i32()?.max(0) as usize;
+        let at = ((base + s.position()) as u64, len);
         let packed = s.bytes(len)?.to_vec();
-        b.images.insert(address, BundleImage { width, height, packed, error });
+        b.images.insert(address, BundleImage { width, height, packed, error, file: None, at });
     }
     Some(())
 }

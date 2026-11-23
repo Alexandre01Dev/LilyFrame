@@ -36,10 +36,19 @@ fn main() {
     let p2 = private();
     let (deltas, entries): (usize, usize) = (bundle.deltas.len(), bundle.deltas.iter().map(|d| d.len()).sum());
     let images: usize = bundle.images.values().map(|i| i.packed.len()).sum();
+    let bundle_faces = bundle.faces.clone();
     drop(bundle);
     let p3 = private();
-    let fonts = document::FontFiles::new("C:/Windows/Fonts/times.ttf".into(), Default::default());
-    let mut doc = document::Document::new(fonts, page.nodes.len()).unwrap();
+    let faces: std::collections::HashMap<String, String> = bundle_faces.iter().filter(|f| !f.0.is_empty()).cloned().collect();
+    let mut fonts = document::FontFiles::new("C:/Windows/Fonts/times.ttf".into(), faces.clone());
+    for f in faces.keys() {
+        let _ = fonts.metrics(f);
+    }
+    let _ = fonts.metrics("");
+    let p3b = private();
+    println!("font files read: {:.1} MB ({} faces)", p3b - p3, faces.len());
+    let reserve = std::env::var("RESERVE").ok().and_then(|v| v.parse().ok()).unwrap_or(page.nodes.len());
+    let mut doc = document::Document::new(fonts, reserve).unwrap();
     doc.layout(&page, 1000.0, 1000.0).unwrap();
     let p4 = private();
     doc.refresh_paint().unwrap();

@@ -42,8 +42,11 @@ pub trait Host: Textures {
     /// A glyph of a font file at a pixel size, rasterized; `None` when the font has none.
     fn glyph(&mut self, font_file: &str, size: i32, codepoint: u32) -> Option<Glyph>;
     /// An image of the page (an address, or `address|WxH` for an SVG drawn at that size), uploaded; with `rounded`
-    /// (shown width, height, corner radius) its corners cut round. `None` when it is not there.
-    fn image(&mut self, key: &str, rounded: Option<(f32, f32, f32)>) -> Option<ImageTexture>;
+    /// (shown width, height, corner radius) its corners cut round; `shown` is the size it is drawn at in physical pixels
+    /// (a host may upload it no larger). Its width and height are always its natural ones. `None` when it is not there.
+    fn image(&mut self, key: &str, rounded: Option<(f32, f32, f32)>, shown: (f32, f32)) -> Option<ImageTexture>;
+    /// An image's natural size, without uploading it.
+    fn image_size(&self, key: &str) -> Option<(u32, u32)>;
     /// Whether the page has that image (without uploading it).
     fn has_image(&self, key: &str) -> bool;
     /// Whether an address is an SVG (drawn at the size it is shown at).
@@ -673,11 +676,11 @@ impl View {
             if area.w <= 0.0 || area.h <= 0.0 {
                 continue;
             }
-            let Some(natural) = host.image(&image.address, None) else {
+            let Some(natural) = host.image_size(&image.address) else {
                 list.rect(clip, (if image.is_background { 0x5A5A5A00 } else { 0xDDDDDD00 }) | alpha, 0.0, None);
                 continue;
             };
-            let (nw, nh) = (natural.width as f32, natural.height as f32);
+            let (nw, nh) = (natural.0 as f32, natural.1 as f32);
             if nw <= 0.0 || nh <= 0.0 {
                 continue;
             }
@@ -711,7 +714,9 @@ impl View {
                 }
             }
             let inner = if image.is_background { 0.0 } else { (radius - (area.x - border.x).max(area.y - border.y)).max(0.0) };
-            let texture = if inner > 0.5 { host.image(&key, Some((area.w, area.h, inner))) } else { host.image(&key, None) };
+            let shown = (w * density, h * density);
+            let texture =
+                if inner > 0.5 { host.image(&key, Some((area.w, area.h, inner)), shown) } else { host.image(&key, None, shown) };
             let Some(texture) = texture.filter(|t| t.texture != 0) else { continue };
             let start_x = if repeat_x { x - ((x - clip.x) / w).ceil() * w } else { x };
             let start_y = if repeat_y { y - ((y - clip.y) / h).ceil() * h } else { y };

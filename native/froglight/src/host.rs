@@ -110,11 +110,15 @@ impl Host for EngineHost<'_> {
         g
     }
 
-    fn image(&mut self, key: &str, rounded: Option<(f32, f32, f32)>) -> Option<ImageTexture> {
+    fn image(&mut self, key: &str, rounded: Option<(f32, f32, f32)>, shown: (f32, f32)) -> Option<ImageTexture> {
         let mut images = std::mem::replace(&mut self.images, ImageStore::new(HashMap::new()));
-        let result = images.image(key, rounded, &mut |_, w, h, rgba| self.upload(w, h, rgba));
+        let result = images.image(key, rounded, shown, &mut |_, w, h, rgba| self.upload(w, h, rgba));
         self.images = images;
         result
+    }
+
+    fn image_size(&self, key: &str) -> Option<(u32, u32)> {
+        self.images.size(key)
     }
 
     fn has_image(&self, key: &str) -> bool {

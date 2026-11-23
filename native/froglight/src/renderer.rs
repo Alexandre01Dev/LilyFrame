@@ -93,6 +93,11 @@ impl Renderer {
     }
 
     /// Draws a frame's list on the bound framebuffer (`fb_w`×`fb_h` physical pixels, `scale` physical per logical).
+    /// Gives the CPU copy of the vertices back (at rest; the next frame writes them again).
+    pub fn release(&mut self) {
+        self.vertices = Vec::new();
+    }
+
     pub fn draw(&mut self, e: &Engine, list: &DrawList, fb_w: i32, fb_h: i32, scale: f32, clear: u32) {
         unsafe {
             let ch = |shift: u32| ((clear >> shift) & 0xFF) as f32 / 255.0;

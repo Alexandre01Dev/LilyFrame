@@ -101,6 +101,8 @@ struct Args {
     /// None: Direct3D 11 where the engine has it; Some(false): OpenGL.
     d3d11: Option<bool>,
     memory_profile: bool,
+    /// Images uploaded no larger than they are drawn (--images displayed).
+    images_displayed: bool,
 }
 
 fn key_code(name: &str) -> Option<i32> {
@@ -156,6 +158,7 @@ fn parse() -> Result<Args, String> {
         exit_after: None,
         d3d11: None,
         memory_profile: true,
+        images_displayed: false,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -232,6 +235,7 @@ fn parse() -> Result<Args, String> {
             "--hidden" => a.hidden = true,
             "--renderer" => a.d3d11 = Some(value(&mut i)? != "opengl"),
             "--memory-profile" => a.memory_profile = value(&mut i)? != "off",
+            "--images" => a.images_displayed = value(&mut i)? == "displayed",
             "--self-test" => {
                 a.self_test = true;
                 a.hidden = true;
@@ -474,6 +478,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     }
     let scale = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 };
     let mut host = host::EngineHost::new(e, window, scale, ImageStore::new(std::mem::take(&mut opened.images)));
+    host.images.displayed = args.images_displayed;
     let mut view = opened.view;
     // A capture draws off screen: a render target the size of the window, read back at the end.
     let target = if capture.is_some() {
@@ -588,6 +593,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             skipped += 1;
             if args.trim && !trimmed && now.duration_since(quiet_since) >= Duration::from_secs(2) {
                 trimmed = true;
+                // What the next frame rebuilds anyway: its vertices and its draw list.
+                renderer.release();
+                list = DrawList::new();
                 sys::trim();
             }
             let until = view.wake_at().map(|t| t.saturating_duration_since(now)).unwrap_or(Duration::from_millis(500));

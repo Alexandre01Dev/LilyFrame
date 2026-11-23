@@ -85,14 +85,18 @@ impl Host for Bridge<'_> {
         })
     }
 
-    fn image(&mut self, key: &str, rounded: Option<(f32, f32, f32)>) -> Option<ImageTexture> {
+    fn image(&mut self, key: &str, rounded: Option<(f32, f32, f32)>, shown: (f32, f32)) -> Option<ImageTexture> {
         let host = self.host;
-        self.images.image(key, rounded, &mut |k, w, h, rgba| {
+        self.images.image(key, rounded, shown, &mut |k, w, h, rgba| {
             let Some(upload) = host.texture else { return 0 };
             let k = CString::new(k.replace('\0', "")).unwrap_or_default();
             // SAFETY: as above.
             unsafe { upload(host.context, k.as_ptr(), w, h, rgba.as_ptr()) }
         })
+    }
+
+    fn image_size(&self, key: &str) -> Option<(u32, u32)> {
+        self.images.size(key)
     }
 
     fn has_image(&self, key: &str) -> bool {
