@@ -7523,4 +7523,26 @@ fn a_block_inside_an_inline_box_takes_a_line_of_its_own() {
     let rects = rects_of(&document, &ids);
     assert_eq!(rects[1], (0.0, 0.0, 300.0, 10.0));
     assert_eq!(rects[3], (0.0, 0.0, 300.0, 10.0));
+
+    // A table cell in an inline box is in an anonymous `inline-table` (CSS Tables 3 §3.9): it stays on the line.
+    let (mut cells, font) = self::document();
+    let mut text = String::new();
+    let mut cell = sized(40.0, 10.0);
+    cell.layout.display = Display::TableCell;
+    cell.layout.position = Position::Static;
+    let before = inline(text_leaf(Style::default(), font, &mut text, "ab "));
+    let ids = apply(
+        &mut cells,
+        &[
+            insert(None, root),
+            insert(Some(0), container),
+            insert(Some(1), before),
+            insert(Some(1), span),
+            insert(Some(3), cell),
+        ],
+        &text,
+    );
+    let rects = rects_of(&cells, &ids);
+    assert_eq!(rects[1].3, 18.0, "{:?}", rects[1]);
+    assert!(rects[4].0 > 0.0 && rects[4].1 < 18.0, "{:?}", rects[4]);
 }

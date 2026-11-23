@@ -281,7 +281,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             return InlineKind::Other;
         }
         if !style.inline {
-            return InlineKind::Block;
+            // A block-level box in an inline box takes a line of its own; table parts stay one box on the line (the
+            // anonymous `inline-table` around a cell in an inline box, CSS Tables 3 §3.9).
+            return match style.display {
+                Display::Block | Display::FlowRoot | Display::Flex | Display::Grid => {
+                    InlineKind::Block
+                }
+                _ => InlineKind::Atomic,
+            };
         }
         if style.display != Display::Block {
             return InlineKind::Atomic;
