@@ -3243,6 +3243,28 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             ) - main_inset)
                 .max(0.0);
         }
+        // A single-line row sized by its content in less room than it wants is fit-content wide: never below its
+        // min-content width (CSS Sizing 3 §5.1, as Chromium), its maximum still winning.
+        if row
+            && definite_main.is_none()
+            && style.wrap == FlexWrap::NoWrap
+            && let Some(limit) = limit_width
+            && (limit - main_inset).max(0.0) < natural_main - EPSILON
+        {
+            let minimum = self
+                .intrinsic_content(node, depth, true, true, cb_width, cb_height, None)?
+                .min(natural_main);
+            if main_size < minimum - EPSILON {
+                main_size = (clamp_dimension(
+                    minimum + main_inset,
+                    &style,
+                    row,
+                    main_reference,
+                    main_extra,
+                ) - main_inset)
+                    .max(0.0);
+            }
+        }
         if row && definite_main.is_none() && style.wrap != FlexWrap::NoWrap {
             // A wrapping row sized by its content is fit-content wide, as CSS and Chromium size it: its max-content
             // width (every item on one line) within the space it has, but never less than its widest item. Its

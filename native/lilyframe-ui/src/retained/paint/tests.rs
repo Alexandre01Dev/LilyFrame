@@ -7938,3 +7938,52 @@ fn a_stretched_ratio_sizes_its_column_from_its_row() {
         ]
     );
 }
+
+/// A single-line row flex container sized by its content in less room than it wants is fit-content wide, never below
+/// its min-content width (WPT css-flexbox `intrinsic-size/row-001`, as Edge 158): floated in a 0 wide block, around an
+/// inflexible item holding two 100 wide floats (min-content 100, max-content 200), it is 100 wide, the item 200.
+#[test]
+fn a_flex_row_is_never_narrower_than_its_min_content() {
+    use crate::flex::{Float, Position};
+    let block = |width: Length| {
+        let mut style = sized(0.0, 0.0);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.layout.width = width;
+        style.layout.height = Length::Auto;
+        style
+    };
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut float = block(Length::Points(100.0));
+    float.layout.float = Float::Left;
+    float.layout.height = Length::Points(10.0);
+    let mut flex = sized(0.0, 100.0);
+    flex.layout.width = Length::Auto;
+    flex.layout.float = Float::Left;
+    flex.layout.position = Position::Static;
+    flex.layout.align_items = Align::Stretch;
+    let mut item = block(Length::Auto);
+    item.layout.grow = 0.0;
+    item.layout.shrink = 0.0;
+    item.layout.align_self = Align::Auto;
+    let mut zero = block(Length::Points(0.0));
+    zero.layout.height = Length::Auto;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), zero),
+            insert(Some(1), flex),
+            insert(Some(2), item),
+            insert(Some(3), float.clone()),
+            insert(Some(3), float),
+        ],
+        "",
+    );
+    assert_eq!(
+        rects_of(&document, &ids)[2..4],
+        [(0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 200.0, 100.0)]
+    );
+}
