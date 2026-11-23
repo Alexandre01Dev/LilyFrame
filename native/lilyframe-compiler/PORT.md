@@ -1,13 +1,14 @@
 # The C# compiler, file by file
 
-Reference: FrogEngine-Csharp `lf-lily-desktop-host` a8137a7c (merged into `lily/froglight-bundle`), the core at
-document ABI 33 (`lily/moss-on-core` 307c6ae merged here: direction, size containment, sticky, last baseline, subgrids,
-line clamping, flex-wrap balance; writing modes since ABI 25). Pages are
+Reference: FrogEngine-Csharp `lf-lily-desktop-host` 421d29ed (merged into `lily/froglight-bundle`), the core at
+document ABI 36 (`lily/css-transforms` 6a4af0d merged here: transforms; direction, size containment, sticky, last
+baseline, subgrids, line clamping, flex-wrap balance since ABI 33; writing modes since ABI 25). Pages are
 compiled as Edge shows them: scripting on (a noscript not rendered), prefers-color-scheme from the platform (the
 Windows apps' theme, `site::platform_dark`). Oracle: `LilyFrameDesktop --site <dir> --size 1000x1000 --bundle x.lfb` (bundle
-format 9: the core's 824-byte style, a text's font size a double, a replaced element's natural size as tag 28, a
+format 10: the core's 904-byte style, a text's font size a double, a replaced element's natural size as tag 28, a
 gauge as tag 29, a list box's, option's, checkbox's, radio button's or drop-down list's choice as tag 30, an iframe as
-tag 31, a radio button's group as tag 32, a label's for as tag 33), built
+tag 31, a radio button's group as tag 32, a label's for as tag 33, an element's transitions as tag 34 and animations
+as tag 35), built
 with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in release (the .NET build copies that
 `lilyframe_ui.dll`, it does not build it).
 
@@ -30,7 +31,17 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported |
 
-## Checked (at a8137a7c, document ABI 33)
+## Checked (at 421d29ed, document ABI 36)
+
+- `CssTransform.cs` is `compiler/transform.rs`; `LilyTransitions.cs` and `LilyAnimations.cs` are `motion.rs` for what
+  the compiler builds (transition specs, timing functions, animation lists, keyframes computed as the element with
+  their declarations over it) and `lilyframe_host::motion` for the runners.
+- The 7 sites, iframe, media-video-iframe and iframe-dynamic: NODE, STAT and MDIA identical; the two big pages NODE
+  identical; `lily-tests/transforms`, `transitions` and `animations` NODE, STAT and MDIA identical.
+- WPT: CSS2 8,165, css-flexbox 1,191, css-grid 2,067, css-tables 192, css-overflow 664, css-sizing 636, css-display 294
+  tests identical (13,209: 26 more compiled with their transforms), none differs.
+
+## Checked before (at a8137a7c, document ABI 33)
 
 - The 7 sites, iframe, media-video-iframe and iframe-dynamic: NODE, STAT and MDIA identical; big-bootstrap-docs-navbar
   and big-wikipedia-earth NODE identical (their oracles are written without states: the C# writes empty state maps a
