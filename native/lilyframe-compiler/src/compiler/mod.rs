@@ -4,6 +4,7 @@
 mod apply;
 mod build;
 mod compute;
+mod finish;
 mod grid;
 mod paint;
 mod stubs;

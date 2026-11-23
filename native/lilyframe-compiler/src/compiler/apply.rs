@@ -197,7 +197,7 @@ impl Compilation {
     }
 
     /// Relative and absolute units in pixels: em, rem, ex and ch (in Ahem), lh, viewport units, cm, in, pt…
-    fn resolve_units(&mut self, value: &str, font_size: f64, rem_size: f64, c: &Computed) -> String {
+    pub(crate) fn resolve_units(&mut self, value: &str, font_size: f64, rem_size: f64, c: &Computed) -> String {
         let ahem = first_family(&c.font_family) == "ahem";
         let (vw, vh) = (self.viewport_width, self.viewport_height);
         let face = std::cell::OnceCell::new();

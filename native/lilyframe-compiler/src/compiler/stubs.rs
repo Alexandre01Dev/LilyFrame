@@ -14,38 +14,17 @@ pub struct RestylePass;
 #[derive(Default)]
 pub struct Counters;
 
-pub fn line_of(style: &str) -> BorderLine {
-    todo!("LineOf")
-}
 
-pub fn side_of(style: &str, side: char, color: u32) -> BorderSide {
-    todo!("SideOf")
-}
 
 pub fn toggle_kind(ty: &str) -> Option<Control> {
     todo!("IsToggle")
 }
 
-pub fn fade(rgba: u32, opacity: f64) -> u32 {
-    todo!("Fade")
-}
 
-pub fn tokens(value: &str) -> Vec<String> {
-    todo!("Tokens")
-}
 
 impl Compilation {
     pub(crate) fn hints(&mut self, element: ElementId) -> Vec<crate::css_parser::Declaration> {
         todo!("Hints")
-    }
-    pub(crate) fn apply_paint(&mut self, c: &mut Computed, parent: &Computed, property: &str, value: &str, cased: &str, not_drawn: &mut HashSet<String>) {
-        todo!("ApplyPaint")
-    }
-    pub(crate) fn border_shorthand_paint(&mut self, c: &mut Computed, parent: &Computed, property: &str, value: &str, not_drawn: &mut HashSet<String>) {
-        todo!("BorderShorthandPaint")
-    }
-    pub(crate) fn border_styles(&mut self, c: &mut Computed, parent: &Computed, property: &str, value: &str) {
-        todo!("BorderStyles")
     }
     pub(crate) fn dimension(&self, value: &str) -> Option<String> {
         todo!("Dimension")
@@ -55,15 +34,6 @@ impl Compilation {
     }
     pub(super) fn recomputed(&mut self, element: ElementId, now: &Computed) {
         todo!("Recomputed")
-    }
-    pub(crate) fn finish(&mut self, c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sink: &mut HashSet<String>, best_effort: bool) -> UiStyle {
-        todo!("Finish")
-    }
-    pub(crate) fn finish_paint(&mut self, style: &mut UiStyle, c: &Computed, paint: &mut HashSet<String>, backdrop: bool) {
-        todo!("FinishPaint")
-    }
-    pub(crate) fn sides_of(&mut self, c: &Computed, style: &UiStyle, paint: &mut HashSet<String>) -> Option<BorderSides> {
-        todo!("SidesOf")
     }
     pub(crate) fn prune_counters(&mut self, element: ElementId) {
         todo!("PruneCounters")
@@ -81,9 +51,6 @@ impl Compilation {
         todo!("AddGeneratedText")
     }
     /// Some(None): currentcolor.
-    pub(crate) fn try_color(&self, value: &str) -> Option<Option<u32>> {
-        todo!("TryColor")
-    }
     pub(crate) fn pixels(&self, value: Option<&str>) -> Option<i32> {
         todo!("Pixels")
     }

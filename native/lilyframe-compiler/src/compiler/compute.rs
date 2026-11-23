@@ -753,5 +753,5 @@ pub fn escape_data_string(s: &str) -> String {
 
 /// A value's tokens (see the C# `Tokens`).
 pub fn tokens(value: &str) -> Vec<String> {
-    super::stubs::tokens(value)
+    super::paint::tokens(value)
 }

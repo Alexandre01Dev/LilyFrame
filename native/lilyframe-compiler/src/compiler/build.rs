@@ -812,9 +812,9 @@ fn outline_of(c: &Computed, style: &UiStyle) -> Option<Outline> {
         offset -= 1.0 + if bordered { 1.0 } else { 0.0 };
     }
     let color = fade(c.outline_color.unwrap_or(c.color), c.group_opacity());
-    let line = super::stubs::line_of(&c.outline_style);
+    let line = super::paint::line_of(&c.outline_style);
     let sides = if matches!(c.outline_style.as_str(), "inset" | "outset" | "groove" | "ridge") {
-        let side = |s: char| super::stubs::side_of(&c.outline_style, s, color);
+        let side = |s: char| super::paint::side_of(&c.outline_style, s, color);
         Some(BorderSides { top: side('t'), right: side('r'), bottom: side('b'), left: side('l') })
     } else {
         None
@@ -889,5 +889,5 @@ fn shadows_of(c: &Computed) -> Option<Vec<crate::node::Shadow>> {
 
 /// A colour with an opacity applied to its alpha.
 pub fn fade(rgba: u32, opacity: f64) -> u32 {
-    super::stubs::fade(rgba, opacity)
+    super::paint::fade(rgba, opacity)
 }
