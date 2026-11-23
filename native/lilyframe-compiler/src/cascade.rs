@@ -847,7 +847,7 @@ impl Cascade {
                         continue;
                     }
                     let siblings = selector.combinators[c..].iter().any(|&k| k != b' ' && k != b'>');
-                    found.push((Complex { compounds: vec![compound.clone()], combinators: Vec::new(), specificity: Specificity::default() }, siblings));
+                    found.push((Complex { compounds: Box::new([compound.clone()]), combinators: Box::new([]), specificity: Specificity::default() }, siblings));
                 }
             }
             self.state_ancestors = Some(found);
@@ -1243,9 +1243,9 @@ fn state_on_ancestor(selector: &Complex) -> bool {
 struct RuleIndex {
     /// The entries indexed, by their place in the cascade's list.
     rules: Vec<usize>,
-    by_id: HashMap<String, Vec<usize>>,
-    by_class: HashMap<String, Vec<usize>>,
-    by_tag: HashMap<String, Vec<usize>>,
+    by_id: HashMap<selector::Name, Vec<usize>>,
+    by_class: HashMap<selector::Name, Vec<usize>>,
+    by_tag: HashMap<selector::Name, Vec<usize>>,
     anywhere: Vec<usize>,
 }
 
@@ -1257,7 +1257,7 @@ impl RuleIndex {
             let last = entries[index.rules[i]].selector.compounds.last().unwrap();
             let id = last.parts.iter().find_map(|p| if let Simple::Id(n) = p { Some(n) } else { None });
             let class = last.parts.iter().find_map(|p| if let Simple::Class(n) = p { Some(n) } else { None });
-            let ty = last.parts.iter().find_map(|p| if let Simple::Type(n) = p { (n != "*").then_some(n) } else { None });
+            let ty = last.parts.iter().find_map(|p| if let Simple::Type(n) = p { (&**n != "*").then_some(n) } else { None });
             if let Some(id) = id {
                 index.by_id.entry(id.clone()).or_default().push(i);
             } else if let Some(class) = class {
@@ -1294,7 +1294,7 @@ impl RuleIndex {
                 found.extend_from_slice(named);
             }
         }
-        if let Some(tagged) = self.by_tag.get(&dom[element].tag) {
+        if let Some(tagged) = self.by_tag.get(dom[element].tag.as_str()) {
             found.extend_from_slice(tagged);
         }
         found.extend_from_slice(&self.anywhere);
@@ -1326,7 +1326,7 @@ impl RuleIndex {
             for name in Self::distinct_classes(dom, element) {
                 try_bucket(self.by_class.get(name));
             }
-            try_bucket(self.by_tag.get(&dom[element].tag));
+            try_bucket(self.by_tag.get(dom[element].tag.as_str()));
             try_bucket(Some(&self.anywhere));
         });
         found.sort_unstable();
