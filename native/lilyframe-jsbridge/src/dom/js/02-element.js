@@ -97,7 +97,8 @@
     replaceChildren(...nodes) {
       const id = this[ID];
       const node = convertNodes(nodes, docOf(id));
-      ensurePreInsertionValidity(node, id, 0);
+      if (N.kind(id) === 9) ensureDocumentReplacement(node);
+      else ensurePreInsertionValidity(node, id, 0);
       replaceAll(node, id);
     }
     moveBefore(node, child) {
@@ -121,6 +122,19 @@
     getElementsByTagName(qualifiedName) { return elementsByTagName(this[ID], String(qualifiedName)); }
     getElementsByTagNameNS(namespace, localName) { return elementsByTagNameNS(this[ID], namespace, String(localName)); }
     getElementsByClassName(classNames) { return elementsByClassName(this[ID], String(classNames)); }
+  }
+  // What a document may be given in place of all its children.
+  function ensureDocumentReplacement(node) {
+    const k = N.kind(node);
+    if (k !== 11 && k !== 10 && k !== 1 && k !== 7 && k !== 8) throw fail('HierarchyRequestError', 'This node type cannot be a child of a document.');
+    if (k !== 11) return;
+    const kids = childIds(node);
+    if (kids.some((c) => N.kind(c) === 3 || N.kind(c) === 4)) throw fail('HierarchyRequestError', 'A document cannot have text children.');
+    if (kids.filter((c) => N.kind(c) === 1).length > 1) throw fail('HierarchyRequestError', 'A document can have only one element child.');
+    const doctypes = kids.filter((c) => N.kind(c) === 10);
+    if (doctypes.length > 1) throw fail('HierarchyRequestError', 'A document can have only one doctype.');
+    const element = kids.findIndex((c) => N.kind(c) === 1);
+    if (doctypes.length && element >= 0 && kids.indexOf(doctypes[0]) > element) throw fail('HierarchyRequestError', 'The doctype must come before the element.');
   }
   const collections = new Map();
   function cachedCollection(key, make) {

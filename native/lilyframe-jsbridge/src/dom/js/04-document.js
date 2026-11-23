@@ -4,7 +4,11 @@
   function documentBaseURL(doc) {
     const base = N.elements(doc, 1, 'base').find((b) => N.ns(b) === 1 && N.getAttr(b, 'href') !== null);
     const url = documentURL(doc);
-    if (!base) return (url === 'about:blank' || url === 'about:srcdoc') && doc !== N.main() ? documentBaseURL(N.main()) : url;
+    if (!base) {
+      const own = documents.get(doc)?.base;
+      if (own) return own;
+      return (url === 'about:blank' || url === 'about:srcdoc') && doc !== N.main() ? documentBaseURL(N.main()) : url;
+    }
     try { return new URL(N.getAttr(base, 'href'), url).href; } catch { return url; }
   }
   function documentElementOf(doc) {

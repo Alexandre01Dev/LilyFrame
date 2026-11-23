@@ -20,7 +20,7 @@
   };
 
   const globals = {
-    window: G, self: G, frames: G, top: realmParent ? realmParent.top : G, parent: realmParent || G, opener: null, frameElement: null, closed: false, length: 0,
+    window: G, self: G, frames: G, top: realmParent ? realmParent.top : G, parent: realmParent || G, opener: null, frameElement: null, closed: false,
     document: documentObject, location, history, navigator: navigatorObject, screen: screenObject, console: consoleObject,
     performance: performanceObject, crypto: cryptoObject, customElements: (() => { allowConstruct++; try { return new CustomElementRegistry(); } finally { allowConstruct--; } })(),
     localStorage: makeStorage('local'), sessionStorage: makeStorage('session'), CSS, visualViewport: null, isSecureContext: true,
@@ -76,6 +76,7 @@
     if (!Object.isFrozen(object)) Object.defineProperty(object, Symbol.toStringTag, { value: tag, configurable: true });
   }
   Object.defineProperty(G, 'origin', { get: () => new URL(currentURL()).origin, configurable: true });
+  Object.defineProperty(G, 'length', { get: () => N.elements(mainDocument, 1, 'iframe').length, configurable: true });
   Object.defineProperty(G, 'event', { get: () => currentEvent, set(v) { Object.defineProperty(G, 'event', { value: v, writable: true, configurable: true }); }, configurable: true });
   for (const [name, index] of [['innerWidth', 0], ['innerHeight', 1], ['outerWidth', 0], ['outerHeight', 1], ['devicePixelRatio', 2]])
     Object.defineProperty(G, name, { get: () => viewport[index], set(v) { Object.defineProperty(G, name, { value: v, writable: true, configurable: true }); }, configurable: true });
@@ -302,7 +303,7 @@
       if (N.kind(id) !== 1) continue;
       materializeHandlersOf(id);
       if (definitions.size || validCustomElementName(N.string(id, 0))) tryUpgrade(id);
-      if (isHtml(id, 'iframe')) loadFrame(id);
+      if (isHtml(id, 'iframe')) { loadFrame(id); syncFrameIndices(); }
       if (isHtml(id, 'script')) {
         parserInserted.add(id);
         const kind = scriptKind(id);
@@ -339,7 +340,7 @@
       if (N.kind(c) !== 1) continue;
       materializeHandlersOf(c);
       if (definitions.size || validCustomElementName(N.string(c, 0))) tryUpgrade(c);
-      if (isHtml(c, 'iframe')) loadFrame(c);
+      if (isHtml(c, 'iframe')) { loadFrame(c); syncFrameIndices(); }
       if (isHtml(c, 'script')) {
         for (const k of kids) N.insert(c, k, 0);
         parserInserted.add(c);

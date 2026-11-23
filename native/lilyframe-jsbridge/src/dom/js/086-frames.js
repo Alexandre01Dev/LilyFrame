@@ -142,6 +142,21 @@
       if (ns === null && (local === 'src' || local === 'srcdoc') && isHtml(e, 'iframe') && frames.has(e)) loadFrame(e);
     };
   }
+  function syncFrameIndices() {
+    const list = N.elements(N.main(), 1, 'iframe').filter((f) => frames.has(f));
+    let i = 0;
+    for (; i < list.length; i++) {
+      const f = list[i];
+      Object.defineProperty(G, String(i), { get: () => frames.get(f)?.window ?? null, configurable: true, enumerable: false });
+    }
+    while (Object.prototype.hasOwnProperty.call(G, String(i))) delete G[String(i++)];
+  }
+  {
+    const previousConnected = connectedSteps;
+    connectedSteps = (id) => { previousConnected(id); if (isHtml(id, 'iframe') && frames.has(id)) syncFrameIndices(); };
+    const previousDisconnected = disconnectedSteps;
+    disconnectedSteps = (id) => { previousDisconnected(id); if (isHtml(id, 'iframe')) syncFrameIndices(); };
+  }
   isFrameWindow = (v) => [...frames.values()].some((f) => f.window === v);
   Object.defineProperties(G.HTMLIFrameElement.prototype, {
     contentDocument: { get() { const f = frames.get(this[ID]); return f ? (f.realm ? f.realm.document : wrap(f.doc)) : null; }, configurable: true },

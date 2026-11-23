@@ -310,7 +310,7 @@
       }
       return '';
     }
-    get baseURI() { return documentURL(N.owner(this[ID]) || this[ID]); }
+    get baseURI() { const id = this[ID]; return documentBaseURL(N.kind(id) === 9 ? id : N.owner(id)); }
     get isConnected() { return isConnected(this[ID]); }
     get ownerDocument() { const id = this[ID]; return N.kind(id) === 9 ? null : wrap(N.owner(id)); }
     getRootNode(options) {
@@ -695,6 +695,8 @@
     if (old === doc) return;
     N.adopt(id, doc);
     for (const d of inclusiveDescendantsShadowIncluding(id)) {
+      const attrs = attrObjects.get(d);
+      if (attrs) for (const a of attrs.values()) attrState.get(a).document = doc;
       const sr = shadowOf.get(d);
       if (sr) N.adopt(sr, doc);
       adoptedSteps(d, old, doc);
@@ -705,7 +707,7 @@
     const copy = N.clone(id, deep ? 1 : 0, owner);
     if (k === 9) {
       const d = documents.get(id) || { kind: 'html', type: 'text/html', url: 'about:blank' };
-      documents.set(copy, { ...d });
+      documents.set(copy, { ...d, base: documentBaseURL(id) });
       N.setHtmlDocument(copy, d.kind !== 'xml');
       N.setQuirks(copy, N.quirks(id));
     }
