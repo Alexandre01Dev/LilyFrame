@@ -205,4 +205,9 @@ public enum UiDocumentStatus : uint
     InvalidText = 33,
     /// <summary>A key batch asked to focus a node that does not take focus (<see cref="UiPointerResult.ErrorInput"/>).</summary>
     NotFocusable = 36,
+    /// <summary>
+    /// A font to remove or replace (<see cref="RustUiDocument.RemoveFont"/>, <see cref="RustUiDocument.ReplaceFont"/>)
+    /// is named by a committed node's text or strut.
+    /// </summary>
+    FontInUse = 37,
 }

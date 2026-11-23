@@ -9,6 +9,8 @@
 //!   then a kerning pair count (u32) and (left u32, right u32, adjustment f64) per pair;
 //! - `A`: a committed batch: an operation count (u32) and the raw operations, then a text length (u32) and its
 //!   bytes;
+//! - `R`: a font removed: its number (u32);
+//! - `P`: a font replaced: its number (u32), then the replacement as in `F`;
 //! - `X`: destroyed.
 
 use std::fs::{File, OpenOptions};
@@ -63,6 +65,31 @@ pub(super) fn font(document: usize, font: &Font) {
         return;
     }
     let mut record = header(b'F', document);
+    font_bytes(&mut record, font);
+    write(&record);
+}
+
+pub(super) fn font_removed(document: usize, number: u32) {
+    if file().is_none() {
+        return;
+    }
+    let mut record = header(b'R', document);
+    record.extend_from_slice(&number.to_le_bytes());
+    write(&record);
+}
+
+pub(super) fn font_replaced(document: usize, number: u32, font: &Font) {
+    if file().is_none() {
+        return;
+    }
+    let mut record = header(b'P', document);
+    record.extend_from_slice(&number.to_le_bytes());
+    font_bytes(&mut record, font);
+    write(&record);
+}
+
+/// A font's metrics, glyphs and kerning pairs, as `F` and `P` hold them.
+fn font_bytes(record: &mut Vec<u8>, font: &Font) {
     let metrics = font.metrics();
     for value in [
         metrics.pixel_size,
@@ -86,7 +113,6 @@ pub(super) fn font(document: usize, font: &Font) {
         record.extend_from_slice(&right.to_le_bytes());
         record.extend_from_slice(&adjustment.to_le_bytes());
     }
-    write(&record);
 }
 
 pub(super) fn applied(document: usize, operations: &[RawOperation], text: &str) {

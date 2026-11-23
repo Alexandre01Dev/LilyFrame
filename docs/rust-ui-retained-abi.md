@@ -1087,8 +1087,21 @@ No structure changes: `LF_UI_WRAP_BALANCE` (3; C# `UiFlexWrap.Balance`, `flex::F
 among them (in order) so that the squares of what each line leaves add up to the least, the last line's too, a tie to
 the earlier lines' holding more, as Edge 158 breaks them (ten 20 wide items in 90: 4, 3 and 3, not 4, 4 and 2). Past
 4,096 items the lines stay as `WRAP` makes them. Document ABIs 1 to 32 are refused.
+## Document ABI 34: fonts removed and replaced
 
-## Document ABI 34: replaced elements
+No structure changes. A document gives back the fonts a host no longer sets text in:
+`lf_ui_document_remove_font(document, font)` stops holding the font numbered `font` (the document drops its share of
+it), and `lf_ui_document_add_font` gives that number out again before a new one;
+`lf_ui_document_replace_font(document, font, replacement)` holds `replacement` under that number instead (C#
+`RustUiDocument.RemoveFont`, `ReplaceFont`). Both refuse a font that a committed node's text or strut names
+(`LF_UI_FONT_IN_USE`, 37; C# `UiDocumentStatus.FontInUse`): the nodes laid out in it would be stale. A host recycles the
+numbers of fonts no text leaf uses any more, as the C# host does for sizes a resize left behind (each viewport-sized
+heading size is a font). No font with that number: `LF_UI_INVALID_FONT`; a batch naming a removed font is refused with
+it. Between batches, as `add_font`; neither allocates (the free list is reserved when a number is made). At most 1,024
+fonts are held at once. The recorder writes them (`R`, `P`); a recording with them is not replayed (the replay adds
+every font first). Document ABIs 1 to 33 are refused.
+
+## Document ABI 35: replaced elements
 
 No structure changes: `LF_UI_CONTENT_REPLACED` (4; C# `UiContentKind.Replaced`, `flex::Style::replaced`) is a measured
 leaf that is a replaced element (an image, a canvas, an iframe, an inline svg), measured as `MEASURED` and sized as CSS
@@ -1096,5 +1109,5 @@ sizes replaced boxes, as Edge 158: a block-level one with an automatic width tak
 2.1 §10.3.4, `block-replaced-width-001`: 15 × 15 centred by its automatic margins in 192); in a grid, `normal`
 alignment leaves it at its natural size. Any measured leaf with a ratio and an automatic height takes its height from
 its used width through the ratio, the width's limits included (CSS 2.1 §10.4: 200 × 200 under max-width 100 is 100 ×
-100), whatever the measurer answered. Host-measured text stays `MEASURED` and fills its line. Document ABIs 1 to 33 are
+100), whatever the measurer answered. Host-measured text stays `MEASURED` and fills its line. Document ABIs 1 to 34 are
 refused.
