@@ -5443,3 +5443,53 @@ fn percentage_widths_of_replaced_boxes_compress_to_nothing() {
         );
     }
 }
+
+/// A table cell's, row's or row group's min-height and max-height do nothing (Edge 158, WPT CSS2
+/// `min-height-applies-to-*`): an empty cell with a min-height of 50 is 0 tall, its row and group with it; a cell
+/// with a 50 tall child and a max-height of 10 is 50 tall; a row with a height of 40 and a max-height of 10 is 40.
+#[test]
+fn table_parts_ignore_min_and_max_heights() {
+    let part = |display: Display| {
+        let mut style = Style::default();
+        style.layout.display = display;
+        style
+    };
+    let lay_out = |cell: Style, row: Style, group: Style, child: Option<Style>| {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut operations = vec![
+            insert(None, root),
+            insert(Some(0), part(Display::Table)),
+            insert(Some(1), group),
+            insert(Some(2), row),
+            insert(Some(3), cell),
+        ];
+        if let Some(child) = child {
+            operations.push(insert(Some(4), child));
+        }
+        let ids = apply(&mut document, &operations, "");
+        let rects = rects_of(&document, &ids);
+        (rects[2].3, rects[3].3, rects[4].3)
+    };
+    let mut cell = part(Display::TableCell);
+    cell.layout.width = Length::Points(20.0);
+    let mut tall = cell;
+    tall.layout.min_height = Length::Points(50.0);
+    let mut row = part(Display::TableRow);
+    let mut group = part(Display::TableRowGroup);
+    assert_eq!(lay_out(tall, row, group, None), (0.0, 0.0, 0.0));
+    row.layout.min_height = Length::Points(50.0);
+    group.layout.min_height = Length::Points(50.0);
+    assert_eq!(lay_out(cell, row, group, None), (0.0, 0.0, 0.0));
+    let mut capped = cell;
+    capped.layout.max_height = Length::Points(10.0);
+    let mut child = sized(20.0, 50.0);
+    child.layout.display = Display::Block;
+    let (row, group) = (part(Display::TableRow), part(Display::TableRowGroup));
+    assert_eq!(lay_out(capped, row, group, Some(child)), (50.0, 50.0, 50.0));
+    let mut fixed = part(Display::TableRow);
+    fixed.layout.height = Length::Points(40.0);
+    fixed.layout.max_height = Length::Points(10.0);
+    assert_eq!(lay_out(cell, fixed, group, None), (40.0, 40.0, 40.0));
+}

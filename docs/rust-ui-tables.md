@@ -67,6 +67,10 @@ heights. A table given a height, or a minimum height, taller than its content gi
 a maximum height never makes it shorter than its content (WPT css-tables 88 -> 91 of 156 compiled: `min-height-table`,
 `min-height-table-2`, `max-height-table`). A cell without a baseline has its content box's bottom as one.
 
+A cell's, row's or row group's `min-height` and `max-height` do nothing (CSS 2.1 §17.5.3 leaves them undefined;
+Chromium ignores them): WPT CSS2 normal-flow 629 -> 635 of 695 compiled (`min-height-applies-to-001` to `-004` and
+`-007`, `max-height-applies-to-007`), css-tables 91 -> 92 of 158 (`table-cell-overflow-explicit-height-002`).
+
 A cell's own height is the least its rows get (CSS 2.1 §17.5.3): the cell is measured without it (a variant of it,
 with its collapsed borders if any), and counts the larger of the two in its rows.
 

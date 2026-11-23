@@ -4563,6 +4563,20 @@ fn clamp_dimension(
     reference: Option<f64>,
     extra: f64,
 ) -> f64 {
+    // A table cell's, row's or row group's min-height and max-height do nothing (CSS 2.1 §17.5.3 leaves them
+    // undefined; Chromium ignores them).
+    if !row
+        && matches!(
+            style.display,
+            Display::TableCell
+                | Display::TableRow
+                | Display::TableRowGroup
+                | Display::TableHeaderGroup
+                | Display::TableFooterGroup
+        )
+    {
+        return value.max(extra);
+    }
     let minimum = dimension(
         if row {
             style.min_width
