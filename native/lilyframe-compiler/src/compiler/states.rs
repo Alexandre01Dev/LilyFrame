@@ -61,6 +61,72 @@ impl Compilation {
         }
     }
 
+    /// The page after its scripts changed attributes (each element with the attribute's name and value, None when
+    /// removed), restyled in place: what such a change can reach (the elements, what is under them, their next
+    /// siblings and what is under those) built again, the page's nodes patched with what differs; returns how many
+    /// nodes changed. None when it cannot be done in place: an element without a node (a change may give it one), a
+    /// style sheet's element, a node to add or remove (the patch's structure differs). The page must then be compiled
+    /// again. A display that changes keeps the element's node (an element shown as none has one): tested against the
+    /// page compiled again, node for node (`tests/incremental.rs`).
+    fn restyle_attributes(&mut self, changes: &[(ElementId, String, Option<String>)], patched: &mut HashSet<NodeId>) -> Option<usize> {
+        let mut changed: Vec<ElementId> = Vec::new();
+        for (element, name, value) in changes {
+            let e = *element;
+            if e >= self.dom.nodes.len() || self.dom[e].is_text() {
+                return None;
+            }
+            let tag = self.dom[e].tag.clone();
+            if tag == "style" || tag == "link" {
+                return None;
+            }
+            match value {
+                Some(v) => self.dom[e].set_attr(name, v.clone()),
+                None => {
+                    self.dom[e].remove_attr(name);
+                }
+            }
+            if name == "id" {
+                self.elements_by_id = None;
+            }
+            // What is not drawn (the head's elements, a script) changes nothing drawn.
+            let mut in_head = false;
+            let mut a = self.dom[e].parent;
+            while let Some(x) = a {
+                in_head |= self.dom[x].tag == "head";
+                a = self.dom[x].parent;
+            }
+            if in_head || matches!(tag.as_str(), "head" | "meta" | "title" | "script" | "base" | "template" | "noscript") {
+                continue;
+            }
+            if !self.node_of.contains_key(&e) {
+                return None;
+            }
+            changed.push(e);
+        }
+        // What a rule can reach from them: themselves, their subtrees (descendant and child combinators, inheritance)
+        // and their next siblings' (+ and ~). :has() is not evaluated (it never matches), so nothing above them.
+        let mut region: HashSet<ElementId> = HashSet::new();
+        for &element in &changed {
+            region.extend(self.dom.descendants_and_self(element));
+            for sibling in self.dom.next_elements(element) {
+                region.extend(self.dom.descendants_and_self(sibling));
+            }
+        }
+        // What was found about them for their states is found again.
+        for &element in &region {
+            self.state_rules.remove(&element);
+            self.conditions_of.remove(&element);
+            self.cascade.forget(element);
+        }
+        let restyled: HashSet<ElementId> = region.into_iter().filter(|e| self.node_of.contains_key(e)).collect();
+        if restyled.is_empty() {
+            return Some(0);
+        }
+        let unapplied = self.unapplied;
+        let count = self.rebuild(restyled, patched);
+        (self.unapplied == unapplied).then_some(count)
+    }
+
     /// The element a node is (a text leaf or a generated box: the element it is part of); None outside the page.
     fn element_of_node(&self, node: Option<NodeId>) -> Option<ElementId> {
         let mut n = node;
@@ -462,6 +528,16 @@ impl CompiledPage {
         let mut patched = HashSet::new();
         let count = self.with_compilation(|c| c.apply_states(hovered, active, focused, focus_visible, &mut patched)).unwrap_or(0);
         (count, patched)
+    }
+
+    /// The page after its scripts changed attributes of its elements (by their ids in its DOM; the value, None when the
+    /// attribute was removed), restyled in place: how many nodes changed, and which. None when that cannot be done in
+    /// place (the page keeps no compilation, a box would be added or removed, a display changed): the page must be
+    /// compiled again, and its nodes may then be half patched.
+    pub fn restyle_attributes(&mut self, changes: &[(ElementId, String, Option<String>)]) -> Option<(usize, HashSet<NodeId>)> {
+        let mut patched = HashSet::new();
+        let count = self.with_compilation(|c| c.restyle_attributes(changes, &mut patched))??;
+        Some((count, patched))
     }
 
     /// The page for a viewport of this size: how many nodes changed, and which.

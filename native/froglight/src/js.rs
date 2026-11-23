@@ -154,6 +154,11 @@ unsafe extern "C" fn host(
     };
     let (op, arg) = (text(op, op_len), if arg.is_null() { String::new() } else { text(arg, arg_len) });
     let answer = std::panic::catch_unwind(|| lilyframe_host::scripts::host_op(&op, &arg)).ok().flatten();
+    // A site's script with bytecode from its build: given first, the source the answer carries then runs unparsed.
+    if let (Some(envelope), Some(api)) = (lilyframe_host::scripts::take_bytecode(), api()) {
+        // SAFETY: a world of this bridge; the bridge copies the envelope (checked by `Bytecode::parse`).
+        unsafe { (api.load_bytecode)(js, envelope.as_ptr(), envelope.len()) };
+    }
     if let (Some(answer), Some(api)) = (answer, api()) {
         // SAFETY: as above; the bridge copies the result.
         unsafe { (api.result)(js, answer.as_ptr().cast(), answer.len()) };

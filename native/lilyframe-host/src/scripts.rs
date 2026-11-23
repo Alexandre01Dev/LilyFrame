@@ -67,6 +67,22 @@ struct HostData {
 thread_local! {
     // While a world is called: what its host operations answer from (the page's view and the scripts' data).
     static HOST: RefCell<Option<(Rc<RefCell<HostData>>, *mut View)>> = const { RefCell::new(None) };
+    // The site's bytecode for the script `script.load` just read, for the host to give the world before its answer.
+    static BYTECODE: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+}
+
+/// The envelope of the script the last `script.load` read, when the site's build made one (`<site>/.lily/bytecode/
+/// <source hash>.lfjsbc`, as the C# host's `LilyScriptBytecode.Give`): the host gives it to the world
+/// (`lfjs_load_bytecode`) before it answers, so the script runs unparsed. Checked as a bundle's envelopes are.
+pub fn take_bytecode() -> Option<Vec<u8>> {
+    BYTECODE.with(|b| b.borrow_mut().take())
+}
+
+fn site_bytecode(root: &str, source: &str) -> Option<Vec<u8>> {
+    let hash = crate::bytecode::fnv1a64(source.as_bytes());
+    let path = format!("{}\\.lily\\bytecode\\{hash:016x}.lfjsbc", lilyframe_compiler::site::full_path(root));
+    let code = Bytecode::parse(std::fs::read(path).ok()?)?;
+    (code.source_hash == hash).then_some(code.envelope)
 }
 
 /// A host operation the DOM asked for (`__lily_host(op, arg)`), answered from the view being run; `None`: no answer.
@@ -118,11 +134,16 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         }
         "script.load" => {
             let src = arg.trim_matches('"');
-            data.sources
+            let source = data
+                .sources
                 .get(src)
                 .or_else(|| data.sources.iter().find(|(k, _)| src.ends_with(k.as_str())).map(|(_, v)| v))
                 .cloned()
-                .or_else(|| site_file(data.site_root.as_deref()?, src))
+                .or_else(|| site_file(data.site_root.as_deref()?, src))?;
+            if let Some(root) = data.site_root.as_deref() {
+                BYTECODE.with(|b| *b.borrow_mut() = site_bytecode(root, &source));
+            }
+            Some(source)
         }
         "focus" => {
             let node = *data.element_node.get(&arg.trim().parse::<i32>().ok()?)?;
@@ -160,6 +181,9 @@ pub struct Scripts {
     /// Records the page could not take without the compiler (structure, restyling attributes, style sheets).
     pub needs_compile: u32,
     pub texts_in_place: u32,
+    /// Batches of changed attributes restyled in place, and those that had to compile the page again.
+    pub attributes_in_place: u32,
+    pub attributes_compiled: u32,
     pub bytecode_given: u32,
     reported: bool,
     /// The page compiled in the process: the records are applied to its DOM, which is compiled again when they may
@@ -242,6 +266,8 @@ impl Scripts {
             next_due: None,
             needs_compile: 0,
             texts_in_place: 0,
+            attributes_in_place: 0,
+            attributes_compiled: 0,
             bytecode_given: 0,
             reported: false,
             live,
@@ -425,6 +451,10 @@ impl Scripts {
         let before = self.needs_compile;
         let mut compile = false;
         let mut props = false;
+        // Whether the changes add, remove or move nodes, change a style sheet or a text that cannot change in place; else
+        // the attributes they change (element in the compiled DOM, name, value or None), restyled in place.
+        let mut structural = false;
+        let mut attributes: Vec<(usize, String, Option<String>)> = Vec::new();
         for m in list.array() {
             if let Some(live) = self.live.as_mut() {
                 compile |= live.apply(m);
@@ -434,8 +464,17 @@ impl Scripts {
             let id = |k: &str| m.get(k).and_then(Json::int).map(|v| v as i32);
             match m.get("o").and_then(Json::str).unwrap_or("") {
                 "attr" => {
-                    if !m.get("n").and_then(Json::str).is_some_and(|n| n.starts_with("on")) {
+                    let name = m.get("n").and_then(Json::str).unwrap_or("");
+                    if !name.starts_with("on") {
                         self.needs_compile += 1;
+                        match (self.live.as_ref(), id("i")) {
+                            (Some(live), Some(i)) if live.element(i).is_some() => attributes.push((
+                                live.element(i).unwrap(),
+                                name.to_string(),
+                                m.get("v").and_then(Json::str).map(str::to_string),
+                            )),
+                            _ => structural = true,
+                        }
                     }
                 }
                 "text" => {
@@ -445,27 +484,67 @@ impl Scripts {
                     }
                     if !self.in_place(view, e, x) {
                         self.needs_compile += 1;
+                        structural = true;
                     }
                 }
                 "data" => {
                     let (Some(t), Some(x)) = (id("i"), m.get("x").and_then(Json::str)) else { continue };
                     match self.text_parent.get(&t).copied() {
                         Some(e) if self.in_place(view, e, x) => {}
-                        _ => self.needs_compile += 1,
+                        _ => {
+                            self.needs_compile += 1;
+                            structural = true;
+                        }
                     }
                 }
                 "raw" => {
                     // A script's text is the script's business; a style sheet's restyles the page.
                     if id("i").is_some_and(|e| self.styles.contains(&e)) {
                         self.needs_compile += 1;
+                        structural = true;
                     }
                 }
-                "insert" | "remove" => self.needs_compile += 1,
+                "insert" | "remove" => {
+                    self.needs_compile += 1;
+                    structural = true;
+                }
                 _ => {}
+            }
+        }
+        // Only attributes changed (a class, an inline style): the page restyled in place, as for a hover, its layout
+        // invalidated only where the core's nodes changed; compiled again when that cannot be (a box to add or remove).
+        if self.needs_compile > before && compile && !structural && !props && !attributes.is_empty() {
+            let started = Instant::now();
+            if view.restyle_attributes(&attributes) {
+                self.attributes_in_place += 1;
+                if crate::trace::enabled() {
+                    eprintln!(
+                        "trace: {} attributes restyled in place in {:.1} ms ({:.1} MB)",
+                        attributes.len(),
+                        started.elapsed().as_secs_f64() * 1000.0,
+                        crate::trace::private_mb()
+                    );
+                }
+                return;
+            }
+            self.attributes_compiled += 1;
+            if crate::trace::enabled() {
+                eprintln!("trace: {} attributes not restyled in place (a box to add or remove): compiled again", attributes.len());
             }
         }
         // A page compiled in the process is compiled again, with what changed (a text changed in place needs nothing).
         if (self.needs_compile > before || props) && compile {
+            if crate::trace::enabled() {
+                let mut kinds: HashMap<&str, u32> = HashMap::new();
+                for m in list.array() {
+                    let o = m.get("o").and_then(Json::str).unwrap_or("?");
+                    let key = if o == "attr" { m.get("n").and_then(Json::str).map(|n| if n == "class" || n == "style" { n } else { "attr" }).unwrap_or("attr") } else { o };
+                    *kinds.entry(key).or_default() += 1;
+                }
+                let mut kinds: Vec<_> = kinds.into_iter().collect();
+                kinds.sort();
+                eprintln!("trace: batch {kinds:?}");
+            }
             self.recompile(view);
             return;
         }

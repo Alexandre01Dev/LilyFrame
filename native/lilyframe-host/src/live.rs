@@ -56,6 +56,13 @@ impl LiveStates {
         let (_, patched) = self.page.resize(width, height);
         self.records(patched)
     }
+
+    /// The page after its scripts changed these attributes (elements by their ids in the compiled DOM, the value, None
+    /// for removed), restyled in place; the records of the nodes that changed. None: the page must be compiled again.
+    pub fn restyle_attributes(&mut self, changes: &[(ElementId, String, Option<String>)]) -> Option<Vec<(usize, Vec<u8>)>> {
+        let (_, patched) = self.page.restyle_attributes(changes)?;
+        Some(self.records(patched))
+    }
 }
 
 /// The page compiled again for the window as it is now and shown in place of the old one, the element with the focus
@@ -68,12 +75,26 @@ pub fn recompile_into(
     live.set_viewport(view.bounds.w as f64, view.bounds.h as f64);
     let (focused, visible) = view.doc.focused();
     let focused = focused.and_then(|n| crate::scripts::element_of(&view.page, node_element, n));
+    let trace = crate::trace::enabled().then(|| (std::time::Instant::now(), crate::trace::private_mb()));
     let mut bundle = live.compile()?;
+    let compiled = trace.map(|_| (std::time::Instant::now(), crate::trace::private_mb()));
     let page = crate::page::Page::from_bundle(&bundle).map_err(|e| format!("the page compiled again is malformed: {e}"))?;
     let page = page.with_live(bundle.live.take());
     // Its iframes still showing the same page (the same element) go on in the new page, with their scroll and state.
     let frames = view.take_frames();
     view.replace_page(page, &bundle.faces).map_err(|e| format!("the page compiled again cannot be shown: {e}"))?;
+    if let (Some((t0, m0)), Some((t1, m1))) = (trace, compiled) {
+        eprintln!(
+            "trace: compile #{} {} nodes: compile {:.1} ms ({:.1} -> {:.1} MB), page {:.1} ms (-> {:.1} MB)",
+            live.compiles,
+            view.page.nodes.len(),
+            (t1 - t0).as_secs_f64() * 1000.0,
+            m0,
+            m1,
+            t1.elapsed().as_secs_f64() * 1000.0,
+            crate::trace::private_mb()
+        );
+    }
     let dom = bundle.dom.take();
     if let Some(d) = &dom {
         let element_node: HashMap<i32, usize> = d.map.iter().map(|&(e, n)| (e, n as usize)).collect();
@@ -196,6 +217,8 @@ impl LiveSite {
     ) -> LiveSite {
         // As a browser running scripts reads it (a noscript's content raw text), as the C# compiler does.
         let dom = html::parse_with(text, options.xhtml, options.scripting);
+        // Its stylesheets parsed once: each compilation after the scripts' changes starts from the last one's.
+        let options = CompileOptions { cascade_seed: Some(std::rc::Rc::new(std::cell::RefCell::new(Default::default()))), ..options };
         let mut live =
             LiveSite { options, root, directory, href, frame, dom, ids: HashMap::new(), by_id: HashMap::new(), width, height, compiles: 0 };
         // Ids in document order, the document 0 (the C# bundle writer's numbering).
@@ -438,6 +461,11 @@ impl LiveSite {
             }
             _ => false,
         }
+    }
+
+    /// The DOM element the JS bridge knows by `id`.
+    pub fn element(&self, id: i32) -> Option<ElementId> {
+        self.by_id.get(&id).copied()
     }
 
     fn register(&mut self, node: ElementId, id: i32) {

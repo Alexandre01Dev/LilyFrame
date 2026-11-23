@@ -706,6 +706,19 @@ impl View {
         self.restyled(changes)
     }
 
+    /// The page after its scripts changed attributes of its elements (by their ids in the compiled DOM): restyled in
+    /// place, the document told what changed (its layout invalidated only there). False when that cannot be done in
+    /// place: the page must be compiled again.
+    pub fn restyle_attributes(&mut self, changes: &[(usize, String, Option<String>)]) -> bool {
+        match self.page.restyle_attributes(changes) {
+            Some(changes) => {
+                self.restyled(changes);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Tells the document what a change of states changed; whether something did.
     fn restyled(&mut self, changes: Vec<crate::page::Changed>) -> bool {
         if changes.is_empty() {

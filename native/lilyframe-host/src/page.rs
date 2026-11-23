@@ -851,6 +851,13 @@ impl Page {
         self.assign_records(records)
     }
 
+    /// A page compiled in the process, after its scripts changed attributes of its elements: what that restyles, in
+    /// place. None when it cannot be done in place (no compilation kept, a box to add or remove): compile it again.
+    pub fn restyle_attributes(&mut self, changes: &[(usize, String, Option<String>)]) -> Option<Vec<Changed>> {
+        let records = self.live.as_mut()?.restyle_attributes(changes)?;
+        Some(self.assign_records(records))
+    }
+
     /// The boxes the compilation's states and resizes should have added or removed, which are not.
     pub fn unapplied(&self) -> u32 {
         self.live.as_ref().map_or(0, |l| l.unapplied())

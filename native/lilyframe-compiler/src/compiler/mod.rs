@@ -15,7 +15,8 @@ mod states;
 pub use paint::parse_color;
 
 use crate::casing::InvariantCase;
-use crate::cascade::{Cascade, Cascaded, Loader, Media, Origin};
+use crate::cascade::{Cascade, CascadeSeed, Cascaded, Loader, Media, Origin, SheetInput};
+use std::cell::RefCell;
 use crate::computed::{CompiledScrollbar, Computed};
 use crate::html::{self, Dom, ElementId, DOCUMENT};
 use crate::node::{NodeId, Tree};
@@ -70,6 +71,9 @@ pub struct CompileOptions {
     pub site: Option<(String, String)>,
     /// Whether iframes' scripts may run; true by default.
     pub iframe_scripts: bool,
+    /// The page's stylesheets as its last compilation parsed them (a live page compiled again after its scripts changed
+    /// its DOM): the same ones are not parsed again. None: each compilation parses them.
+    pub cascade_seed: Option<Rc<RefCell<CascadeSeed>>>,
 }
 
 impl Default for CompileOptions {
@@ -97,6 +101,7 @@ impl Default for CompileOptions {
             resolve_image: None,
             site: None,
             iframe_scripts: true,
+            cascade_seed: None,
         }
     }
 }
@@ -181,6 +186,9 @@ pub fn compile_dom(mut dom: Dom, options: CompileOptions) -> CompiledPage {
     };
     let mut compilation = Compilation::new(options, dom);
     let mut page = compilation.run(root);
+    if let Some(seed) = &compilation.options.cascade_seed {
+        compilation.cascade.keep_indexes(seed);
+    }
     // The C# compiler shares equal styles while it compiles a page (LilyNode.SharingStyles), by .NET's equality: a node
     // whose style differs from an earlier one's only by a zero's sign carries the earlier one's (`margin-left: -0.00px`
     // after `+00px`).
@@ -260,13 +268,15 @@ impl Compilation {
         let dark = options.color_scheme_dark.unwrap_or_else(crate::site::platform_dark);
         let media = Media { width: options.viewport_width, height: options.viewport_height, dark, scripting: options.scripting };
         let mut cascade = Cascade::new(media, options.load_stylesheet.clone());
-        cascade.add(crate::ua::CSS, Origin::UserAgent, "the browser's defaults", None, None);
+        // The stylesheets in the order they are added: the user agent's, the options', the page's in document order.
+        let input = |css: &str, origin: Origin, source: &str, media: Option<String>| SheetInput { css: Rc::from(css), origin, source: source.to_string(), media };
+        let mut inputs = vec![input(crate::ua::CSS, Origin::UserAgent, "the browser's defaults", None)];
         // A browser running scripts renders no noscript (Chromium's sheet for scripting).
         if options.scripting {
-            cascade.add("noscript { display: none !important; }", Origin::UserAgent, "the browser's defaults with scripts", None, None);
+            inputs.push(input("noscript { display: none !important; }", Origin::UserAgent, "the browser's defaults with scripts", None));
         }
         for (i, sheet) in options.stylesheets.iter().enumerate() {
-            cascade.add(sheet, Origin::Author, &format!("stylesheet {}", i + 1), None, None);
+            inputs.push(input(sheet, Origin::Author, &format!("stylesheet {}", i + 1), None));
         }
         let mut unsupported = HashSet::new();
         for element in dom.descendants_and_self(DOCUMENT) {
@@ -274,9 +284,8 @@ impl Compilation {
             if e.tag == "style" {
                 let ty = e.attr("type").map(|t| t.trim().lower_invariant());
                 if ty.as_deref().is_none_or(|t| t.is_empty() || t == "text/css") {
-                    let text = e.text.clone().unwrap_or_default();
-                    let media = e.attr("media").map(str::to_string);
-                    cascade.add(&text, Origin::Author, "<style>", media.as_deref(), None);
+                    let text = e.text.as_deref().unwrap_or_default();
+                    inputs.push(input(text, Origin::Author, "<style>", e.attr("media").map(str::to_string)));
                 }
             } else if e.tag == "link" {
                 let Some(rel) = e.attr("rel") else { continue };
@@ -285,15 +294,15 @@ impl Compilation {
                     continue;
                 }
                 let Some(href) = e.attr("href").map(str::to_string) else { continue };
-                let media = e.attr("media").map(str::to_string);
                 match options.load_stylesheet.as_ref().and_then(|load| load(&href)) {
-                    Some(css) => cascade.add(&css, Origin::Author, &href, media.as_deref(), None),
+                    Some(css) => inputs.push(input(&css, Origin::Author, &href, e.attr("media").map(str::to_string))),
                     None => {
                         unsupported.insert(format!("a stylesheet the compiler cannot load ({href})"));
                     }
                 }
             }
         }
+        cascade.add_all(inputs, options.cascade_seed.as_deref());
         Compilation {
             viewport_width: options.viewport_width,
             viewport_height: options.viewport_height,
