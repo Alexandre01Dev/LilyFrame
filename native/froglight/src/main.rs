@@ -78,6 +78,62 @@ unsafe extern "C" fn on_resize(_: i32, _: i32, _: i32) {
     }
 }
 
+/// `--bench scroll[:N]` or `--bench resize[:N]`: N frames measured (LilyFrameDesktop's bench).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum BenchKind {
+    Scroll,
+    Resize,
+}
+
+/// A bench running: what it moves, the frames it measured.
+struct Bench {
+    kind: BenchKind,
+    frames: usize,
+    started: bool,
+    paint: Vec<f64>,
+    between: Vec<f64>,
+    last_start: Option<Instant>,
+    direction: f32,
+    width: i32,
+    height: i32,
+}
+
+impl Bench {
+    fn report(&self, size: (i32, i32)) -> String {
+        fn stats(v: &[f64]) -> String {
+            let mut s = v.to_vec();
+            s.sort_by(f64::total_cmp);
+            let rank = |p: f64| s[((p * s.len() as f64).ceil() as usize).clamp(1, s.len()) - 1];
+            let mean = s.iter().sum::<f64>() / s.len().max(1) as f64;
+            format!(
+                "median {:.2} ms, p90 {:.2}, p99 {:.2}, max {:.2}, mean {:.2}",
+                rank(0.5),
+                rank(0.9),
+                rank(0.99),
+                s.last().copied().unwrap_or(0.0),
+                mean
+            )
+        }
+        let over = |v: &[f64], ms: f64| v.iter().filter(|&&x| x > ms).count();
+        let (peak_ws, peak_private) = sys::peak_memory();
+        format!(
+            "bench {}: {} frames, window {}x{}\n  paint per frame: {}\n  frame to frame: {}\n  frames over 16.7 ms: {} (paint {}), over 33 ms: {} (paint {})\n  peak working set {}, peak private {}",
+            if self.kind == BenchKind::Scroll { "scroll" } else { "resize" },
+            self.paint.len(),
+            size.0,
+            size.1,
+            stats(&self.paint),
+            stats(&self.between),
+            over(&self.between, 16.7),
+            over(&self.paint, 16.7),
+            over(&self.between, 33.0),
+            over(&self.paint, 33.0),
+            sys::mb(peak_ws),
+            sys::mb(peak_private)
+        )
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Step {
     Click(f32, f32),
@@ -124,6 +180,7 @@ struct Args {
     scripts: bool,
     self_test: bool,
     exit_after: Option<f64>,
+    bench: Option<(BenchKind, usize)>,
     /// None: Direct3D 11 where the engine has it; Some(false): OpenGL.
     d3d11: Option<bool>,
     memory_profile: bool,
@@ -187,6 +244,7 @@ fn parse() -> Result<Args, String> {
         scripts: true,
         self_test: false,
         exit_after: None,
+        bench: None,
         d3d11: None,
         memory_profile: true,
         images_displayed: false,
@@ -293,6 +351,16 @@ fn parse() -> Result<Args, String> {
                 a.hidden = true;
             }
             "--exit-after" => a.exit_after = value(&mut i)?.parse().ok(),
+            "--bench" => {
+                let v = value(&mut i)?;
+                let (kind, n) = v.split_once(':').map_or((v.as_str(), "300"), |(k, n)| (k, n));
+                let kind = match kind {
+                    "scroll" => BenchKind::Scroll,
+                    "resize" => BenchKind::Resize,
+                    _ => return Err("--bench scroll[:N] or resize[:N]".into()),
+                };
+                a.bench = Some((kind, n.parse().map_err(|_| "--bench scroll[:N] or resize[:N]")?));
+            }
             s if !s.starts_with("--") && a.bundle.is_none() => a.bundle = Some(s.to_owned()),
             s => return Err(format!("unknown argument '{s}'")),
         }
@@ -612,6 +680,17 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut quiet_since = Instant::now();
     let mut trimmed = false;
     let mut steps_done = 0usize;
+    let mut bench = args.bench.map(|(kind, frames)| Bench {
+        kind,
+        frames: frames.max(1),
+        started: false,
+        paint: Vec::new(),
+        between: Vec::new(),
+        last_start: None,
+        direction: 1.0,
+        width: 0,
+        height: 0,
+    });
     // `--viewport`: the size the page is laid out at, in place of the window's.
     let mut viewport: Option<(f32, f32)> = None;
     let mut tabs = args.tabs;
@@ -740,6 +819,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         let woken = view.wake_at().is_some_and(|t| now >= t) || script_wake.is_some_and(|t| now >= t);
         let heartbeat = now.duration_since(last_frame) >= Duration::from_millis(500);
         let want = capture.is_some()
+            || bench.is_some()
             || args.self_test
             || args.redraw_always
             || dirty
@@ -786,6 +866,41 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             None => Rect::new(0.0, 0.0, fb_w as f32 / scale, fb_h as f32 / scale),
         };
         let frames = view.frames;
+        // The bench: from the fifth frame, the pointer at the window's centre (its :hover follows), then each frame the
+        // page scrolled 40 px (back at the bottom and the top) or the window 8 px wider or narrower (700 to 1300 px).
+        if let Some(b) = bench.as_mut() {
+            if !b.started && frames >= 5 && !view.animating() || !b.started && frames >= 600 {
+                b.started = true;
+                let (cx, cy) = (bounds.w / 2.0, bounds.h / 2.0);
+                pointer = (cx, cy);
+                view.pointer(&mut host, Pointer { kind: PointerKind::Move, x: cx, y: cy, button: 0, notches: 0.0, shift: false });
+                (b.width, b.height) = (win_w, win_h);
+            } else if b.started {
+                match b.kind {
+                    BenchKind::Scroll => {
+                        let max = view.max_scroll_y();
+                        let mut y = view.scroll_y() + 40.0 * b.direction;
+                        if y >= max {
+                            (y, b.direction) = (max, -1.0);
+                        } else if y <= 0.0 {
+                            (y, b.direction) = (0.0, 1.0);
+                        }
+                        view.set_scroll_y(y);
+                    }
+                    BenchKind::Resize => {
+                        b.width += 8 * b.direction as i32;
+                        if b.width >= 1300 {
+                            (b.width, b.direction) = (1300, -1.0);
+                        } else if b.width <= 700 {
+                            (b.width, b.direction) = (700, 1.0);
+                        }
+                        if let Some(own) = sys::find_window(&title) {
+                            sys::set_client_size(own, b.width, b.height);
+                        }
+                    }
+                }
+            }
+        }
         // Captures' scripted input, as LilyFrameDesktop runs it: from the second frame, one step every other frame.
         if capture.is_some() || !args.steps.is_empty() {
             if tabs > 0 && frames >= 1 {
@@ -905,6 +1020,20 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             }
         }
         renderer.draw(e, &list, fb_w, fb_h, scale, 0xFFFFFFFF);
+        if let Some(b) = bench.as_mut()
+            && b.started
+        {
+            b.paint.push(frame_started.elapsed().as_secs_f64() * 1000.0);
+            if let Some(previous) = b.last_start {
+                b.between.push(frame_started.duration_since(previous).as_secs_f64() * 1000.0);
+            }
+            b.last_start = Some(frame_started);
+            if b.paint.len() >= b.frames {
+                println!("{}", b.report((fb_w, fb_h)));
+                unsafe { (e.window_destroy)(window) };
+                std::process::exit(0);
+            }
+        }
         if view.frames <= 2 || view.frames == 10 {
             trace(&format!("frame {} drawn ({} quads)", view.frames, list.items.len()));
         }

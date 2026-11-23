@@ -132,6 +132,12 @@ const CONTROL_RADIUS: f32 = 2.0;
 /// A node whose background is its image only (LilyImage.FillMarker): the core paints a FILL, the host no colour.
 pub const FILL_MARKER: u32 = 0x0000_0001;
 
+/// How long the page rests after a scroll before the hover follows what is under the pointer (Chromium's ~100 ms).
+const HOVER_AFTER_SCROLL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// How far outside the window a command is still drawn (shadows, overhanging glyphs).
+const CULL_MARGIN: f32 = 128.0;
+
 /// The page in a window.
 pub struct View {
     pub page: Page,
@@ -155,6 +161,11 @@ pub struct View {
     pub(crate) states_active: Option<usize>,
     states_hover: Option<usize>,
     states_key: (Option<(f32, f32)>, f32, u64),
+    /// When the page last scrolled (the hover waits for the scroll to end, as Chromium's) and where.
+    scrolled_at: Option<Instant>,
+    scrolled_y: f32,
+    /// The paint order of the display list read at this revision: its commands' nodes and steps.
+    plan: Option<(u64, Vec<Option<usize>>, Vec<crate::paint_order::Step>)>,
     states_width: f32,
     states_height: f32,
     /// A page compiled in the process that a resize could not restyle in place (it adds or removes boxes): to be
@@ -243,6 +254,9 @@ impl View {
             states_active: None,
             states_hover: None,
             states_key: (None, -1.0, u64::MAX),
+            scrolled_at: None,
+            scrolled_y: 0.0,
+            plan: None,
             states_width: -1.0,
             states_height: -1.0,
             recompile_wanted: false,
@@ -468,10 +482,20 @@ impl View {
 
     /// The page's states now: the node under the pointer, the pressed one, the focused one; true when they restyled.
     fn apply_states(&mut self) -> bool {
+        // While the page scrolls, what is under the pointer keeps its hover until the scroll has rested 100 ms, as
+        // Chromium waits (a hover would restyle and lay out the page at every scrolled frame); a pointer move updates it.
+        let now = Instant::now();
+        if self.scroll_y != self.scrolled_y {
+            (self.scrolled_y, self.scrolled_at) = (self.scroll_y, Some(now));
+        }
+        let resting = self.scrolled_at.is_none_or(|t| now.duration_since(t) >= HOVER_AFTER_SCROLL);
         let key = (self.states_at, self.scroll_y, self.doc.revision());
-        if key != self.states_key {
+        if key != self.states_key && (resting || key.0 != self.states_key.0) {
             self.states_key = key;
             self.states_hover = self.states_at.and_then(|(x, y)| self.deepest_at(x, y));
+        } else if !resting && key != self.states_key {
+            let at = self.scrolled_at.unwrap() + HOVER_AFTER_SCROLL;
+            self.wake = Some(self.wake.map_or(at, |w| w.min(at)));
         }
         let (focused, visible) = self.doc.focused();
         let media = self.page.state().media;
@@ -568,20 +592,36 @@ impl View {
 
         self.doc.refresh_paint()?;
         let origin = (bounds.x, bounds.y);
-        {
-            let shifts: Vec<f32> = (0..self.page.nodes.len()).map(|n| self.shift(Some(n))).collect();
-            self.selection.measure(&self.page, &mut self.doc, origin, &|n| shifts[n]);
+        // The text's lines, read from the display list only while something uses them: a selection, a field being edited,
+        // a drag (input reads them on its own when it needs them): a page laid out again need not measure every line.
+        if !self.selection.is_empty() || self.editing.is_some() || self.selecting || self.field_selecting {
+            self.measure_lines();
         }
         self.sync_field_focus();
         self.reveal_caret_now();
 
         let commands = std::mem::take(&mut self.doc.paint);
-        let owners: Vec<Option<usize>> = commands.iter().map(|c| self.doc.node_of(c.node)).collect();
-        let kinds: Vec<u32> = commands.iter().map(|c| c.kind).collect();
-        let steps = paint_order::plan(&self.page, &owners, &kinds);
+        // The paint order, made again only when the display list changed (not while the page only scrolls).
+        let revision = self.doc.paint_revision();
+        let (owners, steps) = match self.plan.take() {
+            Some((at, owners, steps)) if at == revision => (owners, steps),
+            _ => {
+                let owners: Vec<Option<usize>> = commands.iter().map(|c| self.doc.node_of(c.node)).collect();
+                let kinds: Vec<u32> = commands.iter().map(|c| c.kind).collect();
+                let steps = paint_order::plan(&self.page, &owners, &kinds);
+                (owners, steps)
+            }
+        };
+        // What is drawn: the commands in the window (and a margin), the clips all kept.
+        let shown = |r: &Rect| {
+            r.y + r.h >= bounds.y - CULL_MARGIN
+                && r.y <= bounds.y + bounds.h + CULL_MARGIN
+                && r.x + r.w >= bounds.x - CULL_MARGIN
+                && r.x <= bounds.x + bounds.w + CULL_MARGIN
+        };
         let mut clips = 0usize;
         let scale = pixel_scale;
-        for step in steps {
+        for step in steps.iter().copied() {
             if step.pop {
                 if clips > 0 {
                     list.pop_clip();
@@ -602,6 +642,7 @@ impl View {
                 continue;
             }
             match c.kind {
+                core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_TEXT if !shown(&rect) => {}
                 core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale),
                 core::PAINT_BORDER => self.paint_border(list, c, owner, rect),
                 core::PAINT_TEXT => self.paint_glyphs(host, list, c, owner, dy, step.command),
@@ -620,6 +661,7 @@ impl View {
             list.pop_clip();
         }
         self.doc.paint = commands;
+        self.plan = Some((revision, owners, steps));
         self.paint_caret(list, scale);
         self.paint_scrollbar(host, list, scale);
         self.paint_outlines(list, scale);
@@ -823,6 +865,13 @@ impl View {
     }
 
     /// A text line: each glyph the core placed, the host's rasterized glyph on the pixel grid at its pen.
+    /// The text's lines, read from the display list as drawn now (nothing to do when they already are).
+    pub(crate) fn measure_lines(&mut self) {
+        let origin = (self.bounds.x, self.bounds.y);
+        let shifts: Vec<f32> = (0..self.page.nodes.len()).map(|n| self.shift(Some(n))).collect();
+        self.selection.measure(&self.page, &mut self.doc, origin, &|n| shifts[n]);
+    }
+
     fn paint_glyphs(
         &mut self,
         host: &mut dyn Host,
@@ -840,7 +889,8 @@ impl View {
         let field_dx = self.field_offset(owner);
         let field_dy = self.field_offset_y(owner);
         let baseline = round(self.bounds.y + c.baseline + dy) + field_dy;
-        let line = self.selection.line_of(index).cloned();
+        let current = self.selection.is_current(self.doc.paint_revision(), (self.bounds.x, self.bounds.y));
+        let line = if current { self.selection.line_of(index).cloned() } else { None };
         let selected = line.as_ref().and_then(|l| self.selection.range(&self.page, l).or_else(|| self.field_range(owner, l)));
         let mut selected_color = c.rgba;
         if let (Some(l), Some((start, end))) = (&line, selected) {

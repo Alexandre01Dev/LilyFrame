@@ -74,6 +74,13 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   `--hover x,y`, `--press x,y`, `--select-all`, `--select-word-at x,y`, `--select x0,y0,x1,y1`, `--edit name=text`,
   `--type text`; `--resize-window WxH` resizes the window itself (its client area, as the system does when the user
   drags its border; one step each, so several make a drag), `--viewport WxH` lays the page out at that size inside it.
+- **Benches**: `--bench scroll[:N]` and `--bench resize[:N]` (LilyFrameDesktop's): every frame drawn, from the fifth
+  the pointer at the window's centre, then N frames (300 by default) scrolled 40 px each (back at the ends) or the window
+  8 px wider or narrower (700 to 1300 px); printed: the frame's own time (scripts, layout, painting, the draw list
+  rendered) and the frame-to-frame time (median, p90, p99, max, mean), the frames over 16.7 and 33 ms, the peak working
+  set and private bytes. While the page only scrolls nothing is laid out or read again: the hover waits until the scroll
+  has rested 100 ms (as Chromium), the paint order and the text's lines are kept with their display list (the lines
+  read only while a selection, a field or a drag uses them), and only what is in the window is drawn.
 - **Diagnostics**: `--stats` (frames drawn and skipped, and memory, every second); `--hidden --exit-after s` (the real
   loop in a hidden window, for memory at rest); `--self-test` (Win32 messages posted to the hidden window — the
   pointer, the wheel, End, Home, Tab — go through GLFW's callbacks to the page and are checked).

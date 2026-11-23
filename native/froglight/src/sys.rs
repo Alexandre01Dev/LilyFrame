@@ -58,6 +58,18 @@ pub fn memory() -> (usize, usize) {
     (0, 0)
 }
 
+/// The peak working set and the peak private bytes of the process so far.
+pub fn peak_memory() -> (usize, usize) {
+    #[cfg(windows)]
+    unsafe {
+        let mut m = win::ProcessMemoryCountersEx { cb: size_of::<win::ProcessMemoryCountersEx>() as u32, ..Default::default() };
+        if win::K32GetProcessMemoryInfo(win::GetCurrentProcess(), &mut m, m.cb) != 0 {
+            return (m.peak_working_set_size, m.peak_pagefile_usage);
+        }
+    }
+    (0, 0)
+}
+
 /// The modules mapped in the process, largest first (name, bytes).
 pub fn modules() -> Vec<(String, usize)> {
     let mut out = Vec::new();

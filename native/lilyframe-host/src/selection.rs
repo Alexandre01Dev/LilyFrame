@@ -72,6 +72,8 @@ pub struct Line {
     pub baseline: f32,
     /// For each glyph drawn, the index of its character on the line.
     pub glyphs: Vec<usize>,
+    /// The leaf's shift its top, bottom and baseline have (the scroll, for what is not fixed).
+    pub shift: f32,
 }
 
 impl Line {
@@ -85,6 +87,8 @@ pub struct TextSelection {
     pub lines: Vec<Line>,
     by_command: HashMap<usize, usize>,
     order: Option<HashMap<usize, usize>>,
+    /// The display list's revision and the origin the lines were read at.
+    measured: Option<(u64, (f32, f32))>,
     pub anchor: Option<Place>,
     pub focus: Option<Place>,
 }
@@ -103,6 +107,18 @@ impl TextSelection {
 
     /// Reads the lines of every text leaf from the display list (window coordinates: origin, and each leaf's shift).
     pub fn measure(&mut self, page: &Page, document: &mut Document, origin: (f32, f32), shift: &dyn Fn(usize) -> f32) {
+        // The same display list at the same origin: only the shifts may have changed (a scroll), each line moved by its own.
+        if self.measured == Some((document.paint_revision(), origin)) {
+            for line in &mut self.lines {
+                let dy = shift(line.leaf);
+                if dy != line.shift {
+                    let by = dy - line.shift;
+                    (line.top, line.bottom, line.baseline, line.shift) = (line.top + by, line.bottom + by, line.baseline + by, dy);
+                }
+            }
+            return;
+        }
+        self.measured = Some((document.paint_revision(), origin));
         if self.order.is_none() {
             let mut order = HashMap::new();
             for (i, n) in (0..page.nodes.len()).filter(|&n| page.nodes[n].text.is_some()).enumerate() {
@@ -189,8 +205,14 @@ impl TextSelection {
                 bottom: origin.1 + command.rect.y + command.rect.height + dy,
                 baseline: origin.1 + command.baseline + dy,
                 glyphs,
+                shift: dy,
             });
         }
+    }
+
+    /// Whether the lines were read from this display list at this origin (their shifts may be a scroll behind).
+    pub fn is_current(&self, revision: u64, origin: (f32, f32)) -> bool {
+        self.measured == Some((revision, origin))
     }
 
     pub fn lines_of(&self, leaf: usize) -> Vec<&Line> {

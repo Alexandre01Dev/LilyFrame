@@ -80,6 +80,7 @@ fn distance(a: (f32, f32), b: (f32, f32)) -> f32 {
 impl View {
     /// A pointer event; returns whether the view used it. `cursor` is what the pointer looks like afterwards.
     pub fn pointer(&mut self, host: &mut dyn Host, e: Pointer) -> bool {
+        self.measure_lines();
         let local = (e.x - self.bounds.x, e.y - self.bounds.y);
         if e.kind == PointerKind::Up && e.button == 0 {
             self.states_active = None;
@@ -408,6 +409,7 @@ impl View {
     }
 
     pub fn select_all(&mut self) {
+        self.measure_lines();
         self.selection.select_all(&self.page);
     }
 
@@ -417,6 +419,7 @@ impl View {
 
     /// Selects the word at a point of the window, as a double click does.
     pub fn select_word_at(&mut self, x: f32, y: f32) {
+        self.measure_lines();
         if let Some(at) = self.selection_at((x, y)) {
             if at.inert {
                 self.selection.clear();
@@ -431,6 +434,7 @@ impl View {
 
     /// A press at the first point and a drag to the second.
     pub fn select_from_to(&mut self, x0: f32, y0: f32, x1: f32, y1: f32) {
+        self.measure_lines();
         let a = self.selection_at((x0, y0)).map(|a| a.place);
         self.selection.set(a, false);
         let b = self.selection_at((x1, y1)).map(|a| a.place);
@@ -739,6 +743,7 @@ impl View {
 
     /// Characters typed (after the key that typed them): into the field being edited.
     pub fn text(&mut self, _host: &mut dyn Host, codepoint: u32) {
+        self.measure_lines();
         if std::mem::take(&mut self.swallow_text) {
             return;
         }
@@ -754,6 +759,7 @@ impl View {
     /// A key, as GLFW reports it (key code, action, modifiers).
     pub fn key(&mut self, host: &mut dyn Host, key: i32, action: i32, mods: i32) {
         use keys::*;
+        self.measure_lines();
         // Ctrl held or not (GLFW's left and right control keys), for a list box's Ctrl+click.
         self.ctrl = if matches!(key, 341 | 345) { action != RELEASE } else { mods & MOD_CONTROL != 0 };
         if action == RELEASE {
@@ -912,6 +918,7 @@ impl View {
 
     /// Focuses a field by its node's name and types into it (for captures).
     pub fn edit(&mut self, name: &str, text: &str) -> bool {
+        self.measure_lines();
         let Some(n) = (0..self.page.nodes.len())
             .find(|&n| self.page.nodes[n].name.as_deref() == Some(name) && self.fields.contains_key(&n))
         else {
@@ -935,6 +942,7 @@ impl View {
 
     /// Types into the field being edited (for captures).
     pub fn type_text(&mut self, text: &str) {
+        self.measure_lines();
         let Some(n) = self.editing else { return };
         for c in text.chars() {
             if let Some(f) = self.fields.get_mut(&n) {

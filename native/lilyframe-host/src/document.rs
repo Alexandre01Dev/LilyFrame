@@ -672,6 +672,11 @@ impl Document {
     }
 
     /// The display list of the committed document (read again only when it changed).
+    /// The document revision the display list was last read at.
+    pub fn paint_revision(&self) -> u64 {
+        self.paint_revision
+    }
+
     pub fn refresh_paint(&mut self) -> Result<(), CoreError> {
         if self.paint_revision == self.revision {
             return Ok(());
@@ -688,10 +693,16 @@ impl Document {
                 info,
             )
         };
+        // The room the last reads made (truncated after each read, the capacity stays).
+        let (commands, glyphs) = (self.paint.capacity(), self.glyphs.capacity());
+        self.paint.resize(commands, core::PaintCommand::default());
+        self.glyphs.resize(glyphs, core::PaintGlyph::default());
         let mut status = read(self, &mut info);
         if status == core::BUFFER_TOO_SMALL {
-            self.paint.resize(info.command_count as usize, core::PaintCommand::default());
-            self.glyphs.resize(info.glyph_count as usize, core::PaintGlyph::default());
+            // A quarter more than asked: a page laid out again at another width rarely needs a second read.
+            let more = |n: u32| n as usize + n as usize / 4 + 16;
+            self.paint.resize(more(info.command_count), core::PaintCommand::default());
+            self.glyphs.resize(more(info.glyph_count), core::PaintGlyph::default());
             status = read(self, &mut info);
         }
         if status != core::OK {
