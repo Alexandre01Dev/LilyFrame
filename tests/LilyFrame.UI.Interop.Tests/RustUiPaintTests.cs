@@ -622,6 +622,26 @@ public sealed class RustUiPaintTests
     }
 
     [Fact]
+    public void DirectionGoesThroughTheAbi()
+    {
+        // Document ABI 27: in a 300 wide rtl block, a 100 wide child 20 from its right margin edge is at 180.
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle block = Box(300, 50) with { Display = UiDisplay.Block, TextDirection = UiTextDirection.Rtl };
+        UiStyle child = Box(100, 10) with
+        {
+            Display = UiDisplay.Block,
+            Margin = new UiEdgeLengths(UiLength.Zero, UiLength.Zero, UiLength.Points(20), UiLength.Zero),
+            TextDirection = UiTextDirection.Rtl,
+        };
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+            [UiOperation.Insert(UiNodeRef.None, block), UiOperation.Insert(UiNodeRef.Inserted(0), child)], text, out _));
+        UiSceneItem[] scene = new UiSceneItem[2];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        Assert.Equal((180.0, 0.0), (scene[1].X, scene[1].Y));
+    }
+
+    [Fact]
     public void LayoutReadsGoThroughTheAbi()
     {
         // Document ABI 26: a 200 × 100 scroll container 10 from the left, border 2, holding a 300 × 400 box, scrolled

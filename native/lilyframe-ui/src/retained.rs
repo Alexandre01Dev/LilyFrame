@@ -595,8 +595,9 @@ impl StylePatch {
             to.inline = from.inline;
             to.table = from.table;
             to.grid = from.grid;
-            // The writing mode goes with the display (document ABI 25).
+            // The writing mode and the direction go with the display (document ABIs 25 and 27).
             to.writing_mode = from.writing_mode;
+            to.text_direction = from.text_direction;
             style.grid = self.style.grid;
         }
         if has(fields::DIRECTION) {
@@ -1966,7 +1967,9 @@ impl UiDocument {
                         self.invalidate_ancestry(slot)?;
                     }
                     // Its children are frame roots, or no longer (`flex::pass::frame`).
-                    if old.layout.writing_mode != style.layout.writing_mode {
+                    if old.layout.writing_mode != style.layout.writing_mode
+                        || old.layout.text_direction != style.layout.text_direction
+                    {
                         let node = |slots: &[Slot], index: u32| {
                             slots[index as usize].node.ok_or(RetainedError::InvalidTree)
                         };
@@ -2109,7 +2112,8 @@ impl UiDocument {
             self.marks[index].restyled = self.batch;
             self.restyled.push(slot);
         }
-        self.writing_modes |= style.layout.writing_mode != flex::WritingMode::HorizontalTb;
+        self.writing_modes |=
+            flex::pass::frame::Frame::of(&style.layout) != flex::pass::frame::Frame::HORIZONTAL;
         self.styles[index] = style;
         Ok(())
     }
@@ -2393,7 +2397,7 @@ impl UiDocument {
             root,
             record,
             (0.0, 0.0),
-            flex::WritingMode::HorizontalTb,
+            flex::pass::frame::Frame::HORIZONTAL,
             (0.0, 0.0),
             1,
         )? {
@@ -2517,7 +2521,7 @@ impl UiDocument {
         slot: u32,
         record: u32,
         (origin_x, origin_y): (f64, f64),
-        frame: flex::WritingMode,
+        frame: flex::pass::frame::Frame,
         parent: (f64, f64),
         depth: u32,
     ) -> Result<Option<Placement>, Failure> {
@@ -2590,7 +2594,7 @@ impl UiDocument {
             return Ok(None);
         }
         let first_child = node.first_child;
-        let layout_frame = self.styles[slot as usize].layout.writing_mode;
+        let layout_frame = flex::pass::frame::Frame::of(&self.styles[slot as usize].layout);
         let staged = self.node_mut(slot).map_err(Failure::of)?;
         staged.rect = Some(rect);
         staged.depth = depth;
@@ -2938,7 +2942,8 @@ impl UiDocument {
                 retired: false,
                 node: Some(node),
             });
-            self.writing_modes |= style.layout.writing_mode != flex::WritingMode::HorizontalTb;
+            self.writing_modes |=
+                flex::pass::frame::Frame::of(&style.layout) != flex::pass::frame::Frame::HORIZONTAL;
             self.styles.push(style);
             self.touch(new_slot)?;
         }
@@ -3699,8 +3704,8 @@ struct Placement {
     fixed: bool,
     /// A `display: contents` node: `record`, `rect`, `index` and `frame` are the box's it is in.
     contents: bool,
-    /// The writing mode its children's records are in.
-    frame: flex::WritingMode,
+    /// The frame its children's records are in.
+    frame: flex::pass::frame::Frame,
 }
 
 mod paint;

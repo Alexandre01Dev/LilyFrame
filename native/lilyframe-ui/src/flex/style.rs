@@ -317,6 +317,15 @@ pub enum Float {
     Right,
 }
 
+/// CSS `direction` (CSS Writing Modes 3 §2.1): the way lines run, its inline base direction; `rtl` lays a box's
+/// content out from the right (from the bottom in a vertical writing mode, `pass::frame`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Direction {
+    #[default]
+    Ltr,
+    Rtl,
+}
+
 /// CSS `writing-mode` (CSS Writing Modes 3 §3.1): the axis lines run along (inline) and the way they stack (block).
 /// A box lays its content out in its own writing mode; one whose writing mode is not its parent's is a formatting
 /// context of its own (`pass::frame`). The `sideways` values lay out as the `vertical` ones (they only turn
@@ -473,6 +482,8 @@ pub struct Style {
     pub margin_trim: u8,
     /// CSS `writing-mode`.
     pub writing_mode: WritingMode,
+    /// CSS `direction`.
+    pub text_direction: Direction,
 }
 
 /// [`Style::margin_trim`] bits.
@@ -582,6 +593,7 @@ impl Style {
         order: 0,
         margin_trim: 0,
         writing_mode: WritingMode::HorizontalTb,
+        text_direction: Direction::Ltr,
     };
 
     /// The same style with every zero stored as +0, so that equal styles have equal bits.

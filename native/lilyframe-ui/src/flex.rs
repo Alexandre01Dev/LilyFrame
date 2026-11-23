@@ -16,7 +16,7 @@ pub use style::{
     Align, AlignContent, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
     Float, JustifyContent, Length, Overflow, Position, Style, TableStyle, VerticalAlign,
 };
-pub use style::{GridLine, GridStyle, Justify, JustifyAlign, WritingMode, margin_trim};
+pub use style::{Direction, GridLine, GridStyle, Justify, JustifyAlign, WritingMode, margin_trim};
 
 /// Deepest tree accepted: the root is level 0 and level 128 is the last, as in L5.
 pub const MAX_FLEX_DEPTH: usize = 128;
@@ -381,7 +381,7 @@ impl pass::LayoutSource for FlexTree {
     fn writing_modes(&self) -> bool {
         self.nodes
             .iter()
-            .any(|node| node.style.writing_mode != WritingMode::HorizontalTb)
+            .any(|node| pass::frame::Frame::of(&node.style) != pass::frame::Frame::HORIZONTAL)
     }
 }
 
@@ -476,7 +476,7 @@ pub(crate) fn compute_layout_in(
         tree,
         root,
         &mut nodes,
-        WritingMode::HorizontalTb,
+        pass::frame::Frame::HORIZONTAL,
         (0.0, 0.0),
     );
     Ok(FlexLayout { nodes })
@@ -489,7 +489,7 @@ fn flatten(
     tree: &FlexTree,
     record: u32,
     nodes: &mut [NodeLayout],
-    frame: WritingMode,
+    frame: pass::frame::Frame,
     parent: (f64, f64),
 ) {
     let laid_out = *workspace.record(record);
@@ -521,7 +521,7 @@ fn flatten(
             tree,
             child,
             nodes,
-            style.writing_mode,
+            pass::frame::Frame::of(style),
             (width, height),
         );
     }

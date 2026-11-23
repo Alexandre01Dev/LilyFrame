@@ -1011,3 +1011,15 @@ result's `scene_revision` changes whenever a box moves: a layout version for `Re
 
 `elementFromPoint` is `lf_ui_document_hit_test`, and scrolling is `lf_ui_document_set_scroll` and
 `lf_ui_document_scroll_states` (ABI 18). Document ABIs 1 to 25 are refused; 89 static asserts.
+
+## Document ABI 27: direction
+
+No structure changes: the style's word at offset 636, reserved and zero since ABI 15, is `text_direction` (CSS
+`direction`: `LF_UI_TEXT_DIRECTION_LTR` 0, `_RTL` 1; C# `UiStyle.TextDirection`, `UiTextDirection`), under
+`LF_UI_FIELD_DISPLAY`. A box lays its content out in its frame, its writing mode and its direction
+(docs/rust-ui-writing-modes.md): `rtl` reverses the inline axis, from the right (from the bottom in a vertical
+writing mode) for blocks, auto margins, flex lines, grid columns, static positions and inline-level boxes in their
+lines; `float` and `clear` stay line-relative and insets physical; a box in another direction than its parent's is
+placed in its parent's and its margins still collapse with its parent's. Text runs are not reordered (no bidi yet):
+a line's content goes from the inline start. The host sends every node's computed value (it is inherited; body's goes
+to html) and maps `text-align: left`/`right` by it. Document ABIs 1 to 26 are refused; 90 static asserts.

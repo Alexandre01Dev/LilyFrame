@@ -6804,3 +6804,216 @@ fn stretch_limits_fill_a_definite_containing_block() {
     ]);
     assert_eq!(rects[3], (100.0, 0.0, 100.0, 100.0));
 }
+
+/// `direction: rtl` as Edge 158 lays it out: the inline axis reversed (blocks, auto margins, flex lines, grid columns,
+/// static positions and inline-blocks from the right; in vertical-rl from the bottom), floats and insets physical,
+/// margins collapsing through a box in another direction.
+#[test]
+fn rtl_lays_out_as_edge_does() {
+    use crate::flex::{Direction, Float, Position, WritingMode};
+    let length = |value: Option<f64>| value.map_or(Length::Auto, Length::Points);
+    let block = |width: Option<f64>, height: Option<f64>| {
+        let mut style = sized(0.0, 0.0);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        style.layout.shrink = 1.0;
+        style.layout.align_items = Align::Normal;
+        style.layout.width = length(width);
+        style.layout.height = length(height);
+        style
+    };
+    let rtl = |mut style: Style| {
+        style.layout.text_direction = Direction::Rtl;
+        style
+    };
+    let margin = |mut style: Style, left: Length, top: f64, right: f64| {
+        style.layout.margin = EdgeLengths {
+            left,
+            top: Length::Points(top),
+            right: Length::Points(right),
+            bottom: Length::Points(0.0),
+        };
+        rtl(style)
+    };
+    let lay_out = |nodes: &[(Option<usize>, Style)]| -> Vec<[f64; 4]> {
+        let (mut document, _) = document();
+        let mut operations = vec![insert(None, block(Some(1000.0), Some(600.0)))];
+        for &(parent, style) in nodes {
+            operations.push(insert(Some(parent.map_or(0, |parent| parent + 1)), style));
+        }
+        let ids = apply(&mut document, &operations, "");
+        rects_of(&document, &ids)[1..]
+            .iter()
+            .map(|rect| [rect.0, rect.1, rect.2, rect.3])
+            .collect()
+    };
+    let c = Some(0);
+    let points = Length::Points;
+    let mut flex = rtl(block(Some(300.0), Some(50.0)));
+    flex.layout.display = Display::Flex;
+    let mut end = flex;
+    end.layout.justify_content = crate::flex::JustifyContent::FlexEnd;
+    let mut relative = rtl(block(Some(300.0), Some(100.0)));
+    relative.layout.position = Position::Relative;
+    relative.layout.padding = EdgeLengths {
+        left: points(5.0),
+        top: points(0.0),
+        right: points(5.0),
+        bottom: points(0.0),
+    };
+    let absolute = |left: Option<f64>, right: Option<f64>, width: Option<f64>| {
+        let mut style = rtl(block(width, Some(20.0)));
+        style.layout.position = Position::Absolute;
+        style.layout.inset = EdgeLengths {
+            left: length(left),
+            right: length(right),
+            ..EdgeLengths::AUTO
+        };
+        style
+    };
+    let inline_block = |width: f64| {
+        let mut style = rtl(block(Some(width), Some(10.0)));
+        style.layout.display = Display::FlowRoot;
+        style.layout.inline = true;
+        style
+    };
+    let float = |side: Float, width: f64| {
+        let mut style = rtl(block(Some(width), Some(20.0)));
+        style.layout.float = side;
+        style
+    };
+    let mut flow_root = rtl(block(None, Some(10.0)));
+    flow_root.layout.display = Display::FlowRoot;
+    let mut ltr = block(None, None);
+    ltr.layout.margin.top = points(10.0);
+    let mut inner = block(Some(100.0), Some(10.0));
+    inner.layout.margin.top = points(20.0);
+    let vertical = |mut style: Style| {
+        style.layout.writing_mode = WritingMode::VerticalRl;
+        rtl(style)
+    };
+    let mut lower = vertical(block(Some(30.0), Some(20.0)));
+    lower.layout.margin.bottom = points(10.0);
+    type Case = (&'static str, Vec<(Option<usize>, Style)>, Vec<[f64; 4]>);
+    let cases: Vec<Case> = vec![
+        (
+            "blocks",
+            vec![
+                (None, rtl(block(Some(300.0), None))),
+                (
+                    c,
+                    margin(block(Some(100.0), Some(10.0)), points(0.0), 0.0, 20.0),
+                ),
+                (c, margin(block(None, Some(10.0)), points(30.0), 0.0, 0.0)),
+                (
+                    c,
+                    margin(block(Some(50.0), Some(10.0)), Length::Auto, 0.0, 0.0),
+                ),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 30.0],
+                [180.0, 0.0, 100.0, 10.0],
+                [30.0, 10.0, 270.0, 10.0],
+                [250.0, 20.0, 50.0, 10.0],
+            ],
+        ),
+        (
+            "flex row",
+            vec![
+                (None, flex),
+                (c, rtl(block(Some(100.0), None))),
+                (c, margin(block(Some(50.0), None), points(10.0), 0.0, 0.0)),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 50.0],
+                [200.0, 0.0, 100.0, 50.0],
+                [150.0, 0.0, 50.0, 50.0],
+            ],
+        ),
+        (
+            "flex-end",
+            vec![(None, end), (c, rtl(block(Some(100.0), None)))],
+            vec![[0.0, 0.0, 300.0, 50.0], [0.0, 0.0, 100.0, 50.0]],
+        ),
+        (
+            "absolute boxes",
+            vec![
+                (None, relative),
+                (c, absolute(None, None, Some(50.0))),
+                (c, absolute(Some(10.0), None, Some(50.0))),
+                (c, absolute(Some(0.0), Some(0.0), None)),
+            ],
+            vec![
+                [0.0, 0.0, 310.0, 100.0],
+                [255.0, 0.0, 50.0, 20.0],
+                [10.0, 0.0, 50.0, 20.0],
+                [0.0, 0.0, 310.0, 20.0],
+            ],
+        ),
+        (
+            "inline-blocks",
+            vec![
+                (None, rtl(block(Some(300.0), None))),
+                (c, inline_block(100.0)),
+                (c, inline_block(150.0)),
+                (c, inline_block(100.0)),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 20.0],
+                [200.0, 0.0, 100.0, 10.0],
+                [50.0, 0.0, 150.0, 10.0],
+                [200.0, 10.0, 100.0, 10.0],
+            ],
+        ),
+        (
+            "floats",
+            vec![
+                (None, rtl(block(Some(300.0), None))),
+                (c, float(Float::Left, 50.0)),
+                (c, float(Float::Right, 60.0)),
+                (c, flow_root),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 10.0],
+                [0.0, 0.0, 50.0, 20.0],
+                [240.0, 0.0, 60.0, 20.0],
+                [50.0, 0.0, 190.0, 10.0],
+            ],
+        ),
+        (
+            "margins collapse through a box in another direction",
+            vec![
+                (None, rtl(block(Some(300.0), None))),
+                (c, ltr),
+                (Some(1), inner),
+            ],
+            vec![
+                [0.0, 20.0, 300.0, 10.0],
+                [0.0, 20.0, 300.0, 10.0],
+                [0.0, 20.0, 100.0, 10.0],
+            ],
+        ),
+        (
+            "vertical-rl",
+            vec![
+                (None, vertical(block(Some(300.0), Some(200.0)))),
+                (c, vertical(block(Some(50.0), Some(100.0)))),
+                (c, lower),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 200.0],
+                [250.0, 100.0, 50.0, 100.0],
+                [220.0, 170.0, 30.0, 20.0],
+            ],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, nodes, expected) in cases {
+        let laid_out = lay_out(&nodes);
+        if laid_out != expected {
+            failures.push(format!("{name}: {laid_out:?}, Edge {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

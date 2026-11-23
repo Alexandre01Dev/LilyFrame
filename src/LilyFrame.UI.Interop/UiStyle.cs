@@ -473,6 +473,16 @@ public enum UiFloat : uint
     Right = 2,
 }
 
+/// <summary>CSS <c>direction</c> (<c>LF_UI_TEXT_DIRECTION_*</c>, document ABI 27), patched with <see cref="UiStyleFields.Display"/>:
+/// the host sends every node's computed value (it is inherited, and body's goes to html).</summary>
+public enum UiTextDirection : uint
+{
+    /// <summary><c>ltr</c>.</summary>
+    Ltr = 0,
+    /// <summary><c>rtl</c>: lines run from the right (from the bottom in a vertical writing mode).</summary>
+    Rtl = 1,
+}
+
 /// <summary>CSS <c>writing-mode</c> (<c>LF_UI_WRITING_MODE_*</c>, document ABI 25), patched with
 /// <see cref="UiStyleFields.Display"/>: the host sends every node's computed value (it is inherited) and makes an inline
 /// box whose writing mode is not its parent's an inline-block (CSS Writing Modes 3 §3.1).</summary>
@@ -1033,7 +1043,8 @@ public record struct UiStyle
     public uint ColumnSpan;
     /// <summary>A cell's <c>rowspan</c>; 0 is 1, at most 65534.</summary>
     public uint RowSpan;
-    private uint _reserved;
+    /// <summary>CSS <c>direction</c> (document ABI 27), patched with <see cref="UiStyleFields.Display"/>.</summary>
+    public UiTextDirection TextDirection;
     /// <summary>A grid container's <c>grid-template-columns</c> (document ABI 16): a range of the batch's text in the
     /// syntax of <c>lilyframe_ui.h</c> (<see cref="SetGridTemplate"/>), patched with <see cref="UiStyleFields.Display"/>,
     /// as every grid field.</summary>
@@ -1202,6 +1213,7 @@ public record struct UiStyle
         {
             masked.Display = Display;
             masked.WritingMode = WritingMode;
+            masked.TextDirection = TextDirection;
             masked.TableLayout = TableLayout;
             masked.BorderCollapse = BorderCollapse;
             masked.BorderSpacingX = BorderSpacingX;

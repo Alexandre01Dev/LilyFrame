@@ -13,6 +13,7 @@ use std::slice;
 
 use super::text::UiTextFont;
 use super::{BUFFER_TOO_SMALL, INVALID_ARGUMENT, OK, PANIC, checked_range, overlaps};
+use crate::flex::Direction;
 use crate::flex::{
     Align, AlignContent, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
     Float, GridLine, GridStyle, Justify, JustifyAlign, JustifyContent, Length, MeasureAxis,
@@ -101,7 +102,9 @@ pub use pointer::{
 /// (`LF_UI_WRITING_MODE_*`), under `LF_UI_FIELD_DISPLAY`.
 /// Version 26: layout reads for an emulated DOM: `lf_ui_document_read_boxes` (`lf_ui_box`, the CSSOM View's boxes)
 /// and `lf_ui_document_read_styles` (the styles as the host sent them).
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 26;
+/// Version 27: `direction`. The style's word at 636 (reserved since version 15) is `text_direction` (`LF_UI_TEXT_DIRECTION_*`),
+/// under `LF_UI_FIELD_DISPLAY`.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 27;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -378,7 +381,8 @@ pub struct RawStyle {
     pub caption_side: u32,
     pub column_span: u32,
     pub row_span: u32,
-    pub reserved: u32,
+    /// `LF_UI_TEXT_DIRECTION_*`, under `LF_UI_FIELD_DISPLAY` (document ABI 27).
+    pub text_direction: u32,
     /// A grid container's strings in the batch's text, each an offset and a length (0 and 0 for none):
     /// `grid-template-columns`, `-rows`, `grid-template-areas`, `grid-auto-columns`, `-rows`.
     pub grid_template_columns_offset: u32,
@@ -1505,9 +1509,11 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             layout.table = table(raw)?;
             (layout.grid, style.grid) = grid(raw)?;
             layout.writing_mode = tag(raw.writing_mode, &WRITING_MODES)?;
+            layout.text_direction = tag(raw.text_direction, &[Direction::Ltr, Direction::Rtl])?;
         },
         raw.display == 0
             && raw.writing_mode == 0
+            && raw.text_direction == 0
             && raw.table_layout == 0
             && raw.border_collapse == 0
             && raw.border_spacing_x.to_bits() == 0
@@ -1517,7 +1523,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             && raw.row_span == 0
             && grid(raw) == Some((GridStyle::DEFAULT, None))
     );
-    if raw.reserved != 0 || raw.grid_reserved != 0 {
+    if raw.grid_reserved != 0 {
         return None;
     }
     field!(
@@ -2546,7 +2552,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         },
         column_span: layout.table.column_span,
         row_span: layout.table.row_span,
-        reserved: 0,
+        text_direction: index(layout.text_direction, &[Direction::Ltr, Direction::Rtl]),
         grid_template_columns_offset: grid_parts[grid_part::TEMPLATE_COLUMNS].start,
         grid_template_columns_length: grid_parts[grid_part::TEMPLATE_COLUMNS].length,
         grid_template_rows_offset: grid_parts[grid_part::TEMPLATE_ROWS].start,

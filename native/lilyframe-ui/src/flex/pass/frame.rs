@@ -1,46 +1,91 @@
-//! Writing modes (CSS Writing Modes 3): the pass lays every box's content out in the box's own writing mode as if it
-//! were `horizontal-tb`, in logical terms. A box's frame is its writing mode; in a frame, `width` is the inline size,
-//! `height` the block size, `x` the inline offset from the inline-start edge and `y` the block offset from the
-//! block-start edge, and edges are top = block-start, bottom = block-end, left = inline-start, right = inline-end.
-//! Writing modes have the same flex, grid and alignment properties (they are logical already) and the same `float`,
-//! `clear` and `vertical-align` (line-relative).
+//! Writing modes and directions (CSS Writing Modes 3): the pass lays every box's content out in the box's own frame,
+//! its writing mode and direction, as if it were `horizontal-tb` and `ltr`, in logical terms. In a frame, `width` is
+//! the inline size, `height` the block size, `x` the inline offset from the inline-start edge and `y` the block offset
+//! from the block-start edge, and edges are top = block-start, bottom = block-end, left = inline-start, right =
+//! inline-end. Frames have the same flex, grid and alignment properties (they are logical already) and the same
+//! `vertical-align`; `float` and `clear` are line-relative (line-left is the inline start but in `rtl`).
 //!
 //! - A style is read in the frame the box being laid out is in: a box reads its own style, and its children's, in its
-//!   own writing mode ([`logical`]).
+//!   own frame ([`logical`]).
 //! - A box whose writing mode is not its parent's (a frame root, CSS Writing Modes 3 §3.1) is the root of a
-//!   formatting context of its own: a block container among them is a flow root (an inline box an inline-block). Its
-//!   parent sizes and places it in the parent's frame; it lays itself and its content out in its own, its sizes and
-//!   constraints turned across ([`super::Pass`]'s `across`), and its record turned back. An orthogonal one's auto
-//!   inline size fits its content within the room its containing block's block size gives, else the viewport's
-//!   (§7.3).
+//!   formatting context of its own: a block container among them is a flow root (an inline box an inline-block). A
+//!   box whose frame is not its parent's is sized and placed in the parent's frame; it lays itself and its content out
+//!   in its own, its sizes and constraints turned across ([`super::Pass`]'s `across`), and its record turned back. An
+//!   orthogonal one's auto inline size fits its content within the room its containing block's block size gives, else
+//!   the viewport's (§7.3). One in another direction only keeps its margins collapsing and its baselines.
 //! - Records stay in their parent's frame; placing them turns them into physical rectangles ([`physical_rect`]).
 
-use super::super::style::{Display, EdgeLengths, Edges, Style, WritingMode};
+use super::super::style::{
+    Clear, Direction, Display, EdgeLengths, Edges, Float, Style, WritingMode,
+};
+
+/// A box's frame: its writing mode and its direction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Frame {
+    pub mode: WritingMode,
+    pub rtl: bool,
+}
+
+impl Frame {
+    /// `horizontal-tb`, `ltr`: logical terms are physical.
+    pub(crate) const HORIZONTAL: Frame = Frame {
+        mode: WritingMode::HorizontalTb,
+        rtl: false,
+    };
+
+    pub(crate) fn of(style: &Style) -> Frame {
+        Frame {
+            mode: style.writing_mode,
+            rtl: style.text_direction == Direction::Rtl,
+        }
+    }
+
+    /// Lines run vertically: the inline axis is the physical vertical one.
+    pub(crate) fn is_vertical(self) -> bool {
+        self.mode.is_vertical()
+    }
+
+    /// Blocks stack right to left.
+    fn block_reversed(self) -> bool {
+        matches!(self.mode, WritingMode::VerticalRl | WritingMode::SidewaysRl)
+    }
+
+    /// Lines run right to left, or bottom to top.
+    fn inline_reversed(self) -> bool {
+        (self.mode == WritingMode::SidewaysLr) != self.rtl
+    }
+}
 
 /// The four edges of a physical box (`left`, `top`, `right`, `bottom`) in a frame's logical terms.
 macro_rules! to_logical {
     ($edges:expr, $frame:expr, $ty:ident) => {{
-        let e = $edges;
-        match $frame {
-            WritingMode::HorizontalTb => e,
-            WritingMode::VerticalRl | WritingMode::SidewaysRl => $ty {
-                top: e.right,
-                bottom: e.left,
-                left: e.top,
-                right: e.bottom,
-            },
-            WritingMode::VerticalLr => $ty {
-                top: e.left,
-                bottom: e.right,
-                left: e.top,
-                right: e.bottom,
-            },
-            WritingMode::SidewaysLr => $ty {
-                top: e.left,
-                bottom: e.right,
-                left: e.bottom,
-                right: e.top,
-            },
+        let (e, f) = ($edges, $frame);
+        let reversed = f.inline_reversed();
+        if f.is_vertical() {
+            let (left, right) = if reversed {
+                (e.bottom, e.top)
+            } else {
+                (e.top, e.bottom)
+            };
+            let (top, bottom) = if f.block_reversed() {
+                (e.right, e.left)
+            } else {
+                (e.left, e.right)
+            };
+            $ty {
+                left,
+                top,
+                right,
+                bottom,
+            }
+        } else if reversed {
+            $ty {
+                left: e.right,
+                right: e.left,
+                ..e
+            }
+        } else {
+            e
         }
     }};
 }
@@ -48,51 +93,57 @@ macro_rules! to_logical {
 /// The inverse of `to_logical`.
 macro_rules! to_physical {
     ($edges:expr, $frame:expr, $ty:ident) => {{
-        let e = $edges;
-        match $frame {
-            WritingMode::HorizontalTb => e,
-            WritingMode::VerticalRl | WritingMode::SidewaysRl => $ty {
-                right: e.top,
-                left: e.bottom,
-                top: e.left,
-                bottom: e.right,
-            },
-            WritingMode::VerticalLr => $ty {
-                left: e.top,
-                right: e.bottom,
-                top: e.left,
-                bottom: e.right,
-            },
-            WritingMode::SidewaysLr => $ty {
-                left: e.top,
-                right: e.bottom,
-                bottom: e.left,
-                top: e.right,
-            },
+        let (l, f) = ($edges, $frame);
+        let reversed = f.inline_reversed();
+        if f.is_vertical() {
+            let (top, bottom) = if reversed {
+                (l.right, l.left)
+            } else {
+                (l.left, l.right)
+            };
+            let (left, right) = if f.block_reversed() {
+                (l.bottom, l.top)
+            } else {
+                (l.top, l.bottom)
+            };
+            $ty {
+                left,
+                top,
+                right,
+                bottom,
+            }
+        } else if reversed {
+            $ty {
+                left: l.right,
+                right: l.left,
+                ..l
+            }
+        } else {
+            l
         }
     }};
 }
 
-fn logical_lengths(edges: EdgeLengths, frame: WritingMode) -> EdgeLengths {
+fn logical_lengths(edges: EdgeLengths, frame: Frame) -> EdgeLengths {
     to_logical!(edges, frame, EdgeLengths)
 }
 
-fn physical_lengths(edges: EdgeLengths, frame: WritingMode) -> EdgeLengths {
+fn physical_lengths(edges: EdgeLengths, frame: Frame) -> EdgeLengths {
     to_physical!(edges, frame, EdgeLengths)
 }
 
 /// Physical edges in a frame's terms.
-pub(crate) fn logical_edges(edges: Edges, frame: WritingMode) -> Edges {
+pub(crate) fn logical_edges(edges: Edges, frame: Frame) -> Edges {
     to_logical!(edges, frame, Edges)
 }
 
 /// A frame's edges, physical.
-pub(crate) fn physical_edges(edges: Edges, frame: WritingMode) -> Edges {
+pub(crate) fn physical_edges(edges: Edges, frame: Frame) -> Edges {
     to_physical!(edges, frame, Edges)
 }
 
 /// Edges in `from`'s terms in `to`'s.
-pub(crate) fn reframe(edges: Edges, from: WritingMode, to: WritingMode) -> Edges {
+pub(crate) fn reframe(edges: Edges, from: Frame, to: Frame) -> Edges {
     if from == to {
         edges
     } else {
@@ -115,18 +166,36 @@ fn turn(style: &Style) -> Style {
     turned
 }
 
+/// Line-left and line-right as the inline start and end (swapped in `rtl`; the same both ways).
+fn sides(style: &mut Style, frame: Frame) {
+    if frame.rtl {
+        style.float = match style.float {
+            Float::Left => Float::Right,
+            Float::Right => Float::Left,
+            other => other,
+        };
+        style.clear = match style.clear {
+            Clear::Left => Clear::Right,
+            Clear::Right => Clear::Left,
+            other => other,
+        };
+    }
+}
+
 /// A box's (physical) style in `frame`'s terms; a frame root's makes it a formatting context of its own.
-pub(crate) fn logical(style: &Style, frame: WritingMode, root: bool) -> Style {
+pub(crate) fn logical(style: &Style, frame: Frame, root: bool) -> Style {
     let mut view = if frame.is_vertical() {
-        let mut view = turn(style);
+        turn(style)
+    } else {
+        *style
+    };
+    if frame != Frame::HORIZONTAL {
         view.margin = logical_lengths(style.margin, frame);
         view.padding = logical_lengths(style.padding, frame);
         view.inset = logical_lengths(style.inset, frame);
         view.border = logical_edges(style.border, frame);
-        view
-    } else {
-        *style
-    };
+        sides(&mut view, frame);
+    }
     if root && view.display == Display::Block {
         view.display = Display::FlowRoot;
     }
@@ -134,20 +203,20 @@ pub(crate) fn logical(style: &Style, frame: WritingMode, root: bool) -> Style {
 }
 
 /// A style in `from`'s terms in `to`'s (a flex item's base-size variant made in its container's frame).
-pub(crate) fn relogical(style: &Style, from: WritingMode, to: WritingMode) -> Style {
+pub(crate) fn relogical(style: &Style, from: Frame, to: Frame) -> Style {
     if from == to {
         return *style;
     }
-    let physical = if from.is_vertical() {
-        let mut physical = turn(style);
-        physical.margin = physical_lengths(style.margin, from);
-        physical.padding = physical_lengths(style.padding, from);
-        physical.inset = physical_lengths(style.inset, from);
-        physical.border = physical_edges(style.border, from);
-        physical
+    let mut physical = if from.is_vertical() {
+        turn(style)
     } else {
         *style
     };
+    physical.margin = physical_lengths(style.margin, from);
+    physical.padding = physical_lengths(style.padding, from);
+    physical.inset = physical_lengths(style.inset, from);
+    physical.border = physical_edges(style.border, from);
+    sides(&mut physical, from);
     logical(&physical, to, false)
 }
 
@@ -155,16 +224,26 @@ pub(crate) fn relogical(style: &Style, from: WritingMode, to: WritingMode) -> St
 /// coordinates from the same origin, the parent's border box being `parent` (width, height) physically.
 pub(crate) fn physical_rect(
     (x, y, width, height): (f64, f64, f64, f64),
-    frame: WritingMode,
+    frame: Frame,
     (parent_width, parent_height): (f64, f64),
 ) -> (f64, f64, f64, f64) {
-    match frame {
-        WritingMode::HorizontalTb => (x, y, width, height),
-        WritingMode::VerticalRl | WritingMode::SidewaysRl => {
-            (parent_width - y - height, x, height, width)
-        }
-        WritingMode::VerticalLr => (y, x, height, width),
-        WritingMode::SidewaysLr => (y, parent_height - x - width, height, width),
+    let reversed = frame.inline_reversed();
+    if frame.is_vertical() {
+        let left = if frame.block_reversed() {
+            parent_width - y - height
+        } else {
+            y
+        };
+        let top = if reversed {
+            parent_height - x - width
+        } else {
+            x
+        };
+        (left, top, height, width)
+    } else if reversed {
+        (parent_width - x - width, y, width, height)
+    } else {
+        (x, y, width, height)
     }
 }
 
@@ -181,50 +260,66 @@ mod tests {
         }
     }
 
+    fn frame(mode: WritingMode, rtl: bool) -> Frame {
+        Frame { mode, rtl }
+    }
+
     #[test]
     fn edges_turn_there_and_back() {
-        for frame in [
+        for mode in [
             WritingMode::HorizontalTb,
             WritingMode::VerticalRl,
             WritingMode::VerticalLr,
             WritingMode::SidewaysRl,
             WritingMode::SidewaysLr,
         ] {
-            assert_eq!(
-                physical_edges(logical_edges(edges(), frame), frame),
-                edges()
-            );
+            for rtl in [false, true] {
+                let frame = frame(mode, rtl);
+                assert_eq!(
+                    physical_edges(logical_edges(edges(), frame), frame),
+                    edges()
+                );
+            }
         }
         // vertical-rl: blocks stack from the right, lines run down.
-        let rl = logical_edges(edges(), WritingMode::VerticalRl);
+        let rl = logical_edges(edges(), frame(WritingMode::VerticalRl, false));
         assert_eq!((rl.top, rl.bottom, rl.left, rl.right), (3.0, 1.0, 2.0, 4.0));
+        // rtl: lines start at the right.
+        let rtl = logical_edges(edges(), frame(WritingMode::HorizontalTb, true));
+        assert_eq!((rtl.left, rtl.right), (3.0, 1.0));
+        // vertical-rl, rtl: lines start at the bottom.
+        let up = logical_edges(edges(), frame(WritingMode::VerticalRl, true));
+        assert_eq!((up.left, up.right), (4.0, 2.0));
     }
 
     #[test]
     fn rects_come_out_physical() {
-        // A box 50 wide in the block axis, 100 along the line, 10 from the block start, in a vertical-rl box 300 wide.
+        // A box 50 wide in the block axis, 100 along the line, 10 from the block start, in a box 300 x 200.
+        let rect = (0.0, 10.0, 100.0, 50.0);
+        let parent = (300.0, 200.0);
         assert_eq!(
-            physical_rect(
-                (0.0, 10.0, 100.0, 50.0),
-                WritingMode::VerticalRl,
-                (300.0, 200.0)
-            ),
+            physical_rect(rect, frame(WritingMode::VerticalRl, false), parent),
             (240.0, 0.0, 50.0, 100.0)
         );
         assert_eq!(
-            physical_rect(
-                (0.0, 10.0, 100.0, 50.0),
-                WritingMode::VerticalLr,
-                (300.0, 200.0)
-            ),
+            physical_rect(rect, frame(WritingMode::VerticalLr, false), parent),
             (10.0, 0.0, 50.0, 100.0)
         );
         assert_eq!(
+            physical_rect(rect, frame(WritingMode::SidewaysLr, false), parent),
+            (10.0, 100.0, 50.0, 100.0)
+        );
+        // rtl: 20 from the inline start is 20 from the right.
+        assert_eq!(
             physical_rect(
-                (0.0, 10.0, 100.0, 50.0),
-                WritingMode::SidewaysLr,
-                (300.0, 200.0)
+                (20.0, 0.0, 100.0, 50.0),
+                frame(WritingMode::HorizontalTb, true),
+                parent
             ),
+            (180.0, 0.0, 100.0, 50.0)
+        );
+        assert_eq!(
+            physical_rect(rect, frame(WritingMode::VerticalLr, true), parent),
             (10.0, 100.0, 50.0, 100.0)
         );
     }

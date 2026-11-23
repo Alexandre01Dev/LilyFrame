@@ -280,11 +280,18 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * horizontally. No structure changes.
  * Document ABI 26: layout reads for a DOM the host emulates (CSSOM View): lf_ui_document_read_boxes
  * and lf_ui_document_read_styles, below. No structure changes.
- * Document ABIs 1 to 25 are refused.
+ * Document ABI 27: CSS direction. The style's word at offset 636 (reserved since ABI 15) is
+ * text_direction (LF_UI_TEXT_DIRECTION_LTR 0, _RTL 1, under LF_UI_FIELD_DISPLAY): rtl lays a box's
+ * content out with its inline axis reversed (from the right; from the bottom in a vertical writing
+ * mode): blocks, auto margins, flex lines, grid columns, static positions, inline-level boxes in their
+ * lines. float and clear stay line-relative, insets physical. A box in another direction than its
+ * parent's is placed in its parent's; its margins still collapse with its parent's. Text runs are not
+ * reordered (no bidi): a line's content goes from the inline start. No structure changes.
+ * Document ABIs 1 to 26 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 26u
+#define LF_UI_DOCUMENT_ABI_VERSION 27u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -553,6 +560,8 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_CLEAR_LEFT 1u
 #define LF_UI_CLEAR_RIGHT 2u
 #define LF_UI_CLEAR_BOTH 3u
+#define LF_UI_TEXT_DIRECTION_LTR 0u
+#define LF_UI_TEXT_DIRECTION_RTL 1u
 #define LF_UI_WRITING_MODE_HORIZONTAL_TB 0u
 #define LF_UI_WRITING_MODE_VERTICAL_RL 1u
 #define LF_UI_WRITING_MODE_VERTICAL_LR 2u
@@ -766,7 +775,7 @@ typedef struct lf_ui_style {
     uint32_t caption_side;      /* offset 624: DISPLAY: a caption's LF_UI_CAPTION_* */
     uint32_t column_span;       /* offset 628: DISPLAY: a cell's colspan, a column's span; 0 is 1, <= 1000 */
     uint32_t row_span;          /* offset 632: DISPLAY: a cell's rowspan; 0 is 1, <= 65534 */
-    uint32_t reserved;          /* offset 636: zero */
+    uint32_t text_direction;    /* offset 636: DISPLAY: LF_UI_TEXT_DIRECTION_* (ABI 27, CSS direction) */
     /* ABI 16, DISPLAY: a grid container's strings in the batch's text (offset, length; 0, 0 for none) */
     uint32_t grid_template_columns_offset; /* offset 640 */
     uint32_t grid_template_columns_length; /* offset 644 */

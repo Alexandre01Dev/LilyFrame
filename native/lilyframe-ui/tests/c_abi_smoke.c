@@ -30,6 +30,7 @@ _Static_assert(LF_UI_DISPLAY_CONTENTS == 19u, "display: contents (document ABI 2
 _Static_assert(LF_UI_LENGTH_MIN_CONTENT == 3u && LF_UI_LENGTH_STRETCH == 6u, "size keywords (document ABI 23)");
 _Static_assert(LF_UI_ALIGN_NORMAL == 6u, "align normal (document ABI 24)");
 _Static_assert(sizeof(lf_ui_box) == 232 && offsetof(lf_ui_box, x) == 24 && offsetof(lf_ui_box, margin) == 56 && offsetof(lf_ui_box, client_width) == 152 && offsetof(lf_ui_box, offset_parent) == 200 && offsetof(lf_ui_box, offset_y) == 224 && LF_UI_BOX_INLINE == 8u, "CSSOM boxes (document ABI 26)");
+_Static_assert(offsetof(lf_ui_style, text_direction) == 636 && LF_UI_TEXT_DIRECTION_RTL == 1u, "direction (document ABI 27)");
 _Static_assert(LF_UI_WRITING_MODE_VERTICAL_RL == 1u && LF_UI_WRITING_MODE_SIDEWAYS_LR == 4u, "writing modes (document ABI 25)");
 _Static_assert(offsetof(lf_ui_style, float_side) == 776 && offsetof(lf_ui_style, clear) == 780 && LF_UI_FLOAT_RIGHT == 2u && LF_UI_CLEAR_BOTH == 3u, "floats (document ABI 21)");
 _Static_assert(offsetof(lf_ui_style, margin_trim) == 768 && offsetof(lf_ui_style, writing_mode) == 772 && LF_UI_MARGIN_TRIM_BLOCK_START == 1u && LF_UI_MARGIN_TRIM_INLINE_END == 2u && LF_UI_MARGIN_TRIM_BLOCK_END == 4u && LF_UI_MARGIN_TRIM_INLINE_START == 8u, "margin-trim (document ABI 20)");
@@ -43,7 +44,7 @@ _Static_assert(sizeof(lf_ui_key_input) == 40 && offsetof(lf_ui_key_input, node) 
 _Static_assert(sizeof(lf_ui_key_event) == 48 && offsetof(lf_ui_key_event, target) == 24, "key event layout");
 _Static_assert(sizeof(lf_ui_access_node) == 56 && offsetof(lf_ui_access_node, bounds) == 40, "access node layout");
 _Static_assert(sizeof(lf_ui_access_info) == 24 && offsetof(lf_ui_access_info, focused) == 16, "access info layout");
-_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 26u, "static position (document ABI 8)");
+_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 27u, "static position (document ABI 8)");
 _Static_assert(LF_UI_POSITION_FIXED == 3u, "fixed position (document ABI 19)");
 _Static_assert(sizeof(lf_ui_scroll) == 48 && offsetof(lf_ui_scroll, x) == 16 && offsetof(lf_ui_scroll, max_y) == 40, "scroll states (document ABI 18)");
 _Static_assert(LF_UI_DISPLAY_INLINE == 4u && LF_UI_DISPLAY_INLINE_BLOCK == 5u && LF_UI_DISPLAY_INLINE_FLEX == 6u && LF_UI_CONTENT_BREAK == 3u, "inline formatting (document ABI 13)");

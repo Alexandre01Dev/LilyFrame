@@ -75,7 +75,8 @@ pub(crate) trait LayoutSource {
     fn grid_text(&self, _node: u32) -> Option<&str> {
         None
     }
-    /// Whether any node's writing mode is not `horizontal-tb`: without, the pass reads every style as it is.
+    /// Whether any node's writing mode is not `horizontal-tb` or its direction `ltr`: without, the pass reads every
+    /// style as it is.
     fn writing_modes(&self) -> bool {
         false
     }
@@ -432,8 +433,8 @@ struct VariantRecord {
     source: u32,
     heads: Heads,
     style: Style,
-    /// The writing mode its style is in (its container's).
-    frame: WritingMode,
+    /// The frame its style is in (its container's).
+    frame: frame::Frame,
 }
 
 /// A flex basis that is a size keyword stands for the preferred size it would be; any other, for none.
@@ -768,7 +769,7 @@ impl Workspace {
             content: (0.0, 0.0),
             floats: FloatSpace::default(),
             shared: None,
-            frame: WritingMode::HorizontalTb,
+            frame: frame::Frame::HORIZONTAL,
             uniform: !source.writing_modes(),
             viewport: (available.width, available.height),
             basis: None,
@@ -923,14 +924,14 @@ fn view<'s, S: LayoutSource>(
     source: &'s S,
     node: u32,
     uniform: bool,
-    frame: WritingMode,
+    frame: frame::Frame,
 ) -> Cow<'s, Style> {
     let style = source.style(node);
     if uniform {
         return Cow::Borrowed(style);
     }
     let root = source.writing_root(node);
-    if !root && frame == WritingMode::HorizontalTb {
+    if !root && frame == frame::Frame::HORIZONTAL {
         Cow::Borrowed(style)
     } else {
         Cow::Owned(frame::logical(style, frame, root))
@@ -955,8 +956,8 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     /// about to lay its floats out in (`float.rs`).
     floats: FloatSpace,
     shared: Option<(u32, FloatSpace)>,
-    /// The writing mode of the box being laid out: styles are read in its terms (`frame.rs`).
-    frame: WritingMode,
+    /// The frame (writing mode and direction) of the box being laid out: styles are read in its terms (`frame.rs`).
+    frame: frame::Frame,
     /// No node has a writing mode of its own: styles are read as they are.
     uniform: bool,
     /// The available size the pass was given (physical): an orthogonal box's room where its containing block gives
@@ -992,14 +993,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
     }
 
-    /// The writing mode a node lays its content out in.
-    fn writing_mode(&self, node: u32) -> WritingMode {
-        self.source.style(self.source_of(node)).writing_mode
+    /// The frame a node lays its content out in.
+    fn frame_of(&self, node: u32) -> frame::Frame {
+        frame::Frame::of(self.source.style(self.source_of(node)))
     }
 
     /// Whether a child's block size is along this frame's inline axis (`frame.rs`).
     fn orthogonal(&self, child: u32) -> bool {
-        !self.uniform && self.writing_mode(child).is_vertical() != self.frame.is_vertical()
+        !self.uniform && self.frame_of(child).is_vertical() != self.frame.is_vertical()
     }
 
     /// A box whose writing mode is not the frame's (CSS Writing Modes 3 §3.1, §7.3): laid out in its own as the root
@@ -1011,11 +1012,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         (cb_width, cb_height): (Option<f64>, Option<f64>),
         (forced_width, forced_height): (Option<f64>, Option<f64>),
         (limit_width, limit_height): (Option<f64>, Option<f64>),
+        collapse: bool,
         indefinite_height: bool,
     ) -> Result<u32, PassError> {
         let outer = self.frame;
-        let inner = self.writing_mode(node);
+        let inner = self.frame_of(node);
         let swap = outer.is_vertical() != inner.is_vertical();
+        // Another direction only: the block axis and its margins and baselines are the parent's.
+        let same_block = outer.mode == inner.mode;
         let saved = self.basis;
         if swap {
             self.basis = Some((node, cb_width));
@@ -1044,7 +1048,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             forced_height,
             limit_width,
             limit_height,
-            false,
+            collapse && same_block,
             indefinite_height && !swap,
         );
         self.frame = outer;
@@ -1055,6 +1059,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         } else {
             (record.width, record.height)
         };
+        if same_block {
+            return self.push_record(BoxRecord {
+                x: 0.0,
+                y: 0.0,
+                padding: frame::reframe(record.padding, inner, outer),
+                margins: frame::reframe(record.margins, inner, outer),
+                ..record
+            });
+        }
         let mut flags = record.flags & !(THROUGH | VERTICAL_BAR | HORIZONTAL_BAR);
         if swap {
             if record.flags & VERTICAL_BAR != 0 {
@@ -1455,13 +1468,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if depth > MAX_FLEX_DEPTH {
             return Err(self.fail(node, FlexError::DepthLimit));
         }
-        if !self.uniform && self.writing_mode(node) != self.frame {
+        if !self.uniform && self.frame_of(node) != self.frame {
             return self.across(
                 node,
                 depth,
                 (cb_width, cb_height),
                 (forced_width, forced_height),
                 (limit_width, limit_height),
+                collapse,
                 indefinite_height,
             );
         }
@@ -2267,9 +2281,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             return Err(self.fail(node, FlexError::DepthLimit));
         }
         // A box in another writing mode contributes in its own: an inline size across is a block size there.
-        if !self.uniform && self.writing_mode(node) != self.frame {
+        if !self.uniform && self.frame_of(node) != self.frame {
             let outer = self.frame;
-            let inner = self.writing_mode(node);
+            let inner = self.frame_of(node);
             let saved = self.basis;
             self.frame = inner;
             let result = if inner.is_vertical() != outer.is_vertical() {
