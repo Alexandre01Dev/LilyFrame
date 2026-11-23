@@ -3,12 +3,14 @@
 fn main() {
     println!("cargo:rerun-if-changed=src/lilyjs.c");
     println!("cargo:rerun-if-changed=src/lilyjs.h");
+    println!("cargo:rerun-if-changed=src/dombind.c");
     println!("cargo:rerun-if-changed=vendor/quickjs-ng/quickjs-amalgam.c");
     println!("cargo:rerun-if-changed=vendor/quickjs-ng/quickjs.h");
     let mut build = cc::Build::new();
     build
         .file("vendor/quickjs-ng/quickjs-amalgam.c")
         .file("src/lilyjs.c")
+        .file("src/dombind.c")
         .include("vendor/quickjs-ng")
         .define("LILYJS_STATIC", None)
         .define("NDEBUG", None)

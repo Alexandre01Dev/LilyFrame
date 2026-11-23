@@ -1,0 +1,423 @@
+/*
+ * The native DOM's glue to QuickJS: the global __dom object whose functions turn their arguments into ids and UTF-8
+ * slices, call the Rust side (src/dom/ffi.rs, lfdom_*), and turn the results back into values. No logic here; the
+ * JavaScript surface (src/dom/*.js) is built on these.
+ */
+#include "quickjs.h"
+#include "lilyjs.h"
+
+#include <math.h>
+#include <stdint.h>
+#include <string.h>
+
+typedef struct DomWorld DomWorld;
+
+DomWorld *lilyjs_dom_of(JSContext *ctx);
+
+#define LINK(name) uint32_t lfdom_##name(DomWorld *w, uint32_t id);
+LINK(parent) LINK(first) LINK(last) LINK(prev) LINK(next) LINK(owner) LINK(kind) LINK(ns) LINK(root) LINK(index)
+LINK(child_count) LINK(template_content) LINK(quirks)
+#undef LINK
+uint32_t lfdom_main(DomWorld *w);
+uint32_t lfdom_contains(DomWorld *w, uint32_t a, uint32_t b);
+uint32_t lfdom_compare(DomWorld *w, uint32_t a, uint32_t b);
+uint32_t lfdom_child_at(DomWorld *w, uint32_t id, uint32_t index);
+const char *lfdom_string(DomWorld *w, uint32_t id, uint32_t which, size_t *length);
+void lfdom_set_data(DomWorld *w, uint32_t id, const char *text, size_t n);
+uint32_t lfdom_set_text_content(DomWorld *w, uint32_t id, const char *text, size_t n);
+uint32_t lfdom_attr_count(DomWorld *w, uint32_t id);
+const char *lfdom_attr_at(DomWorld *w, uint32_t id, uint32_t index, uint32_t which, size_t *length);
+const char *lfdom_get_attr(DomWorld *w, uint32_t id, const char *name, size_t n, uint32_t *found, size_t *length);
+const char *lfdom_get_attr_ns(DomWorld *w, uint32_t id, const char *ns, size_t nn, const char *local, size_t ln, uint32_t *found, size_t *length);
+void lfdom_set_attr(DomWorld *w, uint32_t id, const char *name, size_t n, const char *value, size_t vn);
+void lfdom_set_attr_ns(DomWorld *w, uint32_t id, const char *ns, size_t nn, const char *q, size_t qn, const char *value, size_t vn);
+uint32_t lfdom_remove_attr(DomWorld *w, uint32_t id, const char *name, size_t n);
+uint32_t lfdom_remove_attr_ns(DomWorld *w, uint32_t id, const char *ns, size_t nn, const char *local, size_t ln);
+uint32_t lfdom_create_element(DomWorld *w, uint32_t doc, const char *ns, size_t nn, const char *q, size_t qn);
+uint32_t lfdom_create_text(DomWorld *w, uint32_t doc, uint32_t kind, const char *text, size_t n, const char *target, size_t tn);
+uint32_t lfdom_create_fragment(DomWorld *w, uint32_t doc);
+uint32_t lfdom_create_document(DomWorld *w);
+uint32_t lfdom_create_doctype(DomWorld *w, uint32_t doc, const char *name, size_t n, const char *pub, size_t pn, const char *sys, size_t sn);
+void lfdom_insert(DomWorld *w, uint32_t parent, uint32_t node, uint32_t before);
+void lfdom_remove(DomWorld *w, uint32_t node);
+uint32_t lfdom_clone(DomWorld *w, uint32_t id, uint32_t deep, uint32_t owner);
+void lfdom_adopt(DomWorld *w, uint32_t id, uint32_t doc);
+uint32_t lfdom_parse_fragment(DomWorld *w, uint32_t context, uint32_t owner, const char *html, size_t n);
+uint32_t lfdom_parse_document(DomWorld *w, uint32_t doc, const char *html, size_t n);
+void lfdom_set_quirks(DomWorld *w, uint32_t doc, uint32_t mode);
+void lfdom_set_host_id(DomWorld *w, uint32_t id, double host);
+double lfdom_host_id(DomWorld *w, uint32_t id);
+uint32_t lfdom_by_host_id(DomWorld *w, double host);
+void lfdom_set_recording(DomWorld *w, uint32_t on);
+const char *lfdom_take_records(DomWorld *w, size_t *length);
+double lfdom_version(DomWorld *w);
+const uint32_t *lfdom_elements(DomWorld *w, uint32_t root, uint32_t how, const char *arg, size_t n, size_t *length);
+
+#define W lilyjs_dom_of(ctx)
+#define FN(name) static JSValue js_##name(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+
+static uint32_t u(JSContext *ctx, int argc, JSValueConst *argv, int i)
+{
+    uint32_t x = 0;
+    if (i < argc)
+        JS_ToUint32(ctx, &x, argv[i]);
+    return x;
+}
+
+/* A string argument as UTF-8 (an empty one when absent, null or undefined). */
+typedef struct { const char *p; size_t n; } str;
+static int sarg(JSContext *ctx, int argc, JSValueConst *argv, int i, str *s)
+{
+    s->p = NULL;
+    s->n = 0;
+    if (i >= argc || JS_IsUndefined(argv[i]) || JS_IsNull(argv[i]))
+        return 0;
+    s->p = JS_ToCStringLen(ctx, &s->n, argv[i]);
+    return s->p == NULL ? -1 : 0;
+}
+static void sfree(JSContext *ctx, str *s)
+{
+    if (s->p)
+        JS_FreeCString(ctx, s->p);
+}
+
+#define LINKFN(name) FN(name) { (void)this_val; return JS_NewUint32(ctx, lfdom_##name(W, u(ctx, argc, argv, 0))); }
+LINKFN(parent) LINKFN(first) LINKFN(last) LINKFN(prev) LINKFN(next) LINKFN(owner) LINKFN(kind) LINKFN(ns) LINKFN(root)
+LINKFN(index) LINKFN(child_count) LINKFN(template_content) LINKFN(quirks)
+
+FN(main) { (void)this_val; (void)argc; (void)argv; return JS_NewUint32(ctx, lfdom_main(W)); }
+FN(contains) { (void)this_val; return JS_NewBool(ctx, lfdom_contains(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1))); }
+FN(compare) { (void)this_val; return JS_NewUint32(ctx, lfdom_compare(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1))); }
+FN(child_at) { (void)this_val; return JS_NewUint32(ctx, lfdom_child_at(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1))); }
+
+FN(string)
+{
+    (void)this_val;
+    size_t n = 0;
+    const char *p = lfdom_string(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1), &n);
+    return JS_NewStringLen(ctx, p, n);
+}
+
+FN(set_data)
+{
+    (void)this_val;
+    str s;
+    if (sarg(ctx, argc, argv, 1, &s))
+        return JS_EXCEPTION;
+    lfdom_set_data(W, u(ctx, argc, argv, 0), s.p, s.n);
+    sfree(ctx, &s);
+    return JS_UNDEFINED;
+}
+
+FN(set_text_content)
+{
+    (void)this_val;
+    str s;
+    if (sarg(ctx, argc, argv, 1, &s))
+        return JS_EXCEPTION;
+    uint32_t t = lfdom_set_text_content(W, u(ctx, argc, argv, 0), s.p, s.n);
+    sfree(ctx, &s);
+    return JS_NewUint32(ctx, t);
+}
+
+FN(attr_count) { (void)this_val; return JS_NewUint32(ctx, lfdom_attr_count(W, u(ctx, argc, argv, 0))); }
+
+FN(attr_at)
+{
+    (void)this_val;
+    size_t n = 0;
+    const char *p = lfdom_attr_at(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1), u(ctx, argc, argv, 2), &n);
+    return JS_NewStringLen(ctx, p, n);
+}
+
+FN(get_attr)
+{
+    (void)this_val;
+    str name;
+    if (sarg(ctx, argc, argv, 1, &name))
+        return JS_EXCEPTION;
+    uint32_t found = 0;
+    size_t n = 0;
+    const char *p = lfdom_get_attr(W, u(ctx, argc, argv, 0), name.p, name.n, &found, &n);
+    sfree(ctx, &name);
+    return found ? JS_NewStringLen(ctx, p, n) : JS_NULL;
+}
+
+FN(get_attr_ns)
+{
+    (void)this_val;
+    str ns, local;
+    if (sarg(ctx, argc, argv, 1, &ns))
+        return JS_EXCEPTION;
+    if (sarg(ctx, argc, argv, 2, &local)) {
+        sfree(ctx, &ns);
+        return JS_EXCEPTION;
+    }
+    uint32_t found = 0;
+    size_t n = 0;
+    const char *p = lfdom_get_attr_ns(W, u(ctx, argc, argv, 0), ns.p, ns.n, local.p, local.n, &found, &n);
+    sfree(ctx, &ns);
+    sfree(ctx, &local);
+    return found ? JS_NewStringLen(ctx, p, n) : JS_NULL;
+}
+
+FN(set_attr)
+{
+    (void)this_val;
+    str name, value;
+    if (sarg(ctx, argc, argv, 1, &name))
+        return JS_EXCEPTION;
+    if (sarg(ctx, argc, argv, 2, &value)) {
+        sfree(ctx, &name);
+        return JS_EXCEPTION;
+    }
+    lfdom_set_attr(W, u(ctx, argc, argv, 0), name.p, name.n, value.p, value.n);
+    sfree(ctx, &name);
+    sfree(ctx, &value);
+    return JS_UNDEFINED;
+}
+
+FN(set_attr_ns)
+{
+    (void)this_val;
+    str ns, q, value;
+    if (sarg(ctx, argc, argv, 1, &ns))
+        return JS_EXCEPTION;
+    if (sarg(ctx, argc, argv, 2, &q)) {
+        sfree(ctx, &ns);
+        return JS_EXCEPTION;
+    }
+    if (sarg(ctx, argc, argv, 3, &value)) {
+        sfree(ctx, &ns);
+        sfree(ctx, &q);
+        return JS_EXCEPTION;
+    }
+    lfdom_set_attr_ns(W, u(ctx, argc, argv, 0), ns.p, ns.n, q.p, q.n, value.p, value.n);
+    sfree(ctx, &ns);
+    sfree(ctx, &q);
+    sfree(ctx, &value);
+    return JS_UNDEFINED;
+}
+
+FN(remove_attr)
+{
+    (void)this_val;
+    str name;
+    if (sarg(ctx, argc, argv, 1, &name))
+        return JS_EXCEPTION;
+    uint32_t r = lfdom_remove_attr(W, u(ctx, argc, argv, 0), name.p, name.n);
+    sfree(ctx, &name);
+    return JS_NewBool(ctx, r);
+}
+
+FN(remove_attr_ns)
+{
+    (void)this_val;
+    str ns, local;
+    if (sarg(ctx, argc, argv, 1, &ns))
+        return JS_EXCEPTION;
+    if (sarg(ctx, argc, argv, 2, &local)) {
+        sfree(ctx, &ns);
+        return JS_EXCEPTION;
+    }
+    uint32_t r = lfdom_remove_attr_ns(W, u(ctx, argc, argv, 0), ns.p, ns.n, local.p, local.n);
+    sfree(ctx, &ns);
+    sfree(ctx, &local);
+    return JS_NewBool(ctx, r);
+}
+
+FN(create_element)
+{
+    (void)this_val;
+    str ns, q;
+    if (sarg(ctx, argc, argv, 1, &ns))
+        return JS_EXCEPTION;
+    if (sarg(ctx, argc, argv, 2, &q)) {
+        sfree(ctx, &ns);
+        return JS_EXCEPTION;
+    }
+    uint32_t id = lfdom_create_element(W, u(ctx, argc, argv, 0), ns.p, ns.n, q.p, q.n);
+    sfree(ctx, &ns);
+    sfree(ctx, &q);
+    return JS_NewUint32(ctx, id);
+}
+
+FN(create_text)
+{
+    (void)this_val;
+    str text, target;
+    if (sarg(ctx, argc, argv, 2, &text))
+        return JS_EXCEPTION;
+    if (sarg(ctx, argc, argv, 3, &target)) {
+        sfree(ctx, &text);
+        return JS_EXCEPTION;
+    }
+    uint32_t id = lfdom_create_text(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1), text.p, text.n, target.p, target.n);
+    sfree(ctx, &text);
+    sfree(ctx, &target);
+    return JS_NewUint32(ctx, id);
+}
+
+FN(create_fragment) { (void)this_val; return JS_NewUint32(ctx, lfdom_create_fragment(W, u(ctx, argc, argv, 0))); }
+FN(create_document) { (void)this_val; (void)argc; (void)argv; return JS_NewUint32(ctx, lfdom_create_document(W)); }
+
+FN(create_doctype)
+{
+    (void)this_val;
+    str name, pub, sys;
+    if (sarg(ctx, argc, argv, 1, &name))
+        return JS_EXCEPTION;
+    if (sarg(ctx, argc, argv, 2, &pub)) {
+        sfree(ctx, &name);
+        return JS_EXCEPTION;
+    }
+    if (sarg(ctx, argc, argv, 3, &sys)) {
+        sfree(ctx, &name);
+        sfree(ctx, &pub);
+        return JS_EXCEPTION;
+    }
+    uint32_t id = lfdom_create_doctype(W, u(ctx, argc, argv, 0), name.p, name.n, pub.p, pub.n, sys.p, sys.n);
+    sfree(ctx, &name);
+    sfree(ctx, &pub);
+    sfree(ctx, &sys);
+    return JS_NewUint32(ctx, id);
+}
+
+FN(insert) { (void)this_val; lfdom_insert(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1), u(ctx, argc, argv, 2)); return JS_UNDEFINED; }
+FN(remove) { (void)this_val; lfdom_remove(W, u(ctx, argc, argv, 0)); return JS_UNDEFINED; }
+FN(clone) { (void)this_val; return JS_NewUint32(ctx, lfdom_clone(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1), u(ctx, argc, argv, 2))); }
+FN(adopt) { (void)this_val; lfdom_adopt(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1)); return JS_UNDEFINED; }
+
+FN(parse_fragment)
+{
+    (void)this_val;
+    str html;
+    if (sarg(ctx, argc, argv, 2, &html))
+        return JS_EXCEPTION;
+    uint32_t id = lfdom_parse_fragment(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1), html.p, html.n);
+    sfree(ctx, &html);
+    return JS_NewUint32(ctx, id);
+}
+
+FN(parse_document)
+{
+    (void)this_val;
+    str html;
+    if (sarg(ctx, argc, argv, 1, &html))
+        return JS_EXCEPTION;
+    uint32_t q = lfdom_parse_document(W, u(ctx, argc, argv, 0), html.p, html.n);
+    sfree(ctx, &html);
+    return JS_NewUint32(ctx, q);
+}
+
+FN(set_quirks) { (void)this_val; lfdom_set_quirks(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1)); return JS_UNDEFINED; }
+
+FN(set_host_id)
+{
+    (void)this_val;
+    double h = 0;
+    if (argc > 1)
+        JS_ToFloat64(ctx, &h, argv[1]);
+    lfdom_set_host_id(W, u(ctx, argc, argv, 0), h);
+    return JS_UNDEFINED;
+}
+
+FN(host_id) { (void)this_val; return JS_NewFloat64(ctx, lfdom_host_id(W, u(ctx, argc, argv, 0))); }
+
+FN(by_host_id)
+{
+    (void)this_val;
+    double h = 0;
+    if (argc > 0)
+        JS_ToFloat64(ctx, &h, argv[0]);
+    return JS_NewUint32(ctx, lfdom_by_host_id(W, h));
+}
+
+FN(set_recording) { (void)this_val; lfdom_set_recording(W, argc > 0 && JS_ToBool(ctx, argv[0])); return JS_UNDEFINED; }
+
+FN(take_records)
+{
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    size_t n = 0;
+    const char *p = lfdom_take_records(W, &n);
+    return JS_NewStringLen(ctx, p, n);
+}
+
+FN(version) { (void)this_val; (void)argc; (void)argv; return JS_NewFloat64(ctx, lfdom_version(W)); }
+
+FN(elements)
+{
+    (void)this_val;
+    str arg;
+    if (sarg(ctx, argc, argv, 2, &arg))
+        return JS_EXCEPTION;
+    size_t n = 0;
+    const uint32_t *ids = lfdom_elements(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1), arg.p, arg.n, &n);
+    sfree(ctx, &arg);
+    JSValue array = JS_NewArray(ctx);
+    for (size_t i = 0; i < n; i++)
+        JS_SetPropertyUint32(ctx, array, (uint32_t)i, JS_NewUint32(ctx, ids[i]));
+    return array;
+}
+
+static const JSCFunctionListEntry dom_functions[] = {
+    JS_CFUNC_DEF("parent", 1, js_parent),
+    JS_CFUNC_DEF("first", 1, js_first),
+    JS_CFUNC_DEF("last", 1, js_last),
+    JS_CFUNC_DEF("prev", 1, js_prev),
+    JS_CFUNC_DEF("next", 1, js_next),
+    JS_CFUNC_DEF("owner", 1, js_owner),
+    JS_CFUNC_DEF("kind", 1, js_kind),
+    JS_CFUNC_DEF("ns", 1, js_ns),
+    JS_CFUNC_DEF("root", 1, js_root),
+    JS_CFUNC_DEF("index", 1, js_index),
+    JS_CFUNC_DEF("childCount", 1, js_child_count),
+    JS_CFUNC_DEF("templateContent", 1, js_template_content),
+    JS_CFUNC_DEF("quirks", 1, js_quirks),
+    JS_CFUNC_DEF("main", 0, js_main),
+    JS_CFUNC_DEF("contains", 2, js_contains),
+    JS_CFUNC_DEF("compare", 2, js_compare),
+    JS_CFUNC_DEF("childAt", 2, js_child_at),
+    JS_CFUNC_DEF("string", 2, js_string),
+    JS_CFUNC_DEF("setData", 2, js_set_data),
+    JS_CFUNC_DEF("setTextContent", 2, js_set_text_content),
+    JS_CFUNC_DEF("attrCount", 1, js_attr_count),
+    JS_CFUNC_DEF("attrAt", 3, js_attr_at),
+    JS_CFUNC_DEF("getAttr", 2, js_get_attr),
+    JS_CFUNC_DEF("getAttrNS", 3, js_get_attr_ns),
+    JS_CFUNC_DEF("setAttr", 3, js_set_attr),
+    JS_CFUNC_DEF("setAttrNS", 4, js_set_attr_ns),
+    JS_CFUNC_DEF("removeAttr", 2, js_remove_attr),
+    JS_CFUNC_DEF("removeAttrNS", 3, js_remove_attr_ns),
+    JS_CFUNC_DEF("createElement", 3, js_create_element),
+    JS_CFUNC_DEF("createText", 4, js_create_text),
+    JS_CFUNC_DEF("createFragment", 1, js_create_fragment),
+    JS_CFUNC_DEF("createDocument", 0, js_create_document),
+    JS_CFUNC_DEF("createDoctype", 4, js_create_doctype),
+    JS_CFUNC_DEF("insert", 3, js_insert),
+    JS_CFUNC_DEF("remove", 1, js_remove),
+    JS_CFUNC_DEF("clone", 3, js_clone),
+    JS_CFUNC_DEF("adopt", 2, js_adopt),
+    JS_CFUNC_DEF("parseFragment", 3, js_parse_fragment),
+    JS_CFUNC_DEF("parseDocument", 2, js_parse_document),
+    JS_CFUNC_DEF("setQuirks", 2, js_set_quirks),
+    JS_CFUNC_DEF("setHostId", 2, js_set_host_id),
+    JS_CFUNC_DEF("hostId", 1, js_host_id),
+    JS_CFUNC_DEF("byHostId", 1, js_by_host_id),
+    JS_CFUNC_DEF("setRecording", 1, js_set_recording),
+    JS_CFUNC_DEF("takeRecords", 0, js_take_records),
+    JS_CFUNC_DEF("version", 0, js_version),
+    JS_CFUNC_DEF("elements", 3, js_elements),
+};
+
+/* Puts __dom on the global object (the DOM's script takes it and deletes it). */
+void dombind_install(JSContext *ctx)
+{
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue dom = JS_NewObject(ctx);
+    JS_SetPropertyFunctionList(ctx, dom, dom_functions, sizeof dom_functions / sizeof dom_functions[0]);
+    JS_SetPropertyStr(ctx, global, "__dom", dom);
+    JS_FreeValue(ctx, global);
+}

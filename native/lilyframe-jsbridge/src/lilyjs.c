@@ -46,7 +46,23 @@ struct lilyjs {
     } *bytecode;
     size_t bytecode_count, bytecode_capacity;
     uint32_t bytecode_hits;
+    /* The native DOM (src/dom), when the world has one; freed with the world. */
+    void *dom;
 };
+
+void lfdom_free(void *w);
+void dombind_install(JSContext *ctx);
+
+void *lilyjs_dom_of(JSContext *ctx)
+{
+    return ((lilyjs *)JS_GetContextOpaque(ctx))->dom;
+}
+
+LILYJS_API void lilyjs_install_dom(lilyjs *js, void *dom)
+{
+    js->dom = dom;
+    dombind_install(js->ctx);
+}
 
 /* ---- Bytecode envelopes (lilyjs.h). ---- */
 
@@ -380,6 +396,8 @@ LILYJS_API void lilyjs_free(lilyjs *js)
     for (size_t i = 0; i < js->bytecode_count; i++)
         free(js->bytecode[i].payload);
     free(js->bytecode);
+    if (js->dom)
+        lfdom_free(js->dom);
     free(js);
 }
 

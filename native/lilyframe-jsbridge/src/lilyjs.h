@@ -110,6 +110,9 @@ LILYJS_API int lilyjs_add_bytecode(lilyjs *js, const uint8_t *data, size_t lengt
 /* Runs an envelope's script now (no source needed); lilyjs_text has its value as a string. */
 LILYJS_API int lilyjs_run_bytecode(lilyjs *js, const uint8_t *data, size_t length);
 
+/* Gives the world the native DOM (src/dom: lfdom_new) and its __dom glue; the world frees it. */
+LILYJS_API void lilyjs_install_dom(lilyjs *js, void *dom);
+
 /* How many evaluations ran bytecode instead of their source. */
 LILYJS_API uint32_t lilyjs_bytecode_hits(lilyjs *js);
 

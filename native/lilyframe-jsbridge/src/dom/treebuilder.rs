@@ -557,22 +557,6 @@ impl<'a> Builder<'a> {
                 continue;
             }
             let mode = match self.name(node) {
-                "select" => {
-                    let mut mode = Mode::InSelect;
-                    if !last {
-                        for j in (0..i).rev() {
-                            let a = self.open[j];
-                            if self.html(a, "template") {
-                                break;
-                            }
-                            if self.html(a, "table") {
-                                mode = Mode::InSelectInTable;
-                                break;
-                            }
-                        }
-                    }
-                    Some(mode)
-                }
                 "td" | "th" if !last => Some(Mode::InCell),
                 "tr" => Some(Mode::InRow),
                 "tbody" | "thead" | "tfoot" => Some(Mode::InTableBody),
@@ -999,7 +983,9 @@ impl<'a> Builder<'a> {
                     }
                 }
                 if let Some(a) = existing {
-                    self.adoption_agency("a");
+                    if !self.adoption_agency("a") {
+                        self.any_other_end_tag("a");
+                    }
                     if let Some(i) = self.formatting_index(a) {
                         self.active.remove(i);
                     }
@@ -1017,7 +1003,9 @@ impl<'a> Builder<'a> {
             "nobr" => {
                 self.reconstruct_formatting();
                 if self.in_scope("nobr") {
-                    self.adoption_agency("nobr");
+                    if !self.adoption_agency("nobr") {
+                        self.any_other_end_tag("nobr");
+                    }
                     self.reconstruct_formatting();
                 }
                 let id = self.insert_html(&t);
@@ -1044,6 +1032,12 @@ impl<'a> Builder<'a> {
                 self.frameset_ok = false;
             }
             "input" => {
+                if self.context != NONE && self.html(self.context, "select") {
+                    return;
+                }
+                if self.in_scope("select") {
+                    self.pop_until(&["select"]);
+                }
                 self.reconstruct_formatting();
                 let hidden = t.attrs.iter().any(|(k, v)| k == "type" && v.eq_ignore_ascii_case("hidden"));
                 self.insert_html(&t);
@@ -1057,13 +1051,23 @@ impl<'a> Builder<'a> {
                 self.open.pop();
             }
             "hr" => {
-                self.close_p_in_button_scope();
+                if self.in_scope("select") {
+                    self.generate_implied_end_tags("");
+                } else {
+                    self.close_p_in_button_scope();
+                }
                 self.insert_html(&t);
                 self.open.pop();
                 self.frameset_ok = false;
             }
             "image" => self.in_body_start(Tag { name: "img".into(), ..t }),
             "textarea" => {
+                if self.context != NONE && self.html(self.context, "select") {
+                    return;
+                }
+                if self.in_scope("select") {
+                    self.pop_until(&["select"]);
+                }
                 self.insert_html(&t);
                 self.skip_lf = true;
                 self.tok.state = State::Rcdata;
@@ -1083,17 +1087,31 @@ impl<'a> Builder<'a> {
             }
             "noembed" | "noscript" => self.generic_text(&t, State::Rawtext),
             "select" => {
+                // The customizable select (HTML 2025): its content is parsed in body; a select in a select closes it.
+                if self.context != NONE && self.html(self.context, "select") {
+                    return;
+                }
+                if self.in_scope("select") {
+                    self.pop_until(&["select"]);
+                    return;
+                }
                 self.reconstruct_formatting();
                 self.insert_html(&t);
                 self.frameset_ok = false;
-                self.mode = if matches!(self.mode, Mode::InTable | Mode::InCaption | Mode::InTableBody | Mode::InRow | Mode::InCell) {
-                    Mode::InSelectInTable
-                } else {
-                    Mode::InSelect
-                };
             }
-            "optgroup" | "option" => {
-                if self.html(self.current(), "option") {
+            "option" => {
+                if self.in_scope("select") {
+                    self.generate_implied_end_tags("optgroup");
+                } else if self.html(self.current(), "option") {
+                    self.open.pop();
+                }
+                self.reconstruct_formatting();
+                self.insert_html(&t);
+            }
+            "optgroup" => {
+                if self.in_scope("select") {
+                    self.generate_implied_end_tags("");
+                } else if self.html(self.current(), "option") {
                     self.open.pop();
                 }
                 self.reconstruct_formatting();
@@ -1207,6 +1225,12 @@ impl<'a> Builder<'a> {
                 self.clear_formatting_to_marker();
             }
             "br" => self.in_body_start(Self::tag("br")),
+            "select" => {
+                if !self.in_scope("select") {
+                    return;
+                }
+                self.pop_until(&["select"]);
+            }
             _ => self.any_other_end_tag(name),
         }
     }
@@ -1732,7 +1756,7 @@ impl<'a> Builder<'a> {
             }
             Token::Comment(text) => self.insert_comment(&text, None),
             Token::Doctype(_) => {}
-            Token::Tag(t) if !t.end && breaks_out(&t) => {
+            Token::Tag(t) if (!t.end && breaks_out(&t)) || (t.end && (t.name == "br" || t.name == "p")) => {
                 while let Some(&id) = self.open.last() {
                     if self.ns(id) == NS_HTML || self.html_integration_point(id) || (self.ns(id) == NS_MATHML && matches!(self.name(id), "mi" | "mo" | "mn" | "ms" | "mtext")) {
                         break;

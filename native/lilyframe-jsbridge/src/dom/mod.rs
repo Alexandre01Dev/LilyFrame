@@ -3,6 +3,7 @@
 //! for the host. Ids are `u32`; 0 is no node.
 
 pub mod entities;
+pub mod ffi;
 mod html5lib;
 pub mod serialize;
 pub mod tokenizer;
@@ -146,6 +147,8 @@ pub struct Dom {
     pub version: u64,
     /// Inside a change made of smaller ones (textContent): those are not recorded one by one.
     record_pause: u32,
+    /// Recording turned off by the JavaScript side (while it puts in the nodes the host already has).
+    muted: bool,
     /// A script or style element whose text changed by a removal, recorded with the next records.
     pending_raw: Option<Id>,
 }
@@ -177,6 +180,7 @@ impl Dom {
             records: Records::default(),
             version: 0,
             record_pause: 0,
+            muted: false,
             pending_raw: None,
         };
         dom.main = dom.create_document();
@@ -745,7 +749,7 @@ impl Dom {
     }
 
     fn changed_insert(&mut self, parent: Id, node: Id) {
-        if self.record_pause > 0 || !self.in_main(parent) {
+        if self.record_pause > 0 || self.muted || !self.in_main(parent) {
             return;
         }
         if self.is_html(parent, "script") || self.is_html(parent, "style") {
@@ -766,7 +770,7 @@ impl Dom {
     }
 
     fn changed_remove(&mut self, parent: Id, node: Id) {
-        if self.record_pause > 0 || !self.in_main(parent) || !matches!(self.kind(node), ELEMENT | TEXT | CDATA) {
+        if self.record_pause > 0 || self.muted || !self.in_main(parent) || !matches!(self.kind(node), ELEMENT | TEXT | CDATA) {
             return;
         }
         if self.is_html(parent, "script") || self.is_html(parent, "style") {
@@ -780,7 +784,7 @@ impl Dom {
 
     fn changed_attr(&mut self, id: Id, name: &str, value: Option<&str>) {
         self.version += 1;
-        if self.record_pause > 0 || !self.in_main(id) {
+        if self.record_pause > 0 || self.muted || !self.in_main(id) {
             return;
         }
         let h = self.host_id(id);
@@ -789,7 +793,7 @@ impl Dom {
     }
 
     fn changed_data(&mut self, id: Id) {
-        if self.record_pause > 0 || !self.in_main(id) {
+        if self.record_pause > 0 || self.muted || !self.in_main(id) {
             return;
         }
         if let Some(p) = self.raw_parent(id) {
@@ -804,7 +808,7 @@ impl Dom {
     }
 
     fn changed_text(&mut self, id: Id, created: Id, text: &str) {
-        if self.record_pause > 0 || !self.in_main(id) {
+        if self.record_pause > 0 || self.muted || !self.in_main(id) {
             return;
         }
         if self.is_html(id, "script") || self.is_html(id, "style") {
@@ -827,6 +831,10 @@ impl Dom {
         let out = format!("[{}]", self.records.json.join(","));
         self.records.json.clear();
         out
+    }
+
+    pub fn set_recording(&mut self, on: bool) {
+        self.muted = !on;
     }
 
     /// A node of the host's page gets the host's id.

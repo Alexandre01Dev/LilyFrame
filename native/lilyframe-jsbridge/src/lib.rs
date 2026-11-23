@@ -44,6 +44,7 @@ unsafe extern "C" {
     fn lilyjs_add_bytecode(js: *mut Lfjs, data: *const u8, length: usize) -> c_int;
     fn lilyjs_run_bytecode(js: *mut Lfjs, data: *const u8, length: usize) -> c_int;
     fn lilyjs_bytecode_hits(js: *mut Lfjs) -> u32;
+    fn lilyjs_install_dom(js: *mut Lfjs, dom: *mut c_void);
 }
 
 pub const LFJS_BAD_BYTECODE: c_int = 4;
@@ -74,6 +75,7 @@ pub unsafe extern "C" fn lfjs_new(host: LfjsHost, user: *mut c_void, memory_limi
         if js.is_null() || flags & LFJS_DOM == 0 {
             return js;
         }
+        lilyjs_install_dom(js, dom::ffi::lfdom_new() as *mut c_void);
         let name = c"lily-dom.js";
         let bytecode = DOM_BYTECODE.get_or_init(|| {
             (lilyjs_compile(js, DOM_SOURCE.as_ptr().cast(), DOM_SOURCE.len() - 1, name.as_ptr(), LFJS_BYTECODE_STRIP) == LFJS_OK).then(|| {
