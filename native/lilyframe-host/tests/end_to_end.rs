@@ -461,9 +461,9 @@ fn a_trackpad_scrolls_at_once_by_its_pixels_and_keeps_the_scroller_it_began_over
     assert_eq!(view.scroll_y(), 0.0);
     // A gesture: began without movement, then 12.5 px a step, applied as they come; frames after them move nothing (the
     // wheel's animation is stopped, nothing eases to a target).
-    assert!(!view.precise_scroll(&mut host, 50.0, 50.0, 0.0, BEGAN, NONE));
+    assert!(!view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 0.0, BEGAN, NONE));
     for step in 1..=4 {
-        assert!(view.precise_scroll(&mut host, 50.0, 50.0, 12.5, CHANGED, NONE));
+        assert!(view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 12.5, CHANGED, NONE));
         assert_eq!(view.scroll_y(), 12.5 * step as f32);
         std::thread::sleep(std::time::Duration::from_millis(20));
         list.clear();
@@ -471,12 +471,12 @@ fn a_trackpad_scrolls_at_once_by_its_pixels_and_keeps_the_scroller_it_began_over
         assert_eq!(view.scroll_y(), 12.5 * step as f32);
     }
     // Back up past the top: the page held at 0, drawn past it on the elastic band (less than the fingers moved).
-    view.precise_scroll(&mut host, 50.0, 50.0, -80.0, CHANGED, NONE);
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, -80.0, CHANGED, NONE);
     assert_eq!(view.scroll_y(), 0.0);
     let pulled = view.stretched();
     assert!(pulled < 0.0 && pulled > -30.0, "pulled {pulled} past the top for 30 px of the fingers");
     // The fingers leave: it springs back, and is at rest within half a second.
-    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, ENDED, NONE);
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 0.0, ENDED, NONE);
     assert!(view.animating());
     std::thread::sleep(std::time::Duration::from_millis(600));
     list.clear();
@@ -484,16 +484,16 @@ fn a_trackpad_scrolls_at_once_by_its_pixels_and_keeps_the_scroller_it_began_over
     assert_eq!(view.stretched(), 0.0);
     assert_eq!(view.scroll_y(), 0.0);
     // A new gesture and the system's momentum after it: applied as they come.
-    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, BEGAN, NONE);
-    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, ENDED, NONE);
-    view.precise_scroll(&mut host, 50.0, 50.0, 30.0, NONE, BEGAN);
-    view.precise_scroll(&mut host, 50.0, 50.0, 20.0, NONE, CHANGED);
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 0.0, BEGAN, NONE);
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 0.0, ENDED, NONE);
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 30.0, NONE, BEGAN);
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 20.0, NONE, CHANGED);
     assert_eq!(view.scroll_y(), 50.0);
     // The momentum reaches the bottom: held at the end, bouncing with its speed; the rest of it is not applied.
-    view.precise_scroll(&mut host, 50.0, 50.0, 1.0e6, NONE, CHANGED);
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 1.0e6, NONE, CHANGED);
     assert_eq!(view.scroll_y(), view.max_scroll_y());
     assert!(view.animating(), "the page bounces at the end");
-    view.precise_scroll(&mut host, 50.0, 50.0, -40.0, NONE, CHANGED);
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, -40.0, NONE, CHANGED);
     assert_eq!(view.scroll_y(), view.max_scroll_y());
     std::thread::sleep(std::time::Duration::from_millis(800));
     list.clear();
@@ -560,5 +560,47 @@ fn the_page_zooms_by_levels_by_ctrl_and_the_wheel_and_by_a_pinch_when_the_option
     off.view.key(&mut host, 61, keys::PRESS, keys::MOD_CONTROL);
     assert_eq!(off.view.zoom(), 1.0);
     assert!(off.view.scroll_y() > 0.0, "Ctrl and the wheel scrolls a page that does not zoom");
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
+fn a_page_wider_than_its_window_scrolls_sideways_and_a_straight_swipe_keeps_its_axis() {
+    use lilyframe_host::scroll_phase::{BEGAN, CHANGED, NONE};
+    if !std::path::Path::new(ARIAL).exists() {
+        return;
+    }
+    // A viewport that scrolls (overlay bar), a 1200 px wide strip, 2000 px of height.
+    let mut root = block(0xFFFFFFFF);
+    root.set_u32(32, 3); // overflow auto
+    let mut strip = block(0x3366CCFF);
+    strip.set_width(Length::Points(1200.0));
+    strip.set_height(Length::Points(2000.0));
+    let nodes = vec![box_node(-1, root, Some("#viewport"), vec![]), box_node(0, strip, Some("strip"), vec![])];
+    let path = write("wide", &bundle(&nodes, &[], &[]));
+    let mut opened = lilyframe_host::open(&path, Some(options())).unwrap();
+    let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+    let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    let view = &mut opened.view;
+    assert_eq!(view.max_scroll_x(), 800.0);
+    // A sideways swipe: 30 px right a step, the page drawn 90 px further left.
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 0.0, BEGAN, NONE);
+    for _ in 0..3 {
+        view.precise_scroll(&mut host, 50.0, 50.0, 30.0, 1.0, CHANGED, NONE);
+    }
+    assert_eq!((view.scroll_x(), view.scroll_y()), (90.0, 0.0), "locked sideways: the small vertical moves are dropped");
+    list.clear();
+    view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    let strip = list.items.iter().find(|i| i.rgba == 0x3366CCFF).expect("the strip is drawn");
+    assert_eq!(strip.rect.x, -90.0);
+    // A new gesture, straight down: the small sideways moves are dropped.
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 0.0, BEGAN, NONE);
+    view.precise_scroll(&mut host, 50.0, 50.0, 2.0, 40.0, CHANGED, NONE);
+    assert_eq!((view.scroll_x(), view.scroll_y()), (90.0, 40.0));
+    // A horizontal wheel: 100/3 px a line, three lines a notch; held at the end.
+    view.wheel_sideways(1.0);
+    assert_eq!(view.scroll_x(), 190.0);
+    view.wheel_sideways(100.0);
+    assert_eq!(view.scroll_x(), 800.0);
     std::fs::remove_file(&path).ok();
 }

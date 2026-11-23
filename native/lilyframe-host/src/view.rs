@@ -179,6 +179,11 @@ pub struct View {
     pub(crate) bar: Scrollbar,
     pub selection: TextSelection,
     pub(crate) content_height: f32,
+    /// Scrolled sideways (a page wider than its window), bounded by the content's width; a precise gesture's axis lock
+    /// (None until its first movement; 0 free, 1 sideways only, 2 up and down only), as a Mac locks a straight swipe.
+    pub(crate) scroll_x: f32,
+    pub(crate) content_width: f32,
+    pub(crate) axis_lock: Option<u8>,
     pub(crate) fixed: Option<HashSet<usize>>,
     pub(crate) clipped: Option<HashSet<usize>>,
     outlined: Option<Vec<usize>>,
@@ -320,6 +325,9 @@ impl View {
             motion: ScrollAnimation::default(),
             selection: TextSelection::default(),
             content_height: 0.0,
+            scroll_x: 0.0,
+            content_width: 0.0,
+            axis_lock: None,
             fixed: None,
             clipped: None,
             outlined: None,
@@ -427,10 +435,11 @@ impl View {
     ///
     /// Past an end the window's page follows the fingers on an elastic band (more and more resistance) and springs back
     /// when they leave; a momentum that reaches an end bounces with the speed it had (macOS's rubber band).
-    pub fn precise_scroll(&mut self, host: &mut dyn Host, x: f32, y: f32, dy: f32, phase: u8, momentum: u8) -> bool {
+    pub fn precise_scroll(&mut self, host: &mut dyn Host, x: f32, y: f32, dx: f32, dy: f32, phase: u8, momentum: u8) -> bool {
         use crate::input::scroll_phase::{BEGAN, CANCELLED, ENDED, MAY_BEGIN};
         if (phase == MAY_BEGIN || phase == BEGAN) && momentum == 0 {
             self.scroll_latch = None;
+            self.axis_lock = None;
             self.momentum_absorbed = false;
             // Fingers that grab a band on its way back carry on from where it is.
             if self.bounce.take().is_some() {
@@ -444,8 +453,20 @@ impl View {
             self.momentum_absorbed = true;
         }
         self.precise_phase = (phase, momentum);
-        // In the page's units: a zoomed page moves by the fingers' points over its zoom.
-        let dy = dy / self.zoom;
+        // In the page's units: a zoomed page moves by the fingers' points over its zoom. A nearly straight swipe is
+        // locked to its axis from its first movement, momentum included (a Mac's).
+        let (mut dx, mut dy) = (dx / self.zoom, dy / self.zoom);
+        if self.axis_lock.is_none() && (dx != 0.0 || dy != 0.0) {
+            self.axis_lock = Some(if dx.abs() > 2.0 * dy.abs() { 1 } else if dy.abs() > 2.0 * dx.abs() { 2 } else { 0 });
+        }
+        match self.axis_lock {
+            Some(1) => dy = 0.0,
+            Some(2) => dx = 0.0,
+            _ => {}
+        }
+        if dx != 0.0 && self.scrolls() {
+            self.set_scroll_x(self.scroll_x + dx);
+        }
         let handled = dy != 0.0
             && self.pointer(host, crate::input::Pointer { kind: crate::input::PointerKind::Pixels, x, y, button: 0, notches: dy, shift: false });
         self.last_precise = Some(Instant::now());
@@ -695,7 +716,7 @@ impl View {
         for b in &self.sticky_boxes {
             let Some(&offset) = self.sticky_offsets.get(&b.node).filter(|&&o| o != 0.0) else { continue };
             let under = |n: usize| self.sticky_of.get(&n) == Some(&b.node);
-            let mut hit = self.hit_test_page(x, y + self.scroll_y - offset, &under);
+            let mut hit = self.hit_test_page(x + self.scroll_x, y + self.scroll_y - offset, &under);
             if interactive {
                 while let Some(n) = hit.filter(|&n| !self.page.nodes[n].is_interactive()) {
                     hit = self.page.nodes[n].parent.filter(|&p| under(p));
@@ -719,17 +740,40 @@ impl View {
         out
     }
 
-    fn content_height(&self) -> f32 {
-        let mut bottom = 0f64;
+    fn content_extent(&self) -> (f32, f32) {
+        let (mut right, mut bottom) = (0f64, 0f64);
         let (fixed, clipped) = (self.fixed.as_ref().unwrap(), self.clipped.as_ref().unwrap());
         for item in &self.doc.scene {
             let Some(n) = self.doc.node_of(item.id) else { continue };
             if n == self.page.root() || fixed.contains(&n) || clipped.contains(&n) {
                 continue;
             }
+            right = right.max(item.x + item.width);
             bottom = bottom.max(item.y + item.height);
         }
-        bottom as f32
+        (right as f32, bottom as f32)
+    }
+
+    /// How far the page is scrolled sideways (a page wider than its window).
+    pub fn scroll_x(&self) -> f32 {
+        self.scroll_x
+    }
+
+    /// How far it can scroll sideways: its content's width past the window's (0 when it fits).
+    pub fn max_scroll_x(&self) -> f32 {
+        let room = self.content_width - (self.bounds.w - self.page.nodes[self.page.root()].style.scrollbar_width() as f32);
+        if self.scrolls() && room >= 1.0 { room } else { 0.0 }
+    }
+
+    /// Scrolls sideways to `x`, within the page's width.
+    pub fn set_scroll_x(&mut self, x: f32) {
+        self.scroll_x = x.clamp(0.0, self.max_scroll_x());
+    }
+
+    /// A horizontal wheel (a tilting wheel, Shift and the wheel on a Mac): `notches` sideways (positive: right), at once.
+    pub fn wheel_sideways(&mut self, notches: f32) {
+        let delta = self.options.behavior.wheel_delta(notches as f64, self.bounds.w as f64) as f32;
+        self.set_scroll_x(self.scroll_x + delta);
     }
 
     pub(crate) fn bar_geometry(&self) -> Geometry {
@@ -790,7 +834,7 @@ impl View {
             return Some(held);
         }
         let fixed = self.fixed.as_ref();
-        self.hit_test_page(x, y + self.scroll_y, &|n| !fixed.is_some_and(|f| f.contains(&n)))
+        self.hit_test_page(x + self.scroll_x, y + self.scroll_y, &|n| !fixed.is_some_and(|f| f.contains(&n)))
     }
 
     /// The nearest node at a point that reacts to the pointer.
@@ -816,7 +860,7 @@ impl View {
             return Some(held);
         }
         let fixed = self.fixed.as_ref();
-        interactive(self.hit_test_page(x, y + self.scroll_y, &|n| !fixed.is_some_and(|f| f.contains(&n))))
+        interactive(self.hit_test_page(x + self.scroll_x, y + self.scroll_y, &|n| !fixed.is_some_and(|f| f.contains(&n))))
     }
 
     pub(crate) fn focusable_at(&self, x: f32, y: f32) -> Option<usize> {
@@ -964,10 +1008,10 @@ impl View {
         // The content's height: walked again only when boxes may have moved or what is fixed and clipped changed.
         let height_key = (self.doc.geometry_revision(), self.subtrees_version);
         if !self.scrolls() {
-            self.content_height = 0.0;
+            (self.content_width, self.content_height) = (0.0, 0.0);
             self.height_for = None;
         } else if self.height_for != Some(height_key) {
-            self.content_height = self.content_height();
+            (self.content_width, self.content_height) = self.content_extent();
             self.height_for = Some(height_key);
         }
         if self.motion.running {
@@ -986,6 +1030,7 @@ impl View {
             self.move_to(to.clamp(0.0, self.max_scroll_y()) as f64);
         }
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
+        self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
         self.place_sticky();
         self.select_step();
 
@@ -1020,6 +1065,11 @@ impl View {
         };
         let mut clips = 0usize;
         let scale = pixel_scale;
+        // Scrolled sideways: what scrolls is moved left once drawn, on whole device pixels; what is fixed in the window
+        // (and the window's own box, the scrollbar) stays (`still` keeps their items' and clips' ranges).
+        let sideways = if self.scrolls() { round(self.scroll_x * scale) / scale } else { 0.0 };
+        let (first_item, first_clip) = (list.items.len(), list.clips.len());
+        let mut still: Vec<(usize, usize, usize, usize)> = Vec::new();
         for step in steps.iter().copied() {
             if step.pop {
                 if clips > 0 {
@@ -1035,13 +1085,20 @@ impl View {
             if step.clip || c.kind == core::PAINT_FILL || c.kind == core::PAINT_BORDER {
                 rect = snap(rect, scale);
             }
+            let fixed_here = sideways != 0.0
+                && owner.is_none_or(|n| n == self.page.root() || self.fixed.as_ref().is_some_and(|f| f.contains(&n)));
+            let (items_before, clips_before) = (list.items.len(), list.clips.len());
             if step.clip {
                 list.push_clip(rect);
                 clips += 1;
+                if fixed_here {
+                    still.push((items_before, list.items.len(), clips_before, list.clips.len()));
+                }
                 continue;
             }
+            let seen = if sideways != 0.0 && !fixed_here { Rect::new(rect.x - sideways, rect.y, rect.w, rect.h) } else { rect };
             match c.kind {
-                core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_TEXT if !shown(&rect) => {}
+                core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_TEXT if !shown(&seen) => {}
                 core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale),
                 core::PAINT_BORDER => self.paint_border(list, c, owner, rect),
                 core::PAINT_TEXT => self.paint_glyphs(host, list, c, owner, dy, step.command),
@@ -1055,6 +1112,9 @@ impl View {
                 }
                 _ => {}
             }
+            if fixed_here {
+                still.push((items_before, list.items.len(), clips_before, list.clips.len()));
+            }
         }
         for _ in 0..clips {
             list.pop_clip();
@@ -1062,7 +1122,11 @@ impl View {
         self.doc.paint = commands;
         self.plan = Some((revision, owners, steps));
         self.paint_caret(list, scale);
+        let (bar_items, bar_clips) = (list.items.len(), list.clips.len());
         self.paint_scrollbar(host, list, scale);
+        if sideways != 0.0 {
+            still.push((bar_items, list.items.len(), bar_clips, list.clips.len()));
+        }
         self.paint_outlines(list, scale);
         // A page without states of its own: the host's ring on what the keyboard focused.
         if !(self.options.states && self.page.has_states) {
@@ -1085,6 +1149,30 @@ impl View {
                     let radius = node.corner_radius.max(node.style.radii()[0] as f32);
                     list.ring(ring, self.options.focus_ring_rgba, WIDTH, if radius > 0.0 { radius + GAP + WIDTH } else { 0.0 });
                 }
+            }
+        }
+        if sideways != 0.0 {
+            // Everything drawn moves left but what stays (its ranges, in order).
+            let (mut item, mut clip) = (first_item, first_clip);
+            let mut move_items = |list: &mut DrawList, to: usize, from: &mut usize| {
+                for i in &mut list.items[*from..to] {
+                    i.rect.x -= sideways;
+                }
+                *from = to;
+            };
+            for &(i0, i1, c0, c1) in &still {
+                move_items(list, i0, &mut item);
+                item = i1;
+                for c in &mut list.clips[clip..c0] {
+                    c.x -= sideways;
+                }
+                clip = c1;
+            }
+            let end = list.items.len();
+            move_items(list, end, &mut item);
+            let clip_end = list.clips.len();
+            for c in &mut list.clips[clip..clip_end] {
+                c.x -= sideways;
             }
         }
         self.frames += 1;

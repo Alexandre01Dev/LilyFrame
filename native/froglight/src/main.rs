@@ -36,9 +36,11 @@ enum Event {
     Char(u32),
     Button(i32, i32, i32),
     Move(f64, f64),
-    Scroll(f64),
-    /// A precise scroll (a trackpad): pixels, positive down, with the gesture's and the momentum's phases.
-    Precise(f64, u8, u8),
+    /// A wheel's notches: sideways (positive: left, as GLFW's) and up or down (positive: up).
+    Scroll(f64, f64),
+    /// A precise scroll (a trackpad): pixels sideways and down (positive: right, down), with the gesture's and the
+    /// momentum's phases.
+    Precise(f64, f64, u8, u8),
     /// A trackpad's pinch: its magnification, where the fingers are (window), its phase (window_scroll_event's codes).
     Pinch(f64, f64, f64, i32),
     Resize,
@@ -71,17 +73,17 @@ unsafe extern "C" fn on_button(_: *mut GlfwWindow, button: i32, action: i32, mod
 unsafe extern "C" fn on_move(_: *mut GlfwWindow, x: f64, y: f64) {
     push(Event::Move(x, y));
 }
-unsafe extern "C" fn on_scroll(_: *mut GlfwWindow, _dx: f64, dy: f64) {
+unsafe extern "C" fn on_scroll(_: *mut GlfwWindow, dx: f64, dy: f64) {
     // A trackpad's scroll as macOS gives it: its points 1:1 and its phases (GLFW's offsets are a tenth of them).
     if let Some(info) = SCROLL_EVENT.with(|f| f.get()) {
         let (mut px, mut py, mut flags) = (0.0, 0.0, 0);
         // SAFETY: the out pointers are valid; called while the event is delivered, as the export asks.
         if unsafe { info(&mut px, &mut py, &mut flags) } == 1 && flags & 1 == 1 {
-            push(Event::Precise(-py, ((flags >> 1) & 7) as u8, ((flags >> 4) & 7) as u8));
+            push(Event::Precise(-px, -py, ((flags >> 1) & 7) as u8, ((flags >> 4) & 7) as u8));
             return;
         }
     }
-    push(Event::Scroll(dy));
+    push(Event::Scroll(dx, dy));
 }
 unsafe extern "C" fn on_magnify(_: i32, magnification: f64, x: f64, y: f64, phase: i32) {
     push(Event::Pinch(magnification, x, y, phase));
@@ -208,6 +210,8 @@ struct Args {
     page_zoom: bool,
     pinch_zoom: bool,
     zoom: Option<f32>,
+    /// --trackpad px,count,x: the gesture is sideways.
+    trackpad_sideways: bool,
     scrollbar: Option<ScrollbarStyle>,
     wheel: Option<ScrollBehavior>,
     tabs: u32,
@@ -280,6 +284,7 @@ fn parse() -> Result<Args, String> {
         page_zoom: true,
         pinch_zoom: true,
         zoom: None,
+        trackpad_sideways: false,
         scrollbar: None,
         wheel: None,
         tabs: 0,
@@ -369,9 +374,11 @@ fn parse() -> Result<Args, String> {
                 }
             }
             "--trackpad" => {
-                // px,count[,first,momentum events] or px,count,hold: a trackpad gesture through the engine's real event path.
+                // px,count[,first,momentum events], px,count,hold or px,count,x (sideways): a trackpad gesture through
+                // the engine's real event path.
                 let text = value(&mut i)?;
                 let hold = text.ends_with(",hold");
+                a.trackpad_sideways = text.ends_with(",x");
                 let v: Vec<f32> = text.split(',').filter_map(|s| s.trim().parse().ok()).collect();
                 match v.as_slice() {
                     [px, n] => a.steps.push(Step::Trackpad(*px, *n as u32, 0.0, 0, hold)),
@@ -876,11 +883,13 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
             let (ws, private) = sys::memory();
             println!(
-                "exit: working set {}, private {}; {} frames drawn while the window was resized; scrolled {:.1}, zoom {:.0} %, pinch {:.2}",
+                "exit: working set {}, private {}; {} frames drawn while the window was resized; scrolled {:.1} (sideways {:.1} of {:.1}), zoom {:.0} %, pinch {:.2}",
                 sys::mb(ws),
                 sys::mb(private),
                 LIVE_FRAMES.with(|n| n.get()),
                 view.scroll_y(),
+                view.scroll_x(),
+                view.max_scroll_x(),
                 view.zoom() * 100.0,
                 view.pinch_scale().0
             );
@@ -960,7 +969,14 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         Pointer { kind: PointerKind::Move, x: pointer.0, y: pointer.1, button: 0, notches: 0.0, shift: false },
                     );
                 }
-                Event::Scroll(dy) => {
+                Event::Scroll(dx, dy) => {
+                    // A horizontal wheel (a tilting wheel, Shift and the wheel on a Mac): sideways, at once.
+                    if dx != 0.0 {
+                        view.wheel_sideways(-dx as f32);
+                    }
+                    if dy == 0.0 {
+                        continue;
+                    }
                     view.pointer(
                         &mut host,
                         Pointer {
@@ -973,8 +989,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         },
                     );
                 }
-                Event::Precise(dy, phase, momentum) => {
-                    view.precise_scroll(&mut host, pointer.0, pointer.1, dy as f32, phase, momentum);
+                Event::Precise(dx, dy, phase, momentum) => {
+                    view.precise_scroll(&mut host, pointer.0, pointer.1, dx as f32, dy as f32, phase, momentum);
                 }
                 Event::Pinch(magnification, x, y, phase) => {
                     use lilyframe_host::pinch_phase::{BEGAN, CHANGED, ENDED};
@@ -1166,7 +1182,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         // The events the system would give (may begin, began, changed..., ended, then the momentum), in
                         // the window's own queue: handled by the next poll, through window_scroll_event.
                         Some(post) => unsafe {
-                            let mut send = |dy: f64, phase: i32, m: i32| post(window, 0.0, -dy, 1, phase, m);
+                            let sideways = args.trackpad_sideways;
+                            let mut send = |d: f64, phase: i32, m: i32| {
+                                if sideways { post(window, -d, 0.0, 1, phase, m) } else { post(window, 0.0, -d, 1, phase, m) }
+                            };
                             send(0.0, 1, 0);
                             send(0.0, 2, 0);
                             for _ in 0..count {
