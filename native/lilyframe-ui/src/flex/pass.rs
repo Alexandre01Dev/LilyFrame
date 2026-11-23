@@ -18,7 +18,7 @@ use std::borrow::Cow;
 
 use super::style::{
     Align, AlignContent, BoxSizing, Display, EdgeLengths, Edges, FlexDirection, FlexWrap, Justify,
-    JustifyAlign, JustifyContent, Length, Overflow, Position, Style,
+    JustifyAlign, JustifyContent, Length, Overflow, Position, Style, margin_trim,
 };
 use super::{
     Constraints, ContentMeasurer, FlexError, MAX_FLEX_DEPTH, MeasureAxis, MeasureMode,
@@ -3299,9 +3299,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 }
             };
             let child_collapse = self.collapse_of(&laid_out);
-            let top = child_collapse.top.with(child_margin.top);
-            let bottom = child_collapse.bottom.with(child_margin.bottom);
+            let mut top = child_collapse.top.with(child_margin.top);
+            let mut bottom = child_collapse.bottom.with(child_margin.bottom);
             let through = child_collapse.through;
+            // margin-trim: block-start trims the first in-flow child's top margin with all that collapses with it
+            // (the children before it that collapse through, theirs too).
+            if collapsing_first && style.margin_trim & margin_trim::BLOCK_START != 0 {
+                top = MarginSet::ZERO;
+                if through {
+                    bottom = MarginSet::ZERO;
+                }
+            }
             // Margins that collapse with this box's own top margin are outside it.
             let offset = if collapsing_first && own_top {
                 0.0
@@ -3353,8 +3361,31 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 static_y = committed + active.resolve();
             }
         }
-        // Margins that collapsed through every child into this box's top margin are not counted again below.
-        let trailing = if collapsing_first && own_top {
+        let trim_end = style.margin_trim & margin_trim::BLOCK_END != 0;
+        if trim_end {
+            // The boxes that collapse through after the last one that does not lose their margins too: they sit at
+            // the content's end (Edge 158).
+            for index in (0..child_count).rev() {
+                let child = self.ws.children[child_base + index];
+                if !self.in_flow(child) {
+                    continue;
+                }
+                let placed = self.ws.results[result_base + index];
+                if self.inline_level(child) || placed == NONE {
+                    break;
+                }
+                if !self.collapse_of(&self.ws.records[placed as usize]).through {
+                    break;
+                }
+                let (_, shift) = source
+                    .style(child)
+                    .relative_offset(Some(inner_width), inner_height);
+                self.ws.records[placed as usize].y = committed + shift;
+            }
+        }
+        // Margins that collapsed through every child into this box's top margin are not counted again below; a
+        // block-end margin-trim drops the last child's bottom margin and all that collapses with it.
+        let trailing = if (collapsing_first && own_top) || trim_end {
             MarginSet::ZERO
         } else {
             active

@@ -89,7 +89,9 @@ pub use pointer::{
 /// the accessibility tree see the boxes where they are drawn.
 /// Version 19: `LF_UI_POSITION_FIXED` (3): out of flow in the root's padding box, a stacking context, moved by no
 /// scroll offset and clipped by no ancestor but the root.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 19;
+/// Version 20: `margin-trim`. The style's `margin_trim` (`LF_UI_MARGIN_TRIM_*` bits, under `LF_UI_FIELD_MARGIN`)
+/// and a reserved word (`lf_ui_style` 776 bytes, `lf_ui_op` 864).
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 20;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -389,6 +391,9 @@ pub struct RawStyle {
     pub cursor_image: u32,
     pub user_select: u32,
     pub pointer: u32,
+    /// `LF_UI_MARGIN_TRIM_*` bits, under `LF_UI_FIELD_MARGIN`, and a reserved zero word.
+    pub margin_trim: u32,
+    pub margin_trim_reserved: u32,
 }
 
 /// `lf_ui_grid_line`: one end of a grid item's placement: `LF_UI_GRID_LINE_*`, an integer and a name in the batch's
@@ -645,9 +650,10 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 856);
-    assert!(std::mem::offset_of!(RawOperation, semantics) == 848);
-    assert!(size_of::<RawStyle>() == 768);
+    assert!(size_of::<RawOperation>() == 864);
+    assert!(std::mem::offset_of!(RawOperation, semantics) == 856);
+    assert!(size_of::<RawStyle>() == 776);
+    assert!(std::mem::offset_of!(RawStyle, margin_trim) == 768);
     assert!(std::mem::offset_of!(RawStyle, cursor) == 752);
     assert!(std::mem::offset_of!(RawStyle, pointer) == 764);
     assert!(std::mem::offset_of!(RawStyle, grid_template_columns_offset) == 640);
@@ -1623,9 +1629,15 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     );
     field!(
         fields::MARGIN,
-        layout.margin = edge_lengths(&raw.margin)?,
-        zero_edges(&raw.margin)
+        {
+            layout.margin = edge_lengths(&raw.margin)?;
+            layout.margin_trim = margin_trim_bits(raw.margin_trim)?;
+        },
+        zero_edges(&raw.margin) && raw.margin_trim == 0
     );
+    if raw.margin_trim_reserved != 0 {
+        return None;
+    }
     field!(
         fields::INSET,
         layout.inset = edge_lengths(&raw.inset)?,
@@ -1778,6 +1790,11 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         return None;
     }
     Some(style)
+}
+
+/// `margin-trim` bits: any of the four `LF_UI_MARGIN_TRIM_*`.
+fn margin_trim_bits(raw: u32) -> Option<u8> {
+    (raw & !u32::from(crate::flex::margin_trim::ALL) == 0).then_some(raw as u8)
 }
 
 fn length(raw: &RawLength) -> Option<Length> {
@@ -2507,6 +2524,8 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         cursor_image: style.cursor_image,
         user_select: u32::from(style.user_select),
         pointer: style.pointer,
+        margin_trim: u32::from(layout.margin_trim),
+        margin_trim_reserved: 0,
     }
 }
 

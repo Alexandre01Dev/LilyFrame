@@ -4751,12 +4751,20 @@ fn relative_inline_boxes_move_what_they_hold() {
     };
     let (still, still_line) = lay(false);
     let (moved, moved_line) = lay(true);
-    let by = |index: usize| (moved[index].0 - still[index].0, moved[index].1 - still[index].1);
+    let by = |index: usize| {
+        (
+            moved[index].0 - still[index].0,
+            moved[index].1 - still[index].1,
+        )
+    };
     assert_eq!(by(0), (0.0, 0.0));
     assert_eq!(by(1), (100.0, 100.0));
     assert_eq!(by(2), (80.0, 80.0));
     assert_eq!(by(3), (80.0, 80.0));
-    assert_eq!((moved_line.0 - still_line.0, moved_line.1 - still_line.1), (80.0, 80.0));
+    assert_eq!(
+        (moved_line.0 - still_line.0, moved_line.1 - still_line.1),
+        (80.0, 80.0)
+    );
 }
 
 /// A fixed box inside an absolute box that waits for the root itself (a static box between them) is laid out with it,
@@ -4825,4 +4833,106 @@ fn a_table_min_height_grows_its_rows_and_max_height_never_shrinks_it() {
         assert_eq!(at(row).3, row_height);
         assert_eq!(at(cell).3, row_height);
     }
+}
+
+/// `margin-trim` on block containers (CSS Box 4 §3), the boxes Edge 158 gives WPT css-box `margin-trim` pages:
+/// block-start trims the first children's top margins with those collapsing through before them
+/// (`block-container-block-start-self-collapsing-item-larger-block-start`), block-end the last ones' bottom margins and
+/// puts the boxes collapsing through at the end at the content's end (`-block-end-self-collapsing-item-has-larger-
+/// block-start`, `-block-end-self-collapsing-children-offsets`), even past padding (`-non-adjoining-item`); the
+/// container's own margins stay.
+#[test]
+fn margin_trim_drops_the_margins_at_a_block_container_s_edges() {
+    use crate::flex::{Position, margin_trim};
+    let block = |width: f64, height: Option<f64>, top: f64, bottom: f64| {
+        let mut style = sized(width, height.unwrap_or(0.0));
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        if height.is_none() {
+            style.layout.height = Length::Auto;
+        }
+        style.layout.margin.top = Length::Points(top);
+        style.layout.margin.bottom = Length::Points(bottom);
+        style
+    };
+    let trimmed = |style: Style, trim: u8| {
+        let mut style = style;
+        style.layout.margin_trim = trim;
+        style
+    };
+    let lay_out = |operations: &[Mutation]| {
+        let (mut document, _) = document();
+        let ids = apply(&mut document, operations, "");
+        rects_of(&document, &ids)
+    };
+    let both = margin_trim::BLOCK_START | margin_trim::BLOCK_END;
+    // block-start: a box collapsing through (top 100) then a box (top 40) start where the container does, 10 below
+    // the 50 box before it.
+    let rects = lay_out(&[
+        insert(None, block(1000.0, None, 0.0, 0.0)),
+        insert(Some(0), block(50.0, Some(50.0), 0.0, 0.0)),
+        insert(Some(0), trimmed(block(1000.0, None, 10.0, 0.0), both)),
+        insert(Some(2), block(50.0, Some(0.0), 100.0, 0.0)),
+        insert(Some(2), block(50.0, Some(50.0), 40.0, 0.0)),
+    ]);
+    assert_eq!((rects[2].1, rects[2].3), (60.0, 50.0));
+    assert_eq!((rects[3].1, rects[4].1), (60.0, 60.0));
+    // block-end: the 50 box's bottom 40 and the box collapsing through after it (top 100) go, the container's own 10
+    // stays; boxes collapsing through at the end sit at the content's end.
+    let rects = lay_out(&[
+        insert(None, block(1000.0, None, 0.0, 0.0)),
+        insert(Some(0), trimmed(block(1000.0, None, 0.0, 10.0), both)),
+        insert(Some(1), block(50.0, Some(50.0), 0.0, 40.0)),
+        insert(Some(1), block(50.0, Some(0.0), 100.0, 40.0)),
+        insert(Some(1), block(50.0, Some(0.0), 50.0, 40.0)),
+        insert(Some(0), block(50.0, Some(50.0), 0.0, 40.0)),
+    ]);
+    assert_eq!(rects[1].3, 50.0);
+    assert_eq!((rects[3].1, rects[4].1), (50.0, 50.0));
+    assert_eq!(rects[5].1, 60.0);
+    // Past padding: the child's 50 above and 200 below go, the padding (50) and the container's 100 stay.
+    let mut padded = trimmed(block(100.0, None, 0.0, 100.0), both);
+    padded.layout.padding.bottom = Length::Points(50.0);
+    let rects = lay_out(&[
+        insert(None, block(1000.0, None, 0.0, 0.0)),
+        insert(Some(0), padded),
+        insert(Some(1), block(100.0, Some(50.0), 50.0, 200.0)),
+        insert(Some(0), block(100.0, Some(10.0), 0.0, 0.0)),
+    ]);
+    assert_eq!((rects[1].1, rects[1].3, rects[2].1), (0.0, 100.0, 0.0));
+    assert_eq!(rects[3].1, 200.0);
+    // Without margin-trim, the same container keeps them.
+    let mut padded = block(100.0, None, 0.0, 100.0);
+    padded.layout.padding.bottom = Length::Points(50.0);
+    let rects = lay_out(&[
+        insert(None, block(1000.0, None, 0.0, 0.0)),
+        insert(Some(0), padded),
+        insert(Some(1), block(100.0, Some(50.0), 50.0, 200.0)),
+    ]);
+    assert_eq!((rects[1].1, rects[1].3), (50.0, 300.0));
+}
+
+/// A patch of the margins carries `margin-trim` (document ABI 20) and lays out again.
+#[test]
+fn margin_patches_carry_margin_trim() {
+    use crate::flex::{Position, margin_trim};
+    let (mut document, _) = document();
+    let mut container = sized(100.0, 0.0);
+    container.layout.display = Display::Block;
+    container.layout.position = Position::Static;
+    container.layout.height = Length::Auto;
+    container.layout.padding.top = Length::Points(1.0);
+    let mut child = sized(100.0, 50.0);
+    child.layout.display = Display::Block;
+    child.layout.margin.top = Length::Points(20.0);
+    let ids = apply(
+        &mut document,
+        &[insert(None, container), insert(Some(0), child)],
+        "",
+    );
+    assert_eq!(rects_of(&document, &ids[1..])[0].1, 21.0);
+    let mut trimmed = container;
+    trimmed.layout.margin_trim = margin_trim::BLOCK_START;
+    apply(&mut document, &[patch(ids[0], fields::MARGIN, trimmed)], "");
+    assert_eq!(rects_of(&document, &ids[1..])[0].1, 1.0);
 }

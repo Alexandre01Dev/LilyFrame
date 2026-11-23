@@ -388,6 +388,19 @@ pub struct Style {
     pub table: TableStyle,
     /// A grid container's flow and a grid item's placement.
     pub grid: GridStyle,
+    /// CSS `margin-trim` (CSS Box 4 §3): [`margin_trim`] bits of the margins it trims at its edges. A block container
+    /// trims its first in-flow child's block-start margin and its last one's block-end margin, with every margin that
+    /// collapses with them.
+    pub margin_trim: u8,
+}
+
+/// [`Style::margin_trim`] bits.
+pub mod margin_trim {
+    pub const BLOCK_START: u8 = 1 << 0;
+    pub const INLINE_END: u8 = 1 << 1;
+    pub const BLOCK_END: u8 = 1 << 2;
+    pub const INLINE_START: u8 = 1 << 3;
+    pub const ALL: u8 = (1 << 4) - 1;
 }
 
 /// CSS `vertical-align` (CSS 2.1 §10.8.1): an inline-level box's baseline raised (positive) or lowered from its
@@ -484,6 +497,7 @@ impl Style {
         },
         grid: GridStyle::DEFAULT,
         order: 0,
+        margin_trim: 0,
     };
 
     /// The same style with every zero stored as +0, so that equal styles have equal bits.

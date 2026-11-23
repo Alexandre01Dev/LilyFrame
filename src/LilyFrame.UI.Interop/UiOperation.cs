@@ -112,7 +112,7 @@ public enum UiSemanticFields : uint
 }
 
 /// <summary>
-/// One mutation of a batch (<c>lf_ui_op</c>, 856 bytes, document ABI 17). Build values with the factory methods,
+/// One mutation of a batch (<c>lf_ui_op</c>, 864 bytes, document ABI 20). Build values with the factory methods,
 /// which zero every member the kind does not use; Rust validates every raw field and rejects anything malformed.
 /// Style values are validated against the batch's final tree.
 /// </summary>
