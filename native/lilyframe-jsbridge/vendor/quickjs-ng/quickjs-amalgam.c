@@ -10087,7 +10087,12 @@ typedef struct JSFunctionBytecode {
     uint8_t super_allowed : 1;
     uint8_t arguments_allowed : 1;
     uint8_t backtrace_barrier : 1; /* stop backtrace on this function */
-    /* XXX: 5 bits available */
+    /* LilyFrame: a function read from bytecode has its body (cpool, vardefs and bytecode) in a block of its own, read
+       when it is first called (lily_lazy, lily_lazy_offset) for the functions under a module's or a script's own */
+    uint8_t lily_body_separate : 1;
+    uint8_t lily_has_debug : 1; /* LilyFrame: its body has debug information */
+    /* XXX: 3 bits available */
+    uint32_t lily_lazy_offset; /* LilyFrame: where its body is in lily_lazy's buffer, while it is not read */
     uint8_t *byte_code_buf; /* (self pointer) */
     int byte_code_len;
     JSAtom func_name;
@@ -10109,7 +10114,14 @@ typedef struct JSFunctionBytecode {
     int pc2line_len;
     uint8_t *pc2line_buf;
     char *source;
+    struct JSLazySource *lily_lazy; /* LilyFrame: the bytecode its body is still to be read from (NULL once read) */
 } JSFunctionBytecode;
+
+/* LilyFrame: bytecode whose functions' bodies are read on their first call: its buffer (kept alive by the embedder
+   until release), its atoms and the module name it is read under. Counted: one per unread function, one while read. */
+typedef struct JSLazySource JSLazySource;
+static void js_lazy_source_free(JSRuntime *rt, JSLazySource *src);
+static int js_function_load_body(JSContext *ctx, JSFunctionBytecode *b);
 
 typedef struct JSBoundFunction {
     JSValue func_obj;
@@ -18483,6 +18495,54 @@ static void compute_value_size(JSValue val, JSMemoryUsage_helper *hp)
     case JS_TAG_BIG_INT:
         /* should track JSBigInt usage */
         break;
+    }
+}
+
+/* LilyFrame (LFJS_MEMORY_DUMP): the functions read from bytecode, those whose body is read (called, or read eagerly) of
+   all, and the bytes of the bodies read (bytecode, positions, locals, cpool). */
+/* LilyFrame (LFJS_MEMORY_DUMP): the small-block arenas by size class: arenas, their bytes, the bytes of the blocks
+   in use; capacity minus use is what freed blocks keep in arenas still partly used (fragmentation). */
+void JS_LilyArenaStats(JSRuntime *rt, FILE *f)
+{
+    size_t total_arenas = 0, total_cap = 0, total_used = 0;
+    int i;
+    for (i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++) {
+        struct list_head *el;
+        size_t arenas = 0, cap = 0, used = 0;
+        list_for_each(el, &rt->arena_state.arena_list[i]) {
+            JSArena *ar = list_entry(el, JSArena, link);
+            arenas++;
+            cap += JS_ARENA_SIZE;
+            used += (size_t)ar->n_used_blocks * arena_block_sizes[i];
+        }
+        total_arenas += arenas;
+        total_cap += cap;
+        total_used += used;
+        if (arenas)
+            fprintf(f, "  arena class %4d: %6zu arenas, %9zu bytes, %9zu in blocks used (%4.1f%%)\n",
+                    arena_block_sizes[i], arenas, cap, used, cap ? 100.0 * used / cap : 0);
+    }
+    fprintf(f, "arenas: %zu, %zu bytes, %zu in blocks used, %zu free inside arenas\n",
+            total_arenas, total_cap, total_used, total_cap - total_used);
+}
+
+void JS_LilyFunctionStats(JSRuntime *rt, size_t out[4])
+{
+    struct list_head *el;
+    out[0] = out[1] = out[2] = out[3] = 0;
+    list_for_each(el, &rt->gc_obj_list) {
+        JSGCObjectHeader *gp = list_entry(el, JSGCObjectHeader, link);
+        if (JS_GC_TYPE(gp) != JS_GC_OBJ_TYPE_FUNCTION_BYTECODE)
+            continue;
+        JSFunctionBytecode *b = (JSFunctionBytecode *)gp;
+        size_t body = b->byte_code_len + b->pc2line_len + (b->vardefs ? (b->arg_count + b->var_count) * sizeof(JSVarDef) : 0) +
+            b->cpool_count * sizeof(JSValue);
+        out[0]++;
+        out[3] += body;
+        if (!b->lily_lazy)
+            out[1]++;
+        if (b->lily_body_separate)
+            out[2]++;
     }
 }
 
@@ -28252,6 +28312,8 @@ static JSValue js_function_proto_fileName(JSContext *ctx,
 {
     JSFunctionBytecode *b = JS_GetFunctionBytecode(this_val);
     if (b) {
+        if (b->lily_lazy && js_function_load_body(b->realm, b))
+            return JS_EXCEPTION;
         return JS_AtomToString(ctx, b->filename);
     }
     return JS_UNDEFINED;
@@ -28263,6 +28325,8 @@ static JSValue js_function_proto_int32(JSContext *ctx,
 {
     JSFunctionBytecode *b = JS_GetFunctionBytecode(this_val);
     if (b) {
+        if (b->lily_lazy && js_function_load_body(b->realm, b))
+            return JS_EXCEPTION;
         int *field = (int *) ((char *)b + magic);
         return js_int32(*field);
     }
@@ -30171,6 +30235,9 @@ DEF( typeof_is_function, 1, 1, 1, none)
                          argv, flags);
     }
     b = p->u.func.function_bytecode;
+    /* LilyFrame: a function read from lazy bytecode has its body read on its first call */
+    if (unlikely(b->lily_lazy) && js_function_load_body(b->realm, b))
+        return JS_EXCEPTION;
 
     if (unlikely(argc < b->arg_count || (flags & JS_CALL_FLAG_COPY_ARGV))) {
         arg_allocated_size = b->arg_count;
@@ -33217,6 +33284,8 @@ static __exception int async_func_init(JSContext *ctx, JSAsyncFunctionState *s,
     sf = &s->frame;
     p = JS_VALUE_GET_OBJ(func_obj);
     b = p->u.func.function_bytecode;
+    if (unlikely(b->lily_lazy) && js_function_load_body(b->realm, b))
+        return -1;
     sf->is_strict_mode = b->is_strict_mode;
     sf->is_constructor = false;
     sf->cur_pc = b->byte_code_buf;
@@ -49665,6 +49734,13 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
     JS_FreeAtomRT(rt, b->filename);
     js_free_rt(rt, b->pc2line_buf);
     js_free_rt(rt, b->source);
+    if (b->lily_body_separate) {
+        /* LilyFrame: the body's block starts with whichever of cpool, vardefs and bytecode it has */
+        void *body = b->cpool ? (void *)b->cpool : b->vardefs ? (void *)b->vardefs : (void *)b->byte_code_buf;
+        js_free_rt(rt, body);
+    }
+    if (b->lily_lazy)
+        js_lazy_source_free(rt, b->lily_lazy);
 
     remove_gc_object(&b->header);
     if (rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES && JS_REF_COUNT(b) != 0) {
@@ -51265,7 +51341,10 @@ static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
     JSFunctionBytecode *b = JS_VALUE_GET_PTR(obj);
     uint32_t flags;
     int idx, i;
+    size_t body_pos;
 
+    if (b->lily_lazy && js_function_load_body(s->ctx, b))
+        goto fail;
     bc_put_u8(s, BC_TAG_FUNCTION_BYTECODE);
     flags = idx = 0;
     bc_set_flags(&flags, &idx, b->has_prototype, 1);
@@ -51290,6 +51369,24 @@ static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
     bc_put_leb128(s, b->stack_size);
     bc_put_leb128(s, b->var_ref_count);
     bc_put_leb128(s, b->closure_var_count);
+
+    /* LilyFrame: the closure variables (what a closure of it needs), then its body behind its length (read on its
+       first call): the counts of its cpool, bytecode and locals, its locals, cpool, bytecode and debug information */
+    for(i = 0; i < b->closure_var_count; i++) {
+        JSClosureVar *cv = &b->closure_var[i];
+        bc_put_atom(s, cv->var_name);
+        bc_put_leb128(s, cv->var_idx);
+        flags = idx = 0;
+        bc_set_flags(&flags, &idx, cv->closure_type, 3);
+        bc_set_flags(&flags, &idx, cv->is_const, 1);
+        bc_set_flags(&flags, &idx, cv->is_lexical, 1);
+        bc_set_flags(&flags, &idx, cv->var_kind, 4);
+        assert(idx <= 16);
+        bc_put_leb128(s, flags);
+    }
+    body_pos = s->dbuf.size;
+    bc_put_u32(s, 0);
+
     bc_put_leb128(s, b->cpool_count);
     bc_put_leb128(s, b->byte_code_len);
     if (b->vardefs) {
@@ -51312,19 +51409,6 @@ static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
         }
     } else {
         bc_put_leb128(s, 0);
-    }
-
-    for(i = 0; i < b->closure_var_count; i++) {
-        JSClosureVar *cv = &b->closure_var[i];
-        bc_put_atom(s, cv->var_name);
-        bc_put_leb128(s, cv->var_idx);
-        flags = idx = 0;
-        bc_set_flags(&flags, &idx, cv->closure_type, 3);
-        bc_set_flags(&flags, &idx, cv->is_const, 1);
-        bc_set_flags(&flags, &idx, cv->is_lexical, 1);
-        bc_set_flags(&flags, &idx, cv->var_kind, 4);
-        assert(idx <= 16);
-        bc_put_leb128(s, flags);
     }
 
     // write constant pool before code so code can be disassembled
@@ -51350,6 +51434,9 @@ static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
             bc_put_leb128(s, 0);
         }
     }
+    if (s->dbuf.error)
+        goto fail;
+    put_u32(s->dbuf.buf + body_pos, (uint32_t)(s->dbuf.size - body_pos - 4));
     return 0;
  fail:
     return -1;
@@ -51839,7 +51926,43 @@ typedef struct BCReaderState {
     /* used for JS_DUMP_READ_OBJECT */
     const uint8_t *ptr_last;
     int level;
+    /* LilyFrame (JS_ReadModuleAs): the name a module is read under, instead of the one it was compiled under (from) */
+    JSAtom module_name_as;
+    JSAtom module_name_from;
+    /* LilyFrame: where the bodies of functions under the first are read from on their first call (NULL: now) */
+    JSLazySource *lazy;
+    int fn_depth;
+    /* LilyFrame: with a lazy source, where each atom's string is (offset << 2 | type), made on its first use */
+    uint32_t *atom_offsets;
 } BCReaderState;
+
+struct JSLazySource {
+    int ref_count;
+    const uint8_t *buf_start, *buf_end;
+    uint32_t first_atom;
+    uint32_t idx_to_atom_count;
+    JSAtom *idx_to_atom;
+    uint32_t *atom_offsets; /* the atoms not made yet (JS_ATOM_NULL in idx_to_atom): where their strings are */
+    JSAtom module_name_as, module_name_from;
+    void (*release)(void *opaque);
+    void *opaque;
+};
+
+static void js_lazy_source_free(JSRuntime *rt, JSLazySource *src)
+{
+    uint32_t i;
+    if (--src->ref_count > 0)
+        return;
+    for (i = 0; i < src->idx_to_atom_count; i++)
+        JS_FreeAtomRT(rt, src->idx_to_atom[i]);
+    js_free_rt(rt, src->idx_to_atom);
+    js_free_rt(rt, src->atom_offsets);
+    JS_FreeAtomRT(rt, src->module_name_as);
+    JS_FreeAtomRT(rt, src->module_name_from);
+    if (src->release)
+        src->release(src->opaque);
+    js_free_rt(rt, src);
+}
 
 #ifdef ENABLE_DUMPS // JS_DUMP_READ_OBJECT
 static void JS_PRINTF_FORMAT_ATTR(2, 3) bc_read_trace(BCReaderState *s, JS_PRINTF_FORMAT const char *fmt, ...) {
@@ -51984,6 +52107,8 @@ static int bc_get_buf(BCReaderState *s, void *buf, uint32_t buf_len)
     return 0;
 }
 
+static JSString *JS_ReadString(BCReaderState *s); /* LilyFrame: atoms made on their first use */
+
 static int bc_idx_to_atom(BCReaderState *s, JSAtom *patom, uint32_t idx)
 {
     JSAtom atom;
@@ -51999,6 +52124,26 @@ static int bc_idx_to_atom(BCReaderState *s, JSAtom *patom, uint32_t idx)
                                 (unsigned int)(s->ptr - s->buf_start));
             *patom = JS_ATOM_NULL;
             return s->error_state = -1;
+        }
+        if (unlikely(s->idx_to_atom[idx] == JS_ATOM_NULL) && s->atom_offsets && s->atom_offsets[idx]) {
+            /* LilyFrame: an atom of a lazy source, made now (the table keeps it for the functions read later) */
+            uint32_t packed = s->atom_offsets[idx];
+            const uint8_t *save = s->ptr;
+            JSString *p;
+            s->ptr = s->buf_start + (packed >> 2);
+            p = JS_ReadString(s);
+            s->ptr = save;
+            if (!p) {
+                *patom = JS_ATOM_NULL;
+                return s->error_state = -1;
+            }
+            atom = __JS_NewAtom(s->ctx->rt, p, packed & 3);
+            if (atom == JS_ATOM_NULL) {
+                *patom = JS_ATOM_NULL;
+                return s->error_state = -1;
+            }
+            s->idx_to_atom[idx] = atom;
+            s->atom_offsets[idx] = 0;
         }
         atom = JS_DupAtom(s->ctx, s->idx_to_atom[idx]);
     }
@@ -52068,18 +52213,19 @@ static uint32_t bc_get_flags(uint32_t flags, int *pidx, int n)
     return val;
 }
 
+/* LilyFrame: into bc_buf (the function's body block); b->byte_code_len counts the atoms already resolved, for a free on
+   failure, and is bc_len once all are. */
 static int JS_ReadFunctionBytecode(BCReaderState *s, JSFunctionBytecode *b,
-                                   int byte_code_offset, uint32_t bc_len)
+                                   uint8_t *bc_buf, uint32_t bc_len)
 {
-    uint8_t *bc_buf;
     int pos, len, op;
     JSAtom atom;
     uint32_t idx;
 
-    bc_buf = (uint8_t*)b + byte_code_offset;
+    b->byte_code_buf = bc_buf;
+    b->byte_code_len = 0;
     if (bc_get_buf(s, bc_buf, bc_len))
         return -1;
-    b->byte_code_buf = bc_buf;
 
     pos = 0;
     while (pos < bc_len) {
@@ -52116,6 +52262,7 @@ static int JS_ReadFunctionBytecode(BCReaderState *s, JSFunctionBytecode *b,
 #endif
         pos += len;
     }
+    b->byte_code_len = bc_len;
     return 0;
 }
 
@@ -52184,6 +52331,116 @@ static int BC_add_object_ref(BCReaderState *s, JSValue obj)
     return BC_add_object_ref1(s, JS_VALUE_GET_OBJ(obj));
 }
 
+/* LilyFrame: a function's body (after its header and closure variables, behind its length): the counts of its cpool,
+   bytecode and locals, its locals, cpool (the functions in it read as s->lazy says), bytecode and debug information,
+   in one block of its own (b->lily_body_separate). */
+static int js_read_function_body(BCReaderState *s, JSFunctionBytecode *b)
+{
+    JSContext *ctx = s->ctx;
+    int i, idx, cpool_count, bc_len, local_count;
+    size_t cpool_offset, vardefs_offset, byte_code_offset, body_size;
+    uint8_t v8, *body = NULL;
+
+    if (bc_get_leb128_int(s, &cpool_count))
+        return -1;
+    if (bc_get_leb128_int(s, &bc_len))
+        return -1;
+    if (bc_get_leb128_int(s, &local_count))
+        return -1;
+    if (cpool_count < 0 || bc_len < 0 || local_count < 0 ||
+        (local_count != 0 && local_count != b->arg_count + b->var_count)) {
+        JS_ThrowSyntaxError(ctx, "invalid function body");
+        return s->error_state = -1;
+    }
+    cpool_offset = 0;
+    vardefs_offset = cpool_offset + (size_t)cpool_count * sizeof(*b->cpool);
+    byte_code_offset = vardefs_offset + (size_t)local_count * sizeof(*b->vardefs);
+    body_size = byte_code_offset + (size_t)bc_len;
+    if (body_size != 0) {
+        body = js_mallocz(ctx, body_size);
+        if (!body)
+            return -1;
+    }
+    /* the block's start is whichever of these it has (free_function_bytecode); counts that free nothing yet */
+    b->lily_body_separate = 1;
+    if (cpool_count != 0)
+        b->cpool = (JSValue *)(body + cpool_offset);
+    if (local_count != 0)
+        b->vardefs = (JSVarDef *)(body + vardefs_offset);
+    if (bc_len != 0)
+        b->byte_code_buf = body + byte_code_offset;
+    b->byte_code_len = 0;
+
+    for(i = 0; i < local_count; i++) {
+        JSVarDef *vd = &b->vardefs[i];
+        if (bc_get_atom(s, &vd->var_name))
+            return -1;
+        if (bc_get_leb128_int(s, &vd->scope_level))
+            return -1;
+        if (bc_get_leb128_int(s, &vd->scope_next))
+            return -1;
+        vd->scope_next--;
+        if (bc_get_u8(s, &v8))
+            return -1;
+        idx = 0;
+        vd->var_kind = bc_get_flags(v8, &idx, 4);
+        vd->is_const = bc_get_flags(v8, &idx, 1);
+        vd->is_lexical = bc_get_flags(v8, &idx, 1);
+        vd->is_captured = bc_get_flags(v8, &idx, 1);
+        if (vd->is_captured) {
+            if (bc_get_leb128_u16(s, &vd->var_ref_idx))
+                return -1;
+        }
+    }
+    s->fn_depth++;
+    for(i = 0; i < cpool_count; i++) {
+        JSValue val = JS_ReadObjectRec(s);
+        if (JS_IsException(val)) {
+            s->fn_depth--;
+            return -1;
+        }
+        b->cpool[i] = val;
+        b->cpool_count = i + 1;
+    }
+    s->fn_depth--;
+    if (bc_len != 0 && JS_ReadFunctionBytecode(s, b, b->byte_code_buf, bc_len))
+        return -1;
+    if (!b->lily_has_debug)
+        return 0;
+
+    if (bc_get_atom(s, &b->filename))
+        return -1;
+    if (s->module_name_from != JS_ATOM_NULL && b->filename == s->module_name_from) {
+        /* JS_ReadModuleAs: import.meta finds its module by the name its functions carry */
+        JS_FreeAtom(ctx, b->filename);
+        b->filename = JS_DupAtom(ctx, s->module_name_as);
+    }
+    if (bc_get_leb128_int(s, &b->line_num))
+        return -1;
+    if (bc_get_leb128_int(s, &b->col_num))
+        return -1;
+    if (bc_get_leb128_int(s, &b->pc2line_len))
+        return -1;
+    if (b->pc2line_len) {
+        b->pc2line_buf = js_mallocz(ctx, b->pc2line_len);
+        if (!b->pc2line_buf)
+            return -1;
+        if (bc_get_buf(s, b->pc2line_buf, b->pc2line_len))
+            return -1;
+    }
+    if (bc_get_leb128_int(s, &b->source_len))
+        return -1;
+    if (b->source_len) {
+        /* b->source is a UTF-8 encoded null terminated C string */
+        b->source = js_mallocz(ctx, b->source_len + 1);
+        if (!b->source)
+            return -1;
+        if (bc_get_buf(s, b->source, b->source_len))
+            return -1;
+    }
+    return 0;
+}
+
 static JSValue JS_ReadFunctionTag(BCReaderState *s)
 {
     JSContext *ctx = s->ctx;
@@ -52191,12 +52448,11 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
     JSValue obj = JS_UNDEFINED;
     uint16_t v16;
     uint8_t v8;
-    int idx, i, local_count, has_debug_info;
-    int function_size, cpool_offset, byte_code_offset;
-    int closure_var_offset, vardefs_offset;
+    int idx, i, has_debug_info;
+    size_t function_size;
+    uint32_t body_len;
 
     memset(&bc, 0, sizeof(bc));
-    //bc.gc_header.mark = 0;
 
     if (bc_get_u16(s, &v16))
         goto fail;
@@ -52229,197 +52485,129 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
         goto fail;
     if (bc_get_leb128_u16(s, &bc.closure_var_count))
         goto fail;
-    if (bc_get_leb128_int(s, &bc.cpool_count))
-        goto fail;
-    if (bc_get_leb128_int(s, &bc.byte_code_len))
-        goto fail;
-    if (bc_get_leb128_int(s, &local_count))
-        goto fail;
 
-    function_size = sizeof(*b);
-    cpool_offset = (function_size + 7) & ~7;
-    function_size = cpool_offset + bc.cpool_count * sizeof(*bc.cpool);
-    vardefs_offset = function_size;
-    function_size += local_count * sizeof(*bc.vardefs);
-    closure_var_offset = function_size;
-    function_size += bc.closure_var_count * sizeof(*bc.closure_var);
-    byte_code_offset = function_size;
-    function_size += bc.byte_code_len;
-
+    /* LilyFrame: the header and the closure variables in the function's own block, its body in another */
+    function_size = sizeof(*b) + (size_t)bc.closure_var_count * sizeof(*bc.closure_var);
     b = js_mallocz(ctx, function_size);
     if (!b)
         goto fail;
-
     memcpy(b, &bc, sizeof(*b));
     bc.func_name = JS_ATOM_NULL;
     JS_REF_COUNT(b) = 1;
-    if (local_count != 0) {
-        b->vardefs = (void *)((uint8_t*)b + vardefs_offset);
-    }
-    if (b->closure_var_count != 0) {
-        b->closure_var = (void *)((uint8_t*)b + closure_var_offset);
-    }
-    if (b->cpool_count != 0) {
-        b->cpool = (void *)((uint8_t*)b + cpool_offset);
-    }
-
+    b->lily_has_debug = has_debug_info;
+    if (b->closure_var_count != 0)
+        b->closure_var = (void *)((uint8_t*)b + sizeof(*b));
     add_gc_object(ctx->rt, &b->header, JS_GC_OBJ_TYPE_FUNCTION_BYTECODE);
-
     obj = JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b);
 
-#ifdef ENABLE_DUMPS // JS_DUMP_READ_OBJECT
-    if (check_dump_flag(s->ctx->rt, JS_DUMP_READ_OBJECT)) {
-        if (b->func_name) {
-            bc_read_trace(s, "name: ");
-            print_atom(s->ctx, b->func_name);
-            printf("\n");
-        }
+    for(i = 0; i < b->closure_var_count; i++) {
+        JSClosureVar *cv = &b->closure_var[i];
+        int var_idx, flags;
+        if (bc_get_atom(s, &cv->var_name))
+            goto fail;
+        if (bc_get_leb128_int(s, &var_idx))
+            goto fail;
+        cv->var_idx = var_idx;
+        if (bc_get_leb128_int(s, &flags))
+            goto fail;
+        idx = 0;
+        cv->closure_type = bc_get_flags(flags, &idx, 3);
+        cv->is_const = bc_get_flags(flags, &idx, 1);
+        cv->is_lexical = bc_get_flags(flags, &idx, 1);
+        cv->var_kind = bc_get_flags(flags, &idx, 4);
     }
-#endif
-    bc_read_trace(s, "args=%d vars=%d defargs=%d closures=%d cpool=%d\n",
-                  b->arg_count, b->var_count, b->defined_arg_count,
-                  b->closure_var_count, b->cpool_count);
-    bc_read_trace(s, "stack=%d bclen=%d locals=%d\n",
-                  b->stack_size, b->byte_code_len, local_count);
 
-    if (local_count != 0) {
-        bc_read_trace(s, "vars {\n");
-        bc_read_trace(s, "off flags scope name\n");
-        for(i = 0; i < local_count; i++) {
-            JSVarDef *vd = &b->vardefs[i];
-            if (bc_get_atom(s, &vd->var_name))
-                goto fail;
-            if (bc_get_leb128_int(s, &vd->scope_level))
-                goto fail;
-            if (bc_get_leb128_int(s, &vd->scope_next))
-                goto fail;
-            vd->scope_next--;
-            if (bc_get_u8(s, &v8))
-                goto fail;
-            idx = 0;
-            vd->var_kind = bc_get_flags(v8, &idx, 4);
-            vd->is_const = bc_get_flags(v8, &idx, 1);
-            vd->is_lexical = bc_get_flags(v8, &idx, 1);
-            vd->is_captured = bc_get_flags(v8, &idx, 1);
-            if (vd->is_captured) {
-                if (bc_get_leb128_u16(s, &vd->var_ref_idx))
-                    goto fail;
-            }
-#ifdef ENABLE_DUMPS // JS_DUMP_READ_OBJECT
-            if (check_dump_flag(s->ctx->rt, JS_DUMP_READ_OBJECT)) {
-                bc_read_trace(s, "%3d  %d%c%c%c %4d  ",
-                              i, vd->var_kind,
-                              vd->is_const ? 'C' : '.',
-                              vd->is_lexical ? 'L' : '.',
-                              vd->is_captured ? 'X' : '.',
-                              vd->scope_level);
-                print_atom(s->ctx, vd->var_name);
-                printf("\n");
-            }
-#endif
-        }
-        bc_read_trace(s, "}\n");
-    }
-    if (b->closure_var_count != 0) {
-        bc_read_trace(s, "closure vars {\n");
-        bc_read_trace(s, "off  flags idx  name\n");
-        for(i = 0; i < b->closure_var_count; i++) {
-            JSClosureVar *cv = &b->closure_var[i];
-            int var_idx, flags;
-            if (bc_get_atom(s, &cv->var_name))
-                goto fail;
-            if (bc_get_leb128_int(s, &var_idx))
-                goto fail;
-            cv->var_idx = var_idx;
-            if (bc_get_leb128_int(s, &flags))
-                goto fail;
-            idx = 0;
-            cv->closure_type = bc_get_flags(flags, &idx, 3);
-            cv->is_const = bc_get_flags(flags, &idx, 1);
-            cv->is_lexical = bc_get_flags(flags, &idx, 1);
-            cv->var_kind = bc_get_flags(flags, &idx, 4);
-#ifdef ENABLE_DUMPS // JS_DUMP_READ_OBJECT
-            if (check_dump_flag(s->ctx->rt, JS_DUMP_READ_OBJECT)) {
-                bc_read_trace(s, "%3d  %d:%d%c%c %3d  ",
-                              i, cv->var_kind, cv->closure_type,
-                              cv->is_const ? 'C' : '.',
-                              cv->is_lexical ? 'X' : '.',
-                              cv->var_idx);
-                print_atom(s->ctx, cv->var_name);
-                printf("\n");
-            }
-#endif
-        }
-        bc_read_trace(s, "}\n");
-    }
-    if (b->cpool_count != 0) {
-        bc_read_trace(s, "cpool {\n");
-        for(i = 0; i < b->cpool_count; i++) {
-            JSValue val;
-            val = JS_ReadObjectRec(s);
-            if (JS_IsException(val))
-                goto fail;
-            b->cpool[i] = val;
-        }
-        bc_read_trace(s, "}\n");
-    }
-    {
-        bc_read_trace(s, "bytecode {\n");
-        if (JS_ReadFunctionBytecode(s, b, byte_code_offset, b->byte_code_len))
-            goto fail;
-        bc_read_trace(s, "}\n");
-    }
-    if (!has_debug_info)
-        goto nodebug;
-
-    /* read optional debug information */
-    bc_read_trace(s, "debug {\n");
-    if (bc_get_atom(s, &b->filename))
+    if (bc_get_u32(s, &body_len))
         goto fail;
-    if (bc_get_leb128_int(s, &b->line_num))
+    if (body_len > (uint32_t)(s->buf_end - s->ptr)) {
+        bc_read_error_end(s);
         goto fail;
-    if (bc_get_leb128_int(s, &b->col_num))
-        goto fail;
-#ifdef ENABLE_DUMPS // JS_DUMP_READ_OBJECT
-    if (check_dump_flag(s->ctx->rt, JS_DUMP_READ_OBJECT)) {
-        bc_read_trace(s, "filename: ");
-        print_atom(s->ctx, b->filename);
-        printf(", line: %d, column: %d\n", b->line_num, b->col_num);
     }
-#endif
-    if (bc_get_leb128_int(s, &b->pc2line_len))
-        goto fail;
-    if (b->pc2line_len) {
-        bc_read_trace(s, "positions: %d bytes\n", b->pc2line_len);
-        b->pc2line_buf = js_mallocz(ctx, b->pc2line_len);
-        if (!b->pc2line_buf)
-            goto fail;
-        if (bc_get_buf(s, b->pc2line_buf, b->pc2line_len))
-            goto fail;
-    }
-    if (bc_get_leb128_int(s, &b->source_len))
-        goto fail;
-    if (b->source_len) {
-        bc_read_trace(s, "source: %d bytes\n", b->source_len);
-        if (s->ptr_last)
-            s->ptr_last += b->source_len;  // omit source code hex dump
-        /* b->source is a UTF-8 encoded null terminated C string */
-        b->source = js_mallocz(ctx, b->source_len + 1);
-        if (!b->source)
-            goto fail;
-        if (bc_get_buf(s, b->source, b->source_len))
-            goto fail;
-    }
-    bc_read_trace(s, "}\n");
-
- nodebug:
     b->realm = JS_DupContext(ctx);
+    if (s->lazy && s->fn_depth > 0) {
+        /* read on its first call (js_function_load_body); until then it has no cpool, locals or bytecode */
+        b->lily_lazy = s->lazy;
+        b->lily_lazy->ref_count++;
+        b->lily_lazy_offset = (uint32_t)(s->ptr - s->buf_start);
+        s->ptr += body_len;
+    } else {
+        const uint8_t *end = s->ptr + body_len;
+        if (js_read_function_body(s, b))
+            goto fail;
+        if (s->ptr != end) {
+            JS_ThrowSyntaxError(ctx, "invalid function body length");
+            s->error_state = -1;
+            goto fail;
+        }
+    }
     return obj;
 
  fail:
     JS_FreeAtom(ctx, bc.func_name);
     JS_FreeValue(ctx, obj);
     return JS_EXCEPTION;
+}
+
+/* LilyFrame: a function read from lazy bytecode, its body read now (its first call, or anything that needs it). On
+   failure (memory) it stays unread, to be read again. */
+static int js_function_load_body(JSContext *ctx, JSFunctionBytecode *b)
+{
+    JSLazySource *src = b->lily_lazy;
+    BCReaderState ss, *s = &ss;
+    int ret;
+
+    if (!src)
+        return 0;
+    memset(s, 0, sizeof(*s));
+    s->ctx = ctx;
+    s->buf_start = src->buf_start;
+    s->buf_end = src->buf_end;
+    s->ptr = src->buf_start + b->lily_lazy_offset;
+    s->allow_bytecode = true;
+    s->first_atom = src->first_atom;
+    s->idx_to_atom = src->idx_to_atom;
+    s->idx_to_atom_count = src->idx_to_atom_count;
+    s->atom_offsets = src->atom_offsets;
+    s->module_name_as = src->module_name_as;
+    s->module_name_from = src->module_name_from;
+    s->lazy = src;
+    s->fn_depth = 1;
+    b->lily_lazy = NULL;
+    ret = js_read_function_body(s, b);
+    js_free(ctx, s->objects);
+    if (ret == 0) {
+        js_lazy_source_free(ctx->rt, src);
+        return 0;
+    }
+    /* undo what was read: the function is again one to read */
+    {
+        JSRuntime *rt = ctx->rt;
+        void *body = b->cpool ? (void *)b->cpool : b->vardefs ? (void *)b->vardefs : (void *)b->byte_code_buf;
+        if (b->byte_code_buf)
+            free_bytecode_atoms(rt, b->byte_code_buf, b->byte_code_len, true);
+        if (b->vardefs) {
+            for(int i = 0; i < b->arg_count + b->var_count; i++)
+                JS_FreeAtomRT(rt, b->vardefs[i].var_name);
+        }
+        for(int i = 0; i < b->cpool_count; i++)
+            JS_FreeValueRT(rt, b->cpool[i]);
+        JS_FreeAtomRT(rt, b->filename);
+        js_free_rt(rt, b->pc2line_buf);
+        js_free_rt(rt, b->source);
+        js_free_rt(rt, body);
+        b->cpool = NULL;
+        b->vardefs = NULL;
+        b->byte_code_buf = NULL;
+        b->cpool_count = 0;
+        b->byte_code_len = 0;
+        b->filename = JS_ATOM_NULL;
+        b->pc2line_buf = NULL;
+        b->pc2line_len = 0;
+        b->source = NULL;
+        b->source_len = 0;
+        b->lily_lazy = src;
+    }
+    return -1;
 }
 
 static JSValue JS_ReadModule(BCReaderState *s)
@@ -52433,6 +52621,12 @@ static JSValue JS_ReadModule(BCReaderState *s)
 
     if (bc_get_atom(s, &module_name))
         goto fail;
+    if (s->module_name_as != JS_ATOM_NULL && s->module_name_from == JS_ATOM_NULL) {
+        /* before js_new_module_def: its imports resolve from the name it is read under; its functions, read next, carry
+           the name it was compiled under (module_name_from), changed to it too */
+        s->module_name_from = module_name;
+        module_name = JS_DupAtom(ctx, s->module_name_as);
+    }
 #ifdef ENABLE_DUMPS // JS_DUMP_READ_OBJECT
     if (check_dump_flag(s->ctx->rt, JS_DUMP_READ_OBJECT)) {
         bc_read_trace(s, "name: ");
@@ -53014,6 +53208,11 @@ static int JS_ReadObjectAtoms(BCReaderState *s)
                                     sizeof(s->idx_to_atom[0]));
         if (!s->idx_to_atom)
             return s->error_state = -1;
+        if (s->lazy && (size_t)(s->buf_end - s->buf_start) < ((size_t)1 << 30)) {
+            s->atom_offsets = js_mallocz(s->ctx, s->idx_to_atom_count * sizeof(s->atom_offsets[0]));
+            if (!s->atom_offsets)
+                return s->error_state = -1;
+        }
     }
     for(i = 0; i < s->idx_to_atom_count; i++) {
         if (bc_get_u8(s, &type)) {
@@ -53032,6 +53231,20 @@ static int JS_ReadObjectAtoms(BCReaderState *s)
             if (type < JS_ATOM_TYPE_STRING || type >= JS_ATOM_TYPE_PRIVATE) {
                 JS_ThrowInternalError(s->ctx, "invalid symbol type %d", type);
                 return -1;
+            }
+            if (s->atom_offsets) {
+                /* LilyFrame: made on its first use (bc_idx_to_atom); its string skipped */
+                uint32_t len;
+                size_t size;
+                uint32_t at = (uint32_t)(s->ptr - s->buf_start);
+                if (bc_get_leb128(s, &len))
+                    return -1;
+                size = (size_t)(len >> 1) << (len & 1);
+                if ((len >> 1) > JS_STRING_LEN_MAX || (size_t)(s->buf_end - s->ptr) < size)
+                    return bc_read_error_end(s);
+                s->ptr += size;
+                s->atom_offsets[i] = at << 2 | type;
+                continue;
             }
             p = JS_ReadString(s);
             if (!p)
@@ -53055,20 +53268,51 @@ static void bc_reader_free(BCReaderState *s)
         }
         js_free(s->ctx, s->idx_to_atom);
     }
+    js_free(s->ctx, s->atom_offsets);
     js_free(s->ctx, s->objects);
+    JS_FreeAtom(s->ctx, s->module_name_from);
 }
+
+static JSValue js_read_object(JSContext *ctx, const uint8_t *buf, size_t buf_len,
+                              int flags, JSSABTab *psab_tab, JSAtom module_name_as,
+                              bool lazy, void (*release)(void *opaque), void *opaque);
 
 JSValue JS_ReadObject2(JSContext *ctx, const uint8_t *buf, size_t buf_len,
                        int flags, JSSABTab *psab_tab)
 {
+    return js_read_object(ctx, buf, buf_len, flags, psab_tab, JS_ATOM_NULL, false, NULL, NULL);
+}
+
+/* LilyFrame: reads a module's bytecode under another name than the one it was compiled under (a site's path at build
+   time, a file's path in a desktop host): QuickJS resolves its imports as it reads it, from that name. */
+JSValue JS_ReadModuleAs(JSContext *ctx, const uint8_t *buf, size_t buf_len, int flags, JSAtom name)
+{
+    return js_read_object(ctx, buf, buf_len, flags, NULL, name, false, NULL, NULL);
+}
+
+/* LilyFrame: bytecode whose functions under the first (a module's or a script's own) have their bodies read on their
+   first call. buf stays readable until release(opaque), called when the last such function is read or freed (at once
+   when there is none); name as JS_ReadModuleAs (JS_ATOM_NULL: the compiled one). */
+JSValue JS_ReadObjectLazy(JSContext *ctx, const uint8_t *buf, size_t buf_len, int flags, JSAtom name,
+                          void (*release)(void *opaque), void *opaque)
+{
+    return js_read_object(ctx, buf, buf_len, flags, NULL, name, true, release, opaque);
+}
+
+static JSValue js_read_object(JSContext *ctx, const uint8_t *buf, size_t buf_len,
+                              int flags, JSSABTab *psab_tab, JSAtom module_name_as,
+                              bool lazy, void (*release)(void *opaque), void *opaque)
+{
     BCReaderState ss, *s = &ss;
     JSValue obj;
+    JSLazySource *src = NULL;
 
     ctx->binary_object_count += 1;
     ctx->binary_object_size += buf_len;
 
     memset(s, 0, sizeof(*s));
     s->ctx = ctx;
+    s->module_name_as = module_name_as;
     s->buf_start = buf;
     s->buf_end = buf + buf_len;
     s->ptr = buf;
@@ -53079,10 +53323,36 @@ JSValue JS_ReadObject2(JSContext *ctx, const uint8_t *buf, size_t buf_len,
         s->first_atom = JS_ATOM_END;
     else
         s->first_atom = 1;
+    if (lazy && s->allow_bytecode) {
+        src = js_mallocz(ctx, sizeof(*src));
+        if (src) {
+            src->ref_count = 1;
+            src->buf_start = buf;
+            src->buf_end = buf + buf_len;
+            src->first_atom = s->first_atom;
+            src->release = release;
+            src->opaque = opaque;
+            s->lazy = src;
+        }
+    }
     if (JS_ReadObjectAtoms(s)) {
         obj = JS_EXCEPTION;
     } else {
         obj = JS_ReadObjectRec(s);
+    }
+    if (src) {
+        /* the atoms (made or still to make) and names for the functions still to read: theirs now */
+        src->idx_to_atom = s->idx_to_atom;
+        src->idx_to_atom_count = s->idx_to_atom_count;
+        src->atom_offsets = s->atom_offsets;
+        s->idx_to_atom = NULL;
+        s->idx_to_atom_count = 0;
+        s->atom_offsets = NULL;
+        src->module_name_as = JS_DupAtom(ctx, s->module_name_as);
+        src->module_name_from = JS_DupAtom(ctx, s->module_name_from);
+        js_lazy_source_free(ctx->rt, src);
+    } else if (lazy && release) {
+        release(opaque);
     }
     if (psab_tab) {
         psab_tab->tab = s->sab_tab;
@@ -55136,6 +55406,8 @@ static JSValue js_function_toString(JSContext *ctx, JSValueConst this_val,
     p = JS_VALUE_GET_OBJ(this_val);
     if (js_class_has_bytecode(p->class_id)) {
         JSFunctionBytecode *b = p->u.func.function_bytecode;
+        if (b->lily_lazy && js_function_load_body(b->realm, b))
+            return JS_EXCEPTION;
         /* `b->source` must be pure ASCII or UTF-8 encoded */
         if (b->source)
             return JS_NewStringLen(ctx, b->source, b->source_len);

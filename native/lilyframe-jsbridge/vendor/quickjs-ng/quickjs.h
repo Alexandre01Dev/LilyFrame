@@ -1323,6 +1323,12 @@ JS_EXTERN uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst o
 JS_EXTERN JSValue JS_ReadObject(JSContext *ctx, const uint8_t *buf, size_t buf_len, int flags);
 JS_EXTERN JSValue JS_ReadObject2(JSContext *ctx, const uint8_t *buf, size_t buf_len,
                                  int flags, JSSABTab *psab_tab);
+/* LilyFrame: a module's bytecode read under another name than it was compiled under (its imports resolve from it). */
+JS_EXTERN JSValue JS_ReadModuleAs(JSContext *ctx, const uint8_t *buf, size_t buf_len, int flags, JSAtom name);
+/* LilyFrame: bytecode whose functions under the first have their bodies read on their first call; buf stays readable
+   until release(opaque) (at once when no function waits); name as JS_ReadModuleAs, or JS_ATOM_NULL. */
+JS_EXTERN JSValue JS_ReadObjectLazy(JSContext *ctx, const uint8_t *buf, size_t buf_len, int flags, JSAtom name,
+                                    void (*release)(void *opaque), void *opaque);
 /* instantiate and evaluate a bytecode function. Only used when
    reading a script or module with JS_ReadObject() */
 JS_EXTERN JSValue JS_EvalFunction(JSContext *ctx, JSValue fun_obj);
