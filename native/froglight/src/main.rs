@@ -781,17 +781,17 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             match scripts.as_mut() {
                 Some(s) => s.frame(w, &mut view),
                 None if view.frames >= 1 => {
-                    let s = lilyframe_host::scripts::Scripts::start(
+                    let s = lilyframe_host::scripts::Scripts::start_with(
                         w,
                         &mut view,
                         dom.as_ref().unwrap(),
                         &bytecode,
                         (bounds.w as f64, bounds.h as f64),
+                        live.take(),
                     );
                     w.set_budget(250);
                     println!("scripts: started ({} of {} scripts' bytecode given)", s.bytecode_given, bytecode.len());
                     let mut s = s;
-                    s.live = live.take();
                     if let Some(name) = &args.eval {
                         s.call_function(w, &mut view, name, "");
                     }

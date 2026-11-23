@@ -137,6 +137,18 @@ fn simple(text: &str) -> bool {
 impl Scripts {
     /// Loads the page's DOM into the world and runs its scripts (the bundle's bytecode given first).
     pub fn start(world: &mut dyn JsWorld, view: &mut View, dom: &Dom, bytecode: &[Bytecode], viewport: (f64, f64)) -> Scripts {
+        Self::start_with(world, view, dom, bytecode, viewport, None)
+    }
+
+    /// As `start`, with the page compiled in the process (its DOM given the records from the first script on).
+    pub fn start_with(
+        world: &mut dyn JsWorld,
+        view: &mut View,
+        dom: &Dom,
+        bytecode: &[Bytecode],
+        viewport: (f64, f64),
+        live: Option<crate::live::LiveSite>,
+    ) -> Scripts {
         let mut text_parent = HashMap::new();
         let mut styles = std::collections::HashSet::new();
         if let Some(tree) = json::parse(&dom.document) {
@@ -174,7 +186,7 @@ impl Scripts {
             texts_in_place: 0,
             bytecode_given: 0,
             reported: false,
-            live: None,
+            live,
             compiles: 0,
         };
         for code in bytecode {
