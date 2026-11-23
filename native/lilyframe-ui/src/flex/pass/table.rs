@@ -527,7 +527,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// A cell laid out with `border` (its collapsed border) in place of its own and without a height of its own (the
     /// least its rows get): a variant, kept while its style stays the same; the cell itself when it needs neither.
     fn cell_variant(&mut self, node: u32, border: Option<Edges>) -> Result<u32, PassError> {
-        let original = self.source.style(node);
+        let original = self.style(node);
         let style = Style {
             border: border.unwrap_or(original.border),
             height: Length::Auto,
@@ -550,6 +550,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 source: node,
                 heads: Heads::EMPTY,
                 style,
+                frame: self.frame,
             },
         )?;
         self.ws.sources[node as usize].cell = index as u32;

@@ -203,6 +203,67 @@ public readonly record struct UiCursorHit(UiNodeId Node, UiCursor Cursor, uint I
 [StructLayout(LayoutKind.Sequential)]
 public readonly record struct UiScroll(UiNodeId Node, double X, double Y, double MaxX = 0, double MaxY = 0);
 
+/// <summary>What <see cref="UiBox"/> says of a node's box (<c>LF_UI_BOX_*</c>, document ABI 26).</summary>
+[Flags]
+public enum UiBoxFlags : uint
+{
+    /// <summary>No box (<c>display: none</c> on it or an ancestor, <c>display: contents</c>), or no live node.</summary>
+    None = 0,
+    /// <summary>It has a box.</summary>
+    LaidOut = 1,
+    /// <summary>A scroll container (<c>overflow</c> hidden, scroll or auto).</summary>
+    Scrolls = 2,
+    /// <summary>A fixed box or inside one: no scroll offset moves it.</summary>
+    Fixed = 4,
+    /// <summary>An inline box: its client sizes are zero.</summary>
+    Inline = 8,
+}
+
+/// <summary>A node's boxes as the CSSOM View reads them (<c>lf_ui_box</c>, document ABI 26), in scene coordinates.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public readonly record struct UiBox
+{
+    /// <summary>The node, <see cref="UiNodeId.None"/> for one that is not live.</summary>
+    public readonly UiNodeId Node;
+    /// <summary>What the box is.</summary>
+    public readonly UiBoxFlags Flags;
+    private readonly uint _reserved;
+    /// <summary>The border box where it is drawn (<c>getBoundingClientRect</c>): as laid out, moved by its scroll
+    /// containers' offsets.</summary>
+    public readonly double X;
+    /// <summary>See <see cref="X"/>.</summary>
+    public readonly double Y;
+    /// <summary>See <see cref="X"/>.</summary>
+    public readonly double Width;
+    /// <summary>See <see cref="X"/>.</summary>
+    public readonly double Height;
+    /// <summary>Used margins, physical (auto ones as distributed).</summary>
+    public readonly UiEdges Margin;
+    /// <summary>Border widths (<c>clientLeft</c>, <c>clientTop</c>).</summary>
+    public readonly UiEdges Border;
+    /// <summary>Used padding.</summary>
+    public readonly UiEdges Padding;
+    /// <summary>The padding box less the scrollbars (<c>clientWidth</c>); 0 for an inline box.</summary>
+    public readonly double ClientWidth;
+    /// <summary>See <see cref="ClientWidth"/>.</summary>
+    public readonly double ClientHeight;
+    /// <summary>The client size plus how far it scrolls (<c>scrollWidth</c>).</summary>
+    public readonly double ScrollWidth;
+    /// <summary>See <see cref="ScrollWidth"/>.</summary>
+    public readonly double ScrollHeight;
+    /// <summary>Where it is scrolled (<c>scrollLeft</c>).</summary>
+    public readonly double ScrollX;
+    /// <summary>See <see cref="ScrollX"/>.</summary>
+    public readonly double ScrollY;
+    /// <summary>Its nearest positioned ancestor, else (when it is not positioned) its nearest table cell or table, else
+    /// the root; <see cref="UiNodeId.None"/> for the root and a fixed box.</summary>
+    public readonly UiNodeId OffsetParent;
+    /// <summary>Its border box from the offset parent's padding edge, as laid out (<c>offsetLeft</c>).</summary>
+    public readonly double OffsetX;
+    /// <summary>See <see cref="OffsetX"/>.</summary>
+    public readonly double OffsetY;
+}
+
 /// <summary>A grid container's CSS <c>grid-auto-flow</c> (<c>LF_UI_GRID_FLOW_*</c>, document ABI 16).</summary>
 [Flags]
 public enum UiGridFlow : uint
@@ -410,6 +471,23 @@ public enum UiFloat : uint
     Left = 1,
     /// <summary><c>right</c>.</summary>
     Right = 2,
+}
+
+/// <summary>CSS <c>writing-mode</c> (<c>LF_UI_WRITING_MODE_*</c>, document ABI 25), patched with
+/// <see cref="UiStyleFields.Display"/>: the host sends every node's computed value (it is inherited) and makes an inline
+/// box whose writing mode is not its parent's an inline-block (CSS Writing Modes 3 §3.1).</summary>
+public enum UiWritingMode : uint
+{
+    /// <summary><c>horizontal-tb</c>.</summary>
+    HorizontalTb = 0,
+    /// <summary><c>vertical-rl</c>: lines run down and stack from the right.</summary>
+    VerticalRl = 1,
+    /// <summary><c>vertical-lr</c>: lines run down and stack from the left.</summary>
+    VerticalLr = 2,
+    /// <summary><c>sideways-rl</c>: laid out as <c>vertical-rl</c>.</summary>
+    SidewaysRl = 3,
+    /// <summary><c>sideways-lr</c>: lines run up and stack from the left.</summary>
+    SidewaysLr = 4,
 }
 
 /// <summary>CSS <c>clear</c> (<c>LF_UI_CLEAR_*</c>, document ABI 21), patched with <see cref="UiStyleFields.Position"/>.</summary>
@@ -1001,7 +1079,8 @@ public record struct UiStyle
     public UiPointerFlags Pointer;
     /// <summary>CSS <c>margin-trim</c> (document ABI 20), patched with <see cref="Margin"/>.</summary>
     public UiMarginTrim MarginTrim;
-    private uint _marginTrimReserved;
+    /// <summary>CSS <c>writing-mode</c> (document ABI 25), patched with <see cref="UiStyleFields.Display"/>.</summary>
+    public UiWritingMode WritingMode;
     /// <summary>CSS <c>float</c> (document ABI 21), patched with <see cref="Position"/>.</summary>
     public UiFloat Float;
     /// <summary>CSS <c>clear</c> (document ABI 21), patched with <see cref="Position"/>.</summary>
@@ -1122,6 +1201,7 @@ public record struct UiStyle
         if ((fields & UiStyleFields.Display) != 0)
         {
             masked.Display = Display;
+            masked.WritingMode = WritingMode;
             masked.TableLayout = TableLayout;
             masked.BorderCollapse = BorderCollapse;
             masked.BorderSpacingX = BorderSpacingX;

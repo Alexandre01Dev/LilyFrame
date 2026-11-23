@@ -168,8 +168,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// A block-level box whose border box never overlaps floats: it is laid out beside them (CSS 2.1 §9.5).
     pub(super) fn avoids_floats(&self, node: u32) -> bool {
-        let style = self.source.style(node);
-        independent_context(style)
+        let style = self.style(node);
+        independent_context(&style)
             || matches!(style.display, Display::Flex | Display::Table)
             || self.is_measured(node)
     }
@@ -282,7 +282,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         top: f64,
         anchor: Option<[f64; 3]>,
     ) -> Result<u32, PassError> {
-        let style = self.source.style(child);
+        let style = self.style(child);
         let margins = style.margin.resolve(Some(inner_width));
         let record = self.compute(
             child,

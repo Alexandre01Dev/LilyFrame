@@ -16,10 +16,9 @@ use super::{BUFFER_TOO_SMALL, INVALID_ARGUMENT, OK, PANIC, checked_range, overla
 use crate::flex::{
     Align, AlignContent, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
     Float, GridLine, GridStyle, Justify, JustifyAlign, JustifyContent, Length, MeasureAxis,
-    MeasureMode, MeasureRequest, Overflow, Position, Size, TableStyle, VerticalAlign,
+    MeasureMode, MeasureRequest, Overflow, Position, Size, TableStyle, VerticalAlign, WritingMode,
 };
 
-#[cfg(test)]
 use crate::retained::grid_part;
 use crate::retained::{
     Corners, Failure, GridText, KeyInput, Label, MAX_DOCUMENT_NODES, MAX_OPERATIONS,
@@ -30,11 +29,13 @@ use crate::retained::{
 use crate::text::{LineHeight, TextAlign, TextStyle, WhiteSpace};
 
 mod accessibility;
+mod cssom;
 mod keys;
 mod pointer;
 #[cfg(feature = "record")]
 mod record;
 pub use accessibility::lf_ui_document_read_accessibility;
+pub use cssom::{lf_ui_document_read_boxes, lf_ui_document_read_styles};
 pub use keys::{lf_ui_document_focused, lf_ui_document_key_events};
 pub use pointer::{
     lf_ui_document_cursor_at, lf_ui_document_hit_test, lf_ui_document_node_states,
@@ -96,7 +97,11 @@ pub use pointer::{
 /// Version 23: the size keywords `LF_UI_LENGTH_MIN_CONTENT`, `_MAX_CONTENT`, `_FIT_CONTENT` and `_STRETCH` (3 to 6,
 /// value zero) for the sizes, their limits and the flex basis.
 /// Version 24: `LF_UI_ALIGN_NORMAL` (6) for `align-items` and `align-self`.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 24;
+/// Version 25: `writing-mode`. The style's word at 772 (reserved since version 20) is `writing_mode`
+/// (`LF_UI_WRITING_MODE_*`), under `LF_UI_FIELD_DISPLAY`.
+/// Version 26: layout reads for an emulated DOM: `lf_ui_document_read_boxes` (`lf_ui_box`, the CSSOM View's boxes)
+/// and `lf_ui_document_read_styles` (the styles as the host sent them).
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 26;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -402,7 +407,8 @@ pub struct RawStyle {
     pub pointer: u32,
     /// `LF_UI_MARGIN_TRIM_*` bits, under `LF_UI_FIELD_MARGIN`, and a reserved zero word.
     pub margin_trim: u32,
-    pub margin_trim_reserved: u32,
+    /// `LF_UI_WRITING_MODE_*`, under `LF_UI_FIELD_DISPLAY` (document ABI 25).
+    pub writing_mode: u32,
     /// `LF_UI_FLOAT_*` and `LF_UI_CLEAR_*`, under `LF_UI_FIELD_POSITION`.
     pub float_side: u32,
     pub clear: u32,
@@ -1498,8 +1504,10 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             (layout.display, layout.inline) = display(raw.display)?;
             layout.table = table(raw)?;
             (layout.grid, style.grid) = grid(raw)?;
+            layout.writing_mode = tag(raw.writing_mode, &WRITING_MODES)?;
         },
         raw.display == 0
+            && raw.writing_mode == 0
             && raw.table_layout == 0
             && raw.border_collapse == 0
             && raw.border_spacing_x.to_bits() == 0
@@ -1658,9 +1666,6 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         },
         zero_edges(&raw.margin) && raw.margin_trim == 0
     );
-    if raw.margin_trim_reserved != 0 {
-        return None;
-    }
     field!(
         fields::INSET,
         layout.inset = edge_lengths(&raw.inset)?,
@@ -1986,7 +1991,6 @@ fn grid(raw: &RawStyle) -> Option<(GridStyle, Option<GridText>)> {
 }
 
 /// A grid item's line, encoded with its name's range.
-#[cfg(test)]
 fn raw_grid_line(line: GridLine, name: Label) -> RawGridLine {
     let (kind, integer) = match line {
         GridLine::Auto => (GRID_LINE_AUTO, 0),
@@ -2019,7 +2023,6 @@ fn justification(value: u32) -> Option<JustifyAlign> {
     })
 }
 
-#[cfg(test)]
 fn justify_bits(value: JustifyAlign) -> u32 {
     let index = JUSTIFY_VALUES
         .iter()
@@ -2293,8 +2296,7 @@ pub(crate) fn fixed_raw(
     }
 }
 
-/// Test-only: the raw form of a decoded style, the inverse of `decode_style` for every field.
-#[cfg(test)]
+/// The raw form of a decoded style, the inverse of `decode_style` for every field (`lf_ui_document_read_styles`).
 pub(crate) fn raw_style(style: &Style) -> RawStyle {
     let grid_parts = style
         .grid
@@ -2577,7 +2579,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         user_select: u32::from(style.user_select),
         pointer: style.pointer,
         margin_trim: u32::from(layout.margin_trim),
-        margin_trim_reserved: 0,
+        writing_mode: index(layout.writing_mode, &WRITING_MODES),
         float_side: index(layout.float, &[Float::None, Float::Left, Float::Right]),
         clear: index(
             layout.clear,
@@ -2585,6 +2587,15 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         ),
     }
 }
+
+/// `LF_UI_WRITING_MODE_*` by value.
+const WRITING_MODES: [WritingMode; 5] = [
+    WritingMode::HorizontalTb,
+    WritingMode::VerticalRl,
+    WritingMode::VerticalLr,
+    WritingMode::SidewaysRl,
+    WritingMode::SidewaysLr,
+];
 
 /// `vertical-align` from its tag and value: a keyword takes none (+0.0).
 fn vertical_align(tag: u32, value: f64) -> Option<VerticalAlign> {

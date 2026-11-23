@@ -379,7 +379,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             self.ws.inline_extents[index] = InlineExtent::EMPTY;
             if entry.kind == InlineKind::Box {
                 // Its edges (auto margins are 0; percentages of the container's width) and its own font.
-                let style = self.source.style(entry.node);
+                let style = self.style(entry.node);
                 let padding = style.padding.resolve(inner_width);
                 let border = style.border;
                 let strut = self
@@ -425,7 +425,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 .as_deref()
                 .and_then(|measurer| measurer.strut(NodeId(entry.node)))
                 .and_then(|strut| strut.metrics);
-            let style = self.source.style(entry.node);
+            let style = self.style(entry.node);
             // Auto margins of an inline-level box are 0.
             let margins = style.margin.resolve(inner_width);
             let (width, height, baseline, record) = match sizing {

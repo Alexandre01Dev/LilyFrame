@@ -270,11 +270,21 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * Document ABI 24: LF_UI_ALIGN_NORMAL (6) for align_items and align_self, CSS normal: as STRETCH in a
  * flex line; in a grid area as STRETCH for a box without a ratio, else at the start (an explicit
  * STRETCH stretches a box with a ratio too, the other axis then from the ratio). No structure changes.
- * Document ABIs 1 to 23 are refused.
+ * Document ABI 25: writing-mode. The style's word at offset 772 (reserved since ABI 20) is writing_mode
+ * (LF_UI_WRITING_MODE_*, under LF_UI_FIELD_DISPLAY): a box lays its content out in its writing mode
+ * (vertical-rl stacks blocks from the right and runs lines down; sideways-rl as vertical-rl;
+ * sideways-lr runs lines up). A box whose writing mode is not its parent's is a formatting context of
+ * its own (a block a flow root), sized and placed in its parent's axes: an orthogonal one's auto inline
+ * size fits its content within its containing block's block size, else the viewport's. Percentages and
+ * insets stay physical; margins and padding resolve against the inline size. Text is still painted
+ * horizontally. No structure changes.
+ * Document ABI 26: layout reads for a DOM the host emulates (CSSOM View): lf_ui_document_read_boxes
+ * and lf_ui_document_read_styles, below. No structure changes.
+ * Document ABIs 1 to 25 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 24u
+#define LF_UI_DOCUMENT_ABI_VERSION 26u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -543,6 +553,11 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_CLEAR_LEFT 1u
 #define LF_UI_CLEAR_RIGHT 2u
 #define LF_UI_CLEAR_BOTH 3u
+#define LF_UI_WRITING_MODE_HORIZONTAL_TB 0u
+#define LF_UI_WRITING_MODE_VERTICAL_RL 1u
+#define LF_UI_WRITING_MODE_VERTICAL_LR 2u
+#define LF_UI_WRITING_MODE_SIDEWAYS_RL 3u
+#define LF_UI_WRITING_MODE_SIDEWAYS_LR 4u
 #define LF_UI_OVERFLOW_VISIBLE 0u
 #define LF_UI_OVERFLOW_HIDDEN 1u
 #define LF_UI_OVERFLOW_SCROLL 2u
@@ -776,7 +791,7 @@ typedef struct lf_ui_style {
     uint32_t pointer;           /* offset 764: LF_UI_POINTER_* bits */
     /* ABI 20, FIELD_MARGIN */
     uint32_t margin_trim;       /* offset 768: LF_UI_MARGIN_TRIM_* bits */
-    uint32_t margin_trim_reserved; /* offset 772: zero */
+    uint32_t writing_mode;      /* offset 772: LF_UI_WRITING_MODE_*, under LF_UI_FIELD_DISPLAY (ABI 25) */
     /* ABI 21, FIELD_POSITION */
     uint32_t float_side;        /* offset 776: LF_UI_FLOAT_* */
     uint32_t clear;             /* offset 780: LF_UI_CLEAR_* */
@@ -1092,6 +1107,54 @@ uint32_t lf_ui_document_set_scroll(lf_ui_document *document, const lf_ui_scroll 
 uint32_t lf_ui_document_scroll_states(lf_ui_document *document, const lf_ui_node_id *nodes,
                                       uint32_t node_count, lf_ui_scroll *states, uint32_t state_capacity,
                                       lf_ui_pointer_result *out_result);
+
+/*
+ * Layout reads for a DOM the host emulates (document ABI 26), against the committed scene
+ * (out_result->scene_revision changes whenever a box moves: a layout version for ResizeObserver
+ * and IntersectionObserver). A node's boxes as the CSSOM View reads them, in scene coordinates;
+ * all zero for an identifier naming no live node, and but for the node for a node without a box
+ * (display: none on it or an ancestor, display: contents).
+ */
+#define LF_UI_BOX_LAID_OUT (1u << 0)    /* it has a box */
+#define LF_UI_BOX_SCROLLS (1u << 1)     /* a scroll container (overflow hidden, scroll or auto) */
+#define LF_UI_BOX_FIXED (1u << 2)       /* a fixed box or inside one: no scroll offset moves it */
+#define LF_UI_BOX_INLINE (1u << 3)      /* an inline box: its client sizes are zero */
+typedef struct lf_ui_box {
+    lf_ui_node_id node;         /* offset 0 */
+    uint32_t flags;             /* offset 16: LF_UI_BOX_* */
+    uint32_t reserved;          /* offset 20: zero */
+    double x;                   /* offset 24: the border box where it is drawn (getBoundingClientRect): */
+    double y;                   /* offset 32:   as laid out, moved by its scroll containers' offsets */
+    double width;               /* offset 40 */
+    double height;              /* offset 48 */
+    lf_ui_edges margin;         /* offset 56: used margins, physical (auto ones as distributed) */
+    lf_ui_edges border;         /* offset 88: border widths (clientLeft, clientTop) */
+    lf_ui_edges padding;        /* offset 120: used padding */
+    double client_width;        /* offset 152: the padding box less the scrollbars (0 for an inline box) */
+    double client_height;       /* offset 160 */
+    double scroll_width;        /* offset 168: the client size plus how far it scrolls */
+    double scroll_height;       /* offset 176 */
+    double scroll_x;            /* offset 184: where it is scrolled (scrollLeft, scrollTop) */
+    double scroll_y;            /* offset 192 */
+    lf_ui_node_id offset_parent; /* offset 200: its nearest positioned ancestor, else (for a box that is
+                                  * not positioned) its nearest table cell or table, else the root; zero for
+                                  * the root and a fixed box (a host maps the root to body as it needs) */
+    double offset_x;            /* offset 216: its border box from the offset parent's padding edge, as */
+    double offset_y;            /* offset 224:   laid out (no scroll offset counts); from the origin without one */
+} lf_ui_box;                    /* size 232 */
+
+/* One box per node; box_capacity must be at least node_count. Buffer and status rules as for
+ * hit-testing. */
+uint32_t lf_ui_document_read_boxes(lf_ui_document *document, const lf_ui_node_id *nodes,
+                                   uint32_t node_count, lf_ui_box *boxes, uint32_t box_capacity,
+                                   lf_ui_pointer_result *out_result);
+
+/* Each node's committed style as the host sent it (getComputedStyle's declared values; used sizes
+ * and edges are read_boxes'), its string offsets zero (they named the batch's text; lengths are kept);
+ * all zero for an identifier naming no live node. style_capacity must be at least node_count. */
+uint32_t lf_ui_document_read_styles(lf_ui_document *document, const lf_ui_node_id *nodes,
+                                    uint32_t node_count, lf_ui_style *styles, uint32_t style_capacity,
+                                    lf_ui_pointer_result *out_result);
 
 /*
  * Focus and keyboard (document ABI 6). A node takes focus when its focus is FOCUSABLE, it is not

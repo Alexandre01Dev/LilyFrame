@@ -977,3 +977,37 @@ No structure changes: `LF_UI_ALIGN_NORMAL` (6; C# `UiAlign.Normal`, `flex::Align
 
 A host maps `normal` to `NORMAL` and `stretch` to `STRETCH`: a host that sends `STRETCH` for `normal` stretches a grid
 item with a ratio. Document ABIs 1 to 23 are refused; 87 static asserts.
+
+## Document ABI 25: writing modes
+
+No structure changes: the style's word at offset 772, reserved and zero since ABI 20, is `writing_mode`
+(`LF_UI_WRITING_MODE_HORIZONTAL_TB` 0, `_VERTICAL_RL` 1, `_VERTICAL_LR` 2, `_SIDEWAYS_RL` 3, `_SIDEWAYS_LR` 4; C#
+`UiStyle.WritingMode`, `UiWritingMode`), under `LF_UI_FIELD_DISPLAY`. A box lays its content out in its writing
+mode; one whose writing mode is not its parent's is a formatting context of its own, sized and placed in its parent's
+axes (docs/rust-ui-writing-modes.md). The host sends every node's computed value (it is inherited) and makes an
+inline box whose writing mode is not its parent's an inline-block (CSS Writing Modes 3 §3.1). Text is still painted
+horizontally. Document ABIs 1 to 24 are refused; 88 static asserts.
+
+## Document ABI 26: layout reads for an emulated DOM
+
+No structure changes; two calls with the pointer calls' buffer and status rules, against the committed scene (the
+result's `scene_revision` changes whenever a box moves: a layout version for `ResizeObserver` and
+`IntersectionObserver`):
+
+- `lf_ui_document_read_boxes(doc, nodes, count, lf_ui_box *boxes, capacity, &result)` (C# `ReadBoxes`, `UiBox`,
+  `UiBoxFlags`): a node's boxes as the CSSOM View reads them, in scene coordinates. The border box where it is drawn
+  (`getBoundingClientRect`: as laid out, moved by its scroll containers' offsets up to the fixed box it is in); its used
+  margins (auto ones as distributed), border widths and used padding, physical, from the layout's record of the box;
+  its client size (the padding box less its scrollbars, `clientWidth`; zero for an inline box); its scroll size (the
+  client size plus how far it scrolls, `scrollWidth`) and where it is scrolled (`scrollLeft`); its offset parent (its
+  nearest positioned ancestor, else for a box that is not positioned its nearest table cell or table, else the root;
+  none for the root and a fixed box: a host maps the root to `body` as it needs) and its border box from that parent's
+  padding edge as laid out (`offsetLeft`). Flags: `LF_UI_BOX_LAID_OUT`, `_SCROLLS`, `_FIXED`, `_INLINE`. All zero for
+  an identifier naming no live node, and but for the node for a node without a box (`display: none` on it or an
+  ancestor, `display: contents`).
+- `lf_ui_document_read_styles(doc, nodes, count, lf_ui_style *styles, capacity, &result)` (C# `ReadStyles`): each
+  node's committed style as the host sent it (`getComputedStyle`'s declared values: display, position, sizes, colors,
+  the text's font size), its string offsets zero (they named the batch's text; lengths are kept).
+
+`elementFromPoint` is `lf_ui_document_hit_test`, and scrolling is `lf_ui_document_set_scroll` and
+`lf_ui_document_scroll_states` (ABI 18). Document ABIs 1 to 25 are refused; 89 static asserts.

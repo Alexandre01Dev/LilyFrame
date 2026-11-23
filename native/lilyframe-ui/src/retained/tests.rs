@@ -2295,5 +2295,5 @@ fn a_document_holds_more_nodes_than_the_flat_layout() {
         apply(&mut document, &operations);
     }
     assert_eq!(document.snapshot().rects.len(), 3 * MAX_OPERATIONS + 1);
-    assert!(3 * MAX_OPERATIONS + 1 > MAX_NODES);
+    const { assert!(3 * MAX_OPERATIONS + 1 > MAX_NODES) };
 }
