@@ -13,16 +13,22 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::flex::pass::{LayoutSource, PassError, Workspace};
 use crate::flex::{self, Constraints, FlexError};
-use crate::layout::{MAX_COORDINATE, MAX_DEPTH, MAX_NODES};
+use crate::layout::{MAX_COORDINATE, MAX_DEPTH};
 use crate::text::{self, Font, LineHeight, TextStyle};
 
 pub(crate) const MAX_OPERATIONS: usize = 10_000;
+/// Live nodes (and arena slots) one document holds: a bound on its indices, not on its memory (a full page of
+/// Wikipedia has some 30,000 nodes, the flat layout's 10,000 refused it). Storage grows by need and fails with
+/// `AllocationFailed` first.
+pub const MAX_DOCUMENT_NODES: usize = 1 << 20;
 /// Fonts one document holds (they are never removed before the document).
 pub const MAX_FONTS: usize = 1024;
 /// UTF-8 bytes of one text leaf, and of a batch's text.
 pub const MAX_TEXT_BYTES: usize = 1 << 24;
-/// Bound cumulative removed-node visits and move ancestry checks in one transaction.
-const MAX_TRANSACTION_WORK: usize = MAX_NODES * MAX_DEPTH as usize;
+/// Bound cumulative removed-node visits and move ancestry checks in one transaction: as many ancestry checks as
+/// the deepest moves of a full batch take, which also lets one batch remove a whole document.
+const MAX_TRANSACTION_WORK: usize = MAX_OPERATIONS * MAX_DEPTH as usize;
+const _: () = assert!(MAX_DOCUMENT_NODES < MAX_TRANSACTION_WORK);
 
 static NEXT_DOCUMENT_EPOCH: AtomicU64 = AtomicU64::new(1);
 
@@ -1343,6 +1349,8 @@ pub struct UiDocument {
     /// Check every commit and rollback against a full traversal and the stateless layout oracle.
     #[cfg(test)]
     pub(crate) verify_commits: bool,
+    /// `MAX_DOCUMENT_NODES`, lower in the tests that reach it.
+    node_limit: usize,
     /// The verifier's measurer for measured leaves: a pure function of the content key, as the
     /// test's own measurer must be.
     #[cfg(test)]
@@ -1418,6 +1426,7 @@ impl UiDocument {
             placed_log: Vec::new(),
             #[cfg(test)]
             verify_commits: true,
+            node_limit: MAX_DOCUMENT_NODES,
             #[cfg(test)]
             verify_measurer: None,
             #[cfg(feature = "taffy")]
@@ -1425,10 +1434,16 @@ impl UiDocument {
         })
     }
 
+    /// A lower node limit, for the tests that reach it.
+    #[cfg(test)]
+    pub(crate) fn limit_nodes(&mut self, limit: usize) {
+        self.node_limit = limit;
+    }
+
     /// Reserve capacity for `nodes` live nodes in every node-scaled buffer, so that batches up to
     /// that size do not grow storage. Reservation never changes the committed document.
     pub fn reserve(&mut self, nodes: usize) -> Result<(), RetainedError> {
-        if nodes > MAX_NODES {
+        if nodes > self.node_limit {
             return Err(RetainedError::NodeLimit);
         }
         let failed = |_| RetainedError::AllocationFailed;
@@ -2712,7 +2727,7 @@ impl UiDocument {
             (None, None) => return Err(RetainedError::InvalidAnchor),
             (Some(_), Some(_)) => {}
         }
-        if self.staged_live_count >= MAX_NODES {
+        if self.staged_live_count >= self.node_limit {
             return Err(RetainedError::NodeLimit);
         }
         if let Some(parent_index) = parent {
@@ -2735,7 +2750,7 @@ impl UiDocument {
             }
             free_slot
         } else {
-            if self.staged_slots.len() >= MAX_NODES {
+            if self.staged_slots.len() >= self.node_limit {
                 return Err(RetainedError::NodeLimit);
             }
             self.staged_slots
