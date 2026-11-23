@@ -65,6 +65,14 @@ pub struct Cascade {
     stateful: Option<RuleIndex>,
     conditional: Option<RuleIndex>,
     all_conditions: Option<Vec<String>>,
+    /// The compounds of the state rules that name a state before a combinator (`.nav:hover .item`, `tr:hover td`,
+    /// `a:focus + span`), and whether a sibling combinator follows: only an element one of them matches reaches beyond
+    /// itself when its state changes; None until first asked.
+    state_ancestors: Option<Vec<(Complex, bool)>>,
+    /// A state in a complex selector inside a pseudo-class (`:is(nav:hover *)`): every change reaches its subtree and
+    /// its next siblings', as before.
+    state_reach_unbounded: bool,
+    state_reach: HashMap<ElementId, (bool, bool)>,
     /// Valid CSS the compiler cannot evaluate yet, once in the stylesheets.
     pub unsupported: HashSet<String>,
     /// What the browser drops: invalid selectors and the like.
@@ -123,6 +131,9 @@ impl Cascade {
             stateful: None,
             conditional: None,
             all_conditions: None,
+            state_ancestors: None,
+            state_reach_unbounded: false,
+            state_reach: HashMap::new(),
             unsupported: HashSet::new(),
             warnings: Vec::new(),
         }
@@ -692,6 +703,70 @@ impl Cascade {
         index.may_match(&self.entries, dom, element)
     }
 
+    /// Whether a change of `element`'s state (hovered, pressed, focused, or no longer) can restyle what is under it (a rule
+    /// naming the state in a compound before a descendant or child combinator that it matches, in either state) or its
+    /// next siblings and what is under them (before a sibling combinator): (subtree, siblings). A change on `html`,
+    /// entered with the first hover, reached a big page's every element and every one's state rules (the C#
+    /// `CssCascade.StateReach`).
+    pub fn state_reach(&mut self, dom: &Dom, element: ElementId) -> (bool, bool) {
+        if self.state_ancestors.is_none() {
+            let rules = self.stateful().rules.clone();
+            let mut found = Vec::new();
+            let mut unbounded = false;
+            for i in rules {
+                let selector = &self.entries[i].selector;
+                for (c, compound) in selector.compounds.iter().enumerate() {
+                    let nested_lists = || {
+                        compound.parts.iter().filter_map(|p| match p {
+                            Simple::Pseudo(pseudo) => pseudo.selectors.as_ref(),
+                            _ => None,
+                        })
+                    };
+                    let direct = compound
+                        .parts
+                        .iter()
+                        .any(|p| matches!(p, Simple::Pseudo(pseudo) if pseudo.selectors.is_none() && selector::is_state(&pseudo.name)));
+                    let nested = nested_lists().any(|list| list.selectors.iter().any(selector::uses_state));
+                    if nested && nested_lists().any(|list| list.selectors.iter().any(state_on_ancestor)) {
+                        unbounded = true;
+                    }
+                    if !(direct || nested) || c == selector.compounds.len() - 1 {
+                        continue;
+                    }
+                    let siblings = selector.combinators[c..].iter().any(|&k| k != b' ' && k != b'>');
+                    found.push((Complex { compounds: vec![compound.clone()], combinators: Vec::new(), specificity: Specificity::default() }, siblings));
+                }
+            }
+            self.state_ancestors = Some(found);
+            self.state_reach_unbounded = unbounded;
+        }
+        if self.state_reach_unbounded {
+            return (true, true);
+        }
+        if let Some(&known) = self.state_reach.get(&element) {
+            return known;
+        }
+        let mut reach = (false, false);
+        let ancestors = self.state_ancestors.as_ref().unwrap();
+        if !ancestors.is_empty() {
+            let saved = selector::state();
+            // Matched with the element in every state, and in none: either side of the change.
+            for in_state in [true, false] {
+                let e = in_state.then_some(element);
+                selector::set_state(MatchState { focused: e, focus_visible: in_state, hovered: e, active: e, any_state: false });
+                for (compound, siblings) in ancestors {
+                    let mut why = None;
+                    if selector::matches(dom, compound, element, &mut why) != Match::No {
+                        reach = if *siblings { (true, true) } else { (true, reach.1) };
+                    }
+                }
+            }
+            selector::set_state(saved);
+        }
+        self.state_reach.insert(element, reach);
+        reach
+    }
+
     /// Whether the state rule `rule` applies to `element` in the current state and viewport.
     pub fn state_rule_matches(&mut self, rule: usize, dom: &Dom, element: ElementId) -> bool {
         let entry_index = self.stateful().rules[rule];
@@ -1033,6 +1108,25 @@ pub fn supports(condition: &str) -> bool {
 }
 
 /// Rules found by the last compound of their selector: its id, else a class, else its tag, else anywhere.
+/// Whether a selector names a state on a compound before its last one (an ancestor's or a sibling's state), or in a
+/// selector nested in one of its compounds that does: a state on its last compound is the element's own.
+fn state_on_ancestor(selector: &Complex) -> bool {
+    let last = selector.compounds.len().saturating_sub(1);
+    for (i, compound) in selector.compounds.iter().enumerate() {
+        for part in &compound.parts {
+            let Simple::Pseudo(pseudo) = part else { continue };
+            let nested_state = pseudo.selectors.as_ref().is_some_and(|l| l.selectors.iter().any(selector::uses_state));
+            if i < last && (selector::is_state(&pseudo.name) || nested_state) {
+                return true;
+            }
+            if pseudo.selectors.as_ref().is_some_and(|l| l.selectors.iter().any(state_on_ancestor)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 struct RuleIndex {
     /// The entries indexed, by their place in the cascade's list.
     rules: Vec<usize>,

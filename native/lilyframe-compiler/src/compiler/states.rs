@@ -117,15 +117,20 @@ impl Compilation {
             changed.extend(before.2);
             changed.extend(next.2);
         }
-        // What a rule can reach from them: their subtrees and their next siblings'.
+        // What a rule can reach from them: themselves, and their subtrees (descendant combinators) and their next
+        // siblings' (+ and ~) only where a rule names a state in a compound before such a combinator that they match
+        // (Cascade::state_reach): the first hover's chain, from html down, reached every element of the page.
         let mut region: HashSet<ElementId> = HashSet::new();
         for &element in &changed {
-            if region.contains(&element) {
-                continue;
+            region.insert(element);
+            let (subtree, siblings) = self.cascade.state_reach(&self.dom, element);
+            if subtree {
+                region.extend(self.dom.descendants_and_self(element));
             }
-            region.extend(self.dom.descendants_and_self(element));
-            for sibling in self.dom.next_elements(element) {
-                region.extend(self.dom.descendants_and_self(sibling));
+            if siblings {
+                for sibling in self.dom.next_elements(element) {
+                    region.extend(self.dom.descendants_and_self(sibling));
+                }
             }
         }
         // The elements some rule naming a state applies to differently now.
