@@ -22,8 +22,8 @@ namespace LilyFrame.UI.Interop;
 public sealed unsafe class RustUiDocument : IDisposable
 {
     private const uint EXPECTED_ABI_VERSION = 1;
-    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 23;
-    private const uint MAX_RESERVE = 10_000;
+    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 26;
+    private const uint MAX_RESERVE = 1 << 20;
 
     // The measurer of the Apply running on this thread, for the trampoline (saved and restored, so a measurer may
     // apply another document).
@@ -61,6 +61,10 @@ public sealed unsafe class RustUiDocument : IDisposable
         UiDocumentStatus> _setScroll;
     private readonly delegate* unmanaged[Cdecl]<IntPtr, UiNodeId*, uint, UiScroll*, uint, UiPointerResult*,
         UiDocumentStatus> _scrollStates;
+    private readonly delegate* unmanaged[Cdecl]<IntPtr, UiNodeId*, uint, UiBox*, uint, UiPointerResult*,
+        UiDocumentStatus> _readBoxes;
+    private readonly delegate* unmanaged[Cdecl]<IntPtr, UiNodeId*, uint, UiStyle*, uint, UiPointerResult*,
+        UiDocumentStatus> _readStyles;
 
     /// <summary>Loads the trusted module, checks both ABI versions, and creates an empty document.</summary>
     /// <param name="trustedAbsoluteLibraryPath">Absolute path of a trusted build of the Rust UI library.</param>
@@ -128,6 +132,10 @@ public sealed unsafe class RustUiDocument : IDisposable
                 UiDocumentStatus>)owner.Export("lf_ui_document_set_scroll", path);
             _scrollStates = (delegate* unmanaged[Cdecl]<IntPtr, UiNodeId*, uint, UiScroll*, uint, UiPointerResult*,
                 UiDocumentStatus>)owner.Export("lf_ui_document_scroll_states", path);
+            _readBoxes = (delegate* unmanaged[Cdecl]<IntPtr, UiNodeId*, uint, UiBox*, uint, UiPointerResult*,
+                UiDocumentStatus>)owner.Export("lf_ui_document_read_boxes", path);
+            _readStyles = (delegate* unmanaged[Cdecl]<IntPtr, UiNodeId*, uint, UiStyle*, uint, UiPointerResult*,
+                UiDocumentStatus>)owner.Export("lf_ui_document_read_styles", path);
             // Install the destructor before creating the document; the single SafeHandle owns both resources.
             owner.SetDestroy(destroy);
             IntPtr document = IntPtr.Zero;
@@ -578,6 +586,66 @@ public sealed unsafe class RustUiDocument : IDisposable
                     throw new ArgumentException("Nodes and states must not overlap.");
                 }
                 status = _scrollStates(_owner.Document, input, (uint)nodes.Length, output, (uint)states.Length, &local);
+            }
+            GC.KeepAlive(_owner);
+            result = local;
+            return status;
+        }
+    }
+
+    /// <summary>
+    /// Each node's boxes as the CSSOM View reads them (document ABI 26): where its border box is drawn, its used
+    /// margins, border and padding, its client and scroll sizes, where it is scrolled, its offset parent and offsets;
+    /// all zero for a node that is not live, and but for the node for one without a box. <paramref name="boxes"/>
+    /// must hold at least as many entries as nodes. The result's scene revision is a layout version.
+    /// </summary>
+    /// <exception cref="ArgumentException">The spans overlap in memory.</exception>
+    /// <exception cref="ObjectDisposedException">This document has been disposed.</exception>
+    public UiDocumentStatus ReadBoxes(ReadOnlySpan<UiNodeId> nodes, Span<UiBox> boxes, out UiPointerResult result)
+    {
+        lock (_lifetime)
+        {
+            Enter();
+            UiPointerResult local = default;
+            UiDocumentStatus status;
+            fixed (UiNodeId* input = nodes)
+            fixed (UiBox* output = boxes)
+            {
+                if (Overlaps((nuint)input, (nuint)nodes.Length * (nuint)sizeof(UiNodeId), (nuint)output,
+                    (nuint)boxes.Length * (nuint)sizeof(UiBox)))
+                {
+                    throw new ArgumentException("Nodes and boxes must not overlap.");
+                }
+                status = _readBoxes(_owner.Document, input, (uint)nodes.Length, output, (uint)boxes.Length, &local);
+            }
+            GC.KeepAlive(_owner);
+            result = local;
+            return status;
+        }
+    }
+
+    /// <summary>
+    /// Each node's committed style as the host sent it (document ABI 26), its string offsets zero; all zero for a node
+    /// that is not live. <paramref name="styles"/> must hold at least as many entries as nodes.
+    /// </summary>
+    /// <exception cref="ArgumentException">The spans overlap in memory.</exception>
+    /// <exception cref="ObjectDisposedException">This document has been disposed.</exception>
+    public UiDocumentStatus ReadStyles(ReadOnlySpan<UiNodeId> nodes, Span<UiStyle> styles, out UiPointerResult result)
+    {
+        lock (_lifetime)
+        {
+            Enter();
+            UiPointerResult local = default;
+            UiDocumentStatus status;
+            fixed (UiNodeId* input = nodes)
+            fixed (UiStyle* output = styles)
+            {
+                if (Overlaps((nuint)input, (nuint)nodes.Length * (nuint)sizeof(UiNodeId), (nuint)output,
+                    (nuint)styles.Length * (nuint)sizeof(UiStyle)))
+                {
+                    throw new ArgumentException("Nodes and styles must not overlap.");
+                }
+                status = _readStyles(_owner.Document, input, (uint)nodes.Length, output, (uint)styles.Length, &local);
             }
             GC.KeepAlive(_owner);
             result = local;
