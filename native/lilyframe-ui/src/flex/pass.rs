@@ -3855,6 +3855,33 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 };
                 item_cross = cross_of(&self.ws.records[record as usize], row);
                 cross_free = line_cross - item_cross - sum(item.margins, !row);
+            } else if !row
+                && parent.wrap != FlexWrap::NoWrap
+                && !auto_cross
+                && style.width.is_auto()
+                && line_cross > frame.cross_size + EPSILON
+                && item_cross + sum(item.margins, !row) < line_cross - EPSILON
+            {
+                // A multi-line column's line wider than the container: an item not stretched fits in the line, not
+                // in the container (as Chromium).
+                let room = (line_cross - sum(item.margins, !row)).max(0.0);
+                let indefinite = frame.indefinite_main
+                    && !item.definite_basis
+                    && self.reads_percent_height(item.node);
+                record = self.compute(
+                    item.node,
+                    frame.depth,
+                    frame.cb_width,
+                    frame.cb_height,
+                    None,
+                    Some(item.target),
+                    Some(room),
+                    None,
+                    false,
+                    indefinite,
+                )?;
+                item_cross = cross_of(&self.ws.records[record as usize], row);
+                cross_free = line_cross - item_cross - sum(item.margins, !row);
             }
             let mut margins = item.margins;
             let mut cross_offset = 0.0;

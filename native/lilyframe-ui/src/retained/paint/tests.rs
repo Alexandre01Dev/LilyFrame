@@ -8068,3 +8068,55 @@ fn space_around_centers_an_absolute_flex_child() {
         assert_eq!((rects[4].0, rects[5].0), (0.0, 30.0), "{justify:?}");
     }
 }
+
+/// In a multi-line column flex container, an item not stretched fits in its line, not in the container (WPT
+/// css-flexbox `align-self-016`, as Edge 158): beside a 200 wide sibling in a 100 wide column, a start-aligned item
+/// holding two 100 wide floats is 200 wide, its floats side by side, its height its flex base size (200, the floats
+/// stacked at 100).
+#[test]
+fn a_column_wrap_item_fits_in_its_line() {
+    use crate::flex::{FlexDirection, FlexWrap, Float, Position};
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut column = sized(100.0, 0.0);
+    column.layout.height = Length::Auto;
+    column.layout.direction = FlexDirection::Column;
+    column.layout.wrap = FlexWrap::Wrap;
+    column.layout.position = Position::Static;
+    column.layout.border.right = 100.0;
+    column.layout.box_sizing = flex::BoxSizing::ContentBox;
+    let mut item = sized(0.0, 0.0);
+    item.layout.display = Display::Block;
+    item.layout.width = Length::Auto;
+    item.layout.height = Length::Auto;
+    item.layout.align_self = Align::FlexStart;
+    let mut float = sized(100.0, 100.0);
+    float.layout.display = Display::Block;
+    float.layout.position = Position::Static;
+    float.layout.float = Float::Left;
+    let mut wide = sized(200.0, 0.0);
+    wide.layout.align_self = Align::Auto;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), column),
+            insert(Some(1), item),
+            insert(Some(2), float.clone()),
+            insert(Some(2), float),
+            insert(Some(1), wide),
+        ],
+        "",
+    );
+    assert_eq!(
+        rects_of(&document, &ids)[1..],
+        [
+            (0.0, 0.0, 200.0, 200.0),
+            (0.0, 0.0, 200.0, 200.0),
+            (0.0, 0.0, 100.0, 100.0),
+            (100.0, 0.0, 100.0, 100.0),
+            (0.0, 200.0, 200.0, 0.0),
+        ]
+    );
+}
