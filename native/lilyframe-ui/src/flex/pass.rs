@@ -3762,6 +3762,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // A fixed box stays pending up to the root.
             let fixed = self.style(child_record.node).position == Position::Fixed;
             if child_record.flags & PENDING != 0 && (cb.root || !fixed) {
+                let outer = cb;
                 // In a grid, an absolute box's containing block is the area its lines name (CSS Grid 1 §9.1).
                 let cb = match grid {
                     Some(grid) if !fixed => {
@@ -3795,12 +3796,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     frame,
                 )?;
                 let laid_out = self.ws.records[laid as usize];
-                let placed = self.push_record(BoxRecord {
+                let mut placed = self.push_record(BoxRecord {
                     x: box_x + cb.left - x,
                     y: box_y + cb.top - y,
                     margins,
                     ..laid_out
                 })?;
+                // At the root, the fixed boxes this box (laid out just now) left pending are laid out too.
+                if outer.root && laid_out.flags & ESCAPING != 0 {
+                    let (box_left, box_top) = (box_x + cb.left, box_y + cb.top);
+                    placed = self.resolve_below(placed, depth + 1, outer, box_left, box_top, None)?;
+                }
                 self.ws.results[base + index] = placed;
             } else if child_record.flags & ESCAPING != 0 {
                 let resolved = self.resolve_below(

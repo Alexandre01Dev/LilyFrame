@@ -4758,3 +4758,40 @@ fn relative_inline_boxes_move_what_they_hold() {
     assert_eq!(by(3), (80.0, 80.0));
     assert_eq!((moved_line.0 - still_line.0, moved_line.1 - still_line.1), (80.0, 80.0));
 }
+
+/// A fixed box inside an absolute box that waits for the root itself (a static box between them) is laid out with it,
+/// at its static position (WPT CSS2 `absolute-non-replaced-max-height-001`, Edge 158's box: 96 × 48 at the absolute
+/// box's content start).
+#[test]
+fn a_fixed_box_in_a_pending_absolute_box_is_laid_out() {
+    use crate::flex::Position;
+    let (mut document, _) = document();
+    let mut page = sized(1000.0, 600.0);
+    page.layout.display = Display::Block;
+    page.layout.position = Position::Static;
+    let mut body = sized(1000.0, 0.0);
+    body.layout.display = Display::Block;
+    body.layout.height = Length::Auto;
+    body.layout.position = Position::Static;
+    let mut absolute = sized(198.0, 198.0);
+    absolute.layout.display = Display::Block;
+    absolute.layout.position = Position::Absolute;
+    absolute.layout.border = edges(3.0);
+    absolute.layout.inset.top = Length::Points(18.0);
+    let mut fixed = sized(96.0, 96.0);
+    fixed.layout.display = Display::Block;
+    fixed.layout.position = Position::Fixed;
+    fixed.layout.box_sizing = BoxSizing::ContentBox;
+    fixed.layout.max_height = Length::Points(48.0);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, page),
+            insert(Some(0), body),
+            insert(Some(1), absolute),
+            insert(Some(2), fixed),
+        ],
+        "",
+    );
+    assert_eq!(rects_of(&document, &ids[3..])[0], (3.0, 21.0, 96.0, 48.0));
+}

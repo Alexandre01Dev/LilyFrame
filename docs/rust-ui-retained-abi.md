@@ -881,6 +881,12 @@ viewport, as Chromium lays out and paints it (measured in Edge 158):
   offset of a box it is in moves it (offsets of scroll containers inside it move what they hold), and no clip of a box
   it is in cuts it off but the root's; the display list closes the clips open around it and opens them again after;
 - it adds nothing to the scrollable overflow of the boxes it is in.
+- in an absolute box that the root lays out (no positioned box between them), it is laid out right after that box,
+  at its static position in it.
+
+That last case: WPT CSS2 positioning 335 -> 338 of 417 compiled (`absolute-non-replaced-height-001`,
+`absolute-non-replaced-max-height-001`, `abspos-023`), css-position failures 19 -> 16
+(`hypothetical-dynamic-change-001`, `-002`, `position-fixed-scroll-nested-fixed`); css-flexbox and Taffy unchanged.
 
 A fixed box inside a clip with no room (a scroll container of no width or height) is neither painted nor hit, which
 Chromium paints. Document ABIs 1 to 18 are refused; 82 static asserts. The managed `LilyFrame.Layout` has no fixed
