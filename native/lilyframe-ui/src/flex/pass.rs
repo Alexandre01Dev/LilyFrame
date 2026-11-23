@@ -5147,10 +5147,12 @@ fn static_position(
         return offset + start_edge(margins, horizontal, false);
     }
     let (mut start, reverse) = if main_axis {
-        (
-            distribution(Distribute::from_justify(parent.justify_content), free, 1).0,
-            is_reverse(parent),
-        )
+        // Alone on its line: `space-around` and `space-evenly` center it, though it overflows (as Edge).
+        let distribute = match Distribute::from_justify(parent.justify_content) {
+            Distribute::Around | Distribute::Evenly => Distribute::Center,
+            other => other,
+        };
+        (distribution(distribute, free, 1).0, is_reverse(parent))
     } else {
         let start = match alignment(parent, child) {
             Align::FlexEnd | Align::Baseline | Align::LastBaseline => free,

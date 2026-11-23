@@ -8030,3 +8030,41 @@ fn a_column_wrap_width_follows_order() {
         ]
     );
 }
+
+/// An absolute child of a flex container is alone on its line for its static position: `space-around` and
+/// `space-evenly` center it though it overflows (as Edge 158 lays out WPT css-flexbox
+/// `abspos/flex-abspos-staticpos-justify-content-001`): 60 wide in a 40 wide row, at -10; in-flow items overflowing
+/// the same way stay at the start.
+#[test]
+fn space_around_centers_an_absolute_flex_child() {
+    use crate::flex::{JustifyContent, Position};
+    for justify in [JustifyContent::SpaceAround, JustifyContent::SpaceEvenly] {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut flex = sized(40.0, 10.0);
+        flex.layout.position = Position::Relative;
+        flex.layout.justify_content = justify;
+        let mut absolute = sized(60.0, 5.0);
+        absolute.layout.position = Position::Absolute;
+        let mut flexed = sized(40.0, 10.0);
+        flexed.layout.justify_content = justify;
+        let mut item = sized(30.0, 5.0);
+        item.layout.shrink = 0.0;
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, root),
+                insert(Some(0), flex),
+                insert(Some(1), absolute),
+                insert(Some(0), flexed),
+                insert(Some(3), item.clone()),
+                insert(Some(3), item),
+            ],
+            "",
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[2], (-10.0, 0.0, 60.0, 5.0), "{justify:?}");
+        assert_eq!((rects[4].0, rects[5].0), (0.0, 30.0), "{justify:?}");
+    }
+}
