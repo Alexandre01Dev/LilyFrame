@@ -7,6 +7,7 @@ pub mod compiler;
 pub mod computed;
 pub mod css_parser;
 pub mod entities;
+pub mod ffi;
 pub mod html;
 pub mod node;
 pub mod number;
