@@ -120,6 +120,8 @@ pub struct Bundle {
     /// (from width, to width, the range's patches: zlib of a count then (node, record) entries).
     pub media: Vec<(f64, f64, Vec<u8>)>,
     pub images: HashMap<String, BundleImage>,
+    /// The scripts' QuickJS bytecode (`JSBC`), each envelope checked; one that is not ours is dropped.
+    pub scripts: Vec<crate::bytecode::Bytecode>,
 }
 
 impl Bundle {
@@ -156,6 +158,7 @@ impl Bundle {
                 b"STAT" => read_states(&mut s, &mut bundle),
                 b"MDIA" => read_media(&mut s, &mut bundle),
                 b"IMGS" => read_images(&mut s, &mut bundle),
+                b"JSBC" => read_scripts(&mut s, &mut bundle),
                 _ => Some(()),
             };
             if ok.is_none() {
@@ -232,6 +235,20 @@ fn read_media(s: &mut Reader, b: &mut Bundle) -> Option<()> {
         let (from, to, len) = (s.f64()?, s.f64()?, s.i32()?);
         let packed = s.bytes(len.max(0) as usize)?.to_vec();
         b.media.push((from, to, packed));
+    }
+    Some(())
+}
+
+/// `JSBC`: a count, then each script's source hash (u64), its envelope's length (i32) and the envelope.
+fn read_scripts(s: &mut Reader, b: &mut Bundle) -> Option<()> {
+    for _ in 0..s.i32()? {
+        let hash = s.u64()?;
+        let len = s.i32()?.max(0) as usize;
+        let envelope = s.bytes(len)?.to_vec();
+        match crate::bytecode::Bytecode::parse(envelope) {
+            Some(code) if code.source_hash == hash => b.scripts.push(code),
+            _ => eprintln!("bundle: a script's bytecode is not one of our envelopes; its source will run instead"),
+        }
     }
     Some(())
 }

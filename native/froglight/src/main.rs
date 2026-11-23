@@ -484,8 +484,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         None
     };
     println!(
-        "froglight: {bundle}: {} nodes, window {width}x{height} ({api}), opened in {} ms",
+        "froglight: {bundle}: {} nodes, {} scripts as bytecode, window {width}x{height} ({api}), opened in {} ms",
         view.page.nodes.len(),
+        opened.scripts.len(),
         started.elapsed().as_millis()
     );
 

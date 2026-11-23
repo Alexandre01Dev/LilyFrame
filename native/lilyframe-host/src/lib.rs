@@ -6,6 +6,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod bundle;
+pub mod bytecode;
 pub mod core;
 pub mod document;
 pub mod draw;
@@ -35,6 +36,8 @@ pub struct Opened {
     pub images: HashMap<String, bundle::BundleImage>,
     pub meta: HashMap<String, String>,
     pub viewport: (f64, f64),
+    /// The page's scripts as QuickJS bytecode, for the JS bridge (`lfjs_load_bytecode`).
+    pub scripts: Vec<bytecode::Bytecode>,
 }
 
 /// Reads a bundle and builds its page and document (not laid out yet: the first frame does).
@@ -64,5 +67,11 @@ pub fn open(path: &std::path::Path, options: Option<view::ViewOptions>) -> Resul
     if let Some(y) = bundle.meta_f64("scroll").filter(|&y| y > 0.0) {
         view.set_scroll_y(y as f32);
     }
-    Ok(Opened { view, images: std::mem::take(&mut bundle.images), meta: std::mem::take(&mut bundle.meta), viewport })
+    Ok(Opened {
+        view,
+        images: std::mem::take(&mut bundle.images),
+        meta: std::mem::take(&mut bundle.meta),
+        viewport,
+        scripts: std::mem::take(&mut bundle.scripts),
+    })
 }

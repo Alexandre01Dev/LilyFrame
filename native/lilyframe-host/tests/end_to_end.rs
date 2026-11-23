@@ -127,6 +127,24 @@ fn bundle(nodes: &[Node], deltas: &[Vec<(i32, Vec<u8>)>], hover: &[(usize, i32)]
         }
     }
     section(&mut out, b"STAT", stat);
+    // One script's bytecode envelope (the JS bridge's format), and one that is not ours.
+    let mut jsbc = 2i32.to_le_bytes().to_vec();
+    for (source, payload, tamper) in [("document.title = 'x'", b"\x02code".as_slice(), false), ("y()", b"zz".as_slice(), true)] {
+        let mut e = b"LFJSBC\0\x01".to_vec();
+        e.extend_from_slice(&0u32.to_le_bytes());
+        e.extend_from_slice(b"0.18.0\0\0\0\0\0\0\0\0\0\0");
+        e.extend_from_slice(&lilyframe_host::bytecode::fnv1a64(source.as_bytes()).to_le_bytes());
+        e.extend_from_slice(&lilyframe_host::bytecode::fnv1a64(payload).to_le_bytes());
+        e.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        e.extend_from_slice(payload);
+        if tamper {
+            *e.last_mut().unwrap() ^= 0x40;
+        }
+        jsbc.extend_from_slice(&lilyframe_host::bytecode::fnv1a64(source.as_bytes()).to_le_bytes());
+        jsbc.extend_from_slice(&(e.len() as i32).to_le_bytes());
+        jsbc.extend(e);
+    }
+    section(&mut out, b"JSBC", jsbc);
     out.extend_from_slice(b"END\0");
     out.extend_from_slice(&0u32.to_le_bytes());
     out.extend_from_slice(&0u64.to_le_bytes());
@@ -221,6 +239,9 @@ fn draws_the_page_with_its_text() {
     assert!(rects.iter().any(|i| i.rgba == 0xEEEEEEFF && i.rect.h == 200.0), "the card's background");
     // "Hello wide world": 14 glyphs drawn (spaces have none).
     assert_eq!(list.items.iter().filter(|i| i.kind == ItemKind::Glyph).count(), 14);
+    // The script's bytecode came with it; the tampered one did not.
+    assert_eq!(opened.scripts.len(), 1);
+    assert!(lilyframe_host::bytecode::Bytecode::for_source(&opened.scripts, "document.title = 'x'").is_some());
     // The page scrolls: the scrollbar's thumb is drawn.
     assert!(opened.view.max_scroll_y() > 1500.0);
     std::fs::remove_file(path).ok();
