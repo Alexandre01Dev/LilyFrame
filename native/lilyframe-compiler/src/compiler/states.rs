@@ -239,7 +239,14 @@ impl Compilation {
             let parent = if is_root {
                 self.root_parent.clone()
             } else if let Some(p) = self.dom[element].parent.and_then(|p| self.computed.get(&p)) {
-                p.clone()
+                // As a parent, an element faded as a whole (group opacity) gives what is under it its values at opacity 1,
+                // as the build compiles it (the C# TryComputedOf).
+                let mut p = p.clone();
+                let animates = p.motion.as_ref().and_then(|m| m.animations.as_ref()).is_some_and(|l| self.animates_opacity(l));
+                if p.opacity < 1.0 || animates {
+                    p.opacity = 1.0;
+                }
+                p
             } else {
                 continue;
             };

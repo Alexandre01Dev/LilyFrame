@@ -1187,7 +1187,7 @@ fn shadows_of(c: &Computed) -> Option<Vec<crate::node::Shadow>> {
 
 impl Compilation {
     /// Whether one of the page's @keyframes these animations name gives an opacity.
-    fn animates_opacity(&self, lists: &crate::motion::AnimationLists) -> bool {
+    pub(super) fn animates_opacity(&self, lists: &crate::motion::AnimationLists) -> bool {
         lists.names.iter().any(|name| {
             self.cascade.keyframes.get(name).is_some_and(|rules| rules.iter().any(|(_, ds)| ds.iter().any(|d| d.property == "opacity")))
         })
