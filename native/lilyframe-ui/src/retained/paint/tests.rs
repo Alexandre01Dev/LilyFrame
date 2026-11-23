@@ -8998,6 +8998,51 @@ fn table_parts_no_table_holds_make_an_anonymous_table() {
     assert_eq!(at(inside), (3.0, 33.0, 20.0, 10.0));
 }
 
+/// A content keyword as the minimum or maximum height is the block size the box's content gives it (CSS Sizing 3
+/// §3.2, as Edge 158 since CSS WG issue 3973, WPT css-sizing `block-size-with-min-or-max-content-2` and `-4`): a 100
+/// wide block `height: 0; min-height: max-content` around a 100 high child is 100 high, so is a grid of one 100px row;
+/// `height: 200px; max-height: min-content` around it is 100 high.
+#[test]
+fn a_content_keyword_height_limit_is_the_content_height() {
+    use crate::retained::grid_part;
+    let lay_out = |height: f64, min: Length, max: Length, grid: bool| {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let mut root = sized(400.0, 400.0);
+        root.layout.display = Display::Block;
+        let mut boxed = if grid {
+            grid_container(
+                &mut text,
+                100.0,
+                (0.0, 0.0),
+                &[(grid_part::TEMPLATE_ROWS, "100px")],
+            )
+        } else {
+            let mut style = sized(100.0, height);
+            style.layout.display = Display::Block;
+            style
+        };
+        boxed.layout.height = Length::Points(height);
+        boxed.layout.min_height = min;
+        boxed.layout.max_height = max;
+        let mut operations = vec![insert(None, root), insert(Some(0), boxed)];
+        if !grid {
+            let mut child = sized(100.0, 100.0);
+            child.layout.display = Display::Block;
+            operations.push(insert(Some(1), child));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        rects_of(&document, &ids)[1].3
+    };
+    assert_eq!(lay_out(0.0, Length::MaxContent, Length::Auto, false), 100.0);
+    assert_eq!(lay_out(0.0, Length::MinContent, Length::Auto, true), 100.0);
+    assert_eq!(
+        lay_out(200.0, Length::Auto, Length::MinContent, false),
+        100.0
+    );
+    assert_eq!(lay_out(0.0, Length::Auto, Length::Auto, false), 0.0);
+}
+
 /// A float of table parts only (a cell, a row holding a table, a cell) is one anonymous table of three rows, as Edge
 /// 158 lays out CSS2 `border-spacing-initial-002`: the float 40 × 22, its cells 40 wide (the nested table's width),
 /// rows 10, 5 and 7 high. Its intrinsic width reads the anonymous table's `clear` as its own (it crashed before).
@@ -9034,4 +9079,91 @@ fn a_float_of_table_parts_is_one_anonymous_table() {
     assert_eq!(at(left), (0.0, 10.0, 20.0, 5.0));
     assert_eq!(at(right), (20.0, 10.0, 20.0, 5.0));
     assert_eq!(at(last), (0.0, 15.0, 40.0, 7.0));
+}
+
+/// A flex item's content keyword minimum or maximum in its main axis is its content's size there (as Edge 158, WPT
+/// css-flexbox `flex-item-min-height-min-content`): in a column 0 high, an item with a basis of 0 and `min-height:
+/// min-content` around a 100 high child is 100 high; in a row 200 wide, one with a basis of 200 and `max-width:
+/// min-content` around a 100 wide child is 100 wide.
+#[test]
+fn a_flex_item_content_keyword_limit_is_its_content_size() {
+    use crate::flex::FlexDirection;
+    let lay_out = |column: bool| {
+        let (mut document, _) = document();
+        let mut flex = sized(
+            if column { 100.0 } else { 200.0 },
+            if column { 0.0 } else { 100.0 },
+        );
+        flex.layout.direction = if column {
+            FlexDirection::Column
+        } else {
+            FlexDirection::Row
+        };
+        let mut item = Style::default();
+        item.layout.display = Display::Block;
+        item.layout.basis = Length::Points(if column { 0.0 } else { 200.0 });
+        item.layout.shrink = 1.0;
+        if column {
+            item.layout.min_height = Length::MinContent;
+        } else {
+            item.layout.max_width = Length::MinContent;
+        }
+        let mut child = sized(100.0, 100.0);
+        child.layout.display = Display::Block;
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, flex),
+                insert(Some(0), item),
+                insert(Some(1), child),
+            ],
+            "",
+        );
+        let rect = rects_of(&document, &ids)[1];
+        (rect.2, rect.3)
+    };
+    assert_eq!(lay_out(true).1, 100.0);
+    assert_eq!(lay_out(false).0, 100.0);
+}
+
+/// An absolute box `height: stretch` fills its containing block's padding box less its margins and insets, and with
+/// both block insets automatic, from its static position to the far edge (as Edge 158, WPT css-sizing
+/// `stretch/stretch-block-size-001`): in a relative block 50 high with 5 of padding above and below, a box with
+/// margins 2 and 3 is 55 high with zero insets, 50 with none (its static position is the content box's top).
+#[test]
+fn an_absolute_stretch_height_fills_from_its_static_position() {
+    use crate::flex::Position;
+    let lay_out = |zero: bool| {
+        let (mut document, _) = document();
+        let mut root = sized(400.0, 400.0);
+        root.layout.display = Display::Block;
+        let mut cb = sized(40.0, 50.0);
+        cb.layout.display = Display::Block;
+        cb.layout.box_sizing = BoxSizing::ContentBox;
+        cb.layout.position = Position::Relative;
+        cb.layout.padding.top = Length::Points(5.0);
+        cb.layout.padding.bottom = Length::Points(5.0);
+        let mut child = sized(20.0, 0.0);
+        child.layout.display = Display::Block;
+        child.layout.position = Position::Absolute;
+        child.layout.height = Length::Stretch;
+        if zero {
+            child.layout.inset.top = Length::Points(0.0);
+            child.layout.inset.bottom = Length::Points(0.0);
+        }
+        child.layout.margin.top = Length::Points(2.0);
+        child.layout.margin.bottom = Length::Points(3.0);
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, root),
+                insert(Some(0), cb),
+                insert(Some(1), child),
+            ],
+            "",
+        );
+        rects_of(&document, &ids)[2].3
+    };
+    assert_eq!(lay_out(true), 55.0);
+    assert_eq!(lay_out(false), 50.0);
 }
