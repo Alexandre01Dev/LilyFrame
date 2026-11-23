@@ -62,6 +62,9 @@ const LENGTH_PROPERTIES: &[&str] = &[
     "min-block-size", "max-inline-size", "max-block-size", "border-inline-start-width", "border-inline-end-width",
     "border-block-start-width", "border-block-end-width", "grid-gap", "grid-row-gap", "grid-column-gap",
     "letter-spacing", "word-spacing", "text-indent", "border-spacing",
+    // Chromium's aliases of the logical margins and paddings.
+    "-webkit-margin-start", "-webkit-margin-end", "-webkit-margin-before", "-webkit-margin-after",
+    "-webkit-padding-start", "-webkit-padding-end", "-webkit-padding-before", "-webkit-padding-after",
 ];
 
 const NUMBER_PROPERTIES: &[&str] = &["flex-grow", "flex-shrink", "order", "line-height", "z-index", "opacity"];
@@ -78,7 +81,7 @@ const OTHER_PROPERTIES: &[&str] = &[
     "list-style-position", "box-decoration-break", "shape-outside", "-webkit-box-sizing", "animation",
     "animation-name", "translate", "rotate", "scale", "perspective", "word-wrap", "border-inline-start",
     "border-inline-end", "border-block-start", "border-block-end", "content", "unicode-bidi", "text-orientation",
-    "-webkit-line-clamp",
+    "-webkit-line-clamp", "clip",
 ];
 
 /// The properties a box's size is: fit-content() and stretch() are not theirs in Edge 158.
@@ -211,6 +214,7 @@ fn allowed(property: &str, length: &str) -> bool {
     (!length.starts_with('-')
         || is_zero(length)
         || property.starts_with("margin")
+        || property.starts_with("-webkit-margin")
         || property.starts_with("inset")
         || matches!(property, "left" | "top" | "right" | "bottom" | "letter-spacing" | "word-spacing" | "text-indent"))
         && (!length.ends_with('%') || !property.starts_with("border"))

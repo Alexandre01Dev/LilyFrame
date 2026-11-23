@@ -187,6 +187,11 @@ const HEAD_ELEMENTS: &[&str] = &["title", "meta", "link", "style", "script", "ba
 /// Reads a page. `xml`: an XHTML page served as XML (a CDATA section in a `style` or `script` is its text, an
 /// element is its local name).
 pub fn parse(html: &str, xml: bool) -> Dom {
+    parse_with(html, xml, false)
+}
+
+/// `scripting`: parsed as a browser running scripts parses it (Edge): a noscript's content is raw text.
+pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
     let mut dom = Dom::default();
     let mut open: Vec<ElementId> = vec![DOCUMENT];
     let b = html.as_bytes();
@@ -253,7 +258,28 @@ pub fn parse(html: &str, xml: bool) -> Dom {
             tag = &tag[..tag.len() - 1];
         }
         let (element, name) = parse_tag(tag, xml);
-        if name == "script" || name == "style" {
+        // A second <html> or <body> start tag adds its attributes to the one already there (those it does not have), a
+        // second <head> is ignored: no element of its own (HTML's "in body" rules).
+        if !xml && matches!(name.as_str(), "html" | "body" | "head") {
+            let already = if name == "html" {
+                dom.elements(DOCUMENT).find(|&e| dom[e].tag == "html")
+            } else if let Some(&in_stack) = open.iter().rev().find(|&&e| dom[e].tag == name) {
+                Some(in_stack)
+            } else if name == "head" {
+                dom.elements(DOCUMENT).find(|&e| dom[e].tag == "html").and_then(|h| dom.elements(h).find(|&e| dom[e].tag == "head"))
+            } else {
+                None
+            };
+            if let Some(already) = already {
+                if name != "head" {
+                    for (key, value) in element.attributes.iter() {
+                        dom[already].try_add_attr(key, value.clone());
+                    }
+                }
+                continue;
+            }
+        }
+        if name == "script" || name == "style" || (scripting && !xml && name == "noscript") {
             // Raw text up to the closing tag: not markup.
             let pattern = format!("</{name}");
             let end = find_ignore_case(b, pattern.as_bytes(), i);
@@ -370,6 +396,47 @@ fn imply_html_head_and_body(dom: &mut Dom) {
         }
     };
     let head = dom.elements(html).find(|&e| dom[e].tag == "head");
+    // Text that is not white space, or an element that is not metadata, ends the head (HTML's "in head" anything else):
+    // it and what follows it in the head go to the start of the body, an explicit <body> tag only adding its attributes.
+    if let Some(head) = head {
+        let children = dom[head].children.clone();
+        let stray = children.iter().position(|&c| {
+            if dom[c].is_text() {
+                !dom[c].text.as_deref().unwrap_or("").chars().all(is_white)
+            } else {
+                !HEAD_ELEMENTS.contains(&dom[c].tag.as_str())
+            }
+        });
+        if let Some(stray) = stray {
+            let moved: Vec<ElementId> = children[stray..].to_vec();
+            // The white space before the text stays in the head.
+            if dom[moved[0]].is_text() {
+                if let Some(first) = dom[moved[0]].text.clone() {
+                    let trimmed = first.trim_start_matches(is_white);
+                    if trimmed.len() < first.len() {
+                        dom[moved[0]].text = Some(trimmed.to_string());
+                    }
+                }
+            }
+            let body = dom.elements(html).find(|&e| dom[e].tag == "body");
+            match body {
+                Some(existing) => {
+                    let before = dom[existing].children.first().copied();
+                    for child in moved {
+                        dom.insert_before(existing, child, before);
+                    }
+                }
+                None => {
+                    // Right after the head, where the implied body below takes them.
+                    let at = dom[html].children.iter().position(|&c| c == head).unwrap();
+                    let next = dom[html].children.get(at + 1).copied();
+                    for child in moved {
+                        dom.insert_before(html, child, next);
+                    }
+                }
+            }
+        }
+    }
     if dom.elements(html).any(|e| dom[e].tag == "body") {
         // A body of its own: the metadata before it still goes into a head, which the parser always makes.
         if head.is_some() {

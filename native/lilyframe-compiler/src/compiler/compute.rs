@@ -635,10 +635,10 @@ pub(crate) fn expand(declarations: Vec<Declaration>, sink: &mut HashSet<String>)
 /// border-inline is border-left and border-right; border-block-width: 1px 3px the top's 1px and the bottom's 3px.
 fn logical_border(d: &Declaration) -> Option<Vec<Declaration>> {
     let (first, second, part) = match d.property.as_str() {
-        "border-inline" => ("left", "right", ""),
-        "border-block" => ("top", "bottom", ""),
-        "border-inline-width" | "border-inline-style" | "border-inline-color" => ("left", "right", &d.property[13..]),
-        "border-block-width" | "border-block-style" | "border-block-color" => ("top", "bottom", &d.property[12..]),
+        "border-inline" => ("inline-start", "inline-end", ""),
+        "border-block" => ("block-start", "block-end", ""),
+        "border-inline-width" | "border-inline-style" | "border-inline-color" => ("inline-start", "inline-end", &d.property[13..]),
+        "border-block-width" | "border-block-style" | "border-block-color" => ("block-start", "block-end", &d.property[12..]),
         _ => return None,
     };
     let value = d.value.trim();

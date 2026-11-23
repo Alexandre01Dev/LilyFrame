@@ -6,16 +6,68 @@ use crate::number::parse_double;
 use crate::ui::{UiAlign, UiEdgeLengths, UiJustify, UiLength, UiStyle};
 use crate::validity::scan_number;
 
+/// A logical property (CSS Logical 1) as the physical one it is in the element's writing mode, left to right: in
+/// vertical-rl the inline start is the top and the block start the right, in vertical-lr the block start is the left,
+/// in sideways-lr the inline start is the bottom; inline-size is the height in a vertical mode.
+pub fn logical_to_physical_in(property: &str, writing_mode: &str) -> String {
+    let named = logical_to_physical(property);
+    if named == property || matches!(writing_mode, "horizontal-tb" | "lr" | "lr-tb" | "rl" | "rl-tb") {
+        return named.to_string();
+    }
+    let lr = writing_mode == "vertical-lr";
+    let sideways_lr = writing_mode == "sideways-lr";
+    let side = |horizontal: &str| -> &'static str {
+        match horizontal {
+            "left" => if sideways_lr { "bottom" } else { "top" },
+            "right" => if sideways_lr { "top" } else { "bottom" },
+            "top" => if lr || sideways_lr { "left" } else { "right" },
+            "bottom" => if lr || sideways_lr { "right" } else { "left" },
+            _ => "",
+        }
+    };
+    if property.contains("inline-size") || property.contains("block-size") {
+        return named.replace("width", "\u{1}").replace("height", "width").replace('\u{1}', "height");
+    }
+    for s in ["left", "right", "top", "bottom"] {
+        if named == s {
+            return side(s).to_string();
+        }
+        let dashed = format!("-{s}");
+        if named.contains(&dashed) {
+            return named.replace(&dashed, &format!("-{}", side(s)));
+        }
+    }
+    named.to_string()
+}
+
+/// Logical properties in a horizontal, left-to-right page, and Chromium's aliases.
 pub fn logical_to_physical(property: &str) -> &str {
     match property {
-        "margin-inline-start" => "margin-left",
-        "margin-inline-end" => "margin-right",
-        "margin-block-start" => "margin-top",
-        "margin-block-end" => "margin-bottom",
-        "padding-inline-start" => "padding-left",
-        "padding-inline-end" => "padding-right",
-        "padding-block-start" => "padding-top",
-        "padding-block-end" => "padding-bottom",
+        // Chromium's alias of the decoration shorthand.
+        "-webkit-text-decoration" => "text-decoration",
+        // Chromium's aliases of transforms, animations and transitions.
+        "-webkit-transform" => "transform",
+        "-webkit-animation" => "animation",
+        "-webkit-animation-name" => "animation-name",
+        "-webkit-animation-duration" => "animation-duration",
+        "-webkit-animation-timing-function" => "animation-timing-function",
+        "-webkit-animation-delay" => "animation-delay",
+        "-webkit-animation-iteration-count" => "animation-iteration-count",
+        "-webkit-animation-direction" => "animation-direction",
+        "-webkit-animation-fill-mode" => "animation-fill-mode",
+        "-webkit-animation-play-state" => "animation-play-state",
+        "-webkit-transition-property" => "transition-property",
+        "-webkit-transition-duration" => "transition-duration",
+        "-webkit-transition-timing-function" => "transition-timing-function",
+        "-webkit-transition-delay" => "transition-delay",
+        "margin-inline-start" | "-webkit-margin-start" => "margin-left",
+        "margin-inline-end" | "-webkit-margin-end" => "margin-right",
+        "margin-block-start" | "-webkit-margin-before" => "margin-top",
+        "margin-block-end" | "-webkit-margin-after" => "margin-bottom",
+        "padding-inline-start" | "-webkit-padding-start" => "padding-left",
+        "padding-inline-end" | "-webkit-padding-end" => "padding-right",
+        "padding-block-start" | "-webkit-padding-before" => "padding-top",
+        "padding-block-end" | "-webkit-padding-after" => "padding-bottom",
         "inset-inline-start" => "left",
         "inset-inline-end" => "right",
         "inset-block-start" => "top",

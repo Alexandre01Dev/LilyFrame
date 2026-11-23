@@ -125,6 +125,7 @@ pub struct Computed {
     pub grid_column_end: GridLine,
     pub justify_keyword: Option<String>,
     pub caret_color: Option<u32>,
+    pub clip_empty: bool,
 }
 
 pub const LOGICAL_JUSTIFY: i32 = 1;
@@ -135,7 +136,12 @@ pub const LOGICAL_CONTENT: i32 = 8;
 impl Computed {
     /// The element's opacity with its ancestors'.
     pub fn group_opacity(&self) -> f64 {
-        self.opacity * self.inherited_opacity
+        if self.clipped_away() { 0.0 } else { self.opacity * self.inherited_opacity }
+    }
+
+    /// clip: rect() of no area on an absolutely positioned box (CSS 2 §11.1.2; Bootstrap's visually hidden text).
+    pub fn clipped_away(&self) -> bool {
+        self.clip_empty && (self.position == "absolute" || self.position == "fixed")
     }
 
     pub fn has(&self, flag: i32) -> bool {
@@ -238,6 +244,7 @@ impl Computed {
             grid_column_end: GridLine::default(),
             justify_keyword: None,
             caret_color: None,
+            clip_empty: false,
         }
     }
 

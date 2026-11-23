@@ -607,6 +607,34 @@ pub fn compile_site(folder: &str, page: &str, options: CompileOptions) -> std::i
 }
 
 /// The options LilyFrameDesktop compiles a site with on this machine (Windows 11: its 15 px scrollbar, 10 px thin).
+/// The platform's colour scheme as Edge reads it: the apps' theme on Windows
+/// (`HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme`, 0 for dark); light
+/// elsewhere or when it cannot be read (the C# `LilyColorSchemes.Platform`).
+pub fn platform_dark() -> bool {
+    static DARK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DARK.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            #[link(name = "advapi32")]
+            unsafe extern "system" {
+                fn RegGetValueW(key: isize, sub_key: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut std::ffi::c_void, length: *mut u32) -> i32;
+            }
+            const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
+            const RRF_RT_REG_DWORD: u32 = 0x10;
+            let sub: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize".encode_utf16().chain(Some(0)).collect();
+            let name: Vec<u16> = "AppsUseLightTheme".encode_utf16().chain(Some(0)).collect();
+            let (mut value, mut length) = (1u32, 4u32);
+            // SAFETY: NUL-terminated names, a DWORD and its length to fill.
+            let status = unsafe {
+                RegGetValueW(HKEY_CURRENT_USER, sub.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), &mut value as *mut u32 as *mut std::ffi::c_void, &mut length)
+            };
+            status == 0 && value == 0
+        }
+        #[cfg(not(windows))]
+        false
+    })
+}
+
 pub fn desktop_options(width: f64, height: f64) -> CompileOptions {
     CompileOptions {
         viewport_width: width,

@@ -1,8 +1,9 @@
 # The C# compiler, file by file
 
-Reference: FrogEngine-Csharp `lf-lily-desktop-host` 6768379a (merged into `lily/froglight-bundle`), the core at
-document ABI 26 (`lily/moss-on-core` 0672e30 merged here; ABI 25 names the style's word at offset 772 writing_mode,
-which neither compiler sets yet). Oracle: `LilyFrameDesktop --site <dir> --size 1000x1000 --bundle x.lfb` (bundle
+Reference: FrogEngine-Csharp `lf-lily-desktop-host` 188ed84d (merged into `lily/froglight-bundle`), the core at
+document ABI 26 (`lily/moss-on-core` 0672e30 merged here: writing modes at ABI 25, set by both compilers). Pages are
+compiled as Edge shows them: scripting on (a noscript not rendered), prefers-color-scheme from the platform (the
+Windows apps' theme, `site::platform_dark`). Oracle: `LilyFrameDesktop --site <dir> --size 1000x1000 --bundle x.lfb` (bundle
 format 5: the core's 784-byte style, a text's font size a double, a replaced element's natural size as tag 28), built
 with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in release (the .NET build copies that
 `lilyframe_ui.dll`, it does not build it).
@@ -13,6 +14,8 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `Css/CssParser.cs` | `css_parser.rs` | ported |
 | `Css/CssSelector.cs` | `selector.rs` (thread-local match state for the C# `[ThreadStatic]` fields) | ported |
 | `Css/CssCascade.cs`, `Css/CssCascade.States.cs` | `cascade.rs` (regexes written by hand) | ported |
+| `Css/CssColor.cs` (CSS Color 4 and 5) | `css_color.rs` (.NET's Math.Max, Min, Sign kept) | ported |
+| `LilyColorScheme.cs` (the platform's scheme) | `site::platform_dark` (the registry read by hand) | ported |
 | `CssValidity.cs` | `validity.rs` | ported |
 | `Css/UserAgentStylesheet.cs` | `ua.rs` (copied by the port's script) | ported |
 | `UiStyle.cs` (interop) | `ui.rs`, `ui_gen.rs` (generated) | ported |
@@ -24,7 +27,7 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported |
 
-## Checked (at 6768379a)
+## Checked (at 188ed84d)
 
 - Sites: `cargo run --release --example compile_site -- <site> --oracle <bundle.lfb>`: the NODE section of states,
   borders, forms, tables, html5-test-page, agency and bootstrap-cheatsheet at 1000x1000 identical, byte for byte; their
