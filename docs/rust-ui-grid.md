@@ -10,7 +10,8 @@ does not do yet.
 - **Track lists** (`grid-template-columns`, `-rows`): each size a `minmax(min, max)` (a single breadth is both, an
   `fr`'s minimum is `auto`, `fit-content(x)` is `minmax(auto, max-content)` with its growth limit clamped at `x`);
   `repeat(n, …)` repeats its tracks and their line names; an automatic repeat (`auto-fill`, `auto-fit`) repeats as
-  often as fits in the content box's definite size, else its maximum size, at least once; with only a definite
+  often as fits (each track counted at its fixed maximum, or its fixed minimum when that is larger or the maximum is not
+  fixed, as Chromium: WPT `grid-auto-repeat-minmax`) in the content box's definite size, else its maximum size, at least once; with only a definite
   minimum size, as few times as reach it (§7.2.3.2). An `auto-fit` repeat's tracks no item lands in are collapsed: no
   size, no gutter on either side; a collapsed track's lines start what follows where the next track starts (past its
   gutter) and end what comes before where the previous one ends (as Chromium; an absolute child's area).

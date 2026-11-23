@@ -1287,7 +1287,11 @@ fn auto_repetitions(list: &str, available: Option<f64>, minimum: Option<f64>, ga
                 }
                 _ => None,
             };
-            let size = fixed(size.max).or(fixed(size.min)).unwrap_or(0.0);
+            // A maximum smaller than the minimum is the minimum (as `minmax()` sizes, and Chromium counts).
+            let size = match (fixed(size.max), fixed(size.min)) {
+                (Some(max), Some(min)) => max.max(min),
+                (max, min) => max.or(min).unwrap_or(0.0),
+            };
             if self.inside {
                 self.repeated += size;
                 self.repeated_count += 1;
