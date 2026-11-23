@@ -6,7 +6,8 @@ use core::ffi::c_void;
 
 use crate::style::Style;
 
-pub const DOCUMENT_ABI: u32 = 37;
+/// Document ABI 40: the style's text-indent, word-spacing (38), font-kerning (39); a font size may be 0 (40).
+pub const DOCUMENT_ABI: u32 = 40;
 /// The most operations one batch carries (`LF_UI_MAX_OPERATIONS`); a document holds up to 2^20 nodes.
 pub const MAX_OPERATIONS: usize = 10_000;
 pub const DOCUMENT_MAX_NODES: u32 = 1 << 20;
@@ -19,6 +20,10 @@ pub const BUFFER_TOO_SMALL: u32 = 7;
 
 pub const OP_INSERT: u32 = 1;
 pub const OP_PATCH: u32 = 2;
+/// Moves `target` under `parent` (before `before`, or last); fields and semantics 0, a zero style.
+pub const OP_MOVE: u32 = 3;
+/// Takes `target` and everything under it out of the document.
+pub const OP_REMOVE_SUBTREE: u32 = 4;
 pub const REF_NONE: u32 = 0;
 pub const REF_EXISTING: u32 = 1;
 pub const REF_INSERTED: u32 = 2;
@@ -322,9 +327,9 @@ pub type MeasureFn = Option<unsafe extern "C" fn(*mut c_void, *const MeasureRequ
 const _: () = {
     assert!(size_of::<NodeId>() == 16);
     assert!(size_of::<NodeRef>() == 24);
-    assert!(size_of::<Op>() == 992);
+    assert!(size_of::<Op>() == 1024);
     assert!(core::mem::offset_of!(Op, style) == 80);
-    assert!(core::mem::offset_of!(Op, semantics) == 984);
+    assert!(core::mem::offset_of!(Op, semantics) == 1016);
     assert!(size_of::<BatchResult>() == 48);
     assert!(size_of::<SceneCommand>() == 88);
     assert!(size_of::<SceneItem>() == 56);

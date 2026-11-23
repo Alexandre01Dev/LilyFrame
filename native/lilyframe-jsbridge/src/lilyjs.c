@@ -1,0 +1,1059 @@
+/*
+ * lilyjs: QuickJS (quickjs-ng) behind an ABI of UTF-8 strings, for LilyFrame's iframes. See lilyjs.h.
+ * LilyFrame's licence (see LICENSE); QuickJS itself keeps its MIT licence.
+ */
+#include "lilyjs.h"
+#include "quickjs.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(_WIN32)
+#  define WIN32_LEAN_AND_MEAN
+#  include <windows.h>
+#else
+#  include <fcntl.h>
+#  include <sys/mman.h>
+#  include <sys/stat.h>
+#  include <unistd.h>
+#endif
+#if defined(_WIN32)
+static uint64_t now_ms(void) { return GetTickCount64(); }
+#else
+#  include <time.h>
+static uint64_t now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+#endif
+
+struct lilyjs {
+    JSRuntime *rt;
+    JSContext *ctx;
+    lilyjs_host host;
+    void *user;
+    JSValue result;      /* the current host call's result */
+    int in_host;         /* host calls in progress */
+    uint32_t budget;     /* milliseconds per entry point, 0 for none */
+    uint64_t deadline;   /* when the current entry point runs out, 0 for never */
+    int interrupted;
+    int depth;           /* entry points in progress (a host call may call back in) */
+    char *text;
+    size_t text_length;
+    char *error;
+    size_t error_length;
+    /* Bytecode the host gave (lilyjs_add_bytecode), by its source's hash. */
+    struct bytecode {
+        uint64_t hash;
+        uint32_t flags;
+        struct payload_block *block; /* counted: functions still to read keep it too */
+        const uint8_t *payload;
+        size_t length;
+    } *bytecode;
+    size_t bytecode_count, bytecode_capacity;
+    uint32_t bytecode_hits;
+    /* The native DOM (src/dom), when the world has one; freed with the world. */
+    void *dom;
+    /* The DOM's bytecode (an envelope the Rust side keeps for the process), for the realms of iframes. */
+    const uint8_t *dom_bytecode;
+    size_t dom_bytecode_length;
+    /* Other realms (contexts of this runtime): an iframe's window each; freed with the world. */
+    JSContext **realms;
+    size_t realm_count, realm_capacity;
+    /* Compiling (lilyjs_compile): a module's imports are placeholders, resolved for real when it runs. */
+    int compiling;
+};
+
+void lfdom_free(void *w);
+void dombind_install(JSContext *ctx);
+
+void *lilyjs_dom_of(JSContext *ctx)
+{
+    return ((lilyjs *)JS_GetContextOpaque(ctx))->dom;
+}
+
+LILYJS_API void lilyjs_install_dom(lilyjs *js, void *dom)
+{
+    js->dom = dom;
+    dombind_install(js->ctx);
+}
+
+LILYJS_API void lilyjs_set_dom_bytecode(lilyjs *js, const uint8_t *data, size_t length)
+{
+    js->dom_bytecode = data;
+    js->dom_bytecode_length = length;
+}
+
+/* ---- Bytecode envelopes (lilyjs.h). ---- */
+
+#define ENVELOPE_HEADER 48
+static const uint8_t ENVELOPE_MAGIC[8] = {'L', 'F', 'J', 'S', 'B', 'C', 0, 1};
+
+static uint64_t fnv1a(const uint8_t *data, size_t length)
+{
+    uint64_t hash = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < length; i++) {
+        hash ^= data[i];
+        hash *= 0x100000001b3ull;
+    }
+    return hash;
+}
+
+static void put32(uint8_t *p, uint32_t v)
+{
+    for (int i = 0; i < 4; i++)
+        p[i] = (uint8_t)(v >> (8 * i));
+}
+
+static void put64(uint8_t *p, uint64_t v)
+{
+    for (int i = 0; i < 8; i++)
+        p[i] = (uint8_t)(v >> (8 * i));
+}
+
+static uint32_t get32(const uint8_t *p)
+{
+    uint32_t v = 0;
+    for (int i = 0; i < 4; i++)
+        v |= (uint32_t)p[i] << (8 * i);
+    return v;
+}
+
+static uint64_t get64(const uint8_t *p)
+{
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++)
+        v |= (uint64_t)p[i] << (8 * i);
+    return v;
+}
+
+/* This QuickJS's version as an envelope writes it: 16 bytes, NUL-padded; "+lf2": LilyFrame's layout of functions (the
+   body behind its length, read on the first call), so an envelope of the old layout is refused (its source runs). */
+static void engine_field(uint8_t field[16])
+{
+    char version[32];
+    snprintf(version, sizeof version, "%s+lf2", JS_GetVersion());
+    size_t n = strlen(version);
+    memset(field, 0, 16);
+    memcpy(field, version, n < 15 ? n : 15);
+}
+
+/* A site's bytecode as the world keeps it, counted, as functions still to read keep it too (JS_ReadObjectLazy): a copy
+   (data), or its file mapped (view: the file's pages, shared and given back by the system, not the world's own). */
+typedef struct payload_block {
+    int refs;
+    void *view;
+    size_t view_length;
+    uint8_t data[];
+} payload_block;
+
+static void payload_release(void *opaque)
+{
+    payload_block *p = (payload_block *)opaque;
+    if (--p->refs != 0)
+        return;
+    if (p->view) {
+#if defined(_WIN32)
+        UnmapViewOfFile(p->view);
+#else
+        munmap(p->view, p->view_length);
+#endif
+    }
+    free(p);
+}
+
+/* An envelope this QuickJS can run, its parts out; 0 otherwise (another version, damaged, not an envelope). */
+static int open_envelope(const uint8_t *data, size_t length, const uint8_t **payload, size_t *payload_length,
+                         uint32_t *flags, uint64_t *source_hash)
+{
+    uint8_t engine[16];
+    if (data == NULL || length < ENVELOPE_HEADER || memcmp(data, ENVELOPE_MAGIC, 8) != 0)
+        return 0;
+    engine_field(engine);
+    if (memcmp(data + 12, engine, 16) != 0)
+        return 0;
+    uint32_t n = get32(data + 44);
+    if ((size_t)n != length - ENVELOPE_HEADER || fnv1a(data + ENVELOPE_HEADER, n) != get64(data + 36))
+        return 0;
+    *flags = get32(data + 8);
+    *source_hash = get64(data + 28);
+    *payload = data + ENVELOPE_HEADER;
+    *payload_length = n;
+    return 1;
+}
+
+/* A script's bytecode, read and run (consumed by JS_EvalFunction); a module's imports resolved first. */
+static JSValue run_payload(JSContext *ctx, const uint8_t *payload, size_t length, uint32_t flags, payload_block *kept)
+{
+    JSValue function;
+    if (kept) {
+        /* the world keeps it: the functions under the script's own are read on their first call */
+        kept->refs++;
+        function = JS_ReadObjectLazy(ctx, payload, length, JS_READ_OBJ_BYTECODE, JS_ATOM_NULL, payload_release, kept);
+    } else {
+        function = JS_ReadObject(ctx, payload, length, JS_READ_OBJ_BYTECODE);
+    }
+    if (JS_IsException(function))
+        return function;
+    if ((flags & LILYJS_BYTECODE_MODULE) && JS_ResolveModule(ctx, function) < 0) {
+        JS_FreeValue(ctx, function);
+        return JS_EXCEPTION;
+    }
+    return JS_EvalFunction(ctx, function);
+}
+
+/* "\0lfjsbc:" and 16 hex digits: what a host answers for a script whose envelope it gave the world (lilyjs.h), instead
+   of its source; the hash, or 0 for a source. */
+static uint64_t bytecode_marker(const char *code, size_t length)
+{
+    if (length != 24 || memcmp(code, "\0lfjsbc:", 8) != 0)
+        return 0;
+    uint64_t hash = 0;
+    for (int i = 8; i < 24; i++) {
+        char c = code[i];
+        int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (d < 0)
+            return 0;
+        hash = hash << 4 | (uint64_t)d;
+    }
+    return hash;
+}
+
+/* The bytecode given for this source (or this marker), if any. */
+static const struct bytecode *find_bytecode(lilyjs *js, const char *code, size_t length, int module)
+{
+    if (js->bytecode_count == 0)
+        return NULL;
+    uint64_t hash = bytecode_marker(code, length);
+    if (hash == 0)
+        hash = fnv1a((const uint8_t *)code, length);
+    for (size_t i = 0; i < js->bytecode_count; i++) {
+        const struct bytecode *b = &js->bytecode[i];
+        if (b->hash == hash && ((b->flags & LILYJS_BYTECODE_MODULE) != 0) == (module != 0))
+            return b;
+    }
+    return NULL;
+}
+
+/* A script by its source, or by its bytecode when the host gave the bytecode of that very source. */
+static JSValue evaluate_in(lilyjs *js, JSContext *ctx, const char *code, size_t length, const char *filename, int module);
+
+static JSValue evaluate(lilyjs *js, const char *code, size_t length, const char *filename, int module)
+{
+    return evaluate_in(js, js->ctx, code, length, filename, module);
+}
+
+/* A script by its source, or by its bytecode, in a realm. */
+static JSValue evaluate_in(lilyjs *js, JSContext *ctx, const char *code, size_t length, const char *filename, int module)
+{
+    const struct bytecode *b = find_bytecode(js, code, length, module);
+    if (b != NULL) {
+        js->bytecode_hits++;
+        return run_payload(ctx, b->payload, b->length, b->flags, b->block);
+    }
+    if (bytecode_marker(code, length))
+        return JS_ThrowReferenceError(ctx, "the bytecode of '%s' was not given", filename ? filename : "<script>");
+    return JS_Eval(ctx, code, length, filename ? filename : "<script>", module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL);
+}
+
+static void set_buffer(char **buffer, size_t *length, const char *text, size_t text_length)
+{
+    free(*buffer);
+    *buffer = NULL;
+    *length = 0;
+    if (text == NULL)
+        return;
+    *buffer = (char *)malloc(text_length + 1);
+    if (*buffer == NULL)
+        return;
+    memcpy(*buffer, text, text_length);
+    (*buffer)[text_length] = 0;
+    *length = text_length;
+}
+
+static int interrupt_handler(JSContext *ctx, void *opaque)
+{
+    lilyjs *js = (lilyjs *)opaque;
+    (void)ctx;
+    if (js->deadline != 0 && now_ms() > js->deadline) {
+        js->interrupted = 1;
+        return 1;
+    }
+    return 0;
+}
+
+/* Entering from the host: the stack's top here, and the budget from now (the outermost entry only). */
+static void enter(lilyjs *js)
+{
+    if (js->depth++ == 0) {
+        JS_UpdateStackTop(js->rt);
+        js->interrupted = 0;
+        js->deadline = js->budget ? now_ms() + js->budget : 0;
+    }
+}
+
+static void leave(lilyjs *js)
+{
+    if (--js->depth == 0)
+        js->deadline = 0;
+}
+
+/* The pending exception as text: its message and, for an Error, its stack. */
+static void take_exception(lilyjs *js)
+{
+    JSContext *ctx = js->ctx;
+    JSValue exception = JS_GetException(ctx);
+    size_t message_length = 0, stack_length = 0;
+    const char *message = JS_ToCStringLen(ctx, &message_length, exception);
+    const char *stack = NULL;
+    if (JS_IsError(exception)) {
+        JSValue value = JS_GetPropertyStr(ctx, exception, "stack");
+        if (!JS_IsUndefined(value) && !JS_IsNull(value))
+            stack = JS_ToCStringLen(ctx, &stack_length, value);
+        JS_FreeValue(ctx, value);
+    }
+    if (message == NULL) {
+        /* Converting it threw again (or ran out of memory). */
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        message = NULL;
+    }
+    size_t total = (message ? message_length : 0) + (stack ? 1 + stack_length : 0);
+    char *text = (char *)malloc(total + 1);
+    if (text != NULL) {
+        size_t at = 0;
+        if (message) {
+            memcpy(text, message, message_length);
+            at = message_length;
+        }
+        if (stack) {
+            text[at++] = '\n';
+            memcpy(text + at, stack, stack_length);
+            at += stack_length;
+        }
+        text[at] = 0;
+        free(js->error);
+        js->error = text;
+        js->error_length = at;
+    }
+    if (message)
+        JS_FreeCString(ctx, message);
+    if (stack)
+        JS_FreeCString(ctx, stack);
+    JS_FreeValue(ctx, exception);
+}
+
+/* A value as the call's text (empty for undefined); frees it. */
+static int take_value(lilyjs *js, JSValue value)
+{
+    if (JS_IsException(value)) {
+        take_exception(js);
+        return js->interrupted ? LILYJS_INTERRUPTED : LILYJS_EXCEPTION;
+    }
+    if (JS_IsUndefined(value)) {
+        set_buffer(&js->text, &js->text_length, "", 0);
+    } else {
+        size_t length = 0;
+        const char *text = JS_ToCStringLen(js->ctx, &length, value);
+        if (text == NULL) {
+            JS_FreeValue(js->ctx, value);
+            take_exception(js);
+            return LILYJS_EXCEPTION;
+        }
+        set_buffer(&js->text, &js->text_length, text, length);
+        JS_FreeCString(js->ctx, text);
+    }
+    JS_FreeValue(js->ctx, value);
+    return LILYJS_OK;
+}
+
+static JSValue host_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    lilyjs *js = (lilyjs *)JS_GetContextOpaque(ctx);
+    (void)this_val;
+    if (argc < 1)
+        return JS_ThrowTypeError(ctx, "__lily_host(op, arg): no operation");
+    size_t op_length = 0, arg_length = 0;
+    const char *op = JS_ToCStringLen(ctx, &op_length, argv[0]);
+    if (op == NULL)
+        return JS_EXCEPTION;
+    const char *arg = NULL;
+    if (argc > 1 && !JS_IsUndefined(argv[1]) && !JS_IsNull(argv[1])) {
+        arg = JS_ToCStringLen(ctx, &arg_length, argv[1]);
+        if (arg == NULL) {
+            JS_FreeCString(ctx, op);
+            return JS_EXCEPTION;
+        }
+    }
+    JSValue saved = js->result;
+    js->result = JS_UNDEFINED;
+    js->in_host++;
+    int status = js->host(js->user, js, op, op_length, arg ? arg : "", arg_length);
+    js->in_host--;
+    JSValue result = js->result;
+    js->result = saved;
+    JS_FreeCString(ctx, op);
+    if (arg)
+        JS_FreeCString(ctx, arg);
+    if (status != 0) {
+        JSValue error = JS_NewError(ctx);
+        if (JS_IsString(result))
+            JS_SetPropertyStr(ctx, error, "message", result);
+        else {
+            JS_FreeValue(ctx, result);
+            JS_SetPropertyStr(ctx, error, "message", JS_NewString(ctx, "the host refused the operation"));
+        }
+        return JS_Throw(ctx, error);
+    }
+    return result;
+}
+
+/* __lily_microtasks(): a microtask checkpoint from script (the DOM's event loop runs one after each task). Runs the
+   pending jobs; undefined once none is left, or { error } when one threw (the caller reports it and calls again). */
+static JSValue microtasks_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    for (;;) {
+        JSContext *job_ctx;
+        int ran = JS_ExecutePendingJob(JS_GetRuntime(ctx), &job_ctx);
+        if (ran == 0)
+            return JS_UNDEFINED;
+        if (ran < 0) {
+            JSValue result = JS_NewObject(ctx);
+            JS_SetPropertyStr(ctx, result, "error", JS_GetException(job_ctx));
+            return result;
+        }
+    }
+}
+
+/*
+ * ES modules: the DOM resolves a specifier (its import map, URLs) with the global __lily_resolve(specifier, base) and
+ * gives a module's source with __lily_module_source(url); a world without them resolves relative paths itself and asks
+ * the host for "module.load". A module whose source the host gave the bytecode of runs from it.
+ */
+/* Not in quickjs.h, exported by the amalgam: a module's name. */
+JSAtom JS_GetModuleName(JSContext *ctx, JSModuleDef *m);
+
+static JSValue global_function(JSContext *ctx, const char *name)
+{
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue f = JS_GetPropertyStr(ctx, global, name);
+    JS_FreeValue(ctx, global);
+    if (!JS_IsFunction(ctx, f)) {
+        JS_FreeValue(ctx, f);
+        return JS_UNDEFINED;
+    }
+    return f;
+}
+
+static char *module_normalize(JSContext *ctx, const char *base, const char *name, void *opaque)
+{
+    lilyjs *js = (lilyjs *)opaque;
+    /* Compiling: the specifier as written (placeholders stand in for the modules; the page resolves them later). */
+    if (js->compiling)
+        return js_strdup(ctx, name);
+    JSValue resolve = global_function(ctx, "__lily_resolve");
+    if (!JS_IsUndefined(resolve)) {
+        JSValue args[2] = { JS_NewString(ctx, name), JS_NewString(ctx, base ? base : "") };
+        JSValue r = JS_Call(ctx, resolve, JS_UNDEFINED, 2, args);
+        JS_FreeValue(ctx, args[0]);
+        JS_FreeValue(ctx, args[1]);
+        JS_FreeValue(ctx, resolve);
+        if (JS_IsException(r))
+            return NULL;
+        const char *s = JS_ToCString(ctx, r);
+        JS_FreeValue(ctx, r);
+        if (s == NULL)
+            return NULL;
+        char *out = js_strdup(ctx, s);
+        JS_FreeCString(ctx, s);
+        return out;
+    }
+    /* No DOM: a path relative to the base's folder, anything else as it is. */
+    if (name[0] != '.' || base == NULL)
+        return js_strdup(ctx, name);
+    const char *slash = strrchr(base, '/');
+    size_t dir = slash ? (size_t)(slash - base) : 0;
+    size_t n = strlen(name);
+    char *out = js_malloc(ctx, dir + n + 2);
+    if (out == NULL)
+        return NULL;
+    memcpy(out, base, dir);
+    size_t at = dir;
+    const char *p = name;
+    for (;;) {
+        if (p[0] == '.' && p[1] == '/')
+            p += 2;
+        else if (p[0] == '.' && p[1] == '.' && p[2] == '/') {
+            while (at > 0 && out[at - 1] != '/')
+                at--;
+            if (at > 0)
+                at--;
+            p += 3;
+        } else
+            break;
+    }
+    if (at > 0)
+        out[at++] = '/';
+    strcpy(out + at, p);
+    return out;
+}
+
+static int placeholder_init(JSContext *ctx, JSModuleDef *m)
+{
+    (void)ctx;
+    (void)m;
+    return 0;
+}
+
+static JSModuleDef *module_loader(JSContext *ctx, const char *name, void *opaque)
+{
+    lilyjs *js = (lilyjs *)opaque;
+    /* QuickJS resolves a module's imports as it creates it, compiling only included: an empty module stands in (the
+       bytecode keeps the specifiers, not the modules). */
+    if (js->compiling)
+        return JS_NewCModule(ctx, name, placeholder_init);
+    JSValue source;
+    JSValue give = global_function(ctx, "__lily_module_source");
+    if (!JS_IsUndefined(give)) {
+        JSValue arg = JS_NewString(ctx, name);
+        source = JS_Call(ctx, give, JS_UNDEFINED, 1, &arg);
+        JS_FreeValue(ctx, arg);
+        JS_FreeValue(ctx, give);
+        if (JS_IsException(source))
+            return NULL;
+    } else {
+        JSValue saved = js->result;
+        js->result = JS_UNDEFINED;
+        js->in_host++;
+        int status = js->host(js->user, js, "module.load", 11, name, strlen(name));
+        js->in_host--;
+        source = status == 0 ? js->result : JS_UNDEFINED;
+        if (status != 0)
+            JS_FreeValue(ctx, js->result);
+        js->result = saved;
+    }
+    if (!JS_IsString(source)) {
+        JS_FreeValue(ctx, source);
+        JS_ThrowReferenceError(ctx, "could not load the module '%s'", name);
+        return NULL;
+    }
+    size_t length = 0;
+    const char *code = JS_ToCStringLen(ctx, &length, source);
+    JS_FreeValue(ctx, source);
+    if (code == NULL)
+        return NULL;
+    JSValue module = JS_UNDEFINED;
+    const struct bytecode *b = find_bytecode(js, code, length, 1);
+    if (b != NULL) {
+        /* A module is known by its name (QuickJS's cache): the build names a site's module by its path in the site
+           (/lib/x.js), a desktop host loads it under its file's path (/C:/site/lib/x.js). The source is the same (its
+           hash found the bytecode), so the module takes the name it is loaded under: imports inside it resolve from
+           there, as from its source. */
+        JSAtom atom = JS_NewAtom(ctx, name);
+        payload_block *kept = b->block;
+        kept->refs++;
+        module = JS_ReadObjectLazy(ctx, b->payload, b->length, JS_READ_OBJ_BYTECODE, atom, payload_release, kept);
+        JS_FreeAtom(ctx, atom);
+        if (!JS_IsException(module)) {
+            js->bytecode_hits++;
+        } else {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            module = JS_UNDEFINED;
+        }
+    }
+    if (JS_IsUndefined(module)) {
+        if (bytecode_marker(code, length))
+            module = JS_ThrowReferenceError(ctx, "the bytecode of the module '%s' was not given", name);
+        else
+            module = JS_Eval(ctx, code, length, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    }
+    JS_FreeCString(ctx, code);
+    if (JS_IsException(module))
+        return NULL;
+    JSModuleDef *m = (JSModuleDef *)JS_VALUE_GET_PTR(module);
+    JS_FreeValue(ctx, module);
+    /* import.meta.url: the module's address (the DOM's __lily_module_url), its name otherwise. */
+    JSValue meta = JS_GetImportMeta(ctx, m);
+    if (!JS_IsException(meta)) {
+        JSValue url = JS_UNDEFINED;
+        JSValue address = global_function(ctx, "__lily_module_url");
+        if (!JS_IsUndefined(address)) {
+            JSValue arg = JS_NewString(ctx, name);
+            url = JS_Call(ctx, address, JS_UNDEFINED, 1, &arg);
+            JS_FreeValue(ctx, arg);
+            JS_FreeValue(ctx, address);
+            if (JS_IsException(url)) {
+                JS_FreeValue(ctx, JS_GetException(ctx));
+                url = JS_UNDEFINED;
+            }
+        }
+        if (!JS_IsString(url)) {
+            JS_FreeValue(ctx, url);
+            url = JS_NewString(ctx, name);
+        }
+        JS_DefinePropertyValueStr(ctx, meta, "url", url, JS_PROP_C_W_E);
+        JS_FreeValue(ctx, meta);
+    }
+    return m;
+}
+
+/* __lily_eval(code, filename, module): runs a page's script in the global scope (its top-level declarations shared
+   with the other scripts, as in a browser); its exception propagates. */
+static JSValue eval_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    (void)this_val;
+    if (argc < 1)
+        return JS_ThrowTypeError(ctx, "__lily_eval(code, filename, module): no code");
+    size_t length = 0;
+    const char *code = JS_ToCStringLen(ctx, &length, argv[0]);
+    if (code == NULL)
+        return JS_EXCEPTION;
+    const char *name = argc > 1 ? JS_ToCString(ctx, argv[1]) : NULL;
+    int module = argc > 2 && JS_ToBool(ctx, argv[2]);
+    JSValue value = evaluate_in((lilyjs *)JS_GetContextOpaque(ctx), ctx, code, length, name, module);
+    JS_FreeCString(ctx, code);
+    if (name)
+        JS_FreeCString(ctx, name);
+    return value;
+}
+
+static void install_globals(lilyjs *js, JSContext *ctx);
+
+/*
+ * __lily_new_realm(document, parent): an iframe's window. A new context of the world's runtime (its own globals and
+ * intrinsics; objects pass between them), with the same native DOM, running the DOM's bytecode with document as its
+ * main document and parent as its window's parent. Its global object is returned.
+ */
+static JSValue new_realm_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    (void)this_val;
+    lilyjs *js = (lilyjs *)JS_GetContextOpaque(ctx);
+    const uint8_t *payload;
+    size_t payload_length;
+    uint32_t flags;
+    uint64_t hash;
+    if (js->dom == NULL || js->dom_bytecode == NULL
+        || !open_envelope(js->dom_bytecode, js->dom_bytecode_length, &payload, &payload_length, &flags, &hash))
+        return JS_ThrowTypeError(ctx, "this world has no DOM for a realm");
+    if (js->realm_count == js->realm_capacity) {
+        size_t capacity = js->realm_capacity ? js->realm_capacity * 2 : 4;
+        JSContext **realms = (JSContext **)realloc(js->realms, capacity * sizeof *realms);
+        if (realms == NULL)
+            return JS_ThrowOutOfMemory(ctx);
+        js->realms = realms;
+        js->realm_capacity = capacity;
+    }
+    JSContext *realm = JS_NewContext(js->rt);
+    if (realm == NULL)
+        return JS_ThrowOutOfMemory(ctx);
+    js->realms[js->realm_count++] = realm;
+    JS_SetContextOpaque(realm, js);
+    JS_AddIntrinsicDOMException(realm);
+    install_globals(js, realm);
+    JSValue global = JS_GetGlobalObject(realm);
+    JS_SetPropertyStr(realm, global, "__lily_realm_main", argc > 0 ? JS_DupValue(ctx, argv[0]) : JS_UNDEFINED);
+    JS_SetPropertyStr(realm, global, "__lily_realm_parent", argc > 1 ? JS_DupValue(ctx, argv[1]) : JS_UNDEFINED);
+    dombind_install(realm);
+    JSValue done = run_payload(realm, payload, payload_length, flags, NULL);
+    if (JS_IsException(done)) {
+        JS_FreeValue(realm, global);
+        return JS_Throw(ctx, JS_GetException(realm));
+    }
+    JS_FreeValue(realm, done);
+    return global;
+}
+
+/* The globals a realm's DOM takes (and deletes): the host, eval, the microtask checkpoint, new realms. */
+static void install_globals(lilyjs *js, JSContext *ctx)
+{
+    (void)js;
+    JSValue global = JS_GetGlobalObject(ctx);
+    JS_SetPropertyStr(ctx, global, "__lily_host", JS_NewCFunction(ctx, host_call, "__lily_host", 2));
+    JS_SetPropertyStr(ctx, global, "__lily_eval", JS_NewCFunction(ctx, eval_call, "__lily_eval", 3));
+    JS_SetPropertyStr(ctx, global, "__lily_microtasks", JS_NewCFunction(ctx, microtasks_call, "__lily_microtasks", 0));
+    JS_SetPropertyStr(ctx, global, "__lily_new_realm", JS_NewCFunction(ctx, new_realm_call, "__lily_new_realm", 2));
+    JS_FreeValue(ctx, global);
+}
+
+LILYJS_API int lilyjs_abi_version(void) { return LILYJS_ABI_VERSION; }
+
+LILYJS_API const char *lilyjs_engine_version(void) { return JS_GetVersion(); }
+
+LILYJS_API lilyjs *lilyjs_new(lilyjs_host host, void *user, size_t memory_limit, size_t stack_size)
+{
+    if (host == NULL)
+        return NULL;
+    lilyjs *js = (lilyjs *)calloc(1, sizeof(lilyjs));
+    if (js == NULL)
+        return NULL;
+    js->host = host;
+    js->user = user;
+    js->result = JS_UNDEFINED;
+    js->rt = JS_NewRuntime();
+    if (js->rt == NULL) {
+        free(js);
+        return NULL;
+    }
+    if (memory_limit)
+        JS_SetMemoryLimit(js->rt, memory_limit);
+    if (stack_size)
+        JS_SetMaxStackSize(js->rt, stack_size);
+    JS_SetInterruptHandler(js->rt, interrupt_handler, js);
+    JS_SetModuleLoaderFunc(js->rt, module_normalize, module_loader, js);
+    js->ctx = JS_NewContext(js->rt);
+    if (js->ctx == NULL) {
+        JS_FreeRuntime(js->rt);
+        free(js);
+        return NULL;
+    }
+    JS_SetContextOpaque(js->ctx, js);
+    /* The web's DOMException (QuickJS-ng has it, off by default). */
+    JS_AddIntrinsicDOMException(js->ctx);
+    install_globals(js, js->ctx);
+    return js;
+}
+
+LILYJS_API void lilyjs_free(lilyjs *js)
+{
+    if (js == NULL)
+        return;
+    JS_UpdateStackTop(js->rt);
+    JS_FreeValue(js->ctx, js->result);
+    for (size_t i = 0; i < js->realm_count; i++)
+        JS_FreeContext(js->realms[i]);
+    free(js->realms);
+    JS_FreeContext(js->ctx);
+    JS_FreeRuntime(js->rt);
+    free(js->text);
+    free(js->error);
+    for (size_t i = 0; i < js->bytecode_count; i++)
+        payload_release(js->bytecode[i].block);
+    free(js->bytecode);
+    if (js->dom)
+        lfdom_free(js->dom);
+    free(js);
+}
+
+LILYJS_API void lilyjs_set_budget(lilyjs *js, uint32_t milliseconds) { js->budget = milliseconds; }
+
+static int finish(lilyjs *js, JSValue value, int module);
+
+LILYJS_API int lilyjs_eval(lilyjs *js, const char *code, size_t length, const char *filename, int module)
+{
+    enter(js);
+    /* QuickJS reads its input up to a NUL byte past its length: the code is copied into a terminated buffer. */
+    char *source = (char *)malloc(length + 1);
+    if (source == NULL) {
+        leave(js);
+        set_buffer(&js->error, &js->error_length, "out of memory", 13);
+        return LILYJS_EXCEPTION;
+    }
+    memcpy(source, code, length);
+    source[length] = 0;
+    JSValue value = evaluate(js, source, length, filename, module);
+    free(source);
+    int status = finish(js, value, module);
+    leave(js);
+    return status;
+}
+
+/* An entry point's value: a module's promise settled (its jobs run now, its rejection the error), else the value. */
+static int finish(lilyjs *js, JSValue value, int module)
+{
+    int status;
+    if (module && !JS_IsException(value) && JS_IsPromise(value)) {
+        /* A module evaluates to a promise (top-level await): its jobs run now, its rejection is the error. */
+        JSContext *ctx;
+        while (JS_ExecutePendingJob(js->rt, &ctx) > 0) { }
+        if (JS_PromiseState(js->ctx, value) == JS_PROMISE_REJECTED) {
+            JS_Throw(js->ctx, JS_PromiseResult(js->ctx, value));
+            JS_FreeValue(js->ctx, value);
+            take_exception(js);
+            status = js->interrupted ? LILYJS_INTERRUPTED : LILYJS_EXCEPTION;
+        } else {
+            JS_FreeValue(js->ctx, value);
+            set_buffer(&js->text, &js->text_length, "", 0);
+            status = LILYJS_OK;
+        }
+    } else {
+        status = take_value(js, value);
+    }
+    return status;
+}
+
+LILYJS_API int lilyjs_call(lilyjs *js, const char *name, const char *arg, size_t length)
+{
+    enter(js);
+    JSValue global = JS_GetGlobalObject(js->ctx);
+    JSValue function = JS_GetPropertyStr(js->ctx, global, name);
+    int status;
+    if (!JS_IsFunction(js->ctx, function)) {
+        status = LILYJS_NO_FUNCTION;
+        set_buffer(&js->text, &js->text_length, "", 0);
+    } else {
+        JSValue argument = JS_NewStringLen(js->ctx, arg ? arg : "", arg ? length : 0);
+        JSValue value = JS_Call(js->ctx, function, global, 1, &argument);
+        JS_FreeValue(js->ctx, argument);
+        status = take_value(js, value);
+    }
+    JS_FreeValue(js->ctx, function);
+    JS_FreeValue(js->ctx, global);
+    leave(js);
+    return status;
+}
+
+LILYJS_API int lilyjs_run_jobs(lilyjs *js)
+{
+    enter(js);
+    int count = 0;
+    for (;;) {
+        JSContext *ctx;
+        int ran = JS_ExecutePendingJob(js->rt, &ctx);
+        if (ran == 0)
+            break;
+        if (ran < 0) {
+            take_exception(js);
+            count = -1;
+            break;
+        }
+        count++;
+    }
+    leave(js);
+    return count;
+}
+
+LILYJS_API const char *lilyjs_text(lilyjs *js, size_t *length)
+{
+    if (length)
+        *length = js->text_length;
+    return js->text ? js->text : "";
+}
+
+LILYJS_API const char *lilyjs_error(lilyjs *js, size_t *length)
+{
+    if (length)
+        *length = js->error_length;
+    return js->error ? js->error : "";
+}
+
+LILYJS_API void lilyjs_result(lilyjs *js, const char *text, size_t length)
+{
+    if (js->in_host == 0)
+        return;
+    JS_FreeValue(js->ctx, js->result);
+    js->result = JS_NewStringLen(js->ctx, text ? text : "", text ? length : 0);
+}
+
+LILYJS_API size_t lilyjs_memory_used(lilyjs *js)
+{
+    JSMemoryUsage usage;
+    JS_ComputeMemoryUsage(js->rt, &usage);
+    /* LFJS_MEMORY_DUMP: where the world's memory is (atoms, strings, objects, functions' bytecode), on stderr. */
+    if (getenv("LFJS_MEMORY_DUMP")) {
+        JS_DumpMemoryUsage(stderr, &usage, js->rt);
+        {
+            extern void JS_LilyFunctionStats(JSRuntime *rt, size_t out[4]);
+            size_t st[4];
+            JS_LilyFunctionStats(js->rt, st);
+            fprintf(stderr, "functions: %zu, %zu still to read from bytecode (their first call), %zu bytes of bodies read\n",
+                    st[0], st[0] - st[1], st[3]);
+            extern void JS_LilyArenaStats(JSRuntime *rt, FILE *f);
+            JS_LilyArenaStats(js->rt, stderr);
+        }
+    }
+    return (size_t)usage.malloc_size;
+}
+
+LILYJS_API uint64_t lilyjs_source_hash(const char *code, size_t length)
+{
+    return fnv1a((const uint8_t *)code, length);
+}
+
+LILYJS_API int lilyjs_compile(lilyjs *js, const char *code, size_t length, const char *filename, uint32_t flags)
+{
+    enter(js);
+    char *source = (char *)malloc(length + 1);
+    if (source == NULL) {
+        leave(js);
+        set_buffer(&js->error, &js->error_length, "out of memory", 13);
+        return LILYJS_EXCEPTION;
+    }
+    memcpy(source, code, length);
+    source[length] = 0;
+    int type = (flags & LILYJS_BYTECODE_MODULE) ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL;
+    js->compiling = 1;
+    JSValue function = JS_Eval(js->ctx, source, length, filename ? filename : "<script>", type | JS_EVAL_FLAG_COMPILE_ONLY);
+    js->compiling = 0;
+    free(source);
+    if (JS_IsException(function)) {
+        take_exception(js);
+        leave(js);
+        return js->interrupted ? LILYJS_INTERRUPTED : LILYJS_EXCEPTION;
+    }
+    int write = JS_WRITE_OBJ_BYTECODE;
+    /* Stripped: no source text; and no debug information but for a module, which needs its name (import.meta finds
+       its module by the name its functions carry). */
+    if (flags & LILYJS_BYTECODE_STRIP)
+        write |= (flags & LILYJS_BYTECODE_MODULE) ? JS_WRITE_OBJ_STRIP_SOURCE : JS_WRITE_OBJ_STRIP_SOURCE | JS_WRITE_OBJ_STRIP_DEBUG;
+    size_t size = 0;
+    uint8_t *bytes = JS_WriteObject(js->ctx, &size, function, write);
+    JS_FreeValue(js->ctx, function);
+    if (bytes == NULL) {
+        take_exception(js);
+        leave(js);
+        return LILYJS_EXCEPTION;
+    }
+    uint8_t *envelope = (uint8_t *)malloc(ENVELOPE_HEADER + size + 1);
+    if (envelope == NULL) {
+        js_free(js->ctx, bytes);
+        leave(js);
+        set_buffer(&js->error, &js->error_length, "out of memory", 13);
+        return LILYJS_EXCEPTION;
+    }
+    memcpy(envelope, ENVELOPE_MAGIC, 8);
+    put32(envelope + 8, flags & (LILYJS_BYTECODE_MODULE | LILYJS_BYTECODE_STRIP));
+    engine_field(envelope + 12);
+    put64(envelope + 28, fnv1a((const uint8_t *)code, length));
+    put64(envelope + 36, fnv1a(bytes, size));
+    put32(envelope + 44, (uint32_t)size);
+    memcpy(envelope + ENVELOPE_HEADER, bytes, size);
+    envelope[ENVELOPE_HEADER + size] = 0;
+    js_free(js->ctx, bytes);
+    free(js->text);
+    js->text = (char *)envelope;
+    js->text_length = ENVELOPE_HEADER + size;
+    leave(js);
+    return LILYJS_OK;
+}
+
+/* Keeps an envelope's payload (in block, one count given to the world) under its source's hash. */
+static int keep_bytecode(lilyjs *js, payload_block *block, const uint8_t *payload, size_t payload_length, uint32_t flags,
+                         uint64_t hash)
+{
+    for (size_t i = 0; i < js->bytecode_count; i++) {
+        if (js->bytecode[i].hash == hash && js->bytecode[i].flags == flags) {
+            payload_release(js->bytecode[i].block);
+            js->bytecode[i].block = block;
+            js->bytecode[i].payload = payload;
+            js->bytecode[i].length = payload_length;
+            return LILYJS_OK;
+        }
+    }
+    if (js->bytecode_count == js->bytecode_capacity) {
+        size_t capacity = js->bytecode_capacity ? js->bytecode_capacity * 2 : 8;
+        struct bytecode *grown = (struct bytecode *)realloc(js->bytecode, capacity * sizeof(struct bytecode));
+        if (grown == NULL) {
+            payload_release(block);
+            return LILYJS_BAD_BYTECODE;
+        }
+        js->bytecode = grown;
+        js->bytecode_capacity = capacity;
+    }
+    js->bytecode[js->bytecode_count++] = (struct bytecode){hash, flags, block, payload, payload_length};
+    return LILYJS_OK;
+}
+
+LILYJS_API int lilyjs_add_bytecode(lilyjs *js, const uint8_t *data, size_t length)
+{
+    const uint8_t *payload;
+    size_t payload_length;
+    uint32_t flags;
+    uint64_t hash;
+    if (!open_envelope(data, length, &payload, &payload_length, &flags, &hash))
+        return LILYJS_BAD_BYTECODE;
+    payload_block *block = (payload_block *)malloc(sizeof(payload_block) + payload_length);
+    if (block == NULL)
+        return LILYJS_BAD_BYTECODE;
+    block->refs = 1;
+    block->view = NULL;
+    block->view_length = 0;
+    memcpy(block->data, payload, payload_length);
+    return keep_bytecode(js, block, block->data, payload_length, flags, hash);
+}
+
+LILYJS_API int lilyjs_add_bytecode_file(lilyjs *js, const char *path)
+{
+    void *view = NULL;
+    size_t length = 0;
+#if defined(_WIN32)
+    int n = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
+    if (n <= 0)
+        return LILYJS_BAD_BYTECODE;
+    wchar_t *wide = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)n);
+    if (wide == NULL)
+        return LILYJS_BAD_BYTECODE;
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, n);
+    HANDLE file = CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, NULL);
+    free(wide);
+    if (file == INVALID_HANDLE_VALUE)
+        return LILYJS_BAD_BYTECODE;
+    LARGE_INTEGER size;
+    if (GetFileSizeEx(file, &size) && size.QuadPart >= ENVELOPE_HEADER && (unsigned long long)size.QuadPart < ((size_t)1 << 31)) {
+        HANDLE mapping = CreateFileMappingW(file, NULL, PAGE_READONLY, 0, 0, NULL);
+        if (mapping != NULL) {
+            view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+            length = (size_t)size.QuadPart;
+            CloseHandle(mapping); /* the view keeps the mapping */
+        }
+    }
+    CloseHandle(file);
+#else
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return LILYJS_BAD_BYTECODE;
+    struct stat st;
+    if (fstat(fd, &st) == 0 && st.st_size >= ENVELOPE_HEADER && (unsigned long long)st.st_size < ((size_t)1 << 31)) {
+        void *p = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (p != MAP_FAILED) {
+            view = p;
+            length = (size_t)st.st_size;
+        }
+    }
+    close(fd);
+#endif
+    if (view == NULL)
+        return LILYJS_BAD_BYTECODE;
+    payload_block *block = (payload_block *)malloc(sizeof(payload_block));
+    if (block == NULL) {
+#if defined(_WIN32)
+        UnmapViewOfFile(view);
+#else
+        munmap(view, length);
+#endif
+        return LILYJS_BAD_BYTECODE;
+    }
+    block->refs = 1;
+    block->view = view;
+    block->view_length = length;
+    const uint8_t *payload;
+    size_t payload_length;
+    uint32_t flags;
+    uint64_t hash;
+    if (!open_envelope((const uint8_t *)view, length, &payload, &payload_length, &flags, &hash)) {
+        payload_release(block);
+        return LILYJS_BAD_BYTECODE;
+    }
+    return keep_bytecode(js, block, payload, payload_length, flags, hash);
+}
+
+LILYJS_API int lilyjs_run_bytecode(lilyjs *js, const uint8_t *data, size_t length)
+{
+    const uint8_t *payload;
+    size_t payload_length;
+    uint32_t flags;
+    uint64_t hash;
+    if (!open_envelope(data, length, &payload, &payload_length, &flags, &hash))
+        return LILYJS_BAD_BYTECODE;
+    enter(js);
+    JSValue value = run_payload(js->ctx, payload, payload_length, flags, NULL);
+    int status = finish(js, value, (flags & LILYJS_BYTECODE_MODULE) != 0);
+    leave(js);
+    return status;
+}
+
+LILYJS_API uint32_t lilyjs_bytecode_hits(lilyjs *js) { return js->bytecode_hits; }

@@ -24,6 +24,10 @@ use crate::flex::{Clear, Float};
 /// Pieces of the context closer than this are the same place.
 const EPSILON: f64 = 1e-9;
 
+/// In a run's float anchors, a float inside an inline box: this bit or-ed with its node (a container's child has its
+/// index there instead).
+pub(super) const NESTED_FLOAT: u32 = 1 << 31;
+
 /// A float's margin box in its block formatting context.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Exclusion {
@@ -219,7 +223,7 @@ impl crate::inline::Shape for FloatShape<'_> {
 impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// A float child of a block container (a flex or grid item's `float` does nothing).
     pub(super) fn floating(&self, node: u32) -> bool {
-        let style = self.source.style(node);
+        let style = self.own_style(node);
         style.float != Float::None
             && !style.position.out_of_flow()
             && style.display != Display::None

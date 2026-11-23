@@ -19,6 +19,8 @@ struct Api {
     error: unsafe extern "C" fn(*mut c_void, *mut usize) -> *const c_char,
     result: unsafe extern "C" fn(*mut c_void, *const c_char, usize),
     load_bytecode: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> i32,
+    /// `lfjs_load_bytecode_file`, in bridges since the lazy function bodies (optional).
+    load_bytecode_file: Option<unsafe extern "C" fn(*mut c_void, *const c_char) -> i32>,
 }
 
 static API: OnceLock<Option<Api>> = OnceLock::new();
@@ -128,6 +130,9 @@ fn load() -> Option<Api> {
             error: f!("lfjs_error"),
             result: f!("lfjs_result"),
             load_bytecode: f!("lfjs_load_bytecode"),
+            // optional: the bridges before the lazy function bodies do not have it
+            load_bytecode_file: sym(b"lfjs_load_bytecode_file\0")
+                .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char) -> i32>(p)),
         };
         eprintln!("scripts: the JS bridge from {}", path.display());
         (((api.abi_version)()) == 1).then_some(api)
@@ -154,6 +159,15 @@ unsafe extern "C" fn host(
     };
     let (op, arg) = (text(op, op_len), if arg.is_null() { String::new() } else { text(arg, arg_len) });
     let answer = std::panic::catch_unwind(|| lilyframe_host::scripts::host_op(&op, &arg)).ok().flatten();
+    // The envelopes the answer's markers name, given by file before the bridge reads the answer.
+    if let Some(load_file) = api().and_then(|a| a.load_bytecode_file) {
+        for path in lilyframe_host::scripts::take_bytecode_files() {
+            if let Ok(c) = std::ffi::CString::new(path) {
+                // SAFETY: a live world, a NUL-terminated path.
+                unsafe { load_file(js, c.as_ptr()) };
+            }
+        }
+    }
     if let (Some(answer), Some(api)) = (answer, api()) {
         // SAFETY: as above; the bridge copies the result.
         unsafe { (api.result)(js, answer.as_ptr().cast(), answer.len()) };
@@ -228,6 +242,10 @@ impl JsWorld for JsBridge {
         let Some(api) = api() else { return false };
         // SAFETY: the envelope lives through the call; it came from our own bundle, checked.
         unsafe { (api.load_bytecode)(self.js, envelope.as_ptr(), envelope.len()) == 0 }
+    }
+
+    fn loads_bytecode_files(&self) -> bool {
+        api().is_some_and(|a| a.load_bytecode_file.is_some())
     }
 }
 

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- FrogLight's application manifest (build.rs embeds it): the Segment Heap for every heap of the process (Windows 10
+     2004 and later; ignored before), as Edge and Chromium use it. Measured on VS Code's workbench: 199 -> 178 MB
+     committed, the same picture. -->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>
+    </windowsSettings>
+  </application>
+</assembly>

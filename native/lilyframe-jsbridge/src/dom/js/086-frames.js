@@ -1,0 +1,202 @@
+  // ---- Iframes: a connected iframe has a document of its own in this world (its src read from the site, its srcdoc,
+  // or about:blank), a load event, contentDocument and a contentWindow. Its scripts do not run (one global here). ----
+
+  const frames = new Map(); // iframe id -> { doc, window, realm }
+  isFrameDocument = (doc) => frameWindowOf.has(doc);
+  // Whether iframes' pages run their scripts here, each in a realm of its own (the host's choice: FrogEngine's host runs
+  // an iframe's page in a world of its own; a test runner wants them here).
+  let frameScripts = false;
+  const frameWindowOf = new Map(); // document id -> window object
+  function blankDocument(url) {
+    const doc = newDocument('html', 'text/html', url);
+    N.parseDocument(doc, '');
+    return doc;
+  }
+  function frameWindow(iframe, doc) {
+    const own = {
+      get document() { return wrap(frames.get(iframe)?.doc || 0); },
+      get frameElement() { return wrap(iframe); },
+      get parent() { return G; },
+      get top() { return G; },
+      get opener() { return null; },
+      get length() { return 0; },
+      get closed() { return !frames.has(iframe); },
+      get name() { return N.getAttr(iframe, 'name') ?? ''; },
+      location: {
+        get href() { return documentURL(frames.get(iframe)?.doc || 0); },
+        toString() { return this.href; },
+        get origin() { try { return new URL(this.href).origin; } catch { return 'null'; } },
+        get pathname() { try { return new URL(this.href).pathname; } catch { return ''; } },
+        get hash() { try { return new URL(this.href).hash; } catch { return ''; } },
+        get search() { try { return new URL(this.href).search; } catch { return ''; } },
+        assign(url) { setA(iframe, 'src', String(url)); },
+        replace(url) { setA(iframe, 'src', String(url)); },
+        reload() { loadFrame(iframe); },
+      },
+      postMessage(message, targetOrigin) {
+        void targetOrigin;
+        const data = structuredCloneValue(message);
+        const w = frames.get(iframe)?.window;
+        if (w) queueTask(() => fireEvent(w.eventTarget, new MessageEvent('message', { data, origin: G.location.origin, source: G })));
+      },
+      getComputedStyle, matchMedia, getSelection: () => null, focus() {}, blur() {}, close() {}, print() {}, stop() {},
+      eventTarget: null,
+    };
+    own.eventTarget = new EventTarget();
+    for (const k of ['addEventListener', 'removeEventListener', 'dispatchEvent']) own[k] = (...args) => own.eventTarget[k](...args);
+    const proxy = new Proxy(own, {
+      get(t, k) {
+        if (k === 'window' || k === 'self' || k === 'frames' || k === 'globalThis') return proxy;
+        if (k in t) return t[k];
+        return G[k];
+      },
+      set(t, k, v) { t[k] = v; return true; },
+      has(t, k) { return k in t || k in G; },
+    });
+    frameWindowOf.set(doc, proxy);
+    return proxy;
+  }
+  // The page a frame navigates away from is no longer fully active: its listeners stop running.
+  function retire(previous) {
+    if (!previous) return;
+    frameWindowOf.delete(previous.doc);
+    (shared.deadDocs || (shared.deadDocs = new Set())).add(previous.doc);
+    if (previous.realm) {
+      childRealms.delete(previous.realm);
+      const hooks = shared.realmHooks.get(previous.realm.Object.prototype);
+      if (hooks) {
+        hooks.dead = true;
+        // And so are the pages of the frames inside it.
+        if (hooks.retireFrames) hooks.retireFrames();
+      }
+    } else {
+      for (const [iframe, f] of frames) if (N.owner(iframe) === previous.doc) { frames.delete(iframe); retire(f); }
+    }
+  }
+  ownHooks.retireFrames = () => { for (const f of [...frames.values()]) retire(f); frames.clear(); };
+  // An iframe's page: put in (initial: by the parser or a script), its src or srcdoc set, or reloaded. The about:blank
+  // of an iframe just put in (no srcdoc; no src, an empty one or about:blank) fires its load event at once, before the
+  // inserting script goes on (the HTML spec's iframe load event steps, as Edge does); any other page's load comes
+  // later, after the timers already due (a navigation is never quicker than setTimeout 0 in a browser).
+  function loadFrame(iframe, initial = false) {
+    const srcdoc = N.getAttr(iframe, 'srcdoc');
+    const src = N.getAttr(iframe, 'src');
+    const owner = N.owner(iframe);
+    const blank = srcdoc === null && (src === null || src === '' || /^about:blank/i.test(src));
+    const atOnce = initial && blank;
+    let doc;
+    if (frameScripts && newRealm && (srcdoc !== null || blank))
+      return loadRealm(iframe, srcdoc !== null ? 'about:srcdoc' : 'about:blank', srcdoc ?? '', atOnce);
+    if (srcdoc !== null) {
+      doc = newDocument('html', 'text/html', 'about:srcdoc');
+      N.parseDocument(doc, srcdoc);
+    } else if (blank) {
+      doc = blankDocument('about:blank');
+    } else {
+      let url;
+      try { url = new URL(src, documentBaseURL(owner)).href; } catch { url = 'about:blank'; }
+      const path = /\.(xml|svg|xhtml|xht)(\?|#|$)/i.exec(url);
+      const source = url.startsWith('data:') ? (hostFetch(url, 'GET', new Headers(), null) || {}).bytes : undefined;
+      const text = source ? new TextDecoderImpl().decode(source) : hostCall('script.load', sitePath(url));
+      // A page that is not there is still a document of its own (a browser's error page), in a realm of its own.
+      if (!path && frameScripts && newRealm) return loadRealm(iframe, url, typeof text === 'string' ? text : '');
+      if (typeof text !== 'string') doc = blankDocument(url);
+      else if (path) {
+        const type = { svg: 'image/svg+xml', xhtml: 'application/xhtml+xml', xht: 'application/xhtml+xml' }[path[1].toLowerCase()] || 'application/xml';
+        doc = newDocument('xml', type, url);
+        parseXml(doc, text);
+      } else {
+        doc = newDocument('html', 'text/html', url);
+        N.setQuirks(doc, N.parseDocument(doc, text));
+        const encoding = prescanEncoding(text);
+        if (encoding) documents.get(doc).encoding = encoding;
+      }
+    }
+    for (const s of N.elements(doc, 1, 'script')) alreadyStarted.add(s);
+    retire(frames.get(iframe));
+    const entry = { doc, window: null };
+    frames.set(iframe, entry);
+    entry.window = frameWindow(iframe, doc);
+    documents.get(doc).readyState = 'complete';
+    if (atOnce) {
+      fireEvent(wrap(iframe), new Event('load'));
+      return;
+    }
+    addInternalTimer(() => {
+      if (frames.get(iframe) !== entry) return;
+      fireEvent(entry.window.eventTarget, new Event('DOMContentLoaded'));
+      fireEvent(wrap(iframe), new Event('load'));
+    }, 1);
+  }
+  // An iframe's page in a realm of its own: its document is built and its scripts run there.
+  function loadRealm(iframe, url, html, atOnce) {
+    const doc = newDocument('html', 'text/html', url);
+    retire(frames.get(iframe));
+    const realm = newRealm(doc, G);
+    const entry = { doc, window: realm, realm };
+    frames.set(iframe, entry);
+    frameWindowOf.set(doc, realm);
+    childRealms.add(realm);
+    Object.defineProperty(realm, 'frameElement', { value: wrap(iframe), configurable: true, writable: true });
+    Object.defineProperty(realm, 'name', { value: N.getAttr(iframe, 'name') ?? '', configurable: true, writable: true });
+    documents.get(doc).readyState = 'complete';
+    realm.__lily_load(JSON.stringify({ href: url, html, viewport, frameScripts }));
+    realm.__lily_run();
+    if (atOnce) {
+      fireEvent(wrap(iframe), new Event('load'));
+      return;
+    }
+    addInternalTimer(() => {
+      if (frames.get(iframe) !== entry) return;
+      fireEvent(wrap(iframe), new Event('load'));
+    }, 1);
+  }
+  {
+    const previousConnected = connectedSteps;
+    connectedSteps = (id) => {
+      previousConnected(id);
+      if (isHtml(id, 'iframe') && inDocument(id) === mainDocument && !frames.has(id)) loadFrame(id, true);
+    };
+    const previousDisconnected = disconnectedSteps;
+    disconnectedSteps = (id) => {
+      previousDisconnected(id);
+      const f = frames.get(id);
+      if (f) {
+        frames.delete(id);
+        retire(f);
+      }
+    };
+    const previousAttribute = attributeSteps;
+    attributeSteps = (e, local, ns, old, value) => {
+      previousAttribute(e, local, ns, old, value);
+      if (ns === null && (local === 'src' || local === 'srcdoc') && isHtml(e, 'iframe') && frames.has(e)) loadFrame(e);
+    };
+  }
+  function syncFrameIndices() {
+    const list = N.elements(N.main(), 1, 'iframe').filter((f) => frames.has(f));
+    let i = 0;
+    for (; i < list.length; i++) {
+      const f = list[i];
+      Object.defineProperty(G, String(i), { get: () => frames.get(f)?.window ?? null, configurable: true, enumerable: false });
+    }
+    while (Object.prototype.hasOwnProperty.call(G, String(i))) delete G[String(i++)];
+  }
+  {
+    const previousConnected = connectedSteps;
+    connectedSteps = (id) => { previousConnected(id); if (isHtml(id, 'iframe') && frames.has(id)) syncFrameIndices(); };
+    const previousDisconnected = disconnectedSteps;
+    disconnectedSteps = (id) => { previousDisconnected(id); if (isHtml(id, 'iframe')) syncFrameIndices(); };
+  }
+  isFrameWindow = (v) => [...frames.values()].some((f) => f.window === v);
+  Object.defineProperties(G.HTMLIFrameElement.prototype, {
+    contentDocument: { get() { const f = frames.get(this[ID]); return f ? (f.realm ? f.realm.document : wrap(f.doc)) : null; }, configurable: true },
+    contentWindow: { get() { return frames.get(this[ID])?.window ?? null; }, configurable: true },
+  });
+  Object.defineProperty(Document.prototype, 'defaultView', {
+    get() { return this[ID] === mainDocument ? G : frameWindowOf.get(this[ID]) ?? null; },
+    configurable: true,
+  });
+  Object.defineProperty(Document.prototype, 'readyState', {
+    get() { return this[ID] === mainDocument ? readyState : documents.get(this[ID])?.readyState ?? 'complete'; },
+    configurable: true,
+  });

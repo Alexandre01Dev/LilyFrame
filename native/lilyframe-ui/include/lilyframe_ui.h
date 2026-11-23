@@ -351,11 +351,24 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * left, top right, bottom right, bottom left, e f in rect.x, rect.y, x' = a x + c y + e and y' = b x +
  * d y + f, the ancestors' maps composed in) before the box's commands, drawn as laid out, and
  * LF_UI_PAINT_POP_TRANSFORM (8) after what is inside it. Layout does not change. Document
- * ABIs 1 to 35 are refused.
+ * ABIs 1 to 36 are refused.
+ * Document ABI 38: text-indent and word-spacing. lf_ui_style grows by 24 bytes (928; lf_ui_op 1016,
+ * its semantics mask at 1008): text_indent (904, an lf_ui_length: AUTO for none, POINTS or PERCENT of
+ * the container's width, any sign; a block container's, under CONTENT with its strut fields) moves the
+ * first line of the run its content starts with in (CSS Text 3 §8.1), its min- and max-content widths
+ * with it; word_spacing (920, TEXT, any sign) is added after each space and no-break space, kept or
+ * collapsed (CSS Text 3 §7.2). Document ABIs 1 to 37 are refused.
+ * Document ABI 39: font-kerning. lf_ui_style grows by 8 bytes (936; lf_ui_op 1024, its semantics
+ * mask at 1016): font_kerning (928, TEXT: LF_UI_FONT_KERNING_AUTO, _NORMAL or _NONE; none sets text
+ * without the font's kerning pairs, within its words and with the next text) and a reserved zero word
+ * (932). Document ABIs 1 to 38 are refused.
+ * Document ABI 40: a text's or strut's font_size may be 0 (CSS font-size: 0): its characters advance
+ * by their letter and word spacing only, and a normal or numeric line height is 0. The text ABI still
+ * refuses it (LF_UI_INVALID_TEXT_STYLE). No structure changes. Document ABIs 1 to 39 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 37u
+#define LF_UI_DOCUMENT_ABI_VERSION 40u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -755,7 +768,7 @@ typedef struct lf_ui_corners {
  * document keeps the callback's answers for a leaf until its style or key changes: give changed
  * content a new key (a revision counter in some bits, for example). Or TEXT (content 0): font is a
  * document font (from 1), the string is text_length bytes at text_offset in the batch's text (on
- * character boundaries; the document copies it), set with font_size (> 0), line_height (>= 0, as
+ * character boundaries; the document copies it), set with font_size (>= 0, ABI 40), line_height (>= 0, as
  * line_height_unit says: LF_UI_LINE_HEIGHT_NORMAL with +0.0, a multiple of font_size, or a length),
  * letter_spacing (any sign), all at most LF_UI_MAX_COORDINATE in magnitude, white_space and
  * text_align (paint only: changing it alone lays nothing out again; in a line, its container's
@@ -765,7 +778,7 @@ typedef struct lf_ui_corners {
  * font's content area at the end of its line's text), as an inline box's. The text
  * fields are zero for MEASURED. For NONE, the text range is empty (offset and length 0) and the other
  * text fields are the container's strut and line alignment (ABI 13): font 0 (with every other field
- * zero, the usual case) is no strut, else a document font set with font_size (> 0) and line_height
+ * zero, the usual case) is no strut, else a document font set with font_size (>= 0) and line_height
  * as for TEXT; letter_spacing and white_space are kept but change nothing. reserved is zero.
  * Paint: rgba is the background, border_rgba colors every side of the border (its widths are the
  * layout's), radii round the border box, text_rgba colors a text leaf's glyphs.
@@ -883,8 +896,19 @@ typedef struct lf_ui_style {
     uint32_t line_clamp;        /* offset 788: lines, 0 for none (ABI 32, FIELD_DISPLAY) */
     lf_ui_length contain_intrinsic_width;  /* offset 792: POINTS, or AUTO for none */
     lf_ui_length contain_intrinsic_height; /* offset 808 */
-    double transform[10];       /* offset 824: a b c d e f ew fw eh fh (ABI 36, FIELD_POSITION); zero for none */
-} lf_ui_style;                  /* size 904 */
+    double transform[10];       /* offset 824: a b c d e f ew fw eh fh (ABI 37, FIELD_POSITION); zero for none */
+    /* ABI 38, FIELD_CONTENT */
+    lf_ui_length text_indent;   /* offset 904: a block container's text-indent: AUTO for none, POINTS or PERCENT */
+    double word_spacing;        /* offset 920: TEXT: added after each space and no-break space, any sign */
+    /* ABI 39, FIELD_CONTENT */
+    uint32_t font_kerning;      /* offset 928: TEXT: LF_UI_FONT_KERNING_* */
+    uint32_t text_reserved;     /* offset 932: zero */
+} lf_ui_style;                  /* size 936 */
+
+/* CSS font-kerning (document ABI 39): the font's kerning pairs apply but with NONE. */
+#define LF_UI_FONT_KERNING_AUTO 0u
+#define LF_UI_FONT_KERNING_NORMAL 1u
+#define LF_UI_FONT_KERNING_NONE 2u
 
 /*
  * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).
@@ -903,9 +927,9 @@ typedef struct lf_ui_op {
     lf_ui_node_ref parent;  /* offset 32 */
     lf_ui_node_ref before;  /* offset 56 */
     lf_ui_style style;      /* offset 80 */
-    uint32_t semantics;     /* offset 984: LF_UI_SEMANTIC_* mask */
-    uint32_t reserved;      /* offset 988: zero */
-} lf_ui_op;                 /* size 992 */
+    uint32_t semantics;     /* offset 1016: LF_UI_SEMANTIC_* mask */
+    uint32_t reserved;      /* offset 1020: zero */
+} lf_ui_op;                 /* size 1024 */
 
 /* One axis of a measure request: LF_UI_MEASURE_*; size is set for EXACTLY and AT_MOST, else 0. */
 typedef struct lf_ui_measure_axis {

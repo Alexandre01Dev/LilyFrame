@@ -10,7 +10,8 @@ pub enum Length {
     Percent(f64),
     /// The intrinsic size keywords (CSS Sizing 3 §3.2), for sizes, their limits and the flex basis only: the box's
     /// min-content or max-content size, its fit-content size within the room it has, or that room (`stretch`, CSS
-    /// Sizing 4; `-webkit-fill-available`). In the block axis, all but `stretch` behave as `auto`, as in Chromium.
+    /// Sizing 4; `-webkit-fill-available`). In the block axis, all but `stretch` behave as `auto`, as in Chromium, but
+    /// as a minimum or maximum height: there they are the block size the box's content gives it (Edge 158).
     MinContent,
     MaxContent,
     FitContent,

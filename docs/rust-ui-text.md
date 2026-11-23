@@ -31,8 +31,8 @@ the description below; it lives in FrogEngine and is the next step (see the end)
 - lines fill greedily, word after word, while they fit;
 - a character's advance is the font's advance scaled from the font's pixel size to the style's font size, plus the
   letter spacing after every character (spaces included, as browsers add it; negative spacing narrows, and a word or
-  a line narrower than nothing takes no room); a character the font has no glyph for counts the font's
-  `missing_advance`;
+  a line narrower than nothing takes no room), and the word spacing (document ABI 38) after each space and no-break
+  space, kept or collapsed; a character the font has no glyph for counts the font's `missing_advance`;
 - a line is `normal` (the font's `ascent − descent + line_gap`, scaled), `line_height × font_size` tall, or a length
   (document ABI 11; the text ABI's `lf_ui_text_style` still reads a line height of 0 as `normal`);
 - the glyphs sit in their line with the leading (line height minus content area) split as Chromium's LayoutNG splits
@@ -89,9 +89,14 @@ from the font file (its `kern` table, or GPOS pair adjustments, formats 1 and 2,
 `cmap`) and converts font units as `units × pixel_size ÷ units_per_em`. Text set in the font adds a pair's adjustment,
 scaled to the font size like the advances, between two characters of a word, across a collapsed space (the pairs
 with U+0020: `a A` is `a`, its pair with the space, the space, the space's pair with `A`, then `A`), across kept
-spaces likewise, and across a break after a hyphen or a slash (the two halves still touch); never across text runs
-or an inline box's edge, as Chromium shapes each item apart. Measuring, setting and inline runs all apply them, so a
-word's width and its glyphs' positions agree. Lookups stop at a 128-bit mask of the ASCII characters that start a pair,
+spaces likewise, and across a break after a hyphen or a slash (the two halves still touch). In an inline run, a text's
+last character also kerns with the next text's first when nothing comes between them but inline box edges that take
+no room and the next is set in the same font, size, letter and word spacing at the same place (Edge 158 shapes such
+texts as one run: `P<span>A</span>` kerns P and A, the pair in P's advance, so the span starts that much sooner;
+padding, a margin, a border, another font or spacing, or a `vertical-align` keeps them apart). `font-kerning: none`
+(document ABI 39) sets a text without its font's pairs. Not yet across a
+collapsed space at a text's end. Measuring, setting and inline runs all apply them, so a word's width and its glyphs'
+positions agree. Lookups stop at a 128-bit mask of the ASCII characters that start a pair,
 else binary-search the pairs; a font without pairs sets text exactly as before.
 
 ## C ABI (text ABI 2)

@@ -2408,9 +2408,137 @@ fn vertical(top: f64, bottom: f64) -> EdgeLengths {
     }
 }
 
+/// An `overflow: auto` box whose content overflows its definite height has a vertical scrollbar, which its inline
+/// size contribution holds (Edge 158, WPT css-overflow `inline-block-with-scrollable-descendant`): a 10 wide, 80 high
+/// content with 15 px bars, 79 high, contributes 25; 81 high, or of an automatic height, 10.
+#[test]
+fn an_auto_scrollbar_counts_in_the_inline_size_contribution() {
+    let lay_out = |height: Length| {
+        let mut tree = FlexTree::new(container(200.0, 200.0));
+        let scroller = tree
+            .add(
+                NodeId::ROOT,
+                block(Style {
+                    overflow: Overflow::Auto,
+                    scrollbar_width: 15.0,
+                    height,
+                    shrink: 0.0,
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        tree.add(
+            scroller,
+            block(Style {
+                width: p(10.0),
+                height: p(80.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        bounds(&layout, scroller).width
+    };
+    assert_eq!(lay_out(p(79.0)), 25.0);
+    assert_eq!(lay_out(p(81.0)), 10.0);
+    assert_eq!(lay_out(Length::Auto), 10.0);
+}
+
+/// A content keyword limits an absolute box's height between its insets too (Edge 158, WPT css-position
+/// `position-absolute-fit-content`): `top: 0; bottom: 0` in a 200 high block around a 100 high child, `max-height:
+/// fit-content` makes it 100 high; in a 50 high block, `min-height: max-content` makes it 100.
+#[test]
+fn content_keyword_limits_hold_between_an_absolute_box_s_insets() {
+    let lay_out = |height: f64, min: Length, max: Length| {
+        let mut tree = FlexTree::new(Style {
+            display: Display::Block,
+            position: Position::Relative,
+            width: p(100.0),
+            height: p(height),
+            ..Style::default()
+        });
+        let absolute = tree
+            .add(
+                NodeId::ROOT,
+                block(Style {
+                    position: Position::Absolute,
+                    inset: EdgeLengths::all(p(0.0)),
+                    min_height: min,
+                    max_height: max,
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        tree.add(
+            absolute,
+            block(Style {
+                height: p(100.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        bounds(&layout, absolute).height
+    };
+    assert_eq!(lay_out(200.0, Length::Auto, Length::FitContent), 100.0);
+    assert_eq!(lay_out(200.0, Length::Auto, Length::Auto), 200.0);
+    assert_eq!(lay_out(50.0, Length::MaxContent, Length::Auto), 100.0);
+}
+
+/// A minimum or maximum height that changes a box's height drops its last child's bottom margin: it is not inside the
+/// box, nor after it (Edge 158, a 49 high child with a 10 bottom margin: `min-height` 50, 55 and 59 make the box that
+/// high with the next box right after it, `max-height: 30px` too; `min-height: 40px` changes nothing, the margin
+/// collapses through, the next box at 59; the box's own 3 margin is kept, the next box at 53).
+#[test]
+fn a_height_limit_that_changes_the_height_drops_the_last_bottom_margin() {
+    let lay_out = |limits: Style| {
+        let mut tree = block_root();
+        let parent = tree.add(NodeId::ROOT, block(limits)).unwrap();
+        tree.add(
+            parent,
+            block(Style {
+                height: p(49.0),
+                margin: vertical(0.0, 10.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+        let next = tree
+            .add(
+                NodeId::ROOT,
+                block(Style {
+                    height: p(5.0),
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        (bounds(&layout, parent).height, bounds(&layout, next).y)
+    };
+    let min = |height: f64| Style {
+        min_height: p(height),
+        ..Style::default()
+    };
+    assert_eq!(lay_out(Style::default()), (49.0, 59.0));
+    assert_eq!(lay_out(min(50.0)), (50.0, 50.0));
+    assert_eq!(lay_out(min(55.0)), (55.0, 55.0));
+    assert_eq!(lay_out(min(59.0)), (59.0, 59.0));
+    assert_eq!(lay_out(min(40.0)), (49.0, 59.0));
+    let max = Style {
+        max_height: p(30.0),
+        ..Style::default()
+    };
+    assert_eq!(lay_out(max), (30.0, 30.0));
+    let own = Style {
+        margin: vertical(0.0, 3.0),
+        ..min(50.0)
+    };
+    assert_eq!(lay_out(own), (50.0, 53.0));
+}
+
 /// Chromium's boxes for Taffy's `block_margin_y_*` fixtures (Edge 158): a minimum height that makes a box taller
-/// than its content keeps its last child's bottom margin inside it, and margins that collapsed through every child
-/// into a box's top margin are not counted again at its bottom.
+/// than its content and its last child's bottom margin drops that margin, and margins that collapsed through every
+/// child into a box's top margin are not counted again at its bottom.
 #[test]
 fn block_margins_collapse_around_minimum_heights_and_borders() {
     // last_child_collapse_blocked_by_min_height
@@ -2557,6 +2685,42 @@ fn an_absolute_box_in_a_block_takes_its_static_position_from_the_flow() {
     assert_eq!(bounds(&layout, absolute).y, 25.0);
     assert_eq!(bounds(&layout, second).y, 20.0);
     assert_eq!(bounds(&layout, NodeId::ROOT).height, 30.0);
+}
+
+/// An absolute box shares no baseline: at its static position in a flex row, `align-self: baseline` falls back to its
+/// own start and `last baseline` to its own end, which `wrap-reverse` does not flip (CSS Box Alignment 3 §9.3, as Edge
+/// 158 places WPT css-flexbox `abspos/flex-abspos-staticpos-align-self-001` and `-002`: 6 tall in a 10 tall row, at 0
+/// and 4; `flex-end` at 4, at 0 in wrap-reverse).
+#[test]
+fn an_absolute_box_s_baseline_static_position_falls_back_to_its_own_start() {
+    for (wrap, flex_end) in [(FlexWrap::NoWrap, 4.0), (FlexWrap::WrapReverse, 0.0)] {
+        let mut tree = FlexTree::new(Style {
+            position: Position::Relative,
+            align_items: Align::Center,
+            wrap,
+            ..container(16.0, 10.0)
+        });
+        let mut child = |align_self| {
+            tree.add(
+                NodeId::ROOT,
+                Style {
+                    position: Position::Absolute,
+                    align_self,
+                    width: p(8.0),
+                    height: p(6.0),
+                    ..Style::default()
+                },
+            )
+            .unwrap()
+        };
+        let first = child(Align::Baseline);
+        let last = child(Align::LastBaseline);
+        let end = child(Align::FlexEnd);
+        let auto = child(Align::Auto);
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let ys = [first, last, end, auto].map(|node| bounds(&layout, node).y);
+        assert_eq!(ys, [0.0, 4.0, flex_end, 2.0]);
+    }
 }
 
 /// An absolute box escapes its static ancestors to the nearest positioned one: its insets and percentages refer to

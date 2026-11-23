@@ -12,6 +12,9 @@
 //! - Lines break at the opportunities of each text run (spaces, zero-width spaces, after a hyphen or a slash before a
 //!   letter), before and after an atomic inline, and after a forced break; words of two runs with nothing between
 //!   them are one word. Lines fill greedily; what is wider than the line overflows it on a line of its own.
+//! - A text's last character kerns with the next text's first (the font's pair, in the first one's advance) when only
+//!   inline box edges that take no room come between them and the next is set in the same font, size and spacing at
+//!   the same place, as Edge 158 shapes such texts as one run.
 //! - An inline box's start edge (its left margin, border and padding) and end edge (right) take room on the lines
 //!   it starts and ends on, glued to the content after and before them (`box-decoration-break: slice`). End edges
 //!   right after the space a line breaks at end that line, past its width if need be (as Edge 158).
@@ -25,8 +28,8 @@
 //!   is half its font size (CSS's fallback when a font does not give one).
 //! - The container's `text-align` places each line; justified lines but the last (and those a forced break ends)
 //!   share their room among their collapsed spaces.
-//! - Beside floats ([`Shape`]) a line is as wide as the room the floats leave at its top, and one whose first piece
-//!   does not fit there goes down to where a float ends, until it fits or no float is beside it (CSS 2.1 §9.5).
+//! - Beside floats ([`Shape`]) a line is as wide as the room the floats leave over its height, and one whose first
+//!   piece does not fit there goes down to where a float ends, until it fits or no float is beside it (CSS 2.1 §9.5).
 //!
 //! The same walk measures (the layout pass) and places (the display list), allocating nothing: each line is walked
 //! once to measure it and once to place it.
@@ -356,6 +359,8 @@ struct Cursor<'s, S: Source> {
     /// The container's context, and the innermost open inline box's.
     root: Context,
     context: Context,
+    /// A look-ahead for the kerning after a text's last word: it does not look further.
+    peeking: bool,
 }
 
 impl<S: Source> Clone for Cursor<'_, S> {
@@ -370,6 +375,7 @@ impl<S: Source> Clone for Cursor<'_, S> {
             closing: self.closing,
             root: self.root,
             context: self.context,
+            peeking: self.peeking,
         }
     }
 }
@@ -390,6 +396,43 @@ impl<'s, S: Source> Cursor<'s, S> {
             closing: None,
             root,
             context: root,
+            peeking: false,
+        }
+    }
+
+    /// The kerning after `last`, the last character of a text in `font` with `style` at `place`, with the first
+    /// character of the next one: when only edges of no width come between them and the next is set in the same font,
+    /// size, spacing and `font-kerning` at the same place (Edge 158 shapes text across inline boxes that take no room,
+    /// as one run: `P<span>A</span>` kerns P and A, the kerning in P's advance; padding, a margin, a border, another
+    /// font or spacing, or a `vertical-align` keeps them apart).
+    fn kern_after(&self, last: char, font: &Font, style: &TextStyle, place: Place) -> f64 {
+        let mut peek = self.clone();
+        peek.peeking = true;
+        loop {
+            match peek.next_raw() {
+                Some(Piece::Open { width, .. } | Piece::Close { width, .. }) if width == 0.0 => {}
+                Some(Piece::Word {
+                    text,
+                    place: next_place,
+                    ..
+                }) if next_place == place => {
+                    let (Some(reading), Some(first)) = (peek.reading.as_ref(), text.chars().next())
+                    else {
+                        return 0.0;
+                    };
+                    let same = std::ptr::eq(reading.font, font)
+                        && reading.style.font_size == style.font_size
+                        && reading.style.letter_spacing == style.letter_spacing
+                        && reading.style.word_spacing == style.word_spacing
+                        && reading.style.kerning == style.kerning;
+                    return if same {
+                        text::kern(font, style, last, first)
+                    } else {
+                        0.0
+                    };
+                }
+                _ => return 0.0,
+            }
         }
     }
 
@@ -479,20 +522,39 @@ impl<'s, S: Source> Cursor<'s, S> {
                 if let Some(word) = reading.words.next() {
                     let first = std::mem::replace(&mut reading.first, false);
                     reading.worded = true;
+                    // The text's last word, nothing after it (no white space, no newline): it may kern with the next.
+                    let ends = reading.words.ends_text(&word)
+                        && reading
+                            .segments
+                            .as_ref()
+                            .is_none_or(|segments| segments.clone().next().is_none());
+                    let (font, style, place, metrics) =
+                        (reading.font, reading.style, reading.place, reading.metrics);
+                    let (node, keeps, breaks) = (reading.node, reading.keeps, reading.breaks);
+                    let mut width = word.width;
+                    // Only after a character some pair starts with: the look-ahead reads on to the next text.
+                    if ends
+                        && !self.peeking
+                        && style.kerning != text::FontKerning::None
+                        && let Some(last) = word.text.chars().next_back()
+                        && font.kerns_after(last)
+                    {
+                        width += self.kern_after(last, font, style, place);
+                    }
                     let piece = Piece::Word {
-                        node: reading.node,
+                        node,
                         text: word.text,
-                        width: word.width,
-                        ascent: reading.metrics.baseline,
-                        descent: reading.metrics.height - reading.metrics.baseline,
-                        place: reading.place,
+                        width,
+                        ascent: metrics.baseline,
+                        descent: metrics.height - metrics.baseline,
+                        place,
                     };
-                    if reading.keeps {
+                    if keeps {
                         if word.joiner > 0.0 {
                             queue(&mut self.queued, piece);
                             return Some(Piece::Space {
                                 width: word.joiner,
-                                breaks: reading.breaks,
+                                breaks,
                                 kept: true,
                             });
                         }
@@ -501,12 +563,12 @@ impl<'s, S: Source> Cursor<'s, S> {
                         queue(&mut self.queued, piece);
                         return Some(Piece::Space {
                             width: word.joiner,
-                            breaks: reading.breaks,
+                            breaks,
                             kept: false,
                         });
                     }
                     // A break inside the word (a zero-width space, after a hyphen), where lines wrap.
-                    if !first && reading.breaks {
+                    if !first && breaks {
                         queue(&mut self.queued, piece);
                         return Some(Piece::Opportunity);
                     }
@@ -682,6 +744,18 @@ impl<'s, S: Source> Cursor<'s, S> {
     }
 }
 
+/// Whether a word or an atomic inline comes next from `cursor`, past inline box edges.
+fn continues<S: Source>(cursor: &Cursor<'_, S>) -> bool {
+    let mut cursor = cursor.clone();
+    loop {
+        match cursor.next() {
+            Some(Piece::Open { .. } | Piece::Close { .. }) => {}
+            Some(Piece::Word { .. } | Piece::Atomic { .. }) => return true,
+            _ => return false,
+        }
+    }
+}
+
 /// Read `piece` ahead.
 fn queue<'s>(queued: &mut [Option<Piece<'s>>; 2], piece: Piece<'s>) {
     let slot = usize::from(queued[0].is_some());
@@ -831,6 +905,8 @@ pub(crate) struct Breaker<'s, S: Source> {
     pub shape: Option<&'s dyn Shape>,
     pub strut: Option<LineMetrics>,
     pub align: TextAlign,
+    /// How far the first line starts in (`text-indent`, resolved against the container's width; any sign).
+    pub indent: f64,
     /// The container's font, which its inline-level children align to.
     pub em: Em,
 }
@@ -892,11 +968,13 @@ impl<'s, S: Source> Breaker<'s, S> {
                     (width, extent, false)
                 }
                 // A nowrap run's space joins what is around it.
+                // A nowrap run's space joins what is around it, when something follows it: at the run's end (or a
+                // break) it is white space at a line's end, which collapses (Edge 158, WPT CSS2 `float-nowrap-3`).
                 Some(Piece::Space {
                     width,
                     breaks: false,
                     ..
-                }) if word => (width, Extent::NONE, false),
+                }) if word && continues(&cursor) => (width, Extent::NONE, false),
                 _ => {
                     cursor = before;
                     break;
@@ -963,9 +1041,33 @@ impl<'s, S: Source> Breaker<'s, S> {
         let mut forced = false;
         let mut clear = Clear::None;
         let mut hanging = 0.0;
+        // Edges of no width after a pending space, from where they start and how many pieces: they wait for what
+        // follows the space (after it if the line goes on; the end edges end the line if it breaks there).
+        let mut deferred: Option<(Cursor<'s, S>, usize)> = None;
         loop {
             let before = cursor.clone();
-            match cursor.next() {
+            let piece = cursor.next();
+            // What ends the line or the run, or more white space: the waiting edges where they are now.
+            if !matches!(
+                piece,
+                Some(
+                    Piece::Word { .. }
+                        | Piece::Atomic { .. }
+                        | Piece::Open { .. }
+                        | Piece::Close { .. }
+                )
+            ) && let Some((from, pieces)) = deferred.take()
+                && let Some((sink, offset, share, line)) = place.as_mut()
+            {
+                let space = if matches!(piece, Some(Piece::Space { .. })) {
+                    pending.unwrap_or(0.0)
+                } else {
+                    0.0
+                };
+                let x = *offset + width + space + *share * spaces as f64;
+                self.emit(&from, pieces, x, *line, &mut **sink);
+            }
+            match piece {
                 None => break,
                 Some(Piece::Space {
                     width: space, kept, ..
@@ -1037,7 +1139,17 @@ impl<'s, S: Source> Breaker<'s, S> {
                         content,
                     } = self.segment(&before);
                     if !content {
-                        // Edges of no width: where they are (before a pending space), taking no room.
+                        // Edges of no width after a pending space: they wait for what follows it.
+                        if placed && pending.is_some() {
+                            match &mut deferred {
+                                Some((_, count)) => *count += pieces,
+                                None => deferred = Some((before, pieces)),
+                            }
+                            extent = extent.join(piece_extent);
+                            cursor = after;
+                            continue;
+                        }
+                        // Elsewhere: where they are, taking no room.
                         if let Some((sink, offset, share, line)) = place.as_mut() {
                             let x = *offset + width + *share * spaces as f64;
                             self.emit(&before, pieces, x, *line, &mut **sink);
@@ -1048,15 +1160,17 @@ impl<'s, S: Source> Breaker<'s, S> {
                     }
                     let space = if placed { pending.unwrap_or(0.0) } else { 0.0 };
                     if placed && width + space + segment > line_width + FIT_EPSILON {
+                        // From the first edge waiting after the space, if any.
+                        let from = deferred.take().map_or(before, |(from, _)| from);
                         if pending.is_some() {
                             // The end edges right after the space the line breaks at end it, past its width if need
                             // be: the space goes at the line's end, the edges are glued to the content before it (as
                             // Edge 158 breaks `<span>ab </span><span>cd`).
-                            let (closes, edges, edges_extent, after) = self.closes(&before);
+                            let (closes, edges, edges_extent, after) = self.closes(&from);
                             if closes > 0 {
                                 if let Some((sink, offset, share, line)) = place.as_mut() {
                                     let x = *offset + width + *share * spaces as f64;
-                                    self.emit(&before, closes, x, *line, &mut **sink);
+                                    self.emit(&from, closes, x, *line, &mut **sink);
                                 }
                                 width += edges;
                                 hanging = edges;
@@ -1065,14 +1179,19 @@ impl<'s, S: Source> Breaker<'s, S> {
                                 break;
                             }
                         }
-                        cursor = before;
+                        cursor = from;
                         break;
                     }
                     let spaced = placed && pending.is_some();
+                    let waiting = deferred.take();
                     if let Some((sink, offset, share, line)) = place.as_mut() {
                         // Each collapsed space so far, this one's included, takes its share of a justified line.
                         let shares = (spaces + usize::from(spaced)) as f64;
                         let x = *offset + width + space + *share * shares;
+                        // The edges that waited after the space: there, before what follows them.
+                        if let Some((from, count)) = waiting {
+                            self.emit(&from, count, x, *line, &mut **sink);
+                        }
                         self.emit(&before, pieces, x, *line, &mut **sink);
                     }
                     width += space + segment;
@@ -1178,22 +1297,42 @@ impl<'s, S: Source> Breaker<'s, S> {
     }
 
     /// The line from `from` at `top`, or lower when its first piece does not fit beside the floats there: the line, its
-    /// left offset and width; `top` is where it goes.
+    /// left offset and width; `top` is where it goes. `indent` (the first line's `text-indent`) moves its start in.
     fn line_at(
         &self,
         from: &Cursor<'s, S>,
         forced_start: bool,
         top: &mut f64,
+        indent: f64,
     ) -> Option<(Line<'s, S>, f64, f64)> {
         let Some(shape) = self.shape else {
+            let width = self.width - indent;
             return self
-                .walk(from, None, forced_start, self.width)
-                .map(|line| (line, 0.0, self.width));
+                .walk(from, None, forced_start, width)
+                .map(|line| (line, indent, width));
         };
         let least = self.strut.map_or(0.0, |strut| strut.height);
         loop {
-            let (left, width, below) = shape.room(*top, least);
-            let line = self.walk(from, None, forced_start, width)?;
+            // The room over the line's own height: a float that starts or ends within it narrows the whole line (as
+            // Edge 158 lays out WPT CSS2 `floats-wrap-top-below-inline-001l`), so a taller line is broken again in
+            // the room its height leaves, a few times at most.
+            let mut band = least;
+            let mut tries = 0;
+            let (line, width, left, below) = loop {
+                let (left, width, below) = shape.room(*top, band);
+                let (left, width) = (left + indent, width - indent);
+                let line = self.walk(from, None, forced_start, width)?;
+                let height = line.ascent + line.descent;
+                if height > band + FIT_EPSILON && tries < 3 {
+                    let (taller_left, taller_width, _) = shape.room(*top, height);
+                    if taller_left + indent != left || taller_width - indent != width {
+                        band = height;
+                        tries += 1;
+                        continue;
+                    }
+                }
+                break (line, width, left, below);
+            };
             match below {
                 Some(below) if line.width - line.hanging > width + FIT_EPSILON && below > *top => {
                     *top = below
@@ -1208,7 +1347,14 @@ impl<'s, S: Source> Breaker<'s, S> {
         let mut lines = Lines::default();
         let mut forced_start = true;
         let mut top = 0.0;
-        let mut next = self.line_at(&Cursor::new(self.source, self.run, self.em), true, &mut top);
+        // The first line starts `indent` in (`text-indent`); the others at the start.
+        let mut next = self.line_at(
+            &Cursor::new(self.source, self.run, self.em),
+            true,
+            &mut top,
+            self.indent,
+        );
+        let mut indent = self.indent;
         while let Some((line, left, line_width)) = next {
             let height = line.ascent + line.descent;
             let mut next_top = top + height;
@@ -1217,7 +1363,7 @@ impl<'s, S: Source> Breaker<'s, S> {
             {
                 next_top = shape.clearance(next_top, line.clear);
             }
-            next = self.line_at(&line.end, line.forced, &mut next_top);
+            next = self.line_at(&line.end, line.forced, &mut next_top, 0.0);
             let room = line_width - line.width;
             let last = next.is_none() || line.forced;
             let (offset, share) = match self.align {
@@ -1252,7 +1398,9 @@ impl<'s, S: Source> Breaker<'s, S> {
             }
             top = next_top;
             lines.count += 1;
-            lines.widest = lines.widest.max(line.width);
+            // The first line's indent is in the room it takes (its max-content width).
+            lines.widest = lines.widest.max(line.width + indent);
+            indent = 0.0;
         }
         lines
     }
@@ -1266,6 +1414,8 @@ impl<'s, S: Source> Breaker<'s, S> {
         // The last piece's width, while only white space came after it.
         let mut last: Option<f64> = None;
         let mut spaced = false;
+        // The first piece starts the first line, `text-indent` in.
+        let mut indent = self.indent;
         loop {
             let before = cursor.clone();
             match cursor.next() {
@@ -1288,11 +1438,12 @@ impl<'s, S: Source> Breaker<'s, S> {
                     }
                     spaced = false;
                     let segment = self.segment(&from);
-                    widest = widest.max(segment.width);
+                    let width = segment.width + std::mem::take(&mut indent);
+                    widest = widest.max(width);
                     last = if segment.pieces == 0 {
                         ended
                     } else {
-                        Some(segment.width)
+                        Some(width)
                     };
                     cursor = segment.after;
                 }

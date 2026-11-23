@@ -1,0 +1,253 @@
+//! FROG_HEAP_PROFILE=1: a sampling profiler of this process's Rust heap (the compiler, the host, the core, FrogLight),
+//! to see where a page's memory goes. Every 64 KB allocated, the allocation being made has its call stack taken
+//! (RtlCaptureStackBackTrace); at the end the samples still alive are summed by the first frame outside the allocator
+//! and the standard library (names from the PDB through dbghelp: build with CARGO_PROFILE_RELEASE_DEBUG=1). Off by
+//! default; when off it costs one load per allocation. No crate, Windows only.
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicIsize, AtomicU8, AtomicUsize, Ordering::Relaxed};
+
+pub struct Profiler;
+
+const SAMPLE: isize = 64 * 1024;
+const FRAMES: usize = 24;
+/// 0 not checked yet, 1 off, 2 on.
+static STATE: AtomicU8 = AtomicU8::new(0);
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+static COUNTDOWN: AtomicIsize = AtomicIsize::new(SAMPLE);
+
+struct Sample {
+    size: usize,
+    frames: [usize; FRAMES],
+}
+
+static SAMPLES: Mutex<Option<HashMap<usize, Sample>>> = Mutex::new(None);
+
+thread_local! {
+    static INSIDE: Cell<bool> = const { Cell::new(false) };
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetEnvironmentVariableA(name: *const u8, buffer: *mut u8, size: u32) -> u32;
+    fn RtlCaptureStackBackTrace(skip: u32, count: u32, frames: *mut *mut c_void, hash: *mut u32) -> u16;
+    fn GetCurrentProcess() -> *mut c_void;
+}
+
+fn on() -> bool {
+    match STATE.load(Relaxed) {
+        2 => true,
+        1 => false,
+        _ => {
+            let mut b = [0u8; 4];
+            // SAFETY: a NUL-terminated name and a 4-byte buffer; allocates nothing.
+            let n = unsafe { GetEnvironmentVariableA(c"FROG_HEAP_PROFILE".as_ptr().cast(), b.as_mut_ptr(), 4) };
+            let enabled = n > 0 && b[0] != b'0';
+            STATE.store(if enabled { 2 } else { 1 }, Relaxed);
+            enabled
+        }
+    }
+}
+
+fn record(ptr: *mut u8, size: usize) {
+    if ptr.is_null() {
+        return;
+    }
+    let live = LIVE.fetch_add(size, Relaxed) + size;
+    PEAK.fetch_max(live, Relaxed);
+    if COUNTDOWN.fetch_sub(size as isize, Relaxed) - (size as isize) > 0 {
+        return;
+    }
+    COUNTDOWN.store(SAMPLE, Relaxed);
+    INSIDE.with(|inside| {
+        if inside.get() {
+            return;
+        }
+        inside.set(true);
+        let mut frames = [std::ptr::null_mut::<c_void>(); FRAMES];
+        // SAFETY: a buffer of FRAMES pointers.
+        unsafe { RtlCaptureStackBackTrace(2, FRAMES as u32, frames.as_mut_ptr(), std::ptr::null_mut()) };
+        let mut sample = Sample { size, frames: [0; FRAMES] };
+        for (i, f) in frames.iter().enumerate() {
+            sample.frames[i] = *f as usize;
+        }
+        if let Ok(mut map) = SAMPLES.lock() {
+            map.get_or_insert_with(HashMap::new).insert(ptr as usize, sample);
+        }
+        inside.set(false);
+    });
+}
+
+fn forget(ptr: *mut u8, size: usize) {
+    LIVE.fetch_sub(size, Relaxed);
+    INSIDE.with(|inside| {
+        if inside.get() {
+            return;
+        }
+        inside.set(true);
+        if let Ok(mut map) = SAMPLES.lock() {
+            if let Some(m) = map.as_mut() {
+                m.remove(&(ptr as usize));
+            }
+        }
+        inside.set(false);
+    });
+}
+
+unsafe impl GlobalAlloc for Profiler {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let p = unsafe { System.alloc(layout) };
+        if on() {
+            record(p, layout.size());
+        }
+        p
+    }
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let p = unsafe { System.alloc_zeroed(layout) };
+        if on() {
+            record(p, layout.size());
+        }
+        p
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        if on() {
+            forget(ptr, layout.size());
+        }
+        unsafe { System.dealloc(ptr, layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if on() {
+            forget(ptr, layout.size());
+        }
+        let p = unsafe { System.realloc(ptr, layout, new_size) };
+        if on() {
+            record(if p.is_null() { ptr } else { p }, if p.is_null() { layout.size() } else { new_size });
+        }
+        p
+    }
+}
+
+#[repr(C)]
+struct SymbolInfo {
+    size_of_struct: u32,
+    type_index: u32,
+    reserved: [u64; 2],
+    index: u32,
+    size: u32,
+    mod_base: u64,
+    flags: u32,
+    value: u64,
+    address: u64,
+    register: u32,
+    scope: u32,
+    tag: u32,
+    name_len: u32,
+    max_name_len: u32,
+    name: [u8; 512],
+}
+
+#[link(name = "dbghelp")]
+unsafe extern "system" {
+    fn SymInitialize(process: *mut c_void, search: *const u8, invade: i32) -> i32;
+    fn SymFromAddr(process: *mut c_void, address: u64, displacement: *mut u64, symbol: *mut SymbolInfo) -> i32;
+    fn SymSetOptions(options: u32) -> u32;
+}
+
+fn name_of(process: *mut c_void, address: usize) -> String {
+    let mut info: SymbolInfo = unsafe { std::mem::zeroed() };
+    info.size_of_struct = 88; // sizeof(SYMBOL_INFO), its Name[1] included
+    info.max_name_len = 511;
+    let mut displacement = 0u64;
+    // SAFETY: a zeroed SYMBOL_INFO with room for its name.
+    if unsafe { SymFromAddr(process, address as u64, &mut displacement, &mut info) } != 0 {
+        let n = (info.name_len as usize).min(511);
+        String::from_utf8_lossy(&info.name[..n]).into_owned()
+    } else {
+        format!("{address:#x}")
+    }
+}
+
+/// Frames that say nothing of who wanted the memory.
+fn plumbing(name: &str) -> bool {
+    name.starts_with("alloc::")
+        || name.starts_with("core::")
+        || name.starts_with("std::")
+        || name.starts_with("hashbrown::")
+        || name.starts_with("froglight::heapprof")
+        || name.contains("__rust")
+        || name.starts_with("<alloc::")
+        || name.starts_with("<core::")
+        || name.starts_with("<std::")
+        || name.starts_with("<hashbrown::")
+        || name.contains("RawVec")
+        || name.contains("Vec<")
+        || name.contains("String")
+        || name.starts_with("0x")
+}
+
+/// The samples still alive, summed by who asked for them (the first frame outside the plumbing, and its caller).
+pub fn report() {
+    if !on() {
+        return;
+    }
+    INSIDE.with(|inside| inside.set(true));
+    let samples: Vec<(usize, [usize; FRAMES])> = match SAMPLES.lock() {
+        Ok(map) => map.as_ref().map(|m| m.values().map(|s| (s.size, s.frames)).collect()).unwrap_or_default(),
+        Err(_) => return,
+    };
+    // SAFETY: the current process; symbols from the PDB beside the executable.
+    let process = unsafe { GetCurrentProcess() };
+    // dbghelp looks in the working directory and _NT_SYMBOL_PATH: give it the executable's folder (its PDB).
+    let search = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_string_lossy().into_owned()))
+        .unwrap_or_default();
+    let search = std::ffi::CString::new(search).unwrap_or_default();
+    unsafe {
+        SymSetOptions(0x2 | 0x4); // SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS
+        SymInitialize(process, search.as_ptr().cast(), 1);
+    }
+    let mut names: HashMap<usize, String> = HashMap::new();
+    let mut by_site: HashMap<String, usize> = HashMap::new();
+    let mut by_crate: HashMap<String, usize> = HashMap::new();
+    for (size, frames) in &samples {
+        let weight = (*size).max(SAMPLE as usize);
+        let mut chosen: Vec<String> = Vec::new();
+        for &f in frames.iter().filter(|&&f| f != 0) {
+            let name = names.entry(f).or_insert_with(|| name_of(process, f)).clone();
+            if plumbing(&name) {
+                continue;
+            }
+            chosen.push(name);
+            if chosen.len() == 2 {
+                break;
+            }
+        }
+        let first = chosen.first().cloned().unwrap_or_else(|| "(unknown)".into());
+        let krate = first.split("::").next().unwrap_or("?").trim_start_matches('<').to_owned();
+        *by_crate.entry(krate).or_default() += weight;
+        *by_site.entry(chosen.join("  <-  ")).or_default() += weight;
+    }
+    let mb = |b: usize| b as f64 / 1048576.0;
+    println!(
+        "heap profile: {:.1} MB live in Rust allocations (peak {:.1}), {} samples alive (one per 64 KB allocated)",
+        mb(LIVE.load(Relaxed)),
+        mb(PEAK.load(Relaxed)),
+        samples.len()
+    );
+    let mut crates: Vec<_> = by_crate.into_iter().collect();
+    crates.sort_by(|a, b| b.1.cmp(&a.1));
+    for (k, b) in crates.iter().take(10) {
+        println!("  {:>7.1} MB  {k}", mb(*b));
+    }
+    let mut sites: Vec<_> = by_site.into_iter().collect();
+    sites.sort_by(|a, b| b.1.cmp(&a.1));
+    for (s, b) in sites.iter().take(40) {
+        println!("  {:>7.1} MB  {}", mb(*b), s.chars().take(220).collect::<String>());
+    }
+}

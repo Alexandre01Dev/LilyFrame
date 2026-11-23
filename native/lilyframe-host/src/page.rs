@@ -1024,6 +1024,68 @@ impl Page {
         self.assign_records(records)
     }
 
+    /// A page compiled in the process: its compilation (its scripts' changes are compiled into it).
+    pub fn live_mut(&mut self) -> Option<&mut crate::live::LiveStates> {
+        self.live.as_mut()
+    }
+
+    /// The page's nodes after its tree changed (its scripts' changes compiled into it, `LiveStates::restructure`), in
+    /// their new places (pre-order): a kept node moved there with what the host keeps in it (a field's typed text), a new
+    /// or changed one made from its record. Returns each old place's new one (None: taken out).
+    pub fn rebase(&mut self, change: &crate::live::TreeChange) -> Result<Vec<Option<usize>>, String> {
+        let count = change.was.len();
+        let mut old: Vec<Option<Node>> = std::mem::take(&mut self.nodes).into_iter().map(Some).collect();
+        let mut old_to_new = vec![None; old.len()];
+        let mut nodes: Vec<Node> = Vec::with_capacity(count);
+        for p in 0..count {
+            let kept = change.was[p].and_then(|o| {
+                old_to_new[o] = Some(p);
+                old.get_mut(o).and_then(Option::take)
+            });
+            let parent = change.parents[p];
+            let mut node = match change.records.get(&p) {
+                Some(record) => {
+                    let mut fresh = Node::from_record(record).ok_or_else(|| format!("node {p}: a malformed record"))?;
+                    // What the host keeps for itself: a field's text as typed.
+                    if let Some(k) = &kept
+                        && k.text.is_some()
+                        && parent.is_some_and(|q| nodes[q].field.is_some())
+                    {
+                        (fresh.text, fresh.text_style) = (k.text.clone(), k.text_style.clone());
+                    }
+                    fresh
+                }
+                None => kept.ok_or_else(|| format!("node {p}: neither kept nor recorded"))?,
+            };
+            if parent.is_some_and(|q| q >= p) {
+                return Err(format!("node {p}: its parent is not before it"));
+            }
+            node.parent = parent;
+            node.children = Vec::new();
+            nodes.push(node);
+        }
+        for p in 0..count {
+            if let Some(q) = nodes[p].parent {
+                nodes[q].children.push(p);
+            }
+        }
+        self.nodes = nodes;
+        let place = |o: usize| old_to_new.get(o).copied().flatten();
+        self.rest = std::mem::take(&mut self.rest).into_iter().filter_map(|(n, v)| place(n).map(|m| (m, v))).collect();
+        self.key = StateKey {
+            hover: self.key.hover.and_then(place),
+            active: self.key.active.and_then(place),
+            focus: self.key.focus.and_then(|(n, v)| place(n).map(|m| (m, v))),
+            media: self.key.media,
+        };
+        // A bundle's states by node (a live page has none): as many places as nodes.
+        for map in [&mut self.hover, &mut self.active, &mut self.focus_visible, &mut self.focus_hidden] {
+            map.clear();
+            map.resize(count, -1);
+        }
+        Ok(old_to_new)
+    }
+
     /// The boxes the compilation's states and resizes should have added or removed, which are not.
     pub fn unapplied(&self) -> u32 {
         self.live.as_ref().map_or(0, |l| l.unapplied())

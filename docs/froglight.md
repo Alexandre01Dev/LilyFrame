@@ -236,6 +236,42 @@ time. Where it comes from:
 Checked with the real `frog publish` (a folder registry), `frog add` and `frog remove` on a sample project: the
 script runs from the package's library after `frog add`, not before nor after `frog remove`.
 
+**What scripts change, with `--site`** (the page compiled in the process, `live.rs`):
+
+- **The site's bytecode.** A script `script.load` reads from the site (a `<script src>`, a module) whose envelope its
+  build wrote (`<site>/.lily/bytecode/`) is answered with the envelope's marker, the envelope given to the world by
+  file before the answer (`scripts::take_bytecode_files`, `lfjs_load_bytecode_file`): it runs unparsed, its text never
+  read. VS Code's 21.7 MB workbench was parsed at every start before (about 100 MB more at its peak).
+- **Stylesheets parsed once.** Each compilation after the scripts' changes starts from the last one's stylesheets
+  (`CompileOptions::cascade_seed`, `cascade::CascadeSeed`): the ones added the same, in the same order from the first,
+  keep their rules and indexes (shared, not copied); a stylesheet changed or added re-parses only from there. On the
+  workbench (1.8 MB of CSS, 16,000 rules) a compilation takes 110-200 ms instead of 250-340, and 5-15 MB more while it
+  runs instead of 35-55. The records are those of a page compiled from scratch.
+- **Every change compiled into the page in place** (the page is never compiled again for its scripts). `LiveSite`
+  notes what each batch changed (`DomChanges`: the elements whose children changed, whose attributes changed, whether a
+  style sheet did); `LiveStates::restructure` compiles that into the page's tree (`CompiledPage::restructure`, the
+  compilation kept for any page with scripts):
+  - what a change can reach is built again in the page's states: each changed element's nearest element with a node,
+    what is under it and its next siblings' subtrees (a style sheet changed: the cascade made again from the seed, the
+    whole document);
+  - the fresh nodes are reconciled with the tree's: an element's node by its element, a text or a generated or
+    anonymous box by its place between elements; one that corresponds keeps its id and takes the fresh content whole,
+    a new one is adopted with what is under it, one that no longer corresponds is taken out; the tree is compacted
+    once it carries too many unused nodes;
+  - `View::rebase` numbers the page's nodes again in pre-order (`Page::rebase`: a kept node moved to its new place with
+    what the host keeps in it, a new or changed one made from its record) and tells the core's document
+    (`Document::rebase`: `OP_REMOVE_SUBTREE` for each subtree taken out, `OP_INSERT` for the new nodes in pre-order,
+    each before the next kept sibling, fonts made for new faces and characters, the changed nodes sent again whole);
+    what the view keeps by node follows its node (fields, iframes, hover and press, transitions and animations; the
+    selection goes).
+  When it cannot be done (the root element replaced, the html element's or the body's overflow or background, the
+  viewport's, changed, a kept node under a new one): the page compiled again, as before. Checked against the same DOM
+  compiled again: `lilyframe-compiler/tests/incremental.rs` (records, node for node: attributes, displays, positions,
+  generated boxes, nodes inserted, removed and moved, texts, style sheets added, changed and removed, 60 changes in a
+  row) and `lilyframe-host/tests/structure.rs` (the host's page node for node, and the same draw list).
+- `FROG_TRACE_COMPILES=1` prints each batch's kinds of change, how long compiling it in place took (the compiler's part
+  apart), how many nodes are new and sent again, the process's private bytes; and, when a page is compiled again, why.
+
 ## The web view (`frog add lilyframe_webview`)
 
 `froglight/src/webview.rs` loads `lilyframe_webview.dll` (ABI `lfwv_*`, with WebView2Loader.dll beside it) the same way:

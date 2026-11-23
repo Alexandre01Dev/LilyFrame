@@ -317,6 +317,10 @@ pub unsafe extern "C" fn lf_ui_text_measure(
             letter_spacing: style.letter_spacing,
             ..TextStyle::default()
         };
+        // The text ABI keeps refusing a font size of 0 (text ABI 2; documents take it from document ABI 40).
+        if style.font_size == 0.0 {
+            return Err(INVALID_TEXT_STYLE);
+        }
         text::measure(font, text, &style, request).map_err(|error| match error {
             TextError::InvalidStyle => INVALID_TEXT_STYLE,
             TextError::InvalidRequest => MALFORMED_REQUEST,

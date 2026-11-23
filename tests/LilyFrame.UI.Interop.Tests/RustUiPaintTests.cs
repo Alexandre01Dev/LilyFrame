@@ -979,10 +979,14 @@ public sealed class RustUiPaintTests
         Assert.Equal(UiDocumentStatus.InvalidText, fixture.Document.Apply(info.DocumentRevision,
             [UiOperation.Patch(leaf, UiStyleFields.Content, style)], [0xff], fixture.Inserted, fixture.Commands, null,
             out _));
-        // A text style out of range is an invalid style.
-        style.SetText(fixture.FontNumber, new UiTextRange(0, 1), new UiTextStyle(0));
+        // A text style out of range is an invalid style; a font size of 0 is not (document ABI 40).
+        style.SetText(fixture.FontNumber, new UiTextRange(0, 1), new UiTextStyle(-1));
         Assert.Equal(UiDocumentStatus.InvalidStyle,
             fixture.Apply([UiOperation.Patch(leaf, UiStyleFields.Content, style)], text, out _));
+        UiStyle unsized = style;
+        unsized.SetText(fixture.FontNumber, new UiTextRange(0, 1), new UiTextStyle(0));
+        Assert.Equal(UiDocumentStatus.Ok,
+            fixture.Apply([UiOperation.Patch(leaf, UiStyleFields.Content, unsized)], text, out _));
         Assert.ThrowsAny<ArgumentException>(() => text.Append("\ud800"));
 
         // A disposed font cannot be added; one already added outlives its disposal.

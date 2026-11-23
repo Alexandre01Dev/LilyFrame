@@ -591,6 +591,7 @@ fn strut(style: &Style, fonts: &[Option<Arc<Font>>]) -> Option<flex::Strut> {
         } else {
             0.0
         },
+        indent: strut.style.indent,
     })
 }
 

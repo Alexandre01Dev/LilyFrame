@@ -31,6 +31,9 @@ const STYLE: TextStyle = TextStyle {
     font_size: 16.0,
     line_height: LineHeight::Normal,
     letter_spacing: 0.0,
+    word_spacing: 0.0,
+    indent: crate::text::TextIndent::NONE,
+    kerning: crate::text::FontKerning::Auto,
     white_space: WhiteSpace::Normal,
     align: TextAlign::Start,
 };
@@ -266,7 +269,7 @@ fn invalid_fonts_styles_and_requests_are_refused() {
     );
     for style in [
         TextStyle {
-            font_size: 0.0,
+            font_size: -1.0,
             ..STYLE
         },
         TextStyle {
@@ -298,6 +301,19 @@ fn invalid_fonts_styles_and_requests_are_refused() {
         let error = measure(font(), "ab", &STYLE, request(MeasureMode::Exactly, size)).unwrap_err();
         assert_eq!(error, TextError::InvalidRequest);
     }
+    // A font size of 0 (CSS `font-size: 0`): no advance but the letter spacing, no line height.
+    let zero = TextStyle {
+        font_size: 0.0,
+        ..STYLE
+    };
+    let size = measure(font(), "ab c", &zero, request(MeasureMode::Undefined, 0.0)).unwrap();
+    assert_eq!((size.width, size.height), (0.0, 0.0));
+    let spaced = TextStyle {
+        letter_spacing: 1.0,
+        ..zero
+    };
+    let size = measure(font(), "ab", &spaced, request(MeasureMode::Undefined, 0.0)).unwrap();
+    assert_eq!((size.width, size.height), (2.0, 0.0));
 }
 
 #[test]
@@ -989,10 +1005,51 @@ fn kerning_pairs_adjust_advances_between_characters() {
         &mut Glyphs(&mut glyphs),
     );
     assert_eq!(glyphs, [('A', 0.0), ('V', 6.0), ('a', 14.0), ('A', 25.25)]);
+    // `font-kerning: none` sets the text without them, measured and placed.
+    let unkerned = TextStyle {
+        kerning: crate::text::FontKerning::None,
+        ..STYLE
+    };
+    let width = |text: &str| {
+        measure(
+            kerned_font(),
+            text,
+            &unkerned,
+            request(MeasureMode::Undefined, 0.0),
+        )
+        .unwrap()
+        .width
+    };
+    assert_eq!(
+        (width("AV"), width("a A"), width("a-Vb")),
+        (16.0, 20.0, 24.0)
+    );
+    glyphs.clear();
+    set(
+        kerned_font(),
+        "AVa A",
+        &unkerned,
+        1000.0,
+        &mut Glyphs(&mut glyphs),
+    );
+    assert_eq!(glyphs, [('A', 0.0), ('V', 8.0), ('a', 16.0), ('A', 28.0)]);
     // Without pairs, nothing changes.
     assert_eq!(measured("AV", MeasureMode::Undefined, 0.0), (16.0, 18.0));
     assert_eq!(font().kern('A', 'V'), 0.0);
     assert_eq!(kerned_font().kern('A', 'V'), -2.0);
+    // Which characters a pair may start with: A and the space do, B does not, nothing in a font without pairs; past
+    // ASCII it is not known.
+    let starts = |font: &Font, left| font.kerns_after(left);
+    assert_eq!(
+        [
+            starts(kerned_font(), 'A'),
+            starts(kerned_font(), ' '),
+            starts(kerned_font(), 'B'),
+            starts(kerned_font(), 'é'),
+            starts(font(), 'A'),
+        ],
+        [true, true, false, true, false]
+    );
 }
 
 /// Kerning pairs are refused unless strictly increasing (by left, then right), with valid codepoints and finite

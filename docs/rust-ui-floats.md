@@ -23,8 +23,10 @@ CSS 2.1 §9.5 floats, in block containers: `flex::Style.float` (`Float::None`, `
   fit beside them, it goes down to where one of them ends, until it fits or none is beside it (then at its side, even
   wider than the room). A float outside the room's span (a right float past the containing block's right edge) takes
   nothing of it (rules 3 and 7: a float wider than its containing block stays where no float narrows its room).
-- **Lines.** A run's lines are as wide as the room the floats leave at their top (the band of the container's strut
-  height): `inline::Shape`. A line whose first piece does not fit there goes down to where a float ends. A float
+- **Lines.** A run's lines are as wide as the room the floats leave over their height: `inline::Shape`, asked for
+  the band of the container's strut height first, then again for the line's own height when it is taller and that
+  room is narrower (the line broken again there, a few times at most; as Edge 158 lays out WPT CSS2
+  `floats-wrap-top-below-inline-001l`). A line whose first piece does not fit goes down to where a float ends. A float
   among a run's children goes where it comes: the run is laid out once to find where the content before it ends
   (`InlineExtent::line` and `line_end`, `Workspace::float_anchors`), the float goes at the top of that line when it
   fits beside the content there, else below it (at the run's top with nothing before it), and the run is laid out
@@ -58,6 +60,14 @@ that one stay on that line, beside it (rule 5 keeps them no higher). A clearing 
 in the run's height, as Edge 158 does (`a_clearing_break_puts_the_next_line_below_the_floats`,
 `a_float_after_a_break_and_spaces_goes_on_the_next_line`). The painter replays the clearance with the rooms.
 
+## Floats inside inline boxes
+
+A float inside an inline box (`<span><img style="float: left"></span>`) is its container's, as one of its
+children would be: the run anchors it where the text and atomic inlines before it end (the inline box's own edges do
+not count: Edge 158 puts a float that starts a span before the span's padding), the container places it with its
+other floats in document order and lays the run out again around it, and its record is relative to its inline box
+(`a_float_inside_an_inline_box_goes_where_the_content_before_it_ends`, WPT CSS2 `float-in-inline-001`).
+
 ## Painting
 
 The painter breaks a run's lines again to set its glyphs. Beside floats it uses the rooms the layout gave each line
@@ -67,9 +77,7 @@ the in-flow boxes (CSS paints floats after the in-flow blocks' backgrounds and b
 
 ## Not yet
 
-- A float inside an inline box (`<span><img style="float: left"></span>`) is laid out where it is, not as a float.
-- The band a line checks is its strut's height: a line taller than its strut beside a float that ends within it is
-  not shortened for the rest of its height.
+- A float inside an inline box does not count in its container's intrinsic sizes.
 - Painting order: floats with the in-flow boxes, in tree order.
 - `float: inline-start` and `inline-end`, `clear: inline-start` and `inline-end`: the host maps them by the
   direction. Vertical writing modes.
