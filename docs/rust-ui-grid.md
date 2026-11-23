@@ -111,6 +111,13 @@ A grid's first baseline is its first row's baseline-aligned items' when it has a
 (its border box's bottom without one); its last baseline is its last row's last item's; both from where the items
 are before their relative offsets.
 
+`justify-self: baseline` and `last baseline` (`justify-items`; document ABI 36), as Edge 158: a box parallel to its
+grid has no baseline in its columns' axis but its border box's left edge, so the items of a column (by their first
+line, a spanning item with the others that start there) so justified share it, each as far right as the largest left
+margin among them puts it; that shim widens their column contributions. `last baseline` puts the group at the
+column's end (the widest of its border boxes and right margins after the shared edge). In block layout both are
+`start`.
+
 ## Absolutely positioned children
 
 A grid that is their containing block gives each the area its lines name (§9): the lines resolve as an item's (names,

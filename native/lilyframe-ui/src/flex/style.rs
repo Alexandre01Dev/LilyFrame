@@ -235,6 +235,11 @@ pub enum Justify {
     Start,
     End,
     Center,
+    /// `baseline` and `last baseline`: in a grid, the items of a column line their border boxes' left edges up (a
+    /// box parallel to its grid has no other baseline in that axis), as Edge 158, the group at the column's start or
+    /// end; in block layout, as `Start`.
+    Baseline,
+    LastBaseline,
 }
 
 /// A `Justify` value and its overflow alignment: `safe` falls back to the start when the box is wider than its

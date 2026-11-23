@@ -332,11 +332,17 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * block-level one with an automatic width takes its natural width, not its line (CSS 2.1 §10.3.4); in
  * a grid, normal alignment does not stretch it. Any measured leaf with a ratio and an automatic height
  * takes its height from its used width through the ratio, the width's limits included (CSS 2.1
- * §10.4), whatever the measurer answered. No structure changes. Document ABIs 1 to 34 are refused.
+ * §10.4), whatever the measurer answered. No structure changes.
+ * Document ABI 36: LF_UI_JUSTIFY_SELF_BASELINE (6) and LF_UI_JUSTIFY_SELF_LAST_BASELINE (7), CSS
+ * justify-self / justify-items: baseline and last baseline. In a grid, a box parallel to it has no
+ * baseline in its columns' axis but its border box's left edge: the items of a column so justified
+ * share it, as far right as their largest left margin puts it (their contributions widened by it),
+ * last baseline's group at the column's end; in block layout, as START (as Edge 158). No structure
+ * changes. Document ABIs 1 to 35 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 35u
+#define LF_UI_DOCUMENT_ABI_VERSION 36u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -565,6 +571,8 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_JUSTIFY_SELF_START 3u  /* start, end, center: an auto width takes its content's width */
 #define LF_UI_JUSTIFY_SELF_END 4u
 #define LF_UI_JUSTIFY_SELF_CENTER 5u
+#define LF_UI_JUSTIFY_SELF_BASELINE 6u      /* in a grid, a column's items share their left border edges (ABI 36) */
+#define LF_UI_JUSTIFY_SELF_LAST_BASELINE 7u /* the same, the group at the end (ABI 36) */
 #define LF_UI_JUSTIFY_SELF_SAFE 0x100u /* or-ed: fall back to the start when the box is wider than its line */
 #define LF_UI_DIRECTION_ROW 0u
 #define LF_UI_DIRECTION_ROW_REVERSE 1u

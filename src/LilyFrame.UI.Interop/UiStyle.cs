@@ -374,6 +374,12 @@ public enum UiJustify : uint
     Start = 3,
     End = 4,
     Center = 5,
+    /// <summary>
+    /// <c>baseline</c> and <c>last baseline</c> (document ABI 36): in a grid, the items of a column share their left border
+    /// edges, the group at the column's start or end; in block layout, as <see cref="Start"/>.
+    /// </summary>
+    Baseline = 6,
+    LastBaseline = 7,
     /// <summary>Or-ed into a value: safe overflow alignment.</summary>
     Safe = 0x100,
 }

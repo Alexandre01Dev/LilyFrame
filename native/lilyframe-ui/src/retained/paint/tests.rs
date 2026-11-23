@@ -8728,3 +8728,126 @@ fn fonts_are_removed_and_replaced_once_no_node_names_them() {
     assert_eq!(document.add_font(font()), Ok(first));
     assert_eq!(document.add_font(font()), Ok(4));
 }
+
+/// `justify-items: baseline` and `last baseline` in a grid (document ABI 36), as Edge 158: a box parallel to its grid
+/// has no baseline in its columns' axis but its border box's left edge, so a column's items share it at their largest
+/// left margin (20 wide items with left margins 3 and 0 both at 3 in a 100 column, 0 and 9 both at 109 in the next),
+/// an item spanning from the same line in its group (5 and 0 both at 5); `last baseline` puts the group at the column's
+/// end (both at 80 and 180; a 20 wide item with a right margin of 6 and a 30 wide one with a left margin of 4 both at
+/// 70 in a 100 column).
+#[test]
+fn baseline_justified_grid_items_share_their_left_border_edges() {
+    use crate::flex::{GridLine, Justify, JustifyAlign};
+    use crate::retained::grid_part;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    let both = (
+        GridLine::Line {
+            number: 1,
+            named: false,
+        },
+        GridLine::Line {
+            number: 3,
+            named: false,
+        },
+    );
+    // Items as (width, left margin, right margin, spanning both columns): their border boxes' left edges.
+    let lay_out = |columns: &str, justify: Justify, items: &[(f64, f64, f64, bool)]| {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let mut grid = grid_container(
+            &mut text,
+            200.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_COLUMNS, columns)],
+        );
+        grid.layout.justify_items = JustifyAlign {
+            value: justify,
+            safe: false,
+        };
+        let mut operations = vec![insert(None, grid)];
+        for &(width, left, right, span) in items {
+            let mut item = grid_item(10.0, if span { both } else { auto }, auto);
+            item.layout.width = Length::Points(width);
+            item.layout.margin.left = Length::Points(left);
+            item.layout.margin.right = Length::Points(right);
+            operations.push(insert(Some(0), item));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        rects_of(&document, &ids)[1..]
+            .iter()
+            .map(|rect| rect.0)
+            .collect::<Vec<_>>()
+    };
+    let four = [
+        (20.0, 3.0, 0.0, false),
+        (20.0, 0.0, 0.0, false),
+        (20.0, 0.0, 0.0, false),
+        (20.0, 9.0, 0.0, false),
+    ];
+    assert_eq!(
+        lay_out("100px 100px", Justify::Baseline, &four),
+        [3.0, 109.0, 3.0, 109.0]
+    );
+    assert_eq!(
+        lay_out(
+            "50px 50px",
+            Justify::Baseline,
+            &[(20.0, 5.0, 0.0, true), (20.0, 0.0, 0.0, false)]
+        ),
+        [5.0, 5.0]
+    );
+    assert_eq!(
+        lay_out("100px 100px", Justify::LastBaseline, &four),
+        [80.0, 180.0, 80.0, 180.0]
+    );
+    assert_eq!(
+        lay_out(
+            "100px",
+            Justify::LastBaseline,
+            &[(20.0, 0.0, 6.0, false), (30.0, 4.0, 0.0, false)]
+        ),
+        [70.0, 70.0]
+    );
+}
+
+/// An absolute grid child shares no baseline: `justify-self: last baseline` falls back to the end of its area, past
+/// its start when it overflows, and `baseline` to the start (as Edge 158, WPT css-grid
+/// `abspos/grid-abspos-staticpos-justify-self-last-baseline-001`: a 6 wide box at 14 in a 20 wide area, at -4 in a 2
+/// wide one).
+#[test]
+fn an_absolute_grid_child_justified_to_its_last_baseline_goes_to_the_end() {
+    use crate::flex::{GridLine, Justify, JustifyAlign, Position};
+    use crate::retained::grid_part;
+    for (columns, justify, x) in [
+        ("20px", Justify::LastBaseline, 14.0),
+        ("2px", Justify::LastBaseline, -4.0),
+        ("20px", Justify::Baseline, 0.0),
+    ] {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let mut grid = grid_container(
+            &mut text,
+            100.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_COLUMNS, columns)],
+        );
+        grid.layout.position = Position::Relative;
+        let line = |number| GridLine::Line {
+            number,
+            named: false,
+        };
+        let mut item = grid_item(8.0, (line(1), line(2)), (GridLine::Auto, GridLine::Auto));
+        item.layout.position = Position::Absolute;
+        item.layout.width = Length::Points(6.0);
+        item.layout.justify_self = JustifyAlign {
+            value: justify,
+            safe: false,
+        };
+        let ids = apply(
+            &mut document,
+            &[insert(None, grid), insert(Some(0), item)],
+            &text,
+        );
+        assert_eq!(rects_of(&document, &ids)[1].0, x, "{columns} {justify:?}");
+    }
+}

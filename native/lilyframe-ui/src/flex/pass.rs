@@ -4372,9 +4372,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // justify-self (or the container's justify-items): start, end and center give an auto width its content's
             // width, within the line (CSS Box Alignment 3 §6.1).
             let justify = justification(&style, child_style);
+            // Baseline justification has no baseline to share in block layout: as `start` (as Edge 158).
             let aligned = matches!(
                 justify.value,
-                Justify::Start | Justify::End | Justify::Center
+                Justify::Start
+                    | Justify::End
+                    | Justify::Center
+                    | Justify::Baseline
+                    | Justify::LastBaseline
             );
             // A table is as wide as its content, within the line (CSS 2.1 §17.5.2), as if aligned.
             let aligned = aligned || child_style.display == Display::Table;
@@ -5340,8 +5345,9 @@ fn static_position(
     // In a grid, the box's own alignment in its area.
     if parent.display == Display::Grid {
         let offset = if horizontal {
+            // `last baseline` falls back to the end (an absolute box shares no baseline).
             match justification(parent, child).value {
-                Justify::End => free,
+                Justify::End | Justify::LastBaseline => free,
                 Justify::Center => free / 2.0,
                 _ => 0.0,
             }
