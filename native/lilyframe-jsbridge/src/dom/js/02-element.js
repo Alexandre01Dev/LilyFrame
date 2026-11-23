@@ -588,6 +588,33 @@
     return wrap(root);
   }
 
+  // Declarative shadow roots (<template shadowrootmode>), for a parse that allows them (the HTML methods, parseHTML,
+  // the page): such a template becomes its parent element's shadow root, its contents moved in (theirs first), unless
+  // the parent hosts one already or cannot.
+  function attachDeclarativeShadows(root) {
+    for (const t of N.elements(root, 1, 'template')) {
+      if (!isHtml(t, 'template')) continue;
+      const content = N.templateContent(t);
+      if (content) attachDeclarativeShadows(content);
+      const modeAttr = N.getAttr(t, 'shadowrootmode');
+      if (modeAttr === null) continue;
+      const mode = asciiLower(modeAttr);
+      if (mode !== 'open' && mode !== 'closed') continue;
+      const host = N.parent(t);
+      if (!host || N.kind(host) !== 1 || shadowOf.has(host)) continue;
+      let sr;
+      try {
+        sr = idOf(attachShadow(host, { mode, clonable: N.getAttr(t, 'shadowrootclonable') !== null,
+          serializable: N.getAttr(t, 'shadowrootserializable') !== null, delegatesFocus: N.getAttr(t, 'shadowrootdelegatesfocus') !== null }));
+      } catch {
+        continue;
+      }
+      shadowRoots.get(sr).declarative = true;
+      removeNode(t, false);
+      if (content) for (const c of childIds(content)) insertNode(c, sr, 0, false);
+    }
+  }
+
   class ShadowRoot extends DocumentFragment {
     constructor() { throw new TypeError('Illegal constructor'); }
     get mode() { return shadowRoots.get(this[ID]).mode; }

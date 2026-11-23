@@ -4,6 +4,9 @@
   const UNSAFE_ELEMENTS = new Set([HTML_NS + ' script', SVG_NS + ' script', HTML_NS + ' frame', HTML_NS + ' iframe', HTML_NS + ' object',
     HTML_NS + ' embed', SVG_NS + ' use', HTML_NS + ' frameset', HTML_NS + ' noscript', HTML_NS + ' noembed', HTML_NS + ' noframes',
     HTML_NS + ' template', HTML_NS + ' base', HTML_NS + ' meta', HTML_NS + ' link', HTML_NS + ' style', SVG_NS + ' style']);
+  // What "remove unsafe" takes out of an explicit configuration (the default one removes all of UNSAFE_ELEMENTS).
+  const REMOVE_UNSAFE = new Set([HTML_NS + ' script', SVG_NS + ' script', HTML_NS + ' frame', HTML_NS + ' iframe', HTML_NS + ' object',
+    HTML_NS + ' embed', SVG_NS + ' use']);
   const URL_ATTRIBUTES = new Set(['href', 'src', 'action', 'formaction', 'xlink:href', 'data', 'srcdoc', 'poster', 'background', 'ping', 'cite']);
   const nameKey = (item, defaultNs) => {
     if (typeof item === 'string') return (defaultNs ?? '') + ' ' + item;
@@ -16,6 +19,8 @@
       comments: true, dataAttributes: true, elementAttributes: new Map() };
     if (!config) return c;
     if (config instanceof Sanitizer) return sanitizerConfigs.get(config);
+    // Already normalized (the streaming parse sanitizes node by node with one).
+    if (config.removeElements instanceof Set && config.elementAttributes instanceof Map) return config;
     if (config.elements) {
       c.elements = new Set();
       for (const e of config.elements) {
@@ -34,9 +39,16 @@
     if (config.dataAttributes !== undefined) c.dataAttributes = !!config.dataAttributes;
     return c;
   }
+  function copyConfig(c) {
+    return { ...c, elements: c.elements && new Set(c.elements), removeElements: new Set(c.removeElements),
+      replaceWithChildrenElements: new Set(c.replaceWithChildrenElements), attributes: c.attributes && new Set(c.attributes),
+      removeAttributes: new Set(c.removeAttributes), elementAttributes: new Map(c.elementAttributes), explicit: c.explicit };
+  }
   class Sanitizer {
     constructor(config = 'default') {
-      sanitizerConfigs.set(this, normalizeConfig(config === 'default' ? null : config));
+      const c = normalizeConfig(config === 'default' ? null : config);
+      sanitizerConfigs.set(this, c);
+      c.explicit = config !== 'default';
     }
     get() {
       const c = sanitizerConfigs.get(this);
@@ -64,6 +76,8 @@
   // Sanitizes a fragment in place: the configuration's rules, then (safe) what is never allowed.
   function sanitizeTree(root, config, safe) {
     const c = normalizeConfig(config);
+    const explicit = config instanceof Sanitizer || (config && config.removeElements instanceof Set) ? !!c.explicit : !!config;
+    const unsafe = explicit ? REMOVE_UNSAFE : UNSAFE_ELEMENTS;
     const walk = (parent) => {
       let node = N.first(parent);
       while (node) {
@@ -73,7 +87,7 @@
         if (k === 7) { N.remove(node); node = next; continue; }
         if (k !== 1) { node = next; continue; }
         const key = elementKey(node);
-        if ((safe && UNSAFE_ELEMENTS.has(key)) || c.removeElements.has(key)) { N.remove(node); node = next; continue; }
+        if ((safe && unsafe.has(key)) || c.removeElements.has(key)) { N.remove(node); node = next; continue; }
         if (c.replaceWithChildrenElements.has(key) || (c.elements && !c.elements.has(key))) {
           walk(node);
           const kids = childIds(node);
@@ -94,6 +108,8 @@
           const value = N.attrAt(node, i, 3);
           let drop = c.removeAttributes.has(ak) || (per && per.removeAttributes.has(ak));
           if (!drop && c.attributes && !c.attributes.has(ak) && !(per && per.attributes && per.attributes.has(ak)) && !(c.dataAttributes && !ns && local.startsWith('data-'))) drop = true;
+          // Without a global attribute list, an element's own list is what it may keep.
+          if (!drop && !c.attributes && per && per.attributes && !per.attributes.has(ak) && !(c.dataAttributes && !ns && local.startsWith('data-'))) drop = true;
           if (!drop && !c.dataAttributes && !ns && local.startsWith('data-')) drop = true;
           if (safe && !drop) {
             if (!ns && local.startsWith('on')) drop = true;
@@ -120,6 +136,7 @@
     const fragment = N.parseFragment(context, owner, String(html), noScripting(owner));
     if (safe || options.sanitizer !== undefined) sanitizeTree(fragment, options.sanitizer === 'default' ? null : options.sanitizer, safe);
     if (safe || !options.runScripts) for (const s of N.elements(fragment, 1, 'script')) alreadyStarted.add(s);
+    attachDeclarativeShadows(fragment);
     return fragment;
   }
   function contextFor(parent, doc) {
@@ -134,8 +151,9 @@
       if (kinds.includes('set')) define(cls.prototype, {
         ['setHTML' + suffix](html, options) {
           const id = this[ID];
-          if (safe && isHtml(id, 'script')) return;
-          const context = shadowRoots.has(id) ? shadowRoots.get(id).host : contextFor(N.templateContent(id) ? id : N.kind(id) === 1 ? id : 0, docOfNode(id));
+          if (safe && isScriptElement(id)) return;
+          const context = shadowRoots.has(id) ? shadowRoots.get(id).host : N.kind(id) === 1 && isHtml(id, 'html') ? id
+            : contextFor(N.templateContent(id) ? id : N.kind(id) === 1 ? id : 0, docOfNode(id));
           const target = N.templateContent(id) || id;
           replaceAll(fragmentFor(context, html, options, safe), target);
         },
@@ -143,17 +161,19 @@
       if (kinds.includes('parent')) define(cls.prototype, {
         ['appendHTML' + suffix](html, options) {
           const id = this[ID];
-          if (safe && isHtml(id, 'script')) return;
-          if (N.kind(id) === 1 && isHtml(id, 'html') && N.parent(id) && N.kind(N.parent(id)) === 9) throw fail('HierarchyRequestError', 'The html element takes no markup.');
+          if (safe && isScriptElement(id)) return;
+          if (N.kind(id) === 1 && isHtml(id, 'html')) throw fail('HierarchyRequestError', 'The html element takes no markup.');
           const target = N.templateContent(id) || id;
-          preInsert(fragmentFor(contextFor(N.kind(target) === 11 ? (shadowRoots.has(target) ? target : 0) : target, docOfNode(id)), html, options, safe), target, 0);
+          const context = N.templateContent(id) ? id : contextFor(N.kind(target) === 11 ? (shadowRoots.has(target) ? target : 0) : target, docOfNode(id));
+          preInsert(fragmentFor(context, html, options, safe), target, 0);
         },
         ['prependHTML' + suffix](html, options) {
           const id = this[ID];
-          if (safe && isHtml(id, 'script')) return;
-          if (N.kind(id) === 1 && isHtml(id, 'html') && N.parent(id) && N.kind(N.parent(id)) === 9) throw fail('HierarchyRequestError', 'The html element takes no markup.');
+          if (safe && isScriptElement(id)) return;
+          if (N.kind(id) === 1 && isHtml(id, 'html')) throw fail('HierarchyRequestError', 'The html element takes no markup.');
           const target = N.templateContent(id) || id;
-          preInsert(fragmentFor(contextFor(N.kind(target) === 11 ? (shadowRoots.has(target) ? target : 0) : target, docOfNode(id)), html, options, safe), target, N.first(target));
+          const context = N.templateContent(id) ? id : contextFor(N.kind(target) === 11 ? (shadowRoots.has(target) ? target : 0) : target, docOfNode(id));
+          preInsert(fragmentFor(context, html, options, safe), target, N.first(target));
         },
       });
       if (kinds.includes('child')) define(cls.prototype, {
@@ -161,29 +181,37 @@
           const id = this[ID];
           const parent = N.parent(id);
           if (!parent) return;
+          if (safe && isScriptElement(parent)) return;
+          if ((N.kind(parent) === 11 && !shadowRoots.has(parent) && !N.templateHost(parent)) || (N.kind(parent) === 1 && (isHtml(parent, 'html') || isHtml(parent, 'template'))))
+            throw fail('HierarchyRequestError', 'Markup cannot go here.');
           if (N.kind(parent) === 9) throw fail('HierarchyRequestError', 'Markup cannot go beside the document element.');
-          preInsert(fragmentFor(contextFor(parent, docOfNode(id)), html, options, safe), parent, id);
+          preInsert(fragmentFor(streamContext(parent, id), html, options, safe), parent, id);
         },
         ['afterHTML' + suffix](html, options) {
           const id = this[ID];
           const parent = N.parent(id);
           if (!parent) return;
+          if (safe && isScriptElement(parent)) return;
+          if ((N.kind(parent) === 11 && !shadowRoots.has(parent) && !N.templateHost(parent)) || (N.kind(parent) === 1 && (isHtml(parent, 'html') || isHtml(parent, 'template'))))
+            throw fail('HierarchyRequestError', 'Markup cannot go here.');
           if (N.kind(parent) === 9) throw fail('HierarchyRequestError', 'Markup cannot go beside the document element.');
-          preInsert(fragmentFor(contextFor(parent, docOfNode(id)), html, options, safe), parent, N.next(id));
+          preInsert(fragmentFor(streamContext(parent, id), html, options, safe), parent, N.next(id));
         },
         ['replaceWithHTML' + suffix](html, options) {
           const id = this[ID];
           const parent = N.parent(id);
           if (!parent) return;
+          if (safe && isScriptElement(parent)) return;
+          if ((N.kind(parent) === 11 && !shadowRoots.has(parent) && !N.templateHost(parent)) || (N.kind(parent) === 1 && (isHtml(parent, 'html') || isHtml(parent, 'template'))))
+            throw fail('HierarchyRequestError', 'Markup cannot go here.');
           if (N.kind(parent) === 9) throw fail('HierarchyRequestError', 'Markup cannot replace the document element.');
-          replaceChildId(id, fragmentFor(contextFor(parent, docOfNode(id)), html, options, safe), parent);
+          replaceChildId(id, fragmentFor(streamContext(parent, id), html, options, safe), parent);
         },
       });
     }
   }
   defineInsertion(Element, ['set', 'parent', 'child']);
   defineInsertion(ShadowRoot, ['set', 'parent']);
-  defineInsertion(DocumentFragment, ['parent']);
   defineInsertion(CharacterData, ['child']);
 
   // ---- The streaming HTML methods (streamHTML, streamAppendHTML, streamPrependHTML, streamBeforeHTML,
@@ -207,7 +235,7 @@
     if (k === 8) return !s.config.comments;
     if (k !== 1) return false;
     const key = elementKey(node);
-    if ((s.safe && UNSAFE_ELEMENTS.has(key)) || s.config.removeElements.has(key)) return true;
+    if ((s.safe && (s.config.explicit ? REMOVE_UNSAFE : UNSAFE_ELEMENTS).has(key)) || s.config.removeElements.has(key)) return true;
     if (s.config.replaceWithChildrenElements.has(key)) s.unwrap.push(node);
     else if (s.config.elements && !s.config.elements.has(key)) return true;
     const scratch = N.createFragment(N.owner(node));
@@ -237,9 +265,11 @@
           N.remove(node);
           continue;
         }
-        if (N.kind(node) === 1 && isHtml(node, 'script')) {
-          if (s.runScripts) parserInserted.add(node);
-          else alreadyStarted.add(node);
+        if (isScriptElement(node)) {
+          if (s.runScripts) {
+            parserInserted.add(node);
+            s.scripts.add(node);
+          } else alreadyStarted.add(node);
         }
         if (!moved && N.kind(node) === 1 && isHtml(node, 'img')) updateImageData(node);
         if (liveRanges.size) rangesInserted(parent, node);
@@ -260,17 +290,38 @@
       } else break;
     }
   }
-  // A script whose end tag the parse reached: it runs now (a script with src, or async, defer or a module, as a task).
-  function runStreamedScript(id) {
+  // A script whose end tag the parse reached, as HTML's "prepare the script element" sorts it: inline classic now;
+  // a classic one with src (not async or defer) blocks the parse until it has run (a task: its fetch); async ones run
+  // as tasks; defer ones and modules (not async) when the stream ends. Only connected scripts of the page run.
+  function streamedScriptTiming(id) {
     parserInserted.delete(id);
-    if (!isConnected(id) || alreadyStarted.has(id) || inDocument(id) !== mainDocument) return;
+    if (!isConnected(id) || alreadyStarted.has(id) || inDocument(id) !== mainDocument) return null;
+    if (!isHtml(id, 'script')) return 'inline';
     const kind = scriptKind(id);
-    if (!kind || kind === 'importmap') return;
+    if (!kind || kind === 'importmap') return null;
+    if (kind === 'classic' && N.getAttr(id, 'nomodule') !== null) {
+      alreadyStarted.add(id);
+      return null;
+    }
+    const src = N.getAttr(id, 'src') !== null;
+    if (kind === 'module') return N.getAttr(id, 'async') !== null ? 'async' : 'defer';
+    if (!src) return 'inline';
+    if (N.getAttr(id, 'async') !== null) return 'async';
+    if (N.getAttr(id, 'defer') !== null) return 'defer';
+    return 'blocking';
+  }
+  function executeStreamedScript(id) {
+    if (alreadyStarted.has(id)) return;
     alreadyStarted.add(id);
-    if (kind === 'classic' && N.getAttr(id, 'nomodule') !== null) return;
+    if (!isHtml(id, 'script')) {
+      // An SVG script: its text, as a classic script.
+      try { evalScript(N.string(id, 4), currentURL() + ' (inline script)', false); } catch (e) { reportException(e); }
+      return;
+    }
+    const module = scriptKind(id) === 'module';
     if (N.getAttr(id, 'src') !== null) {
-      queueTask(() => { if (runScriptElement(id, kind === 'module')) fireEvent(wrap(id), new Event('load')); });
-    } else runScriptElement(id, kind === 'module');
+      if (runScriptElement(id, module, true)) fireEvent(wrap(id), new Event('load'));
+    } else runScriptElement(id, module);
   }
   function streamInto(context, parent, reference, options, safe) {
     options = options || {};
@@ -278,14 +329,25 @@
     const sanitize = safe || options.sanitizer !== undefined;
     const s = {
       runScripts: !safe && !!options.runScripts, safe, sanitize,
-      config: sanitize ? normalizeConfig(options.sanitizer === 'default' ? null : options.sanitizer) : null,
-      dropped: new Set(), unwrap: [],
+      explicit: options.sanitizer instanceof Sanitizer ? !!sanitizerConfigs.get(options.sanitizer).explicit : options.sanitizer !== undefined && options.sanitizer !== 'default',
+      config: sanitize ? copyConfig(normalizeConfig(options.sanitizer === 'default' ? null : options.sanitizer)) : null,
+      dropped: new Set(), unwrap: [], scripts: new Set(),
     };
+    if (s.config) s.config.explicit = s.explicit;
     let handle = N.streamOpen(context, parent, reference || 0, noScripting(doc), s.runScripts ? 1 : 0);
+    let controller = null;
+    let blocked = false;
+    let pending = [];
+    let closing = null;
+    const deferred = [];
     const end = () => {
       if (!handle) return;
       N.streamFree(handle);
       handle = 0;
+      for (const script of s.scripts) {
+        if (parserInserted.delete(script)) alreadyStarted.add(script);
+      }
+      s.scripts.clear();
       for (const e of s.unwrap) {
         const p = N.parent(e);
         if (!p) continue;
@@ -295,7 +357,8 @@
       }
       s.unwrap = [];
     };
-    const feed = (chunk, last) => {
+    // Parses what the parser has and `chunk` until it wants more, ends, or waits for a parser-blocking script.
+    const pump = (chunk, last) => {
       if (!handle) return;
       let out = N.streamWrite(handle, chunk, last ? 1 : 0);
       for (;;) {
@@ -304,45 +367,112 @@
         applyStreamLog(out, n - 2, s);
         if (status === 2) {
           end();
+          deferred.length = 0;
           throw fail('HierarchyRequestError', 'The node the markup was to go before is no longer there.');
         }
         if (status === 1) {
-          runStreamedScript(out[n - 1]);
+          const script = out[n - 1];
+          s.scripts.delete(script);
+          const timing = streamedScriptTiming(script);
+          if (timing === 'blocking') {
+            blocked = true;
+            queueTask(() => {
+              if (!handle) return;
+              executeStreamedScript(script);
+              blocked = false;
+              resume();
+            });
+            return;
+          }
+          if (timing === 'inline') executeStreamedScript(script);
+          else if (timing === 'async') queueTask(() => { if (handle || isConnected(script)) executeStreamedScript(script); });
+          else if (timing === 'defer') deferred.push(script);
           out = N.streamWrite(handle, '', last ? 1 : 0);
           continue;
         }
-        if (last || status === 3) end();
+        if (last || status === 3) {
+          end();
+          const scripts = deferred.splice(0);
+          for (const d of scripts) queueTask(() => { if (isConnected(d)) executeStreamedScript(d); });
+        }
         return;
       }
     };
+    // After a parser-blocking script: the chunks written meanwhile, and the end if close() came.
+    const resume = () => {
+      const chunk = pending.join('');
+      pending = [];
+      try {
+        pump(chunk, closing !== null);
+      } catch (e) {
+        if (closing) closing.reject(e);
+        else if (controller) controller.error(e);
+        closing = null;
+        return;
+      }
+      if (!blocked && closing) {
+        closing.resolve(undefined);
+        closing = null;
+      }
+    };
     return new WritableStream({
+      start(c) { controller = c; },
       write(chunk) {
-        const text = typeof chunk === 'string' ? chunk : `${chunk}`;
         try {
-          feed(text, false);
+          const text = typeof chunk === 'string' ? chunk : `${chunk}`;
+          if (!handle) return;
+          if (reference && N.parent(reference) !== parent) throw fail('HierarchyRequestError', 'The node the markup was to go before is no longer there.');
+          if (blocked) {
+            pending.push(text);
+            return;
+          }
+          pump(text, false);
         } catch (e) {
+          pending = [];
+          blocked = false;
+          deferred.length = 0;
           end();
           throw e;
         }
       },
-      close() { feed('', true); },
-      abort() { end(); },
+      close() {
+        if (blocked) {
+          closing = Promise.withResolvers ? Promise.withResolvers() : (() => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; })();
+          return closing.promise;
+        }
+        pump('', true);
+      },
+      abort() {
+        pending = [];
+        blocked = false;
+        deferred.length = 0;
+        end();
+      },
     });
   }
+  const isScriptElement = (id) => N.kind(id) === 1 && (isHtml(id, 'script') || (N.ns(id) === 2 && N.string(id, 0) === 'script'));
+  // The parent a positional streaming method streams into: an element (not html, template or script), a shadow root or
+  // a template's contents.
   function childStreamParent(id) {
     const parent = N.parent(id);
-    if (!parent || N.kind(parent) === 9 || (N.kind(parent) === 11 && !shadowRoots.has(parent)))
+    if (parent && isScriptElement(parent)) throw fail('NotSupportedError', 'Markup cannot be streamed into a script element.');
+    if (!parent || N.kind(parent) === 9 || (N.kind(parent) === 11 && !shadowRoots.has(parent) && !N.templateHost(parent))
+      || (N.kind(parent) === 1 && (isHtml(parent, 'html') || isHtml(parent, 'template'))))
       throw fail('HierarchyRequestError', 'The node has no parent element to stream markup into.');
     return parent;
   }
+  // The context element for a parse into parent: a template's contents parse in the template.
+  const streamContext = (parent, id) => (N.kind(parent) === 11 && N.templateHost(parent) ? N.templateHost(parent) : contextFor(parent, docOfNode(id)));
   function defineStreaming(cls, kinds) {
     for (const safe of [true, false]) {
       const suffix = safe ? '' : 'Unsafe';
       const methods = {};
       if (kinds.includes('set')) methods['streamHTML' + suffix] = function (options) {
         const id = this[ID];
+        if (isScriptElement(id)) throw fail('NotSupportedError', 'Markup cannot be streamed into a script element.');
         validSanitizerOptions(options);
-        const context = shadowRoots.has(id) ? shadowRoots.get(id).host : contextFor(N.templateContent(id) ? id : N.kind(id) === 1 ? id : 0, docOfNode(id));
+        const context = shadowRoots.has(id) ? shadowRoots.get(id).host : N.kind(id) === 1 && isHtml(id, 'html') ? id
+          : contextFor(N.templateContent(id) ? id : N.kind(id) === 1 ? id : 0, docOfNode(id));
         const target = N.templateContent(id) || id;
         replaceAll(0, target);
         return streamInto(context, target, 0, options, safe);
@@ -351,6 +481,8 @@
         for (const [name, first] of [['streamAppendHTML', false], ['streamPrependHTML', true]]) {
           methods[name + suffix] = function (options) {
             const id = this[ID];
+            if (isScriptElement(id)) throw fail('NotSupportedError', 'Markup cannot be streamed into a script element.');
+            if (N.kind(id) === 1 && isHtml(id, 'html')) throw fail('HierarchyRequestError', 'The html element takes no streamed markup at its ends.');
             validSanitizerOptions(options);
             const target = N.templateContent(id) || id;
             const context = contextFor(N.kind(target) === 11 ? (shadowRoots.has(target) ? target : 0) : target, docOfNode(id));
@@ -365,7 +497,7 @@
             const parent = childStreamParent(id);
             validSanitizerOptions(options);
             const reference = where === 'Before' ? id : N.next(id);
-            const context = contextFor(parent, docOfNode(id));
+            const context = streamContext(parent, id);
             if (where === 'ReplaceWith') removeNode(id, false);
             return streamInto(context, parent, reference, options, safe);
           };
@@ -376,7 +508,6 @@
   }
   defineStreaming(Element, ['set', 'parent', 'child']);
   defineStreaming(ShadowRoot, ['set', 'parent']);
-  defineStreaming(DocumentFragment, ['parent']);
   defineStreaming(CharacterData, ['child']);
   // Document.parseHTML(html, options) and parseHTMLUnsafe: a new HTML document.
   for (const safe of [true, false]) {
@@ -388,6 +519,7 @@
         const html = documentElementOf(doc);
         if (html) sanitizeTree(html, options && options.sanitizer, safe);
       }
+      attachDeclarativeShadows(doc);
       return wrap(doc);
     };
   }

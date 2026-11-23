@@ -1015,6 +1015,16 @@
   // it, a load event as a task for a URL, an error event for an empty one; a newer request replaces an older. Images
   // load only in a document with a browsing context (not DOMParser's, a template's or a dropped stream node's).
   const imageRequests = new Map(); // img id -> its latest request
+  function imageExists(src, doc) {
+    let url;
+    try { url = new URL(src, documentBaseURL(doc)); } catch { return false; }
+    if (url.protocol === 'data:') return /^data:image\//i.test(url.href);
+    if (url.protocol === 'blob:') return true;
+    // A file of the site: the host says whether it has it ("1" or "0"; anything else, it cannot tell).
+    if (url.origin !== new URL(documentBaseURL(N.main())).origin) return true;
+    const answer = hostCall('resource.exists', sitePath(url.href));
+    return answer !== '0' && answer !== 0 && answer !== false;
+  }
   function updateImageData(id) {
     const doc = N.owner(id);
     if (doc !== N.main() && !isFrameDocument(doc)) return;
@@ -1026,7 +1036,8 @@
     queueTask(() => {
       if (imageRequests.get(id) !== n) return;
       imageRequests.delete(id);
-      const ok = (srcset !== null && srcset.trim() !== '') || (src !== null && src !== '');
+      let ok = (srcset !== null && srcset.trim() !== '') || (src !== null && src !== '');
+      if (ok && (srcset === null || srcset.trim() === '')) ok = imageExists(src, doc);
       fireEvent(wrap(id), new Event(ok ? 'load' : 'error'));
     });
   }

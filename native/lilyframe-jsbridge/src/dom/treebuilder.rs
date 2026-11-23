@@ -170,9 +170,6 @@ pub fn stream_write(dom: &mut Dom, p: &mut StreamParser, chunk: &str, last: bool
         s.fresh.clear();
         s.touched.clear();
         s.script = NONE;
-        if s.reference != NONE && b.dom.node(s.reference).parent != s.parent {
-            s.broken = true;
-        }
     }
     if !b.stream.as_ref().unwrap().broken && !b.done {
         b.tok.feed(chunk);
@@ -2007,10 +2004,17 @@ impl<'a> Builder<'a> {
             }
             Token::Tag(t) if !t.end => {
                 let ns = self.ns(self.adjusted_current().unwrap());
-                self.insert_element(&t, ns);
+                let id = self.insert_element(&t, ns);
                 if t.self_closing {
                     self.open.pop();
+                    if ns == NS_SVG && t.name == "script" {
+                        self.svg_script_ended(id);
+                    }
                 }
+            }
+            Token::Tag(t) if t.name == "script" && self.open.last().is_some_and(|&n| self.ns(n) == NS_SVG && self.name(n) == "script") => {
+                let id = self.open.pop().unwrap_or(NONE);
+                self.svg_script_ended(id);
             }
             Token::Tag(t) => {
                 // An end tag: the matching element of the stack, or HTML's rules from the first HTML element.
@@ -2036,6 +2040,16 @@ impl<'a> Builder<'a> {
                 }
             }
             Token::Eof => self.process(Token::Eof),
+        }
+    }
+}
+
+impl Builder<'_> {
+    fn svg_script_ended(&mut self, id: Id) {
+        if let Some(s) = self.stream.as_mut() {
+            if s.run_scripts && id != NONE {
+                s.script = id;
+            }
         }
     }
 }

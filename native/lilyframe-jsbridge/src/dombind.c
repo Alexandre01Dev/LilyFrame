@@ -47,6 +47,7 @@ uint32_t lfdom_parse_document(DomWorld *w, uint32_t doc, const char *html, size_
 uint32_t lfdom_stream_open(DomWorld *w, uint32_t context, uint32_t parent, uint32_t reference, uint32_t no_scripting, uint32_t run_scripts);
 const uint32_t *lfdom_stream_write(DomWorld *w, uint32_t handle, const char *chunk, size_t n, uint32_t last, size_t *length);
 void lfdom_stream_free(DomWorld *w, uint32_t handle);
+uint32_t lfdom_template_host(DomWorld *w, uint32_t fragment);
 void lfdom_set_quirks(DomWorld *w, uint32_t doc, uint32_t mode);
 void lfdom_set_host_id(DomWorld *w, uint32_t id, double host);
 double lfdom_host_id(DomWorld *w, uint32_t id);
@@ -331,6 +332,7 @@ FN(stream_write)
 }
 
 FN(stream_free) { (void)this_val; lfdom_stream_free(W, u(ctx, argc, argv, 0)); return JS_UNDEFINED; }
+FN(template_host) { (void)this_val; return JS_NewUint32(ctx, lfdom_template_host(W, u(ctx, argc, argv, 0))); }
 
 FN(parse_document)
 {
@@ -489,6 +491,7 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("streamOpen", 5, js_stream_open),
     JS_CFUNC_DEF("streamWrite", 3, js_stream_write),
     JS_CFUNC_DEF("streamFree", 1, js_stream_free),
+    JS_CFUNC_DEF("templateHost", 1, js_template_host),
     JS_CFUNC_DEF("parseDocument", 2, js_parse_document),
     JS_CFUNC_DEF("setQuirks", 2, js_set_quirks),
     JS_CFUNC_DEF("setHostId", 2, js_set_host_id),

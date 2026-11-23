@@ -23,6 +23,53 @@ fn file_for(site: &Site, address: &str) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// WPT's .sub. files: {{GET[name]}} becomes the request's query parameter (percent-decoded), {{host}} the test host.
+fn substitute(path: &std::path::Path, address: &str, text: String) -> String {
+    if !path.to_string_lossy().contains(".sub.") {
+        return text;
+    }
+    let query = address.split('#').next().unwrap_or("").split_once('?').map(|(_, q)| q).unwrap_or("");
+    let decode = |s: &str| {
+        let bytes = s.replace('+', " ").into_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' && i + 2 < bytes.len() + 0 && i + 2 <= bytes.len() - 1 {
+                if let Ok(v) = u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or(""), 16) {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    let mut out = String::new();
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find("{{") {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 2..];
+        let Some(close) = after.find("}}") else { out.push_str(&rest[at..]); rest = ""; break };
+        let key = &after[..close];
+        let value = if let Some(name) = key.strip_prefix("GET[").and_then(|k| k.strip_suffix(']')) {
+            query.split('&').find_map(|pair| {
+                let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+                (decode(k) == name).then(|| decode(v))
+            }).unwrap_or_default()
+        } else if key == "host" {
+            "web-platform.test".to_string()
+        } else {
+            format!("{{{{{key}}}}}")
+        };
+        out.push_str(&value);
+        rest = &after[close + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
 unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, op_length: usize, arg: *const c_char, arg_length: usize) -> c_int {
     let site = unsafe { &mut *(user as *mut Site) };
     let op = unsafe { std::str::from_utf8(std::slice::from_raw_parts(op as *const u8, op_length)).unwrap_or("") };
@@ -35,7 +82,8 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             println!("{arg}");
             None
         }
-        "script.load" | "module.load" => file_for(site, &arg).and_then(|f| std::fs::read_to_string(f).ok()),
+        "resource.exists" => Some(if file_for(site, &arg).is_some() { "1".to_string() } else { "0".to_string() }),
+        "script.load" | "module.load" => file_for(site, &arg).and_then(|f| std::fs::read_to_string(&f).ok().map(|text| substitute(&f, &arg, text))),
         "fetch" => {
             let url = arg.split("\"url\":\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or("").to_string();
             file_for(site, &url).and_then(|f| std::fs::read_to_string(f).ok()).map(|body| {

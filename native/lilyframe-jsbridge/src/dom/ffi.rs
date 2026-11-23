@@ -398,6 +398,16 @@ pub unsafe extern "C" fn lfdom_parse_fragment(w: *mut DomWorld, context: u32, ow
     parse_fragment(&mut w.dom, context, owner, unsafe { s(html, n) }, no_scripting == 0)
 }
 
+/// The template element whose contents `fragment` is (0: none).
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_template_host(w: *mut DomWorld, fragment: u32) -> u32 {
+    let w = world!(w);
+    w.dom.templates.iter().find(|(_, content)| **content == fragment).map(|(template, _)| *template).unwrap_or(NONE)
+}
+
 /// A streaming parse into `parent` before `reference` (0: at the end) in the context of `context`: its handle (0: none).
 ///
 /// # Safety

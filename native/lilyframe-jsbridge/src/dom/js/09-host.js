@@ -188,18 +188,22 @@
     if (code === undefined || code === null) throw new TypeError(`Failed to fetch the module '${url}'.`);
     return code;
   };
-  function runScriptElement(id, module) {
+  function runScriptElement(id, module, errorNow) {
     const previous = currentScript;
-    currentScript = module ? null : wrap(id);
+    currentScript = module || shadowRoots.has(N.root(id)) ? null : wrap(id);
     let code, name;
     const src = N.getAttr(id, 'src');
     if (src !== null) {
       name = src;
-      code = hostCall('script.load', src);
+      if (/^\s*data:/i.test(src)) {
+        const r = hostFetch(src.trim(), 'GET', new Headers(), null);
+        code = r ? new TextDecoderImpl().decode(r.bytes) : null;
+      } else code = hostCall('script.load', src);
       if (code === undefined || code === null) {
         hostCall('console', ['error', `Failed to load the script ${src}.`]);
         currentScript = previous;
-        queueTask(() => fireEvent(wrap(id), new Event('error')));
+        if (errorNow) fireEvent(wrap(id), new Event('error'));
+        else queueTask(() => fireEvent(wrap(id), new Event('error')));
         return false;
       }
     } else {
@@ -436,6 +440,7 @@
           for (const n of nodes) N.remove(n);
           for (const n of nodes) N.adopt(n, mainDocument);
           moveChildren(nodes, mainDocument, later);
+          attachDeclarativeShadows(mainDocument);
         } else {
           N.insert(mainDocument, N.createDoctype(mainDocument, 'html', '', ''), 0);
           N.setHostId(mainDocument, model.i ?? 0);
