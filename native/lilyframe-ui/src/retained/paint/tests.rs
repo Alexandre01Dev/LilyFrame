@@ -9510,3 +9510,116 @@ fn a_font_size_of_zero_closes_the_gaps_between_inline_blocks() {
     assert_eq!((rects[3].0, rects[3].1), (50.0, 0.0));
     assert_eq!(rects[0].3, 10.0);
 }
+
+/// A float inside an inline box goes where the content before it ends, in its container's block formatting context,
+/// and the line is broken around it (CSS 2.1 §9.5.1, as Edge 158 lays out WPT CSS2 `float-in-inline-001`): a 100 x
+/// 50 left float first in a span with a 40 start margin is at the line's start, the span after it at 140, its text
+/// at 140; a right float after "aaaa" in a 200 wide block is at its right edge on that line.
+#[test]
+fn a_float_inside_an_inline_box_goes_where_the_content_before_it_ends() {
+    use crate::flex::{Float, Position};
+    use crate::retained::Strut;
+    let lay_out = |side: Float, before: &str| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(200.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        let mut span = inline_level(Style::default());
+        span.layout.display = Display::Block;
+        span.layout.margin.left = Length::Points(40.0);
+        let mut float = sized(100.0, 50.0);
+        float.layout.display = Display::Block;
+        float.layout.float = side;
+        let mut operations = vec![insert(None, block), insert(Some(0), span)];
+        if !before.is_empty() {
+            operations.push(insert(
+                Some(1),
+                inline_level(text_leaf(Style::default(), font, &mut text, before)),
+            ));
+        }
+        let float_at = operations.len();
+        operations.push(insert(Some(1), float));
+        operations.push(insert(
+            Some(1),
+            inline_level(text_leaf(Style::default(), font, &mut text, "ab")),
+        ));
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        (rects[1], rects[float_at], rects[float_at + 1])
+    };
+    let (span, float, after) = lay_out(Float::Left, "");
+    assert_eq!((float.0, float.1), (0.0, 0.0));
+    assert_eq!((span.0, after.0), (140.0, 140.0));
+    let (_, float, _) = lay_out(Float::Right, "aaaa ");
+    assert_eq!((float.0, float.1), (100.0, 0.0));
+}
+
+/// In a table's cells, an `overflow: auto` box's scrollbar does not count in its min- and max-content widths (Edge
+/// 158, WPT css-overflow `table-max-content-with-scrollable-descendant`): a 10 wide, 80 high content in a 79 high
+/// scroller with 15 px bars makes a 10 wide table, as an inline-block around the same scroller is 25 wide.
+#[test]
+fn an_auto_scrollbar_does_not_count_in_a_table_cell_s_widths() {
+    use crate::flex::Overflow;
+    let (_, font) = document();
+    let scroller = || {
+        let mut style = Style::default();
+        style.layout.display = Display::Block;
+        style.layout.overflow = Overflow::Auto;
+        style.layout.scrollbar_width = 15.0;
+        style.layout.height = Length::Points(79.0);
+        style
+    };
+    let content = || {
+        let mut style = sized(10.0, 80.0);
+        style.layout.display = Display::Block;
+        style
+    };
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    let row = tables.part(table, Display::TableRow);
+    let cell = tables.part(row, Display::TableCell);
+    let inner = tables.add(cell, scroller());
+    tables.add(inner, content());
+    let mut wrapper = Style::default();
+    wrapper.layout.display = Display::FlowRoot;
+    wrapper.layout.inline = true;
+    let inline_block = tables.add(0, wrapper);
+    let other = tables.add(inline_block, scroller());
+    tables.add(other, content());
+    let (laid, ids) = table_rects(&tables);
+    assert_eq!(rect_in(&laid, &ids, table).2, 10.0);
+    assert_eq!(rect_in(&laid, &ids, inline_block).2, 25.0);
+}
+
+/// In the fixed table layout, a cell's percentage width is of the room for its box as `box-sizing` says: a content
+/// box's padding and border come on top (Edge 158: `width: 50%` with 1 of padding on each side, first in a 200 wide
+/// table without spacing, is 102 wide, the two auto cells 49; WPT css-tables `calc-percent-plus-0px-fixed`).
+#[test]
+fn a_fixed_table_s_percentage_widths_are_of_the_cell_s_box() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+        style.layout.table.fixed = true;
+        style.layout.width = Length::Points(200.0);
+    }
+    let row = tables.part(table, Display::TableRow);
+    let a = tables.cell(row, "x", 0, 0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[a] {
+        style.layout.width = Length::Percent(50.0);
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        style.layout.padding.left = Length::Points(1.0);
+        style.layout.padding.right = Length::Points(1.0);
+    }
+    let b = tables.cell(row, "y", 0, 0);
+    let c = tables.cell(row, "z", 0, 0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(
+        (at(a).2, at(b).0, at(b).2, at(c).2),
+        (102.0, 102.0, 49.0, 49.0)
+    );
+}

@@ -346,10 +346,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let node = self.ws.table_cells[cell].node;
             let cell_style = self.style(node);
             let extra = extra_of(&cell_style, true, None);
-            let min =
-                self.intrinsic_content(node, depth + 1, true, true, None, None, None)? + extra;
-            let max =
-                self.intrinsic_content(node, depth + 1, true, false, None, None, None)? + extra;
+            self.cells += 1;
+            let measured = self
+                .intrinsic_content(node, depth + 1, true, true, None, None, None)
+                .and_then(|min| {
+                    Ok((
+                        min,
+                        self.intrinsic_content(node, depth + 1, true, false, None, None, None)?,
+                    ))
+                });
+            self.cells -= 1;
+            let (min, max) = measured?;
+            let (min, max) = (min + extra, max + extra);
             let (fixed, percent) = match cell_style.width {
                 Length::Points(_) => (
                     dimension(cell_style.width, None, extra, &cell_style).unwrap_or(f64::NAN),
@@ -1168,11 +1176,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             for cell in first.first_cell..first.first_cell + first.cell_count {
                 let entry = self.ws.table_cells[cell as usize];
                 let style = self.style(entry.node);
+                // A percentage is of the room, for the cell's box as `box-sizing` says: a content box's padding and
+                // border come on top (Edge 158: `width: 50%` in a 190 wide room, padding 1 and border 1, is 99 wide).
                 let width = match style.width {
                     Length::Points(_) => {
                         dimension(style.width, None, extra_of(&style, true, None), &style)
                     }
-                    Length::Percent(percent) => Some(percent / 100.0 * room),
+                    Length::Percent(_) => dimension(
+                        style.width,
+                        Some(room),
+                        extra_of(&style, true, None),
+                        &style,
+                    ),
                     _ => None,
                 };
                 let Some(width) = width else {

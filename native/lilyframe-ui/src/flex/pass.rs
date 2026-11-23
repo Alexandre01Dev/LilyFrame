@@ -593,6 +593,9 @@ pub(crate) struct Workspace {
     /// wide that content is there, from the run's top (`None` before any); a run's lines' tops, heights and where
     /// their content starts.
     float_anchors: Vec<(u32, Option<[f64; 3]>, Clear)>,
+    /// The floats inside a run's inline boxes the container has placed: each one's node and record (in the
+    /// container's coordinates), for the run's next layout.
+    nested_floats: Vec<(u32, u32)>,
     run_lines: Vec<[f64; 3]>,
     /// `flex-wrap: balance`'s least costs and the breaks that give them, per line count and item (`collect_lines`).
     balance_costs: Vec<f64>,
@@ -785,6 +788,7 @@ impl Workspace {
             basis: None,
             clamp: None,
             measuring: NONE,
+            cells: 0,
         }
         .run(root, available);
         // Scratch is empty after a successful pass; an error leaves whatever the failed call had pushed.
@@ -799,6 +803,7 @@ impl Workspace {
         self.exclusions.clear();
         self.float_children.clear();
         self.float_anchors.clear();
+        self.nested_floats.clear();
         self.run_lines.clear();
         self.balance_costs.clear();
         self.balance_breaks.clear();
@@ -1009,6 +1014,9 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     clamp: Option<u32>,
     /// The box whose content height a keyword minimum or maximum height is measuring: its own limits wait.
     measuring: u32,
+    /// How many tables are measuring their cells' min- and max-content widths: an `overflow: auto` box's scrollbar
+    /// does not count in them (Edge 158, WPT css-overflow `table-max-content-with-scrollable-descendant`).
+    cells: u32,
 }
 
 impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
@@ -2555,9 +2563,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut result = match specified.or(transferred) {
             Some(size) => size,
             None => {
-                self.intrinsic_content(node, depth, row, minimum, cb_width, cb_height, None)?
+                let size = self
+                    .intrinsic_content(node, depth, row, minimum, cb_width, cb_height, None)?
                     + extra
-                    + scroll_gutter(&style)
+                    + scroll_gutter(&style);
+                size + self.auto_bar(node, depth, &style, row, size, cb_width, cb_height)?
             }
         };
         // A ratio transfers the other axis's limits (CSS Sizing 4 §5.2.1): a min-height makes a min-width.
@@ -2581,6 +2591,56 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         self.store_intrinsic(node, flags, bits, present, result)?;
         Ok(result)
+    }
+
+    /// The vertical scrollbar an `overflow: auto` box with a definite or limited height has when it is `width` wide,
+    /// for its inline size contribution: the bar's width when its content then overflows its height, else 0. Edge
+    /// 158 lays the box out again with the bar and counts it (WPT css-overflow
+    /// `inline-block-with-scrollable-descendant`: a 10 wide, 80 high content in a 79 high `overflow: auto` box
+    /// contributes 25).
+    #[allow(clippy::too_many_arguments)]
+    fn auto_bar(
+        &mut self,
+        node: u32,
+        depth: usize,
+        style: &Style,
+        row: bool,
+        width: f64,
+        cb_width: Option<f64>,
+        cb_height: Option<f64>,
+    ) -> Result<f64, PassError> {
+        if !row
+            || style.overflow != Overflow::Auto
+            || style.scrollbar_width <= 0.0
+            || self.cells > 0
+        {
+            return Ok(0.0);
+        }
+        let extra = extra_of(style, false, self.edge_basis(node, cb_width));
+        let limited = dimension(style.height, cb_height, extra, style).is_some()
+            || dimension(style.max_height, cb_height, extra, style).is_some();
+        if !limited {
+            return Ok(0.0);
+        }
+        let record = self.compute(
+            node,
+            depth,
+            cb_width,
+            cb_height,
+            Some(width),
+            None,
+            None,
+            None,
+            false,
+            false,
+        )?;
+        Ok(
+            if self.ws.records[record as usize].flags & VERTICAL_BAR != 0 {
+                style.scrollbar_width
+            } else {
+                0.0
+            },
+        )
     }
 
     fn lookup_intrinsic(&self, node: u32, flags: u8, bits: [u64; 2], present: u8) -> Option<f64> {
@@ -4393,9 +4453,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     (content_left, run_top),
                     true,
                 )?;
+                let nested = self.ws.nested_floats.len();
                 if self.ws.float_anchors.len() > anchors {
                     for at in anchors..self.ws.float_anchors.len() {
                         let (member, anchor, cleared) = self.ws.float_anchors[at];
+                        // A float inside an inline box: placed the same way, its record kept for the run's boxes.
+                        if member & float::NESTED_FLOAT != 0 {
+                            let node = member & !float::NESTED_FLOAT;
+                            let placed = self.lay_out_float_after(
+                                node,
+                                depth,
+                                (inner_width, inner_height),
+                                content_left,
+                                run_top,
+                                (anchor, cleared),
+                            )?;
+                            push(&mut self.ws.nested_floats, (node, placed))?;
+                            continue;
+                        }
                         let child = self.ws.children[child_base + member as usize];
                         let placed = self.lay_out_float_after(
                             child,
@@ -4419,6 +4494,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     )?;
                     self.ws.float_anchors.truncate(anchors);
                 }
+                self.ws.nested_floats.truncate(nested);
                 for at in scratch..self.ws.float_children.len() {
                     let (member, placed) = self.ws.float_children[at];
                     self.ws.results[result_base + member as usize] = placed;
