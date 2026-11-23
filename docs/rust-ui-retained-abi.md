@@ -1087,3 +1087,48 @@ No structure changes: `LF_UI_WRAP_BALANCE` (3; C# `UiFlexWrap.Balance`, `flex::F
 among them (in order) so that the squares of what each line leaves add up to the least, the last line's too, a tie to
 the earlier lines' holding more, as Edge 158 breaks them (ten 20 wide items in 90: 4, 3 and 3, not 4, 4 and 2). Past
 4,096 items the lines stay as `WRAP` makes them. Document ABIs 1 to 32 are refused.
+## Document ABI 34: fonts removed and replaced
+
+No structure changes. A document gives back the fonts a host no longer sets text in:
+`lf_ui_document_remove_font(document, font)` stops holding the font numbered `font` (the document drops its share of
+it), and `lf_ui_document_add_font` gives that number out again before a new one;
+`lf_ui_document_replace_font(document, font, replacement)` holds `replacement` under that number instead (C#
+`RustUiDocument.RemoveFont`, `ReplaceFont`). Both refuse a font that a committed node's text or strut names
+(`LF_UI_FONT_IN_USE`, 37; C# `UiDocumentStatus.FontInUse`): the nodes laid out in it would be stale. A host recycles the
+numbers of fonts no text leaf uses any more, as the C# host does for sizes a resize left behind (each viewport-sized
+heading size is a font). No font with that number: `LF_UI_INVALID_FONT`; a batch naming a removed font is refused with
+it. Between batches, as `add_font`; neither allocates (the free list is reserved when a number is made). At most 1,024
+fonts are held at once. The recorder writes them (`R`, `P`); a recording with them is not replayed (the replay adds
+every font first). Document ABIs 1 to 33 are refused.
+
+## Document ABI 35: replaced elements
+
+No structure changes: `LF_UI_CONTENT_REPLACED` (4; C# `UiContentKind.Replaced`, `flex::Style::replaced`) is a measured
+leaf that is a replaced element (an image, a canvas, an iframe, an inline svg), measured as `MEASURED` and sized as CSS
+sizes replaced boxes, as Edge 158: a block-level one with an automatic width takes its natural width, not its line (CSS
+2.1 §10.3.4, `block-replaced-width-001`: 15 × 15 centred by its automatic margins in 192); in a grid, `normal`
+alignment leaves it at its natural size. Any measured leaf with a ratio and an automatic height takes its height from
+its used width through the ratio, the width's limits included (CSS 2.1 §10.4: 200 × 200 under max-width 100 is 100 ×
+100), whatever the measurer answered. Host-measured text stays `MEASURED` and fills its line. Document ABIs 1 to 34 are
+refused.
+
+## Document ABI 36: transforms
+
+`lf_ui_style` grows by 80 bytes (904; `lf_ui_op` 992, its semantics mask at 984) with `transform`, ten doubles under
+`LF_UI_FIELD_POSITION` (C# `UiStyle.Transform`, a `UiTransform`; Rust `Style::transform`, a `retained::Transform`):
+`a b c d e f ew fw eh fh`, the map of the points of the box's border box, relative to its top left corner,
+`x' = a x + c y + e + ew w + eh h` and `y' = b x + d y + f + fw w + fh h` for a border box `w` by `h`. The host folds CSS
+`transform`, `transform-origin`, `translate`, `rotate` and `scale` into it (Transforms 2 §6: translate(origin), the
+three properties, the list, translate(−origin)); percentages of `translate` and of the origin are the `w` and `h`
+terms, so the ten numbers hold for any size the box is laid out at. 3D functions come flattened (z dropped, as a box
+without `perspective` is drawn). All zero, or the identity, is none; a value that is not finite is refused
+(`LF_UI_INVALID_STYLE`).
+
+A transformed box is a stacking context (CSS Transforms 1 §3; z-index auto counts as 0). The display list and
+hit-testing draw it and everything inside it through its transformation when it only moves and scales along the axes
+(`b = c = 0`, `a` and `d` positive): rectangles, corner radii (by the geometric mean of the two scales), border widths
+(each by its axis), glyph positions and the `Text` command's font size (by the vertical scale) come transformed, so a
+host draws `translate(-50%, -50%)`, `translateX(100%)` or a hover's `scale(1.05)` without knowing of it. Other
+transformations (rotations, skews, flips) are drawn as none for now; the box is still a context. Layout does not change:
+the transformed box is not yet the containing block of its fixed and absolute descendants, and its transformed bounds
+do not add to its scroll container's scrollable overflow. Document ABIs 1 to 35 are refused.
