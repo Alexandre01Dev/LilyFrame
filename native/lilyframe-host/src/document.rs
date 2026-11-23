@@ -205,6 +205,9 @@ impl Document {
     }
 
     fn create_font(&mut self, face: &str, size: f64, used: impl Iterator<Item = u32>) -> Result<(), CoreError> {
+        // Measured at the font the browser makes for the size (platform_size), set at the size itself: the core scales
+        // nothing.
+        let measured = platform_size(size);
         let key = (face.to_owned(), size.to_bits());
         let source = self
             .fonts
@@ -217,19 +220,19 @@ impl Document {
         if let Some(old) = self.by_size.get(&key) {
             characters.extend(old.characters.iter().copied());
         }
-        let (ascent, descent, gap) = source.line_metrics(size);
+        let (ascent, descent, gap) = source.line_metrics(measured);
         let metrics =
             core::FontMetrics { pixel_size: size, ascent, descent: -descent, line_gap: gap, missing_advance: 0.0 };
         let glyphs: Vec<core::GlyphAdvance> = characters
             .iter()
             .filter_map(|&c| {
-                let advance = source.advance(c, size)?;
+                let advance = source.advance(c, measured)?;
                 (advance.is_finite() && advance >= 0.0).then_some(core::GlyphAdvance { codepoint: c, reserved: 0, advance })
             })
             .collect();
         let list: Vec<u32> = characters.iter().copied().collect();
         let pairs: Vec<core::KernPair> = source
-            .kerning_pairs(&list, size)
+            .kerning_pairs(&list, measured)
             .into_iter()
             .map(|(left, right, adjustment)| core::KernPair { left, right, adjustment })
             .collect();
@@ -816,7 +819,7 @@ impl Document {
 
     /// How far a character advances in a text leaf: its face at its size, plus its letter spacing.
     pub fn advance(&mut self, t: &TextStyle, c: char) -> f64 {
-        self.fonts.metrics(&t.face).and_then(|f| f.advance(c as u32, t.font_size)).unwrap_or(0.0) + t.letter_spacing
+        self.fonts.metrics(&t.face).and_then(|f| f.advance(c as u32, platform_size(t.font_size))).unwrap_or(0.0) + t.letter_spacing
     }
 
     /// The height of one line, measured by the core.
@@ -829,4 +832,12 @@ impl Document {
         unsafe { core::lf_ui_text_measure(entry.font, b"Ag".as_ptr(), 2, &style, &request, &mut size) };
         size.height
     }
+}
+
+/// The size Chromium makes a font at for a CSS size, as the C# host's BrowserFontSource.PlatformSize: its font cache
+/// keys sizes in hundredths of a pixel, computed in single precision and truncated (FontCacheKey,
+/// kFontSizePrecisionMultiplier), and the font it lays out and draws with is that one. An h3's 18.72px is a font of
+/// 18.71 (18.72f * 100f is 1871.9999), 13.333px one of 13.33; 13.28px stays 13.28.
+pub fn platform_size(size: f64) -> f64 {
+    (((size as f32) * 100.0).floor() / 100.0) as f64
 }
