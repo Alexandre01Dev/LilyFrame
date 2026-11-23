@@ -276,7 +276,7 @@
           streamOpenStyles.add(node);
           s.styles.add(node);
         }
-        if (liveRanges.size) rangesInserted(parent, node);
+        if (rangesLive()) rangesInserted(parent, node);
         queueChildList(parent, [node], [], prev, next);
         childrenChanged(parent);
         for (const d of moved ? inclusiveDescendantsShadowIncluding(node) : [node]) if (isConnected(d)) connectedSteps(d);

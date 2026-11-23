@@ -1,6 +1,22 @@
   // ---- Ranges: AbstractRange, StaticRange, Range (live: their boundaries follow the tree's changes). ----
 
-  const rangeState = new WeakMap(); // range -> { sn, so, en, eo } (node ids, offsets)
+  const rangeState = new WeakMap(); // range -> { sn, so, en, eo } (node ids, offsets), ref and doc for the index
+  // Live ranges by the document of their boundaries (a range's two boundaries share a root): a change in one document
+  // moves its own ranges only (every realm's change reaches every realm, and a test's thousands of ranges elsewhere
+  // are not looked at). A range is filed again when the API puts it elsewhere (setStart/End, select*, a new range).
+  const rangesByDoc = new Map(); // document id -> Set<WeakRef<Range>>
+  const rangeDocOf = (id) => (N.kind(id) === 9 ? id : N.owner(id));
+  function fileRange(range) {
+    const s = rangeState.get(range);
+    if (!s || !s.ref) return;
+    const doc = rangeDocOf(s.sn);
+    if (s.doc === doc) return;
+    if (s.doc !== undefined) rangesByDoc.get(s.doc)?.delete(s.ref);
+    s.doc = doc;
+    let set = rangesByDoc.get(doc);
+    if (!set) rangesByDoc.set(doc, (set = new Set()));
+    set.add(s.ref);
+  }
   const nodeLength = (id) => {
     const k = N.kind(id);
     if (k === 10) return 0;
@@ -48,8 +64,10 @@
     constructor() {
       const self = Object.create(new.target.prototype);
       const doc = currentDocumentId();
-      rangeState.set(self, { sn: doc, so: 0, en: doc, eo: 0 });
-      liveRanges.add(new WeakRef(self));
+      const ref = new WeakRef(self);
+      rangeState.set(self, { sn: doc, so: 0, en: doc, eo: 0, ref, doc: undefined });
+      liveRanges.add(ref);
+      fileRange(self);
       return self;
     }
     get commonAncestorContainer() {
@@ -74,11 +92,13 @@
       if (!p) throw fail('InvalidNodeTypeError', 'The node has no parent.');
       const i = indexOf(id);
       Object.assign(rangeState.get(this), { sn: p, so: i, en: p, eo: i + 1 });
+      fileRange(this);
     }
     selectNodeContents(node) {
       const id = rangeNode(node);
       if (N.kind(id) === 10) throw fail('InvalidNodeTypeError', 'A doctype has no contents.');
       Object.assign(rangeState.get(this), { sn: id, so: 0, en: id, eo: nodeLength(id) });
+      fileRange(this);
     }
     compareBoundaryPoints(how, sourceRange) {
       how = Number(how) & 0xffff;
@@ -145,8 +165,8 @@
       requireNode(newParent, 'surroundContents');
       const s = rangeState.get(this);
       const check = (n) => !isCharacterData(n) || N.kind(n) !== 3;
-      for (let n = s.sn; n; n = N.parent(n)) if (!inclusiveAncestor(n, s.en) && check(n) && N.kind(n) !== 3) throw fail('InvalidStateError', 'The range partially contains a non-text node.');
-      for (let n = s.en; n; n = N.parent(n)) if (!inclusiveAncestor(n, s.sn) && N.kind(n) !== 3) throw fail('InvalidStateError', 'The range partially contains a non-text node.');
+      for (let n = s.sn; n; n = N.parent(n)) if (!inclusiveAncestor(n, s.en) && check(n) && N.kind(n) !== 3 && N.kind(n) !== 4) throw fail('InvalidStateError', 'The range partially contains a non-text node.');
+      for (let n = s.en; n; n = N.parent(n)) if (!inclusiveAncestor(n, s.sn) && N.kind(n) !== 3 && N.kind(n) !== 4) throw fail('InvalidStateError', 'The range partially contains a non-text node.');
       const id = idOf(newParent);
       const k = N.kind(id);
       if (k === 9 || k === 10 || k === 11) throw fail('InvalidNodeTypeError', 'The node cannot surround contents.');
@@ -244,6 +264,7 @@
       s.en = id;
       s.eo = offset;
     }
+    fileRange(range);
   }
   function contained(range, id) {
     const s = rangeState.get(range);
@@ -290,6 +311,7 @@
       insertNode(clone, fragment, 0, false);
       const sub = new Range();
       Object.assign(rangeState.get(sub), { sn, so, en: first, eo: nodeLength(first) });
+      fileRange(sub);
       insertNode(extractOrClone(sub, extract), clone, 0, false);
     }
     for (const c of children) {
@@ -306,6 +328,7 @@
       insertNode(clone, fragment, 0, false);
       const sub = new Range();
       Object.assign(rangeState.get(sub), { sn: last, so: 0, en, eo });
+      fileRange(sub);
       insertNode(extractOrClone(sub, extract), clone, 0, false);
     }
     if (extract) Object.assign(s, { sn: newNode, so: newOffset, en: newNode, eo: newOffset });
@@ -314,21 +337,37 @@
   function makeRange(doc) {
     const r = new Range();
     Object.assign(rangeState.get(r), { sn: doc, so: 0, en: doc, eo: 0 });
+    fileRange(r);
     return r;
   }
-  const eachRange = (f) => {
-    for (const ref of liveRanges) {
+  // The live ranges of the document `node` is in.
+  const eachRange = (f, node) => {
+    const doc = rangeDocOf(node);
+    const set = rangesByDoc.get(doc);
+    if (!set) return;
+    for (const ref of set) {
       const r = ref.deref();
-      if (!r) { liveRanges.delete(ref); continue; }
+      if (!r) { set.delete(ref); liveRanges.delete(ref); continue; }
       f(rangeState.get(r));
     }
+    if (!set.size) rangesByDoc.delete(doc);
   };
+  // A subtree adopted into another document takes the ranges inside it along.
+  {
+    const previousAdopted = adoptedSteps;
+    adoptedSteps = (id, old, doc) => {
+      previousAdopted(id, old, doc);
+      const set = old !== doc && rangesByDoc.get(old);
+      if (!set) return;
+      for (const ref of [...set]) { const r = ref.deref(); if (r) fileRange(r); }
+    };
+  }
   rangesInserted = (parent, node) => {
     const i = indexOf(node);
     eachRange((s) => {
       if (s.sn === parent && s.so > i) s.so++;
       if (s.en === parent && s.eo > i) s.eo++;
-    });
+    }, parent);
   };
   rangesRemoving = (node, parent) => {
     const i = indexOf(node);
@@ -337,7 +376,7 @@
       if (inclusiveAncestor(node, s.en)) { s.en = parent; s.eo = i; }
       if (s.sn === parent && s.so > i) s.so--;
       if (s.en === parent && s.eo > i) s.eo--;
-    });
+    }, parent);
   };
   rangesReplaceData = (node, offset, count, length) => {
     eachRange((s) => {
@@ -345,7 +384,7 @@
       if (s.en === node && s.eo > offset && s.eo <= offset + count) s.eo = offset;
       if (s.sn === node && s.so > offset + count) s.so += length - count;
       if (s.en === node && s.eo > offset + count) s.eo += length - count;
-    });
+    }, node);
   };
   rangesSplit = (node, newNode, offset) => {
     const parent = N.parent(node);
@@ -355,7 +394,7 @@
       if (s.en === node && s.eo > offset) { s.en = newNode; s.eo -= offset; }
       if (parent && s.sn === parent && s.so === i + 1) s.so++;
       if (parent && s.en === parent && s.eo === i + 1) s.eo++;
-    });
+    }, node);
   };
   // Node.normalize merging `current`, a following text node, into `node`, whose data were `length` long before it.
   rangesMerging = (node, current, length) => {
@@ -366,8 +405,33 @@
       if (s.en === current) { s.en = node; s.eo += length; }
       if (parent && s.sn === parent && s.so === i) { s.sn = node; s.so = length; }
       if (parent && s.en === parent && s.eo === i) { s.en = node; s.eo = length; }
-    });
+    }, node);
   };
+  // Every realm over these nodes hears of each change (its own ranges follow it, whichever realm's code made it): this
+  // realm's updates, registered weakly (a retired realm goes), and the change hooks calling every realm's.
+  {
+    const own = { size: () => liveRanges.size, inserted: rangesInserted, removing: rangesRemoving, replaceData: rangesReplaceData,
+      split: rangesSplit, merging: rangesMerging };
+    G[Symbol.for('lilyframe.rangeHooks')] = own;
+    const realms = shared.rangeRealms || (shared.rangeRealms = new Set());
+    realms.add(new WeakRef(own));
+    const each = (f) => {
+      for (const ref of realms) {
+        const hooks = ref.deref();
+        if (!hooks) { realms.delete(ref); continue; }
+        if (hooks.size()) f(hooks);
+      }
+    };
+    rangesLive = () => {
+      for (const ref of realms) { const hooks = ref.deref(); if (hooks && hooks.size()) return true; }
+      return false;
+    };
+    rangesInserted = (parent, node) => each((h) => h.inserted(parent, node));
+    rangesRemoving = (node, parent) => each((h) => h.removing(node, parent));
+    rangesReplaceData = (node, offset, count, length) => each((h) => h.replaceData(node, offset, count, length));
+    rangesSplit = (node, newNode, offset) => each((h) => h.split(node, newNode, offset));
+    rangesMerging = (node, current, length) => each((h) => h.merging(node, current, length));
+  }
   G.Range = Range;
   G.StaticRange = StaticRange;
   G.AbstractRange = AbstractRange;

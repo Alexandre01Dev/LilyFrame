@@ -361,13 +361,13 @@
       if (k === 1 || k === 11) {
         const removed = childIds(id);
         const wasConnected = removed.length > 0 && isConnected(id);
-        if (liveRanges.size || liveIterators.size) for (const c of removed) { if (liveRanges.size) rangesRemoving(c, id); if (liveIterators.size) iteratorsRemoving(c); }
+        if (rangesLive() || liveIterators.size) for (const c of removed) { if (rangesLive()) rangesRemoving(c, id); if (liveIterators.size) iteratorsRemoving(c); }
         for (const c of removed) beforeRemove(c);
         const text = N.setTextContent(id, value);
         if (wasConnected) for (const c of removed) for (const d of inclusiveDescendantsShadowIncluding(c)) disconnectedSteps(d);
         for (const c of removed) afterRemove(c, id);
         if (removed.length || text) queueChildList(id, text ? [text] : [], removed, 0, 0);
-        if (text && liveRanges.size) rangesInserted(id, text);
+        if (text && rangesLive()) rangesInserted(id, text);
         childrenChanged(id);
         if (text && isConnected(text)) connectedSteps(text);
       } else if (k === 3 || k === 4 || k === 7 || k === 8) replaceData(id, 0, Infinity, value);
@@ -400,7 +400,7 @@
               let length = data.length;
               const merged = [];
               for (let r = N.next(c); r && N.kind(r) === 3; r = N.next(r)) {
-                if (liveRanges.size) rangesMerging(c, r, length);
+                if (rangesLive()) rangesMerging(c, r, length);
                 length += N.string(r, 3).length;
                 merged.push(r);
               }
@@ -573,7 +573,8 @@
     if (child && N.parent(child) !== parent) throw fail('NotFoundError', 'The node before which the new node is to be inserted is not a child of this node.');
     const nk = N.kind(node);
     if (nk !== 11 && nk !== 10 && nk !== 1 && nk !== 3 && nk !== 4 && nk !== 7 && nk !== 8) throw fail('HierarchyRequestError', 'This node type cannot be inserted.');
-    if ((nk === 3 && pk === 9) || (nk === 10 && pk !== 9)) throw fail('HierarchyRequestError', 'This node type cannot be inserted here.');
+    // A CDATA section is a Text node too.
+    if (((nk === 3 || nk === 4) && pk === 9) || (nk === 10 && pk !== 9)) throw fail('HierarchyRequestError', 'This node type cannot be inserted here.');
     if (pk === 9) {
       const children = childIds(parent);
       const elements = children.filter((c) => N.kind(c) === 1);
@@ -583,7 +584,7 @@
       if (nk === 11) {
         const kids = childIds(node);
         const ek = kids.filter((c) => N.kind(c) === 1).length;
-        if (kids.some((c) => N.kind(c) === 3)) throw fail('HierarchyRequestError', 'A document cannot have text children.');
+        if (kids.some((c) => N.kind(c) === 3 || N.kind(c) === 4)) throw fail('HierarchyRequestError', 'A document cannot have text children.');
         if (ek > 1 || (ek === 1 && (elements.length > 0 || (child && N.kind(child) === 10) || (child && children.slice(childIndex + 1).some((c) => N.kind(c) === 10)))))
           throw fail('HierarchyRequestError', 'A document can have only one element child.');
       } else if (nk === 1) {
@@ -625,7 +626,7 @@
     for (const n of nodes) {
       adoptInto(n, doc);
       N.insert(parent, n, child);
-      if (liveRanges.size) rangesInserted(parent, n);
+      if (rangesLive()) rangesInserted(parent, n);
     }
     if (!suppress) queueChildList(parent, nodes, [], previous, child);
     childrenChanged(parent);
@@ -651,7 +652,7 @@
     const parent = N.parent(node);
     if (!parent) return;
     const previous = N.prev(node), next = N.next(node);
-    if (liveRanges.size) rangesRemoving(node, parent);
+    if (rangesLive()) rangesRemoving(node, parent);
     if (liveIterators.size) iteratorsRemoving(node);
     const wasConnected = isConnected(node);
     beforeRemove(node);
@@ -668,7 +669,8 @@
     if (N.parent(child) !== parent) throw fail('NotFoundError', 'The node to be replaced is not a child of this node.');
     const nk = N.kind(node);
     if (nk !== 11 && nk !== 10 && nk !== 1 && nk !== 3 && nk !== 4 && nk !== 7 && nk !== 8) throw fail('HierarchyRequestError', 'This node type cannot be inserted.');
-    if ((nk === 3 && pk === 9) || (nk === 10 && pk !== 9)) throw fail('HierarchyRequestError', 'This node type cannot be inserted here.');
+    // A CDATA section is a Text node too.
+    if (((nk === 3 || nk === 4) && pk === 9) || (nk === 10 && pk !== 9)) throw fail('HierarchyRequestError', 'This node type cannot be inserted here.');
     if (pk === 9) {
       const children = childIds(parent);
       const others = children.filter((c) => c !== child);
@@ -676,7 +678,7 @@
       if (nk === 11) {
         const kids = childIds(node);
         const ek = kids.filter((c) => N.kind(c) === 1).length;
-        if (kids.some((c) => N.kind(c) === 3)) throw fail('HierarchyRequestError', 'A document cannot have text children.');
+        if (kids.some((c) => N.kind(c) === 3 || N.kind(c) === 4)) throw fail('HierarchyRequestError', 'A document cannot have text children.');
         if (ek > 1 || (ek === 1 && (others.some((c) => N.kind(c) === 1) || children.slice(childIndex + 1).some((c) => N.kind(c) === 10))))
           throw fail('HierarchyRequestError', 'A document can have only one element child.');
       } else if (nk === 1) {
@@ -753,7 +755,7 @@
     if (offset + count > length) count = length - offset;
     queueCharacterData(id, old);
     N.setData(id, old.slice(0, offset) + data + old.slice(offset + count));
-    if (liveRanges.size) rangesReplaceData(id, offset, count, data.length);
+    if (rangesLive()) rangesReplaceData(id, offset, count, data.length);
     characterDataChanged(id);
   }
 
@@ -767,6 +769,9 @@
   let beforeRemove = () => {};
   let afterRemove = () => {};
   const liveRanges = new Set();
+  // Whether any realm over these nodes (an iframe's and its parent's) has live ranges: a change made by any realm's code
+  // moves them all, as one DOM does in a browser (08-range.js).
+  let rangesLive = () => liveRanges.size > 0;
   const liveIterators = new Set();
   let rangesInserted = () => {};
   let rangesRemoving = () => {};
@@ -831,7 +836,7 @@
       const parent = N.parent(id);
       if (parent) {
         insertNode(newNode, parent, N.next(id), false);
-        if (liveRanges.size) rangesSplit(id, newNode, offset);
+        if (rangesLive()) rangesSplit(id, newNode, offset);
       }
       replaceData(id, offset, data.length - offset, '');
       return wrap(newNode);

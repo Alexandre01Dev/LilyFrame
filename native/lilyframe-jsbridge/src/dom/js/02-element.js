@@ -415,7 +415,7 @@
         throw fail('HierarchyRequestError', 'A document can have only one element child.');
     }
     const oldParent = N.parent(node);
-    if (liveRanges.size) rangesRemoving(node, oldParent);
+    if (rangesLive()) rangesRemoving(node, oldParent);
     if (liveIterators.size) iteratorsRemoving(node);
     const prev = N.prev(node), next = N.next(node);
     N.remove(node);
@@ -423,7 +423,7 @@
     childrenChanged(oldParent);
     const before = child ? N.prev(child) : N.last(parent);
     N.insert(parent, node, child);
-    if (liveRanges.size) rangesInserted(parent, node);
+    if (rangesLive()) rangesInserted(parent, node);
     queueChildList(parent, [node], [], before, child);
     childrenChanged(parent);
     for (const d of inclusiveDescendantsShadowIncluding(node)) movedSteps(d);
