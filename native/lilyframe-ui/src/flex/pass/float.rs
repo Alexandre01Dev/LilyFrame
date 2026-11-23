@@ -219,7 +219,7 @@ impl crate::inline::Shape for FloatShape<'_> {
 impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// A float child of a block container (a flex or grid item's `float` does nothing).
     pub(super) fn floating(&self, node: u32) -> bool {
-        let style = self.source.style(node);
+        let style = self.own_style(node);
         style.float != Float::None
             && !style.position.out_of_flow()
             && style.display != Display::None

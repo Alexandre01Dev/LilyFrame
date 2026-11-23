@@ -8945,3 +8945,93 @@ fn an_absolute_grid_child_justified_to_its_last_baseline_goes_to_the_end() {
         assert_eq!(rects_of(&document, &ids)[1].0, x, "{columns} {justify:?}");
     }
 }
+
+/// Table parts that no table holds, in a block of them only (white space between them aside), make one anonymous
+/// table (CSS 2.1 §17.2.1, as Edge 158): a 20 × 10 and a 30 × 15 cell with a space between them are side by side in
+/// a 400 wide block 15 high; two rows of a 20 × 10 and a 40 × 5 cell are 40 wide, one below the other; the block's
+/// padding stays around the table.
+#[test]
+fn table_parts_no_table_holds_make_an_anonymous_table() {
+    let cell = |width: f64, height: f64| {
+        let mut style = sized(width, height);
+        style.layout.display = Display::TableCell;
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        style
+    };
+    let block = |padding: f64| {
+        let mut style = sized(400.0, 0.0);
+        style.layout.display = Display::Block;
+        style.layout.height = Length::Auto;
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        style.layout.padding.top = Length::Points(padding);
+        style.layout.padding.left = Length::Points(padding);
+        style
+    };
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let cells = tables.add(0, block(0.0));
+    let first = tables.add(cells, cell(20.0, 10.0));
+    let mut space = Style::default();
+    space.layout.display = Display::Block;
+    space.layout.inline = true;
+    let space = text_leaf(space, font, &mut tables.text, " ");
+    tables.add(cells, space);
+    let second = tables.add(cells, cell(30.0, 15.0));
+    let rows = tables.add(0, block(0.0));
+    let upper = tables.part(rows, Display::TableRow);
+    let short = tables.add(upper, cell(20.0, 10.0));
+    let lower = tables.part(rows, Display::TableRow);
+    let long = tables.add(lower, cell(40.0, 5.0));
+    let padded = tables.add(0, block(3.0));
+    let inside = tables.add(padded, cell(20.0, 10.0));
+    let (laid, ids) = table_rects(&tables);
+    let at = |index| rect_in(&laid, &ids, index);
+    assert_eq!(at(cells), (0.0, 0.0, 400.0, 15.0));
+    assert_eq!(at(first), (0.0, 0.0, 20.0, 15.0));
+    assert_eq!(at(second), (20.0, 0.0, 30.0, 15.0));
+    assert_eq!(at(rows), (0.0, 15.0, 400.0, 15.0));
+    assert_eq!(at(upper), (0.0, 15.0, 40.0, 10.0));
+    assert_eq!(at(short), (0.0, 15.0, 40.0, 10.0));
+    assert_eq!(at(lower), (0.0, 25.0, 40.0, 5.0));
+    assert_eq!(at(long), (0.0, 25.0, 40.0, 5.0));
+    assert_eq!(at(padded), (0.0, 30.0, 403.0, 13.0));
+    assert_eq!(at(inside), (3.0, 33.0, 20.0, 10.0));
+}
+
+/// A float of table parts only (a cell, a row holding a table, a cell) is one anonymous table of three rows, as Edge
+/// 158 lays out CSS2 `border-spacing-initial-002`: the float 40 × 22, its cells 40 wide (the nested table's width),
+/// rows 10, 5 and 7 high. Its intrinsic width reads the anonymous table's `clear` as its own (it crashed before).
+#[test]
+fn a_float_of_table_parts_is_one_anonymous_table() {
+    use crate::flex::Float;
+    let block = |width: f64, height: f64| {
+        let mut style = sized(width, height);
+        style.layout.display = Display::Block;
+        style
+    };
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let mut float = Style::default();
+    float.layout.display = Display::Block;
+    float.layout.float = Float::Left;
+    let float = tables.add(0, float);
+    let first = tables.part(float, Display::TableCell);
+    tables.add(first, block(30.0, 10.0));
+    let row = tables.part(float, Display::TableRow);
+    let table = tables.table(row, 0.0);
+    let left = tables.part(table, Display::TableCell);
+    tables.add(left, block(20.0, 5.0));
+    let right = tables.part(table, Display::TableCell);
+    tables.add(right, block(20.0, 5.0));
+    let last = tables.part(float, Display::TableCell);
+    tables.add(last, block(10.0, 7.0));
+    let (laid, ids) = table_rects(&tables);
+    let at = |index| rect_in(&laid, &ids, index);
+    assert_eq!(at(float), (0.0, 0.0, 40.0, 22.0));
+    assert_eq!(at(first), (0.0, 0.0, 40.0, 10.0));
+    assert_eq!(at(row), (0.0, 10.0, 40.0, 5.0));
+    assert_eq!(at(table), (0.0, 10.0, 40.0, 5.0));
+    assert_eq!(at(left), (0.0, 10.0, 20.0, 5.0));
+    assert_eq!(at(right), (20.0, 10.0, 20.0, 5.0));
+    assert_eq!(at(last), (0.0, 15.0, 40.0, 7.0));
+}
