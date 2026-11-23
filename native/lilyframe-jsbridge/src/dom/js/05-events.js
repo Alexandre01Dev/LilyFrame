@@ -517,10 +517,13 @@
     reportingError = true;
     try {
       const message = e instanceof Error ? e.message : String(e);
-      const stack = e && e.stack ? String(e.stack) : '';
-      const m = /\(?([^\s()]+):(\d+)(?::(\d+))?\)?/.exec(stack.split('\n')[0] || '');
+      const stack = e && typeof e === 'object' && e.stack ? String(e.stack) : '';
+      const frame = stack.split('\n').map((l) => /\((.+):(\d+):(\d+)\)\s*$/.exec(l) || /at (\S+):(\d+):(\d+)\s*$/.exec(l)).find((x) => x && x[1] !== '<null>');
+      const line = e && typeof e === 'object' && typeof e.lineNumber === 'number' && e.lineNumber > 0 ? e.lineNumber : frame ? +frame[2] : 0;
+      const file = e && typeof e === 'object' && typeof e.fileName === 'string' && e.fileName ? e.fileName : frame ? frame[1] : '';
+      const column = e && typeof e === 'object' && typeof e.columnNumber === 'number' ? e.columnNumber : frame ? +frame[3] : 0;
       const event = new ErrorEvent('error', { message: (e instanceof Error ? 'Uncaught ' + (e.name || 'Error') + ': ' : 'Uncaught ') + message,
-        filename: m ? m[1] : '', lineno: m ? +m[2] : 0, colno: m && m[3] ? +m[3] : 0, error: e, cancelable: true });
+        filename: file, lineno: line, colno: column, error: e, cancelable: true });
       if (fireEvent(G, event)) logError(e);
     } finally {
       reportingError = false;
