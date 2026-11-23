@@ -20,6 +20,35 @@ pub enum PointerKind {
     Up,
     /// The wheel: `notches` positive scroll down.
     Scroll,
+    /// A precise scroll (a trackpad, a Magic Mouse): `notches` is pixels, positive scroll down, applied at once and
+    /// never animated (the system's momentum carries it on). See `View::precise_scroll`.
+    Pixels,
+}
+
+/// The scroller a precise gesture is latched to, from its first movement to the next gesture (macOS latches a gesture,
+/// its momentum included, to the scroller it began over).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScrollLatch {
+    Window,
+    Field(usize),
+}
+
+/// A pinch's phases as bits (`View::pinch`): the fingers began, moved, lifted.
+pub mod pinch_phase {
+    pub const BEGAN: u8 = 1;
+    pub const CHANGED: u8 = 2;
+    pub const ENDED: u8 = 4;
+}
+
+/// window_scroll_event's phase codes (the fingers' gesture and the momentum's).
+pub mod scroll_phase {
+    pub const NONE: u8 = 0;
+    pub const MAY_BEGIN: u8 = 1;
+    pub const BEGAN: u8 = 2;
+    pub const CHANGED: u8 = 3;
+    pub const STATIONARY: u8 = 4;
+    pub const ENDED: u8 = 5;
+    pub const CANCELLED: u8 = 6;
 }
 
 /// A pointer event in window coordinates.
@@ -106,6 +135,17 @@ fn distance(a: (f32, f32), b: (f32, f32)) -> f32 {
 impl View {
     /// A pointer event; returns whether the view used it. `cursor` is what the pointer looks like afterwards.
     pub fn pointer(&mut self, host: &mut dyn Host, e: Pointer) -> bool {
+        // Zoomed: the pointer in the page's units (the window's corner fixed).
+        let mut e = e;
+        if self.zoom != 1.0 {
+            e.x = self.bounds.x + (e.x - self.bounds.x * self.zoom) / self.zoom;
+            e.y = self.bounds.y + (e.y - self.bounds.y * self.zoom) / self.zoom;
+        }
+        // Ctrl and the wheel: the next zoom level (as Chromium; the page does not scroll).
+        if e.kind == PointerKind::Scroll && self.ctrl && self.options.zoom_enabled && e.notches != 0.0 {
+            self.zoom_step(if e.notches < 0.0 { 1 } else { -1 });
+            return true;
+        }
         // The text's lines for a press, a release or a drag (a move over the page needs none: the text cursor is found from
         // the text commands' boxes; measuring every line of a big page at each move brought all of it back in memory).
         if e.kind != PointerKind::Move || self.selecting || self.field_selecting {
@@ -369,6 +409,16 @@ impl View {
         let g = self.bar_geometry();
         let p = (e.x, e.y);
         let on_bar = g.shown && g.bar.contains(p.0, p.1);
+        // The sideways bar (a page wider than its window).
+        let gx = self.hbar_geometry();
+        let on_hbar = gx.shown && gx.bar.contains(p.0, p.1) && !on_bar;
+        let arrow_x = if gx.up.contains(p.0, p.1) {
+            -1
+        } else if gx.down.contains(p.0, p.1) {
+            1
+        } else {
+            0
+        };
         let arrow = if g.up.contains(p.0, p.1) {
             -1
         } else if g.down.contains(p.0, p.1) {
@@ -380,6 +430,43 @@ impl View {
             PointerKind::Scroll if self.scrolls() => {
                 let delta = self.options.behavior.wheel_delta(e.notches as f64, self.bounds.h as f64);
                 self.scroll_by(delta, true);
+                true
+            }
+            PointerKind::Pixels if self.scrolls() => {
+                if self.scroll_latch.is_none() {
+                    self.scroll_latch = Some(ScrollLatch::Window);
+                }
+                // As the fingers move: at once, from where the page is (a wheel's animation still running stops), on the
+                // elastic band past an end.
+                self.scroll_pixels(e.notches);
+                true
+            }
+            PointerKind::Down if e.button == 0 && on_hbar => {
+                if arrow_x != 0 {
+                    self.hbar.pressed_arrow = arrow_x;
+                    self.arrow_pressed_x = Instant::now();
+                    self.arrow_repeated_x = self.arrow_pressed_x;
+                    self.set_scroll_x(self.scroll_x + arrow_x as f32 * self.options.behavior.arrow_step as f32);
+                } else if gx.thumb.contains(p.0, p.1) {
+                    self.hbar.dragging = true;
+                    self.drag_start_x = local.0;
+                    self.drag_start_scroll_x = self.scroll_x;
+                } else {
+                    // The track: a page to the left or the right.
+                    let page = self.bounds.w * self.options.behavior.page_fraction as f32;
+                    self.set_scroll_x(self.scroll_x + if p.0 < gx.thumb.x { -page } else { page });
+                }
+                true
+            }
+            PointerKind::Move if self.hbar.dragging => {
+                let room = gx.bar.w - gx.up.w - gx.down.w - gx.thumb.w;
+                let max = self.max_scroll_x();
+                self.set_scroll_x(self.drag_start_scroll_x + (local.0 - self.drag_start_x) * if room > 0.0 { max / room } else { 0.0 });
+                true
+            }
+            PointerKind::Up if e.button == 0 && (self.hbar.dragging || self.hbar.pressed_arrow != 0) => {
+                self.hbar.dragging = false;
+                self.hbar.pressed_arrow = 0;
                 true
             }
             PointerKind::Down if e.button == 0 && on_bar => {
@@ -416,7 +503,13 @@ impl View {
                 self.bar.hot = on_bar;
                 self.bar.over_thumb = on_bar && g.thumb.contains(p.0, p.1);
                 self.bar.over_arrow = if on_bar { arrow } else { 0 };
-                if on_bar {
+                self.hbar.hot = on_hbar;
+                self.hbar.over_thumb = on_hbar && gx.thumb.contains(p.0, p.1);
+                self.hbar.over_arrow = if on_hbar { arrow_x } else { 0 };
+                if on_hbar {
+                    self.hbar.touch();
+                }
+                if on_bar || on_hbar {
                     self.bar.touch();
                     self.hover(None);
                     self.cursor = CursorShape::Default;
@@ -757,19 +850,34 @@ impl View {
     // ---- Fields ----
 
     fn field_wheel(&mut self, e: &Pointer, local: (f32, f32)) -> bool {
-        if e.kind != PointerKind::Scroll {
+        let pixels = e.kind == PointerKind::Pixels;
+        if e.kind != PointerKind::Scroll && !pixels {
             return false;
         }
-        let Some(n) = self.field_node_of(self.deepest_at(local.0, local.1)) else { return false };
+        // A precise gesture latched to the window, or to a field, stays there (the pointer may cross other fields).
+        let latched = if pixels { self.scroll_latch } else { None };
+        let n = match latched {
+            Some(ScrollLatch::Window) => return false,
+            Some(ScrollLatch::Field(n)) => n,
+            None => {
+                let Some(n) = self.field_node_of(self.deepest_at(local.0, local.1)) else { return false };
+                n
+            }
+        };
         if !self.fields.get(&n).is_some_and(|f| f.multiline()) {
             return false;
         }
         let max = self.field_max_scroll_y(n);
         let now = self.field_scroll_y.get(&n).copied().unwrap_or(0.0);
         let height = self.field_inner(n, true).map(|r| r.h).unwrap_or(0.0);
-        let next = (now + self.options.behavior.wheel_delta(e.notches as f64, height as f64) as f32).clamp(0.0, max);
+        let delta = if pixels { e.notches } else { self.options.behavior.wheel_delta(e.notches as f64, height as f64) as f32 };
+        let next = (now + delta).clamp(0.0, max);
         if next == now {
-            return false;
+            // Latched to it, the field keeps the gesture even at its end.
+            return latched.is_some();
+        }
+        if pixels {
+            self.scroll_latch = Some(ScrollLatch::Field(n));
         }
         self.field_scroll_y.insert(n, next);
         true
@@ -888,6 +996,16 @@ impl View {
         }
         let shift = mods & MOD_SHIFT != 0;
         let command = mods & (MOD_CONTROL | MOD_SUPER) != 0;
+        // Ctrl + and -, Ctrl 0 (Cmd on a Mac too): the page's zoom, as Chromium.
+        let zoom_keys = if cfg!(target_os = "macos") { MOD_CONTROL | MOD_SUPER } else { MOD_CONTROL };
+        if self.options.zoom_enabled && mods & zoom_keys != 0 && matches!(key, 61 | 45 | 48 | 334 | 333 | 320) {
+            if matches!(key, 48 | 320) {
+                self.set_zoom(1.0);
+            } else {
+                self.zoom_step(if matches!(key, 61 | 334) { 1 } else { -1 });
+            }
+            return;
+        }
         match key {
             TAB => {
                 self.doc.move_focus(shift);
