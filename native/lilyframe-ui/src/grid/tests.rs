@@ -20,6 +20,9 @@ impl TrackSink for Record {
     fn end_repeat(&mut self) {
         self.0.push(")".into());
     }
+    fn subgrid(&mut self) {
+        self.0.push("subgrid".into());
+    }
 }
 
 impl AreaSink for Record {
@@ -134,6 +137,40 @@ fn track_lists_refuse_what_css_refuses() {
     ] {
         assert_eq!(tracks(text), Err(GridError::AutoRepeat), "{text}");
     }
+    // A subgrid's list: names only, one list a line, repeats of them.
+    assert_eq!(tracks("subgrid"), Ok(vec!["subgrid".to_string()]));
+    assert_eq!(
+        tracks(" subgrid [a] [] repeat(2, [b c])"),
+        Ok([
+            "subgrid",
+            "name a",
+            "]",
+            "]",
+            "repeat Count(2)",
+            "name b",
+            "name c",
+            "]",
+            ")"
+        ]
+        .map(String::from)
+        .to_vec())
+    );
+    assert!(tracks("subgrid repeat(auto-fill, [a] [b]) [c]").is_ok());
+    assert!(is_subgrid("  subgrid [a]") && !is_subgrid("subgrids") && !is_subgrid("10px"));
+    for text in [
+        "subgrid 10px",
+        "subgrid repeat(2, 10px)",
+        "subgrid repeat(2, )",
+        "subgrid repeat(auto-fit, [a])",
+        "10px subgrid",
+        "subgrid subgrid",
+    ] {
+        assert_eq!(tracks(text), Err(GridError::Syntax), "{text}");
+    }
+    assert_eq!(
+        tracks("subgrid repeat(auto-fill, [a]) repeat(auto-fill, [b])"),
+        Err(GridError::AutoRepeat)
+    );
     // A fixed size at either end will do.
     assert!(tracks("repeat(auto-fill, minmax(10px, auto)) minmax(min-content, 50%)").is_ok());
 }

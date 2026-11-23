@@ -452,6 +452,7 @@ pub struct Style {
     pub padding: EdgeLengths,
     pub border: Edges,
     pub margin: EdgeLengths,
+    /// Gaps between rows and columns; `Auto` is `normal`: none, but in a subgrid's subgridded axis its parent's gap.
     pub row_gap: Length,
     pub column_gap: Length,
     pub box_sizing: BoxSizing,
@@ -494,6 +495,10 @@ pub struct Style {
     /// CSS `contain-intrinsic-size`: the content size a contained axis takes (`Auto` for none, 0), physical.
     pub contain_intrinsic_width: Length,
     pub contain_intrinsic_height: Length,
+    /// `-webkit-line-clamp` on a `display: -webkit-box; -webkit-box-orient: vertical` container (sent as a block
+    /// container): with an automatic height, it ends after this many line boxes of its formatting context, the blocks
+    /// holding the last one ending there too; 0 for none.
+    pub line_clamp: u32,
 }
 
 /// [`Style::contain`] bits, in the box's own writing mode.
@@ -585,8 +590,8 @@ impl Style {
         padding: EdgeLengths::ZERO,
         border: Edges::all(0.0),
         margin: EdgeLengths::ZERO,
-        row_gap: Length::ZERO,
-        column_gap: Length::ZERO,
+        row_gap: Length::Auto,
+        column_gap: Length::Auto,
         box_sizing: BoxSizing::ContentBox,
         aspect_ratio: None,
         position: Position::Relative,
@@ -614,6 +619,7 @@ impl Style {
         contain: 0,
         contain_intrinsic_width: Length::Auto,
         contain_intrinsic_height: Length::Auto,
+        line_clamp: 0,
     };
 
     /// The same style with every zero stored as +0, so that equal styles have equal bits.

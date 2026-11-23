@@ -217,6 +217,8 @@ void lf_ui_context_destroy(lf_ui_context *context);
  *     is 0px), minmax(<min>, <max>) (the minimum not in fr) or fit-content(<n>px or <n>%);
  *     repeat(<count>, <names and sizes>) with a positive count, auto-fill or auto-fit: at most one
  *     automatic repeat, and then every size of the list fixed (a length or a percentage at one end);
+ *   a subgrid's track list (ABI 31): subgrid, then line names ([a b], one list a line) and
+ *     repeat(<count or auto-fill>, <line names>) (at most one auto-fill);
  *   auto tracks: one or more track sizes (empty: auto);
  *   template areas: none (or empty), else double-quoted rows of the same number of cells, a cell a
  *     name or a run of dots, each name covering a rectangle: "head head" "nav main";
@@ -303,11 +305,26 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * nearest scrollport less its scroll container's padding (the root's box without one), its margin box
  * within its containing block (its parent's content box), as Edge 158 at a scroll of 0; scroll offsets
  * do not move it yet. No structure changes.
- * Document ABIs 1 to 29 are refused.
+ * Document ABI 31: subgrids (CSS Grid 2 §9). A track list may be a subgrid's: subgrid, then line
+ * names for its lines in order ([a] [] [b c], one list a line) and repeat()s of them (a positive count
+ * or auto-fill, at most one auto-fill): a grid item whose list is subgrid lays out in its parent's
+ * tracks in that axis (its items sized with them, its margin, border and padding and half its gap's
+ * difference from its parent's as extra margins at its edges and gutters), its lines named by its own
+ * names and its parent's; outside a grid, or across writing modes or directions, it is none. A gap
+ * of LF_UI_LENGTH_AUTO (as an unset one) is normal: none, but in a subgridded axis the parent grid's
+ * gap. No structure changes.
+ * Document ABI 32: -webkit-line-clamp. The word at offset 788 (zero since ABI 29) is line_clamp, under
+ * LF_UI_FIELD_DISPLAY: for display: -webkit-box with -webkit-box-orient: vertical (sent as a block
+ * container, FLOW_ROOT) and -webkit-line-clamp: N, N; 0 for none. With an automatic height, the box
+ * counts the line boxes of its formatting context in order (into the in-flow blocks of it, not into
+ * independent formatting contexts nor inline-blocks): it ends after the Nth (its bottom padding and
+ * border after it), and so does each block holding that line; the content after is laid out as
+ * before (it overflows), as Edge 158. Standard line-clamp does nothing in Edge 158: hosts drop it.
+ * Document ABIs 1 to 31 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 30u
+#define LF_UI_DOCUMENT_ABI_VERSION 32u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -827,7 +844,7 @@ typedef struct lf_ui_style {
     uint32_t clear;             /* offset 780: LF_UI_CLEAR_* */
     /* ABI 29, FIELD_DISPLAY */
     uint32_t contain;           /* offset 784: LF_UI_CONTAIN_* bits */
-    uint32_t contain_reserved;  /* offset 788: zero */
+    uint32_t line_clamp;        /* offset 788: lines, 0 for none (ABI 32, FIELD_DISPLAY) */
     lf_ui_length contain_intrinsic_width;  /* offset 792: POINTS, or AUTO for none */
     lf_ui_length contain_intrinsic_height; /* offset 808 */
 } lf_ui_style;                  /* size 824 */
