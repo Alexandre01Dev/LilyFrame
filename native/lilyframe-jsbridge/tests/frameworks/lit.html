@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Todos: Lit 3</title>
+<script type="importmap">
+{
+  "imports": {
+    "lit": "./lib/lit/index.js",
+    "lit/": "./lib/lit/",
+    "lit-html": "./lib/lit-html/lit-html.js",
+    "lit-html/": "./lib/lit-html/",
+    "lit-element/": "./lib/lit-element/",
+    "@lit/reactive-element": "./lib/reactive-element/reactive-element.js",
+    "@lit/reactive-element/": "./lib/reactive-element/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+<script src="driver.js"></script>
+<script type="module">
+  // A LitElement (a custom element) rendering into its light DOM, so the page's serialization shows it.
+  import { LitElement, html } from 'lit';
+  import { repeat } from 'lit/directives/repeat.js';
+  import { classMap } from 'lit/directives/class-map.js';
+  let next = 1;
+  class TodoApp extends LitElement {
+    static properties = { todos: { state: true }, editing: { state: true }, hash: { state: true } };
+    constructor() {
+      super();
+      this.todos = [];
+      this.editing = null;
+      this.hash = location.hash;
+    }
+    createRenderRoot() { return this; }
+    connectedCallback() {
+      super.connectedCallback();
+      this._hash = () => { this.hash = location.hash; };
+      addEventListener('hashchange', this._hash);
+    }
+    disconnectedCallback() {
+      super.disconnectedCallback();
+      removeEventListener('hashchange', this._hash);
+    }
+    get filter() { return this.hash === '#/active' ? 'active' : this.hash === '#/completed' ? 'completed' : 'all'; }
+    add(e) {
+      if (e.key !== 'Enter' || !e.target.value.trim()) return;
+      this.todos = [...this.todos, { id: next++, text: e.target.value.trim(), done: false }];
+      e.target.value = '';
+    }
+    toggle(t) { this.todos = this.todos.map((x) => (x === t ? { ...x, done: !x.done } : x)); }
+    save(t, e) {
+      if (e.key !== 'Enter') return;
+      const text = e.target.value.trim();
+      this.todos = this.todos.map((x) => (x.id === t.id ? { ...x, text } : x));
+      this.editing = null;
+    }
+    remove(t) { this.todos = this.todos.filter((x) => x !== t); }
+    render() {
+      const shown = this.todos.filter((t) => this.filter === 'all' || (this.filter === 'active') !== t.done);
+      const left = this.todos.filter((t) => !t.done).length;
+      return html`<section class="todoapp">
+        <header class="header"><h1>todos</h1><input class="new-todo" placeholder="What needs to be done?" @keydown=${(e) => this.add(e)}></header>
+        <ul class="todo-list">${repeat(shown, (t) => t.id, (t) => html`<li class=${classMap({ completed: t.done, editing: this.editing === t.id })}>
+          <div class="view"><input class="toggle" type="checkbox" .checked=${t.done} @change=${() => this.toggle(t)}><label @dblclick=${() => { this.editing = t.id; }}>${t.text}</label><button class="destroy" @click=${() => this.remove(t)}></button></div>
+          ${this.editing === t.id ? html`<input class="edit" .value=${t.text} @keydown=${(e) => this.save(t, e)}>` : ''}
+        </li>`)}</ul>
+        <footer class="footer"><span class="todo-count"><strong>${left}</strong> ${left === 1 ? 'item' : 'items'} left</span>
+          <ul class="filters">
+            <li><a href="#/" class=${classMap({ selected: this.filter === 'all' })}>All</a></li>
+            <li><a href="#/active" class=${classMap({ selected: this.filter === 'active' })}>Active</a></li>
+            <li><a href="#/completed" class=${classMap({ selected: this.filter === 'completed' })}>Completed</a></li>
+          </ul></footer>
+      </section>`;
+    }
+  }
+  customElements.define('todo-app', TodoApp);
+  document.getElementById('app').append(document.createElement('todo-app'));
+  runScenario();
+</script>
+</body>
+</html>
