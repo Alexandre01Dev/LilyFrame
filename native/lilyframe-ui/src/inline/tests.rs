@@ -29,6 +29,7 @@ const STYLE: TextStyle = TextStyle {
     letter_spacing: 0.0,
     word_spacing: 0.0,
     indent: crate::text::TextIndent::NONE,
+    kerning: crate::text::FontKerning::Auto,
     white_space: WhiteSpace::Normal,
     align: TextAlign::Start,
 };
@@ -44,6 +45,8 @@ enum Node {
     Text(&'static str, TextStyle),
     /// A text run in the kerned font (a space A -0.5, P A -1.5, a space -0.25).
     Kerned(&'static str),
+    /// A text run in the kerned font with its own style.
+    KernedWith(&'static str, TextStyle),
     Atomic(f64, f64, f64),
     Break,
     Inline,
@@ -99,6 +102,11 @@ impl Source for Tree {
                 font: kerned(),
                 text,
                 style: &STYLE,
+            },
+            Node::KernedWith(text, style) => Item::Text {
+                font: kerned(),
+                text,
+                style,
             },
             &Node::Atomic(width, height, baseline) => Item::Atomic {
                 width,
@@ -836,8 +844,8 @@ fn kerned() -> &'static Font {
 }
 
 /// Text kerns across inline boxes that take no room, as Edge 158 shapes it in one run: in `P<span>A</span>` P and A
-/// kern, the kerning in P's advance (the span starts 1.5 sooner, at 6.5). An edge with a width, another font or a
-/// `vertical-align` keeps them apart.
+/// kern, the kerning in P's advance (the span starts 1.5 sooner, at 6.5). An edge with a width, another font, a
+/// `vertical-align` or `font-kerning: none` on either keeps them apart.
 #[test]
 fn text_kerns_across_inline_boxes_that_take_no_room() {
     let mut tree = Tree::new();
@@ -877,6 +885,19 @@ fn text_kerns_across_inline_boxes_that_take_no_room() {
     let a = tree.add(span, Node::Kerned("A"));
     let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
     assert_eq!((collect.words[1].0, collect.words[1].2), (a, 8.0));
+    // `font-kerning: none` on the first, the second or both.
+    const UNKERNED: TextStyle = TextStyle {
+        kerning: crate::text::FontKerning::None,
+        ..STYLE
+    };
+    for (first, second) in [(UNKERNED, STYLE), (STYLE, UNKERNED), (UNKERNED, UNKERNED)] {
+        let mut tree = Tree::new();
+        tree.add(0, Node::KernedWith("P", first));
+        let span = tree.add(0, Node::Inline);
+        let a = tree.add(span, Node::KernedWith("A", second));
+        let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+        assert_eq!((collect.words[1].0, collect.words[1].2), (a, 8.0));
+    }
 }
 
 /// A run's collapsed space carries the font's kerning with the characters around it.

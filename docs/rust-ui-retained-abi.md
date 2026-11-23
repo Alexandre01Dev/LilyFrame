@@ -1136,3 +1136,16 @@ for writing modes in the hosts. Document ABIs 1 to 35 are refused.
   §7.2), as the letter spacing is after every character.
 
 Document ABIs 1 to 36 are refused.
+
+## Document ABI 38: font-kerning
+
+`lf_ui_style` grows by 8 bytes (856; `lf_ui_op` 944, its semantics mask at 936), under `LF_UI_FIELD_CONTENT` (C#
+`UiStyle.FontKerning`, `UiFontKerning`; `text::TextStyle::kerning`, `text::FontKerning`):
+
+- `font_kerning` (848, TEXT): `LF_UI_FONT_KERNING_AUTO` (0, the initial value), `_NORMAL` (1) or `_NONE` (2). With
+  none the text is set without the font's kerning pairs: within its words, across its collapsed spaces, and with the
+  next text across inline box edges that take no room (CSS Fonts 4 §6.5; Edge 158 kerns with auto). A text kerns
+  with the next one only when both have the same value, as Chromium shapes them apart otherwise.
+- A reserved zero word (852).
+
+Document ABIs 1 to 37 are refused.

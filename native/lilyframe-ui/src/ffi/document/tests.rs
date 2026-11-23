@@ -343,7 +343,7 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 37);
+    assert_eq!(lf_ui_document_abi_version(), 38);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
     // 80 bytes shorter; 4: pointer events without paths; 5: no semantic block, records 32 bytes shorter) are refused
     // explicitly, never misread as version 9; 6 had the label range reserved, 7 every box a containing block, 8
@@ -354,10 +354,10 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
     // `writing-mode` (its word reserved), 25 no layout reads, 26 no
     // `direction` (its word reserved), 27 no `last baseline`, 28 styles 40 bytes shorter, 29 no `position:
     // sticky`, 30 no subgrids, 31 no line clamp, 32 no balanced flex lines, 33 no font removal, 34 no
-    // replaced elements, 35 no justified baselines, 36 styles 24 bytes shorter.
+    // replaced elements, 35 no justified baselines, 36 styles 24 bytes shorter, 37 styles 8 bytes shorter.
     for refused in [
         1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-        26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36,
+        26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37,
     ] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(
@@ -1638,6 +1638,49 @@ fn text_indent_and_word_spacing_round_trip_through_the_abi() {
             (unit, value, spacing)
         );
         assert!(decode_style(&raw, FIELD_ALL & !fields::CONTENT, semantic_fields::ALL).is_none());
+    }
+}
+
+/// A text's `font-kerning` decodes under the content mask and encodes back (document ABI 38); an unknown value or a
+/// nonzero reserved word is malformed.
+#[test]
+fn font_kerning_round_trips_through_the_abi() {
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    for (raw_value, kerning) in [
+        (0, FontKerning::Auto),
+        (1, FontKerning::Normal),
+        (2, FontKerning::None),
+    ] {
+        let raw = RawStyle {
+            font_size: 16.0,
+            font_kerning: raw_value,
+            ..base
+        };
+        let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+        let strut = style
+            .strut
+            .expect("a container's text fields are its strut");
+        assert_eq!(strut.style.kerning, kerning);
+        assert_eq!(raw_style(&style).font_kerning, raw_value);
+        if raw_value != 0 {
+            assert!(
+                decode_style(&raw, FIELD_ALL & !fields::CONTENT, semantic_fields::ALL).is_none()
+            );
+        }
+    }
+    for raw in [
+        RawStyle {
+            font_size: 16.0,
+            font_kerning: 3,
+            ..base
+        },
+        RawStyle {
+            font_size: 16.0,
+            text_reserved: 1,
+            ..base
+        },
+    ] {
+        assert!(decode_style(&raw, FIELD_ALL, semantic_fields::ALL).is_none());
     }
 }
 

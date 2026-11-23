@@ -173,6 +173,7 @@ fn text_page(font: u32) -> Scenario {
                             letter_spacing: 0.0,
                             word_spacing: 0.0,
                             indent: crate::text::TextIndent::NONE,
+                            kerning: crate::text::FontKerning::Auto,
                             white_space: crate::text::WhiteSpace::Normal,
                             align: crate::text::TextAlign::Start,
                         },

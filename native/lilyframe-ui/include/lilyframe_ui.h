@@ -339,6 +339,10 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * first line of the run its content starts with in (CSS Text 3 §8.1), its min- and max-content widths
  * with it; word_spacing (840, TEXT, any sign) is added after each space and no-break space, kept or
  * collapsed (CSS Text 3 §7.2). Document ABIs 1 to 36 are refused.
+ * Document ABI 38: font-kerning. lf_ui_style grows by 8 bytes (856; lf_ui_op 944, its semantics mask
+ * at 936): font_kerning (848, TEXT: LF_UI_FONT_KERNING_AUTO, _NORMAL or _NONE; none sets text without
+ * the font's kerning pairs, within its words and with the next text) and a reserved zero word.
+ * Document ABIs 1 to 37 are refused.
  * Document ABI 36: LF_UI_JUSTIFY_SELF_BASELINE (6) and LF_UI_JUSTIFY_SELF_LAST_BASELINE (7), CSS
  * justify-self / justify-items: baseline and last baseline. In a grid, a box parallel to it has no
  * baseline in its columns' axis but its border box's left edge: the items of a column so justified
@@ -348,7 +352,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 37u
+#define LF_UI_DOCUMENT_ABI_VERSION 38u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -879,7 +883,15 @@ typedef struct lf_ui_style {
     /* ABI 37, FIELD_CONTENT */
     lf_ui_length text_indent;   /* offset 824: a block container's text-indent: AUTO for none, POINTS or PERCENT */
     double word_spacing;        /* offset 840: TEXT: added after each space and no-break space, any sign */
-} lf_ui_style;                  /* size 848 */
+    /* ABI 38, FIELD_CONTENT */
+    uint32_t font_kerning;      /* offset 848: TEXT: LF_UI_FONT_KERNING_* */
+    uint32_t text_reserved;     /* offset 852: zero */
+} lf_ui_style;                  /* size 856 */
+
+/* CSS font-kerning (document ABI 38): the font's kerning pairs apply but with NONE. */
+#define LF_UI_FONT_KERNING_AUTO 0u
+#define LF_UI_FONT_KERNING_NORMAL 1u
+#define LF_UI_FONT_KERNING_NONE 2u
 
 /*
  * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).
@@ -898,9 +910,9 @@ typedef struct lf_ui_op {
     lf_ui_node_ref parent;  /* offset 32 */
     lf_ui_node_ref before;  /* offset 56 */
     lf_ui_style style;      /* offset 80 */
-    uint32_t semantics;     /* offset 928: LF_UI_SEMANTIC_* mask */
-    uint32_t reserved;      /* offset 932: zero */
-} lf_ui_op;                 /* size 936 */
+    uint32_t semantics;     /* offset 936: LF_UI_SEMANTIC_* mask */
+    uint32_t reserved;      /* offset 940: zero */
+} lf_ui_op;                 /* size 944 */
 
 /* One axis of a measure request: LF_UI_MEASURE_*; size is set for EXACTLY and AT_MOST, else 0. */
 typedef struct lf_ui_measure_axis {

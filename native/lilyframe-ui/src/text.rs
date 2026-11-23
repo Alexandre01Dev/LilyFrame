@@ -20,7 +20,8 @@
 //!   that would be negative is 0), plus the font's kerning with the character after it (its pairs, from the host's
 //!   `kern` table or GPOS pair adjustments, scaled the same way): within a word, across a collapsed space (the pairs
 //!   with a space), and across a break after a hyphen or a slash; an inline run also kerns a text's last character
-//!   with the next text's first across inline box edges that take no room ([`crate::inline`], as Edge 158);
+//!   with the next text's first across inline box edges that take no room ([`crate::inline`], as Edge 158); with
+//!   `font-kerning: none`, no pairs;
 //! - a line's height is `normal` (the font's ascent minus its descent plus its line gap, scaled), a multiple of the
 //!   font size, or a length;
 //! - `text-align` places each line in the width it is set in ([`set`]): start, end, centered, or justified (the room
@@ -232,6 +233,17 @@ pub struct TextStyle {
     pub align: TextAlign,
     /// A block container's `text-indent`: how far its first line starts in (CSS Text 3 §8.1); its lines' only.
     pub indent: TextIndent,
+    /// CSS `font-kerning`: whether the font's kerning pairs apply.
+    pub kerning: FontKerning,
+}
+
+/// CSS `font-kerning`: the font's kerning pairs apply but with `none` (Edge 158 kerns with `auto`, its initial value).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FontKerning {
+    #[default]
+    Auto,
+    Normal,
+    None,
 }
 
 /// CSS `text-indent`: a length, or a percentage of the block container's width; may be negative.
@@ -771,6 +783,9 @@ impl<'a> Setter<'a> {
 
     /// The kerning after `left` when `right` follows it, scaled.
     fn kern(&self, left: char, right: char) -> f64 {
+        if self.style.kerning == FontKerning::None {
+            return 0.0;
+        }
         let adjustment = self.font.kern(left, right);
         if adjustment == 0.0 {
             0.0
@@ -802,7 +817,7 @@ impl<'a> Setter<'a> {
             space: self.character(' '),
             last: None,
             joined: false,
-            kerns: self.font.kerns(),
+            kerns: self.font.kerns() && self.style.kerning != FontKerning::None,
         }
     }
 
@@ -900,7 +915,7 @@ impl<'a> Setter<'a> {
 
     /// Draws `word`'s glyphs from `x`, which it leaves after them.
     fn place(&self, word: &str, x: &mut f64, sink: &mut impl LineSink) {
-        if !self.font.kerns() {
+        if !self.font.kerns() || self.style.kerning == FontKerning::None {
             for character in word.chars() {
                 sink.glyph(character, *x);
                 *x += self.character(character);

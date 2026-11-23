@@ -27,7 +27,7 @@ use crate::retained::{
     PointerInput, RetainedError, Role, SceneCommand, Strut, Style, StylePatch, Text, UiDocument,
     access, cursor, fields, pointer_flags, semantic_fields, user_select,
 };
-use crate::text::{LineHeight, TextAlign, TextIndent, TextStyle, WhiteSpace};
+use crate::text::{FontKerning, LineHeight, TextAlign, TextIndent, TextStyle, WhiteSpace};
 
 mod accessibility;
 mod cssom;
@@ -111,7 +111,12 @@ pub use pointer::{
 /// Version 30: `LF_UI_POSITION_STICKY` (4).
 /// Version 37: `text_indent` (824, a length: auto for none, points or a percentage) and `word_spacing` (840), under
 /// `LF_UI_FIELD_CONTENT` (`lf_ui_style` 848 bytes, `lf_ui_op` 936).
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 37;
+/// Version 38: `font_kerning` (848, `LF_UI_FONT_KERNING_*`) and a reserved zero word, under `LF_UI_FIELD_CONTENT`
+/// (`lf_ui_style` 856 bytes, `lf_ui_op` 944).
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 38;
+
+/// `LF_UI_FONT_KERNING_*`: CSS `font-kerning`.
+const FONT_KERNINGS: [FontKerning; 3] = [FontKerning::Auto, FontKerning::Normal, FontKerning::None];
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -436,6 +441,10 @@ pub struct RawStyle {
     /// (any sign), under `LF_UI_FIELD_CONTENT` (document ABI 37).
     pub text_indent: RawLength,
     pub word_spacing: f64,
+    /// A text's `font-kerning` (`LF_UI_FONT_KERNING_*`) and a reserved zero word, under `LF_UI_FIELD_CONTENT`
+    /// (document ABI 38).
+    pub font_kerning: u32,
+    pub text_reserved: u32,
 }
 
 /// `lf_ui_grid_line`: one end of a grid item's placement: `LF_UI_GRID_LINE_*`, an integer and a name in the batch's
@@ -692,9 +701,10 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 936);
-    assert!(std::mem::offset_of!(RawOperation, semantics) == 928);
-    assert!(size_of::<RawStyle>() == 848);
+    assert!(size_of::<RawOperation>() == 944);
+    assert!(std::mem::offset_of!(RawOperation, semantics) == 936);
+    assert!(size_of::<RawStyle>() == 856);
+    assert!(std::mem::offset_of!(RawStyle, font_kerning) == 848);
     assert!(std::mem::offset_of!(RawStyle, text_indent) == 824);
     assert!(std::mem::offset_of!(RawStyle, word_spacing) == 840);
     assert!(std::mem::offset_of!(RawStyle, contain) == 784);
@@ -1809,7 +1819,9 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         && raw.text_align == 0
         && raw.line_height_unit == 0
         && zero_length(&raw.text_indent)
-        && raw.word_spacing.to_bits() == 0;
+        && raw.word_spacing.to_bits() == 0
+        && raw.font_kerning == 0
+        && raw.text_reserved == 0;
     let text_style = || {
         Some(TextStyle {
             font_size: raw.font_size,
@@ -1825,6 +1837,10 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
                 _ => return None,
             },
             indent: text_indent(&raw.text_indent)?,
+            kerning: match raw.text_reserved {
+                0 => *FONT_KERNINGS.get(raw.font_kerning as usize)?,
+                _ => return None,
+            },
         })
     };
     field!(
@@ -2758,6 +2774,12 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             },
         }),
         word_spacing: text.map_or(0.0, |(_, text)| text.word_spacing),
+        font_kerning: text.map_or(0, |(_, text)| match text.kerning {
+            FontKerning::Auto => 0,
+            FontKerning::Normal => 1,
+            FontKerning::None => 2,
+        }),
+        text_reserved: 0,
     }
 }
 

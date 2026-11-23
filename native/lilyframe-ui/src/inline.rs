@@ -402,9 +402,9 @@ impl<'s, S: Source> Cursor<'s, S> {
 
     /// The kerning after `last`, the last character of a text in `font` with `style` at `place`, with the first
     /// character of the next one: when only edges of no width come between them and the next is set in the same font,
-    /// size and spacing at the same place (Edge 158 shapes text across inline boxes that take no room, as one run:
-    /// `P<span>A</span>` kerns P and A, the kerning in P's advance; padding, a margin, a border, another font or
-    /// spacing, or a `vertical-align` keeps them apart).
+    /// size, spacing and `font-kerning` at the same place (Edge 158 shapes text across inline boxes that take no room,
+    /// as one run: `P<span>A</span>` kerns P and A, the kerning in P's advance; padding, a margin, a border, another
+    /// font or spacing, or a `vertical-align` keeps them apart).
     fn kern_after(&self, last: char, font: &Font, style: &TextStyle, place: Place) -> f64 {
         let mut peek = self.clone();
         peek.peeking = true;
@@ -423,7 +423,8 @@ impl<'s, S: Source> Cursor<'s, S> {
                     let same = std::ptr::eq(reading.font, font)
                         && reading.style.font_size == style.font_size
                         && reading.style.letter_spacing == style.letter_spacing
-                        && reading.style.word_spacing == style.word_spacing;
+                        && reading.style.word_spacing == style.word_spacing
+                        && reading.style.kerning == style.kerning;
                     return if same {
                         text::kern(font, style, last, first)
                     } else {
@@ -534,6 +535,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                     if ends
                         && !self.peeking
                         && font.kerns()
+                        && style.kerning != text::FontKerning::None
                         && let Some(last) = word.text.chars().next_back()
                     {
                         width += self.kern_after(last, font, style, place);

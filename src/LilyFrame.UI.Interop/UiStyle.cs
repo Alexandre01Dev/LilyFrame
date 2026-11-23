@@ -641,6 +641,20 @@ public enum UiWhiteSpace : uint
 }
 
 /// <summary>
+/// A text's CSS <c>font-kerning</c> (<c>LF_UI_FONT_KERNING_*</c>, document ABI 38): whether the font's kerning pairs
+/// apply, within its words and with the next text.
+/// </summary>
+public enum UiFontKerning : uint
+{
+    /// <summary>The initial value: the pairs apply (as Edge 158 kerns).</summary>
+    Auto = 0,
+    /// <summary>The pairs apply.</summary>
+    Normal = 1,
+    /// <summary>No pairs.</summary>
+    None = 2,
+}
+
+/// <summary>
 /// A text leaf's CSS <c>text-align</c> (<c>LF_UI_TEXT_ALIGN_*</c>, document ABI 11), left to right: where each line goes
 /// in the content box. Paint only: patching it alone lays nothing out again. A line wider than the box is at the start.
 /// </summary>
@@ -1163,6 +1177,12 @@ public record struct UiStyle
     /// any sign. Patched with <see cref="UiStyleFields.Content"/>.
     /// </summary>
     public double WordSpacing;
+    /// <summary>
+    /// CSS <c>font-kerning</c> of a text (document ABI 38): <see cref="UiFontKerning.None"/> sets it without the font's
+    /// kerning pairs. Patched with <see cref="UiStyleFields.Content"/>.
+    /// </summary>
+    public UiFontKerning FontKerning;
+    private uint _textReserved;
 
     /// <summary>
     /// Sets a grid container's strings, ranges of the batch's text (from <see cref="UiBatchText.Append(string)"/>; an
@@ -1366,6 +1386,7 @@ public record struct UiStyle
             masked.LineHeight = LineHeight;
             masked.LetterSpacing = LetterSpacing;
             masked.WordSpacing = WordSpacing;
+            masked.FontKerning = FontKerning;
             masked.TextIndent = TextIndent;
             masked.WhiteSpace = WhiteSpace;
             masked.TextAlign = TextAlign;

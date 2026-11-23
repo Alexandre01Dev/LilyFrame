@@ -33,6 +33,7 @@ const STYLE: TextStyle = TextStyle {
     letter_spacing: 0.0,
     word_spacing: 0.0,
     indent: crate::text::TextIndent::NONE,
+    kerning: crate::text::FontKerning::Auto,
     white_space: WhiteSpace::Normal,
     align: TextAlign::Start,
 };
@@ -991,6 +992,34 @@ fn kerning_pairs_adjust_advances_between_characters() {
         &mut Glyphs(&mut glyphs),
     );
     assert_eq!(glyphs, [('A', 0.0), ('V', 6.0), ('a', 14.0), ('A', 25.25)]);
+    // `font-kerning: none` sets the text without them, measured and placed.
+    let unkerned = TextStyle {
+        kerning: crate::text::FontKerning::None,
+        ..STYLE
+    };
+    let width = |text: &str| {
+        measure(
+            kerned_font(),
+            text,
+            &unkerned,
+            request(MeasureMode::Undefined, 0.0),
+        )
+        .unwrap()
+        .width
+    };
+    assert_eq!(
+        (width("AV"), width("a A"), width("a-Vb")),
+        (16.0, 20.0, 24.0)
+    );
+    glyphs.clear();
+    set(
+        kerned_font(),
+        "AVa A",
+        &unkerned,
+        1000.0,
+        &mut Glyphs(&mut glyphs),
+    );
+    assert_eq!(glyphs, [('A', 0.0), ('V', 8.0), ('a', 16.0), ('A', 28.0)]);
     // Without pairs, nothing changes.
     assert_eq!(measured("AV", MeasureMode::Undefined, 0.0), (16.0, 18.0));
     assert_eq!(font().kern('A', 'V'), 0.0);
