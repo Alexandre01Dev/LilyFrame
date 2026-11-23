@@ -54,7 +54,13 @@ select, button, input[type="submit" i], input[type="button" i], input[type="rese
 a:any-link:focus-visible { outline-offset: 1px; }
 input[type="hidden" i] { display: none; }
 select { display: inline-block; box-sizing: border-box; padding: 1px 16px 1px 4px; border: 1px solid #767676; background-color: #ffffff; white-space: pre; }
+select[multiple], select[size]:not([size="0"]):not([size="1"]) { padding: 0; vertical-align: text-bottom; overflow: hidden; }
 select:disabled { color: rgba(16, 16, 16, 0.3); border-color: rgba(118, 118, 118, 0.3); }
 input[type="checkbox" i] { margin: 3px 3px 3px 4px; box-sizing: border-box; padding: initial; border: initial; }
 input[type="radio" i] { margin: 3px 3px 0px 5px; box-sizing: border-box; padding: initial; border: initial; }
+input[type="range" i] { margin: 2px; padding: initial; border: initial; background-color: transparent; }
+input[type="color" i] { inline-size: 50px; block-size: 27px; border: 1px solid #767676; padding: 1px 2px; box-sizing: border-box;
+  background-color: #efefef; }
+progress { display: inline-block; box-sizing: border-box; inline-size: 10em; block-size: 1em; vertical-align: -0.2em; }
+meter { display: inline-block; box-sizing: border-box; inline-size: 5em; block-size: 1em; vertical-align: -0.2em; }
 :focus-visible { outline: auto 1px #101010; }"#;

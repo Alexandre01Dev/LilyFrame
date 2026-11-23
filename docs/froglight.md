@@ -74,6 +74,13 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   `--hover x,y`, `--press x,y`, `--select-all`, `--select-word-at x,y`, `--select x0,y0,x1,y1`, `--edit name=text`,
   `--type text`; `--resize-window WxH` resizes the window itself (its client area, as the system does when the user
   drags its border; one step each, so several make a drag), `--viewport WxH` lays the page out at that size inside it.
+- **Benches**: `--bench scroll[:N]` and `--bench resize[:N]` (LilyFrameDesktop's): every frame drawn, from the fifth
+  the pointer at the window's centre, then N frames (300 by default) scrolled 40 px each (back at the ends) or the window
+  8 px wider or narrower (700 to 1300 px); printed: the frame's own time (scripts, layout, painting, the draw list
+  rendered) and the frame-to-frame time (median, p90, p99, max, mean), the frames over 16.7 and 33 ms, the peak working
+  set and private bytes. While the page only scrolls nothing is laid out or read again: the hover waits until the scroll
+  has rested 100 ms (as Chromium), the paint order and the text's lines are kept with their display list (the lines
+  read only while a selection, a field or a drag uses them), and only what is in the window is drawn.
 - **Diagnostics**: `--stats` (frames drawn and skipped, and memory, every second); `--hidden --exit-after s` (the real
   loop in a hidden window, for memory at rest); `--self-test` (Win32 messages posted to the hidden window — the
   pointer, the wheel, End, Home, Tab — go through GLFW's callbacks to the page and are checked).
@@ -118,13 +125,13 @@ What `froglight` does:
   frame being shown stretched; between frames it waits for input (`MsgWaitForMultipleObjectsEx`) and gives the working set back
   after two quiet seconds.
 
-## The bundle (`.lfb`, format 5)
+## The bundle (`.lfb`, format 6)
 
 All numbers are little-endian. A file is:
 
-- the magic `LFBUNDLE`, then the version (u32, 5: the core's style at document ABI 23 and on, 784 bytes; a text
+- the magic `LFBUNDLE`, then the version (u32, 6: the core's style at document ABI 23 and on, 784 bytes; a text
   style's font size a double, fractional as CSS computes it; a replaced element's natural size, tag 28; align normal
-  as at ABI 24), then a reserved u32;
+  as at ABI 24; a gauge, tag 29; a list box's choice, tag 30), then a reserved u32;
 - sections up to `END\0`. Each section is a 4-byte tag, a reserved u32, a u64 length, then its bytes. A reader skips
   any section it does not know.
 
@@ -148,7 +155,14 @@ More detail on the record-based sections:
   tags are listed in `page::prop`: the core's 768-byte style (document ABI 17), the text and its style, the strut,
   flags, the cursor, a field, a control, the tab index, an outline, a grid, borders by side, images, radii in percent,
   hover and pressed colours, a counter, the name, the tag, the label, the link, the z-index, the selection colours, a
-  video, a replaced element's natural size (two doubles).
+  video, a replaced element's natural size (two doubles), a gauge (value, minimum, maximum, low, high, optimum,
+  indeterminate, a colour well's colour), a list box's or option's choice (chosen, disabled, multiple, the list's text
+  colour).
+- **Form controls** (format 6, as the C# host since lf-lily-desktop-host 46cc14d1): a list box's options are rows of
+  boxes and texts in the records (a chosen one white on #767676); a click chooses one (Ctrl adds or takes one away in a
+  multiple list), the arrows move the choice while it has the focus. A slider, a colour well, a progress bar and a meter
+  are drawn from their gauge as Edge 158 draws them (an 8 px round track, its fill by value or a meter's region, a
+  slider's thumb, a colour well's swatch); a drop-down list's face and frame are a control's.
 - **Replaced elements** (format 5, as the C# host since lf-lily-desktop-host a4babebe): an image, a canvas, an inline
   svg or an iframe with a natural size is a leaf the core measures (`LF_UI_CONTENT_MEASURED`, its content a key per
   natural width, height and ratio, its text fields zero); the host answers the core's measure requests as the C#
@@ -175,6 +189,10 @@ More detail on the record-based sections:
   bytecode reader is not safe against hostile input, so nothing from the network is ever loaded.
 
 ## Scripts
+
+The DOM's host questions FrogLight answers include `layout` (the JS bridge since lily/jsbridge 5cbc375): a node's boxes
+as the core reads them (document ABI 26, `lf_ui_document_read_boxes`) for offset*, offsetParent, client* and scroll*,
+as 26 numbers (`[]` for an element without a box), the root standing for itself as an offset parent.
 
 A bundle compiled from HTML carries the page's DOM (`DOMS`). FrogLight loads the JS bridge (`lilyframe_jsbridge.dll`,
 ABI `lfjs_*`: QuickJS-ng and the emulated DOM) at run time; it is an optional module, and nothing is linked at build

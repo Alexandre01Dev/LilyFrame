@@ -132,6 +132,12 @@ const CONTROL_RADIUS: f32 = 2.0;
 /// A node whose background is its image only (LilyImage.FillMarker): the core paints a FILL, the host no colour.
 pub const FILL_MARKER: u32 = 0x0000_0001;
 
+/// How long the page rests after a scroll before the hover follows what is under the pointer (Chromium's ~100 ms).
+const HOVER_AFTER_SCROLL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// How far outside the window a command is still drawn (shadows, overhanging glyphs).
+const CULL_MARGIN: f32 = 128.0;
+
 /// The page in a window.
 pub struct View {
     pub page: Page,
@@ -155,6 +161,11 @@ pub struct View {
     pub(crate) states_active: Option<usize>,
     states_hover: Option<usize>,
     states_key: (Option<(f32, f32)>, f32, u64),
+    /// When the page last scrolled (the hover waits for the scroll to end, as Chromium's) and where.
+    scrolled_at: Option<Instant>,
+    scrolled_y: f32,
+    /// The paint order of the display list read at this revision: its commands' nodes and steps.
+    plan: Option<(u64, Vec<Option<usize>>, Vec<crate::paint_order::Step>)>,
     states_width: f32,
     states_height: f32,
     /// A page compiled in the process that a resize could not restyle in place (it adds or removes boxes): to be
@@ -188,6 +199,8 @@ pub struct View {
     pub(crate) field_down_point: (f32, f32),
     /// A key the view used: the character it would type is not typed (FrogUI's SwallowTypedCharacters).
     pub(crate) swallow_text: bool,
+    /// Ctrl held (a list box's Ctrl+click adds or takes away an option).
+    pub(crate) ctrl: bool,
     pub cursor: CursorShape,
     pub frames: u64,
     wake: Option<Instant>,
@@ -241,6 +254,9 @@ impl View {
             states_active: None,
             states_hover: None,
             states_key: (None, -1.0, u64::MAX),
+            scrolled_at: None,
+            scrolled_y: 0.0,
+            plan: None,
             states_width: -1.0,
             states_height: -1.0,
             recompile_wanted: false,
@@ -266,6 +282,7 @@ impl View {
             field_down_at: now - Duration::from_secs(10),
             field_down_point: (0.0, 0.0),
             swallow_text: false,
+            ctrl: false,
             cursor: CursorShape::Default,
             frames: 0,
             wake: None,
@@ -465,10 +482,20 @@ impl View {
 
     /// The page's states now: the node under the pointer, the pressed one, the focused one; true when they restyled.
     fn apply_states(&mut self) -> bool {
+        // While the page scrolls, what is under the pointer keeps its hover until the scroll has rested 100 ms, as
+        // Chromium waits (a hover would restyle and lay out the page at every scrolled frame); a pointer move updates it.
+        let now = Instant::now();
+        if self.scroll_y != self.scrolled_y {
+            (self.scrolled_y, self.scrolled_at) = (self.scroll_y, Some(now));
+        }
+        let resting = self.scrolled_at.is_none_or(|t| now.duration_since(t) >= HOVER_AFTER_SCROLL);
         let key = (self.states_at, self.scroll_y, self.doc.revision());
-        if key != self.states_key {
+        if key != self.states_key && (resting || key.0 != self.states_key.0) {
             self.states_key = key;
             self.states_hover = self.states_at.and_then(|(x, y)| self.deepest_at(x, y));
+        } else if !resting && key != self.states_key {
+            let at = self.scrolled_at.unwrap() + HOVER_AFTER_SCROLL;
+            self.wake = Some(self.wake.map_or(at, |w| w.min(at)));
         }
         let (focused, visible) = self.doc.focused();
         let media = self.page.state().media;
@@ -565,20 +592,36 @@ impl View {
 
         self.doc.refresh_paint()?;
         let origin = (bounds.x, bounds.y);
-        {
-            let shifts: Vec<f32> = (0..self.page.nodes.len()).map(|n| self.shift(Some(n))).collect();
-            self.selection.measure(&self.page, &mut self.doc, origin, &|n| shifts[n]);
+        // The text's lines, read from the display list only while something uses them: a selection, a field being edited,
+        // a drag (input reads them on its own when it needs them): a page laid out again need not measure every line.
+        if !self.selection.is_empty() || self.editing.is_some() || self.selecting || self.field_selecting {
+            self.measure_lines();
         }
         self.sync_field_focus();
         self.reveal_caret_now();
 
         let commands = std::mem::take(&mut self.doc.paint);
-        let owners: Vec<Option<usize>> = commands.iter().map(|c| self.doc.node_of(c.node)).collect();
-        let kinds: Vec<u32> = commands.iter().map(|c| c.kind).collect();
-        let steps = paint_order::plan(&self.page, &owners, &kinds);
+        // The paint order, made again only when the display list changed (not while the page only scrolls).
+        let revision = self.doc.paint_revision();
+        let (owners, steps) = match self.plan.take() {
+            Some((at, owners, steps)) if at == revision => (owners, steps),
+            _ => {
+                let owners: Vec<Option<usize>> = commands.iter().map(|c| self.doc.node_of(c.node)).collect();
+                let kinds: Vec<u32> = commands.iter().map(|c| c.kind).collect();
+                let steps = paint_order::plan(&self.page, &owners, &kinds);
+                (owners, steps)
+            }
+        };
+        // What is drawn: the commands in the window (and a margin), the clips all kept.
+        let shown = |r: &Rect| {
+            r.y + r.h >= bounds.y - CULL_MARGIN
+                && r.y <= bounds.y + bounds.h + CULL_MARGIN
+                && r.x + r.w >= bounds.x - CULL_MARGIN
+                && r.x <= bounds.x + bounds.w + CULL_MARGIN
+        };
         let mut clips = 0usize;
         let scale = pixel_scale;
-        for step in steps {
+        for step in steps.iter().copied() {
             if step.pop {
                 if clips > 0 {
                     list.pop_clip();
@@ -599,6 +642,7 @@ impl View {
                 continue;
             }
             match c.kind {
+                core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_TEXT if !shown(&rect) => {}
                 core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale),
                 core::PAINT_BORDER => self.paint_border(list, c, owner, rect),
                 core::PAINT_TEXT => self.paint_glyphs(host, list, c, owner, dy, step.command),
@@ -617,6 +661,7 @@ impl View {
             list.pop_clip();
         }
         self.doc.paint = commands;
+        self.plan = Some((revision, owners, steps));
         self.paint_caret(list, scale);
         self.paint_scrollbar(host, list, scale);
         self.paint_outlines(list, scale);
@@ -673,6 +718,15 @@ impl View {
             rect
         };
         match owner {
+            Some(n)
+                if matches!(self.page.nodes[n].control, Control::Range | Control::ColorWell | Control::Progress | Control::Meter)
+                    && self.page.nodes[n].gauge.is_some() =>
+            {
+                if c.rgba != FILL_MARKER {
+                    list.rect(rect, c.rgba, 0.0, None);
+                }
+                self.paint_gauge(list, rect, n);
+            }
             Some(n) if self.page.nodes[n].control != Control::None => self.paint_control_face(list, rect, n, c.rgba),
             _ if c.rgba != FILL_MARKER => list.rect(fill, c.rgba, top, (bottom != top).then_some(bottom)),
             _ => {}
@@ -811,6 +865,13 @@ impl View {
     }
 
     /// A text line: each glyph the core placed, the host's rasterized glyph on the pixel grid at its pen.
+    /// The text's lines, read from the display list as drawn now (nothing to do when they already are).
+    pub(crate) fn measure_lines(&mut self) {
+        let origin = (self.bounds.x, self.bounds.y);
+        let shifts: Vec<f32> = (0..self.page.nodes.len()).map(|n| self.shift(Some(n))).collect();
+        self.selection.measure(&self.page, &mut self.doc, origin, &|n| shifts[n]);
+    }
+
     fn paint_glyphs(
         &mut self,
         host: &mut dyn Host,
@@ -822,12 +883,14 @@ impl View {
     ) {
         let face = owner.map(|n| self.page.nodes[n].text_style.face.clone()).unwrap_or_default();
         let file = self.font_file(&face);
-        // At the text's own size, fractional or not (an h3's 18.72px, a control's 13.333px), as the C# host draws it.
-        let size = self.doc.font_size_of(c.font).max(1.0) as f32;
+        // At the size of the font the browser makes for the text's (an h3's 18.72px is drawn at 18.71, a control's 13.333px
+        // at 13.33: document::platform_size), fractional or not, as the C# host draws it.
+        let size = crate::document::platform_size(self.doc.font_size_of(c.font)).max(1.0) as f32;
         let field_dx = self.field_offset(owner);
         let field_dy = self.field_offset_y(owner);
         let baseline = round(self.bounds.y + c.baseline + dy) + field_dy;
-        let line = self.selection.line_of(index).cloned();
+        let current = self.selection.is_current(self.doc.paint_revision(), (self.bounds.x, self.bounds.y));
+        let line = if current { self.selection.line_of(index).cloned() } else { None };
         let selected = line.as_ref().and_then(|l| self.selection.range(&self.page, l).or_else(|| self.field_range(owner, l)));
         let mut selected_color = c.rgba;
         if let (Some(l), Some((start, end))) = (&line, selected) {
@@ -931,6 +994,66 @@ impl View {
             a = self.page.nodes[n].parent;
         }
         false
+    }
+
+    /// A slider, a colour well, a progress bar or a meter as Edge 158 draws them: an 8 px track, centred, its ends round,
+    /// #EFEFEF in #B2B2B2 (a meter's in #CBCBCB), filled #0075FF in #3B75BA to its value (a meter's #107C10, #FFB900 or
+    /// #D83B01 by region); a slider's 16 px thumb #0075FF; a colour well's swatch 4 px inside its padding, in #777777.
+    fn paint_gauge(&self, list: &mut DrawList, rect: Rect, n: usize) {
+        let node = &self.page.nodes[n];
+        let Some(gauge) = node.gauge.as_ref() else { return };
+        let b = node.style.border();
+        // The padding's values whatever their units, as the C# reads them.
+        let p: [f64; 4] = [0, 1, 2, 3].map(|i| node.style.f64_at(216 + 16 * i + 8));
+        let content = Rect::new(
+            rect.x + (b[0] + p[0]) as f32,
+            rect.y + (b[1] + p[1]) as f32,
+            rect.w - (b[0] + b[2] + p[0] + p[2]) as f32,
+            rect.h - (b[1] + b[3] + p[1] + p[3]) as f32,
+        );
+        if node.control == Control::ColorWell {
+            let swatch = Rect::new(content.x + 2.0, content.y + 4.0, content.w - 4.0, content.h - 8.0);
+            if swatch.w > 0.0 && swatch.h > 0.0 {
+                list.rect(swatch, gauge.rgba, 0.0, None);
+                list.ring(swatch, 0x777777FF, 1.0, 0.0);
+            }
+            return;
+        }
+        let track = Rect::new(content.x, content.y + (content.h - 8.0) / 2.0, content.w, 8.0);
+        if track.w <= 0.0 {
+            return;
+        }
+        let meter = node.control == Control::Meter;
+        list.rect(track, 0xEFEFEFFF, 4.0, None);
+        list.ring(track, if meter { 0xCBCBCBFF } else { 0xB2B2B2FF }, 1.0, 4.0);
+        if node.control == Control::Progress && gauge.indeterminate {
+            return;
+        }
+        let fraction = gauge.fraction() as f32;
+        let end = if node.control == Control::Range {
+            content.x + 8.0 + (content.w - 16.0) * fraction
+        } else {
+            content.x + content.w * fraction
+        };
+        if end > track.x {
+            let filled = Rect::new(track.x, track.y, end - track.x, track.h);
+            let fill = if !meter {
+                0x0075FFFF
+            } else {
+                match gauge.region() {
+                    0 => 0x107C10FF,
+                    1 => 0xFFB900FF,
+                    _ => 0xD83B01FF,
+                }
+            };
+            list.rect(filled, fill, 4.0, None);
+            if !meter {
+                list.ring(filled, 0x3B75BAFF, 1.0, 4.0);
+            }
+        }
+        if node.control == Control::Range {
+            list.rect(Rect::new(end - 8.0, content.y + content.h / 2.0 - 8.0, 16.0, 16.0), 0x0075FFFF, 8.0, None);
+        }
     }
 
     fn paint_control_face(&self, list: &mut DrawList, rect: Rect, n: usize, rgba: u32) {

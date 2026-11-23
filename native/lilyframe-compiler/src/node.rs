@@ -286,6 +286,30 @@ pub enum Control {
     Checkbox,
     Radio,
     Select,
+    /// A list box (select multiple, or a size over one): its options in rows.
+    ListBox,
+    /// An option of a list box: `checked` when chosen.
+    ListOption,
+    /// A slider (input type=range).
+    Range,
+    /// A colour well (input type=color).
+    ColorWell,
+    Progress,
+    Meter,
+}
+
+/// A slider's, progress bar's or meter's value, its range and a meter's regions (HTML's defaults resolved); a colour
+/// well's colour in `rgba` (the C# `LilyGauge`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Gauge {
+    pub value: f64,
+    pub min: f64,
+    pub max: f64,
+    pub low: f64,
+    pub high: f64,
+    pub optimum: f64,
+    pub indeterminate: bool,
+    pub rgba: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -424,6 +448,12 @@ pub struct Node {
     /// A replaced element's natural size (an image's file, a canvas's bitmap, an svg's width and height, an iframe's 300
     /// by 150): the host has the core measure the leaf by it where the page leaves a side auto (`LilyNode.NaturalSize`).
     pub natural: Option<(f64, f64)>,
+    /// A slider's, progress bar's or meter's value and range, a colour well's colour.
+    pub gauge: Option<Gauge>,
+    /// A list box that lets several options be chosen.
+    pub multiple: bool,
+    /// A list box's text colour, its options' when not chosen.
+    pub list_text_rgba: u32,
     pub children: Vec<NodeId>,
     pub parent: Option<NodeId>,
 }
@@ -471,6 +501,9 @@ impl Node {
             selection_text_rgba: 0,
             z_index: None,
             natural: None,
+            gauge: None,
+            multiple: false,
+            list_text_rgba: 0,
             children: Vec::new(),
             parent: None,
         }

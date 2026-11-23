@@ -80,6 +80,7 @@ fn distance(a: (f32, f32), b: (f32, f32)) -> f32 {
 impl View {
     /// A pointer event; returns whether the view used it. `cursor` is what the pointer looks like afterwards.
     pub fn pointer(&mut self, host: &mut dyn Host, e: Pointer) -> bool {
+        self.measure_lines();
         let local = (e.x - self.bounds.x, e.y - self.bounds.y);
         if e.kind == PointerKind::Up && e.button == 0 {
             self.states_active = None;
@@ -156,8 +157,82 @@ impl View {
         }
     }
 
+    /// A list box's option chosen: the only one (a click), or added or taken away (`toggle`, Ctrl on a multiple one);
+    /// the chosen ones white on #767676, the others in the list's colour (Edge 158).
+    pub fn choose_list_option(&mut self, option: usize, toggle: bool) {
+        let mut list = self.page.nodes[option].parent;
+        while let Some(l) = list.filter(|&l| self.page.nodes[l].control != Control::ListBox) {
+            list = self.page.nodes[l].parent;
+        }
+        let Some(list) = list else { return };
+        if self.page.nodes[option].disabled || self.page.nodes[list].disabled {
+            return;
+        }
+        let multiple = self.page.nodes[list].multiple;
+        let text_rgba = self.page.nodes[list].list_text_rgba;
+        // The list's subtree: the nodes after it in preorder while they are under it.
+        let mut options = Vec::new();
+        let mut stack = vec![list];
+        while let Some(n) = stack.pop() {
+            if self.page.nodes[n].control == Control::ListOption {
+                options.push(n);
+            }
+            stack.extend(self.page.nodes[n].children.iter().rev());
+        }
+        for other in options {
+            let was = self.page.nodes[other].checked;
+            let chosen = if toggle && multiple { if other == option { !was } else { was } } else { other == option };
+            if chosen == was && other != option {
+                continue;
+            }
+            self.page.nodes[other].checked = chosen;
+            // Its own background too: the pointer leaving it puts that back.
+            let rgba = if chosen { 0x767676FF } else { 0 };
+            self.page.nodes[other].style.set_rgba(rgba);
+            self.doc.set_background(other, rgba);
+            if let Some(leaf) = self.page.nodes[other].children.iter().copied().find(|&c| self.page.nodes[c].text.is_some()) {
+                self.page.nodes[leaf].text_style.rgba = if chosen { 0xFFFFFFFF } else { text_rgba };
+                self.doc.text_changed(&self.page, leaf);
+            }
+        }
+    }
+
+    /// The arrows in a focused list box: the option after or before the chosen one, alone.
+    fn list_box_key(&mut self, key: i32) -> bool {
+        use keys::*;
+        if !matches!(key, DOWN | UP | HOME | END) {
+            return false;
+        }
+        let Some(list) = self.doc.focused().0.filter(|&f| self.page.nodes[f].control == Control::ListBox) else { return false };
+        let mut options = Vec::new();
+        let mut stack = vec![list];
+        while let Some(n) = stack.pop() {
+            if self.page.nodes[n].control == Control::ListOption && !self.page.nodes[n].disabled {
+                options.push(n);
+            }
+            stack.extend(self.page.nodes[n].children.iter().rev());
+        }
+        if options.is_empty() {
+            return true;
+        }
+        let at = options.iter().rposition(|&o| self.page.nodes[o].checked);
+        let next = match key {
+            DOWN => at.map_or(0, |a| (a + 1).min(options.len() - 1)),
+            UP => at.map_or(0, |a| a.saturating_sub(1)),
+            HOME => 0,
+            _ => options.len() - 1,
+        };
+        self.choose_list_option(options[next], false);
+        true
+    }
+
     /// A click on a button or a link: its counter counts; a `#id` link scrolls to its target.
     pub fn activate(&mut self, n: usize) {
+        if self.page.nodes[n].control == Control::ListOption {
+            let toggle = self.ctrl;
+            self.choose_list_option(n, toggle);
+            return;
+        }
         if let Some(counter) = self.page.nodes[n].counter.clone() {
             let clicks = self.clicks.entry(n).or_insert(0);
             *clicks += 1;
@@ -258,7 +333,10 @@ impl View {
         match e.kind {
             PointerKind::Down
                 if e.button == 0
-                    && !over.is_some_and(|o| self.page.nodes[o].is_clickable())
+                    && !over.is_some_and(|o| {
+                        self.page.nodes[o].is_clickable()
+                            || matches!(self.page.nodes[o].control, Control::Select | Control::ListBox | Control::ListOption)
+                    })
                     && self.options.selection.enabled =>
             {
                 let now = Instant::now();
@@ -331,6 +409,7 @@ impl View {
     }
 
     pub fn select_all(&mut self) {
+        self.measure_lines();
         self.selection.select_all(&self.page);
     }
 
@@ -340,6 +419,7 @@ impl View {
 
     /// Selects the word at a point of the window, as a double click does.
     pub fn select_word_at(&mut self, x: f32, y: f32) {
+        self.measure_lines();
         if let Some(at) = self.selection_at((x, y)) {
             if at.inert {
                 self.selection.clear();
@@ -354,6 +434,7 @@ impl View {
 
     /// A press at the first point and a drag to the second.
     pub fn select_from_to(&mut self, x0: f32, y0: f32, x1: f32, y1: f32) {
+        self.measure_lines();
         let a = self.selection_at((x0, y0)).map(|a| a.place);
         self.selection.set(a, false);
         let b = self.selection_at((x1, y1)).map(|a| a.place);
@@ -662,6 +743,7 @@ impl View {
 
     /// Characters typed (after the key that typed them): into the field being edited.
     pub fn text(&mut self, _host: &mut dyn Host, codepoint: u32) {
+        self.measure_lines();
         if std::mem::take(&mut self.swallow_text) {
             return;
         }
@@ -677,12 +759,18 @@ impl View {
     /// A key, as GLFW reports it (key code, action, modifiers).
     pub fn key(&mut self, host: &mut dyn Host, key: i32, action: i32, mods: i32) {
         use keys::*;
+        self.measure_lines();
+        // Ctrl held or not (GLFW's left and right control keys), for a list box's Ctrl+click.
+        self.ctrl = if matches!(key, 341 | 345) { action != RELEASE } else { mods & MOD_CONTROL != 0 };
         if action == RELEASE {
             return;
         }
         self.swallow_text = false;
         self.sync_field_focus();
         if self.editing.is_some() && self.field_key(host, key, action, mods) {
+            return;
+        }
+        if self.list_box_key(key) {
             return;
         }
         let shift = mods & MOD_SHIFT != 0;
@@ -830,6 +918,7 @@ impl View {
 
     /// Focuses a field by its node's name and types into it (for captures).
     pub fn edit(&mut self, name: &str, text: &str) -> bool {
+        self.measure_lines();
         let Some(n) = (0..self.page.nodes.len())
             .find(|&n| self.page.nodes[n].name.as_deref() == Some(name) && self.fields.contains_key(&n))
         else {
@@ -853,6 +942,7 @@ impl View {
 
     /// Types into the field being edited (for captures).
     pub fn type_text(&mut self, text: &str) {
+        self.measure_lines();
         let Some(n) = self.editing else { return };
         for c in text.chars() {
             if let Some(f) = self.fields.get_mut(&n) {
