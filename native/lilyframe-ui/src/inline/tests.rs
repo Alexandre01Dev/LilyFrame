@@ -1001,3 +1001,17 @@ fn a_space_at_an_inline_box_end_is_the_box_s() {
         ]
     );
 }
+
+/// A nowrap run's space joins the words around it, but one at the run's end is white space at the line's end, which
+/// collapses (as Edge 158 sizes the nowrap span of WPT CSS2 `float-nowrap-3`): "ab " in a span ends at 16, "ab cd " at
+/// 36 with its inner space kept.
+#[test]
+fn a_nowrap_space_at_the_end_of_a_line_collapses() {
+    for (text, end) in [("ab ", 16.0), ("ab cd ", 36.0), ("ab cd", 36.0)] {
+        let mut tree = Tree::new();
+        let span = tree.add(0, Node::Inline);
+        tree.add(span, Node::Text(text, NOWRAP));
+        let (lines, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+        assert_eq!((lines.widest, collect.edges[1].2), (end, end), "{text:?}");
+    }
+}

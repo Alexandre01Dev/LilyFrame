@@ -4768,6 +4768,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
         }
         let trim_end = style.margin_trim & margin_trim::BLOCK_END != 0;
+        // When every child collapses through, their margins all adjoin the content's end: a block-end margin-trim
+        // trims them, the ones joining this box's top margin too (Edge 158, WPT css-box `margin-trim/block-container-
+        // block-end-self-collapsing-block-start-margin`: a 222 top margin of an empty child, trimmed).
+        if trim_end && collapsing_first {
+            first = MarginSet::ZERO;
+        }
         if trim_end {
             // The boxes that collapse through after the last one that does not lose their margins too: they sit at
             // the content's end (Edge 158).

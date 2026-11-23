@@ -23,8 +23,10 @@ CSS 2.1 §9.5 floats, in block containers: `flex::Style.float` (`Float::None`, `
   fit beside them, it goes down to where one of them ends, until it fits or none is beside it (then at its side, even
   wider than the room). A float outside the room's span (a right float past the containing block's right edge) takes
   nothing of it (rules 3 and 7: a float wider than its containing block stays where no float narrows its room).
-- **Lines.** A run's lines are as wide as the room the floats leave at their top (the band of the container's strut
-  height): `inline::Shape`. A line whose first piece does not fit there goes down to where a float ends. A float
+- **Lines.** A run's lines are as wide as the room the floats leave over their height: `inline::Shape`, asked for
+  the band of the container's strut height first, then again for the line's own height when it is taller and that
+  room is narrower (the line broken again there, a few times at most; as Edge 158 lays out WPT CSS2
+  `floats-wrap-top-below-inline-001l`). A line whose first piece does not fit goes down to where a float ends. A float
   among a run's children goes where it comes: the run is laid out once to find where the content before it ends
   (`InlineExtent::line` and `line_end`, `Workspace::float_anchors`), the float goes at the top of that line when it
   fits beside the content there, else below it (at the run's top with nothing before it), and the run is laid out
@@ -76,8 +78,6 @@ the in-flow boxes (CSS paints floats after the in-flow blocks' backgrounds and b
 ## Not yet
 
 - A float inside an inline box does not count in its container's intrinsic sizes.
-- The band a line checks is its strut's height: a line taller than its strut beside a float that ends within it is
-  not shortened for the rest of its height.
 - Painting order: floats with the in-flow boxes, in tree order.
 - `float: inline-start` and `inline-end`, `clear: inline-start` and `inline-end`: the host maps them by the
   direction. Vertical writing modes.

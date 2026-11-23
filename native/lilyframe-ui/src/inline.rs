@@ -28,8 +28,8 @@
 //!   is half its font size (CSS's fallback when a font does not give one).
 //! - The container's `text-align` places each line; justified lines but the last (and those a forced break ends)
 //!   share their room among their collapsed spaces.
-//! - Beside floats ([`Shape`]) a line is as wide as the room the floats leave at its top, and one whose first piece
-//!   does not fit there goes down to where a float ends, until it fits or no float is beside it (CSS 2.1 §9.5).
+//! - Beside floats ([`Shape`]) a line is as wide as the room the floats leave over its height, and one whose first
+//!   piece does not fit there goes down to where a float ends, until it fits or no float is beside it (CSS 2.1 §9.5).
 //!
 //! The same walk measures (the layout pass) and places (the display list), allocating nothing: each line is walked
 //! once to measure it and once to place it.
@@ -744,6 +744,18 @@ impl<'s, S: Source> Cursor<'s, S> {
     }
 }
 
+/// Whether a word or an atomic inline comes next from `cursor`, past inline box edges.
+fn continues<S: Source>(cursor: &Cursor<'_, S>) -> bool {
+    let mut cursor = cursor.clone();
+    loop {
+        match cursor.next() {
+            Some(Piece::Open { .. } | Piece::Close { .. }) => {}
+            Some(Piece::Word { .. } | Piece::Atomic { .. }) => return true,
+            _ => return false,
+        }
+    }
+}
+
 /// Read `piece` ahead.
 fn queue<'s>(queued: &mut [Option<Piece<'s>>; 2], piece: Piece<'s>) {
     let slot = usize::from(queued[0].is_some());
@@ -956,11 +968,13 @@ impl<'s, S: Source> Breaker<'s, S> {
                     (width, extent, false)
                 }
                 // A nowrap run's space joins what is around it.
+                // A nowrap run's space joins what is around it, when something follows it: at the run's end (or a
+                // break) it is white space at a line's end, which collapses (Edge 158, WPT CSS2 `float-nowrap-3`).
                 Some(Piece::Space {
                     width,
                     breaks: false,
                     ..
-                }) if word => (width, Extent::NONE, false),
+                }) if word && continues(&cursor) => (width, Extent::NONE, false),
                 _ => {
                     cursor = before;
                     break;
@@ -1299,9 +1313,26 @@ impl<'s, S: Source> Breaker<'s, S> {
         };
         let least = self.strut.map_or(0.0, |strut| strut.height);
         loop {
-            let (left, width, below) = shape.room(*top, least);
-            let (left, width) = (left + indent, width - indent);
-            let line = self.walk(from, None, forced_start, width)?;
+            // The room over the line's own height: a float that starts or ends within it narrows the whole line (as
+            // Edge 158 lays out WPT CSS2 `floats-wrap-top-below-inline-001l`), so a taller line is broken again in
+            // the room its height leaves, a few times at most.
+            let mut band = least;
+            let mut tries = 0;
+            let (line, width, left, below) = loop {
+                let (left, width, below) = shape.room(*top, band);
+                let (left, width) = (left + indent, width - indent);
+                let line = self.walk(from, None, forced_start, width)?;
+                let height = line.ascent + line.descent;
+                if height > band + FIT_EPSILON && tries < 3 {
+                    let (taller_left, taller_width, _) = shape.room(*top, height);
+                    if taller_left + indent != left || taller_width - indent != width {
+                        band = height;
+                        tries += 1;
+                        continue;
+                    }
+                }
+                break (line, width, left, below);
+            };
             match below {
                 Some(below) if line.width - line.hanging > width + FIT_EPSILON && below > *top => {
                     *top = below
