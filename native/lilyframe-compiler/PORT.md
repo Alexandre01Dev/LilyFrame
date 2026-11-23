@@ -1,14 +1,14 @@
 # The C# compiler, file by file
 
-Reference: FrogEngine-Csharp `lf-lily-desktop-host` 1a33e6d0 (merged into `lily/froglight-bundle`), the core at
+Reference: FrogEngine-Csharp `lf-lily-desktop-host` 0693f6fb (merged into `lily/froglight-bundle`), the core at
 document ABI 37 (`lily/css-transforms` f7e5e0e merged here: transforms, rotations drawn; justify-self baseline at 36; direction, size containment, sticky, last
 baseline, subgrids, line clamping, flex-wrap balance since ABI 33; writing modes since ABI 25). Pages are
 compiled as Edge shows them: scripting on (a noscript not rendered), prefers-color-scheme from the platform (the
 Windows apps' theme, `site::platform_dark`). Oracle: `LilyFrameDesktop --site <dir> --size 1000x1000 --bundle x.lfb` (bundle
-format 10: the core's 904-byte style, a text's font size a double, a replaced element's natural size as tag 28, a
+format 11: the core's 904-byte style, a text's font size a double, a replaced element's natural size as tag 28, a
 gauge as tag 29, a list box's, option's, checkbox's, radio button's or drop-down list's choice as tag 30, an iframe as
 tag 31, a radio button's group as tag 32, a label's for as tag 33, an element's transitions as tag 34 and animations
-as tag 35), built
+as tag 35, with the lengths they move since 11), built
 with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in release (the .NET build copies that
 `lilyframe_ui.dll`, it does not build it).
 
@@ -29,7 +29,7 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `StaticSite.cs`, `PlatformFonts`, `TrueTypeMetrics` | `site.rs`, `truetype.rs` (FrogLight's) | ported |
 | `LilyNode.cs` and the node's parts | `node.rs` | ported |
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
-| `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported |
+| `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
 ## Checked (at 1a33e6d0, document ABI 37)
 
