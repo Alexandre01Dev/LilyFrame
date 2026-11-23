@@ -292,11 +292,17 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * its border box's bottom), the group at the end, the line or row as tall as the largest distance
  * above that baseline plus the largest below; in a flex column or a wrap-reverse line, at the end. No
  * structure changes.
- * Document ABIs 1 to 27 are refused.
+ * Document ABI 29: size containment. lf_ui_style grows by 40 bytes (824; lf_ui_op 912, its semantics mask
+ * at 904) with contain (LF_UI_CONTAIN_* bits: CSS contain: size is both, inline-size the inline one), a
+ * reserved zero word and contain_intrinsic_width and _height (CSS contain-intrinsic-size: POINTS, or
+ * AUTO for none), all under LF_UI_FIELD_DISPLAY. A box contained in an axis sizes as if it had no
+ * content there (its contain-intrinsic-size, else nothing, plus its padding and border), then lays its
+ * children out in it; a block's width still fills its line.
+ * Document ABIs 1 to 28 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 28u
+#define LF_UI_DOCUMENT_ABI_VERSION 29u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -566,6 +572,9 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_CLEAR_LEFT 1u
 #define LF_UI_CLEAR_RIGHT 2u
 #define LF_UI_CLEAR_BOTH 3u
+#define LF_UI_CONTAIN_INLINE_SIZE (1u << 0)
+#define LF_UI_CONTAIN_BLOCK_SIZE (1u << 1)
+#define LF_UI_CONTAIN_SIZE 3u
 #define LF_UI_TEXT_DIRECTION_LTR 0u
 #define LF_UI_TEXT_DIRECTION_RTL 1u
 #define LF_UI_WRITING_MODE_HORIZONTAL_TB 0u
@@ -810,7 +819,12 @@ typedef struct lf_ui_style {
     /* ABI 21, FIELD_POSITION */
     uint32_t float_side;        /* offset 776: LF_UI_FLOAT_* */
     uint32_t clear;             /* offset 780: LF_UI_CLEAR_* */
-} lf_ui_style;                  /* size 784 */
+    /* ABI 29, FIELD_DISPLAY */
+    uint32_t contain;           /* offset 784: LF_UI_CONTAIN_* bits */
+    uint32_t contain_reserved;  /* offset 788: zero */
+    lf_ui_length contain_intrinsic_width;  /* offset 792: POINTS, or AUTO for none */
+    lf_ui_length contain_intrinsic_height; /* offset 808 */
+} lf_ui_style;                  /* size 824 */
 
 /*
  * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).
@@ -829,9 +843,9 @@ typedef struct lf_ui_op {
     lf_ui_node_ref parent;  /* offset 32 */
     lf_ui_node_ref before;  /* offset 56 */
     lf_ui_style style;      /* offset 80 */
-    uint32_t semantics;     /* offset 864: LF_UI_SEMANTIC_* mask */
-    uint32_t reserved;      /* offset 868: zero */
-} lf_ui_op;                 /* size 872 */
+    uint32_t semantics;     /* offset 904: LF_UI_SEMANTIC_* mask */
+    uint32_t reserved;      /* offset 908: zero */
+} lf_ui_op;                 /* size 912 */
 
 /* One axis of a measure request: LF_UI_MEASURE_*; size is set for EXACTLY and AT_MOST, else 0. */
 typedef struct lf_ui_measure_axis {

@@ -598,6 +598,10 @@ impl StylePatch {
             // The writing mode and the direction go with the display (document ABIs 25 and 27).
             to.writing_mode = from.writing_mode;
             to.text_direction = from.text_direction;
+            // Size containment goes with the display (document ABI 29).
+            to.contain = from.contain;
+            to.contain_intrinsic_width = from.contain_intrinsic_width;
+            to.contain_intrinsic_height = from.contain_intrinsic_height;
             style.grid = self.style.grid;
         }
         if has(fields::DIRECTION) {

@@ -16,7 +16,9 @@ pub use style::{
     Align, AlignContent, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
     Float, JustifyContent, Length, Overflow, Position, Style, TableStyle, VerticalAlign,
 };
-pub use style::{Direction, GridLine, GridStyle, Justify, JustifyAlign, WritingMode, margin_trim};
+pub use style::{
+    Direction, GridLine, GridStyle, Justify, JustifyAlign, WritingMode, contain, margin_trim,
+};
 
 /// Deepest tree accepted: the root is level 0 and level 128 is the last, as in L5.
 pub const MAX_FLEX_DEPTH: usize = 128;

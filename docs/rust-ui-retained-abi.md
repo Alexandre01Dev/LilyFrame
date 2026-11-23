@@ -1032,3 +1032,16 @@ last baselines meet (a box without lines synthesizes its own at its border box's
 or the row as tall as the largest distance above that baseline plus the largest below (in a grid, a shim below the item
 as `baseline` has one above); in a flex column or a wrap-reverse line, at the end
 (`last_baseline_alignment_lays_out_as_edge_does`). Document ABIs 1 to 27 are refused; 91 static asserts.
+
+## Document ABI 29: size containment
+
+`lf_ui_style` grows by 40 bytes (824; `lf_ui_op` 912, its semantics mask at 904) with `contain` (`LF_UI_CONTAIN_*`
+bits: CSS `contain: size` and `strict` are `LF_UI_CONTAIN_SIZE`, `inline-size` is `LF_UI_CONTAIN_INLINE_SIZE`), a
+reserved zero word, and `contain_intrinsic_width` and `_height` (CSS `contain-intrinsic-size`: `POINTS`, or `AUTO` for
+none; `auto <length>` as the length), all under `LF_UI_FIELD_DISPLAY`; C# `UiStyle.Contain` (`UiContain`),
+`ContainIntrinsicWidth`, `ContainIntrinsicHeight`. A box contained in an axis sizes as if it had no content there (its
+`contain-intrinsic-size`, else nothing, plus its padding, border and scrollbar), then lays its children out in it: its
+intrinsic sizes in that axis, and its automatic block size, come from that; a block's width still fills its line; a
+measured leaf is measured as having that content size (`size_containment_lays_out_as_edge_does`: a block, inline-blocks,
+a float with `contain-intrinsic-size`, a flex container and item, `inline-size` on a block). Document ABIs 1 to 28 are
+refused; 92 static asserts.

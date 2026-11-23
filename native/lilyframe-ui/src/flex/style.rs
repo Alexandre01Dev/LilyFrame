@@ -486,6 +486,18 @@ pub struct Style {
     pub writing_mode: WritingMode,
     /// CSS `direction`.
     pub text_direction: Direction,
+    /// CSS `contain`'s size containment: [`contain`] bits (`size` is both, `inline-size` the inline one).
+    pub contain: u8,
+    /// CSS `contain-intrinsic-size`: the content size a contained axis takes (`Auto` for none, 0), physical.
+    pub contain_intrinsic_width: Length,
+    pub contain_intrinsic_height: Length,
+}
+
+/// [`Style::contain`] bits, in the box's own writing mode.
+pub mod contain {
+    pub const INLINE_SIZE: u8 = 1 << 0;
+    pub const BLOCK_SIZE: u8 = 1 << 1;
+    pub const SIZE: u8 = INLINE_SIZE | BLOCK_SIZE;
 }
 
 /// [`Style::margin_trim`] bits.
@@ -596,6 +608,9 @@ impl Style {
         margin_trim: 0,
         writing_mode: WritingMode::HorizontalTb,
         text_direction: Direction::Ltr,
+        contain: 0,
+        contain_intrinsic_width: Length::Auto,
+        contain_intrinsic_height: Length::Auto,
     };
 
     /// The same style with every zero stored as +0, so that equal styles have equal bits.

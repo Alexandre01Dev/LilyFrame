@@ -19,7 +19,7 @@ use std::borrow::Cow;
 use super::style::{
     Align, AlignContent, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
     Float, Justify, JustifyAlign, JustifyContent, Length, Overflow, Position, Style, WritingMode,
-    margin_trim,
+    contain, margin_trim,
 };
 use super::{
     Constraints, ContentMeasurer, FlexError, MAX_FLEX_DEPTH, MeasureAxis, MeasureMode,
@@ -919,6 +919,26 @@ fn key<const N: usize>(values: [Option<f64>; N]) -> ([u64; N], u8) {
     (bits, present)
 }
 
+/// A size-contained axis's content size (CSS Contain 2 §3.2): its `contain-intrinsic-size` there, else 0; `None` for
+/// an axis not contained.
+fn contained(style: &Style, row: bool) -> Option<f64> {
+    let bit = if row {
+        contain::INLINE_SIZE
+    } else {
+        contain::BLOCK_SIZE
+    };
+    (style.contain & bit != 0).then(|| {
+        match if row {
+            style.contain_intrinsic_width
+        } else {
+            style.contain_intrinsic_height
+        } {
+            Length::Points(value) => value.max(0.0),
+            _ => 0.0,
+        }
+    })
+}
+
 /// A source node's style in `frame`'s terms (`frame.rs`); as it is in a document of one writing mode.
 fn view<'s, S: LayoutSource>(
     source: &'s S,
@@ -1771,6 +1791,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             gutters = next;
         };
+        // Size containment: an automatic block size is the contained content's.
+        let record = if style.contain & contain::BLOCK_SIZE != 0 && height.is_none() {
+            self.contain_height(node, record, &style, cb_height, extra_height + gutters.1)?
+        } else {
+            record
+        };
         // A width the content gave, outside a keyword limit: laid out again at the limit.
         if !sized && let Some(limits) = limits {
             let laid = self.ws.records[record as usize].width;
@@ -2032,6 +2058,30 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
 
     /// The margins a `stretch` height leaves out: both, but in a block one at an edge of the block with no border or
     /// padding (it collapses through that edge).
+    /// A size-contained box's record with its automatic block size from `contain-intrinsic-size` (else nothing) and its
+    /// padding, border and scrollbar: its children are laid out in it all the same. Apart from `compute_core`, whose
+    /// frame every tree level holds.
+    #[inline(never)]
+    fn contain_height(
+        &mut self,
+        node: u32,
+        record: u32,
+        style: &Style,
+        cb_height: Option<f64>,
+        extra: f64,
+    ) -> Result<u32, PassError> {
+        if self.is_measured(node) {
+            return Ok(record);
+        }
+        let laid = self.ws.records[record as usize];
+        let content = contained(style, false).unwrap_or(0.0);
+        let height = clamp_dimension(content + extra, style, false, cb_height, extra);
+        if height == laid.height {
+            return Ok(record);
+        }
+        self.push_record(BoxRecord { height, ..laid })
+    }
+
     fn stretch_margins(&self, node: u32, margin: Edges) -> (f64, f64) {
         let source = self.source;
         let own = self.style(self.source_of(node));
@@ -2150,6 +2200,21 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// The measurer's answer in the frame's axes: replaced content (an image, a canvas) has a physical natural size,
     /// asked and given across in a vertical frame; text is measured along its lines, as it is laid out.
     fn measure(&mut self, node: u32, request: MeasureRequest) -> Result<Size, PassError> {
+        let style = self.style(node);
+        if style.contain != 0 {
+            let size = self.measure_framed(node, request)?;
+            return Ok(Size {
+                width: constrain(contained(&style, true).unwrap_or(size.width), request.width),
+                height: constrain(
+                    contained(&style, false).unwrap_or(size.height),
+                    request.height,
+                ),
+            });
+        }
+        self.measure_framed(node, request)
+    }
+
+    fn measure_framed(&mut self, node: u32, request: MeasureRequest) -> Result<Size, PassError> {
         if !self.uniform
             && self.frame.is_vertical()
             && self.source.is_replaced(self.source_of(node))
@@ -2427,6 +2492,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         known_height: Option<f64>,
     ) -> Result<f64, PassError> {
         let style = self.style(node);
+        // Size containment: the content is as if there were none (or as `contain-intrinsic-size` says).
+        if let Some(size) = contained(&style, row) {
+            return Ok(size);
+        }
         if self.is_measured(node) {
             let along = MeasureAxis::new(
                 if minimum {

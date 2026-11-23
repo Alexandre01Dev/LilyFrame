@@ -343,7 +343,7 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 28);
+    assert_eq!(lf_ui_document_abi_version(), 29);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
     // 80 bytes shorter; 4: pointer events without paths; 5: no semantic block, records 32 bytes shorter) are refused
     // explicitly, never misread as version 9; 6 had the label range reserved, 7 every box a containing block, 8
@@ -352,10 +352,10 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
     // fields had to be zero), 13 styles 8 bytes shorter, 14 styles 40 bytes shorter, 15 styles 112 bytes shorter, 16 styles 16 bytes shorter, 17 no scrolling, 18 no
     // fixed position, 19 and 20 styles 8 and 16 bytes shorter, 21 no `display: contents`, 22 no size keywords, 23 no `align: normal`, 24 no
     // `writing-mode` (its word reserved), 25 no layout reads, 26 no
-    // `direction` (its word reserved), 27 no `last baseline`.
+    // `direction` (its word reserved), 27 no `last baseline`, 28 styles 40 bytes shorter.
     for refused in [
         1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-        26, 27,
+        26, 27, 28,
     ] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(

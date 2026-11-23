@@ -105,7 +105,10 @@ pub use pointer::{
 /// Version 27: `direction`. The style's word at 636 (reserved since version 15) is `text_direction`
 /// (`LF_UI_TEXT_DIRECTION_*`), under `LF_UI_FIELD_DISPLAY`.
 /// Version 28: `LF_UI_ALIGN_LAST_BASELINE` (7) for `align-items` and `align-self`.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 28;
+/// Version 29: size containment. The style's `contain` (`LF_UI_CONTAIN_*` bits), a reserved word and
+/// `contain_intrinsic_width` and `_height` (points, or auto for none), under `LF_UI_FIELD_DISPLAY` (`lf_ui_style` 824
+/// bytes, `lf_ui_op` 912).
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 29;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -417,6 +420,12 @@ pub struct RawStyle {
     /// `LF_UI_FLOAT_*` and `LF_UI_CLEAR_*`, under `LF_UI_FIELD_POSITION`.
     pub float_side: u32,
     pub clear: u32,
+    /// `LF_UI_CONTAIN_*` bits and a reserved zero word, then `contain-intrinsic-size` (points, or auto for none),
+    /// under `LF_UI_FIELD_DISPLAY` (document ABI 29).
+    pub contain: u32,
+    pub contain_reserved: u32,
+    pub contain_intrinsic_width: RawLength,
+    pub contain_intrinsic_height: RawLength,
 }
 
 /// `lf_ui_grid_line`: one end of a grid item's placement: `LF_UI_GRID_LINE_*`, an integer and a name in the batch's
@@ -673,9 +682,12 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 872);
-    assert!(std::mem::offset_of!(RawOperation, semantics) == 864);
-    assert!(size_of::<RawStyle>() == 784);
+    assert!(size_of::<RawOperation>() == 912);
+    assert!(std::mem::offset_of!(RawOperation, semantics) == 904);
+    assert!(size_of::<RawStyle>() == 824);
+    assert!(std::mem::offset_of!(RawStyle, contain) == 784);
+    assert!(std::mem::offset_of!(RawStyle, contain_intrinsic_width) == 792);
+    assert!(std::mem::offset_of!(RawStyle, contain_intrinsic_height) == 808);
     assert!(DISPLAYS.len() == 20);
     assert!(std::mem::offset_of!(RawStyle, margin_trim) == 768);
     assert!(std::mem::offset_of!(RawStyle, float_side) == 776);
@@ -1511,10 +1523,16 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             (layout.grid, style.grid) = grid(raw)?;
             layout.writing_mode = tag(raw.writing_mode, &WRITING_MODES)?;
             layout.text_direction = tag(raw.text_direction, &[Direction::Ltr, Direction::Rtl])?;
+            layout.contain = contain_bits(raw.contain)?;
+            layout.contain_intrinsic_width = intrinsic_size(&raw.contain_intrinsic_width)?;
+            layout.contain_intrinsic_height = intrinsic_size(&raw.contain_intrinsic_height)?;
         },
         raw.display == 0
             && raw.writing_mode == 0
             && raw.text_direction == 0
+            && raw.contain == 0
+            && zero_length(&raw.contain_intrinsic_width)
+            && zero_length(&raw.contain_intrinsic_height)
             && raw.table_layout == 0
             && raw.border_collapse == 0
             && raw.border_spacing_x.to_bits() == 0
@@ -1524,7 +1542,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             && raw.row_span == 0
             && grid(raw) == Some((GridStyle::DEFAULT, None))
     );
-    if raw.grid_reserved != 0 {
+    if raw.grid_reserved != 0 || raw.contain_reserved != 0 {
         return None;
     }
     field!(
@@ -2593,6 +2611,24 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             layout.clear,
             &[Clear::None, Clear::Left, Clear::Right, Clear::Both],
         ),
+        contain: u32::from(layout.contain),
+        contain_reserved: 0,
+        contain_intrinsic_width: length(layout.contain_intrinsic_width),
+        contain_intrinsic_height: length(layout.contain_intrinsic_height),
+    }
+}
+
+/// `LF_UI_CONTAIN_*` bits: any of the two.
+fn contain_bits(raw: u32) -> Option<u8> {
+    (raw & !u32::from(crate::flex::contain::SIZE) == 0).then_some(raw as u8)
+}
+
+/// A `contain-intrinsic-size`: a finite nonnegative length in points, or auto for none.
+fn intrinsic_size(raw: &RawLength) -> Option<Length> {
+    match length(raw)? {
+        Length::Points(value) if value.is_finite() && value >= 0.0 => Some(Length::Points(value)),
+        Length::Auto => Some(Length::Auto),
+        _ => None,
     }
 }
 

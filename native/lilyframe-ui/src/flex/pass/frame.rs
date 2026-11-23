@@ -163,6 +163,8 @@ fn turn(style: &Style) -> Style {
     turned.aspect_ratio = style.aspect_ratio.map(|ratio| 1.0 / ratio);
     turned.table.spacing_x = style.table.spacing_y;
     turned.table.spacing_y = style.table.spacing_x;
+    turned.contain_intrinsic_width = style.contain_intrinsic_height;
+    turned.contain_intrinsic_height = style.contain_intrinsic_width;
     turned
 }
 

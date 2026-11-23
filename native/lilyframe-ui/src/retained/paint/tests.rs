@@ -7132,3 +7132,165 @@ fn last_baseline_alignment_lays_out_as_edge_does() {
         ]
     );
 }
+
+/// Size containment as Edge 158 lays it out (CSS Contain 2 §3.2): a contained box sizes as if it had no content (its
+/// `contain-intrinsic-size`, else nothing, and its padding and border), then lays its children out in it; `inline-size`
+/// contains the inline axis only. A block's width still fills its line.
+#[test]
+fn size_containment_lays_out_as_edge_does() {
+    use crate::flex::{Float, Position, contain};
+    let length = |value: Option<f64>| value.map_or(Length::Auto, Length::Points);
+    let block = |width: Option<f64>, height: Option<f64>| {
+        let mut style = sized(0.0, 0.0);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        style.layout.shrink = 1.0;
+        style.layout.align_items = Align::Normal;
+        style.layout.width = length(width);
+        style.layout.height = length(height);
+        style
+    };
+    let contained = |mut style: Style, bits: u8| {
+        style.layout.contain = bits;
+        style
+    };
+    let lay_out = |nodes: &[(Option<usize>, Style)]| -> Vec<[f64; 4]> {
+        let (mut document, _) = document();
+        let mut operations = vec![insert(None, block(Some(1000.0), Some(600.0)))];
+        for &(parent, style) in nodes {
+            operations.push(insert(Some(parent.map_or(0, |parent| parent + 1)), style));
+        }
+        let ids = apply(&mut document, &operations, "");
+        rects_of(&document, &ids)[1..]
+            .iter()
+            .map(|rect| [rect.0, rect.1, rect.2, rect.3])
+            .collect()
+    };
+    let c = Some(0);
+    let kid = block(Some(80.0), Some(40.0));
+    let mut padded = contained(block(None, None), contain::SIZE);
+    padded.layout.padding = EdgeLengths {
+        left: Length::Points(5.0),
+        top: Length::Points(5.0),
+        right: Length::Points(5.0),
+        bottom: Length::Points(5.0),
+    };
+    padded.layout.border = edges(2.0);
+    let mut inline_block = contained(block(None, None), contain::SIZE);
+    inline_block.layout.display = Display::FlowRoot;
+    inline_block.layout.inline = true;
+    inline_block.layout.padding = EdgeLengths {
+        left: Length::Points(5.0),
+        top: Length::Points(5.0),
+        right: Length::Points(5.0),
+        bottom: Length::Points(5.0),
+    };
+    let mut inline_only = inline_block;
+    inline_only.layout.contain = contain::INLINE_SIZE;
+    let mut float = contained(block(None, None), contain::SIZE);
+    float.layout.float = Float::Left;
+    float.layout.contain_intrinsic_width = Length::Points(100.0);
+    float.layout.contain_intrinsic_height = Length::Points(60.0);
+    let mut flex = contained(block(None, None), contain::SIZE);
+    flex.layout.display = Display::Flex;
+    let mut row = block(Some(300.0), None);
+    row.layout.display = Display::Flex;
+    row.layout.align_items = Align::FlexStart;
+    type Case = (&'static str, Vec<(Option<usize>, Style)>, Vec<[f64; 4]>);
+    let cases: Vec<Case> = vec![
+        (
+            "a block",
+            vec![
+                (None, block(Some(300.0), None)),
+                (c, padded),
+                (Some(1), kid),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 14.0],
+                [0.0, 0.0, 300.0, 14.0],
+                [7.0, 7.0, 80.0, 40.0],
+            ],
+        ),
+        (
+            "an inline-block",
+            vec![
+                (None, block(Some(300.0), None)),
+                (c, inline_block),
+                (Some(1), kid),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 10.0],
+                [0.0, 0.0, 10.0, 10.0],
+                [5.0, 5.0, 80.0, 40.0],
+            ],
+        ),
+        (
+            "an inline-block, inline-size",
+            vec![
+                (None, block(Some(300.0), None)),
+                (c, inline_only),
+                (Some(1), kid),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 50.0],
+                [0.0, 0.0, 10.0, 50.0],
+                [5.0, 5.0, 80.0, 40.0],
+            ],
+        ),
+        (
+            "a float with contain-intrinsic-size",
+            vec![(None, block(Some(300.0), None)), (c, float), (Some(1), kid)],
+            vec![
+                [0.0, 0.0, 300.0, 0.0],
+                [0.0, 0.0, 100.0, 60.0],
+                [0.0, 0.0, 80.0, 40.0],
+            ],
+        ),
+        (
+            "a flex container",
+            vec![(None, block(Some(300.0), None)), (c, flex), (Some(1), kid)],
+            vec![
+                [0.0, 0.0, 300.0, 0.0],
+                [0.0, 0.0, 300.0, 0.0],
+                [0.0, 0.0, 80.0, 40.0],
+            ],
+        ),
+        (
+            "a flex item",
+            vec![
+                (None, row),
+                (c, contained(block(None, None), contain::SIZE)),
+                (Some(1), kid),
+                (c, block(Some(10.0), Some(10.0))),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 10.0],
+                [0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 80.0, 40.0],
+                [0.0, 0.0, 10.0, 10.0],
+            ],
+        ),
+        (
+            "a block, inline-size",
+            vec![
+                (None, block(Some(300.0), None)),
+                (c, contained(block(None, None), contain::INLINE_SIZE)),
+                (Some(1), kid),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 40.0],
+                [0.0, 0.0, 300.0, 40.0],
+                [0.0, 0.0, 80.0, 40.0],
+            ],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, nodes, expected) in cases {
+        let laid_out = lay_out(&nodes);
+        if laid_out != expected {
+            failures.push(format!("{name}: {laid_out:?}, Edge {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
