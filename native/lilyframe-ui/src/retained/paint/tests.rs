@@ -6253,6 +6253,10 @@ fn writing_modes_lay_out_as_edge_does() {
         left: Length::Points(15.0),
         ..EdgeLengths::AUTO
     };
+    // Inline replaced content the host measures 15 wide and 13 tall.
+    let mut image = mode(block(None, None), lr);
+    image.content = Some(7);
+    image.layout.inline = true;
     let mut half = mode(block(Some(20.0), None), rl);
     half.layout.height = Length::Percent(50.0);
     let mut shrink_root = mode(block(None, Some(200.0)), rl);
@@ -6499,6 +6503,14 @@ fn writing_modes_lay_out_as_edge_does() {
                 [-14.0, 0.0, 110.0, 100.0],
                 [1.0, 0.0, 100.0, 100.0],
             ],
+        ),
+        (
+            "an image keeps its natural size in vertical-lr",
+            vec![
+                (None, mode(block(Some(300.0), Some(200.0)), lr)),
+                (c, image),
+            ],
+            vec![[0.0, 0.0, 300.0, 200.0], [0.0, 0.0, 15.0, 13.0]],
         ),
         (
             "vertical-lr absolute insets",

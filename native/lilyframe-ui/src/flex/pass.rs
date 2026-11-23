@@ -2133,7 +2133,27 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// Ask the measurer, or answer from the leaf's cache: a measurer is deterministic, so a request it answered for
     /// this content is answered again without calling it (L5 calls it whenever its own caches miss). The list is
     /// kept most recently used first, so the answers every layout asks for (max- and min-content) stay in it.
+    /// The measurer's answer in the frame's axes: replaced content (an image, a canvas) has a physical natural size,
+    /// asked and given across in a vertical frame; text is measured along its lines, as it is laid out.
     fn measure(&mut self, node: u32, request: MeasureRequest) -> Result<Size, PassError> {
+        if !self.uniform
+            && self.frame.is_vertical()
+            && self.source.is_replaced(self.source_of(node))
+        {
+            let turned = MeasureRequest {
+                width: request.height,
+                height: request.width,
+            };
+            let size = self.measure_physical(node, turned)?;
+            return Ok(Size {
+                width: size.height,
+                height: size.width,
+            });
+        }
+        self.measure_physical(node, request)
+    }
+
+    fn measure_physical(&mut self, node: u32, request: MeasureRequest) -> Result<Size, PassError> {
         let source = self.source_of(node);
         let (modes, sizes) = measure_key(request);
         let head = self.ws.sources[source as usize].measures;
