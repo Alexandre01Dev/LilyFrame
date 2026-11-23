@@ -7017,3 +7017,39 @@ fn rtl_lays_out_as_edge_does() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// A flex item with a ratio and a definite width keeps it whatever its height's limits (WPT css-flexbox
+/// `image-as-flexitem-size-001`, row 6: `width: 30px; max-height: 10px` is 30 x 10, `width: 10px; min-height: 30px` is
+/// 10 x 30 in Edge 158).
+#[test]
+fn a_definite_width_with_a_ratio_ignores_the_height_limits() {
+    let lay_out = |width: f64, min_height: Length, max_height: Length| {
+        let (mut document, _) = document();
+        let mut flexbox = sized(40.0, 40.0);
+        flexbox.layout.align_items = Align::FlexStart;
+        let mut image = sized(width, 0.0);
+        image.layout.height = Length::Auto;
+        image.layout.box_sizing = BoxSizing::ContentBox;
+        image.layout.shrink = 1.0;
+        image.layout.aspect_ratio = Some(1.0);
+        image.layout.min_height = min_height;
+        image.layout.max_height = max_height;
+        image.layout.min_width = Length::Points(0.0);
+        image.content = Some(8);
+        let ids = apply(
+            &mut document,
+            &[insert(None, flexbox), insert(Some(0), image)],
+            "",
+        );
+        let rect = rects_of(&document, &ids)[1];
+        (rect.2, rect.3)
+    };
+    assert_eq!(
+        lay_out(30.0, Length::Auto, Length::Points(10.0)),
+        (30.0, 10.0)
+    );
+    assert_eq!(
+        lay_out(10.0, Length::Points(30.0), Length::Auto),
+        (10.0, 30.0)
+    );
+}

@@ -3048,13 +3048,26 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 &child_style,
             )
             .unwrap_or(INFINITY);
-            // An item with a ratio and an indefinite cross size: its cross limits, through the ratio, bound the
-            // main size before its own limits do.
+            // An item with a ratio, an automatic main size and an indefinite cross size: its cross limits, through the
+            // ratio, bound the main size before its own limits do (a definite width keeps its size, as Edge 158).
             let cross_reference = if row { percent_height } else { inner_width };
             let cross_extra = extra_of(&child_style, !row, inner_width);
+            let main_given = dimension(
+                if row {
+                    child_style.width
+                } else {
+                    child_style.height
+                },
+                percent_main,
+                child_extra,
+                &child_style,
+            )
+            .is_some()
+                || dimension(child_style.basis, percent_main, child_extra, &child_style).is_some();
             let (minimum, maximum) = match child_style.aspect_ratio {
                 Some(ratio)
                     if cross_force.is_none()
+                        && !main_given
                         && dimension(
                             if row {
                                 child_style.height
