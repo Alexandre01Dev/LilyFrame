@@ -834,6 +834,7 @@ impl Hit<'_> {
         };
         let border = style.layout.border;
         style.layout.overflow != Overflow::Visible
+            && style.layout.display != Display::Contents
             && (node.first_child.is_some() || style.text.is_some() || style.content.is_some())
             && !(rect.width - border.horizontal() > 0.0 && rect.height - border.vertical() > 0.0)
     }
@@ -843,7 +844,8 @@ impl Hit<'_> {
         let Some(style) = self.document.styles.get(slot as usize) else {
             return false;
         };
-        if style.layout.overflow == Overflow::Visible {
+        // A `display: contents` node has no box to clip with.
+        if style.layout.overflow == Overflow::Visible || style.layout.display == Display::Contents {
             return true;
         }
         let Some(rect) = self.node(slot).and_then(|node| node.rect) else {

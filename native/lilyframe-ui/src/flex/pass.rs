@@ -1714,7 +1714,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.table(node, depth, sizes, limit_width)?
         } else if style.display == Display::Grid {
             self.grid(node, depth, sizes, limit_width)?
-        } else if style.display.is_block() || style.display.is_table_part() {
+        } else if style.display.is_block()
+            || style.display.is_table_part()
+            // A layout source never shows a `display: contents` node, but for a root: laid out as a block.
+            || style.display == Display::Contents
+        {
             self.block(node, depth, sizes, limit_width, collapse)?
         } else {
             self.flex(node, depth, sizes, limit_width)?
@@ -4445,8 +4449,6 @@ fn percent_of_height(style: &Style) -> bool {
     percent(style.height) || percent(style.min_height) || percent(style.max_height)
 }
 
-/// A block container that starts a formatting context of its own: a scroll container, or one whose content is
-/// aligned (`align-content` other than normal, which the style spells `stretch`).
 /// What `clear` does to the floats a max-content width counts beside the next box.
 fn clear_sides(clear: Clear, lefts: &mut f64, rights: &mut f64) {
     if matches!(clear, Clear::Left | Clear::Both) {
@@ -4457,6 +4459,8 @@ fn clear_sides(clear: Clear, lefts: &mut f64, rights: &mut f64) {
     }
 }
 
+/// A block container that starts a formatting context of its own: a scroll container, or one whose content is
+/// aligned (`align-content` other than normal, which the style spells `stretch`).
 fn independent_context(style: &Style) -> bool {
     scroll_container(style)
         || style.align_content != AlignContent::Stretch
@@ -4563,6 +4567,20 @@ fn clamp_dimension(
     reference: Option<f64>,
     extra: f64,
 ) -> f64 {
+    // A table cell's, row's or row group's min-height and max-height do nothing (CSS 2.1 §17.5.3 leaves them
+    // undefined; Chromium ignores them).
+    if !row
+        && matches!(
+            style.display,
+            Display::TableCell
+                | Display::TableRow
+                | Display::TableRowGroup
+                | Display::TableHeaderGroup
+                | Display::TableFooterGroup
+        )
+    {
+        return value.max(extra);
+    }
     let minimum = dimension(
         if row {
             style.min_width

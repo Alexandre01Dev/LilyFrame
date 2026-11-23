@@ -1979,11 +1979,17 @@ fn stateless_boxes(document: &UiDocument) -> Vec<(NodeId, [u64; 4])> {
         .iter()
         .map(|&slot| {
             let node = document.slots[slot as usize].node.unwrap();
-            let bounds = layout.node(flex::NodeId(tree_ids[slot as usize])).bounds;
-            let origin = node
-                .parent
+            let mut bounds = layout.node(flex::NodeId(tree_ids[slot as usize])).bounds;
+            let boxes = document.boxes();
+            let origin = boxes
+                .parent(slot)
                 .map_or((0.0, 0.0), |parent| absolute[parent as usize]);
-            let (x, y) = (origin.0 + bounds.x, origin.1 + bounds.y);
+            let (x, y) = if boxes.contents(slot) && node.parent.is_some() {
+                bounds = flex::Rect::default();
+                (0.0, 0.0)
+            } else {
+                (origin.0 + bounds.x, origin.1 + bounds.y)
+            };
             absolute[slot as usize] = (x, y);
             let id = NodeId {
                 epoch: document.epoch,

@@ -122,6 +122,11 @@ pub enum Display {
     /// A grid container (CSS Grid 1; `inline` makes it an `inline-grid`): its items placed in rows and columns
     /// (`pass::grid`).
     Grid,
+    /// `display: contents` (CSS Display 3 §2.5): no box of its own; its children are laid out, set in lines and
+    /// painted in its place, as its parent's. The retained document keeps it in the tree (events, accessibility) and
+    /// gives it an empty box; a layout source never shows it to the pass, which lays a root that is one out as a
+    /// block.
+    Contents,
 }
 
 impl Display {

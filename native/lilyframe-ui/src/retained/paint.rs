@@ -667,9 +667,9 @@ impl UiDocument {
         style.layout.inline
             && style.layout.display == Display::Block
             && !style.layout.position.out_of_flow()
-            && self.slots[slot as usize]
-                .node
-                .and_then(|node| node.parent)
+            && self
+                .boxes()
+                .parent(slot)
                 .is_some_and(|parent| self.styles[parent as usize].layout.display.is_block())
     }
 
@@ -688,11 +688,8 @@ impl UiDocument {
             let layout = &self.styles[child as usize].layout;
             !layout.position.out_of_flow() && layout.display != Display::None
         };
-        let next = |child: u32| {
-            self.slots[child as usize]
-                .node
-                .and_then(|node| node.next_sibling)
-        };
+        let boxes = self.boxes();
+        let next = |child: u32| boxes.next_sibling(child);
         let strut = self.styles[slot as usize].strut;
         let metrics = strut.and_then(|strut| {
             self.font(strut.font)
@@ -704,9 +701,7 @@ impl UiDocument {
             document: self,
             containing: content_box.width,
         };
-        let mut child = self.slots[slot as usize]
-            .node
-            .and_then(|node| node.first_child);
+        let mut child = boxes.first_child(slot);
         let mut steps = self.live_count;
         while let Some(first) = child {
             if !level(first) {
@@ -949,21 +944,15 @@ impl inline::Source for PaintSource<'_> {
     }
 
     fn first_child(&self, node: u32) -> Option<u32> {
-        self.document.slots[node as usize]
-            .node
-            .and_then(|node| node.first_child)
+        self.document.boxes().first_child(node)
     }
 
     fn next_sibling(&self, node: u32) -> Option<u32> {
-        self.document.slots[node as usize]
-            .node
-            .and_then(|node| node.next_sibling)
+        self.document.boxes().next_sibling(node)
     }
 
     fn parent(&self, node: u32) -> Option<u32> {
-        self.document.slots[node as usize]
-            .node
-            .and_then(|node| node.parent)
+        self.document.boxes().parent(node)
     }
 
     fn vertical_align(&self, node: u32) -> crate::flex::VerticalAlign {
@@ -1484,6 +1473,10 @@ impl UiDocument {
     /// `z-index` makes a context of its own (CSS 2 §9.9.1, Flexbox §5.4); a fixed box always does (as Chromium).
     pub(super) fn layer(&self, slot: u32) -> Layer {
         let style = &self.styles[slot as usize];
+        // Without a box, no position, no z-index: what it holds is painted as its parent's.
+        if style.layout.display == Display::Contents {
+            return Layer::Flow;
+        }
         if style.layout.position == Position::Fixed {
             return Layer::Context(style.z_index.unwrap_or(0));
         }
@@ -1665,7 +1658,12 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         let mut child = self.first_child(slot);
         let mut steps = self.document.live_count;
         while let Some(current) = child {
-            if self.document.layer(current) == Layer::Flow {
+            if self.document.layer(current) == Layer::Flow && self.transparent(current) {
+                self.frames[depth + 1] = self.through(current, depth);
+                if depth + 2 < DEPTH {
+                    self.flow(current, depth + 1);
+                }
+            } else if self.document.layer(current) == Layer::Flow {
                 let containing = self.containing(current, Some(depth));
                 self.out.shift = self.frames[depth].inner;
                 let (frame, enter) = self.document.paint_node(current, containing, &mut self.out);
@@ -1787,8 +1785,27 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         }
     }
 
+    /// A `display: contents` node: no box, no clip, no scroll of its own.
+    fn transparent(&self, slot: u32) -> bool {
+        self.document.styles[slot as usize].layout.display == Display::Contents
+    }
+
+    /// A contents node's frame (its child at `depth` + 1): its parent's (at `depth`), as what it holds is the parent's.
+    fn through(&self, slot: u32, depth: usize) -> Frame {
+        let parent = self.frames[depth];
+        Frame {
+            slot,
+            clipped: false,
+            outer: parent.inner,
+            ..parent
+        }
+    }
+
     /// Whether anything inside `slot` can be painted: it is shown and placed, and not a clip with no room.
     fn visible_inside(&self, slot: u32) -> bool {
+        if self.transparent(slot) {
+            return true;
+        }
         self.document
             .geometry(slot, None)
             .is_some_and(|geometry| !geometry.clips || !geometry.padding_box.is_empty())
@@ -1799,6 +1816,10 @@ impl<S: PaintSink> Painter<'_, '_, S> {
     fn enter_unpainted(&mut self, slot: u32, depth: usize) -> Option<usize> {
         if depth + 2 >= DEPTH {
             return None;
+        }
+        if self.transparent(slot) {
+            self.frames[depth + 1] = self.through(slot, depth);
+            return Some(self.pending_len);
         }
         let containing = self.containing(slot, Some(depth));
         let geometry = self.document.geometry(slot, containing)?;

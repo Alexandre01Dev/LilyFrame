@@ -51,6 +51,9 @@ public enum UiDisplay : uint
     Grid = 17,
     /// <summary>An inline-level grid: one unbreakable box in a line.</summary>
     InlineGrid = 18,
+    /// <summary>CSS <c>display: contents</c> (document ABI 22): no box of its own; its children are laid out and painted
+    /// in its place, as its parent's. It stays in the tree (events, focus, accessibility) with an empty box.</summary>
+    Contents = 19,
 }
 
 /// <summary>

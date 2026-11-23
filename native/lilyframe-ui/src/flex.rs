@@ -294,6 +294,44 @@ impl FlexTree {
     }
 }
 
+impl FlexTree {
+    /// A `display: contents` node: the pass sees its children in its place.
+    fn contents(&self, node: u32) -> bool {
+        self.nodes[node as usize].style.display == Display::Contents
+    }
+
+    /// `node`, or when it has no box the first node inside it or after it that has one.
+    fn boxed(&self, mut node: Option<u32>) -> Option<u32> {
+        while let Some(current) = node {
+            if !self.contents(current) {
+                return Some(current);
+            }
+            node = self.nodes[current as usize]
+                .children
+                .first()
+                .map(|&child| child as u32)
+                .or_else(|| self.after(current));
+        }
+        None
+    }
+
+    /// The node after `node` among its box's children (past the contents nodes it ends).
+    fn after(&self, node: u32) -> Option<u32> {
+        let mut current = node;
+        loop {
+            let entry = &self.nodes[current as usize];
+            if let Some(next) = entry.next_sibling {
+                return Some(next);
+            }
+            let parent = entry.parent?;
+            if !self.contents(parent) || self.nodes[parent as usize].parent.is_none() {
+                return None;
+            }
+            current = parent;
+        }
+    }
+}
+
 impl pass::LayoutSource for FlexTree {
     fn capacity(&self) -> usize {
         self.nodes.len()
@@ -303,19 +341,29 @@ impl pass::LayoutSource for FlexTree {
         &self.nodes[node as usize].style
     }
 
+    // As boxes see the tree: a `display: contents` node's children in its place.
     fn first_child(&self, node: u32) -> Option<u32> {
-        self.nodes[node as usize]
-            .children
-            .first()
-            .map(|&child| child as u32)
+        self.boxed(
+            self.nodes[node as usize]
+                .children
+                .first()
+                .map(|&child| child as u32),
+        )
     }
 
     fn next_sibling(&self, node: u32) -> Option<u32> {
-        self.nodes[node as usize].next_sibling
+        self.boxed(self.after(node))
     }
 
     fn parent(&self, node: u32) -> Option<u32> {
-        self.nodes[node as usize].parent
+        let mut parent = self.nodes[node as usize].parent?;
+        while self.contents(parent) {
+            match self.nodes[parent as usize].parent {
+                Some(above) => parent = above,
+                None => break,
+            }
+        }
+        Some(parent)
     }
 
     fn is_measured(&self, node: u32) -> bool {

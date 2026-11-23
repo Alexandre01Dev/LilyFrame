@@ -93,7 +93,8 @@ pub use pointer::{
 /// and a reserved word (`lf_ui_style` 776 bytes, `lf_ui_op` 864).
 /// Version 21: floats. The style's `float_side` (`LF_UI_FLOAT_*`) and `clear` (`LF_UI_CLEAR_*`), under
 /// `LF_UI_FIELD_POSITION` (`lf_ui_style` 784 bytes, `lf_ui_op` 872).
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 21;
+/// Version 22: `LF_UI_DISPLAY_CONTENTS` (19): no box of its own, its children in its place.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 22;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -658,6 +659,7 @@ const _: () = {
     assert!(size_of::<RawOperation>() == 872);
     assert!(std::mem::offset_of!(RawOperation, semantics) == 864);
     assert!(size_of::<RawStyle>() == 784);
+    assert!(DISPLAYS.len() == 20);
     assert!(std::mem::offset_of!(RawStyle, margin_trim) == 768);
     assert!(std::mem::offset_of!(RawStyle, float_side) == 776);
     assert!(std::mem::offset_of!(RawStyle, cursor) == 752);
@@ -1849,7 +1851,7 @@ fn tag<T: Copy>(value: u32, table: &[T]) -> Option<T> {
 }
 
 /// `LF_UI_DISPLAY_*`: the inner display, and whether the outer one is inline.
-const DISPLAYS: [(Display, bool); 19] = [
+const DISPLAYS: [(Display, bool); 20] = [
     (Display::Flex, false),
     (Display::Block, false),
     (Display::None, false),
@@ -1869,6 +1871,7 @@ const DISPLAYS: [(Display, bool); 19] = [
     (Display::TableColumnGroup, false),
     (Display::Grid, false),
     (Display::Grid, true),
+    (Display::Contents, false),
 ];
 
 /// A table's and its parts' fields: known tags, spans within HTML's limits (the spacing's range is the style's
