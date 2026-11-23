@@ -793,8 +793,9 @@ impl View {
     ) {
         let face = owner.map(|n| self.page.nodes[n].text_style.face.clone()).unwrap_or_default();
         let file = self.font_file(&face);
-        // At the text's own size, fractional or not (an h3's 18.72px, a control's 13.333px), as the C# host draws it.
-        let size = self.doc.font_size_of(c.font).max(1.0) as f32;
+        // At the size of the font the browser makes for the text's (an h3's 18.72px is drawn at 18.71, a control's 13.333px
+        // at 13.33: document::platform_size), fractional or not, as the C# host draws it.
+        let size = crate::document::platform_size(self.doc.font_size_of(c.font)).max(1.0) as f32;
         let field_dx = self.field_offset(owner);
         let field_dy = self.field_offset_y(owner);
         let baseline = round(self.bounds.y + c.baseline + dy) + field_dy;
