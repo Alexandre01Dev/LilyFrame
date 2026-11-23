@@ -311,7 +311,7 @@ fn convert(style: &flex::Style) -> taffy::Style {
         flex::BoxSizing::ContentBox => BoxSizing::ContentBox,
     };
     converted.position = match style.position {
-        flex::Position::Relative => Position::Relative,
+        flex::Position::Relative | flex::Position::Sticky => Position::Relative,
         flex::Position::Absolute | flex::Position::Fixed => Position::Absolute,
         flex::Position::Static => Position::Static,
     };

@@ -2471,6 +2471,64 @@ impl UiDocument {
         Ok(())
     }
 
+    /// How far a sticky box moves from where it is laid out (`sticky_shift`), its containing block and scrollport
+    /// from the placement stack.
+    fn sticky_shift(
+        &self,
+        slot: u32,
+        rect: Rect,
+        laid_out: &crate::flex::pass::BoxRecord,
+    ) -> (f64, f64) {
+        let Some(parent) = self
+            .placement
+            .iter()
+            .rev()
+            .find(|placement| !placement.contents)
+        else {
+            return (0.0, 0.0);
+        };
+        let block = self.content_box(parent.slot, parent.rect);
+        let view = self
+            .placement
+            .iter()
+            .rev()
+            .filter(|placement| !placement.contents)
+            .find(|placement| scroll::scrolls(self.styles[placement.slot as usize].layout.overflow))
+            .map(|scroller| self.scrollport(scroller.slot, scroller.rect))
+            .unwrap_or_else(|| self.placement.first().map_or(rect, |root| root.rect));
+        sticky_shift(
+            &self.styles[slot as usize].layout,
+            rect,
+            laid_out.margins,
+            block,
+            view,
+        )
+    }
+
+    /// A box's content box from its border box.
+    fn content_box(&self, slot: u32, rect: Rect) -> Rect {
+        let style = &self.styles[slot as usize].layout;
+        let padding = style.padding.resolve(Some(rect.width));
+        let border = style.border;
+        Rect {
+            x: rect.x + border.left + padding.left,
+            y: rect.y + border.top + padding.top,
+            width: (rect.width - border.horizontal() - padding.horizontal()).max(0.0),
+            height: (rect.height - border.vertical() - padding.vertical()).max(0.0),
+        }
+    }
+
+    /// A scroll container's scrollport less its padding: what a sticky box stays in.
+    fn scrollport(&self, slot: u32, rect: Rect) -> Rect {
+        let mut view = self.content_box(slot, rect);
+        if let Some(node) = self.slots[slot as usize].node.as_ref() {
+            let [_, _, bar_x, bar_y] = node.scroller.map(f64::from);
+            view.width = (view.width - bar_x).max(0.0);
+            view.height = (view.height - bar_y).max(0.0);
+        }
+        view
+    }
+
     /// A `display: contents` node: an empty box at the origin (as Chromium's `getBoundingClientRect`), its depth, no
     /// layout of its own; its children are placed with the records and origin of the box it is in.
     fn enter_contents(&mut self, slot: u32, outer: &Placement) -> Result<Placement, Failure> {
@@ -2538,12 +2596,17 @@ impl UiDocument {
             frame,
             parent,
         );
-        let rect = Rect {
+        let mut rect = Rect {
             x: origin_x + x,
             y: origin_y + y,
             width,
             height,
         };
+        if self.styles[slot as usize].layout.position == flex::Position::Sticky {
+            let (dx, dy) = self.sticky_shift(slot, rect, &laid_out);
+            rect.x += dx;
+            rect.y += dy;
+        }
         let within = |value: f64| value.is_finite() && value.abs() <= MAX_COORDINATE;
         if !(within(rect.x)
             && within(rect.y)
@@ -3384,7 +3447,7 @@ impl UiDocument {
                 .boxes()
                 .parent(slot)
                 .map_or(Rect::EMPTY, |parent| absolute[parent as usize]);
-            let expected = if self.boxes().contents(slot) && node.parent.is_some() {
+            let mut expected = if self.boxes().contents(slot) && node.parent.is_some() {
                 Rect::EMPTY
             } else {
                 Rect {
@@ -3394,6 +3457,30 @@ impl UiDocument {
                     height: relative.height,
                 }
             };
+            if self.styles[slot as usize].layout.position == flex::Position::Sticky
+                && let Some(parent) = self.boxes().parent(slot)
+            {
+                let block = self.content_box(parent, absolute[parent as usize]);
+                let mut view = absolute[root as usize];
+                let mut above = Some(parent);
+                while let Some(index) = above {
+                    if scroll::scrolls(self.styles[index as usize].layout.overflow) {
+                        view = self.scrollport(index, absolute[index as usize]);
+                        break;
+                    }
+                    above = self.boxes().parent(index);
+                }
+                let margins = layout.node(flex::NodeId(tree_ids[slot as usize])).margins;
+                let (dx, dy) = sticky_shift(
+                    &self.styles[slot as usize].layout,
+                    expected,
+                    margins,
+                    block,
+                    view,
+                );
+                expected.x += dx;
+                expected.y += dy;
+            }
             assert!(
                 node.rect.is_some_and(|rect| rect.same_bits(expected)),
                 "slot {slot}: committed {:?}, stateless layout {expected:?}",
@@ -3645,6 +3732,61 @@ fn staged_id_is_live(slots: &[Slot], epoch: u64, id: NodeId) -> bool {
 }
 
 /// The committed node named by `id`, if it is live in `slots`.
+/// How far a sticky box moves from where it is laid out (CSS Positioned Layout 3 §3.4, as Edge 158 at a scroll of 0):
+/// each side whose inset is set keeps its border box that far inside `view` (its nearest scrollport less its scroll
+/// container's padding, the root's box without one), without its margin box leaving `block` (its parent's content
+/// box). Scroll offsets do not move it yet.
+fn sticky_shift(
+    style: &flex::Style,
+    rect: Rect,
+    margins: flex::Edges,
+    block: Rect,
+    view: Rect,
+) -> (f64, f64) {
+    let axis = |start: Option<f64>,
+                end: Option<f64>,
+                (low, length): (f64, f64),
+                (view_low, view_length): (f64, f64),
+                (block_low, block_length): (f64, f64),
+                (margin_low, margin_high): (f64, f64)| {
+        let mut shift = 0.0;
+        if let Some(inset) = end {
+            // Not past the view's end less the inset; no higher than its containing block's start.
+            let over = low + length - (view_low + view_length - inset);
+            let room = (low - margin_low - block_low).max(0.0);
+            if over > 0.0 {
+                shift -= over.min(room);
+            }
+        }
+        if let Some(inset) = start {
+            // Not before the view's start plus the inset; no lower than its containing block's end.
+            let under = view_low + inset - (low + shift);
+            let room = (block_low + block_length - (low + shift + length + margin_high)).max(0.0);
+            if under > 0.0 {
+                shift += under.min(room);
+            }
+        }
+        shift
+    };
+    let dx = axis(
+        style.inset.left.resolve(Some(block.width)),
+        style.inset.right.resolve(Some(block.width)),
+        (rect.x, rect.width),
+        (view.x, view.width),
+        (block.x, block.width),
+        (margins.left, margins.right),
+    );
+    let dy = axis(
+        style.inset.top.resolve(Some(block.height)),
+        style.inset.bottom.resolve(Some(block.height)),
+        (rect.y, rect.height),
+        (view.y, view.height),
+        (block.y, block.height),
+        (margins.top, margins.bottom),
+    );
+    (dx, dy)
+}
+
 fn committed_node(slots: &[Slot], epoch: u64, id: NodeId) -> Option<&Node> {
     if id.epoch != epoch {
         return None;

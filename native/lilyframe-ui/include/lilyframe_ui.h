@@ -298,11 +298,16 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * AUTO for none), all under LF_UI_FIELD_DISPLAY. A box contained in an axis sizes as if it had no
  * content there (its contain-intrinsic-size, else nothing, plus its padding and border), then lays its
  * children out in it; a block's width still fills its line.
- * Document ABIs 1 to 28 are refused.
+ * Document ABI 30: LF_UI_POSITION_STICKY (4), CSS position: sticky: in flow and a containing block, as
+ * RELATIVE, but its insets are not offsets: each set one keeps its border box that far inside its
+ * nearest scrollport less its scroll container's padding (the root's box without one), its margin box
+ * within its containing block (its parent's content box), as Edge 158 at a scroll of 0; scroll offsets
+ * do not move it yet. No structure changes.
+ * Document ABIs 1 to 29 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 29u
+#define LF_UI_DOCUMENT_ABI_VERSION 30u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -564,6 +569,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_POSITION_ABSOLUTE 1u /* out of flow, in its containing block's padding box */
 #define LF_UI_POSITION_STATIC 2u   /* in flow, insets ignored; not a containing block (ABI 8) */
 #define LF_UI_POSITION_FIXED 3u    /* out of flow, in the root's padding box; moved by no scroll (ABI 19) */
+#define LF_UI_POSITION_STICKY 4u   /* in flow, kept in its scrollport by its insets (ABI 30) */
 /* lf_ui_style.float_side and clear (ABI 21, under LF_UI_FIELD_POSITION). */
 #define LF_UI_FLOAT_NONE 0u
 #define LF_UI_FLOAT_LEFT 1u

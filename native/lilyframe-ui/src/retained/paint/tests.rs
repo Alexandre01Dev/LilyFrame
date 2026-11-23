@@ -7294,3 +7294,154 @@ fn size_containment_lays_out_as_edge_does() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// `position: sticky` as Edge 158 lays it out at a scroll of 0: each set inset keeps the box that far inside its
+/// scrollport less its scroll container's padding (the root's box without one), its margin box within its containing
+/// block.
+#[test]
+fn sticky_boxes_lay_out_as_edge_does() {
+    use crate::flex::Position;
+    let length = |value: Option<f64>| value.map_or(Length::Auto, Length::Points);
+    let block = |width: Option<f64>, height: Option<f64>| {
+        let mut style = sized(0.0, 0.0);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        style.layout.shrink = 1.0;
+        style.layout.align_items = Align::Normal;
+        style.layout.width = length(width);
+        style.layout.height = length(height);
+        style
+    };
+    let scroller = |width: f64, height: f64| {
+        let mut style = block(Some(width), Some(height));
+        style.layout.overflow = Overflow::Auto;
+        style.layout.scrollbar_width = 15.0;
+        style
+    };
+    let sticky = |width: Option<f64>, top: Option<f64>, bottom: Option<f64>, left: Option<f64>| {
+        let mut style = block(width, Some(10.0));
+        style.layout.position = Position::Sticky;
+        style.layout.inset = EdgeLengths {
+            left: length(left),
+            top: length(top),
+            right: Length::Auto,
+            bottom: length(bottom),
+        };
+        style
+    };
+    let lay_out = |nodes: &[(Option<usize>, Style)]| -> Vec<[f64; 4]> {
+        let (mut document, _) = document();
+        let mut operations = vec![insert(None, block(Some(1000.0), Some(600.0)))];
+        for &(parent, style) in nodes {
+            operations.push(insert(Some(parent.map_or(0, |parent| parent + 1)), style));
+        }
+        let ids = apply(&mut document, &operations, "");
+        rects_of(&document, &ids)[1..]
+            .iter()
+            .map(|rect| [rect.0, rect.1, rect.2, rect.3])
+            .collect()
+    };
+    let c = Some(0);
+    let mut padded = scroller(200.0, 100.0);
+    padded.layout.border = edges(2.0);
+    padded.layout.padding = EdgeLengths {
+        left: Length::Points(3.0),
+        top: Length::Points(3.0),
+        right: Length::Points(3.0),
+        bottom: Length::Points(3.0),
+    };
+    let mut row = block(Some(600.0), Some(50.0));
+    row.layout.display = Display::Flex;
+    row.layout.align_items = Align::FlexStart;
+    let mut margined = sticky(None, Some(20.0), None, None);
+    margined.layout.margin.top = Length::Points(5.0);
+    type Case = (&'static str, Vec<(Option<usize>, Style)>, Vec<[f64; 4]>);
+    let cases: Vec<Case> = vec![
+        (
+            "top in a scroller with padding",
+            vec![
+                (None, padded),
+                (c, block(None, Some(300.0))),
+                (Some(1), sticky(None, Some(20.0), None, None)),
+            ],
+            vec![
+                [0.0, 0.0, 210.0, 110.0],
+                [5.0, 5.0, 185.0, 300.0],
+                [5.0, 25.0, 185.0, 10.0],
+            ],
+        ),
+        (
+            "top within its containing block",
+            vec![
+                (None, scroller(200.0, 100.0)),
+                (c, block(None, Some(25.0))),
+                (Some(1), sticky(None, Some(20.0), None, None)),
+                (c, block(None, Some(300.0))),
+            ],
+            vec![
+                [0.0, 0.0, 200.0, 100.0],
+                [0.0, 0.0, 185.0, 25.0],
+                [0.0, 15.0, 185.0, 10.0],
+                [0.0, 25.0, 185.0, 300.0],
+            ],
+        ),
+        (
+            "bottom",
+            vec![
+                (None, scroller(200.0, 100.0)),
+                (c, block(None, Some(300.0))),
+                (Some(1), block(None, Some(150.0))),
+                (Some(1), sticky(None, None, Some(10.0), None)),
+            ],
+            vec![
+                [0.0, 0.0, 200.0, 100.0],
+                [0.0, 0.0, 185.0, 300.0],
+                [0.0, 0.0, 185.0, 150.0],
+                [0.0, 80.0, 185.0, 10.0],
+            ],
+        ),
+        (
+            "left in a flex row",
+            vec![
+                (None, scroller(200.0, 100.0)),
+                (c, row),
+                (Some(1), sticky(Some(20.0), None, None, Some(30.0))),
+            ],
+            vec![
+                [0.0, 0.0, 200.0, 100.0],
+                [0.0, 0.0, 600.0, 50.0],
+                [30.0, 0.0, 20.0, 10.0],
+            ],
+        ),
+        (
+            "top without a scroll container",
+            vec![
+                (None, block(None, Some(300.0))),
+                (c, sticky(None, Some(40.0), None, None)),
+            ],
+            vec![[0.0, 0.0, 1000.0, 300.0], [0.0, 40.0, 1000.0, 10.0]],
+        ),
+        (
+            "a margin on the sticky box",
+            vec![
+                (None, scroller(200.0, 100.0)),
+                (c, block(None, Some(300.0))),
+                (Some(1), margined),
+            ],
+            vec![
+                [0.0, 0.0, 200.0, 100.0],
+                [0.0, 5.0, 185.0, 300.0],
+                [0.0, 20.0, 185.0, 10.0],
+            ],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, nodes, expected) in cases {
+        let laid_out = lay_out(&nodes);
+        if laid_out != expected {
+            failures.push(format!("{name}: {laid_out:?}, Edge {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

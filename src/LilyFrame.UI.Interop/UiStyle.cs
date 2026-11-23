@@ -549,6 +549,11 @@ public enum UiPosition : uint
     /// a stacking context, moved by no scroll offset and clipped by no ancestor but the root.
     /// </summary>
     Fixed = 3,
+    /// <summary>
+    /// CSS <c>position: sticky</c> (document ABI 30): in flow and a containing block, its insets keeping it inside its
+    /// scrollport (less its scroll container's padding) within its containing block; scroll offsets do not move it yet.
+    /// </summary>
+    Sticky = 4,
 }
 
 /// <summary>

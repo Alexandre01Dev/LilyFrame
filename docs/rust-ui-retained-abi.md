@@ -1045,3 +1045,12 @@ intrinsic sizes in that axis, and its automatic block size, come from that; a bl
 measured leaf is measured as having that content size (`size_containment_lays_out_as_edge_does`: a block, inline-blocks,
 a float with `contain-intrinsic-size`, a flex container and item, `inline-size` on a block). Document ABIs 1 to 28 are
 refused; 92 static asserts.
+
+## Document ABI 30: sticky position
+
+No structure changes: `LF_UI_POSITION_STICKY` (4; C# `UiPosition.Sticky`, `flex::Position::Sticky`), CSS `position:
+sticky`: in flow and a containing block for absolute boxes, as `RELATIVE`, but its insets are not offsets. Each set one
+keeps its border box that far inside its nearest scrollport less its scroll container's padding (the root's box without
+one), its margin box within its containing block (its parent's content box), as Edge 158 lays it out at a scroll of 0
+(`sticky_boxes_lay_out_as_edge_does`); the document places it so, and the commits' stateless check agrees. Scroll
+offsets do not move it yet. Document ABIs 1 to 29 are refused; 93 static asserts.

@@ -376,6 +376,9 @@ pub enum Position {
     /// a stacking context; drawn where it is laid out whatever its ancestors scroll, clipped by none of them but the
     /// root.
     Fixed,
+    /// In flow, insets not offsets but how close to its scrollport's edges it stays (CSS Positioned Layout 3 §3.4); a
+    /// containing block for absolute descendants.
+    Sticky,
 }
 
 impl Position {

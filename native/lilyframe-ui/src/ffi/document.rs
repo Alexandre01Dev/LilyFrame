@@ -108,7 +108,8 @@ pub use pointer::{
 /// Version 29: size containment. The style's `contain` (`LF_UI_CONTAIN_*` bits), a reserved word and
 /// `contain_intrinsic_width` and `_height` (points, or auto for none), under `LF_UI_FIELD_DISPLAY` (`lf_ui_style` 824
 /// bytes, `lf_ui_op` 912).
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 29;
+/// Version 30: `LF_UI_POSITION_STICKY` (4).
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 30;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -2129,6 +2130,7 @@ fn position(value: u32) -> Option<Position> {
             Position::Absolute,
             Position::Static,
             Position::Fixed,
+            Position::Sticky,
         ],
     )
 }
@@ -2445,6 +2447,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 Position::Absolute,
                 Position::Static,
                 Position::Fixed,
+                Position::Sticky,
             ],
         ),
         overflow: index(
