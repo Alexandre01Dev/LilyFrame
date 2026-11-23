@@ -9813,3 +9813,42 @@ fn a_box_that_avoids_floats_may_overlap_them_with_its_margins() {
         (50.0, 0.0)
     );
 }
+
+/// A box that avoids floats goes beside them over its whole height, not only its top (as Edge 158 lays out WPT CSS2
+/// `floats-wrap-top-below-bfc-001l`): under a 50 x 75 left float and a 100 x 75 one that clears it, two 200 x 50 flow
+/// roots in a 400 wide block go at 50 (beside the first float) and at 100 (50 to 100 high, beside both).
+#[test]
+fn a_box_that_avoids_floats_goes_beside_them_over_its_height() {
+    use crate::flex::{Clear, Float, Position};
+    let (mut document, _) = document();
+    let mut block = sized(400.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.position = Position::Static;
+    block.layout.height = Length::Auto;
+    let float = |width: f64| {
+        let mut style = sized(width, 75.0);
+        style.layout.display = Display::Block;
+        style.layout.float = Float::Left;
+        style.layout.clear = Clear::Left;
+        style
+    };
+    let root = || {
+        let mut style = sized(200.0, 50.0);
+        style.layout.display = Display::FlowRoot;
+        style
+    };
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block),
+            insert(Some(0), float(50.0)),
+            insert(Some(0), float(100.0)),
+            insert(Some(0), root()),
+            insert(Some(0), root()),
+        ],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[3].0, rects[3].1), (50.0, 0.0));
+    assert_eq!((rects[4].0, rects[4].1), (100.0, 50.0));
+}

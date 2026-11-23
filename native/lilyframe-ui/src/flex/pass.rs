@@ -4649,6 +4649,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 (space.x + content_left, space.x + content_left + inner_width);
             let mut tries = 0usize;
             let mut shift = 0.0;
+            // The height of the band beside the floats it is placed in: none first, then its own when that band is
+            // narrower.
+            let mut band = 0.0;
             // Each try lays the box out with the lines the clamp had left before it.
             let clamp_before = self.clamp;
             loop {
@@ -4657,7 +4660,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let mut fill_width = fill;
                 let mut room = inner_width;
                 if avoids {
-                    let (from, to, _) = self.opening(space.y + attempt, 0.0, left_edge, right_edge);
+                    let (from, to, _) =
+                        self.opening(space.y + attempt, band, left_edge, right_edge);
                     // Its border box avoids the floats, its margins may overlap them (CSS 2.1 §9.5): it starts at
                     // the floats' edge or after its own margin, whichever is further; an automatic width ends at the
                     // floats' edge or before its own margin (Edge 158, WPT CSS2 `float-avoids-float-with-margin-012`).
@@ -4757,6 +4761,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         && next > space.y + child_top
                     {
                         attempt = next - space.y;
+                        band = 0.0;
+                        continue;
+                    }
+                    // Beside the floats over its whole height, which may leave it less room than its top's band (as
+                    // Edge 158 lays out WPT CSS2 `floats-wrap-top-below-bfc-001l`): laid out again in that room.
+                    let end = to.min(right_edge - child_margin.right);
+                    let used = left_edge + child_margin.left + shift;
+                    if band < laid_out.height
+                        && (start > used + 1e-9
+                            || (fill.is_some() && used + laid_out.width > end + 1e-9))
+                    {
+                        band = laid_out.height;
                         continue;
                     }
                 }
