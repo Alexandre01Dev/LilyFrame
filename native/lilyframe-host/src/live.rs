@@ -1,0 +1,294 @@
+//! A static site's page compiled in the process by the Rust compiler (`lilyframe_compiler`), no .NET and no bundle
+//! file: the page, its DOM for its scripts (each node an id, as the C# bundle writer numbers them), and the changes
+//! scripts report applied to the compiler's DOM, which is compiled again (the C# host's `LilyFrameScripts` rule).
+
+use std::collections::HashMap;
+
+use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage};
+use lilyframe_compiler::html::{self, Dom, Element, ElementId, DOCUMENT};
+use lilyframe_compiler::record::{node_section, read_nodes};
+use lilyframe_compiler::site::{decode_text, desktop_options, platform_faces, site_options, viewport_root};
+
+use crate::bundle::Bundle;
+use crate::json::{self, Json};
+
+/// A page of a site, kept to be compiled again.
+pub struct LiveSite {
+    options: CompileOptions,
+    file: String,
+    /// The compiler's DOM (scripts change it).
+    dom: Dom,
+    /// Each DOM node's id, as the JS bridge knows it, and back.
+    ids: HashMap<ElementId, i32>,
+    by_id: HashMap<i32, ElementId>,
+    width: f64,
+    height: f64,
+    /// How many times the page was compiled.
+    pub compiles: u32,
+}
+
+impl LiveSite {
+    /// Reads the page `page` of the site in `folder` for a window of `width` by `height`.
+    pub fn open(folder: &str, page: &str, width: f64, height: f64) -> Result<LiveSite, String> {
+        let (options, file) = site_options(folder, page, desktop_options(width, height));
+        let bytes = std::fs::read(&file).map_err(|e| format!("{file}: {e}"))?;
+        let dom = html::parse(&decode_text(&bytes), options.xhtml);
+        let mut live = LiveSite { options, file, dom, ids: HashMap::new(), by_id: HashMap::new(), width, height, compiles: 0 };
+        // Ids in document order, the document 0 (the C# bundle writer's numbering).
+        let mut next = 1;
+        for n in nodes_and_self(&live.dom, DOCUMENT) {
+            let id = if n == DOCUMENT { 0 } else { next };
+            if n != DOCUMENT {
+                next += 1;
+            }
+            live.ids.insert(n, id);
+            live.by_id.insert(id, n);
+        }
+        Ok(live)
+    }
+
+    /// The page compiled from its DOM as it is now, as a bundle (in memory): its nodes in their window, the fonts they
+    /// use, and its DOM for its scripts.
+    pub fn compile(&mut self) -> Result<Bundle, String> {
+        let dom = std::mem::take(&mut self.dom);
+        let mut page = compile_dom(dom, CompileOptions { viewport_width: self.width, viewport_height: self.height, ..self.options.clone() });
+        self.compiles += 1;
+        let bundle = self.bundle(&mut page);
+        self.dom = std::mem::take(&mut page.dom);
+        bundle
+    }
+
+    fn bundle(&self, page: &mut CompiledPage) -> Result<Bundle, String> {
+        let Some(root) = viewport_root(page) else {
+            return Err(format!("the page is not compiled: {}", page.unsupported.join("; ")));
+        };
+        let section = node_section(&page.tree, root);
+        let nodes = read_nodes(&section);
+        let order = page.tree.descendants_and_self(root);
+        let index: HashMap<usize, i32> = order.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
+        let mut bundle = Bundle::default();
+        for (parent, props) in nodes {
+            let mut record = (props.len() as u16).to_le_bytes().to_vec();
+            for (tag, bytes) in props {
+                record.extend_from_slice(&tag.to_le_bytes());
+                record.extend_from_slice(&(bytes.len() as i32).to_le_bytes());
+                record.extend_from_slice(&bytes);
+            }
+            bundle.nodes.push((parent, record));
+        }
+        // The fonts: the page's own (Times New Roman), then each face its texts and struts name.
+        let faces = platform_faces();
+        bundle.faces.push((String::new(), faces.get("times new roman").cloned().unwrap_or_default()));
+        let mut used: Vec<String> = Vec::new();
+        for &n in &order {
+            let node = &page.tree[n];
+            for face in [node.text.as_ref().and(node.text_style.face.as_ref()), node.strut.as_ref().and_then(|s| s.face.as_ref())].into_iter().flatten() {
+                if !used.contains(face) {
+                    used.push(face.clone());
+                }
+            }
+        }
+        for face in used {
+            if let Some(file) = faces.get(&face) {
+                bundle.faces.push((face, file.clone()));
+            }
+        }
+        bundle.meta.insert("viewport.width".into(), lilyframe_compiler::number::format_double(self.width));
+        bundle.meta.insert("viewport.height".into(), lilyframe_compiler::number::format_double(self.height));
+        bundle.meta.insert("states".into(), "0".into());
+        // The DOM for the scripts: the tree, each element's node, the scripts' files.
+        let mut map = Vec::new();
+        for (&element, &node) in &page.built {
+            if let (Some(&id), Some(&at)) = (self.ids.get(&element), index.get(&node)) {
+                map.push((id, at));
+            }
+        }
+        map.sort_unstable();
+        let mut sources = HashMap::new();
+        let directory = self.file.rsplit_once('\\').map_or("", |d| d.0).to_string();
+        for n in nodes_and_self(&page.dom, DOCUMENT) {
+            let e = &page.dom[n];
+            if e.tag == "script" {
+                if let Some(src) = e.attr("src").filter(|s| !s.contains("://") && !s.starts_with("//")) {
+                    let path = lilyframe_compiler::site::full_path(&format!("{directory}\\{}", lilyframe_compiler::site::unescape(src.split(['?', '#']).next().unwrap_or(""))));
+                    if let Ok(text) = std::fs::read(&path) {
+                        sources.insert(src.to_string(), decode_text(&text));
+                    }
+                }
+            }
+        }
+        bundle.dom = Some(crate::scripts::Dom {
+            href: format!("file:///{}", self.file.replace('\\', "/")),
+            document: self.tree_json(&page.dom, DOCUMENT),
+            map,
+            sources,
+        });
+        Ok(bundle)
+    }
+
+    /// The `__lily_load` NODE tree of the DOM from `n` (ids, tags, attributes, raw texts, children).
+    fn tree_json(&self, dom: &Dom, n: ElementId) -> String {
+        let mut out = String::new();
+        self.write_json(dom, n, &mut out);
+        out
+    }
+
+    fn write_json(&self, dom: &Dom, n: ElementId, out: &mut String) {
+        let e = &dom[n];
+        let id = self.ids.get(&n).copied().unwrap_or(-1);
+        if e.is_text() {
+            out.push_str(&format!("{{\"i\":{id},\"x\":{}}}", json::quote(e.text.as_deref().unwrap_or(""))));
+            return;
+        }
+        out.push_str(&format!("{{\"i\":{id},\"t\":{},\"a\":{{", json::quote(&e.tag)));
+        let mut first = true;
+        for (k, v) in e.attributes.iter().filter(|(k, _)| !k.starts_with('#')) {
+            if !first {
+                out.push(',');
+            }
+            first = false;
+            out.push_str(&format!("{}:{}", json::quote(k), json::quote(v)));
+        }
+        out.push('}');
+        if e.tag == "script" || e.tag == "style" {
+            out.push_str(&format!(",\"r\":{}}}", json::quote(e.text.as_deref().unwrap_or(""))));
+            return;
+        }
+        out.push_str(",\"c\":[");
+        for (i, &c) in e.children.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            self.write_json(dom, c, out);
+        }
+        out.push_str("]}");
+    }
+
+    /// Applies one of the DOM's change records (`__lily_mutations`) to the compiler's DOM; whether it may change what
+    /// is drawn (and so needs the page compiled again).
+    pub fn apply(&mut self, m: &Json) -> bool {
+        let id = |k: &str| m.get(k).and_then(Json::int).map(|v| v as i32);
+        let get = |live: &LiveSite, k: &str| id(k).and_then(|i| live.by_id.get(&i).copied());
+        match m.get("o").and_then(Json::str).unwrap_or("") {
+            "attr" => {
+                let (Some(e), Some(name)) = (get(self, "i"), m.get("n").and_then(Json::str)) else { return false };
+                match m.get("v").and_then(Json::str) {
+                    Some(v) => self.dom[e].set_attr(name, v.to_string()),
+                    None => {
+                        self.dom[e].remove_attr(name);
+                    }
+                }
+                !name.starts_with("on")
+            }
+            // A field's value, a checkbox's checkedness, an option's selectedness: what the page shows of them is what the
+            // compiler reads from their attributes.
+            "prop" => {
+                let (Some(e), Some(name)) = (get(self, "i"), m.get("n").and_then(Json::str)) else { return false };
+                let value = m.get("v");
+                match name {
+                    "value" => {
+                        let v = value.and_then(Json::str).unwrap_or("").to_string();
+                        if self.dom[e].tag == "textarea" {
+                            let children = std::mem::take(&mut self.dom[e].children);
+                            for c in children {
+                                self.dom[c].parent = None;
+                            }
+                            let t = self.dom.create(Element { tag: "#text".into(), text: Some(v), ..Default::default() });
+                            self.dom.add(e, t);
+                        } else {
+                            self.dom[e].set_attr("value", v);
+                        }
+                    }
+                    "checked" | "selected" => {
+                        let on = value.and_then(Json::boolean).unwrap_or(false);
+                        if on {
+                            self.dom[e].set_attr(name, String::new());
+                        } else {
+                            self.dom[e].remove_attr(name);
+                        }
+                    }
+                    _ => return false,
+                }
+                true
+            }
+            "text" => {
+                let (Some(e), Some(x)) = (get(self, "i"), m.get("x").and_then(Json::str)) else { return false };
+                let children = std::mem::take(&mut self.dom[e].children);
+                for c in children {
+                    self.dom[c].parent = None;
+                }
+                if let Some(t) = id("t") {
+                    let node = self.dom.create(Element { tag: "#text".into(), text: Some(x.to_string()), ..Default::default() });
+                    self.register(node, t);
+                    self.dom.add(e, node);
+                }
+                true
+            }
+            "data" | "raw" => {
+                let (Some(e), Some(x)) = (get(self, "i"), m.get("x").and_then(Json::str)) else { return false };
+                self.dom[e].text = Some(x.to_string());
+                m.get("o").and_then(Json::str) == Some("data") || self.dom[e].tag == "style"
+            }
+            "insert" => {
+                let Some(parent) = get(self, "p") else { return false };
+                let before = id("b").and_then(|b| self.by_id.get(&b).copied());
+                let Some(n) = m.get("n") else { return false };
+                let node = self.materialize(n);
+                self.dom.insert_before(parent, node, before);
+                true
+            }
+            "remove" => {
+                let (Some(_), Some(e)) = (get(self, "p"), get(self, "i")) else { return false };
+                self.dom.detach(e);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn register(&mut self, node: ElementId, id: i32) {
+        self.ids.insert(node, id);
+        self.by_id.insert(id, node);
+    }
+
+    /// A node the DOM sent: one the page already has (it moved), or a new one built from it.
+    fn materialize(&mut self, n: &Json) -> ElementId {
+        let id = n.get("i").and_then(Json::int).unwrap_or(-1) as i32;
+        if let Some(&existing) = self.by_id.get(&id) {
+            return existing;
+        }
+        let Some(tag) = n.get("t").and_then(Json::str) else {
+            let text = n.get("x").and_then(Json::str).unwrap_or("").to_string();
+            let node = self.dom.create(Element { tag: "#text".into(), text: Some(text), ..Default::default() });
+            self.register(node, id);
+            return node;
+        };
+        let mut element = Element::new(tag);
+        element.text = n.get("r").and_then(Json::str).map(str::to_string);
+        if let Some(Json::Object(attributes)) = n.get("a") {
+            for (k, v) in attributes {
+                element.set_attr(k, v.str().unwrap_or("").to_string());
+            }
+        }
+        let node = self.dom.create(element);
+        self.register(node, id);
+        for c in n.get("c").map(Json::array).unwrap_or(&[]) {
+            let child = self.materialize(c);
+            self.dom.insert_before(node, child, None);
+        }
+        node
+    }
+}
+
+/// This node and every node under it, text included, in document order.
+fn nodes_and_self(dom: &Dom, n: ElementId) -> Vec<ElementId> {
+    let mut out = Vec::new();
+    let mut stack = vec![n];
+    while let Some(x) = stack.pop() {
+        out.push(x);
+        for &c in dom[x].children.iter().rev() {
+            stack.push(c);
+        }
+    }
+    out
+}

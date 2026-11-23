@@ -25,6 +25,13 @@ impl Json {
             _ => None,
         }
     }
+    pub fn boolean(&self) -> Option<bool> {
+        match self {
+            Json::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
     pub fn int(&self) -> Option<i64> {
         match self {
             Json::Number(n) if n.fract() == 0.0 => Some(*n as i64),

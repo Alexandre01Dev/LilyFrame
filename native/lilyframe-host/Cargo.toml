@@ -11,6 +11,8 @@ crate-type = ["rlib", "cdylib"]
 [dependencies]
 # The core, linked in: FrogLight and the C ABI build call it directly.
 lilyframe_ui = { path = "../lilyframe-ui" }
+# The HTML/CSS compiler in Rust: a site's page compiled in the process, and again as its scripts change it.
+lilyframe_compiler = { path = "../lilyframe-compiler" }
 
 [profile.release]
 panic = "unwind"

@@ -16,6 +16,7 @@ pub mod images;
 pub mod inflate;
 mod input;
 pub mod json;
+pub mod live;
 pub mod page;
 pub mod paint;
 pub mod paint_order;
@@ -42,11 +43,27 @@ pub struct Opened {
     pub scripts: Vec<bytecode::Bytecode>,
     /// The page's DOM for its scripts (`DOMS`), if any.
     pub dom: Option<scripts::Dom>,
+    /// The page compiled in the process (`open_site`), compiled again as its scripts change it.
+    pub live: Option<live::LiveSite>,
 }
 
 /// Reads a bundle and builds its page and document (not laid out yet: the first frame does).
 pub fn open(path: &std::path::Path, options: Option<view::ViewOptions>) -> Result<Opened, String> {
-    let mut bundle = bundle::Bundle::read_file(path)?;
+    open_bundle(bundle::Bundle::read_file(path)?, options)
+}
+
+/// Compiles the page `page` of the static site in `folder` in the process (no .NET, no bundle file) for a window of
+/// `width` by `height`, and builds it as `open` does; its scripts' changes compile it again.
+pub fn open_site(folder: &str, page: &str, width: f64, height: f64, options: Option<view::ViewOptions>) -> Result<Opened, String> {
+    let mut live = live::LiveSite::open(folder, page, width, height)?;
+    let bundle = live.compile()?;
+    let mut opened = open_bundle(bundle, options)?;
+    opened.live = Some(live);
+    Ok(opened)
+}
+
+/// Builds a bundle's page and document.
+pub fn open_bundle(mut bundle: bundle::Bundle, options: Option<view::ViewOptions>) -> Result<Opened, String> {
     let page = page::Page::from_bundle(&bundle)?;
     let default_file = bundle.faces.iter().find(|f| f.0.is_empty()).map(|f| f.1.clone()).unwrap_or_default();
     let default_file = if default_file.is_empty() { "C:/Windows/Fonts/times.ttf".to_owned() } else { default_file };
@@ -78,5 +95,6 @@ pub fn open(path: &std::path::Path, options: Option<view::ViewOptions>) -> Resul
         viewport,
         scripts: std::mem::take(&mut bundle.scripts),
         dom: bundle.dom.take(),
+        live: None,
     })
 }
