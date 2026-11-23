@@ -8413,14 +8413,27 @@ fn an_automatic_repeat_counts_the_repeats_beside_it() {
         &mut text,
         50.0,
         (0.0, 0.0),
-        &[(grid_part::TEMPLATE_COLUMNS, "repeat(auto-fit, 10px) repeat(100, 10px)")],
+        &[(
+            grid_part::TEMPLATE_COLUMNS,
+            "repeat(auto-fit, 10px) repeat(100, 10px)",
+        )],
     );
     let item = grid_item(
         10.0,
-        (GridLine::Line { number: 3, named: false }, GridLine::Auto),
+        (
+            GridLine::Line {
+                number: 3,
+                named: false,
+            },
+            GridLine::Auto,
+        ),
         (GridLine::Auto, GridLine::Auto),
     );
-    let ids = apply(&mut document, &[insert(None, grid), insert(Some(0), item)], &text);
+    let ids = apply(
+        &mut document,
+        &[insert(None, grid), insert(Some(0), item)],
+        &text,
+    );
     assert_eq!(rects_of(&document, &ids)[1], (10.0, 0.0, 10.0, 10.0));
 }
 
@@ -8434,7 +8447,12 @@ fn a_subgrid_ratio_item_follows_only_fixed_rows() {
     let auto = (GridLine::Auto, GridLine::Auto);
     let (mut document, _) = document();
     let mut text = String::new();
-    let mut grid = grid_container(&mut text, 1000.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "auto auto")]);
+    let mut grid = grid_container(
+        &mut text,
+        1000.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "auto auto")],
+    );
     grid.layout.justify_content = flex::JustifyContent::FlexStart;
     let mut both = grid_container(
         &mut text,
@@ -8452,16 +8470,35 @@ fn a_subgrid_ratio_item_follows_only_fixed_rows() {
     square.layout.height = Length::Auto;
     square.layout.aspect_ratio = Some(1.0);
     square.layout.align_self = Align::Stretch;
-    let mut sizer = grid_item(100.0, (GridLine::Line { number: 2, named: false }, GridLine::Auto), auto);
+    let mut sizer = grid_item(
+        100.0,
+        (
+            GridLine::Line {
+                number: 2,
+                named: false,
+            },
+            GridLine::Auto,
+        ),
+        auto,
+    );
     sizer.layout.width = Length::Points(10.0);
     let ids = apply(
         &mut document,
-        &[insert(None, grid), insert(Some(0), both), insert(Some(1), square), insert(Some(0), sizer)],
+        &[
+            insert(None, grid),
+            insert(Some(0), both),
+            insert(Some(1), square),
+            insert(Some(0), sizer),
+        ],
         &text,
     );
     assert_eq!(
         rects_of(&document, &ids)[1..],
-        [(0.0, 0.0, 0.0, 100.0), (0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 10.0, 100.0)]
+        [
+            (0.0, 0.0, 0.0, 100.0),
+            (0.0, 0.0, 100.0, 100.0),
+            (0.0, 0.0, 10.0, 100.0)
+        ]
     );
 }
 
@@ -8483,7 +8520,11 @@ fn a_block_level_replaced_box_keeps_its_natural_width() {
     image.layout.margin.left = Length::Auto;
     image.layout.margin.right = Length::Auto;
     image.layout.replaced = true;
-    let ids = apply(&mut document, &[insert(None, root), insert(Some(0), image)], "");
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), image)],
+        "",
+    );
     assert_eq!(rects_of(&document, &ids)[1], (88.5, 0.0, 15.0, 13.0));
 }
 
@@ -8495,7 +8536,12 @@ fn a_replaced_box_height_follows_its_limited_width() {
     use crate::flex::Position;
     struct Natural;
     impl Measurer for Natural {
-        fn measure(&mut self, _node: NodeId, key: u64, _request: MeasureRequest) -> Option<flex::Size> {
+        fn measure(
+            &mut self,
+            _node: NodeId,
+            key: u64,
+            _request: MeasureRequest,
+        ) -> Option<flex::Size> {
             Some(natural(key, _request))
         }
     }
@@ -8530,7 +8576,12 @@ fn a_replaced_box_height_follows_its_limited_width() {
         }
         let revision = document.document_revision();
         let ids: Vec<NodeId> = document
-            .apply_batch_text(revision, &[insert(None, root), insert(Some(0), image)], "", Some(&mut Natural))
+            .apply_batch_text(
+                revision,
+                &[insert(None, root), insert(Some(0), image)],
+                "",
+                Some(&mut Natural),
+            )
             .unwrap()
             .inserted_ids
             .into_iter()
@@ -8566,8 +8617,16 @@ fn an_absolute_replaced_box_keeps_its_natural_size() {
             image.layout.inset.left = Length::Points(10.0);
             image.layout.inset.right = Length::Points(10.0);
         }
-        let ids = apply(&mut document, &[insert(None, root), insert(Some(0), image)], "");
-        let expected = if vertical { (0.0, 10.0, 15.0, 13.0) } else { (10.0, 0.0, 15.0, 13.0) };
+        let ids = apply(
+            &mut document,
+            &[insert(None, root), insert(Some(0), image)],
+            "",
+        );
+        let expected = if vertical {
+            (0.0, 10.0, 15.0, 13.0)
+        } else {
+            (10.0, 0.0, 15.0, 13.0)
+        };
         assert_eq!(rects_of(&document, &ids)[1], expected, "{vertical}");
     }
 }

@@ -2015,7 +2015,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // A ratio gives an automatic height from the used width, its limits included, whatever the measurer
             // answered (CSS 2.1 §10.4, as Edge 158: a 200 × 200 image under max-width: 100px is 100 × 100).
             if let (Some(ratio), None) = (style.aspect_ratio, height) {
-                let from = transfer(measured_width, extra_width, extra_height, ratio, true, style.box_sizing);
+                let from = transfer(
+                    measured_width,
+                    extra_width,
+                    extra_height,
+                    ratio,
+                    true,
+                    style.box_sizing,
+                );
                 measured_height = clamp_dimension(from, style, false, cb_height, extra_height);
             }
             let size = Size {
@@ -4873,10 +4880,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // A replaced box is sized as an inline one, not stretched between its insets (CSS 2.1 §10.3.8, §10.6.5, as
         // Edge 158): its automatic margins, else its right and bottom insets, give way.
         let stretches = !style.replaced;
-        if let (true, true, Some(left), Some(right)) = (stretches, style.width.is_auto(), left, right) {
+        if let (true, true, Some(left), Some(right)) =
+            (stretches, style.width.is_auto(), left, right)
+        {
             forced_width = Some((cb_width - left - right - margins.horizontal()).max(0.0));
         }
-        if let (true, true, Some(top), Some(bottom)) = (stretches, style.height.is_auto(), top, bottom) {
+        if let (true, true, Some(top), Some(bottom)) =
+            (stretches, style.height.is_auto(), top, bottom)
+        {
             forced_height = Some((cb_height - top - bottom - margins.vertical()).max(0.0));
         }
         // With both pairs of insets and both sizes auto, the insets give the width and the ratio the height.

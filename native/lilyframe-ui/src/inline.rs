@@ -1289,7 +1289,11 @@ impl<'s, S: Source> Breaker<'s, S> {
                     spaced = false;
                     let segment = self.segment(&from);
                     widest = widest.max(segment.width);
-                    last = if segment.pieces == 0 { ended } else { Some(segment.width) };
+                    last = if segment.pieces == 0 {
+                        ended
+                    } else {
+                        Some(segment.width)
+                    };
                     cursor = segment.after;
                 }
                 Some(Piece::Space { .. }) => spaced = true,
