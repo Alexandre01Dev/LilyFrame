@@ -551,15 +551,23 @@ fn strip_font_kind(name: &str) -> &str {
 }
 
 /// The options a page of the site in `folder` is compiled with (its style sheets, images, fonts found in the site),
-/// the page's file and its folder.
+/// and the page's file.
 pub fn site_options(folder: &str, page: &str, options: CompileOptions) -> (CompileOptions, String) {
     let root = full_path(folder);
     let file = full_path(&combine(&root, page));
     let directory = directory_of(&file);
+    (page_options(&root, &directory, options), file)
+}
+
+/// The options a page in `directory` of the site in `root` (both full paths) is compiled with: its style sheets,
+/// images and fonts found in the site from that folder (`StaticSite.Options`; an iframe's `srcdoc` page is in its
+/// parent page's folder).
+pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> CompileOptions {
+    let (root, directory) = (root.to_string(), directory.to_string());
     let (r1, d1) = (root.clone(), directory.clone());
     let (r2, d2) = (root.clone(), directory.clone());
     let (r3, d3) = (root.clone(), directory.clone());
-    let options = CompileOptions {
+    CompileOptions {
         load_stylesheet: Some(Rc::new(move |href: &str| {
             Some(match resolve(&r1, &d1, href) {
                 Some(css) => match std::fs::read(&css).map(|b| decode_text(&b)) {
@@ -573,38 +581,15 @@ pub fn site_options(folder: &str, page: &str, options: CompileOptions) -> (Compi
         font_metrics: options.font_metrics.clone().or_else(|| Some(Rc::new(font_metrics))),
         text_width: options.text_width.clone().or_else(|| Some(Rc::new(text_width))),
         resolve_image: Some(Rc::new(move |src: &str| image_address(&r3, &d3, src))),
-        site: Some((root.clone(), directory.clone())),
+        site: Some((root, directory)),
         ..options
-    };
-    (options, file)
+    }
 }
 
 /// Compiles the page `page` of the site in `folder` with `options` (as `StaticSite.Compile`, offline).
 pub fn compile_site(folder: &str, page: &str, options: CompileOptions) -> std::io::Result<CompiledPage> {
-    let root = full_path(folder);
-    let file = full_path(&combine(&root, page));
-    let directory = directory_of(&file);
+    let (options, file) = site_options(folder, page, options);
     let html = decode_text(&std::fs::read(&file)?);
-    let (r1, d1) = (root.clone(), directory.clone());
-    let (r2, d2) = (root.clone(), directory.clone());
-    let (r3, d3) = (root.clone(), directory.clone());
-    let options = CompileOptions {
-        load_stylesheet: Some(Rc::new(move |href: &str| {
-            Some(match resolve(&r1, &d1, href) {
-                Some(css) => match std::fs::read(&css).map(|b| decode_text(&b)) {
-                    Ok(text) => rebase_urls(&text, &directory_of(&css), &r1),
-                    Err(_) => String::new(),
-                },
-                None => String::new(),
-            })
-        })),
-        image_size: Some(Rc::new(move |src: &str| image_address(&r2, &d2, src).and_then(|a| image_size(&a)))),
-        font_metrics: options.font_metrics.clone().or_else(|| Some(Rc::new(font_metrics))),
-        text_width: options.text_width.clone().or_else(|| Some(Rc::new(text_width))),
-        resolve_image: Some(Rc::new(move |src: &str| image_address(&r3, &d3, src))),
-        site: Some((root.clone(), directory.clone())),
-        ..options
-    };
     Ok(compile(&html, options))
 }
 
@@ -669,14 +654,21 @@ mod tests {
 /// The window LilyFrameDesktop shows the page in: the page's viewport as a box around its root (its overflow, its
 /// scrollbar's width, its canvas, white when the page leaves it transparent).
 pub fn viewport_root(page: &mut CompiledPage) -> Option<crate::node::NodeId> {
-    use crate::ui::{UiDisplay, UiStyle};
+    viewport_root_in(page, 0xFFFFFFFF, false)
+}
+
+/// The box a compiled page fills (`LilyIframePages.Viewport`): its root in a box of the window's size that scrolls as
+/// the page says (not at all with `no_scrolling`, an iframe's `scrolling="no"`), its canvas the page's background, or
+/// `canvas` when it has none (white for a window, transparent, 0, for an iframe: its parent shows through).
+pub fn viewport_root_in(page: &mut CompiledPage, canvas: u32, no_scrolling: bool) -> Option<crate::node::NodeId> {
+    use crate::ui::{UiDisplay, UiOverflow, UiStyle};
     let root = page.root?;
     let viewport = page.viewport.clone().unwrap_or_default();
     let mut node = crate::node::Node::new(UiStyle {
         display: UiDisplay::Block,
-        overflow: viewport.overflow,
-        scrollbar_width: viewport.scrollbar_width,
-        rgba: if viewport.canvas_rgba != 0 { viewport.canvas_rgba } else { 0xFFFFFFFF },
+        overflow: if no_scrolling { UiOverflow::Hidden } else { viewport.overflow },
+        scrollbar_width: if no_scrolling { 0.0 } else { viewport.scrollbar_width },
+        rgba: if viewport.canvas_rgba != 0 { viewport.canvas_rgba } else { canvas },
         ..UiStyle::initial()
     });
     node.name = Some("#viewport".into());
