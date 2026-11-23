@@ -4041,7 +4041,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // A table is as wide as its content, within the line (CSS 2.1 §17.5.2), as if aligned.
             let aligned = aligned || child_style.display == Display::Table;
             // An orthogonal box's width is its block size, from its content (`frame.rs`).
-            let fill = if child_style.width.is_auto()
+            // `stretch` fills the line as `auto` does, beside the floats a box that avoids them is beside.
+            let fill = if (child_style.width.is_auto() || child_style.width == Length::Stretch)
                 && !ratio_width
                 && !aligned
                 && !self.orthogonal(child)
@@ -5165,6 +5166,8 @@ fn reads_room(style: &Style, row: bool) -> bool {
         reads(style.width) || reads(style.min_width) || reads(style.max_width)
     } else {
         style.height == Length::Stretch
+            || style.min_height == Length::Stretch
+            || style.max_height == Length::Stretch
     }
 }
 
@@ -5189,27 +5192,31 @@ fn clamp_dimension(
     {
         return value.max(extra);
     }
-    let minimum = dimension(
-        if row {
-            style.min_width
-        } else {
-            style.min_height
-        },
-        reference,
-        extra,
-        style,
-    )
+    // A `stretch` minimum or maximum height (CSS Sizing 3 §3.2): the containing block's definite height less the box's
+    // margins (and an absolute box's insets), none with an indefinite one.
+    let limit = |length: Length| {
+        if !row && length == Length::Stretch {
+            let insets = if style.position.out_of_flow() {
+                style.inset.resolve(reference).vertical()
+            } else {
+                0.0
+            };
+            let margins = style.margin.resolve(None).vertical();
+            return reference.map(|cb| (cb - insets - margins).max(extra));
+        }
+        dimension(length, reference, extra, style)
+    };
+    let minimum = limit(if row {
+        style.min_width
+    } else {
+        style.min_height
+    })
     .unwrap_or(extra);
-    let maximum = dimension(
-        if row {
-            style.max_width
-        } else {
-            style.max_height
-        },
-        reference,
-        extra,
-        style,
-    )
+    let maximum = limit(if row {
+        style.max_width
+    } else {
+        style.max_height
+    })
     .unwrap_or(INFINITY);
     f64::max(minimum, f64::min(value, maximum))
 }

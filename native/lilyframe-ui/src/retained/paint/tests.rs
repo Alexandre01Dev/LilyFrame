@@ -6750,3 +6750,57 @@ fn a_float_after_a_break_and_spaces_goes_on_the_next_line() {
     let rects = rects_of(&document, &ids);
     assert_eq!((rects[5].0, rects[5].1), (40.0, 18.0));
 }
+
+/// `stretch` limits and widths as Edge 158 lays them out (WPT css-sizing `stretch/block-height-001`,
+/// `stretch/bfc-next-to-float-1`): a `min-height: stretch` fills a definite containing block (nothing in an indefinite
+/// one), a `max-height: stretch` caps a taller content there, and a `width: stretch` flow root beside a float takes the
+/// room beside it, as `auto` does.
+#[test]
+fn stretch_limits_fill_a_definite_containing_block() {
+    use crate::flex::Position;
+    let block = |width: Option<f64>, height: Option<f64>| {
+        let mut style = sized(width.unwrap_or(0.0), height.unwrap_or(0.0));
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        style.layout.width = width.map_or(Length::Auto, Length::Points);
+        style.layout.height = height.map_or(Length::Auto, Length::Points);
+        style
+    };
+    let lay_out = |operations: &[Mutation]| {
+        let (mut document, _) = document();
+        let ids = apply(&mut document, operations, "");
+        rects_of(&document, &ids)
+    };
+    let root = block(Some(1000.0), Some(600.0));
+    let mut minimum = block(None, None);
+    minimum.layout.min_height = Length::Stretch;
+    let mut maximum = block(None, None);
+    maximum.layout.max_height = Length::Stretch;
+    for (container, child, content, expected) in [
+        (Some(100.0), minimum, 20.0, 100.0),
+        (None, minimum, 20.0, 20.0),
+        (Some(100.0), maximum, 120.0, 100.0),
+        (None, maximum, 120.0, 120.0),
+    ] {
+        let rects = lay_out(&[
+            insert(None, root),
+            insert(Some(0), block(None, container)),
+            insert(Some(1), child),
+            insert(Some(2), block(Some(20.0), Some(content))),
+        ]);
+        assert_eq!(rects[2].3, expected, "{container:?} {content}");
+    }
+    let mut float = block(Some(100.0), Some(100.0));
+    float.layout.float = crate::flex::Float::Left;
+    let mut root_beside = block(None, Some(100.0));
+    root_beside.layout.display = Display::FlowRoot;
+    root_beside.layout.width = Length::Stretch;
+    let rects = lay_out(&[
+        insert(None, root),
+        insert(Some(0), block(Some(200.0), None)),
+        insert(Some(1), float),
+        insert(Some(1), root_beside),
+    ]);
+    assert_eq!(rects[3], (100.0, 0.0, 100.0, 100.0));
+}
