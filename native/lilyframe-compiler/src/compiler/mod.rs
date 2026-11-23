@@ -11,6 +11,9 @@ mod paint;
 mod pseudo;
 mod states;
 
+/// A CSS colour as straight 0xRRGGBBAA (the C# `HtmlCssCompiler.ParseColor`): what an SVG image's paints are read with.
+pub use paint::parse_color;
+
 use crate::casing::InvariantCase;
 use crate::cascade::{Cascade, Cascaded, Loader, Media, Origin};
 use crate::computed::{CompiledScrollbar, Computed};
