@@ -5,6 +5,20 @@
   // moves its own ranges only (every realm's change reaches every realm, and a test's thousands of ranges elsewhere
   // are not looked at). A range is filed again when the API puts it elsewhere (setStart/End, select*, a new range).
   const rangesByDoc = new Map(); // document id -> Set<WeakRef<Range>>
+  // An Attr as a boundary (its root is itself, its length 0), as the DOM allows: a native stand-in of its own (a detached,
+  // empty fragment of its document) carries it in the ranges' ids; the containers give the Attr back.
+  const attrStandIns = new WeakMap(); // Attr -> stand-in id
+  const standInAttrs = new Map(); // stand-in id -> Attr
+  function attrStandIn(attr) {
+    let id = attrStandIns.get(attr);
+    if (id === undefined) {
+      id = N.createFragment(idOf(attr.ownerDocument) ?? N.main());
+      attrStandIns.set(attr, id);
+      standInAttrs.set(id, attr);
+    }
+    return id;
+  }
+  const wrapBoundary = (id) => standInAttrs.get(id) ?? wrap(id);
   const rangeDocOf = (id) => (N.kind(id) === 9 ? id : N.owner(id));
   function fileRange(range) {
     const s = rangeState.get(range);
@@ -39,9 +53,9 @@
   }
   class AbstractRange {
     constructor() { throw new TypeError('Illegal constructor'); }
-    get startContainer() { return wrap(rangeState.get(this).sn); }
+    get startContainer() { return wrapBoundary(rangeState.get(this).sn); }
     get startOffset() { return rangeState.get(this).so; }
-    get endContainer() { return wrap(rangeState.get(this).en); }
+    get endContainer() { return wrapBoundary(rangeState.get(this).en); }
     get endOffset() { return rangeState.get(this).eo; }
     get collapsed() { const s = rangeState.get(this); return s.sn === s.en && s.so === s.eo; }
   }
@@ -74,7 +88,7 @@
       const s = rangeState.get(this);
       let c = s.sn;
       while (!inclusiveAncestor(c, s.en)) c = N.parent(c);
-      return wrap(c);
+      return wrapBoundary(c);
     }
     setStart(node, offset) { setBoundary(this, node, offset, true); }
     setEnd(node, offset) { setBoundary(this, node, offset, false); }
@@ -147,6 +161,8 @@
     insertNode(node) {
       requireNode(node, 'insertNode');
       const s = rangeState.get(this);
+      // An Attr is not inserted, and nothing goes into one.
+      if (attrState.has(node) || standInAttrs.has(s.sn)) throw fail('HierarchyRequestError', 'The node cannot be inserted there.');
       const id = idOf(node);
       const sk = N.kind(s.sn);
       if (sk === 7 || sk === 8 || (sk === 3 && !N.parent(s.sn)) || s.sn === id) throw fail('HierarchyRequestError', 'The node cannot be inserted there.');
@@ -178,7 +194,9 @@
     }
     cloneRange() {
       const r = new Range();
-      Object.assign(rangeState.get(r), rangeState.get(this));
+      const { sn, so, en, eo } = rangeState.get(this);
+      Object.assign(rangeState.get(r), { sn, so, en, eo });
+      fileRange(r);
       return r;
     }
     detach() {}
@@ -245,6 +263,7 @@
   }
   constants(Range, { START_TO_START: 0, START_TO_END: 1, END_TO_END: 2, END_TO_START: 3 });
   function rangeNode(node) {
+    if (node !== null && typeof node === 'object' && attrState.has(node)) return attrStandIn(node);
     const id = idOf(node);
     if (id === undefined) throw new TypeError("The parameter is not of type 'Node'.");
     return id;
