@@ -6229,6 +6229,28 @@ fn writing_modes_lay_out_as_edge_does() {
         left: Length::Points(20.0),
         ..EdgeLengths::AUTO
     };
+    // Percentage padding (zero where 0).
+    let edged = |mut style: Style, [top, right, bottom, left]: [f64; 4]| {
+        let percent = |value: f64| {
+            if value == 0.0 {
+                Length::Points(0.0)
+            } else {
+                Length::Percent(value)
+            }
+        };
+        style.layout.padding = EdgeLengths {
+            left: percent(left),
+            top: percent(top),
+            right: percent(right),
+            bottom: percent(bottom),
+        };
+        style
+    };
+    let mut shifted = relative(block(Some(100.0), Some(100.0)));
+    shifted.layout.inset = EdgeLengths {
+        left: Length::Points(15.0),
+        ..EdgeLengths::AUTO
+    };
     let mut half = mode(block(Some(20.0), None), rl);
     half.layout.height = Length::Percent(50.0);
     let mut shrink_root = mode(block(None, Some(200.0)), rl);
@@ -6457,6 +6479,24 @@ fn writing_modes_lay_out_as_edge_does() {
             "vertical-rl percentages and padding",
             vec![(None, padded), (c, mode(percent, rl))],
             vec![[0.0, 0.0, 306.0, 204.0], [264.0, 21.0, 40.0, 100.0]],
+        ),
+        (
+            "an orthogonal box's percentage padding, against its containing block's inline size",
+            vec![
+                (None, mode(block(Some(101.0), None), rl)),
+                (
+                    c,
+                    flex(mode(edged(block(None, None), [0.0, 5.0, 0.0, 0.0]), rl)),
+                ),
+                (Some(1), edged(block(None, None), [0.0, 10.0, 0.0, 0.0])),
+                (Some(2), shifted),
+            ],
+            vec![
+                [0.0, 0.0, 101.0, 100.0],
+                [-14.0, 0.0, 115.0, 100.0],
+                [-14.0, 0.0, 110.0, 100.0],
+                [1.0, 0.0, 100.0, 100.0],
+            ],
         ),
         (
             "vertical-lr absolute insets",

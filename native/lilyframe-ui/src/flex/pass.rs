@@ -771,6 +771,7 @@ impl Workspace {
             frame: WritingMode::HorizontalTb,
             uniform: !source.writing_modes(),
             viewport: (available.width, available.height),
+            basis: None,
         }
         .run(root, available);
         // Scratch is empty after a successful pass; an error leaves whatever the failed call had pushed.
@@ -961,6 +962,9 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     /// The available size the pass was given (physical): an orthogonal box's room where its containing block gives
     /// none.
     viewport: (Option<f64>, Option<f64>),
+    /// The orthogonal box being laid out in its own frame and the size its own percentage margins and padding resolve
+    /// against: its containing block's inline size, in the containing block's writing mode (`across`).
+    basis: Option<(u32, Option<f64>)>,
 }
 
 impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
@@ -976,6 +980,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         } else {
             let variant = &self.ws.variants[(node & !VARIANT) as usize];
             Cow::Owned(frame::relogical(&variant.style, variant.frame, self.frame))
+        }
+    }
+
+    /// What a node's own percentage margins and padding resolve against: its containing block's width, but for an
+    /// orthogonal box laid out in its own frame (`across`).
+    fn edge_basis(&self, node: u32, cb_width: Option<f64>) -> Option<f64> {
+        match self.basis {
+            Some((root, basis)) if root == node => basis,
+            _ => cb_width,
         }
     }
 
@@ -1003,6 +1016,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let outer = self.frame;
         let inner = self.writing_mode(node);
         let swap = outer.is_vertical() != inner.is_vertical();
+        let saved = self.basis;
+        if swap {
+            self.basis = Some((node, cb_width));
+        }
         let turn = |pair: (Option<f64>, Option<f64>)| if swap { (pair.1, pair.0) } else { pair };
         let (cb_width, cb_height) = turn((cb_width, cb_height));
         let (forced_width, forced_height) = turn((forced_width, forced_height));
@@ -1031,6 +1048,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             indefinite_height && !swap,
         );
         self.frame = outer;
+        self.basis = saved;
         let record = self.ws.records[result? as usize];
         let (width, height) = if swap {
             (record.height, record.width)
@@ -1476,6 +1494,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // time (`float.rs`).
         let around = matches!(self.shared, Some((shared, space))
             if shared == node && self.ws.exclusions.len() > space.base);
+        // An orthogonal root's percentage margins and padding read a basis the key does not hold.
+        let based = self.basis.is_some_and(|(root, _)| root == node)
+            && (style
+                .margin
+                .lengths()
+                .into_iter()
+                .any(|length| matches!(length, Length::Percent(_)))
+                || style
+                    .padding
+                    .lengths()
+                    .into_iter()
+                    .any(|length| matches!(length, Length::Percent(_))));
+        let around = around || based;
         if !around && let Some(cached) = self.lookup_layout(node, bits, present) {
             return Ok(cached);
         }
@@ -1532,8 +1563,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if style.display == Display::None {
             return self.hidden(node, depth);
         }
-        let padding = style.padding.resolve(cb_width);
-        let margin = style.margin.resolve(cb_width);
+        let basis = self.edge_basis(node, cb_width);
+        let padding = style.padding.resolve(basis);
+        let margin = style.margin.resolve(basis);
         let extra_width = padding.horizontal() + style.border.horizontal();
         let extra_height = padding.vertical() + style.border.vertical();
         let mut width =
@@ -2218,13 +2250,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if !self.uniform && self.writing_mode(node) != self.frame {
             let outer = self.frame;
             let inner = self.writing_mode(node);
+            let saved = self.basis;
             self.frame = inner;
             let result = if inner.is_vertical() != outer.is_vertical() {
+                self.basis = Some((node, cb_width));
                 self.intrinsic(node, depth, !row, minimum, cb_height, cb_width)
             } else {
                 self.intrinsic(node, depth, row, minimum, cb_width, cb_height)
             };
             self.frame = outer;
+            self.basis = saved;
             return result;
         }
         let (bits, present) = intrinsic_key(&self.style(node), row, true, cb_width, cb_height);
@@ -2236,7 +2271,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if style.display == Display::None {
             return Ok(0.0);
         }
-        let extra = extra_of(&style, row, cb_width);
+        let extra = extra_of(&style, row, self.edge_basis(node, cb_width));
         // A replaced box with a percentage width or maximum width contributes as if they resolved against zero to a
         // min-content width (CSS Sizing 3 §5.2.2, compressible replaced elements; Edge 158).
         let compressible = row
@@ -2260,7 +2295,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // A definite size, or the size its ratio gives, is the contribution: the content's would be thrown away.
         let transferred = match (specified, style.aspect_ratio) {
             (None, Some(ratio)) => {
-                let other_extra = extra_of(&style, !row, cb_width);
+                let other_extra = extra_of(&style, !row, self.edge_basis(node, cb_width));
                 dimension(
                     if row { style.height } else { style.width },
                     if row { cb_height } else { cb_width },
@@ -2287,7 +2322,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         // A ratio transfers the other axis's limits (CSS Sizing 4 §5.2.1): a min-height makes a min-width.
         if let (Some(ratio), None) = (style.aspect_ratio, specified) {
-            let other = extra_of(&style, !row, cb_width);
+            let other = extra_of(&style, !row, self.edge_basis(node, cb_width));
             result = transferred_limits(
                 &style,
                 row,
@@ -2367,7 +2402,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 },
                 0.0,
             );
-            let extra_other = extra_of(&style, !row, cb_width);
+            let extra_other = extra_of(&style, !row, self.edge_basis(node, cb_width));
             let other_reference = if row { cb_height } else { cb_width };
             // The leaf is measured at its definite cross size, within its min and max sizes (Chromium measures
             // `width: 100%; max-width: 200px` text at 200).
@@ -2384,7 +2419,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 None
             } else {
                 cb_width.map(|width| {
-                    let available = width - sum(style.margin.resolve(cb_width), true);
+                    let available =
+                        width - sum(style.margin.resolve(self.edge_basis(node, cb_width)), true);
                     let maximum = dimension(style.max_width, cb_width, extra_other, &style);
                     f64::min(available, maximum.unwrap_or(INFINITY)).max(0.0)
                 })
@@ -2417,14 +2453,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if let Some(value) = self.lookup_intrinsic(node, flags, bits, present) {
             return Ok(value);
         }
-        let extra_width = extra_of(&style, true, cb_width);
-        let extra_height = extra_of(&style, false, cb_width);
+        let extra_width = extra_of(&style, true, self.edge_basis(node, cb_width));
+        let extra_height = extra_of(&style, false, self.edge_basis(node, cb_width));
         // The inner width the children see: the definite width within the min and max widths; for a block size
         // with an auto width, the containing block's width the container fills (less its margins).
         let inner_width = dimension(style.width, cb_width, extra_width, &style)
             .or_else(|| {
                 (!row).then_some(cb_width).flatten().map(|width| {
-                    (width - sum(style.margin.resolve(cb_width), true)).max(extra_width)
+                    (width - sum(style.margin.resolve(self.edge_basis(node, cb_width)), true))
+                        .max(extra_width)
                 })
             })
             .map(|width| {
