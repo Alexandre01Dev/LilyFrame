@@ -209,6 +209,20 @@ public static class NativeCoreBridge
                 style.ContentKind = UiContentKind.Measured;
                 style.Content = content = _nextContent++;
             }
+            else if (node.Node.Kind == NodeKind.WebView)
+            {
+                // A replaced box, as an iframe is: 300 x 150 when its style gives it no size (Chromium's). The host's
+                // web view module draws the page in it.
+                if (style.Width.Unit == UiLengthUnit.Auto)
+                {
+                    style.Width = UiLength.Points(300);
+                }
+
+                if (style.Height.Unit == UiLengthUnit.Auto)
+                {
+                    style.Height = UiLength.Points(150);
+                }
+            }
 
             Add(parent, node, node.Path, style, content);
             int self = _operations.Count - 1;
@@ -359,9 +373,10 @@ public static class NativeCoreBridge
                 NodeKind.Image when model.GetProp("decorative") is not BoolProp { Value: true } => UiRole.Image,
                 NodeKind.List => UiRole.List,
                 NodeKind.ListItem => UiRole.ListItem,
+                NodeKind.WebView => UiRole.Group,
                 _ => UiRole.None,
             };
-            if (model.Kind == NodeKind.Link)
+            if (model.Kind is NodeKind.Link or NodeKind.WebView)
             {
                 // An a[href] is in the sequential focus order, in tree order (tabindex 0).
                 style.SetFocusable(0);
@@ -372,6 +387,7 @@ public static class NativeCoreBridge
                 NodeKind.Link => (model.GetProp("label") as StringProp)?.Value,
                 NodeKind.Image when model.GetProp("decorative") is not BoolProp { Value: true } =>
                     (model.GetProp("alt") as StringProp)?.Value,
+                NodeKind.WebView => (model.GetProp("title") as StringProp ?? model.GetProp("label") as StringProp)?.Value,
                 _ => null,
             };
             if (!string.IsNullOrWhiteSpace(label))
