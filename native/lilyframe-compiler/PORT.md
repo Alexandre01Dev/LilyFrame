@@ -43,6 +43,18 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 - What it took beyond the port: .NET's invariant casing (`casing.rs`, dumped from the runtime: simple mappings, no
   Turkish i), a negative zero kept (`-0pt` is -0px), File.ReadAllText's byte order marks.
 
+## In memory (the Rust's own)
+
+- A node's style is shared (`node::SharedStyle`, copied when a node writes it) and its rare parts (field, strut,
+  outline, grid and placement, media, border sides, images, counter, natural size, gauge) are boxed: a `Node` is 536
+  bytes, not 2,528. The computed values share their style the same way.
+- A page kept for its states interns the styles of its nodes and of the computed values it keeps
+  (`Tree::intern_styles`), and keeps no room it does not use (the computed values' table shrunk once the leaves are
+  dropped, the viewport's node one more place in the tree). On big-wikipedia-earth (28,061 nodes, 6,239 computed values
+  kept) what stays for the states is about 40 MB instead of about 100: the tree 16.5 MB, the computed values 12, the
+  DOM 6, the cascade 4.5 (live heap, counted by a counting allocator). The records, and so every check above, are
+  unchanged.
+
 ## Not ported yet
 
 - An iframe's own page (`LilyIframe`): its box is sized and filled as the C# does, its page is not compiled.
