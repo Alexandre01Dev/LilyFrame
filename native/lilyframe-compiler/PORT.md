@@ -1,15 +1,15 @@
 # The C# compiler, file by file
 
-Reference: FrogEngine-Csharp `lf-lily-desktop-host` f8936d9f (merged into `lily/froglight-bundle`), the core at
+Reference: FrogEngine-Csharp `lf-lily-desktop-host` d3bc279a (merged into `lily/froglight-bundle`), the core at
 document ABI 37 (`lily/css-transforms` f7e5e0e merged here: transforms, rotations drawn; justify-self baseline at 36; direction, size containment, sticky, last
 baseline, subgrids, line clamping, flex-wrap balance since ABI 33; writing modes since ABI 25). Pages are
 compiled as Edge shows them: scripting on (a noscript not rendered), prefers-color-scheme from the platform (the
 Windows apps' theme, `site::platform_dark`). Oracle: `LilyFrameDesktop --site <dir> --size 1000x1000 --bundle x.lfb` (bundle
-format 12: the core's 904-byte style, a text's font size a double, a replaced element's natural size as tag 28, a
+format 13: the core's 904-byte style, a text's font size a double, a replaced element's natural size as tag 28, a
 gauge as tag 29, a list box's, option's, checkbox's, radio button's or drop-down list's choice as tag 30, an iframe as
 tag 31, a radio button's group as tag 32, a label's for as tag 33, an element's transitions as tag 34 and animations
 as tag 35, with the lengths they move since 11 and the keyframes' fonts since 12, an element's group opacity as tag 36
-and a text leaf's fixed line height as FLAGS 16 since 12), built
+and a text leaf's fixed line height as FLAGS 16 since 12, every background layer chained under an image since 13), built
 with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in release (the .NET build copies that
 `lilyframe_ui.dll`, it does not build it).
 
@@ -39,6 +39,9 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 
 ## Checked before (at 421d29ed, document ABI 36)
 
+- `LilyGradient.cs` is `gradient.rs` (read for the compiler, drawn by the host); `Backdrop` and `LayerImage` are
+  `compiler::compute::backdrop` and `layer_image`. `StaticSite.cs`'s macOS fonts (PlatformFonts.ReadMac) are not ported:
+  the Rust compiler reads Windows' fonts.
 - `CssTransform.cs` is `compiler/transform.rs`; `LilyTransitions.cs` and `LilyAnimations.cs` are `motion.rs` for what
   the compiler builds (transition specs, timing functions, animation lists, keyframes computed as the element with
   their declarations over it) and `lilyframe_host::motion` for the runners.
