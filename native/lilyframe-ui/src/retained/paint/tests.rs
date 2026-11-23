@@ -9635,3 +9635,47 @@ fn a_fixed_table_s_percentage_widths_are_of_the_cell_s_box() {
         (102.0, 102.0, 49.0, 49.0)
     );
 }
+
+/// A line is as narrow as the floats beside any of its height leave it, not only those beside its strut (as Edge 158
+/// lays out WPT CSS2 `floats-wrap-top-below-inline-001l`): under a 50 x 75 left float and a 100 x 75 one that clears
+/// it, two 200 x 50 top-aligned inline-blocks in a 400 wide block go at 50 on the first line, and at 100 on the second
+/// (50 to 100 high, beside both floats).
+#[test]
+fn a_line_is_as_narrow_as_the_floats_beside_its_height_leave_it() {
+    use crate::flex::{Clear, Float, Position, VerticalAlign};
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut block = sized(400.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.position = Position::Static;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let float = |width: f64, clear: Clear| {
+        let mut style = sized(width, 75.0);
+        style.layout.display = Display::Block;
+        style.layout.float = Float::Left;
+        style.layout.clear = clear;
+        style
+    };
+    let inline_block = || {
+        let mut style = sized(200.0, 50.0);
+        style.layout.display = Display::FlowRoot;
+        style.layout.inline = true;
+        style.layout.vertical_align = VerticalAlign::Top;
+        style
+    };
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block),
+            insert(Some(0), float(50.0, Clear::Left)),
+            insert(Some(0), float(100.0, Clear::Left)),
+            insert(Some(0), inline_block()),
+            insert(Some(0), inline_block()),
+        ],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[3].0, rects[3].1), (50.0, 0.0));
+    assert_eq!((rects[4].0, rects[4].1), (100.0, 50.0));
+}
