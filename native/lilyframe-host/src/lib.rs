@@ -30,7 +30,7 @@ pub mod style;
 pub mod truetype;
 pub mod view;
 
-pub use input::{Pointer, PointerKind, keys};
+pub use input::{Pointer, PointerKind, keys, scroll_phase};
 
 use std::collections::HashMap;
 

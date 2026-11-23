@@ -20,6 +20,28 @@ pub enum PointerKind {
     Up,
     /// The wheel: `notches` positive scroll down.
     Scroll,
+    /// A precise scroll (a trackpad, a Magic Mouse): `notches` is pixels, positive scroll down, applied at once and
+    /// never animated (the system's momentum carries it on). See `View::precise_scroll`.
+    Pixels,
+}
+
+/// The scroller a precise gesture is latched to, from its first movement to the next gesture (macOS latches a gesture,
+/// its momentum included, to the scroller it began over).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScrollLatch {
+    Window,
+    Field(usize),
+}
+
+/// window_scroll_event's phase codes (the fingers' gesture and the momentum's).
+pub mod scroll_phase {
+    pub const NONE: u8 = 0;
+    pub const MAY_BEGIN: u8 = 1;
+    pub const BEGAN: u8 = 2;
+    pub const CHANGED: u8 = 3;
+    pub const STATIONARY: u8 = 4;
+    pub const ENDED: u8 = 5;
+    pub const CANCELLED: u8 = 6;
 }
 
 /// A pointer event in window coordinates.
@@ -307,6 +329,16 @@ impl View {
             PointerKind::Scroll if self.scrolls() => {
                 let delta = self.options.behavior.wheel_delta(e.notches as f64, self.bounds.h as f64);
                 self.scroll_by(delta, true);
+                true
+            }
+            PointerKind::Pixels if self.scrolls() => {
+                if self.scroll_latch.is_none() {
+                    self.scroll_latch = Some(ScrollLatch::Window);
+                }
+                // As the fingers move: at once, from where the page is (a wheel's animation still running stops).
+                self.motion.stop();
+                let to = (self.scroll_y + e.notches).clamp(0.0, self.max_scroll_y());
+                self.set_scroll_y(to);
                 true
             }
             PointerKind::Down if e.button == 0 && on_bar => {
@@ -680,19 +712,34 @@ impl View {
     // ---- Fields ----
 
     fn field_wheel(&mut self, e: &Pointer, local: (f32, f32)) -> bool {
-        if e.kind != PointerKind::Scroll {
+        let pixels = e.kind == PointerKind::Pixels;
+        if e.kind != PointerKind::Scroll && !pixels {
             return false;
         }
-        let Some(n) = self.field_node_of(self.deepest_at(local.0, local.1)) else { return false };
+        // A precise gesture latched to the window, or to a field, stays there (the pointer may cross other fields).
+        let latched = if pixels { self.scroll_latch } else { None };
+        let n = match latched {
+            Some(ScrollLatch::Window) => return false,
+            Some(ScrollLatch::Field(n)) => n,
+            None => {
+                let Some(n) = self.field_node_of(self.deepest_at(local.0, local.1)) else { return false };
+                n
+            }
+        };
         if !self.fields.get(&n).is_some_and(|f| f.multiline()) {
             return false;
         }
         let max = self.field_max_scroll_y(n);
         let now = self.field_scroll_y.get(&n).copied().unwrap_or(0.0);
         let height = self.field_inner(n, true).map(|r| r.h).unwrap_or(0.0);
-        let next = (now + self.options.behavior.wheel_delta(e.notches as f64, height as f64) as f32).clamp(0.0, max);
+        let delta = if pixels { e.notches } else { self.options.behavior.wheel_delta(e.notches as f64, height as f64) as f32 };
+        let next = (now + delta).clamp(0.0, max);
         if next == now {
-            return false;
+            // Latched to it, the field keeps the gesture even at its end.
+            return latched.is_some();
+        }
+        if pixels {
+            self.scroll_latch = Some(ScrollLatch::Field(n));
         }
         self.field_scroll_y.insert(n, next);
         true

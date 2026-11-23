@@ -217,6 +217,8 @@ pub struct View {
     pub(crate) reveal_caret: bool,
     pub(crate) field_scroll: HashMap<usize, f32>,
     pub(crate) field_scroll_y: HashMap<usize, f32>,
+    /// The scroller the current precise gesture is latched to (see `precise_scroll`).
+    pub(crate) scroll_latch: Option<crate::input::ScrollLatch>,
     rest_look: HashMap<usize, (u32, u32)>,
     pub(crate) field_selecting: bool,
     pub(crate) field_presses: u32,
@@ -328,6 +330,7 @@ impl View {
             reveal_caret: false,
             field_scroll: HashMap::new(),
             field_scroll_y: HashMap::new(),
+            scroll_latch: None,
             rest_look: HashMap::new(),
             field_selecting: false,
             field_presses: 0,
@@ -383,6 +386,21 @@ impl View {
 
     pub(crate) fn scrolls(&self) -> bool {
         matches!(self.page.nodes[self.page.root()].style.overflow(), OVERFLOW_AUTO | OVERFLOW_SCROLL)
+    }
+
+    /// A precise scroll (a trackpad, a Magic Mouse) as macOS gives it (the engine's window_scroll_event): `dy` pixels,
+    /// positive down, applied at once and never animated, the system's momentum carrying it on after the fingers leave;
+    /// `phase` and `momentum` its codes (`input::scroll_phase`). A gesture is latched to the scroller it began over,
+    /// momentum included, until the next one begins. Returns whether something scrolled or took it.
+    pub fn precise_scroll(&mut self, host: &mut dyn Host, x: f32, y: f32, dy: f32, phase: u8, momentum: u8) -> bool {
+        use crate::input::scroll_phase::{BEGAN, MAY_BEGIN};
+        if (phase == MAY_BEGIN || phase == BEGAN) && momentum == 0 {
+            self.scroll_latch = None;
+        }
+        if dy == 0.0 {
+            return false;
+        }
+        self.pointer(host, crate::input::Pointer { kind: crate::input::PointerKind::Pixels, x, y, button: 0, notches: dy, shift: false })
     }
 
     /// Scrolls by `delta` from where the motion is going, animated as the wheel or the keyboard animates.

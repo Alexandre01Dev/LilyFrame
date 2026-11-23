@@ -37,6 +37,8 @@ enum Event {
     Button(i32, i32, i32),
     Move(f64, f64),
     Scroll(f64),
+    /// A precise scroll (a trackpad): pixels, positive down, with the gesture's and the momentum's phases.
+    Precise(f64, u8, u8),
     Resize,
 }
 
@@ -47,6 +49,8 @@ thread_local! {
     static LIVE_RESIZE: std::cell::Cell<Option<*mut dyn FnMut()>> = const { std::cell::Cell::new(None) };
     /// How many frames were drawn from the resize callback (reported at --exit-after).
     static LIVE_FRAMES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The engine's window_scroll_event, read inside the scroll callback (the event it describes is the one delivered).
+    static SCROLL_EVENT: std::cell::Cell<Option<engine::ScrollEventFn>> = const { std::cell::Cell::new(None) };
 }
 
 fn push(e: Event) {
@@ -66,6 +70,15 @@ unsafe extern "C" fn on_move(_: *mut GlfwWindow, x: f64, y: f64) {
     push(Event::Move(x, y));
 }
 unsafe extern "C" fn on_scroll(_: *mut GlfwWindow, _dx: f64, dy: f64) {
+    // A trackpad's scroll as macOS gives it: its points 1:1 and its phases (GLFW's offsets are a tenth of them).
+    if let Some(info) = SCROLL_EVENT.with(|f| f.get()) {
+        let (mut px, mut py, mut flags) = (0.0, 0.0, 0);
+        // SAFETY: the out pointers are valid; called while the event is delivered, as the export asks.
+        if unsafe { info(&mut px, &mut py, &mut flags) } == 1 && flags & 1 == 1 {
+            push(Event::Precise(-py, ((flags >> 1) & 7) as u8, ((flags >> 4) & 7) as u8));
+            return;
+        }
+    }
     push(Event::Scroll(dy));
 }
 unsafe extern "C" fn on_resize(_: i32, _: i32, _: i32) {
@@ -150,6 +163,9 @@ impl Bench {
 enum Step {
     Click(f32, f32),
     Wheel(f32, f32, f32),
+    /// A trackpad gesture put in the application's queue (engine_debug_post_scroll): `count` events of `px` pixels
+    /// (positive: down), then a momentum from `first` pixels decaying over `momentum` events.
+    Trackpad(f32, u32, f32, u32),
     Key(i32),
     Move(f32, f32),
     /// The page laid out from now on at this size in the window (a window resized, for a hidden capture).
@@ -321,6 +337,15 @@ fn parse() -> Result<Args, String> {
                     if let [x, y] = floats(p)[..] {
                         a.steps.push(Step::Click(x, y));
                     }
+                }
+            }
+            "--trackpad" => {
+                // px,count[,first,momentum events]: a trackpad gesture through the engine's real event path.
+                let v: Vec<f32> = value(&mut i)?.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                match v.as_slice() {
+                    [px, n] => a.steps.push(Step::Trackpad(*px, *n as u32, 0.0, 0)),
+                    [px, n, first, m] => a.steps.push(Step::Trackpad(*px, *n as u32, *first, *m as u32)),
+                    _ => return Err("--trackpad px,count[,first,momentum events]".into()),
                 }
             }
             "--wheel-at" => {
@@ -667,6 +692,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         (e.glfw_set_mouse_button_callback)(window, Some(on_button));
         (e.glfw_set_cursor_pos_callback)(window, Some(on_move));
         (e.glfw_set_scroll_callback)(window, Some(on_scroll));
+        SCROLL_EVENT.with(|f| f.set(e.optional.window_scroll_event));
         (e.window_set_resize_callback)(Some(on_resize));
     }
     let api = unsafe {
@@ -812,10 +838,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
             let (ws, private) = sys::memory();
             println!(
-                "exit: working set {}, private {}; {} frames drawn while the window was resized",
+                "exit: working set {}, private {}; {} frames drawn while the window was resized; scrolled {:.1}",
                 sys::mb(ws),
                 sys::mb(private),
-                LIVE_FRAMES.with(|n| n.get())
+                LIVE_FRAMES.with(|n| n.get()),
+                view.scroll_y()
             );
             break;
         }
@@ -903,6 +930,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                             shift: false,
                         },
                     );
+                }
+                Event::Precise(dy, phase, momentum) => {
+                    view.precise_scroll(&mut host, pointer.0, pointer.1, dy as f32, phase, momentum);
                 }
                 Event::Resize => {}
             }
@@ -1078,6 +1108,29 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         );
                     }
                     Step::Move(x, y) => mv(&mut view, &mut host, x, y),
+                    Step::Trackpad(px, count, first, momentum) => match e.optional.engine_debug_post_scroll {
+                        // The events the system would give (may begin, began, changed..., ended, then the momentum), in
+                        // the window's own queue: handled by the next poll, through window_scroll_event.
+                        Some(post) => unsafe {
+                            let mut send = |dy: f64, phase: i32, m: i32| post(window, 0.0, -dy, 1, phase, m);
+                            send(0.0, 1, 0);
+                            send(0.0, 2, 0);
+                            for _ in 0..count {
+                                send(px as f64, 3, 0);
+                            }
+                            send(0.0, 5, 0);
+                            let mut v = first as f64;
+                            for k in 0..momentum {
+                                send(v.round(), 0, if k == 0 { 2 } else { 3 });
+                                v *= 0.9;
+                            }
+                            if momentum > 0 {
+                                send(0.0, 0, 5);
+                            }
+                            println!("trackpad: posted");
+                        },
+                        None => println!("trackpad: this engine has no engine_debug_post_scroll"),
+                    },
                     Step::Wheel(x, y, n) => {
                         mv(&mut view, &mut host, x, y);
                         view.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x, y, button: 0, notches: n, shift: false });
@@ -1183,8 +1236,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if args.stats && stats_at.elapsed() >= Duration::from_secs(1) {
             let (ws, private) = sys::memory();
             println!(
-                "stats: {drawn} frames drawn, {skipped} skipped; animating {}; last frame {frame_ms:.2} ms, {} quads; working set {}, private {}",
+                "stats: {drawn} frames drawn, {skipped} skipped; animating {}; scrolled {:.1} of {:.1}; last frame {frame_ms:.2} ms, {} quads; working set {}, private {}",
                 view.animating(),
+                view.scroll_y(),
+                view.max_scroll_y(),
                 list.items.len(),
                 sys::mb(ws),
                 sys::mb(private)

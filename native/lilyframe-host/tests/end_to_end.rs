@@ -1,5 +1,5 @@
 //! A page written as a bundle here (no .NET), opened, laid out by the core and drawn by a view with a host that only
-//! counts: what FrogLight runs, without a window. Needs Windows' Arial (skipped elsewhere).
+//! counts: what FrogLight runs, without a window. Needs Arial (Windows' or macOS's; skipped elsewhere).
 
 use std::collections::HashMap;
 
@@ -10,7 +10,7 @@ use lilyframe_host::style::{Length, Style};
 use lilyframe_host::view::{Glyph, Host, ImageTexture, ViewOptions};
 use lilyframe_host::{Pointer, PointerKind, keys};
 
-const ARIAL: &str = "C:/Windows/Fonts/arial.ttf";
+const ARIAL: &str = if cfg!(target_os = "macos") { "/System/Library/Fonts/Supplemental/Arial.ttf" } else { "C:/Windows/Fonts/arial.ttf" };
 
 fn block(rgba: u32) -> Style {
     let mut s = Style::default();
@@ -444,4 +444,41 @@ fn glyphs_are_placed_on_the_device_pixel_grid_not_the_logical_one() {
     assert_eq!(two.place_glyph("f", 16.0, 'l' as u32, 10.1).map(|(_, x)| x), Some(11.5));
     assert_eq!(two.place_glyph("f", 16.0, 'l' as u32, 10.3).map(|(_, x)| x), Some(12.0));
     assert_eq!(two.snap(20.0 - 11.5), 8.5);
+}
+
+#[test]
+fn a_trackpad_scrolls_at_once_by_its_pixels_and_keeps_the_scroller_it_began_over() {
+    use lilyframe_host::scroll_phase::{BEGAN, CHANGED, ENDED, NONE};
+    let Some(path) = page() else { return };
+    // Chromium's wheel (smooth): a notch animates, a trackpad's pixels never do.
+    let mut opened = lilyframe_host::open(&path, Some(ViewOptions::default())).unwrap();
+    let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+    let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    let view = &mut opened.view;
+    view.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x: 50.0, y: 50.0, button: 0, notches: 1.0, shift: false });
+    assert!(view.animating(), "a wheel notch eases to its target");
+    assert_eq!(view.scroll_y(), 0.0);
+    // A gesture: began without movement, then 12.5 px a step, applied as they come; frames after them move nothing (the
+    // wheel's animation is stopped, nothing eases to a target).
+    assert!(!view.precise_scroll(&mut host, 50.0, 50.0, 0.0, BEGAN, NONE));
+    for step in 1..=4 {
+        assert!(view.precise_scroll(&mut host, 50.0, 50.0, 12.5, CHANGED, NONE));
+        assert_eq!(view.scroll_y(), 12.5 * step as f32);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        list.clear();
+        view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+        assert_eq!(view.scroll_y(), 12.5 * step as f32);
+    }
+    // Back up past the top: held at 0. Then the system's momentum, after the fingers left, moves it on the same way.
+    view.precise_scroll(&mut host, 50.0, 50.0, -80.0, CHANGED, NONE);
+    assert_eq!(view.scroll_y(), 0.0);
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, ENDED, NONE);
+    view.precise_scroll(&mut host, 50.0, 50.0, 30.0, NONE, BEGAN);
+    view.precise_scroll(&mut host, 50.0, 50.0, 20.0, NONE, CHANGED);
+    assert_eq!(view.scroll_y(), 50.0);
+    // Down past the bottom: held at the end.
+    view.precise_scroll(&mut host, 50.0, 50.0, 1.0e6, NONE, CHANGED);
+    assert_eq!(view.scroll_y(), view.max_scroll_y());
+    std::fs::remove_file(path).ok();
 }

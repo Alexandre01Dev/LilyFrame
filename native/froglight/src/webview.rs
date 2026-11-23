@@ -364,6 +364,7 @@ impl WebViews {
             PointerKind::Down => (POINTER_DOWN, 0.0),
             PointerKind::Up => (POINTER_UP, 0.0),
             PointerKind::Scroll => (POINTER_WHEEL, e.notches * 100.0),
+            PointerKind::Pixels => (POINTER_WHEEL, e.notches),
         };
         // SAFETY: a live view.
         unsafe { (self.api.pointer)(f.view, kind, x, y, e.button as i32, 0.0, wheel, mods, 1) };

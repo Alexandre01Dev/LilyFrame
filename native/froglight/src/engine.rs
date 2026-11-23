@@ -116,7 +116,15 @@ pub struct Optional {
     pub font_get_glyph_info_subpixel: Option<GlyphInfoSubpixelFn>,
     /// A face given back (its FreeType face, its glyphs).
     pub font_unload: Option<unsafe extern "C" fn(i32, i32)>,
+    /// The scroll event being delivered, as the platform gives it (macOS: precise deltas in points, the gesture's
+    /// phases): window_scroll_event(dx, dy, flags) -> 1, or 0 where only wheel notches are known.
+    pub window_scroll_event: Option<ScrollEventFn>,
+    /// Tests: a scroll event put in the window's queue as the system gives it (engine_debug_post_scroll).
+    pub engine_debug_post_scroll: Option<unsafe extern "C" fn(i32, f64, f64, i32, i32, i32) -> i32>,
 }
+
+/// window_scroll_event(dx, dy, flags): flags bit 0 precise, bits 1-3 the fingers' phase, bits 4-6 the momentum's.
+pub type ScrollEventFn = unsafe extern "C" fn(*mut f64, *mut f64, *mut i32) -> i32;
 
 /// font_get_glyph_info_subpixel(font, codepoint, quarter, texture, width, height, bearing x, bearing y, advance, u0, v0,
 /// u1, v1).
@@ -156,6 +164,10 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, GlyphInfoSubpixelFn>(p)),
                         font_unload: find(b"font_unload\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, i32)>(p)),
+                        window_scroll_event: find(b"window_scroll_event\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, ScrollEventFn>(p)),
+                        engine_debug_post_scroll: find(b"engine_debug_post_scroll\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, f64, f64, i32, i32, i32) -> i32>(p)),
                     };
                     let engine = Engine {
                         optional,
