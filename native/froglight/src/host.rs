@@ -18,8 +18,12 @@ pub struct EngineHost<'a> {
     pub e: &'a Engine,
     pub window: i32,
     pub scale: f32,
-    pub fonts: HashMap<(String, i32), i32>,
+    /// Faces by file and physical size (its f32 bits: fractional sizes are faces of their own).
+    pub fonts: HashMap<(String, u32), i32>,
     pub glyphs: HashMap<(i32, u32), Option<Glyph>>,
+    /// Glyphs at quarter-pixel offsets of their pen (1..3), and whether each face is drawn corrected.
+    pub offset_glyphs: HashMap<(i32, u32, i32), Option<Glyph>>,
+    pub corrected: HashMap<i32, bool>,
     pub textures: HashMap<String, u32>,
     pub images: ImageStore,
     pub texture_bytes: usize,
@@ -33,26 +37,71 @@ impl<'a> EngineHost<'a> {
             scale,
             fonts: HashMap::new(),
             glyphs: HashMap::new(),
+            offset_glyphs: HashMap::new(),
+            corrected: HashMap::new(),
             textures: HashMap::new(),
             images,
             texture_bytes: 0,
         }
     }
 
-    fn font(&mut self, file: &str, size: i32) -> i32 {
-        let physical = ((size as f32 * self.scale).round_ties_even() as i32).max(1);
-        let key = (file.to_owned(), physical);
+    fn font(&mut self, file: &str, size: f32) -> i32 {
+        // Exactly the size times the scale, as the C# host's UIFontCache.Get(path, float): a whole size loads as it
+        // always did, a fractional one through font_load_px (the nearest whole size with an engine that lacks it).
+        let physical = (size * self.scale).max(1.0);
+        let key = (file.to_owned(), physical.to_bits());
         if let Some(&h) = self.fonts.get(&key) {
             return h;
         }
+        let name = c(file);
         // SAFETY: the engine is loaded and the window's context is current.
-        let handle = unsafe { (self.e.font_load)(c(file).as_ptr(), physical, self.window) };
+        let handle = unsafe {
+            match self.e.optional.font_load_px {
+                Some(load_px) if physical != physical.floor() => load_px(name.as_ptr(), physical, self.window),
+                _ => (self.e.font_load)(name.as_ptr(), (physical.round_ties_even() as i32).max(1), self.window),
+            }
+        };
         if handle >= 0 {
             // FrogUI's CacheCommonCharacters: ASCII rasterized up front.
             unsafe { (self.e.font_cache_char_range)(handle, 32, 126, self.window) };
         }
         self.fonts.insert(key, handle);
         handle
+    }
+
+    /// Whether the engine draws this face corrected (FROG_TEXT_RENDERING=edge): false with an engine without text options.
+    fn is_corrected(&mut self, font: i32) -> bool {
+        if let Some(&known) = self.corrected.get(&font) {
+            return known;
+        }
+        // SAFETY: a face handle of this engine.
+        let corrected = self.e.optional.font_is_corrected.is_some_and(|f| unsafe { f(font) } == 1);
+        self.corrected.insert(font, corrected);
+        corrected
+    }
+
+    /// The glyph at a quarter-pixel offset (1..3) of its pen, in logical pixels (scale 1 only).
+    fn offset_glyph(&mut self, font: i32, codepoint: u32, quarter: i32) -> Option<Glyph> {
+        if let Some(g) = self.offset_glyphs.get(&(font, codepoint, quarter)) {
+            return *g;
+        }
+        let f = self.e.optional.font_get_glyph_info_subpixel?;
+        let (mut tex, mut w, mut h, mut bx, mut by, mut adv) = (0u32, 0, 0, 0, 0, 0);
+        let (mut u0, mut v0, mut u1, mut v1) = (0f32, 0f32, 0f32, 0f32);
+        // SAFETY: the out pointers are valid.
+        let status = unsafe {
+            f(font, codepoint, quarter, &mut tex, &mut w, &mut h, &mut bx, &mut by, &mut adv, &mut u0, &mut v0, &mut u1, &mut v1)
+        };
+        let g = (status >= 0).then(|| Glyph {
+            texture: tex,
+            width: w as f32,
+            height: h as f32,
+            bearing_x: bx as f32,
+            bearing_y: by as f32,
+            uv: Rect::new(u0, v0, u1 - u0, v1 - v0),
+        });
+        self.offset_glyphs.insert((font, codepoint, quarter), g);
+        g
     }
 
     pub fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> u32 {
@@ -80,7 +129,23 @@ impl Textures for EngineHost<'_> {
 }
 
 impl Host for EngineHost<'_> {
-    fn glyph(&mut self, font_file: &str, size: i32, codepoint: u32) -> Option<Glyph> {
+    fn place_glyph(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32) -> Option<(Glyph, f32)> {
+        let font = self.font(font_file, size);
+        let quarter_pens = self.scale == 1.0 && font >= 0 && self.is_corrected(font);
+        if !quarter_pens {
+            let g = self.glyph(font_file, size, codepoint)?;
+            return Some((g, lilyframe_host::draw::round(pen_x + g.bearing_x)));
+        }
+        // Skia's rounding, as the C# host's CachedFont.PlaceGlyph: the pen plus an eighth, its quarter picking one of
+        // four rasterisations of the glyph.
+        let shifted = pen_x + 0.125;
+        let whole = shifted.floor();
+        let quarter = (((shifted - whole) * 4.0) as i32).clamp(0, 3);
+        let g = if quarter == 0 { self.glyph(font_file, size, codepoint) } else { self.offset_glyph(font, codepoint, quarter) }?;
+        Some((g, whole + g.bearing_x))
+    }
+
+    fn glyph(&mut self, font_file: &str, size: f32, codepoint: u32) -> Option<Glyph> {
         let font = self.font(font_file, size);
         if font < 0 {
             return None;

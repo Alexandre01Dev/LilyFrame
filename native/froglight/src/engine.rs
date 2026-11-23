@@ -38,7 +38,19 @@ pub struct Optional {
     pub engine_set_ui_memory_profile: Option<unsafe extern "C" fn(i32)>,
     pub engine_backend_kind: Option<unsafe extern "C" fn() -> i32>,
     pub engine_trim_working_set: Option<unsafe extern "C" fn()>,
+    /// A face at a fractional pixel size (FrogEngine-CPP lf-ui-d3d 142c1a8 on).
+    pub font_load_px: Option<unsafe extern "C" fn(*const c_char, f32, i32) -> i32>,
+    /// Whether the engine draws a font corrected (FROG_TEXT_RENDERING=edge): 1, 0, -1 for no such font.
+    pub font_is_corrected: Option<unsafe extern "C" fn(i32) -> i32>,
+    /// A glyph at a quarter-pixel offset of its pen (0..3), as font_get_glyph_info_uv.
+    pub font_get_glyph_info_subpixel: Option<GlyphInfoSubpixelFn>,
 }
+
+/// font_get_glyph_info_subpixel(font, codepoint, quarter, texture, width, height, bearing x, bearing y, advance, u0, v0,
+/// u1, v1).
+pub type GlyphInfoSubpixelFn = unsafe extern "C" fn(
+    i32, u32, i32, *mut u32, *mut i32, *mut i32, *mut i32, *mut i32, *mut i32, *mut f32, *mut f32, *mut f32, *mut f32,
+) -> i32;
 
 macro_rules! engine {
     ($($name:ident : fn($($arg:ty),*) $(-> $ret:ty)?;)*) => {
@@ -77,6 +89,12 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(p)),
                         engine_trim_working_set: find(b"engine_trim_working_set\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn()>(p)),
+                        font_load_px: find(b"font_load_px\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const c_char, f32, i32) -> i32>(p)),
+                        font_is_corrected: find(b"font_is_corrected\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32) -> i32>(p)),
+                        font_get_glyph_info_subpixel: find(b"font_get_glyph_info_subpixel\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, GlyphInfoSubpixelFn>(p)),
                     };
                     Ok(Engine {
                         optional,

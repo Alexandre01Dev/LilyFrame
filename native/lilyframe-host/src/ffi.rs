@@ -67,12 +67,14 @@ impl Textures for Bridge<'_> {
 }
 
 impl Host for Bridge<'_> {
-    fn glyph(&mut self, font_file: &str, size: i32, codepoint: u32) -> Option<Glyph> {
+    fn glyph(&mut self, font_file: &str, size: f32, codepoint: u32) -> Option<Glyph> {
         let f = self.host.glyph?;
         let file = CString::new(font_file).ok()?;
         let mut out = LfhGlyph::default();
+        // The C ABI's glyph callback takes whole pixel sizes (lilyframe_host.h): the nearest one.
+        let whole = (size.round_ties_even() as i32).max(1);
         // SAFETY: as above.
-        if unsafe { f(self.host.context, file.as_ptr(), size, codepoint, &mut out) } == 0 {
+        if unsafe { f(self.host.context, file.as_ptr(), whole, codepoint, &mut out) } == 0 {
             return None;
         }
         Some(Glyph {
