@@ -220,6 +220,28 @@ time. Where it comes from:
 Checked with the real `frog publish` (a folder registry), `frog add` and `frog remove` on a sample project: the
 script runs from the package's library after `frog add`, not before nor after `frog remove`.
 
+**What scripts change, with `--site`** (the page compiled in the process, `live.rs`):
+
+- **The site's bytecode.** A script `script.load` reads from the site (a `<script src>`, a module) gets the envelope its
+  build wrote, `<site>/.lily/bytecode/<source hash>.lfjsbc`, given to the world before the answer
+  (`scripts::take_bytecode`, as the C# host's `LilyScriptBytecode.Give`): it runs unparsed. VS Code's 21.7 MB workbench
+  was parsed at every start before (about 100 MB more at its peak).
+- **Stylesheets parsed once.** Each compilation after the scripts' changes starts from the last one's stylesheets
+  (`CompileOptions::cascade_seed`, `cascade::CascadeSeed`): the ones added the same, in the same order from the first,
+  keep their rules and indexes (shared, not copied); a stylesheet changed or added re-parses only from there. On the
+  workbench (1.8 MB of CSS, 16,000 rules) a compilation takes 110-200 ms instead of 250-340, and 5-15 MB more while it
+  runs instead of 35-55. The records are those of a page compiled from scratch.
+- **Attributes restyled in place.** A batch of changes that only touches attributes (a class, an inline style, any
+  attribute but a handler) is restyled as a hover is (`CompiledPage::restyle_attributes`): the elements, what is under
+  them and their next siblings' subtrees are built again and the page's nodes patched; the core lays out again only
+  where nodes changed. A node to add or remove (a generated box, an element that gains or loses a box), an element
+  without a node, a style sheet's element, or a page that keeps no compilation (no states): compiled again.
+  `tests/incremental.rs` checks it against the same DOM compiled again, node for node (displays and positions included).
+- **Anything else** (nodes inserted, removed or moved, a style sheet's text, a text that cannot change in place, a
+  field's value): the page compiled again and shown in place of the old one.
+- `FROG_TRACE_COMPILES=1` prints each batch's kinds of change, each compilation's milliseconds and the process's
+  private bytes, and each restyle in place.
+
 ## The web view (`frog add lilyframe_webview`)
 
 `froglight/src/webview.rs` loads `lilyframe_webview.dll` (ABI `lfwv_*`, with WebView2Loader.dll beside it) the same way:
