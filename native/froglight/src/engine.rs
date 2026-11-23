@@ -134,15 +134,18 @@ engine! {
     shader_bind_uniform_block: fn(i32, *const c_char, u32, i32);
     create_uniform_buffer: fn(u32, u32, i32) -> u32;
     create_pipeline: fn(i32, bool, i32, i32, i32) -> u32;
+    buffer_create: fn(*mut f32, i32, i32) -> u32;
     buffer_create_dynamic: fn(i32, i32) -> u32;
     buffer_delete: fn(u32, i32);
     vertex_layout_create: fn(u32, *const VertexAttribute, i32, i32) -> u32;
+    vertex_layout_add_attributes: fn(u32, u32, *const VertexAttribute, i32, i32);
     vertex_layout_delete: fn(u32, i32);
     index_buffer_create: fn(*mut u32, i32, i32) -> u32;
     index_buffer_delete: fn(u32, i32);
     vertex_layout_set_index_buffer: fn(u32, u32, i32);
     vertex_layout_bind_rt: fn(u32);
     draw_elements_rt: fn(i32, i32, u32, usize);
+    draw_elements_instanced_base_rt: fn(i32, i32, u32, usize, i32, u32);
     texture_create_from_pixels: fn(*const u8, i32, i32, i32, i32, i32, i32) -> u32;
     texture_delete: fn(u32, i32);
     render_set_viewport: fn(i32);

@@ -1,16 +1,18 @@
-//! The draw list drawn with the engine's `ui` übershader, as FrogUI's UIRenderer draws it: 20 floats a vertex, four
-//! vertices a quad with a fixed index buffer (two triangles, the same as six vertices: 320 B a quad instead of 480, in
-//! memory and on the GPU), one buffer upload a frame, one draw per run of quads sharing a texture and a clip.
+//! The draw list drawn with the engine's `ui` übershader, as FrogUI's UIRenderer draws it: one INSTANCE of
+//! `ui_instanced.vert` a quad (32 floats, 128 B, where four vertices of 20 floats were 320 B, in memory and on the
+//! GPU) over four fixed corners and six fixed indices, one buffer upload a frame, then one draw per run of quads sharing
+//! a texture and a clip, from the run's first instance. The shader gives `ui.frag` at each corner the floats the
+//! vertices carried there, so the pixels are the same.
 
 use lilyframe_host::draw::{DrawList, Item, ItemKind};
 
 use crate::engine::{Engine, VertexAttribute, c};
 
-const FLOATS_PER_VERTEX: usize = 20;
-const VERTS_PER_QUAD: usize = 4;
+/// A quad's instance: bounds, UVs, four corner colours, shape, misc, four halo colours (see ui_instanced.vert).
+const FLOATS_PER_QUAD: usize = 32;
 const INDICES_PER_QUAD: usize = 6;
 const GL_UNSIGNED_INT: u32 = 0x1405;
-/// What the vertex buffer starts at (320 B a quad, as much again on the GPU); it doubles as a page needs.
+/// What the instance buffer starts at (128 B a quad, as much again on the GPU); it doubles as a page needs.
 const INITIAL_QUADS: usize = 1024;
 const MAX_QUADS: usize = 65536;
 const GL_TRIANGLES: i32 = 4;
@@ -21,8 +23,11 @@ pub struct Renderer {
     shader: i32,
     pipeline: u32,
     frame_ubo: u32,
+    /// The quads' instances (dynamic, grows).
     vbo: u32,
     vao: u32,
+    /// The four corners, as (right, bottom), and one quad's six indices: fixed.
+    corners: u32,
     ibo: u32,
     capacity: usize,
     vertices: Vec<f32>,
@@ -32,7 +37,7 @@ pub struct Renderer {
 impl Renderer {
     pub fn new(e: &Engine, window: i32) -> Result<Renderer, String> {
         unsafe {
-            let vs = (e.engine_get_builtin_shader)(c("ui.vert").as_ptr());
+            let vs = (e.engine_get_builtin_shader)(c("ui_instanced.vert").as_ptr());
             let fs = (e.engine_get_builtin_shader)(c("ui.frag").as_ptr());
             if vs.is_null() || fs.is_null() {
                 return Err("the engine has no built-in ui shader".into());
@@ -50,6 +55,11 @@ impl Renderer {
             let frame_ubo = (e.create_uniform_buffer)(128, 0, window);
             // The Draw block (model, tint, background) the engine's shaders share; the ui shader reads none of it.
             (e.create_uniform_buffer)(96, 1, window);
+            // The corners as (right, bottom), and one quad's two triangles: (TL, TR, BR) and (TL, BR, BL).
+            let mut corners = [0f32, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0];
+            let corners = (e.buffer_create)(corners.as_mut_ptr(), corners.len() as i32, window);
+            let mut indices = [0u32, 1, 2, 0, 2, 3];
+            let ibo = (e.index_buffer_create)(indices.as_mut_ptr(), indices.len() as i32, window);
             let mut r = Renderer {
                 window,
                 shader,
@@ -57,7 +67,8 @@ impl Renderer {
                 frame_ubo,
                 vbo: 0,
                 vao: 0,
-                ibo: 0,
+                corners,
+                ibo,
                 capacity: 0,
                 vertices: Vec::new(),
                 last_projection: (-1, -1),
@@ -79,28 +90,17 @@ impl Renderer {
             if self.vbo != 0 {
                 (e.vertex_layout_delete)(self.vao, self.window);
                 (e.buffer_delete)(self.vbo, self.window);
-                (e.index_buffer_delete)(self.ibo, self.window);
             }
-            let bytes = capacity * VERTS_PER_QUAD * FLOATS_PER_VERTEX * 4;
+            let bytes = capacity * FLOATS_PER_QUAD * 4;
             self.vbo = (e.buffer_create_dynamic)(bytes as i32, self.window);
-            let s = FLOATS_PER_VERTEX as i32;
-            let attributes = [
-                VertexAttribute { location: 0, component_count: 2, stride_floats: s, offset_floats: 0, divisor: 0 },
-                VertexAttribute { location: 1, component_count: 2, stride_floats: s, offset_floats: 2, divisor: 0 },
-                VertexAttribute { location: 2, component_count: 4, stride_floats: s, offset_floats: 4, divisor: 0 },
-                VertexAttribute { location: 3, component_count: 4, stride_floats: s, offset_floats: 8, divisor: 0 },
-                VertexAttribute { location: 4, component_count: 2, stride_floats: s, offset_floats: 12, divisor: 0 },
-                VertexAttribute { location: 5, component_count: 4, stride_floats: s, offset_floats: 14, divisor: 0 },
-                VertexAttribute { location: 6, component_count: 2, stride_floats: s, offset_floats: 18, divisor: 0 },
-            ];
-            self.vao = (e.vertex_layout_create)(self.vbo, attributes.as_ptr(), attributes.len() as i32, self.window);
-            // Quad q's two triangles: (4q, 4q+1, 4q+2) and (4q, 4q+2, 4q+3), fixed for the buffer's capacity.
-            let mut indices: Vec<u32> = Vec::with_capacity(capacity * INDICES_PER_QUAD);
-            for q in 0..capacity as u32 {
-                let v = 4 * q;
-                indices.extend_from_slice(&[v, v + 1, v + 2, v, v + 2, v + 3]);
-            }
-            self.ibo = (e.index_buffer_create)(indices.as_mut_ptr(), indices.len() as i32, self.window);
+            // The corner per vertex (location 0), the quad per instance (1-8), as ui_instanced.vert reads them.
+            let corner = [VertexAttribute { location: 0, component_count: 2, stride_floats: 2, offset_floats: 0, divisor: 0 }];
+            self.vao = (e.vertex_layout_create)(self.corners, corner.as_ptr(), 1, self.window);
+            let s = FLOATS_PER_QUAD as i32;
+            let instance: Vec<VertexAttribute> = (0..8)
+                .map(|i| VertexAttribute { location: 1 + i as u32, component_count: 4, stride_floats: s, offset_floats: 4 * i, divisor: 1 })
+                .collect();
+            (e.vertex_layout_add_attributes)(self.vao, self.vbo, instance.as_ptr(), instance.len() as i32, self.window);
             (e.vertex_layout_set_index_buffer)(self.vao, self.ibo, self.window);
         }
         self.capacity = capacity;
@@ -127,7 +127,7 @@ impl Renderer {
         }
         self.ensure(e, quads);
         self.vertices.clear();
-        self.vertices.reserve(quads * VERTS_PER_QUAD * FLOATS_PER_VERTEX);
+        self.vertices.reserve(quads * FLOATS_PER_QUAD);
         // Runs of quads that share a texture and a clip.
         let mut batches: Vec<(usize, usize, u32, i32)> = Vec::new();
         let (mut texture, mut clip, mut start, mut count) = (0u32, i32::MIN, 0usize, 0usize);
@@ -197,8 +197,8 @@ impl Renderer {
                     (e.texture_bind_rt)(tex, 0);
                     bound = tex;
                 }
-                // A run of quads: their indices from quad `first` on (byte offset into the index buffer).
-                (e.draw_elements_rt)(GL_TRIANGLES, (n * INDICES_PER_QUAD) as i32, GL_UNSIGNED_INT, first * INDICES_PER_QUAD * 4);
+                // A run of quads: instances first .. first + n of the buffer uploaded above.
+                (e.draw_elements_instanced_base_rt)(GL_TRIANGLES, INDICES_PER_QUAD as i32, GL_UNSIGNED_INT, 0, n as i32, first as u32);
             }
             (e.engine_scissor_enable_rt)(false);
         }
@@ -228,21 +228,15 @@ fn write_quad(v: &mut Vec<f32>, item: &Item, scale: f32) {
     } else {
         (item.uv.x, item.uv.y, item.uv.x + item.uv.w, item.uv.y + item.uv.h)
     };
-    let c = [
-        (item.rgba >> 24) as f32 / 255.0,
-        ((item.rgba >> 16) & 0xFF) as f32 / 255.0,
-        ((item.rgba >> 8) & 0xFF) as f32 / 255.0,
-        (item.rgba & 0xFF) as f32 / 255.0,
-    ];
+    // The colour (RGBA, R in the high byte) as two exact integers, R | G << 8 and B | A << 8: the shader looks each
+    // channel's c / 255 up in a table of the floats this division gives, rather than dividing.
+    let (r, g, b, a) = (item.rgba >> 24, (item.rgba >> 16) & 0xFF, (item.rgba >> 8) & 0xFF, item.rgba & 0xFF);
+    let (lo, hi) = ((r | g << 8) as f32, (b | a << 8) as f32);
     // The halo's offset from the centre (no halo: zero colour, zero radius).
     let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
-    let mut vertex = |x: f32, y: f32, u: f32, w: f32| {
-        v.extend_from_slice(&[
-            x, y, u, w, c[0], c[1], c[2], c[3], half_w, half_h, radius, mode, thickness, misc_y, 0.0, 0.0, 0.0, 0.0, -cx, -cy,
-        ]);
-    };
-    vertex(x0, y0, u0, v0);
-    vertex(x1, y0, u1, v0);
-    vertex(x1, y1, u1, v1);
-    vertex(x0, y1, u0, v1);
+    // One instance; the four corners (top-left, top-right, bottom-right, bottom-left) share the colour.
+    v.extend_from_slice(&[
+        x0, y0, x1, y1, u0, v0, u1, v1, lo, hi, lo, hi, lo, hi, lo, hi, half_w, half_h, radius, mode, thickness, misc_y,
+        -cx, -cy, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    ]);
 }
