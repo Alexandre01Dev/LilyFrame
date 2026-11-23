@@ -681,6 +681,8 @@ public struct UiTransform : IEquatable<UiTransform>
 
     public override readonly int GetHashCode() => HashCode.Combine(HashCode.Combine(A, B, C, D, E), HashCode.Combine(F, Ew, Fw, Eh, Fh));
 
+    public override readonly string ToString() => FormattableString.Invariant($"({A} {B} {C} {D} {E} {F}; w {Ew} {Fw}; h {Eh} {Fh})");
+
     public static bool operator ==(UiTransform left, UiTransform right) => left.Equals(right);
 
     public static bool operator !=(UiTransform left, UiTransform right) => !left.Equals(right);
