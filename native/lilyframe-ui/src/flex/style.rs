@@ -495,6 +495,10 @@ pub struct Style {
     /// CSS `contain-intrinsic-size`: the content size a contained axis takes (`Auto` for none, 0), physical.
     pub contain_intrinsic_width: Length,
     pub contain_intrinsic_height: Length,
+    /// `-webkit-line-clamp` on a `display: -webkit-box; -webkit-box-orient: vertical` container (sent as a block
+    /// container): with an automatic height, it ends after this many line boxes of its formatting context, the blocks
+    /// holding the last one ending there too; 0 for none.
+    pub line_clamp: u32,
 }
 
 /// [`Style::contain`] bits, in the box's own writing mode.
@@ -615,6 +619,7 @@ impl Style {
         contain: 0,
         contain_intrinsic_width: Length::Auto,
         contain_intrinsic_height: Length::Auto,
+        line_clamp: 0,
     };
 
     /// The same style with every zero stored as +0, so that equal styles have equal bits.

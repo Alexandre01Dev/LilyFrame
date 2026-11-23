@@ -1125,7 +1125,12 @@ public record struct UiStyle
     public UiClear Clear;
     /// <summary>CSS <c>contain</c>'s size containment (document ABI 29), patched with <see cref="UiStyleFields.Display"/>.</summary>
     public UiContain Contain;
-    private uint _containReserved;
+    /// <summary>
+    /// <c>-webkit-line-clamp</c> (document ABI 32) of a <c>display: -webkit-box; -webkit-box-orient: vertical</c> box (sent
+    /// as <see cref="UiDisplay.FlowRoot"/>): with an automatic height it ends after this many line boxes; 0 for none.
+    /// Patched with <see cref="UiStyleFields.Display"/>.
+    /// </summary>
+    public uint LineClamp;
     /// <summary>CSS <c>contain-intrinsic-size</c>: points, or <see cref="UiLength.Auto"/> for none, patched with
     /// <see cref="UiStyleFields.Display"/>.</summary>
     public UiLength ContainIntrinsicWidth;

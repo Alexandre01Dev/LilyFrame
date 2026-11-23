@@ -8120,3 +8120,117 @@ fn a_column_wrap_item_fits_in_its_line() {
         ]
     );
 }
+
+/// `-webkit-line-clamp` (document ABI 32) as Edge 158 lays it out: a clamping box with an automatic height counts the
+/// line boxes of its formatting context (into its in-flow blocks, not into a flex box) and ends after the Nth, its
+/// bottom padding after it; a block holding that line ends there too; what comes after keeps its place and overflows;
+/// a definite height, or more lines than the content has, changes nothing.
+#[test]
+fn line_clamp_lays_out_as_edge_does() {
+    use crate::flex::Position;
+    let line = || {
+        let mut style = sized(50.0, 20.0);
+        style.layout.display = Display::FlowRoot;
+        style.layout.inline = true;
+        style.layout.position = Position::Static;
+        style.layout.align_self = Align::FlexStart;
+        style
+    };
+    let block = |height: Length| {
+        let mut style = sized(0.0, 0.0);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.layout.width = Length::Auto;
+        style.layout.height = height;
+        style.strut = Some(crate::retained::Strut {
+            font: 0,
+            style: SET,
+        });
+        style
+    };
+    let clamping = |lines: u32| {
+        let mut style = block(Length::Auto);
+        style.layout.display = Display::FlowRoot;
+        style.layout.width = Length::Points(60.0);
+        style.layout.line_clamp = lines;
+        style
+    };
+    let lay_out = |ops: Vec<Mutation>| {
+        let (mut document, _) = self::document();
+        let ids = apply(&mut document, &ops, "");
+        rects_of(&document, &ids)
+    };
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    // Four lines clamped to two: 40 high, the lines after where they were.
+    let rects = lay_out(vec![
+        insert(None, root),
+        insert(Some(0), clamping(2)),
+        insert(Some(1), line()),
+        insert(Some(1), line()),
+        insert(Some(1), line()),
+        insert(Some(1), line()),
+    ]);
+    assert_eq!(rects[1], (0.0, 0.0, 60.0, 40.0));
+    assert_eq!((rects[4].1, rects[5].1), (40.0, 60.0));
+    // Three lines into two blocks of two: the second block ends after its first line, the block after it follows.
+    let rects = lay_out(vec![
+        insert(None, root),
+        insert(Some(0), clamping(3)),
+        insert(Some(1), block(Length::Auto)),
+        insert(Some(2), line()),
+        insert(Some(2), line()),
+        insert(Some(1), block(Length::Auto)),
+        insert(Some(5), line()),
+        insert(Some(5), line()),
+        insert(Some(1), block(Length::Points(7.0))),
+    ]);
+    assert_eq!(rects[1], (0.0, 0.0, 60.0, 60.0));
+    assert_eq!(rects[5], (0.0, 40.0, 60.0, 20.0));
+    assert_eq!(rects[7].1, 60.0);
+    assert_eq!(rects[8], (0.0, 60.0, 60.0, 7.0));
+    // Padding and a margin: 5 + 20 + 3 + 20 + 5.
+    let mut padded = clamping(2);
+    padded.layout.padding = flex::EdgeLengths::all(Length::Points(5.0));
+    padded.layout.box_sizing = flex::BoxSizing::ContentBox;
+    let mut spaced = block(Length::Auto);
+    spaced.layout.margin.bottom = Length::Points(3.0);
+    let rects = lay_out(vec![
+        insert(None, root),
+        insert(Some(0), padded),
+        insert(Some(1), spaced),
+        insert(Some(2), line()),
+        insert(Some(1), block(Length::Auto)),
+        insert(Some(4), line()),
+        insert(Some(4), line()),
+    ]);
+    assert_eq!(rects[1], (0.0, 0.0, 70.0, 53.0));
+    assert_eq!(rects[4], (5.0, 28.0, 60.0, 20.0));
+    // A flex box is no line: 15 + 20 + 20.
+    let mut flexed = sized(0.0, 15.0);
+    flexed.layout.width = Length::Auto;
+    flexed.layout.position = Position::Static;
+    let rects = lay_out(vec![
+        insert(None, root),
+        insert(Some(0), clamping(2)),
+        insert(Some(1), flexed),
+        insert(Some(1), line()),
+        insert(Some(1), line()),
+        insert(Some(1), line()),
+    ]);
+    assert_eq!(rects[1], (0.0, 0.0, 60.0, 55.0));
+    // A definite height, or more lines than there are: as without a clamp.
+    let mut tall = clamping(2);
+    tall.layout.height = Length::Points(100.0);
+    for (clamp, height) in [(tall, 100.0), (clamping(9), 80.0)] {
+        let rects = lay_out(vec![
+            insert(None, root),
+            insert(Some(0), clamp),
+            insert(Some(1), line()),
+            insert(Some(1), line()),
+            insert(Some(1), line()),
+            insert(Some(1), line()),
+        ]);
+        assert_eq!(rects[1].3, height);
+    }
+}

@@ -1067,3 +1067,15 @@ grid, across writing modes or directions, or spanning more than 1,000 tracks is 
 `LF_UI_LENGTH_AUTO` (C# `UiLength.Auto`, as an unset one) is `normal`: none, but in a subgridded axis the parent
 grid's gap; hosts send `auto` for `normal` (C#'s `UiStyle.Initial` keeps zero gaps). How it is laid out:
 `rust-ui-grid.md`. Document ABIs 1 to 30 are refused.
+
+## Document ABI 32: line clamp
+
+No size change: the word at offset 788 of `lf_ui_style` (zero since ABI 29) is `line_clamp` (C# `UiStyle.LineClamp`),
+under `LF_UI_FIELD_DISPLAY`: for `display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: N`, sent as a
+block container (`LF_UI_DISPLAY_FLOW_ROOT`) with `N`; 0 for none. A clamping box with an automatic height counts the
+line boxes of its formatting context in order (into its in-flow block children of the same context, not into an
+independent formatting context, a float or an inline-block): it ends after the Nth, its bottom padding and border after
+it, and so does each block holding that line; the content after keeps its place and overflows, as Edge 158 lays it out
+(`line_clamp_lays_out_as_edge_does`). A definite height, or fewer lines than N, changes nothing. Boxes laid out while
+lines are counted are not cached. Edge 158 does nothing with the standard `line-clamp`: hosts drop it. Document ABIs 1 to
+31 are refused.

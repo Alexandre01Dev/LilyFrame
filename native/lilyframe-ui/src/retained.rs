@@ -602,6 +602,8 @@ impl StylePatch {
             to.contain = from.contain;
             to.contain_intrinsic_width = from.contain_intrinsic_width;
             to.contain_intrinsic_height = from.contain_intrinsic_height;
+            // So does the line clamp (document ABI 32).
+            to.line_clamp = from.line_clamp;
             style.grid = self.style.grid;
         }
         if has(fields::DIRECTION) {
