@@ -13,6 +13,16 @@ impl Compilation {
 
 /// Display, position, borders, overflow: what decides the core's style.
 pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sink: &mut HashSet<String>, best_effort: bool) -> UiStyle {
+    // -webkit-box, vertical, clamped: a block flow root (an inline-block for -webkit-inline-box) whose lines stop after
+    // the Nth (document ABI 32). Not clamped, it is a legacy flexbox, which is not compiled.
+    if let Some(boxed) = c.webkit_box.clone() {
+        if c.box_vertical && c.line_clamp > 0 {
+            c.display = if boxed == "-webkit-inline-box" { "inline-block".into() } else { "flow-root".into() };
+            c.style.line_clamp = c.line_clamp;
+        } else {
+            sink.insert(format!("display: {boxed} (a legacy flexbox, laid out only with -webkit-box-orient: vertical and -webkit-line-clamp)"));
+        }
+    }
     // A copy taken first, as the C# does: what follows changes `c.style.float` alone for the blockification test.
     let mut s = *c.style;
     // An absolutely positioned or fixed box does not float; a float is blockified, as they are.
@@ -110,6 +120,9 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
         "absolute" => s.position = UiPosition::Absolute,
         "fixed" => s.position = UiPosition::Fixed,
         "relative" => s.position = UiPosition::Relative,
+        // In flow and a containing block, as relative; its insets keep it inside its nearest scrollport (document ABI 30;
+        // placed as at a scroll of 0, as the bench measures Edge).
+        "sticky" => s.position = UiPosition::Sticky,
         _ => {
             s.position = UiPosition::Static;
             s.inset = UiEdgeLengths::Auto;
@@ -121,6 +134,10 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
         if c.styled_right { c.border_right } else { 0.0 },
         if c.styled_bottom { c.border_bottom } else { 0.0 },
     );
+    // Paint containment clips what overflows its padding box, as overflow: clip (here hidden, which the core clips).
+    if c.paint_contained && c.overflow_x == "visible" && c.overflow_y == "visible" {
+        (c.overflow_x, c.overflow_y) = ("clip".into(), "clip".into());
+    }
     // overflow-x and overflow-y: visible or clip beside a scrolling axis computes to auto or hidden.
     let (mut x, mut y) = (c.overflow_x.clone(), c.overflow_y.clone());
     if x != y {
@@ -142,9 +159,8 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
         "clip" => UiOverflow::Clip,
         _ => UiOverflow::Visible,
     };
-    if c.direction == "rtl" {
-        sink.insert("direction: rtl".into());
-    }
+    // The direction (document ABI 27): inherited, sent on every node; rtl reverses the inline axis in the core.
+    s.text_direction = if c.direction == "rtl" { UiTextDirection::Rtl } else { UiTextDirection::Ltr };
     // The writing mode (document ABI 25): the core lays the box's content out in it.
     s.writing_mode = writing_mode_of(&c.writing_mode);
     // An inline box of another writing mode than its parent's is an inline-block (CSS Writing Modes 3 §3.1).

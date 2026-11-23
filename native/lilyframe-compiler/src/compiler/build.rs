@@ -82,7 +82,7 @@ impl Compilation {
             self.finish(&mut c, parent, is_root, &tag, &mut own, best_effort)
         };
         // Where its lines go (a container's text-align places the lines it lays out).
-        style.text_align = align_of(&c.text_align);
+        style.text_align = align_of(&c.text_align, &c.direction);
         // A cell's colspan and rowspan, a column's or column group's span.
         if tag == "td" || tag == "th" {
             style.column_span = span(&self.dom[element], "colspan", 1).clamp(1, 1000) as u32;
@@ -506,7 +506,7 @@ impl Compilation {
             s.direction = UiFlexDirection::Column;
             s.justify_content = UiJustifyContent::Center;
             s.align_items = UiAlign::Stretch;
-            let mut content = Node::new(UiStyle { display: UiDisplay::Block, text_align: align_of(&c.text_align), shrink: 0.0, ..UiStyle::initial() });
+            let mut content = Node::new(UiStyle { display: UiDisplay::Block, text_align: align_of(&c.text_align, &c.direction), shrink: 0.0, ..UiStyle::initial() });
             content.name = Some("#button-content".into());
             content.strut = Some(Box::new(self.strut_of(&c)));
             let content = self.tree.add_node(content);
@@ -541,7 +541,7 @@ impl Compilation {
         let color = fade(c.color, if c.visible { c.group_opacity() } else { 0.0 });
         let leaf = UiStyle {
             display: UiDisplay::Inline,
-            text_align: align_of(&c.text_align),
+            text_align: align_of(&c.text_align, &c.direction),
             white_space: match c.white_space.as_str() {
                 "nowrap" => UiWhiteSpace::NoWrap,
                 "pre" => UiWhiteSpace::Pre,
@@ -551,8 +551,9 @@ impl Compilation {
                 _ => UiWhiteSpace::Normal,
             },
             line_height_unit: if c.line_height_kind == LineHeightKind::Normal { UiLineHeightUnit::Normal } else { UiLineHeightUnit::Number },
-            // Inherited: the core lays its lines out in it (document ABI 25).
+            // Inherited: the core lays its lines out in it (document ABI 25), in its direction (document ABI 27).
             writing_mode: super::finish::writing_mode_of(&c.writing_mode),
+            text_direction: if c.direction == "rtl" { UiTextDirection::Rtl } else { UiTextDirection::Ltr },
             ..UiStyle::initial()
         };
         let ts = TextStyle {
@@ -834,10 +835,14 @@ pub fn points(length: UiLength) -> f64 {
     if length.unit == UiLengthUnit::Points { length.value } else { 0.0 }
 }
 
-pub fn align_of(text_align: &str) -> UiTextAlign {
+/// The core aligns start and end in the line's direction (document ABI 27): left and right are physical.
+pub fn align_of(text_align: &str, direction: &str) -> UiTextAlign {
+    let rtl = direction == "rtl";
     match text_align {
         "center" | "-webkit-center" | "-internal-center" => UiTextAlign::Center,
-        "right" | "end" | "-webkit-right" => UiTextAlign::End,
+        "end" => UiTextAlign::End,
+        "right" | "-webkit-right" => if rtl { UiTextAlign::Start } else { UiTextAlign::End },
+        "left" | "-webkit-left" => if rtl { UiTextAlign::End } else { UiTextAlign::Start },
         "justify" => UiTextAlign::Justify,
         _ => UiTextAlign::Start,
     }

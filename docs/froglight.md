@@ -129,14 +129,14 @@ What `froglight` does:
   frame being shown stretched; between frames it waits for input (`MsgWaitForMultipleObjectsEx`) and gives the working set back
   after two quiet seconds.
 
-## The bundle (`.lfb`, format 7)
+## The bundle (`.lfb`, format 8)
 
 All numbers are little-endian. A file is:
 
-- the magic `LFBUNDLE`, then the version (u32, 7: the core's style at document ABI 23 and on, 784 bytes; a text
-  style's font size a double, fractional as CSS computes it; a replaced element's natural size, tag 28; align normal
-  as at ABI 24; a gauge, tag 29; a list box's choice, tag 30; an iframe, tag 31; FrogLight reads 6 and 7), then a
-  reserved u32;
+- the magic `LFBUNDLE`, then the version (u32, 8: the core's style at document ABI 33, 824 bytes; a text style's
+  font size a double, fractional as CSS computes it; a replaced element's natural size, tag 28; align normal as at ABI
+  24; a gauge, tag 29; a list box's choice, tag 30; an iframe, tag 31; FrogLight reads 6 to 8, the 784-byte styles of
+  6 and 7 zero-extended), then a reserved u32;
 - sections up to `END\0`. Each section is a 4-byte tag, a reserved u32, a u64 length, then its bytes. A reader skips
   any section it does not know.
 
@@ -234,11 +234,17 @@ show those natively). A view starts the first time its iframe is drawn (`lfwv_vi
 - **Frames and captures**: frames keep being drawn while a view may still repaint (`lfwv_view_animating`); scripted
   steps and `--capture` wait for each started view's page and first picture (up to 15 s), and a capture for the views
   to repaint after the last step (up to 3 s).
-- **Which iframes**: read from the page's DOM (`DOMS`) at start. The bundle's IFRAME record (format 7, planned) will
-  replace it, so that iframes a script adds or repoints are followed too.
+- **Which iframes**: each node's IFRAME record (`page.nodes[n].iframe`, bundle format 7), read again each time the page
+  is compiled again (`View::page_serial`), so iframes a script adds, repoints or removes are followed. The source as the
+  C# `LilyWebSource.FromIframe` takes it: the `srcdoc`, else the site's file, else the web address. A view whose iframe
+  only moved to another node (a script put something before it) keeps its page, unreloaded, as Edge does; one repointed
+  or removed ends. The module is loaded the first time a page has a web view iframe. A format 6 bundle has no IFRAME
+  record: its iframes are not shown by the web view (compile it again).
 
 Checked: a page with a `srcdoc` and a site-file web view iframe, 100.0000 % of the pixels as Edge 158; after a click in
-one (its page turns blue), 100.0000 %; the real `frog add lilyframe_webview` / `frog remove` turn it on and off.
+one (its page turns blue), 100.0000 %; a page whose script, on a click, puts a node before its iframes, repoints one,
+removes one and adds one, after a click in the first (kept blue, unreloaded), 100.0000 % (48.6 % against the page before
+the script); the real `frog add lilyframe_webview` / `frog remove` turn it on and off.
 
 Then, through `lilyframe_host::scripts` (shared, behind the `JsWorld` trait a host implements):
 
@@ -351,12 +357,11 @@ What was FrogLight's own, and was cut:
 
 What remains is mostly not FrogLight's (counted with a counting allocator in a probe of the same crates):
 
-- **The core document** (document ABI 26, `lily/moss-on-core` 0672e30): about 95 MB on big-wikipedia-earth once laid
-  out, 30 MB more while resizing (the four layouts it reserves ahead, touched one after the other), 50 MB on
-  big-bootstrap-docs-navbar, 10 MB on the cheatsheet. The core at 526a4a3 (document ABI 30) keeps one copy of its
-  slots and styles with an undo journal (a 2,401-node page 10.1 → 7.8 MB after its first batch, as its session
-  measured), and the C# host counts about 44 MB of the core's native memory on big-wikipedia-earth: FrogLight gets that
-  by moving to ABI 30 with the C# host (the compiler's direction, containment, sticky and last-baseline changes ported).
+- **The core document**: about 51 MB on big-wikipedia-earth once laid out since document ABI 33 (`lily/moss-on-core`
+  307c6ae: one copy of its slots and styles, an undo journal, the memory session's style table; 95 MB at ABI 26), and
+  up to 36 MB more while resizing (the layouts it reserves ahead, touched one after the other). With it, scrolling
+  big-wikipedia-earth without the at-rest trim went 149 → 100 MB as a bundle and 209 → 168 MB with `--site`, resizing
+  it from rest 155 → 104 and 204 → 138 MB.
 - **The engine, Direct3D 11 and the driver**: 19 MB on an empty page (a window and a swap chain alone take 8 MB).
 - **The JS world of a page with scripts**: 7 MB on the cheatsheet (QuickJS running bootstrap.bundle.min.js).
 - **A `--site` page's states at work**: a hover restyles through the kept compilation (40 MB on big-wikipedia-earth)
@@ -413,6 +418,9 @@ The difference left is the text's rasterization.
   6768379a (same Engine.dll), what is left in dashed and dotted borders and field corners.
 - **Platform and modules**: the accessibility tree is not yet handed to the system; there are no iframes or web view;
   only Windows has been run (the engine loader and `sys` are Windows-only).
-- **Core ABIs**: FrogLight is on document ABI 26 (the Rust compiler's output, writing modes set as the C# compiler sets
-  them, patched with the display fields; the CSSOM View reads of ABI 26 not used yet) but still scrolls and places
-  `position: fixed` itself, as the C# host does; ABI 18 (`lf_ui_document_set_scroll`) and 19 would move them into the core.
+- **Core ABIs**: FrogLight is on document ABI 33 (core 307c6ae, the Rust compiler at the C# host's a8137a7c: direction,
+  size containment, sticky, last baseline, subgrids, line clamping, flex-wrap balance) but still scrolls the page and
+  places `position: fixed` and `position: sticky` itself, as the C# host does (a sticky box not inside another scroll
+  container, with what is under it, held by its top or bottom inset inside the window without leaving its parent's
+  content box; drawn and hit there first; the C# host's b9d492c7); ABI 18 (`lf_ui_document_set_scroll`) and 19 would
+  move them into the core.

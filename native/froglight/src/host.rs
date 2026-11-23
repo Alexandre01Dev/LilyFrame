@@ -48,6 +48,16 @@ impl<'a> EngineHost<'a> {
         }
     }
 
+    /// The iframes the web view shows now (from a page compiled again): views of those gone or showing something else
+    /// end, their textures deleted.
+    pub fn set_frames(&mut self, frames: HashMap<usize, crate::webview::FrameInfo>) {
+        let (e, window) = (self.e, self.window);
+        if let Some(views) = self.webviews.as_mut() {
+            // SAFETY: a texture of this window, deleted once.
+            views.set_frames(frames, &mut |t| unsafe { (e.texture_delete)(t, window) });
+        }
+    }
+
     fn font(&mut self, file: &str, size: f32) -> i32 {
         // Exactly the size times the scale, as the C# host's UIFontCache.Get(path, float): a whole size loads as it
         // always did, a fractional one through font_load_px (the nearest whole size with an engine that lacks it).

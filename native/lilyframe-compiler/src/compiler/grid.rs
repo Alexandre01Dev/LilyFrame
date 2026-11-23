@@ -11,6 +11,47 @@ pub fn tracks(value: &str, auto_tracks: bool) -> Option<String> {
     if tokens.is_empty() {
         return None;
     }
+    // A subgrid's (document ABI 31): subgrid, then line name lists and repeat()s of them (a count, or one auto-fill).
+    if tokens[0] == "subgrid" {
+        if auto_tracks {
+            return None;
+        }
+        let mut lines = vec!["subgrid".to_string()];
+        let mut auto_fill = false;
+        for token in &tokens[1..] {
+            if token.starts_with('[') {
+                lines.push(names(token)?);
+                continue;
+            }
+            if !token.starts_with("repeat(") || !token.ends_with(')') {
+                return None;
+            }
+            let inner = &token["repeat(".len()..token.len() - 1];
+            let comma = top_level_comma(inner)?;
+            let count = inner[..comma].trim();
+            if count == "auto-fill" {
+                if auto_fill {
+                    return None;
+                }
+                auto_fill = true;
+            } else if count.is_empty() || !count.bytes().all(|b| b.is_ascii_digit()) || !count.parse::<u32>().is_ok_and(|n| n != 0) {
+                return None;
+            }
+            let repeated = self::tokens(&inner[comma + 1..])?;
+            if repeated.is_empty() {
+                return None;
+            }
+            let mut repeated_names = Vec::new();
+            for part in &repeated {
+                if !part.starts_with('[') {
+                    return None;
+                }
+                repeated_names.push(names(part)?);
+            }
+            lines.push(format!("repeat({count}, {})", repeated_names.join(" ")));
+        }
+        return Some(lines.join(" "));
+    }
     let mut output = Vec::new();
     let (mut auto_repeat, mut all_fixed) = (false, true);
     for token in &tokens {

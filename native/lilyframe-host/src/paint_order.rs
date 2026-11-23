@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use crate::core;
 use crate::page::Page;
-use crate::style::{POSITION_ABSOLUTE, POSITION_RELATIVE};
+use crate::style::{POSITION_ABSOLUTE, POSITION_RELATIVE, POSITION_STICKY};
 
 /// Draw command `command`; or with `clip`, push that command's clip again; or with `pop`, pop one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,7 +19,7 @@ pub struct Step {
 
 fn positioned(page: &Page, n: usize) -> bool {
     let node = &page.nodes[n];
-    node.fixed || matches!(node.style.position(), POSITION_ABSOLUTE | POSITION_RELATIVE)
+    node.fixed || matches!(node.style.position(), POSITION_ABSOLUTE | POSITION_RELATIVE | POSITION_STICKY)
 }
 
 fn z(page: &Page, n: usize) -> i32 {

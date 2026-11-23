@@ -217,6 +217,8 @@ void lf_ui_context_destroy(lf_ui_context *context);
  *     is 0px), minmax(<min>, <max>) (the minimum not in fr) or fit-content(<n>px or <n>%);
  *     repeat(<count>, <names and sizes>) with a positive count, auto-fill or auto-fit: at most one
  *     automatic repeat, and then every size of the list fixed (a length or a percentage at one end);
+ *   a subgrid's track list (ABI 31): subgrid, then line names ([a b], one list a line) and
+ *     repeat(<count or auto-fill>, <line names>) (at most one auto-fill);
  *   auto tracks: one or more track sizes (empty: auto);
  *   template areas: none (or empty), else double-quoted rows of the same number of cells, a cell a
  *     name or a run of dots, each name covering a rectangle: "head head" "nav main";
@@ -280,11 +282,52 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * horizontally. No structure changes.
  * Document ABI 26: layout reads for a DOM the host emulates (CSSOM View): lf_ui_document_read_boxes
  * and lf_ui_document_read_styles, below. No structure changes.
- * Document ABIs 1 to 25 are refused.
+ * Document ABI 27: CSS direction. The style's word at offset 636 (reserved since ABI 15) is
+ * text_direction (LF_UI_TEXT_DIRECTION_LTR 0, _RTL 1, under LF_UI_FIELD_DISPLAY): rtl lays a box's
+ * content out with its inline axis reversed (from the right; from the bottom in a vertical writing
+ * mode): blocks, auto margins, flex lines, grid columns, static positions, inline-level boxes in their
+ * lines. float and clear stay line-relative, insets physical. A box in another direction than its
+ * parent's is placed in its parent's; its margins still collapse with its parent's. Text runs are not
+ * reordered (no bidi): a line's content goes from the inline start. No structure changes.
+ * Document ABI 28: LF_UI_ALIGN_LAST_BASELINE (7) for align_items and align_self, CSS last baseline: in
+ * a flex row or a grid row, the items' last baselines meet (a box without lines synthesizes its own at
+ * its border box's bottom), the group at the end, the line or row as tall as the largest distance
+ * above that baseline plus the largest below; in a flex column or a wrap-reverse line, at the end. No
+ * structure changes.
+ * Document ABI 29: size containment. lf_ui_style grows by 40 bytes (824; lf_ui_op 912, its semantics mask
+ * at 904) with contain (LF_UI_CONTAIN_* bits: CSS contain: size is both, inline-size the inline one), a
+ * reserved zero word and contain_intrinsic_width and _height (CSS contain-intrinsic-size: POINTS, or
+ * AUTO for none), all under LF_UI_FIELD_DISPLAY. A box contained in an axis sizes as if it had no
+ * content there (its contain-intrinsic-size, else nothing, plus its padding and border), then lays its
+ * children out in it; a block's width still fills its line.
+ * Document ABI 30: LF_UI_POSITION_STICKY (4), CSS position: sticky: in flow and a containing block, as
+ * RELATIVE, but its insets are not offsets: each set one keeps its border box that far inside its
+ * nearest scrollport less its scroll container's padding (the root's box without one), its margin box
+ * within its containing block (its parent's content box), as Edge 158 at a scroll of 0; scroll offsets
+ * do not move it yet. No structure changes.
+ * Document ABI 31: subgrids (CSS Grid 2 §9). A track list may be a subgrid's: subgrid, then line
+ * names for its lines in order ([a] [] [b c], one list a line) and repeat()s of them (a positive count
+ * or auto-fill, at most one auto-fill): a grid item whose list is subgrid lays out in its parent's
+ * tracks in that axis (its items sized with them, its margin, border and padding and half its gap's
+ * difference from its parent's as extra margins at its edges and gutters), its lines named by its own
+ * names and its parent's; outside a grid, or across writing modes or directions, it is none. A gap
+ * of LF_UI_LENGTH_AUTO (as an unset one) is normal: none, but in a subgridded axis the parent grid's
+ * gap. No structure changes.
+ * Document ABI 32: -webkit-line-clamp. The word at offset 788 (zero since ABI 29) is line_clamp, under
+ * LF_UI_FIELD_DISPLAY: for display: -webkit-box with -webkit-box-orient: vertical (sent as a block
+ * container, FLOW_ROOT) and -webkit-line-clamp: N, N; 0 for none. With an automatic height, the box
+ * counts the line boxes of its formatting context in order (into the in-flow blocks of it, not into
+ * independent formatting contexts nor inline-blocks): it ends after the Nth (its bottom padding and
+ * border after it), and so does each block holding that line; the content after is laid out as
+ * before (it overflows), as Edge 158. Standard line-clamp does nothing in Edge 158: hosts drop it.
+ * Document ABI 33: LF_UI_WRAP_BALANCE (3), CSS flex-wrap: balance: as many lines as WRAP makes, the
+ * items shared among them so that the squares of what each line leaves add up to the least (the last
+ * line's too; a tie to the earlier lines' holding more), as Edge 158. No structure changes.
+ * Document ABIs 1 to 32 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 26u
+#define LF_UI_DOCUMENT_ABI_VERSION 33u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -520,6 +563,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_WRAP_NO_WRAP 0u
 #define LF_UI_WRAP_WRAP 1u
 #define LF_UI_WRAP_WRAP_REVERSE 2u
+#define LF_UI_WRAP_BALANCE 3u      /* flex-wrap: balance (ABI 33) */
 #define LF_UI_JUSTIFY_FLEX_START 0u
 #define LF_UI_JUSTIFY_FLEX_END 1u
 #define LF_UI_JUSTIFY_CENTER 2u
@@ -534,6 +578,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_ALIGN_STRETCH 4u
 #define LF_UI_ALIGN_BASELINE 5u         /* laid out as FLEX_END: there is no text baseline yet */
 #define LF_UI_ALIGN_NORMAL 6u           /* ABI 24: STRETCH in a flex line; in a grid, STRETCH but for a box with a ratio */
+#define LF_UI_ALIGN_LAST_BASELINE 7u
 #define LF_UI_ALIGN_CONTENT_FLEX_START 0u
 #define LF_UI_ALIGN_CONTENT_FLEX_END 1u
 #define LF_UI_ALIGN_CONTENT_CENTER 2u
@@ -545,6 +590,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_POSITION_ABSOLUTE 1u /* out of flow, in its containing block's padding box */
 #define LF_UI_POSITION_STATIC 2u   /* in flow, insets ignored; not a containing block (ABI 8) */
 #define LF_UI_POSITION_FIXED 3u    /* out of flow, in the root's padding box; moved by no scroll (ABI 19) */
+#define LF_UI_POSITION_STICKY 4u   /* in flow, kept in its scrollport by its insets (ABI 30) */
 /* lf_ui_style.float_side and clear (ABI 21, under LF_UI_FIELD_POSITION). */
 #define LF_UI_FLOAT_NONE 0u
 #define LF_UI_FLOAT_LEFT 1u
@@ -553,6 +599,11 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_CLEAR_LEFT 1u
 #define LF_UI_CLEAR_RIGHT 2u
 #define LF_UI_CLEAR_BOTH 3u
+#define LF_UI_CONTAIN_INLINE_SIZE (1u << 0)
+#define LF_UI_CONTAIN_BLOCK_SIZE (1u << 1)
+#define LF_UI_CONTAIN_SIZE 3u
+#define LF_UI_TEXT_DIRECTION_LTR 0u
+#define LF_UI_TEXT_DIRECTION_RTL 1u
 #define LF_UI_WRITING_MODE_HORIZONTAL_TB 0u
 #define LF_UI_WRITING_MODE_VERTICAL_RL 1u
 #define LF_UI_WRITING_MODE_VERTICAL_LR 2u
@@ -766,7 +817,7 @@ typedef struct lf_ui_style {
     uint32_t caption_side;      /* offset 624: DISPLAY: a caption's LF_UI_CAPTION_* */
     uint32_t column_span;       /* offset 628: DISPLAY: a cell's colspan, a column's span; 0 is 1, <= 1000 */
     uint32_t row_span;          /* offset 632: DISPLAY: a cell's rowspan; 0 is 1, <= 65534 */
-    uint32_t reserved;          /* offset 636: zero */
+    uint32_t text_direction;    /* offset 636: DISPLAY: LF_UI_TEXT_DIRECTION_* (ABI 27, CSS direction) */
     /* ABI 16, DISPLAY: a grid container's strings in the batch's text (offset, length; 0, 0 for none) */
     uint32_t grid_template_columns_offset; /* offset 640 */
     uint32_t grid_template_columns_length; /* offset 644 */
@@ -795,7 +846,12 @@ typedef struct lf_ui_style {
     /* ABI 21, FIELD_POSITION */
     uint32_t float_side;        /* offset 776: LF_UI_FLOAT_* */
     uint32_t clear;             /* offset 780: LF_UI_CLEAR_* */
-} lf_ui_style;                  /* size 784 */
+    /* ABI 29, FIELD_DISPLAY */
+    uint32_t contain;           /* offset 784: LF_UI_CONTAIN_* bits */
+    uint32_t line_clamp;        /* offset 788: lines, 0 for none (ABI 32, FIELD_DISPLAY) */
+    lf_ui_length contain_intrinsic_width;  /* offset 792: POINTS, or AUTO for none */
+    lf_ui_length contain_intrinsic_height; /* offset 808 */
+} lf_ui_style;                  /* size 824 */
 
 /*
  * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).
@@ -814,9 +870,9 @@ typedef struct lf_ui_op {
     lf_ui_node_ref parent;  /* offset 32 */
     lf_ui_node_ref before;  /* offset 56 */
     lf_ui_style style;      /* offset 80 */
-    uint32_t semantics;     /* offset 864: LF_UI_SEMANTIC_* mask */
-    uint32_t reserved;      /* offset 868: zero */
-} lf_ui_op;                 /* size 872 */
+    uint32_t semantics;     /* offset 904: LF_UI_SEMANTIC_* mask */
+    uint32_t reserved;      /* offset 908: zero */
+} lf_ui_op;                 /* size 912 */
 
 /* One axis of a measure request: LF_UI_MEASURE_*; size is set for EXACTLY and AT_MOST, else 0. */
 typedef struct lf_ui_measure_axis {

@@ -191,6 +191,9 @@ pub struct View {
     /// The node to focus once the page is laid out (the element that had the focus before the page was compiled
     /// again), and whether visibly.
     pub refocus: Option<(usize, bool)>,
+    /// How many times the page was replaced by one compiled again (`replace_page`): what a host keeps by node, such as
+    /// its iframes' web views, is read again when it changes.
+    pub page_serial: u64,
     // Selecting with the mouse.
     pub(crate) selecting: bool,
     pub(crate) held: bool,
@@ -226,6 +229,27 @@ pub struct View {
     height_for: Option<(u64, u64)>,
     /// Bumped each time what is fixed and clipped is looked for again.
     subtrees_version: u64,
+    /// position: sticky against the window's scroll: the sticky boxes not inside another scroll container (found again
+    /// when boxes may have moved), each node under one of them, and how far each is drawn from where the core put it.
+    sticky_for: (u64, u64),
+    sticky_boxes: Vec<StickyBox>,
+    sticky_of: HashMap<usize, usize>,
+    sticky_offsets: HashMap<usize, f32>,
+}
+
+/// A sticky box as the core placed it (as at a scroll of 0) and what holds it.
+#[derive(Debug, Clone, Copy)]
+struct StickyBox {
+    node: usize,
+    /// Its top in the page where the flow puts it, and where the core drew it.
+    y: f32,
+    scene_y: f32,
+    height: f32,
+    top: Option<f32>,
+    bottom: Option<f32>,
+    /// Its containing block's content box (its parent's), which it does not leave.
+    container_top: f32,
+    container_bottom: f32,
 }
 
 impl View {
@@ -237,10 +261,11 @@ impl View {
             fonts.faces.entry(face.clone()).or_insert_with(|| file.clone());
         }
         let doc = Document::new(fonts, page.nodes.len()).map_err(|e| e.0)?;
-        let (bounds, scroll, pointer) = (self.bounds, self.scroll_y, self.states_at);
+        let (bounds, scroll, pointer, serial) = (self.bounds, self.scroll_y, self.states_at, self.page_serial);
         *self = View::new(page, doc, self.options.clone());
         self.bounds = bounds;
         self.scroll_y = scroll;
+        self.page_serial = serial + 1;
         // The pointer is where it was: what it is over is looked for again in the new page.
         self.states_at = pointer;
         Ok(())
@@ -282,6 +307,7 @@ impl View {
             states_height: -1.0,
             recompile_wanted: false,
             refocus: None,
+            page_serial: 0,
             selecting: false,
             held: false,
             presses: 0,
@@ -310,6 +336,10 @@ impl View {
             fonts_for_faces: HashMap::new(),
             height_for: None,
             subtrees_version: 0,
+            sticky_for: (u64::MAX, u64::MAX),
+            sticky_boxes: Vec::new(),
+            sticky_of: HashMap::new(),
+            sticky_offsets: HashMap::new(),
         }
     }
 
@@ -371,10 +401,119 @@ impl View {
     pub(crate) fn shift(&self, n: Option<usize>) -> f32 {
         match n {
             Some(n) if self.scrolls() && n != self.page.root() && !self.fixed.as_ref().is_some_and(|f| f.contains(&n)) => {
+                // A sticky box, and what is under it, held where its inset keeps it (place_sticky).
+                if !self.sticky_of.is_empty()
+                    && let Some(box_node) = self.sticky_of.get(&n)
+                    && let Some(&offset) = self.sticky_offsets.get(box_node)
+                {
+                    return offset - self.scroll_y;
+                }
                 -self.scroll_y
             }
             _ => 0.0,
         }
+    }
+
+    /// position: sticky against the window's scroll (the core places sticky boxes as at a scroll of 0, document ABI 30):
+    /// each sticky box not inside another scroll container, with what is under it, kept inside the window by its top or
+    /// bottom inset without leaving its containing block (its parent's content box). The C# host's PlaceSticky.
+    fn place_sticky(&mut self) {
+        use crate::style::{Length, POSITION_STICKY};
+        let points = |l: Length| if let Length::Points(v) = l { Some(v as f32) } else { None };
+        // Which boxes are sticky and where they are: found again when boxes may have moved or what clips changed.
+        let key = (self.doc.geometry_revision(), self.subtrees_version);
+        if key != self.sticky_for {
+            self.sticky_for = key;
+            self.sticky_boxes.clear();
+            let (fixed, clipped) = (self.fixed.as_ref(), self.clipped.as_ref());
+            for n in 0..self.page.nodes.len() {
+                let node = &self.page.nodes[n];
+                if node.style.position() != POSITION_STICKY
+                    || clipped.is_some_and(|c| c.contains(&n))
+                    || fixed.is_some_and(|f| f.contains(&n))
+                {
+                    continue;
+                }
+                let (Some(b), Some(parent)) = (self.doc.box_of(n), node.parent) else { continue };
+                let Some(around) = self.doc.box_of(parent) else { continue };
+                let inset = node.style.inset();
+                let (top, bottom) = (points(inset[1]), points(inset[3]));
+                if top.is_none() && bottom.is_none() {
+                    continue;
+                }
+                let outer = &self.page.nodes[parent].style;
+                let (border, padding) = (outer.border(), outer.padding());
+                let pad = |l: Length| points(l).unwrap_or(0.0) as f64;
+                let container_top = (around.y + border[1] + pad(padding[1])) as f32;
+                let container_bottom = (around.y + around.height - border[3] - pad(padding[3])) as f32;
+                // The core placed it as at a scroll of 0: one it pinned to the window's edge there (a footer with bottom: 0
+                // below the first screen) is not at its own place; that is found from the box before it, as the flow puts it.
+                let (scene_y, height) = (b.y as f32, b.height as f32);
+                let pinned_bottom = bottom.is_some_and(|b0| (scene_y + height - (self.bounds.h - b0)).abs() < 0.5);
+                let pinned_top = top.is_some_and(|t0| t0 > 0.0 && (scene_y - t0).abs() < 0.5);
+                let y = if pinned_bottom || pinned_top { self.flow_top(n, container_top).unwrap_or(scene_y) } else { scene_y };
+                self.sticky_boxes.push(StickyBox { node: n, y, scene_y, height, top, bottom, container_top, container_bottom });
+            }
+            self.sticky_of.clear();
+            for b in &self.sticky_boxes {
+                let mut stack = vec![b.node];
+                while let Some(n) = stack.pop() {
+                    self.sticky_of.insert(n, b.node);
+                    stack.extend(self.page.nodes[n].children.iter().copied());
+                }
+            }
+        }
+        self.sticky_offsets.clear();
+        for b in &self.sticky_boxes {
+            let (mut offset, view_top) = (0f32, b.y - self.scroll_y);
+            if let Some(top) = b.top.filter(|&top| view_top < top) {
+                offset = (top - view_top).min((b.container_bottom - (b.y + b.height)).max(0.0));
+            } else if let Some(bottom) = b.bottom.filter(|&bottom| view_top + b.height > self.bounds.h - bottom) {
+                offset = -(view_top + b.height - (self.bounds.h - bottom)).min((b.y - b.container_top).max(0.0));
+            }
+            // From where the core drew it to where it belongs at this scroll.
+            self.sticky_offsets.insert(b.node, b.y - b.scene_y + offset);
+        }
+    }
+
+    /// Where a block's border box starts in the flow: below the box before it among its parent's (their margins
+    /// collapsed, both positive), or at its parent's content top for the first.
+    fn flow_top(&self, n: usize, container_top: f32) -> Option<f32> {
+        use crate::style::{Length, FLOAT_NONE, POSITION_ABSOLUTE, POSITION_FIXED};
+        let points = |l: Length| if let Length::Points(v) = l { v as f32 } else { 0.0 };
+        let parent = self.page.nodes[n].parent?;
+        let own = points(self.page.nodes[n].style.margin()[1]);
+        let children = &self.page.nodes[parent].children;
+        let index = children.iter().position(|&c| c == n).unwrap_or(0);
+        for &before in children[..index].iter().rev() {
+            let style = &self.page.nodes[before].style;
+            if matches!(style.position(), POSITION_ABSOLUTE | POSITION_FIXED) || style.float() != FLOAT_NONE {
+                continue;
+            }
+            let Some(b) = self.doc.box_of(before) else { continue };
+            let before_margin = points(style.margin()[3]);
+            return Some((b.y + b.height) as f32 + before_margin.max(own).max(0.0));
+        }
+        Some(container_top + own.max(0.0))
+    }
+
+    /// The deepest node of a sticky box held away from its place, where it is drawn (None if none is there); with
+    /// `interactive`, the nearest node there that reacts to the pointer.
+    fn sticky_at(&self, x: f32, y: f32, interactive: bool) -> Option<usize> {
+        for b in &self.sticky_boxes {
+            let Some(&offset) = self.sticky_offsets.get(&b.node).filter(|&&o| o != 0.0) else { continue };
+            let under = |n: usize| self.sticky_of.get(&n) == Some(&b.node);
+            let mut hit = self.hit_test_page(x, y + self.scroll_y - offset, &under);
+            if interactive {
+                while let Some(n) = hit.filter(|&n| !self.page.nodes[n].is_interactive()) {
+                    hit = self.page.nodes[n].parent.filter(|&p| under(p));
+                }
+            }
+            if hit.is_some() {
+                return hit;
+            }
+        }
+        None
     }
 
     fn subtrees(&self, test: impl Fn(usize) -> bool, below: bool) -> HashSet<usize> {
@@ -453,6 +592,11 @@ impl View {
         {
             return Some(still);
         }
+        if !self.sticky_boxes.is_empty()
+            && let Some(held) = self.sticky_at(x, y, false)
+        {
+            return Some(held);
+        }
         let fixed = self.fixed.as_ref();
         self.hit_test_page(x, y + self.scroll_y, &|n| !fixed.is_some_and(|f| f.contains(&n)))
     }
@@ -473,6 +617,11 @@ impl View {
             && let Some(still) = interactive(self.hit_test_page(x, y, &|n| fixed.contains(&n)))
         {
             return Some(still);
+        }
+        if !self.sticky_boxes.is_empty()
+            && let Some(held) = self.sticky_at(x, y, true)
+        {
+            return Some(held);
         }
         let fixed = self.fixed.as_ref();
         interactive(self.hit_test_page(x, y + self.scroll_y, &|n| !fixed.is_some_and(|f| f.contains(&n))))
@@ -633,6 +782,7 @@ impl View {
             self.move_to(p);
         }
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
+        self.place_sticky();
         self.select_step();
 
         self.doc.refresh_paint()?;

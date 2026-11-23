@@ -121,6 +121,32 @@ out). The child is laid out in that area as in any containing block; with `auto`
 block. One whose containing block is a grid but whose parent is not (static boxes between them) takes the area its
 lines name all the same (CSS Grid 1 §9.1, as Chromium; the grid keeps its tracks until they are laid out).
 
+## Subgrids (CSS Grid 2 §9, document ABI 31)
+
+- **What is a subgrid**: a grid item that is a grid container whose `grid-template-columns` or `-rows` is `subgrid`,
+  in its parent's writing mode and direction, spanning at most 1,000 tracks (`MAX_SUBGRID_SPAN`); otherwise its list
+  is `none`. Its span in a subgridded axis is its placement's; without a span of its own (both ends `auto`, or one),
+  as many tracks as its line names name lines, less one.
+- **Placement**: its explicit grid in a subgridded axis is its span, its items clamped into it (no implicit tracks
+  there). Its lines take its own names (one `[...]` a line, `repeat()`s repeated, `auto-fill` as often as the names
+  fit in its lines) and its parent's names and area edges on them (`inherit_names`, `inherit_areas`: a name's text is
+  in the string of the node it came from).
+- **Sizing**: the parent places its subgrid's grid (`carry_subgrid_items`, the subgrid's context on
+  `grid_subgrids`) and carries its items up as its own entries in the subgridded axes, on its lines, the subgrid's
+  margin, border and padding extra margins of those at its edges and half the difference of its gap from the parent's
+  of those at its gutters (accumulating through nested subgrids); an empty item carries an edge no item touches. The
+  parent sizes those axes with them and without the subgrid; a carried item not in the parent's columns takes the
+  width of its area in its subgrid's own columns for its row contributions (`item_width`).
+- **Layout**: the subgrid fills its area in its subgridded axes (its self-alignment and size ignored there), its tracks
+  its parent's (`enter_subgrid`): the first from its content edge, the last to its other one, each of its gutters (its
+  own gap, `normal` its parent's) centered in its parent's. A subgrid's layouts and sizes are not cached (its parent's
+  tracks are not in the keys).
+- **Baselines**: a subgrid's baseline-aligned items in its parent's rows share their row's baseline with its parent's
+  items, offset by the subgrid's edges and gutters before them; the subgrid aligns its items on the larger of its own
+  and its parent's (each track's shared baselines come with its lines).
+- **Not yet**: subgrids across writing modes or directions, a subgrid's scrollbar gutter as an edge, percentage gaps in
+  its parent's sizing, its standalone axis's min-content size as Edge sums its percentage tracks.
+
 ## Not yet
 
 - Baseline alignment in columns (`justify-self: baseline`), last-baseline alignment.
@@ -128,7 +154,7 @@ lines name all the same (CSS Grid 1 §9.1, as Chromium; the grid keeps its track
   fixtures. The other two, automatic repeats over a list of 21,000 tracks, and three more not
   compiled yet (`repeat(10001, …)`, `repeat(32768, …)`, `repeat(40000, …)`), wait for the host to send such strings;
   the core lays the first two out as Edge does (`huge_grids_lay_out_as_chromium_does`).
-- Subgrid, masonry, `direction: rtl`, writing modes.
+- Masonry, `direction: rtl`, writing modes.
 
 ## Tests and the bench
 

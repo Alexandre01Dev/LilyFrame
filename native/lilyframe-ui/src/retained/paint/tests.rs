@@ -5754,6 +5754,8 @@ fn memory_of_a_large_document() {
     use crate::retained::Strut;
     use crate::test_alloc::live_bytes;
     let (mut document, font) = document();
+    // What a host holds: no second copy of the arena for the tests' rollback checks.
+    document.verify_commits = false;
     let before = live_bytes();
     let mut text = String::new();
     let mut root = sized(1000.0, 1000.0);
@@ -6229,6 +6231,32 @@ fn writing_modes_lay_out_as_edge_does() {
         left: Length::Points(20.0),
         ..EdgeLengths::AUTO
     };
+    // Percentage padding (zero where 0).
+    let edged = |mut style: Style, [top, right, bottom, left]: [f64; 4]| {
+        let percent = |value: f64| {
+            if value == 0.0 {
+                Length::Points(0.0)
+            } else {
+                Length::Percent(value)
+            }
+        };
+        style.layout.padding = EdgeLengths {
+            left: percent(left),
+            top: percent(top),
+            right: percent(right),
+            bottom: percent(bottom),
+        };
+        style
+    };
+    let mut shifted = relative(block(Some(100.0), Some(100.0)));
+    shifted.layout.inset = EdgeLengths {
+        left: Length::Points(15.0),
+        ..EdgeLengths::AUTO
+    };
+    // Inline replaced content the host measures 15 wide and 13 tall.
+    let mut image = mode(block(None, None), lr);
+    image.content = Some(7);
+    image.layout.inline = true;
     let mut half = mode(block(Some(20.0), None), rl);
     half.layout.height = Length::Percent(50.0);
     let mut shrink_root = mode(block(None, Some(200.0)), rl);
@@ -6459,6 +6487,32 @@ fn writing_modes_lay_out_as_edge_does() {
             vec![[0.0, 0.0, 306.0, 204.0], [264.0, 21.0, 40.0, 100.0]],
         ),
         (
+            "an orthogonal box's percentage padding, against its containing block's inline size",
+            vec![
+                (None, mode(block(Some(101.0), None), rl)),
+                (
+                    c,
+                    flex(mode(edged(block(None, None), [0.0, 5.0, 0.0, 0.0]), rl)),
+                ),
+                (Some(1), edged(block(None, None), [0.0, 10.0, 0.0, 0.0])),
+                (Some(2), shifted),
+            ],
+            vec![
+                [0.0, 0.0, 101.0, 100.0],
+                [-14.0, 0.0, 115.0, 100.0],
+                [-14.0, 0.0, 110.0, 100.0],
+                [1.0, 0.0, 100.0, 100.0],
+            ],
+        ),
+        (
+            "an image keeps its natural size in vertical-lr",
+            vec![
+                (None, mode(block(Some(300.0), Some(200.0)), lr)),
+                (c, image),
+            ],
+            vec![[0.0, 0.0, 300.0, 200.0], [0.0, 0.0, 15.0, 13.0]],
+        ),
+        (
             "vertical-lr absolute insets",
             vec![
                 (None, relative(mode(block(Some(300.0), Some(200.0)), lr))),
@@ -6584,4 +6638,1752 @@ fn boxes_read_as_the_cssom_view_reads_them() {
         "",
     );
     assert_eq!(document.node_boxes(ids[3]), None);
+}
+
+/// `clear` on a forced break (`br { clear: both }`, WPT css-flexbox `image-as-flexitem-size-*`): the line after it goes
+/// below the floats it clears, and the floats after it with it.
+#[test]
+fn a_clearing_break_puts_the_next_line_below_the_floats() {
+    use crate::flex::{Clear, Float, Position};
+    use crate::retained::Strut;
+    let (mut first, font) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut block = sized(300.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let float = |height: f64| {
+        let mut style = sized(40.0, height);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.layout.float = Float::Left;
+        style
+    };
+    let mut line_break = Style::default();
+    line_break.layout.display = Display::Block;
+    line_break.layout.inline = true;
+    line_break.layout.shrink = 1.0;
+    line_break.line_break = true;
+    line_break.layout.clear = Clear::Both;
+    let ids = apply(
+        &mut first,
+        &[
+            insert(None, root),
+            insert(Some(0), block),
+            insert(Some(1), float(40.0)),
+            insert(Some(1), float(60.0)),
+            insert(Some(1), line_break),
+            insert(Some(1), float(40.0)),
+            insert(Some(1), float(40.0)),
+        ],
+        "",
+    );
+    let rects = rects_of(&first, &ids);
+    assert_eq!(rects[2], (0.0, 0.0, 40.0, 40.0));
+    assert_eq!(rects[3], (40.0, 0.0, 40.0, 60.0));
+    // The float after the break, at the top of the line below the floats (Edge 158: the block 60 tall).
+    assert_eq!(rects[5], (0.0, 60.0, 40.0, 40.0));
+    assert_eq!(rects[1], (0.0, 0.0, 300.0, 60.0));
+    // The next float beside it: the break clears once (WPT `image-as-flexitem-size-*`).
+    assert_eq!(rects[6], (40.0, 60.0, 40.0, 40.0));
+    // Without `clear`, beside them on the line after the break (the block one line tall).
+    let mut kept = line_break;
+    kept.layout.clear = Clear::None;
+    let (mut again, _) = document();
+    let ids = apply(
+        &mut again,
+        &[
+            insert(None, root),
+            insert(Some(0), block),
+            insert(Some(1), float(40.0)),
+            insert(Some(1), float(60.0)),
+            insert(Some(1), kept),
+            insert(Some(1), float(40.0)),
+        ],
+        "",
+    );
+    let rects = rects_of(&again, &ids);
+    assert_eq!((rects[5].0, rects[5].1), (80.0, 18.0));
+    assert_eq!(rects[1], (0.0, 0.0, 300.0, 18.0));
+}
+
+/// Spaces between a forced break and a float collapse away: the float is still after the break, on the next line
+/// (WPT css-flexbox `image-as-flexitem-size-*`: floats, `<br>`, white space, floats).
+#[test]
+fn a_float_after_a_break_and_spaces_goes_on_the_next_line() {
+    use crate::flex::{Float, Position};
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut block = sized(300.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let mut float = sized(40.0, 40.0);
+    float.layout.display = Display::Block;
+    float.layout.position = Position::Static;
+    float.layout.float = Float::Left;
+    let inline = |mut style: Style| {
+        style.layout.display = Display::Block;
+        style.layout.inline = true;
+        style.layout.shrink = 1.0;
+        style
+    };
+    let mut line_break = inline(Style::default());
+    line_break.line_break = true;
+    let spaces = inline(text_leaf(Style::default(), font, &mut text, "\n    "));
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), block),
+            insert(Some(1), float),
+            insert(Some(1), line_break),
+            insert(Some(1), spaces),
+            insert(Some(1), float),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[5].0, rects[5].1), (40.0, 18.0));
+}
+
+/// `stretch` limits and widths as Edge 158 lays them out (WPT css-sizing `stretch/block-height-001`,
+/// `stretch/bfc-next-to-float-1`): a `min-height: stretch` fills a definite containing block (nothing in an indefinite
+/// one), a `max-height: stretch` caps a taller content there, and a `width: stretch` flow root beside a float takes the
+/// room beside it, as `auto` does.
+#[test]
+fn stretch_limits_fill_a_definite_containing_block() {
+    use crate::flex::Position;
+    let block = |width: Option<f64>, height: Option<f64>| {
+        let mut style = sized(width.unwrap_or(0.0), height.unwrap_or(0.0));
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        style.layout.width = width.map_or(Length::Auto, Length::Points);
+        style.layout.height = height.map_or(Length::Auto, Length::Points);
+        style
+    };
+    let lay_out = |operations: &[Mutation]| {
+        let (mut document, _) = document();
+        let ids = apply(&mut document, operations, "");
+        rects_of(&document, &ids)
+    };
+    let root = block(Some(1000.0), Some(600.0));
+    let mut minimum = block(None, None);
+    minimum.layout.min_height = Length::Stretch;
+    let mut maximum = block(None, None);
+    maximum.layout.max_height = Length::Stretch;
+    for (container, child, content, expected) in [
+        (Some(100.0), minimum, 20.0, 100.0),
+        (None, minimum, 20.0, 20.0),
+        (Some(100.0), maximum, 120.0, 100.0),
+        (None, maximum, 120.0, 120.0),
+    ] {
+        let rects = lay_out(&[
+            insert(None, root),
+            insert(Some(0), block(None, container)),
+            insert(Some(1), child),
+            insert(Some(2), block(Some(20.0), Some(content))),
+        ]);
+        assert_eq!(rects[2].3, expected, "{container:?} {content}");
+    }
+    let mut float = block(Some(100.0), Some(100.0));
+    float.layout.float = crate::flex::Float::Left;
+    let mut root_beside = block(None, Some(100.0));
+    root_beside.layout.display = Display::FlowRoot;
+    root_beside.layout.width = Length::Stretch;
+    let rects = lay_out(&[
+        insert(None, root),
+        insert(Some(0), block(Some(200.0), None)),
+        insert(Some(1), float),
+        insert(Some(1), root_beside),
+    ]);
+    assert_eq!(rects[3], (100.0, 0.0, 100.0, 100.0));
+}
+
+/// `direction: rtl` as Edge 158 lays it out: the inline axis reversed (blocks, auto margins, flex lines, grid columns,
+/// static positions and inline-blocks from the right; in vertical-rl from the bottom), floats and insets physical,
+/// margins collapsing through a box in another direction.
+#[test]
+fn rtl_lays_out_as_edge_does() {
+    use crate::flex::{Direction, Float, Position, WritingMode};
+    let length = |value: Option<f64>| value.map_or(Length::Auto, Length::Points);
+    let block = |width: Option<f64>, height: Option<f64>| {
+        let mut style = sized(0.0, 0.0);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        style.layout.shrink = 1.0;
+        style.layout.align_items = Align::Normal;
+        style.layout.width = length(width);
+        style.layout.height = length(height);
+        style
+    };
+    let rtl = |mut style: Style| {
+        style.layout.text_direction = Direction::Rtl;
+        style
+    };
+    let margin = |mut style: Style, left: Length, top: f64, right: f64| {
+        style.layout.margin = EdgeLengths {
+            left,
+            top: Length::Points(top),
+            right: Length::Points(right),
+            bottom: Length::Points(0.0),
+        };
+        rtl(style)
+    };
+    let lay_out = |nodes: &[(Option<usize>, Style)]| -> Vec<[f64; 4]> {
+        let (mut document, _) = document();
+        let mut operations = vec![insert(None, block(Some(1000.0), Some(600.0)))];
+        for &(parent, style) in nodes {
+            operations.push(insert(Some(parent.map_or(0, |parent| parent + 1)), style));
+        }
+        let ids = apply(&mut document, &operations, "");
+        rects_of(&document, &ids)[1..]
+            .iter()
+            .map(|rect| [rect.0, rect.1, rect.2, rect.3])
+            .collect()
+    };
+    let c = Some(0);
+    let points = Length::Points;
+    let mut flex = rtl(block(Some(300.0), Some(50.0)));
+    flex.layout.display = Display::Flex;
+    let mut end = flex;
+    end.layout.justify_content = crate::flex::JustifyContent::FlexEnd;
+    let mut relative = rtl(block(Some(300.0), Some(100.0)));
+    relative.layout.position = Position::Relative;
+    relative.layout.padding = EdgeLengths {
+        left: points(5.0),
+        top: points(0.0),
+        right: points(5.0),
+        bottom: points(0.0),
+    };
+    let absolute = |left: Option<f64>, right: Option<f64>, width: Option<f64>| {
+        let mut style = rtl(block(width, Some(20.0)));
+        style.layout.position = Position::Absolute;
+        style.layout.inset = EdgeLengths {
+            left: length(left),
+            right: length(right),
+            ..EdgeLengths::AUTO
+        };
+        style
+    };
+    let inline_block = |width: f64| {
+        let mut style = rtl(block(Some(width), Some(10.0)));
+        style.layout.display = Display::FlowRoot;
+        style.layout.inline = true;
+        style
+    };
+    let float = |side: Float, width: f64| {
+        let mut style = rtl(block(Some(width), Some(20.0)));
+        style.layout.float = side;
+        style
+    };
+    let mut flow_root = rtl(block(None, Some(10.0)));
+    flow_root.layout.display = Display::FlowRoot;
+    let mut ltr = block(None, None);
+    ltr.layout.margin.top = points(10.0);
+    let mut inner = block(Some(100.0), Some(10.0));
+    inner.layout.margin.top = points(20.0);
+    let vertical = |mut style: Style| {
+        style.layout.writing_mode = WritingMode::VerticalRl;
+        rtl(style)
+    };
+    let mut lower = vertical(block(Some(30.0), Some(20.0)));
+    lower.layout.margin.bottom = points(10.0);
+    type Case = (&'static str, Vec<(Option<usize>, Style)>, Vec<[f64; 4]>);
+    let cases: Vec<Case> = vec![
+        (
+            "blocks",
+            vec![
+                (None, rtl(block(Some(300.0), None))),
+                (
+                    c,
+                    margin(block(Some(100.0), Some(10.0)), points(0.0), 0.0, 20.0),
+                ),
+                (c, margin(block(None, Some(10.0)), points(30.0), 0.0, 0.0)),
+                (
+                    c,
+                    margin(block(Some(50.0), Some(10.0)), Length::Auto, 0.0, 0.0),
+                ),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 30.0],
+                [180.0, 0.0, 100.0, 10.0],
+                [30.0, 10.0, 270.0, 10.0],
+                [250.0, 20.0, 50.0, 10.0],
+            ],
+        ),
+        (
+            "flex row",
+            vec![
+                (None, flex),
+                (c, rtl(block(Some(100.0), None))),
+                (c, margin(block(Some(50.0), None), points(10.0), 0.0, 0.0)),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 50.0],
+                [200.0, 0.0, 100.0, 50.0],
+                [150.0, 0.0, 50.0, 50.0],
+            ],
+        ),
+        (
+            "flex-end",
+            vec![(None, end), (c, rtl(block(Some(100.0), None)))],
+            vec![[0.0, 0.0, 300.0, 50.0], [0.0, 0.0, 100.0, 50.0]],
+        ),
+        (
+            "absolute boxes",
+            vec![
+                (None, relative),
+                (c, absolute(None, None, Some(50.0))),
+                (c, absolute(Some(10.0), None, Some(50.0))),
+                (c, absolute(Some(0.0), Some(0.0), None)),
+            ],
+            vec![
+                [0.0, 0.0, 310.0, 100.0],
+                [255.0, 0.0, 50.0, 20.0],
+                [10.0, 0.0, 50.0, 20.0],
+                [0.0, 0.0, 310.0, 20.0],
+            ],
+        ),
+        (
+            "inline-blocks",
+            vec![
+                (None, rtl(block(Some(300.0), None))),
+                (c, inline_block(100.0)),
+                (c, inline_block(150.0)),
+                (c, inline_block(100.0)),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 20.0],
+                [200.0, 0.0, 100.0, 10.0],
+                [50.0, 0.0, 150.0, 10.0],
+                [200.0, 10.0, 100.0, 10.0],
+            ],
+        ),
+        (
+            "floats",
+            vec![
+                (None, rtl(block(Some(300.0), None))),
+                (c, float(Float::Left, 50.0)),
+                (c, float(Float::Right, 60.0)),
+                (c, flow_root),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 10.0],
+                [0.0, 0.0, 50.0, 20.0],
+                [240.0, 0.0, 60.0, 20.0],
+                [50.0, 0.0, 190.0, 10.0],
+            ],
+        ),
+        (
+            "margins collapse through a box in another direction",
+            vec![
+                (None, rtl(block(Some(300.0), None))),
+                (c, ltr),
+                (Some(1), inner),
+            ],
+            vec![
+                [0.0, 20.0, 300.0, 10.0],
+                [0.0, 20.0, 300.0, 10.0],
+                [0.0, 20.0, 100.0, 10.0],
+            ],
+        ),
+        (
+            "vertical-rl",
+            vec![
+                (None, vertical(block(Some(300.0), Some(200.0)))),
+                (c, vertical(block(Some(50.0), Some(100.0)))),
+                (c, lower),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 200.0],
+                [250.0, 100.0, 50.0, 100.0],
+                [220.0, 170.0, 30.0, 20.0],
+            ],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, nodes, expected) in cases {
+        let laid_out = lay_out(&nodes);
+        if laid_out != expected {
+            failures.push(format!("{name}: {laid_out:?}, Edge {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A flex item with a ratio and a definite width keeps it whatever its height's limits (WPT css-flexbox
+/// `image-as-flexitem-size-001`, row 6: `width: 30px; max-height: 10px` is 30 x 10, `width: 10px; min-height: 30px` is
+
+/// `align-items: last baseline` as Edge 158 lays it out: in a flex row and a grid row the items' last baselines meet
+/// (boxes without lines synthesize theirs at their border box's bottom) with the group at the end, the line or row as
+/// tall as the largest distance above that baseline plus the largest below; in a flex column, at the end.
+#[test]
+fn last_baseline_alignment_lays_out_as_edge_does() {
+    use crate::retained::{GridText, Label, grid_part};
+    let item = |height: f64, top: f64, bottom: f64| {
+        let mut style = sized(40.0, height);
+        style.layout.display = Display::Block;
+        style.layout.margin.top = Length::Points(top);
+        style.layout.margin.bottom = Length::Points(bottom);
+        style
+    };
+    let lay_out = |container: Style, text: &str| {
+        let (mut document, _) = document();
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, container),
+                insert(Some(0), item(50.0, 0.0, 5.0)),
+                insert(Some(0), item(30.0, 0.0, 0.0)),
+                insert(Some(0), item(20.0, 10.0, 0.0)),
+            ],
+            text,
+        );
+        rects_of(&document, &ids)
+            .iter()
+            .map(|rect| [rect.0, rect.1, rect.2, rect.3])
+            .collect::<Vec<_>>()
+    };
+    let flex = |height: Option<f64>, column: bool| {
+        let mut style = sized(300.0, height.unwrap_or(0.0));
+        style.layout.height = height.map_or(Length::Auto, Length::Points);
+        style.layout.align_items = Align::LastBaseline;
+        if column {
+            style.layout.direction = crate::flex::FlexDirection::Column;
+        }
+        style
+    };
+    assert_eq!(
+        lay_out(flex(None, false), ""),
+        vec![
+            [0.0, 0.0, 300.0, 55.0],
+            [0.0, 0.0, 40.0, 50.0],
+            [40.0, 20.0, 40.0, 30.0],
+            [80.0, 30.0, 40.0, 20.0],
+        ]
+    );
+    assert_eq!(
+        lay_out(flex(Some(100.0), false), ""),
+        vec![
+            [0.0, 0.0, 300.0, 100.0],
+            [0.0, 45.0, 40.0, 50.0],
+            [40.0, 65.0, 40.0, 30.0],
+            [80.0, 75.0, 40.0, 20.0],
+        ]
+    );
+    assert_eq!(
+        lay_out(flex(None, true), ""),
+        vec![
+            [0.0, 0.0, 300.0, 115.0],
+            [260.0, 0.0, 40.0, 50.0],
+            [260.0, 55.0, 40.0, 30.0],
+            [260.0, 95.0, 40.0, 20.0],
+        ]
+    );
+    let grid = |rows: &str| {
+        let mut text = String::new();
+        let mut parts = [Label::default(); grid_part::COUNT];
+        for (part, string) in [
+            (grid_part::TEMPLATE_COLUMNS, "50px 50px 50px"),
+            (grid_part::TEMPLATE_ROWS, rows),
+        ] {
+            if string.is_empty() {
+                continue;
+            }
+            let start = text.len() as u32;
+            text.push_str(string);
+            parts[part] = Label {
+                start,
+                length: string.len() as u32,
+            };
+        }
+        let mut style = sized(300.0, 0.0);
+        style.layout.display = Display::Grid;
+        style.layout.height = Length::Auto;
+        style.layout.align_items = Align::LastBaseline;
+        style.grid = Some(GridText { parts });
+        (style, text)
+    };
+    let (auto, text) = grid("");
+    assert_eq!(
+        lay_out(auto, &text),
+        vec![
+            [0.0, 0.0, 300.0, 55.0],
+            [0.0, 0.0, 40.0, 50.0],
+            [50.0, 20.0, 40.0, 30.0],
+            [100.0, 30.0, 40.0, 20.0],
+        ]
+    );
+    let (tall, text) = grid("100px");
+    assert_eq!(
+        lay_out(tall, &text),
+        vec![
+            [0.0, 0.0, 300.0, 100.0],
+            [0.0, 45.0, 40.0, 50.0],
+            [50.0, 65.0, 40.0, 30.0],
+            [100.0, 75.0, 40.0, 20.0],
+        ]
+    );
+}
+
+/// Size containment as Edge 158 lays it out (CSS Contain 2 §3.2): a contained box sizes as if it had no content (its
+/// `contain-intrinsic-size`, else nothing, and its padding and border), then lays its children out in it; `inline-size`
+/// contains the inline axis only. A block's width still fills its line.
+#[test]
+fn size_containment_lays_out_as_edge_does() {
+    use crate::flex::{Float, Position, contain};
+    let length = |value: Option<f64>| value.map_or(Length::Auto, Length::Points);
+    let block = |width: Option<f64>, height: Option<f64>| {
+        let mut style = sized(0.0, 0.0);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        style.layout.shrink = 1.0;
+        style.layout.align_items = Align::Normal;
+        style.layout.width = length(width);
+        style.layout.height = length(height);
+        style
+    };
+    let contained = |mut style: Style, bits: u8| {
+        style.layout.contain = bits;
+        style
+    };
+    let lay_out = |nodes: &[(Option<usize>, Style)]| -> Vec<[f64; 4]> {
+        let (mut document, _) = document();
+        let mut operations = vec![insert(None, block(Some(1000.0), Some(600.0)))];
+        for &(parent, style) in nodes {
+            operations.push(insert(Some(parent.map_or(0, |parent| parent + 1)), style));
+        }
+        let ids = apply(&mut document, &operations, "");
+        rects_of(&document, &ids)[1..]
+            .iter()
+            .map(|rect| [rect.0, rect.1, rect.2, rect.3])
+            .collect()
+    };
+    let c = Some(0);
+    let kid = block(Some(80.0), Some(40.0));
+    let mut padded = contained(block(None, None), contain::SIZE);
+    padded.layout.padding = EdgeLengths {
+        left: Length::Points(5.0),
+        top: Length::Points(5.0),
+        right: Length::Points(5.0),
+        bottom: Length::Points(5.0),
+    };
+    padded.layout.border = edges(2.0);
+    let mut inline_block = contained(block(None, None), contain::SIZE);
+    inline_block.layout.display = Display::FlowRoot;
+    inline_block.layout.inline = true;
+    inline_block.layout.padding = EdgeLengths {
+        left: Length::Points(5.0),
+        top: Length::Points(5.0),
+        right: Length::Points(5.0),
+        bottom: Length::Points(5.0),
+    };
+    let mut inline_only = inline_block;
+    inline_only.layout.contain = contain::INLINE_SIZE;
+    let mut float = contained(block(None, None), contain::SIZE);
+    float.layout.float = Float::Left;
+    float.layout.contain_intrinsic_width = Length::Points(100.0);
+    float.layout.contain_intrinsic_height = Length::Points(60.0);
+    let mut flex = contained(block(None, None), contain::SIZE);
+    flex.layout.display = Display::Flex;
+    let mut row = block(Some(300.0), None);
+    row.layout.display = Display::Flex;
+    row.layout.align_items = Align::FlexStart;
+    type Case = (&'static str, Vec<(Option<usize>, Style)>, Vec<[f64; 4]>);
+    let cases: Vec<Case> = vec![
+        (
+            "a block",
+            vec![
+                (None, block(Some(300.0), None)),
+                (c, padded),
+                (Some(1), kid),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 14.0],
+                [0.0, 0.0, 300.0, 14.0],
+                [7.0, 7.0, 80.0, 40.0],
+            ],
+        ),
+        (
+            "an inline-block",
+            vec![
+                (None, block(Some(300.0), None)),
+                (c, inline_block),
+                (Some(1), kid),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 10.0],
+                [0.0, 0.0, 10.0, 10.0],
+                [5.0, 5.0, 80.0, 40.0],
+            ],
+        ),
+        (
+            "an inline-block, inline-size",
+            vec![
+                (None, block(Some(300.0), None)),
+                (c, inline_only),
+                (Some(1), kid),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 50.0],
+                [0.0, 0.0, 10.0, 50.0],
+                [5.0, 5.0, 80.0, 40.0],
+            ],
+        ),
+        (
+            "a float with contain-intrinsic-size",
+            vec![(None, block(Some(300.0), None)), (c, float), (Some(1), kid)],
+            vec![
+                [0.0, 0.0, 300.0, 0.0],
+                [0.0, 0.0, 100.0, 60.0],
+                [0.0, 0.0, 80.0, 40.0],
+            ],
+        ),
+        (
+            "a flex container",
+            vec![(None, block(Some(300.0), None)), (c, flex), (Some(1), kid)],
+            vec![
+                [0.0, 0.0, 300.0, 0.0],
+                [0.0, 0.0, 300.0, 0.0],
+                [0.0, 0.0, 80.0, 40.0],
+            ],
+        ),
+        (
+            "a flex item",
+            vec![
+                (None, row),
+                (c, contained(block(None, None), contain::SIZE)),
+                (Some(1), kid),
+                (c, block(Some(10.0), Some(10.0))),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 10.0],
+                [0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 80.0, 40.0],
+                [0.0, 0.0, 10.0, 10.0],
+            ],
+        ),
+        (
+            "a block, inline-size",
+            vec![
+                (None, block(Some(300.0), None)),
+                (c, contained(block(None, None), contain::INLINE_SIZE)),
+                (Some(1), kid),
+            ],
+            vec![
+                [0.0, 0.0, 300.0, 40.0],
+                [0.0, 0.0, 300.0, 40.0],
+                [0.0, 0.0, 80.0, 40.0],
+            ],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, nodes, expected) in cases {
+        let laid_out = lay_out(&nodes);
+        if laid_out != expected {
+            failures.push(format!("{name}: {laid_out:?}, Edge {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// `position: sticky` as Edge 158 lays it out at a scroll of 0: each set inset keeps the box that far inside its
+/// scrollport less its scroll container's padding (the root's box without one), its margin box within its containing
+/// block.
+#[test]
+fn sticky_boxes_lay_out_as_edge_does() {
+    use crate::flex::Position;
+    let length = |value: Option<f64>| value.map_or(Length::Auto, Length::Points);
+    let block = |width: Option<f64>, height: Option<f64>| {
+        let mut style = sized(0.0, 0.0);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        style.layout.shrink = 1.0;
+        style.layout.align_items = Align::Normal;
+        style.layout.width = length(width);
+        style.layout.height = length(height);
+        style
+    };
+    let scroller = |width: f64, height: f64| {
+        let mut style = block(Some(width), Some(height));
+        style.layout.overflow = Overflow::Auto;
+        style.layout.scrollbar_width = 15.0;
+        style
+    };
+    let sticky = |width: Option<f64>, top: Option<f64>, bottom: Option<f64>, left: Option<f64>| {
+        let mut style = block(width, Some(10.0));
+        style.layout.position = Position::Sticky;
+        style.layout.inset = EdgeLengths {
+            left: length(left),
+            top: length(top),
+            right: Length::Auto,
+            bottom: length(bottom),
+        };
+        style
+    };
+    let lay_out = |nodes: &[(Option<usize>, Style)]| -> Vec<[f64; 4]> {
+        let (mut document, _) = document();
+        let mut operations = vec![insert(None, block(Some(1000.0), Some(600.0)))];
+        for &(parent, style) in nodes {
+            operations.push(insert(Some(parent.map_or(0, |parent| parent + 1)), style));
+        }
+        let ids = apply(&mut document, &operations, "");
+        rects_of(&document, &ids)[1..]
+            .iter()
+            .map(|rect| [rect.0, rect.1, rect.2, rect.3])
+            .collect()
+    };
+    let c = Some(0);
+    let mut padded = scroller(200.0, 100.0);
+    padded.layout.border = edges(2.0);
+    padded.layout.padding = EdgeLengths {
+        left: Length::Points(3.0),
+        top: Length::Points(3.0),
+        right: Length::Points(3.0),
+        bottom: Length::Points(3.0),
+    };
+    let mut row = block(Some(600.0), Some(50.0));
+    row.layout.display = Display::Flex;
+    row.layout.align_items = Align::FlexStart;
+    let mut margined = sticky(None, Some(20.0), None, None);
+    margined.layout.margin.top = Length::Points(5.0);
+    type Case = (&'static str, Vec<(Option<usize>, Style)>, Vec<[f64; 4]>);
+    let cases: Vec<Case> = vec![
+        (
+            "top in a scroller with padding",
+            vec![
+                (None, padded),
+                (c, block(None, Some(300.0))),
+                (Some(1), sticky(None, Some(20.0), None, None)),
+            ],
+            vec![
+                [0.0, 0.0, 210.0, 110.0],
+                [5.0, 5.0, 185.0, 300.0],
+                [5.0, 25.0, 185.0, 10.0],
+            ],
+        ),
+        (
+            "top within its containing block",
+            vec![
+                (None, scroller(200.0, 100.0)),
+                (c, block(None, Some(25.0))),
+                (Some(1), sticky(None, Some(20.0), None, None)),
+                (c, block(None, Some(300.0))),
+            ],
+            vec![
+                [0.0, 0.0, 200.0, 100.0],
+                [0.0, 0.0, 185.0, 25.0],
+                [0.0, 15.0, 185.0, 10.0],
+                [0.0, 25.0, 185.0, 300.0],
+            ],
+        ),
+        (
+            "bottom",
+            vec![
+                (None, scroller(200.0, 100.0)),
+                (c, block(None, Some(300.0))),
+                (Some(1), block(None, Some(150.0))),
+                (Some(1), sticky(None, None, Some(10.0), None)),
+            ],
+            vec![
+                [0.0, 0.0, 200.0, 100.0],
+                [0.0, 0.0, 185.0, 300.0],
+                [0.0, 0.0, 185.0, 150.0],
+                [0.0, 80.0, 185.0, 10.0],
+            ],
+        ),
+        (
+            "left in a flex row",
+            vec![
+                (None, scroller(200.0, 100.0)),
+                (c, row),
+                (Some(1), sticky(Some(20.0), None, None, Some(30.0))),
+            ],
+            vec![
+                [0.0, 0.0, 200.0, 100.0],
+                [0.0, 0.0, 600.0, 50.0],
+                [30.0, 0.0, 20.0, 10.0],
+            ],
+        ),
+        (
+            "top without a scroll container",
+            vec![
+                (None, block(None, Some(300.0))),
+                (c, sticky(None, Some(40.0), None, None)),
+            ],
+            vec![[0.0, 0.0, 1000.0, 300.0], [0.0, 40.0, 1000.0, 10.0]],
+        ),
+        (
+            "a margin on the sticky box",
+            vec![
+                (None, scroller(200.0, 100.0)),
+                (c, block(None, Some(300.0))),
+                (Some(1), margined),
+            ],
+            vec![
+                [0.0, 0.0, 200.0, 100.0],
+                [0.0, 5.0, 185.0, 300.0],
+                [0.0, 20.0, 185.0, 10.0],
+            ],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, nodes, expected) in cases {
+        let laid_out = lay_out(&nodes);
+        if laid_out != expected {
+            failures.push(format!("{name}: {laid_out:?}, Edge {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A block inside an inline box (CSS 2.1 §9.2.1.1), as Edge 158 lays it out: the line before it ends, the block takes
+/// a line of its own as wide as the line and as tall as its margin box (no strut), the line after it holds the rest; the
+/// inline box spans them all, as wide as the line; a block alone in an inline box makes no line before or after it.
+#[test]
+fn a_block_inside_an_inline_box_takes_a_line_of_its_own() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    let (mut split, font) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = sized(300.0, 0.0);
+    container.layout.display = Display::Block;
+    container.layout.height = Length::Auto;
+    container.strut = Some(Strut { font, style: SET });
+    let inline = |style: Style| {
+        let mut style = style;
+        style.layout.display = Display::Block;
+        style.layout.inline = true;
+        style.layout.shrink = 1.0;
+        style
+    };
+    let mut span = inline(Style::default());
+    span.layout.position = Position::Static;
+    let mut block = sized(0.0, 10.0);
+    block.layout.display = Display::Block;
+    block.layout.position = Position::Static;
+    block.layout.width = Length::Auto;
+    block.layout.margin.top = Length::Points(5.0);
+    block.layout.margin.bottom = Length::Points(5.0);
+    let before = inline(text_leaf(Style::default(), font, &mut text, "ab "));
+    let first = inline(text_leaf(Style::default(), font, &mut text, "cd "));
+    let last = inline(text_leaf(Style::default(), font, &mut text, " ef"));
+    let after = inline(text_leaf(Style::default(), font, &mut text, " gh"));
+    let ids = apply(
+        &mut split,
+        &[
+            insert(None, root),
+            insert(Some(0), container),
+            insert(Some(1), before),
+            insert(Some(1), span),
+            insert(Some(3), first),
+            insert(Some(3), block),
+            insert(Some(3), last),
+            insert(Some(1), after),
+        ],
+        &text,
+    );
+    let rects = rects_of(&split, &ids);
+    // Two lines of the strut's 18 and the block's line of 20 between them.
+    assert_eq!(rects[1], (0.0, 0.0, 300.0, 56.0));
+    assert_eq!(rects[5], (0.0, 23.0, 300.0, 10.0));
+    // The inline box spans the block's line, as wide as the line.
+    assert_eq!((rects[3].0, rects[3].2), (0.0, 300.0));
+    assert!(rects[3].1 < 18.0 && rects[3].1 + rects[3].3 > 38.0);
+    // The text after the block is on the third line.
+    assert!(rects[6].1 >= 38.0, "{:?}", rects[6]);
+
+    // A block alone in an inline box: no line before or after it.
+    let (mut document, _) = document();
+    let mut alone = sized(0.0, 10.0);
+    alone.layout.display = Display::Block;
+    alone.layout.position = Position::Static;
+    alone.layout.width = Length::Auto;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), container),
+            insert(Some(1), span),
+            insert(Some(2), alone),
+        ],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1], (0.0, 0.0, 300.0, 10.0));
+    assert_eq!(rects[3], (0.0, 0.0, 300.0, 10.0));
+
+    // A table cell in an inline box is in an anonymous `inline-table` (CSS Tables 3 §3.9): it stays on the line.
+    let (mut cells, font) = self::document();
+    let mut text = String::new();
+    let mut cell = sized(40.0, 10.0);
+    cell.layout.display = Display::TableCell;
+    cell.layout.position = Position::Static;
+    let before = inline(text_leaf(Style::default(), font, &mut text, "ab "));
+    let ids = apply(
+        &mut cells,
+        &[
+            insert(None, root),
+            insert(Some(0), container),
+            insert(Some(1), before),
+            insert(Some(1), span),
+            insert(Some(3), cell),
+        ],
+        &text,
+    );
+    let rects = rects_of(&cells, &ids);
+    assert_eq!(rects[1].3, 18.0, "{:?}", rects[1]);
+    assert!(rects[4].0 > 0.0 && rects[4].1 < 18.0, "{:?}", rects[4]);
+}
+
+/// Subgrids (CSS Grid 2 §9) as Edge 158 lays them out: a row subgrid's items in its parent's rows, its own gap
+/// centered in its parent's gutter (items 30 apart in rows of 30 with a gap of 10: at 0 and 35) and its bottom border
+/// on its last row though no item is there (40); a subgrid in both axes sizes its parent's columns with its items, its
+/// padding and half the difference of its gap from its parent's as extra margins (columns 40 and 45 for items 30 and
+/// 40, padding 5, gaps 20 in 10); its lines take its parent's names beside its own.
+#[test]
+fn subgrids_lay_out_as_edge_does() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let line = |number| GridLine::Line {
+        number,
+        named: false,
+    };
+    let auto = (GridLine::Auto, GridLine::Auto);
+    // Rows: a gap of its own, a border on a row no item is in.
+    let (mut document, _) = self::document();
+    let mut text = String::new();
+    let mut grid = grid_container(
+        &mut text,
+        100.0,
+        (0.0, 0.0),
+        &[
+            (grid_part::TEMPLATE_COLUMNS, "auto auto"),
+            (grid_part::TEMPLATE_ROWS, "auto auto auto"),
+        ],
+    );
+    grid.layout.justify_content = flex::JustifyContent::FlexStart;
+    grid.layout.align_content = flex::AlignContent::FlexStart;
+    let x = |row| grid_item(30.0, (line(1), GridLine::Auto), (line(row), GridLine::Auto));
+    let mut rows = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 10.0),
+        &[(grid_part::TEMPLATE_ROWS, "subgrid")],
+    );
+    rows.layout.width = Length::Auto;
+    rows.layout.column_gap = Length::Auto;
+    (rows.layout.grid.column_start, rows.layout.grid.column_end) = (line(2), GridLine::Auto);
+    (rows.layout.grid.row_start, rows.layout.grid.row_end) = (
+        line(1),
+        GridLine::Span {
+            count: 3,
+            named: false,
+        },
+    );
+    rows.layout.border.bottom = 40.0;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), x(1)),
+            insert(Some(0), x(2)),
+            insert(Some(0), rows),
+            insert(Some(3), grid_item(10.0, auto, auto)),
+            insert(Some(3), grid_item(10.0, auto, auto)),
+        ],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids),
+        [
+            (0.0, 0.0, 100.0, 100.0),
+            (0.0, 0.0, 0.0, 30.0),
+            (0.0, 30.0, 0.0, 30.0),
+            (0.0, 0.0, 0.0, 100.0),
+            (0.0, 0.0, 0.0, 10.0),
+            (0.0, 35.0, 0.0, 10.0),
+        ]
+    );
+
+    // Both axes: the parent's columns from the subgrid's items, padding and gap difference.
+    let (mut document, _) = self::document();
+    let mut text = String::new();
+    let mut grid = grid_container(
+        &mut text,
+        300.0,
+        (10.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "auto auto auto")],
+    );
+    grid.layout.justify_content = flex::JustifyContent::FlexStart;
+    let fixed = |width: f64| {
+        let mut item = grid_item(10.0, auto, auto);
+        item.layout.width = Length::Points(width);
+        item
+    };
+    let mut first = fixed(15.0);
+    (first.layout.grid.column_start, first.layout.grid.column_end) = (line(1), GridLine::Auto);
+    let mut both = grid_container(
+        &mut text,
+        0.0,
+        (20.0, 0.0),
+        &[
+            (grid_part::TEMPLATE_COLUMNS, "subgrid"),
+            (grid_part::TEMPLATE_ROWS, "subgrid"),
+        ],
+    );
+    both.layout.width = Length::Auto;
+    both.layout.row_gap = Length::Auto;
+    both.layout.padding.left = Length::Points(5.0);
+    (both.layout.grid.column_start, both.layout.grid.column_end) = (line(2), line(4));
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), first),
+            insert(Some(0), both),
+            insert(Some(2), fixed(30.0)),
+            insert(Some(2), fixed(40.0)),
+        ],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids),
+        [
+            (0.0, 0.0, 300.0, 10.0),
+            (0.0, 0.0, 15.0, 10.0),
+            (25.0, 0.0, 95.0, 10.0),
+            (30.0, 0.0, 30.0, 10.0),
+            (80.0, 0.0, 40.0, 10.0),
+        ]
+    );
+
+    // Names: `[a] 50 [b] 50 [a] 50 [b]` with `subgrid [x] [] [y]` across it: `b / a` is the first track, `x / y` the
+    // first two, `span b / -1` the last two.
+    let (mut document, _) = self::document();
+    let mut text = String::new();
+    let grid = grid_container(
+        &mut text,
+        300.0,
+        (0.0, 0.0),
+        &[(
+            grid_part::TEMPLATE_COLUMNS,
+            "[a] 50px [b] 50px [a] 50px [b]",
+        )],
+    );
+    let mut names = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "subgrid [x] [] [y]")],
+    );
+    names.layout.width = Length::Auto;
+    names.layout.align_self = Align::Auto;
+    (names.layout.grid.column_start, names.layout.grid.column_end) = (line(1), line(4));
+    let named = GridLine::Line {
+        number: 0,
+        named: true,
+    };
+    let between = |text: &mut String, (start, end): (GridLine, GridLine), names: (&str, &str)| {
+        let mut item = grid_item(10.0, (start, end), auto);
+        item.grid = grid_text(
+            text,
+            &[
+                (grid_part::COLUMN_START, names.0),
+                (grid_part::COLUMN_END, names.1),
+            ],
+        );
+        item
+    };
+    let one = between(&mut text, (named, named), ("b", "a"));
+    let two = between(&mut text, (named, named), ("x", "y"));
+    let three = between(
+        &mut text,
+        (
+            GridLine::Span {
+                count: 1,
+                named: true,
+            },
+            line(-1),
+        ),
+        ("b", ""),
+    );
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), names),
+            insert(Some(1), one),
+            insert(Some(1), two),
+            insert(Some(1), three),
+        ],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids),
+        [
+            (0.0, 0.0, 300.0, 30.0),
+            (0.0, 0.0, 150.0, 30.0),
+            (0.0, 0.0, 50.0, 10.0),
+            (0.0, 10.0, 100.0, 10.0),
+            (50.0, 20.0, 100.0, 10.0),
+        ]
+    );
+
+    // A row subgrid's width follows the rows it takes (WPT `row-subgrid-intrinsic-size-transfer-001`): an item of
+    // ratio 1 and 100% high in a row of 100 makes the subgrid, and its parent at its max-content width, 100 wide.
+    let (mut document, _) = self::document();
+    let mut text = String::new();
+    let mut row = sized(1000.0, 600.0);
+    row.layout.align_items = Align::FlexStart;
+    let mut grid = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 0.0),
+        &[
+            (grid_part::TEMPLATE_COLUMNS, "auto"),
+            (grid_part::TEMPLATE_ROWS, "100px"),
+        ],
+    );
+    grid.layout.width = Length::Auto;
+    let mut rows = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_ROWS, "subgrid")],
+    );
+    rows.layout.width = Length::Auto;
+    rows.layout.row_gap = Length::Auto;
+    let mut square = grid_item(0.0, auto, auto);
+    square.layout.height = Length::Percent(100.0);
+    square.layout.aspect_ratio = Some(1.0);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, row),
+            insert(Some(0), grid),
+            insert(Some(1), rows),
+            insert(Some(2), square),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(
+        rects[1..],
+        [
+            (0.0, 0.0, 100.0, 100.0),
+            (0.0, 0.0, 100.0, 100.0),
+            (0.0, 0.0, 100.0, 100.0),
+        ]
+    );
+
+    // Baselines shared with the parent's row (as Edge): a 16 × 16 item and a subgrid's, below its margin, border and
+    // padding (15, 9, 6), both at 30; a 40 high item and a subgrid's 16 high one below a padding of 6, at 0 and 24.
+    for (edges, tall, expected) in [
+        (
+            (15.0, 9.0, 6.0),
+            16.0,
+            [
+                (0.0, 0.0, 50.0, 55.0),
+                (0.0, 30.0, 16.0, 16.0),
+                (16.0, 15.0, 34.0, 40.0),
+                (25.0, 30.0, 16.0, 16.0),
+            ],
+        ),
+        (
+            (0.0, 0.0, 6.0),
+            40.0,
+            [
+                (0.0, 0.0, 32.0, 40.0),
+                (0.0, 0.0, 16.0, 40.0),
+                (16.0, 0.0, 16.0, 40.0),
+                (16.0, 24.0, 16.0, 16.0),
+            ],
+        ),
+    ] {
+        let (mut document, _) = self::document();
+        let mut text = String::new();
+        let mut row = sized(1000.0, 600.0);
+        row.layout.align_items = Align::FlexStart;
+        let mut grid = grid_container(
+            &mut text,
+            0.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_COLUMNS, "auto auto")],
+        );
+        grid.layout.width = Length::Auto;
+        let based = |height: f64| {
+            let mut item = grid_item(height, auto, auto);
+            item.layout.width = Length::Points(16.0);
+            item.layout.align_self = Align::Baseline;
+            item
+        };
+        let mut rows = grid_container(
+            &mut text,
+            0.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_ROWS, "subgrid")],
+        );
+        rows.layout.width = Length::Auto;
+        rows.layout.row_gap = Length::Auto;
+        let (margin, border, padding) = edges;
+        rows.layout.margin.top = Length::Points(margin);
+        rows.layout.border = flex::Edges::all(border);
+        rows.layout.padding.top = Length::Points(padding);
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, row),
+                insert(Some(0), grid),
+                insert(Some(1), based(tall)),
+                insert(Some(1), rows),
+                insert(Some(3), based(16.0)),
+            ],
+            &text,
+        );
+        assert_eq!(rects_of(&document, &ids)[1..], expected);
+    }
+}
+
+/// A box with a ratio stretched to its row sizes its automatic column from the row's height (as Edge 158): an empty
+/// 1/1 box beside a 10 × 100 one makes its column 100 wide; in a subgrid in both axes (WPT
+/// `subgrid-item-aspect-ratio-001`), it makes its subgrid and its parent's column 100 wide in a row of 100.
+#[test]
+fn a_stretched_ratio_sizes_its_column_from_its_row() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    let square = || {
+        let mut item = grid_item(0.0, auto, auto);
+        item.layout.height = Length::Auto;
+        item.layout.aspect_ratio = Some(1.0);
+        item.layout.align_self = Align::Stretch;
+        item
+    };
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(
+        &mut text,
+        756.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "auto auto")],
+    );
+    grid.layout.justify_content = flex::JustifyContent::FlexStart;
+    let mut sibling = grid_item(100.0, auto, auto);
+    sibling.layout.width = Length::Points(10.0);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), square()),
+            insert(Some(0), sibling),
+        ],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids)[1..],
+        [(0.0, 0.0, 100.0, 100.0), (100.0, 0.0, 10.0, 100.0)]
+    );
+
+    let (mut document, _) = self::document();
+    let mut text = String::new();
+    let mut grid = grid_container(
+        &mut text,
+        1000.0,
+        (0.0, 0.0),
+        &[
+            (grid_part::TEMPLATE_COLUMNS, "auto"),
+            (grid_part::TEMPLATE_ROWS, "100px"),
+        ],
+    );
+    grid.layout.justify_content = flex::JustifyContent::FlexStart;
+    let mut both = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 0.0),
+        &[
+            (grid_part::TEMPLATE_COLUMNS, "subgrid"),
+            (grid_part::TEMPLATE_ROWS, "subgrid"),
+        ],
+    );
+    both.layout.width = Length::Auto;
+    both.layout.row_gap = Length::Auto;
+    both.layout.column_gap = Length::Auto;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), both),
+            insert(Some(1), square()),
+        ],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids),
+        [
+            (0.0, 0.0, 1000.0, 100.0),
+            (0.0, 0.0, 100.0, 100.0),
+            (0.0, 0.0, 100.0, 100.0),
+        ]
+    );
+}
+
+/// A single-line row flex container sized by its content in less room than it wants is fit-content wide, never below
+/// its min-content width (WPT css-flexbox `intrinsic-size/row-001`, as Edge 158): floated in a 0 wide block, around an
+/// inflexible item holding two 100 wide floats (min-content 100, max-content 200), it is 100 wide, the item 200.
+#[test]
+fn a_flex_row_is_never_narrower_than_its_min_content() {
+    use crate::flex::{Float, Position};
+    let block = |width: Length| {
+        let mut style = sized(0.0, 0.0);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.layout.width = width;
+        style.layout.height = Length::Auto;
+        style
+    };
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut float = block(Length::Points(100.0));
+    float.layout.float = Float::Left;
+    float.layout.height = Length::Points(10.0);
+    let mut flex = sized(0.0, 100.0);
+    flex.layout.width = Length::Auto;
+    flex.layout.float = Float::Left;
+    flex.layout.position = Position::Static;
+    flex.layout.align_items = Align::Stretch;
+    let mut item = block(Length::Auto);
+    item.layout.grow = 0.0;
+    item.layout.shrink = 0.0;
+    item.layout.align_self = Align::Auto;
+    let mut zero = block(Length::Points(0.0));
+    zero.layout.height = Length::Auto;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), zero),
+            insert(Some(1), flex),
+            insert(Some(2), item),
+            insert(Some(3), float.clone()),
+            insert(Some(3), float),
+        ],
+        "",
+    );
+    assert_eq!(
+        rects_of(&document, &ids)[2..4],
+        [(0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 200.0, 100.0)]
+    );
+}
+
+/// A column-wrap flex container's max-content width breaks its items into columns in `order` (WPT css-flexbox
+/// `intrinsic-size/col-wrap-006`, as Edge 158): 90, 100 and 10 high items ordered 0, 2, 1 in a column of 100 make
+/// two columns of 50 (90 + 10, then 100), not three.
+#[test]
+fn a_column_wrap_width_follows_order() {
+    use crate::flex::{FlexDirection, FlexWrap};
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.align_items = Align::FlexStart;
+    let mut column = sized(0.0, 100.0);
+    column.layout.width = Length::MaxContent;
+    column.layout.direction = FlexDirection::Column;
+    column.layout.wrap = FlexWrap::Wrap;
+    let item = |height: f64, order: i32| {
+        let mut item = sized(50.0, height);
+        item.layout.grow = 0.0;
+        item.layout.shrink = 0.0;
+        item.layout.min_height = Length::Points(0.0);
+        item.layout.order = order;
+        item
+    };
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), column),
+            insert(Some(1), item(90.0, 0)),
+            insert(Some(1), item(100.0, 2)),
+            insert(Some(1), item(10.0, 1)),
+        ],
+        "",
+    );
+    assert_eq!(
+        rects_of(&document, &ids)[1..],
+        [
+            (0.0, 0.0, 100.0, 100.0),
+            (0.0, 0.0, 50.0, 90.0),
+            (50.0, 0.0, 50.0, 100.0),
+            (0.0, 90.0, 50.0, 10.0),
+        ]
+    );
+}
+
+/// An absolute child of a flex container is alone on its line for its static position: `space-around` and
+/// `space-evenly` center it though it overflows (as Edge 158 lays out WPT css-flexbox
+/// `abspos/flex-abspos-staticpos-justify-content-001`): 60 wide in a 40 wide row, at -10; in-flow items overflowing
+/// the same way stay at the start.
+#[test]
+fn space_around_centers_an_absolute_flex_child() {
+    use crate::flex::{JustifyContent, Position};
+    for justify in [JustifyContent::SpaceAround, JustifyContent::SpaceEvenly] {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut flex = sized(40.0, 10.0);
+        flex.layout.position = Position::Relative;
+        flex.layout.justify_content = justify;
+        let mut absolute = sized(60.0, 5.0);
+        absolute.layout.position = Position::Absolute;
+        let mut flexed = sized(40.0, 10.0);
+        flexed.layout.justify_content = justify;
+        let mut item = sized(30.0, 5.0);
+        item.layout.shrink = 0.0;
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, root),
+                insert(Some(0), flex),
+                insert(Some(1), absolute),
+                insert(Some(0), flexed),
+                insert(Some(3), item.clone()),
+                insert(Some(3), item),
+            ],
+            "",
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[2], (-10.0, 0.0, 60.0, 5.0), "{justify:?}");
+        assert_eq!((rects[4].0, rects[5].0), (0.0, 30.0), "{justify:?}");
+    }
+}
+
+/// In a multi-line column flex container, an item not stretched fits in its line, not in the container (WPT
+/// css-flexbox `align-self-016`, as Edge 158): beside a 200 wide sibling in a 100 wide column, a start-aligned item
+/// holding two 100 wide floats is 200 wide, its floats side by side, its height its flex base size (200, the floats
+/// stacked at 100).
+#[test]
+fn a_column_wrap_item_fits_in_its_line() {
+    use crate::flex::{FlexDirection, FlexWrap, Float, Position};
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut column = sized(100.0, 0.0);
+    column.layout.height = Length::Auto;
+    column.layout.direction = FlexDirection::Column;
+    column.layout.wrap = FlexWrap::Wrap;
+    column.layout.position = Position::Static;
+    column.layout.border.right = 100.0;
+    column.layout.box_sizing = flex::BoxSizing::ContentBox;
+    let mut item = sized(0.0, 0.0);
+    item.layout.display = Display::Block;
+    item.layout.width = Length::Auto;
+    item.layout.height = Length::Auto;
+    item.layout.align_self = Align::FlexStart;
+    let mut float = sized(100.0, 100.0);
+    float.layout.display = Display::Block;
+    float.layout.position = Position::Static;
+    float.layout.float = Float::Left;
+    let mut wide = sized(200.0, 0.0);
+    wide.layout.align_self = Align::Auto;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), column),
+            insert(Some(1), item),
+            insert(Some(2), float.clone()),
+            insert(Some(2), float),
+            insert(Some(1), wide),
+        ],
+        "",
+    );
+    assert_eq!(
+        rects_of(&document, &ids)[1..],
+        [
+            (0.0, 0.0, 200.0, 200.0),
+            (0.0, 0.0, 200.0, 200.0),
+            (0.0, 0.0, 100.0, 100.0),
+            (100.0, 0.0, 100.0, 100.0),
+            (0.0, 200.0, 200.0, 0.0),
+        ]
+    );
+}
+
+/// `-webkit-line-clamp` (document ABI 32) as Edge 158 lays it out: a clamping box with an automatic height counts the
+/// line boxes of its formatting context (into its in-flow blocks, not into a flex box) and ends after the Nth, its
+/// bottom padding after it; a block holding that line ends there too; what comes after keeps its place and overflows;
+/// a definite height, or more lines than the content has, changes nothing.
+#[test]
+fn line_clamp_lays_out_as_edge_does() {
+    use crate::flex::Position;
+    let line = || {
+        let mut style = sized(50.0, 20.0);
+        style.layout.display = Display::FlowRoot;
+        style.layout.inline = true;
+        style.layout.position = Position::Static;
+        style.layout.align_self = Align::FlexStart;
+        style
+    };
+    let block = |height: Length| {
+        let mut style = sized(0.0, 0.0);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.layout.width = Length::Auto;
+        style.layout.height = height;
+        style.strut = Some(crate::retained::Strut {
+            font: 0,
+            style: SET,
+        });
+        style
+    };
+    let clamping = |lines: u32| {
+        let mut style = block(Length::Auto);
+        style.layout.display = Display::FlowRoot;
+        style.layout.width = Length::Points(60.0);
+        style.layout.line_clamp = lines;
+        style
+    };
+    let lay_out = |ops: Vec<Mutation>| {
+        let (mut document, _) = self::document();
+        let ids = apply(&mut document, &ops, "");
+        rects_of(&document, &ids)
+    };
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    // Four lines clamped to two: 40 high, the lines after where they were.
+    let rects = lay_out(vec![
+        insert(None, root),
+        insert(Some(0), clamping(2)),
+        insert(Some(1), line()),
+        insert(Some(1), line()),
+        insert(Some(1), line()),
+        insert(Some(1), line()),
+    ]);
+    assert_eq!(rects[1], (0.0, 0.0, 60.0, 40.0));
+    assert_eq!((rects[4].1, rects[5].1), (40.0, 60.0));
+    // Three lines into two blocks of two: the second block ends after its first line, the block after it follows.
+    let rects = lay_out(vec![
+        insert(None, root),
+        insert(Some(0), clamping(3)),
+        insert(Some(1), block(Length::Auto)),
+        insert(Some(2), line()),
+        insert(Some(2), line()),
+        insert(Some(1), block(Length::Auto)),
+        insert(Some(5), line()),
+        insert(Some(5), line()),
+        insert(Some(1), block(Length::Points(7.0))),
+    ]);
+    assert_eq!(rects[1], (0.0, 0.0, 60.0, 60.0));
+    assert_eq!(rects[5], (0.0, 40.0, 60.0, 20.0));
+    assert_eq!(rects[7].1, 60.0);
+    assert_eq!(rects[8], (0.0, 60.0, 60.0, 7.0));
+    // Padding and a margin: 5 + 20 + 3 + 20 + 5.
+    let mut padded = clamping(2);
+    padded.layout.padding = flex::EdgeLengths::all(Length::Points(5.0));
+    padded.layout.box_sizing = flex::BoxSizing::ContentBox;
+    let mut spaced = block(Length::Auto);
+    spaced.layout.margin.bottom = Length::Points(3.0);
+    let rects = lay_out(vec![
+        insert(None, root),
+        insert(Some(0), padded),
+        insert(Some(1), spaced),
+        insert(Some(2), line()),
+        insert(Some(1), block(Length::Auto)),
+        insert(Some(4), line()),
+        insert(Some(4), line()),
+    ]);
+    assert_eq!(rects[1], (0.0, 0.0, 70.0, 53.0));
+    assert_eq!(rects[4], (5.0, 28.0, 60.0, 20.0));
+    // A flex box is no line: 15 + 20 + 20.
+    let mut flexed = sized(0.0, 15.0);
+    flexed.layout.width = Length::Auto;
+    flexed.layout.position = Position::Static;
+    let rects = lay_out(vec![
+        insert(None, root),
+        insert(Some(0), clamping(2)),
+        insert(Some(1), flexed),
+        insert(Some(1), line()),
+        insert(Some(1), line()),
+        insert(Some(1), line()),
+    ]);
+    assert_eq!(rects[1], (0.0, 0.0, 60.0, 55.0));
+    // A definite height, or more lines than there are: as without a clamp.
+    let mut tall = clamping(2);
+    tall.layout.height = Length::Points(100.0);
+    for (clamp, height) in [(tall, 100.0), (clamping(9), 80.0)] {
+        let rects = lay_out(vec![
+            insert(None, root),
+            insert(Some(0), clamp),
+            insert(Some(1), line()),
+            insert(Some(1), line()),
+            insert(Some(1), line()),
+            insert(Some(1), line()),
+        ]);
+        assert_eq!(rects[1].3, height);
+    }
+}
+
+/// A grid's baselines come from the first and last rows that hold items (CSS Grid 1 §10.8, as Edge 158): an
+/// inline-grid of two 20 high rows beside a 50 high inline-block, its one item in its second row with a 6 high
+/// inline-block on its line, has its baseline 26 down (20 + 6), so it sits 24 down; without items, at its bottom.
+#[test]
+fn a_grid_baseline_comes_from_its_first_row_with_items() {
+    use crate::flex::{GridLine, Position};
+    use crate::retained::{Strut, grid_part};
+    let inline_block = |width: f64, height: f64| {
+        let mut style = sized(width, height);
+        style.layout.display = Display::FlowRoot;
+        style.layout.inline = true;
+        style.layout.position = Position::Static;
+        style
+    };
+    for (with_item, grid_top) in [(true, 24.0), (false, 10.0)] {
+        let (mut document, _) = self::document();
+        let mut text = String::new();
+        let mut root = sized(756.0, 600.0);
+        root.layout.display = Display::Block;
+        root.strut = Some(Strut {
+            font: 0,
+            style: SET,
+        });
+        let mut grid = grid_container(
+            &mut text,
+            30.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_ROWS, "20px 20px")],
+        );
+        grid.layout.inline = true;
+        grid.layout.position = Position::Static;
+        let mut item = grid_item(
+            10.0,
+            (GridLine::Auto, GridLine::Auto),
+            (
+                GridLine::Line {
+                    number: 2,
+                    named: false,
+                },
+                GridLine::Auto,
+            ),
+        );
+        item.layout.display = Display::Block;
+        item.strut = Some(Strut {
+            font: 0,
+            style: SET,
+        });
+        let mut ops = vec![
+            insert(None, root),
+            insert(Some(0), inline_block(10.0, 50.0)),
+            insert(Some(0), grid),
+        ];
+        if with_item {
+            ops.push(insert(Some(2), item));
+            ops.push(insert(Some(3), inline_block(5.0, 6.0)));
+        }
+        let ids = apply(&mut document, &ops, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[2], (10.0, grid_top, 30.0, 40.0), "{with_item}");
+        if with_item {
+            assert_eq!(rects[3].1, 44.0);
+        }
+    }
+}
+
+/// `flex-wrap: balance` (document ABI 33) as Edge 158 breaks lines: as many as `wrap` makes, the items shared so that
+/// the squares of what each line leaves add up to the least (the last line's too), a tie to the earlier lines' holding
+/// more: five 40 wide items in 170 make 3 and 2 (not 4 and 1), ten 20 wide ones in 90 make 4, 3 and 3 (not 4, 4 and 2),
+/// seven 40 wide ones in 170 make 4 and 3, and 30, 90 and 30 in 120 make 2 and 1; a gap counts.
+#[test]
+fn balanced_flex_lines_break_as_edge_does() {
+    use crate::flex::FlexWrap;
+    let lay_out = |widths: &[f64], width: f64, gap: f64| {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut flex = sized(width, 0.0);
+        flex.layout.height = Length::Auto;
+        flex.layout.wrap = FlexWrap::Balance;
+        flex.layout.column_gap = Length::Points(gap);
+        flex.layout.align_content = flex::AlignContent::FlexStart;
+        let mut ops = vec![insert(None, root), insert(Some(0), flex)];
+        for &item_width in widths {
+            let mut item = sized(item_width, 10.0);
+            item.layout.grow = 0.0;
+            item.layout.shrink = 0.0;
+            ops.push(insert(Some(1), item));
+        }
+        let ids = apply(&mut document, &ops, "");
+        rects_of(&document, &ids)[2..]
+            .iter()
+            .map(|rect| (rect.0, rect.1))
+            .collect::<Vec<_>>()
+    };
+    let rows = |lines: &[usize], width: f64, step: f64| {
+        let mut out = Vec::new();
+        for (line, &count) in lines.iter().enumerate() {
+            for at in 0..count {
+                out.push((at as f64 * (width + step), line as f64 * 10.0));
+            }
+        }
+        out
+    };
+    assert_eq!(lay_out(&[40.0; 5], 170.0, 0.0), rows(&[3, 2], 40.0, 0.0));
+    assert_eq!(lay_out(&[20.0; 10], 90.0, 0.0), rows(&[4, 3, 3], 20.0, 0.0));
+    assert_eq!(lay_out(&[40.0; 7], 170.0, 0.0), rows(&[4, 3], 40.0, 0.0));
+    assert_eq!(lay_out(&[40.0; 5], 200.0, 10.0), rows(&[3, 2], 40.0, 10.0));
+    assert_eq!(
+        lay_out(&[30.0, 90.0, 30.0], 120.0, 0.0),
+        [(0.0, 0.0), (30.0, 0.0), (0.0, 10.0)]
+    );
+    assert_eq!(
+        lay_out(&[50.0, 30.0, 30.0, 30.0, 60.0], 120.0, 0.0),
+        [
+            (0.0, 0.0),
+            (50.0, 0.0),
+            (80.0, 0.0),
+            (0.0, 10.0),
+            (30.0, 10.0)
+        ]
+    );
+    // An item counts at nothing at least (WPT `balance/balance-negative-margin-001`): 0 wide with margins of -50 it does
+    // not share the line of a 150 wide one in 100, and grows to 200 on its own.
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut flex = sized(100.0, 100.0);
+    flex.layout.wrap = FlexWrap::Balance;
+    flex.layout.align_content = flex::AlignContent::FlexStart;
+    let mut wide = sized(150.0, 50.0);
+    wide.layout.grow = 1.0;
+    wide.layout.shrink = 1.0;
+    let mut thin = sized(0.0, 50.0);
+    thin.layout.grow = 1.0;
+    thin.layout.shrink = 1.0;
+    thin.layout.margin.left = Length::Points(-50.0);
+    thin.layout.margin.right = Length::Points(-50.0);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), flex),
+            insert(Some(1), wide),
+            insert(Some(1), thin),
+        ],
+        "",
+    );
+    assert_eq!(
+        rects_of(&document, &ids)[2..],
+        [(0.0, 0.0, 100.0, 50.0), (-50.0, 50.0, 200.0, 50.0)]
+    );
 }
