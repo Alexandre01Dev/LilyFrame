@@ -129,14 +129,15 @@ What `froglight` does:
   frame being shown stretched; between frames it waits for input (`MsgWaitForMultipleObjectsEx`) and gives the working set back
   after two quiet seconds.
 
-## The bundle (`.lfb`, format 8)
+## The bundle (`.lfb`, format 9)
 
 All numbers are little-endian. A file is:
 
-- the magic `LFBUNDLE`, then the version (u32, 8: the core's style at document ABI 33, 824 bytes; a text style's
+- the magic `LFBUNDLE`, then the version (u32, 9: the core's style at document ABI 33, 824 bytes; a text style's
   font size a double, fractional as CSS computes it; a replaced element's natural size, tag 28; align normal as at ABI
-  24; a gauge, tag 29; a list box's choice, tag 30; an iframe, tag 31; FrogLight reads 6 to 8, the 784-byte styles of
-  6 and 7 zero-extended), then a reserved u32;
+  24; a gauge, tag 29; a list box's choice, tag 30, and since 9 a checkbox's, radio button's and drop-down list's; an
+  iframe, tag 31; a radio button's group, tag 32, and a label's `for`, tag 33, since 9; FrogLight reads 6 to 9, the
+  784-byte styles of 6 and 7 zero-extended), then a reserved u32;
 - sections up to `END\0`. Each section is a 4-byte tag, a reserved u32, a u64 length, then its bytes. A reader skips
   any section it does not know.
 
@@ -161,10 +162,11 @@ More detail on the record-based sections:
   flags, the cursor, a field, a control, the tab index, an outline, a grid, borders by side, images, radii in percent,
   hover and pressed colours, a counter, the name, the tag, the label, the link, the z-index, the selection colours, a
   video, a replaced element's natural size (two doubles), a gauge (value, minimum, maximum, low, high, optimum,
-  indeterminate, a colour well's colour), a list box's or option's choice (chosen, disabled, multiple, the list's text
-  colour), an iframe (`page::Iframe`, the C# `LilyIframe`: a byte saying which of src, the site's file it names, the
+  indeterminate, a colour well's colour), a list box's, option's, checkbox's, radio button's or drop-down list's choice
+  (chosen or checked, disabled, multiple, the list's text colour), an iframe (`page::Iframe`, the C# `LilyIframe`: a byte saying which of src, the site's file it names, the
   web address it names, srcdoc, name, title, and a web view's two delays follow; a byte of flags: scripts allowed,
-  scrolling="no", loading="lazy", data-lily-webview, kept alive; then those strings and doubles).
+  scrolling="no", loading="lazy", data-lily-webview, kept alive; then those strings and doubles), a radio button's
+  group and a label's `for` (UTF-8, `page::FormLink`).
 - **Form controls** (format 6, as the C# host since lf-lily-desktop-host 46cc14d1): a list box's options are rows of
   boxes and texts in the records (a chosen one white on #767676); a click chooses one (Ctrl adds or takes one away in a
   multiple list), the arrows move the choice while it has the focus. A slider, a colour well, a progress bar and a meter
@@ -245,6 +247,31 @@ Checked: a page with a `srcdoc` and a site-file web view iframe, 100.0000 % of t
 one (its page turns blue), 100.0000 %; a page whose script, on a click, puts a node before its iframes, repoints one,
 removes one and adds one, after a click in the first (kept blue, unreloaded), 100.0000 % (48.6 % against the page before
 the script); the real `frog add lilyframe_webview` / `frog remove` turn it on and off.
+
+## SVG images and form controls
+
+`lilyframe_host::svg` is the C# host's LilySvg in Rust, with FrogUI's SvgPathParser (curves in 16 segments, arcs in 6 a
+quarter turn) and its small XML reader (SvgXml): paths, rectangles (rounded too), circles, ellipses, lines, polylines,
+polygons; fills and strokes in solid colours with their opacities, `fill-rule`, `stroke-width` (butt caps, round
+joins); transforms; groups and `use`; `<style>` rules by element, class and id, and `style` attributes; the root's
+`viewBox` and `preserveAspectRatio`; a gradient in its first stop's colour; antialiased with five samples down each row
+and exact spans across, in the C#'s arithmetic (single-precision points and transforms as System.Numerics, opacities
+in double, rounding half to even), transparent pixels bled from their neighbours as `LilyImageData.Bled`.
+
+- **SVG images of a page compiled in the process** (`--site`, an iframe's page): read from their file or `data:` URL
+  the first time (`ImageStore`), drawn at each size they are shown at; a bundle's page takes the bundle's pictures
+  first and draws a size the bundle does not carry the same way.
+- **Checkboxes and radio buttons** (the C# LilyTogglePainter): their SVG at rest, under the pointer or pressed, checked
+  or not, disabled or not, drawn at the device's density (`Host::texture`); a click toggles a checkbox, checks a radio
+  button and unchecks the others of its group, and a click on a label does it to its control (its `for`'s, else the
+  one in it); a press on them, or on a label, does not start a text selection.
+- **A drop-down list's chevron** (black, or grey when it is disabled), and its frame and a field's at the screen's own
+  density as four crisp edges, each corner's pixel left out (the C# host's 534fa760).
+
+Checked: the 41 SVG images LilyFrameDesktop drew into the bundles of the corpus (Wikipedia's icons, Bootstrap's data
+URLs, a 1280×720 poster) drawn again here are identical byte for byte; a page of checkboxes, radio buttons (default
+size, 24 px, 30×16, disabled) and drop-down lists 100.00 % against LilyFrameDesktop in a bundle and with `--site`,
+and after clicks on a checkbox, a label and a radio button's label 100.00 %.
 
 ## Iframes of our own pages
 
@@ -438,8 +465,8 @@ The difference left is the text's rasterization.
 
 - **Video**: `<video>`, its controls and menu.
 - **Smaller C# features**: middle-click autoscroll, macOS look-up, cursor `url()` images (the keyword shows instead).
-- **Work still done by the build tool**: rasterizing SVG (drawn at the compiled size and scaled otherwise), decoding
-  images (PNG and JPEG). A native SVG rasterizer and image decoders would remove the C# step.
+- **Work still done by the build tool**: decoding raster images (PNG and JPEG): a page compiled in the process shows
+  its SVG images (`svg::render`) but none of its raster ones yet.
 - **Viewport units on resize** (a bundle's page): lengths in `vh` stay at the compiled height; `vw` is sampled every
   10 px. A page compiled in the process follows the window exactly.
 - **State changes the C# host also cannot apply**: a state that adds or removes boxes (a `::before` it gives content).
@@ -447,8 +474,7 @@ The difference left is the text's rasterization.
   page's, not the scripts').
 - **Script changes in a bundle's page**: structural changes and restyling need the compiler; with `--site` the page is
   compiled again at each such change (the whole page: fast for small pages, not incremental yet).
-- **Checkboxes and radio buttons**: the C# host draws them through its SVG renderer (LilyTogglePainter, LilySvg);
-  FrogLight has no SVG renderer yet and draws their box only. List markers are drawn by neither host.
+- **List markers**: drawn by neither host.
 - **The C# host's drawing since lf-lily-desktop-host 534fa760**: border corners and dashes as Chromium draws them,
   select menus, iframes (rectangles now snap half up, as its SnapToPixels): 99.85-100 % against LilyFrameDesktop at
   6768379a (same Engine.dll), what is left in dashed and dotted borders and field corners.

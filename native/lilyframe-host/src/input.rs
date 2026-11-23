@@ -278,6 +278,23 @@ impl View {
             self.choose_list_option(n, toggle);
             return;
         }
+        // A checkbox toggles, a radio button is checked (the others of its group unchecked); a label does it to its
+        // control (its for attribute's, else the one in it), as a browser does.
+        if let Some(t) = self.toggle_of(n).filter(|&t| !self.page.nodes[t].disabled) {
+            if self.page.nodes[t].control == Control::Checkbox {
+                self.page.nodes[t].checked = !self.page.nodes[t].checked;
+            } else if !self.page.nodes[t].checked {
+                let group = self.page.nodes[t].form.as_ref().and_then(|f| f.radio.clone());
+                if let Some(group) = group {
+                    for node in self.page.nodes.iter_mut() {
+                        if node.control == Control::Radio && node.form.as_ref().and_then(|f| f.radio.as_deref()) == Some(group.as_str()) {
+                            node.checked = false;
+                        }
+                    }
+                }
+                self.page.nodes[t].checked = true;
+            }
+        }
         if let Some(counter) = self.page.nodes[n].counter.clone() {
             let clicks = self.clicks.entry(n).or_insert(0);
             *clicks += 1;
@@ -292,6 +309,28 @@ impl View {
         {
             self.scroll_to_id(&percent_decode(id));
         }
+    }
+
+    /// The checkbox or radio button a click on `n` acts on: itself, or a label's (its `for`'s, else the one in it).
+    fn toggle_of(&self, n: usize) -> Option<usize> {
+        let node = &self.page.nodes[n];
+        if node.is_toggle() {
+            return Some(n);
+        }
+        if node.tag.as_deref() != Some("label") {
+            return None;
+        }
+        if let Some(id) = node.form.as_ref().and_then(|f| f.label_for.as_deref()) {
+            return self.page.nodes.iter().position(|o| o.name.as_deref() == Some(id) && o.is_toggle());
+        }
+        let mut stack = vec![n];
+        while let Some(m) = stack.pop() {
+            if self.page.nodes[m].is_toggle() {
+                return Some(m);
+            }
+            stack.extend(self.page.nodes[m].children.iter().rev().copied());
+        }
+        None
     }
 
     /// Whether a point of the window is over the page's selectable text: its lines when they are current, otherwise its
@@ -397,7 +436,11 @@ impl View {
                 if e.button == 0
                     && !over.is_some_and(|o| {
                         self.page.nodes[o].is_clickable()
-                            || matches!(self.page.nodes[o].control, Control::Select | Control::ListBox | Control::ListOption)
+                            || matches!(
+                                self.page.nodes[o].control,
+                                Control::Checkbox | Control::Radio | Control::Select | Control::ListBox | Control::ListOption
+                            )
+                            || self.page.nodes[o].tag.as_deref() == Some("label")
                     })
                     && self.options.selection.enabled =>
             {

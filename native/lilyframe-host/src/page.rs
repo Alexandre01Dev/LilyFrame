@@ -80,7 +80,11 @@ pub enum Control {
     TextField = 1,
     TextArea = 2,
     Button = 3,
-    /// A drop-down list: its face and frame as a control's (no menu yet).
+    /// A checkbox, a radio button: drawn as Edge draws them (`svg::toggle_svg`), `checked` and `disabled` from their
+    /// choice (bundle format 9).
+    Checkbox = 4,
+    Radio = 5,
+    /// A drop-down list: its face and frame as a control's (no menu yet), its chevron.
     Select = 6,
     /// A list box (select multiple, or a size over one): its options in rows.
     ListBox = 7,
@@ -244,13 +248,24 @@ pub struct Node {
     pub natural: Option<Box<(f64, f64)>>,
     /// A slider's, progress bar's or meter's value and range, a colour well's colour (bundle format 6).
     pub gauge: Option<Box<Gauge>>,
-    /// A list box's or option's choice: chosen, disabled, multiple, and the list's text colour (bundle format 6).
+    /// A list box's or option's choice: chosen, disabled, multiple, and the list's text colour (bundle format 6); a
+    /// checkbox's, radio button's or drop-down list's (format 9).
     pub checked: bool,
     pub disabled: bool,
     pub multiple: bool,
     pub list_text_rgba: u32,
     /// An iframe's page and how it is shown (bundle format 7).
     pub iframe: Option<Box<Iframe>>,
+    /// A radio button's group and a label's for (bundle format 9).
+    pub form: Option<Box<FormLink>>,
+}
+
+/// What ties a form control to others: a radio button's group (its name: checking it unchecks the others of the group),
+/// a label's `for` (a click on it clicks that control).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FormLink {
+    pub radio: Option<String>,
+    pub label_for: Option<String>,
 }
 
 /// The properties a bundle record carries, by tag.
@@ -286,6 +301,8 @@ pub mod prop {
     pub const GAUGE: u16 = 29;
     pub const CHOICE: u16 = 30;
     pub const IFRAME: u16 = 31;
+    pub const RADIO: u16 = 32;
+    pub const LABEL_FOR: u16 = 33;
     pub const COUNT: usize = 28;
 }
 
@@ -424,6 +441,8 @@ impl Node {
                     1 => Control::TextField,
                     2 => Control::TextArea,
                     3 => Control::Button,
+                    4 => Control::Checkbox,
+                    5 => Control::Radio,
                     6 => Control::Select,
                     7 => Control::ListBox,
                     8 => Control::ListOption,
@@ -514,6 +533,8 @@ impl Node {
                     unload_after,
                 }));
             }
+            prop::RADIO => self.form.get_or_insert_with(Default::default).radio = Some(text()?),
+            prop::LABEL_FOR => self.form.get_or_insert_with(Default::default).label_for = Some(text()?),
             _ => {}
         }
         Some(())
@@ -564,6 +585,7 @@ impl Node {
                     (from.checked, from.disabled, from.multiple, from.list_text_rgba);
             }
             prop::IFRAME => self.iframe = from.iframe.clone(),
+            prop::RADIO | prop::LABEL_FOR => self.form = from.form.clone(),
             _ => {}
         }
     }
@@ -618,6 +640,7 @@ impl Node {
                 == (other.checked, other.disabled, other.multiple, other.list_text_rgba),
         );
         check(prop::IFRAME, self.iframe == other.iframe);
+        check(prop::RADIO, self.form == other.form);
         out
     }
 
@@ -638,6 +661,11 @@ impl Node {
             || self.is_clickable()
             || self.field.is_some()
             || self.control != Control::None
+            || self.tag.as_deref() == Some("label")
+    }
+
+    pub fn is_toggle(&self) -> bool {
+        matches!(self.control, Control::Checkbox | Control::Radio)
     }
 
     /// The radii drawn in a border box of this size: its own and its percentages, scaled down together where they overlap.

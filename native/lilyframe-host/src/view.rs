@@ -868,7 +868,7 @@ impl View {
             match c.kind {
                 core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_TEXT if !shown(&rect) => {}
                 core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale),
-                core::PAINT_BORDER => self.paint_border(list, c, owner, rect),
+                core::PAINT_BORDER => self.paint_border(host, list, c, owner, rect, scale),
                 core::PAINT_TEXT => self.paint_glyphs(host, list, c, owner, dy, step.command),
                 core::PAINT_PUSH_CLIP => {
                     list.push_clip(rect);
@@ -949,6 +949,7 @@ impl View {
             rect
         };
         match owner {
+            Some(n) if self.page.nodes[n].is_toggle() => self.paint_toggle(host, list, rect, n, scale),
             Some(n)
                 if matches!(self.page.nodes[n].control, Control::Range | Control::ColorWell | Control::Progress | Control::Meter)
                     && self.page.nodes[n].gauge.is_some() =>
@@ -1005,11 +1006,11 @@ impl View {
         )
     }
 
-    fn paint_border(&self, list: &mut DrawList, c: &core::PaintCommand, owner: Option<usize>, rect: Rect) {
+    fn paint_border(&self, host: &mut dyn Host, list: &mut DrawList, c: &core::PaintCommand, owner: Option<usize>, rect: Rect, scale: f32) {
         let [left, top, right, bottom] = c.border;
         if let Some(n) = owner {
             if self.page.nodes[n].control != Control::None {
-                self.paint_control_frame(list, rect, n);
+                self.paint_control_frame(host, list, rect, n, scale);
                 return;
             }
             if let Some(sides) = &self.page.nodes[n].border_sides {
@@ -1360,7 +1361,44 @@ impl View {
         list.rect(rect, face, CONTROL_RADIUS, None);
     }
 
-    fn paint_control_frame(&self, list: &mut DrawList, rect: Rect, n: usize) {
+    /// A checkbox or radio button as Edge 158 draws it on Windows (the C# LilyTogglePainter): its SVG drawn at the
+    /// drawn density (sharp at every zoom), at rest, under the pointer or pressed, checked or not, disabled or not.
+    fn paint_toggle(&self, host: &mut dyn Host, list: &mut DrawList, rect: Rect, n: usize, scale: f32) {
+        let node = &self.page.nodes[n];
+        let (radio, checked, disabled) = (node.control == Control::Radio, node.checked, node.disabled);
+        let state = if disabled {
+            0
+        } else if self.is_hot(n, self.pressed) && self.is_hot(n, self.hovered) {
+            2
+        } else if self.is_hot(n, self.hovered) {
+            1
+        } else {
+            0
+        };
+        let scale = scale.max(1.0);
+        let (w, h) = (((rect.w * scale).round_ties_even() as i32).max(1) as u32, ((rect.h * scale).round_ties_even() as i32).max(1) as u32);
+        let key = format!("lily-toggle|{}|{}|{state}|{}|{w}x{h}", radio as u8, checked as u8, disabled as u8);
+        let texture = host.texture(&key, w, h, &mut || {
+            let svg = crate::svg::toggle_svg(radio, checked, state, disabled, rect.w, rect.h);
+            crate::svg::render(&svg, w, h).unwrap_or_else(|| vec![0; (w * h * 4) as usize])
+        });
+        list.image(texture, rect, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFFFF);
+    }
+
+    /// A drop-down list's arrow, as Edge 158 draws it (the C# LilyTogglePainter.PaintChevron): a chevron 8 px wide and 4
+    /// deep, its stroke about 1.6 px, centred 9.5 px from the box's right edge and 9 px below its top.
+    fn paint_chevron(&self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, rgba: u32, scale: f32) {
+        let scale = scale.max(1.0);
+        let rect = Rect::new(bounds.x + bounds.w - 14.5, bounds.y + 5.5, 10.0, 6.0);
+        let (w, h) = (((rect.w * scale).round_ties_even() as i32).max(1) as u32, ((rect.h * scale).round_ties_even() as i32).max(1) as u32);
+        let key = format!("lily-chevron|{rgba:08x}|{w}x{h}");
+        let texture = host.texture(&key, w, h, &mut || {
+            crate::svg::render(&crate::svg::chevron_svg(rgba), w, h).unwrap_or_else(|| vec![0; (w * h * 4) as usize])
+        });
+        list.image(texture, rect, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFFFF);
+    }
+
+    fn paint_control_frame(&self, host: &mut dyn Host, list: &mut DrawList, rect: Rect, n: usize, scale: f32) {
         let node = &self.page.nodes[n];
         let pressed = node.control == Control::Button && self.is_hot(n, self.pressed) && self.is_hot(n, self.hovered);
         let border = if pressed {
@@ -1370,7 +1408,16 @@ impl View {
         } else {
             CONTROL_BORDER
         };
-        list.ring(rect, border, 1.0, CONTROL_RADIUS);
+        if scale <= 1.001 {
+            // At the screen's own density, as Edge draws it (measured pixel by pixel on a field and a drop-down list): four
+            // crisp 1 px edges, each corner's pixel left out (its 2 px rounding at that size); the C# host's 534fa760.
+            list.rect(Rect::new(rect.x + 1.0, rect.y, rect.w - 2.0, 1.0), border, 0.0, None);
+            list.rect(Rect::new(rect.x + 1.0, rect.y + rect.h - 1.0, rect.w - 2.0, 1.0), border, 0.0, None);
+            list.rect(Rect::new(rect.x, rect.y + 1.0, 1.0, rect.h - 2.0), border, 0.0, None);
+            list.rect(Rect::new(rect.x + rect.w - 1.0, rect.y + 1.0, 1.0, rect.h - 2.0), border, 0.0, None);
+        } else {
+            list.ring(rect, border, 1.0, CONTROL_RADIUS);
+        }
         if node.control == Control::TextArea {
             let right = (rect.x + rect.w).floor() - 1.0;
             let bottom = (rect.y + rect.h).floor() - 1.0;
@@ -1381,11 +1428,15 @@ impl View {
                 list.rect(Rect::new(right - 3.0 - i as f32, bottom - 5.0 + i as f32, 1.0, 1.0), RESIZE_GRIP, 0.0, None);
             }
         }
+        // A drop-down list's arrow, black (its text's colour when disabled).
+        if node.control == Control::Select {
+            self.paint_chevron(host, list, rect, if node.disabled { 0x1010104D } else { 0x000000FF }, scale);
+        }
         let ring = if Some(n) == self.editing {
             node.field.as_ref().and_then(|f| f.focus).is_some_and(|f| f.3)
         } else {
             let (focused, visible) = self.doc.focused();
-            node.control == Control::Button && focused == Some(n) && visible
+            matches!(node.control, Control::Button | Control::Select) && focused == Some(n) && visible
         };
         if ring {
             list.ring(Rect::new(rect.x - 2.0, rect.y - 2.0, rect.w + 4.0, rect.h + 4.0), FOCUS_RING, 2.0, CONTROL_RADIUS + 2.0);
