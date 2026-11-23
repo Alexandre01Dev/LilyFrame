@@ -1,0 +1,934 @@
+//! The compiler's value readers, ported from the static helpers of the C# `HtmlCssCompiler.cs` (`// Values.` to
+//! the end): font sizes, alignment, flex, edges, lengths, white space, CSS math (`calc()`, `min()`, `max()`,
+//! `clamp()`), the `font` shorthand, logical properties; the C# regexes written by hand.
+
+use crate::number::parse_double;
+use crate::ui::{UiAlign, UiEdgeLengths, UiJustify, UiLength, UiStyle};
+use crate::validity::scan_number;
+
+/// A logical property (CSS Logical 1) as the physical one it is in the element's writing mode, left to right: in
+/// vertical-rl the inline start is the top and the block start the right, in vertical-lr the block start is the left,
+/// in sideways-lr the inline start is the bottom; inline-size is the height in a vertical mode.
+pub fn logical_to_physical_in(property: &str, writing_mode: &str, direction: &str) -> String {
+    let mut named = logical_to_physical(property).to_string();
+    // Right to left: the inline sides the left-to-right mapping chose swap (inline-start is the right; a corner's
+    // start-start is the top right), before a vertical writing mode turns them.
+    if direction == "rtl" && named != property {
+        named = named.replace("left", "\u{E000}").replace("right", "left").replace('\u{E000}', "right");
+    }
+    let named = named.as_str();
+    if named == property || matches!(writing_mode, "horizontal-tb" | "lr" | "lr-tb" | "rl" | "rl-tb") {
+        return named.to_string();
+    }
+    let lr = writing_mode == "vertical-lr";
+    let sideways_lr = writing_mode == "sideways-lr";
+    let side = |horizontal: &str| -> &'static str {
+        match horizontal {
+            "left" => if sideways_lr { "bottom" } else { "top" },
+            "right" => if sideways_lr { "top" } else { "bottom" },
+            "top" => if lr || sideways_lr { "left" } else { "right" },
+            "bottom" => if lr || sideways_lr { "right" } else { "left" },
+            _ => "",
+        }
+    };
+    if property.contains("inline-size") || property.contains("block-size") {
+        return named.replace("width", "\u{1}").replace("height", "width").replace('\u{1}', "height");
+    }
+    for s in ["left", "right", "top", "bottom"] {
+        if named == s {
+            return side(s).to_string();
+        }
+        let dashed = format!("-{s}");
+        if named.contains(&dashed) {
+            return named.replace(&dashed, &format!("-{}", side(s)));
+        }
+    }
+    named.to_string()
+}
+
+/// Logical properties in a horizontal, left-to-right page, and Chromium's aliases.
+pub fn logical_to_physical(property: &str) -> &str {
+    match property {
+        // Chromium's alias of the decoration shorthand.
+        "-webkit-text-decoration" => "text-decoration",
+        // Chromium's aliases of transforms, animations and transitions.
+        "-webkit-transform" => "transform",
+        "-webkit-transition" => "transition",
+        "-webkit-transform-origin" => "transform-origin",
+        "-webkit-animation" => "animation",
+        "-webkit-animation-name" => "animation-name",
+        "-webkit-animation-duration" => "animation-duration",
+        "-webkit-animation-timing-function" => "animation-timing-function",
+        "-webkit-animation-delay" => "animation-delay",
+        "-webkit-animation-iteration-count" => "animation-iteration-count",
+        "-webkit-animation-direction" => "animation-direction",
+        "-webkit-animation-fill-mode" => "animation-fill-mode",
+        "-webkit-animation-play-state" => "animation-play-state",
+        "-webkit-transition-property" => "transition-property",
+        "-webkit-transition-duration" => "transition-duration",
+        "-webkit-transition-timing-function" => "transition-timing-function",
+        "-webkit-transition-delay" => "transition-delay",
+        "margin-inline-start" | "-webkit-margin-start" => "margin-left",
+        "margin-inline-end" | "-webkit-margin-end" => "margin-right",
+        "margin-block-start" | "-webkit-margin-before" => "margin-top",
+        "margin-block-end" | "-webkit-margin-after" => "margin-bottom",
+        "padding-inline-start" | "-webkit-padding-start" => "padding-left",
+        "padding-inline-end" | "-webkit-padding-end" => "padding-right",
+        "padding-block-start" | "-webkit-padding-before" => "padding-top",
+        "padding-block-end" | "-webkit-padding-after" => "padding-bottom",
+        "inset-inline-start" => "left",
+        "inset-inline-end" => "right",
+        "inset-block-start" => "top",
+        "inset-block-end" => "bottom",
+        "inline-size" => "width",
+        "block-size" => "height",
+        "min-inline-size" => "min-width",
+        "min-block-size" => "min-height",
+        "max-inline-size" => "max-width",
+        "max-block-size" => "max-height",
+        "border-inline-start-width" => "border-left-width",
+        "border-inline-end-width" => "border-right-width",
+        "border-block-start-width" => "border-top-width",
+        "border-block-end-width" => "border-bottom-width",
+        "border-inline-start-style" => "border-left-style",
+        "border-inline-end-style" => "border-right-style",
+        "border-block-start-style" => "border-top-style",
+        "border-block-end-style" => "border-bottom-style",
+        "border-inline-start" => "border-left",
+        "border-inline-end" => "border-right",
+        "border-inline-start-color" => "border-left-color",
+        "border-inline-end-color" => "border-right-color",
+        "border-block-start-color" => "border-top-color",
+        "border-block-end-color" => "border-bottom-color",
+        "border-block-start" => "border-top",
+        "border-block-end" => "border-bottom",
+        "-webkit-box-sizing" => "box-sizing",
+        "-webkit-flex-direction" => "flex-direction",
+        "-webkit-flex-wrap" => "flex-wrap",
+        "-webkit-flex-flow" => "flex-flow",
+        "-webkit-flex" => "flex",
+        "-webkit-flex-grow" => "flex-grow",
+        "-webkit-flex-shrink" => "flex-shrink",
+        "-webkit-flex-basis" => "flex-basis",
+        "-webkit-order" => "order",
+        "-webkit-justify-content" => "justify-content",
+        "-webkit-align-items" => "align-items",
+        "-webkit-align-self" => "align-self",
+        "-webkit-align-content" => "align-content",
+        "-webkit-aspect-ratio" => "aspect-ratio",
+        "-webkit-user-select" => "user-select",
+        _ => property,
+    }
+}
+
+pub const FONT_SIZE_KEYWORDS: &[&str] = &["xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"];
+/// Chromium's keyword sizes on Windows (default 16 px, fixed-width default 13 px), measured in Edge 158.
+pub const KEYWORD_SIZES: [i32; 8] = [9, 10, 13, 16, 18, 24, 32, 48];
+pub const MONOSPACE_KEYWORD_SIZES: [i32; 8] = [9, 10, 12, 13, 16, 20, 26, 39];
+
+pub fn keyword_font_size(keyword: i32, monospace: bool) -> f64 {
+    (if monospace { MONOSPACE_KEYWORD_SIZES } else { KEYWORD_SIZES })[(keyword - 1) as usize] as f64
+}
+
+/// Whether a font-family list is the monospace generic alone (Blink's FontDescription::IsMonospace).
+pub fn is_monospace(families: &str) -> bool {
+    families.trim().eq_ignore_ascii_case("monospace")
+}
+
+pub fn font_size(value: &str, parent_size: f64) -> Option<f64> {
+    if let Some(k) = FONT_SIZE_KEYWORDS.iter().position(|k| *k == value) {
+        return Some(KEYWORD_SIZES[k] as f64);
+    }
+    // smaller and larger: the parent's size divided or multiplied by 1.2, as Blink does.
+    if value == "smaller" {
+        return Some(parent_size / 1.2);
+    }
+    if value == "larger" {
+        return Some(parent_size * 1.2);
+    }
+    if let Some(p) = value.strip_suffix('%') {
+        if let Some(percent) = number(p).filter(|&p| p >= 0.0) {
+            return Some(parent_size * percent / 100.0);
+        }
+    }
+    px(value).filter(|&s| s >= 0.0)
+}
+
+pub fn align(value: &str, allow_auto: bool) -> Option<UiAlign> {
+    match value {
+        "auto" if allow_auto => Some(UiAlign::Auto),
+        "flex-start" | "start" | "self-start" => Some(UiAlign::FlexStart),
+        "flex-end" | "end" | "self-end" => Some(UiAlign::FlexEnd),
+        "center" => Some(UiAlign::Center),
+        // normal is not stretch (document ABI 24): in a grid it stretches only a box without a ratio; in flex it is stretch.
+        "normal" => Some(UiAlign::Normal),
+        "stretch" => Some(UiAlign::Stretch),
+        "baseline" | "first baseline" => Some(UiAlign::Baseline),
+        // The last line's baseline (document ABI 28).
+        "last baseline" => Some(UiAlign::LastBaseline),
+        _ => None,
+    }
+}
+
+/// `justify-items` and `justify-self` for block layout (left-to-right: left is start, right is end).
+pub fn justify(value: &str, own: bool) -> Option<UiJustify> {
+    let words: Vec<&str> = value.split(' ').filter(|w| !w.is_empty()).collect();
+    if words.is_empty() {
+        return None;
+    }
+    let safe = words.len() == 2 && words[0] == "safe";
+    if words.len() == 2 && words[0] != "safe" && words[0] != "unsafe" {
+        return None;
+    }
+    // Baseline alignment (document ABI 36): first (or plain) and last.
+    if value == "baseline" || value == "first baseline" {
+        return Some(UiJustify::Baseline);
+    }
+    if value == "last baseline" {
+        return Some(UiJustify::LastBaseline);
+    }
+    let keyword = match *words.last().unwrap() {
+        "auto" if own => UiJustify::Auto,
+        "normal" => {
+            if own {
+                UiJustify::Normal
+            } else {
+                UiJustify::Auto
+            }
+        }
+        "stretch" => UiJustify::Stretch,
+        "start" | "flex-start" | "self-start" | "left" => UiJustify::Start,
+        "end" | "flex-end" | "self-end" | "right" => UiJustify::End,
+        "center" => UiJustify::Center,
+        _ => return None,
+    };
+    if words.len() > 2 || (safe && (keyword == UiJustify::Auto || keyword == UiJustify::Normal || keyword == UiJustify::Stretch)) {
+        return None;
+    }
+    Some(if safe { UiJustify(keyword.0 | UiJustify::Safe.0) } else { keyword })
+}
+
+pub fn flex(parts: &[&str], s: &mut UiStyle) -> bool {
+    match parts {
+        ["none"] => {
+            (s.grow, s.shrink, s.basis) = (0.0, 0.0, UiLength::Auto);
+            true
+        }
+        ["auto"] => {
+            (s.grow, s.shrink, s.basis) = (1.0, 1.0, UiLength::Auto);
+            true
+        }
+        [one] => {
+            if let Some(grow) = number(one) {
+                (s.grow, s.shrink, s.basis) = (grow, 1.0, UiLength::Percent(0.0));
+                return grow >= 0.0;
+            }
+            if let Some(basis) = length(one, true) {
+                (s.grow, s.shrink, s.basis) = (1.0, 1.0, basis);
+                return true;
+            }
+            false
+        }
+        [a, b] => {
+            let Some(g) = number(a) else { return false };
+            if let Some(sh) = number(b) {
+                (s.grow, s.shrink, s.basis) = (g, sh, UiLength::Percent(0.0));
+                return g >= 0.0 && sh >= 0.0;
+            }
+            if let Some(bb) = length(b, true) {
+                (s.grow, s.shrink, s.basis) = (g, 1.0, bb);
+                return g >= 0.0;
+            }
+            false
+        }
+        [a, b, c] => {
+            let (Some(g3), Some(s3), Some(b3)) = (number(a), number(b), length(c, true)) else { return false };
+            (s.grow, s.shrink, s.basis) = (g3, s3, b3);
+            g3 >= 0.0 && s3 >= 0.0
+        }
+        _ => false,
+    }
+}
+
+/// One to four lengths in CSS's top, right, bottom, left order.
+pub fn edges(parts: &[&str], allow_auto: bool, out: &mut UiEdgeLengths) -> bool {
+    if parts.is_empty() || parts.len() > 4 {
+        return false;
+    }
+    let mut values = Vec::with_capacity(parts.len());
+    for p in parts {
+        match length(p, allow_auto) {
+            Some(v) => values.push(v),
+            None => return false,
+        }
+    }
+    let (top, right, bottom, left) = match values.len() {
+        1 => (values[0], values[0], values[0], values[0]),
+        2 => (values[0], values[1], values[0], values[1]),
+        3 => (values[0], values[1], values[2], values[1]),
+        _ => (values[0], values[1], values[2], values[3]),
+    };
+    *out = UiEdgeLengths::new(left, top, right, bottom);
+    true
+}
+
+/// One side (0 left, 1 top, 2 right, 3 bottom).
+pub fn edge(value: &str, allow_auto: bool, edges: &mut UiEdgeLengths, side: i32) -> bool {
+    let Some(l) = length(value, allow_auto) else { return false };
+    match side {
+        0 => edges.left = l,
+        1 => edges.top = l,
+        2 => edges.right = l,
+        _ => edges.bottom = l,
+    }
+    true
+}
+
+/// One to four values in CSS's top, right, bottom, left order, each read by `read`.
+pub fn four(parts: &[&str], read: impl Fn(&str) -> Option<f64>) -> Option<[f64; 4]> {
+    if parts.is_empty() || parts.len() > 4 {
+        return None;
+    }
+    let mut r = Vec::with_capacity(parts.len());
+    for p in parts {
+        r.push(read(p)?);
+    }
+    Some(match r.len() {
+        1 => [r[0], r[0], r[0], r[0]],
+        2 => [r[0], r[1], r[0], r[1]],
+        3 => [r[0], r[1], r[2], r[1]],
+        _ => [r[0], r[1], r[2], r[3]],
+    })
+}
+
+pub fn border_width(value: &str) -> Option<f64> {
+    match value {
+        "thin" => Some(1.0),
+        "medium" => Some(3.0),
+        "thick" => Some(5.0),
+        _ => px(value).filter(|&p| p >= 0.0),
+    }
+}
+
+/// Whether a border style draws (and so has a width); None when `value` is no border style.
+pub fn border_style(value: &str) -> Option<bool> {
+    match value {
+        "none" | "hidden" => Some(false),
+        "dotted" | "dashed" | "solid" | "double" | "groove" | "ridge" | "inset" | "outset" => Some(true),
+        _ => None,
+    }
+}
+
+pub fn is_overflow(value: &str) -> bool {
+    matches!(value, "visible" | "hidden" | "clip" | "scroll" | "auto" | "overlay")
+}
+
+pub fn ratio(value: &str) -> Option<f64> {
+    if value == "auto" {
+        return Some(0.0);
+    }
+    let v = if let Some(r) = value.strip_prefix("auto ") {
+        r
+    } else if let Some(r) = value.strip_suffix(" auto") {
+        r
+    } else {
+        value
+    };
+    let parts: Vec<&str> = v.split('/').map(str::trim).collect();
+    if parts.len() == 1 {
+        return number(parts[0]).filter(|&r| r >= 0.0);
+    }
+    if parts.len() != 2 {
+        return None;
+    }
+    let (a, b) = (number(parts[0])?, number(parts[1])?);
+    (b > 0.0 && a >= 0.0).then(|| a / b)
+}
+
+pub fn gap(value: &str) -> Option<UiLength> {
+    // normal is the core's auto (document ABI 31): none, but in a subgrid's subgridded axis its parent grid's gap.
+    if value == "normal" {
+        return Some(UiLength::Auto);
+    }
+    length(value, false)
+}
+
+pub fn length(value: &str, allow_auto: bool) -> Option<UiLength> {
+    if value == "auto" {
+        return allow_auto.then_some(UiLength::Auto);
+    }
+    if let Some(p) = value.strip_suffix('%') {
+        if let Some(percent) = number(p) {
+            return Some(UiLength::Percent(percent));
+        }
+    }
+    px(value).map(UiLength::Points)
+}
+
+pub fn px(value: &str) -> Option<f64> {
+    if matches!(value, "0" | "-0" | "+0") {
+        return Some(0.0);
+    }
+    number(value.strip_suffix("px")?)
+}
+
+/// `double.TryParse(…, Float, Invariant)` and finite.
+pub fn number(value: &str) -> Option<f64> {
+    parse_double(value).filter(|n| n.is_finite())
+}
+
+/// `value.ToString("0.############", CultureInfo.InvariantCulture)`: .NET's 15 significant digits, then at most 12
+/// decimals (halves away from zero), no trailing zeros.
+pub fn format(value: f64) -> String {
+    if !value.is_finite() {
+        return crate::number::format_double(value);
+    }
+    // .NET Core 3.0 and later keep the sign of a negative zero, and of a negative number that rounds to zero.
+    if value == 0.0 {
+        return if value.is_sign_negative() { "-0".into() } else { "0".into() };
+    }
+    let e = format!("{:.14e}", value);
+    let (mantissa, exponent) = e.split_once('e').unwrap();
+    let exponent: i32 = exponent.parse().unwrap();
+    let negative = mantissa.starts_with('-');
+    let digits: Vec<u8> = mantissa.bytes().filter(u8::is_ascii_digit).map(|d| d - b'0').collect();
+    // The digits as an integer part and a fraction, the number being 0.d1d2… × 10^(exponent + 1).
+    let point = exponent + 1;
+    let mut int_part: Vec<u8> = Vec::new();
+    let mut frac: Vec<u8> = Vec::new();
+    for (k, &d) in digits.iter().enumerate() {
+        if (k as i32) < point {
+            int_part.push(d);
+        } else {
+            frac.push(d);
+        }
+    }
+    if point > digits.len() as i32 {
+        int_part.extend(std::iter::repeat_n(0, (point - digits.len() as i32) as usize));
+    }
+    if point < 0 {
+        let mut f = vec![0u8; (-point) as usize];
+        f.extend(frac);
+        frac = f;
+    }
+    // Round to 12 decimals, half away from zero.
+    if frac.len() > 12 {
+        let round_up = frac[12] >= 5;
+        frac.truncate(12);
+        if round_up {
+            let mut k = frac.len();
+            let mut carry = true;
+            while carry && k > 0 {
+                k -= 1;
+                if frac[k] == 9 {
+                    frac[k] = 0;
+                } else {
+                    frac[k] += 1;
+                    carry = false;
+                }
+            }
+            if carry {
+                let mut k = int_part.len();
+                while carry && k > 0 {
+                    k -= 1;
+                    if int_part[k] == 9 {
+                        int_part[k] = 0;
+                    } else {
+                        int_part[k] += 1;
+                        carry = false;
+                    }
+                }
+                if carry {
+                    int_part.insert(0, 1);
+                }
+            }
+        }
+    }
+    while frac.last() == Some(&0) {
+        frac.pop();
+    }
+    let mut out = String::new();
+    if negative {
+        out.push('-');
+    }
+    let int_str: String = int_part.iter().skip_while(|&&d| d == 0).map(|&d| (b'0' + d) as char).collect();
+    out.push_str(if int_str.is_empty() { "0" } else { &int_str });
+    if !frac.is_empty() {
+        out.push('.');
+        out.extend(frac.iter().map(|&d| (b'0' + d) as char));
+    }
+    out
+}
+
+pub fn is_collapsible(text: &str) -> bool {
+    text.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}'))
+}
+
+/// `[ \t\n\r\f]+` replaced by one space.
+pub fn collapse_in_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut run = false;
+    for c in text.chars() {
+        if matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}') {
+            if !run {
+                out.push(' ');
+            }
+            run = true;
+        } else {
+            out.push(c);
+            run = false;
+        }
+    }
+    out
+}
+
+/// `white-space: normal`: runs of spaces, tabs and line breaks are one space; none at either end.
+pub fn collapse(text: &str) -> String {
+    collapse_in_line(text).trim_matches(' ').to_string()
+}
+
+/// A text as its white-space keeps it.
+pub fn text_of(text: &str, white_space: &str, flows: bool) -> String {
+    match white_space {
+        "pre" | "pre-wrap" | "break-spaces" => text.replace("\r\n", "\n"),
+        "pre-line" => text
+            .replace("\r\n", "\n")
+            .split('\n')
+            .map(|line| {
+                let mut out = String::new();
+                let mut run = false;
+                for c in line.chars() {
+                    if matches!(c, ' ' | '\t' | '\u{c}' | '\r') {
+                        if !run {
+                            out.push(' ');
+                        }
+                        run = true;
+                    } else {
+                        out.push(c);
+                        run = false;
+                    }
+                }
+                out.trim_matches(' ').to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => {
+            if flows {
+                collapse_in_line(text)
+            } else {
+                collapse(text)
+            }
+        }
+    }
+}
+
+/// The text of a `<pre>` or `<listing>`: a line break right after the start tag is dropped.
+pub fn pre_text<'a>(tag: &str, text: &'a str) -> &'a str {
+    if tag != "pre" && tag != "listing" {
+        return text;
+    }
+    text.strip_prefix("\r\n").or_else(|| text.strip_prefix('\n')).unwrap_or(text)
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// `\b(?:calc|min|max|clamp)\(` from `from`: where it starts and how long it is.
+fn math_function(value: &str, from: usize) -> Option<(usize, usize)> {
+    let b = value.as_bytes();
+    let mut i = from;
+    while i < b.len() {
+        if value.is_char_boundary(i) {
+            let before_ok = value[..i].chars().next_back().is_none_or(|c| !is_word_char(c));
+            if before_ok {
+                for name in ["calc(", "min(", "max(", "clamp("] {
+                    if value[i..].starts_with(name) {
+                        return Some((i, name.len()));
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Evaluates the math functions of `value` that reduce to one pixel or percentage value.
+pub fn resolve_math(value: &str) -> String {
+    if !value.contains('(') {
+        return value.to_string();
+    }
+    let b = value.as_bytes();
+    let mut result = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        let Some((at, len)) = math_function(value, i) else {
+            result.push_str(&value[i..]);
+            break;
+        };
+        result.push_str(&value[i..at]);
+        let open = at + len - 1;
+        let mut depth = 0;
+        let mut end = open;
+        while end < b.len() {
+            if b[end] == b'(' {
+                depth += 1;
+            } else if b[end] == b')' {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            end += 1;
+        }
+        if end >= b.len() {
+            return value.to_string();
+        }
+        let expression = &value[at..end + 1];
+        let evaluated = MathParser { text: expression, i: 0 }.parse();
+        match evaluated.and_then(|e| e.to_css()) {
+            Some(css) => result.push_str(&css),
+            None => result.push_str(expression),
+        }
+        i = end + 1;
+    }
+    result
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct MathValue {
+    px: f64,
+    percent: f64,
+    number: f64,
+    has_number: bool,
+}
+
+impl MathValue {
+    fn is_number(&self) -> bool {
+        self.has_number && self.px == 0.0 && self.percent == 0.0
+    }
+
+    fn to_css(&self) -> Option<String> {
+        if self.is_number() {
+            Some(format(self.number))
+        } else if self.percent == 0.0 {
+            Some(format!("{}px", format(self.px)))
+        } else if self.px == 0.0 {
+            Some(format!("{}%", format(self.percent)))
+        } else {
+            None
+        }
+    }
+}
+
+/// A recursive-descent reader of CSS math: `+ - * /`, parentheses, nested `calc()`, `min()`, `max()`, `clamp()`.
+struct MathParser<'a> {
+    text: &'a str,
+    i: usize,
+}
+
+impl MathParser<'_> {
+    fn parse(&mut self) -> Option<MathValue> {
+        let value = self.term();
+        self.skip();
+        if self.i == self.text.len() { value } else { None }
+    }
+
+    fn byte(&self) -> Option<u8> {
+        self.text.as_bytes().get(self.i).copied()
+    }
+
+    fn term(&mut self) -> Option<MathValue> {
+        let mut left = self.factor();
+        while let Some(l) = left {
+            self.skip();
+            let Some(op) = self.byte().filter(|&c| c == b'+' || c == b'-') else { break };
+            self.i += 1;
+            let r = self.factor()?;
+            if l.is_number() != r.is_number() {
+                return None;
+            }
+            let sign = if op == b'+' { 1.0 } else { -1.0 };
+            left = Some(MathValue {
+                px: l.px + sign * r.px,
+                percent: l.percent + sign * r.percent,
+                number: l.number + sign * r.number,
+                has_number: l.is_number(),
+            });
+        }
+        left
+    }
+
+    fn factor(&mut self) -> Option<MathValue> {
+        let mut left = self.atom();
+        while let Some(l) = left {
+            self.skip();
+            let Some(op) = self.byte().filter(|&c| c == b'*' || c == b'/') else { break };
+            self.i += 1;
+            let r = self.atom()?;
+            if op == b'*' {
+                if l.is_number() {
+                    left = Some(MathValue { px: r.px * l.number, percent: r.percent * l.number, number: r.number * l.number, has_number: r.is_number() });
+                } else if r.is_number() {
+                    left = Some(MathValue { px: l.px * r.number, percent: l.percent * r.number, number: 0.0, has_number: false });
+                } else {
+                    return None;
+                }
+            } else {
+                if !r.is_number() || r.number == 0.0 {
+                    return None;
+                }
+                left = Some(MathValue { px: l.px / r.number, percent: l.percent / r.number, number: l.number / r.number, has_number: l.is_number() });
+            }
+        }
+        left
+    }
+
+    fn atom(&mut self) -> Option<MathValue> {
+        self.skip();
+        if self.i >= self.text.len() {
+            return None;
+        }
+        for name in ["calc(", "min(", "max(", "clamp(", "("] {
+            if !self.text[self.i..].starts_with(name) {
+                continue;
+            }
+            self.i += name.len();
+            let mut arguments = Vec::new();
+            loop {
+                let argument = self.term()?;
+                arguments.push(argument);
+                self.skip();
+                if self.byte() == Some(b',') && matches!(name, "min(" | "max(" | "clamp(") {
+                    self.i += 1;
+                    continue;
+                }
+                break;
+            }
+            self.skip();
+            if self.byte() != Some(b')') {
+                return None;
+            }
+            self.i += 1;
+            return match name {
+                "min(" => extreme(&arguments, true),
+                "max(" => extreme(&arguments, false),
+                "clamp(" if arguments.len() == 3 => {
+                    let inner = extreme(&[arguments[1], arguments[2]], true).unwrap_or_default();
+                    extreme(&[inner, arguments[0]], false)
+                }
+                "clamp(" => None,
+                _ => (arguments.len() == 1).then(|| arguments[0]),
+            };
+        }
+        // \G(?<n>number)(?<u>px|%)?(?![\w])
+        let b = self.text.as_bytes();
+        let end = scan_number(b, self.i, true)?;
+        let n = parse_double(&self.text[self.i..end])?;
+        let word_after = |k: usize| self.text[k..].chars().next().is_some_and(is_word_char);
+        let (unit, after) = if self.text[end..].starts_with("px") && !word_after(end + 2) {
+            ("px", end + 2)
+        } else if self.text[end..].starts_with('%') && !word_after(end + 1) {
+            ("%", end + 1)
+        } else if !word_after(end) {
+            ("", end)
+        } else {
+            return None;
+        };
+        self.i = after;
+        match unit {
+            "px" => Some(MathValue { px: n, ..Default::default() }),
+            "%" => Some(MathValue { percent: n, ..Default::default() }),
+            _ => Some(MathValue { number: n, has_number: true, ..Default::default() }),
+        }
+    }
+
+    fn skip(&mut self) {
+        while let Some(c) = self.text[self.i..].chars().next().filter(|c| c.is_whitespace()) {
+            self.i += c.len_utf8();
+        }
+    }
+}
+
+/// min() or max() of values of one kind (all pixels, all percentages or all numbers): the first extreme one.
+fn extreme(values: &[MathValue], min: bool) -> Option<MathValue> {
+    if values.is_empty() {
+        return None;
+    }
+    let numbers = values.iter().all(|v| v.is_number());
+    let pxs = values.iter().all(|v| !v.is_number() && v.percent == 0.0);
+    let percents = values.iter().all(|v| !v.is_number() && v.px == 0.0);
+    if !(numbers || pxs || percents) {
+        return None;
+    }
+    let key = |v: &MathValue| if numbers { v.number } else if pxs { v.px } else { v.percent };
+    let mut best = values[0];
+    for v in &values[1..] {
+        if (min && key(v) < key(&best)) || (!min && key(v) > key(&best)) {
+            best = *v;
+        }
+    }
+    Some(best)
+}
+
+const UNIT_NUMBER_UNITS: &[&str] =
+    &["em", "rem", "ex", "ch", "lh", "vw", "vh", "vmin", "vmax", "svw", "svh", "lvw", "lvh", "dvw", "dvh", "in", "cm", "mm", "q", "pt", "pc"];
+
+/// `(?<![\w#.-])(?<n>number)(?<u>em|rem|…|pc)(?![\w%-])` replaced left to right by `f(number, unit)` (None keeps it).
+pub fn replace_unit_numbers(value: &str, f: &mut dyn FnMut(&str, &str) -> Option<String>) -> String {
+    let b = value.as_bytes();
+    let mut out = String::with_capacity(value.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while i < b.len() {
+        if !value.is_char_boundary(i) {
+            i += 1;
+            continue;
+        }
+        let before_ok = value[..i].chars().next_back().is_none_or(|c| !(is_word_char(c) || c == '#' || c == '.' || c == '-'));
+        if before_ok {
+            if let Some(end) = scan_number(b, i, true) {
+                let unit = UNIT_NUMBER_UNITS.iter().find(|u| value[end..].starts_with(*u));
+                if let Some(unit) = unit {
+                    let after = end + unit.len();
+                    let after_ok = value[after..].chars().next().is_none_or(|c| !(is_word_char(c) || c == '%' || c == '-'));
+                    if after_ok {
+                        if let Some(replacement) = f(&value[i..end], unit) {
+                            out.push_str(&value[copied..i]);
+                            out.push_str(&replacement);
+                            copied = after;
+                        }
+                        i = after;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&value[copied..]);
+    out
+}
+
+/// The `font` shorthand: what precedes the size, the size, the line height, the family.
+pub struct FontShorthand<'a> {
+    pub pre: &'a str,
+    pub size: &'a str,
+    pub line_height: Option<&'a str>,
+    pub family: &'a str,
+}
+
+const FONT_PRE: &[&str] = &[
+    "normal", "italic", "oblique", "small-caps", "bold", "bolder", "lighter", "ultra-condensed", "extra-condensed",
+    "condensed", "semi-condensed", "semi-expanded", "expanded", "extra-expanded", "ultra-expanded",
+];
+/// Longest first: the regex backtracks from `small` to `smaller` when only the longer word is followed by a space.
+const FONT_SIZE_WORDS: &[&str] = &["xxx-large", "xx-small", "xx-large", "x-small", "x-large", "smaller", "larger", "medium", "small", "large"];
+
+fn ws_len(s: &str) -> usize {
+    s.chars().take_while(|c| c.is_whitespace()).map(char::len_utf8).sum()
+}
+
+/// The C# `FontShorthand` regex.
+pub fn font_shorthand(value: &str) -> Option<FontShorthand<'_>> {
+    let b = value.as_bytes();
+    let mut i = 0;
+    // (?<pre>(?:keyword\s+)*)
+    loop {
+        let rest = &value[i..];
+        let word_len = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
+        let word = &rest[..word_len];
+        let is_weight = word.len() == 3 && (b'1'..=b'9').contains(&word.as_bytes()[0]) && &word[1..] == "00";
+        if (FONT_PRE.contains(&word) || is_weight) && word_len < rest.len() {
+            let ws = ws_len(&rest[word_len..]);
+            if ws > 0 {
+                i += word_len + ws;
+                continue;
+            }
+        }
+        break;
+    }
+    let pre = &value[..i];
+    // (?<size>[+]?(?:\d+\.?\d*|\.\d+)(?:px|em|rem|%|pt|vw|vh|ex|ch)|keywords|0)
+    let size_start = i;
+    let mut size_end = None;
+    {
+        let mut j = i;
+        if j < b.len() && b[j] == b'+' {
+            j += 1;
+        }
+        if let Some(end) = scan_number(b, j, false).filter(|_| j >= b.len() || b[j] != b'-') {
+            for unit in [
+                "px", "em", "rem", "%", "pt", "pc", "in", "cm", "mm", "q", "vw", "vh", "vmin", "vmax", "vi", "vb", "svw", "svh", "lvw", "lvh",
+                "dvw", "dvh", "ex", "ch", "lh", "rlh", "cap", "ic",
+            ] {
+                if value[end..].starts_with(unit) {
+                    size_end = Some(end + unit.len());
+                    break;
+                }
+            }
+        }
+    }
+    if size_end.is_none() {
+        for word in FONT_SIZE_WORDS.iter().chain(["0"].iter()) {
+            if value[i..].starts_with(word) {
+                size_end = Some(i + word.len());
+                break;
+            }
+        }
+    }
+    let mut j = size_end?;
+    let size = &value[size_start..j];
+    // (?:\s*/\s*(?<lh>[^\s]+))?
+    let mut line_height = None;
+    {
+        let mut k = j + ws_len(&value[j..]);
+        if value[k..].starts_with('/') {
+            k += 1;
+            k += ws_len(&value[k..]);
+            let lh_len = value[k..].find(|c: char| c.is_whitespace()).unwrap_or(value.len() - k);
+            if lh_len > 0 {
+                line_height = Some(&value[k..k + lh_len]);
+                j = k + lh_len;
+            }
+        }
+    }
+    // \s+(?<family>.+)$
+    let ws = ws_len(&value[j..]);
+    if ws == 0 {
+        return None;
+    }
+    let family = &value[j + ws..];
+    if family.is_empty() {
+        return None;
+    }
+    Some(FontShorthand { pre, size, line_height, family })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values() {
+        assert_eq!(format(0.1 + 0.2), "0.3");
+        assert_eq!(format(1.0 / 3.0), "0.333333333333");
+        assert_eq!(format(-2.5), "-2.5");
+        assert_eq!(format(1234.0), "1234");
+        assert_eq!(format(-0.0), "-0");
+        assert_eq!(resolve_math("calc(10px + 2 * 5px) auto min(50%, 20%)"), "20px auto 20%");
+        assert_eq!(resolve_math("clamp(1px, 5px, 3px)"), "3px");
+        assert_eq!(resolve_math("calc(1px + 10%)"), "calc(1px + 10%)");
+        let f = font_shorthand("italic bold 12px/1.5 \"Helvetica Neue\", Arial").unwrap();
+        assert_eq!((f.pre, f.size, f.line_height, f.family), ("italic bold ", "12px", Some("1.5"), "\"Helvetica Neue\", Arial"));
+        let mut seen = Vec::new();
+        let r = replace_unit_numbers("2em .5rem a1em #3em 4em%", &mut |n, u| {
+            seen.push(format!("{n}{u}"));
+            Some("X".into())
+        });
+        assert_eq!(r, "X X a1em #3em 4em%");
+        assert_eq!(collapse("  a \n\t b  "), "a b");
+        assert_eq!(text_of(" a  b \n  c ", "pre-line", false), "a b\nc");
+    }
+}

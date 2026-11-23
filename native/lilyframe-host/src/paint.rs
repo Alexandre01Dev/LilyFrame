@@ -1,0 +1,265 @@
+//! What the host draws beside the core's display list, with rectangles only: borders the core's one colour cannot draw
+//! (per-side colours, dashed, dotted, double, groove, ridge, inset, outset: the C# host's LilyBorderPainter, as Chromium
+//! draws them), and where an image is drawn in its box (CSS Backgrounds 3's size, position and repeat: LilyImagePainter).
+
+use crate::draw::{DrawList, Rect, round};
+use crate::page::{BorderLine, BorderSide, BorderSides};
+use crate::style::Style;
+
+/// A border of `sides` on the border box `rect`, widths top, right, bottom, left; sides meet on the corners' diagonals.
+pub fn border_sides(list: &mut DrawList, rect: Rect, widths: [f32; 4], sides: &BorderSides) {
+    let mut outer = [0f32; 4];
+    let mut inner_from = [0f32; 4];
+    let mut outer_color = [0u32; 4];
+    let mut inner_color = [0u32; 4];
+    let mut banded = [false; 4];
+    for i in 0..4 {
+        let side: BorderSide = sides[i];
+        let w = widths[i];
+        banded[i] = w > 0.0 && !matches!(side.line, BorderLine::Dashed | BorderLine::Dotted);
+        (outer[i], inner_from[i], outer_color[i], inner_color[i]) = match side.line {
+            BorderLine::TwoTone => (round(w / 2.0), round(w / 2.0), side.rgba, side.inner_rgba),
+            BorderLine::Double if w >= 3.0 => (round(w / 3.0), w - round(w / 3.0), side.rgba, side.rgba),
+            _ => (w, w, side.rgba, side.rgba),
+        };
+    }
+    let outer_widths = [0, 1, 2, 3].map(|i| if banded[i] { outer[i] } else { 0.0 });
+    ring(list, rect, outer_widths, outer_color);
+    let inner = [0, 1, 2, 3].map(|i| if banded[i] { widths[i] - inner_from[i] } else { 0.0 });
+    if inner.iter().any(|&w| w > 0.0) {
+        let b = |i: usize| if banded[i] { inner_from[i] } else { 0.0 };
+        let inside = Rect::new(rect.x + b(3), rect.y + b(0), rect.w - b(3) - b(1), rect.h - b(0) - b(2));
+        ring(list, inside, inner, inner_color);
+    }
+    for i in 0..4 {
+        if widths[i] <= 0.0 || !matches!(sides[i].line, BorderLine::Dashed | BorderLine::Dotted) {
+            continue;
+        }
+        let w = widths[i];
+        let band = match i {
+            0 => Rect::new(rect.x, rect.y, rect.w, w),
+            1 => Rect::new(rect.x + rect.w - w, rect.y, w, rect.h),
+            2 => Rect::new(rect.x, rect.y + rect.h - w, rect.w, w),
+            _ => Rect::new(rect.x, rect.y, w, rect.h),
+        };
+        dashes(list, band, i == 0 || i == 2, w, sides[i].line == BorderLine::Dotted, sides[i].rgba);
+    }
+}
+
+/// Four bands (top, right, bottom, left widths and colours), square cornered: left and right whole, the top and
+/// bottom rows cut on the corners' diagonals.
+pub fn ring(list: &mut DrawList, rect: Rect, w: [f32; 4], colors: [u32; 4]) {
+    let (right, bottom) = (rect.x + rect.w, rect.y + rect.h);
+    if w[3] > 0.0 {
+        list.rect(Rect::new(rect.x, rect.y, w[3], rect.h), colors[3], 0.0, None);
+    }
+    if w[1] > 0.0 {
+        list.rect(Rect::new(right - w[1], rect.y, w[1], rect.h), colors[1], 0.0, None);
+    }
+    let join = |side: usize, beside: usize| if colors[beside] == colors[side] { 0.0 } else { w[beside] };
+    rows(list, rect.x, right, rect.y, w[0], join(0, 3), join(0, 1), true, colors[0]);
+    rows(list, rect.x, right, bottom, w[2], join(2, 3), join(2, 1), false, colors[2]);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rows(
+    list: &mut DrawList,
+    left: f32,
+    right: f32,
+    edge: f32,
+    thickness: f32,
+    left_width: f32,
+    right_width: f32,
+    down: bool,
+    color: u32,
+) {
+    if thickness <= 0.0 {
+        return;
+    }
+    if left_width <= 0.0 && right_width <= 0.0 {
+        list.rect(Rect::new(left, if down { edge } else { edge - thickness }, right - left, thickness), color, 0.0, None);
+        return;
+    }
+    let rows = thickness.ceil() as i32;
+    for i in 0..rows {
+        let height = (thickness - i as f32).min(1.0);
+        let t = (i as f32 + 0.5) / thickness;
+        let from = left + (left_width * t).floor();
+        let to = right - (right_width * t).floor();
+        if to > from {
+            let y = if down { edge + i as f32 } else { edge - i as f32 - height };
+            list.rect(Rect::new(from, y, to - from, height), color, 0.0, None);
+        }
+    }
+}
+
+/// Chromium's dashes (3 widths long, a gap of 2; 2 and 1 from 3 px) or dots, spread to start and end on a whole one.
+fn dashes(list: &mut DrawList, band: Rect, horizontal: bool, width: f32, dotted: bool, color: u32) {
+    let length = if horizontal { band.w } else { band.h };
+    let dash = if dotted { width } else { width * if width >= 3.0 { 2.0 } else { 3.0 } };
+    let gap = if dotted { width } else { width * if width >= 3.0 { 1.0 } else { 2.0 } };
+    let fewer = ((length + gap) / (dash + gap)).floor() as i32;
+    let gap_of = |n: i32| if n > 1 { (length - n as f32 * dash) / (n - 1) as f32 } else { length };
+    let best = if fewer < 1 {
+        length
+    } else if (gap_of(fewer) - gap).abs() < (gap_of(fewer + 1) - gap).abs() || gap_of(fewer + 1) <= 0.0 {
+        gap_of(fewer)
+    } else {
+        gap_of(fewer + 1)
+    };
+    let count = (round((length + best) / (dash + best)) as i32).max(1);
+    for k in 0..count {
+        let at = k as f32 * (dash + best);
+        let size = dash.min(length - at);
+        if size <= 0.0 {
+            break;
+        }
+        let piece =
+            if horizontal { Rect::new(band.x + at, band.y, size, band.h) } else { Rect::new(band.x, band.y + at, band.w, size) };
+        list.rect(piece, color, if dotted && width >= 3.0 { width / 2.0 } else { 0.0 }, None);
+    }
+}
+
+/// Chromium's shade of an inset, outset, groove or ridge side (the C# host's LilyBorderSides.Shade).
+pub fn shade(rgba: u32, light: bool) -> u32 {
+    let alpha = rgba & 0xFF;
+    let (r, g, b) = ((rgba >> 24) as i32, ((rgba >> 16) & 0xFF) as i32, ((rgba >> 8) & 0xFF) as i32);
+    if r == 0 && g == 0 && b == 0 {
+        return (if light { 0xA8A8A800 } else { 0x54545400 }) | alpha;
+    }
+    let far = if light { (255 - r).pow(2) + (255 - g).pow(2) + (255 - b).pow(2) } else { r * r + g * g + b * b };
+    if far <= if light { 3 * 20 * 20 } else { 3 * 32 * 32 } {
+        return rgba;
+    }
+    let v = r.max(g).max(b) as f32 / 255.0;
+    let multiplier = if light { (v + 0.33).min(1.0) / v } else { ((v - 0.33) / v).max(0.0) };
+    let channel = |c: i32| ((multiplier * (c as f32 / 255.0) * 255.99998) as i32).clamp(0, 255) as u32;
+    channel(r) << 24 | channel(g) << 16 | channel(b) << 8 | alpha
+}
+
+/// A box's area inside its border (and padding, percentages of the containing block's width).
+pub fn inset(border: Rect, style: &Style, containing_width: f64, padding: bool) -> Rect {
+    let b = style.border();
+    let (mut left, mut top, mut right, mut bottom) = (b[0], b[1], b[2], b[3]);
+    if padding {
+        let p = style.padding();
+        left += p[0].resolve(containing_width);
+        top += p[1].resolve(containing_width);
+        right += p[2].resolve(containing_width);
+        bottom += p[3].resolve(containing_width);
+    }
+    Rect::new(
+        border.x + left as f32,
+        border.y + top as f32,
+        (border.w - (left + right) as f32).max(0.0),
+        (border.h - (top + bottom) as f32).max(0.0),
+    )
+}
+
+fn length(value: &str, of: f32) -> Option<f32> {
+    if value == "auto" {
+        return None;
+    }
+    if let Some(p) = value.strip_suffix('%') {
+        return p.parse::<f32>().ok().map(|p| of * p / 100.0);
+    }
+    value.strip_suffix("px").unwrap_or(value).parse::<f32>().ok()
+}
+
+/// `background-size` in `area` for an image of natural size `iw`×`ih`.
+pub fn image_size(size: &str, area: Rect, iw: f32, ih: f32) -> (f32, f32) {
+    let parts: Vec<&str> = size.split(' ').filter(|s| !s.is_empty()).collect();
+    if parts.len() == 1 && (parts[0] == "cover" || parts[0] == "contain") {
+        let scale = if parts[0] == "cover" { (area.w / iw).max(area.h / ih) } else { (area.w / iw).min(area.h / ih) };
+        return (iw * scale, ih * scale);
+    }
+    let w = parts.first().and_then(|p| length(p, area.w));
+    let h = parts.get(1).and_then(|p| length(p, area.h));
+    match (w, h) {
+        (Some(a), Some(b)) => (a, b),
+        (Some(a), None) => (a, a * ih / iw),
+        (None, Some(b)) => (b * iw / ih, b),
+        _ => (iw, ih),
+    }
+}
+
+/// `background-position` of a `w`×`h` image in `area`.
+pub fn image_position(position: &str, area: Rect, w: f32, h: f32) -> (f32, f32) {
+    let parts: Vec<&str> = position.split(' ').filter(|s| !s.is_empty()).collect();
+    let (mut horizontal, mut vertical) = ("0%", "0%");
+    if parts.len() == 1 {
+        (horizontal, vertical) =
+            if parts[0] == "top" || parts[0] == "bottom" { ("center", parts[0]) } else { (parts[0], "center") };
+    } else if parts.len() >= 2 {
+        (horizontal, vertical) = if parts[0] == "top" || parts[0] == "bottom" || parts[1] == "left" || parts[1] == "right" {
+            (parts[1], parts[0])
+        } else {
+            (parts[0], parts[1])
+        };
+    }
+    let offset = |value: &str, room: f32| match value {
+        "left" | "top" => 0.0,
+        "center" => room / 2.0,
+        "right" | "bottom" => room,
+        _ => {
+            if let Some(p) = value.strip_suffix('%').and_then(|p| p.parse::<f32>().ok()) {
+                room * p / 100.0
+            } else {
+                length(value, room).unwrap_or(0.0)
+            }
+        }
+    };
+    (area.x + offset(horizontal, area.w - w), area.y + offset(vertical, area.h - h))
+}
+
+/// An image's rectangle on device pixels, at least one pixel each way.
+pub fn snap_image(x: f32, y: f32, w: f32, h: f32, density: f32) -> (f32, f32, f32, f32) {
+    let (left, top) = (round(x * density), round(y * density));
+    let right = (left + 1.0).max(round((x + w) * density));
+    let bottom = (top + 1.0).max(round((y + h) * density));
+    (left / density, top / density, (right - left) / density, (bottom - top) / density)
+}
+
+/// RGBA pixels with their corners cut round, as shown in a `width`×`height` box with corners of `radius`.
+pub fn round_corners(rgba: &mut [u8], pw: usize, ph: usize, width: f32, height: f32, radius: f32) {
+    let r = radius.min(width.min(height) / 2.0);
+    for y in 0..ph {
+        let v = (y as f32 + 0.5) / ph as f32 * height;
+        for x in 0..pw {
+            let u = (x as f32 + 0.5) / pw as f32 * width;
+            let qx = (u - width / 2.0).abs() - (width / 2.0 - r);
+            let qy = (v - height / 2.0).abs() - (height / 2.0 - r);
+            let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+            let distance = outside + qx.max(qy).min(0.0) - r;
+            let coverage = (0.5 - distance).clamp(0.0, 1.0);
+            if coverage < 1.0 {
+                let alpha = (y * pw + x) * 4 + 3;
+                rgba[alpha] = round(rgba[alpha] as f32 * coverage) as u8;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_and_positions() {
+        let area = Rect::new(0.0, 0.0, 200.0, 100.0);
+        assert_eq!(image_size("cover", area, 100.0, 100.0), (200.0, 200.0));
+        assert_eq!(image_size("contain", area, 100.0, 100.0), (100.0, 100.0));
+        assert_eq!(image_size("50% auto", area, 100.0, 50.0), (100.0, 50.0));
+        assert_eq!(image_size("auto", area, 30.0, 20.0), (30.0, 20.0));
+        assert_eq!(image_position("center", area, 100.0, 100.0), (50.0, 0.0));
+        assert_eq!(image_position("right bottom", area, 100.0, 50.0), (100.0, 50.0));
+        assert_eq!(image_position("top", area, 100.0, 50.0), (50.0, 0.0));
+    }
+
+    #[test]
+    fn shades_as_chromium() {
+        assert_eq!(shade(0x000000FF, true), 0xA8A8A8FF);
+        assert_eq!(shade(0x000000FF, false), 0x545454FF);
+        assert_eq!(shade(0xFFFFFFFF, true), 0xFFFFFFFF);
+    }
+}

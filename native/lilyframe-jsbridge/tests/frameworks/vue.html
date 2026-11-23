@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Todos: Vue 3</title></head>
+<body>
+<div id="app"></div>
+<script src="lib/vue.global.prod.js"></script>
+<script src="driver.js"></script>
+<script>
+  let next = 1;
+  const app = Vue.createApp({
+    data: () => ({ todos: [], draft: '', editing: null, edit: '', hash: location.hash }),
+    computed: {
+      filter() { return this.hash === '#/active' ? 'active' : this.hash === '#/completed' ? 'completed' : 'all'; },
+      shown() { return this.todos.filter((t) => this.filter === 'all' || (this.filter === 'active') !== t.done); },
+      left() { return this.todos.filter((t) => !t.done).length; },
+    },
+    mounted() { addEventListener('hashchange', () => { this.hash = location.hash; }); },
+    methods: {
+      add() {
+        if (!this.draft.trim()) return;
+        this.todos.push({ id: next++, text: this.draft.trim(), done: false });
+        this.draft = '';
+      },
+      start(t) { this.editing = t.id; this.edit = t.text; },
+      save(t) { t.text = this.edit.trim(); this.editing = null; },
+      remove(t) { this.todos = this.todos.filter((x) => x !== t); },
+    },
+    template: `<section class="todoapp">
+      <header class="header"><h1>todos</h1><input class="new-todo" placeholder="What needs to be done?" v-model="draft" @keydown.enter="add"></header>
+      <ul class="todo-list"><li v-for="t in shown" :key="t.id" :class="{ completed: t.done, editing: editing === t.id }">
+        <div class="view"><input class="toggle" type="checkbox" v-model="t.done"><label @dblclick="start(t)">{{ t.text }}</label><button class="destroy" @click="remove(t)"></button></div>
+        <input v-if="editing === t.id" class="edit" v-model="edit" @keydown.enter="save(t)">
+      </li></ul>
+      <footer class="footer"><span class="todo-count"><strong>{{ left }}</strong> {{ left === 1 ? 'item' : 'items' }} left</span>
+        <ul class="filters">
+          <li><a href="#/" :class="{ selected: filter === 'all' }">All</a></li>
+          <li><a href="#/active" :class="{ selected: filter === 'active' }">Active</a></li>
+          <li><a href="#/completed" :class="{ selected: filter === 'completed' }">Completed</a></li>
+        </ul></footer>
+    </section>`,
+  });
+  app.mount('#app');
+  runScenario();
+</script>
+</body>
+</html>

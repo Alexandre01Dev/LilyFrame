@@ -1,0 +1,18 @@
+[package]
+name = "lilyframe_host"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "What a LilyFrame host does around the core, shared by every host: the page bundle, its states, scrolling, selection, fields, cursors and the draw list (FrogLight in Rust, the FrogEngine C# host over the C ABI)."
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+# The core, linked in: FrogLight and the C ABI build call it directly.
+lilyframe_ui = { path = "../lilyframe-ui" }
+# The HTML/CSS compiler in Rust: a site's page compiled in the process, and again as its scripts change it.
+lilyframe_compiler = { path = "../lilyframe-compiler" }
+
+[profile.release]
+panic = "unwind"

@@ -1,0 +1,137 @@
+//! A page compiled in the process (`open_site`) whose scripts insert, remove and restyle nodes: their changes compiled
+//! into its tree and shown in place (`LiveStates::restructure`, `View::rebase`: the core's document given removals,
+//! insertions and patches), never compiled again; the page then the same, node for node, as the same DOM compiled again,
+//! and drawn the same. Needs Windows' fonts (skipped elsewhere).
+
+use lilyframe_host::draw::{DrawList, Rect};
+use lilyframe_host::json::{self, Json};
+use lilyframe_host::scrollbar::Textures;
+use lilyframe_host::view::{Glyph, Host, ImageTexture, ViewOptions};
+
+#[derive(Default)]
+struct FakeHost;
+
+impl Textures for FakeHost {
+    fn texture(&mut self, _: &str, _: u32, _: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+        make();
+        1
+    }
+}
+
+impl Host for FakeHost {
+    fn glyph(&mut self, _: &str, _: f32, codepoint: u32) -> Option<Glyph> {
+        (codepoint != ' ' as u32).then_some(Glyph { texture: 7, width: 8.0, height: 11.0, bearing_x: 0.0, bearing_y: 11.0, uv: Rect::new(0.0, 0.0, 1.0, 1.0) })
+    }
+    fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>, _: (f32, f32)) -> Option<ImageTexture> {
+        None
+    }
+    fn image_size(&self, _: &str) -> Option<(u32, u32)> {
+        None
+    }
+    fn has_image(&self, _: &str) -> bool {
+        false
+    }
+    fn is_svg(&self, _: &str) -> bool {
+        false
+    }
+    fn clipboard_set(&mut self, _: &str) {}
+    fn clipboard_get(&mut self) -> Option<String> {
+        None
+    }
+}
+
+/// A world that answers as the JS bridge would: its mutation records are the ones given, one batch per call.
+struct FakeWorld {
+    batches: Vec<String>,
+}
+
+impl lilyframe_host::scripts::JsWorld for FakeWorld {
+    fn call(&mut self, name: &str, _: &str) -> Result<String, String> {
+        Ok(if name == "__lily_mutations" { self.batches.pop().unwrap_or_else(|| "[]".into()) } else { String::new() })
+    }
+    fn run_jobs(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn load_bytecode(&mut self, _: &[u8]) -> bool {
+        true
+    }
+}
+
+const PAGE: &str = "<!doctype html><html><head><style>
+body { font: 16px Arial; margin: 8px }
+a:hover { color: red }
+.x { color: blue }
+.big { font-size: 24px; padding: 4px }
+li:first-child { color: green }
+li + li { border-top: 1px solid #ccc }
+.row { display: flex; gap: 6px }
+.pre::before { content: '> ' }
+</style></head><body>
+<ul id=u><li id=a>alpha</li><li id=b>beta</li><li id=c>gamma</li></ul>
+<p id=p class=x>paragraph <b>bold</b> text</p>
+<div id=r class=row><span>one</span><span>two</span></div>
+<script></script>
+</body></html>";
+
+/// The JS id of the element with this id attribute in the DOM the scripts were given.
+fn js_id(tree: &Json, id: &str) -> i32 {
+    fn walk(n: &Json, id: &str) -> Option<i32> {
+        if n.get("a").and_then(|a| a.get("id")).and_then(Json::str) == Some(id) {
+            return n.get("i").and_then(Json::int).map(|v| v as i32);
+        }
+        n.get("c").map(Json::array).unwrap_or(&[]).iter().find_map(|c| walk(c, id))
+    }
+    walk(tree, id).unwrap_or_else(|| panic!("#{id}"))
+}
+
+fn draw(view: &mut lilyframe_host::view::View) -> Vec<lilyframe_host::draw::Item> {
+    let mut list = DrawList::new();
+    view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).expect("a frame");
+    list.items.clone()
+}
+
+#[test]
+fn scripts_insert_remove_and_restyle_nodes_compiled_in_place() {
+    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-structure-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), PAGE).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let options = ViewOptions::default();
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", 400.0, 300.0, Some(options.clone())).unwrap();
+    draw(&mut opened.view);
+    let dom = opened.dom.take().unwrap();
+    let tree = json::parse(&dom.document).unwrap();
+    let (u, a, p, r) = (js_id(&tree, "u"), js_id(&tree, "a"), js_id(&tree, "p"), js_id(&tree, "r"));
+    // First batch: an item added at the end, the first one taken out, the paragraph restyled; second: a span moved into
+    // the list in a new item, a ::before brought in, and a text replaced.
+    let first = format!(
+        r#"[{{"o":"insert","p":{u},"b":null,"n":{{"i":9001,"t":"li","a":{{"class":"big"}},"c":[{{"i":9002,"x":"delta"}}]}}}},{{"o":"remove","p":{u},"i":{a}}},{{"o":"attr","i":{p},"n":"class","v":"big"}}]"#
+    );
+    let second = format!(
+        r#"[{{"o":"insert","p":{u},"b":null,"n":{{"i":9003,"t":"li","a":{{}},"c":[{{"i":9004,"t":"em","a":{{}},"c":[{{"i":9005,"x":"epsilon"}}]}}]}}}},{{"o":"attr","i":{r},"n":"class","v":"row pre"}},{{"o":"text","i":{p},"t":9006,"x":"all new text"}}]"#
+    );
+    let mut world = FakeWorld { batches: vec![second, first, "[]".into()] };
+    let mut scripts = lilyframe_host::scripts::Scripts::start_with(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0), opened.live.take());
+    assert_eq!(scripts.structures_in_place, 1, "the first batch compiled in place");
+    // Drawn between the two batches (the core laid the first one out), then the second with the next frame's timers.
+    draw(&mut opened.view);
+    scripts.frame(&mut world, &mut opened.view);
+    assert_eq!(scripts.structures_in_place, 2, "both batches compiled in place");
+    assert_eq!(scripts.compiles, 0, "the page never compiled again");
+    let shown = draw(&mut opened.view);
+    // The same DOM compiled again: the same nodes, drawn the same.
+    let bundle = scripts.live.as_mut().unwrap().compile().unwrap();
+    let mut fresh = lilyframe_host::open_bundle(bundle, Some(options)).unwrap();
+    assert_eq!(opened.view.page.nodes.len(), fresh.view.page.nodes.len(), "as many nodes");
+    for (i, (a, b)) in opened.view.page.nodes.iter().zip(&fresh.view.page.nodes).enumerate() {
+        assert!(a == b, "node {i} differs from the page compiled again:\n{a:?}\n{b:?}");
+    }
+    assert_eq!(shown, draw(&mut fresh.view), "drawn as the page compiled again");
+    // Another frame on the page changed in place still lays out (the core took the removals and insertions).
+    scripts.frame(&mut world, &mut opened.view);
+    draw(&mut opened.view);
+    std::fs::remove_dir_all(&dir).ok();
+}

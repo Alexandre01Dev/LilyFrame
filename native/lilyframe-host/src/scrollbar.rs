@@ -1,0 +1,438 @@
+//! The window's scrollbar in the C# host's six looks (LilyScrollbarStyle, measured on Edge 158), its parts and how it
+//! is drawn.
+
+use std::time::Instant;
+
+use crate::draw::{DrawList, Rect, round};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollbarKind {
+    Chrome,
+    Windows11,
+    Windows10,
+    MacOS,
+    Linux,
+    Custom,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScrollbarStyle {
+    pub kind: ScrollbarKind,
+    pub gutter: f32,
+    pub width: f32,
+    pub thumb_width: f32,
+    pub thumb_hover_width: f32,
+    /// Negative: a pill (half the thumb's width).
+    pub thumb_radius: f32,
+    pub thumb_end_inset: f32,
+    pub centered: bool,
+    pub edge_inset: f32,
+    pub min_thumb: f32,
+    pub track: u32,
+    pub track_hover: u32,
+    pub track_line: u32,
+    pub thumb: u32,
+    pub thumb_hover: u32,
+    pub thumb_active: u32,
+    pub arrow_length: f32,
+    pub arrow_glyph: f32,
+    /// The arrow as a polygon in the button's own pixels (x, y pairs), the up arrow; the down one mirrored.
+    pub arrow_shape: Option<Vec<f32>>,
+    pub arrow_down_shift: f32,
+    pub arrow: u32,
+    pub arrow_hover: u32,
+    pub arrow_active: u32,
+    pub arrow_box: u32,
+    pub arrow_box_hover: u32,
+    pub arrow_box_active: u32,
+    /// Seconds before an overlay bar fades (0: always shown).
+    pub hide_after: f64,
+}
+
+impl ScrollbarStyle {
+    fn base(kind: ScrollbarKind) -> Self {
+        Self {
+            kind,
+            gutter: 15.0,
+            width: 15.0,
+            thumb_width: 9.0,
+            thumb_hover_width: 9.0,
+            thumb_radius: 0.0,
+            thumb_end_inset: 0.0,
+            centered: true,
+            edge_inset: 0.0,
+            min_thumb: 20.0,
+            track: 0,
+            track_hover: 0,
+            track_line: 0,
+            thumb: 0,
+            thumb_hover: 0,
+            thumb_active: 0,
+            arrow_length: 0.0,
+            arrow_glyph: 7.0,
+            arrow_shape: None,
+            arrow_down_shift: 0.0,
+            arrow: 0,
+            arrow_hover: 0,
+            arrow_active: 0,
+            arrow_box: 0,
+            arrow_box_hover: 0,
+            arrow_box_active: 0,
+            hide_after: 0.0,
+        }
+    }
+
+    pub fn chrome() -> Self {
+        Self {
+            min_thumb: 17.0,
+            track: 0xF1F1F1FF,
+            thumb: 0xC1C1C1FF,
+            thumb_hover: 0xA8A8A8FF,
+            thumb_active: 0x787878FF,
+            arrow_length: 17.0,
+            arrow: 0x505050FF,
+            arrow_hover: 0x505050FF,
+            arrow_active: 0xFFFFFFFF,
+            arrow_box_hover: 0xD2D2D2FF,
+            arrow_box_active: 0x787878FF,
+            ..Self::base(ScrollbarKind::Chrome)
+        }
+    }
+
+    pub fn windows11() -> Self {
+        Self {
+            thumb_radius: -1.0,
+            min_thumb: 17.0,
+            track: 0xFCFCFCFF,
+            thumb: 0x8B8B8BFF,
+            thumb_hover: 0x6E6E6EFF,
+            thumb_active: 0x555555FF,
+            arrow_length: 18.0,
+            arrow: 0x8B8B8BFF,
+            arrow_hover: 0x6E6E6EFF,
+            arrow_active: 0x555555FF,
+            arrow_shape: Some(vec![6.675, 6.0, 8.325, 6.0, 11.375, 10.36, 11.375, 12.0, 3.625, 12.0, 3.625, 10.36]),
+            ..Self::base(ScrollbarKind::Windows11)
+        }
+    }
+
+    pub fn windows10() -> Self {
+        Self {
+            gutter: 17.0,
+            width: 17.0,
+            thumb_width: 17.0,
+            thumb_hover_width: 17.0,
+            min_thumb: 17.0,
+            track: 0xF0F0F0FF,
+            thumb: 0xCDCDCDFF,
+            thumb_hover: 0xA6A6A6FF,
+            thumb_active: 0x606060FF,
+            arrow_length: 17.0,
+            arrow: 0x606060FF,
+            arrow_hover: 0x000000FF,
+            arrow_active: 0xFFFFFFFF,
+            arrow_box_hover: 0xDADADAFF,
+            arrow_box_active: 0x606060FF,
+            ..Self::base(ScrollbarKind::Windows10)
+        }
+    }
+
+    pub fn macos() -> Self {
+        Self {
+            gutter: 0.0,
+            width: 16.0,
+            thumb_width: 7.0,
+            thumb_hover_width: 11.0,
+            thumb_radius: -1.0,
+            centered: false,
+            edge_inset: 2.0,
+            min_thumb: 18.0,
+            track_hover: 0xFAFAFAE6,
+            track_line: 0x00000014,
+            thumb: 0x00000080,
+            thumb_hover: 0x00000099,
+            thumb_active: 0x000000B3,
+            hide_after: 1.0,
+            ..Self::base(ScrollbarKind::MacOS)
+        }
+    }
+
+    pub fn linux() -> Self {
+        Self {
+            thumb_width: 7.0,
+            thumb_hover_width: 9.0,
+            thumb_radius: -1.0,
+            min_thumb: 40.0,
+            track: 0xFAFAFAFF,
+            track_line: 0xE1E1E1FF,
+            thumb: 0x9A9A9AFF,
+            thumb_hover: 0x787878FF,
+            thumb_active: 0x3584E4FF,
+            ..Self::base(ScrollbarKind::Linux)
+        }
+    }
+
+    pub fn custom() -> Self {
+        Self {
+            gutter: 12.0,
+            width: 12.0,
+            thumb_width: 6.0,
+            thumb_hover_width: 8.0,
+            thumb_radius: -1.0,
+            min_thumb: 28.0,
+            thumb: 0x4CC2FFB3,
+            thumb_hover: 0x4CC2FFFF,
+            thumb_active: 0x1E9BE0FF,
+            ..Self::base(ScrollbarKind::Custom)
+        }
+    }
+
+    pub fn platform() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::macos()
+        } else if cfg!(target_os = "linux") {
+            Self::linux()
+        } else {
+            Self::windows11()
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "chrome" => Self::chrome(),
+            "win11" | "windows11" => Self::windows11(),
+            "win10" | "windows10" => Self::windows10(),
+            "macos" | "mac" => Self::macos(),
+            "linux" | "gnome" => Self::linux(),
+            "custom" => Self::custom(),
+            _ => return None,
+        })
+    }
+}
+
+/// The bar's parts in the window.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Geometry {
+    pub bar: Rect,
+    pub up: Rect,
+    pub down: Rect,
+    pub thumb: Rect,
+    pub shown: bool,
+}
+
+/// The window's scrollbar: its style, what the pointer does on it, and the arrow textures it has drawn.
+pub struct Scrollbar {
+    pub style: ScrollbarStyle,
+    pub hot: bool,
+    pub over_thumb: bool,
+    pub dragging: bool,
+    pub over_arrow: i32,
+    pub pressed_arrow: i32,
+    /// A sideways bar: along the bottom of its bounds, its arrows pointing left (`up`) and right (`down`), its thumb
+    /// moving sideways; measured and drawn as the vertical bar with its axes swapped.
+    pub horizontal: bool,
+    active: Instant,
+}
+
+/// A rectangle with its axes swapped.
+fn swap(r: Rect) -> Rect {
+    Rect::new(r.y, r.x, r.h, r.w)
+}
+
+/// What draws the arrows: a white glyph texture of this size, made once per key by the host.
+pub trait Textures {
+    fn texture(&mut self, key: &str, width: u32, height: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32;
+}
+
+impl Scrollbar {
+    pub fn new(style: ScrollbarStyle) -> Self {
+        Self {
+            style,
+            hot: false,
+            over_thumb: false,
+            dragging: false,
+            over_arrow: 0,
+            pressed_arrow: 0,
+            horizontal: false,
+            active: Instant::now(),
+        }
+    }
+
+    /// A sideways bar in that style (see `horizontal`).
+    pub fn new_horizontal(style: ScrollbarStyle) -> Self {
+        Self { horizontal: true, ..Self::new(style) }
+    }
+
+    /// Where the parts are; `gutter` is the room the page keeps (0 for an overlay bar). A sideways bar's content,
+    /// scroll and max are its width and its sideways scroll.
+    pub fn measure(&self, bounds: Rect, gutter: f32, content: f32, scroll: f32, max: f32) -> Geometry {
+        if !self.horizontal {
+            return self.measure_along(bounds, gutter, content, scroll, max);
+        }
+        let g = self.measure_along(swap(bounds), gutter, content, scroll, max);
+        Geometry { bar: swap(g.bar), up: swap(g.up), down: swap(g.down), thumb: swap(g.thumb), shown: g.shown }
+    }
+
+    fn measure_along(&self, bounds: Rect, gutter: f32, content: f32, scroll: f32, max: f32) -> Geometry {
+        let width = if gutter > 0.0 { gutter } else { self.style.width };
+        if max <= 0.0 || width <= 0.0 {
+            return Geometry::default();
+        }
+        let bar = Rect::new(bounds.x + bounds.w - width, bounds.y, width, bounds.h);
+        let arrow =
+            if self.style.arrow_length > 0.0 && bounds.h > 4.0 * self.style.arrow_length { self.style.arrow_length } else { 0.0 };
+        let up = Rect::new(bar.x, bar.y, width, arrow);
+        let down = Rect::new(bar.x, bar.y + bar.h - arrow, width, arrow);
+        let track = bar.h - 2.0 * arrow;
+        let length = (track * bounds.h / bounds.h.max(content)).clamp(self.style.min_thumb.min(track), track);
+        let top = bar.y + arrow + (track - length) * (scroll / max).clamp(0.0, 1.0);
+        let thumb_width =
+            width.min(if self.hot || self.dragging { self.style.thumb_hover_width } else { self.style.thumb_width });
+        let x = if self.style.centered {
+            bar.x + (width - thumb_width) / 2.0
+        } else {
+            bar.x + width - self.style.edge_inset - thumb_width
+        };
+        let end = self.style.thumb_end_inset.min((length - 1.0) / 2.0);
+        Geometry { bar, up, down, thumb: Rect::new(x, top + end, thumb_width, length - 2.0 * end), shown: true }
+    }
+
+    pub fn touch(&mut self) {
+        self.active = Instant::now();
+    }
+
+    pub fn visibility(&self) -> f32 {
+        if self.style.hide_after <= 0.0 || self.hot || self.dragging {
+            return 1.0;
+        }
+        let rest = self.active.elapsed().as_secs_f64() - self.style.hide_after;
+        if rest <= 0.0 { 1.0 } else { (1.0 - rest / 0.25).clamp(0.0, 1.0) as f32 }
+    }
+
+    pub fn paint(&self, list: &mut DrawList, g: &Geometry, textures: &mut dyn Textures, pixel_scale: f32) {
+        let alpha = self.visibility();
+        if !g.shown || alpha <= 0.0 {
+            return;
+        }
+        let c = |rgba: u32| (rgba & 0xFFFF_FF00) | round((rgba & 0xFF) as f32 * alpha) as u32;
+        let track = if self.hot && self.style.track_hover != 0 { self.style.track_hover } else { self.style.track };
+        if track != 0 {
+            let r = if self.horizontal {
+                Rect::new(g.bar.x - 1.0, g.bar.y, g.bar.w + 2.0, g.bar.h + 1.0)
+            } else {
+                Rect::new(g.bar.x, g.bar.y - 1.0, g.bar.w + 1.0, g.bar.h + 2.0)
+            };
+            list.rect(r, c(track), 0.0, None);
+        }
+        if self.style.track_line != 0 && (self.style.gutter > 0.0 || self.hot) {
+            let r = if self.horizontal { Rect::new(g.bar.x, g.bar.y, g.bar.w, 1.0) } else { Rect::new(g.bar.x, g.bar.y, 1.0, g.bar.h) };
+            list.rect(r, c(self.style.track_line), 0.0, None);
+        }
+        if (if self.horizontal { g.up.w } else { g.up.h }) > 0.0 {
+            self.arrow(list, g.up, true, self.over_arrow == -1, self.pressed_arrow == -1, &c, textures, pixel_scale);
+            self.arrow(list, g.down, false, self.over_arrow == 1, self.pressed_arrow == 1, &c, textures, pixel_scale);
+        }
+        let thumb = if self.dragging {
+            self.style.thumb_active
+        } else if self.over_thumb {
+            self.style.thumb_hover
+        } else {
+            self.style.thumb
+        };
+        let half = g.thumb.w.min(g.thumb.h) / 2.0;
+        let radius = if self.style.thumb_radius < 0.0 { half } else { self.style.thumb_radius.min(half) };
+        list.rect(g.thumb, c(thumb), radius, None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn arrow(
+        &self,
+        list: &mut DrawList,
+        b: Rect,
+        up: bool,
+        hover: bool,
+        pressed: bool,
+        color: &dyn Fn(u32) -> u32,
+        textures: &mut dyn Textures,
+        pixel_scale: f32,
+    ) {
+        let s = &self.style;
+        let background = if pressed {
+            s.arrow_box_active
+        } else if hover {
+            s.arrow_box_hover
+        } else {
+            s.arrow_box
+        };
+        if background != 0 {
+            list.rect(b, color(background), 0.0, None);
+        }
+        let tint = if pressed {
+            s.arrow_active
+        } else if hover {
+            s.arrow_hover
+        } else {
+            s.arrow
+        };
+        let scale = pixel_scale.max(1.0);
+        if let Some(shape) = s.arrow_shape.as_ref().filter(|v| v.len() >= 6) {
+            let (w, h) = (round(b.w * scale).max(1.0) as u32, round(b.h * scale).max(1.0) as u32);
+            // A sideways bar's glyph: the same with its axes swapped, pointing left and right.
+            let along = if self.horizontal { b.w } else { b.h };
+            let points: Vec<(f32, f32)> = shape
+                .chunks(2)
+                .map(|p| {
+                    let at = if up { p[1] } else { along - p[1] + s.arrow_down_shift };
+                    if self.horizontal { (at, p[0]) } else { (p[0], at) }
+                })
+                .collect();
+            let key = format!("arrow|{}|{up}|{w}|{h}|{points:?}", self.horizontal);
+            let (vw, vh) = (b.w, b.h);
+            let texture = textures.texture(&key, w, h, &mut || crate::raster::polygon(&points, vw, vh, w as usize, h as usize));
+            if texture != 0 {
+                list.image(texture, b, Rect::new(0.0, 0.0, 1.0, 1.0), color(tint));
+            }
+            return;
+        }
+        let size = round(s.arrow_glyph);
+        if size <= 0.0 {
+            return;
+        }
+        let pixels = round(size * scale).max(1.0) as u32;
+        // A triangle wider than tall, in a 10×10 view box, as the platforms draw their arrows.
+        let points: Vec<(f32, f32)> = match (self.horizontal, up) {
+            (false, true) => vec![(5.0, 1.4), (9.6, 8.6), (0.4, 8.6)],
+            (false, false) => vec![(5.0, 8.6), (9.6, 1.4), (0.4, 1.4)],
+            (true, true) => vec![(1.4, 5.0), (8.6, 0.4), (8.6, 9.6)],
+            (true, false) => vec![(8.6, 5.0), (1.4, 0.4), (1.4, 9.6)],
+        };
+        let key = format!("tri|{}|{up}|{pixels}", self.horizontal);
+        let texture = textures
+            .texture(&key, pixels, pixels, &mut || crate::raster::polygon(&points, 10.0, 10.0, pixels as usize, pixels as usize));
+        if texture == 0 {
+            return;
+        }
+        let glyph = Rect::new(round(b.x + (b.w - size) / 2.0), round(b.y + (b.h - size) / 2.0), size, size);
+        list.image(texture, glyph, Rect::new(0.0, 0.0, 1.0, 1.0), color(tint));
+    }
+}
+
+#[cfg(test)]
+mod sideways_tests {
+    use super::*;
+
+    #[test]
+    fn a_sideways_bar_is_the_vertical_one_with_its_axes_swapped() {
+        // A 1000 x 800 window, 2400 px of content, scrolled 700 of 1400: along the bottom, arrows at its ends.
+        let vertical = Scrollbar::new(ScrollbarStyle::windows10());
+        let sideways = Scrollbar::new_horizontal(ScrollbarStyle::windows10());
+        let v = vertical.measure(Rect::new(0.0, 0.0, 800.0, 1000.0), 17.0, 2400.0, 700.0, 1400.0);
+        let h = sideways.measure(Rect::new(0.0, 0.0, 1000.0, 800.0), 17.0, 2400.0, 700.0, 1400.0);
+        assert!(h.shown);
+        assert_eq!(h.bar, Rect::new(0.0, 783.0, 1000.0, 17.0));
+        assert_eq!((h.up.x, h.up.w, h.down.x, h.down.w), (0.0, 17.0, 983.0, 17.0));
+        assert_eq!(h.thumb, Rect::new(v.thumb.y, v.thumb.x, v.thumb.h, v.thumb.w));
+        // Nothing to scroll sideways: no bar.
+        assert!(!sideways.measure(Rect::new(0.0, 0.0, 1000.0, 800.0), 17.0, 1000.0, 0.0, 0.0).shown);
+    }
+}

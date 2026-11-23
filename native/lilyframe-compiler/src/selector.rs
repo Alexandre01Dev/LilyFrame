@@ -1,0 +1,1119 @@
+//! Selectors Level 4 as Chromium reads them, for a page at rest and in the pointer's and the focus's states, ported
+//! from the C# `Css/CssSelector.cs` (`CssSelectors`): parsing, specificity and matching against the reader's tree.
+
+use crate::casing::InvariantCase;
+use crate::html::{class_words, Dom, ElementId};
+use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
+use std::collections::HashSet;
+use std::sync::Arc;
+
+/// A name in a selector (a type, an id, a class, a pseudo-element), interned: a page's style sheets repeat the same
+/// names thousands of times (VS Code's `.monaco-workbench`), each kept once.
+pub type Name = Arc<str>;
+
+thread_local! {
+    static NAMES: RefCell<HashSet<Name>> = RefCell::new(HashSet::new());
+}
+
+/// The interned name equal to `s`.
+pub fn intern(s: &str) -> Name {
+    NAMES.with(|names| {
+        let mut names = names.borrow_mut();
+        if let Some(n) = names.get(s) {
+            return n.clone();
+        }
+        let n: Name = Arc::from(s);
+        names.insert(n.clone());
+        n
+    })
+}
+
+/// Selector specificity (ids, classes and the like, types), compared in that order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Specificity {
+    pub ids: i32,
+    pub classes: i32,
+    pub types: i32,
+}
+
+impl Specificity {
+    pub const fn new(ids: i32, classes: i32, types: i32) -> Self {
+        Specificity { ids, classes, types }
+    }
+    pub fn max(a: Specificity, b: Specificity) -> Specificity {
+        if a.cmp(&b) != Ordering::Less { a } else { b }
+    }
+}
+
+impl Ord for Specificity {
+    fn cmp(&self, o: &Self) -> Ordering {
+        self.ids.cmp(&o.ids).then(self.classes.cmp(&o.classes)).then(self.types.cmp(&o.types))
+    }
+}
+
+impl PartialOrd for Specificity {
+    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
+
+impl std::ops::Add for Specificity {
+    type Output = Specificity;
+    fn add(self, b: Specificity) -> Specificity {
+        Specificity::new(self.ids + b.ids, self.classes + b.classes, self.types + b.types)
+    }
+}
+
+/// Whether a selector matches; `Unknown` when it depends on what the compiler cannot evaluate yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Match {
+    No,
+    Yes,
+    Unknown,
+}
+
+/// One simple selector; the rare kinds boxed so that the common ones (a type, an id, a class) take 24 bytes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Simple {
+    Type(Name),
+    Id(Name),
+    Class(Name),
+    Attribute(Box<AttributeSelector>),
+    Pseudo(Box<PseudoClass>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttributeSelector {
+    pub name: String,
+    pub op: Option<String>,
+    pub value: String,
+    pub ignore_case: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PseudoClass {
+    pub name: String,
+    pub selectors: Option<SelectorList>,
+    pub nth: Option<(i32, i32)>,
+    pub argument: String,
+}
+
+/// Simple selectors that all apply to one element, and the pseudo-element the compound targets, if any.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Compound {
+    pub parts: Box<[Simple]>,
+    pub pseudo_element: Option<Name>,
+}
+
+/// Compounds joined by combinators (`' '`, `'>'`, `'+'`, `'~'`), left to right.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Complex {
+    pub compounds: Box<[Compound]>,
+    pub combinators: Box<[u8]>,
+    pub specificity: Specificity,
+}
+
+impl Complex {
+    pub fn pseudo_element(&self) -> Option<&str> {
+        self.compounds.last().and_then(|c| c.pseudo_element.as_deref())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SelectorList {
+    pub selectors: Vec<Complex>,
+}
+
+const AT_REST: &[&str] = &[
+    "hover", "active", "focus", "focus-visible", "focus-within", "visited", "target", "target-within", "current",
+    "past", "future", "playing", "paused", "seeking", "buffering", "stalled", "muted", "volume-locked", "fullscreen",
+    "-webkit-full-screen", "modal", "picture-in-picture", "popover-open", "user-invalid", "user-valid", "autofill",
+    "-webkit-autofill", "host", "host-context", "state", "drag", "-webkit-drag", "window-inactive",
+    "-internal-autofill-selected",
+];
+
+const STRUCTURAL: &[&str] = &[
+    "root", "empty", "first-child", "last-child", "only-child", "first-of-type", "last-of-type", "only-of-type",
+    "link", "any-link", "-webkit-any-link", "defined", "scope", "checked", "disabled", "enabled", "required",
+    "optional", "read-only", "read-write", "placeholder-shown", "default", "indeterminate", "valid", "invalid",
+    "in-range", "out-of-range", "open", "closed", "blank",
+];
+
+const WITH_ARGUMENTS: &[&str] =
+    &["not", "is", "where", "matches", "has", "nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type", "lang", "dir"];
+
+const PSEUDO_ELEMENTS: &[&str] = &[
+    "before", "after", "first-line", "first-letter", "marker", "placeholder", "selection", "backdrop",
+    "file-selector-button", "cue", "grammar-error", "spelling-error", "target-text", "highlight", "part",
+    "slotted", "view-transition", "view-transition-group", "view-transition-image-pair", "view-transition-old",
+    "view-transition-new", "details-content", "column", "scroll-marker", "scroll-marker-group", "scroll-button",
+    "checkmark", "picker-icon", "picker",
+];
+
+const FORM_CONTROLS: &[&str] = &["input", "button", "select", "textarea", "option", "optgroup", "fieldset"];
+
+/// What HTML lets a label label.
+pub const LABELABLE: &[&str] = &["button", "input", "meter", "output", "progress", "select", "textarea"];
+
+/// The pointer's and the focus's state the selectors match against (the C# thread-static fields).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MatchState {
+    /// The element with the focus.
+    pub focused: Option<ElementId>,
+    /// The focus came from the keyboard (or a script): the focused element matches `:focus-visible`.
+    pub focus_visible: bool,
+    /// The deepest element under the pointer.
+    pub hovered: Option<ElementId>,
+    /// The element a press is on.
+    pub active: Option<ElementId>,
+    /// Every state at once, unknown.
+    pub any_state: bool,
+}
+
+thread_local! {
+    static STATE: Cell<MatchState> = const { Cell::new(MatchState { focused: None, focus_visible: false, hovered: None, active: None, any_state: false }) };
+}
+
+pub fn state() -> MatchState {
+    STATE.with(|s| s.get())
+}
+
+pub fn set_state(state: MatchState) {
+    STATE.with(|s| s.set(state));
+}
+
+/// Runs `f` with `state`, then puts the state back.
+pub fn with_state<T>(state: MatchState, f: impl FnOnce() -> T) -> T {
+    let before = self::state();
+    set_state(state);
+    let out = f();
+    set_state(before);
+    out
+}
+
+/// Parses a selector list. `Err(Invalid)` when the browser would drop the rule; `Err(Unsupported)` when it is valid
+/// but the compiler cannot represent it (namespaces, nesting).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ParseError {
+    Invalid(String),
+    Unsupported(String),
+}
+
+pub fn parse(text: &str, forgiving: bool) -> Result<SelectorList, ParseError> {
+    let mut selectors = Vec::new();
+    for part in split_top_level(text, b',') {
+        match parse_complex(part.trim()) {
+            Ok(selector) => selectors.push(selector),
+            Err(ParseError::Unsupported(u)) => return Err(ParseError::Unsupported(u)),
+            Err(ParseError::Invalid(i)) => {
+                if !forgiving {
+                    return Err(ParseError::Invalid(i));
+                }
+            }
+        }
+    }
+    if selectors.is_empty() && !forgiving {
+        return Err(ParseError::Invalid("empty selector".into()));
+    }
+    Ok(SelectorList { selectors })
+}
+
+/// Whether `selector` matches `element`; the reason when it cannot tell goes to `unknown`.
+pub fn matches(dom: &Dom, selector: &Complex, element: ElementId, unknown: &mut Option<String>) -> Match {
+    match_from(dom, selector, selector.compounds.len() - 1, element, unknown)
+}
+
+fn match_from(dom: &Dom, selector: &Complex, index: usize, element: ElementId, unknown: &mut Option<String>) -> Match {
+    let here = match_compound(dom, &selector.compounds[index], element, unknown);
+    if here == Match::No || index == 0 {
+        return here;
+    }
+    let candidates: Vec<ElementId> = match selector.combinators[index - 1] {
+        b' ' => ancestors(dom, element),
+        b'>' => parent_element(dom, element).into_iter().collect(),
+        b'+' => dom.previous_elements(element).into_iter().take(1).collect(),
+        _ => dom.previous_elements(element),
+    };
+    let mut rest = Match::No;
+    for candidate in candidates {
+        let m = match_from(dom, selector, index - 1, candidate, unknown);
+        if m == Match::Yes {
+            rest = Match::Yes;
+            break;
+        }
+        if m == Match::Unknown {
+            rest = Match::Unknown;
+        }
+    }
+    and(here, rest)
+}
+
+fn and(a: Match, b: Match) -> Match {
+    if a == Match::No || b == Match::No {
+        Match::No
+    } else if a == Match::Unknown || b == Match::Unknown {
+        Match::Unknown
+    } else {
+        Match::Yes
+    }
+}
+
+fn of(value: bool) -> Match {
+    if value { Match::Yes } else { Match::No }
+}
+
+/// Whether `element` is `inner` or one of its ancestors.
+fn within(dom: &Dom, element: ElementId, inner: ElementId) -> bool {
+    let mut e = Some(inner);
+    while let Some(x) = e {
+        if x == element {
+            return true;
+        }
+        e = dom[x].parent;
+    }
+    false
+}
+
+pub fn parent_element(dom: &Dom, element: ElementId) -> Option<ElementId> {
+    dom[element].parent.filter(|&p| dom[p].tag != "#document")
+}
+
+fn ancestors(dom: &Dom, element: ElementId) -> Vec<ElementId> {
+    let mut out = Vec::new();
+    let mut p = parent_element(dom, element);
+    while let Some(x) = p {
+        out.push(x);
+        p = parent_element(dom, x);
+    }
+    out
+}
+
+fn match_compound(dom: &Dom, compound: &Compound, element: ElementId, unknown: &mut Option<String>) -> Match {
+    let mut result = Match::Yes;
+    for part in &compound.parts {
+        result = and(result, match_simple(dom, part, element, unknown));
+        if result == Match::No {
+            return result;
+        }
+    }
+    result
+}
+
+pub fn match_list(dom: &Dom, list: &SelectorList, element: ElementId, unknown: &mut Option<String>) -> Match {
+    let mut result = Match::No;
+    for selector in &list.selectors {
+        let m = matches(dom, selector, element, unknown);
+        if m == Match::Yes {
+            return m;
+        }
+        if m == Match::Unknown {
+            result = Match::Unknown;
+        }
+    }
+    result
+}
+
+fn match_simple(dom: &Dom, part: &Simple, element: ElementId, unknown: &mut Option<String>) -> Match {
+    match part {
+        Simple::Type(name) => of(&**name == "*" || dom[element].tag.as_str() == &**name),
+        Simple::Id(name) => of(dom[element].id() == Some(&**name)),
+        Simple::Class(name) => of(dom[element].has_class(name)),
+        Simple::Attribute(a) => of(match_attribute(dom, element, &a.name, a.op.as_deref(), &a.value, a.ignore_case)),
+        Simple::Pseudo(pseudo) => match_pseudo(dom, pseudo, element, unknown),
+    }
+}
+
+fn upper1(c: char) -> char {
+    crate::casing::upper(c)
+}
+
+/// .NET's `StringComparison.OrdinalIgnoreCase` equality (simple case mapping, char by char).
+pub fn eq_ci(a: &str, b: &str) -> bool {
+    if a.is_ascii() && b.is_ascii() {
+        return a.eq_ignore_ascii_case(b);
+    }
+    a.chars().map(upper1).eq(b.chars().map(upper1))
+}
+
+pub fn starts_with_ci(a: &str, prefix: &str) -> bool {
+    let a: Vec<char> = a.chars().map(upper1).collect();
+    let p: Vec<char> = prefix.chars().map(upper1).collect();
+    a.starts_with(&p)
+}
+
+fn ends_with_ci(a: &str, suffix: &str) -> bool {
+    let a: Vec<char> = a.chars().map(upper1).collect();
+    let p: Vec<char> = suffix.chars().map(upper1).collect();
+    a.ends_with(&p)
+}
+
+fn contains_ci(a: &str, part: &str) -> bool {
+    let a: Vec<char> = a.chars().map(upper1).collect();
+    let p: Vec<char> = part.chars().map(upper1).collect();
+    p.is_empty() || a.windows(p.len()).any(|w| w == p.as_slice())
+}
+
+fn match_attribute(dom: &Dom, element: ElementId, name: &str, op: Option<&str>, value: &str, ignore_case: bool) -> bool {
+    let Some(actual) = dom[element].attr(name) else { return false };
+    let Some(op) = op else { return true };
+    let eq = |a: &str, b: &str| if ignore_case { eq_ci(a, b) } else { a == b };
+    match op {
+        "=" => eq(actual, value),
+        "~=" => !value.is_empty() && !value.chars().any(char::is_whitespace) && class_words(actual).any(|w| eq(w, value)),
+        "|=" => {
+            eq(actual, value)
+                || if ignore_case { starts_with_ci(actual, &format!("{value}-")) } else { actual.starts_with(&format!("{value}-")) }
+        }
+        "^=" => !value.is_empty() && if ignore_case { starts_with_ci(actual, value) } else { actual.starts_with(value) },
+        "$=" => !value.is_empty() && if ignore_case { ends_with_ci(actual, value) } else { actual.ends_with(value) },
+        "*=" => !value.is_empty() && if ignore_case { contains_ci(actual, value) } else { actual.contains(value) },
+        _ => false,
+    }
+}
+
+/// The pseudo-classes the pointer and the focus change.
+pub fn is_state(name: &str) -> bool {
+    matches!(name, "hover" | "active" | "focus" | "focus-visible" | "focus-within")
+}
+
+/// Whether `selector` names a state of the pointer or the focus anywhere, in `:is()` and `:not()` too.
+pub fn uses_state(selector: &Complex) -> bool {
+    selector.compounds.iter().any(|compound| {
+        compound.parts.iter().any(|part| match part {
+            Simple::Pseudo(p) => is_state(&p.name) || p.selectors.as_ref().is_some_and(|l| l.selectors.iter().any(uses_state)),
+            _ => false,
+        })
+    })
+}
+
+/// Whether `element` is `inner` or one of its ancestors, or the control of a label that is.
+pub fn in_chain(dom: &Dom, element: ElementId, inner: Option<ElementId>) -> bool {
+    let mut e = inner;
+    while let Some(x) = e {
+        if x == element {
+            return true;
+        }
+        if dom[x].tag == "label" && LABELABLE.contains(&dom[element].tag.as_str()) && labelled_control(dom, x) == Some(element) {
+            return true;
+        }
+        e = dom[x].parent;
+    }
+    false
+}
+
+/// The control a `<label>` labels: the element its `for` names, or else its first labelable descendant.
+pub fn labelled_control(dom: &Dom, label: ElementId) -> Option<ElementId> {
+    if let Some(id) = dom[label].attr("for") {
+        let mut top = label;
+        while let Some(p) = dom[top].parent {
+            top = p;
+        }
+        let named = dom.find_by_id(top, id)?;
+        return (LABELABLE.contains(&dom[named].tag.as_str()) && !is_hidden_input(dom, named)).then_some(named);
+    }
+    dom.descendants_and_self(label)
+        .into_iter()
+        .skip(1)
+        .find(|&e| LABELABLE.contains(&dom[e].tag.as_str()) && !is_hidden_input(dom, e))
+}
+
+fn is_hidden_input(dom: &Dom, e: ElementId) -> bool {
+    dom[e].tag == "input" && dom[e].attr("type").is_some_and(|t| eq_ci(t.trim(), "hidden"))
+}
+
+/// An element that takes text: a text field, a text area, an editable element.
+fn takes_text(dom: &Dom, element: ElementId) -> bool {
+    let e = &dom[element];
+    e.tag == "textarea"
+        || e.tag == "input"
+            && matches!(
+                e.attr("type").unwrap_or("").trim().lower_invariant().as_str(),
+                "" | "text" | "password" | "email" | "search" | "url" | "tel" | "number" | "date" | "time"
+                    | "datetime-local" | "month" | "week"
+            )
+        || e.attr("contenteditable").is_some_and(|v| !eq_ci(v.trim(), "false"))
+}
+
+fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &mut Option<String>) -> Match {
+    let name = pseudo.name.as_str();
+    if AT_REST.contains(&name) {
+        if !is_state(name) {
+            return Match::No;
+        }
+        let s = state();
+        if s.any_state {
+            return Match::Unknown;
+        }
+        return of(match name {
+            "hover" => in_chain(dom, element, s.hovered),
+            "active" => in_chain(dom, element, s.active),
+            "focus" => s.focused == Some(element),
+            "focus-visible" => s.focused == Some(element) && (s.focus_visible || takes_text(dom, element)),
+            _ => s.focused.is_some_and(|f| within(dom, element, f)),
+        });
+    }
+    let e = &dom[element];
+    let before = dom.previous_elements(element);
+    let after = dom.next_elements(element);
+    let control = FORM_CONTROLS.contains(&e.tag.as_str());
+    let tag = e.tag.as_str();
+    match name {
+        "root" | "scope" => of(parent_element(dom, element).is_none()),
+        "empty" => of(e.children.iter().all(|&c| dom[c].is_text() && dom[c].text.as_deref().is_none_or(str::is_empty))),
+        "first-child" => of(before.is_empty()),
+        "last-child" => of(after.is_empty()),
+        "only-child" => of(before.is_empty() && after.is_empty()),
+        "first-of-type" => of(before.iter().all(|&x| dom[x].tag != tag)),
+        "last-of-type" => of(after.iter().all(|&x| dom[x].tag != tag)),
+        "only-of-type" => of(before.iter().chain(after.iter()).all(|&x| dom[x].tag != tag)),
+        "nth-child" | "nth-last-child" => {
+            let siblings = if name == "nth-child" { &before } else { &after };
+            let nth = pseudo.nth.unwrap_or_default();
+            if let Some(list) = &pseudo.selectors {
+                // An+B of S: the element must match S, and only siblings matching S count.
+                let own = match_list(dom, list, element, unknown);
+                if own != Match::Yes {
+                    return own;
+                }
+                let mut count = 0;
+                for &sibling in siblings {
+                    let m = match_list(dom, list, sibling, unknown);
+                    if m == Match::Unknown {
+                        return Match::Unknown;
+                    }
+                    if m == Match::Yes {
+                        count += 1;
+                    }
+                }
+                return of(nth_matches(nth, count + 1));
+            }
+            of(nth_matches(nth, siblings.len() as i32 + 1))
+        }
+        "nth-of-type" => of(nth_matches(pseudo.nth.unwrap_or_default(), before.iter().filter(|&&x| dom[x].tag == tag).count() as i32 + 1)),
+        "nth-last-of-type" => {
+            of(nth_matches(pseudo.nth.unwrap_or_default(), after.iter().filter(|&&x| dom[x].tag == tag).count() as i32 + 1))
+        }
+        "not" => match match_list(dom, pseudo.selectors.as_ref().unwrap(), element, unknown) {
+            Match::Yes => Match::No,
+            Match::No => Match::Yes,
+            Match::Unknown => Match::Unknown,
+        },
+        "is" | "where" | "matches" => match_list(dom, pseudo.selectors.as_ref().unwrap(), element, unknown),
+        "has" => {
+            if unknown.is_none() {
+                *unknown = Some(":has()".into());
+            }
+            Match::Unknown
+        }
+        "link" | "any-link" | "-webkit-any-link" => of((tag == "a" || tag == "area") && e.has_attr("href")),
+        "defined" => Match::Yes,
+        "checked" => of((tag == "input" && e.has_attr("checked")) || (tag == "option" && e.has_attr("selected"))),
+        "disabled" => of(control && e.has_attr("disabled")),
+        "enabled" => of(control && !e.has_attr("disabled")),
+        "read-write" => of(read_write(dom, element)),
+        "read-only" => of(!read_write(dom, element)),
+        "open" => of((tag == "details" || tag == "dialog") && e.has_attr("open")),
+        "closed" => of((tag == "details" || tag == "dialog") && !e.has_attr("open")),
+        "lang" => of(language(dom, element).is_some_and(|language| {
+            pseudo.argument.split(',').map(|r| r.trim().trim_matches(['"', '\''])).any(|range| {
+                eq_ci(language, range) || starts_with_ci(language, &format!("{range}-"))
+            })
+        })),
+        "dir" => of(direction(dom, element) == pseudo.argument.trim()),
+        _ => {
+            // Form validity and the like: only form controls match, and the compiler refuses form controls.
+            if control {
+                if unknown.is_none() {
+                    *unknown = Some(format!(":{name}"));
+                }
+                return Match::Unknown;
+            }
+            Match::No
+        }
+    }
+}
+
+fn read_write(dom: &Dom, element: ElementId) -> bool {
+    let e = &dom[element];
+    ((e.tag == "input" || e.tag == "textarea") && !e.has_attr("readonly"))
+        || e.attr("contenteditable").is_some_and(|v| v.is_empty() || v == "true")
+}
+
+fn nth_matches(nth: (i32, i32), index: i32) -> bool {
+    let (a, b) = nth;
+    if a == 0 {
+        return index == b;
+    }
+    let offset = index - b;
+    offset % a == 0 && offset / a >= 0
+}
+
+fn language(dom: &Dom, element: ElementId) -> Option<&str> {
+    let mut e = Some(element);
+    while let Some(x) = e {
+        if let Some(lang) = dom[x].attr("lang") {
+            return Some(lang);
+        }
+        e = dom[x].parent;
+    }
+    None
+}
+
+fn direction(dom: &Dom, element: ElementId) -> String {
+    let mut e = Some(element);
+    while let Some(x) = e {
+        if let Some(dir) = dom[x].attr("dir") {
+            let d = dir.lower_invariant();
+            if d == "ltr" || d == "rtl" {
+                return d;
+            }
+        }
+        e = dom[x].parent;
+    }
+    "ltr".into()
+}
+
+// Parsing.
+
+fn invalid<T>(s: impl Into<String>) -> Result<T, ParseError> {
+    Err(ParseError::Invalid(s.into()))
+}
+
+fn unsupported<T>(s: impl Into<String>) -> Result<T, ParseError> {
+    Err(ParseError::Unsupported(s.into()))
+}
+
+fn char_at(s: &str, i: usize) -> Option<char> {
+    s.get(i..).and_then(|r| r.chars().next())
+}
+
+fn parse_complex(s: &str) -> Result<Complex, ParseError> {
+    let b = s.as_bytes();
+    let mut compounds = Vec::new();
+    let mut combinators = Vec::new();
+    let mut i = 0;
+    skip_whitespace(s, &mut i);
+    if i < b.len() && matches!(b[i], b'>' | b'+' | b'~') {
+        return invalid("a selector starting with a combinator");
+    }
+    loop {
+        let compound = parse_compound(s, &mut i)?;
+        compounds.push(compound);
+        let space = skip_whitespace(s, &mut i);
+        if i >= b.len() {
+            break;
+        }
+        let c = b[i];
+        if c == b'|' && i + 1 < b.len() && b[i + 1] == b'|' {
+            return unsupported("the column combinator ||");
+        }
+        if matches!(c, b'>' | b'+' | b'~') {
+            i += 1;
+            skip_whitespace(s, &mut i);
+            combinators.push(c);
+        } else if space {
+            combinators.push(b' ');
+        } else {
+            return invalid(format!("unexpected '{}' in a selector", char_at(s, i).unwrap_or('?')));
+        }
+        if i >= b.len() {
+            return invalid("a selector ending with a combinator");
+        }
+    }
+    let mut specificity = Specificity::default();
+    for compound in &compounds {
+        specificity = specificity + compound_specificity(compound);
+    }
+    Ok(Complex { compounds: compounds.into_boxed_slice(), combinators: combinators.into_boxed_slice(), specificity })
+}
+
+fn compound_specificity(compound: &Compound) -> Specificity {
+    let mut total = if compound.pseudo_element.is_none() { Specificity::default() } else { Specificity::new(0, 0, 1) };
+    for part in &compound.parts {
+        total = total
+            + match part {
+                Simple::Type(n) if &**n == "*" => Specificity::default(),
+                Simple::Type(_) => Specificity::new(0, 0, 1),
+                Simple::Id(_) => Specificity::new(1, 0, 0),
+                Simple::Pseudo(p) if p.name == "where" => Specificity::default(),
+                Simple::Pseudo(p) if matches!(p.name.as_str(), "not" | "is" | "matches" | "has") => {
+                    max_of(p.selectors.as_ref().unwrap())
+                }
+                Simple::Pseudo(p) if p.selectors.is_some() && (p.name == "nth-child" || p.name == "nth-last-child") => {
+                    Specificity::new(0, 1, 0) + max_of(p.selectors.as_ref().unwrap())
+                }
+                _ => Specificity::new(0, 1, 0),
+            };
+    }
+    total
+}
+
+fn max_of(list: &SelectorList) -> Specificity {
+    list.selectors.iter().fold(Specificity::default(), |max, s| Specificity::max(max, s.specificity))
+}
+
+fn parse_compound(s: &str, i: &mut usize) -> Result<Compound, ParseError> {
+    let b = s.as_bytes();
+    let mut parts: Vec<Simple> = Vec::new();
+    let mut pseudo_element: Option<String> = None;
+    while *i < b.len() {
+        let c = b[*i];
+        if pseudo_element.is_some() && c != b':' {
+            break;
+        }
+        if c == b'*' {
+            *i += 1;
+            if *i < b.len() && b[*i] == b'|' {
+                return unsupported("a namespace in a selector");
+            }
+            if !parts.is_empty() {
+                return invalid("a universal selector after another selector");
+            }
+            parts.push(Simple::Type(intern("*")));
+        } else if is_ident_start(s, *i) {
+            let name = name(s, i);
+            if *i < b.len() && b[*i] == b'|' {
+                return unsupported("a namespace in a selector");
+            }
+            if !parts.is_empty() {
+                return invalid("a type selector after another selector");
+            }
+            parts.push(Simple::Type(intern(&name.lower_invariant())));
+        } else if c == b'#' {
+            *i += 1;
+            if *i >= b.len() || !is_name_char(char_at(s, *i).unwrap()) && b[*i] != b'\\' {
+                return invalid("an empty id selector");
+            }
+            let n = name(s, i);
+            if n.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+                return invalid("an id selector starting with a digit");
+            }
+            parts.push(Simple::Id(intern(&n)));
+        } else if c == b'.' {
+            *i += 1;
+            if !is_ident_start(s, *i) {
+                return invalid("an empty class selector");
+            }
+            parts.push(Simple::Class(intern(&name(s, i))));
+        } else if c == b'[' {
+            parts.push(parse_attribute(s, i)?);
+        } else if c == b':' {
+            let element = *i + 1 < b.len() && b[*i + 1] == b':';
+            *i += if element { 2 } else { 1 };
+            if !is_ident_start(s, *i) {
+                return invalid("an empty pseudo-class");
+            }
+            let pname = name(s, i).lower_invariant();
+            let mut argument = None;
+            if *i < b.len() && b[*i] == b'(' {
+                let Some(close) = close(s, *i) else { return invalid("an unclosed parenthesis in a selector") };
+                argument = Some(s[*i + 1..close].to_string());
+                *i = close + 1;
+            }
+            if element || matches!(pname.as_str(), "before" | "after" | "first-line" | "first-letter") {
+                if pseudo_element.is_some() {
+                    return invalid("two pseudo-elements in one compound");
+                }
+                if !PSEUDO_ELEMENTS.contains(&pname.as_str()) && !pname.starts_with("-webkit-") && !pname.starts_with("-internal-") {
+                    return invalid(format!("unknown pseudo-element ::{pname}"));
+                }
+                pseudo_element = Some(pname);
+                continue;
+            }
+            if let Some(pe) = pseudo_element.as_mut() {
+                // A state of the pseudo-element stays in its name, read only by what asks for that state.
+                if matches!(pname.as_str(), "hover" | "active" | "focus" | "focus-visible" | "focus-within" | "window-inactive" | "disabled") {
+                    pe.push(':');
+                    pe.push_str(&pname);
+                }
+                continue;
+            }
+            parts.push(Simple::Pseudo(Box::new(parse_pseudo_class(&pname, argument)?)));
+        } else if c == b'&' {
+            return unsupported("a nesting selector &");
+        } else if c == b'|' {
+            return unsupported("a namespace in a selector");
+        } else {
+            break;
+        }
+    }
+    if parts.is_empty() && pseudo_element.is_none() {
+        return if *i < b.len() {
+            invalid(format!("unexpected '{}' in a selector", char_at(s, *i).unwrap_or('?')))
+        } else {
+            invalid("an empty selector")
+        };
+    }
+    Ok(Compound { parts: parts.into_boxed_slice(), pseudo_element: pseudo_element.map(|p| intern(&p)) })
+}
+
+fn parse_pseudo_class(name: &str, argument: Option<String>) -> Result<PseudoClass, ParseError> {
+    let pc = |selectors, nth, argument: String| PseudoClass { name: name.to_string(), selectors, nth, argument };
+    let Some(argument) = argument else {
+        if STRUCTURAL.contains(&name) || AT_REST.contains(&name) {
+            return Ok(pc(None, None, String::new()));
+        }
+        return invalid(if WITH_ARGUMENTS.contains(&name) {
+            format!(":{name} without its argument")
+        } else {
+            format!("unknown pseudo-class :{name}")
+        });
+    };
+    if !WITH_ARGUMENTS.contains(&name) {
+        if AT_REST.contains(&name) {
+            return Ok(pc(None, None, argument));
+        }
+        return invalid(format!("unknown pseudo-class :{name}()"));
+    }
+    match name {
+        // Relative selectors, not evaluated yet: whatever depends on them is unknown.
+        "has" => Ok(pc(Some(SelectorList::default()), None, argument)),
+        "not" | "is" | "where" | "matches" => {
+            let forgiving = name != "not";
+            let list = match parse(&argument, forgiving) {
+                Ok(list) => list,
+                Err(ParseError::Invalid(inner)) => return invalid(format!(":{name}({argument}): {inner}")),
+                Err(u) => return Err(u),
+            };
+            if list.selectors.iter().any(|s| s.compounds.iter().any(|c| c.pseudo_element.is_some())) {
+                return invalid(format!("a pseudo-element inside :{name}()"));
+            }
+            Ok(pc(Some(list), None, argument))
+        }
+        "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
+            let mut formula = argument.as_str();
+            let mut list = None;
+            if let Some((at, len)) = of_selector(&argument) {
+                if name == "nth-child" || name == "nth-last-child" {
+                    formula = &argument[..at];
+                    list = Some(parse(&argument[at + len..], false)?);
+                }
+            }
+            let Some(nth) = an_plus_b(formula) else {
+                return invalid(format!("an invalid An+B in :{name}({argument})"));
+            };
+            Ok(pc(list, Some(nth), argument.clone()))
+        }
+        "dir" => {
+            let d = argument.trim().lower_invariant();
+            if d != "ltr" && d != "rtl" {
+                return invalid(format!(":dir({argument})"));
+            }
+            Ok(pc(None, None, d))
+        }
+        _ => Ok(pc(None, None, argument)),
+    }
+}
+
+/// The regex `\s+of\s+` (ignoring case): where the first match starts and how long it is.
+fn of_selector(text: &str) -> Option<(usize, usize)> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut k = 0;
+    while k < chars.len() {
+        if !chars[k].1.is_whitespace() {
+            k += 1;
+            continue;
+        }
+        let start = k;
+        while k < chars.len() && chars[k].1.is_whitespace() {
+            k += 1;
+        }
+        if k + 2 < chars.len()
+            && chars[k].1.eq_ignore_ascii_case(&'o')
+            && chars[k + 1].1.eq_ignore_ascii_case(&'f')
+            && chars[k + 2].1.is_whitespace()
+        {
+            let mut e = k + 2;
+            while e < chars.len() && chars[e].1.is_whitespace() {
+                e += 1;
+            }
+            let end = if e < chars.len() { chars[e].0 } else { text.len() };
+            return Some((chars[start].0, end - chars[start].0));
+        }
+    }
+    None
+}
+
+fn parse_signed(s: &str) -> Option<i32> {
+    s.parse::<i32>().ok()
+}
+
+/// CSS's An+B microsyntax: `odd`, `even`, `3`, `2n+1`, `-n+3`… (the C# regex
+/// `^(?:(?<only>[+-]?\d+)|(?<a>[+-]?\d*)n(?:\s*(?<b>[+-]\s*\d+))?)$`).
+fn an_plus_b(text: &str) -> Option<(i32, i32)> {
+    let s = text.trim().lower_invariant();
+    if s == "odd" {
+        return Some((2, 1));
+    }
+    if s == "even" {
+        return Some((2, 0));
+    }
+    let b = s.as_bytes();
+    let mut i = 0;
+    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+        i += 1;
+    }
+    let digits_start = i;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == b.len() {
+        if i == digits_start {
+            return None;
+        }
+        return Some((0, parse_signed(&s)?));
+    }
+    if b[i] != b'n' {
+        return None;
+    }
+    let a = &s[..i];
+    let a_value = match a {
+        "" | "+" => 1,
+        "-" => -1,
+        _ => parse_signed(a)?,
+    };
+    i += 1;
+    if i == b.len() {
+        return Some((a_value, 0));
+    }
+    // \s*[+-]\s*\d+ to the end.
+    let rest = &s[i..];
+    let rest = rest.trim_start();
+    let rb = rest.as_bytes();
+    if rb.is_empty() || (rb[0] != b'+' && rb[0] != b'-') {
+        return None;
+    }
+    let after_sign = rest[1..].trim_start();
+    if after_sign.is_empty() || !after_sign.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let b_text = format!("{}{}", &rest[..1], after_sign);
+    Some((a_value, parse_signed(&b_text)?))
+}
+
+fn parse_attribute(s: &str, i: &mut usize) -> Result<Simple, ParseError> {
+    let Some(close) = close(s, *i) else { return invalid("an unclosed attribute selector") };
+    let inner = &s[*i + 1..close];
+    *i = close + 1;
+    let ib = inner.as_bytes();
+    let mut j = 0;
+    skip_whitespace(inner, &mut j);
+    if j < ib.len() && (ib[j] == b'|' || ib[j] == b'*') {
+        return unsupported("a namespace in an attribute selector");
+    }
+    if !is_ident_start(inner, j) {
+        return invalid(format!("an invalid attribute selector [{inner}]"));
+    }
+    let attr_name = name(inner, &mut j).lower_invariant();
+    if j < ib.len() && ib[j] == b'|' && (j + 1 >= ib.len() || ib[j + 1] != b'=') {
+        return unsupported("a namespace in an attribute selector");
+    }
+    skip_whitespace(inner, &mut j);
+    if j >= ib.len() {
+        return Ok(Simple::Attribute(Box::new(AttributeSelector { name: attr_name, op: None, value: String::new(), ignore_case: false })));
+    }
+    let op;
+    if ib[j] == b'=' {
+        op = "=".to_string();
+        j += 1;
+    } else if j + 1 < ib.len() && ib[j + 1] == b'=' && matches!(ib[j], b'~' | b'|' | b'^' | b'$' | b'*') {
+        op = inner[j..j + 2].to_string();
+        j += 2;
+    } else {
+        return invalid(format!("an invalid attribute selector [{inner}]"));
+    }
+    skip_whitespace(inner, &mut j);
+    let value;
+    if j < ib.len() && (ib[j] == b'"' || ib[j] == b'\'') {
+        let quote = ib[j];
+        let mut end = j + 1;
+        let mut text: Vec<u8> = Vec::new();
+        while end < ib.len() && ib[end] != quote {
+            if ib[end] == b'\\' && end + 1 < ib.len() {
+                end += 1;
+            }
+            // One whole character.
+            let len = char_at(inner, end).map_or(1, char::len_utf8);
+            text.extend_from_slice(&ib[end..end + len]);
+            end += len;
+        }
+        if end >= ib.len() {
+            return invalid(format!("an unclosed string in [{inner}]"));
+        }
+        value = String::from_utf8(text).unwrap_or_default();
+        j = end + 1;
+    } else if is_ident_start(inner, j) {
+        value = name(inner, &mut j);
+    } else {
+        return invalid(format!("an invalid attribute value in [{inner}]"));
+    }
+    skip_whitespace(inner, &mut j);
+    let mut ignore_case = false;
+    if j < ib.len() {
+        let flag = inner[j..].trim().lower_invariant();
+        if flag != "i" && flag != "s" {
+            return invalid(format!("an invalid attribute selector [{inner}]"));
+        }
+        ignore_case = flag == "i";
+    }
+    Ok(Simple::Attribute(Box::new(AttributeSelector { name: attr_name, op: Some(op), value, ignore_case })))
+}
+
+fn close(s: &str, open: usize) -> Option<usize> {
+    let b = s.as_bytes();
+    let opening = b[open];
+    let closing = if opening == b'(' { b')' } else { b']' };
+    let mut depth = 0;
+    let mut i = open;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'"' || c == b'\'' {
+            let end = b[i + 1..].iter().position(|&x| x == c)?;
+            i = i + 1 + end;
+        } else if c == b'\\' {
+            i += 1;
+        } else if c == opening {
+            depth += 1;
+        } else if c == closing {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn skip_whitespace(s: &str, i: &mut usize) -> bool {
+    let start = *i;
+    while let Some(c) = char_at(s, *i) {
+        if !c.is_whitespace() {
+            break;
+        }
+        *i += c.len_utf8();
+    }
+    *i > start
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-' || c == '_' || c as u32 > 0x7F
+}
+
+fn is_ident_start(s: &str, i: usize) -> bool {
+    let Some(c) = char_at(s, i) else { return false };
+    if c.is_ascii_alphabetic() || c == '_' || c == '\\' || c as u32 > 0x7F {
+        return true;
+    }
+    if c == '-' {
+        if let Some(n) = char_at(s, i + 1) {
+            return n.is_ascii_alphabetic() || n == '-' || n == '_' || n == '\\' || n as u32 > 0x7F;
+        }
+    }
+    false
+}
+
+/// A name with CSS escapes resolved (`\31 0` is "10", `\:` is ":").
+pub fn name(s: &str, i: &mut usize) -> String {
+    let b = s.as_bytes();
+    let mut out = String::new();
+    while let Some(c) = char_at(s, *i) {
+        if c == '\\' && *i + 1 < b.len() {
+            *i += 1;
+            let start = *i;
+            while *i < b.len() && *i - start < 6 && b[*i].is_ascii_hexdigit() {
+                *i += 1;
+            }
+            if *i > start {
+                let code = u32::from_str_radix(&s[start..*i], 16).unwrap_or(0);
+                out.push(if code == 0 || code > 0x10FFFF || (0xD800..=0xDFFF).contains(&code) {
+                    '\u{FFFD}'
+                } else {
+                    char::from_u32(code).unwrap_or('\u{FFFD}')
+                });
+                if let Some(w) = char_at(s, *i).filter(|w| w.is_whitespace()) {
+                    *i += w.len_utf8();
+                }
+            } else {
+                let n = char_at(s, *i).unwrap();
+                out.push(n);
+                *i += n.len_utf8();
+            }
+        } else if is_name_char(c) {
+            out.push(c);
+            *i += c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// The parts of `text` between top-level `separator`s.
+pub fn split_top_level(text: &str, separator: u8) -> Vec<&str> {
+    let b = text.as_bytes();
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0;
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'"' || c == b'\'' {
+            i = match b[i + 1..].iter().position(|&x| x == c) {
+                Some(end) => i + 1 + end,
+                None => b.len() - 1,
+            };
+        } else if c == b'\\' {
+            i += 1;
+        } else if c == b'(' || c == b'[' {
+            depth += 1;
+        } else if c == b')' || c == b']' {
+            depth = (depth - 1).max(0);
+        } else if c == separator && depth == 0 {
+            parts.push(&text[start..i]);
+            start = i + 1;
+        }
+        i += 1;
+    }
+    parts.push(&text[start.min(b.len())..]);
+    parts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::html::{parse as parse_html, DOCUMENT};
+
+    fn matches_on(html: &str, selector: &str, id: &str) -> Match {
+        let dom = parse_html(html, false);
+        let e = dom.find_by_id(DOCUMENT, id).unwrap();
+        let list = parse(selector, false).unwrap();
+        let mut unknown = None;
+        match_list(&dom, &list, e, &mut unknown)
+    }
+
+    #[test]
+    fn specificity() {
+        let l = parse("#a .b:hover > p::before, :where(#x) a, :is(#y, .z) b:nth-child(2n+1 of .c)", false).unwrap();
+        assert_eq!(l.selectors[0].specificity, Specificity::new(1, 2, 2));
+        assert_eq!(l.selectors[1].specificity, Specificity::new(0, 0, 1));
+        assert_eq!(l.selectors[2].specificity, Specificity::new(1, 2, 1));
+    }
+
+    #[test]
+    fn matching() {
+        let html = "<ul><li id=a class='x y'>1</li><li id=b lang=fr-CA>2</li><li id=c data-k='Va'>3</li></ul>";
+        assert_eq!(matches_on(html, "ul > li.x.y:first-child", "a"), Match::Yes);
+        assert_eq!(matches_on(html, "li + li:nth-child(2)", "b"), Match::Yes);
+        assert_eq!(matches_on(html, ":lang(fr)", "b"), Match::Yes);
+        assert_eq!(matches_on(html, "[data-k=va i]:last-child", "c"), Match::Yes);
+        assert_eq!(matches_on(html, "li:not(.x) ~ li", "c"), Match::Yes);
+        assert_eq!(matches_on(html, "li:has(b)", "c"), Match::Unknown);
+        assert_eq!(matches_on(html, "li:nth-last-child(-n+2)", "a"), Match::No);
+        assert_eq!(an_plus_b(" -2n + 3 "), Some((-2, 3)));
+        assert_eq!(an_plus_b("n- 1"), Some((1, -1)));
+        assert!(parse("a > ", false).is_err());
+        assert!(matches!(parse("svg|a", false), Err(ParseError::Unsupported(_))));
+    }
+}

@@ -1,0 +1,95 @@
+# The C# compiler, file by file
+
+Reference: FrogEngine-Csharp `lf-lily-desktop-host` f8936d9f (merged into `lily/froglight-bundle`), the core at
+document ABI 37 (`lily/css-transforms` f7e5e0e merged here: transforms, rotations drawn; justify-self baseline at 36; direction, size containment, sticky, last
+baseline, subgrids, line clamping, flex-wrap balance since ABI 33; writing modes since ABI 25). Pages are
+compiled as Edge shows them: scripting on (a noscript not rendered), prefers-color-scheme from the platform (the
+Windows apps' theme, `site::platform_dark`). Oracle: `LilyFrameDesktop --site <dir> --size 1000x1000 --bundle x.lfb` (bundle
+format 12: the core's 904-byte style, a text's font size a double, a replaced element's natural size as tag 28, a
+gauge as tag 29, a list box's, option's, checkbox's, radio button's or drop-down list's choice as tag 30, an iframe as
+tag 31, a radio button's group as tag 32, a label's for as tag 33, an element's transitions as tag 34 and animations
+as tag 35, with the lengths they move since 11 and the keyframes' fonts since 12, an element's group opacity as tag 36
+and a text leaf's fixed line height as FLAGS 16 since 12), built
+with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in release (the .NET build copies that
+`lilyframe_ui.dll`, it does not build it).
+
+| C# | Rust | State |
+|---|---|---|
+| `Html/HtmlDocument.cs` | `html.rs`, `entities.rs` (.NET's HtmlDecode table, dumped from the runtime) | ported |
+| `Css/CssParser.cs` | `css_parser.rs` | ported |
+| `Css/CssSelector.cs` | `selector.rs` (thread-local match state for the C# `[ThreadStatic]` fields) | ported |
+| `Css/CssCascade.cs`, `Css/CssCascade.States.cs` | `cascade.rs` (regexes written by hand) | ported |
+| `Css/CssColor.cs` (CSS Color 4 and 5) | `css_color.rs` (.NET's Math.Max, Min, Sign kept) | ported |
+| `LilyColorScheme.cs` (the platform's scheme) | `site::platform_dark` (the registry read by hand) | ported |
+| `CssValidity.cs` | `validity.rs` | ported |
+| `Css/UserAgentStylesheet.cs` | `ua.rs` (copied by the port's script) | ported |
+| `UiStyle.cs` (interop) | `ui.rs`, `ui_gen.rs` (generated) | ported |
+| `HtmlCssCompiler.cs` | `compiler/{mod,build,compute,apply,finish}.rs`, `values.rs`, `computed.rs` | ported |
+| `HtmlCssCompiler.Paint.cs`, `.Grid.cs`, `.Hints.cs`, `.PseudoElements.cs` | `compiler/{paint,grid,hints,pseudo}.rs` | ported |
+| `HtmlCssCompiler.States.cs` (restyling for states and the viewport) | `compiler/states.rs` (`CompiledPage::apply_states`, `resize`, `media_breaks`) | ported (the restyled elements ordered by their path of child indices, as lf-lily-desktop-host 7b326284) |
+| `StaticSite.cs`, `PlatformFonts`, `TrueTypeMetrics` | `site.rs`, `truetype.rs` (FrogLight's) | ported |
+| `LilyNode.cs` and the node's parts | `node.rs` | ported |
+| `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
+| `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
+
+## Checked (at 1a33e6d0, document ABI 37)
+
+- A rotation, a skew or a flip is drawn (no longer reported as drawn untransformed); `lily-tests/rotate` NODE, STAT and
+  MDIA identical.
+
+## Checked before (at 421d29ed, document ABI 36)
+
+- `CssTransform.cs` is `compiler/transform.rs`; `LilyTransitions.cs` and `LilyAnimations.cs` are `motion.rs` for what
+  the compiler builds (transition specs, timing functions, animation lists, keyframes computed as the element with
+  their declarations over it) and `lilyframe_host::motion` for the runners.
+- The 7 sites, iframe, media-video-iframe and iframe-dynamic: NODE, STAT and MDIA identical; the two big pages NODE
+  identical; `lily-tests/transforms`, `transitions` and `animations` NODE, STAT and MDIA identical.
+- WPT: CSS2 8,165, css-flexbox 1,191, css-grid 2,067, css-tables 192, css-overflow 664, css-sizing 636, css-display 294
+  tests identical (13,209: 26 more compiled with their transforms), none differs.
+
+## Checked before (at a8137a7c, document ABI 33)
+
+- The 7 sites, iframe, media-video-iframe and iframe-dynamic: NODE, STAT and MDIA identical; big-bootstrap-docs-navbar
+  and big-wikipedia-earth NODE identical (their oracles are written without states: the C# writes empty state maps a
+  node each, this port none).
+- WPT: CSS2 8,165, css-flexbox 1,189, css-grid 2,066, css-tables 192, css-overflow 641, css-sizing 636, css-display
+  294 tests identical (13,183), none differs.
+- One more .NET trait: the C# shares equal styles while it compiles a page (`LilyNode.SharingStyles`), by .NET's
+  equality, where -0.0 equals 0.0: a node whose style differs from an earlier one's only by a zero's sign carries the
+  earlier one's. `compile_dom` does the same once the page is built (`UiStyle::zeroes_positive`, generated);
+  `syntax/signed-numbers-002` needs it.
+
+## Checked before (at 46cc14d1, document ABI 26)
+
+- Sites: `cargo run --release --example compile_site -- <site> --oracle <bundle.lfb>`: the NODE section of states,
+  borders, forms, tables, html5-test-page, agency and bootstrap-cheatsheet at 1000x1000 identical, byte for byte; their
+  STAT sections identical too (every node hovered, pressed, focused from the keyboard and otherwise: 30, 79 and 520
+  deltas on states, agency and bootstrap-cheatsheet), and their MDIA sections once unpacked (262 width ranges on agency
+  and bootstrap-cheatsheet, sampled for their viewport units). The states of bootstrap-cheatsheet take 18-31 s here
+  (the C# bundle writer 38-59 s in all), nearly all of it the 262 ranges' resizes.
+- WPT: `examples/compile_wpt <wpt> css/<suite> <records>` against `LilyFrameConformance --wpt … --records <folder>`:
+  CSS2 7,886, css-flexbox 1,042, css-grid 1,475, css-tables 184, css-overflow 564, css-sizing 602, css-display 291
+  tests identical (12,044), none differs; the rest is compiled on neither side. big-bootstrap-docs-navbar (14,833
+  nodes) and big-wikipedia-earth (26,913) identical too.
+- What it took beyond the port: .NET's invariant casing (`casing.rs`, dumped from the runtime: simple mappings, no
+  Turkish i), a negative zero kept (`-0pt` is -0px), File.ReadAllText's byte order marks.
+
+## In memory (the Rust's own)
+
+- A node's style is shared (`node::SharedStyle`, copied when a node writes it) and its rare parts (field, strut,
+  outline, grid and placement, media, border sides, images, counter, natural size, gauge) are boxed: a `Node` is 536
+  bytes, not 2,528. The computed values share their style the same way.
+- A page kept for its states interns the styles of its nodes and of the computed values it keeps
+  (`Tree::intern_styles`), and keeps no room it does not use (the computed values' table shrunk once the leaves are
+  dropped, the viewport's node one more place in the tree). On big-wikipedia-earth (28,061 nodes, 6,239 computed values
+  kept) what stays for the states is about 40 MB instead of about 100: the tree 16.5 MB, the computed values 12, the
+  DOM 6, the cascade 4.5 (live heap, counted by a counting allocator). The records, and so every check above, are
+  unchanged.
+
+## Not ported yet
+
+- An iframe's own page: its box is sized and filled as the C# does, and its `LilyIframe` (`node::Iframe`: src, the
+  site's file or web address it names, srcdoc, name, title, scripts under a sandbox, scrolling="no", loading="lazy",
+  data-lily-webview) written as the IFRAME record (tag 31, format 7: a byte of which strings and delays follow, a byte of
+  flags, then them); its page is compiled by the host (`site::page_options` for its folder, `site::viewport_root_in`
+  for its box: FrogLight's `lilyframe_host::frames`).

@@ -1,0 +1,938 @@
+//! What moves over time (the C# `LilyTransitions.cs` and `LilyAnimations.cs`, their compiled part): an element's
+//! transitions (CSS Transitions 1) from its `transition-*` lists, timing functions (CSS Easing 1), and its animations
+//! (CSS Animations 1) with their keyframes as the element's values. The runners that play them are the host's
+//! (`lilyframe_host::motion`).
+
+use crate::number::parse_double;
+use crate::ui::{UiLength, UiLengthUnit, UiStyle, UiTransform};
+
+fn number(s: &str) -> Option<f64> {
+    parse_double(s.trim()).filter(|v| v.is_finite())
+}
+
+/// The items of a list at the top level (parentheses kept whole), trimmed, the empty ones left out; `' '` splits at any
+/// white space.
+pub fn top_level(value: &str, separator: char) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut depth, mut start) = (0i32, 0usize);
+    let chars: Vec<(usize, char)> = value.char_indices().collect();
+    for k in 0..=chars.len() {
+        let (i, ch) = if k < chars.len() { chars[k] } else { (value.len(), separator) };
+        if ch == '(' {
+            depth += 1;
+        } else if ch == ')' {
+            depth -= 1;
+        } else if depth == 0 && (ch == separator || (separator == ' ' && ch.is_whitespace())) {
+            let part = value[start..i].trim();
+            if !part.is_empty() {
+                out.push(part);
+            }
+            start = i + ch.len_utf8();
+        }
+    }
+    out
+}
+
+/// One transition of an element (CSS Transitions 1 §2): a property, its duration and delay in milliseconds, its timing
+/// function.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TransitionSpec {
+    pub property: String,
+    pub duration: f64,
+    pub delay: f64,
+    pub easing: Easing,
+}
+
+impl TransitionSpec {
+    /// An element's transitions from its computed `transition-property`, `-duration`, `-timing-function` and `-delay`
+    /// lists (None for their initial values): one per property, the other lists repeated to its length (§2); none when
+    /// the property is `none` or nothing lasts. None when none would run.
+    pub fn of(properties: Option<&[String]>, durations: Option<&[String]>, easings: Option<&[String]>, delays: Option<&[String]>) -> Option<Vec<TransitionSpec>> {
+        let all = ["all".to_string()];
+        let zero = ["0s".to_string()];
+        let ease = ["ease".to_string()];
+        let properties = properties.unwrap_or(&all);
+        let durations = durations.unwrap_or(&zero);
+        let easings = easings.unwrap_or(&ease);
+        let delays = delays.unwrap_or(&zero);
+        if properties.is_empty() || (properties.len() == 1 && properties[0] == "none") {
+            return None;
+        }
+        let mut specs: Option<Vec<TransitionSpec>> = None;
+        for (i, property) in properties.iter().enumerate() {
+            let duration = time(&durations[i % durations.len()]).unwrap_or(0.0);
+            let delay = time(&delays[i % delays.len()]).unwrap_or(0.0);
+            // A transition that ends as it starts changes nothing (its value is applied at once, §3).
+            if duration <= 0.0 || property == "none" {
+                continue;
+            }
+            let easing = Easing::parse(&easings[i % easings.len()]).unwrap_or_else(Easing::ease);
+            specs.get_or_insert_with(Vec::new).push(TransitionSpec { property: property.clone(), duration, delay, easing });
+        }
+        specs
+    }
+
+    /// The `transition` shorthand's single transitions as the four longhand lists (§2.5); None when it is not valid.
+    #[allow(clippy::type_complexity)]
+    pub fn shorthand(value: &str) -> Option<(Vec<String>, Vec<String>, Vec<String>, Vec<String>)> {
+        let (mut properties, mut durations, mut easings, mut delays) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for single in top_level(value, ',') {
+            let (mut property, mut duration, mut easing, mut delay): (Option<&str>, Option<&str>, Option<&str>, Option<&str>) =
+                (None, None, None, None);
+            for token in top_level(single, ' ') {
+                if time(token).is_some() {
+                    if duration.is_none() {
+                        duration = Some(token);
+                    } else if delay.is_none() {
+                        delay = Some(token);
+                    } else {
+                        return None;
+                    }
+                } else if Easing::parse(token).is_some() && easing.is_none() {
+                    easing = Some(token);
+                } else if matches!(token, "normal" | "allow-discrete") {
+                    continue;
+                } else if property.is_none() && is_ident(token) {
+                    property = Some(token);
+                } else {
+                    return None;
+                }
+            }
+            properties.push(property.unwrap_or("all").to_string());
+            durations.push(duration.unwrap_or("0s").to_string());
+            easings.push(easing.unwrap_or("ease").to_string());
+            delays.push(delay.unwrap_or("0s").to_string());
+        }
+        // none is valid only as the one transition (§2.1).
+        if properties.len() > 1 && properties.iter().any(|p| p == "none") {
+            return None;
+        }
+        (!properties.is_empty()).then_some((properties, durations, easings, delays))
+    }
+
+    /// Whether this transition is for a CSS property (by its name, or `all`).
+    pub fn covers(&self, property: &str) -> bool {
+        self.property == "all" || self.property == property
+    }
+}
+
+/// A comma-separated longhand list (its items trimmed), parentheses kept whole.
+pub fn list(value: &str) -> Vec<String> {
+    top_level(value, ',').into_iter().map(str::to_string).collect()
+}
+
+fn is_ident(token: &str) -> bool {
+    token.chars().next().is_some_and(|c| c.is_alphabetic() || c == '-' || c == '_')
+}
+
+/// A CSS time in milliseconds (`s` or `ms`); None when it is not one.
+pub fn time(value: &str) -> Option<f64> {
+    let value = value.trim().to_lowercase();
+    if let Some(ms) = value.strip_suffix("ms").and_then(number) {
+        return Some(ms);
+    }
+    if let Some(s) = value.strip_suffix('s').and_then(number) {
+        return Some(s * 1000.0);
+    }
+    (value == "0").then_some(0.0)
+}
+
+/// steps()'s jump positions (CSS Easing 1 §3.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepPosition {
+    JumpStart = 0,
+    JumpEnd = 1,
+    JumpNone = 2,
+    JumpBoth = 3,
+}
+
+/// A timing function (CSS Easing 1): input progress (0 to 1) to output progress.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Easing {
+    /// `linear(…)` through its points (`linear` with none).
+    Linear(Vec<(f64, f64)>),
+    CubicBezier(f64, f64, f64, f64),
+    Steps(i32, StepPosition),
+}
+
+impl Easing {
+    pub fn linear() -> Easing {
+        Easing::Linear(Vec::new())
+    }
+    pub fn ease() -> Easing {
+        Easing::CubicBezier(0.25, 0.1, 0.25, 1.0)
+    }
+
+    /// A timing function from its CSS text; None when it is not one.
+    pub fn parse(value: &str) -> Option<Easing> {
+        let value = value.trim().to_lowercase();
+        match value.as_str() {
+            "linear" => return Some(Easing::linear()),
+            "ease" => return Some(Easing::ease()),
+            "ease-in" => return Some(Easing::CubicBezier(0.42, 0.0, 1.0, 1.0)),
+            "ease-out" => return Some(Easing::CubicBezier(0.0, 0.0, 0.58, 1.0)),
+            "ease-in-out" => return Some(Easing::CubicBezier(0.42, 0.0, 0.58, 1.0)),
+            "step-start" => return Some(Easing::Steps(1, StepPosition::JumpStart)),
+            "step-end" => return Some(Easing::Steps(1, StepPosition::JumpEnd)),
+            _ => {}
+        }
+        let open = value.find('(')?;
+        if !value.ends_with(')') {
+            return None;
+        }
+        let name = value[..open].trim();
+        let args = top_level(&value[open + 1..value.len() - 1], ',');
+        match name {
+            "cubic-bezier" if args.len() == 4 => {
+                let v = args.iter().map(|a| number(a)).collect::<Option<Vec<f64>>>()?;
+                // The x coordinates stay in [0, 1] (§2.2).
+                if !(0.0..=1.0).contains(&v[0]) || !(0.0..=1.0).contains(&v[2]) {
+                    return None;
+                }
+                Some(Easing::CubicBezier(v[0], v[1], v[2], v[3]))
+            }
+            "steps" if (args.len() == 1 || args.len() == 2) && !args[0].is_empty() && args[0].bytes().all(|b| b.is_ascii_digit()) => {
+                let n: i32 = args[0].parse().ok()?;
+                let position = if args.len() == 1 {
+                    StepPosition::JumpEnd
+                } else {
+                    match args[1] {
+                        "jump-start" | "start" => StepPosition::JumpStart,
+                        "jump-end" | "end" => StepPosition::JumpEnd,
+                        "jump-none" => StepPosition::JumpNone,
+                        "jump-both" => StepPosition::JumpBoth,
+                        _ => return None,
+                    }
+                };
+                if n < 1 || (position == StepPosition::JumpNone && n < 2) {
+                    return None;
+                }
+                Some(Easing::Steps(n, position))
+            }
+            "linear" if args.len() >= 2 => linear_from(&args),
+            _ => None,
+        }
+    }
+
+    pub fn at(&self, input: f64) -> f64 {
+        match self {
+            Easing::CubicBezier(x1, y1, x2, y2) => {
+                let (x1, y1, x2, y2) = (*x1, *y1, *x2, *y2);
+                if input <= 0.0 {
+                    return if x1 > 0.0 { y1 / x1 * input } else { 0.0 };
+                }
+                if input >= 1.0 {
+                    return 1.0;
+                }
+                let t = solve_x(x1, x2, input);
+                sample(y1, y2, t)
+            }
+            Easing::Steps(count, position) => {
+                let count = *count;
+                let mut current = (input * count as f64).floor();
+                if matches!(position, StepPosition::JumpStart | StepPosition::JumpBoth) {
+                    current += 1.0;
+                }
+                let jumps = match position {
+                    StepPosition::JumpBoth => count + 1,
+                    StepPosition::JumpNone => count - 1,
+                    _ => count,
+                } as f64;
+                if input >= 0.0 && current < 0.0 {
+                    current = 0.0;
+                }
+                if input <= 1.0 && current > jumps {
+                    current = jumps;
+                }
+                current / jumps
+            }
+            Easing::Linear(points) => {
+                if points.len() < 2 {
+                    return input;
+                }
+                if input <= points[0].0 {
+                    return points[0].1;
+                }
+                for i in 1..points.len() {
+                    let (x1, y1) = points[i];
+                    if input <= x1 {
+                        let (x0, y0) = points[i - 1];
+                        return if x1 == x0 { y1 } else { y0 + (y1 - y0) * (input - x0) / (x1 - x0) };
+                    }
+                }
+                points[points.len() - 1].1
+            }
+        }
+    }
+}
+
+fn sample(p1: f64, p2: f64, t: f64) -> f64 {
+    ((((1.0 - 3.0 * p2 + 3.0 * p1) * t) + (3.0 * p2 - 6.0 * p1)) * t + 3.0 * p1) * t
+}
+
+fn slope(p1: f64, p2: f64, t: f64) -> f64 {
+    (3.0 * (1.0 - 3.0 * p2 + 3.0 * p1) * t + 2.0 * (3.0 * p2 - 6.0 * p1)) * t + 3.0 * p1
+}
+
+/// t for x, as WebKit's UnitBezier solves it.
+fn solve_x(x1: f64, x2: f64, x: f64) -> f64 {
+    const EPSILON: f64 = 1e-7;
+    let mut t = x;
+    for _ in 0..8 {
+        let error = sample(x1, x2, t) - x;
+        if error.abs() < EPSILON {
+            return t;
+        }
+        let d = slope(x1, x2, t);
+        if d.abs() < 1e-6 {
+            break;
+        }
+        t -= error / d;
+    }
+    let (mut lo, mut hi) = (0.0f64, 1.0f64);
+    t = x;
+    while lo < hi {
+        let value = sample(x1, x2, t);
+        if (value - x).abs() < EPSILON {
+            return t;
+        }
+        if x > value {
+            lo = t;
+        } else {
+            hi = t;
+        }
+        t = (lo + hi) / 2.0;
+        if hi - lo < EPSILON {
+            break;
+        }
+    }
+    t
+}
+
+/// `linear(…)`'s points, the missing inputs filled in (§2.1.1).
+fn linear_from(args: &[&str]) -> Option<Easing> {
+    let mut stops: Vec<(f64, Vec<f64>)> = Vec::new();
+    for arg in args {
+        let parts: Vec<&str> = arg.split_whitespace().collect();
+        if parts.is_empty() || parts.len() > 3 {
+            return None;
+        }
+        let output = number(parts[0])?;
+        let mut inputs = Vec::new();
+        for p in &parts[1..] {
+            inputs.push(number(p.strip_suffix('%')?)? / 100.0);
+        }
+        stops.push((output, inputs));
+    }
+    let mut points: Vec<(Option<f64>, f64)> = Vec::new();
+    for (output, inputs) in stops {
+        if inputs.is_empty() {
+            points.push((None, output));
+        }
+        for input in inputs {
+            points.push((Some(input), output));
+        }
+    }
+    if points[0].0.is_none() {
+        points[0].0 = Some(0.0);
+    }
+    let last = points.len() - 1;
+    if points[last].0.is_none() {
+        points[last].0 = Some(1.0);
+    }
+    let mut largest = f64::NEG_INFINITY;
+    for p in points.iter_mut() {
+        if let Some(x) = p.0 {
+            largest = largest.max(x);
+            p.0 = Some(largest);
+        }
+    }
+    let mut i = 0;
+    while i < points.len() {
+        if points[i].0.is_some() {
+            i += 1;
+            continue;
+        }
+        let mut end = i;
+        while points[end].0.is_none() {
+            end += 1;
+        }
+        let (from, to) = (points[i - 1].0?, points[end].0?);
+        for k in i..end {
+            points[k].0 = Some(from + (to - from) * (k - i + 1) as f64 / (end - i + 1) as f64);
+        }
+        i = end + 1;
+    }
+    Some(Easing::Linear(points.into_iter().map(|(x, y)| (x.unwrap_or(0.0), y)).collect()))
+}
+
+/// animation-direction (§3.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Normal = 0,
+    Reverse = 1,
+    Alternate = 2,
+    AlternateReverse = 3,
+}
+
+/// animation-fill-mode (§3.8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fill {
+    None = 0,
+    Forwards = 1,
+    Backwards = 2,
+    Both = 3,
+}
+
+/// What an animation's keyframes give values to (bits).
+pub mod field {
+    pub const NONE: u32 = 0;
+    pub const RGBA: u32 = 1;
+    pub const BORDER_RGBA: u32 = 2;
+    pub const TEXT_RGBA: u32 = 4;
+    pub const TRANSFORM: u32 = 8;
+    pub const OPACITY: u32 = 16;
+    pub const LENGTH: u32 = 32;
+    /// Its text's size, letter spacing and line height (the keyframe's font), and its box's own font with them.
+    pub const TEXT: u32 = 64;
+}
+
+/// The kinds of a transition that are not lengths, numbered as the C# `LilyTransitionRunner.Kind` numbers them since
+/// lf-lily-desktop-host f561e1ac: the colours (0 to 2) and the transformation (3), then a box's group opacity and a text
+/// leaf's font size, letter spacing and line height; the lengths follow (`length::WIDTH` = 8).
+pub mod kind {
+    pub const RGBA: u8 = 0;
+    pub const BORDER_RGBA: u8 = 1;
+    pub const TEXT_RGBA: u8 = 2;
+    pub const TRANSFORM: u8 = 3;
+    pub const OPACITY: u8 = 4;
+    pub const FONT_SIZE: u8 = 5;
+    pub const LETTER_SPACING: u8 = 6;
+    pub const LINE_HEIGHT: u8 = 7;
+}
+
+/// The lengths transitions and animations move (the C# `LilyLengths`), numbered as the C# `LilyTransitionRunner.Kind`
+/// numbers them (since f561e1ac, after the font kinds): sizes, padding, margins and insets side by side, gaps, border
+/// widths, corner radii.
+pub mod length {
+    pub const WIDTH: u8 = 8;
+    pub const HEIGHT: u8 = 9;
+    pub const MIN_WIDTH: u8 = 10;
+    pub const MIN_HEIGHT: u8 = 11;
+    pub const MAX_WIDTH: u8 = 12;
+    pub const MAX_HEIGHT: u8 = 13;
+    pub const PADDING_TOP: u8 = 14;
+    pub const PADDING_RIGHT: u8 = 15;
+    pub const PADDING_BOTTOM: u8 = 16;
+    pub const PADDING_LEFT: u8 = 17;
+    pub const MARGIN_TOP: u8 = 18;
+    pub const MARGIN_RIGHT: u8 = 19;
+    pub const MARGIN_BOTTOM: u8 = 20;
+    pub const MARGIN_LEFT: u8 = 21;
+    pub const TOP: u8 = 22;
+    pub const RIGHT: u8 = 23;
+    pub const BOTTOM: u8 = 24;
+    pub const LEFT: u8 = 25;
+    pub const ROW_GAP: u8 = 26;
+    pub const COLUMN_GAP: u8 = 27;
+    pub const BORDER_TOP_WIDTH: u8 = 28;
+    pub const BORDER_RIGHT_WIDTH: u8 = 29;
+    pub const BORDER_BOTTOM_WIDTH: u8 = 30;
+    pub const BORDER_LEFT_WIDTH: u8 = 31;
+    pub const RADIUS_TOP_LEFT: u8 = 32;
+    pub const RADIUS_TOP_RIGHT: u8 = 33;
+    pub const RADIUS_BOTTOM_RIGHT: u8 = 34;
+    pub const RADIUS_BOTTOM_LEFT: u8 = 35;
+    /// How many: a keyframe keeps one of each, the kind `WIDTH + i` at `i`.
+    pub const COUNT: usize = 28;
+}
+
+/// The length kinds a CSS property sets (its longhands for a shorthand); none for any other property.
+pub fn lengths_of(property: &str) -> &'static [u8] {
+    use length::*;
+    match property {
+        "width" => &[WIDTH],
+        "height" => &[HEIGHT],
+        "min-width" => &[MIN_WIDTH],
+        "min-height" => &[MIN_HEIGHT],
+        "max-width" => &[MAX_WIDTH],
+        "max-height" => &[MAX_HEIGHT],
+        "padding" => &[PADDING_TOP, PADDING_RIGHT, PADDING_BOTTOM, PADDING_LEFT],
+        "padding-top" => &[PADDING_TOP],
+        "padding-right" => &[PADDING_RIGHT],
+        "padding-bottom" => &[PADDING_BOTTOM],
+        "padding-left" => &[PADDING_LEFT],
+        "margin" => &[MARGIN_TOP, MARGIN_RIGHT, MARGIN_BOTTOM, MARGIN_LEFT],
+        "margin-top" => &[MARGIN_TOP],
+        "margin-right" => &[MARGIN_RIGHT],
+        "margin-bottom" => &[MARGIN_BOTTOM],
+        "margin-left" => &[MARGIN_LEFT],
+        "inset" => &[TOP, RIGHT, BOTTOM, LEFT],
+        "top" => &[TOP],
+        "right" => &[RIGHT],
+        "bottom" => &[BOTTOM],
+        "left" => &[LEFT],
+        "gap" | "grid-gap" => &[ROW_GAP, COLUMN_GAP],
+        "row-gap" | "grid-row-gap" => &[ROW_GAP],
+        "column-gap" | "grid-column-gap" => &[COLUMN_GAP],
+        "border-width" | "border" => &[BORDER_TOP_WIDTH, BORDER_RIGHT_WIDTH, BORDER_BOTTOM_WIDTH, BORDER_LEFT_WIDTH],
+        "border-top-width" | "border-top" => &[BORDER_TOP_WIDTH],
+        "border-right-width" | "border-right" => &[BORDER_RIGHT_WIDTH],
+        "border-bottom-width" | "border-bottom" => &[BORDER_BOTTOM_WIDTH],
+        "border-left-width" | "border-left" => &[BORDER_LEFT_WIDTH],
+        "border-radius" => &[RADIUS_TOP_LEFT, RADIUS_TOP_RIGHT, RADIUS_BOTTOM_RIGHT, RADIUS_BOTTOM_LEFT],
+        "border-top-left-radius" => &[RADIUS_TOP_LEFT],
+        "border-top-right-radius" => &[RADIUS_TOP_RIGHT],
+        "border-bottom-right-radius" => &[RADIUS_BOTTOM_RIGHT],
+        "border-bottom-left-radius" => &[RADIUS_BOTTOM_LEFT],
+        _ => &[],
+    }
+}
+
+/// The CSS longhand a length kind is, as Chromium names it in a transition's events.
+pub fn length_property(kind: u8) -> &'static str {
+    const NAMES: [&str; length::COUNT] = [
+        "width", "height", "min-width", "min-height", "max-width", "max-height", "padding-top", "padding-right", "padding-bottom",
+        "padding-left", "margin-top", "margin-right", "margin-bottom", "margin-left", "top", "right", "bottom", "left", "row-gap",
+        "column-gap", "border-top-width", "border-right-width", "border-bottom-width", "border-left-width", "border-top-left-radius",
+        "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius",
+    ];
+    NAMES.get(kind.wrapping_sub(length::WIDTH) as usize).copied().unwrap_or("border-bottom-left-radius")
+}
+
+/// The style's length of a kind (border widths and radii in pixels).
+pub fn length_get(s: &UiStyle, kind: u8) -> UiLength {
+    use length::*;
+    match kind {
+        WIDTH => s.width,
+        HEIGHT => s.height,
+        MIN_WIDTH => s.min_width,
+        MIN_HEIGHT => s.min_height,
+        MAX_WIDTH => s.max_width,
+        MAX_HEIGHT => s.max_height,
+        PADDING_TOP => s.padding.top,
+        PADDING_RIGHT => s.padding.right,
+        PADDING_BOTTOM => s.padding.bottom,
+        PADDING_LEFT => s.padding.left,
+        MARGIN_TOP => s.margin.top,
+        MARGIN_RIGHT => s.margin.right,
+        MARGIN_BOTTOM => s.margin.bottom,
+        MARGIN_LEFT => s.margin.left,
+        TOP => s.inset.top,
+        RIGHT => s.inset.right,
+        BOTTOM => s.inset.bottom,
+        LEFT => s.inset.left,
+        ROW_GAP => s.row_gap,
+        COLUMN_GAP => s.column_gap,
+        BORDER_TOP_WIDTH => UiLength::Points(s.border.top),
+        BORDER_RIGHT_WIDTH => UiLength::Points(s.border.right),
+        BORDER_BOTTOM_WIDTH => UiLength::Points(s.border.bottom),
+        BORDER_LEFT_WIDTH => UiLength::Points(s.border.left),
+        RADIUS_TOP_LEFT => UiLength::Points(s.radii.top_left),
+        RADIUS_TOP_RIGHT => UiLength::Points(s.radii.top_right),
+        RADIUS_BOTTOM_RIGHT => UiLength::Points(s.radii.bottom_right),
+        _ => UiLength::Points(s.radii.bottom_left),
+    }
+}
+
+/// The style with a kind's length changed.
+pub fn length_set(s: &mut UiStyle, kind: u8, v: UiLength) {
+    use length::*;
+    match kind {
+        WIDTH => s.width = v,
+        HEIGHT => s.height = v,
+        MIN_WIDTH => s.min_width = v,
+        MIN_HEIGHT => s.min_height = v,
+        MAX_WIDTH => s.max_width = v,
+        MAX_HEIGHT => s.max_height = v,
+        PADDING_TOP => s.padding.top = v,
+        PADDING_RIGHT => s.padding.right = v,
+        PADDING_BOTTOM => s.padding.bottom = v,
+        PADDING_LEFT => s.padding.left = v,
+        MARGIN_TOP => s.margin.top = v,
+        MARGIN_RIGHT => s.margin.right = v,
+        MARGIN_BOTTOM => s.margin.bottom = v,
+        MARGIN_LEFT => s.margin.left = v,
+        TOP => s.inset.top = v,
+        RIGHT => s.inset.right = v,
+        BOTTOM => s.inset.bottom = v,
+        LEFT => s.inset.left = v,
+        ROW_GAP => s.row_gap = v,
+        COLUMN_GAP => s.column_gap = v,
+        BORDER_TOP_WIDTH => s.border.top = v.value,
+        BORDER_RIGHT_WIDTH => s.border.right = v.value,
+        BORDER_BOTTOM_WIDTH => s.border.bottom = v.value,
+        BORDER_LEFT_WIDTH => s.border.left = v.value,
+        RADIUS_TOP_LEFT => s.radii.top_left = v.value,
+        RADIUS_TOP_RIGHT => s.radii.top_right = v.value,
+        RADIUS_BOTTOM_RIGHT => s.radii.bottom_right = v.value,
+        _ => s.radii.bottom_left = v.value,
+    }
+}
+
+/// The patch field (the core's `LF_UI_FIELD_*` bit) that carries a length kind.
+pub fn length_field(kind: u8) -> u32 {
+    use length::*;
+    1u32 << match kind {
+        WIDTH => 16,
+        HEIGHT => 17,
+        MIN_WIDTH => 18,
+        MIN_HEIGHT => 19,
+        MAX_WIDTH => 20,
+        MAX_HEIGHT => 21,
+        PADDING_TOP..=PADDING_LEFT => 24,
+        MARGIN_TOP..=MARGIN_LEFT => 25,
+        TOP..=LEFT => 26,
+        ROW_GAP => 22,
+        COLUMN_GAP => 23,
+        BORDER_TOP_WIDTH..=BORDER_LEFT_WIDTH => 27,
+        _ => 30,
+    }
+}
+
+/// Whether two lengths move from one to the other: both pixels, or both percentages.
+pub fn interpolable(a: &UiLength, b: &UiLength) -> bool {
+    a.unit == b.unit && (a.unit == UiLengthUnit::Points || a.unit == UiLengthUnit::Percent)
+}
+
+/// Between two lengths of a kind at an eased progress: by number when they move (not below zero but for margins and
+/// insets, when an easing overshoots), else the first before halfway and the second after.
+pub fn mix_length(kind: u8, a: &UiLength, b: &UiLength, p: f64) -> UiLength {
+    if !interpolable(a, b) {
+        return if p < 0.5 { *a } else { *b };
+    }
+    let mut v = a.value + (b.value - a.value) * p;
+    if v < 0.0 && !(length::MARGIN_TOP..=length::LEFT).contains(&kind) {
+        v = 0.0;
+    }
+    if a.unit == UiLengthUnit::Percent { UiLength::Percent(v) } else { UiLength::Points(v) }
+}
+
+/// A style's lengths, in the order of their kinds (an animation's keyframe keeps them).
+pub fn lengths(s: &UiStyle) -> Vec<UiLength> {
+    (0..length::COUNT as u8).map(|i| length_get(s, length::WIDTH + i)).collect()
+}
+
+/// The fields a CSS property animates.
+pub fn fields_of(property: &str) -> u32 {
+    (if lengths_of(property).is_empty() { field::NONE } else { field::LENGTH })
+        | match property {
+        "background-color" | "background" => field::RGBA,
+        "border-color" | "border" | "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" | "border-top"
+        | "border-right" | "border-bottom" | "border-left" => field::BORDER_RGBA,
+        "color" => field::TEXT_RGBA,
+        "transform" | "translate" | "rotate" | "scale" | "-webkit-transform" => field::TRANSFORM,
+        "opacity" => field::OPACITY,
+        "font-size" | "letter-spacing" | "line-height" => field::TEXT,
+        _ => field::NONE,
+        }
+}
+
+/// A keyframe's font: its text's size, line height (a multiple of the size, 0 for normal) and letter spacing (the C#
+/// keyframe's `Font`, its element's `StrutOf`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KeyframeFont {
+    pub size: f64,
+    pub line_height: f64,
+    pub letter_spacing: f64,
+}
+
+/// A font size between two at an eased progress, on quarter pixels (a font is made for each size drawn).
+pub fn mix_font_size(from: f64, to: f64, p: f64) -> f64 {
+    ((from + (to - from) * p) * 4.0).round_ties_even().max(4.0) / 4.0
+}
+
+/// A keyframe of an element's animation: its offset (0 to 1), the element's values there (its style's colours and
+/// transformation, its text's colour, its own opacity), and the timing function to the next keyframe.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Keyframe {
+    pub offset: f64,
+    pub rgba: u32,
+    pub border_rgba: u32,
+    pub text_rgba: u32,
+    pub transform: UiTransform,
+    pub opacity: f64,
+    pub easing: Easing,
+    /// Its lengths in the order of their kinds (format 11).
+    pub lengths: Option<Vec<UiLength>>,
+    /// Its font (format 12).
+    pub font: Option<KeyframeFont>,
+}
+
+/// One animation of an element: its keyframes as the element's values, its timing, the fields its keyframes name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Animation {
+    pub name: String,
+    pub frames: Vec<Keyframe>,
+    pub duration: f64,
+    pub delay: f64,
+    pub iterations: f64,
+    pub direction: Direction,
+    pub fill: Fill,
+    pub paused: bool,
+    pub fields: u32,
+    /// The lengths its keyframes move (their kinds, in order).
+    pub lengths: Option<Vec<u8>>,
+}
+
+/// Whether two lists name the same animations with the same timing (a restyle that leaves them as they are; the C#
+/// `LilyAnimationRunner.Same`).
+pub fn same_animations(a: Option<&[Animation]>, b: Option<&[Animation]>) -> bool {
+    let (a, b) = (a.unwrap_or(&[]), b.unwrap_or(&[]));
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            x.name == y.name
+                && x.duration == y.duration
+                && x.delay == y.delay
+                && x.iterations == y.iterations
+                && x.direction == y.direction
+                && x.fill == y.fill
+                && x.paused == y.paused
+                && x.fields == y.fields
+        })
+}
+
+impl Animation {
+    /// Where the animation is `time` milliseconds after it started: the directed progress through its keyframes (0 to
+    /// 1), or None when it has no effect then (before its delay, after its end, without a fill there).
+    pub fn progress(&self, time: f64) -> Option<f64> {
+        let active = time - self.delay;
+        let total = if self.iterations == f64::INFINITY { f64::INFINITY } else { self.duration * self.iterations };
+        let (overall, iteration);
+        if active < 0.0 {
+            if !matches!(self.fill, Fill::Backwards | Fill::Both) {
+                return None;
+            }
+            (overall, iteration) = (0.0, 0.0);
+        } else if active >= total {
+            if !matches!(self.fill, Fill::Forwards | Fill::Both) {
+                return None;
+            }
+            // The end of its last iteration: a whole count ends at 1 of the last, a fraction where it stops (§4.3).
+            let overall = self.iterations;
+            let iteration =
+                if self.iterations > 0.0 && self.iterations == self.iterations.floor() { self.iterations - 1.0 } else { self.iterations.floor() };
+            let fraction = overall - iteration;
+            return Some(self.directed(iteration, if self.iterations == 0.0 { 0.0 } else if fraction == 0.0 { 1.0 } else { fraction }));
+        } else {
+            overall = if self.duration <= 0.0 { 0.0 } else { active / self.duration };
+            iteration = overall.floor();
+        }
+        Some(self.directed(iteration, overall - iteration))
+    }
+
+    fn directed(&self, iteration: f64, progress: f64) -> f64 {
+        let odd = (iteration as i64) & 1 == 1;
+        let reversed = match self.direction {
+            Direction::Reverse => true,
+            Direction::Alternate => odd,
+            Direction::AlternateReverse => !odd,
+            Direction::Normal => false,
+        };
+        if reversed { 1.0 - progress } else { progress }
+    }
+
+    /// The values at a directed progress: between the keyframes around it, eased by the earlier one's timing function.
+    pub fn at(&self, progress: f64) -> Keyframe {
+        let f = &self.frames;
+        if progress <= f[0].offset {
+            return f[0].clone();
+        }
+        for i in 1..f.len() {
+            if progress <= f[i].offset || i == f.len() - 1 {
+                let (a, b) = (&f[i - 1], &f[i]);
+                let span = b.offset - a.offset;
+                let p = if span <= 0.0 { 1.0 } else { ((progress - a.offset) / span).clamp(0.0, 1.0) };
+                let e = a.easing.at(p);
+                return Keyframe {
+                    offset: progress,
+                    rgba: mix(a.rgba, b.rgba, e),
+                    border_rgba: mix(a.border_rgba, b.border_rgba, e),
+                    text_rgba: mix(a.text_rgba, b.text_rgba, e),
+                    transform: interpolate_transform(&a.transform, &b.transform, e),
+                    opacity: a.opacity + (b.opacity - a.opacity) * e,
+                    easing: a.easing.clone(),
+                    lengths: match (&a.lengths, &b.lengths) {
+                        (Some(la), Some(lb)) => {
+                            Some(la.iter().zip(lb).enumerate().map(|(i, (x, y))| mix_length(length::WIDTH + i as u8, x, y, e)).collect())
+                        }
+                        _ => None,
+                    },
+                    font: match (&a.font, &b.font) {
+                        (Some(fa), Some(fb)) => {
+                            let size = mix_font_size(fa.size, fb.size, e);
+                            // The line height in pixels between the keyframes' (normal against a number: halfway).
+                            let line = if fa.line_height > 0.0 && fb.line_height > 0.0 {
+                                (fa.line_height * fa.size + (fb.line_height * fb.size - fa.line_height * fa.size) * e) / size
+                            } else if e < 0.5 {
+                                fa.line_height
+                            } else {
+                                fb.line_height
+                            };
+                            Some(KeyframeFont {
+                                size,
+                                line_height: line,
+                                letter_spacing: fa.letter_spacing + (fb.letter_spacing - fa.letter_spacing) * e,
+                            })
+                        }
+                        _ => None,
+                    },
+                };
+            }
+        }
+        f[f.len() - 1].clone()
+    }
+}
+
+/// Two packed RGBA colours (red in the high byte) mixed in premultiplied sRGB (CSS Color 4 §12.3).
+pub fn mix(from: u32, to: u32, p: f64) -> u32 {
+    let (fa, ta) = ((from & 0xFF) as f64 / 255.0, (to & 0xFF) as f64 / 255.0);
+    let a = fa + (ta - fa) * p;
+    if a <= 0.0 {
+        return 0;
+    }
+    let channel = |shift: u32| -> u32 {
+        let (f, t) = (((from >> shift) & 0xFF) as f64 * fa, ((to >> shift) & 0xFF) as f64 * ta);
+        ((f + (t - f) * p) / a).round_ties_even().clamp(0.0, 255.0) as u32
+    };
+    (channel(24) << 24) | (channel(16) << 16) | (channel(8) << 8) | (a * 255.0).round_ties_even().clamp(0.0, 255.0) as u32
+}
+
+/// Between two transformations, number by number (none as the identity); the identity comes back as none.
+pub fn interpolate_transform(from: &UiTransform, to: &UiTransform, p: f64) -> UiTransform {
+    let a = if from.is_none() { UiTransform::IDENTITY } else { *from };
+    let b = if to.is_none() { UiTransform::IDENTITY } else { *to };
+    let l = |x: f64, y: f64| x + (y - x) * p;
+    let t = UiTransform::new(l(a.a, b.a), l(a.b, b.b), l(a.c, b.c), l(a.d, b.d), l(a.e, b.e), l(a.f, b.f), l(a.ew, b.ew), l(a.fw, b.fw), l(a.eh, b.eh), l(a.fh, b.fh));
+    if t == UiTransform::IDENTITY { UiTransform::default() } else { t }
+}
+
+/// The animation-* lists of an element, from the shorthand (§3.10) or its longhands.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AnimationLists {
+    pub names: Vec<String>,
+    pub durations: Vec<String>,
+    pub easings: Vec<String>,
+    pub delays: Vec<String>,
+    pub iterations: Vec<String>,
+    pub directions: Vec<String>,
+    pub fills: Vec<String>,
+    pub states: Vec<String>,
+}
+
+/// One animation's timing: duration and delay (ms), easing, iterations, direction, fill, paused.
+pub struct Timing {
+    pub duration: f64,
+    pub delay: f64,
+    pub easing: Easing,
+    pub iterations: f64,
+    pub direction: Direction,
+    pub fill: Fill,
+    pub paused: bool,
+}
+
+impl AnimationLists {
+    /// The shorthand's single animations, each part in its place; None when it is not valid.
+    pub fn shorthand(value: &str) -> Option<AnimationLists> {
+        let mut lists = AnimationLists::default();
+        for single in top_level(value, ',') {
+            let (mut name, mut duration, mut easing, mut delay, mut count, mut direction, mut fill, mut state): (
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            ) = Default::default();
+            for token in top_level(single, ' ') {
+                let t = token.to_lowercase();
+                if time(&t).is_some() {
+                    if duration.is_none() {
+                        duration = Some(t);
+                    } else if delay.is_none() {
+                        delay = Some(t);
+                    } else {
+                        return None;
+                    }
+                } else if easing.is_none() && Easing::parse(&t).is_some() {
+                    easing = Some(t);
+                } else if count.is_none() && (t == "infinite" || parse_double(&t).is_some_and(|n| n >= 0.0)) {
+                    count = Some(t);
+                } else if direction.is_none() && matches!(t.as_str(), "normal" | "reverse" | "alternate" | "alternate-reverse") {
+                    direction = Some(t);
+                } else if fill.is_none() && (matches!(t.as_str(), "forwards" | "backwards" | "both") || (t == "none" && name.is_some())) {
+                    fill = Some(t);
+                } else if state.is_none() && matches!(t.as_str(), "running" | "paused") {
+                    state = Some(t);
+                } else if name.is_none() {
+                    name = Some(token.trim_matches(['"', '\'']).to_string());
+                } else {
+                    return None;
+                }
+            }
+            lists.names.push(name.unwrap_or_else(|| "none".into()));
+            lists.durations.push(duration.unwrap_or_else(|| "0s".into()));
+            lists.easings.push(easing.unwrap_or_else(|| "ease".into()));
+            lists.delays.push(delay.unwrap_or_else(|| "0s".into()));
+            lists.iterations.push(count.unwrap_or_else(|| "1".into()));
+            lists.directions.push(direction.unwrap_or_else(|| "normal".into()));
+            lists.fills.push(fill.unwrap_or_else(|| "none".into()));
+            lists.states.push(state.unwrap_or_else(|| "running".into()));
+        }
+        (!lists.names.is_empty()).then_some(lists)
+    }
+
+    /// The i-th animation's timing, the shorter lists repeated (§3).
+    pub fn timing(&self, i: usize) -> Timing {
+        fn at<'a>(list: &'a [String], i: usize, initial: &'a str) -> &'a str {
+            if list.is_empty() { initial } else { &list[i % list.len()] }
+        }
+        let duration = time(at(&self.durations, i, "0s")).unwrap_or(0.0);
+        let delay = time(at(&self.delays, i, "0s")).unwrap_or(0.0);
+        let easing = Easing::parse(at(&self.easings, i, "ease")).unwrap_or_else(Easing::ease);
+        let count = at(&self.iterations, i, "1");
+        let iterations = if count == "infinite" { f64::INFINITY } else { parse_double(count).filter(|&n| n >= 0.0).unwrap_or(1.0) };
+        let direction = match at(&self.directions, i, "normal") {
+            "reverse" => Direction::Reverse,
+            "alternate" => Direction::Alternate,
+            "alternate-reverse" => Direction::AlternateReverse,
+            _ => Direction::Normal,
+        };
+        let fill = match at(&self.fills, i, "none") {
+            "forwards" => Fill::Forwards,
+            "backwards" => Fill::Backwards,
+            "both" => Fill::Both,
+            _ => Fill::None,
+        };
+        Timing { duration, delay, easing, iterations, direction, fill, paused: at(&self.states, i, "running") == "paused" }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transitions_and_easings() {
+        let (p, d, e, l) = TransitionSpec::shorthand("background-color .3s ease-in, transform 200ms").unwrap();
+        assert_eq!(p, vec!["background-color", "transform"]);
+        assert_eq!(d, vec![".3s", "200ms"]);
+        assert_eq!((e[1].as_str(), l[0].as_str()), ("ease", "0s"));
+        let specs = TransitionSpec::of(Some(&p), Some(&d), Some(&e), Some(&l)).unwrap();
+        assert_eq!(specs[0].duration, 300.0);
+        assert_eq!(Easing::parse("steps(4, jump-end)").unwrap().at(0.3), 0.25);
+        assert!((Easing::ease().at(0.5) - 0.8024033877399112).abs() < 1e-6);
+        assert_eq!(Easing::parse("linear(0, 0.25, 1)").unwrap().at(0.25), 0.125);
+        assert_eq!(mix(0xFF0000FF, 0x0000FFFF, 0.5), 0x800080FF);
+    }
+
+    #[test]
+    fn animation_lists() {
+        let l = AnimationLists::shorthand("spin 2s linear infinite").unwrap();
+        let t = l.timing(0);
+        assert_eq!((t.duration, t.iterations), (2000.0, f64::INFINITY));
+        assert_eq!(l.names, vec!["spin"]);
+    }
+}

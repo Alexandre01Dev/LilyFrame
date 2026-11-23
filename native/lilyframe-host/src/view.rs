@@ -1,0 +1,2626 @@
+//! A page in a window (the C# host's LilyFrameView): each frame lays the page out at the window's size with its states,
+//! scrolls it, and draws the core's display list in CSS's painting order into a draw list, with what the host draws
+//! beside it (images, borders by side, form controls, outlines, the focus ring, the selection, the caret, the
+//! scrollbar). Input is in `input.rs`. Everything an engine does (glyphs, textures, the clipboard) goes through `Host`.
+
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+use crate::core;
+use crate::document::{CoreError, Document};
+use crate::draw::{DrawList, Rect, round, snap};
+use crate::field::Field;
+use crate::page::{Control, Page, StateKey};
+use crate::paint;
+use crate::paint_order;
+use crate::scroll::{ScrollAnimation, ScrollBehavior};
+use crate::scrollbar::{Geometry, Scrollbar, ScrollbarStyle, Textures};
+use crate::selection::{SelectionStyle, TextSelection};
+use crate::style::{OVERFLOW_AUTO, OVERFLOW_SCROLL, OVERFLOW_VISIBLE};
+
+/// A glyph as the host rasterized it, in logical pixels: its atlas, size, bearings and UVs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Glyph {
+    pub texture: u32,
+    pub width: f32,
+    pub height: f32,
+    pub bearing_x: f32,
+    pub bearing_y: f32,
+    pub uv: Rect,
+}
+
+/// An image on the GPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageTexture {
+    pub texture: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// What a view asks of its host.
+pub trait Host: Textures {
+    /// A glyph of a font file at a pixel size (fractional or not: 13.333, an h3's 18.72), rasterized; `None` when the
+    /// font has none.
+    fn glyph(&mut self, font_file: &str, size: f32, codepoint: u32) -> Option<Glyph>;
+    /// A logical coordinate on the device's pixel grid: the nearest whole pixel by default (scale 1); a host drawing at a
+    /// scale snaps to its device pixels (half a logical pixel at 2x), where its glyphs are rasterized.
+    fn snap(&self, v: f32) -> f32 {
+        round(v)
+    }
+    /// Whether the engine draws this font's text corrected (FROG_TEXT_RENDERING=edge: one setting for every font of the
+    /// process), at a size it is drawn at: turned text is then rasterized at twice its size, as Edge's weight.
+    fn text_corrected(&mut self, _font_file: &str, _size: f32) -> bool {
+        false
+    }
+    /// The glyph for a pen at `pen_x` (logical px) and the x of its quad: rounded to the device pixel by default, as the
+    /// C# host's CachedFont.Snap; a host whose engine draws text as Edge does places it at a quarter-pixel pen instead
+    /// (FrogLight's EngineHost, the C# host's CachedFont.PlaceGlyph).
+    fn place_glyph(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32) -> Option<(Glyph, f32)> {
+        let g = self.glyph(font_file, size, codepoint)?;
+        Some((g, self.snap(pen_x + g.bearing_x)))
+    }
+    /// An image of the page (an address, or `address|WxH` for an SVG drawn at that size), uploaded; with `rounded`
+    /// (shown width, height, corner radius) its corners cut round; `shown` is the size it is drawn at in physical pixels
+    /// (a host may upload it no larger). Its width and height are always its natural ones. `None` when it is not there.
+    fn image(&mut self, key: &str, rounded: Option<(f32, f32, f32)>, shown: (f32, f32)) -> Option<ImageTexture>;
+    /// An image's natural size, without uploading it.
+    fn image_size(&self, key: &str) -> Option<(u32, u32)>;
+    /// Whether the page has that image (without uploading it).
+    fn has_image(&self, key: &str) -> bool;
+    /// Whether an address is an SVG (drawn at the size it is shown at).
+    fn is_svg(&self, address: &str) -> bool;
+    fn clipboard_set(&mut self, text: &str);
+    fn clipboard_get(&mut self) -> Option<String>;
+    /// The picture of an iframe's page when the host shows that iframe itself (the web view module; later a nested view
+    /// of our own pages), for its content box `content` (window coordinates, logical pixels; `scale` the device's):
+    /// drawn there in the page's painting order. `None`: the iframe shows nothing of its own.
+    fn frame_texture(&mut self, node: usize, content: Rect, scale: f32) -> Option<ImageTexture> {
+        let _ = (node, content, scale);
+        None
+    }
+    /// The pointer over an iframe's node (window coordinates, as the content box `frame_texture` was given): true when
+    /// the host's iframe took it.
+    fn frame_pointer(&mut self, node: usize, pointer: &crate::Pointer) -> bool {
+        let _ = (node, pointer);
+        false
+    }
+    /// The fonts (file, size as `glyph` is asked for it) the page's display list draws its text with, the whole page's
+    /// and not only what is in the window, each time it changes: a host may give back the faces it loaded for others
+    /// (a window resized through font sizes in vw makes new sizes at each width).
+    fn fonts_in_use(&mut self, _fonts: &[(String, f32)]) {}
+}
+
+/// The pointer's look a view asks for: the arrow, or a CSS keyword (LilyFrame's numbering: 0 auto … 35 zoom-out).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorShape {
+    Default,
+    Keyword(u8),
+}
+
+pub const CURSOR_POINTER: u8 = 5;
+pub const CURSOR_TEXT: u8 = 10;
+
+/// Options a view starts with.
+#[derive(Debug, Clone)]
+pub struct ViewOptions {
+    pub scrollbar: ScrollbarStyle,
+    pub behavior: ScrollBehavior,
+    pub selection: SelectionStyle,
+    /// Whether the page restyles itself as the pointer and the focus move (its :hover, :active, :focus…).
+    pub states: bool,
+    pub focus_ring_rgba: u32,
+    pub caret_blink: Duration,
+    /// Whether the page can be zoomed, as a browser's: Ctrl and the wheel, Ctrl + - and 0 (Cmd on a Mac too), and the
+    /// trackpad's pinch when `pinch_zoom`. On by default; off, Ctrl and the wheel scrolls.
+    pub zoom_enabled: bool,
+    /// Whether a trackpad's pinch zooms the page (macOS) as Ctrl and the wheel do, when `zoom_enabled` too. On by default.
+    pub pinch_zoom: bool,
+    /// Whether the window's scrollbars grow with the page's zoom. Off by default, as Edge: the page is zoomed, its bars
+    /// keep their size (the page keeps a gutter of their width over the zoom).
+    pub scrollbar_zooms: bool,
+}
+
+impl Default for ViewOptions {
+    fn default() -> Self {
+        Self {
+            scrollbar: ScrollbarStyle::platform(),
+            behavior: ScrollBehavior::chromium(),
+            selection: SelectionStyle::platform(),
+            states: true,
+            focus_ring_rgba: 0x4CC2FFFF,
+            caret_blink: system_caret_blink(),
+            zoom_enabled: true,
+            pinch_zoom: true,
+            scrollbar_zooms: false,
+        }
+    }
+}
+
+/// The system's caret blink: Windows' GetCaretBlinkTime (0 when blinking is off), 500 ms on macOS, 600 elsewhere.
+pub fn system_caret_blink() -> Duration {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetCaretBlinkTime() -> u32;
+        }
+        // SAFETY: no arguments.
+        let ms = unsafe { GetCaretBlinkTime() };
+        if ms == u32::MAX {
+            return Duration::ZERO;
+        }
+        Duration::from_millis(if ms > 0 && ms < 10_000 { ms as u64 } else { 530 })
+    }
+    #[cfg(not(windows))]
+    {
+        Duration::from_millis(if cfg!(target_os = "macos") { 500 } else { 600 })
+    }
+}
+
+// Chromium's form controls as Edge 158 draws them on Windows 11.
+const CONTROL_BORDER: u32 = 0x767676FF;
+const CONTROL_BORDER_HOVER: u32 = 0x4F4F4FFF;
+const CONTROL_BORDER_PRESSED: u32 = 0x8D8D8DFF;
+const BUTTON_FACE: u32 = 0xEFEFEFFF;
+const BUTTON_FACE_HOVER: u32 = 0xE5E5E5FF;
+const BUTTON_FACE_PRESSED: u32 = 0xF5F5F5FF;
+const FOCUS_RING: u32 = 0x101010FF;
+const RESIZE_GRIP: u32 = 0x666666FF;
+const CONTROL_RADIUS: f32 = 2.0;
+/// A node whose background is its image only (LilyImage.FillMarker): the core paints a FILL, the host no colour.
+pub const FILL_MARKER: u32 = 0x0000_0001;
+
+/// How long the page rests after a scroll before the hover follows what is under the pointer (Chromium's ~100 ms).
+const HOVER_AFTER_SCROLL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// How far outside the window a command is still drawn (shadows, overhanging glyphs).
+const CULL_MARGIN: f32 = 128.0;
+
+/// The page in a window.
+pub struct View {
+    pub page: Page,
+    pub doc: Document,
+    pub options: ViewOptions,
+    pub bounds: Rect,
+    pub fields: HashMap<usize, Field>,
+    pub(crate) scroll_y: f32,
+    pub(crate) motion: ScrollAnimation,
+    pub(crate) bar: Scrollbar,
+    /// The sideways bar (a page wider than its window), its thumb's drag and its held arrow.
+    pub(crate) hbar: Scrollbar,
+    pub(crate) drag_start_x: f32,
+    pub(crate) drag_start_scroll_x: f32,
+    pub(crate) arrow_pressed_x: Instant,
+    pub(crate) arrow_repeated_x: Instant,
+    pub selection: TextSelection,
+    pub(crate) content_height: f32,
+    /// Scrolled sideways (a page wider than its window), bounded by the content's width; a precise gesture's axis lock
+    /// (None until its first movement; 0 free, 1 sideways only, 2 up and down only), as a Mac locks a straight swipe.
+    pub(crate) scroll_x: f32,
+    pub(crate) content_width: f32,
+    pub(crate) axis_lock: Option<u8>,
+    pub(crate) fixed: Option<HashSet<usize>>,
+    pub(crate) clipped: Option<HashSet<usize>>,
+    outlined: Option<Vec<usize>>,
+    pub(crate) hovered: Option<usize>,
+    pub(crate) pressed: Option<usize>,
+    pub(crate) clicks: HashMap<usize, u32>,
+    // The page's states: where the pointer is in the view, what a press is on, the node found under the pointer.
+    pub(crate) states_at: Option<(f32, f32)>,
+    pub(crate) states_active: Option<usize>,
+    states_hover: Option<usize>,
+    states_key: (Option<(f32, f32)>, f32, u64),
+    /// When the page last scrolled (the hover waits for the scroll to end, as Chromium's) and where.
+    scrolled_at: Option<Instant>,
+    scrolled_y: f32,
+    /// The paint order of the display list read at this revision: its commands' nodes and steps.
+    plan: Option<(u64, Vec<Option<usize>>, Vec<crate::paint_order::Step>)>,
+    states_width: f32,
+    states_height: f32,
+    /// A page compiled in the process that a resize could not restyle in place (it adds or removes boxes): to be
+    /// compiled again for the window's size.
+    pub recompile_wanted: bool,
+    /// The node to focus once the page is laid out (the element that had the focus before the page was compiled
+    /// again), and whether visibly.
+    pub refocus: Option<(usize, bool)>,
+    /// How many times the page was replaced by one compiled again (`replace_page`): what a host keeps by node, such as
+    /// its iframes' web views, is read again when it changes.
+    pub page_serial: u64,
+    // Selecting with the mouse.
+    pub(crate) selecting: bool,
+    pub(crate) held: bool,
+    pub(crate) presses: u32,
+    pub(crate) down_at: Instant,
+    pub(crate) down_point: (f32, f32),
+    pub(crate) drag_point: (f32, f32),
+    // The scrollbar's thumb and arrows.
+    pub(crate) drag_start_y: f32,
+    pub(crate) drag_start_scroll: f32,
+    pub(crate) arrow_pressed: Instant,
+    pub(crate) arrow_repeated: Instant,
+    // Fields.
+    pub(crate) editing: Option<usize>,
+    pub(crate) caret_shown: Instant,
+    pub(crate) reveal_caret: bool,
+    pub(crate) field_scroll: HashMap<usize, f32>,
+    pub(crate) field_scroll_y: HashMap<usize, f32>,
+    /// The scroller the current precise gesture is latched to (see `precise_scroll`).
+    pub(crate) scroll_latch: Option<crate::input::ScrollLatch>,
+    /// The current precise scroll's phases (the fingers', the momentum's), as `precise_scroll` was given them.
+    pub(crate) precise_phase: (u8, u8),
+    /// The window's elastic band past an end (macOS's rubber band): pixels the page is drawn past its scroll (negative:
+    /// pulled down past the top), never a scroll position; `stretch_raw` the fingers' pull before the band's resistance;
+    /// `bounce` its way back; `momentum_absorbed` once a momentum reached an end (the rest of it is not applied).
+    pub(crate) stretch: f32,
+    pub(crate) stretch_raw: f32,
+    pub(crate) bounce: Option<crate::scroll::Bounce>,
+    pub(crate) momentum_absorbed: bool,
+    pub(crate) last_precise: Option<Instant>,
+    /// The page's zoom (1 for 100 %): a host lays it out for its window's size over it and draws it that much larger
+    /// (FrogLight: the device's scale times it); `pinch` a pinch in progress (the zoom it began at, the scale the
+    /// fingers made since, where they are in the window); `zoom_anchor` the page point a pinch's zoom keeps under them.
+    pub(crate) zoom: f32,
+    /// The page's own gutter at zoom 1 (its compiled scrollbar width), kept once the zoom changes it.
+    pub(crate) native_gutter: Option<f32>,
+    pub(crate) pinch: Option<(f32, f32, f32, f32)>,
+    pub(crate) zoom_anchor: Option<(f32, f32)>,
+    rest_look: HashMap<usize, (u32, u32)>,
+    pub(crate) field_selecting: bool,
+    pub(crate) field_presses: u32,
+    pub(crate) field_down_at: Instant,
+    pub(crate) field_down_point: (f32, f32),
+    /// A key the view used: the character it would type is not typed (FrogUI's SwallowTypedCharacters).
+    pub(crate) swallow_text: bool,
+    /// Ctrl held (a list box's Ctrl+click adds or takes away an option).
+    pub(crate) ctrl: bool,
+    pub cursor: CursorShape,
+    pub frames: u64,
+    wake: Option<Instant>,
+    fonts_for_faces: HashMap<String, String>,
+    /// What the content's height was walked for (the boxes' revision, what is fixed and clipped).
+    height_for: Option<(u64, u64)>,
+    /// Bumped each time what is fixed and clipped is looked for again.
+    subtrees_version: u64,
+    /// position: sticky against the window's scroll: the sticky boxes not inside another scroll container (found again
+    /// when boxes may have moved), each node under one of them, and how far each is drawn from where the core put it.
+    sticky_for: (u64, u64),
+    sticky_boxes: Vec<StickyBox>,
+    sticky_of: HashMap<usize, usize>,
+    sticky_offsets: HashMap<usize, f32>,
+    /// Where the page's iframes find their pages (the site's folder, the page's): set by the host; None, they show none.
+    pub frame_site: Option<crate::frames::FrameSite>,
+    /// What runs the scripts of the page's iframes (a JS world each): set by the host; None, they do not run.
+    pub worlds: Option<crate::frames::Worlds>,
+    /// The page's iframes showing a page of ours, by node, once drawn or loaded; the nodes of those it has (found once).
+    pub(crate) iframes: HashMap<usize, crate::frames::Frame>,
+    pub(crate) iframe_nodes: Option<Vec<usize>>,
+    /// The iframe pressed in (it has the pointer until the release), the one last under the pointer.
+    pub(crate) pointer_frame: Option<usize>,
+    pub(crate) hover_frame: Option<usize>,
+    /// An iframe's page: its fonts are reported by the page around it (with its own), not to the host.
+    pub(crate) nested: bool,
+    pub(crate) own_fonts: Vec<(String, f32)>,
+    pub(crate) fonts_changed: bool,
+    /// The page's running transitions and animations (CSS Transitions 1, CSS Animations 1), and whether its animations
+    /// were started (with its first frame).
+    transitions: crate::motion::Transitions,
+    animations: crate::motion::Animations,
+    animations_started: bool,
+    motion_epoch: Instant,
+    /// What transitions and animations moved out of the window and the core does not have yet, by node: sent once it
+    /// comes near the window (a spinner scrolled away does not lay the page out at every frame).
+    motion_stale: HashMap<usize, u32>,
+    /// For a node whose transformation waits there and became transformed or stopped being so: whether the core has it
+    /// transformed (what the paint order reads, so that its stacking contexts are the core's).
+    motion_core_transformed: HashMap<usize, bool>,
+    /// A capture's clock: a 60th of a second a frame, whatever the machine's speed (as LilyFrameDesktop's).
+    pub motion_virtual_clock: bool,
+    /// Whether the engine draws text corrected (asked once, at the first turned text).
+    text_corrected: Option<bool>,
+    /// An iframe's page: its parent's clock of this frame (an iframe's animations follow it, a capture's virtual one).
+    pub(crate) motion_clock: Option<f64>,
+    /// The page this one replaced (compiled again), until its elements are matched with this page's (`adopt`).
+    previous: Option<Box<Previous>>,
+    /// What the replaced page had running, carried on with the first frame (its states applied).
+    adoption: Option<Box<Adoption>>,
+}
+
+/// The page a view showed before it was compiled again: its nodes, its transitions and animations.
+struct Previous {
+    nodes: Vec<crate::page::Node>,
+    transitions: crate::motion::Transitions,
+    animations: crate::motion::Animations,
+}
+
+/// A page compiled again (its scripts changed it): the previous page's animations, this page's nodes to the previous
+/// page's (an element's, its text leaves in their order), and how those were drawn.
+struct Adoption {
+    animations: crate::motion::Animations,
+    before: HashMap<usize, usize>,
+    was: HashMap<usize, (crate::motion::Values, Option<f64>)>,
+}
+
+/// A sticky box as the core placed it (as at a scroll of 0) and what holds it.
+#[derive(Debug, Clone, Copy)]
+struct StickyBox {
+    node: usize,
+    /// Its top in the page where the flow puts it, and where the core drew it.
+    y: f32,
+    scene_y: f32,
+    height: f32,
+    top: Option<f32>,
+    bottom: Option<f32>,
+    /// Its containing block's content box (its parent's), which it does not leave.
+    container_top: f32,
+    container_bottom: f32,
+}
+
+impl View {
+    /// The page compiled again (its scripts changed its DOM): a new document for it with the same fonts (and the faces
+    /// `faces` adds), the window, the scroll and the options kept.
+    pub fn replace_page(&mut self, page: Page, faces: &[(String, String)]) -> Result<(), String> {
+        let mut fonts = self.doc.take_fonts();
+        for (face, file) in faces.iter().filter(|f| !f.0.is_empty()) {
+            fonts.faces.entry(face.clone()).or_insert_with(|| file.clone());
+        }
+        let doc = Document::new(fonts, page.nodes.len()).map_err(|e| e.0)?;
+        let (bounds, scroll, pointer, serial) = (self.bounds, self.scroll_y, self.states_at, self.page_serial);
+        let (site, worlds, nested) = (self.frame_site.take(), self.worlds.take(), self.nested);
+        let options = self.options.clone();
+        let mut old = std::mem::replace(self, View::new(page, doc, options));
+        (self.frame_site, self.worlds, self.nested) = (site, worlds, nested);
+        // The same clock (its frames, a capture's virtual one), and what ran on the previous page until `adopt` matches it.
+        (self.frames, self.motion_epoch, self.motion_virtual_clock, self.motion_clock) =
+            (old.frames, old.motion_epoch, old.motion_virtual_clock, old.motion_clock);
+        self.previous = Some(Box::new(Previous {
+            nodes: std::mem::take(&mut old.page.nodes),
+            transitions: std::mem::take(&mut old.transitions),
+            animations: std::mem::take(&mut old.animations),
+        }));
+        drop(old);
+        self.bounds = bounds;
+        self.scroll_y = scroll;
+        self.page_serial = serial + 1;
+        // The pointer is where it was: what it is over is looked for again in the new page.
+        self.states_at = pointer;
+        Ok(())
+    }
+
+    /// The page compiled again (`replace_page`) matched with the one it replaced, `now` giving each previous element's
+    /// node its new one (CSS Animations 1 §3, CSS Transitions 1 §3): its transitions go on on their elements' new nodes
+    /// now; on the first frame, after the states, its animations go on where their elements still list their names (the
+    /// others start, or are cancelled), and what the change restyles moves over the transitions its elements now have.
+    pub fn adopt(&mut self, now: &dyn Fn(usize) -> Option<usize>) {
+        let Some(previous) = self.previous.take() else { return };
+        let Previous { nodes: old, mut transitions, animations } = *previous;
+        let (mut before, mut was) = (HashMap::new(), HashMap::new());
+        let mut add = |new: usize, prev: usize, before: &mut HashMap<usize, usize>| {
+            before.insert(new, prev);
+            let n = &old[prev];
+            let mut values = crate::motion::Values::of(&n.style, n.text_style.rgba);
+            values.font = crate::motion::font_of(&n.text_style);
+            was.insert(new, (values, n.group_opacity));
+        };
+        for (prev, node) in old.iter().enumerate() {
+            if node.text.is_some() {
+                continue;
+            }
+            let Some(new) = now(prev).filter(|&n| n < self.page.nodes.len() && self.page.nodes[n].text.is_none()) else { continue };
+            add(new, prev, &mut before);
+            // Its text leaves, in their order, when it has as many (a colour's transition is theirs).
+            let leaves = |nodes: &[crate::page::Node], n: usize| -> Vec<usize> {
+                nodes[n].children.iter().copied().filter(|&c| nodes[c].text.is_some()).collect()
+            };
+            let (now_leaves, were) = (leaves(&self.page.nodes, new), leaves(&old, prev));
+            if now_leaves.len() == were.len() {
+                for (a, b) in now_leaves.into_iter().zip(were) {
+                    add(a, b, &mut before);
+                }
+            }
+        }
+        let after: HashMap<usize, usize> = before.iter().map(|(&n, &o)| (o, n)).collect();
+        let parents: Vec<Option<usize>> = self.page.nodes.iter().map(|n| n.parent).collect();
+        transitions.remap(&|o| after.get(&o).copied(), &|n| parents.get(n).copied().flatten());
+        self.transitions = transitions;
+        self.animations_started = true;
+        self.adoption = Some(Box::new(Adoption { animations, before, was }));
+    }
+
+    // The first frame of a page compiled again, its states applied: the animations carried on and written, then each
+    // element's colours, transformation and lengths compared with its previous node's as drawn, over its transitions.
+    fn adopted(&mut self, adoption: Adoption) {
+        let now = self.motion_now();
+        let Adoption { animations, before, was } = adoption;
+        self.animations.continue_from(now, animations, &self.page, &before);
+        for (n, fields, _) in self.animations.advance(now, &mut self.page) {
+            self.send_motion(n, fields);
+        }
+        let mut nodes: Vec<usize> = before.keys().copied().collect();
+        nodes.sort_unstable();
+        for n in nodes {
+            let Some((drawn, opacity)) = was.get(&n) else { continue };
+            if self.page.nodes[n].text.is_some() {
+                self.intercept_text(now, n, drawn);
+                continue;
+            }
+            // Its group opacity over its opacity transition.
+            if *opacity != self.page.nodes[n].group_opacity {
+                self.intercept_opacity(now, n, *opacity);
+            }
+            let specs = self.page.nodes[n].motion.as_ref().and_then(|m| m.transitions.clone());
+            if specs.is_none() && !self.transitions.moves(n) {
+                continue;
+            }
+            let target = crate::motion::Values::of(&self.page.nodes[n].style, 0);
+            let shown = self.transitions.intercept(now, n, specs.as_deref(), drawn, &target);
+            let fields = crate::motion::changed_fields(&target, &shown) & !crate::style::field::TEXT_RGBA;
+            if fields == 0 {
+                continue;
+            }
+            crate::motion::write(&mut self.page.nodes[n].style, &shown);
+            self.send_motion(n, fields);
+        }
+    }
+
+    // What a transition or an animation changed of a node, sent to the core (a text leaf's colour as a recolouring, its
+    // font as its text measured again).
+    fn send_motion(&mut self, n: usize, fields: u32) {
+        use crate::style::field;
+        self.motion_stale.remove(&n);
+        self.motion_core_transformed.remove(&n);
+        if self.page.nodes[n].text.is_some() {
+            if fields & field::CONTENT != 0 {
+                self.doc.text_changed(&self.page, n);
+            } else if fields & field::TEXT_RGBA != 0 {
+                self.doc.text_recoloured(n);
+            }
+            return;
+        }
+        let rest = fields & !field::TEXT_RGBA;
+        if rest != 0 {
+            self.doc.restyle(&self.page, n, rest, 0);
+        }
+    }
+
+    // A text leaf going from `current` (its colour and font before) to its text style now, over its element's
+    // transitions: given its colour and font of this moment; its element's strut held with it. The document is told.
+    fn intercept_text(&mut self, now: f64, n: usize, current: &crate::motion::Values) {
+        let parent = self.page.nodes[n].parent;
+        let specs = parent.and_then(|p| self.page.nodes[p].motion.as_ref().and_then(|m| m.transitions.clone()));
+        if specs.is_none() && !self.transitions.moves(n) {
+            return;
+        }
+        let target_style = self.page.nodes[n].text_style.clone();
+        let target = crate::motion::Values::of_text(&target_style);
+        let fixed = self.page.nodes[n].line_height_fixed;
+        let shown = self.transitions.intercept_text(now, n, parent, specs.as_deref(), fixed, current, &target);
+        if shown != target {
+            let t = &mut self.page.nodes[n].text_style;
+            (t.rgba, t.font_size, t.line_height, t.letter_spacing) = (shown.text_rgba, shown.font[0], shown.font[1], shown.font[2]);
+            if shown.font != target.font {
+                self.doc.text_changed(&self.page, n);
+            } else {
+                self.doc.text_recoloured(n);
+            }
+        }
+        if let Some(p) = parent
+            && crate::motion::align_strut(&mut self.page, n, &target_style)
+        {
+            self.doc.restyle(&self.page, p, crate::style::field::CONTENT, 0);
+        }
+    }
+
+    // An element's group opacity going from `current` to what it has now, over its opacity transition; the paint order
+    // planned again when it gains or loses one.
+    fn intercept_opacity(&mut self, now: f64, n: usize, current: Option<f64>) {
+        let target = self.page.nodes[n].group_opacity;
+        let specs = self.page.nodes[n].motion.as_ref().and_then(|m| m.transitions.clone());
+        let shown = self.transitions.intercept_opacity(now, n, specs.as_deref(), current, target);
+        if current.is_none() != shown.is_none() || target.is_none() != shown.is_none() {
+            self.plan = None;
+        }
+        self.page.nodes[n].group_opacity = shown;
+    }
+
+    /// The clock the page's scripts run on in a capture (its transitions' and animations', a 60th of a second a frame,
+    /// as LilyFrameDesktop draws at the screen's rate); None for the system's.
+    pub fn script_clock(&self) -> Option<f64> {
+        self.motion_virtual_clock.then(|| self.motion_now())
+    }
+
+    /// The events the page's CSS animations and transitions gave since the last time (for its scripts, in their order:
+    /// the animations', then the transitions').
+    pub fn take_css_events(&mut self) -> Vec<crate::motion::CssEvent> {
+        if !self.animations.events.any() && !self.transitions.events.any() {
+            return Vec::new();
+        }
+        let mut events = self.animations.events.take();
+        events.extend(self.transitions.events.take());
+        events
+    }
+
+    pub fn new(page: Page, doc: Document, options: ViewOptions) -> View {
+        let now = Instant::now();
+        let mut fields = HashMap::new();
+        for (n, node) in page.nodes.iter().enumerate() {
+            if let Some(spec) = &node.field {
+                fields.insert(n, Field::new((**spec).clone()));
+            }
+        }
+        View {
+            bar: Scrollbar::new(options.scrollbar.clone()),
+            hbar: Scrollbar::new_horizontal(options.scrollbar.clone()),
+            drag_start_x: 0.0,
+            drag_start_scroll_x: 0.0,
+            arrow_pressed_x: now,
+            arrow_repeated_x: now,
+            page,
+            doc,
+            options,
+            bounds: Rect::default(),
+            fields,
+            scroll_y: 0.0,
+            motion: ScrollAnimation::default(),
+            selection: TextSelection::default(),
+            content_height: 0.0,
+            scroll_x: 0.0,
+            content_width: 0.0,
+            axis_lock: None,
+            fixed: None,
+            clipped: None,
+            outlined: None,
+            hovered: None,
+            pressed: None,
+            clicks: HashMap::new(),
+            states_at: None,
+            states_active: None,
+            states_hover: None,
+            states_key: (None, -1.0, u64::MAX),
+            scrolled_at: None,
+            scrolled_y: 0.0,
+            plan: None,
+            states_width: -1.0,
+            states_height: -1.0,
+            recompile_wanted: false,
+            refocus: None,
+            page_serial: 0,
+            selecting: false,
+            held: false,
+            presses: 0,
+            down_at: now - Duration::from_secs(10),
+            down_point: (0.0, 0.0),
+            drag_point: (0.0, 0.0),
+            drag_start_y: 0.0,
+            drag_start_scroll: 0.0,
+            arrow_pressed: now,
+            arrow_repeated: now,
+            editing: None,
+            caret_shown: now,
+            reveal_caret: false,
+            field_scroll: HashMap::new(),
+            field_scroll_y: HashMap::new(),
+            scroll_latch: None,
+            precise_phase: (0, 0),
+            stretch: 0.0,
+            stretch_raw: 0.0,
+            bounce: None,
+            momentum_absorbed: false,
+            last_precise: None,
+            zoom: 1.0,
+            native_gutter: None,
+            pinch: None,
+            zoom_anchor: None,
+            rest_look: HashMap::new(),
+            field_selecting: false,
+            field_presses: 0,
+            field_down_at: now - Duration::from_secs(10),
+            field_down_point: (0.0, 0.0),
+            swallow_text: false,
+            ctrl: false,
+            cursor: CursorShape::Default,
+            frames: 0,
+            wake: None,
+            fonts_for_faces: HashMap::new(),
+            height_for: None,
+            subtrees_version: 0,
+            sticky_for: (u64::MAX, u64::MAX),
+            sticky_boxes: Vec::new(),
+            sticky_of: HashMap::new(),
+            sticky_offsets: HashMap::new(),
+            frame_site: None,
+            worlds: None,
+            iframes: HashMap::new(),
+            iframe_nodes: None,
+            pointer_frame: None,
+            hover_frame: None,
+            nested: false,
+            own_fonts: Vec::new(),
+            fonts_changed: false,
+            transitions: Default::default(),
+            animations: Default::default(),
+            animations_started: false,
+            motion_epoch: now,
+            motion_stale: HashMap::new(),
+            motion_core_transformed: HashMap::new(),
+            motion_virtual_clock: false,
+            motion_clock: None,
+            text_corrected: None,
+            previous: None,
+            adoption: None,
+        }
+    }
+
+    /// The transitions' and animations' clock, in milliseconds.
+    pub(crate) fn motion_now(&self) -> f64 {
+        if let Some(parent) = self.motion_clock {
+            return parent;
+        }
+        if self.motion_virtual_clock {
+            self.frames as f64 * (1000.0 / 60.0)
+        } else {
+            self.motion_epoch.elapsed().as_secs_f64() * 1000.0
+        }
+    }
+
+    /// The page's animations started with its first frame, then the animated nodes and those transitions move given their
+    /// values of this moment, sent to the core (the C# host's frame).
+    fn advance_motion(&mut self) {
+        let now = self.motion_now();
+        // A page compiled again carries on its previous page's (`adopted`, after its states).
+        if !self.animations_started {
+            self.animations_started = true;
+            self.previous = None;
+            if self.adoption.is_none() {
+                self.animations.start(now, &self.page);
+            }
+        }
+        let mut moved = Vec::new();
+        if self.animations.active() {
+            moved.extend(self.animations.advance(now, &mut self.page));
+        }
+        if self.transitions.active() {
+            moved.extend(self.transitions.advance(now, &mut self.page));
+        }
+        // A box that gained or lost a group opacity: a stacking context more or less, the paint order planned again.
+        if std::mem::take(&mut self.animations.layers_changed) | std::mem::take(&mut self.transitions.layers_changed) {
+            self.plan = None;
+        }
+        for (n, fields, toggled) in moved {
+            *self.motion_stale.entry(n).or_default() |= fields;
+            // Becoming transformed or no longer: until it is sent, the core still has it as it was (what the paint order
+            // reads); back as the core has it, nothing to remember.
+            if toggled {
+                let now = self.page.nodes[n].style.transformed();
+                match self.motion_core_transformed.get(&n) {
+                    Some(&core) if core == now => {
+                        self.motion_core_transformed.remove(&n);
+                    }
+                    Some(_) => {}
+                    None => {
+                        self.motion_core_transformed.insert(n, !now);
+                    }
+                }
+            }
+        }
+        if self.motion_stale.is_empty() {
+            return;
+        }
+        // Sent now what is in or near the window; the rest waits until it comes near it (nothing of it is seen meanwhile).
+        let near: Vec<(usize, u32)> = self.motion_stale.iter().filter(|(n, _)| self.near_window(**n)).map(|(&n, &f)| (n, f)).collect();
+        for (n, fields) in near {
+            self.send_motion(n, fields);
+        }
+    }
+
+    /// Whether a node's box, where it is laid out or where its transformation draws it, is within a screen of the window
+    /// (true while there is no box yet).
+    fn near_window(&self, n: usize) -> bool {
+        let Some(b) = self.doc.box_of(n) else { return true };
+        if self.bounds.h <= 0.0 {
+            return true;
+        }
+        let margin = self.bounds.h.max(self.bounds.w) as f64;
+        let dy = self.shift(Some(n)) as f64;
+        let (x, y, w, h) = (b.x, b.y + dy, b.width, b.height);
+        let t = self.page.nodes[n].style.transform();
+        // Where an axis-aligned transformation draws it: x' = a x + e + ew w + eh h, y' = d y + f + fw w + fh h.
+        let (tx, ty, tw, th) = if t[1] == 0.0 && t[2] == 0.0 && t[0] > 0.0 && t[3] > 0.0 {
+            (x + t[4] + t[6] * w + t[8] * h, y + t[5] + t[7] * w + t[9] * h, t[0] * w, t[3] * h)
+        } else {
+            (x, y, w, h)
+        };
+        let seen = |x: f64, y: f64, w: f64, h: f64| {
+            y + h >= -margin && y <= self.bounds.h as f64 + margin && x + w >= -margin && x <= self.bounds.w as f64 + margin
+        };
+        seen(x, y, w, h) || seen(tx, ty, tw, th)
+    }
+
+    /// What a change of state (or a resize) gives the nodes it restyles, where their transitions name what changed: the
+    /// values of this moment, moving to the new ones over time (CSS Transitions 1 §3, the C# Patch's interception).
+    fn intercept_transitions(&mut self, changes: &[crate::page::Changed]) {
+        let now = self.motion_now();
+        for c in changes {
+            let n = c.node;
+            // Its group opacity (a state fading it) over its opacity transition.
+            if let Some(was) = c.opacity {
+                self.intercept_opacity(now, n, was);
+            }
+            if self.page.nodes[n].text.is_none() {
+                let specs = self.page.nodes[n].motion.as_ref().and_then(|m| m.transitions.clone());
+                if specs.is_none() && !self.transitions.moves(n) {
+                    continue;
+                }
+                let target = crate::motion::Values::of(&self.page.nodes[n].style, 0);
+                let shown = self.transitions.intercept(now, n, specs.as_deref(), &c.before, &target);
+                if shown != target {
+                    crate::motion::write(&mut self.page.nodes[n].style, &shown);
+                }
+            } else if c.text || c.recoloured {
+                // A text leaf's colour and font move over its element's transitions (the document is told after).
+                let parent = self.page.nodes[n].parent;
+                let specs = parent.and_then(|p| self.page.nodes[p].motion.as_ref().and_then(|m| m.transitions.clone()));
+                if specs.is_none() && !self.transitions.moves(n) {
+                    continue;
+                }
+                let target_style = self.page.nodes[n].text_style.clone();
+                let target = crate::motion::Values::of_text(&target_style);
+                let fixed = self.page.nodes[n].line_height_fixed;
+                let shown = self.transitions.intercept_text(now, n, parent, specs.as_deref(), fixed, &c.before, &target);
+                let t = &mut self.page.nodes[n].text_style;
+                (t.rgba, t.font_size, t.line_height, t.letter_spacing) = (shown.text_rgba, shown.font[0], shown.font[1], shown.font[2]);
+                if let Some(p) = parent
+                    && crate::motion::align_strut(&mut self.page, n, &target_style)
+                {
+                    self.doc.restyle(&self.page, p, crate::style::field::CONTENT, 0);
+                }
+            }
+        }
+    }
+
+    /// The window's scrollbar in another look (the gutter the page was compiled with stays).
+    pub fn bar_style(&mut self, style: ScrollbarStyle) {
+        self.options.scrollbar = style.clone();
+        self.hbar.style = style.clone();
+        self.bar.style = style;
+    }
+
+    /// The deepest node at a point of the window (what a script's mouse event targets).
+    pub fn node_at(&self, x: f32, y: f32) -> Option<usize> {
+        self.deepest_at(x - self.bounds.x, y - self.bounds.y)
+    }
+
+    pub fn scroll_y(&self) -> f32 {
+        self.scroll_y
+    }
+
+    /// Scrolls to `y` at once (the animation stopped).
+    pub fn set_scroll_y(&mut self, y: f32) {
+        self.motion.stop();
+        self.move_to(y as f64);
+    }
+
+    pub(crate) fn move_to(&mut self, value: f64) {
+        let scroll = value.max(0.0) as f32;
+        if scroll != self.scroll_y {
+            self.bar.touch();
+        }
+        self.scroll_y = scroll;
+    }
+
+    pub fn max_scroll_y(&self) -> f32 {
+        (self.content_height - (self.bounds.h - self.bottom_gutter())).max(0.0)
+    }
+
+    /// The room a classic sideways bar takes at the bottom of the window, so that what is under it can still be
+    /// scrolled to; none for an overlay bar or a page that fits sideways.
+    fn bottom_gutter(&self) -> f32 {
+        if self.hbar.style.gutter > 0.0 && self.max_scroll_x() > 0.0 { self.hbar.style.gutter / self.bar_zoom() } else { 0.0 }
+    }
+
+    /// How thick the sideways bar is where it is shown (0 without it).
+    fn sideways_thickness(&self) -> f32 {
+        if self.max_scroll_x() <= 0.0 {
+            0.0
+        } else if self.hbar.style.gutter > 0.0 {
+            self.hbar.style.gutter
+        } else {
+            self.hbar.style.width
+        }
+    }
+
+    pub(crate) fn scrolls(&self) -> bool {
+        matches!(self.page.nodes[self.page.root()].style.overflow(), OVERFLOW_AUTO | OVERFLOW_SCROLL)
+    }
+
+    /// A precise scroll (a trackpad, a Magic Mouse) as macOS gives it (the engine's window_scroll_event): `dy` pixels,
+    /// positive down, applied at once and never animated, the system's momentum carrying it on after the fingers leave;
+    /// `phase` and `momentum` its codes (`input::scroll_phase`). A gesture is latched to the scroller it began over,
+    /// momentum included, until the next one begins. Returns whether something scrolled or took it.
+    ///
+    /// Past an end the window's page follows the fingers on an elastic band (more and more resistance) and springs back
+    /// when they leave; a momentum that reaches an end bounces with the speed it had (macOS's rubber band).
+    pub fn precise_scroll(&mut self, host: &mut dyn Host, x: f32, y: f32, dx: f32, dy: f32, phase: u8, momentum: u8) -> bool {
+        use crate::input::scroll_phase::{BEGAN, CANCELLED, ENDED, MAY_BEGIN};
+        if (phase == MAY_BEGIN || phase == BEGAN) && momentum == 0 {
+            self.scroll_latch = None;
+            self.axis_lock = None;
+            self.momentum_absorbed = false;
+            // Fingers that grab a band on its way back carry on from where it is.
+            if self.bounce.take().is_some() {
+                self.stretch_raw = crate::scroll::rubber_band_pull(self.stretch, self.bounds.h);
+            }
+        }
+        // The fingers leave: a band let go springs back (a momentum after them, if any, is absorbed).
+        if (phase == ENDED || phase == CANCELLED) && momentum == 0 && self.stretch != 0.0 {
+            self.bounce = Some(crate::scroll::Bounce { from: self.stretch, velocity: 0.0, started: Instant::now() });
+            self.stretch_raw = 0.0;
+            self.momentum_absorbed = true;
+        }
+        self.precise_phase = (phase, momentum);
+        // In the page's units: a zoomed page moves by the fingers' points over its zoom. A nearly straight swipe is
+        // locked to its axis from its first movement, momentum included (a Mac's).
+        let (mut dx, mut dy) = (dx / self.zoom, dy / self.zoom);
+        if self.axis_lock.is_none() && (dx != 0.0 || dy != 0.0) {
+            self.axis_lock = Some(if dx.abs() > 2.0 * dy.abs() { 1 } else if dy.abs() > 2.0 * dx.abs() { 2 } else { 0 });
+        }
+        match self.axis_lock {
+            Some(1) => dy = 0.0,
+            Some(2) => dx = 0.0,
+            _ => {}
+        }
+        if dx != 0.0 && self.scrolls() {
+            self.set_scroll_x(self.scroll_x + dx);
+        }
+        let handled = dy != 0.0
+            && self.pointer(host, crate::input::Pointer { kind: crate::input::PointerKind::Pixels, x, y, button: 0, notches: dy, shift: false });
+        self.last_precise = Some(Instant::now());
+        handled
+    }
+
+    /// The window's page moved by a precise scroll (see `precise_scroll`): by the fingers, on the band past an end; by
+    /// the momentum, up to an end, where the page bounces.
+    pub(crate) fn scroll_pixels(&mut self, delta: f32) {
+        self.motion.stop();
+        let max = self.max_scroll_y();
+        if self.precise_phase.1 == 0 {
+            // The fingers: the band they pulled past an end gives back first, then the page moves.
+            self.bounce = None;
+            let mut d = delta;
+            if self.stretch_raw != 0.0 {
+                let raw = self.stretch_raw + d;
+                if raw != 0.0 && raw.signum() == self.stretch_raw.signum() {
+                    (self.stretch_raw, d) = (raw, 0.0);
+                } else {
+                    (self.stretch_raw, d) = (0.0, raw);
+                }
+            }
+            if d != 0.0 {
+                let to = self.scroll_y + d;
+                if to < 0.0 {
+                    self.set_scroll_y(0.0);
+                    self.stretch_raw = to;
+                } else if to > max {
+                    self.set_scroll_y(max);
+                    self.stretch_raw = to - max;
+                } else {
+                    self.set_scroll_y(to);
+                }
+            }
+            self.stretch = crate::scroll::rubber_band(self.stretch_raw, self.bounds.h);
+            return;
+        }
+        if self.momentum_absorbed {
+            return;
+        }
+        let to = self.scroll_y + delta;
+        if to < 0.0 || to > max {
+            // At an end: the page bounces with the momentum's speed (from the time between its last two events).
+            self.set_scroll_y(to.clamp(0.0, max));
+            let dt = self.last_precise.map_or(1.0 / 60.0, |t| t.elapsed().as_secs_f32()).clamp(1.0 / 240.0, 1.0 / 30.0);
+            let velocity = (delta / dt).clamp(-3000.0, 3000.0);
+            self.bounce = Some(crate::scroll::Bounce { from: self.stretch, velocity, started: Instant::now() });
+            self.momentum_absorbed = true;
+        } else {
+            self.set_scroll_y(to);
+        }
+    }
+
+    /// Whether the window's page is drawn past an end (its elastic band stretched or springing back).
+    pub fn stretched(&self) -> f32 {
+        self.stretch
+    }
+
+    /// Chromium's zoom levels (Ctrl and the wheel, Ctrl + and -; Ctrl 0 back to 100 %), as the C# host's.
+    pub const ZOOM_LEVELS: [f32; 17] =
+        [0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
+
+    /// The page's zoom, as a browser's (1 for 100 %). The host lays the page out for its window's size over it and
+    /// draws it that much larger: FrogLight passes `frame` bounds divided by it and a pixel scale multiplied by it.
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// Sets the page's zoom, within Chromium's levels' range (25 to 500 %).
+    pub fn set_zoom(&mut self, zoom: f32) {
+        self.zoom = zoom.clamp(Self::ZOOM_LEVELS[0], Self::ZOOM_LEVELS[16]);
+        self.apply_gutter();
+    }
+
+    /// The page's gutter for its zoom: its own width over the zoom when the bars keep their size (they are drawn in
+    /// window units, `bar_zoom`), so the room the page keeps is the bar's.
+    fn apply_gutter(&mut self) {
+        let root = self.page.root();
+        let native = *self.native_gutter.get_or_insert(self.page.nodes[root].style.scrollbar_width() as f32);
+        let gutter = if self.options.scrollbar_zooms { native } else { native / self.zoom };
+        if self.page.nodes[root].style.scrollbar_width() as f32 != gutter {
+            self.page.nodes[root].style.set_f64(560, gutter as f64);
+            self.doc.restyle(&self.page, root, crate::style::field::OVERFLOW, 0);
+        }
+    }
+
+    /// How many page units the bars' own units are worth: the zoom when they keep their size over a zoomed page (they
+    /// are measured and drawn in window units), 1 otherwise.
+    fn bar_zoom(&self) -> f32 {
+        if self.options.scrollbar_zooms { 1.0 } else { self.zoom }
+    }
+
+    /// The next zoom level up (+1) or down (-1) from the current one.
+    pub fn zoom_step(&mut self, direction: i32) {
+        let levels = &Self::ZOOM_LEVELS;
+        let mut at = 0;
+        while at < levels.len() - 1 && levels[at] < self.zoom - 0.001 {
+            at += 1;
+        }
+        let next = if direction > 0 {
+            if levels[at] > self.zoom + 0.001 { at } else { at + 1 }
+        } else {
+            at.saturating_sub(1)
+        };
+        self.set_zoom(levels[next.min(levels.len() - 1)]);
+    }
+
+    /// A trackpad's pinch (macOS): the page zooms as Ctrl and the wheel zoom it, when the options allow it
+    /// (`zoom_enabled`, `pinch_zoom`). `scale` what the fingers made since the last call, (`x`, `y`) where they are in
+    /// the window, `phases` `input::pinch_phase` bits. While they move the page is drawn scaled around them
+    /// (`pinch_scale`; a layout of a big page costs more than a frame); when they lift the zoom is applied and the point
+    /// that was under them put back there. Returns whether the zoom changed.
+    pub fn pinch(&mut self, scale: f32, x: f32, y: f32, phases: u8) -> bool {
+        use crate::input::pinch_phase::{BEGAN, CHANGED, ENDED};
+        if !self.options.zoom_enabled || !self.options.pinch_zoom {
+            self.pinch = None;
+            return false;
+        }
+        if self.pinch.is_none() && phases & (BEGAN | CHANGED) != 0 {
+            self.pinch = Some((self.zoom, 1.0, x, y));
+        }
+        let Some((start, made, _, _)) = self.pinch else { return false };
+        let zoom = (start * made * if scale > 0.0 { scale } else { 1.0 }).clamp(Self::ZOOM_LEVELS[0], Self::ZOOM_LEVELS[16]);
+        self.pinch = Some((start, zoom / start, x, y));
+        if phases & ENDED == 0 {
+            return false;
+        }
+        self.pinch = None;
+        if (zoom - self.zoom).abs() < 0.001 {
+            return false;
+        }
+        // The page point under the fingers: its share of the content height, put back under them once laid out.
+        let window_y = y - self.bounds.y * self.zoom;
+        let page_y = self.scroll_y + window_y / self.zoom;
+        self.zoom_anchor = Some((if self.content_height > 0.0 { page_y / self.content_height } else { 0.0 }, window_y));
+        self.set_zoom(zoom);
+        true
+    }
+
+    /// The scale a pinch in progress draws the page at, and about which point of the window (1 when none).
+    pub fn pinch_scale(&self) -> (f32, f32, f32) {
+        self.pinch.map_or((1.0, 0.0, 0.0), |(_, s, x, y)| (s, x, y))
+    }
+
+    /// Scrolls by `delta` from where the motion is going, animated as the wheel or the keyboard animates.
+    pub(crate) fn scroll_by(&mut self, delta: f64, wheel: bool) {
+        let from = if self.motion.running { self.motion.target() } else { self.scroll_y as f64 };
+        let target = (from + delta).clamp(0.0, self.max_scroll_y() as f64);
+        let smooth = if wheel { self.options.behavior.smooth_wheel } else { self.options.behavior.smooth_keyboard };
+        if !smooth {
+            self.set_scroll_y(target as f32);
+            return;
+        }
+        let duration = if wheel {
+            self.options.behavior.wheel_duration(target - self.scroll_y as f64)
+        } else {
+            self.options.behavior.keyboard_duration
+        };
+        self.motion.start(self.scroll_y as f64, target, duration);
+    }
+
+    /// How far a node's commands move up: the scroll, unless it is the window's own box or placed in the window.
+    pub(crate) fn shift(&self, n: Option<usize>) -> f32 {
+        match n {
+            Some(n) if self.scrolls() && n != self.page.root() && !self.fixed.as_ref().is_some_and(|f| f.contains(&n)) => {
+                // A sticky box, and what is under it, held where its inset keeps it (place_sticky).
+                if !self.sticky_of.is_empty()
+                    && let Some(box_node) = self.sticky_of.get(&n)
+                    && let Some(&offset) = self.sticky_offsets.get(box_node)
+                {
+                    return offset - self.scroll_y - self.stretch;
+                }
+                -self.scroll_y - self.stretch
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// position: sticky against the window's scroll (the core places sticky boxes as at a scroll of 0, document ABI 30):
+    /// each sticky box not inside another scroll container, with what is under it, kept inside the window by its top or
+    /// bottom inset without leaving its containing block (its parent's content box). The C# host's PlaceSticky.
+    fn place_sticky(&mut self) {
+        use crate::style::{Length, POSITION_STICKY};
+        let points = |l: Length| if let Length::Points(v) = l { Some(v as f32) } else { None };
+        // Which boxes are sticky and where they are: found again when boxes may have moved or what clips changed.
+        let key = (self.doc.geometry_revision(), self.subtrees_version);
+        if key != self.sticky_for {
+            self.sticky_for = key;
+            self.sticky_boxes.clear();
+            let (fixed, clipped) = (self.fixed.as_ref(), self.clipped.as_ref());
+            for n in 0..self.page.nodes.len() {
+                let node = &self.page.nodes[n];
+                if node.style.position() != POSITION_STICKY
+                    || clipped.is_some_and(|c| c.contains(&n))
+                    || fixed.is_some_and(|f| f.contains(&n))
+                {
+                    continue;
+                }
+                let (Some(b), Some(parent)) = (self.doc.box_of(n), node.parent) else { continue };
+                let Some(around) = self.doc.box_of(parent) else { continue };
+                let inset = node.style.inset();
+                let (top, bottom) = (points(inset[1]), points(inset[3]));
+                if top.is_none() && bottom.is_none() {
+                    continue;
+                }
+                let outer = &self.page.nodes[parent].style;
+                let (border, padding) = (outer.border(), outer.padding());
+                let pad = |l: Length| points(l).unwrap_or(0.0) as f64;
+                let container_top = (around.y + border[1] + pad(padding[1])) as f32;
+                let container_bottom = (around.y + around.height - border[3] - pad(padding[3])) as f32;
+                // The core placed it as at a scroll of 0: one it pinned to the window's edge there (a footer with bottom: 0
+                // below the first screen) is not at its own place; that is found from the box before it, as the flow puts it.
+                let (scene_y, height) = (b.y as f32, b.height as f32);
+                let pinned_bottom = bottom.is_some_and(|b0| (scene_y + height - (self.bounds.h - b0)).abs() < 0.5);
+                let pinned_top = top.is_some_and(|t0| t0 > 0.0 && (scene_y - t0).abs() < 0.5);
+                let y = if pinned_bottom || pinned_top { self.flow_top(n, container_top).unwrap_or(scene_y) } else { scene_y };
+                self.sticky_boxes.push(StickyBox { node: n, y, scene_y, height, top, bottom, container_top, container_bottom });
+            }
+            self.sticky_of.clear();
+            for b in &self.sticky_boxes {
+                let mut stack = vec![b.node];
+                while let Some(n) = stack.pop() {
+                    self.sticky_of.insert(n, b.node);
+                    stack.extend(self.page.nodes[n].children.iter().copied());
+                }
+            }
+        }
+        self.sticky_offsets.clear();
+        for b in &self.sticky_boxes {
+            let (mut offset, view_top) = (0f32, b.y - self.scroll_y);
+            if let Some(top) = b.top.filter(|&top| view_top < top) {
+                offset = (top - view_top).min((b.container_bottom - (b.y + b.height)).max(0.0));
+            } else if let Some(bottom) = b.bottom.filter(|&bottom| view_top + b.height > self.bounds.h - bottom) {
+                offset = -(view_top + b.height - (self.bounds.h - bottom)).min((b.y - b.container_top).max(0.0));
+            }
+            // From where the core drew it to where it belongs at this scroll.
+            self.sticky_offsets.insert(b.node, b.y - b.scene_y + offset);
+        }
+    }
+
+    /// Where a block's border box starts in the flow: below the box before it among its parent's (their margins
+    /// collapsed, both positive), or at its parent's content top for the first.
+    fn flow_top(&self, n: usize, container_top: f32) -> Option<f32> {
+        use crate::style::{Length, FLOAT_NONE, POSITION_ABSOLUTE, POSITION_FIXED};
+        let points = |l: Length| if let Length::Points(v) = l { v as f32 } else { 0.0 };
+        let parent = self.page.nodes[n].parent?;
+        let own = points(self.page.nodes[n].style.margin()[1]);
+        let children = &self.page.nodes[parent].children;
+        let index = children.iter().position(|&c| c == n).unwrap_or(0);
+        for &before in children[..index].iter().rev() {
+            let style = &self.page.nodes[before].style;
+            if matches!(style.position(), POSITION_ABSOLUTE | POSITION_FIXED) || style.float() != FLOAT_NONE {
+                continue;
+            }
+            let Some(b) = self.doc.box_of(before) else { continue };
+            let before_margin = points(style.margin()[3]);
+            return Some((b.y + b.height) as f32 + before_margin.max(own).max(0.0));
+        }
+        Some(container_top + own.max(0.0))
+    }
+
+    /// The deepest node of a sticky box held away from its place, where it is drawn (None if none is there); with
+    /// `interactive`, the nearest node there that reacts to the pointer.
+    fn sticky_at(&self, x: f32, y: f32, interactive: bool) -> Option<usize> {
+        for b in &self.sticky_boxes {
+            let Some(&offset) = self.sticky_offsets.get(&b.node).filter(|&&o| o != 0.0) else { continue };
+            let under = |n: usize| self.sticky_of.get(&n) == Some(&b.node);
+            let mut hit = self.hit_test_page(x + self.scroll_x, y + self.scroll_y - offset, &under);
+            if interactive {
+                while let Some(n) = hit.filter(|&n| !self.page.nodes[n].is_interactive()) {
+                    hit = self.page.nodes[n].parent.filter(|&p| under(p));
+                }
+            }
+            if hit.is_some() {
+                return hit;
+            }
+        }
+        None
+    }
+
+    fn subtrees(&self, test: impl Fn(usize) -> bool, below: bool) -> HashSet<usize> {
+        let mut out = HashSet::new();
+        for n in 0..self.page.nodes.len() {
+            if test(n) {
+                let end = self.page.subtree_end(n);
+                out.extend(if below { n + 1 } else { n }..=end);
+            }
+        }
+        out
+    }
+
+    fn content_extent(&self) -> (f32, f32) {
+        let (mut right, mut bottom) = (0f64, 0f64);
+        let (fixed, clipped) = (self.fixed.as_ref().unwrap(), self.clipped.as_ref().unwrap());
+        for item in &self.doc.scene {
+            let Some(n) = self.doc.node_of(item.id) else { continue };
+            if n == self.page.root() || fixed.contains(&n) || clipped.contains(&n) {
+                continue;
+            }
+            right = right.max(item.x + item.width);
+            bottom = bottom.max(item.y + item.height);
+        }
+        (right as f32, bottom as f32)
+    }
+
+    /// How far the page is scrolled sideways (a page wider than its window).
+    pub fn scroll_x(&self) -> f32 {
+        self.scroll_x
+    }
+
+    /// How far it can scroll sideways: its content's width past the window's (0 when it fits).
+    pub fn max_scroll_x(&self) -> f32 {
+        let room = self.content_width - (self.bounds.w - self.page.nodes[self.page.root()].style.scrollbar_width() as f32);
+        if self.scrolls() && room >= 1.0 { room } else { 0.0 }
+    }
+
+    /// Scrolls sideways to `x`, within the page's width.
+    pub fn set_scroll_x(&mut self, x: f32) {
+        let x = x.clamp(0.0, self.max_scroll_x());
+        if x != self.scroll_x {
+            self.hbar.touch();
+        }
+        self.scroll_x = x;
+    }
+
+    /// A horizontal wheel (a tilting wheel, Shift and the wheel on a Mac): `notches` sideways (positive: right), at once.
+    pub fn wheel_sideways(&mut self, notches: f32) {
+        let delta = self.options.behavior.wheel_delta(notches as f64, self.bounds.w as f64) as f32;
+        self.set_scroll_x(self.scroll_x + delta);
+    }
+
+    pub(crate) fn bar_geometry(&self) -> Geometry {
+        Self::scaled(self.bar_geometry_in_bar_units(), 1.0 / self.bar_zoom())
+    }
+
+    /// A geometry's rectangles times `s`.
+    fn scaled(g: Geometry, s: f32) -> Geometry {
+        if s == 1.0 {
+            return g;
+        }
+        let r = |r: Rect| Rect::new(r.x * s, r.y * s, r.w * s, r.h * s);
+        Geometry { bar: r(g.bar), up: r(g.up), down: r(g.down), thumb: r(g.thumb), shown: g.shown }
+    }
+
+    /// The vertical bar in its own units (the window's when it keeps its size over a zoomed page), short of the corner a
+    /// sideways bar takes when there is one.
+    fn bar_geometry_in_bar_units(&self) -> Geometry {
+        if !self.scrolls() {
+            return Geometry::default();
+        }
+        let z = self.bar_zoom();
+        let gutter = self.native_gutter.filter(|_| z != 1.0).unwrap_or(self.page.nodes[self.page.root()].style.scrollbar_width() as f32);
+        let b = self.bounds;
+        let bounds = Rect::new(b.x * z, b.y * z, b.w * z, b.h * z - self.sideways_thickness());
+        self.bar.measure(bounds, gutter, self.content_height * z, self.scroll_y * z, self.max_scroll_y() * z)
+    }
+
+    /// The sideways bar's parts: along the bottom of the window when the page is wider than it (a classic bar in the
+    /// room it takes there, an overlay bar over the content), short of the vertical bar's corner.
+    pub(crate) fn hbar_geometry(&self) -> Geometry {
+        Self::scaled(self.hbar_geometry_in_bar_units(), 1.0 / self.bar_zoom())
+    }
+
+    /// The sideways bar in its own units (see `bar_geometry_in_bar_units`).
+    fn hbar_geometry_in_bar_units(&self) -> Geometry {
+        if !self.scrolls() || self.max_scroll_x() <= 0.0 {
+            return Geometry::default();
+        }
+        let z = self.bar_zoom();
+        let gutter = self.native_gutter.filter(|_| z != 1.0).unwrap_or(self.page.nodes[self.page.root()].style.scrollbar_width() as f32);
+        let b = Rect::new(self.bounds.x * z, self.bounds.y * z, self.bounds.w * z, self.bounds.h * z);
+        let vertical = self.bar.measure(b, gutter, self.content_height * z, 0.0, self.max_scroll_y() * z);
+        let corner = if vertical.shown { vertical.bar.w } else { 0.0 };
+        self.hbar.measure(
+            Rect::new(b.x, b.y, b.w - corner, b.h),
+            self.hbar.style.gutter,
+            self.content_width * z,
+            self.scroll_x * z,
+            self.max_scroll_x() * z,
+        )
+    }
+
+    /// The topmost node at a point of the whole page, from the scene's boxes, inside every ancestor that clips.
+    pub(crate) fn hit_test_page(&self, x: f32, y: f32, include: &dyn Fn(usize) -> bool) -> Option<usize> {
+        let (x, y) = (x as f64, y as f64);
+        for item in self.doc.scene.iter().rev() {
+            if x < item.x || y < item.y || x >= item.x + item.width || y >= item.y + item.height {
+                continue;
+            }
+            let Some(n) = self.doc.node_of(item.id) else { continue };
+            if n == self.page.root() || !include(n) {
+                continue;
+            }
+            if self.clipped_at(n, x, y) {
+                continue;
+            }
+            return Some(n);
+        }
+        None
+    }
+
+    fn clipped_at(&self, n: usize, x: f64, y: f64) -> bool {
+        let mut at = self.page.nodes[n].parent;
+        while let Some(p) = at {
+            if p == self.page.root() {
+                break;
+            }
+            let node = &self.page.nodes[p];
+            if !(node.style.overflow() == OVERFLOW_VISIBLE && node.field.is_none())
+                && let Some(b) = self.doc.box_of(p)
+                && (x < b.x || y < b.y || x >= b.x + b.width || y >= b.y + b.height)
+            {
+                return true;
+            }
+            at = node.parent;
+        }
+        false
+    }
+
+    /// The deepest node at a point of the view: a box fixed in the window where it is drawn, the rest scrolled.
+    pub(crate) fn deepest_at(&self, x: f32, y: f32) -> Option<usize> {
+        if let Some(fixed) = self.fixed.as_ref().filter(|f| !f.is_empty())
+            && let Some(still) = self.hit_test_page(x, y, &|n| fixed.contains(&n))
+        {
+            return Some(still);
+        }
+        if !self.sticky_boxes.is_empty()
+            && let Some(held) = self.sticky_at(x, y, false)
+        {
+            return Some(held);
+        }
+        let fixed = self.fixed.as_ref();
+        self.hit_test_page(x + self.scroll_x, y + self.scroll_y, &|n| !fixed.is_some_and(|f| f.contains(&n)))
+    }
+
+    /// The nearest node at a point that reacts to the pointer.
+    pub(crate) fn hit_at(&self, x: f32, y: f32) -> Option<usize> {
+        let interactive = |start: Option<usize>| {
+            let mut at = start;
+            while let Some(n) = at {
+                if self.page.nodes[n].is_interactive() {
+                    return Some(n);
+                }
+                at = self.page.nodes[n].parent;
+            }
+            None
+        };
+        if let Some(fixed) = self.fixed.as_ref().filter(|f| !f.is_empty())
+            && let Some(still) = interactive(self.hit_test_page(x, y, &|n| fixed.contains(&n)))
+        {
+            return Some(still);
+        }
+        if !self.sticky_boxes.is_empty()
+            && let Some(held) = self.sticky_at(x, y, true)
+        {
+            return Some(held);
+        }
+        let fixed = self.fixed.as_ref();
+        interactive(self.hit_test_page(x + self.scroll_x, y + self.scroll_y, &|n| !fixed.is_some_and(|f| f.contains(&n))))
+    }
+
+    pub(crate) fn focusable_at(&self, x: f32, y: f32) -> Option<usize> {
+        let mut at = self.deepest_at(x, y);
+        while let Some(n) = at {
+            if self.page.nodes[n].is_focusable() {
+                return Some(n);
+            }
+            at = self.page.nodes[n].parent;
+        }
+        None
+    }
+
+    /// Scrolls the page to the node named `id`, or to the top for `#` or `#top`.
+    pub fn scroll_to_id(&mut self, id: &str) {
+        if id.is_empty() || id.eq_ignore_ascii_case("top") {
+            self.set_scroll_y(0.0);
+            return;
+        }
+        let target = (0..self.page.nodes.len())
+            .find(|&n| self.page.nodes[n].text.is_none() && self.page.nodes[n].name.as_deref() == Some(id));
+        if let Some(b) = target.and_then(|n| self.doc.box_of(n)) {
+            let y = (b.y as f32).clamp(0.0, self.max_scroll_y());
+            self.set_scroll_y(y);
+        }
+    }
+
+    /// The page's states now: the node under the pointer, the pressed one, the focused one; true when they restyled.
+    fn apply_states(&mut self) -> bool {
+        // While the page scrolls, what is under the pointer keeps its hover until the scroll has rested 100 ms, as
+        // Chromium waits (a hover would restyle and lay out the page at every scrolled frame); a pointer move updates it.
+        let now = Instant::now();
+        if self.scroll_y != self.scrolled_y {
+            (self.scrolled_y, self.scrolled_at) = (self.scroll_y, Some(now));
+        }
+        let resting = self.scrolled_at.is_none_or(|t| now.duration_since(t) >= HOVER_AFTER_SCROLL);
+        let key = (self.states_at, self.scroll_y, self.doc.revision());
+        if key != self.states_key && (resting || key.0 != self.states_key.0) {
+            self.states_key = key;
+            self.states_hover = self.states_at.and_then(|(x, y)| self.deepest_at(x, y));
+        } else if !resting && key != self.states_key {
+            let at = self.scrolled_at.unwrap() + HOVER_AFTER_SCROLL;
+            self.wake = Some(self.wake.map_or(at, |w| w.min(at)));
+        }
+        let (focused, visible) = self.doc.focused();
+        let media = self.page.state().media;
+        let state =
+            StateKey { hover: self.states_hover, active: self.states_active, focus: focused.map(|f| (f, visible)), media };
+        self.restyle(state)
+    }
+
+    fn restyle(&mut self, state: StateKey) -> bool {
+        let changes = self.page.set_state(state);
+        self.restyled(changes)
+    }
+
+    /// The page's tree changed (its scripts' changes compiled into it, `LiveStates::restructure`): the page's nodes in
+    /// their new places, the core's document told (subtrees removed, new nodes inserted, changed ones sent again: laid
+    /// out again only there), and what the view keeps by node following its node (a field's text and scroll, an
+    /// iframe's page, the hovered and pressed nodes, transitions and animations; the selection goes). Err: the view is
+    /// then left half changed and the page must be compiled again.
+    pub fn rebase(&mut self, change: &crate::live::TreeChange) -> Result<(), String> {
+        let old_parents: Vec<Option<usize>> = self.page.nodes.iter().map(|n| n.parent).collect();
+        let old_to_new = self.page.rebase(change)?;
+        let recorded: HashSet<usize> = change.records.keys().copied().collect();
+        self.doc.rebase(&self.page, &change.was, &old_parents, &recorded).map_err(|e| e.0)?;
+        let place = |o: usize| old_to_new.get(o).copied().flatten();
+        let remap_map = |m: HashMap<usize, f32>| -> HashMap<usize, f32> { m.into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect() };
+        // Fields: a kept one keeps what was typed and where it scrolled; a new one starts as its page says.
+        let mut fields = HashMap::new();
+        for (o, f) in std::mem::take(&mut self.fields) {
+            if let Some(n) = place(o)
+                && self.page.nodes[n].field.is_some()
+            {
+                fields.insert(n, f);
+            }
+        }
+        for (n, node) in self.page.nodes.iter().enumerate() {
+            if let Some(spec) = &node.field {
+                fields.entry(n).or_insert_with(|| Field::new((**spec).clone()));
+            }
+        }
+        self.fields = fields;
+        self.field_scroll = remap_map(std::mem::take(&mut self.field_scroll));
+        self.field_scroll_y = remap_map(std::mem::take(&mut self.field_scroll_y));
+        self.sticky_offsets = remap_map(std::mem::take(&mut self.sticky_offsets));
+        self.rest_look = std::mem::take(&mut self.rest_look).into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect();
+        self.clicks = std::mem::take(&mut self.clicks).into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect();
+        self.motion_stale = std::mem::take(&mut self.motion_stale).into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect();
+        self.sticky_of.clear();
+        self.sticky_boxes.clear();
+        self.sticky_for = (u64::MAX, u64::MAX);
+        self.hovered = self.hovered.and_then(place);
+        self.pressed = self.pressed.and_then(place);
+        self.states_active = self.states_active.and_then(place);
+        self.states_hover = self.states_hover.and_then(place);
+        self.editing = self.editing.and_then(place);
+        self.refocus = self.refocus.and_then(|(n, v)| place(n).map(|p| (p, v)));
+        // The page's iframes still showing the same page go on in their new places.
+        let frames = self.take_frames();
+        if !frames.is_empty() {
+            self.give_frames(frames, &place);
+        }
+        self.iframe_nodes = None;
+        self.selection = TextSelection::default();
+        (self.fixed, self.clipped, self.outlined, self.plan, self.height_for) = (None, None, None, None, None);
+        self.subtrees_version += 1;
+        // The hover found again where the pointer is.
+        self.states_key = (None, -1.0, u64::MAX);
+        let now = self.motion_now();
+        self.transitions.renumber(&place);
+        self.animations.renumber(&place, now, &self.page, &recorded);
+        self.fonts_changed = true;
+        Ok(())
+    }
+
+    /// Tells the document what a change of states changed; whether something did.
+    fn restyled(&mut self, changes: Vec<crate::page::Changed>) -> bool {
+        if changes.is_empty() {
+            return false;
+        }
+        // A state giving an element animations or taking them away (CSS Animations 1 §3): the new ones started, those
+        // still listed carried on, the others cancelled (before the first frame, the page's are all started then).
+        if self.animations_started {
+            let now = self.motion_now();
+            for c in changes.iter().filter(|c| c.animations) {
+                let list = self.page.nodes[c.node].motion.as_ref().and_then(|m| m.animations.clone());
+                self.animations.restyle(now, c.node, list.as_deref());
+            }
+        }
+        self.intercept_transitions(&changes);
+        const COLOURS: u32 = crate::style::field::RGBA | crate::style::field::TEXT_RGBA | crate::style::field::BORDER_RGBA;
+        let mut colours_only = true;
+        let mut outlines = false;
+        for c in &changes {
+            outlines |= c.outline;
+            if c.fields != 0 || c.semantics != 0 {
+                self.doc.restyle(&self.page, c.node, c.fields, c.semantics);
+                if c.fields & crate::style::field::POSITION != 0 {
+                    self.motion_core_transformed.remove(&c.node);
+                }
+            }
+            if c.text && self.page.nodes[c.node].text.is_some() {
+                self.doc.text_changed(&self.page, c.node);
+            } else if c.recoloured && self.page.nodes[c.node].text.is_some() {
+                self.doc.text_recoloured(c.node);
+            }
+            colours_only &= c.fields & !COLOURS == 0 && c.semantics == 0 && !c.text && !c.host;
+        }
+        // What is fixed or clips can change only with more than colours; the outlined nodes, only when an outline did
+        // (gathering them walks every node).
+        if !colours_only {
+            self.fixed = None;
+            self.clipped = None;
+            self.subtrees_version += 1;
+        }
+        if outlines {
+            self.outlined = None;
+        }
+        true
+    }
+
+    /// Whether the window has to be drawn again although nothing happened.
+    pub fn animating(&self) -> bool {
+        self.motion.running
+            || self.bounce.is_some()
+            || self.bar.pressed_arrow != 0
+            || self.hbar.pressed_arrow != 0
+            || self.selecting
+            || self.field_selecting
+            || (self.bar.style.hide_after > 0.0
+                && (self.bar.visibility() > 0.0 || self.max_scroll_x() > 0.0 && self.hbar.visibility() > 0.0))
+            || self.frames_animating()
+            || self.transitions.active()
+            || self.animations.active()
+            || self.adoption.is_some()
+    }
+
+    /// Whether the window has to be drawn again for something other than transitions and animations (a scroll easing,
+    /// a drag): what a capture waits for (it takes transitions and animations where its clock has them).
+    pub fn settling(&self) -> bool {
+        self.motion.running
+            || self.bounce.is_some()
+            || self.bar.pressed_arrow != 0
+            || self.hbar.pressed_arrow != 0
+            || self.selecting
+            || self.field_selecting
+            || (self.bar.style.hide_after > 0.0
+                && (self.bar.visibility() > 0.0 || self.max_scroll_x() > 0.0 && self.hbar.visibility() > 0.0))
+            || self.frames_animating()
+    }
+
+    /// When the next frame is wanted at the latest (a caret's next blink).
+    pub fn wake_at(&self) -> Option<Instant> {
+        match (self.wake, self.frames_wake_at()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// One frame: the page laid out at `bounds` with its states, drawn into `list`.
+    pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
+        self.bounds = bounds;
+        self.wake = None;
+        // A page compiled in the process follows the window's size (its media queries and viewport units restyled before
+        // it is laid out, as LilyFrameView does); a bundle's, the width ranges it was compiled for.
+        if self.options.states && self.page.is_live() {
+            if (self.states_width, self.states_height) != (bounds.w, bounds.h) && bounds.w > 0.0 && bounds.h > 0.0 {
+                (self.states_width, self.states_height) = (bounds.w, bounds.h);
+                let unapplied = self.page.unapplied();
+                let changes = self.page.resize(bounds.w as f64, bounds.h as f64);
+                self.restyled(changes);
+                self.recompile_wanted |= self.page.unapplied() > unapplied;
+            }
+        } else if self.options.states && self.states_width != bounds.w && bounds.w > 0.0 {
+            self.states_width = bounds.w;
+            let media = self.page.media_for(bounds.w as f64);
+            if media != self.page.state().media {
+                let state = StateKey { media, ..self.page.state() };
+                self.restyle(state);
+            }
+        }
+        self.advance_motion();
+        self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
+        if let Some((n, visible)) = self.refocus.take() {
+            self.doc.focus(&self.page, Some(n), visible);
+        }
+        if self.options.states && self.page.has_states && self.apply_states() {
+            self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
+        }
+        // The first frame of a page compiled again, its states applied: what the previous page had running carried on.
+        if let Some(adoption) = self.adoption.take() {
+            self.adopted(*adoption);
+            self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
+        }
+        self.doc.refresh_scene()?;
+        if self.fixed.is_none() {
+            self.fixed = Some(self.subtrees(|n| self.page.nodes[n].fixed, false));
+        }
+        if self.clipped.is_none() {
+            let root = self.page.root();
+            self.clipped = Some(self.subtrees(
+                |n| n != root && (self.page.nodes[n].style.overflow() != OVERFLOW_VISIBLE || self.page.nodes[n].field.is_some()),
+                true,
+            ));
+        }
+        // The content's height: walked again only when boxes may have moved or what is fixed and clipped changed.
+        let height_key = (self.doc.geometry_revision(), self.subtrees_version);
+        if !self.scrolls() {
+            (self.content_width, self.content_height) = (0.0, 0.0);
+            self.height_for = None;
+        } else if self.height_for != Some(height_key) {
+            (self.content_width, self.content_height) = self.content_extent();
+            self.height_for = Some(height_key);
+        }
+        if self.motion.running {
+            let p = self.motion.position();
+            self.move_to(p);
+        }
+        if let Some(b) = self.bounce {
+            match b.at(Instant::now()) {
+                Some(x) => self.stretch = x,
+                None => (self.stretch, self.bounce) = (0.0, None),
+            }
+        }
+        // Laid out at the zoom a pinch applied: the point that was under the fingers is put back under them.
+        if let Some((fraction, window_y)) = self.zoom_anchor.take() {
+            let to = fraction * self.content_height - window_y / self.zoom;
+            self.move_to(to.clamp(0.0, self.max_scroll_y()) as f64);
+        }
+        self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
+        self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
+        self.place_sticky();
+        self.select_step();
+
+        self.doc.refresh_paint()?;
+        // The text's lines, read from the display list only while something uses them: a selection, a field being edited,
+        // a drag (input reads them on its own when it needs them): a page laid out again need not measure every line.
+        if !self.selection.is_empty() || self.editing.is_some() || self.selecting || self.field_selecting {
+            self.measure_lines();
+        }
+        self.sync_field_focus();
+        self.reveal_caret_now();
+
+        let commands = std::mem::take(&mut self.doc.paint);
+        // The paint order, made again only when the display list changed (not while the page only scrolls).
+        let revision = self.doc.paint_revision();
+        let (owners, steps) = match self.plan.take() {
+            Some((at, owners, steps)) if at == revision => (owners, steps),
+            _ => {
+                let owners: Vec<Option<usize>> = commands.iter().map(|c| self.doc.node_of(c.node)).collect();
+                let kinds: Vec<u32> = commands.iter().map(|c| c.kind).collect();
+                let steps = paint_order::plan(&self.page, &owners, &kinds, &self.motion_core_transformed);
+                self.report_fonts(host, &commands, &owners);
+                (owners, steps)
+            }
+        };
+        // What is drawn: the commands in the window (and a margin), the clips all kept.
+        let shown = |r: &Rect| {
+            r.y + r.h >= bounds.y - CULL_MARGIN
+                && r.y <= bounds.y + bounds.h + CULL_MARGIN
+                && r.x + r.w >= bounds.x - CULL_MARGIN
+                && r.x <= bounds.x + bounds.w + CULL_MARGIN
+        };
+        let (mut clips, mut matrices, mut layers) = (0usize, 0usize, 0usize);
+        let scale = pixel_scale;
+        // Scrolled sideways: what scrolls is moved left once drawn, on whole device pixels; what is fixed in the window
+        // (and the window's own box, the scrollbar) stays (`still` keeps their items' and clips' ranges).
+        let sideways = if self.scrolls() { round(self.scroll_x * scale) / scale } else { 0.0 };
+        let (first_item, first_clip) = (list.items.len(), list.clips.len());
+        let mut still: Vec<(usize, usize, usize, usize)> = Vec::new();
+        for step in steps.iter().copied() {
+            // A box faded as a whole (its group opacity): what it draws, one picture at its opacity.
+            if let Some(faded) = step.layer {
+                if step.layer_end {
+                    if layers > 0 {
+                        list.pop_layer();
+                        layers -= 1;
+                    }
+                } else {
+                    list.push_layer(self.page.nodes[faded].group_opacity.unwrap_or(1.0) as f32);
+                    layers += 1;
+                }
+                continue;
+            }
+            if step.pop {
+                if clips > 0 {
+                    list.pop_clip();
+                    clips -= 1;
+                }
+                continue;
+            }
+            let c = &commands[step.command];
+            let owner = owners[step.command];
+            let dy = self.shift(owner);
+            // A rotated, skewed or flipped box (document ABI 37): what follows drawn through its matrix, which maps the page
+            // as laid out to where it is drawn; about the view's origin and the page's scroll, as the rectangles are.
+            if c.kind == core::PAINT_PUSH_TRANSFORM && !step.clip {
+                let (a, b, cc, d, e, f) = (c.radii[0], c.radii[1], c.radii[2], c.radii[3], c.rect.x, c.rect.y);
+                let (ox, oy) = (bounds.x, bounds.y + dy);
+                let m = crate::draw::multiply(&crate::draw::multiply(&[1.0, 0.0, 0.0, 1.0, -ox, -oy], &[a, b, cc, d, e, f]), &[1.0, 0.0, 0.0, 1.0, ox, oy]);
+                list.push_matrix(m);
+                matrices += 1;
+                continue;
+            }
+            if c.kind == core::PAINT_POP_TRANSFORM && !step.clip {
+                if matrices > 0 {
+                    list.pop_matrix();
+                    matrices -= 1;
+                }
+                continue;
+            }
+            let mut rect = Rect::new(bounds.x + c.rect.x, bounds.y + c.rect.y + dy, c.rect.width, c.rect.height);
+            if (step.clip || c.kind == core::PAINT_FILL || c.kind == core::PAINT_BORDER) && matrices == 0 {
+                rect = snap(rect, scale);
+            }
+            let fixed_here = sideways != 0.0
+                && owner.is_none_or(|n| n == self.page.root() || self.fixed.as_ref().is_some_and(|f| f.contains(&n)));
+            let (items_before, clips_before) = (list.items.len(), list.clips.len());
+            if step.clip {
+                list.push_clip(rect);
+                clips += 1;
+                if fixed_here {
+                    still.push((items_before, list.items.len(), clips_before, list.clips.len()));
+                }
+                continue;
+            }
+            let seen = if sideways != 0.0 && !fixed_here { Rect::new(rect.x - sideways, rect.y, rect.w, rect.h) } else { rect };
+            match c.kind {
+                // Inside a transformation the rectangles are not where they are drawn: all of them are drawn.
+                core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_TEXT if matrices == 0 && !shown(&seen) => {}
+                core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale),
+                core::PAINT_BORDER => self.paint_border(host, list, c, owner, rect, scale),
+                core::PAINT_TEXT => self.paint_glyphs(host, list, c, owner, dy, step.command),
+                core::PAINT_PUSH_CLIP => {
+                    list.push_clip(rect);
+                    clips += 1;
+                }
+                core::PAINT_POP_CLIP if clips > 0 => {
+                    list.pop_clip();
+                    clips -= 1;
+                }
+                _ => {}
+            }
+            if fixed_here {
+                still.push((items_before, list.items.len(), clips_before, list.clips.len()));
+            }
+        }
+        for _ in 0..clips {
+            list.pop_clip();
+        }
+        for _ in 0..matrices {
+            list.pop_matrix();
+        }
+        for _ in 0..layers {
+            list.pop_layer();
+        }
+        self.doc.paint = commands;
+        self.plan = Some((revision, owners, steps));
+        self.paint_caret(list, scale);
+        let (bar_items, bar_clips) = (list.items.len(), list.clips.len());
+        self.paint_scrollbar(host, list, scale);
+        if sideways != 0.0 {
+            still.push((bar_items, list.items.len(), bar_clips, list.clips.len()));
+        }
+        self.paint_outlines(list, scale);
+        // A page without states of its own: the host's ring on what the keyboard focused.
+        if !(self.options.states && self.page.has_states) {
+            let (focused, visible) = self.doc.focused();
+            if let Some(f) = focused.filter(|_| visible) {
+                let node = &self.page.nodes[f];
+                if node.field.is_none()
+                    && node.control == Control::None
+                    && node.outline.is_none()
+                    && let Some(b) = self.doc.box_of(f)
+                {
+                    const GAP: f32 = 2.0;
+                    const WIDTH: f32 = 2.0;
+                    let ring = Rect::new(
+                        bounds.x + b.x as f32 - GAP - WIDTH,
+                        bounds.y + b.y as f32 + self.shift(Some(f)) - GAP - WIDTH,
+                        b.width as f32 + 2.0 * (GAP + WIDTH),
+                        b.height as f32 + 2.0 * (GAP + WIDTH),
+                    );
+                    let radius = node.corner_radius.max(node.style.radii()[0] as f32);
+                    list.ring(ring, self.options.focus_ring_rgba, WIDTH, if radius > 0.0 { radius + GAP + WIDTH } else { 0.0 });
+                }
+            }
+        }
+        if sideways != 0.0 {
+            // Everything drawn moves left but what stays (its ranges, in order).
+            let (mut item, mut clip) = (first_item, first_clip);
+            let move_items = |list: &mut DrawList, to: usize, from: &mut usize| {
+                for i in &mut list.items[*from..to] {
+                    i.rect.x -= sideways;
+                }
+                *from = to;
+            };
+            for &(i0, i1, c0, c1) in &still {
+                move_items(list, i0, &mut item);
+                item = i1;
+                for c in &mut list.clips[clip..c0] {
+                    c.x -= sideways;
+                }
+                clip = c1;
+            }
+            let end = list.items.len();
+            move_items(list, end, &mut item);
+            let clip_end = list.clips.len();
+            for c in &mut list.clips[clip..clip_end] {
+                c.x -= sideways;
+            }
+        }
+        // The iframes not drawn: loaded as Edge loads them; the fonts their pages draw with reported with the page's.
+        if self.iframe_nodes.as_ref().is_none_or(|n| !n.is_empty()) {
+            self.load_undrawn_frames(scale);
+        }
+        if !self.nested && self.take_frame_fonts_changed() {
+            host.fonts_in_use(&self.all_fonts());
+        }
+        self.frames += 1;
+        Ok(())
+    }
+
+    fn corners(&self, c: &core::PaintCommand, owner: Option<usize>, rect: Rect) -> (f32, f32) {
+        match owner {
+            Some(n) if self.page.nodes[n].radii_percent != [0.0; 4] => {
+                let k = self.page.nodes[n].radii_in(rect.w as f64, rect.h as f64);
+                (k[0] as f32, k[3] as f32)
+            }
+            _ => (c.radii[0], c.radii[3]),
+        }
+    }
+
+    fn paint_fill(
+        &mut self,
+        host: &mut dyn Host,
+        list: &mut DrawList,
+        c: &core::PaintCommand,
+        owner: Option<usize>,
+        rect: Rect,
+        scale: f32,
+    ) {
+        let (top, bottom) = self.corners(c, owner, rect);
+        let fill = if owner == Some(self.page.root()) && top == 0.0 && bottom == 0.0 {
+            Rect::new(rect.x - 1.0, rect.y - 1.0, rect.w + 2.0, rect.h + 2.0)
+        } else {
+            rect
+        };
+        match owner {
+            Some(n) if self.page.nodes[n].is_toggle() => self.paint_toggle(host, list, rect, n, scale),
+            Some(n)
+                if matches!(self.page.nodes[n].control, Control::Range | Control::ColorWell | Control::Progress | Control::Meter)
+                    && self.page.nodes[n].gauge.is_some() =>
+            {
+                if c.rgba != FILL_MARKER {
+                    list.rect(rect, self.doc.fill_rgba(c), 0.0, None);
+                }
+                self.paint_gauge(list, rect, n);
+            }
+            Some(n) if self.page.nodes[n].control != Control::None => {
+                let rgba = self.doc.fill_rgba(c);
+                self.paint_control_face(list, rect, n, rgba)
+            }
+            _ if c.rgba != FILL_MARKER => list.rect(fill, self.doc.fill_rgba(c), top, (bottom != top).then_some(bottom)),
+            _ => {}
+        }
+        if let Some(n) = owner
+            && (self.page.nodes[n].background.is_some() || self.page.nodes[n].image.is_some())
+        {
+            self.paint_images(host, list, n, rect, top, scale);
+        }
+        // An iframe showing a page of ours: its page in the content box, where the page paints the iframe.
+        if let Some(n) = owner
+            && self.native_frame(n)
+        {
+            self.paint_iframe(host, list, n, rect, scale);
+            return;
+        }
+        // An iframe the host shows itself: its picture in the content box, where the page paints the iframe.
+        if let Some(n) = owner
+            && self.page.nodes[n].tag.as_deref() == Some("iframe")
+        {
+            let content = self.content_box(rect, n);
+            if content.w > 0.0
+                && content.h > 0.0
+                && let Some(picture) = host.frame_texture(n, content, scale)
+            {
+                list.image(picture.texture, content, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFFFF);
+            }
+        }
+    }
+
+    /// A node's content box from its border box `rect`: less its borders and padding (whatever the padding's units, as
+    /// the C# host reads them).
+    pub(crate) fn content_box(&self, rect: Rect, n: usize) -> Rect {
+        let node = &self.page.nodes[n];
+        let b = node.style.border();
+        let p: [f64; 4] = [0, 1, 2, 3].map(|i| node.style.f64_at(216 + 16 * i + 8));
+        Rect::new(
+            rect.x + (b[0] + p[0]) as f32,
+            rect.y + (b[1] + p[1]) as f32,
+            rect.w - (b[0] + b[2] + p[0] + p[2]) as f32,
+            rect.h - (b[1] + b[3] + p[1] + p[3]) as f32,
+        )
+    }
+
+    fn paint_border(&self, host: &mut dyn Host, list: &mut DrawList, c: &core::PaintCommand, owner: Option<usize>, rect: Rect, scale: f32) {
+        let [left, top, right, bottom] = c.border;
+        if let Some(n) = owner {
+            if self.page.nodes[n].control != Control::None {
+                self.paint_control_frame(host, list, rect, n, scale);
+                return;
+            }
+            if let Some(sides) = &self.page.nodes[n].border_sides {
+                paint::border_sides(list, rect, [top, right, bottom, left], sides);
+                return;
+            }
+        }
+        let radius = self.corners(c, owner, rect).0;
+        if left == top && left == right && left == bottom {
+            list.ring(rect, c.rgba, left, radius);
+            return;
+        }
+        if top > 0.0 {
+            list.rect(Rect::new(rect.x, rect.y, rect.w, top), c.rgba, 0.0, None);
+        }
+        if bottom > 0.0 {
+            list.rect(Rect::new(rect.x, rect.y + rect.h - bottom, rect.w, bottom), c.rgba, 0.0, None);
+        }
+        let inner = rect.h - top - bottom;
+        if left > 0.0 && inner > 0.0 {
+            list.rect(Rect::new(rect.x, rect.y + top, left, inner), c.rgba, 0.0, None);
+        }
+        if right > 0.0 && inner > 0.0 {
+            list.rect(Rect::new(rect.x + rect.w - right, rect.y + top, right, inner), c.rgba, 0.0, None);
+        }
+    }
+
+    /// The node's images over its background and under its children: a picture in its content box, a background
+    /// sized, placed and repeated in its padding box, clipped to its border box.
+    fn paint_images(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, border: Rect, radius: f32, scale: f32) {
+        let images: Vec<Box<crate::page::Image>> =
+            [self.page.nodes[n].background.clone(), self.page.nodes[n].image.clone()].into_iter().flatten().collect();
+        for image in images {
+            if image.alpha <= 0.0 || !host.has_image(&image.address) {
+                continue;
+            }
+            let parent = self.page.nodes[n].parent.unwrap_or(n);
+            let width = self.doc.box_of(parent).map(|b| b.width).unwrap_or(border.w as f64);
+            let area = paint::inset(border, &self.page.nodes[n].style, width, !image.is_background);
+            let clip = if image.is_background { border } else { area };
+            let alpha = round(255.0 * image.alpha.clamp(0.0, 1.0) as f32) as u32;
+            if area.w <= 0.0 || area.h <= 0.0 {
+                continue;
+            }
+            let Some(natural) = host.image_size(&image.address) else {
+                list.rect(clip, (if image.is_background { 0x5A5A5A00 } else { 0xDDDDDD00 }) | alpha, 0.0, None);
+                continue;
+            };
+            let (nw, nh) = (natural.0 as f32, natural.1 as f32);
+            if nw <= 0.0 || nh <= 0.0 {
+                continue;
+            }
+            let (sw, sh) = paint::image_size(&image.size, area, nw, nh);
+            if sw <= 0.0 || sh <= 0.0 {
+                continue;
+            }
+            let (mut x, mut y) = paint::image_position(&image.position, area, sw, sh);
+            let (mut w, mut h) = (sw, sh);
+            let repeat: Vec<&str> = image.repeat.split(' ').filter(|s| !s.is_empty()).collect();
+            let rx = |s: &str| matches!(s, "repeat" | "repeat-x" | "space" | "round");
+            let ry = |s: &str| matches!(s, "repeat" | "repeat-y" | "space" | "round");
+            let mut repeat_x = repeat.first().is_some_and(|&s| rx(s));
+            let mut repeat_y = !repeat.is_empty() && ry(if repeat.len() > 1 { repeat[1] } else { repeat[0] });
+            if repeat.len() == 1 && repeat[0] == "repeat-x" {
+                repeat_y = false;
+            }
+            if repeat.len() == 1 && repeat[0] == "repeat-y" {
+                (repeat_x, repeat_y) = (false, true);
+            }
+            let density = scale.max(1.0);
+            if !repeat_x && !repeat_y {
+                (x, y, w, h) = paint::snap_image(x, y, w, h, density);
+            }
+            let mut key = image.address.clone();
+            if host.is_svg(&image.address) {
+                let (pw, ph) = (round(w * density).max(1.0) as u32, round(h * density).max(1.0) as u32);
+                let sized = format!("{}|{pw}x{ph}", image.address);
+                if host.has_image(&sized) {
+                    key = sized;
+                }
+            }
+            let inner = if image.is_background { 0.0 } else { (radius - (area.x - border.x).max(area.y - border.y)).max(0.0) };
+            let shown = (w * density, h * density);
+            let texture =
+                if inner > 0.5 { host.image(&key, Some((area.w, area.h, inner)), shown) } else { host.image(&key, None, shown) };
+            let Some(texture) = texture.filter(|t| t.texture != 0) else { continue };
+            let start_x = if repeat_x { x - ((x - clip.x) / w).ceil() * w } else { x };
+            let start_y = if repeat_y { y - ((y - clip.y) / h).ceil() * h } else { y };
+            let end_x = if repeat_x { clip.x + clip.w } else { start_x + w };
+            let end_y = if repeat_y { clip.y + clip.h } else { start_y + h };
+            if std::env::var_os("LILYFRAME_DEBUG_IMAGES").is_some() {
+                eprintln!(
+                    "image {key} {}x{} at {x},{y} {w}x{h} clip {clip:?} area {area:?} repeat {repeat:?} size {} pos {}",
+                    texture.width, texture.height, image.size, image.position
+                );
+            }
+            list.push_clip(clip);
+            let mut tiles = 0;
+            let mut ty = start_y;
+            while ty < end_y && tiles < 4096 {
+                let mut tx = start_x;
+                while tx < end_x && tiles < 4096 {
+                    list.image(texture.texture, Rect::new(tx, ty, w, h), Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFF00 | alpha);
+                    tx += w;
+                    tiles += 1;
+                }
+                ty += h;
+            }
+            list.pop_clip();
+        }
+    }
+
+    /// Tells the host which fonts this display list draws its text with (as `paint_glyphs` asks for them).
+    /// How much finer turned text is rasterized: twice its size when the engine draws text corrected (its coverage looked
+    /// up by its colour after sampling keeps Edge's weight there: within 0.5 to 6% of Edge's ink against 4 to 12% at three
+    /// times), three times otherwise; LILY_TURNED_TEXT_SCALE overrides (the C# host's f8936d9f).
+    fn turned_text_scale(&mut self, host: &mut dyn Host, font_file: &str, size: f32) -> f32 {
+        static OVERRIDE: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+        if let Some(scale) = *OVERRIDE.get_or_init(|| {
+            std::env::var("LILY_TURNED_TEXT_SCALE").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|&s| s >= 1.0)
+        }) {
+            return scale;
+        }
+        let corrected = *self.text_corrected.get_or_insert_with(|| host.text_corrected(font_file, size));
+        if corrected { 2.0 } else { 3.0 }
+    }
+
+    fn report_fonts(&mut self, host: &mut dyn Host, commands: &[core::PaintCommand], owners: &[Option<usize>]) {
+        // Each face, font and drawn size (a scaled box's text comes at its drawn size, document ABI 36).
+        let mut faces_and_fonts: Vec<(String, u32, f32, bool)> = Vec::new();
+        {
+            let mut seen: std::collections::HashSet<(&str, u32, u32, bool)> = std::collections::HashSet::new();
+            // Inside a pushed transformation (document ABI 37) a text is rasterized at three times its size.
+            let mut depth = 0usize;
+            for (c, owner) in commands.iter().zip(owners) {
+                match c.kind {
+                    core::PAINT_PUSH_TRANSFORM => depth += 1,
+                    core::PAINT_POP_TRANSFORM => depth = depth.saturating_sub(1),
+                    core::PAINT_TEXT => {
+                        let face = owner.map_or("", |n| self.page.nodes[n].text_style.face.as_str());
+                        if seen.insert((face, c.font, c.font_size.to_bits(), depth > 0)) {
+                            faces_and_fonts.push((face.to_owned(), c.font, c.font_size, depth > 0));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut fonts: Vec<(String, f32)> = Vec::new();
+        for (face, font, drawn, turned) in faces_and_fonts {
+            let own = self.doc.font_size_of(font);
+            let drawn = drawn as f64;
+            let size = if (drawn - own).abs() > 0.001 && drawn > 0.0 { drawn } else { own };
+            let base = crate::document::platform_size(size).max(1.0) as f32;
+            let file = self.font_file(&face);
+            let used = if turned {
+                let k = self.turned_text_scale(host, &file, base);
+                (file, base * k)
+            } else {
+                (file, base)
+            };
+            if !fonts.contains(&used) {
+                fonts.push(used);
+            }
+        }
+        self.own_fonts = fonts;
+        // An iframe's page: reported by the page around it, with its own.
+        if self.nested {
+            self.fonts_changed = true;
+            return;
+        }
+        let all = self.all_fonts();
+        host.fonts_in_use(&all);
+    }
+
+    fn font_file(&mut self, face: &str) -> String {
+        if let Some(f) = self.fonts_for_faces.get(face) {
+            return f.clone();
+        }
+        let file = self.doc.fonts.file_of(face).to_owned();
+        self.fonts_for_faces.insert(face.to_owned(), file.clone());
+        file
+    }
+
+    /// A text line: each glyph the core placed, the host's rasterized glyph on the pixel grid at its pen.
+    /// The text's lines, read from the display list as drawn now (nothing to do when they already are).
+    pub(crate) fn measure_lines(&mut self) {
+        let origin = (self.bounds.x, self.bounds.y);
+        let shifts: Vec<f32> = (0..self.page.nodes.len()).map(|n| self.shift(Some(n))).collect();
+        self.selection.measure(&self.page, &mut self.doc, origin, &|n| shifts[n]);
+    }
+
+    fn paint_glyphs(
+        &mut self,
+        host: &mut dyn Host,
+        list: &mut DrawList,
+        c: &core::PaintCommand,
+        owner: Option<usize>,
+        dy: f32,
+        index: usize,
+    ) {
+        let face = owner.map(|n| self.page.nodes[n].text_style.face.clone()).unwrap_or_default();
+        let file = self.font_file(&face);
+        // At the size of the font the browser makes for the text's (an h3's 18.72px is drawn at 18.71, a control's 13.333px
+        // at 13.33: document::platform_size), fractional or not, as the C# host draws it.
+        // A scaled box's text (document ABI 36) comes at its drawn size in the command, its font's own size otherwise.
+        let own = self.doc.font_size_of(c.font);
+        let drawn = c.font_size as f64;
+        let size = crate::document::platform_size(if (drawn - own).abs() > 0.001 && drawn > 0.0 { drawn } else { own }).max(1.0) as f32;
+        let field_dx = self.field_offset(owner);
+        let field_dy = self.field_offset_y(owner);
+        // Turned, skewed or flipped (a matrix pushed, document ABI 37): rasterized finer and not on the grid, which turns
+        // with it (a glyph resampled from a finer bitmap is as sharp as one rasterized at its angle), as the C# host draws
+        // it: at twice its size when the engine draws text corrected, three times otherwise.
+        let turned = list.has_matrix();
+        let turned_scale = if turned { self.turned_text_scale(host, &file, size) } else { 1.0 };
+        let baseline = if turned { self.bounds.y + c.baseline + dy + field_dy } else { round(self.bounds.y + c.baseline + dy) + field_dy };
+        let current = self.selection.is_current(self.doc.paint_revision(), (self.bounds.x, self.bounds.y));
+        let line = if current { self.selection.line_of(index).cloned() } else { None };
+        let selected = line.as_ref().and_then(|l| self.selection.range(&self.page, l).or_else(|| self.field_range(owner, l)));
+        let rgba = self.doc.text_rgba(c);
+        let mut selected_color = rgba;
+        if let (Some(l), Some((start, end))) = (&line, selected) {
+            let from = l.starts[start] + field_dx;
+            let to = (if end < l.starts.len() { l.starts[end] } else { l.end }) + field_dx;
+            let node = owner.map(|n| &self.page.nodes[n]);
+            let background = node.map(|n| n.selection_rgba).filter(|&v| v > 0).unwrap_or(self.options.selection.background);
+            list.rect(Rect::new(from, l.top + field_dy, to - from, l.bottom - l.top), background, 0.0, None);
+            let text = node.map(|n| n.selection_text_rgba).filter(|&v| v > 0).unwrap_or(self.options.selection.text);
+            if text != 0 {
+                selected_color = text;
+            }
+        }
+        let glyphs = self.doc.glyphs_of(c).to_vec();
+        let (mut at, mut glyph_index) = (0usize, 0usize);
+        for placed in glyphs {
+            let character = line.as_ref().and_then(|l| l.glyphs.get(glyph_index).copied()).unwrap_or(at);
+            glyph_index += 1;
+            at += 1;
+            if placed.codepoint > 0xFFFF {
+                continue;
+            }
+            let pen = self.bounds.x + placed.x + field_dx;
+            let rect = if turned {
+                let Some(g) = host.glyph(&file, size * turned_scale, placed.codepoint) else { continue };
+                if g.width <= 0.0 || g.height <= 0.0 {
+                    continue;
+                }
+                let (k, texture, uv) = (1.0 / turned_scale, g.texture, g.uv);
+                let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
+                list.glyph(texture, Rect::new(pen + g.bearing_x * k, baseline - g.bearing_y * k, g.width * k, g.height * k), uv, if chosen { selected_color } else { rgba });
+                continue;
+            } else {
+                let Some((g, x)) = host.place_glyph(&file, size, placed.codepoint, pen) else {
+                    continue;
+                };
+                if g.width <= 0.0 || g.height <= 0.0 {
+                    continue;
+                }
+                (Rect::new(x, host.snap(baseline - g.bearing_y), g.width, g.height), g)
+            };
+            let (rect, g) = rect;
+            let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
+            list.glyph(g.texture, rect, g.uv, if chosen { selected_color } else { rgba });
+        }
+        if let Some(n) = owner
+            && self.page.nodes[n].text_style.underline
+        {
+            let size = self.page.nodes[n].text_style.font_size as f32;
+            let thickness = round(size / 14.0).max(1.0);
+            let y = baseline + round(size * 0.1).max(1.0);
+            list.rect(Rect::new(round(self.bounds.x + c.rect.x), y, c.rect.width, thickness), rgba, 0.0, None);
+        }
+    }
+
+    fn paint_scrollbar(&mut self, host: &mut dyn Host, list: &mut DrawList, scale: f32) {
+        if self.bar.pressed_arrow != 0 {
+            let now = Instant::now();
+            if now.duration_since(self.arrow_pressed).as_secs_f64() > 0.35
+                && now.duration_since(self.arrow_repeated).as_secs_f64() > 0.05
+            {
+                let step = self.bar.pressed_arrow as f64 * self.options.behavior.arrow_step;
+                let to = (self.scroll_y as f64 + step).clamp(0.0, self.max_scroll_y() as f64);
+                self.set_scroll_y(to as f32);
+                self.arrow_repeated = now;
+            }
+        }
+        // Drawn in the bars' own units (the window's over a zoomed page), then brought to the page's: the host draws the
+        // page the zoom larger, so the bars come out at their own size.
+        let z = self.bar_zoom();
+        let mut own = DrawList::new();
+        let target: &mut DrawList = if z == 1.0 { list } else { &mut own };
+        let g = self.bar_geometry_in_bar_units();
+        self.bar.paint(target, &g, host, scale / z);
+        // The sideways bar, its held arrow repeating as the vertical one's.
+        if self.hbar.pressed_arrow != 0 {
+            let now = Instant::now();
+            if now.duration_since(self.arrow_pressed_x).as_secs_f64() > 0.35
+                && now.duration_since(self.arrow_repeated_x).as_secs_f64() > 0.05
+            {
+                let step = self.hbar.pressed_arrow as f32 * self.options.behavior.arrow_step as f32;
+                self.set_scroll_x(self.scroll_x + step);
+                self.arrow_repeated_x = now;
+            }
+        }
+        let gx = self.hbar_geometry_in_bar_units();
+        self.hbar.paint(target, &gx, host, scale / z);
+        // Where two classic bars meet: the corner square in the track's colour, as Windows and Chromium fill it.
+        if gx.shown && g.shown && self.hbar.style.gutter > 0.0 && self.hbar.style.track != 0 {
+            target.rect(Rect::new(g.bar.x, gx.bar.y, g.bar.w + 1.0, gx.bar.h + 1.0), self.hbar.style.track, 0.0, None);
+        }
+        if z != 1.0 {
+            own.scale_about(0.0, 0.0, 1.0 / z);
+            let clip = list.current_clip_index();
+            list.items.extend(own.items.iter().map(|i| crate::draw::Item { clip, ..*i }));
+        }
+    }
+
+    /// The page's outlines, over its content: a ring around each border box, outside it by the outline's offset.
+    fn paint_outlines(&mut self, list: &mut DrawList, scale: f32) {
+        if self.outlined.is_none() {
+            self.outlined = Some((0..self.page.nodes.len()).filter(|&n| self.page.nodes[n].outline.is_some()).collect());
+        }
+        for &n in self.outlined.as_ref().unwrap() {
+            let node = &self.page.nodes[n];
+            let Some(outline) = &node.outline else { continue };
+            if outline.auto && node.control != Control::None || outline.rgba & 0xFF == 0 {
+                continue;
+            }
+            let Some(b) = self.doc.box_of(n) else { continue };
+            let outside = (outline.offset + outline.width) as f32;
+            let mut ring = Rect::new(
+                self.bounds.x + b.x as f32 - outside,
+                self.bounds.y + b.y as f32 + self.shift(Some(n)) - outside,
+                b.width as f32 + 2.0 * outside,
+                b.height as f32 + 2.0 * outside,
+            );
+            if ring.w <= 0.0 || ring.h <= 0.0 {
+                continue;
+            }
+            let radius = node.corner_radius.max(node.style.radii()[0] as f32);
+            ring = snap(ring, scale);
+            let width = outline.width as f32;
+            if radius > 0.0 {
+                list.ring(ring, outline.rgba, width, (radius + outside).max(0.0));
+            } else if outline.line != crate::page::BorderLine::Solid || outline.sides.is_some() {
+                let side = crate::page::BorderSide { line: outline.line, rgba: outline.rgba, inner_rgba: outline.rgba };
+                paint::border_sides(list, ring, [width; 4], &outline.sides.unwrap_or([side; 4]));
+            } else {
+                paint::ring(list, ring, [width; 4], [outline.rgba; 4]);
+            }
+        }
+    }
+
+    pub(crate) fn is_hot(&self, node: usize, at: Option<usize>) -> bool {
+        let mut a = at;
+        while let Some(n) = a {
+            if n == node {
+                return true;
+            }
+            a = self.page.nodes[n].parent;
+        }
+        false
+    }
+
+    /// A slider, a colour well, a progress bar or a meter as Edge 158 draws them: an 8 px track, centred, its ends round,
+    /// #EFEFEF in #B2B2B2 (a meter's in #CBCBCB), filled #0075FF in #3B75BA to its value (a meter's #107C10, #FFB900 or
+    /// #D83B01 by region); a slider's 16 px thumb #0075FF; a colour well's swatch 4 px inside its padding, in #777777.
+    fn paint_gauge(&self, list: &mut DrawList, rect: Rect, n: usize) {
+        let node = &self.page.nodes[n];
+        let Some(gauge) = node.gauge.as_ref() else { return };
+        let content = self.content_box(rect, n);
+        if node.control == Control::ColorWell {
+            let swatch = Rect::new(content.x + 2.0, content.y + 4.0, content.w - 4.0, content.h - 8.0);
+            if swatch.w > 0.0 && swatch.h > 0.0 {
+                list.rect(swatch, gauge.rgba, 0.0, None);
+                list.ring(swatch, 0x777777FF, 1.0, 0.0);
+            }
+            return;
+        }
+        let track = Rect::new(content.x, content.y + (content.h - 8.0) / 2.0, content.w, 8.0);
+        if track.w <= 0.0 {
+            return;
+        }
+        let meter = node.control == Control::Meter;
+        list.rect(track, 0xEFEFEFFF, 4.0, None);
+        list.ring(track, if meter { 0xCBCBCBFF } else { 0xB2B2B2FF }, 1.0, 4.0);
+        if node.control == Control::Progress && gauge.indeterminate {
+            return;
+        }
+        let fraction = gauge.fraction() as f32;
+        let end = if node.control == Control::Range {
+            content.x + 8.0 + (content.w - 16.0) * fraction
+        } else {
+            content.x + content.w * fraction
+        };
+        if end > track.x {
+            let filled = Rect::new(track.x, track.y, end - track.x, track.h);
+            let fill = if !meter {
+                0x0075FFFF
+            } else {
+                match gauge.region() {
+                    0 => 0x107C10FF,
+                    1 => 0xFFB900FF,
+                    _ => 0xD83B01FF,
+                }
+            };
+            list.rect(filled, fill, 4.0, None);
+            if !meter {
+                list.ring(filled, 0x3B75BAFF, 1.0, 4.0);
+            }
+        }
+        if node.control == Control::Range {
+            list.rect(Rect::new(end - 8.0, content.y + content.h / 2.0 - 8.0, 16.0, 16.0), 0x0075FFFF, 8.0, None);
+        }
+    }
+
+    fn paint_control_face(&self, list: &mut DrawList, rect: Rect, n: usize, rgba: u32) {
+        let face = if self.page.nodes[n].control != Control::Button {
+            rgba
+        } else if self.is_hot(n, self.pressed) && self.is_hot(n, self.hovered) {
+            BUTTON_FACE_PRESSED
+        } else if self.is_hot(n, self.hovered) {
+            BUTTON_FACE_HOVER
+        } else {
+            BUTTON_FACE
+        };
+        list.rect(rect, face, CONTROL_RADIUS, None);
+    }
+
+    /// A checkbox or radio button as Edge 158 draws it on Windows (the C# LilyTogglePainter): its SVG drawn at the
+    /// drawn density (sharp at every zoom), at rest, under the pointer or pressed, checked or not, disabled or not.
+    fn paint_toggle(&self, host: &mut dyn Host, list: &mut DrawList, rect: Rect, n: usize, scale: f32) {
+        let node = &self.page.nodes[n];
+        let (radio, checked, disabled) = (node.control == Control::Radio, node.checked, node.disabled);
+        let state = if disabled {
+            0
+        } else if self.is_hot(n, self.pressed) && self.is_hot(n, self.hovered) {
+            2
+        } else if self.is_hot(n, self.hovered) {
+            1
+        } else {
+            0
+        };
+        let scale = scale.max(1.0);
+        let (w, h) = (((rect.w * scale).round_ties_even() as i32).max(1) as u32, ((rect.h * scale).round_ties_even() as i32).max(1) as u32);
+        let key = format!("lily-toggle|{}|{}|{state}|{}|{w}x{h}", radio as u8, checked as u8, disabled as u8);
+        let texture = host.texture(&key, w, h, &mut || {
+            let svg = crate::svg::toggle_svg(radio, checked, state, disabled, rect.w, rect.h);
+            crate::svg::render(&svg, w, h).unwrap_or_else(|| vec![0; (w * h * 4) as usize])
+        });
+        list.image(texture, rect, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFFFF);
+    }
+
+    /// A drop-down list's arrow, as Edge 158 draws it (the C# LilyTogglePainter.PaintChevron): a chevron 8 px wide and 4
+    /// deep, its stroke about 1.6 px, centred 9.5 px from the box's right edge and 9 px below its top.
+    fn paint_chevron(&self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, rgba: u32, scale: f32) {
+        let scale = scale.max(1.0);
+        let rect = Rect::new(bounds.x + bounds.w - 14.5, bounds.y + 5.5, 10.0, 6.0);
+        let (w, h) = (((rect.w * scale).round_ties_even() as i32).max(1) as u32, ((rect.h * scale).round_ties_even() as i32).max(1) as u32);
+        let key = format!("lily-chevron|{rgba:08x}|{w}x{h}");
+        let texture = host.texture(&key, w, h, &mut || {
+            crate::svg::render(&crate::svg::chevron_svg(rgba), w, h).unwrap_or_else(|| vec![0; (w * h * 4) as usize])
+        });
+        list.image(texture, rect, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFFFF);
+    }
+
+    fn paint_control_frame(&self, host: &mut dyn Host, list: &mut DrawList, rect: Rect, n: usize, scale: f32) {
+        let node = &self.page.nodes[n];
+        let pressed = node.control == Control::Button && self.is_hot(n, self.pressed) && self.is_hot(n, self.hovered);
+        let border = if pressed {
+            CONTROL_BORDER_PRESSED
+        } else if self.is_hot(n, self.hovered) {
+            CONTROL_BORDER_HOVER
+        } else {
+            CONTROL_BORDER
+        };
+        if scale <= 1.001 {
+            // At the screen's own density, as Edge draws it (measured pixel by pixel on a field and a drop-down list): four
+            // crisp 1 px edges, each corner's pixel left out (its 2 px rounding at that size); the C# host's 534fa760.
+            list.rect(Rect::new(rect.x + 1.0, rect.y, rect.w - 2.0, 1.0), border, 0.0, None);
+            list.rect(Rect::new(rect.x + 1.0, rect.y + rect.h - 1.0, rect.w - 2.0, 1.0), border, 0.0, None);
+            list.rect(Rect::new(rect.x, rect.y + 1.0, 1.0, rect.h - 2.0), border, 0.0, None);
+            list.rect(Rect::new(rect.x + rect.w - 1.0, rect.y + 1.0, 1.0, rect.h - 2.0), border, 0.0, None);
+        } else {
+            list.ring(rect, border, 1.0, CONTROL_RADIUS);
+        }
+        if node.control == Control::TextArea {
+            let right = (rect.x + rect.w).floor() - 1.0;
+            let bottom = (rect.y + rect.h).floor() - 1.0;
+            for i in 0..=6 {
+                list.rect(Rect::new(right - 3.0 - i as f32, bottom - 9.0 + i as f32, 1.0, 1.0), RESIZE_GRIP, 0.0, None);
+            }
+            for i in 0..=2 {
+                list.rect(Rect::new(right - 3.0 - i as f32, bottom - 5.0 + i as f32, 1.0, 1.0), RESIZE_GRIP, 0.0, None);
+            }
+        }
+        // A drop-down list's arrow, black (its text's colour when disabled).
+        if node.control == Control::Select {
+            self.paint_chevron(host, list, rect, if node.disabled { 0x1010104D } else { 0x000000FF }, scale);
+        }
+        let ring = if Some(n) == self.editing {
+            node.field.as_ref().and_then(|f| f.focus).is_some_and(|f| f.3)
+        } else {
+            let (focused, visible) = self.doc.focused();
+            matches!(node.control, Control::Button | Control::Select) && focused == Some(n) && visible
+        };
+        if ring {
+            list.ring(Rect::new(rect.x - 2.0, rect.y - 2.0, rect.w + 4.0, rect.h + 4.0), FOCUS_RING, 2.0, CONTROL_RADIUS + 2.0);
+        }
+    }
+
+    // ---- Fields: what painting needs (the rest is in input.rs) ----
+
+    /// The field node a node is part of (itself, or its parent for the field's text leaf).
+    pub(crate) fn field_node_of(&self, n: Option<usize>) -> Option<usize> {
+        let n = n?;
+        if self.page.nodes[n].field.is_some() {
+            return Some(n);
+        }
+        self.page.nodes[n].parent.filter(|&p| self.page.nodes[p].field.is_some())
+    }
+
+    pub(crate) fn field_offset(&self, leaf: Option<usize>) -> f32 {
+        leaf.and_then(|l| self.page.nodes[l].parent)
+            .filter(|p| self.fields.contains_key(p))
+            .map(|p| -self.field_scroll.get(&p).copied().unwrap_or(0.0))
+            .unwrap_or(0.0)
+    }
+
+    pub(crate) fn field_offset_y(&self, leaf: Option<usize>) -> f32 {
+        leaf.and_then(|l| self.page.nodes[l].parent)
+            .filter(|p| self.fields.get(p).is_some_and(|f| f.multiline()))
+            .map(|p| -self.field_scroll_y.get(&p).copied().unwrap_or(0.0))
+            .unwrap_or(0.0)
+    }
+
+    /// A field's padding box (or only inside its border) in the window.
+    pub(crate) fn field_inner(&self, n: usize, padding: bool) -> Option<Rect> {
+        let b = self.doc.box_of(n)?;
+        let s = &self.page.nodes[n].style;
+        let border = s.border();
+        let p = s.padding();
+        let pad = |i: usize| if padding { p[i].points() } else { 0.0 };
+        let (left, top) = ((border[0] + pad(0)) as f32, (border[1] + pad(1)) as f32);
+        let (right, bottom) = ((border[2] + pad(2)) as f32, (border[3] + pad(3)) as f32);
+        Some(Rect::new(
+            self.bounds.x + b.x as f32 + left,
+            self.bounds.y + b.y as f32 + self.shift(Some(n)) + top,
+            (b.width as f32 - left - right).max(0.0),
+            (b.height as f32 - top - bottom).max(0.0),
+        ))
+    }
+
+    fn field_range(&self, leaf: Option<usize>, line: &crate::selection::Line) -> Option<(usize, usize)> {
+        let e = self.editing?;
+        let field = self.fields.get(&e)?;
+        if !field.has_selection() || field.shows_placeholder() || field.spec.leaf != leaf {
+            return None;
+        }
+        let (start, end) = field.selection();
+        let from = start.max(line.start) as isize - line.start as isize;
+        let to = end.min(line.start + line.characters.len()) as isize - line.start as isize;
+        (to > from).then_some((from as usize, to as usize))
+    }
+
+    /// Where the caret is drawn: its x, top and bottom.
+    pub(crate) fn caret_place(&mut self, n: usize) -> Option<(f32, f32, f32)> {
+        let field = self.fields.get(&n)?;
+        let leaf = field.spec.leaf?;
+        let lines: Vec<crate::selection::Line> = self.selection.lines_of(leaf).into_iter().cloned().collect();
+        if lines.is_empty() {
+            let b = self.doc.box_of(leaf)?;
+            let top = self.bounds.y + b.y as f32 + self.shift(Some(leaf)) + self.field_offset_y(Some(leaf));
+            return Some((self.bounds.x + b.x as f32, top, top + b.height as f32));
+        }
+        let caret = if field.shows_placeholder() { 0 } else { field.caret };
+        let line = lines
+            .iter()
+            .find(|l| caret >= l.start && caret < l.start + l.characters.len())
+            .or_else(|| lines.iter().rev().find(|l| caret >= l.start))
+            .unwrap_or(&lines[0]);
+        let i = caret.saturating_sub(line.start).min(line.starts.len());
+        let x =
+            (if i < line.starts.len() { line.starts[i] } else { line.end }) - self.field_scroll.get(&n).copied().unwrap_or(0.0);
+        // The page's own font at the leaf's size, as the C# host measures the caret (its descent may come negative).
+        let style = crate::page::TextStyle { face: String::new(), ..self.page.nodes[leaf].text_style.clone() };
+        let (ascent, descent) = self.doc.line_metrics(&style);
+        let dy = self.field_offset_y(Some(leaf));
+        Some((x, line.baseline + dy - round(ascent.abs() as f32), line.baseline + dy + round(descent.abs() as f32)))
+    }
+
+    fn paint_caret(&mut self, list: &mut DrawList, scale: f32) {
+        let Some(n) = self.editing else { return };
+        let Some(field) = self.fields.get(&n) else { return };
+        if field.has_selection() && !field.shows_placeholder() || field.spec.read_only {
+            return;
+        }
+        let rgba = field.spec.caret_rgba;
+        let Some((x, top, bottom)) = self.caret_place(n) else { return };
+        let blink = self.options.caret_blink;
+        if blink > Duration::ZERO {
+            let elapsed = self.caret_shown.elapsed().as_secs_f64() * 1000.0;
+            let half = blink.as_secs_f64() * 1000.0;
+            let shown = (elapsed / half) as u64 % 2 == 0;
+            self.wake =
+                Some(Instant::now() + Duration::from_secs_f64((half - elapsed % half) / 1000.0) + Duration::from_millis(1));
+            if !shown {
+                return;
+            }
+        }
+        let s = scale.max(1.0);
+        let x = (x * s).floor() / s;
+        let inner = self.field_inner(n, false);
+        if let Some(clip) = inner {
+            list.push_clip(clip);
+        }
+        list.rect(Rect::new(x, top, 1.0 / s * round(s).max(1.0), bottom - top), rgba, 0.0, None);
+        if inner.is_some() {
+            list.pop_clip();
+        }
+    }
+
+    /// The field the keyboard focus is in follows the core's focus; a field reached by Tab selects its text.
+    pub(crate) fn sync_field_focus(&mut self) {
+        let (focused, visible) = self.doc.focused();
+        let node = self.field_node_of(focused);
+        if node == self.editing {
+            return;
+        }
+        if let Some(old) = self.editing {
+            self.look(old, false);
+        }
+        self.editing = node.filter(|n| self.fields.contains_key(n));
+        let Some(n) = self.editing else { return };
+        self.look(n, true);
+        if visible && let Some(f) = self.fields.get_mut(&n) {
+            f.select_all();
+        }
+        self.show_caret();
+    }
+
+    fn look(&mut self, n: usize, focused: bool) {
+        let Some(focus) = self.page.nodes[n].field.as_ref().and_then(|f| f.focus) else { return };
+        if !(self.options.states && self.page.has_states) {
+            if focused {
+                let s = &self.page.nodes[n].style;
+                self.rest_look.insert(n, (s.rgba(), s.border_rgba()));
+                let (rgba, border) = (focus.0.unwrap_or(s.rgba()), focus.1.unwrap_or(s.border_rgba()));
+                self.page.nodes[n].style.set_rgba(rgba);
+                self.page.nodes[n].style.set_border_rgba(border);
+            } else if let Some((rgba, border)) = self.rest_look.remove(&n) {
+                self.page.nodes[n].style.set_rgba(rgba);
+                self.page.nodes[n].style.set_border_rgba(border);
+            }
+            self.doc.restyle(&self.page, n, crate::style::field::RGBA | crate::style::field::BORDER_RGBA, 0);
+        }
+        if let (Some(text), Some(field)) = (focus.2, self.fields.get(&n))
+            && let Some(leaf) = field.spec.leaf
+            && !field.shows_placeholder()
+        {
+            let rgba = if focused { text } else { field.spec.value_rgba };
+            if self.page.nodes[leaf].text_style.rgba != rgba {
+                self.page.nodes[leaf].text_style.rgba = rgba;
+                self.doc.text_changed(&self.page, leaf);
+            }
+        }
+    }
+
+    pub(crate) fn show_caret(&mut self) {
+        self.caret_shown = Instant::now();
+        self.reveal_caret = true;
+    }
+
+    /// A field's value changed: its text leaf shows it, in its colour.
+    pub(crate) fn field_changed(&mut self, n: usize) {
+        let Some(field) = self.fields.get_mut(&n) else { return };
+        field.changed = false;
+        let Some(leaf) = field.spec.leaf else { return };
+        let shown = field.shown();
+        let color = if field.shows_placeholder() {
+            field.spec.placeholder_rgba
+        } else if Some(n) == self.editing
+            && let Some(t) = field.spec.focus.and_then(|f| f.2)
+        {
+            t
+        } else {
+            field.spec.value_rgba
+        };
+        let node = &mut self.page.nodes[leaf];
+        if node.text.as_deref() != Some(shown.as_str()) || node.text_style.rgba != color {
+            node.text = Some(shown);
+            node.text_style.rgba = color;
+            self.doc.text_changed(&self.page, leaf);
+        }
+        self.show_caret();
+    }
+
+    pub(crate) fn field_max_scroll_y(&self, n: usize) -> f32 {
+        let Some(leaf) = self.fields.get(&n).and_then(|f| f.spec.leaf) else { return 0.0 };
+        let Some(inner) = self.field_inner(n, true) else { return 0.0 };
+        let bottom = self.selection.lines_of(leaf).iter().map(|l| l.bottom).fold(inner.y, f32::max);
+        (bottom - (inner.y + inner.h)).max(0.0)
+    }
+
+    fn reveal_caret_now(&mut self) {
+        if !self.reveal_caret {
+            return;
+        }
+        let Some(n) = self.editing else { return };
+        self.reveal_caret = false;
+        let multiline = self.fields.get(&n).is_some_and(|f| f.multiline());
+        if multiline {
+            let (Some(inner), Some(place)) = (self.field_inner(n, true), self.caret_place(n)) else { return };
+            let mut scroll = self.field_scroll_y.get(&n).copied().unwrap_or(0.0);
+            if place.2 > inner.y + inner.h {
+                scroll += place.2 - (inner.y + inner.h);
+            } else if place.1 < inner.y {
+                scroll -= inner.y - place.1;
+            }
+            let max = self.field_max_scroll_y(n);
+            self.field_scroll_y.insert(n, scroll.clamp(0.0, max));
+            return;
+        }
+        let (Some(b), Some(caret)) = (self.doc.box_of(n), self.caret_place(n)) else { return };
+        let s = &self.page.nodes[n].style;
+        let (border, padding) = (s.border(), s.padding());
+        let left = self.bounds.x + (b.x + border[0] + padding[0].points()) as f32;
+        let right = self.bounds.x + (b.x + b.width - border[2] - padding[2].points()) as f32;
+        let mut scroll = self.field_scroll.get(&n).copied().unwrap_or(0.0);
+        let x = caret.0 + scroll;
+        if x - scroll > right - 1.0 {
+            scroll = x - right + 1.0;
+        } else if x - scroll < left {
+            scroll = x - left;
+        }
+        let leaf = self.fields[&n].spec.leaf;
+        let end = leaf.map(|l| self.selection.lines_of(l).iter().map(|l| l.end).fold(left, f32::max)).unwrap_or(left);
+        self.field_scroll.insert(n, scroll.clamp(0.0, (end + 1.0 - right).max(0.0)));
+    }
+}

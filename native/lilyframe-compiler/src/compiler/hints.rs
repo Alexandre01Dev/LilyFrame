@@ -1,0 +1,157 @@
+//! HTML's presentational attributes as the declarations Chromium maps them to (the C# `HtmlCssCompiler.Hints.cs`).
+
+use super::Compilation;
+use crate::css_parser::Declaration;
+use crate::html::{Dom, ElementId};
+use crate::number::{format_double, parse_double};
+
+impl Compilation {
+    pub(crate) fn hints(&mut self, element: ElementId) -> Vec<Declaration> {
+        hints(&self.dom, element)
+    }
+
+    pub(crate) fn pixels(&self, value: Option<&str>) -> Option<i32> {
+        pixels(value)
+    }
+
+    pub(crate) fn dimension(&self, value: &str) -> Option<String> {
+        dimension(Some(value))
+    }
+}
+
+fn add(hints: &mut Vec<Declaration>, property: &str, value: String) {
+    hints.push(Declaration { property: property.to_string(), value, important: false });
+}
+
+pub fn hints(dom: &Dom, element: ElementId) -> Vec<Declaration> {
+    let e = &dom[element];
+    let attribute = |id: ElementId, name: &str| dom[id].attr(name).map(|v| v.trim().to_string());
+    // An outer svg's width and height attributes are its CSS width and height too.
+    if matches!(e.tag.as_str(), "img" | "video" | "embed" | "object" | "svg") {
+        let mut dimensions = Vec::new();
+        for name in ["width", "height"] {
+            if let Some(size) = dimension(attribute(element, name).as_deref()) {
+                add(&mut dimensions, name, size);
+            }
+        }
+        return dimensions;
+    }
+    if !matches!(e.tag.as_str(), "table" | "td" | "th" | "tr" | "tbody" | "thead" | "tfoot" | "col" | "colgroup" | "iframe") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let size = |out: &mut Vec<Declaration>, attr: &str, property: &str| {
+        if let Some(s) = dimension(attribute(element, attr).as_deref()) {
+            add(out, property, s);
+        }
+    };
+    let colour = |out: &mut Vec<Declaration>| {
+        if let Some(color) = attribute(element, "bgcolor").filter(|c| !c.is_empty()) {
+            let v = if color.starts_with('#') || !color.bytes().all(|b| b.is_ascii_hexdigit()) { color } else { format!("#{color}") };
+            add(out, "background-color", v);
+        }
+    };
+    let aligns = |out: &mut Vec<Declaration>| {
+        if let Some(align) = attribute(element, "align").map(|a| super::lower_invariant(&a)) {
+            if matches!(align.as_str(), "left" | "right" | "center" | "justify") {
+                add(out, "text-align", align);
+            }
+        }
+        if let Some(valign) = attribute(element, "valign").map(|a| super::lower_invariant(&a)) {
+            if matches!(valign.as_str(), "top" | "middle" | "bottom" | "baseline") {
+                add(out, "vertical-align", valign);
+            }
+        }
+    };
+    match e.tag.as_str() {
+        "table" => {
+            size(&mut out, "width", "width");
+            size(&mut out, "height", "height");
+            colour(&mut out);
+            if let Some(spacing) = pixels(attribute(element, "cellspacing").as_deref()) {
+                add(&mut out, "border-spacing", format!("{spacing}px"));
+            }
+            let border = border_of(dom, element);
+            if border > 0 {
+                add(&mut out, "border-width", format!("{border}px"));
+                add(&mut out, "border-style", "outset".into());
+            }
+            if attribute(element, "align").map(|a| super::lower_invariant(&a)).as_deref() == Some("center") {
+                add(&mut out, "margin-left", "auto".into());
+                add(&mut out, "margin-right", "auto".into());
+            }
+        }
+        "td" | "th" => {
+            size(&mut out, "width", "width");
+            size(&mut out, "height", "height");
+            colour(&mut out);
+            aligns(&mut out);
+            if e.has_attr("nowrap") {
+                add(&mut out, "white-space", "nowrap".into());
+            }
+            let mut table = e.parent;
+            while let Some(t) = table.filter(|&t| dom[t].tag != "table") {
+                table = dom[t].parent;
+            }
+            if let Some(table) = table {
+                if let Some(padding) = pixels(attribute(table, "cellpadding").as_deref()) {
+                    add(&mut out, "padding", format!("{padding}px"));
+                }
+                if border_of(dom, table) > 0 {
+                    add(&mut out, "border-width", "1px".into());
+                    add(&mut out, "border-style", "inset".into());
+                    add(&mut out, "border-color", "inherit".into());
+                }
+            }
+        }
+        "tr" | "tbody" | "thead" | "tfoot" => {
+            size(&mut out, "height", "height");
+            colour(&mut out);
+            aligns(&mut out);
+        }
+        "col" | "colgroup" => size(&mut out, "width", "width"),
+        "iframe" => {
+            // Chromium: width and height as lengths, and frameborder="0" (or anything that does not start with a
+            // non-zero number) takes its border away.
+            size(&mut out, "width", "width");
+            size(&mut out, "height", "height");
+            if let Some(frame_border) = e.attr("frameborder") {
+                if pixels(Some(frame_border.trim())).unwrap_or(0) == 0 {
+                    add(&mut out, "border-width", "0px".into());
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// A table's `border` attribute: its pixels, 1 when it is there without a number; 0 without it.
+fn border_of(dom: &Dom, table: ElementId) -> i32 {
+    match dom[table].attr("border") {
+        None => 0,
+        Some(v) => pixels(Some(v.trim())).unwrap_or(1),
+    }
+}
+
+/// A non-negative integer as HTML reads one (its leading digits), or None.
+pub fn pixels(value: Option<&str>) -> Option<i32> {
+    let value = value?;
+    let digits = value.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    value[..digits].parse::<i32>().ok()
+}
+
+/// A dimension attribute (width, height): pixels, or a percentage; None when it is neither (or zero).
+pub fn dimension(value: Option<&str>) -> Option<String> {
+    let trimmed = value?.trim();
+    let end = trimmed.bytes().take_while(|&b| b.is_ascii_digit() || b == b'.').count();
+    if end == 0 {
+        return None;
+    }
+    let n = parse_double(&trimmed[..end]).filter(|&n| n > 0.0)?;
+    let number = format_double(n);
+    Some(if trimmed.as_bytes().get(end) == Some(&b'%') { format!("{number}%") } else { format!("{number}px") })
+}

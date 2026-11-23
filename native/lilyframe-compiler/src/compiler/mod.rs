@@ -1,0 +1,449 @@
+//! The compiler, ported from the C# `HtmlCssCompiler.cs` and its partial files: a page and its style sheets to the
+//! core's node tree. Each C# partial is a module here, each adding to `Compilation`'s `impl`.
+
+mod apply;
+mod build;
+mod compute;
+mod finish;
+mod grid;
+mod hints;
+mod paint;
+mod pseudo;
+mod states;
+mod structure;
+
+pub use structure::DomChanges;
+pub mod transform;
+
+/// A CSS colour as straight 0xRRGGBBAA (the C# `HtmlCssCompiler.ParseColor`): what an SVG image's paints are read with.
+pub use paint::parse_color;
+
+use crate::casing::InvariantCase;
+use crate::cascade::{Cascade, CascadeSeed, Cascaded, Loader, Media, Origin, SheetInput};
+use std::cell::RefCell;
+use crate::computed::{CompiledScrollbar, Computed};
+use crate::html::{self, Dom, ElementId, DOCUMENT};
+use crate::node::{NodeId, Tree};
+use crate::ui::UiOverflow;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+pub type ImageSizeFn = Rc<dyn Fn(&str) -> Option<(f64, f64)>>;
+pub type FontMetricsFn = Rc<dyn Fn(&str, f64) -> Option<(f64, f64)>>;
+pub type TextWidthFn = Rc<dyn Fn(&str, f64, &str) -> Option<f64>>;
+pub type ResolveFn = Rc<dyn Fn(&str) -> Option<String>>;
+
+/// The platform a page is compiled for (`LilyPlatform`): its attributes on the root element.
+#[derive(Clone, Debug, Default)]
+pub struct Platform {
+    pub platforms: String,
+    pub target: String,
+}
+
+pub const PLATFORM_ATTRIBUTE: &str = "data-lily-platform";
+pub const TARGET_ATTRIBUTE: &str = "data-lily-target";
+
+/// `CompileOptions`.
+#[derive(Clone)]
+pub struct CompileOptions {
+    pub stylesheets: Vec<String>,
+    pub load_stylesheet: Option<Loader>,
+    pub viewport_width: f64,
+    pub viewport_height: f64,
+    /// The colour scheme `prefers-color-scheme` is answered with: Some(true) dark, Some(false) light, None the
+    /// platform's (as Edge follows the system's theme: `site::platform_dark`).
+    pub color_scheme_dark: Option<bool>,
+    /// Shown as a browser running its scripts shows it (Edge; the default): a noscript is not rendered, its content
+    /// raw text as the HTML parser reads it then.
+    pub scripting: bool,
+    pub root_id: Option<String>,
+    pub standards_mode: Option<bool>,
+    pub xhtml: bool,
+    pub scrollbar_width: f64,
+    pub thin_scrollbar_width: f64,
+    pub font_faces: Option<HashSet<String>>,
+    pub installed_families: Option<HashSet<String>>,
+    pub best_effort: bool,
+    pub states: bool,
+    pub platform: Option<Platform>,
+    pub image_size: Option<ImageSizeFn>,
+    pub font_metrics: Option<FontMetricsFn>,
+    pub text_width: Option<TextWidthFn>,
+    pub resolve_image: Option<ResolveFn>,
+    /// The static site the page belongs to (its folder, the page's folder): an iframe's `src` names a file of it.
+    /// None: only `srcdoc` iframes have a page.
+    pub site: Option<(String, String)>,
+    /// Whether iframes' scripts may run; true by default.
+    pub iframe_scripts: bool,
+    /// The page's stylesheets as its last compilation parsed them (a live page compiled again after its scripts changed
+    /// its DOM): the same ones are not parsed again. None: each compilation parses them.
+    pub cascade_seed: Option<Rc<RefCell<CascadeSeed>>>,
+    /// The compilation kept with the page even without states (a page whose scripts change it: its DOM's changes are
+    /// compiled into its tree, `CompiledPage::restructure`).
+    pub keep_compilation: bool,
+}
+
+impl Default for CompileOptions {
+    fn default() -> Self {
+        CompileOptions {
+            stylesheets: Vec::new(),
+            load_stylesheet: None,
+            viewport_width: 1000.0,
+            viewport_height: 1000.0,
+            color_scheme_dark: None,
+            scripting: true,
+            root_id: None,
+            standards_mode: None,
+            xhtml: false,
+            scrollbar_width: 15.0,
+            thin_scrollbar_width: 10.0,
+            font_faces: None,
+            installed_families: None,
+            best_effort: false,
+            states: true,
+            platform: None,
+            image_size: None,
+            font_metrics: None,
+            text_width: None,
+            resolve_image: None,
+            site: None,
+            iframe_scripts: true,
+            cascade_seed: None,
+            keep_compilation: false,
+        }
+    }
+}
+
+/// An element's node, what it alone cannot be compiled with, and what of its paint is not drawn.
+#[derive(Clone, Debug)]
+pub struct CompiledElement {
+    pub tag: String,
+    pub node: NodeId,
+    pub unsupported: Vec<String>,
+    pub not_drawn: Vec<String>,
+}
+
+/// The viewport's overflow, scrollbar width, canvas colour and scrollbar style.
+#[derive(Clone, Debug, Default)]
+pub struct CompiledViewport {
+    pub overflow: UiOverflow,
+    pub scrollbar_width: f64,
+    pub canvas_rgba: u32,
+    pub scrollbar: Option<CompiledScrollbar>,
+}
+
+/// `CompiledPage`: the root node (None when the page is not compiled), the elements, what was reported.
+pub struct CompiledPage {
+    pub root: Option<NodeId>,
+    pub tree: Tree,
+    pub elements: Vec<CompiledElement>,
+    pub unsupported: Vec<String>,
+    pub warnings: Vec<String>,
+    pub viewport: Option<CompiledViewport>,
+    pub not_drawn: Vec<String>,
+    /// The document it was compiled from (what scripts change, and what is compiled again).
+    pub dom: Dom,
+    /// The node each element became when the page was built.
+    pub built: HashMap<ElementId, NodeId>,
+    /// What the page's states (`:hover`, `:focus`, media queries…) restyle from: None when it has none.
+    pub(crate) compilation: Option<Box<Compilation>>,
+}
+
+/// Properties that do not move a box: paint, interaction, and what only other layout modes read.
+pub const IGNORED: &[&str] = &["background", "background-color", "background-image", "background-position", "background-size", "background-repeat", "background-clip", "background-origin", "background-attachment", "background-blend-mode", "color", "border-color", "border-left-color", "border-top-color", "border-right-color", "border-bottom-color", "border-inline-color", "border-block-color", "border-radius", "border-top-left-radius", "border-top-right-radius", "border-bottom-left-radius", "border-bottom-right-radius", "border-image", "outline", "outline-color", "outline-style", "outline-width", "outline-offset", "cursor", "box-shadow", "text-shadow", "text-decoration", "text-decoration-line", "text-decoration-color", "text-decoration-style", "text-decoration-thickness", "text-underline-offset", "opacity", "z-index", "filter", "backdrop-filter", "mix-blend-mode", "isolation", "visibility", "pointer-events", "user-select", "-webkit-user-select", "will-change", "caret-color", "accent-color", "appearance", "-webkit-appearance", "list-style", "list-style-type", "list-style-image", "quotes", "counter-reset", "counter-increment", "counter-set", "font-variant", "font-kerning", "font-feature-settings", "font-variant-ligatures", "font-variant-numeric", "font-synthesis", "-webkit-font-smoothing", "-moz-osx-font-smoothing", "text-rendering", "image-rendering", "object-fit", "object-position", "resize", "scroll-behavior", "scroll-snap-type", "scroll-snap-align", "scroll-margin", "scroll-padding", "scrollbar-color", "scrollbar-gutter", "overscroll-behavior", "touch-action", "mask", "mask-image", "clip-path", "print-color-adjust", "-webkit-print-color-adjust", "color-scheme", "forced-color-adjust", "unicode-bidi", "text-orientation", "text-overflow", "content", "overflow-clip-margin", "-webkit-tap-highlight-color", "tab-size", "orphans", "widows", "page-break-before", "page-break-after", "page-break-inside", "break-before", "break-after", "break-inside", "speak", "fill", "stroke", "stroke-width", "font-optical-sizing", "font-palette", "text-size-adjust", "-webkit-text-size-adjust", "-webkit-text-fill-color", "-webkit-text-stroke", "empty-cells", "column-rule", "column-fill", "scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left", "scroll-margin-block", "scroll-margin-inline", "scroll-margin-block-start", "scroll-margin-block-end", "scroll-margin-inline-start", "scroll-margin-inline-end", "scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left", "scroll-padding-block", "scroll-padding-inline", "overflow-anchor", "overscroll-behavior-x", "overscroll-behavior-y", "overscroll-behavior-block", "overscroll-behavior-inline", "backface-visibility", "-webkit-backface-visibility", "text-anchor", "text-underline-position", "font-variant-alternates", "text-decoration-skip-ink", "column-span", "-webkit-box-align", "-webkit-box-pack", "-webkit-box-flex", "-webkit-box-ordinal-group", "-webkit-box-direction", "-webkit-box-lines", "-webkit-box-flex-group"];
+
+/// Inherited properties the compiler reads.
+pub const INHERITED: &[&str] = &["font-size", "line-height", "font-family", "font-weight", "font-style", "text-align", "direction", "white-space", "letter-spacing", "word-spacing", "writing-mode", "text-transform", "text-indent", "word-break", "overflow-wrap", "word-wrap", "line-break", "hyphens", "text-wrap", "text-wrap-mode", "white-space-collapse", "font-stretch"];
+
+pub const INVALID_PREFIX: &str = "ignored, invalid CSS: ";
+
+/// Compiles the page `html` with `options`.
+pub fn compile(html: &str, options: CompileOptions) -> CompiledPage {
+    compile_dom(html::parse_with(html, options.xhtml, options.scripting), options)
+}
+
+/// Compiles a document already read (or changed since: scripts change it, and it is compiled again).
+pub fn compile_dom(mut dom: Dom, options: CompileOptions) -> CompiledPage {
+    if let Some(platform) = &options.platform {
+        if let Some(h) = dom.find(DOCUMENT, "html") {
+            dom[h].try_add_attr(PLATFORM_ATTRIBUTE, platform.platforms.clone());
+            dom[h].try_add_attr(TARGET_ATTRIBUTE, platform.target.clone());
+        }
+    }
+    let root = match &options.root_id {
+        None => dom.find(DOCUMENT, "html"),
+        Some(id) => dom.find_by_id(DOCUMENT, id),
+    };
+    let Some(root) = root else {
+        let why = match &options.root_id {
+            None => "no html element".to_string(),
+            Some(id) => format!("no element with id '{id}'"),
+        };
+        return CompiledPage {
+            root: None,
+            tree: Tree::default(),
+            elements: Vec::new(),
+            unsupported: vec![why],
+            warnings: Vec::new(),
+            viewport: None,
+            not_drawn: Vec::new(),
+            dom,
+            built: HashMap::new(),
+            compilation: None,
+        };
+    };
+    let mut compilation = Compilation::new(options, dom);
+    let mut page = compilation.run(root);
+    if let Some(seed) = &compilation.options.cascade_seed {
+        compilation.cascade.keep_indexes(seed);
+    }
+    // The C# compiler shares equal styles while it compiles a page (LilyNode.SharingStyles), by .NET's equality: a node
+    // whose style differs from an earlier one's only by a zero's sign carries the earlier one's (`margin-left: -0.00px`
+    // after `+00px`).
+    let mut first: HashMap<Vec<u8>, crate::ui::UiStyle> = HashMap::new();
+    for node in &mut page.tree.nodes {
+        let mut key = *node.style;
+        key.zeroes_positive();
+        let shared = *first.entry(key.as_bytes().to_vec()).or_insert(*node.style);
+        if shared.as_bytes() != node.style.as_bytes() {
+            node.style = shared.into();
+        }
+    }
+    drop(first);
+    // The compilation stays with the page when it has states, with only what they read kept.
+    if page.root.is_some()
+        && compilation.options.states
+        && (compilation.options.keep_compilation
+            || compilation.cascade.has_states()
+            || compilation.cascade.has_conditions()
+            || !compilation.viewport_elements.is_empty())
+    {
+        std::mem::swap(&mut compilation.dom, &mut page.dom);
+        compilation.trim();
+        std::mem::swap(&mut compilation.dom, &mut page.dom);
+        // One copy of each style for the nodes and the computed values kept.
+        let mut styles = HashMap::new();
+        page.tree.intern_styles(&mut styles);
+        // Room for a restyling pass's nodes (a hover builds a few, dropped once it is patched): without it the first
+        // pass copied the whole tree into one twice as large (15 MB more on big-wikipedia-earth, all of it touched).
+        // Room never used is never in memory.
+        page.tree.nodes.reserve_exact(4096);
+        for c in compilation.computed.values_mut().chain(std::iter::once(&mut compilation.root_parent)) {
+            c.style = c.style.interned(&mut styles);
+        }
+        page.compilation = Some(Box::new(compilation));
+    }
+    page
+}
+
+/// One page being compiled: its cascade, and what it found.
+pub struct Compilation {
+    pub(crate) options: CompileOptions,
+    pub(crate) dom: Dom,
+    pub(crate) cascade: Cascade,
+    pub(crate) unsupported: HashSet<String>,
+    pub(crate) warnings: HashSet<String>,
+    pub(crate) not_drawn: HashSet<String>,
+    pub(crate) computed: HashMap<ElementId, Computed>,
+    pub(crate) root_font_size: f64,
+    pub(crate) tree: Tree,
+    // PseudoElements.
+    pub(crate) pseudo_of: HashMap<ElementId, Vec<(String, Cascaded)>>,
+    pub(crate) pending_after: Option<(NodeId, Computed, Option<String>)>,
+    // States.
+    pub(crate) root_element: Option<ElementId>,
+    pub(crate) root_parent: Computed,
+    pub(crate) node_of: HashMap<ElementId, NodeId>,
+    pub(crate) element_of: HashMap<NodeId, ElementId>,
+    pub(crate) hidden_elements: HashSet<ElementId>,
+    pub(crate) moved_to_viewport: HashMap<NodeId, (bool, bool)>,
+    /// What the viewport was made from: the html element's and the body's overflow and background before it took them.
+    pub(crate) viewport_inputs: HashMap<NodeId, (crate::ui::UiOverflow, u32)>,
+    pub(crate) pass: Option<states::RestylePass>,
+    pub(crate) state_rules: HashMap<ElementId, Vec<usize>>,
+    pub(crate) page_state: states::PageState,
+    pub(crate) conditions_of: HashMap<ElementId, Vec<Rc<[String]>>>,
+    pub(crate) unapplied: u32,
+    pub(crate) viewport_width: f64,
+    pub(crate) viewport_height: f64,
+    pub(crate) viewport_elements: HashSet<ElementId>,
+    pub(crate) counters: Vec<pseudo::Counter>,
+    pub(crate) elements_by_id: Option<HashMap<String, ElementId>>,
+    pub(crate) uses_viewport: bool,
+    /// The natural size of the replaced element being built (`Node::natural`), None for any other.
+    pub(crate) natural: Option<(f64, f64)>,
+    /// The node each element became when the page was built (not by a restyling pass).
+    pub(crate) built: HashMap<ElementId, NodeId>,
+}
+
+impl Compilation {
+    pub fn new(options: CompileOptions, dom: Dom) -> Compilation {
+        let dark = options.color_scheme_dark.unwrap_or_else(crate::site::platform_dark);
+        let media = Media { width: options.viewport_width, height: options.viewport_height, dark, scripting: options.scripting };
+        let mut cascade = Cascade::new(media, options.load_stylesheet.clone());
+        let (inputs, unsupported) = sheet_inputs(&options, &dom);
+        cascade.add_all(inputs, options.cascade_seed.as_deref());
+        Compilation {
+            viewport_width: options.viewport_width,
+            viewport_height: options.viewport_height,
+            options,
+            dom,
+            cascade,
+            unsupported,
+            warnings: HashSet::new(),
+            not_drawn: HashSet::new(),
+            computed: HashMap::new(),
+            root_font_size: 16.0,
+            tree: Tree::default(),
+            pseudo_of: HashMap::new(),
+            pending_after: None,
+            root_element: None,
+            root_parent: Computed::initial(),
+            node_of: HashMap::new(),
+            element_of: HashMap::new(),
+            hidden_elements: HashSet::new(),
+            moved_to_viewport: HashMap::new(),
+            viewport_inputs: HashMap::new(),
+            pass: None,
+            state_rules: HashMap::new(),
+            page_state: (None, None, None, false),
+            conditions_of: HashMap::new(),
+            unapplied: 0,
+            viewport_elements: HashSet::new(),
+            counters: Vec::new(),
+            elements_by_id: None,
+            uses_viewport: false,
+            natural: None,
+            built: HashMap::new(),
+        }
+    }
+
+    pub fn run(&mut self, root: ElementId) -> CompiledPage {
+        // Every ancestor's computed values first: the root inherits from them, and is placed by them.
+        let mut chain = Vec::new();
+        let mut e = self.dom[root].parent;
+        while let Some(x) = e.filter(|&x| self.dom[x].tag != "#document") {
+            chain.insert(0, x);
+            e = self.dom[x].parent;
+        }
+        let mut parent = Computed::initial();
+        for ancestor in chain {
+            parent = self.compute(ancestor, &parent, &mut HashSet::new(), &mut HashSet::new());
+        }
+        self.root_element = Some(root);
+        self.root_parent = parent.clone();
+        if let Some(wrapper) = self.dom[root].parent {
+            let tag = &self.dom[wrapper].tag;
+            if tag != "body" && tag != "html" && tag != "#document" {
+                self.unsupported.insert(format!("the root element inside a <{tag}> (only the root’s subtree is compiled)"));
+            }
+        }
+        let standards = self.options.standards_mode.unwrap_or(self.options.xhtml || !html::is_quirks_mode(&self.dom));
+        if !standards {
+            self.unsupported.insert("quirks mode (a page without a standards doctype such as <!DOCTYPE html>)".into());
+        }
+        let mut elements = Vec::new();
+        let node = self.build(root, &parent, true, false, &mut elements);
+        let mut viewport = None;
+        if self.dom[root].tag == "html" {
+            // The root's scrollbar styles the window's, or else the body's.
+            let body = self.dom.elements(root).find(|&e| self.dom[e].tag == "body");
+            let of = |e: Option<ElementId>| e.and_then(|e| self.computed.get(&e)).and_then(|v| v.scrollbar.clone());
+            let scrollbar = of(Some(root)).or_else(|| of(body));
+            // The principal writing mode (CSS Writing Modes 3 §8): the root's used writing mode is the body's.
+            if body.is_some() {
+                let body_node = elements.iter().find(|e| e.tag == "body" && self.tree[e.node].parent == Some(node)).map(|e| e.node);
+                if let Some(body_node) = body_node {
+                    // And its direction (the principal writing mode is both).
+                    let (mode, direction) = (self.tree[body_node].style.writing_mode, self.tree[body_node].style.text_direction);
+                    if mode != self.tree[node].style.writing_mode || direction != self.tree[node].style.text_direction {
+                        self.tree[node].style.writing_mode = mode;
+                        self.tree[node].style.text_direction = direction;
+                    }
+                }
+            }
+            viewport = Some(self.viewport(&elements, scrollbar));
+        }
+        let cascade_unsupported: Vec<String> = self.cascade.unsupported.iter().cloned().collect();
+        self.unsupported.extend(cascade_unsupported);
+        let cascade_warnings: Vec<String> = self.cascade.warnings.clone();
+        self.warnings.extend(cascade_warnings);
+        let sorted = |set: &HashSet<String>| {
+            let mut v: Vec<String> = set.iter().cloned().collect();
+            v.sort_by(|a, b| ordinal(a, b));
+            v
+        };
+        let compiled = self.unsupported.is_empty() || self.options.best_effort;
+        CompiledPage {
+            root: compiled.then_some(node),
+            tree: std::mem::take(&mut self.tree),
+            elements,
+            unsupported: sorted(&self.unsupported),
+            warnings: sorted(&self.warnings),
+            viewport,
+            not_drawn: sorted(&self.not_drawn),
+            dom: std::mem::take(&mut self.dom),
+            built: std::mem::take(&mut self.built),
+            compilation: None,
+        }
+    }
+}
+
+/// The stylesheets a compilation adds, in order: the user agent's, the options', the page's (`<style>`, `<link
+/// rel=stylesheet>`) in document order; and the links it cannot load.
+pub(crate) fn sheet_inputs(options: &CompileOptions, dom: &Dom) -> (Vec<SheetInput>, HashSet<String>) {
+    let input = |css: &str, origin: Origin, source: &str, media: Option<String>| SheetInput { css: Rc::from(css), origin, source: source.to_string(), media };
+    let mut inputs = vec![input(crate::ua::CSS, Origin::UserAgent, "the browser's defaults", None)];
+    // A browser running scripts renders no noscript (Chromium's sheet for scripting).
+    if options.scripting {
+        inputs.push(input("noscript { display: none !important; }", Origin::UserAgent, "the browser's defaults with scripts", None));
+    }
+    for (i, sheet) in options.stylesheets.iter().enumerate() {
+        inputs.push(input(sheet, Origin::Author, &format!("stylesheet {}", i + 1), None));
+    }
+    let mut unsupported = HashSet::new();
+    for element in dom.descendants_and_self(DOCUMENT) {
+        let e = &dom[element];
+        if e.tag == "style" {
+            let ty = e.attr("type").map(|t| t.trim().lower_invariant());
+            if ty.as_deref().is_none_or(|t| t.is_empty() || t == "text/css") {
+                let text = e.text.as_deref().unwrap_or_default();
+                inputs.push(input(text, Origin::Author, "<style>", e.attr("media").map(str::to_string)));
+            }
+        } else if e.tag == "link" {
+            let Some(rel) = e.attr("rel") else { continue };
+            let stylesheet = rel.split(' ').filter(|w| !w.is_empty()).any(|w| crate::selector::eq_ci(w, "stylesheet"));
+            if !stylesheet || rel.to_ascii_lowercase().contains("alternate") {
+                continue;
+            }
+            let Some(href) = e.attr("href").map(str::to_string) else { continue };
+            match options.load_stylesheet.as_ref().and_then(|load| load(&href)) {
+                Some(css) => inputs.push(input(&css, Origin::Author, &href, e.attr("media").map(str::to_string))),
+                None => {
+                    unsupported.insert(format!("a stylesheet the compiler cannot load ({href})"));
+                }
+            }
+        }
+    }
+    (inputs, unsupported)
+}
+
+/// `StringComparer.Ordinal`: UTF-16 code unit order.
+pub fn ordinal(a: &str, b: &str) -> std::cmp::Ordering {
+    a.encode_utf16().cmp(b.encode_utf16())
+}
+
+/// C#'s `Math.Round(double)`: halves to even.
+pub fn round(v: f64) -> f64 {
+    v.round_ties_even()
+}
+
+/// `ToUpperInvariant`.
+pub fn upper_invariant(s: &str) -> String {
+    crate::casing::InvariantCase::upper_invariant(s)
+}
+
+/// `ToLowerInvariant`.
+pub fn lower_invariant(s: &str) -> String {
+    crate::casing::InvariantCase::lower_invariant(s)
+}
