@@ -470,15 +470,34 @@ fn a_trackpad_scrolls_at_once_by_its_pixels_and_keeps_the_scroller_it_began_over
         view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
         assert_eq!(view.scroll_y(), 12.5 * step as f32);
     }
-    // Back up past the top: held at 0. Then the system's momentum, after the fingers left, moves it on the same way.
+    // Back up past the top: the page held at 0, drawn past it on the elastic band (less than the fingers moved).
     view.precise_scroll(&mut host, 50.0, 50.0, -80.0, CHANGED, NONE);
     assert_eq!(view.scroll_y(), 0.0);
+    let pulled = view.stretched();
+    assert!(pulled < 0.0 && pulled > -30.0, "pulled {pulled} past the top for 30 px of the fingers");
+    // The fingers leave: it springs back, and is at rest within half a second.
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, ENDED, NONE);
+    assert!(view.animating());
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    list.clear();
+    view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    assert_eq!(view.stretched(), 0.0);
+    assert_eq!(view.scroll_y(), 0.0);
+    // A new gesture and the system's momentum after it: applied as they come.
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, BEGAN, NONE);
     view.precise_scroll(&mut host, 50.0, 50.0, 0.0, ENDED, NONE);
     view.precise_scroll(&mut host, 50.0, 50.0, 30.0, NONE, BEGAN);
     view.precise_scroll(&mut host, 50.0, 50.0, 20.0, NONE, CHANGED);
     assert_eq!(view.scroll_y(), 50.0);
-    // Down past the bottom: held at the end.
+    // The momentum reaches the bottom: held at the end, bouncing with its speed; the rest of it is not applied.
     view.precise_scroll(&mut host, 50.0, 50.0, 1.0e6, NONE, CHANGED);
     assert_eq!(view.scroll_y(), view.max_scroll_y());
+    assert!(view.animating(), "the page bounces at the end");
+    view.precise_scroll(&mut host, 50.0, 50.0, -40.0, NONE, CHANGED);
+    assert_eq!(view.scroll_y(), view.max_scroll_y());
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    list.clear();
+    view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    assert_eq!(view.stretched(), 0.0);
     std::fs::remove_file(path).ok();
 }

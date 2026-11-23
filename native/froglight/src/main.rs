@@ -164,8 +164,9 @@ enum Step {
     Click(f32, f32),
     Wheel(f32, f32, f32),
     /// A trackpad gesture put in the application's queue (engine_debug_post_scroll): `count` events of `px` pixels
-    /// (positive: down), then a momentum from `first` pixels decaying over `momentum` events.
-    Trackpad(f32, u32, f32, u32),
+    /// (positive: down), then a momentum from `first` pixels decaying over `momentum` events; held: the fingers stay
+    /// (no end, no momentum).
+    Trackpad(f32, u32, f32, u32, bool),
     Key(i32),
     Move(f32, f32),
     /// The page laid out from now on at this size in the window (a window resized, for a hidden capture).
@@ -340,12 +341,14 @@ fn parse() -> Result<Args, String> {
                 }
             }
             "--trackpad" => {
-                // px,count[,first,momentum events]: a trackpad gesture through the engine's real event path.
-                let v: Vec<f32> = value(&mut i)?.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                // px,count[,first,momentum events] or px,count,hold: a trackpad gesture through the engine's real event path.
+                let text = value(&mut i)?;
+                let hold = text.ends_with(",hold");
+                let v: Vec<f32> = text.split(',').filter_map(|s| s.trim().parse().ok()).collect();
                 match v.as_slice() {
-                    [px, n] => a.steps.push(Step::Trackpad(*px, *n as u32, 0.0, 0)),
-                    [px, n, first, m] => a.steps.push(Step::Trackpad(*px, *n as u32, *first, *m as u32)),
-                    _ => return Err("--trackpad px,count[,first,momentum events]".into()),
+                    [px, n] => a.steps.push(Step::Trackpad(*px, *n as u32, 0.0, 0, hold)),
+                    [px, n, first, m] => a.steps.push(Step::Trackpad(*px, *n as u32, *first, *m as u32, false)),
+                    _ => return Err("--trackpad px,count[,first,momentum events] or px,count,hold".into()),
                 }
             }
             "--wheel-at" => {
@@ -1108,7 +1111,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         );
                     }
                     Step::Move(x, y) => mv(&mut view, &mut host, x, y),
-                    Step::Trackpad(px, count, first, momentum) => match e.optional.engine_debug_post_scroll {
+                    Step::Trackpad(px, count, first, momentum, hold) => match e.optional.engine_debug_post_scroll {
                         // The events the system would give (may begin, began, changed..., ended, then the momentum), in
                         // the window's own queue: handled by the next poll, through window_scroll_event.
                         Some(post) => unsafe {
@@ -1118,7 +1121,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                             for _ in 0..count {
                                 send(px as f64, 3, 0);
                             }
-                            send(0.0, 5, 0);
+                            if hold {
+                                println!("trackpad: posted, held");
+                            } else {
+                                send(0.0, 5, 0);
+                            }
                             let mut v = first as f64;
                             for k in 0..momentum {
                                 send(v.round(), 0, if k == 0 { 2 } else { 3 });
@@ -1127,7 +1134,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                             if momentum > 0 {
                                 send(0.0, 0, 5);
                             }
-                            println!("trackpad: posted");
+                            if !hold {
+                                println!("trackpad: posted");
+                            }
                         },
                         None => println!("trackpad: this engine has no engine_debug_post_scroll"),
                     },

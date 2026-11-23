@@ -219,6 +219,16 @@ pub struct View {
     pub(crate) field_scroll_y: HashMap<usize, f32>,
     /// The scroller the current precise gesture is latched to (see `precise_scroll`).
     pub(crate) scroll_latch: Option<crate::input::ScrollLatch>,
+    /// The current precise scroll's phases (the fingers', the momentum's), as `precise_scroll` was given them.
+    pub(crate) precise_phase: (u8, u8),
+    /// The window's elastic band past an end (macOS's rubber band): pixels the page is drawn past its scroll (negative:
+    /// pulled down past the top), never a scroll position; `stretch_raw` the fingers' pull before the band's resistance;
+    /// `bounce` its way back; `momentum_absorbed` once a momentum reached an end (the rest of it is not applied).
+    pub(crate) stretch: f32,
+    pub(crate) stretch_raw: f32,
+    pub(crate) bounce: Option<crate::scroll::Bounce>,
+    pub(crate) momentum_absorbed: bool,
+    pub(crate) last_precise: Option<Instant>,
     rest_look: HashMap<usize, (u32, u32)>,
     pub(crate) field_selecting: bool,
     pub(crate) field_presses: u32,
@@ -331,6 +341,12 @@ impl View {
             field_scroll: HashMap::new(),
             field_scroll_y: HashMap::new(),
             scroll_latch: None,
+            precise_phase: (0, 0),
+            stretch: 0.0,
+            stretch_raw: 0.0,
+            bounce: None,
+            momentum_absorbed: false,
+            last_precise: None,
             rest_look: HashMap::new(),
             field_selecting: false,
             field_presses: 0,
@@ -392,15 +408,83 @@ impl View {
     /// positive down, applied at once and never animated, the system's momentum carrying it on after the fingers leave;
     /// `phase` and `momentum` its codes (`input::scroll_phase`). A gesture is latched to the scroller it began over,
     /// momentum included, until the next one begins. Returns whether something scrolled or took it.
+    ///
+    /// Past an end the window's page follows the fingers on an elastic band (more and more resistance) and springs back
+    /// when they leave; a momentum that reaches an end bounces with the speed it had (macOS's rubber band).
     pub fn precise_scroll(&mut self, host: &mut dyn Host, x: f32, y: f32, dy: f32, phase: u8, momentum: u8) -> bool {
-        use crate::input::scroll_phase::{BEGAN, MAY_BEGIN};
+        use crate::input::scroll_phase::{BEGAN, CANCELLED, ENDED, MAY_BEGIN};
         if (phase == MAY_BEGIN || phase == BEGAN) && momentum == 0 {
             self.scroll_latch = None;
+            self.momentum_absorbed = false;
+            // Fingers that grab a band on its way back carry on from where it is.
+            if self.bounce.take().is_some() {
+                self.stretch_raw = crate::scroll::rubber_band_pull(self.stretch, self.bounds.h);
+            }
         }
-        if dy == 0.0 {
-            return false;
+        // The fingers leave: a band let go springs back (a momentum after them, if any, is absorbed).
+        if (phase == ENDED || phase == CANCELLED) && momentum == 0 && self.stretch != 0.0 {
+            self.bounce = Some(crate::scroll::Bounce { from: self.stretch, velocity: 0.0, started: Instant::now() });
+            self.stretch_raw = 0.0;
+            self.momentum_absorbed = true;
         }
-        self.pointer(host, crate::input::Pointer { kind: crate::input::PointerKind::Pixels, x, y, button: 0, notches: dy, shift: false })
+        self.precise_phase = (phase, momentum);
+        let handled = dy != 0.0
+            && self.pointer(host, crate::input::Pointer { kind: crate::input::PointerKind::Pixels, x, y, button: 0, notches: dy, shift: false });
+        self.last_precise = Some(Instant::now());
+        handled
+    }
+
+    /// The window's page moved by a precise scroll (see `precise_scroll`): by the fingers, on the band past an end; by
+    /// the momentum, up to an end, where the page bounces.
+    pub(crate) fn scroll_pixels(&mut self, delta: f32) {
+        self.motion.stop();
+        let max = self.max_scroll_y();
+        if self.precise_phase.1 == 0 {
+            // The fingers: the band they pulled past an end gives back first, then the page moves.
+            self.bounce = None;
+            let mut d = delta;
+            if self.stretch_raw != 0.0 {
+                let raw = self.stretch_raw + d;
+                if raw != 0.0 && raw.signum() == self.stretch_raw.signum() {
+                    (self.stretch_raw, d) = (raw, 0.0);
+                } else {
+                    (self.stretch_raw, d) = (0.0, raw);
+                }
+            }
+            if d != 0.0 {
+                let to = self.scroll_y + d;
+                if to < 0.0 {
+                    self.set_scroll_y(0.0);
+                    self.stretch_raw = to;
+                } else if to > max {
+                    self.set_scroll_y(max);
+                    self.stretch_raw = to - max;
+                } else {
+                    self.set_scroll_y(to);
+                }
+            }
+            self.stretch = crate::scroll::rubber_band(self.stretch_raw, self.bounds.h);
+            return;
+        }
+        if self.momentum_absorbed {
+            return;
+        }
+        let to = self.scroll_y + delta;
+        if to < 0.0 || to > max {
+            // At an end: the page bounces with the momentum's speed (from the time between its last two events).
+            self.set_scroll_y(to.clamp(0.0, max));
+            let dt = self.last_precise.map_or(1.0 / 60.0, |t| t.elapsed().as_secs_f32()).clamp(1.0 / 240.0, 1.0 / 30.0);
+            let velocity = (delta / dt).clamp(-3000.0, 3000.0);
+            self.bounce = Some(crate::scroll::Bounce { from: self.stretch, velocity, started: Instant::now() });
+            self.momentum_absorbed = true;
+        } else {
+            self.set_scroll_y(to);
+        }
+    }
+
+    /// Whether the window's page is drawn past an end (its elastic band stretched or springing back).
+    pub fn stretched(&self) -> f32 {
+        self.stretch
     }
 
     /// Scrolls by `delta` from where the motion is going, animated as the wheel or the keyboard animates.
@@ -429,9 +513,9 @@ impl View {
                     && let Some(box_node) = self.sticky_of.get(&n)
                     && let Some(&offset) = self.sticky_offsets.get(box_node)
                 {
-                    return offset - self.scroll_y;
+                    return offset - self.scroll_y - self.stretch;
                 }
-                -self.scroll_y
+                -self.scroll_y - self.stretch
             }
             _ => 0.0,
         }
@@ -740,6 +824,7 @@ impl View {
     /// Whether the window has to be drawn again although nothing happened.
     pub fn animating(&self) -> bool {
         self.motion.running
+            || self.bounce.is_some()
             || self.bar.pressed_arrow != 0
             || self.selecting
             || self.field_selecting
@@ -803,6 +888,12 @@ impl View {
         if self.motion.running {
             let p = self.motion.position();
             self.move_to(p);
+        }
+        if let Some(b) = self.bounce {
+            match b.at(Instant::now()) {
+                Some(x) => self.stretch = x,
+                None => (self.stretch, self.bounce) = (0.0, None),
+            }
         }
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
         self.place_sticky();

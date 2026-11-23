@@ -335,10 +335,9 @@ impl View {
                 if self.scroll_latch.is_none() {
                     self.scroll_latch = Some(ScrollLatch::Window);
                 }
-                // As the fingers move: at once, from where the page is (a wheel's animation still running stops).
-                self.motion.stop();
-                let to = (self.scroll_y + e.notches).clamp(0.0, self.max_scroll_y());
-                self.set_scroll_y(to);
+                // As the fingers move: at once, from where the page is (a wheel's animation still running stops), on the
+                // elastic band past an end.
+                self.scroll_pixels(e.notches);
                 true
             }
             PointerKind::Down if e.button == 0 && on_bar => {

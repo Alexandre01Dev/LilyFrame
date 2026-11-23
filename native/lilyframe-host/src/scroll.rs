@@ -221,3 +221,85 @@ mod tests {
         assert!(ease_in_out(0.25) < 0.25);
     }
 }
+
+/// How far a band pulled `raw` pixels past an end shows, in a scroller `extent` tall: AppKit's resistance (as WebKit
+/// reproduces it), (1 - 1 / (|raw| * 0.55 / extent + 1)) * extent, with raw's sign. It never reaches the extent.
+pub fn rubber_band(raw: f32, extent: f32) -> f32 {
+    if extent <= 0.0 || raw == 0.0 {
+        return 0.0;
+    }
+    ((1.0 - 1.0 / (raw.abs() * 0.55 / extent + 1.0)) * extent).copysign(raw)
+}
+
+/// The pull a band showing `shown` pixels past an end stands for (`rubber_band`'s inverse): fingers that grab a band on
+/// its way back carry on from where it is.
+pub fn rubber_band_pull(shown: f32, extent: f32) -> f32 {
+    if extent <= 0.0 || shown == 0.0 {
+        return 0.0;
+    }
+    let s = (shown.abs() / extent).min(0.999);
+    (extent / 0.55 * (1.0 / (1.0 - s) - 1.0)).copysign(shown)
+}
+
+/// A band springing back to rest as macOS returns it: critically damped, x(t) = (x0 + (v0 + w x0) t) e^(-w t), from where
+/// it is (`from`, pixels past the end) and at the speed it had (`velocity`, pixels a second: a momentum that reached
+/// the end overshoots, then comes back).
+#[derive(Debug, Clone, Copy)]
+pub struct Bounce {
+    pub from: f32,
+    pub velocity: f32,
+    pub started: Instant,
+}
+
+impl Bounce {
+    /// The spring's angular frequency: back within about 0.4 s, as AppKit's.
+    pub const OMEGA: f32 = 12.0;
+
+    /// How far past the end the band is at `now`; `None` once it is back at rest.
+    pub fn at(&self, now: Instant) -> Option<f32> {
+        let t = now.saturating_duration_since(self.started).as_secs_f32();
+        let x = (self.from + (self.velocity + Self::OMEGA * self.from) * t) * (-Self::OMEGA * t).exp();
+        if t * Self::OMEGA > 1.5 && x.abs() < 0.25 { None } else { Some(x) }
+    }
+}
+
+#[cfg(test)]
+mod band_tests {
+    use super::*;
+
+    #[test]
+    fn the_band_resists_from_the_start_more_and_more_and_never_reaches_the_extent() {
+        // AppKit's slope is 0.55 at the end itself, then less and less.
+        let (a, b, c) = (rubber_band(10.0, 600.0), rubber_band(100.0, 600.0), rubber_band(10_000.0, 600.0));
+        assert!(a > 5.0 && a < 5.5, "{a}");
+        assert!(b > 45.0 && b < 55.0, "{b}");
+        assert!(c > 500.0 && c < 600.0, "{c}");
+        assert_eq!(rubber_band(-100.0, 600.0), -b);
+        assert_eq!(rubber_band(5.0, 0.0), 0.0);
+        // The fingers' 300 px past the top of an 852 px window (Wikipedia's held capture): 138 px shown.
+        let shown = rubber_band(-300.0, 852.0);
+        assert!(shown < -137.5 && shown > -139.0, "{shown}");
+    }
+
+    #[test]
+    fn a_pull_comes_back_from_what_the_band_shows() {
+        for raw in [-250.0f32, -3.0, 0.5, 40.0, 900.0] {
+            let back = rubber_band_pull(rubber_band(raw, 700.0), 700.0);
+            assert!((back - raw).abs() < raw.abs() * 1e-3 + 1e-3, "{raw} -> {back}");
+        }
+    }
+
+    #[test]
+    fn a_band_let_go_comes_back_to_rest_and_a_momentum_overshoots_first() {
+        let t0 = Instant::now();
+        let let_go = Bounce { from: -60.0, velocity: 0.0, started: t0 };
+        assert_eq!(let_go.at(t0), Some(-60.0));
+        let later = let_go.at(t0 + std::time::Duration::from_millis(100)).unwrap();
+        assert!(later > -60.0 && later < 0.0, "{later}");
+        assert_eq!(let_go.at(t0 + std::time::Duration::from_millis(700)), None);
+        let thrown = Bounce { from: 0.0, velocity: 3000.0, started: t0 };
+        let peak = thrown.at(t0 + std::time::Duration::from_secs_f32(1.0 / Bounce::OMEGA)).unwrap();
+        assert!(peak > 50.0 && peak < 150.0, "{peak}");
+        assert_eq!(thrown.at(t0 + std::time::Duration::from_millis(900)), None);
+    }
+}
