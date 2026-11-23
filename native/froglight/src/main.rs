@@ -1,0 +1,604 @@
+//! FrogLight: a LilyFrame page in a FrogEngine window, in Rust, with no .NET and no NativeAOT in the process
+//! (LILYFRAME_PLAN.md §2, `desktop-light`). The page comes compiled in a bundle (`LilyFrameDesktop --site <folder>
+//! --bundle page.lfb`); the LilyFrame core (linked in) lays it out; the shared host logic (`lilyframe_host`) scrolls
+//! it, restyles it, selects and edits its text; FrogEngine's C ABI (Engine.dll) opens the window and draws.
+//!
+//!   froglight <page.lfb> [--size WxH] [--scroll y] [--capture shot.bmp [--frames n]] [--memory] [--trim on|off]
+//!             [--redraw needed|always] [--states on|off] [--scrollbar chrome|win11|win10|macos|linux|custom]
+//!             [--wheel chromium|instant|<px>|<pct>%] [--tab n] [--click x,y[;x,y…]] [--wheel-at x,y,n] [--key NAME]
+//!             [--move x,y] [--hover x,y] [--press x,y] [--select-all] [--select-word-at x,y] [--select x0,y0,x1,y1]
+//!             [--edit name=text] [--type text] [--stats]
+//!   froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]
+
+mod diff;
+mod engine;
+mod host;
+mod renderer;
+mod sys;
+
+use std::cell::RefCell;
+use std::time::{Duration, Instant};
+
+use lilyframe_host::draw::{DrawList, Rect};
+use lilyframe_host::images::ImageStore;
+use lilyframe_host::scroll::ScrollBehavior;
+use lilyframe_host::scrollbar::ScrollbarStyle;
+use lilyframe_host::view::{CursorShape, ViewOptions};
+use lilyframe_host::{Pointer, PointerKind, keys};
+
+use crate::engine::{Engine, GlfwWindow, c};
+
+#[derive(Debug, Clone, Copy)]
+enum Event {
+    Key(i32, i32, i32),
+    Char(u32),
+    Button(i32, i32, i32),
+    Move(f64, f64),
+    Scroll(f64),
+    Resize,
+}
+
+thread_local! {
+    static EVENTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
+}
+
+fn push(e: Event) {
+    EVENTS.with(|q| q.borrow_mut().push(e));
+}
+
+unsafe extern "C" fn on_key(_: *mut GlfwWindow, key: i32, _scancode: i32, action: i32, mods: i32) {
+    push(Event::Key(key, action, mods));
+}
+unsafe extern "C" fn on_char(_: *mut GlfwWindow, cp: u32) {
+    push(Event::Char(cp));
+}
+unsafe extern "C" fn on_button(_: *mut GlfwWindow, button: i32, action: i32, mods: i32) {
+    push(Event::Button(button, action, mods));
+}
+unsafe extern "C" fn on_move(_: *mut GlfwWindow, x: f64, y: f64) {
+    push(Event::Move(x, y));
+}
+unsafe extern "C" fn on_scroll(_: *mut GlfwWindow, _dx: f64, dy: f64) {
+    push(Event::Scroll(dy));
+}
+unsafe extern "C" fn on_resize(_: i32, _: i32, _: i32) {
+    push(Event::Resize);
+}
+
+#[derive(Debug, Clone)]
+enum Step {
+    Click(f32, f32),
+    Wheel(f32, f32, f32),
+    Key(i32),
+    Move(f32, f32),
+}
+
+struct Args {
+    bundle: Option<String>,
+    size: Option<(i32, i32)>,
+    scroll: Option<f32>,
+    capture: Option<String>,
+    frames: u64,
+    memory: bool,
+    trim: bool,
+    redraw_always: bool,
+    states: bool,
+    scrollbar: Option<ScrollbarStyle>,
+    wheel: Option<ScrollBehavior>,
+    tabs: u32,
+    steps: Vec<Step>,
+    hover: Option<(f32, f32)>,
+    press: Option<(f32, f32)>,
+    select_all: bool,
+    select_word_at: Option<(f32, f32)>,
+    select: Option<(f32, f32, f32, f32)>,
+    edit: Option<(String, String)>,
+    type_text: Option<String>,
+    stats: bool,
+}
+
+fn key_code(name: &str) -> Option<i32> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "escape" => keys::ESCAPE,
+        "enter" => keys::ENTER,
+        "tab" => keys::TAB,
+        "space" => keys::SPACE,
+        "down" => keys::DOWN,
+        "up" => keys::UP,
+        "left" => keys::LEFT,
+        "right" => keys::RIGHT,
+        "page_down" | "pagedown" => keys::PAGE_DOWN,
+        "page_up" | "pageup" => keys::PAGE_UP,
+        "home" => keys::HOME,
+        "end" => keys::END,
+        "backspace" => keys::BACKSPACE,
+        "delete" => keys::DELETE,
+        s if s.len() == 1 && s.as_bytes()[0].is_ascii_alphabetic() => s.as_bytes()[0].to_ascii_uppercase() as i32,
+        _ => return None,
+    })
+}
+
+fn floats(s: &str) -> Vec<f32> {
+    s.split(',').filter_map(|v| v.trim().parse().ok()).collect()
+}
+
+fn parse() -> Result<Args, String> {
+    let mut a = Args {
+        bundle: None,
+        size: None,
+        scroll: None,
+        capture: None,
+        frames: 30,
+        memory: false,
+        trim: true,
+        redraw_always: false,
+        states: true,
+        scrollbar: None,
+        wheel: None,
+        tabs: 0,
+        steps: Vec::new(),
+        hover: None,
+        press: None,
+        select_all: false,
+        select_word_at: None,
+        select: None,
+        edit: None,
+        type_text: None,
+        stats: false,
+    };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0;
+    let value = |i: &mut usize| -> Result<String, String> {
+        *i += 1;
+        args.get(*i).cloned().ok_or_else(|| format!("{} needs a value", args[*i - 1]))
+    };
+    while i < args.len() {
+        match args[i].as_str() {
+            "--size" => {
+                let v = value(&mut i)?;
+                let (w, h) = v.split_once('x').ok_or("--size WxH")?;
+                a.size = Some((w.parse().map_err(|_| "--size WxH")?, h.parse().map_err(|_| "--size WxH")?));
+            }
+            "--scroll" => a.scroll = value(&mut i)?.parse().ok(),
+            "--capture" => a.capture = Some(value(&mut i)?),
+            "--frames" => a.frames = value(&mut i)?.parse().map_err(|_| "--frames n")?,
+            "--memory" => a.memory = true,
+            "--trim" => a.trim = value(&mut i)? != "off",
+            "--redraw" => a.redraw_always = value(&mut i)? == "always",
+            "--states" => a.states = value(&mut i)? != "off",
+            "--scrollbar" => {
+                a.scrollbar =
+                    Some(ScrollbarStyle::parse(&value(&mut i)?).ok_or("--scrollbar chrome|win11|win10|macos|linux|custom")?)
+            }
+            "--wheel" => a.wheel = Some(ScrollBehavior::parse(&value(&mut i)?).ok_or("--wheel chromium|instant|<px>|<pct>%")?),
+            "--tab" => a.tabs = value(&mut i)?.parse().map_err(|_| "--tab n")?,
+            "--click" => {
+                for p in value(&mut i)?.split(';') {
+                    if let [x, y] = floats(p)[..] {
+                        a.steps.push(Step::Click(x, y));
+                    }
+                }
+            }
+            "--wheel-at" => {
+                if let [x, y, n] = floats(&value(&mut i)?)[..] {
+                    a.steps.push(Step::Wheel(x, y, n));
+                }
+            }
+            "--key" => a.steps.push(Step::Key(key_code(&value(&mut i)?).ok_or("--key: an unknown key")?)),
+            "--move" => {
+                if let [x, y] = floats(&value(&mut i)?)[..] {
+                    a.steps.push(Step::Move(x, y));
+                }
+            }
+            "--hover" => {
+                if let [x, y] = floats(&value(&mut i)?)[..] {
+                    a.hover = Some((x, y));
+                }
+            }
+            "--press" => {
+                if let [x, y] = floats(&value(&mut i)?)[..] {
+                    a.press = Some((x, y));
+                }
+            }
+            "--select-all" => a.select_all = true,
+            "--select-word-at" => {
+                if let [x, y] = floats(&value(&mut i)?)[..] {
+                    a.select_word_at = Some((x, y));
+                }
+            }
+            "--select" => {
+                if let [x0, y0, x1, y1] = floats(&value(&mut i)?)[..] {
+                    a.select = Some((x0, y0, x1, y1));
+                }
+            }
+            "--edit" => {
+                let v = value(&mut i)?;
+                let (name, text) = v.split_once('=').ok_or("--edit name=text")?;
+                a.edit = Some((name.into(), text.into()));
+            }
+            "--type" => a.type_text = Some(value(&mut i)?),
+            "--stats" => a.stats = true,
+            s if !s.starts_with("--") && a.bundle.is_none() => a.bundle = Some(s.to_owned()),
+            s => return Err(format!("unknown argument '{s}'")),
+        }
+        i += 1;
+    }
+    Ok(a)
+}
+
+fn main() {
+    let raw: Vec<String> = std::env::args().collect();
+    if raw.get(1).map(String::as_str) == Some("--diff") {
+        let (Some(a), Some(b)) = (raw.get(2), raw.get(3)) else {
+            eprintln!("froglight --diff a b [--diff-out d.bmp] [--rows y0,y1]");
+            std::process::exit(64);
+        };
+        let out = raw.iter().position(|s| s == "--diff-out").and_then(|i| raw.get(i + 1)).map(String::as_str);
+        let rows = raw.iter().position(|s| s == "--rows").and_then(|i| raw.get(i + 1)).and_then(|r| {
+            let v: Vec<usize> = r.split(',').filter_map(|x| x.parse().ok()).collect();
+            (v.len() == 2).then(|| (v[0], v[1]))
+        });
+        match diff::compare(a, b, out, rows) {
+            Ok(_) => std::process::exit(0),
+            Err(e) => {
+                eprintln!("froglight: {e}");
+                std::process::exit(2);
+            }
+        }
+    }
+    let args = match parse() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("froglight: {e}");
+            eprintln!(
+                "usage: froglight <page.lfb> [--size WxH] [--scroll y] [--capture shot.bmp] [--memory] … (see docs/froglight.md)"
+            );
+            std::process::exit(64);
+        }
+    };
+    let Some(bundle) = args.bundle.clone() else {
+        eprintln!(
+            "usage: froglight <page.lfb> [options]; make a bundle with: LilyFrameDesktop --site <folder> --bundle page.lfb"
+        );
+        std::process::exit(64);
+    };
+    if let Err(e) = run(args, &bundle) {
+        eprintln!("froglight: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn report_memory(label: &str, host: Option<&host::EngineHost>) {
+    let (ws, private) = sys::memory();
+    println!("memory: {label}: working set {}, private {}", sys::mb(ws), sys::mb(private));
+    if label == "before the trim" {
+        let modules = sys::modules();
+        let total: usize = modules.iter().map(|m| m.1).sum();
+        println!("memory: {} modules mapped, {} of images (shared where they are system DLLs)", modules.len(), sys::mb(total));
+        for (name, size) in modules.iter().take(10) {
+            println!("memory:   {name:<40} {}", sys::mb(*size));
+        }
+        if let Some(h) = host {
+            println!(
+                "memory: {} faces rasterized, {} glyphs, {} textures uploaded ({} of pixels sent)",
+                h.fonts.len(),
+                h.glyphs.len(),
+                h.textures.len() + h.images.textures,
+                sys::mb(h.texture_bytes)
+            );
+        }
+    }
+}
+
+fn run(args: Args, bundle: &str) -> Result<(), String> {
+    let started = Instant::now();
+    let path = engine::find().ok_or("Engine.dll not found: set FROG_ENGINE or put it beside froglight.exe")?;
+    let e: &'static Engine = Box::leak(Box::new(Engine::load(&path)?));
+
+    let mut options = ViewOptions { states: args.states, ..ViewOptions::default() };
+    if let Some(w) = args.wheel.clone() {
+        options.behavior = w;
+    }
+    let mut opened = lilyframe_host::open(std::path::Path::new(bundle), Some(options))?;
+    if let Some(bar) = args.scrollbar.clone() {
+        opened.view.bar_style(bar);
+    }
+    if let Some(y) = args.scroll {
+        opened.view.set_scroll_y(y);
+    }
+    let (width, height) = args.size.unwrap_or((opened.viewport.0 as i32, opened.viewport.1 as i32));
+    let capture = args.capture.clone();
+    let title = format!(
+        "FrogLight — {}",
+        opened
+            .meta
+            .get("site")
+            .map(|s| s.rsplit(['\\', '/']).next().unwrap_or(s).to_owned())
+            .unwrap_or_else(|| bundle.to_owned())
+    );
+
+    unsafe {
+        // Everything on this thread: events, layout and GL.
+        (e.engine_set_threading_mode)(1);
+        if (e.engine_init)() == 0 {
+            return Err("the engine did not start".into());
+        }
+        (e.font_init)();
+        if capture.is_some() {
+            (e.window_set_hidden_hint)(1);
+        }
+    }
+    let window = unsafe { (e.window_create)(width, height, c(&title).as_ptr(), 0) };
+    if window < 0 {
+        return Err("the engine could not open a window".into());
+    }
+    unsafe {
+        (e.window_set_hidden_hint)(0);
+        (e.window_make_context_current)(window);
+        (e.window_set_vsync)(window, if capture.is_some() { 0 } else { 1 });
+        (e.glfw_set_key_callback)(window, Some(on_key));
+        (e.glfw_set_char_callback)(window, Some(on_char));
+        (e.glfw_set_mouse_button_callback)(window, Some(on_button));
+        (e.glfw_set_cursor_pos_callback)(window, Some(on_move));
+        (e.glfw_set_scroll_callback)(window, Some(on_scroll));
+        (e.window_set_resize_callback)(Some(on_resize));
+    }
+    let api = unsafe {
+        let p = (e.render_api_version)();
+        if p.is_null() { String::new() } else { std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned() }
+    };
+    let mut renderer = renderer::Renderer::new(e, window)?;
+    let (mut fb_w, mut fb_h, mut win_w, mut win_h) = (0, 0, 0, 0);
+    unsafe {
+        (e.window_get_framebuffer_size)(window, &mut fb_w, &mut fb_h);
+        (e.window_get_size)(window, &mut win_w, &mut win_h);
+    }
+    let scale = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 };
+    let mut host = host::EngineHost::new(e, window, scale, ImageStore::new(std::mem::take(&mut opened.images)));
+    let mut view = opened.view;
+    // A capture draws off screen: a render target the size of the window, read back at the end.
+    let target = if capture.is_some() {
+        let (mut fbo, mut tex, mut rbo) = (0u32, 0u32, 0u32);
+        let status = unsafe { (e.engine_create_render_target)(fb_w, fb_h, &mut fbo, &mut tex, &mut rbo) };
+        (status == 0).then_some(fbo)
+    } else {
+        None
+    };
+    println!(
+        "froglight: {bundle}: {} nodes, window {width}x{height} ({api}), opened in {} ms",
+        view.page.nodes.len(),
+        started.elapsed().as_millis()
+    );
+
+    let mut list = DrawList::new();
+    let mut pointer = (0f32, 0f32);
+    let mut cursor_shown = CursorShape::Default;
+    let mut settle = 3u32;
+    let mut last_frame = Instant::now() - Duration::from_secs(1);
+    let mut quiet_since = Instant::now();
+    let mut trimmed = false;
+    let mut steps_done = 0usize;
+    let mut tabs = args.tabs;
+    let mut trimmed_at: Option<u64> = None;
+    let (mut drawn, mut skipped) = (0u64, 0u64);
+    let mut stats_at = Instant::now();
+    let mut first_error: Option<String> = None;
+    loop {
+        unsafe { (e.window_poll_events)() };
+        if unsafe { (e.window_should_close)(window) } != 0 {
+            break;
+        }
+        let events: Vec<Event> = EVENTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
+        let dirty = !events.is_empty();
+        for ev in events {
+            match ev {
+                Event::Key(key, action, mods) => view.key(&mut host, key, action, mods),
+                Event::Char(cp) => view.text(&mut host, cp),
+                Event::Button(button, action, mods) => {
+                    let kind = if action == 0 { PointerKind::Up } else { PointerKind::Down };
+                    view.pointer(
+                        &mut host,
+                        Pointer {
+                            kind,
+                            x: pointer.0,
+                            y: pointer.1,
+                            button: button as u32,
+                            notches: 0.0,
+                            shift: mods & keys::MOD_SHIFT != 0,
+                        },
+                    );
+                }
+                Event::Move(x, y) => {
+                    pointer = (x as f32, y as f32);
+                    view.pointer(
+                        &mut host,
+                        Pointer { kind: PointerKind::Move, x: pointer.0, y: pointer.1, button: 0, notches: 0.0, shift: false },
+                    );
+                }
+                Event::Scroll(dy) => {
+                    view.pointer(
+                        &mut host,
+                        Pointer {
+                            kind: PointerKind::Scroll,
+                            x: pointer.0,
+                            y: pointer.1,
+                            button: 0,
+                            notches: -dy as f32,
+                            shift: false,
+                        },
+                    );
+                }
+                Event::Resize => {}
+            }
+        }
+        if view.cursor != cursor_shown {
+            cursor_shown = view.cursor;
+            let keyword = match cursor_shown {
+                CursorShape::Default => 0,
+                CursorShape::Keyword(k) => k as i32 + 1,
+            };
+            unsafe {
+                let shape = if keyword == 0 { std::ptr::null_mut() } else { (e.frog_cursor_css)(keyword) };
+                (e.frog_cursor_set)(window, shape);
+            }
+        }
+        if dirty {
+            settle = 3;
+            quiet_since = Instant::now();
+            trimmed = false;
+        }
+        let now = Instant::now();
+        let woken = view.wake_at().is_some_and(|t| now >= t);
+        let heartbeat = now.duration_since(last_frame) >= Duration::from_millis(500);
+        let want = capture.is_some() || args.redraw_always || dirty || settle > 0 || view.animating() || woken || heartbeat;
+        if !want {
+            skipped += 1;
+            if args.trim && !trimmed && now.duration_since(quiet_since) >= Duration::from_secs(2) {
+                trimmed = true;
+                sys::trim();
+            }
+            let until = view.wake_at().map(|t| t.saturating_duration_since(now)).unwrap_or(Duration::from_millis(500));
+            let until = until.min(Duration::from_millis(500).saturating_sub(now.duration_since(last_frame)));
+            sys::wait_for_input(until.as_millis().clamp(1, 500) as u32);
+            continue;
+        }
+        settle = settle.saturating_sub(1);
+        if view.animating() {
+            quiet_since = now;
+            trimmed = false;
+        }
+        // The frame.
+        unsafe {
+            (e.window_get_framebuffer_size)(window, &mut fb_w, &mut fb_h);
+            (e.window_get_size)(window, &mut win_w, &mut win_h);
+        }
+        if fb_w <= 0 || fb_h <= 0 {
+            sys::wait_for_input(50);
+            continue;
+        }
+        let scale = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 };
+        host.scale = scale;
+        let bounds = Rect::new(0.0, 0.0, fb_w as f32 / scale, fb_h as f32 / scale);
+        let frames = view.frames;
+        // Captures' scripted input, as LilyFrameDesktop runs it: from the second frame, one step every other frame.
+        if capture.is_some() || !args.steps.is_empty() {
+            if tabs > 0 && frames >= 1 {
+                while tabs > 0 {
+                    view.doc.move_focus(false);
+                    tabs -= 1;
+                }
+            }
+            if frames == 2 {
+                if args.select_all {
+                    view.select_all();
+                }
+                if let Some((x, y)) = args.select_word_at {
+                    view.select_word_at(x, y);
+                }
+                if let Some((x0, y0, x1, y1)) = args.select {
+                    view.select_from_to(x0, y0, x1, y1);
+                }
+                if let Some((x, y)) = args.hover {
+                    view.pointer(&mut host, Pointer { kind: PointerKind::Move, x, y, button: 0, notches: 0.0, shift: false });
+                }
+                if let Some((x, y)) = args.press {
+                    view.pointer(&mut host, Pointer { kind: PointerKind::Down, x, y, button: 0, notches: 0.0, shift: false });
+                }
+                if let Some((name, text)) = &args.edit
+                    && !view.edit(name, text)
+                {
+                    println!("edit: no field named {name}");
+                }
+            }
+            if frames == 3
+                && let Some(t) = &args.type_text
+            {
+                view.type_text(t);
+            }
+            if frames >= 2 && (frames - 2) % 2 == 0 && ((frames - 2) / 2) as usize >= steps_done && steps_done < args.steps.len()
+            {
+                let step = args.steps[steps_done].clone();
+                steps_done += 1;
+                let mv = |view: &mut lilyframe_host::view::View, host: &mut host::EngineHost, x: f32, y: f32| {
+                    view.pointer(host, Pointer { kind: PointerKind::Move, x, y, button: 0, notches: 0.0, shift: false });
+                };
+                match step {
+                    Step::Click(x, y) => {
+                        mv(&mut view, &mut host, x, y);
+                        view.pointer(&mut host, Pointer { kind: PointerKind::Down, x, y, button: 0, notches: 0.0, shift: false });
+                        view.pointer(&mut host, Pointer { kind: PointerKind::Up, x, y, button: 0, notches: 0.0, shift: false });
+                        println!(
+                            "click: {}",
+                            if view.editing_field().is_some() { "editing a field" } else { "no field focused" }
+                        );
+                    }
+                    Step::Move(x, y) => mv(&mut view, &mut host, x, y),
+                    Step::Wheel(x, y, n) => {
+                        mv(&mut view, &mut host, x, y);
+                        view.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x, y, button: 0, notches: n, shift: false });
+                    }
+                    Step::Key(k) => view.key(&mut host, k, keys::PRESS, 0),
+                }
+            }
+        }
+        list.clear();
+        let frame_started = Instant::now();
+        if let Err(err) = view.frame(&mut host, &mut list, bounds, scale) {
+            if first_error.is_none() {
+                eprintln!("froglight: {err}");
+                first_error = Some(err.0.clone());
+            }
+        }
+        let frame_ms = frame_started.elapsed().as_secs_f64() * 1000.0;
+        unsafe {
+            match target {
+                Some(fbo) => (e.engine_bind_render_target)(fbo, fb_w, fb_h),
+                None => (e.render_set_viewport)(window),
+            }
+        }
+        renderer.draw(e, &list, fb_w, fb_h, scale, 0xFFFFFFFF);
+        last_frame = Instant::now();
+        drawn += 1;
+        if args.stats && stats_at.elapsed() >= Duration::from_secs(1) {
+            let (ws, private) = sys::memory();
+            println!(
+                "stats: {drawn} frames drawn, {skipped} skipped; animating {}; last frame {frame_ms:.2} ms, {} quads; working set {}, private {}",
+                view.animating(),
+                list.items.len(),
+                sys::mb(ws),
+                sys::mb(private)
+            );
+            (drawn, skipped) = (0, 0);
+            stats_at = Instant::now();
+        }
+        if let Some(shot) = &capture {
+            let frames = view.frames;
+            if frames >= args.frames {
+                if args.memory && trimmed_at.is_none() {
+                    report_memory("before the trim", Some(&host));
+                    if args.trim {
+                        sys::trim();
+                        report_memory("right after the trim", None);
+                        trimmed_at = Some(frames);
+                    }
+                }
+                if trimmed_at.is_none_or(|t| frames >= t + 3) {
+                    if trimmed_at.is_some() {
+                        report_memory("at rest, three frames after the trim", None);
+                    }
+                    println!("captured scrolled {:.1} px", view.scroll_y());
+                    if args.select_all || args.select_word_at.is_some() || args.select.is_some() {
+                        println!("selected: {:?}", view.selected_text());
+                    }
+                    let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(shot).as_ptr(), fb_w, fb_h) } == 0;
+                    unsafe { (e.window_destroy)(window) };
+                    std::process::exit(if ok && std::path::Path::new(shot).exists() { 0 } else { 3 });
+                }
+            }
+        } else {
+            unsafe { (e.window_swap_buffers)(window) };
+        }
+    }
+    unsafe { (e.window_destroy)(window) };
+    Ok(())
+}

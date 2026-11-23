@@ -1,0 +1,303 @@
+//! The page bundle (`.lfb`): a compiled page as one file, written by `LilyFrameDesktop --bundle` (LilyBundle.cs) and read
+//! here without .NET. Little-endian throughout: the magic `LFBUNDLE`, the version (1), a reserved word, then sections
+//! (a 4-byte tag, a reserved word, a 64-bit length, the bytes) up to `END\0`. A reader skips a section it does not know.
+//! See docs/froglight.md for every section.
+
+use std::collections::HashMap;
+
+use crate::scrollbar::{ScrollbarKind, ScrollbarStyle};
+
+pub const VERSION: u32 = 1;
+
+/// A little-endian reader over a byte slice; every read is checked.
+pub struct Reader<'a> {
+    data: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(data: &'a [u8]) -> Self {
+        Self { data, at: 0 }
+    }
+
+    pub fn bytes(&mut self, n: usize) -> Option<&'a [u8]> {
+        let end = self.at.checked_add(n)?;
+        let slice = self.data.get(self.at..end)?;
+        self.at = end;
+        Some(slice)
+    }
+
+    pub fn u8(&mut self) -> Option<u8> {
+        Some(self.bytes(1)?[0])
+    }
+
+    pub fn u16(&mut self) -> Option<u16> {
+        Some(u16::from_le_bytes(self.bytes(2)?.try_into().ok()?))
+    }
+
+    pub fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.bytes(4)?.try_into().ok()?))
+    }
+
+    pub fn i32(&mut self) -> Option<i32> {
+        Some(self.u32()? as i32)
+    }
+
+    pub fn u64(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.bytes(8)?.try_into().ok()?))
+    }
+
+    pub fn f32(&mut self) -> Option<f32> {
+        Some(f32::from_bits(self.u32()?))
+    }
+
+    pub fn f64(&mut self) -> Option<f64> {
+        Some(f64::from_bits(self.u64()?))
+    }
+
+    /// A string: its UTF-8 length (i32), then its bytes.
+    pub fn str(&mut self) -> Option<String> {
+        let n = self.i32()?;
+        if n < 0 {
+            return None;
+        }
+        String::from_utf8(self.bytes(n as usize)?.to_vec()).ok()
+    }
+
+    /// A node record (u16 property count, then each tag, length and bytes), as a slice.
+    pub fn record(&mut self) -> Option<&'a [u8]> {
+        let start = self.at;
+        let count = self.u16()?;
+        for _ in 0..count {
+            self.u16()?;
+            let len = self.u32()? as usize;
+            self.bytes(len)?;
+        }
+        self.data.get(start..self.at)
+    }
+
+    pub fn done(&self) -> bool {
+        self.at == self.data.len()
+    }
+}
+
+/// One image of the bundle: decoded RGBA (top row first) packed with zlib, or why it is missing.
+#[derive(Debug, Clone)]
+pub struct BundleImage {
+    pub width: u32,
+    pub height: u32,
+    pub packed: Vec<u8>,
+    pub error: String,
+}
+
+impl BundleImage {
+    /// Its pixels, unpacked (width × height × 4 bytes).
+    pub fn rgba(&self) -> Option<Vec<u8>> {
+        if self.packed.is_empty() || self.width == 0 || self.height == 0 {
+            return None;
+        }
+        let size = self.width as usize * self.height as usize * 4;
+        let pixels = crate::inflate::zlib(&self.packed, size).ok()?;
+        (pixels.len() == size).then_some(pixels)
+    }
+}
+
+/// A bundle as read: every section, nothing interpreted beyond its layout.
+#[derive(Debug, Default)]
+pub struct Bundle {
+    pub meta: HashMap<String, String>,
+    pub scrollbar: Option<ScrollbarStyle>,
+    /// (face, font file); the first is the page's own font (face "").
+    pub faces: Vec<(String, String)>,
+    /// (parent index or -1, record), in pre-order.
+    pub nodes: Vec<(i32, Vec<u8>)>,
+    /// Each state: (node, record) entries.
+    pub deltas: Vec<Vec<(u32, Vec<u8>)>>,
+    /// hover, active, focus-visible, focus-hidden: per node, the state's delta or -1.
+    pub state_maps: [Vec<i32>; 4],
+    /// (from width, to width, delta).
+    pub media: Vec<(f64, f64, u32)>,
+    pub images: HashMap<String, BundleImage>,
+}
+
+impl Bundle {
+    pub fn read_file(path: &std::path::Path) -> Result<Bundle, String> {
+        let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Self::parse(&data).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    pub fn parse(data: &[u8]) -> Result<Bundle, String> {
+        let mut r = Reader::new(data);
+        if r.bytes(8) != Some(b"LFBUNDLE") {
+            return Err("not a LilyFrame bundle".into());
+        }
+        let version = r.u32().ok_or("truncated header")?;
+        if version != VERSION {
+            return Err(format!("bundle version {version}, this reader takes {VERSION}"));
+        }
+        r.u32().ok_or("truncated header")?;
+        let mut bundle = Bundle::default();
+        loop {
+            let tag = r.bytes(4).ok_or("truncated section header")?;
+            r.u32().ok_or("truncated section header")?;
+            let len = r.u64().ok_or("truncated section header")? as usize;
+            if tag == b"END\0" {
+                break;
+            }
+            let body = r.bytes(len).ok_or_else(|| format!("section {} truncated", String::from_utf8_lossy(tag)))?;
+            let mut s = Reader::new(body);
+            let ok = match tag {
+                b"META" => read_meta(&mut s, &mut bundle),
+                b"SBAR" => read_scrollbar(&mut s).map(|b| bundle.scrollbar = Some(b)),
+                b"FACE" => read_faces(&mut s, &mut bundle),
+                b"NODE" => read_nodes(&mut s, &mut bundle),
+                b"STAT" => read_states(&mut s, &mut bundle),
+                b"MDIA" => read_media(&mut s, &mut bundle),
+                b"IMGS" => read_images(&mut s, &mut bundle),
+                _ => Some(()),
+            };
+            if ok.is_none() {
+                return Err(format!("section {} is malformed", String::from_utf8_lossy(tag)));
+            }
+        }
+        if bundle.nodes.is_empty() {
+            return Err("the bundle has no page".into());
+        }
+        Ok(bundle)
+    }
+
+    pub fn meta_f64(&self, key: &str) -> Option<f64> {
+        self.meta.get(key)?.parse().ok()
+    }
+
+    pub fn meta_rgba(&self, key: &str) -> Option<u32> {
+        u32::from_str_radix(self.meta.get(key)?, 16).ok()
+    }
+}
+
+fn read_meta(s: &mut Reader, b: &mut Bundle) -> Option<()> {
+    for _ in 0..s.i32()? {
+        let k = s.str()?;
+        let v = s.str()?;
+        b.meta.insert(k, v);
+    }
+    Some(())
+}
+
+fn read_faces(s: &mut Reader, b: &mut Bundle) -> Option<()> {
+    for _ in 0..s.i32()? {
+        b.faces.push((s.str()?, s.str()?));
+    }
+    Some(())
+}
+
+fn read_nodes(s: &mut Reader, b: &mut Bundle) -> Option<()> {
+    let n = s.i32()?;
+    for _ in 0..n {
+        let parent = s.i32()?;
+        b.nodes.push((parent, s.record()?.to_vec()));
+    }
+    Some(())
+}
+
+fn read_states(s: &mut Reader, b: &mut Bundle) -> Option<()> {
+    for _ in 0..s.i32()? {
+        let mut entries = Vec::new();
+        for _ in 0..s.i32()? {
+            let node = s.i32()? as u32;
+            entries.push((node, s.record()?.to_vec()));
+        }
+        b.deltas.push(entries);
+    }
+    for map in b.state_maps.iter_mut() {
+        for _ in 0..s.i32()? {
+            map.push(s.i32()?);
+        }
+    }
+    let count = b.deltas.len() as i32;
+    for map in b.state_maps.iter_mut() {
+        for d in map.iter_mut() {
+            if *d >= count {
+                *d = -1;
+            }
+        }
+    }
+    Some(())
+}
+
+fn read_media(s: &mut Reader, b: &mut Bundle) -> Option<()> {
+    for _ in 0..s.i32()? {
+        let (from, to, delta) = (s.f64()?, s.f64()?, s.i32()?);
+        if delta >= 0 && (delta as usize) < b.deltas.len() {
+            b.media.push((from, to, delta as u32));
+        }
+    }
+    Some(())
+}
+
+fn read_images(s: &mut Reader, b: &mut Bundle) -> Option<()> {
+    for _ in 0..s.i32()? {
+        let address = s.str()?;
+        let (width, height) = (s.i32()?.max(0) as u32, s.i32()?.max(0) as u32);
+        let error = s.str()?;
+        let len = s.i32()?.max(0) as usize;
+        let packed = s.bytes(len)?.to_vec();
+        b.images.insert(address, BundleImage { width, height, packed, error });
+    }
+    Some(())
+}
+
+fn read_scrollbar(s: &mut Reader) -> Option<ScrollbarStyle> {
+    let kind = match s.i32()? {
+        0 => ScrollbarKind::Chrome,
+        1 => ScrollbarKind::Windows11,
+        2 => ScrollbarKind::Windows10,
+        3 => ScrollbarKind::MacOS,
+        4 => ScrollbarKind::Linux,
+        _ => ScrollbarKind::Custom,
+    };
+    let mut f = [0f32; 11];
+    for v in f.iter_mut() {
+        *v = s.f32()?;
+    }
+    let centered = s.i32()? != 0;
+    let mut c = [0u32; 12];
+    for v in c.iter_mut() {
+        *v = s.u32()?;
+    }
+    let hide_after = s.f64()?;
+    let n = s.i32()?.max(0) as usize;
+    let mut shape = Vec::with_capacity(n);
+    for _ in 0..n {
+        shape.push(s.f32()?);
+    }
+    Some(ScrollbarStyle {
+        kind,
+        gutter: f[0],
+        width: f[1],
+        thumb_width: f[2],
+        thumb_hover_width: f[3],
+        thumb_radius: f[4],
+        thumb_end_inset: f[5],
+        edge_inset: f[6],
+        min_thumb: f[7],
+        arrow_length: f[8],
+        arrow_glyph: f[9],
+        arrow_down_shift: f[10],
+        centered,
+        track: c[0],
+        track_hover: c[1],
+        track_line: c[2],
+        thumb: c[3],
+        thumb_hover: c[4],
+        thumb_active: c[5],
+        arrow: c[6],
+        arrow_hover: c[7],
+        arrow_active: c[8],
+        arrow_box: c[9],
+        arrow_box_hover: c[10],
+        arrow_box_active: c[11],
+        hide_after,
+        arrow_shape: (!shape.is_empty()).then_some(shape),
+    })
+}

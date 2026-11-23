@@ -1,0 +1,372 @@
+//! The core's C ABI (document ABI 17, text ABI 2) as this crate calls it: the structures of `lilyframe_ui.h`, written
+//! out with their offsets checked, and the exports, resolved against the `lilyframe_ui` crate linked into this one.
+#![allow(dead_code)]
+
+use core::ffi::c_void;
+
+use crate::style::Style;
+
+pub const DOCUMENT_ABI: u32 = 17;
+pub const TEXT_ABI: u32 = 2;
+
+pub const OK: u32 = 0;
+pub const BUFFER_TOO_SMALL: u32 = 7;
+
+pub const OP_INSERT: u32 = 1;
+pub const OP_PATCH: u32 = 2;
+pub const REF_NONE: u32 = 0;
+pub const REF_EXISTING: u32 = 1;
+pub const REF_INSERTED: u32 = 2;
+pub const NO_OPERATION: u32 = u32::MAX;
+
+pub const PAINT_FILL: u32 = 1;
+pub const PAINT_BORDER: u32 = 2;
+pub const PAINT_TEXT: u32 = 3;
+pub const PAINT_CONTENT: u32 = 4;
+pub const PAINT_PUSH_CLIP: u32 = 5;
+pub const PAINT_POP_CLIP: u32 = 6;
+
+pub const KEY_FOCUS_NEXT: u32 = 4;
+pub const KEY_FOCUS_PREVIOUS: u32 = 5;
+pub const KEY_FOCUS_NODE: u32 = 6;
+pub const KEY_BLUR: u32 = 7;
+pub const KEY_INPUT_FOCUS_VISIBLE: u32 = 2;
+
+pub const FOCUS_FOCUSABLE: u32 = 1;
+pub const ROLE_BUTTON: u32 = 1;
+pub const ROLE_LINK: u32 = 5;
+pub const ROLE_TEXT_FIELD: u32 = 7;
+pub const USER_SELECT_NONE: u32 = 1;
+pub const USER_SELECT_TEXT: u32 = 2;
+pub const POINTER_EDITABLE: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(C)]
+pub struct NodeId {
+    pub document: u64,
+    pub slot: u32,
+    pub generation: u32,
+}
+
+impl NodeId {
+    pub fn is_none(&self) -> bool {
+        self.document == 0 && self.slot == 0 && self.generation == 0
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
+pub struct NodeRef {
+    pub kind: u32,
+    pub operation: u32,
+    pub id: NodeId,
+}
+
+impl NodeRef {
+    pub fn existing(id: NodeId) -> Self {
+        Self { kind: REF_EXISTING, operation: 0, id }
+    }
+    pub fn inserted(operation: u32) -> Self {
+        Self { kind: REF_INSERTED, operation, id: NodeId::default() }
+    }
+}
+
+#[derive(Clone)]
+#[repr(C)]
+pub struct Op {
+    pub kind: u32,
+    pub fields: u32,
+    pub target: NodeRef,
+    pub parent: NodeRef,
+    pub before: NodeRef,
+    pub style: Style,
+    pub semantics: u32,
+    pub reserved: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
+pub struct BatchResult {
+    pub document_revision: u64,
+    pub scene_revision: u64,
+    pub error_node: NodeId,
+    pub inserted_count: u32,
+    pub command_count: u32,
+    pub error_operation: u32,
+    pub placed_count: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
+pub struct SceneCommand {
+    pub kind: u32,
+    pub rgba: u32,
+    pub node: NodeId,
+    pub last: NodeId,
+    pub after: NodeId,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
+pub struct SceneItem {
+    pub id: NodeId,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub rgba: u32,
+    pub reserved: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
+pub struct SceneInfo {
+    pub document_revision: u64,
+    pub scene_revision: u64,
+    pub item_count: u32,
+    pub reserved: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
+pub struct PaintRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
+pub struct PaintCommand {
+    pub kind: u32,
+    pub rgba: u32,
+    pub node: NodeId,
+    pub rect: PaintRect,
+    /// top-left, top-right, bottom-right, bottom-left
+    pub radii: [f32; 4],
+    /// left, top, right, bottom
+    pub border: [f32; 4],
+    pub content: u64,
+    pub font: u32,
+    pub first_glyph: u32,
+    pub glyph_count: u32,
+    pub font_size: f32,
+    pub baseline: f32,
+    pub reserved: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
+pub struct PaintGlyph {
+    pub codepoint: u32,
+    pub x: f32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
+pub struct PaintInfo {
+    pub document_revision: u64,
+    pub scene_revision: u64,
+    pub command_count: u32,
+    pub glyph_count: u32,
+    pub clip_depth: u32,
+    pub reserved: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
+pub struct KeyInput {
+    pub kind: u32,
+    pub key: u32,
+    pub modifiers: u32,
+    pub flags: u32,
+    pub codepoint: u32,
+    pub reserved: u32,
+    pub node: NodeId,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
+pub struct KeyEvent {
+    pub kind: u32,
+    pub input: u32,
+    pub key: u32,
+    pub modifiers: u32,
+    pub codepoint: u32,
+    pub flags: u32,
+    pub target: NodeId,
+    pub path_start: u32,
+    pub path_length: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
+pub struct PointerResult {
+    pub scene_revision: u64,
+    pub count: u32,
+    pub error_input: u32,
+    pub path_count: u32,
+    pub reserved: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
+pub struct FontMetrics {
+    pub pixel_size: f64,
+    pub ascent: f64,
+    pub descent: f64,
+    pub line_gap: f64,
+    pub missing_advance: f64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
+pub struct GlyphAdvance {
+    pub codepoint: u32,
+    pub reserved: u32,
+    pub advance: f64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
+pub struct KernPair {
+    pub left: u32,
+    pub right: u32,
+    pub adjustment: f64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
+pub struct TextStyleRaw {
+    pub font_size: f64,
+    pub line_height: f64,
+    pub letter_spacing: f64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
+pub struct MeasureAxis {
+    pub mode: u32,
+    pub reserved: u32,
+    pub size: f64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
+pub struct MeasureRequest {
+    pub node: NodeId,
+    pub content: u64,
+    pub width: MeasureAxis,
+    pub height: MeasureAxis,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
+pub struct Size {
+    pub width: f64,
+    pub height: f64,
+}
+
+pub enum Document {}
+pub enum TextFont {}
+
+pub type MeasureFn = Option<unsafe extern "C" fn(*mut c_void, *const MeasureRequest, u32, *mut Size) -> u32>;
+
+// The structures as the header lays them out.
+const _: () = {
+    assert!(size_of::<NodeId>() == 16);
+    assert!(size_of::<NodeRef>() == 24);
+    assert!(size_of::<Op>() == 856);
+    assert!(core::mem::offset_of!(Op, style) == 80);
+    assert!(core::mem::offset_of!(Op, semantics) == 848);
+    assert!(size_of::<BatchResult>() == 48);
+    assert!(size_of::<SceneCommand>() == 88);
+    assert!(size_of::<SceneItem>() == 56);
+    assert!(size_of::<SceneInfo>() == 24);
+    assert!(size_of::<PaintCommand>() == 104);
+    assert!(core::mem::offset_of!(PaintCommand, content) == 72);
+    assert!(core::mem::offset_of!(PaintCommand, baseline) == 96);
+    assert!(size_of::<PaintGlyph>() == 8);
+    assert!(size_of::<PaintInfo>() == 32);
+    assert!(size_of::<KeyInput>() == 40);
+    assert!(size_of::<KeyEvent>() == 48);
+    assert!(size_of::<PointerResult>() == 24);
+    assert!(size_of::<FontMetrics>() == 40);
+    assert!(size_of::<GlyphAdvance>() == 16);
+    assert!(size_of::<KernPair>() == 16);
+    assert!(size_of::<TextStyleRaw>() == 24);
+    assert!(size_of::<MeasureRequest>() == 56);
+};
+
+// The core is linked in (this crate depends on lilyframe_ui); these resolve to its #[no_mangle] exports.
+#[allow(clashing_extern_declarations)]
+unsafe extern "C" {
+    pub fn lf_ui_document_abi_version() -> u32;
+    pub fn lf_ui_document_create(abi: u32, reserve: u32, out: *mut *mut Document) -> u32;
+    pub fn lf_ui_document_destroy(document: *mut Document);
+    pub fn lf_ui_document_apply(
+        document: *mut Document,
+        expected_revision: u64,
+        operations: *const Op,
+        operation_count: u32,
+        text: *const u8,
+        text_length: u32,
+        inserted: *mut NodeId,
+        inserted_capacity: u32,
+        commands: *mut SceneCommand,
+        command_capacity: u32,
+        measure: MeasureFn,
+        measure_context: *mut c_void,
+        out: *mut BatchResult,
+    ) -> u32;
+    pub fn lf_ui_document_read_scene(document: *mut Document, items: *mut SceneItem, capacity: u32, out: *mut SceneInfo) -> u32;
+    pub fn lf_ui_document_read_paint(
+        document: *mut Document,
+        commands: *mut PaintCommand,
+        command_capacity: u32,
+        glyphs: *mut PaintGlyph,
+        glyph_capacity: u32,
+        out: *mut PaintInfo,
+    ) -> u32;
+    pub fn lf_ui_document_add_font(document: *mut Document, font: *const TextFont, out: *mut u32) -> u32;
+    pub fn lf_ui_document_key_events(
+        document: *mut Document,
+        inputs: *const KeyInput,
+        input_count: u32,
+        events: *mut KeyEvent,
+        event_capacity: u32,
+        paths: *mut NodeId,
+        path_capacity: u32,
+        out: *mut PointerResult,
+    ) -> u32;
+    pub fn lf_ui_document_focused(document: *mut Document, out_node: *mut NodeId, out_visible: *mut u32) -> u32;
+    pub fn lf_ui_text_font_create_kerned(
+        abi: u32,
+        metrics: *const FontMetrics,
+        glyphs: *const GlyphAdvance,
+        glyph_count: u32,
+        pairs: *const KernPair,
+        pair_count: u32,
+        out: *mut *mut TextFont,
+    ) -> u32;
+    pub fn lf_ui_text_font_destroy(font: *mut TextFont);
+    pub fn lf_ui_text_measure(
+        font: *const TextFont,
+        text: *const u8,
+        length: u32,
+        style: *const TextStyleRaw,
+        request: *const MeasureRequest,
+        out: *mut Size,
+    ) -> u32;
+}
+
+/// Keeps the core's objects in this crate's link (its exports are only named through the block above).
+#[doc(hidden)]
+pub fn link() -> u32 {
+    lilyframe_ui::lf_ui_document_abi_version()
+}

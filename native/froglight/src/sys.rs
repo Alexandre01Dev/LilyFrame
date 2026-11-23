@@ -1,0 +1,112 @@
+//! The few Windows calls FrogLight makes itself: memory counters, the working set given back, waiting for input.
+#![allow(non_snake_case, clippy::upper_case_acronyms)]
+
+#[cfg(windows)]
+mod win {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct ProcessMemoryCountersEx {
+        pub cb: u32,
+        pub page_fault_count: u32,
+        pub peak_working_set_size: usize,
+        pub working_set_size: usize,
+        pub quota_peak_paged_pool_usage: usize,
+        pub quota_paged_pool_usage: usize,
+        pub quota_peak_non_paged_pool_usage: usize,
+        pub quota_non_paged_pool_usage: usize,
+        pub pagefile_usage: usize,
+        pub peak_pagefile_usage: usize,
+        pub private_usage: usize,
+    }
+
+    #[repr(C)]
+    pub struct ModuleInfo {
+        pub base: *mut c_void,
+        pub size: u32,
+        pub entry: *mut c_void,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        pub fn GetCurrentProcess() -> *mut c_void;
+        pub fn K32GetProcessMemoryInfo(process: *mut c_void, counters: *mut ProcessMemoryCountersEx, cb: u32) -> i32;
+        pub fn SetProcessWorkingSetSize(process: *mut c_void, min: usize, max: usize) -> i32;
+        pub fn GetProcessHeap() -> *mut c_void;
+        pub fn HeapCompact(heap: *mut c_void, flags: u32) -> usize;
+        pub fn K32EnumProcessModules(process: *mut c_void, modules: *mut *mut c_void, cb: u32, needed: *mut u32) -> i32;
+        pub fn K32GetModuleInformation(process: *mut c_void, module: *mut c_void, info: *mut ModuleInfo, cb: u32) -> i32;
+        pub fn K32GetModuleBaseNameW(process: *mut c_void, module: *mut c_void, name: *mut u16, size: u32) -> u32;
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        pub fn MsgWaitForMultipleObjectsEx(count: u32, handles: *const *mut c_void, ms: u32, wake: u32, flags: u32) -> u32;
+    }
+}
+
+/// The process's working set and private bytes.
+pub fn memory() -> (usize, usize) {
+    #[cfg(windows)]
+    unsafe {
+        let mut m = win::ProcessMemoryCountersEx { cb: size_of::<win::ProcessMemoryCountersEx>() as u32, ..Default::default() };
+        if win::K32GetProcessMemoryInfo(win::GetCurrentProcess(), &mut m, m.cb) != 0 {
+            return (m.working_set_size, m.private_usage);
+        }
+    }
+    (0, 0)
+}
+
+/// The modules mapped in the process, largest first (name, bytes).
+pub fn modules() -> Vec<(String, usize)> {
+    let mut out = Vec::new();
+    #[cfg(windows)]
+    unsafe {
+        let process = win::GetCurrentProcess();
+        let mut handles = vec![std::ptr::null_mut(); 1024];
+        let mut needed = 0u32;
+        if win::K32EnumProcessModules(process, handles.as_mut_ptr(), (handles.len() * size_of::<usize>()) as u32, &mut needed)
+            == 0
+        {
+            return out;
+        }
+        let count = (needed as usize / size_of::<usize>()).min(handles.len());
+        for &m in &handles[..count] {
+            let mut info = win::ModuleInfo { base: std::ptr::null_mut(), size: 0, entry: std::ptr::null_mut() };
+            let mut name = [0u16; 260];
+            let n = win::K32GetModuleBaseNameW(process, m, name.as_mut_ptr(), 260) as usize;
+            if win::K32GetModuleInformation(process, m, &mut info, size_of::<win::ModuleInfo>() as u32) != 0 {
+                out.push((String::from_utf16_lossy(&name[..n]), info.size as usize));
+            }
+        }
+    }
+    out.sort_by(|a, b| b.1.cmp(&a.1));
+    out
+}
+
+/// Gives the pages the process does not touch back to the system (LilyMemory.Trim's working set), and the heap's
+/// free blocks.
+pub fn trim() {
+    #[cfg(windows)]
+    unsafe {
+        win::HeapCompact(win::GetProcessHeap(), 0);
+        win::SetProcessWorkingSetSize(win::GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+/// Sleeps until a window message arrives for this thread or `ms` pass.
+pub fn wait_for_input(ms: u32) {
+    #[cfg(windows)]
+    unsafe {
+        const QS_ALLINPUT: u32 = 0x04FF;
+        const MWMO_INPUTAVAILABLE: u32 = 0x0004;
+        win::MsgWaitForMultipleObjectsEx(0, std::ptr::null(), ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    }
+    #[cfg(not(windows))]
+    std::thread::sleep(std::time::Duration::from_millis(ms as u64));
+}
+
+pub fn mb(bytes: usize) -> String {
+    format!("{:.1} MB", bytes as f64 / 1048576.0)
+}

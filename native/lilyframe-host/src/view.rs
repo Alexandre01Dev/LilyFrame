@@ -1,0 +1,1149 @@
+//! A page in a window (the C# host's LilyFrameView): each frame lays the page out at the window's size with its states,
+//! scrolls it, and draws the core's display list in CSS's painting order into a draw list, with what the host draws
+//! beside it (images, borders by side, form controls, outlines, the focus ring, the selection, the caret, the
+//! scrollbar). Input is in `input.rs`. Everything an engine does (glyphs, textures, the clipboard) goes through `Host`.
+
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+use crate::core;
+use crate::document::{CoreError, Document};
+use crate::draw::{DrawList, Rect, round, snap};
+use crate::field::Field;
+use crate::page::{Control, Page, StateKey};
+use crate::paint;
+use crate::paint_order;
+use crate::scroll::{ScrollAnimation, ScrollBehavior};
+use crate::scrollbar::{Geometry, Scrollbar, ScrollbarStyle, Textures};
+use crate::selection::{SelectionStyle, TextSelection};
+use crate::style::{OVERFLOW_AUTO, OVERFLOW_SCROLL, OVERFLOW_VISIBLE};
+
+/// A glyph as the host rasterized it, in logical pixels: its atlas, size, bearings and UVs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Glyph {
+    pub texture: u32,
+    pub width: f32,
+    pub height: f32,
+    pub bearing_x: f32,
+    pub bearing_y: f32,
+    pub uv: Rect,
+}
+
+/// An image on the GPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageTexture {
+    pub texture: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// What a view asks of its host.
+pub trait Host: Textures {
+    /// A glyph of a font file at a pixel size, rasterized; `None` when the font has none.
+    fn glyph(&mut self, font_file: &str, size: i32, codepoint: u32) -> Option<Glyph>;
+    /// An image of the page (an address, or `address|WxH` for an SVG drawn at that size), uploaded; with `rounded`
+    /// (shown width, height, corner radius) its corners cut round. `None` when it is not there.
+    fn image(&mut self, key: &str, rounded: Option<(f32, f32, f32)>) -> Option<ImageTexture>;
+    /// Whether the page has that image (without uploading it).
+    fn has_image(&self, key: &str) -> bool;
+    /// Whether an address is an SVG (drawn at the size it is shown at).
+    fn is_svg(&self, address: &str) -> bool;
+    fn clipboard_set(&mut self, text: &str);
+    fn clipboard_get(&mut self) -> Option<String>;
+}
+
+/// The pointer's look a view asks for: the arrow, or a CSS keyword (LilyFrame's numbering: 0 auto … 35 zoom-out).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorShape {
+    Default,
+    Keyword(u8),
+}
+
+pub const CURSOR_POINTER: u8 = 5;
+pub const CURSOR_TEXT: u8 = 10;
+
+/// Options a view starts with.
+#[derive(Debug, Clone)]
+pub struct ViewOptions {
+    pub scrollbar: ScrollbarStyle,
+    pub behavior: ScrollBehavior,
+    pub selection: SelectionStyle,
+    /// Whether the page restyles itself as the pointer and the focus move (its :hover, :active, :focus…).
+    pub states: bool,
+    pub focus_ring_rgba: u32,
+    pub caret_blink: Duration,
+}
+
+impl Default for ViewOptions {
+    fn default() -> Self {
+        Self {
+            scrollbar: ScrollbarStyle::platform(),
+            behavior: ScrollBehavior::chromium(),
+            selection: SelectionStyle::platform(),
+            states: true,
+            focus_ring_rgba: 0x4CC2FFFF,
+            caret_blink: system_caret_blink(),
+        }
+    }
+}
+
+/// The system's caret blink: Windows' GetCaretBlinkTime (0 when blinking is off), 500 ms on macOS, 600 elsewhere.
+pub fn system_caret_blink() -> Duration {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetCaretBlinkTime() -> u32;
+        }
+        // SAFETY: no arguments.
+        let ms = unsafe { GetCaretBlinkTime() };
+        if ms == u32::MAX {
+            return Duration::ZERO;
+        }
+        Duration::from_millis(if ms > 0 && ms < 10_000 { ms as u64 } else { 530 })
+    }
+    #[cfg(not(windows))]
+    {
+        Duration::from_millis(if cfg!(target_os = "macos") { 500 } else { 600 })
+    }
+}
+
+// Chromium's form controls as Edge 158 draws them on Windows 11.
+const CONTROL_BORDER: u32 = 0x767676FF;
+const CONTROL_BORDER_HOVER: u32 = 0x4F4F4FFF;
+const CONTROL_BORDER_PRESSED: u32 = 0x8D8D8DFF;
+const BUTTON_FACE: u32 = 0xEFEFEFFF;
+const BUTTON_FACE_HOVER: u32 = 0xE5E5E5FF;
+const BUTTON_FACE_PRESSED: u32 = 0xF5F5F5FF;
+const FOCUS_RING: u32 = 0x101010FF;
+const RESIZE_GRIP: u32 = 0x666666FF;
+const CONTROL_RADIUS: f32 = 2.0;
+/// A node whose background is its image only (LilyImage.FillMarker): the core paints a FILL, the host no colour.
+pub const FILL_MARKER: u32 = 0x0000_0001;
+
+/// The page in a window.
+pub struct View {
+    pub page: Page,
+    pub doc: Document,
+    pub options: ViewOptions,
+    pub bounds: Rect,
+    pub fields: HashMap<usize, Field>,
+    pub(crate) scroll_y: f32,
+    pub(crate) motion: ScrollAnimation,
+    pub(crate) bar: Scrollbar,
+    pub selection: TextSelection,
+    pub(crate) content_height: f32,
+    pub(crate) fixed: Option<HashSet<usize>>,
+    pub(crate) clipped: Option<HashSet<usize>>,
+    outlined: Option<Vec<usize>>,
+    pub(crate) hovered: Option<usize>,
+    pub(crate) pressed: Option<usize>,
+    pub(crate) clicks: HashMap<usize, u32>,
+    // The page's states: where the pointer is in the view, what a press is on, the node found under the pointer.
+    pub(crate) states_at: Option<(f32, f32)>,
+    pub(crate) states_active: Option<usize>,
+    states_hover: Option<usize>,
+    states_key: (Option<(f32, f32)>, f32, u64),
+    states_width: f32,
+    // Selecting with the mouse.
+    pub(crate) selecting: bool,
+    pub(crate) held: bool,
+    pub(crate) presses: u32,
+    pub(crate) down_at: Instant,
+    pub(crate) down_point: (f32, f32),
+    pub(crate) drag_point: (f32, f32),
+    // The scrollbar's thumb and arrows.
+    pub(crate) drag_start_y: f32,
+    pub(crate) drag_start_scroll: f32,
+    pub(crate) arrow_pressed: Instant,
+    pub(crate) arrow_repeated: Instant,
+    // Fields.
+    pub(crate) editing: Option<usize>,
+    pub(crate) caret_shown: Instant,
+    pub(crate) reveal_caret: bool,
+    pub(crate) field_scroll: HashMap<usize, f32>,
+    pub(crate) field_scroll_y: HashMap<usize, f32>,
+    rest_look: HashMap<usize, (u32, u32)>,
+    pub(crate) field_selecting: bool,
+    pub(crate) field_presses: u32,
+    pub(crate) field_down_at: Instant,
+    pub(crate) field_down_point: (f32, f32),
+    /// A key the view used: the character it would type is not typed (FrogUI's SwallowTypedCharacters).
+    pub(crate) swallow_text: bool,
+    pub cursor: CursorShape,
+    pub frames: u64,
+    wake: Option<Instant>,
+    fonts_for_faces: HashMap<String, String>,
+}
+
+impl View {
+    pub fn new(page: Page, doc: Document, options: ViewOptions) -> View {
+        let now = Instant::now();
+        let mut fields = HashMap::new();
+        for (n, node) in page.nodes.iter().enumerate() {
+            if let Some(spec) = &node.field {
+                fields.insert(n, Field::new(spec.clone()));
+            }
+        }
+        View {
+            bar: Scrollbar::new(options.scrollbar.clone()),
+            page,
+            doc,
+            options,
+            bounds: Rect::default(),
+            fields,
+            scroll_y: 0.0,
+            motion: ScrollAnimation::default(),
+            selection: TextSelection::default(),
+            content_height: 0.0,
+            fixed: None,
+            clipped: None,
+            outlined: None,
+            hovered: None,
+            pressed: None,
+            clicks: HashMap::new(),
+            states_at: None,
+            states_active: None,
+            states_hover: None,
+            states_key: (None, -1.0, u64::MAX),
+            states_width: -1.0,
+            selecting: false,
+            held: false,
+            presses: 0,
+            down_at: now - Duration::from_secs(10),
+            down_point: (0.0, 0.0),
+            drag_point: (0.0, 0.0),
+            drag_start_y: 0.0,
+            drag_start_scroll: 0.0,
+            arrow_pressed: now,
+            arrow_repeated: now,
+            editing: None,
+            caret_shown: now,
+            reveal_caret: false,
+            field_scroll: HashMap::new(),
+            field_scroll_y: HashMap::new(),
+            rest_look: HashMap::new(),
+            field_selecting: false,
+            field_presses: 0,
+            field_down_at: now - Duration::from_secs(10),
+            field_down_point: (0.0, 0.0),
+            swallow_text: false,
+            cursor: CursorShape::Default,
+            frames: 0,
+            wake: None,
+            fonts_for_faces: HashMap::new(),
+        }
+    }
+
+    /// The window's scrollbar in another look (the gutter the page was compiled with stays).
+    pub fn bar_style(&mut self, style: ScrollbarStyle) {
+        self.options.scrollbar = style.clone();
+        self.bar.style = style;
+    }
+
+    pub fn scroll_y(&self) -> f32 {
+        self.scroll_y
+    }
+
+    /// Scrolls to `y` at once (the animation stopped).
+    pub fn set_scroll_y(&mut self, y: f32) {
+        self.motion.stop();
+        self.move_to(y as f64);
+    }
+
+    pub(crate) fn move_to(&mut self, value: f64) {
+        let scroll = value.max(0.0) as f32;
+        if scroll != self.scroll_y {
+            self.bar.touch();
+        }
+        self.scroll_y = scroll;
+    }
+
+    pub fn max_scroll_y(&self) -> f32 {
+        (self.content_height - self.bounds.h).max(0.0)
+    }
+
+    pub(crate) fn scrolls(&self) -> bool {
+        matches!(self.page.nodes[self.page.root()].style.overflow(), OVERFLOW_AUTO | OVERFLOW_SCROLL)
+    }
+
+    /// Scrolls by `delta` from where the motion is going, animated as the wheel or the keyboard animates.
+    pub(crate) fn scroll_by(&mut self, delta: f64, wheel: bool) {
+        let from = if self.motion.running { self.motion.target() } else { self.scroll_y as f64 };
+        let target = (from + delta).clamp(0.0, self.max_scroll_y() as f64);
+        let smooth = if wheel { self.options.behavior.smooth_wheel } else { self.options.behavior.smooth_keyboard };
+        if !smooth {
+            self.set_scroll_y(target as f32);
+            return;
+        }
+        let duration = if wheel {
+            self.options.behavior.wheel_duration(target - self.scroll_y as f64)
+        } else {
+            self.options.behavior.keyboard_duration
+        };
+        self.motion.start(self.scroll_y as f64, target, duration);
+    }
+
+    /// How far a node's commands move up: the scroll, unless it is the window's own box or placed in the window.
+    pub(crate) fn shift(&self, n: Option<usize>) -> f32 {
+        match n {
+            Some(n) if self.scrolls() && n != self.page.root() && !self.fixed.as_ref().is_some_and(|f| f.contains(&n)) => {
+                -self.scroll_y
+            }
+            _ => 0.0,
+        }
+    }
+
+    fn subtrees(&self, test: impl Fn(usize) -> bool, below: bool) -> HashSet<usize> {
+        let mut out = HashSet::new();
+        for n in 0..self.page.nodes.len() {
+            if test(n) {
+                let end = self.page.subtree_end(n);
+                out.extend(if below { n + 1 } else { n }..=end);
+            }
+        }
+        out
+    }
+
+    fn content_height(&self) -> f32 {
+        let mut bottom = 0f64;
+        let (fixed, clipped) = (self.fixed.as_ref().unwrap(), self.clipped.as_ref().unwrap());
+        for item in &self.doc.scene {
+            let Some(n) = self.doc.node_of(item.id) else { continue };
+            if n == self.page.root() || fixed.contains(&n) || clipped.contains(&n) {
+                continue;
+            }
+            bottom = bottom.max(item.y + item.height);
+        }
+        bottom as f32
+    }
+
+    pub(crate) fn bar_geometry(&self) -> Geometry {
+        if !self.scrolls() {
+            return Geometry::default();
+        }
+        let gutter = self.page.nodes[self.page.root()].style.scrollbar_width() as f32;
+        self.bar.measure(self.bounds, gutter, self.content_height, self.scroll_y, self.max_scroll_y())
+    }
+
+    /// The topmost node at a point of the whole page, from the scene's boxes, inside every ancestor that clips.
+    pub(crate) fn hit_test_page(&self, x: f32, y: f32, include: &dyn Fn(usize) -> bool) -> Option<usize> {
+        let (x, y) = (x as f64, y as f64);
+        for item in self.doc.scene.iter().rev() {
+            if x < item.x || y < item.y || x >= item.x + item.width || y >= item.y + item.height {
+                continue;
+            }
+            let Some(n) = self.doc.node_of(item.id) else { continue };
+            if n == self.page.root() || !include(n) {
+                continue;
+            }
+            if self.clipped_at(n, x, y) {
+                continue;
+            }
+            return Some(n);
+        }
+        None
+    }
+
+    fn clipped_at(&self, n: usize, x: f64, y: f64) -> bool {
+        let mut at = self.page.nodes[n].parent;
+        while let Some(p) = at {
+            if p == self.page.root() {
+                break;
+            }
+            let node = &self.page.nodes[p];
+            if !(node.style.overflow() == OVERFLOW_VISIBLE && node.field.is_none())
+                && let Some(b) = self.doc.box_of(p)
+                && (x < b.x || y < b.y || x >= b.x + b.width || y >= b.y + b.height)
+            {
+                return true;
+            }
+            at = node.parent;
+        }
+        false
+    }
+
+    /// The deepest node at a point of the view: a box fixed in the window where it is drawn, the rest scrolled.
+    pub(crate) fn deepest_at(&self, x: f32, y: f32) -> Option<usize> {
+        if let Some(fixed) = self.fixed.as_ref().filter(|f| !f.is_empty())
+            && let Some(still) = self.hit_test_page(x, y, &|n| fixed.contains(&n))
+        {
+            return Some(still);
+        }
+        let fixed = self.fixed.as_ref();
+        self.hit_test_page(x, y + self.scroll_y, &|n| !fixed.is_some_and(|f| f.contains(&n)))
+    }
+
+    /// The nearest node at a point that reacts to the pointer.
+    pub(crate) fn hit_at(&self, x: f32, y: f32) -> Option<usize> {
+        let interactive = |start: Option<usize>| {
+            let mut at = start;
+            while let Some(n) = at {
+                if self.page.nodes[n].is_interactive() {
+                    return Some(n);
+                }
+                at = self.page.nodes[n].parent;
+            }
+            None
+        };
+        if let Some(fixed) = self.fixed.as_ref().filter(|f| !f.is_empty())
+            && let Some(still) = interactive(self.hit_test_page(x, y, &|n| fixed.contains(&n)))
+        {
+            return Some(still);
+        }
+        let fixed = self.fixed.as_ref();
+        interactive(self.hit_test_page(x, y + self.scroll_y, &|n| !fixed.is_some_and(|f| f.contains(&n))))
+    }
+
+    pub(crate) fn focusable_at(&self, x: f32, y: f32) -> Option<usize> {
+        let mut at = self.deepest_at(x, y);
+        while let Some(n) = at {
+            if self.page.nodes[n].is_focusable() {
+                return Some(n);
+            }
+            at = self.page.nodes[n].parent;
+        }
+        None
+    }
+
+    /// Scrolls the page to the node named `id`, or to the top for `#` or `#top`.
+    pub fn scroll_to_id(&mut self, id: &str) {
+        if id.is_empty() || id.eq_ignore_ascii_case("top") {
+            self.set_scroll_y(0.0);
+            return;
+        }
+        let target = (0..self.page.nodes.len())
+            .find(|&n| self.page.nodes[n].text.is_none() && self.page.nodes[n].name.as_deref() == Some(id));
+        if let Some(b) = target.and_then(|n| self.doc.box_of(n)) {
+            let y = (b.y as f32).clamp(0.0, self.max_scroll_y());
+            self.set_scroll_y(y);
+        }
+    }
+
+    /// The page's states now: the node under the pointer, the pressed one, the focused one; true when they restyled.
+    fn apply_states(&mut self) -> bool {
+        let key = (self.states_at, self.scroll_y, self.doc.revision());
+        if key != self.states_key {
+            self.states_key = key;
+            self.states_hover = self.states_at.and_then(|(x, y)| self.deepest_at(x, y));
+        }
+        let (focused, visible) = self.doc.focused();
+        let media = self.page.state().media;
+        let state =
+            StateKey { hover: self.states_hover, active: self.states_active, focus: focused.map(|f| (f, visible)), media };
+        self.restyle(state)
+    }
+
+    fn restyle(&mut self, state: StateKey) -> bool {
+        let changes = self.page.set_state(state);
+        if changes.is_empty() {
+            return false;
+        }
+        for c in &changes {
+            if c.fields != 0 || c.semantics != 0 {
+                self.doc.restyle(&self.page, c.node, c.fields, c.semantics);
+            }
+            if c.text && self.page.nodes[c.node].text.is_some() {
+                self.doc.text_changed(&self.page, c.node);
+            }
+        }
+        self.fixed = None;
+        self.clipped = None;
+        self.outlined = None;
+        true
+    }
+
+    /// Whether the window has to be drawn again although nothing happened.
+    pub fn animating(&self) -> bool {
+        self.motion.running
+            || self.bar.pressed_arrow != 0
+            || self.selecting
+            || self.field_selecting
+            || (self.bar.style.hide_after > 0.0 && self.bar.visibility() > 0.0)
+    }
+
+    /// When the next frame is wanted at the latest (a caret's next blink).
+    pub fn wake_at(&self) -> Option<Instant> {
+        self.wake
+    }
+
+    /// One frame: the page laid out at `bounds` with its states, drawn into `list`.
+    pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
+        self.bounds = bounds;
+        self.wake = None;
+        // A window resized across a media query's width: the page as compiled for that width.
+        if self.options.states && self.states_width != bounds.w && bounds.w > 0.0 {
+            self.states_width = bounds.w;
+            let media = self.page.media_for(bounds.w as f64);
+            if media != self.page.state().media {
+                let state = StateKey { media, ..self.page.state() };
+                self.restyle(state);
+            }
+        }
+        self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
+        if self.options.states && self.page.has_states && self.apply_states() {
+            self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
+        }
+        self.doc.refresh_scene()?;
+        if self.fixed.is_none() {
+            self.fixed = Some(self.subtrees(|n| self.page.nodes[n].fixed, false));
+        }
+        if self.clipped.is_none() {
+            let root = self.page.root();
+            self.clipped = Some(self.subtrees(
+                |n| n != root && (self.page.nodes[n].style.overflow() != OVERFLOW_VISIBLE || self.page.nodes[n].field.is_some()),
+                true,
+            ));
+        }
+        self.content_height = if self.scrolls() { self.content_height() } else { 0.0 };
+        if self.motion.running {
+            let p = self.motion.position();
+            self.move_to(p);
+        }
+        self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
+        self.select_step();
+
+        self.doc.refresh_paint()?;
+        let origin = (bounds.x, bounds.y);
+        {
+            let shifts: Vec<f32> = (0..self.page.nodes.len()).map(|n| self.shift(Some(n))).collect();
+            self.selection.measure(&self.page, &mut self.doc, origin, &|n| shifts[n]);
+        }
+        self.sync_field_focus();
+        self.reveal_caret_now();
+
+        let commands = std::mem::take(&mut self.doc.paint);
+        let owners: Vec<Option<usize>> = commands.iter().map(|c| self.doc.node_of(c.node)).collect();
+        let kinds: Vec<u32> = commands.iter().map(|c| c.kind).collect();
+        let steps = paint_order::plan(&self.page, &owners, &kinds);
+        let mut clips = 0usize;
+        let scale = pixel_scale;
+        for step in steps {
+            if step.pop {
+                if clips > 0 {
+                    list.pop_clip();
+                    clips -= 1;
+                }
+                continue;
+            }
+            let c = &commands[step.command];
+            let owner = owners[step.command];
+            let dy = self.shift(owner);
+            let mut rect = Rect::new(bounds.x + c.rect.x, bounds.y + c.rect.y + dy, c.rect.width, c.rect.height);
+            if step.clip || c.kind == core::PAINT_FILL || c.kind == core::PAINT_BORDER {
+                rect = snap(rect, scale);
+            }
+            if step.clip {
+                list.push_clip(rect);
+                clips += 1;
+                continue;
+            }
+            match c.kind {
+                core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale),
+                core::PAINT_BORDER => self.paint_border(list, c, owner, rect),
+                core::PAINT_TEXT => self.paint_glyphs(host, list, c, owner, dy, step.command),
+                core::PAINT_PUSH_CLIP => {
+                    list.push_clip(rect);
+                    clips += 1;
+                }
+                core::PAINT_POP_CLIP if clips > 0 => {
+                    list.pop_clip();
+                    clips -= 1;
+                }
+                _ => {}
+            }
+        }
+        for _ in 0..clips {
+            list.pop_clip();
+        }
+        self.doc.paint = commands;
+        self.paint_caret(list, scale);
+        self.paint_scrollbar(host, list, scale);
+        self.paint_outlines(list, scale);
+        // A page without states of its own: the host's ring on what the keyboard focused.
+        if !(self.options.states && self.page.has_states) {
+            let (focused, visible) = self.doc.focused();
+            if let Some(f) = focused.filter(|_| visible) {
+                let node = &self.page.nodes[f];
+                if node.field.is_none()
+                    && node.control == Control::None
+                    && node.outline.is_none()
+                    && let Some(b) = self.doc.box_of(f)
+                {
+                    const GAP: f32 = 2.0;
+                    const WIDTH: f32 = 2.0;
+                    let ring = Rect::new(
+                        bounds.x + b.x as f32 - GAP - WIDTH,
+                        bounds.y + b.y as f32 + self.shift(Some(f)) - GAP - WIDTH,
+                        b.width as f32 + 2.0 * (GAP + WIDTH),
+                        b.height as f32 + 2.0 * (GAP + WIDTH),
+                    );
+                    let radius = node.corner_radius.max(node.style.radii()[0] as f32);
+                    list.ring(ring, self.options.focus_ring_rgba, WIDTH, if radius > 0.0 { radius + GAP + WIDTH } else { 0.0 });
+                }
+            }
+        }
+        self.frames += 1;
+        Ok(())
+    }
+
+    fn corners(&self, c: &core::PaintCommand, owner: Option<usize>, rect: Rect) -> (f32, f32) {
+        match owner {
+            Some(n) if self.page.nodes[n].radii_percent != [0.0; 4] => {
+                let k = self.page.nodes[n].radii_in(rect.w as f64, rect.h as f64);
+                (k[0] as f32, k[3] as f32)
+            }
+            _ => (c.radii[0], c.radii[3]),
+        }
+    }
+
+    fn paint_fill(
+        &mut self,
+        host: &mut dyn Host,
+        list: &mut DrawList,
+        c: &core::PaintCommand,
+        owner: Option<usize>,
+        rect: Rect,
+        scale: f32,
+    ) {
+        let (top, bottom) = self.corners(c, owner, rect);
+        let fill = if owner == Some(self.page.root()) && top == 0.0 && bottom == 0.0 {
+            Rect::new(rect.x - 1.0, rect.y - 1.0, rect.w + 2.0, rect.h + 2.0)
+        } else {
+            rect
+        };
+        match owner {
+            Some(n) if self.page.nodes[n].control != Control::None => self.paint_control_face(list, rect, n, c.rgba),
+            _ if c.rgba != FILL_MARKER => list.rect(fill, c.rgba, top, (bottom != top).then_some(bottom)),
+            _ => {}
+        }
+        if let Some(n) = owner
+            && (self.page.nodes[n].background.is_some() || self.page.nodes[n].image.is_some())
+        {
+            self.paint_images(host, list, n, rect, top, scale);
+        }
+    }
+
+    fn paint_border(&self, list: &mut DrawList, c: &core::PaintCommand, owner: Option<usize>, rect: Rect) {
+        let [left, top, right, bottom] = c.border;
+        if let Some(n) = owner {
+            if self.page.nodes[n].control != Control::None {
+                self.paint_control_frame(list, rect, n);
+                return;
+            }
+            if let Some(sides) = &self.page.nodes[n].border_sides {
+                paint::border_sides(list, rect, [top, right, bottom, left], sides);
+                return;
+            }
+        }
+        let radius = self.corners(c, owner, rect).0;
+        if left == top && left == right && left == bottom {
+            list.ring(rect, c.rgba, left, radius);
+            return;
+        }
+        if top > 0.0 {
+            list.rect(Rect::new(rect.x, rect.y, rect.w, top), c.rgba, 0.0, None);
+        }
+        if bottom > 0.0 {
+            list.rect(Rect::new(rect.x, rect.y + rect.h - bottom, rect.w, bottom), c.rgba, 0.0, None);
+        }
+        let inner = rect.h - top - bottom;
+        if left > 0.0 && inner > 0.0 {
+            list.rect(Rect::new(rect.x, rect.y + top, left, inner), c.rgba, 0.0, None);
+        }
+        if right > 0.0 && inner > 0.0 {
+            list.rect(Rect::new(rect.x + rect.w - right, rect.y + top, right, inner), c.rgba, 0.0, None);
+        }
+    }
+
+    /// The node's images over its background and under its children: a picture in its content box, a background
+    /// sized, placed and repeated in its padding box, clipped to its border box.
+    fn paint_images(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, border: Rect, radius: f32, scale: f32) {
+        let images: Vec<crate::page::Image> =
+            [self.page.nodes[n].background.clone(), self.page.nodes[n].image.clone()].into_iter().flatten().collect();
+        for image in images {
+            if image.alpha <= 0.0 || !host.has_image(&image.address) {
+                continue;
+            }
+            let parent = self.page.nodes[n].parent.unwrap_or(n);
+            let width = self.doc.box_of(parent).map(|b| b.width).unwrap_or(border.w as f64);
+            let area = paint::inset(border, &self.page.nodes[n].style, width, !image.is_background);
+            let clip = if image.is_background { border } else { area };
+            let alpha = round(255.0 * image.alpha.clamp(0.0, 1.0) as f32) as u32;
+            if area.w <= 0.0 || area.h <= 0.0 {
+                continue;
+            }
+            let Some(natural) = host.image(&image.address, None) else {
+                list.rect(clip, (if image.is_background { 0x5A5A5A00 } else { 0xDDDDDD00 }) | alpha, 0.0, None);
+                continue;
+            };
+            let (nw, nh) = (natural.width as f32, natural.height as f32);
+            if nw <= 0.0 || nh <= 0.0 {
+                continue;
+            }
+            let (sw, sh) = paint::image_size(&image.size, area, nw, nh);
+            if sw <= 0.0 || sh <= 0.0 {
+                continue;
+            }
+            let (mut x, mut y) = paint::image_position(&image.position, area, sw, sh);
+            let (mut w, mut h) = (sw, sh);
+            let repeat: Vec<&str> = image.repeat.split(' ').filter(|s| !s.is_empty()).collect();
+            let rx = |s: &str| matches!(s, "repeat" | "repeat-x" | "space" | "round");
+            let ry = |s: &str| matches!(s, "repeat" | "repeat-y" | "space" | "round");
+            let mut repeat_x = repeat.first().is_some_and(|&s| rx(s));
+            let mut repeat_y = !repeat.is_empty() && ry(if repeat.len() > 1 { repeat[1] } else { repeat[0] });
+            if repeat.len() == 1 && repeat[0] == "repeat-x" {
+                repeat_y = false;
+            }
+            if repeat.len() == 1 && repeat[0] == "repeat-y" {
+                (repeat_x, repeat_y) = (false, true);
+            }
+            let density = scale.max(1.0);
+            if !repeat_x && !repeat_y {
+                (x, y, w, h) = paint::snap_image(x, y, w, h, density);
+            }
+            let mut key = image.address.clone();
+            if host.is_svg(&image.address) {
+                let (pw, ph) = (round(w * density).max(1.0) as u32, round(h * density).max(1.0) as u32);
+                let sized = format!("{}|{pw}x{ph}", image.address);
+                if host.has_image(&sized) {
+                    key = sized;
+                }
+            }
+            let inner = if image.is_background { 0.0 } else { (radius - (area.x - border.x).max(area.y - border.y)).max(0.0) };
+            let texture = if inner > 0.5 { host.image(&key, Some((area.w, area.h, inner))) } else { host.image(&key, None) };
+            let Some(texture) = texture.filter(|t| t.texture != 0) else { continue };
+            let start_x = if repeat_x { x - ((x - clip.x) / w).ceil() * w } else { x };
+            let start_y = if repeat_y { y - ((y - clip.y) / h).ceil() * h } else { y };
+            let end_x = if repeat_x { clip.x + clip.w } else { start_x + w };
+            let end_y = if repeat_y { clip.y + clip.h } else { start_y + h };
+            if std::env::var_os("LILYFRAME_DEBUG_IMAGES").is_some() {
+                eprintln!(
+                    "image {key} {}x{} at {x},{y} {w}x{h} clip {clip:?} area {area:?} repeat {repeat:?} size {} pos {}",
+                    texture.width, texture.height, image.size, image.position
+                );
+            }
+            list.push_clip(clip);
+            let mut tiles = 0;
+            let mut ty = start_y;
+            while ty < end_y && tiles < 4096 {
+                let mut tx = start_x;
+                while tx < end_x && tiles < 4096 {
+                    list.image(texture.texture, Rect::new(tx, ty, w, h), Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFF00 | alpha);
+                    tx += w;
+                    tiles += 1;
+                }
+                ty += h;
+            }
+            list.pop_clip();
+        }
+    }
+
+    fn font_file(&mut self, face: &str) -> String {
+        if let Some(f) = self.fonts_for_faces.get(face) {
+            return f.clone();
+        }
+        let file = self.doc.fonts.file_of(face).to_owned();
+        self.fonts_for_faces.insert(face.to_owned(), file.clone());
+        file
+    }
+
+    /// A text line: each glyph the core placed, the host's rasterized glyph on the pixel grid at its pen.
+    fn paint_glyphs(
+        &mut self,
+        host: &mut dyn Host,
+        list: &mut DrawList,
+        c: &core::PaintCommand,
+        owner: Option<usize>,
+        dy: f32,
+        index: usize,
+    ) {
+        let face = owner.map(|n| self.page.nodes[n].text_style.face.clone()).unwrap_or_default();
+        let file = self.font_file(&face);
+        let size = self.doc.font_size_of(c.font);
+        let field_dx = self.field_offset(owner);
+        let field_dy = self.field_offset_y(owner);
+        let baseline = round(self.bounds.y + c.baseline + dy) + field_dy;
+        let line = self.selection.line_of(index).cloned();
+        let selected = line.as_ref().and_then(|l| self.selection.range(&self.page, l).or_else(|| self.field_range(owner, l)));
+        let mut selected_color = c.rgba;
+        if let (Some(l), Some((start, end))) = (&line, selected) {
+            let from = l.starts[start] + field_dx;
+            let to = (if end < l.starts.len() { l.starts[end] } else { l.end }) + field_dx;
+            let node = owner.map(|n| &self.page.nodes[n]);
+            let background = node.map(|n| n.selection_rgba).filter(|&v| v > 0).unwrap_or(self.options.selection.background);
+            list.rect(Rect::new(from, l.top + field_dy, to - from, l.bottom - l.top), background, 0.0, None);
+            let text = node.map(|n| n.selection_text_rgba).filter(|&v| v > 0).unwrap_or(self.options.selection.text);
+            if text != 0 {
+                selected_color = text;
+            }
+        }
+        let glyphs = self.doc.glyphs_of(c).to_vec();
+        let (mut at, mut glyph_index) = (0usize, 0usize);
+        for placed in glyphs {
+            let character = line.as_ref().and_then(|l| l.glyphs.get(glyph_index).copied()).unwrap_or(at);
+            glyph_index += 1;
+            at += 1;
+            if placed.codepoint > 0xFFFF {
+                continue;
+            }
+            let Some(g) = host.glyph(&file, size, placed.codepoint) else { continue };
+            if g.width <= 0.0 || g.height <= 0.0 {
+                continue;
+            }
+            let rect = Rect::new(
+                round(self.bounds.x + placed.x + field_dx + g.bearing_x),
+                round(baseline - g.bearing_y),
+                g.width,
+                g.height,
+            );
+            let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
+            list.glyph(g.texture, rect, g.uv, if chosen { selected_color } else { c.rgba });
+        }
+        if let Some(n) = owner
+            && self.page.nodes[n].text_style.underline
+        {
+            let size = self.page.nodes[n].text_style.font_size as f32;
+            let thickness = round(size / 14.0).max(1.0);
+            let y = baseline + round(size * 0.1).max(1.0);
+            list.rect(Rect::new(round(self.bounds.x + c.rect.x), y, c.rect.width, thickness), c.rgba, 0.0, None);
+        }
+    }
+
+    fn paint_scrollbar(&mut self, host: &mut dyn Host, list: &mut DrawList, scale: f32) {
+        if self.bar.pressed_arrow != 0 {
+            let now = Instant::now();
+            if now.duration_since(self.arrow_pressed).as_secs_f64() > 0.35
+                && now.duration_since(self.arrow_repeated).as_secs_f64() > 0.05
+            {
+                let step = self.bar.pressed_arrow as f64 * self.options.behavior.arrow_step;
+                let to = (self.scroll_y as f64 + step).clamp(0.0, self.max_scroll_y() as f64);
+                self.set_scroll_y(to as f32);
+                self.arrow_repeated = now;
+            }
+        }
+        let g = self.bar_geometry();
+        self.bar.paint(list, &g, host, scale);
+    }
+
+    /// The page's outlines, over its content: a ring around each border box, outside it by the outline's offset.
+    fn paint_outlines(&mut self, list: &mut DrawList, scale: f32) {
+        if self.outlined.is_none() {
+            self.outlined = Some((0..self.page.nodes.len()).filter(|&n| self.page.nodes[n].outline.is_some()).collect());
+        }
+        for &n in self.outlined.as_ref().unwrap() {
+            let node = &self.page.nodes[n];
+            let Some(outline) = &node.outline else { continue };
+            if outline.auto && node.control != Control::None || outline.rgba & 0xFF == 0 {
+                continue;
+            }
+            let Some(b) = self.doc.box_of(n) else { continue };
+            let outside = (outline.offset + outline.width) as f32;
+            let mut ring = Rect::new(
+                self.bounds.x + b.x as f32 - outside,
+                self.bounds.y + b.y as f32 + self.shift(Some(n)) - outside,
+                b.width as f32 + 2.0 * outside,
+                b.height as f32 + 2.0 * outside,
+            );
+            if ring.w <= 0.0 || ring.h <= 0.0 {
+                continue;
+            }
+            let radius = node.corner_radius.max(node.style.radii()[0] as f32);
+            ring = snap(ring, scale);
+            let width = outline.width as f32;
+            if radius > 0.0 {
+                list.ring(ring, outline.rgba, width, (radius + outside).max(0.0));
+            } else if outline.line != crate::page::BorderLine::Solid || outline.sides.is_some() {
+                let side = crate::page::BorderSide { line: outline.line, rgba: outline.rgba, inner_rgba: outline.rgba };
+                paint::border_sides(list, ring, [width; 4], &outline.sides.unwrap_or([side; 4]));
+            } else {
+                paint::ring(list, ring, [width; 4], [outline.rgba; 4]);
+            }
+        }
+    }
+
+    pub(crate) fn is_hot(&self, node: usize, at: Option<usize>) -> bool {
+        let mut a = at;
+        while let Some(n) = a {
+            if n == node {
+                return true;
+            }
+            a = self.page.nodes[n].parent;
+        }
+        false
+    }
+
+    fn paint_control_face(&self, list: &mut DrawList, rect: Rect, n: usize, rgba: u32) {
+        let face = if self.page.nodes[n].control != Control::Button {
+            rgba
+        } else if self.is_hot(n, self.pressed) && self.is_hot(n, self.hovered) {
+            BUTTON_FACE_PRESSED
+        } else if self.is_hot(n, self.hovered) {
+            BUTTON_FACE_HOVER
+        } else {
+            BUTTON_FACE
+        };
+        list.rect(rect, face, CONTROL_RADIUS, None);
+    }
+
+    fn paint_control_frame(&self, list: &mut DrawList, rect: Rect, n: usize) {
+        let node = &self.page.nodes[n];
+        let pressed = node.control == Control::Button && self.is_hot(n, self.pressed) && self.is_hot(n, self.hovered);
+        let border = if pressed {
+            CONTROL_BORDER_PRESSED
+        } else if self.is_hot(n, self.hovered) {
+            CONTROL_BORDER_HOVER
+        } else {
+            CONTROL_BORDER
+        };
+        list.ring(rect, border, 1.0, CONTROL_RADIUS);
+        if node.control == Control::TextArea {
+            let right = (rect.x + rect.w).floor() - 1.0;
+            let bottom = (rect.y + rect.h).floor() - 1.0;
+            for i in 0..=6 {
+                list.rect(Rect::new(right - 3.0 - i as f32, bottom - 9.0 + i as f32, 1.0, 1.0), RESIZE_GRIP, 0.0, None);
+            }
+            for i in 0..=2 {
+                list.rect(Rect::new(right - 3.0 - i as f32, bottom - 5.0 + i as f32, 1.0, 1.0), RESIZE_GRIP, 0.0, None);
+            }
+        }
+        let ring = if Some(n) == self.editing {
+            node.field.as_ref().and_then(|f| f.focus).is_some_and(|f| f.3)
+        } else {
+            let (focused, visible) = self.doc.focused();
+            node.control == Control::Button && focused == Some(n) && visible
+        };
+        if ring {
+            list.ring(Rect::new(rect.x - 2.0, rect.y - 2.0, rect.w + 4.0, rect.h + 4.0), FOCUS_RING, 2.0, CONTROL_RADIUS + 2.0);
+        }
+    }
+
+    // ---- Fields: what painting needs (the rest is in input.rs) ----
+
+    /// The field node a node is part of (itself, or its parent for the field's text leaf).
+    pub(crate) fn field_node_of(&self, n: Option<usize>) -> Option<usize> {
+        let n = n?;
+        if self.page.nodes[n].field.is_some() {
+            return Some(n);
+        }
+        self.page.nodes[n].parent.filter(|&p| self.page.nodes[p].field.is_some())
+    }
+
+    pub(crate) fn field_offset(&self, leaf: Option<usize>) -> f32 {
+        leaf.and_then(|l| self.page.nodes[l].parent)
+            .filter(|p| self.fields.contains_key(p))
+            .map(|p| -self.field_scroll.get(&p).copied().unwrap_or(0.0))
+            .unwrap_or(0.0)
+    }
+
+    pub(crate) fn field_offset_y(&self, leaf: Option<usize>) -> f32 {
+        leaf.and_then(|l| self.page.nodes[l].parent)
+            .filter(|p| self.fields.get(p).is_some_and(|f| f.multiline()))
+            .map(|p| -self.field_scroll_y.get(&p).copied().unwrap_or(0.0))
+            .unwrap_or(0.0)
+    }
+
+    /// A field's padding box (or only inside its border) in the window.
+    pub(crate) fn field_inner(&self, n: usize, padding: bool) -> Option<Rect> {
+        let b = self.doc.box_of(n)?;
+        let s = &self.page.nodes[n].style;
+        let border = s.border();
+        let p = s.padding();
+        let pad = |i: usize| if padding { p[i].points() } else { 0.0 };
+        let (left, top) = ((border[0] + pad(0)) as f32, (border[1] + pad(1)) as f32);
+        let (right, bottom) = ((border[2] + pad(2)) as f32, (border[3] + pad(3)) as f32);
+        Some(Rect::new(
+            self.bounds.x + b.x as f32 + left,
+            self.bounds.y + b.y as f32 + self.shift(Some(n)) + top,
+            (b.width as f32 - left - right).max(0.0),
+            (b.height as f32 - top - bottom).max(0.0),
+        ))
+    }
+
+    fn field_range(&self, leaf: Option<usize>, line: &crate::selection::Line) -> Option<(usize, usize)> {
+        let e = self.editing?;
+        let field = self.fields.get(&e)?;
+        if !field.has_selection() || field.shows_placeholder() || field.spec.leaf != leaf {
+            return None;
+        }
+        let (start, end) = field.selection();
+        let from = start.max(line.start) as isize - line.start as isize;
+        let to = end.min(line.start + line.characters.len()) as isize - line.start as isize;
+        (to > from).then_some((from as usize, to as usize))
+    }
+
+    /// Where the caret is drawn: its x, top and bottom.
+    pub(crate) fn caret_place(&mut self, n: usize) -> Option<(f32, f32, f32)> {
+        let field = self.fields.get(&n)?;
+        let leaf = field.spec.leaf?;
+        let lines: Vec<crate::selection::Line> = self.selection.lines_of(leaf).into_iter().cloned().collect();
+        if lines.is_empty() {
+            let b = self.doc.box_of(leaf)?;
+            let top = self.bounds.y + b.y as f32 + self.shift(Some(leaf)) + self.field_offset_y(Some(leaf));
+            return Some((self.bounds.x + b.x as f32, top, top + b.height as f32));
+        }
+        let caret = if field.shows_placeholder() { 0 } else { field.caret };
+        let line = lines
+            .iter()
+            .find(|l| caret >= l.start && caret < l.start + l.characters.len())
+            .or_else(|| lines.iter().rev().find(|l| caret >= l.start))
+            .unwrap_or(&lines[0]);
+        let i = caret.saturating_sub(line.start).min(line.starts.len());
+        let x =
+            (if i < line.starts.len() { line.starts[i] } else { line.end }) - self.field_scroll.get(&n).copied().unwrap_or(0.0);
+        // The page's own font at the leaf's size, as the C# host measures the caret (its descent may come negative).
+        let style = crate::page::TextStyle { face: String::new(), ..self.page.nodes[leaf].text_style.clone() };
+        let (ascent, descent) = self.doc.line_metrics(&style);
+        let dy = self.field_offset_y(Some(leaf));
+        Some((x, line.baseline + dy - round(ascent.abs() as f32), line.baseline + dy + round(descent.abs() as f32)))
+    }
+
+    fn paint_caret(&mut self, list: &mut DrawList, scale: f32) {
+        let Some(n) = self.editing else { return };
+        let Some(field) = self.fields.get(&n) else { return };
+        if field.has_selection() && !field.shows_placeholder() || field.spec.read_only {
+            return;
+        }
+        let rgba = field.spec.caret_rgba;
+        let Some((x, top, bottom)) = self.caret_place(n) else { return };
+        let blink = self.options.caret_blink;
+        if blink > Duration::ZERO {
+            let elapsed = self.caret_shown.elapsed().as_secs_f64() * 1000.0;
+            let half = blink.as_secs_f64() * 1000.0;
+            let shown = (elapsed / half) as u64 % 2 == 0;
+            self.wake =
+                Some(Instant::now() + Duration::from_secs_f64((half - elapsed % half) / 1000.0) + Duration::from_millis(1));
+            if !shown {
+                return;
+            }
+        }
+        let s = scale.max(1.0);
+        let x = (x * s).floor() / s;
+        let inner = self.field_inner(n, false);
+        if let Some(clip) = inner {
+            list.push_clip(clip);
+        }
+        list.rect(Rect::new(x, top, 1.0 / s * round(s).max(1.0), bottom - top), rgba, 0.0, None);
+        if inner.is_some() {
+            list.pop_clip();
+        }
+    }
+
+    /// The field the keyboard focus is in follows the core's focus; a field reached by Tab selects its text.
+    pub(crate) fn sync_field_focus(&mut self) {
+        let (focused, visible) = self.doc.focused();
+        let node = self.field_node_of(focused);
+        if node == self.editing {
+            return;
+        }
+        if let Some(old) = self.editing {
+            self.look(old, false);
+        }
+        self.editing = node.filter(|n| self.fields.contains_key(n));
+        let Some(n) = self.editing else { return };
+        self.look(n, true);
+        if visible && let Some(f) = self.fields.get_mut(&n) {
+            f.select_all();
+        }
+        self.show_caret();
+    }
+
+    fn look(&mut self, n: usize, focused: bool) {
+        let Some(focus) = self.page.nodes[n].field.as_ref().and_then(|f| f.focus) else { return };
+        if !(self.options.states && self.page.has_states) {
+            if focused {
+                let s = &self.page.nodes[n].style;
+                self.rest_look.insert(n, (s.rgba(), s.border_rgba()));
+                let (rgba, border) = (focus.0.unwrap_or(s.rgba()), focus.1.unwrap_or(s.border_rgba()));
+                self.page.nodes[n].style.set_rgba(rgba);
+                self.page.nodes[n].style.set_border_rgba(border);
+            } else if let Some((rgba, border)) = self.rest_look.remove(&n) {
+                self.page.nodes[n].style.set_rgba(rgba);
+                self.page.nodes[n].style.set_border_rgba(border);
+            }
+            self.doc.restyle(&self.page, n, crate::style::field::RGBA | crate::style::field::BORDER_RGBA, 0);
+        }
+        if let (Some(text), Some(field)) = (focus.2, self.fields.get(&n))
+            && let Some(leaf) = field.spec.leaf
+            && !field.shows_placeholder()
+        {
+            let rgba = if focused { text } else { field.spec.value_rgba };
+            if self.page.nodes[leaf].text_style.rgba != rgba {
+                self.page.nodes[leaf].text_style.rgba = rgba;
+                self.doc.text_changed(&self.page, leaf);
+            }
+        }
+    }
+
+    pub(crate) fn show_caret(&mut self) {
+        self.caret_shown = Instant::now();
+        self.reveal_caret = true;
+    }
+
+    /// A field's value changed: its text leaf shows it, in its colour.
+    pub(crate) fn field_changed(&mut self, n: usize) {
+        let Some(field) = self.fields.get_mut(&n) else { return };
+        field.changed = false;
+        let Some(leaf) = field.spec.leaf else { return };
+        let shown = field.shown();
+        let color = if field.shows_placeholder() {
+            field.spec.placeholder_rgba
+        } else if Some(n) == self.editing
+            && let Some(t) = field.spec.focus.and_then(|f| f.2)
+        {
+            t
+        } else {
+            field.spec.value_rgba
+        };
+        let node = &mut self.page.nodes[leaf];
+        if node.text.as_deref() != Some(shown.as_str()) || node.text_style.rgba != color {
+            node.text = Some(shown);
+            node.text_style.rgba = color;
+            self.doc.text_changed(&self.page, leaf);
+        }
+        self.show_caret();
+    }
+
+    pub(crate) fn field_max_scroll_y(&self, n: usize) -> f32 {
+        let Some(leaf) = self.fields.get(&n).and_then(|f| f.spec.leaf) else { return 0.0 };
+        let Some(inner) = self.field_inner(n, true) else { return 0.0 };
+        let bottom = self.selection.lines_of(leaf).iter().map(|l| l.bottom).fold(inner.y, f32::max);
+        (bottom - (inner.y + inner.h)).max(0.0)
+    }
+
+    fn reveal_caret_now(&mut self) {
+        if !self.reveal_caret {
+            return;
+        }
+        let Some(n) = self.editing else { return };
+        self.reveal_caret = false;
+        let multiline = self.fields.get(&n).is_some_and(|f| f.multiline());
+        if multiline {
+            let (Some(inner), Some(place)) = (self.field_inner(n, true), self.caret_place(n)) else { return };
+            let mut scroll = self.field_scroll_y.get(&n).copied().unwrap_or(0.0);
+            if place.2 > inner.y + inner.h {
+                scroll += place.2 - (inner.y + inner.h);
+            } else if place.1 < inner.y {
+                scroll -= inner.y - place.1;
+            }
+            let max = self.field_max_scroll_y(n);
+            self.field_scroll_y.insert(n, scroll.clamp(0.0, max));
+            return;
+        }
+        let (Some(b), Some(caret)) = (self.doc.box_of(n), self.caret_place(n)) else { return };
+        let s = &self.page.nodes[n].style;
+        let (border, padding) = (s.border(), s.padding());
+        let left = self.bounds.x + (b.x + border[0] + padding[0].points()) as f32;
+        let right = self.bounds.x + (b.x + b.width - border[2] - padding[2].points()) as f32;
+        let mut scroll = self.field_scroll.get(&n).copied().unwrap_or(0.0);
+        let x = caret.0 + scroll;
+        if x - scroll > right - 1.0 {
+            scroll = x - right + 1.0;
+        } else if x - scroll < left {
+            scroll = x - left;
+        }
+        let leaf = self.fields[&n].spec.leaf;
+        let end = leaf.map(|l| self.selection.lines_of(l).iter().map(|l| l.end).fold(left, f32::max)).unwrap_or(left);
+        self.field_scroll.insert(n, scroll.clamp(0.0, (end + 1.0 - right).max(0.0)));
+    }
+}

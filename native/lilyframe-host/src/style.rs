@@ -1,0 +1,349 @@
+//! The core's style record (`lf_ui_style`, document ABI 17, 768 bytes) as raw bytes, the members each patch field
+//! (`LF_UI_FIELD_*`) and semantic field (`LF_UI_SEMANTIC_*`) covers, and typed reads of what the host needs.
+
+pub const STYLE_SIZE: usize = 768;
+
+/// `LF_UI_FIELD_*` bits.
+pub mod field {
+    pub const DISPLAY: u32 = 1 << 0;
+    pub const DIRECTION: u32 = 1 << 1;
+    pub const WRAP: u32 = 1 << 2;
+    pub const JUSTIFY_CONTENT: u32 = 1 << 3;
+    pub const ALIGN_ITEMS: u32 = 1 << 4;
+    pub const ALIGN_SELF: u32 = 1 << 5;
+    pub const ALIGN_CONTENT: u32 = 1 << 6;
+    pub const POSITION: u32 = 1 << 7;
+    pub const OVERFLOW: u32 = 1 << 8;
+    pub const BOX_SIZING: u32 = 1 << 9;
+    pub const ORDER: u32 = 1 << 10;
+    pub const RGBA: u32 = 1 << 11;
+    pub const GROW: u32 = 1 << 12;
+    pub const SHRINK: u32 = 1 << 13;
+    pub const ASPECT_RATIO: u32 = 1 << 14;
+    pub const BASIS: u32 = 1 << 15;
+    pub const WIDTH: u32 = 1 << 16;
+    pub const HEIGHT: u32 = 1 << 17;
+    pub const MIN_WIDTH: u32 = 1 << 18;
+    pub const MIN_HEIGHT: u32 = 1 << 19;
+    pub const MAX_WIDTH: u32 = 1 << 20;
+    pub const MAX_HEIGHT: u32 = 1 << 21;
+    pub const ROW_GAP: u32 = 1 << 22;
+    pub const COLUMN_GAP: u32 = 1 << 23;
+    pub const PADDING: u32 = 1 << 24;
+    pub const MARGIN: u32 = 1 << 25;
+    pub const INSET: u32 = 1 << 26;
+    pub const BORDER: u32 = 1 << 27;
+    pub const CONTENT: u32 = 1 << 28;
+    pub const BORDER_RGBA: u32 = 1 << 29;
+    pub const RADII: u32 = 1 << 30;
+    pub const TEXT_RGBA: u32 = 1 << 31;
+    pub const ALL: u32 = 0xFFFF_FFFF;
+}
+
+/// `LF_UI_SEMANTIC_*` bits.
+pub mod semantic {
+    pub const FOCUS: u32 = 1 << 0;
+    pub const ROLE: u32 = 1 << 1;
+    pub const LABEL: u32 = 1 << 2;
+    pub const POINTER: u32 = 1 << 3;
+    pub const ALL: u32 = 15;
+}
+
+/// The byte ranges of `lf_ui_style` each field bit covers (its decoder reads them, a patch zeroes them outside its mask).
+const FIELD_RANGES: [&[(usize, usize)]; 32] = [
+    // DISPLAY: display, a table's fields, a grid's strings and an item's lines.
+    &[(0, 4), (600, 636), (640, 684), (688, 752)],
+    &[(4, 8)],
+    &[(8, 12)],
+    &[(12, 16)],
+    &[(16, 20), (444, 448)],
+    &[(20, 24), (508, 512), (588, 600)],
+    &[(24, 28)],
+    &[(28, 32), (580, 588)],
+    &[(32, 36), (560, 568)],
+    &[(36, 40)],
+    &[(40, 44)],
+    &[(44, 48)],
+    &[(48, 56)],
+    &[(56, 64)],
+    &[(64, 72)],
+    &[(72, 88)],
+    &[(88, 104)],
+    &[(104, 120)],
+    &[(120, 136)],
+    &[(136, 152)],
+    &[(152, 168)],
+    &[(168, 184)],
+    &[(184, 200)],
+    &[(200, 216)],
+    &[(216, 280)],
+    &[(280, 344)],
+    &[(344, 408)],
+    &[(408, 440)],
+    // CONTENT: kind, key, font, text range, size, line height, letter spacing, white space, alignment, line height unit.
+    &[(440, 444), (448, 456), (496, 508), (512, 536), (568, 580)],
+    &[(456, 460)],
+    &[(464, 496)],
+    &[(460, 464)],
+];
+
+const SEMANTIC_RANGES: [&[(usize, usize)]; 4] = [&[(536, 544)], &[(544, 552)], &[(552, 560)], &[(752, 768)]];
+
+/// The core's style as its 768 bytes, read and written by offset.
+#[derive(Clone, PartialEq, Eq)]
+#[repr(C, align(8))]
+pub struct Style(pub [u8; STYLE_SIZE]);
+
+impl std::fmt::Debug for Style {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Style(display {}, overflow {}, position {})", self.display(), self.overflow(), self.position())
+    }
+}
+
+/// A CSS length as the core takes it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Length {
+    Auto,
+    Points(f64),
+    Percent(f64),
+}
+
+impl Length {
+    /// The points it resolves to against `of` (auto: 0).
+    pub fn resolve(self, of: f64) -> f64 {
+        match self {
+            Length::Auto => 0.0,
+            Length::Points(p) => p,
+            Length::Percent(p) => p / 100.0 * of,
+        }
+    }
+
+    /// Only a length in points (what the host reads off a field's padding): 0 otherwise.
+    pub fn points(self) -> f64 {
+        match self {
+            Length::Points(p) => p,
+            _ => 0.0,
+        }
+    }
+}
+
+pub const DISPLAY_FLEX: u32 = 0;
+pub const DISPLAY_BLOCK: u32 = 1;
+pub const DISPLAY_NONE: u32 = 2;
+pub const DISPLAY_INLINE: u32 = 4;
+pub const DISPLAY_INLINE_BLOCK: u32 = 5;
+pub const DISPLAY_INLINE_FLEX: u32 = 6;
+pub const DISPLAY_TABLE: u32 = 7;
+pub const DISPLAY_INLINE_TABLE: u32 = 8;
+pub const DISPLAY_TABLE_ROW_GROUP: u32 = 9;
+pub const DISPLAY_TABLE_HEADER_GROUP: u32 = 10;
+pub const DISPLAY_TABLE_FOOTER_GROUP: u32 = 11;
+pub const DISPLAY_TABLE_ROW: u32 = 12;
+pub const DISPLAY_TABLE_CELL: u32 = 13;
+pub const DISPLAY_GRID: u32 = 17;
+pub const DISPLAY_INLINE_GRID: u32 = 18;
+pub const OVERFLOW_VISIBLE: u32 = 0;
+pub const OVERFLOW_SCROLL: u32 = 2;
+pub const OVERFLOW_AUTO: u32 = 3;
+pub const POSITION_RELATIVE: u32 = 0;
+pub const POSITION_ABSOLUTE: u32 = 1;
+pub const CONTENT_NONE: u32 = 0;
+pub const CONTENT_TEXT: u32 = 2;
+pub const CONTENT_BREAK: u32 = 3;
+pub const LINE_HEIGHT_NORMAL: u32 = 0;
+pub const LENGTH_AUTO: u32 = 0;
+pub const LENGTH_POINTS: u32 = 1;
+pub const LENGTH_PERCENT: u32 = 2;
+
+impl Default for Style {
+    fn default() -> Self {
+        Style([0; STYLE_SIZE])
+    }
+}
+
+impl Style {
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let array: [u8; STYLE_SIZE] = bytes.try_into().ok()?;
+        Some(Style(array))
+    }
+
+    pub fn u32_at(&self, at: usize) -> u32 {
+        u32::from_le_bytes(self.0[at..at + 4].try_into().unwrap())
+    }
+
+    pub fn i32_at(&self, at: usize) -> i32 {
+        self.u32_at(at) as i32
+    }
+
+    pub fn f64_at(&self, at: usize) -> f64 {
+        f64::from_le_bytes(self.0[at..at + 8].try_into().unwrap())
+    }
+
+    pub fn set_u32(&mut self, at: usize, value: u32) {
+        self.0[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    pub fn set_i32(&mut self, at: usize, value: i32) {
+        self.set_u32(at, value as u32);
+    }
+
+    pub fn set_f64(&mut self, at: usize, value: f64) {
+        self.0[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    pub fn length_at(&self, at: usize) -> Length {
+        match self.u32_at(at) {
+            LENGTH_POINTS => Length::Points(self.f64_at(at + 8)),
+            LENGTH_PERCENT => Length::Percent(self.f64_at(at + 8)),
+            _ => Length::Auto,
+        }
+    }
+
+    pub fn set_length(&mut self, at: usize, length: Length) {
+        let (unit, value) = match length {
+            Length::Auto => (LENGTH_AUTO, 0.0),
+            Length::Points(p) => (LENGTH_POINTS, p),
+            Length::Percent(p) => (LENGTH_PERCENT, p),
+        };
+        self.set_u32(at, unit);
+        self.set_u32(at + 4, 0);
+        self.set_f64(at + 8, value);
+    }
+
+    pub fn display(&self) -> u32 {
+        self.u32_at(0)
+    }
+    pub fn position(&self) -> u32 {
+        self.u32_at(28)
+    }
+    pub fn overflow(&self) -> u32 {
+        self.u32_at(32)
+    }
+    pub fn rgba(&self) -> u32 {
+        self.u32_at(44)
+    }
+    pub fn set_rgba(&mut self, rgba: u32) {
+        self.set_u32(44, rgba);
+    }
+    pub fn width(&self) -> Length {
+        self.length_at(88)
+    }
+    pub fn set_width(&mut self, l: Length) {
+        self.set_length(88, l)
+    }
+    pub fn set_height(&mut self, l: Length) {
+        self.set_length(104, l)
+    }
+    /// Padding left, top, right, bottom.
+    pub fn padding(&self) -> [Length; 4] {
+        [self.length_at(216), self.length_at(232), self.length_at(248), self.length_at(264)]
+    }
+    /// Border widths left, top, right, bottom.
+    pub fn border(&self) -> [f64; 4] {
+        [self.f64_at(408), self.f64_at(416), self.f64_at(424), self.f64_at(432)]
+    }
+    pub fn content_kind(&self) -> u32 {
+        self.u32_at(440)
+    }
+    pub fn border_rgba(&self) -> u32 {
+        self.u32_at(456)
+    }
+    pub fn set_border_rgba(&mut self, rgba: u32) {
+        self.set_u32(456, rgba);
+    }
+    pub fn text_rgba(&self) -> u32 {
+        self.u32_at(460)
+    }
+    /// Corner radii top-left, top-right, bottom-right, bottom-left.
+    pub fn radii(&self) -> [f64; 4] {
+        [self.f64_at(464), self.f64_at(472), self.f64_at(480), self.f64_at(488)]
+    }
+    pub fn set_radii(&mut self, r: [f64; 4]) {
+        for (i, v) in r.iter().enumerate() {
+            self.set_f64(464 + 8 * i, *v);
+        }
+    }
+    pub fn line_height_unit(&self) -> u32 {
+        self.u32_at(576)
+    }
+    pub fn scrollbar_width(&self) -> f64 {
+        self.f64_at(560)
+    }
+
+    /// The patch field bits and semantic bits whose members differ between two styles.
+    pub fn changes(&self, other: &Style) -> (u32, u32) {
+        let differ = |ranges: &[(usize, usize)]| ranges.iter().any(|&(a, b)| self.0[a..b] != other.0[a..b]);
+        let mut fields = 0u32;
+        for (bit, ranges) in FIELD_RANGES.iter().enumerate() {
+            if differ(ranges) {
+                fields |= 1 << bit;
+            }
+        }
+        let mut semantics = 0u32;
+        for (bit, ranges) in SEMANTIC_RANGES.iter().enumerate() {
+            if differ(ranges) {
+                semantics |= 1 << bit;
+            }
+        }
+        (fields, semantics)
+    }
+
+    /// Copies the members of `fields` and `semantics` from `from`.
+    pub fn copy_fields(&mut self, from: &Style, fields: u32, semantics: u32) {
+        for (bit, ranges) in FIELD_RANGES.iter().enumerate() {
+            if fields & (1 << bit) != 0 {
+                for &(a, b) in ranges.iter() {
+                    self.0[a..b].copy_from_slice(&from.0[a..b]);
+                }
+            }
+        }
+        for (bit, ranges) in SEMANTIC_RANGES.iter().enumerate() {
+            if semantics & (1 << bit) != 0 {
+                for &(a, b) in ranges.iter() {
+                    self.0[a..b].copy_from_slice(&from.0[a..b]);
+                }
+            }
+        }
+    }
+
+    /// This style with every member outside `fields` and `semantics` zeroed, as a PATCH carries it.
+    pub fn masked(&self, fields: u32, semantics: u32) -> Style {
+        let mut out = Style::default();
+        out.copy_fields(self, fields, semantics);
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges_cover_the_record_once() {
+        let mut owner = [0u8; STYLE_SIZE];
+        for ranges in FIELD_RANGES.iter().chain(SEMANTIC_RANGES.iter()) {
+            for &(a, b) in ranges.iter() {
+                for byte in owner.iter_mut().take(b).skip(a) {
+                    assert_eq!(*byte, 0, "a member under two fields");
+                    *byte = 1;
+                }
+            }
+        }
+        // Only the reserved words are under no field: 636..640 and 684..688.
+        let free: Vec<usize> = (0..STYLE_SIZE).filter(|&i| owner[i] == 0).collect();
+        assert_eq!(free, vec![636, 637, 638, 639, 684, 685, 686, 687]);
+    }
+
+    #[test]
+    fn changes_and_copies() {
+        let mut a = Style::default();
+        let mut b = Style::default();
+        b.set_rgba(0x112233FF);
+        b.set_width(Length::Points(12.0));
+        assert_eq!(a.changes(&b), (field::RGBA | field::WIDTH, 0));
+        a.copy_fields(&b, field::RGBA, 0);
+        assert_eq!(a.rgba(), 0x112233FF);
+        assert_eq!(a.width(), Length::Auto);
+        assert_eq!(b.masked(field::WIDTH, 0).rgba(), 0);
+    }
+}

@@ -1,0 +1,744 @@
+//! A page as a host shows it: the tree the core lays out, each node with the core's style and what the host draws or
+//! does beside it (the C# host's `LilyNode`), read from a bundle; and its CSS states, applied from the deltas the bundle
+//! computed in advance.
+
+use crate::bundle::{Bundle, Reader};
+use crate::style::{Style, field};
+
+/// How a text leaf looks (the C# host's `LilyTextStyle`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TextStyle {
+    pub font_size: i32,
+    pub rgba: u32,
+    pub line_height: f64,
+    pub letter_spacing: f64,
+    pub underline: bool,
+    /// The face, as the page's face resolver names it; empty for the page's own font.
+    pub face: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum BorderLine {
+    #[default]
+    Solid = 0,
+    Dashed = 1,
+    Dotted = 2,
+    Double = 3,
+    TwoTone = 4,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BorderSide {
+    pub line: BorderLine,
+    pub rgba: u32,
+    pub inner_rgba: u32,
+}
+
+/// Top, right, bottom, left.
+pub type BorderSides = [BorderSide; 4];
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outline {
+    pub width: f64,
+    pub offset: f64,
+    pub rgba: u32,
+    pub auto: bool,
+    pub line: BorderLine,
+    pub sides: Option<BorderSides>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Image {
+    pub address: String,
+    pub is_background: bool,
+    pub size: String,
+    pub position: String,
+    pub repeat: String,
+    pub alpha: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CursorImage {
+    pub address: String,
+    pub hotspot: Option<(f64, f64)>,
+}
+
+/// CSS `cursor`: the keyword as LilyFrame numbers it (0 auto … 35 zoom-out, LF_UI_CURSOR_* less one) and its images.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Cursor {
+    pub keyword: u8,
+    pub images: Vec<CursorImage>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum Control {
+    #[default]
+    None = 0,
+    TextField = 1,
+    TextArea = 2,
+    Button = 3,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FieldKind {
+    Text = 0,
+    Password = 1,
+    Email = 2,
+    Search = 3,
+    Url = 4,
+    Tel = 5,
+    Number = 6,
+    TextArea = 7,
+}
+
+/// A form field as compiled (its editing state lives in `field::Field`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldSpec {
+    pub kind: FieldKind,
+    pub value: String,
+    pub placeholder: String,
+    pub name: String,
+    pub read_only: bool,
+    pub disabled: bool,
+    pub native_look: bool,
+    pub max_length: i32,
+    pub value_rgba: u32,
+    pub placeholder_rgba: u32,
+    pub caret_rgba: u32,
+    /// The look under :focus when the page has no states of its own: background, border, text, a ring.
+    pub focus: Option<(Option<u32>, Option<u32>, Option<u32>, bool)>,
+    /// The text leaf that shows its value or placeholder.
+    pub leaf: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Counter {
+    pub label: Option<usize>,
+    pub one: String,
+    pub many: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GridLine {
+    pub kind: u32,
+    pub integer: i32,
+    pub name: String,
+}
+
+/// One node of the page.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Node {
+    pub parent: Option<usize>,
+    pub children: Vec<usize>,
+    pub style: Style,
+    pub text: Option<String>,
+    pub text_style: TextStyle,
+    pub strut: Option<TextStyle>,
+    pub line_break: bool,
+    pub selectable: bool,
+    pub fixed: bool,
+    pub click: bool,
+    pub cursor: Cursor,
+    pub field: Option<FieldSpec>,
+    pub control: Control,
+    pub tab_index: Option<i32>,
+    pub outline: Option<Outline>,
+    /// Columns, rows, areas, auto columns, auto rows.
+    pub grid: Option<[String; 5]>,
+    /// Row start, row end, column start, column end.
+    pub grid_placement: Option<[GridLine; 4]>,
+    pub border_sides: Option<BorderSides>,
+    pub corner_radius: f32,
+    pub image: Option<Image>,
+    pub background: Option<Image>,
+    pub radii_percent: [f64; 4],
+    pub hover_rgba: u32,
+    pub pressed_rgba: u32,
+    pub counter: Option<Counter>,
+    pub name: Option<String>,
+    pub tag: Option<String>,
+    pub label: Option<String>,
+    pub href: Option<String>,
+    pub z_index: Option<i32>,
+    pub selection_rgba: u32,
+    pub selection_text_rgba: u32,
+    pub media: Option<(String, u8)>,
+}
+
+/// The properties a bundle record carries, by tag.
+pub mod prop {
+    pub const STYLE: u16 = 1;
+    pub const TEXT: u16 = 2;
+    pub const TEXT_STYLE: u16 = 3;
+    pub const STRUT: u16 = 4;
+    pub const FLAGS: u16 = 5;
+    pub const CURSOR: u16 = 6;
+    pub const FIELD: u16 = 7;
+    pub const CONTROL: u16 = 8;
+    pub const TAB_INDEX: u16 = 9;
+    pub const OUTLINE: u16 = 10;
+    pub const GRID: u16 = 11;
+    pub const GRID_PLACEMENT: u16 = 12;
+    pub const BORDER_SIDES: u16 = 13;
+    pub const CORNER_RADIUS: u16 = 14;
+    pub const IMAGE: u16 = 15;
+    pub const BACKGROUND: u16 = 16;
+    pub const RADII_PERCENT: u16 = 17;
+    pub const HOVER: u16 = 18;
+    pub const PRESSED: u16 = 19;
+    pub const COUNTER: u16 = 20;
+    pub const NAME: u16 = 21;
+    pub const TAG: u16 = 22;
+    pub const LABEL: u16 = 23;
+    pub const HREF: u16 = 24;
+    pub const Z_INDEX: u16 = 25;
+    pub const SELECTION: u16 = 26;
+    pub const MEDIA: u16 = 27;
+    pub const COUNT: usize = 28;
+}
+
+fn text_style(r: &mut Reader) -> Option<TextStyle> {
+    Some(TextStyle {
+        font_size: r.i32()?,
+        rgba: r.u32()?,
+        line_height: r.f64()?,
+        letter_spacing: r.f64()?,
+        underline: r.u8()? != 0,
+        face: r.str()?,
+    })
+}
+
+fn sides(r: &mut Reader) -> Option<BorderSides> {
+    let mut out = [BorderSide::default(); 4];
+    for side in out.iter_mut() {
+        let line = match r.u8()? {
+            1 => BorderLine::Dashed,
+            2 => BorderLine::Dotted,
+            3 => BorderLine::Double,
+            4 => BorderLine::TwoTone,
+            _ => BorderLine::Solid,
+        };
+        *side = BorderSide { line, rgba: r.u32()?, inner_rgba: r.u32()? };
+    }
+    Some(out)
+}
+
+fn image(r: &mut Reader) -> Option<Image> {
+    Some(Image {
+        address: r.str()?,
+        is_background: r.u8()? != 0,
+        size: r.str()?,
+        position: r.str()?,
+        repeat: r.str()?,
+        alpha: r.f64()?,
+    })
+}
+
+/// A record's properties: (tag, bytes), in the order written.
+pub fn props(record: &[u8]) -> Option<Vec<(u16, &[u8])>> {
+    let mut r = Reader::new(record);
+    let count = r.u16()? as usize;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let tag = r.u16()?;
+        let len = r.u32()? as usize;
+        out.push((tag, r.bytes(len)?));
+    }
+    Some(out)
+}
+
+impl Node {
+    /// A node from its bundle record (unknown properties are skipped).
+    pub fn from_record(record: &[u8]) -> Option<Node> {
+        let mut node = Node { selectable: true, ..Node::default() };
+        for (tag, bytes) in props(record)? {
+            node.set_prop(tag, bytes)?;
+        }
+        Some(node)
+    }
+
+    fn set_prop(&mut self, tag: u16, bytes: &[u8]) -> Option<()> {
+        let mut r = Reader::new(bytes);
+        let text = || std::str::from_utf8(bytes).ok().map(str::to_owned);
+        match tag {
+            prop::STYLE => self.style = Style::from_bytes(bytes)?,
+            prop::TEXT => self.text = Some(text()?),
+            prop::TEXT_STYLE => self.text_style = text_style(&mut r)?,
+            prop::STRUT => self.strut = Some(text_style(&mut r)?),
+            prop::FLAGS => {
+                let flags = r.u32()?;
+                self.line_break = flags & 1 != 0;
+                self.selectable = flags & 2 != 0;
+                self.fixed = flags & 4 != 0;
+                self.click = flags & 8 != 0;
+            }
+            prop::CURSOR => {
+                let keyword = r.u8()?;
+                let n = r.i32()?.max(0) as usize;
+                let mut images = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let address = r.str()?;
+                    let (x, y) = (r.f64()?, r.f64()?);
+                    images.push(CursorImage {
+                        address,
+                        hotspot: (x.is_finite() || y.is_finite()).then(|| (x.max(0.0), y.max(0.0))),
+                    });
+                }
+                self.cursor = Cursor { keyword, images };
+            }
+            prop::FIELD => {
+                let kind = match r.u8()? {
+                    1 => FieldKind::Password,
+                    2 => FieldKind::Email,
+                    3 => FieldKind::Search,
+                    4 => FieldKind::Url,
+                    5 => FieldKind::Tel,
+                    6 => FieldKind::Number,
+                    7 => FieldKind::TextArea,
+                    _ => FieldKind::Text,
+                };
+                let value = r.str()?;
+                let placeholder = r.str()?;
+                let name = r.str()?;
+                let flags = r.u8()?;
+                let max_length = r.i32()?;
+                let (value_rgba, placeholder_rgba, caret_rgba) = (r.u32()?, r.u32()?, r.u32()?);
+                let focus_flags = r.u8()?;
+                let (bg, border, text_rgba) = (r.u32()?, r.u32()?, r.u32()?);
+                let leaf = r.i32()?;
+                self.field = Some(FieldSpec {
+                    kind,
+                    value,
+                    placeholder,
+                    name,
+                    read_only: flags & 1 != 0,
+                    disabled: flags & 2 != 0,
+                    native_look: flags & 4 != 0,
+                    max_length,
+                    value_rgba,
+                    placeholder_rgba,
+                    caret_rgba,
+                    focus: (focus_flags & 1 != 0).then_some((
+                        (focus_flags & 2 != 0).then_some(bg),
+                        (focus_flags & 4 != 0).then_some(border),
+                        (focus_flags & 8 != 0).then_some(text_rgba),
+                        focus_flags & 16 != 0,
+                    )),
+                    leaf: (leaf >= 0).then_some(leaf as usize),
+                });
+            }
+            prop::CONTROL => {
+                self.control = match r.u8()? {
+                    1 => Control::TextField,
+                    2 => Control::TextArea,
+                    3 => Control::Button,
+                    _ => Control::None,
+                }
+            }
+            prop::TAB_INDEX => self.tab_index = Some(r.i32()?),
+            prop::OUTLINE => {
+                let width = r.f64()?;
+                let offset = r.f64()?;
+                let rgba = r.u32()?;
+                let auto = r.u8()? != 0;
+                let line = match r.u8()? {
+                    1 => BorderLine::Dashed,
+                    2 => BorderLine::Dotted,
+                    3 => BorderLine::Double,
+                    4 => BorderLine::TwoTone,
+                    _ => BorderLine::Solid,
+                };
+                let sides = if r.u8()? != 0 { Some(sides(&mut r)?) } else { None };
+                self.outline = Some(Outline { width, offset, rgba, auto, line, sides });
+            }
+            prop::GRID => self.grid = Some([r.str()?, r.str()?, r.str()?, r.str()?, r.str()?]),
+            prop::GRID_PLACEMENT => {
+                let mut line = || Some(GridLine { kind: r.u32()?, integer: r.i32()?, name: r.str()? });
+                self.grid_placement = Some([line()?, line()?, line()?, line()?]);
+            }
+            prop::BORDER_SIDES => self.border_sides = Some(sides(&mut r)?),
+            prop::CORNER_RADIUS => self.corner_radius = r.f32()?,
+            prop::IMAGE => self.image = Some(image(&mut r)?),
+            prop::BACKGROUND => self.background = Some(image(&mut r)?),
+            prop::RADII_PERCENT => self.radii_percent = [r.f64()?, r.f64()?, r.f64()?, r.f64()?],
+            prop::HOVER => self.hover_rgba = r.u32()?,
+            prop::PRESSED => self.pressed_rgba = r.u32()?,
+            prop::COUNTER => {
+                let label = r.i32()?;
+                self.counter = Some(Counter { label: (label >= 0).then_some(label as usize), one: r.str()?, many: r.str()? });
+            }
+            prop::NAME => self.name = Some(text()?),
+            prop::TAG => self.tag = Some(text()?),
+            prop::LABEL => self.label = Some(text()?),
+            prop::HREF => self.href = Some(text()?),
+            prop::Z_INDEX => self.z_index = Some(r.i32()?),
+            prop::SELECTION => {
+                self.selection_rgba = r.u32()?;
+                self.selection_text_rgba = r.u32()?;
+            }
+            prop::MEDIA => self.media = Some((r.str()?, r.u8()?)),
+            _ => {}
+        }
+        Some(())
+    }
+
+    /// Copies one property (by tag) from another node.
+    fn copy_prop(&mut self, from: &Node, tag: u16) {
+        match tag {
+            prop::STYLE => self.style = from.style.clone(),
+            prop::TEXT => self.text = from.text.clone(),
+            prop::TEXT_STYLE => self.text_style = from.text_style.clone(),
+            prop::STRUT => self.strut = from.strut.clone(),
+            prop::FLAGS => {
+                self.line_break = from.line_break;
+                self.selectable = from.selectable;
+                self.fixed = from.fixed;
+                self.click = from.click;
+            }
+            prop::CURSOR => self.cursor = from.cursor.clone(),
+            prop::FIELD => self.field = from.field.clone(),
+            prop::CONTROL => self.control = from.control,
+            prop::TAB_INDEX => self.tab_index = from.tab_index,
+            prop::OUTLINE => self.outline = from.outline.clone(),
+            prop::GRID => self.grid = from.grid.clone(),
+            prop::GRID_PLACEMENT => self.grid_placement = from.grid_placement.clone(),
+            prop::BORDER_SIDES => self.border_sides = from.border_sides,
+            prop::CORNER_RADIUS => self.corner_radius = from.corner_radius,
+            prop::IMAGE => self.image = from.image.clone(),
+            prop::BACKGROUND => self.background = from.background.clone(),
+            prop::RADII_PERCENT => self.radii_percent = from.radii_percent,
+            prop::HOVER => self.hover_rgba = from.hover_rgba,
+            prop::PRESSED => self.pressed_rgba = from.pressed_rgba,
+            prop::COUNTER => self.counter = from.counter.clone(),
+            prop::NAME => self.name = from.name.clone(),
+            prop::TAG => self.tag = from.tag.clone(),
+            prop::LABEL => self.label = from.label.clone(),
+            prop::HREF => self.href = from.href.clone(),
+            prop::Z_INDEX => self.z_index = from.z_index,
+            prop::SELECTION => {
+                self.selection_rgba = from.selection_rgba;
+                self.selection_text_rgba = from.selection_text_rgba;
+            }
+            prop::MEDIA => self.media = from.media.clone(),
+            _ => {}
+        }
+    }
+
+    /// The tags whose value differs between two nodes (STYLE included when any member does).
+    fn differing(&self, other: &Node) -> Vec<u16> {
+        let mut out = Vec::new();
+        let mut check = |tag: u16, same: bool| {
+            if !same {
+                out.push(tag)
+            }
+        };
+        check(prop::STYLE, self.style == other.style);
+        check(prop::TEXT, self.text == other.text);
+        check(prop::TEXT_STYLE, self.text_style == other.text_style);
+        check(prop::STRUT, self.strut == other.strut);
+        check(
+            prop::FLAGS,
+            (self.line_break, self.selectable, self.fixed, self.click)
+                == (other.line_break, other.selectable, other.fixed, other.click),
+        );
+        check(prop::CURSOR, self.cursor == other.cursor);
+        check(prop::FIELD, self.field == other.field);
+        check(prop::CONTROL, self.control == other.control);
+        check(prop::TAB_INDEX, self.tab_index == other.tab_index);
+        check(prop::OUTLINE, self.outline == other.outline);
+        check(prop::GRID, self.grid == other.grid);
+        check(prop::GRID_PLACEMENT, self.grid_placement == other.grid_placement);
+        check(prop::BORDER_SIDES, self.border_sides == other.border_sides);
+        check(prop::CORNER_RADIUS, self.corner_radius == other.corner_radius);
+        check(prop::IMAGE, self.image == other.image);
+        check(prop::BACKGROUND, self.background == other.background);
+        check(prop::RADII_PERCENT, self.radii_percent == other.radii_percent);
+        check(prop::HOVER, self.hover_rgba == other.hover_rgba);
+        check(prop::PRESSED, self.pressed_rgba == other.pressed_rgba);
+        check(prop::COUNTER, self.counter == other.counter);
+        check(prop::NAME, self.name == other.name);
+        check(prop::TAG, self.tag == other.tag);
+        check(prop::LABEL, self.label == other.label);
+        check(prop::HREF, self.href == other.href);
+        check(prop::Z_INDEX, self.z_index == other.z_index);
+        check(
+            prop::SELECTION,
+            (self.selection_rgba, self.selection_text_rgba) == (other.selection_rgba, other.selection_text_rgba),
+        );
+        check(prop::MEDIA, self.media == other.media);
+        out
+    }
+
+    pub fn is_clickable(&self) -> bool {
+        self.click || self.counter.is_some() || self.href.is_some()
+    }
+
+    pub fn is_focusable(&self) -> bool {
+        self.is_clickable()
+            || self.field.as_ref().is_some_and(|f| !f.disabled)
+            || self.control == Control::Button
+            || self.tab_index.is_some()
+    }
+
+    pub fn is_interactive(&self) -> bool {
+        self.hover_rgba != 0
+            || self.pressed_rgba != 0
+            || self.is_clickable()
+            || self.field.is_some()
+            || self.control != Control::None
+    }
+
+    /// The radii drawn in a border box of this size: its own and its percentages, scaled down together where they overlap.
+    pub fn radii_in(&self, width: f64, height: f64) -> [f64; 4] {
+        let side = width.min(height);
+        let px = self.style.radii();
+        let pct = self.radii_percent;
+        let r: Vec<f64> = (0..4).map(|i| px[i] + pct[i] / 100.0 * side).collect();
+        let mut f = 1.0f64;
+        for (length, sum) in [(width, r[0] + r[1]), (width, r[3] + r[2]), (height, r[0] + r[3]), (height, r[1] + r[2])] {
+            if sum > 0.0 {
+                f = f.min(length / sum);
+            }
+        }
+        [r[0] * f, r[1] * f, r[2] * f, r[3] * f]
+    }
+}
+
+/// What one entry of a state delta changes on one node.
+#[derive(Debug, Clone)]
+pub struct DeltaEntry {
+    pub node: usize,
+    pub value: Node,
+    /// The properties that differ from rest (STYLE: only `style_fields`/`style_semantics` of it).
+    pub props: Vec<u16>,
+    pub style_fields: u32,
+    pub style_semantics: u32,
+}
+
+/// A precomputed state: what hovering, pressing or focusing an element (or a range of window widths) patches.
+#[derive(Debug, Clone, Default)]
+pub struct Delta {
+    pub entries: Vec<DeltaEntry>,
+}
+
+/// The states a page is shown in now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StateKey {
+    pub hover: Option<usize>,
+    pub active: Option<usize>,
+    pub focus: Option<(usize, bool)>,
+    pub media: Option<usize>,
+}
+
+/// The page: its nodes as shown now, the same nodes at rest, and the deltas of its states.
+pub struct Page {
+    pub nodes: Vec<Node>,
+    rest: Vec<Node>,
+    deltas: Vec<Delta>,
+    hover: Vec<i32>,
+    active: Vec<i32>,
+    focus_visible: Vec<i32>,
+    focus_hidden: Vec<i32>,
+    /// Width ranges [from, to) with the delta that shows the page at them.
+    media: Vec<(f64, f64, usize)>,
+    key: StateKey,
+    applied: Vec<usize>,
+    /// Whether the page has states at all (the bundle's `states` flag).
+    pub has_states: bool,
+}
+
+/// What a change of states did to one node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Changed {
+    pub node: usize,
+    pub fields: u32,
+    pub semantics: u32,
+    /// A property the core does not hold changed (an outline, an image…): drawn again, nothing laid out.
+    pub host: bool,
+    /// The text or its look changed: the text leaf is sent again.
+    pub text: bool,
+}
+
+impl Page {
+    pub fn from_bundle(bundle: &Bundle) -> Result<Page, String> {
+        let mut nodes: Vec<Node> = Vec::with_capacity(bundle.nodes.len());
+        for (i, (parent, record)) in bundle.nodes.iter().enumerate() {
+            let mut node = Node::from_record(record).ok_or_else(|| format!("node {i}: a malformed record"))?;
+            node.parent = (*parent >= 0).then_some(*parent as usize);
+            if let Some(p) = node.parent {
+                if p >= i {
+                    return Err(format!("node {i}: its parent {p} is not before it"));
+                }
+            }
+            nodes.push(node);
+        }
+        for i in 0..nodes.len() {
+            if let Some(p) = nodes[i].parent {
+                nodes[p].children.push(i);
+            }
+        }
+        let mut deltas = Vec::with_capacity(bundle.deltas.len());
+        for (d, raw) in bundle.deltas.iter().enumerate() {
+            let mut entries = Vec::with_capacity(raw.len());
+            for (node, record) in raw {
+                let n = *node as usize;
+                let rest = nodes.get(n).ok_or_else(|| format!("state {d}: node {n} out of range"))?;
+                let mut value = Node::from_record(record).ok_or_else(|| format!("state {d}: a malformed record"))?;
+                value.parent = rest.parent;
+                value.children = rest.children.clone();
+                let props = rest.differing(&value);
+                let (style_fields, style_semantics) = rest.style.changes(&value.style);
+                entries.push(DeltaEntry { node: n, value, props, style_fields, style_semantics });
+            }
+            deltas.push(Delta { entries });
+        }
+        let count = nodes.len();
+        let map = |m: &Vec<i32>| -> Vec<i32> {
+            let mut v = m.clone();
+            v.resize(count, -1);
+            v
+        };
+        Ok(Page {
+            rest: nodes.clone(),
+            nodes,
+            deltas,
+            hover: map(&bundle.state_maps[0]),
+            active: map(&bundle.state_maps[1]),
+            focus_visible: map(&bundle.state_maps[2]),
+            focus_hidden: map(&bundle.state_maps[3]),
+            media: bundle.media.iter().map(|&(a, b, d)| (a, b, d as usize)).collect(),
+            key: StateKey::default(),
+            applied: Vec::new(),
+            has_states: bundle.meta.get("states").is_some_and(|v| v == "1"),
+        })
+    }
+
+    pub fn root(&self) -> usize {
+        0
+    }
+
+    pub fn rest(&self, node: usize) -> &Node {
+        &self.rest[node]
+    }
+
+    /// The node a state is looked up by: a text leaf stands for its element (its parent), as the compiler maps it.
+    fn element(&self, node: usize) -> usize {
+        if self.nodes[node].text.is_some() { self.nodes[node].parent.unwrap_or(node) } else { node }
+    }
+
+    /// The media variant for a window this wide, if the page has one there.
+    pub fn media_for(&self, width: f64) -> Option<usize> {
+        self.media.iter().position(|&(from, to, _)| width >= from && width < to)
+    }
+
+    pub fn state(&self) -> StateKey {
+        self.key
+    }
+
+    /// Shows the page in these states: each node gets its rest value, then the media variant's, the hover's, the
+    /// press's and the focus's patches over it (later ones winning a property both change). Returns what changed.
+    pub fn set_state(&mut self, key: StateKey) -> Vec<Changed> {
+        if key == self.key {
+            return Vec::new();
+        }
+        let lookup = |map: &Vec<i32>, node: Option<usize>| -> Option<usize> {
+            let node = node?;
+            let d = *map.get(node)?;
+            (d >= 0).then_some(d as usize)
+        };
+        let mut next = Vec::new();
+        if let Some(m) = key.media.and_then(|m| self.media.get(m)) {
+            next.push(m.2);
+        }
+        next.extend(lookup(&self.hover, key.hover.map(|n| self.element(n))));
+        next.extend(lookup(&self.active, key.active.map(|n| self.element(n))));
+        if let Some((f, visible)) = key.focus {
+            next.extend(lookup(if visible { &self.focus_visible } else { &self.focus_hidden }, Some(self.element(f))));
+        }
+        self.key = key;
+        if next == self.applied {
+            return Vec::new();
+        }
+        // Every node the old or the new deltas touch, built again from rest.
+        let mut touched: Vec<usize> =
+            self.applied.iter().chain(next.iter()).flat_map(|&d| self.deltas[d].entries.iter().map(|e| e.node)).collect();
+        touched.sort_unstable();
+        touched.dedup();
+        let mut changes = Vec::new();
+        for n in touched {
+            let mut value = self.rest[n].clone();
+            for &d in &next {
+                if let Some(entry) = self.deltas[d].entries.iter().find(|e| e.node == n) {
+                    for &tag in &entry.props {
+                        if tag == prop::STYLE {
+                            value.style.copy_fields(&entry.value.style, entry.style_fields, entry.style_semantics);
+                        } else {
+                            value.copy_prop(&entry.value, tag);
+                        }
+                    }
+                }
+            }
+            let current = &self.nodes[n];
+            // What the host keeps for itself (a field's text as typed) is not the state's.
+            let in_field = current.parent.is_some_and(|p| self.nodes[p].field.is_some()) && current.text.is_some();
+            if in_field {
+                value.text = current.text.clone();
+                value.text_style = current.text_style.clone();
+            }
+            let differing = current.differing(&value);
+            if differing.is_empty() {
+                continue;
+            }
+            let (fields, semantics) = current.style.changes(&value.style);
+            let text = differing.iter().any(|&t| t == prop::TEXT || t == prop::TEXT_STYLE);
+            let host = differing.iter().any(|&t| t != prop::STYLE && t != prop::TEXT && t != prop::TEXT_STYLE);
+            let strut = differing.contains(&prop::STRUT);
+            let grid = differing.contains(&prop::GRID) || differing.contains(&prop::GRID_PLACEMENT);
+            let mut fields = fields;
+            if strut {
+                fields |= field::CONTENT;
+            }
+            if grid {
+                fields |= field::DISPLAY;
+            }
+            let children = std::mem::take(&mut self.nodes[n].children);
+            let parent = self.nodes[n].parent;
+            self.nodes[n] = value;
+            self.nodes[n].children = children;
+            self.nodes[n].parent = parent;
+            changes.push(Changed { node: n, fields, semantics, host, text });
+        }
+        self.applied = next;
+        changes
+    }
+
+    /// The nodes in pre-order (the core's insertion order): parents first, children in order.
+    pub fn preorder(&self) -> Vec<usize> {
+        // Records are written in pre-order already.
+        (0..self.nodes.len()).collect()
+    }
+
+    /// Whether `node` is `ancestor` or lies under it.
+    pub fn is_within(&self, node: usize, ancestor: usize) -> bool {
+        let mut at = Some(node);
+        while let Some(n) = at {
+            if n == ancestor {
+                return true;
+            }
+            at = self.nodes[n].parent;
+        }
+        false
+    }
+
+    /// The last node of `node`'s subtree in pre-order.
+    pub fn subtree_end(&self, node: usize) -> usize {
+        let mut last = node;
+        while let Some(&child) = self.nodes[last].children.last() {
+            last = child;
+        }
+        last
+    }
+}
