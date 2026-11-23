@@ -333,7 +333,13 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * a grid, normal alignment does not stretch it. Any measured leaf with a ratio and an automatic height
  * takes its height from its used width through the ratio, the width's limits included (CSS 2.1
  * §10.4), whatever the measurer answered. No structure changes.
- * Document ABI 36: transforms. lf_ui_style grows by 80 bytes (904; lf_ui_op 992, its semantics mask at
+ * Document ABI 36: LF_UI_JUSTIFY_SELF_BASELINE (6) and LF_UI_JUSTIFY_SELF_LAST_BASELINE (7), CSS
+ * justify-self / justify-items: baseline and last baseline. In a grid, a box parallel to it has no
+ * baseline in its columns' axis but its border box's left edge: the items of a column so justified
+ * share it, as far right as their largest left margin puts it (their contributions widened by it),
+ * last baseline's group at the column's end; in block layout, as START (as Edge 158). No structure
+ * changes.
+ * Document ABI 37: transforms. lf_ui_style grows by 80 bytes (904; lf_ui_op 992, its semantics mask at
  * 984) with transform, ten doubles under LF_UI_FIELD_POSITION: a b c d e f ew fw eh fh, the map of the
  * points of the box's border box, relative to its top left corner, x' = a x + c y + e + ew w + eh h and
  * y' = b x + d y + f + fw w + fh h for a border box w by h (CSS transform with transform-origin,
@@ -341,12 +347,15 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * A transformed box is a stacking context (as z-index: 0 when auto). The display list and hit-testing
  * draw it and everything inside it through its transformation when it only moves and scales along the
  * axes (b = c = 0, a and d positive): rectangles, radii, border widths, glyph positions and font sizes
- * come transformed; other transformations are drawn as none for now. Layout does not change. Document
+ * come transformed; other transformations come as LF_UI_PAINT_PUSH_TRANSFORM (7: a b c d in radii top
+ * left, top right, bottom right, bottom left, e f in rect.x, rect.y, x' = a x + c y + e and y' = b x +
+ * d y + f, the ancestors' maps composed in) before the box's commands, drawn as laid out, and
+ * LF_UI_PAINT_POP_TRANSFORM (8) after what is inside it. Layout does not change. Document
  * ABIs 1 to 35 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 36u
+#define LF_UI_DOCUMENT_ABI_VERSION 37u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -575,6 +584,8 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_JUSTIFY_SELF_START 3u  /* start, end, center: an auto width takes its content's width */
 #define LF_UI_JUSTIFY_SELF_END 4u
 #define LF_UI_JUSTIFY_SELF_CENTER 5u
+#define LF_UI_JUSTIFY_SELF_BASELINE 6u      /* in a grid, a column's items share their left border edges (ABI 36) */
+#define LF_UI_JUSTIFY_SELF_LAST_BASELINE 7u /* the same, the group at the end (ABI 36) */
 #define LF_UI_JUSTIFY_SELF_SAFE 0x100u /* or-ed: fall back to the start when the box is wider than its line */
 #define LF_UI_DIRECTION_ROW 0u
 #define LF_UI_DIRECTION_ROW_REVERSE 1u
@@ -1438,6 +1449,8 @@ uint32_t lf_ui_text_measure(const lf_ui_text_font *font, const uint8_t *text, ui
 #define LF_UI_PAINT_CONTENT 4u
 #define LF_UI_PAINT_PUSH_CLIP 5u
 #define LF_UI_PAINT_POP_CLIP 6u
+#define LF_UI_PAINT_PUSH_TRANSFORM 7u  /* ABI 37: a b c d in radii, e f in rect.x, rect.y */
+#define LF_UI_PAINT_POP_TRANSFORM 8u
 
 typedef struct lf_ui_paint_rect {
     float x;                /* offset 0 */

@@ -21,8 +21,14 @@ do not do yet.
   out as any block's (text, inline content, nested blocks or tables).
 - **Columns** and **column groups** take part only through their widths and spans; they get boxes over their columns
   for painting.
-- Anonymous boxes are the host's (CSS 2.1 §17.2.1): a cell outside a row, or a row outside a group or a table, lays out
-  as a block. Children of a row that are not cells, and of a group that are not rows, are laid out as hidden boxes.
+- Anonymous boxes (CSS 2.1 §17.2.1, as Edge 158):
+  - a table whose children are none of a table's parts holds them all in an anonymous cell, in an anonymous row of
+    an anonymous group; so does a row of no cell (the cell a variant of the table or row styled as a cell, its
+    children's records moved into their parent's);
+  - cells directly in a table or a row group, while they follow one another, make an anonymous row.
+  Still the host's: a cell, a row or a group outside a table lays out as a block (no anonymous table around it); a
+  table's or a row's content mixed with its parts (a block between rows, text between cells) is laid out as hidden
+  boxes.
 
 ## The grid
 
