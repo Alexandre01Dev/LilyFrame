@@ -48,7 +48,7 @@ typedef struct lfh_draw_item {
     float thickness;              /* offset 48: RING */
     uint32_t texture;             /* offset 52: IMAGE, GLYPH: the host's texture */
     int32_t clip;                 /* offset 56: index into the frame's clips, -1 for none */
-    uint32_t reserved;            /* offset 60 */
+    uint32_t matrix;              /* offset 60: 1 + the index of the matrix it is drawn through, 0 for none */
 } lfh_draw_item;                  /* size 64 */
 
 /* A glyph as the host rasterized it, in logical pixels. */

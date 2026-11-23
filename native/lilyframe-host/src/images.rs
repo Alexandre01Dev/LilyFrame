@@ -1,7 +1,11 @@
 //! The page's images as a host shows them: read from the bundle (packed until first shown), uploaded once through the
-//! host's texture call, their pixels let go once on the GPU, a rounded variant cut per shown size and radius.
+//! host's texture call, their pixels let go once on the GPU, a rounded variant cut per shown size and radius. An SVG
+//! image the bundle does not carry (a page compiled in the process, an iframe's page) is read from its file or data:
+//! URL the first time it is asked for and drawn at each size it is shown at (`svg::render`, the C# LilySvg).
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::bundle::BundleImage;
 use crate::view::ImageTexture;
@@ -16,20 +20,60 @@ pub struct ImageStore {
     /// Textures uploaded, for memory reports.
     pub textures: usize,
     pub texture_bytes: usize,
+    /// SVG images read from their address (None: not there, or not SVG this draws), with their natural size.
+    svg_texts: RefCell<HashMap<String, Option<(Rc<str>, (u32, u32))>>>,
 }
 
 impl ImageStore {
     pub fn new(images: HashMap<String, BundleImage>) -> Self {
         let svgs = images.keys().filter_map(|k| k.split_once('|').map(|(a, _)| a.to_owned())).collect();
-        Self { images, svgs, uploaded: HashMap::new(), displayed: false, textures: 0, texture_bytes: 0 }
+        Self {
+            images,
+            svgs,
+            uploaded: HashMap::new(),
+            displayed: false,
+            textures: 0,
+            texture_bytes: 0,
+            svg_texts: RefCell::new(HashMap::new()),
+        }
     }
 
     pub fn has(&self, key: &str) -> bool {
-        self.images.get(key).is_some_and(|i| i.has_pixels())
+        self.images.get(key).is_some_and(|i| i.has_pixels()) || self.svg_of(key).is_some()
     }
 
     pub fn is_svg(&self, address: &str) -> bool {
-        self.svgs.contains(address) || address.to_ascii_lowercase().ends_with(".svg")
+        let lower = address.to_ascii_lowercase();
+        self.svgs.contains(address) || lower.ends_with(".svg") || lower.starts_with("data:image/svg+xml")
+    }
+
+    /// An SVG image the bundle does not carry, by its address or a sized key (`address|WxH`): its text and natural size
+    /// (rounded up, as the bundle's), read from its address the first time.
+    fn svg_of(&self, key: &str) -> Option<(Rc<str>, (u32, u32))> {
+        if self.images.contains_key(key) {
+            return None;
+        }
+        let address = match key.rsplit_once('|') {
+            Some((address, size)) if size.contains('x') && size.bytes().all(|b| b.is_ascii_digit() || b == b'x') => address,
+            _ => key,
+        };
+        if !self.is_svg(address) {
+            return None;
+        }
+        self.svg_texts
+            .borrow_mut()
+            .entry(address.to_owned())
+            .or_insert_with(|| {
+                let bytes = lilyframe_compiler::site::read_image(address)?;
+                let text = lilyframe_compiler::site::decode_text(&bytes);
+                if !crate::svg::is_svg_text(&text) {
+                    return None;
+                }
+                let (w, h) = crate::svg::natural_size(&text)?;
+                let size = ((if w > 0.0 { w } else { 32.0 }).ceil() as u32, (if h > 0.0 { h } else { 32.0 }).ceil() as u32);
+                Some((Rc::from(text.as_str()), size))
+            })
+            .clone()
     }
 
     /// The image under `key`, uploaded with `upload(key, width, height, rgba) -> texture` the first time; with
@@ -41,6 +85,9 @@ impl ImageStore {
         shown: (f32, f32),
         upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32,
     ) -> Option<ImageTexture> {
+        if !self.images.contains_key(key) {
+            return self.svg_image(key, rounded, upload);
+        }
         let image = self.images.get(key)?;
         let (width, height) = (image.width, image.height);
         // The size it is uploaded at: its own, or (displayed) what it is drawn at when that is smaller.
@@ -77,9 +124,46 @@ impl ImageStore {
         Some(t)
     }
 
+    /// An SVG image the bundle does not carry drawn at the size its key gives (`address|WxH`; its natural size for its
+    /// bare address), uploaded once; its width and height are its natural ones.
+    fn svg_image(
+        &mut self,
+        key: &str,
+        rounded: Option<(f32, f32, f32)>,
+        upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32,
+    ) -> Option<ImageTexture> {
+        let (text, natural) = self.svg_of(key)?;
+        let (w, h) = match key.rsplit_once('|').and_then(|(_, s)| s.split_once('x')) {
+            Some((w, h)) => (w.parse().ok()?, h.parse().ok()?),
+            None => natural,
+        };
+        let cache_key = match rounded {
+            Some((rw, rh, r)) => format!("{key}|{rw:.0}x{rh:.0}|{r:.1}"),
+            None => key.to_owned(),
+        };
+        if let Some(t) = self.uploaded.get(&cache_key) {
+            return Some(*t);
+        }
+        let mut rgba = crate::svg::render(&text, w, h)?;
+        if let Some((rw, rh, r)) = rounded {
+            crate::paint::round_corners(&mut rgba, w as usize, h as usize, rw, rh, r);
+        }
+        let texture = upload(&cache_key, w, h, &rgba);
+        let t = ImageTexture { texture, width: natural.0, height: natural.1 };
+        if texture != 0 {
+            self.textures += 1;
+            self.texture_bytes += rgba.len();
+        }
+        self.uploaded.insert(cache_key, t);
+        Some(t)
+    }
+
     /// The natural size of an image (its raster; an SVG's at its natural size).
     pub fn size(&self, key: &str) -> Option<(u32, u32)> {
-        self.images.get(key).map(|i| (i.width, i.height))
+        match self.images.get(key) {
+            Some(i) => Some((i.width, i.height)),
+            None => self.svg_of(key).map(|s| s.1),
+        }
     }
 }
 

@@ -1,0 +1,457 @@
+//! Iframes showing a page of the site, or their `srcdoc`, natively (the C# host's LilyFrameView.Iframes): each page
+//! compiled in the process by the Rust compiler and laid out by the core in a document of its own, drawn by a view of
+//! its own (nested) in the iframe's content box, in the page's painting order (it scrolls and clips with the page), with
+//! its own scrolling and scrollbar. The pointer over an iframe goes to its page (the wheel too, back to the page around
+//! it when the frame cannot scroll that way), and the keys while the iframe has the focus (a press in it gives it the
+//! focus). An iframe with `data-lily-webview`, or at a web address without a page of ours, is the host's
+//! (`Host::frame_texture`, the web view module).
+
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Instant;
+
+use crate::draw::{DrawList, Rect, snap};
+use crate::input::{Pointer, PointerKind};
+use crate::page::Iframe;
+use crate::scripts::{JsWorld, Scripts};
+use crate::view::{Host, View};
+
+/// What runs the scripts of a page's iframes: a new world of the JS bridge for each (None when the bridge is not there:
+/// their scripts do not run), given by the host (FrogLight loads the bridge).
+pub type Worlds = Rc<dyn Fn() -> Option<Box<dyn JsWorld>>>;
+
+/// An iframe's page's scripts, running in their world.
+struct FrameScripts {
+    world: Box<dyn JsWorld>,
+    scripts: Scripts,
+    /// The node a press was on (a click goes to the node a press and its release were on).
+    down: Option<usize>,
+}
+
+/// How near the view a lazy iframe is loaded: Chromium's distance for a fast connection (1250 CSS pixels, its
+/// LazyFrameLoading threshold for 4G; a local site loads as fast), the C# `LilyIframeLoadings.LazyDistance`.
+pub const LAZY_DISTANCE: f32 = 1250.0;
+
+/// Where a page's iframes find their pages: the site's folder and the page's (a srcdoc's addresses start there).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameSite {
+    pub root: String,
+    pub directory: String,
+}
+
+/// An iframe's page, once it was drawn or loaded.
+pub(crate) struct Frame {
+    pub iframe: Iframe,
+    /// The frame number of the view it was last painted in.
+    pub painted_in: u64,
+    pub started: bool,
+    pub view: Option<Box<View>>,
+    /// Why it shows nothing (its page could not be compiled or laid out).
+    pub error: Option<String>,
+    /// Its content box in the window, as last painted or loaded.
+    pub content: Rect,
+    scripts: Option<FrameScripts>,
+}
+
+impl Frame {
+    fn new(iframe: Iframe) -> Frame {
+        Frame { iframe, painted_in: u64::MAX, started: false, view: None, error: None, content: Rect::default(), scripts: None }
+    }
+
+    /// Its scripts' turn: the timers due by now, what they changed applied (the page compiled again when it must be).
+    fn pump(&mut self) {
+        if let (Some(s), Some(view)) = (self.scripts.as_mut(), self.view.as_mut()) {
+            s.scripts.frame(s.world.as_mut(), view);
+        }
+    }
+}
+
+/// Whether an iframe shows a page of ours (its srcdoc, a file of the site), not the web view's.
+pub fn is_native(iframe: &Iframe) -> bool {
+    !iframe.webview && (iframe.srcdoc.is_some() || iframe.file.is_some())
+}
+
+/// Two IFRAME records showing the same page (a page compiled again keeps the frame, its scroll and state).
+/// (The C# `LilyIframe.SamePage`.)
+fn same_page(a: &Iframe, b: &Iframe) -> bool {
+    a.source == b.source
+        && a.file == b.file
+        && a.url == b.url
+        && a.srcdoc == b.srcdoc
+        && a.name == b.name
+        && a.scripts == b.scripts
+        && a.webview == b.webview
+        && a.no_scrolling == b.no_scrolling
+}
+
+impl View {
+    /// Whether node `n` is an iframe showing a page of ours.
+    pub(crate) fn native_frame(&self, n: usize) -> bool {
+        self.page.nodes[n].iframe.as_deref().is_some_and(is_native)
+    }
+
+    /// The view showing an iframe's page, once it is up (for tools and tests).
+    pub fn iframe_view(&self, n: usize) -> Option<&View> {
+        self.iframes.get(&n).and_then(|f| f.view.as_deref())
+    }
+
+    /// Why an iframe shows nothing, None when it shows its page (or was not loaded yet).
+    pub fn iframe_error(&self, n: usize) -> Option<&str> {
+        self.iframes.get(&n).and_then(|f| f.error.as_deref())
+    }
+
+    /// An iframe's page in its content box (its border box `border`, as the core's fill of it is drawn: where it is in
+    /// the painting order), started the first time it is seen.
+    pub(crate) fn paint_iframe(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, border: Rect, scale: f32) {
+        let content = snap(self.content_box(border, n), scale);
+        let painted_in = self.frames;
+        let mut f = match self.iframes.remove(&n) {
+            Some(f) => f,
+            None => match self.page.nodes[n].iframe.as_deref() {
+                Some(iframe) => Frame::new(iframe.clone()),
+                None => return,
+            },
+        };
+        f.content = content;
+        f.painted_in = painted_in;
+        // Out of the view (scrolled away), or empty: not drawn.
+        let seen = content.intersect(&self.bounds);
+        if content.w > 0.0 && content.h > 0.0 && seen.w > 0.0 && seen.h > 0.0 {
+            if !f.started {
+                self.start_frame(&mut f);
+            }
+            self.draw_frame(host, list, &mut f, scale);
+        }
+        self.iframes.insert(n, f);
+    }
+
+    fn draw_frame(&mut self, host: &mut dyn Host, list: &mut DrawList, f: &mut Frame, scale: f32) {
+        // Its timers due, and what its scripts changed compiled (its scroll kept), before it is drawn.
+        f.pump();
+        let scripted = f.scripts.is_some();
+        let Some(view) = f.view.as_mut() else { return };
+        let content = f.content;
+        list.push_clip(content);
+        let drawn = view.frame(host, list, content, scale);
+        list.pop_clip();
+        match drawn {
+            Err(e) => {
+                f.error = Some(e.0);
+                f.view = None;
+            }
+            // A resize that adds or removes boxes in its page (what a restyle in place cannot do): compiled again for
+            // the frame's size, its scroll kept (by its scripts' turn when it runs scripts: its DOM is theirs).
+            Ok(()) if view.recompile_wanted && !scripted => {
+                let scroll = view.scroll_y();
+                self.start_frame(f);
+                if let Some(v) = f.view.as_mut() {
+                    v.set_scroll_y(scroll);
+                }
+            }
+            Ok(()) => {}
+        }
+    }
+
+    /// The frame's page compiled for its content box and a view made for it (laid out when it is drawn), its scripts
+    /// run when it has any and may run them.
+    fn start_frame(&self, f: &mut Frame) {
+        f.started = true;
+        f.view = None;
+        f.scripts = None;
+        let Some(site) = &self.frame_site else {
+            f.error = Some("the page's site is not known: its iframes' pages cannot be found".into());
+            return;
+        };
+        let (w, h) = (f.content.w as f64, f.content.h as f64);
+        let iframe = &f.iframe;
+        let live = crate::live::LiveSite::open_frame(
+            &site.root,
+            &site.directory,
+            iframe.srcdoc.as_deref(),
+            iframe.file.as_deref(),
+            iframe.no_scrolling,
+            w,
+            h,
+        );
+        let mut live = match live {
+            Ok(Some(live)) => live,
+            Ok(None) => return,
+            Err(e) => {
+                f.error = Some(e);
+                return;
+            }
+        };
+        let options = crate::view::ViewOptions { scrollbar: crate::scrollbar::ScrollbarStyle::platform(), ..self.options.clone() };
+        let opened = live.compile().and_then(|bundle| crate::open_bundle(bundle, Some(options)));
+        match opened {
+            Ok(opened) => {
+                let mut view = opened.view;
+                view.nested = true;
+                view.doc.fonts.share_loaded(&self.doc.fonts);
+                view.frame_site = Some(FrameSite { root: live.root().to_string(), directory: live.directory().to_string() });
+                view.worlds = self.worlds.clone();
+                f.error = None;
+                let world = match (&opened.dom, &self.worlds) {
+                    (Some(dom), Some(worlds)) if f.iframe.scripts && dom.has_scripts() => worlds(),
+                    _ => None,
+                };
+                if let (Some(mut world), Some(dom)) = (world, opened.dom.as_ref()) {
+                    let name = f.iframe.name.clone().unwrap_or_default();
+                    let scripts = Scripts::start_named(world.as_mut(), &mut view, dom, &[], (w, h), Some(live), &name);
+                    f.scripts = Some(FrameScripts { world, scripts, down: None });
+                }
+                f.view = Some(Box::new(view));
+            }
+            Err(e) => f.error = Some(e),
+        }
+    }
+
+    /// After a frame is painted: the iframes not drawn in it loaded as Edge loads them (at once, a lazy one once near the
+    /// view), the C# host's `IframeLoading.Browser`.
+    pub(crate) fn load_undrawn_frames(&mut self, scale: f32) {
+        if self.iframe_nodes.is_none() {
+            self.iframe_nodes = Some((0..self.page.nodes.len()).filter(|&n| self.native_frame(n)).collect());
+        }
+        let nodes = self.iframe_nodes.clone().unwrap_or_default();
+        for n in nodes {
+            if self.iframes.get(&n).is_some_and(|f| f.painted_in == self.frames) {
+                continue;
+            }
+            let Some(b) = self.doc.box_of(n) else { continue };
+            if b.width <= 0.0 || b.height <= 0.0 {
+                continue;
+            }
+            let border = Rect::new(
+                self.bounds.x + b.x as f32,
+                self.bounds.y + b.y as f32 + self.shift(Some(n)),
+                b.width as f32,
+                b.height as f32,
+            );
+            let content = snap(self.content_box(border, n), scale);
+            if content.w <= 0.0 || content.h <= 0.0 {
+                continue;
+            }
+            let mut f = match self.iframes.remove(&n) {
+                Some(f) => f,
+                None => {
+                    let Some(iframe) = self.page.nodes[n].iframe.as_deref() else { continue };
+                    // A lazy one waits until it is near the view (above or below it, or beside it).
+                    let v = self.bounds;
+                    let distance = (v.y - (content.y + content.h))
+                        .max(content.y - (v.y + v.h))
+                        .max((v.x - (content.x + content.w)).max(content.x - (v.x + v.w)));
+                    if iframe.lazy && distance > LAZY_DISTANCE {
+                        continue;
+                    }
+                    Frame::new(iframe.clone())
+                }
+            };
+            f.content = content;
+            if !f.started {
+                self.start_frame(&mut f);
+            }
+            // Its scripts go on while it is not drawn (their timers, what they change compiled).
+            f.pump();
+            self.iframes.insert(n, f);
+        }
+    }
+
+    /// The pointer over an iframe, or pressed in one until it is released: its page's; true when an iframe took it.
+    pub(crate) fn iframe_pointer(&mut self, host: &mut dyn Host, e: &Pointer, local: (f32, f32)) -> bool {
+        if self.iframes.is_empty() {
+            return false;
+        }
+        let mut target = self.pointer_frame;
+        if target.is_none()
+            && let Some(over) = self.deepest_at(local.0, local.1)
+            && let Some(f) = self.iframes.get(&over)
+            && inside(f.content, e.x, e.y)
+        {
+            target = Some(over);
+        }
+        if let Some(left) = self.hover_frame
+            && Some(left) != target
+        {
+            if let Some(v) = self.iframes.get_mut(&left).and_then(|f| f.view.as_mut()) {
+                v.pointer_left();
+            }
+            self.hover_frame = None;
+        }
+        let Some(n) = target else { return false };
+        let Some(f) = self.iframes.get_mut(&n) else { return false };
+        let Some(mut view) = f.view.take() else { return false };
+        let mut scripts = f.scripts.take();
+        // The wheel goes to the page around a frame that cannot scroll that way (Chromium's scroll chaining).
+        if e.kind == PointerKind::Scroll && self.pointer_frame.is_none() && !view.can_scroll(e.notches) {
+            self.put_frame(n, view, scripts);
+            return false;
+        }
+        self.hover_frame = Some(n);
+        if e.kind == PointerKind::Down {
+            self.pointer_frame = Some(n);
+            // The iframe has the focus in the page around it (keys go to its page), not visibly.
+            self.doc.focus(&self.page, Some(n), false);
+            self.hover(None);
+        }
+        // Its page's scripts see presses, releases and clicks before its view acts on them.
+        if let Some(s) = scripts.as_mut() {
+            script_pointer(s, &mut view, e);
+        }
+        view.pointer(host, *e);
+        self.cursor = view.cursor;
+        self.put_frame(n, view, scripts);
+        if e.kind == PointerKind::Up && e.button == 0 {
+            self.pointer_frame = None;
+        }
+        true
+    }
+
+    fn put_frame(&mut self, n: usize, view: Box<View>, scripts: Option<FrameScripts>) {
+        if let Some(f) = self.iframes.get_mut(&n) {
+            f.view = Some(view);
+            f.scripts = scripts;
+        }
+    }
+
+    /// Whether a wheel turn of `notches` (positive: down) scrolls this page.
+    pub(crate) fn can_scroll(&self, notches: f32) -> bool {
+        self.scrolls() && if notches > 0.0 { self.scroll_y < self.max_scroll_y() - 0.5 } else { notches < 0.0 && self.scroll_y > 0.5 }
+    }
+
+    /// The pointer left the view (it showed an iframe's page): nothing in it is hovered any more.
+    pub fn pointer_left(&mut self) {
+        self.states_at = None;
+        self.hover(None);
+        for f in self.iframes.values_mut() {
+            if let Some(v) = f.view.as_mut() {
+                v.pointer_left();
+            }
+        }
+    }
+
+    /// The view an iframe of the page with the focus shows and its scripts, taken out to be given the keys (put back
+    /// with `put_frame`); None when no iframe has the focus.
+    fn focused_frame(&mut self) -> Option<(usize, Box<View>, Option<FrameScripts>)> {
+        if self.iframes.is_empty() {
+            return None;
+        }
+        let (focused, _) = self.doc.focused();
+        let f = self.iframes.get_mut(&focused?)?;
+        let view = f.view.take()?;
+        Some((focused?, view, f.scripts.take()))
+    }
+
+    /// A key while an iframe of the page has the focus: its page's (its view's, then its scripts'); true when one took it.
+    pub(crate) fn iframe_key(&mut self, host: &mut dyn Host, key: i32, action: i32, mods: i32) -> bool {
+        let Some((n, mut view, mut scripts)) = self.focused_frame() else { return false };
+        view.key(host, key, action, mods);
+        if let Some(s) = scripts.as_mut() {
+            let kind = if action == crate::input::keys::RELEASE { "keyup" } else { "keydown" };
+            s.scripts.key(s.world.as_mut(), &mut view, kind, &crate::input::keys::name(key, mods), mods);
+        }
+        self.put_frame(n, view, scripts);
+        true
+    }
+
+    /// A typed character while an iframe of the page has the focus: its page's.
+    pub(crate) fn iframe_text(&mut self, host: &mut dyn Host, codepoint: u32) -> bool {
+        let Some((n, mut view, scripts)) = self.focused_frame() else { return false };
+        view.text(host, codepoint);
+        self.put_frame(n, view, scripts);
+        true
+    }
+
+    /// Whether an iframe's page moves on its own (its scrolling, a drag in it).
+    pub(crate) fn frames_animating(&self) -> bool {
+        self.iframes.values().any(|f| f.view.as_ref().is_some_and(|v| v.animating()))
+    }
+
+    /// The soonest an iframe's page wants a frame (a caret's blink).
+    pub(crate) fn frames_wake_at(&self) -> Option<Instant> {
+        let views = self.iframes.values().filter_map(|f| f.view.as_ref().and_then(|v| v.wake_at()));
+        let timers = self.iframes.values().filter_map(|f| f.scripts.as_ref().and_then(|s| s.scripts.next_wake()));
+        views.chain(timers).min()
+    }
+
+    /// Whether the scripts of an iframe's page (or of one inside it) have timers waiting.
+    pub fn frame_timers_pending(&self) -> bool {
+        self.iframes.values().any(|f| {
+            f.scripts.as_ref().is_some_and(|s| s.scripts.next_wake().is_some()) || f.view.as_ref().is_some_and(|v| v.frame_timers_pending())
+        })
+    }
+
+    /// Whether the fonts an iframe's page draws with changed since this was last asked (they are reported with the
+    /// page's own, `Host::fonts_in_use`).
+    pub(crate) fn take_frame_fonts_changed(&mut self) -> bool {
+        let mut changed = false;
+        for f in self.iframes.values_mut() {
+            if let Some(v) = f.view.as_mut() {
+                changed |= std::mem::take(&mut v.fonts_changed);
+                changed |= v.take_frame_fonts_changed();
+            }
+        }
+        changed
+    }
+
+    /// The fonts this page and its iframes' pages draw with.
+    pub(crate) fn all_fonts(&self) -> Vec<(String, f32)> {
+        let mut fonts = self.own_fonts.clone();
+        for f in self.iframes.values() {
+            if let Some(v) = &f.view {
+                for font in v.all_fonts() {
+                    if !fonts.contains(&font) {
+                        fonts.push(font);
+                    }
+                }
+            }
+        }
+        fonts
+    }
+
+    /// The page's iframes, taken before the page is compiled again (`give_frames` gives the new page those it still
+    /// shows), by node.
+    pub(crate) fn take_frames(&mut self) -> HashMap<usize, Frame> {
+        self.pointer_frame = None;
+        self.hover_frame = None;
+        std::mem::take(&mut self.iframes)
+    }
+
+    /// The iframes of the page before it was compiled again that this page still has showing the same page (the same
+    /// element: `node_of` maps an old node to its new one), with their page, view and scroll; the others go.
+    pub(crate) fn give_frames(&mut self, frames: HashMap<usize, Frame>, node_of: &dyn Fn(usize) -> Option<usize>) {
+        for (old, mut f) in frames {
+            let Some(now) = node_of(old) else { continue };
+            let Some(iframe) = self.page.nodes.get(now).and_then(|n| n.iframe.as_deref()) else { continue };
+            if !same_page(iframe, &f.iframe) {
+                continue;
+            }
+            f.iframe = iframe.clone();
+            self.iframes.insert(now, f);
+        }
+    }
+}
+
+/// A press or a release sent to a frame's scripts: mousedown, mouseup, and click when both were on one node.
+fn script_pointer(s: &mut FrameScripts, view: &mut View, e: &Pointer) {
+    let node = view.node_at(e.x, e.y);
+    // The page's coordinates in the frame (its client area).
+    let (x, y) = (e.x - view.bounds.x, e.y - view.bounds.y);
+    match e.kind {
+        PointerKind::Down => {
+            s.down = node;
+            s.scripts.pointer(s.world.as_mut(), view, "mousedown", node, x, y, e.button);
+        }
+        PointerKind::Up => {
+            s.scripts.pointer(s.world.as_mut(), view, "mouseup", node, x, y, e.button);
+            if e.button == 0 && node.is_some() && s.down == node {
+                s.scripts.pointer(s.world.as_mut(), view, "click", node, x, y, e.button);
+            }
+            s.down = None;
+        }
+        _ => {}
+    }
+}
+
+fn inside(r: Rect, x: f32, y: f32) -> bool {
+    x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
+}

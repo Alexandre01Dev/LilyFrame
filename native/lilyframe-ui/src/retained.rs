@@ -114,6 +114,72 @@ pub struct Style {
     pub user_select: u8,
     /// [`pointer_flags`] bits: editable, `pointer-events: none`.
     pub pointer: u32,
+    /// CSS `transform` (document ABI 37), with `transform-origin`, `translate`, `rotate` and `scale` folded in by the
+    /// host; `None` is `none`. A transformed box is a stacking context; paint and hit-testing only (CSS Transforms 1
+    /// §3: it does not change layout).
+    pub transform: Option<Transform>,
+}
+
+/// A box's transformation (document ABI 37): a 2D affine map of the points of its border box, relative to the box's
+/// top left corner, whose translation is affine in the border box's size (percentages of `translate` and of
+/// `transform-origin` are of it): `x' = a x + c y + e + ew w + eh h`, `y' = b x + d y + f + fw w + fh h` for a border
+/// box `w` by `h`. 3D functions come flattened, as a box without `perspective` is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transform {
+    pub a: f64,
+    pub b: f64,
+    pub c: f64,
+    pub d: f64,
+    pub e: f64,
+    pub f: f64,
+    pub ew: f64,
+    pub fw: f64,
+    pub eh: f64,
+    pub fh: f64,
+}
+
+impl Transform {
+    pub const IDENTITY: Transform = Transform {
+        a: 1.0,
+        b: 0.0,
+        c: 0.0,
+        d: 1.0,
+        e: 0.0,
+        f: 0.0,
+        ew: 0.0,
+        fw: 0.0,
+        eh: 0.0,
+        fh: 0.0,
+    };
+
+    /// It only moves the box and scales it along the axes, without flipping it: what the display list carries in its
+    /// rectangles (`Map`); any other is not drawn transformed yet.
+    pub fn axis_aligned(&self) -> bool {
+        self.b == 0.0 && self.c == 0.0 && self.a > 0.0 && self.d > 0.0
+    }
+
+    /// The absolute map a border box `(x, y, w, h)` makes of it, any transformation: `[a, b, c, d, e, f]` with
+    /// `x' = a x + c y + e`, `y' = b x + d y + f` (the box's corner and its size folded into the translation).
+    pub fn absolute(&self, x: f64, y: f64, width: f64, height: f64) -> [f64; 6] {
+        let e = self.e + self.ew * width + self.eh * height;
+        let f = self.f + self.fw * width + self.fh * height;
+        [
+            self.a,
+            self.b,
+            self.c,
+            self.d,
+            x - self.a * x - self.c * y + e,
+            y - self.b * x - self.d * y + f,
+        ]
+    }
+
+    /// The map of absolute points a border box `(x, y, w, h)` makes of it, when axis-aligned: `x' = sx x + tx`,
+    /// `y' = sy y + ty` as `(sx, sy, tx, ty)`.
+    pub fn axis_map(&self, x: f64, y: f64, width: f64, height: f64) -> (f64, f64, f64, f64) {
+        let e = self.e + self.ew * width + self.eh * height;
+        let f = self.f + self.fw * width + self.fh * height;
+        (self.a, self.d, x - self.a * x + e, y - self.d * y + f)
+    }
 }
 
 /// CSS `cursor` keywords (CSS UI 4 §5.1), in its order, after `INHERIT` (no value of its own: its parent's; the
@@ -417,7 +483,7 @@ struct Measuring<'a, 'h> {
     slots: &'a [Slot],
     styles: &'a StyleTable,
     texts: &'a [String],
-    fonts: &'a [Arc<Font>],
+    fonts: &'a [Option<Arc<Font>>],
     epoch: u64,
     host: Option<&'a mut (dyn Measurer + 'h)>,
     failed: bool,
@@ -435,7 +501,7 @@ impl flex::ContentMeasurer for Measuring<'_, '_> {
         let style = &self.styles[index];
         if let Some(text) = style.text {
             // Validated when staged: the font exists and the style is in range.
-            return match self.fonts.get((text.font as usize).wrapping_sub(1)) {
+            return match font_at(self.fonts, text.font) {
                 Some(font) => {
                     text::measure(font, &self.texts[index], &text.style, request).unwrap_or(NO_SIZE)
                 }
@@ -460,21 +526,21 @@ impl flex::ContentMeasurer for Measuring<'_, '_> {
     fn baseline(&mut self, node: flex::NodeId) -> Option<f64> {
         let index = node.0 as usize;
         let text = self.styles[index].text?;
-        let font = self.fonts.get((text.font as usize).wrapping_sub(1))?;
+        let font = font_at(self.fonts, text.font)?;
         text::first_baseline(font, &self.texts[index], &text.style)
     }
 
     fn last_baseline(&mut self, node: flex::NodeId, height: f64) -> Option<f64> {
         let index = node.0 as usize;
         let text = self.styles[index].text?;
-        let font = self.fonts.get((text.font as usize).wrapping_sub(1))?;
+        let font = font_at(self.fonts, text.font)?;
         Some(text::last_baseline(font, &text.style, height))
     }
 
     fn overflow_width(&mut self, node: flex::NodeId, width: f64) -> Option<f64> {
         let index = node.0 as usize;
         let text = self.styles[index].text?;
-        let font = self.fonts.get((text.font as usize).wrapping_sub(1))?;
+        let font = font_at(self.fonts, text.font)?;
         text::overflow_width(font, &self.texts[index], &text.style, width)
     }
 
@@ -487,11 +553,16 @@ impl flex::ContentMeasurer for Measuring<'_, '_> {
     }
 }
 
+/// The font numbered `number` (from 1), when the document holds it.
+fn font_at(fonts: &[Option<Arc<Font>>], number: u32) -> Option<&Arc<Font>> {
+    fonts.get((number as usize).wrapping_sub(1))?.as_ref()
+}
+
 /// A leaf's content in a line: its text run, or a forced break.
 fn inline_content<'a>(
     styles: &'a StyleTable,
     texts: &'a [String],
-    fonts: &'a [Arc<Font>],
+    fonts: &'a [Option<Arc<Font>>],
     index: usize,
 ) -> Option<flex::InlineContent<'a>> {
     let style = styles.get(index)?;
@@ -499,7 +570,7 @@ fn inline_content<'a>(
         return Some(flex::InlineContent::Break);
     }
     let text = style.text.as_ref()?;
-    let font = fonts.get((text.font as usize).wrapping_sub(1))?;
+    let font = font_at(fonts, text.font)?;
     Some(flex::InlineContent::Text {
         font,
         text: &texts[index],
@@ -508,9 +579,9 @@ fn inline_content<'a>(
 }
 
 /// A container's strut and line alignment.
-fn strut(style: &Style, fonts: &[Arc<Font>]) -> Option<flex::Strut> {
+fn strut(style: &Style, fonts: &[Option<Arc<Font>>]) -> Option<flex::Strut> {
     let strut = style.strut?;
-    let font = fonts.get((strut.font as usize).wrapping_sub(1));
+    let font = font_at(fonts, strut.font);
     Some(flex::Strut {
         metrics: font.map(|font| text::line_metrics(font, &strut.style)),
         align: strut.style.align,
@@ -694,15 +765,18 @@ impl StylePatch {
         if has(fields::BORDER) {
             to.border = from.border;
         }
-        // z-index goes with the position (it is the paint order of positioned boxes).
+        // z-index goes with the position (it is the paint order of positioned boxes), and so does the transformation
+        // (document ABI 37: a stacking context, drawn where it moves the box).
         if has(fields::POSITION) {
             style.z_index = self.style.z_index;
+            style.transform = self.style.transform;
         }
         if has(fields::RGBA) {
             style.rgba = self.style.rgba;
         }
         if has(fields::CONTENT) {
             style.content = self.style.content;
+            style.layout.replaced = self.style.layout.replaced;
             style.text = self.style.text;
             style.strut = self.style.strut;
             style.line_break = self.style.line_break;
@@ -801,6 +875,8 @@ pub enum RetainedError {
     InvalidMeasurement,
     /// A text leaf names a font the document does not hold.
     InvalidFont,
+    /// A font to remove or replace is still named by a node's text or strut.
+    FontInUse,
     /// A text's range is outside the batch's text or not on character boundaries, or too long.
     InvalidText,
 }
@@ -1065,6 +1141,7 @@ fn same_text_layout(left: Option<Text>, right: Option<Text>) -> bool {
 /// which versions the display list.
 fn same_paint(left: &Style, right: &Style) -> bool {
     left.z_index == right.z_index
+        && left.transform == right.transform
         && left.strut == right.strut
         && left.line_break == right.line_break
         && left.rgba == right.rgba
@@ -1335,8 +1412,10 @@ pub struct UiDocument {
     grids: strings::SlotStrings,
     /// Room to join a node's grid strings and check its template areas in, kept between batches.
     grid_scratch: (String, crate::grid::AreaScratch),
-    /// The fonts text leaves are set in, numbered from 1; never removed before the document.
-    fonts: Vec<Arc<Font>>,
+    /// The fonts text leaves are set in, numbered from 1 (`None`: removed, its number in `free_fonts`).
+    fonts: Vec<Option<Arc<Font>>>,
+    /// Numbers of removed fonts, which `add_font` gives out again first.
+    free_fonts: Vec<u32>,
 
     // Per-batch journal. `marks.len() >= slots.len()` always holds.
     batch: u64,
@@ -1440,6 +1519,7 @@ impl UiDocument {
             grids: strings::SlotStrings::default(),
             grid_scratch: (String::new(), crate::grid::AreaScratch::default()),
             fonts: Vec::new(),
+            free_fonts: Vec::new(),
             batch: 0,
             marks: Vec::new(),
             touched: Vec::new(),
@@ -1579,21 +1659,66 @@ impl UiDocument {
         self.apply_batch_text(expected_revision, operations, "", measurer)
     }
 
-    /// Hold `font` for text leaves; returns its number (from 1), which styles name in [`Text::font`].
+    /// Hold `font` for text leaves; returns its number (from 1), which styles name in [`Text::font`]: the number of
+    /// a removed font when there is one, else the next. At most [`MAX_FONTS`] are held at once.
     pub fn add_font(&mut self, font: Arc<Font>) -> Result<u32, RetainedError> {
+        if let Some(number) = self.free_fonts.pop() {
+            self.fonts[number as usize - 1] = Some(font);
+            return Ok(number);
+        }
         if self.fonts.len() >= MAX_FONTS {
             return Err(RetainedError::InvalidFont);
         }
         self.fonts
             .try_reserve(1)
             .map_err(|_| RetainedError::AllocationFailed)?;
-        self.fonts.push(font);
+        // Room for this number in the free list: removing it later allocates nothing.
+        self.free_fonts
+            .try_reserve(self.fonts.len() + 1 - self.free_fonts.len())
+            .map_err(|_| RetainedError::AllocationFailed)?;
+        self.fonts.push(Some(font));
         Ok(self.fonts.len() as u32)
     }
 
     /// The font numbered `font` (from 1).
     pub fn font(&self, font: u32) -> Option<&Arc<Font>> {
-        self.fonts.get((font as usize).wrapping_sub(1))
+        font_at(&self.fonts, font)
+    }
+
+    /// Stop holding the font numbered `font`, which no node's text or strut may name: the document drops its share
+    /// of it, and [`Self::add_font`] gives the number out again. Between batches.
+    pub fn remove_font(&mut self, font: u32) -> Result<(), RetainedError> {
+        self.unused_font(font)?;
+        self.fonts[font as usize - 1] = None;
+        // Reserved when the number was made.
+        self.free_fonts.push(font);
+        Ok(())
+    }
+
+    /// Hold `replacement` under the number of the font numbered `font`, which no node's text or strut may name (its
+    /// nodes' layout would otherwise be stale). Between batches.
+    pub fn replace_font(&mut self, font: u32, replacement: Arc<Font>) -> Result<(), RetainedError> {
+        self.unused_font(font)?;
+        self.fonts[font as usize - 1] = Some(replacement);
+        Ok(())
+    }
+
+    /// `InvalidFont` when no font has this number, `FontInUse` when a committed node's text or strut names it.
+    fn unused_font(&self, font: u32) -> Result<(), RetainedError> {
+        if self.font(font).is_none() {
+            return Err(RetainedError::InvalidFont);
+        }
+        let named = self.slots.iter().enumerate().any(|(index, slot)| {
+            slot.node.is_some()
+                && self.styles.get(index).is_some_and(|style| {
+                    style.text.is_some_and(|text| text.font == font)
+                        || style.strut.is_some_and(|strut| strut.font == font)
+                })
+        });
+        if named {
+            return Err(RetainedError::FontInUse);
+        }
+        Ok(())
     }
 
     /// The committed accessible name of a node, when it has one.
@@ -2574,8 +2699,11 @@ impl UiDocument {
         })
     }
 
+    /// A box drawn away from where its ancestors' bounds hold it: fixed, or transformed (document ABI 37). The walks
+    /// that prune by bounds (hit-testing) go into the subtrees that hold one whatever the point.
     fn staged_fixed(&self, slot: u32) -> bool {
-        self.styles[slot as usize].layout.position == flex::Position::Fixed
+        let style = &self.styles[slot as usize];
+        style.layout.position == flex::Position::Fixed || style.transform.is_some()
     }
 
     fn push_placement(&mut self, frame: Placement) -> Result<(), Failure> {
@@ -2751,7 +2879,8 @@ impl UiDocument {
             if pending.arena_changed {
                 let committed_len = self.committed_len;
                 // The arena holds the batch already: only the count of z-indexed styles follows.
-                self.z_indexed += self.styles
+                self.z_indexed += self
+                    .styles
                     .iter_from(committed_len)
                     .filter(|style| style.z_index.is_some())
                     .count();

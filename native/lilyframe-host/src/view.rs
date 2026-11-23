@@ -282,6 +282,34 @@ pub struct View {
     sticky_boxes: Vec<StickyBox>,
     sticky_of: HashMap<usize, usize>,
     sticky_offsets: HashMap<usize, f32>,
+    /// Where the page's iframes find their pages (the site's folder, the page's): set by the host; None, they show none.
+    pub frame_site: Option<crate::frames::FrameSite>,
+    /// What runs the scripts of the page's iframes (a JS world each): set by the host; None, they do not run.
+    pub worlds: Option<crate::frames::Worlds>,
+    /// The page's iframes showing a page of ours, by node, once drawn or loaded; the nodes of those it has (found once).
+    pub(crate) iframes: HashMap<usize, crate::frames::Frame>,
+    pub(crate) iframe_nodes: Option<Vec<usize>>,
+    /// The iframe pressed in (it has the pointer until the release), the one last under the pointer.
+    pub(crate) pointer_frame: Option<usize>,
+    pub(crate) hover_frame: Option<usize>,
+    /// An iframe's page: its fonts are reported by the page around it (with its own), not to the host.
+    pub(crate) nested: bool,
+    pub(crate) own_fonts: Vec<(String, f32)>,
+    pub(crate) fonts_changed: bool,
+    /// The page's running transitions and animations (CSS Transitions 1, CSS Animations 1), and whether its animations
+    /// were started (with its first frame).
+    transitions: crate::motion::Transitions,
+    animations: crate::motion::Animations,
+    animations_started: bool,
+    motion_epoch: Instant,
+    /// What transitions and animations moved out of the window and the core does not have yet, by node: sent once it
+    /// comes near the window (a spinner scrolled away does not lay the page out at every frame).
+    motion_stale: HashMap<usize, u32>,
+    /// For a node whose transformation waits there and became transformed or stopped being so: whether the core has it
+    /// transformed (what the paint order reads, so that its stacking contexts are the core's).
+    motion_core_transformed: HashMap<usize, bool>,
+    /// A capture's clock: a 60th of a second a frame, whatever the machine's speed (as LilyFrameDesktop's).
+    pub motion_virtual_clock: bool,
 }
 
 /// A sticky box as the core placed it (as at a scroll of 0) and what holds it.
@@ -309,7 +337,9 @@ impl View {
         }
         let doc = Document::new(fonts, page.nodes.len()).map_err(|e| e.0)?;
         let (bounds, scroll, pointer, serial) = (self.bounds, self.scroll_y, self.states_at, self.page_serial);
+        let (site, worlds, nested) = (self.frame_site.take(), self.worlds.take(), self.nested);
         *self = View::new(page, doc, self.options.clone());
+        (self.frame_site, self.worlds, self.nested) = (site, worlds, nested);
         self.bounds = bounds;
         self.scroll_y = scroll;
         self.page_serial = serial + 1;
@@ -406,6 +436,134 @@ impl View {
             sticky_boxes: Vec::new(),
             sticky_of: HashMap::new(),
             sticky_offsets: HashMap::new(),
+            frame_site: None,
+            worlds: None,
+            iframes: HashMap::new(),
+            iframe_nodes: None,
+            pointer_frame: None,
+            hover_frame: None,
+            nested: false,
+            own_fonts: Vec::new(),
+            fonts_changed: false,
+            transitions: Default::default(),
+            animations: Default::default(),
+            animations_started: false,
+            motion_epoch: now,
+            motion_stale: HashMap::new(),
+            motion_core_transformed: HashMap::new(),
+            motion_virtual_clock: false,
+        }
+    }
+
+    /// The transitions' and animations' clock, in milliseconds.
+    fn motion_now(&self) -> f64 {
+        if self.motion_virtual_clock {
+            self.frames as f64 * (1000.0 / 60.0)
+        } else {
+            self.motion_epoch.elapsed().as_secs_f64() * 1000.0
+        }
+    }
+
+    /// The page's animations started with its first frame, then the animated nodes and those transitions move given their
+    /// values of this moment, sent to the core (the C# host's frame).
+    fn advance_motion(&mut self) {
+        let now = self.motion_now();
+        if !self.animations_started {
+            self.animations_started = true;
+            self.animations.start(now, &self.page);
+        }
+        let mut moved = Vec::new();
+        if self.animations.active() {
+            moved.extend(self.animations.advance(now, &mut self.page));
+        }
+        if self.transitions.active() {
+            moved.extend(self.transitions.advance(now, &mut self.page));
+        }
+        for (n, fields, toggled) in moved {
+            *self.motion_stale.entry(n).or_default() |= fields;
+            // Becoming transformed or no longer: until it is sent, the core still has it as it was (what the paint order
+            // reads); back as the core has it, nothing to remember.
+            if toggled {
+                let now = self.page.nodes[n].style.transformed();
+                match self.motion_core_transformed.get(&n) {
+                    Some(&core) if core == now => {
+                        self.motion_core_transformed.remove(&n);
+                    }
+                    Some(_) => {}
+                    None => {
+                        self.motion_core_transformed.insert(n, !now);
+                    }
+                }
+            }
+        }
+        if self.motion_stale.is_empty() {
+            return;
+        }
+        // Sent now what is in or near the window; the rest waits until it comes near it (nothing of it is seen meanwhile).
+        let near: Vec<(usize, u32)> = self.motion_stale.iter().filter(|(n, _)| self.near_window(**n)).map(|(&n, &f)| (n, f)).collect();
+        for (n, fields) in near {
+            self.motion_stale.remove(&n);
+            self.motion_core_transformed.remove(&n);
+            if fields & crate::style::field::TEXT_RGBA != 0 && self.page.nodes[n].text.is_some() {
+                self.doc.text_recoloured(n);
+            }
+            let rest = fields & !crate::style::field::TEXT_RGBA;
+            if rest != 0 {
+                self.doc.restyle(&self.page, n, rest, 0);
+            }
+        }
+    }
+
+    /// Whether a node's box, where it is laid out or where its transformation draws it, is within a screen of the window
+    /// (true while there is no box yet).
+    fn near_window(&self, n: usize) -> bool {
+        let Some(b) = self.doc.box_of(n) else { return true };
+        if self.bounds.h <= 0.0 {
+            return true;
+        }
+        let margin = self.bounds.h.max(self.bounds.w) as f64;
+        let dy = self.shift(Some(n)) as f64;
+        let (x, y, w, h) = (b.x, b.y + dy, b.width, b.height);
+        let t = self.page.nodes[n].style.transform();
+        // Where an axis-aligned transformation draws it: x' = a x + e + ew w + eh h, y' = d y + f + fw w + fh h.
+        let (tx, ty, tw, th) = if t[1] == 0.0 && t[2] == 0.0 && t[0] > 0.0 && t[3] > 0.0 {
+            (x + t[4] + t[6] * w + t[8] * h, y + t[5] + t[7] * w + t[9] * h, t[0] * w, t[3] * h)
+        } else {
+            (x, y, w, h)
+        };
+        let seen = |x: f64, y: f64, w: f64, h: f64| {
+            y + h >= -margin && y <= self.bounds.h as f64 + margin && x + w >= -margin && x <= self.bounds.w as f64 + margin
+        };
+        seen(x, y, w, h) || seen(tx, ty, tw, th)
+    }
+
+    /// What a change of state (or a resize) gives the nodes it restyles, where their transitions name what changed: the
+    /// values of this moment, moving to the new ones over time (CSS Transitions 1 §3, the C# Patch's interception).
+    fn intercept_transitions(&mut self, changes: &[crate::page::Changed]) {
+        let now = self.motion_now();
+        for c in changes {
+            let n = c.node;
+            if self.page.nodes[n].text.is_none() {
+                let specs = self.page.nodes[n].motion.as_ref().and_then(|m| m.transitions.clone());
+                if specs.is_none() && !self.transitions.moves(n) {
+                    continue;
+                }
+                let target = crate::motion::Values::of(&self.page.nodes[n].style, 0);
+                let shown = self.transitions.intercept(now, n, specs.as_deref(), false, &c.before, &target);
+                if shown != target {
+                    crate::motion::write(&mut self.page.nodes[n].style, &shown);
+                }
+            } else if c.text || c.recoloured {
+                // A text leaf's colour moves over its element's color transition.
+                let parent = self.page.nodes[n].parent;
+                let specs = parent.and_then(|p| self.page.nodes[p].motion.as_ref().and_then(|m| m.transitions.clone()));
+                if specs.is_none() && !self.transitions.moves(n) {
+                    continue;
+                }
+                let target = self.page.nodes[n].text_style.rgba;
+                let shown = self.transitions.intercept_text(now, n, specs.as_deref(), c.before.text_rgba, target);
+                self.page.nodes[n].text_style.rgba = shown;
+            }
         }
     }
 
@@ -1024,6 +1182,7 @@ impl View {
         if changes.is_empty() {
             return false;
         }
+        self.intercept_transitions(&changes);
         const COLOURS: u32 = crate::style::field::RGBA | crate::style::field::TEXT_RGBA | crate::style::field::BORDER_RGBA;
         let mut colours_only = true;
         let mut outlines = false;
@@ -1031,6 +1190,9 @@ impl View {
             outlines |= c.outline;
             if c.fields != 0 || c.semantics != 0 {
                 self.doc.restyle(&self.page, c.node, c.fields, c.semantics);
+                if c.fields & crate::style::field::POSITION != 0 {
+                    self.motion_core_transformed.remove(&c.node);
+                }
             }
             if c.text && self.page.nodes[c.node].text.is_some() {
                 self.doc.text_changed(&self.page, c.node);
@@ -1062,11 +1224,31 @@ impl View {
             || self.field_selecting
             || (self.bar.style.hide_after > 0.0
                 && (self.bar.visibility() > 0.0 || self.max_scroll_x() > 0.0 && self.hbar.visibility() > 0.0))
+            || self.frames_animating()
+            || self.transitions.active()
+            || self.animations.active()
+    }
+
+    /// Whether the window has to be drawn again for something other than transitions and animations (a scroll easing,
+    /// a drag): what a capture waits for (it takes transitions and animations where its clock has them).
+    pub fn settling(&self) -> bool {
+        self.motion.running
+            || self.bounce.is_some()
+            || self.bar.pressed_arrow != 0
+            || self.hbar.pressed_arrow != 0
+            || self.selecting
+            || self.field_selecting
+            || (self.bar.style.hide_after > 0.0
+                && (self.bar.visibility() > 0.0 || self.max_scroll_x() > 0.0 && self.hbar.visibility() > 0.0))
+            || self.frames_animating()
     }
 
     /// When the next frame is wanted at the latest (a caret's next blink).
     pub fn wake_at(&self) -> Option<Instant> {
-        self.wake
+        match (self.wake, self.frames_wake_at()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// One frame: the page laid out at `bounds` with its states, drawn into `list`.
@@ -1091,6 +1273,7 @@ impl View {
                 self.restyle(state);
             }
         }
+        self.advance_motion();
         self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
         if let Some((n, visible)) = self.refocus.take() {
             self.doc.focus(&self.page, Some(n), visible);
@@ -1155,7 +1338,7 @@ impl View {
             _ => {
                 let owners: Vec<Option<usize>> = commands.iter().map(|c| self.doc.node_of(c.node)).collect();
                 let kinds: Vec<u32> = commands.iter().map(|c| c.kind).collect();
-                let steps = paint_order::plan(&self.page, &owners, &kinds);
+                let steps = paint_order::plan(&self.page, &owners, &kinds, &self.motion_core_transformed);
                 self.report_fonts(host, &commands, &owners);
                 (owners, steps)
             }
@@ -1167,7 +1350,7 @@ impl View {
                 && r.x + r.w >= bounds.x - CULL_MARGIN
                 && r.x <= bounds.x + bounds.w + CULL_MARGIN
         };
-        let mut clips = 0usize;
+        let (mut clips, mut matrices) = (0usize, 0usize);
         let scale = pixel_scale;
         // Scrolled sideways: what scrolls is moved left once drawn, on whole device pixels; what is fixed in the window
         // (and the window's own box, the scrollbar) stays (`still` keeps their items' and clips' ranges).
@@ -1185,8 +1368,25 @@ impl View {
             let c = &commands[step.command];
             let owner = owners[step.command];
             let dy = self.shift(owner);
+            // A rotated, skewed or flipped box (document ABI 37): what follows drawn through its matrix, which maps the page
+            // as laid out to where it is drawn; about the view's origin and the page's scroll, as the rectangles are.
+            if c.kind == core::PAINT_PUSH_TRANSFORM && !step.clip {
+                let (a, b, cc, d, e, f) = (c.radii[0], c.radii[1], c.radii[2], c.radii[3], c.rect.x, c.rect.y);
+                let (ox, oy) = (bounds.x, bounds.y + dy);
+                let m = crate::draw::multiply(&crate::draw::multiply(&[1.0, 0.0, 0.0, 1.0, -ox, -oy], &[a, b, cc, d, e, f]), &[1.0, 0.0, 0.0, 1.0, ox, oy]);
+                list.push_matrix(m);
+                matrices += 1;
+                continue;
+            }
+            if c.kind == core::PAINT_POP_TRANSFORM && !step.clip {
+                if matrices > 0 {
+                    list.pop_matrix();
+                    matrices -= 1;
+                }
+                continue;
+            }
             let mut rect = Rect::new(bounds.x + c.rect.x, bounds.y + c.rect.y + dy, c.rect.width, c.rect.height);
-            if step.clip || c.kind == core::PAINT_FILL || c.kind == core::PAINT_BORDER {
+            if (step.clip || c.kind == core::PAINT_FILL || c.kind == core::PAINT_BORDER) && matrices == 0 {
                 rect = snap(rect, scale);
             }
             let fixed_here = sideways != 0.0
@@ -1202,9 +1402,10 @@ impl View {
             }
             let seen = if sideways != 0.0 && !fixed_here { Rect::new(rect.x - sideways, rect.y, rect.w, rect.h) } else { rect };
             match c.kind {
-                core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_TEXT if !shown(&seen) => {}
+                // Inside a transformation the rectangles are not where they are drawn: all of them are drawn.
+                core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_TEXT if matrices == 0 && !shown(&seen) => {}
                 core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale),
-                core::PAINT_BORDER => self.paint_border(list, c, owner, rect),
+                core::PAINT_BORDER => self.paint_border(host, list, c, owner, rect, scale),
                 core::PAINT_TEXT => self.paint_glyphs(host, list, c, owner, dy, step.command),
                 core::PAINT_PUSH_CLIP => {
                     list.push_clip(rect);
@@ -1222,6 +1423,9 @@ impl View {
         }
         for _ in 0..clips {
             list.pop_clip();
+        }
+        for _ in 0..matrices {
+            list.pop_matrix();
         }
         self.doc.paint = commands;
         self.plan = Some((revision, owners, steps));
@@ -1279,6 +1483,13 @@ impl View {
                 c.x -= sideways;
             }
         }
+        // The iframes not drawn: loaded as Edge loads them; the fonts their pages draw with reported with the page's.
+        if self.iframe_nodes.as_ref().is_none_or(|n| !n.is_empty()) {
+            self.load_undrawn_frames(scale);
+        }
+        if !self.nested && self.take_frame_fonts_changed() {
+            host.fonts_in_use(&self.all_fonts());
+        }
         self.frames += 1;
         Ok(())
     }
@@ -1309,6 +1520,7 @@ impl View {
             rect
         };
         match owner {
+            Some(n) if self.page.nodes[n].is_toggle() => self.paint_toggle(host, list, rect, n, scale),
             Some(n)
                 if matches!(self.page.nodes[n].control, Control::Range | Control::ColorWell | Control::Progress | Control::Meter)
                     && self.page.nodes[n].gauge.is_some() =>
@@ -1330,6 +1542,13 @@ impl View {
         {
             self.paint_images(host, list, n, rect, top, scale);
         }
+        // An iframe showing a page of ours: its page in the content box, where the page paints the iframe.
+        if let Some(n) = owner
+            && self.native_frame(n)
+        {
+            self.paint_iframe(host, list, n, rect, scale);
+            return;
+        }
         // An iframe the host shows itself: its picture in the content box, where the page paints the iframe.
         if let Some(n) = owner
             && self.page.nodes[n].tag.as_deref() == Some("iframe")
@@ -1346,7 +1565,7 @@ impl View {
 
     /// A node's content box from its border box `rect`: less its borders and padding (whatever the padding's units, as
     /// the C# host reads them).
-    fn content_box(&self, rect: Rect, n: usize) -> Rect {
+    pub(crate) fn content_box(&self, rect: Rect, n: usize) -> Rect {
         let node = &self.page.nodes[n];
         let b = node.style.border();
         let p: [f64; 4] = [0, 1, 2, 3].map(|i| node.style.f64_at(216 + 16 * i + 8));
@@ -1358,11 +1577,11 @@ impl View {
         )
     }
 
-    fn paint_border(&self, list: &mut DrawList, c: &core::PaintCommand, owner: Option<usize>, rect: Rect) {
+    fn paint_border(&self, host: &mut dyn Host, list: &mut DrawList, c: &core::PaintCommand, owner: Option<usize>, rect: Rect, scale: f32) {
         let [left, top, right, bottom] = c.border;
         if let Some(n) = owner {
             if self.page.nodes[n].control != Control::None {
-                self.paint_control_frame(list, rect, n);
+                self.paint_control_frame(host, list, rect, n, scale);
                 return;
             }
             if let Some(sides) = &self.page.nodes[n].border_sides {
@@ -1477,26 +1696,45 @@ impl View {
 
     /// Tells the host which fonts this display list draws its text with (as `paint_glyphs` asks for them).
     fn report_fonts(&mut self, host: &mut dyn Host, commands: &[core::PaintCommand], owners: &[Option<usize>]) {
-        let mut faces_and_fonts: Vec<(String, u32)> = Vec::new();
+        // Each face, font and drawn size (a scaled box's text comes at its drawn size, document ABI 36).
+        let mut faces_and_fonts: Vec<(String, u32, f32, bool)> = Vec::new();
         {
-            let mut seen: std::collections::HashSet<(&str, u32)> = std::collections::HashSet::new();
+            let mut seen: std::collections::HashSet<(&str, u32, u32, bool)> = std::collections::HashSet::new();
+            // Inside a pushed transformation (document ABI 37) a text is rasterized at three times its size.
+            let mut depth = 0usize;
             for (c, owner) in commands.iter().zip(owners) {
-                if c.kind == core::PAINT_TEXT {
-                    let face = owner.map_or("", |n| self.page.nodes[n].text_style.face.as_str());
-                    if seen.insert((face, c.font)) {
-                        faces_and_fonts.push((face.to_owned(), c.font));
+                match c.kind {
+                    core::PAINT_PUSH_TRANSFORM => depth += 1,
+                    core::PAINT_POP_TRANSFORM => depth = depth.saturating_sub(1),
+                    core::PAINT_TEXT => {
+                        let face = owner.map_or("", |n| self.page.nodes[n].text_style.face.as_str());
+                        if seen.insert((face, c.font, c.font_size.to_bits(), depth > 0)) {
+                            faces_and_fonts.push((face.to_owned(), c.font, c.font_size, depth > 0));
+                        }
                     }
+                    _ => {}
                 }
             }
         }
         let mut fonts: Vec<(String, f32)> = Vec::new();
-        for (face, font) in faces_and_fonts {
-            let used = (self.font_file(&face), crate::document::platform_size(self.doc.font_size_of(font)).max(1.0) as f32);
+        for (face, font, drawn, turned) in faces_and_fonts {
+            let own = self.doc.font_size_of(font);
+            let drawn = drawn as f64;
+            let size = if (drawn - own).abs() > 0.001 && drawn > 0.0 { drawn } else { own };
+            let base = crate::document::platform_size(size).max(1.0) as f32;
+            let used = (self.font_file(&face), if turned { base * 3.0 } else { base });
             if !fonts.contains(&used) {
                 fonts.push(used);
             }
         }
-        host.fonts_in_use(&fonts);
+        self.own_fonts = fonts;
+        // An iframe's page: reported by the page around it, with its own.
+        if self.nested {
+            self.fonts_changed = true;
+            return;
+        }
+        let all = self.all_fonts();
+        host.fonts_in_use(&all);
     }
 
     fn font_file(&mut self, face: &str) -> String {
@@ -1529,10 +1767,17 @@ impl View {
         let file = self.font_file(&face);
         // At the size of the font the browser makes for the text's (an h3's 18.72px is drawn at 18.71, a control's 13.333px
         // at 13.33: document::platform_size), fractional or not, as the C# host draws it.
-        let size = crate::document::platform_size(self.doc.font_size_of(c.font)).max(1.0) as f32;
+        // A scaled box's text (document ABI 36) comes at its drawn size in the command, its font's own size otherwise.
+        let own = self.doc.font_size_of(c.font);
+        let drawn = c.font_size as f64;
+        let size = crate::document::platform_size(if (drawn - own).abs() > 0.001 && drawn > 0.0 { drawn } else { own }).max(1.0) as f32;
         let field_dx = self.field_offset(owner);
         let field_dy = self.field_offset_y(owner);
-        let baseline = round(self.bounds.y + c.baseline + dy) + field_dy;
+        // Turned, skewed or flipped (a matrix pushed, document ABI 37): rasterized at three times its size and not on the
+        // grid, which turns with it (a glyph resampled from a bitmap three times finer is as sharp as one rasterized at
+        // its angle), as the C# host draws it.
+        let turned = list.has_matrix();
+        let baseline = if turned { self.bounds.y + c.baseline + dy + field_dy } else { round(self.bounds.y + c.baseline + dy) + field_dy };
         let current = self.selection.is_current(self.doc.paint_revision(), (self.bounds.x, self.bounds.y));
         let line = if current { self.selection.line_of(index).cloned() } else { None };
         let selected = line.as_ref().and_then(|l| self.selection.range(&self.page, l).or_else(|| self.field_range(owner, l)));
@@ -1558,13 +1803,26 @@ impl View {
             if placed.codepoint > 0xFFFF {
                 continue;
             }
-            let Some((g, x)) = host.place_glyph(&file, size, placed.codepoint, self.bounds.x + placed.x + field_dx) else {
+            let pen = self.bounds.x + placed.x + field_dx;
+            let rect = if turned {
+                let Some(g) = host.glyph(&file, size * 3.0, placed.codepoint) else { continue };
+                if g.width <= 0.0 || g.height <= 0.0 {
+                    continue;
+                }
+                let (k, texture, uv) = (1.0 / 3.0, g.texture, g.uv);
+                let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
+                list.glyph(texture, Rect::new(pen + g.bearing_x * k, baseline - g.bearing_y * k, g.width * k, g.height * k), uv, if chosen { selected_color } else { rgba });
                 continue;
+            } else {
+                let Some((g, x)) = host.place_glyph(&file, size, placed.codepoint, pen) else {
+                    continue;
+                };
+                if g.width <= 0.0 || g.height <= 0.0 {
+                    continue;
+                }
+                (Rect::new(x, host.snap(baseline - g.bearing_y), g.width, g.height), g)
             };
-            if g.width <= 0.0 || g.height <= 0.0 {
-                continue;
-            }
-            let rect = Rect::new(x, host.snap(baseline - g.bearing_y), g.width, g.height);
+            let (rect, g) = rect;
             let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
             list.glyph(g.texture, rect, g.uv, if chosen { selected_color } else { rgba });
         }
@@ -1733,7 +1991,44 @@ impl View {
         list.rect(rect, face, CONTROL_RADIUS, None);
     }
 
-    fn paint_control_frame(&self, list: &mut DrawList, rect: Rect, n: usize) {
+    /// A checkbox or radio button as Edge 158 draws it on Windows (the C# LilyTogglePainter): its SVG drawn at the
+    /// drawn density (sharp at every zoom), at rest, under the pointer or pressed, checked or not, disabled or not.
+    fn paint_toggle(&self, host: &mut dyn Host, list: &mut DrawList, rect: Rect, n: usize, scale: f32) {
+        let node = &self.page.nodes[n];
+        let (radio, checked, disabled) = (node.control == Control::Radio, node.checked, node.disabled);
+        let state = if disabled {
+            0
+        } else if self.is_hot(n, self.pressed) && self.is_hot(n, self.hovered) {
+            2
+        } else if self.is_hot(n, self.hovered) {
+            1
+        } else {
+            0
+        };
+        let scale = scale.max(1.0);
+        let (w, h) = (((rect.w * scale).round_ties_even() as i32).max(1) as u32, ((rect.h * scale).round_ties_even() as i32).max(1) as u32);
+        let key = format!("lily-toggle|{}|{}|{state}|{}|{w}x{h}", radio as u8, checked as u8, disabled as u8);
+        let texture = host.texture(&key, w, h, &mut || {
+            let svg = crate::svg::toggle_svg(radio, checked, state, disabled, rect.w, rect.h);
+            crate::svg::render(&svg, w, h).unwrap_or_else(|| vec![0; (w * h * 4) as usize])
+        });
+        list.image(texture, rect, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFFFF);
+    }
+
+    /// A drop-down list's arrow, as Edge 158 draws it (the C# LilyTogglePainter.PaintChevron): a chevron 8 px wide and 4
+    /// deep, its stroke about 1.6 px, centred 9.5 px from the box's right edge and 9 px below its top.
+    fn paint_chevron(&self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, rgba: u32, scale: f32) {
+        let scale = scale.max(1.0);
+        let rect = Rect::new(bounds.x + bounds.w - 14.5, bounds.y + 5.5, 10.0, 6.0);
+        let (w, h) = (((rect.w * scale).round_ties_even() as i32).max(1) as u32, ((rect.h * scale).round_ties_even() as i32).max(1) as u32);
+        let key = format!("lily-chevron|{rgba:08x}|{w}x{h}");
+        let texture = host.texture(&key, w, h, &mut || {
+            crate::svg::render(&crate::svg::chevron_svg(rgba), w, h).unwrap_or_else(|| vec![0; (w * h * 4) as usize])
+        });
+        list.image(texture, rect, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFFFF);
+    }
+
+    fn paint_control_frame(&self, host: &mut dyn Host, list: &mut DrawList, rect: Rect, n: usize, scale: f32) {
         let node = &self.page.nodes[n];
         let pressed = node.control == Control::Button && self.is_hot(n, self.pressed) && self.is_hot(n, self.hovered);
         let border = if pressed {
@@ -1743,7 +2038,16 @@ impl View {
         } else {
             CONTROL_BORDER
         };
-        list.ring(rect, border, 1.0, CONTROL_RADIUS);
+        if scale <= 1.001 {
+            // At the screen's own density, as Edge draws it (measured pixel by pixel on a field and a drop-down list): four
+            // crisp 1 px edges, each corner's pixel left out (its 2 px rounding at that size); the C# host's 534fa760.
+            list.rect(Rect::new(rect.x + 1.0, rect.y, rect.w - 2.0, 1.0), border, 0.0, None);
+            list.rect(Rect::new(rect.x + 1.0, rect.y + rect.h - 1.0, rect.w - 2.0, 1.0), border, 0.0, None);
+            list.rect(Rect::new(rect.x, rect.y + 1.0, 1.0, rect.h - 2.0), border, 0.0, None);
+            list.rect(Rect::new(rect.x + rect.w - 1.0, rect.y + 1.0, 1.0, rect.h - 2.0), border, 0.0, None);
+        } else {
+            list.ring(rect, border, 1.0, CONTROL_RADIUS);
+        }
         if node.control == Control::TextArea {
             let right = (rect.x + rect.w).floor() - 1.0;
             let bottom = (rect.y + rect.h).floor() - 1.0;
@@ -1754,11 +2058,15 @@ impl View {
                 list.rect(Rect::new(right - 3.0 - i as f32, bottom - 5.0 + i as f32, 1.0, 1.0), RESIZE_GRIP, 0.0, None);
             }
         }
+        // A drop-down list's arrow, black (its text's colour when disabled).
+        if node.control == Control::Select {
+            self.paint_chevron(host, list, rect, if node.disabled { 0x1010104D } else { 0x000000FF }, scale);
+        }
         let ring = if Some(n) == self.editing {
             node.field.as_ref().and_then(|f| f.focus).is_some_and(|f| f.3)
         } else {
             let (focused, visible) = self.doc.focused();
-            node.control == Control::Button && focused == Some(n) && visible
+            matches!(node.control, Control::Button | Control::Select) && focused == Some(n) && visible
         };
         if ring {
             list.ring(Rect::new(rect.x - 2.0, rect.y - 2.0, rect.w + 4.0, rect.h + 4.0), FOCUS_RING, 2.0, CONTROL_RADIUS + 2.0);

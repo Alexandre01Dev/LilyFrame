@@ -8,7 +8,7 @@ use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage};
 use lilyframe_compiler::html::{self, Dom, Element, ElementId, DOCUMENT};
 use lilyframe_compiler::node::NodeId;
 use lilyframe_compiler::record::{node_section, read_nodes, record};
-use lilyframe_compiler::site::{decode_text, desktop_options, platform_faces, site_options, viewport_root};
+use lilyframe_compiler::site::{decode_text, desktop_options, page_options, platform_faces, site_options, viewport_root_in};
 
 use crate::bundle::Bundle;
 use crate::json::{self, Json};
@@ -71,11 +71,16 @@ pub fn recompile_into(
     let mut bundle = live.compile()?;
     let page = crate::page::Page::from_bundle(&bundle).map_err(|e| format!("the page compiled again is malformed: {e}"))?;
     let page = page.with_live(bundle.live.take());
+    // Its iframes still showing the same page (the same element) go on in the new page, with their scroll and state.
+    let frames = view.take_frames();
     view.replace_page(page, &bundle.faces).map_err(|e| format!("the page compiled again cannot be shown: {e}"))?;
     let dom = bundle.dom.take();
     if let Some(d) = &dom {
         let element_node: HashMap<i32, usize> = d.map.iter().map(|&(e, n)| (e, n as usize)).collect();
         view.refocus = focused.and_then(|e| element_node.get(&e).map(|&n| (n, visible)));
+        if !frames.is_empty() {
+            view.give_frames(frames, &|old| node_element.get(&old).and_then(|e| element_node.get(e).copied()));
+        }
     }
     Ok(dom)
 }
@@ -122,7 +127,11 @@ impl Reopen {
 pub struct LiveSite {
     options: CompileOptions,
     root: String,
-    file: String,
+    /// The page's folder (its scripts' files are found from there), its address (`location.href`).
+    directory: String,
+    href: String,
+    /// An iframe's page: the box it fills is the frame's (a transparent canvas; no scrolling with `scrolling="no"`).
+    frame: Option<bool>,
     /// The compiler's DOM (scripts change it).
     dom: Dom,
     /// Each DOM node's id, as the JS bridge knows it, and back.
@@ -139,10 +148,56 @@ impl LiveSite {
     pub fn open(folder: &str, page: &str, width: f64, height: f64) -> Result<LiveSite, String> {
         let (options, file) = site_options(folder, page, desktop_options(width, height));
         let bytes = std::fs::read(&file).map_err(|e| format!("{file}: {e}"))?;
-        // As a browser running scripts reads it (a noscript's content raw text), as the C# compiler does.
-        let dom = html::parse_with(&decode_text(&bytes), options.xhtml, options.scripting);
         let root = lilyframe_compiler::site::full_path(folder);
-        let mut live = LiveSite { options, root, file, dom, ids: HashMap::new(), by_id: HashMap::new(), width, height, compiles: 0 };
+        let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
+        let href = format!("file:///{}", file.replace('\\', "/"));
+        Ok(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), None, width, height))
+    }
+
+    /// The page an iframe shows, for a frame of `width` by `height` (`LilyIframePages.Compile`): its `srcdoc`, in
+    /// standards mode, its addresses starting in its parent page's folder `directory`; else the site's file `file`
+    /// names (absolute); None for neither (an empty frame, as `about:blank`). `root` is the site's folder.
+    pub fn open_frame(
+        root: &str,
+        directory: &str,
+        srcdoc: Option<&str>,
+        file: Option<&str>,
+        no_scrolling: bool,
+        width: f64,
+        height: f64,
+    ) -> Result<Option<LiveSite>, String> {
+        let (width, height) = (width.max(1.0), height.max(1.0));
+        let root = lilyframe_compiler::site::full_path(root);
+        let base = desktop_options(width, height);
+        if let Some(html) = srcdoc {
+            let directory = lilyframe_compiler::site::full_path(directory);
+            let options = CompileOptions { standards_mode: Some(true), ..page_options(&root, &directory, base) };
+            return Ok(Some(LiveSite::from_html(options, root, directory, "about:srcdoc".into(), html, Some(no_scrolling), width, height)));
+        }
+        let Some(file) = file else { return Ok(None) };
+        let file = lilyframe_compiler::site::full_path(file);
+        let bytes = std::fs::read(&file).map_err(|e| format!("{file}: {e}"))?;
+        let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
+        let options = page_options(&root, &directory, base);
+        let href = format!("file:///{}", file.replace('\\', "/"));
+        Ok(Some(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), Some(no_scrolling), width, height)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_html(
+        options: CompileOptions,
+        root: String,
+        directory: String,
+        href: String,
+        text: &str,
+        frame: Option<bool>,
+        width: f64,
+        height: f64,
+    ) -> LiveSite {
+        // As a browser running scripts reads it (a noscript's content raw text), as the C# compiler does.
+        let dom = html::parse_with(text, options.xhtml, options.scripting);
+        let mut live =
+            LiveSite { options, root, directory, href, frame, dom, ids: HashMap::new(), by_id: HashMap::new(), width, height, compiles: 0 };
         // Ids in document order, the document 0 (the C# bundle writer's numbering).
         let mut next = 1;
         for n in nodes_and_self(&live.dom, DOCUMENT) {
@@ -153,12 +208,17 @@ impl LiveSite {
             live.ids.insert(n, id);
             live.by_id.insert(id, n);
         }
-        Ok(live)
+        live
     }
 
     /// The site's folder.
     pub fn root(&self) -> &str {
         &self.root
+    }
+
+    /// The page's folder (an iframe's srcdoc page: its parent page's).
+    pub fn directory(&self) -> &str {
+        &self.directory
     }
 
     /// The window the page is compiled for from now on (it was resized).
@@ -181,7 +241,11 @@ impl LiveSite {
     }
 
     fn bundle(&self, mut page: CompiledPage, dom: &Dom) -> Result<Bundle, String> {
-        let Some(root) = viewport_root(&mut page) else {
+        let (canvas, no_scrolling) = match self.frame {
+            Some(no_scrolling) => (0, no_scrolling),
+            None => (0xFFFFFFFF, false),
+        };
+        let Some(root) = viewport_root_in(&mut page, canvas, no_scrolling) else {
             return Err(format!("the page is not compiled: {}", page.unsupported.join("; ")));
         };
         let section = node_section(&page.tree, root);
@@ -227,7 +291,7 @@ impl LiveSite {
         }
         map.sort_unstable();
         let mut sources = HashMap::new();
-        let directory = self.file.rsplit_once('\\').map_or("", |d| d.0).to_string();
+        let directory = &self.directory;
         for n in nodes_and_self(dom, DOCUMENT) {
             let e = &dom[n];
             if e.tag == "script" {
@@ -240,7 +304,7 @@ impl LiveSite {
             }
         }
         bundle.dom = Some(crate::scripts::Dom {
-            href: format!("file:///{}", self.file.replace('\\', "/")),
+            href: self.href.clone(),
             document: self.tree_json(dom, DOCUMENT),
             map,
             sources,

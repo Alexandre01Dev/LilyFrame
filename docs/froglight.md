@@ -129,14 +129,16 @@ What `froglight` does:
   frame being shown stretched; between frames it waits for input (`MsgWaitForMultipleObjectsEx`) and gives the working set back
   after two quiet seconds.
 
-## The bundle (`.lfb`, format 8)
+## The bundle (`.lfb`, format 10)
 
 All numbers are little-endian. A file is:
 
-- the magic `LFBUNDLE`, then the version (u32, 8: the core's style at document ABI 33, 824 bytes; a text style's
-  font size a double, fractional as CSS computes it; a replaced element's natural size, tag 28; align normal as at ABI
-  24; a gauge, tag 29; a list box's choice, tag 30; an iframe, tag 31; FrogLight reads 6 to 8, the 784-byte styles of
-  6 and 7 zero-extended), then a reserved u32;
+- the magic `LFBUNDLE`, then the version (u32, 10: the core's style at document ABI 36, 904 bytes, its transformation
+  at 824; a text style's font size a double, fractional as CSS computes it; a replaced element's natural size, tag 28;
+  align normal as at ABI 24; a gauge, tag 29; a list box's choice, tag 30, and since 9 a checkbox's, radio button's and
+  drop-down list's; an iframe, tag 31; a radio button's group, tag 32, and a label's `for`, tag 33, since 9; an
+  element's transitions, tag 34, and animations, tag 35, since 10; FrogLight reads 6 to 10, the 784-byte styles of 6
+  and 7 and the 824-byte ones of 8 and 9 zero-extended), then a reserved u32;
 - sections up to `END\0`. Each section is a 4-byte tag, a reserved u32, a u64 length, then its bytes. A reader skips
   any section it does not know.
 
@@ -161,10 +163,16 @@ More detail on the record-based sections:
   flags, the cursor, a field, a control, the tab index, an outline, a grid, borders by side, images, radii in percent,
   hover and pressed colours, a counter, the name, the tag, the label, the link, the z-index, the selection colours, a
   video, a replaced element's natural size (two doubles), a gauge (value, minimum, maximum, low, high, optimum,
-  indeterminate, a colour well's colour), a list box's or option's choice (chosen, disabled, multiple, the list's text
-  colour), an iframe (`page::Iframe`, the C# `LilyIframe`: a byte saying which of src, the site's file it names, the
+  indeterminate, a colour well's colour), a list box's, option's, checkbox's, radio button's or drop-down list's choice
+  (chosen or checked, disabled, multiple, the list's text colour), an iframe (`page::Iframe`, the C# `LilyIframe`: a byte saying which of src, the site's file it names, the
   web address it names, srcdoc, name, title, and a web view's two delays follow; a byte of flags: scripts allowed,
-  scrolling="no", loading="lazy", data-lily-webview, kept alive; then those strings and doubles).
+  scrolling="no", loading="lazy", data-lily-webview, kept alive; then those strings and doubles), a radio button's
+  group and a label's `for` (UTF-8, `page::FormLink`), an element's transitions (a count, then each a property, its
+  duration and delay in milliseconds and a timing function: a byte 0 linear and its points, 1 cubic-bezier and its four
+  numbers, 2 steps and their count and position) and its animations (a byte saying whether its own opacity follows, it,
+  a count, then each its name, duration, delay, iterations, direction, fill, paused, the fields its keyframes give, and
+  its keyframes: offset, background, border and text colours, the ten numbers of the transformation, opacity, timing
+  function).
 - **Form controls** (format 6, as the C# host since lf-lily-desktop-host 46cc14d1): a list box's options are rows of
   boxes and texts in the records (a chosen one white on #767676); a click chooses one (Ctrl adds or takes one away in a
   multiple list), the arrows move the choice while it has the focus. A slider, a colour well, a progress bar and a meter
@@ -223,8 +231,8 @@ script runs from the package's library after `frog add`, not before nor after `f
 `froglight/src/webview.rs` loads `lilyframe_webview.dll` (ABI `lfwv_*`, with WebView2Loader.dll beside it) the same way:
 the project's package (`native lilyframe_webview <rid> <path>`), else `FROG_WEBVIEW` or beside froglight without a project.
 It shows what the C# host gives its web view: `<iframe data-lily-webview>` (its `srcdoc` as HTML, its `src` as a site
-file) and iframes whose `src` is a web address; an iframe of our own site without the attribute is not its (FrogLight will
-show those natively). A view starts the first time its iframe is drawn (`lfwv_view_new`, `resize`, then `load`).
+file) and iframes whose `src` is a web address; an iframe of our own site without the attribute is not its (FrogLight
+shows those natively: next section). A view starts the first time its iframe is drawn (`lfwv_view_new`, `resize`, then `load`).
 
 - **Drawing**: `Host::frame_texture(node, content box, scale)`, asked by `View::paint_fill` for an iframe node: its newest
   picture (`lfwv_view_frame`, straight RGBA) uploaded as a texture and drawn in the content box in the page's painting
@@ -245,6 +253,105 @@ Checked: a page with a `srcdoc` and a site-file web view iframe, 100.0000 % of t
 one (its page turns blue), 100.0000 %; a page whose script, on a click, puts a node before its iframes, repoints one,
 removes one and adds one, after a click in the first (kept blue, unreloaded), 100.0000 % (48.6 % against the page before
 the script); the real `frog add lilyframe_webview` / `frog remove` turn it on and off.
+
+## Transforms, transitions and animations
+
+As the C# host since 4e8b440d, e9973449, 421d29ed and 1a33e6d0 (document ABI 37):
+
+- **Transforms**: the compiler folds `transform`, `translate`, `rotate`, `scale` and `transform-origin` into the core's
+  ten numbers (`compiler::transform`, the C# `CssTransform`: percentages as terms of the border box, 3D flattened); the
+  core draws a box that only moves and scales along the axes through it (its text at its drawn size, `PaintCommand::font_size`:
+  the host rasterizes it there); a rotation, a skew or a flip comes as `PAINT_PUSH_TRANSFORM` (its matrix in the radii
+  and the rectangle's position) before the box's commands, laid out, and `PAINT_POP_TRANSFORM` after what is inside it.
+  The paint order pushes it before everything of the context and pops it after its layers; the view pushes the matrix
+  on the draw list (`DrawList::push_matrix`, composed with those around it, clips as their transformed bounds), draws
+  everything inside it (no culling, no snapping), and a turned text at three times its size off the grid. The renderer
+  draws a run of quads through its matrix by giving the Frame block the projection times the matrix (in physical pixels),
+  the quads in their own space (their rounded corners, textures and antialiasing turned with them, a rounded quad
+  grown by 1.5 px so that its edges antialias): no new shader. A transformed box is painted as a positioned one.
+  Hit-testing reads the untransformed boxes, as the C# host's.
+- **Transitions** (`lilyframe_host::motion::Transitions`, the C# `LilyTransitionRunner`): a change of state (or a resize)
+  that gives an element's background, border or text colour, or its transformation, another value where its
+  transitions name the property moves it there over their duration (colours in premultiplied sRGB, a reversed
+  transition shortened as CSS Transitions 1 §3.1 says); `page::Changed` carries the values before the change.
+- **Animations** (`lilyframe_host::motion::Animations`, the C# `LilyAnimationRunner`): started with the page's first
+  frame, each animated element given its keyframes' values of the moment (delay, iterations, direction, fill); an
+  animated opacity applies to everything inside the element, compiled at opacity 1.
+- **Out of the window**: what they move far from the window is not sent to the core until it comes within a screen of
+  it (a spinner scrolled away does not lay the page out at every frame); meanwhile the paint order reads, for a node
+  that became transformed or stopped being so, what the core has (`paint_order::plan`'s `core_transformed`), so that its
+  stacking contexts stay the core's: bootstrap-cheatsheet, with 16 spinners running, scrolls from rest in 4.9 MB as a
+  bundle and 6.5 MB with `--site` (4.6 and 6.3 before animations ran).
+- **Clock**: the system's, or for a capture a 60th of a second a frame (`View::motion_virtual_clock`), as
+  LilyFrameDesktop's; a capture is taken at its frame whatever transitions and animations still run.
+
+Checked against LilyFrameDesktop (lf-lily-desktop-host 1a33e6d0, same Engine.dll): `lily-tests/rotate` (rotations, a rounded
+bordered one, a skew, a rotation with a scale, a flip, a rotation inside a rotation, an origin at the top left) 100.00 %
+in a bundle and with `--site`; `lily-tests/transforms` 100.00 % in
+a bundle and with `--site`; `lily-tests/animations` at 10, 30 and 75 frames 100.00 %; `lily-tests/transitions` hovered,
+at 12 and 40 frames, 99.6 % with the same colours at every pixel (the scaled border's inner edges differ: the C#
+host's border drawing since 534fa760, not ported).
+
+## SVG images and form controls
+
+`lilyframe_host::svg` is the C# host's LilySvg in Rust, with FrogUI's SvgPathParser (curves in 16 segments, arcs in 6 a
+quarter turn) and its small XML reader (SvgXml): paths, rectangles (rounded too), circles, ellipses, lines, polylines,
+polygons; fills and strokes in solid colours with their opacities, `fill-rule`, `stroke-width` (butt caps, round
+joins); transforms; groups and `use`; `<style>` rules by element, class and id, and `style` attributes; the root's
+`viewBox` and `preserveAspectRatio`; a gradient in its first stop's colour; antialiased with five samples down each row
+and exact spans across, in the C#'s arithmetic (single-precision points and transforms as System.Numerics, opacities
+in double, rounding half to even), transparent pixels bled from their neighbours as `LilyImageData.Bled`.
+
+- **SVG images of a page compiled in the process** (`--site`, an iframe's page): read from their file or `data:` URL
+  the first time (`ImageStore`), drawn at each size they are shown at; a bundle's page takes the bundle's pictures
+  first and draws a size the bundle does not carry the same way.
+- **Checkboxes and radio buttons** (the C# LilyTogglePainter): their SVG at rest, under the pointer or pressed, checked
+  or not, disabled or not, drawn at the device's density (`Host::texture`); a click toggles a checkbox, checks a radio
+  button and unchecks the others of its group, and a click on a label does it to its control (its `for`'s, else the
+  one in it); a press on them, or on a label, does not start a text selection.
+- **A drop-down list's chevron** (black, or grey when it is disabled), and its frame and a field's at the screen's own
+  density as four crisp edges, each corner's pixel left out (the C# host's 534fa760).
+
+Checked: the 41 SVG images LilyFrameDesktop drew into the bundles of the corpus (Wikipedia's icons, Bootstrap's data
+URLs, a 1280×720 poster) drawn again here are identical byte for byte; a page of checkboxes, radio buttons (default
+size, 24 px, 30×16, disabled) and drop-down lists 100.00 % against LilyFrameDesktop in a bundle and with `--site`,
+and after clicks on a checkbox, a label and a radio button's label 100.00 %.
+
+## Iframes of our own pages
+
+An iframe whose `srcdoc` or `src` names a page of the site (and without `data-lily-webview`) is shown natively, as the C#
+host's `LilyFrameView.Iframes` (35aa94b7) shows it: `lilyframe_host::frames`, shared by every host.
+
+- **Its page**: compiled in the process by the Rust compiler for the iframe's content box (`LiveSite::open_frame`, the
+  C# `LilyIframePages.Compile`): its `srcdoc` in standards mode, its addresses starting in its parent page's folder,
+  else the site's file (`site::page_options`, the C# `StaticSite.Options`), in a box that fills the frame
+  (`site::viewport_root_in`: a transparent canvas unless the page has one, no scrolling with `scrolling="no"`). Where
+  the site is: `View::frame_site`, from `--site`, else the bundle's `site` and `page` (LilyFrameDesktop writes them),
+  else the bundle's folder.
+- **Drawing**: a view of its own (`View`, nested: its own core document, scrolling and scrollbar, its fonts read once
+  and shared with the page's), drawn into the page's draw list inside the content box, clipped there, where the page
+  paints the iframe (the core's fill of its box). Out of the window it is not drawn.
+- **Loading**: as Edge 158 (the C# `IframeLoading.Browser`): every iframe once the page is laid out, a `loading="lazy"`
+  one once within 1,250 px of the window; none with an empty box (`display: none`).
+- **Scripts**: a page with scripts (and an iframe without a `sandbox` that forbids them) runs them in a JS world of its
+  own (`View::worlds`, FrogLight's JS bridge), started when the page is loaded, its timers pumped each frame, drawn or
+  not; its DOM changes compile the page again (`LiveSite`), as the page's own. Its `window.name` is the iframe's
+  `name`. A capture waits for the iframes' timers too.
+- **Pointer and keys**: the pointer over an iframe, or pressed in one until the release, goes to its page (its scripts
+  see presses, releases and clicks first); the wheel scrolls the innermost page that can scroll that way (Chromium's
+  scroll chaining); a press in an iframe focuses it in the page around it, and the keys and typed characters then go
+  to its page.
+- **Recompiled pages**: a page compiled again (its scripts, or a resize) keeps the iframes still showing the same page
+  (the same element, the C# `LilyIframe.SamePage`) with their page, scripts and scroll; the others are loaded anew.
+  An iframe's page that a resize must compile again is compiled again for its new box.
+
+Checked against LilyFrameDesktop (lf-lily-desktop-host a8137a7c, same Engine.dll, hidden captures): the `iframe` site
+(7 iframes: a site file, a srcdoc, one that scrolls, one with a script, `scrolling="no"`, one nested, one hidden, one in
+a line) 99.99 % in a bundle and with `--site`, after a click in the scripted one and wheel turns in three 99.99 %, the
+rest being border corners and scrollbar thumb ends that differ outside iframes too; `iframe-dynamic` (a frame's
+script adds, repoints and removes iframes of its own) 100.00 % (LilyFrameDesktop with `--frames 600`, its default
+capture being taken before the kept iframe's interval ends); `media-video-iframe` scrolled to its iframes 98.8-99.2 %,
+what is left being checkboxes, radio buttons and SVG images. The `iframe` page at rest: 4.6 MB private working set.
 
 Then, through `lilyframe_host::scripts` (shared, behind the `JsWorld` trait a host implements):
 
@@ -402,8 +509,8 @@ The difference left is the text's rasterization.
 
 - **Video**: `<video>`, its controls and menu.
 - **Smaller C# features**: middle-click autoscroll, macOS look-up, cursor `url()` images (the keyword shows instead).
-- **Work still done by the build tool**: rasterizing SVG (drawn at the compiled size and scaled otherwise), decoding
-  images (PNG and JPEG). A native SVG rasterizer and image decoders would remove the C# step.
+- **Work still done by the build tool**: decoding raster images (PNG and JPEG): a page compiled in the process shows
+  its SVG images (`svg::render`) but none of its raster ones yet.
 - **Viewport units on resize** (a bundle's page): lengths in `vh` stay at the compiled height; `vw` is sampled every
   10 px. A page compiled in the process follows the window exactly.
 - **State changes the C# host also cannot apply**: a state that adds or removes boxes (a `::before` it gives content).
@@ -411,15 +518,14 @@ The difference left is the text's rasterization.
   page's, not the scripts').
 - **Script changes in a bundle's page**: structural changes and restyling need the compiler; with `--site` the page is
   compiled again at each such change (the whole page: fast for small pages, not incremental yet).
-- **Checkboxes and radio buttons**: the C# host draws them through its SVG renderer (LilyTogglePainter, LilySvg);
-  FrogLight has no SVG renderer yet and draws their box only. List markers are drawn by neither host.
+- **List markers**: drawn by neither host.
 - **The C# host's drawing since lf-lily-desktop-host 534fa760**: border corners and dashes as Chromium draws them,
   select menus, iframes (rectangles now snap half up, as its SnapToPixels): 99.85-100 % against LilyFrameDesktop at
   6768379a (same Engine.dll), what is left in dashed and dotted borders and field corners.
-- **Platform and modules**: the accessibility tree is not yet handed to the system; there are no iframes or web view;
-  only Windows has been run (the engine loader and `sys` are Windows-only).
-- **Core ABIs**: FrogLight is on document ABI 33 (core 307c6ae, the Rust compiler at the C# host's a8137a7c: direction,
-  size containment, sticky, last baseline, subgrids, line clamping, flex-wrap balance) but still scrolls the page and
+- **Platform and modules**: the accessibility tree is not yet handed to the system; only Windows has been run (the engine loader and `sys` are Windows-only).
+- **Core ABIs**: FrogLight is on document ABI 37 (`lily/css-transforms` f7e5e0e, the Rust compiler at the C# host's
+  1a33e6d0; direction, size containment, sticky, last baseline, subgrids, line clamping, flex-wrap balance since 33,
+  justify-self baseline at 36, transforms at 37; the fonts' removal of 34 not used yet) but still scrolls the page and
   places `position: fixed` and `position: sticky` itself, as the C# host does (a sticky box not inside another scroll
   container, with what is under it, held by its top or bottom inset inside the window without leaving its parent's
   content box; drawn and hit there first; the C# host's b9d492c7); ABI 18 (`lf_ui_document_set_scroll`) and 19 would

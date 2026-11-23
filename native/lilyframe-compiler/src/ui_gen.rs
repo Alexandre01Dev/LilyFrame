@@ -2,7 +2,7 @@
 //! the port's generator: every enumeration a `u32` newtype whose constants keep the C# member names, so the ported
 //! compiler reads as the C# one. Do not edit by hand.
 #![allow(non_upper_case_globals, dead_code)]
-use crate::ui::{UiCorners, UiEdgeLengths, UiEdges, UiGridLine, UiLength};
+use crate::ui::{UiCorners, UiEdgeLengths, UiEdges, UiGridLine, UiLength, UiTransform};
 
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -185,6 +185,8 @@ impl UiJustify {
     pub const Start: Self = Self(3);
     pub const End: Self = Self(4);
     pub const Center: Self = Self(5);
+    pub const Baseline: Self = Self(6);
+    pub const LastBaseline: Self = Self(7);
     pub const Safe: Self = Self(0x100);
 }
 
@@ -336,6 +338,7 @@ pub struct UiContentKind(pub u32);
 impl UiContentKind {
     pub const None: Self = Self(0);
     pub const Measured: Self = Self(1);
+    pub const Replaced: Self = Self(4);
     pub const Text: Self = Self(2);
     pub const Break: Self = Self(3);
 }
@@ -466,7 +469,7 @@ impl UiLengthUnit {
     pub const Stretch: Self = Self(6);
 }
 
-/// `lf_ui_style`, as the C# `UiStyle` lays it out (document ABI 33: 824 bytes).
+/// `lf_ui_style`, as the C# `UiStyle` lays it out (document ABI 37: 904 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct UiStyle {
@@ -561,8 +564,9 @@ pub struct UiStyle {
     pub line_clamp: u32,
     pub contain_intrinsic_width: UiLength,
     pub contain_intrinsic_height: UiLength,
+    pub transform: UiTransform,
 }
-const _: () = assert!(core::mem::size_of::<UiStyle>() == 824);
+const _: () = assert!(core::mem::size_of::<UiStyle>() == 904);
 
 impl UiStyle {
     /// Its negative zeros made positive: .NET compares doubles so (-0.0 equals 0.0), and the C# compiler shares equal
@@ -594,6 +598,7 @@ impl UiStyle {
         if self.border_spacing_y == 0.0 { self.border_spacing_y = 0.0; }
         self.contain_intrinsic_width.zeroes_positive();
         self.contain_intrinsic_height.zeroes_positive();
+        self.transform.zeroes_positive();
     }
 }
 
@@ -690,4 +695,5 @@ pub const STYLE_FIELDS: &[(&str, usize)] = &[
     ("line_clamp", core::mem::offset_of!(UiStyle, line_clamp)),
     ("contain_intrinsic_width", core::mem::offset_of!(UiStyle, contain_intrinsic_width)),
     ("contain_intrinsic_height", core::mem::offset_of!(UiStyle, contain_intrinsic_height)),
+    ("transform", core::mem::offset_of!(UiStyle, transform)),
 ];

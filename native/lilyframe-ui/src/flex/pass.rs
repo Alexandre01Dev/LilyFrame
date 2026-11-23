@@ -2012,6 +2012,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     );
                 }
             }
+            // A ratio gives an automatic height from the used width, its limits included, whatever the measurer
+            // answered (CSS 2.1 §10.4, as Edge 158: a 200 × 200 image under max-width: 100px is 100 × 100).
+            if let (Some(ratio), None) = (style.aspect_ratio, height) {
+                let from = transfer(
+                    measured_width,
+                    extra_width,
+                    extra_height,
+                    ratio,
+                    true,
+                    style.box_sizing,
+                );
+                measured_height = clamp_dimension(from, style, false, cb_height, extra_height);
+            }
             let size = Size {
                 width: measured_width,
                 height: measured_height,
@@ -4359,15 +4372,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // justify-self (or the container's justify-items): start, end and center give an auto width its content's
             // width, within the line (CSS Box Alignment 3 §6.1).
             let justify = justification(&style, child_style);
+            // Baseline justification has no baseline to share in block layout: as `start` (as Edge 158).
             let aligned = matches!(
                 justify.value,
-                Justify::Start | Justify::End | Justify::Center
+                Justify::Start
+                    | Justify::End
+                    | Justify::Center
+                    | Justify::Baseline
+                    | Justify::LastBaseline
             );
             // A table is as wide as its content, within the line (CSS 2.1 §17.5.2), as if aligned.
             let aligned = aligned || child_style.display == Display::Table;
             // An orthogonal box's width is its block size, from its content (`frame.rs`).
             // `stretch` fills the line as `auto` does, beside the floats a box that avoids them is beside.
-            let fill = if (child_style.width.is_auto() || child_style.width == Length::Stretch)
+            // A replaced box (measured content) takes its natural width, not the line (CSS 2.1 §10.3.4).
+            let fill = if (child_style.width.is_auto() && !child_style.replaced
+                || child_style.width == Length::Stretch)
                 && !ratio_width
                 && !aligned
                 && !self.orthogonal(child)
@@ -4862,10 +4882,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let bottom = style.inset.bottom.resolve(Some(cb_height));
         let mut forced_width = None;
         let mut forced_height = None;
-        if let (true, Some(left), Some(right)) = (style.width.is_auto(), left, right) {
+        // A replaced box is sized as an inline one, not stretched between its insets (CSS 2.1 §10.3.8, §10.6.5, as
+        // Edge 158): its automatic margins, else its right and bottom insets, give way.
+        let stretches = !style.replaced;
+        if let (true, true, Some(left), Some(right)) =
+            (stretches, style.width.is_auto(), left, right)
+        {
             forced_width = Some((cb_width - left - right - margins.horizontal()).max(0.0));
         }
-        if let (true, Some(top), Some(bottom)) = (style.height.is_auto(), top, bottom) {
+        if let (true, true, Some(top), Some(bottom)) =
+            (stretches, style.height.is_auto(), top, bottom)
+        {
             forced_height = Some((cb_height - top - bottom - margins.vertical()).max(0.0));
         }
         // With both pairs of insets and both sizes auto, the insets give the width and the ratio the height.
@@ -4876,7 +4903,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         {
             forced_height = None;
         }
-        if style.width.is_auto()
+        if stretches
+            && style.width.is_auto()
             && forced_width.is_none()
             && !(style.aspect_ratio.is_some()
                 && (forced_height.is_some() || !style.height.is_auto()))
@@ -5317,8 +5345,9 @@ fn static_position(
     // In a grid, the box's own alignment in its area.
     if parent.display == Display::Grid {
         let offset = if horizontal {
+            // `last baseline` falls back to the end (an absolute box shares no baseline).
             match justification(parent, child).value {
-                Justify::End => free,
+                Justify::End | Justify::LastBaseline => free,
                 Justify::Center => free / 2.0,
                 _ => 0.0,
             }

@@ -123,6 +123,10 @@ pub(super) struct GridItem {
     carried: u32,
     /// A hypothetical empty item at a subgrid's edge no item of its touches, which carries its edge (CSS Grid 2 §9.3).
     empty: bool,
+    /// `justify-self: baseline` (1) or `last baseline` (2), 0 for neither, and how far right of its area's start its
+    /// margin box goes for its column's items to share their left border edges.
+    justified: u8,
+    shim_x: f64,
 }
 
 /// A subgrid's item carried up into a grid (CSS Grid 2 §9.3): the index (from the frame's first item) of the grid's
@@ -668,6 +672,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             limits,
             gaps,
         )?;
+        self.justify_shims(&frame);
         self.size_axis(
             &frame,
             0,
@@ -766,6 +771,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             );
             // A subgrid fills its area in its subgridded axes (CSS Grid 2 §9).
             let dx = if entry.subgrid & 1 != 0 { 0.0 } else { dx };
+            // Baseline-justified: on its column's shared left edge; a last baseline's group at the area's end.
+            let dx = match entry.justified {
+                1 => entry.shim_x,
+                2 => area_width - self.justify_extent(&frame, item, depth)? + entry.shim_x,
+                _ => dx,
+            };
             let dy = if entry.subgrid & 2 != 0 { 0.0 } else { dy };
             let dy = if entry.ascent.is_nan() {
                 dy
@@ -909,6 +920,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let limits = self.grid_limits(&style, cb_width, cb_height, extra_width, extra_height);
         let (child_base, child_count) = self.push_children(node)?;
         let frame = self.grid_frame(node, (child_base, child_count), [None, None], limits, gaps)?;
+        self.justify_shims(&frame);
         let space = if minimum {
             Space::MinContent
         } else {
@@ -1472,6 +1484,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     subgrid: 0,
                     carried: NONE,
                     empty: false,
+                    justified: 0,
+                    shim_x: 0.0,
                 },
             )?;
         }
@@ -2144,10 +2158,12 @@ fn found_is(name: &str, suffix: &str, area: &str, edge: &str) -> bool {
 fn auto_repetitions(list: &str, available: Option<f64>, minimum: Option<f64>, gap: f64) -> u32 {
     struct Measure {
         others: f64,
-        other_count: u32,
+        other_count: f64,
         repeated: f64,
         repeated_count: u32,
         inside: bool,
+        /// How many times the repeat being read repeats its tracks (1 outside one).
+        times: f64,
         reference: Option<f64>,
     }
     impl TrackSink for Measure {
@@ -2169,15 +2185,20 @@ fn auto_repetitions(list: &str, available: Option<f64>, minimum: Option<f64>, ga
                 self.repeated += size;
                 self.repeated_count += 1;
             } else {
-                self.others += size;
-                self.other_count += 1;
+                // A track of a `repeat(<count>, ...)` counts as often as it repeats.
+                self.others += size * self.times;
+                self.other_count += self.times;
             }
         }
         fn repeat(&mut self, count: Repeat) {
             self.inside = matches!(count, Repeat::AutoFill | Repeat::AutoFit);
+            if let Repeat::Count(times) = count {
+                self.times = f64::from(times.min(strings::MAX_GRID_LINE));
+            }
         }
         fn end_repeat(&mut self) {
             self.inside = false;
+            self.times = 1.0;
         }
     }
     if !list.contains("auto-fill") && !list.contains("auto-fit") {
@@ -2185,10 +2206,11 @@ fn auto_repetitions(list: &str, available: Option<f64>, minimum: Option<f64>, ga
     }
     let mut measure = Measure {
         others: 0.0,
-        other_count: 0,
+        other_count: 0.0,
         repeated: 0.0,
         repeated_count: 0,
         inside: false,
+        times: 1.0,
         reference: available.or(minimum),
     };
     let _ = strings::track_list(list, &mut measure);
@@ -2197,7 +2219,7 @@ fn auto_repetitions(list: &str, available: Option<f64>, minimum: Option<f64>, ga
     }
     // f(n) = others + n * repeated + (other_count + n * repeated_count - 1) * gap, within `available`.
     let per = measure.repeated + gap * measure.repeated_count as f64;
-    let fixed = measure.others + (measure.other_count as f64 - 1.0) * gap;
+    let fixed = measure.others + (measure.other_count - 1.0) * gap;
     let most = (strings::MAX_GRID_LINE / measure.repeated_count).max(1);
     let count = match (available, minimum) {
         (Some(available), _) if per > 0.0 => ((available - fixed) / per).floor(),
@@ -3225,7 +3247,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let value = self.raw_contribution(frame, item, axis, kind, gaps, depth)?;
         // A baseline-aligned item takes the room its shim moves it down by; an automatic minimum is clamped after.
         let entry = self.ws.grid_items[item];
-        let value = if axis == 1 { value + entry.shim } else { value };
+        let value = if axis == 1 {
+            value + entry.shim
+        } else {
+            value + entry.shim_x
+        };
         let (limit, floor) = entry.clamp[axis];
         let shim = if axis == 1 { entry.shim } else { 0.0 };
         let value = if kind == 0 && !limit.is_nan() {
@@ -3531,8 +3557,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let entry = self.ws.grid_items[item];
             if self.width_follows(frame, &entry) {
                 if let Some(carried) = self.carried_of(&entry).filter(|_| entry.axes & 1 != 0) {
-                    // A subgrid's item in this grid's columns and rows: its rows less its subgrids' edges.
-                    if entry.axes & 2 != 0 {
+                    // A subgrid's item in this grid's columns and rows: its rows less its subgrids' edges, when they
+                    // are fixed (Edge 158 sizes its columns before its other rows).
+                    let runs = self.runs_of(frame, 1, &entry);
+                    let fixed = self.ws.grid_tracks[runs.0..runs.1].iter().all(|track| {
+                        matches!(track.template.min, Breadth::Length(_))
+                            && matches!(track.template.max, Breadth::Length(_))
+                    });
+                    if entry.axes & 2 != 0 && fixed {
                         let ((before, after), (start, end)) = (carried.extra[1], carried.gutter[1]);
                         let height =
                             self.area_size(frame, entry, 1, gaps[1]) - before - after - start - end;
@@ -3581,6 +3613,77 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 self.ws.grid_carried[entry.carried as usize].width = f64::NAN;
             }
         }
+    }
+
+    /// `justify-self: baseline` and `last baseline` (as Edge 158): a box parallel to its grid has no baseline in its
+    /// columns' axis but its border box's left edge, so the items of a column (by their first line) so justified share
+    /// it, each as far right as the largest left margin among them puts it; that shim widens their contributions.
+    fn justify_shims(&mut self, frame: &GridFrame<'s>) {
+        let container = self.style(frame.node);
+        let (items, count) = frame.items;
+        let mut any = false;
+        for item in items..items + count {
+            let entry = self.ws.grid_items[item];
+            if entry.carried != NONE || entry.subgrid & 1 != 0 {
+                continue;
+            }
+            let style = self.style(entry.node);
+            let kind = match justification(&container, &style).value {
+                Justify::Baseline => 1,
+                Justify::LastBaseline => 2,
+                _ => 0,
+            };
+            if kind == 0 || auto_count(&style.margin, true) > 0 {
+                continue;
+            }
+            self.ws.grid_items[item].justified = kind;
+            any = true;
+        }
+        if !any {
+            return;
+        }
+        let left = |pass: &Self, entry: &GridItem| pass.style(entry.node).margin.resolve(None).left;
+        for item in items..items + count {
+            let entry = self.ws.grid_items[item];
+            if entry.justified == 0 {
+                continue;
+            }
+            let shared = self.ws.grid_items[items..items + count]
+                .iter()
+                .filter(|other| {
+                    other.justified == entry.justified && other.lines[0].0 == entry.lines[0].0
+                })
+                .map(|other| left(self, other))
+                .fold(f64::NEG_INFINITY, f64::max);
+            self.ws.grid_items[item].shim_x = shared - left(self, &entry);
+        }
+    }
+
+    /// How far a last-baseline-justified item's group reaches from its areas' start: the shared left edge and the
+    /// widest of its items' border boxes and right margins after it.
+    fn justify_extent(
+        &mut self,
+        frame: &GridFrame<'s>,
+        item: usize,
+        depth: usize,
+    ) -> Result<f64, PassError> {
+        let entry = self.ws.grid_items[item];
+        let shared = entry.shim_x + self.style(entry.node).margin.resolve(None).left;
+        let (items, count) = frame.items;
+        let mut extent = 0.0f64;
+        for other in items..items + count {
+            let member = self.ws.grid_items[other];
+            if member.justified != entry.justified || member.lines[0].0 != entry.lines[0].0 {
+                continue;
+            }
+            let (_, width) = self.area(frame, member, 0);
+            let (_, height) = self.area(frame, member, 1);
+            let record = self.item_record(frame, other, width, Some(height), depth)?;
+            let laid = self.ws.records[record as usize].width;
+            let right = self.style(member.node).margin.resolve(Some(width)).right;
+            extent = extent.max(shared + laid + right);
+        }
+        Ok(extent)
     }
 
     /// Baseline alignment (CSS Grid 1 §10.6, §11.5 step 1): the items `align-self: baseline` aligns, laid out at
@@ -3784,18 +3887,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let margins = style.margin.resolve(Some(width));
         let available = (width - margins.horizontal()).max(0.0);
         let justify = justification(&container, &style);
-        // `normal` stretches a box without a ratio; `stretch` any (CSS Box Alignment 3 §6.1, Edge 158: WPT
-        // css-sizing `aspect-ratio/grid-aspect-ratio-*`).
+        // `normal` stretches a box's height unless it has a ratio, and its width unless it is replaced or its width comes
+        // from its height through its ratio (a height of its own, a percentage once the rows are sized, or a stretched
+        // one); `stretch` any (CSS Box Alignment 3 §6.1, as Edge 158: a 1/1 box in a 50 wide column and a 100 high row is
+        // 50 × 50, with `align-self: stretch` 100 × 100, 100 high in a 984 wide column 100 × 100, 100% high in an
+        // automatic row as wide as its column).
         let ratio = style.aspect_ratio.is_some();
-        // A subgrid fills its area in its subgridded axes (CSS Grid 2 §9).
-        let stretch_width = entry.subgrid & 1 != 0
-            || style.width.is_auto()
-                && auto_count(&style.margin, true) == 0
-                && match justify.value {
-                    Justify::Stretch => true,
-                    Justify::Auto | Justify::Normal => !ratio,
-                    _ => false,
-                };
+        let replaced = style.replaced;
         let align = alignment(&container, &style);
         let stretch_height = height.is_some()
             && (entry.subgrid & 2 != 0
@@ -3806,6 +3904,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         Align::Normal => !ratio,
                         _ => false,
                     });
+        // A subgrid fills its area in its subgridded axes (CSS Grid 2 §9).
+        let stretch_width = entry.subgrid & 1 != 0
+            || style.width.is_auto()
+                && auto_count(&style.margin, true) == 0
+                && match justify.value {
+                    Justify::Stretch => true,
+                    Justify::Auto | Justify::Normal => {
+                        let own_height = match style.height {
+                            Length::Points(_) => true,
+                            Length::Percent(_) => height.is_some(),
+                            _ => false,
+                        };
+                        !replaced && !(ratio && (stretch_height || own_height))
+                    }
+                    _ => false,
+                };
         let forced_width = if stretch_width {
             Some(available)
         } else if style.width.is_auto() && ratio && stretch_height {
@@ -3857,8 +3971,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             };
         let dx = by_margins(style.margin.left, style.margin.right, free_x).unwrap_or_else(|| {
             let justify = justification(container, style);
+            // An absolute box shares no baseline: `last baseline` falls back to the end (as Edge 158, past the start
+            // too), `baseline` to the start.
             let offset = match justify.value {
-                Justify::End => free_x,
+                Justify::End | Justify::LastBaseline => free_x,
                 Justify::Center => free_x / 2.0,
                 _ => 0.0,
             };

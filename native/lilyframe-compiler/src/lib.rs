@@ -11,6 +11,7 @@ pub mod css_parser;
 pub mod entities;
 pub mod ffi;
 pub mod html;
+pub mod motion;
 pub mod node;
 pub mod number;
 pub mod record;

@@ -235,6 +235,11 @@ pub enum Justify {
     Start,
     End,
     Center,
+    /// `baseline` and `last baseline`: in a grid, the items of a column line their border boxes' left edges up (a
+    /// box parallel to its grid has no other baseline in that axis), as Edge 158, the group at the column's start or
+    /// end; in block layout, as `Start`.
+    Baseline,
+    LastBaseline,
 }
 
 /// A `Justify` value and its overflow alignment: `safe` falls back to the start when the box is wider than its
@@ -502,6 +507,9 @@ pub struct Style {
     /// container): with an automatic height, it ends after this many line boxes of its formatting context, the blocks
     /// holding the last one ending there too; 0 for none.
     pub line_clamp: u32,
+    /// A replaced element (an image, a canvas, an iframe): measured content sized as CSS sizes replaced boxes (its
+    /// natural size, not its line, the other side from its ratio), unlike host-measured text.
+    pub replaced: bool,
 }
 
 /// [`Style::contain`] bits, in the box's own writing mode.
@@ -623,6 +631,7 @@ impl Style {
         contain_intrinsic_width: Length::Auto,
         contain_intrinsic_height: Length::Auto,
         line_clamp: 0,
+        replaced: false,
     };
 
     /// The same style with every zero stored as +0, so that equal styles have equal bits.

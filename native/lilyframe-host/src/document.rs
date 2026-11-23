@@ -25,6 +25,13 @@ impl FontFiles {
         Self { default_file: platform_font_file(&default_file), faces, loaded: HashMap::new() }
     }
 
+    /// The font files another page's document already read (its iframes' pages measure with the same, not read twice).
+    pub fn share_loaded(&mut self, from: &FontFiles) {
+        for (file, font) in &from.loaded {
+            self.loaded.entry(file.clone()).or_insert_with(|| font.clone());
+        }
+    }
+
     /// The font file a face is drawn and measured in: its own, else the page's font.
     pub fn file_of(&self, face: &str) -> &str {
         if face.is_empty() {

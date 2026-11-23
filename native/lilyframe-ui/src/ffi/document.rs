@@ -109,7 +109,12 @@ pub use pointer::{
 /// `contain_intrinsic_width` and `_height` (points, or auto for none), under `LF_UI_FIELD_DISPLAY` (`lf_ui_style` 824
 /// bytes, `lf_ui_op` 912).
 /// Version 30: `LF_UI_POSITION_STICKY` (4).
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 33;
+/// Versions 31 to 36: see `include/lilyframe_ui.h`.
+/// Version 37: transforms. The style's `transform` (ten doubles at its end, `lf_ui_style` 904 bytes, `lf_ui_op` 992),
+/// under `LF_UI_FIELD_POSITION`: `retained::Transform`'s `a b c d e f ew fw eh fh`, all zero (or the identity) for
+/// none. A transformed box is a stacking context; the display list and hit-testing draw it through its transformation
+/// when it only moves and scales along the axes (the others are drawn untransformed for now). No layout changes.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 37;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -157,6 +162,8 @@ const INVALID_MEASUREMENT: u32 = 30;
 const REENTRANT_CALL: u32 = 31;
 /// Shared with the text ABI: a font the document does not hold, or a null font.
 const INVALID_FONT: u32 = 32;
+/// `LF_UI_FONT_IN_USE`: a font to remove or replace is named by a node's text or strut.
+const FONT_IN_USE: u32 = 37;
 /// Shared with the text ABI: the batch's text is not UTF-8, or a text range does not fit it.
 const INVALID_TEXT: u32 = 33;
 
@@ -165,6 +172,7 @@ const CONTENT_NONE: u32 = 0;
 const CONTENT_MEASURED: u32 = 1;
 const CONTENT_TEXT: u32 = 2;
 const CONTENT_BREAK: u32 = 3;
+const CONTENT_REPLACED: u32 = 4;
 
 /// `LF_UI_WHITE_SPACE_*`, in this order (`PRE` to `BREAK_SPACES` since document ABI 14).
 const WHITE_SPACES: [WhiteSpace; 6] = [
@@ -247,6 +255,10 @@ const PAINT_TEXT: u32 = 3;
 const PAINT_CONTENT: u32 = 4;
 const PAINT_PUSH_CLIP: u32 = 5;
 const PAINT_POP_CLIP: u32 = 6;
+/// Document ABI 37: a transformation pushed (its matrix's `a b c d` in `radii` top left, top right, bottom right,
+/// bottom left; `e f` in `rect.x`, `rect.y`), and popped.
+const PAINT_PUSH_TRANSFORM: u32 = 7;
+const PAINT_POP_TRANSFORM: u32 = 8;
 
 /// `lf_ui_node_id`: all-zero means "no node".
 #[repr(C)]
@@ -427,6 +439,9 @@ pub struct RawStyle {
     pub line_clamp: u32,
     pub contain_intrinsic_width: RawLength,
     pub contain_intrinsic_height: RawLength,
+    /// The transformation (document ABI 36), under `LF_UI_FIELD_POSITION`: `retained::Transform`'s
+    /// `a b c d e f ew fw eh fh`; all zero, or the identity, for none.
+    pub transform: [f64; 10],
 }
 
 /// `lf_ui_grid_line`: one end of a grid item's placement: `LF_UI_GRID_LINE_*`, an integer and a name in the batch's
@@ -683,9 +698,10 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 912);
-    assert!(std::mem::offset_of!(RawOperation, semantics) == 904);
-    assert!(size_of::<RawStyle>() == 824);
+    assert!(size_of::<RawOperation>() == 992);
+    assert!(std::mem::offset_of!(RawOperation, semantics) == 984);
+    assert!(size_of::<RawStyle>() == 904);
+    assert!(std::mem::offset_of!(RawStyle, transform) == 824);
     assert!(std::mem::offset_of!(RawStyle, contain) == 784);
     assert!(std::mem::offset_of!(RawStyle, contain_intrinsic_width) == 792);
     assert!(std::mem::offset_of!(RawStyle, contain_intrinsic_height) == 808);
@@ -1108,6 +1124,78 @@ pub unsafe extern "C" fn lf_ui_document_add_font(
     }
 }
 
+/// Stops holding the font numbered `font`, which no committed node's text or strut may name
+/// (`LF_UI_FONT_IN_USE`); `lf_ui_document_add_font` gives its number out again. `LF_UI_INVALID_FONT` when no font has
+/// that number.
+///
+/// # Safety
+///
+/// `document` must be a live handle from `lf_ui_document_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_remove_font(
+    document: *mut UiDocumentHandle,
+    font: u32,
+) -> u32 {
+    if checked_range(document, 1).is_none() {
+        return INVALID_ARGUMENT;
+    }
+    // SAFETY: shape-checked, exclusively owned for the call.
+    let Some(handle) = (unsafe { enter(document) }) else {
+        return REENTRANT_CALL;
+    };
+    if handle.poisoned {
+        return DOCUMENT_POISONED;
+    }
+    match handle.document.remove_font(font) {
+        Ok(()) => {
+            #[cfg(feature = "record")]
+            record::font_removed(document as usize, font);
+            OK
+        }
+        Err(error) => status_of(error),
+    }
+}
+
+/// Holds `replacement` under the number of the font numbered `font`, which no committed node's text or strut may
+/// name (`LF_UI_FONT_IN_USE`); the document drops its share of the font it held there. `LF_UI_INVALID_FONT` when no
+/// font has that number, or for a null replacement.
+///
+/// # Safety
+///
+/// `document` must be a live handle from `lf_ui_document_create`; `replacement` a live font of this library, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_replace_font(
+    document: *mut UiDocumentHandle,
+    font: u32,
+    replacement: *const UiTextFont,
+) -> u32 {
+    if checked_range(document, 1).is_none() {
+        return INVALID_ARGUMENT;
+    }
+    if checked_range(replacement, 1).is_none() {
+        return INVALID_FONT;
+    }
+    // SAFETY: shape-checked, exclusively owned for the call.
+    let Some(handle) = (unsafe { enter(document) }) else {
+        return REENTRANT_CALL;
+    };
+    if handle.poisoned {
+        return DOCUMENT_POISONED;
+    }
+    // SAFETY: the caller passes a live font of this library; it is only read.
+    let shared = unsafe { &*replacement }.shared();
+    #[cfg(feature = "record")]
+    let recorded = std::sync::Arc::clone(&shared);
+    match handle.document.replace_font(font, shared) {
+        Ok(()) => {
+            #[cfg(feature = "record")]
+            record::font_replaced(document as usize, font, &recorded);
+            OK
+        }
+        Err(error) => status_of(error),
+    }
+}
+
 /// Writes display-list commands and glyphs into caller buffers while they have room, and counts them all.
 struct PaintWriter {
     commands: *mut RawPaintCommand,
@@ -1218,6 +1306,31 @@ fn raw_paint(command: PaintCommand) -> RawPaintCommand {
         },
         PaintCommand::PopClip { node } => RawPaintCommand {
             kind: PAINT_POP_CLIP,
+            node: raw_id(Some(node)),
+            ..RawPaintCommand::default()
+        },
+        PaintCommand::PushTransform {
+            node,
+            matrix: [a, b, c, d, e, f],
+        } => RawPaintCommand {
+            kind: PAINT_PUSH_TRANSFORM,
+            node: raw_id(Some(node)),
+            rect: RawPaintRect {
+                x: e as f32,
+                y: f as f32,
+                width: 0.0,
+                height: 0.0,
+            },
+            radii: RawPaintCorners {
+                top_left: a as f32,
+                top_right: b as f32,
+                bottom_right: c as f32,
+                bottom_left: d as f32,
+            },
+            ..RawPaintCommand::default()
+        },
+        PaintCommand::PopTransform { node } => RawPaintCommand {
+            kind: PAINT_POP_TRANSFORM,
             node: raw_id(Some(node)),
             ..RawPaintCommand::default()
         },
@@ -1598,12 +1711,14 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
                 Z_INDEX_INTEGER => Some(raw.z_index),
                 _ => return None,
             };
+            style.transform = transform(&raw.transform)?;
         },
         raw.position == 0
             && raw.z_index_kind == 0
             && raw.z_index == 0
             && raw.float_side == 0
             && raw.clear == 0
+            && raw.transform.iter().all(|value| value.to_bits() == 0)
     );
     field!(
         fields::OVERFLOW,
@@ -1752,6 +1867,10 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
                 })
             }
             CONTENT_MEASURED if no_text => style.content = Some(raw.content),
+            CONTENT_REPLACED if no_text => {
+                style.content = Some(raw.content);
+                layout.replaced = true;
+            }
             CONTENT_TEXT if raw.content == 0 => {
                 style.text = Some(Text {
                     font: raw.font,
@@ -2035,13 +2154,15 @@ fn raw_grid_line(line: GridLine, name: Label) -> RawGridLine {
 
 /// `LF_UI_JUSTIFY_SELF_*`, with `LF_UI_JUSTIFY_SELF_SAFE`; any other bit is malformed.
 const JUSTIFY_SAFE: u32 = 0x100;
-const JUSTIFY_VALUES: [Justify; 6] = [
+const JUSTIFY_VALUES: [Justify; 8] = [
     Justify::Auto,
     Justify::Normal,
     Justify::Stretch,
     Justify::Start,
     Justify::End,
     Justify::Center,
+    Justify::Baseline,
+    Justify::LastBaseline,
 ];
 
 fn justification(value: u32) -> Option<JustifyAlign> {
@@ -2259,6 +2380,7 @@ pub(crate) fn status_of(error: RetainedError) -> u32 {
         RetainedError::MissingMeasurer | RetainedError::MeasurementFailed => MEASUREMENT_FAILED,
         RetainedError::InvalidMeasurement => INVALID_MEASUREMENT,
         RetainedError::InvalidFont => INVALID_FONT,
+        RetainedError::FontInUse => FONT_IN_USE,
         RetainedError::InvalidText => INVALID_TEXT,
     }
 }
@@ -2499,7 +2621,9 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             right: layout.border.right,
             bottom: layout.border.bottom,
         },
-        content_kind: if style.content.is_some() {
+        content_kind: if style.content.is_some() && layout.replaced {
+            CONTENT_REPLACED
+        } else if style.content.is_some() {
             CONTENT_MEASURED
         } else if style.text.is_some() {
             CONTENT_TEXT
@@ -2630,7 +2754,34 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         line_clamp: layout.line_clamp,
         contain_intrinsic_width: length(layout.contain_intrinsic_width),
         contain_intrinsic_height: length(layout.contain_intrinsic_height),
+        transform: style.transform.map_or([0.0; 10], |t| {
+            [t.a, t.b, t.c, t.d, t.e, t.f, t.ew, t.fw, t.eh, t.fh]
+        }),
     }
+}
+
+/// A style's transformation (document ABI 36): `None` when it is not finite; all zero or the identity is none.
+fn transform(raw: &[f64; 10]) -> Option<Option<crate::retained::Transform>> {
+    if raw.iter().all(|value| value.to_bits() == 0) {
+        return Some(None);
+    }
+    if !raw.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    let [a, b, c, d, e, f, ew, fw, eh, fh] = *raw;
+    let transform = crate::retained::Transform {
+        a,
+        b,
+        c,
+        d,
+        e,
+        f,
+        ew,
+        fw,
+        eh,
+        fh,
+    };
+    Some((transform != crate::retained::Transform::IDENTITY).then_some(transform))
 }
 
 /// `LF_UI_CONTAIN_*` bits: any of the two.

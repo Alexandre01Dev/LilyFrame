@@ -193,6 +193,19 @@ impl Scripts {
         viewport: (f64, f64),
         live: Option<crate::live::LiveSite>,
     ) -> Scripts {
+        Self::start_named(world, view, dom, bytecode, viewport, live, "")
+    }
+
+    /// As `start_with`, in a window of that name (`window.name`: an iframe's `name`).
+    pub fn start_named(
+        world: &mut dyn JsWorld,
+        view: &mut View,
+        dom: &Dom,
+        bytecode: &[Bytecode],
+        viewport: (f64, f64),
+        live: Option<crate::live::LiveSite>,
+        name: &str,
+    ) -> Scripts {
         let mut text_parent = HashMap::new();
         let mut styles = std::collections::HashSet::new();
         if let Some(tree) = json::parse(&dom.document) {
@@ -240,8 +253,9 @@ impl Scripts {
             }
         }
         let load = format!(
-            "{{\"href\":{},\"name\":\"\",\"viewport\":[{},{},1],\"document\":{}}}",
+            "{{\"href\":{},\"name\":{},\"viewport\":[{},{},1],\"document\":{}}}",
             json::quote(&dom.href),
+            json::quote(name),
             viewport.0,
             viewport.1,
             dom.document

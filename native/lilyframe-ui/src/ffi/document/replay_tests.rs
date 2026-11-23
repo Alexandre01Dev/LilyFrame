@@ -24,6 +24,8 @@ const ITERATIONS: u32 = 10;
 struct Recorded {
     fonts: Vec<Arc<Font>>,
     batches: Vec<(Vec<Mutation>, String)>,
+    /// A font was removed or replaced: the replay adds every font first, so it cannot number them as the host did.
+    renumbered: bool,
 }
 
 struct Reader<'a> {
@@ -71,7 +73,15 @@ fn read(path: &str) -> Vec<Recorded> {
                     done.push(old);
                 }
             }
-            b'F' => {
+            b'R' => {
+                reader.u32();
+                open.entry(handle).or_default().renumbered = true;
+            }
+            b'F' | b'P' => {
+                if tag == b'P' {
+                    reader.u32();
+                    open.entry(handle).or_default().renumbered = true;
+                }
                 let metrics = FontMetrics {
                     pixel_size: reader.f64(),
                     ascent: reader.f64(),
@@ -126,7 +136,11 @@ fn read(path: &str) -> Vec<Recorded> {
     }
     done.extend(open.into_values());
     assert_eq!(refused, 0, "{path}: batches the decoder refuses");
-    done.retain(|document| !document.batches.is_empty());
+    let renumbered = done.iter().filter(|document| document.renumbered).count();
+    if renumbered > 0 {
+        println!("{path}: {renumbered} documents removed or replaced fonts: not replayed");
+    }
+    done.retain(|document| !document.batches.is_empty() && !document.renumbered);
     done
 }
 
@@ -172,7 +186,12 @@ fn time(documents: &[Recorded]) -> (f64, f64, f64, usize, u64) {
             let mut ids = Vec::new();
             for (operations, text) in &recorded.batches {
                 let result = document
-                    .apply_batch_text(document.document_revision(), operations, text, Some(&mut FixedMeasurer))
+                    .apply_batch_text(
+                        document.document_revision(),
+                        operations,
+                        text,
+                        Some(&mut FixedMeasurer),
+                    )
                     .unwrap();
                 ids.extend(result.inserted_ids.into_iter().flatten());
             }
@@ -246,7 +265,10 @@ struct FixedMeasurer;
 
 impl crate::retained::Measurer for FixedMeasurer {
     fn measure(&mut self, _: NodeId, _: u64, _: flex::MeasureRequest) -> Option<flex::Size> {
-        Some(flex::Size { width: 100.0, height: 60.0 })
+        Some(flex::Size {
+            width: 100.0,
+            height: 60.0,
+        })
     }
 }
 
@@ -258,7 +280,11 @@ fn recorded_page_memory() {
     let Some(paths) = std::env::var_os("LILYFRAME_REPLAY") else {
         return;
     };
-    for path in paths.to_string_lossy().split(';').filter(|path| !path.is_empty()) {
+    for path in paths
+        .to_string_lossy()
+        .split(';')
+        .filter(|path| !path.is_empty())
+    {
         for recorded in read(path) {
             let before = crate::test_alloc::live_bytes();
             let mut document = UiDocument::new().unwrap();
@@ -269,7 +295,12 @@ fn recorded_page_memory() {
             let mut nodes = 0usize;
             for (operations, text) in &recorded.batches {
                 let result = document
-                    .apply_batch_text(document.document_revision(), operations, text, Some(&mut FixedMeasurer))
+                    .apply_batch_text(
+                        document.document_revision(),
+                        operations,
+                        text,
+                        Some(&mut FixedMeasurer),
+                    )
                     .unwrap();
                 nodes += result.inserted_ids.into_iter().flatten().count();
             }
@@ -286,7 +317,92 @@ fn recorded_page_memory() {
                 audited / 1024
             );
             for (name, bytes) in report {
-                println!("  {name:24} {:7} KB {:6} B a node", bytes / 1024, bytes / nodes.max(1));
+                println!(
+                    "  {name:24} {:7} KB {:6} B a node",
+                    bytes / 1024,
+                    bytes / nodes.max(1)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "memory of recorded pages while their width changes, run on demand with LILYFRAME_REPLAY"]
+fn recorded_resize_memory() {
+    let Some(paths) = std::env::var_os("LILYFRAME_REPLAY") else {
+        return;
+    };
+    let steps: usize = std::env::var("LILYFRAME_RESIZE_STEPS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40);
+    for path in paths
+        .to_string_lossy()
+        .split(';')
+        .filter(|path| !path.is_empty())
+    {
+        for recorded in read(path) {
+            let mut document = UiDocument::new().unwrap();
+            document.verify_commits = false;
+            for font in &recorded.fonts {
+                document.add_font(Arc::clone(font)).unwrap();
+            }
+            let mut ids = Vec::new();
+            for (operations, text) in &recorded.batches {
+                let result = document
+                    .apply_batch_text(
+                        document.document_revision(),
+                        operations,
+                        text,
+                        Some(&mut FixedMeasurer),
+                    )
+                    .unwrap();
+                ids.extend(result.inserted_ids.into_iter().flatten());
+            }
+            let used = |document: &UiDocument| {
+                let report = document.heap_report();
+                let get = |name: &str| {
+                    report
+                        .iter()
+                        .find(|(n, _)| n.trim() == name)
+                        .map_or(0, |(_, b)| *b)
+                };
+                (
+                    get("records used"),
+                    get("records"),
+                    get("layout entries used"),
+                    get("layout_entries"),
+                )
+            };
+            let (records, reserved, entries, entries_reserved) = used(&document);
+            println!(
+                "{} nodes: records used {} KB of {} KB, layout entries {} KB of {} KB",
+                ids.len(),
+                records / 1024,
+                reserved / 1024,
+                entries / 1024,
+                entries_reserved / 1024
+            );
+            let mut high = records;
+            for step in 1..=steps {
+                let width = 1000.0 - step as f64 * 10.0;
+                let start = Instant::now();
+                document
+                    .apply_batch(document.document_revision(), &[width_patch(ids[0], width)])
+                    .unwrap();
+                let took = start.elapsed().as_secs_f64() * 1000.0;
+                let (records, reserved, entries, _) = used(&document);
+                high = high.max(records);
+                if step <= 5 || step % 5 == 0 {
+                    println!(
+                        "  width {width}: {took:.1} ms, records used {} KB (high {} KB) of {} KB, layout entries {} KB",
+                        records / 1024,
+                        high / 1024,
+                        reserved / 1024,
+                        entries / 1024
+                    );
+                }
             }
         }
     }

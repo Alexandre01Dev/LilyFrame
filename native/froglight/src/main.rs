@@ -760,6 +760,15 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut host = host::EngineHost::new(e, window, scale, ImageStore::new(std::mem::take(&mut opened.images)));
     host.images.displayed = args.images_displayed;
     let mut view = opened.view;
+    view.frame_site = frame_site(args.site.as_deref(), &args.page, bundle, &opened.meta);
+    // A capture runs transitions and animations on a clock of its own, a 60th of a second a frame (as LilyFrameDesktop).
+    view.motion_virtual_clock = capture.is_some();
+    // The iframes' pages run their scripts each in a world of the JS bridge, when it is there (as the page's own).
+    if args.scripts {
+        view.worlds = Some(std::rc::Rc::new(|| {
+            js::JsBridge::new().map(|w| Box::new(w) as Box<dyn lilyframe_host::scripts::JsWorld>)
+        }));
+    }
     // The page's scripts, through the JS bridge (an optional module loaded at run time), started after the first frame
     // (the page laid out, so that scripts asking for boxes get them).
     let mut steps_seen = 0usize;
@@ -1369,13 +1378,14 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             let scripts_idle = if args.capture_steps.is_some() {
                 world.is_none() || scenario_done || started.elapsed().as_secs() >= 60
             } else {
-                world.is_none() || scripts.as_ref().is_some_and(|s| s.next_wake().is_none()) || started.elapsed().as_secs() >= 10
+                (world.is_none() || scripts.as_ref().is_some_and(|s| s.next_wake().is_none())) && !view.frame_timers_pending()
+                    || started.elapsed().as_secs() >= 10
             };
             // (A web view without its page or picture yet keeps it waiting up to 15 s.)
             // A web view still repainting after a step (or its page): up to 3 s, whatever the frames.
             let web_settling = host.webviews.as_ref().is_some_and(|w| w.animating()) && last_step_at.elapsed() < Duration::from_secs(3);
             let web_first = host.webviews.as_ref().is_some_and(|w| w.pending()) && started.elapsed().as_secs() < 15;
-            if frames >= args.frames && !web_first && !web_settling && steps_done >= args.steps.len() && (!view.animating() || frames >= args.frames + 600) && scripts_idle {
+            if frames >= args.frames && !web_first && !web_settling && steps_done >= args.steps.len() && (!view.settling() || frames >= args.frames + 600) && scripts_idle {
                 if args.memory && trimmed_at.is_none() {
                     report_memory("before the trim", Some(&host));
                     if args.trim {
@@ -1428,6 +1438,30 @@ fn picture_key(list: &DrawList, width: i32, height: i32, scale: f32) -> u64 {
 }
 
 /// The web view module beside froglight.exe (with its WebView2Loader.dll), when it is there.
+/// Where the page's iframes find their pages (the site's folder, the page's): the site compiled here; for a bundle, the
+/// site LilyFrameDesktop wrote it from (its `site` and `page`) when it is there, else the bundle's folder.
+fn frame_site(
+    site: Option<&str>,
+    page: &str,
+    bundle: &str,
+    meta: &std::collections::HashMap<String, String>,
+) -> Option<lilyframe_host::frames::FrameSite> {
+    let of = |root: &str, page: &str| {
+        let file = std::path::Path::new(root).join(page);
+        let directory = file.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| root.to_string());
+        lilyframe_host::frames::FrameSite { root: root.to_string(), directory }
+    };
+    if let Some(site) = site {
+        return Some(of(site, page));
+    }
+    if let Some(root) = meta.get("site").filter(|s| std::path::Path::new(s).is_dir()) {
+        return Some(of(root, meta.get("page").map_or("index.html", |p| p.as_str())));
+    }
+    let folder = std::path::Path::new(bundle).parent()?.to_string_lossy().into_owned();
+    let folder = if folder.is_empty() { ".".to_string() } else { folder };
+    Some(lilyframe_host::frames::FrameSite { root: folder.clone(), directory: folder })
+}
+
 fn beside_froglight_webview() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let path = exe.parent()?.join(lilyframe_host::project::library_file("lilyframe_webview"));

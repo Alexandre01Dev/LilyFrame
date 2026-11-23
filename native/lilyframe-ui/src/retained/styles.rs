@@ -52,10 +52,31 @@ fn key(style: &Style) -> u64 {
         }
     }
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (style.rgba, style.border_rgba, style.text_rgba, style.content, style.z_index, style.focus).hash(&mut h);
-    (style.access, style.pointer, style.cursor, style.user_select, style.line_break).hash(&mut h);
+    (
+        style.rgba,
+        style.border_rgba,
+        style.text_rgba,
+        style.content,
+        style.z_index,
+        style.focus,
+    )
+        .hash(&mut h);
+    (
+        style.access,
+        style.pointer,
+        style.cursor,
+        style.user_select,
+        style.line_break,
+    )
+        .hash(&mut h);
     if let Some(text) = &style.text {
-        (text.font, text.start, text.length, text.style.font_size.to_bits()).hash(&mut h);
+        (
+            text.font,
+            text.start,
+            text.length,
+            text.style.font_size.to_bits(),
+        )
+            .hash(&mut h);
     }
     let l = &style.layout;
     std::mem::discriminant(&l.display).hash(&mut h);
@@ -87,7 +108,9 @@ impl StyleTable {
 
     /// The styles of the slots from `start` on.
     pub(crate) fn iter_from(&self, start: usize) -> impl Iterator<Item = &Style> {
-        self.ids[start.min(self.ids.len())..].iter().map(|&id| &self.unique[id as usize])
+        self.ids[start.min(self.ids.len())..]
+            .iter()
+            .map(|&id| &self.unique[id as usize])
     }
 
     /// Room for `additional` more slots.
@@ -132,7 +155,9 @@ impl StyleTable {
                 id
             }
             // Not expected (see the module); a rollback must still complete.
-            None => self.intern(style).expect("a rolled-back style must still be in the table"),
+            None => self
+                .intern(style)
+                .expect("a rolled-back style must still be in the table"),
         };
         self.ids[index] = id;
         self.release(old);
@@ -209,8 +234,12 @@ impl StyleTable {
                 self.unique.try_reserve(1).map_err(failed)?;
                 self.counts.try_reserve(1).map_err(failed)?;
                 self.next.try_reserve(1).map_err(failed)?;
-                self.released.try_reserve(self.unique.len() + 1 - self.released.len()).map_err(failed)?;
-                self.free.try_reserve(self.unique.len() + 1 - self.free.len()).map_err(failed)?;
+                self.released
+                    .try_reserve(self.unique.len() + 1 - self.released.len())
+                    .map_err(failed)?;
+                self.free
+                    .try_reserve(self.unique.len() + 1 - self.free.len())
+                    .map_err(failed)?;
                 let id = u32::try_from(self.unique.len()).map_err(failed)?;
                 self.unique.push(style);
                 self.counts.push(1);
@@ -234,7 +263,9 @@ impl StyleTable {
     /// Takes a distinct style out of its key's chain.
     fn unlink(&mut self, id: u32) {
         let k = key(&self.unique[id as usize]);
-        let Some(&head) = self.heads.get(&k) else { return };
+        let Some(&head) = self.heads.get(&k) else {
+            return;
+        };
         let after = self.next[id as usize];
         if head == id {
             if after == NONE {

@@ -128,15 +128,17 @@ impl Renderer {
         self.ensure(e, quads);
         self.vertices.clear();
         self.vertices.reserve(quads * FLOATS_PER_QUAD);
-        // Runs of quads that share a texture and a clip.
-        let mut batches: Vec<(usize, usize, u32, i32)> = Vec::new();
-        let (mut texture, mut clip, mut start, mut count) = (0u32, i32::MIN, 0usize, 0usize);
+        // Runs of quads that share a texture, a clip and a matrix.
+        let mut batches: Vec<(usize, usize, u32, i32, u32)> = Vec::new();
+        let (mut texture, mut clip, mut start, mut count, mut matrix) = (0u32, i32::MIN, 0usize, 0usize, 0u32);
         for item in &list.items[..quads] {
             let needs_texture = item.texture != 0;
             let texture_break = needs_texture && texture != 0 && item.texture != texture;
             let clip_break = item.clip != clip && clip != i32::MIN;
-            if (texture_break || clip_break || clip == i32::MIN) && count > 0 {
-                batches.push((start, count, texture, clip));
+            // Drawn through another matrix: another projection, another run.
+            let matrix_break = item.matrix != matrix;
+            if (texture_break || clip_break || matrix_break || clip == i32::MIN) && count > 0 {
+                batches.push((start, count, texture, clip, matrix));
                 start += count;
                 count = 0;
             }
@@ -146,11 +148,12 @@ impl Renderer {
             if needs_texture {
                 texture = item.texture;
             }
+            matrix = item.matrix;
             write_quad(&mut self.vertices, item, scale);
             count += 1;
         }
         if count > 0 {
-            batches.push((start, count, texture, clip));
+            batches.push((start, count, texture, clip, matrix));
         }
         unsafe {
             (e.bind_pipeline_rt)(self.pipeline);
@@ -178,7 +181,25 @@ impl Renderer {
             (e.vertex_layout_bind_rt)(self.vao);
             let mut bound = 0u32;
             let mut active = i32::MIN;
-            for &(first, n, tex, clip) in &batches {
+            let mut active_matrix = 0u32;
+            let projection: [f32; 16] = block[16..32].try_into().unwrap_or([0.0; 16]);
+            for &(first, n, tex, clip, matrix) in &batches {
+                // A run drawn through a matrix (DrawList::push_matrix): the shader places its corners through the
+                // projection, so the projection carries the matrix (in physical pixels, scale⁻¹ · m · scale), and the quads
+                // keep their own space (their shape, texture and antialiasing turn with them).
+                if matrix != active_matrix {
+                    active_matrix = matrix;
+                    let mut frame = block;
+                    if matrix > 0
+                        && let Some(m) = list.matrices.get(matrix as usize - 1)
+                    {
+                        let (s, k) = (scale, 1.0 / scale);
+                        let m = lilyframe_host::draw::multiply(&lilyframe_host::draw::multiply(&[k, 0.0, 0.0, k, 0.0, 0.0], m), &[s, 0.0, 0.0, s, 0.0, 0.0]);
+                        let mat = [m[0], m[1], 0.0, 0.0, m[2], m[3], 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, m[4], m[5], 0.0, 1.0];
+                        frame[16..32].copy_from_slice(&mul4(&mat, &projection));
+                    }
+                    (e.update_uniform_buffer_rt)(self.frame_ubo, frame.as_ptr().cast(), 128);
+                }
                 if clip != active {
                     active = clip;
                     if clip >= 0 {
@@ -223,11 +244,19 @@ fn write_quad(v: &mut Vec<f32>, item: &Item, scale: f32) {
     let sdf = mode >= 2.0;
     // misc.y: the bottom corners' radius on a fill; the halo's radius (none) on a ring.
     let misc_y = if item.kind == ItemKind::Rect { item.bottom_radius * scale } else { 0.0 };
-    let (u0, v0, u1, v1) = if sdf {
+    let (mut u0, mut v0, mut u1, mut v1) = if sdf {
         (-half_w, -half_h, half_w, half_h)
     } else {
         (item.uv.x, item.uv.y, item.uv.x + item.uv.w, item.uv.y + item.uv.h)
     };
+    let (mut x0, mut y0, mut x1, mut y1) = (x0, y0, x1, y1);
+    // Turned by a matrix: its edges cross pixels the quad itself does not reach, so the quad grows by a margin (its UVs
+    // with it, its shape the same) and the distance field antialiases them outside too.
+    if sdf && item.matrix != 0 {
+        let m = 1.5 * scale;
+        (x0, y0, x1, y1) = (x0 - m, y0 - m, x1 + m, y1 + m);
+        (u0, v0, u1, v1) = (u0 - m, v0 - m, u1 + m, v1 + m);
+    }
     // The colour (RGBA, R in the high byte) as two exact integers, R | G << 8 and B | A << 8: the shader looks each
     // channel's c / 255 up in a table of the floats this division gives, rather than dividing.
     let (r, g, b, a) = (item.rgba >> 24, (item.rgba >> 16) & 0xFF, (item.rgba >> 8) & 0xFF, item.rgba & 0xFF);
@@ -239,4 +268,15 @@ fn write_quad(v: &mut Vec<f32>, item: &Item, scale: f32) {
         x0, y0, x1, y1, u0, v0, u1, v1, lo, hi, lo, hi, lo, hi, lo, hi, half_w, half_h, radius, mode, thickness, misc_y,
         -cx, -cy, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
     ]);
+}
+
+/// `a · b` of two 4×4 matrices in System.Numerics' layout (row vectors, M11 first).
+fn mul4(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
+    let mut out = [0f32; 16];
+    for r in 0..4 {
+        for c in 0..4 {
+            out[r * 4 + c] = (0..4).map(|k| a[r * 4 + k] * b[k * 4 + c]).sum();
+        }
+    }
+    out
 }

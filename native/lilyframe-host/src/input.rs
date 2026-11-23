@@ -93,6 +93,32 @@ pub mod keys {
     pub const RELEASE: i32 = 0;
     pub const PRESS: i32 = 1;
     pub const REPEAT: i32 = 2;
+
+    /// A key as the DOM names it (KeyboardEvent.key), for the keys a page listens to.
+    pub fn name(key: i32, mods: i32) -> String {
+        match key {
+            ENTER | KP_ENTER => "Enter".into(),
+            ESCAPE => "Escape".into(),
+            TAB => "Tab".into(),
+            BACKSPACE => "Backspace".into(),
+            DELETE => "Delete".into(),
+            LEFT => "ArrowLeft".into(),
+            RIGHT => "ArrowRight".into(),
+            UP => "ArrowUp".into(),
+            DOWN => "ArrowDown".into(),
+            HOME => "Home".into(),
+            END => "End".into(),
+            PAGE_UP => "PageUp".into(),
+            PAGE_DOWN => "PageDown".into(),
+            SPACE => " ".into(),
+            k if (65..=90).contains(&k) => {
+                let c = k as u8 as char;
+                if mods & MOD_SHIFT != 0 { c.to_string() } else { c.to_ascii_lowercase().to_string() }
+            }
+            k if (48..=57).contains(&k) => (k as u8 as char).to_string(),
+            _ => "Unidentified".into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -132,6 +158,10 @@ impl View {
         if self.field_wheel(&e, local) {
             return true;
         }
+        // The wheel scrolls the innermost page under the pointer that can scroll that way: an iframe's first.
+        if e.kind == PointerKind::Scroll && self.iframe_pointer(host, &e, local) {
+            return true;
+        }
         if self.scroll_pointer(&e, local) {
             self.states_at = None;
             return true;
@@ -139,6 +169,10 @@ impl View {
         self.states_at = Some(local);
         if e.kind == PointerKind::Down && e.button == 0 && self.options.states {
             self.states_active = self.deepest_at(local.0, local.1);
+        }
+        // Over an iframe showing a page of ours (or pressed in one): its page's.
+        if self.iframe_pointer(host, &e, local) {
+            return true;
         }
         let over = self.hit_at(local.0, local.1);
         // Over an iframe the host shows itself (a web view): its page's pointer.
@@ -189,7 +223,7 @@ impl View {
         if hovered && node.hover_rgba != 0 { node.hover_rgba } else { node.style.rgba() }
     }
 
-    fn hover(&mut self, over: Option<usize>) {
+    pub(crate) fn hover(&mut self, over: Option<usize>) {
         if over == self.hovered {
             return;
         }
@@ -284,6 +318,23 @@ impl View {
             self.choose_list_option(n, toggle);
             return;
         }
+        // A checkbox toggles, a radio button is checked (the others of its group unchecked); a label does it to its
+        // control (its for attribute's, else the one in it), as a browser does.
+        if let Some(t) = self.toggle_of(n).filter(|&t| !self.page.nodes[t].disabled) {
+            if self.page.nodes[t].control == Control::Checkbox {
+                self.page.nodes[t].checked = !self.page.nodes[t].checked;
+            } else if !self.page.nodes[t].checked {
+                let group = self.page.nodes[t].form.as_ref().and_then(|f| f.radio.clone());
+                if let Some(group) = group {
+                    for node in self.page.nodes.iter_mut() {
+                        if node.control == Control::Radio && node.form.as_ref().and_then(|f| f.radio.as_deref()) == Some(group.as_str()) {
+                            node.checked = false;
+                        }
+                    }
+                }
+                self.page.nodes[t].checked = true;
+            }
+        }
         if let Some(counter) = self.page.nodes[n].counter.clone() {
             let clicks = self.clicks.entry(n).or_insert(0);
             *clicks += 1;
@@ -298,6 +349,28 @@ impl View {
         {
             self.scroll_to_id(&percent_decode(id));
         }
+    }
+
+    /// The checkbox or radio button a click on `n` acts on: itself, or a label's (its `for`'s, else the one in it).
+    fn toggle_of(&self, n: usize) -> Option<usize> {
+        let node = &self.page.nodes[n];
+        if node.is_toggle() {
+            return Some(n);
+        }
+        if node.tag.as_deref() != Some("label") {
+            return None;
+        }
+        if let Some(id) = node.form.as_ref().and_then(|f| f.label_for.as_deref()) {
+            return self.page.nodes.iter().position(|o| o.name.as_deref() == Some(id) && o.is_toggle());
+        }
+        let mut stack = vec![n];
+        while let Some(m) = stack.pop() {
+            if self.page.nodes[m].is_toggle() {
+                return Some(m);
+            }
+            stack.extend(self.page.nodes[m].children.iter().rev().copied());
+        }
+        None
     }
 
     /// Whether a point of the window is over the page's selectable text: its lines when they are current, otherwise its
@@ -456,7 +529,11 @@ impl View {
                 if e.button == 0
                     && !over.is_some_and(|o| {
                         self.page.nodes[o].is_clickable()
-                            || matches!(self.page.nodes[o].control, Control::Select | Control::ListBox | Control::ListOption)
+                            || matches!(
+                                self.page.nodes[o].control,
+                                Control::Checkbox | Control::Radio | Control::Select | Control::ListBox | Control::ListOption
+                            )
+                            || self.page.nodes[o].tag.as_deref() == Some("label")
                     })
                     && self.options.selection.enabled =>
             {
@@ -878,7 +955,11 @@ impl View {
     }
 
     /// Characters typed (after the key that typed them): into the field being edited.
-    pub fn text(&mut self, _host: &mut dyn Host, codepoint: u32) {
+    pub fn text(&mut self, host: &mut dyn Host, codepoint: u32) {
+        // An iframe with the focus: its page's.
+        if self.iframe_text(host, codepoint) {
+            return;
+        }
         self.measure_lines();
         if std::mem::take(&mut self.swallow_text) {
             return;
@@ -898,6 +979,10 @@ impl View {
         self.measure_lines();
         // Ctrl held or not (GLFW's left and right control keys), for a list box's Ctrl+click.
         self.ctrl = if matches!(key, 341 | 345) { action != RELEASE } else { mods & MOD_CONTROL != 0 };
+        // An iframe with the focus: its page's keys.
+        if self.iframe_key(host, key, action, mods) {
+            return;
+        }
         if action == RELEASE {
             return;
         }

@@ -374,6 +374,12 @@ public enum UiJustify : uint
     Start = 3,
     End = 4,
     Center = 5,
+    /// <summary>
+    /// <c>baseline</c> and <c>last baseline</c> (document ABI 36): in a grid, the items of a column share their left border
+    /// edges, the group at the column's start or end; in block layout, as <see cref="Start"/>.
+    /// </summary>
+    Baseline = 6,
+    LastBaseline = 7,
     /// <summary>Or-ed into a value: safe overflow alignment.</summary>
     Safe = 0x100,
 }
@@ -596,6 +602,11 @@ public enum UiContentKind : uint
     /// <summary>A leaf (text, an image) whose content box <see cref="IUiMeasurer"/> sizes; it has no children.</summary>
     Measured = 1,
     /// <summary>
+    /// A replaced element (document ABI 35: an image, a canvas, an iframe, an inline svg): measured as <see cref="Measured"/>,
+    /// sized as CSS sizes replaced boxes (its natural width, not its line; normal alignment does not stretch it in a grid).
+    /// </summary>
+    Replaced = 4,
+    /// <summary>
     /// A text leaf the document sets and measures itself (document ABI 4): <see cref="UiStyle.Font"/>, the string's
     /// range in the batch's text and the text style; it has no children.
     /// </summary>
@@ -643,6 +654,44 @@ public enum UiTextAlign : uint
     Center = 2,
     /// <summary>Every line but the last fills the width, the room shared by the spaces between its words.</summary>
     Justify = 3,
+}
+
+/// <summary>
+/// A box's transformation (<c>lf_ui_style.transform</c>, document ABI 37): the map of the points of its border box,
+/// relative to its top left corner, <c>x' = A x + C y + E + Ew w + Eh h</c>, <c>y' = B x + D y + F + Fw w + Fh h</c> for a
+/// border box <c>w</c> by <c>h</c> (percentages of <c>translate</c> and <c>transform-origin</c> are of it). All zero (the
+/// default) or <see cref="Identity"/> is none. The core draws and hit-tests a box through it when it only moves and
+/// scales along the axes (<see cref="AxisAligned"/>); others are drawn as none for now.
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct UiTransform : IEquatable<UiTransform>
+{
+    public double A, B, C, D, E, F, Ew, Fw, Eh, Fh;
+
+    public UiTransform(double a, double b, double c, double d, double e, double f, double ew, double fw, double eh, double fh) =>
+        (A, B, C, D, E, F, Ew, Fw, Eh, Fh) = (a, b, c, d, e, f, ew, fw, eh, fh);
+
+    public static UiTransform Identity => new(1, 0, 0, 1, 0, 0, 0, 0, 0, 0);
+
+    /// <summary>None: the default (all zero) or the identity.</summary>
+    public readonly bool IsNone => Equals(default) || Equals(Identity);
+
+    /// <summary>It only moves and scales along the axes, without flipping: what the core draws transformed.</summary>
+    public readonly bool AxisAligned => B == 0 && C == 0 && A > 0 && D > 0;
+
+    public readonly bool Equals(UiTransform other) =>
+        A.Equals(other.A) && B.Equals(other.B) && C.Equals(other.C) && D.Equals(other.D) && E.Equals(other.E) &&
+        F.Equals(other.F) && Ew.Equals(other.Ew) && Fw.Equals(other.Fw) && Eh.Equals(other.Eh) && Fh.Equals(other.Fh);
+
+    public override readonly bool Equals(object? obj) => obj is UiTransform other && Equals(other);
+
+    public override readonly int GetHashCode() => HashCode.Combine(HashCode.Combine(A, B, C, D, E), HashCode.Combine(F, Ew, Fw, Eh, Fh));
+
+    public override readonly string ToString() => FormattableString.Invariant($"({A} {B} {C} {D} {E} {F}; w {Ew} {Fw}; h {Eh} {Fh})");
+
+    public static bool operator ==(UiTransform left, UiTransform right) => left.Equals(right);
+
+    public static bool operator !=(UiTransform left, UiTransform right) => !left.Equals(right);
 }
 
 /// <summary>Whether <see cref="UiStyle.ZIndex"/> is <c>auto</c> or an integer (<c>LF_UI_Z_INDEX_*</c>, document ABI 12).</summary>
@@ -1141,6 +1190,12 @@ public record struct UiStyle
     public UiLength ContainIntrinsicWidth;
     /// <summary>See <see cref="ContainIntrinsicWidth"/>.</summary>
     public UiLength ContainIntrinsicHeight;
+    /// <summary>
+    /// CSS <c>transform</c> (document ABI 37), with <c>transform-origin</c>, <c>translate</c>, <c>rotate</c> and
+    /// <c>scale</c> folded in: the default (all zero) or <see cref="UiTransform.Identity"/> for none. Patched with
+    /// <see cref="UiStyleFields.Position"/>; paint and hit-testing only, the box a stacking context.
+    /// </summary>
+    public UiTransform Transform;
 
     /// <summary>
     /// Sets a grid container's strings, ranges of the batch's text (from <see cref="UiBatchText.Append(string)"/>; an
@@ -1305,6 +1360,7 @@ public record struct UiStyle
             masked.Clear = Clear;
             masked.ZIndexKind = ZIndexKind;
             masked.ZIndex = ZIndex;
+            masked.Transform = Transform;
         }
         if ((fields & UiStyleFields.Overflow) != 0) {
             masked.Overflow = Overflow;

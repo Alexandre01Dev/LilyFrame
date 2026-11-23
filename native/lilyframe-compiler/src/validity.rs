@@ -79,7 +79,8 @@ const OTHER_PROPERTIES: &[&str] = &[
     "font-stretch", "text-transform", "line-break", "hyphens", "text-wrap", "text-wrap-mode", "white-space-collapse",
     "zoom", "columns", "column-count", "column-width", "container", "container-name", "container-type",
     "list-style-position", "box-decoration-break", "shape-outside", "-webkit-box-sizing", "animation",
-    "animation-name", "translate", "rotate", "scale", "perspective", "word-wrap", "border-inline-start",
+    "animation-name", "animation-duration", "animation-timing-function", "animation-delay", "animation-iteration-count",
+    "animation-direction", "animation-fill-mode", "animation-play-state", "translate", "rotate", "scale", "perspective", "transform-origin", "-webkit-transform-origin", "word-wrap", "border-inline-start",
     "border-inline-end", "border-block-start", "border-block-end", "content", "unicode-bidi", "text-orientation",
     "-webkit-line-clamp", "clip",
     // Read with display: -webkit-box and -webkit-line-clamp (document ABI 32).

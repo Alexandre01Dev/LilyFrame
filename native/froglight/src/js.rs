@@ -233,27 +233,5 @@ impl JsWorld for JsBridge {
 
 /// A GLFW key as the DOM names it (KeyboardEvent.key), for the keys a page listens to.
 pub fn key_name(key: i32, mods: i32) -> String {
-    use lilyframe_host::keys::*;
-    match key {
-        ENTER | KP_ENTER => "Enter".into(),
-        ESCAPE => "Escape".into(),
-        TAB => "Tab".into(),
-        BACKSPACE => "Backspace".into(),
-        DELETE => "Delete".into(),
-        LEFT => "ArrowLeft".into(),
-        RIGHT => "ArrowRight".into(),
-        UP => "ArrowUp".into(),
-        DOWN => "ArrowDown".into(),
-        HOME => "Home".into(),
-        END => "End".into(),
-        PAGE_UP => "PageUp".into(),
-        PAGE_DOWN => "PageDown".into(),
-        SPACE => " ".into(),
-        k if (65..=90).contains(&k) => {
-            let c = k as u8 as char;
-            if mods & MOD_SHIFT != 0 { c.to_string() } else { c.to_ascii_lowercase().to_string() }
-        }
-        k if (48..=57).contains(&k) => (k as u8 as char).to_string(),
-        _ => "Unidentified".into(),
-    }
+    lilyframe_host::keys::name(key, mods)
 }

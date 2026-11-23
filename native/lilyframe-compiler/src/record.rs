@@ -37,6 +37,10 @@ pub mod prop {
     pub const GAUGE: u16 = 29;
     pub const CHOICE: u16 = 30;
     pub const IFRAME: u16 = 31;
+    pub const RADIO: u16 = 32;
+    pub const LABEL_FOR: u16 = 33;
+    pub const TRANSITIONS: u16 = 34;
+    pub const ANIMATIONS: u16 = 35;
 }
 
 /// .NET's `BinaryWriter`, little-endian.
@@ -246,8 +250,16 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
             b.u32(g.rgba);
         });
     }
-    // A list box's or option's choice: chosen, disabled, multiple, and the list's text colour.
-    if matches!(n.control, crate::node::Control::ListBox | crate::node::Control::ListOption) {
+    // A list box's, option's, checkbox's, radio button's or drop-down list's choice: chosen (checked), disabled, multiple, and the list's
+    // text colour (format 9 for the toggles).
+    if matches!(
+        n.control,
+        crate::node::Control::ListBox
+            | crate::node::Control::ListOption
+            | crate::node::Control::Checkbox
+            | crate::node::Control::Radio
+            | crate::node::Control::Select
+    ) {
         add(prop::CHOICE, &|b| {
             b.u8((n.checked as u8) | (n.disabled as u8) << 1 | (n.multiple as u8) << 2);
             b.u32(n.list_text_rgba);
@@ -274,6 +286,63 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
             }
         });
     }
+    // A radio button's group (format 9: checking it unchecks the others of the group), a label's for (a click on it
+    // clicks that control).
+    if n.control == crate::node::Control::Radio
+        && let Some(group) = &n.radio_name
+    {
+        add(prop::RADIO, &|b| b.raw(group.as_bytes()));
+    }
+    if let Some(label_for) = &n.label_for {
+        add(prop::LABEL_FOR, &|b| b.raw(label_for.as_bytes()));
+    }
+    // Its transitions (format 10): each a property, a duration and a delay in milliseconds, a timing function.
+    if let Some(transitions) = n.motion.as_ref().and_then(|m| m.transitions.as_ref()).filter(|t| !t.is_empty()) {
+        add(prop::TRANSITIONS, &|b| {
+            b.i32(transitions.len() as i32);
+            for spec in transitions {
+                b.str(Some(&spec.property));
+                b.f64(spec.duration);
+                b.f64(spec.delay);
+                easing_of(b, &spec.easing);
+            }
+        });
+    }
+    // Its animations (format 10), its keyframes as its values, and its own opacity when one animates it.
+    if let Some(motion) = n.motion.as_deref()
+        && let Some(animations) = motion.animations.as_ref().filter(|a| !a.is_empty())
+    {
+        add(prop::ANIMATIONS, &|b| {
+            b.u8(motion.animated_opacity.is_some() as u8);
+            if let Some(own) = motion.animated_opacity {
+                b.f64(own);
+            }
+            b.i32(animations.len() as i32);
+            for a in animations {
+                b.str(Some(&a.name));
+                b.f64(a.duration);
+                b.f64(a.delay);
+                b.f64(a.iterations);
+                b.u8(a.direction as u8);
+                b.u8(a.fill as u8);
+                b.u8(a.paused as u8);
+                b.u32(a.fields);
+                b.i32(a.frames.len() as i32);
+                for k in &a.frames {
+                    b.f64(k.offset);
+                    b.u32(k.rgba);
+                    b.u32(k.border_rgba);
+                    b.u32(k.text_rgba);
+                    let m = &k.transform;
+                    for v in [m.a, m.b, m.c, m.d, m.e, m.f, m.ew, m.fw, m.eh, m.fh] {
+                        b.f64(v);
+                    }
+                    b.f64(k.opacity);
+                    easing_of(b, &k.easing);
+                }
+            }
+        });
+    }
     let mut w = Writer::default();
     w.u16(props.len() as u16);
     for (tag, bytes) in props {
@@ -282,6 +351,32 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
         w.raw(&bytes);
     }
     w.bytes
+}
+
+/// A timing function: 0 linear (its points: input, output), 1 cubic-bezier (x1 y1 x2 y2), 2 steps (count, position).
+fn easing_of(b: &mut Writer, easing: &crate::motion::Easing) {
+    use crate::motion::Easing;
+    match easing {
+        Easing::CubicBezier(x1, y1, x2, y2) => {
+            b.u8(1);
+            for v in [*x1, *y1, *x2, *y2] {
+                b.f64(v);
+            }
+        }
+        Easing::Steps(count, position) => {
+            b.u8(2);
+            b.i32(*count);
+            b.u8(*position as u8);
+        }
+        Easing::Linear(points) => {
+            b.u8(0);
+            b.i32(points.len() as i32);
+            for (input, output) in points {
+                b.f64(*input);
+                b.f64(*output);
+            }
+        }
+    }
 }
 
 fn text_style(b: &mut Writer, t: &TextStyle) {
