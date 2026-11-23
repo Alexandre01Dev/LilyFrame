@@ -191,6 +191,9 @@ pub struct View {
     /// The node to focus once the page is laid out (the element that had the focus before the page was compiled
     /// again), and whether visibly.
     pub refocus: Option<(usize, bool)>,
+    /// How many times the page was replaced by one compiled again (`replace_page`): what a host keeps by node, such as
+    /// its iframes' web views, is read again when it changes.
+    pub page_serial: u64,
     // Selecting with the mouse.
     pub(crate) selecting: bool,
     pub(crate) held: bool,
@@ -258,10 +261,11 @@ impl View {
             fonts.faces.entry(face.clone()).or_insert_with(|| file.clone());
         }
         let doc = Document::new(fonts, page.nodes.len()).map_err(|e| e.0)?;
-        let (bounds, scroll, pointer) = (self.bounds, self.scroll_y, self.states_at);
+        let (bounds, scroll, pointer, serial) = (self.bounds, self.scroll_y, self.states_at, self.page_serial);
         *self = View::new(page, doc, self.options.clone());
         self.bounds = bounds;
         self.scroll_y = scroll;
+        self.page_serial = serial + 1;
         // The pointer is where it was: what it is over is looked for again in the new page.
         self.states_at = pointer;
         Ok(())
@@ -303,6 +307,7 @@ impl View {
             states_height: -1.0,
             recompile_wanted: false,
             refocus: None,
+            page_serial: 0,
             selecting: false,
             held: false,
             presses: 0,

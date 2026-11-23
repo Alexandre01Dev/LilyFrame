@@ -6,10 +6,11 @@
 
 use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_void};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use lilyframe_host::draw::Rect;
-use lilyframe_host::json::{self, Json};
+use lilyframe_host::page::Node;
+use lilyframe_host::view::View;
 use lilyframe_host::{Pointer, PointerKind};
 
 const ABI: u32 = 1;
@@ -62,8 +63,8 @@ pub enum FrameSource {
     Url(String),
     /// A file of the site, served from its folder (`root`).
     File { file: String, root: String },
-    /// HTML given as text (srcdoc), its relative addresses from `base`.
-    Html { html: String, base: String },
+    /// HTML given as text (srcdoc), its relative addresses from `base`, the site's folder (`root`) readable.
+    Html { html: String, base: String, root: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -93,37 +94,88 @@ pub struct WebViews {
     live: HashMap<usize, Frame>,
 }
 
-/// The iframes of a page that the web view shows, by node: from the page's DOM (`DOMS`: its NODE tree and each element's
-/// node), as the C# host's `LilyModules.HostFor` decides it: `data-lily-webview` (its src as a site file or a web
-/// address, its srcdoc as HTML), or a src at a web address. An iframe of our own site without the attribute is not the web
-/// view's (FrogLight will show it natively). `site` is the site's folder.
-pub fn frames_of(document: &str, map: &[(i32, i32)], site: &str) -> HashMap<usize, FrameInfo> {
-    let node_of: HashMap<i64, usize> = map.iter().filter(|(_, n)| *n >= 0).map(|&(e, n)| (e as i64, n as usize)).collect();
+/// The iframes of a page that the web view shows, by node: from each node's IFRAME record (bundle format 7, so a page
+/// compiled again after its scripts added or re-pointed one gives them as they are now), as the C# host's
+/// `LilyModules.HostFor` decides it: `data-lily-webview`, or a web address without a page of our own (no srcdoc, no file
+/// of the site). Its source as the C# `LilyWebSource.FromIframe` takes it: the srcdoc, else the site's file, else the
+/// address. An iframe of our own site without the attribute is not the web view's (FrogLight will show it natively).
+/// `root` is the site's folder, `directory` the page's (a srcdoc's relative addresses start there).
+pub fn frames_of(nodes: &[Node], root: &str, directory: &str) -> HashMap<usize, FrameInfo> {
     let mut out = HashMap::new();
-    let Some(tree) = json::parse(document) else { return out };
-    let mut stack = vec![&tree];
-    while let Some(n) = stack.pop() {
-        stack.extend(n.get("c").map(Json::array).unwrap_or(&[]));
-        if n.get("t").and_then(Json::str) != Some("iframe") {
+    for (n, node) in nodes.iter().enumerate() {
+        let Some(f) = node.iframe.as_deref() else { continue };
+        let has_page = f.srcdoc.is_some() || f.file.is_some();
+        if !(f.webview || (!has_page && f.url.is_some())) {
             continue;
         }
-        let attr = |name: &str| n.get("a").and_then(|a| a.get(name)).and_then(Json::str);
-        let web_view = n.get("a").and_then(|a| a.get("data-lily-webview")).is_some();
-        let src = attr("src").map(str::trim).filter(|s| !s.is_empty());
-        let at_web = |s: &str| s.starts_with("http://") || s.starts_with("https://");
-        let source = match (web_view, attr("srcdoc"), src) {
-            (true, Some(html), _) => FrameSource::Html { html: html.to_string(), base: site.to_string() },
-            (_, None, Some(s)) if at_web(s) => FrameSource::Url(s.to_string()),
-            (true, None, Some(s)) => {
-                FrameSource::File { file: Path::new(site).join(s.trim_start_matches('/')).to_string_lossy().into_owned(), root: site.to_string() }
-            }
-            _ => continue,
+        let source = match (&f.srcdoc, &f.file, &f.url) {
+            (Some(html), _, _) => FrameSource::Html { html: html.clone(), base: directory.to_string(), root: root.to_string() },
+            (None, Some(file), _) => FrameSource::File { file: file.clone(), root: root.to_string() },
+            (None, None, Some(url)) => FrameSource::Url(url.clone()),
+            // A data-lily-webview naming nothing there: the web view's own blank page, as the C# host's.
+            (None, None, None) => FrameSource::Url("about:blank".to_string()),
         };
-        let Some(&node) = n.get("i").and_then(Json::int).and_then(|i| node_of.get(&i)) else { continue };
-        let no_scrolling = attr("scrolling").is_some_and(|s| s.eq_ignore_ascii_case("no"));
-        out.insert(node, FrameInfo { source, no_scrolling });
+        out.insert(n, FrameInfo { source, no_scrolling: f.no_scrolling });
     }
     out
+}
+
+/// Where each live view (by node) goes when the page's iframes change from `before` to `after`: its node again when it
+/// shows the same thing there, else the first node left that shows what it showed (a script put something before its
+/// iframe: its page is kept, unreloaded, as Edge keeps it), else none (it ends).
+fn moves(before: &HashMap<usize, FrameInfo>, after: &HashMap<usize, FrameInfo>, live: &[usize]) -> Vec<(usize, Option<usize>)> {
+    let mut live = live.to_vec();
+    live.sort_unstable();
+    let same = |n: usize, m: usize| before.get(&n).is_some_and(|info| after.get(&m) == Some(info));
+    let stays: Vec<usize> = live.iter().copied().filter(|&n| same(n, n)).collect();
+    let mut free: Vec<usize> = after.keys().copied().filter(|m| !stays.contains(m)).collect();
+    free.sort_unstable();
+    live.into_iter()
+        .map(|n| {
+            if stays.contains(&n) {
+                return (n, Some(n));
+            }
+            let to = free.iter().position(|&m| same(n, m)).map(|i| free.remove(i));
+            (n, to)
+        })
+        .collect()
+}
+
+/// The web views following the page: its iframes read again each time it is compiled again (a script added one, or
+/// re-pointed it), the module loaded the first time one of them is the web view's (a page without one spends nothing).
+pub struct Follow {
+    /// The module, until it is loaded (or failed to).
+    path: Option<PathBuf>,
+    root: String,
+    directory: String,
+    /// The page read last (`View::page_serial`).
+    serial: Option<u64>,
+}
+
+impl Follow {
+    pub fn new(path: PathBuf, root: String, directory: String) -> Follow {
+        Follow { path: Some(path), root, directory, serial: None }
+    }
+
+    /// The iframes the web view shows, when the page is not the one read last; `views` is loaded then if one of them is
+    /// the web view's and the module is not loaded yet.
+    pub fn frames(&mut self, view: &View, views: &mut Option<WebViews>) -> Option<HashMap<usize, FrameInfo>> {
+        if self.serial == Some(view.page_serial) {
+            return None;
+        }
+        self.serial = Some(view.page_serial);
+        let frames = frames_of(&view.page.nodes, &self.root, &self.directory);
+        if views.is_none()
+            && !frames.is_empty()
+            && let Some(path) = self.path.take()
+        {
+            match WebViews::load(&path) {
+                Ok(v) => *views = Some(v),
+                Err(why) => eprintln!("web view: {why}"),
+            }
+        }
+        Some(frames)
+    }
 }
 
 impl WebViews {
@@ -181,11 +233,18 @@ impl WebViews {
 
     /// The iframes it shows now (a page compiled again may give other nodes): views of iframes gone, or showing
     /// something else, end.
+    /// A view whose iframe moved to another node (a script put something before it) but shows the same thing goes with
+    /// it, unreloaded, as Edge keeps an iframe's page.
     pub fn set_frames(&mut self, frames: HashMap<usize, FrameInfo>, delete: &mut dyn FnMut(u32)) {
-        let stale: Vec<usize> = self.live.keys().copied().filter(|n| frames.get(n) != self.frames.get(n)).collect();
-        for n in stale {
-            if let Some(f) = self.live.remove(&n) {
-                self.end(f, delete);
+        let live: Vec<usize> = self.live.keys().copied().collect();
+        let mut old = std::mem::take(&mut self.live);
+        for (n, to) in moves(&self.frames, &frames, &live) {
+            let Some(f) = old.remove(&n) else { continue };
+            match to {
+                Some(m) => {
+                    self.live.insert(m, f);
+                }
+                None => self.end(f, delete),
             }
         }
         self.frames = frames;
@@ -209,7 +268,7 @@ impl WebViews {
             let (url, file, html, base, root) = match &info.source {
                 FrameSource::Url(u) => (Some(text(u)), None, None, None, None),
                 FrameSource::File { file, root } => (None, Some(text(file)), None, None, Some(text(root))),
-                FrameSource::Html { html, base } => (None, None, Some(text(html)), Some(text(base)), Some(text(base))),
+                FrameSource::Html { html, base, root } => (None, None, Some(text(html)), Some(text(base)), Some(text(root))),
             };
             let ptr = |s: &Option<CString>| s.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
             let source = Source {
@@ -336,22 +395,50 @@ mod tests {
 
     #[test]
     fn the_web_view_takes_marked_iframes_and_web_addresses_not_our_own_pages() {
-        let document = r##"{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[
-            {"i":3,"t":"iframe","a":{"src":"https://example.com/"}},
-            {"i":4,"t":"iframe","a":{"src":"page.html"}},
-            {"i":5,"t":"iframe","a":{"src":"/docs/a.html","data-lily-webview":"","scrolling":"NO"}},
-            {"i":6,"t":"iframe","a":{"srcdoc":"<p>x","data-lily-webview":""}},
-            {"i":7,"t":"iframe","a":{"srcdoc":"<p>ours"}}]}]}]}"##;
-        let map = [(3, 10), (4, 11), (5, 12), (6, 13), (7, 14)];
-        let frames = frames_of(document, &map, "C:/site");
-        assert_eq!(frames.get(&10), Some(&FrameInfo { source: FrameSource::Url("https://example.com/".into()), no_scrolling: false }));
-        assert!(!frames.contains_key(&11), "a page of our own site is not the web view's");
-        let file = &frames[&12];
+        use lilyframe_host::page::Iframe;
+        let s = |v: &str| Some(v.to_string());
+        let iframe = |f: Iframe| Node { iframe: Some(Box::new(f)), ..Default::default() };
+        let nodes = vec![
+            Node::default(),
+            iframe(Iframe { source: s("https://example.com/"), url: s("https://example.com/"), ..Default::default() }),
+            iframe(Iframe { source: s("page.html"), file: s("C:/site/page.html"), ..Default::default() }),
+            iframe(Iframe {
+                source: s("/docs/a.html"),
+                file: s("C:/site/docs/a.html"),
+                webview: true,
+                no_scrolling: true,
+                ..Default::default()
+            }),
+            iframe(Iframe { srcdoc: s("<p>x"), webview: true, ..Default::default() }),
+            iframe(Iframe { srcdoc: s("<p>ours"), ..Default::default() }),
+            // A web address with a srcdoc: the srcdoc is our own page, shown natively.
+            iframe(Iframe { srcdoc: s("<p>ours too"), url: s("https://example.com/"), ..Default::default() }),
+            iframe(Iframe { webview: true, ..Default::default() }),
+        ];
+        let frames = frames_of(&nodes, "C:/site", "C:/site/sub");
+        assert_eq!(frames.get(&1), Some(&FrameInfo { source: FrameSource::Url("https://example.com/".into()), no_scrolling: false }));
+        assert!(!frames.contains_key(&2), "a page of our own site is not the web view's");
+        let file = &frames[&3];
         assert!(file.no_scrolling);
-        assert!(matches!(&file.source, FrameSource::File { file, root } if file.ends_with("a.html") && root == "C:/site"));
-        assert!(matches!(&frames[&13].source, FrameSource::Html { html, .. } if html == "<p>x"));
-        assert!(!frames.contains_key(&14));
-        assert_eq!(frames.len(), 3);
+        assert!(matches!(&file.source, FrameSource::File { file, root } if file == "C:/site/docs/a.html" && root == "C:/site"));
+        assert!(matches!(&frames[&4].source, FrameSource::Html { html, base, root } if html == "<p>x" && base == "C:/site/sub" && root == "C:/site"));
+        assert!(!frames.contains_key(&5));
+        assert!(!frames.contains_key(&6));
+        assert_eq!(frames[&7].source, FrameSource::Url("about:blank".into()));
+        assert_eq!(frames.len(), 4);
+    }
+
+    #[test]
+    fn a_view_follows_its_iframe_to_another_node_and_ends_when_it_is_re_pointed_or_removed() {
+        let url = |u: &str| FrameInfo { source: FrameSource::Url(u.into()), no_scrolling: false };
+        let before = HashMap::from([(3, url("https://a/")), (5, url("https://b/")), (8, url("https://c/")), (9, url("https://d/"))]);
+        // A node put before them all (each one node further), b re-pointed, d removed, e added.
+        let after = HashMap::from([(4, url("https://a/")), (6, url("https://b2/")), (9, url("https://c/")), (12, url("https://e/"))]);
+        let mut m = moves(&before, &after, &[9, 3, 5, 8]);
+        m.sort_unstable();
+        assert_eq!(m, vec![(3, Some(4)), (5, None), (8, Some(9)), (9, None)]);
+        // Nothing changed: every view stays.
+        assert_eq!(moves(&before, &before, &[3, 5]), vec![(3, Some(3)), (5, Some(5))]);
     }
 }
 

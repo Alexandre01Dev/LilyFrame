@@ -234,11 +234,17 @@ show those natively). A view starts the first time its iframe is drawn (`lfwv_vi
 - **Frames and captures**: frames keep being drawn while a view may still repaint (`lfwv_view_animating`); scripted
   steps and `--capture` wait for each started view's page and first picture (up to 15 s), and a capture for the views
   to repaint after the last step (up to 3 s).
-- **Which iframes**: read from the page's DOM (`DOMS`) at start. The bundle's IFRAME record (format 7, planned) will
-  replace it, so that iframes a script adds or repoints are followed too.
+- **Which iframes**: each node's IFRAME record (`page.nodes[n].iframe`, bundle format 7), read again each time the page
+  is compiled again (`View::page_serial`), so iframes a script adds, repoints or removes are followed. The source as the
+  C# `LilyWebSource.FromIframe` takes it: the `srcdoc`, else the site's file, else the web address. A view whose iframe
+  only moved to another node (a script put something before it) keeps its page, unreloaded, as Edge does; one repointed
+  or removed ends. The module is loaded the first time a page has a web view iframe. A format 6 bundle has no IFRAME
+  record: its iframes are not shown by the web view (compile it again).
 
 Checked: a page with a `srcdoc` and a site-file web view iframe, 100.0000 % of the pixels as Edge 158; after a click in
-one (its page turns blue), 100.0000 %; the real `frog add lilyframe_webview` / `frog remove` turn it on and off.
+one (its page turns blue), 100.0000 %; a page whose script, on a click, puts a node before its iframes, repoints one,
+removes one and adds one, after a click in the first (kept blue, unreloaded), 100.0000 % (48.6 % against the page before
+the script); the real `frog add lilyframe_webview` / `frog remove` turn it on and off.
 
 Then, through `lilyframe_host::scripts` (shared, behind the `JsWorld` trait a host implements):
 
