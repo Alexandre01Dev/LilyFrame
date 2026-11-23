@@ -5,6 +5,14 @@
   delete G.__lily_microtasks;
   let clock = 0;
   const PAGE_TIME_OFFSET = 1;
+  // The page's clock as script reads it: the host's, but at least 5 µs later at each read (a busy wait on it ends,
+  // two events made one after the other have different timestamps), deterministic still and never going back.
+  let lastNow = 0;
+  const pageNow = () => {
+    const t = clock + PAGE_TIME_OFFSET;
+    lastNow = t > lastNow ? t : Math.round((lastNow + 0.005) * 1e6) / 1e6;
+    return lastNow;
+  };
   let viewport = [300, 150, 1];
   const timers = new Map();
   let nextTimer = 1;
@@ -2048,7 +2056,7 @@
   const performanceEntries = [];
   const performanceObject = Object.create(EventTarget.prototype, {
     // The page's time starts a millisecond after its origin (a browser's first script never sees 0).
-    now: { value: () => clock + PAGE_TIME_OFFSET, enumerable: true },
+    now: { value: () => pageNow(), enumerable: true },
     timeOrigin: { get: () => timeOrigin, enumerable: true },
     mark: { value: (name, options = {}) => { const e = { name: String(name), entryType: 'mark', startTime: options.startTime ?? clock, duration: 0, detail: options.detail ?? null }; performanceEntries.push(e); return e; }, enumerable: true },
     measure: { value: (name, start, end) => {
