@@ -693,26 +693,25 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let bridge_listed = js::choose(&modules);
     // The web view module, as the bridge: the project's package (the application's copy when it has none for this
     // platform), FROG_WEBVIEW or beside froglight without a project; it shows the page's data-lily-webview iframes and
-    // those at web addresses (from the page's DOM).
+    // those at web addresses (from the page's IFRAME records, read again each time the page is compiled again).
     let webview_path = match (&modules.project, modules.get(lilyframe_host::project::WEBVIEW)) {
         (Some(_), Some(m)) => m.library("lilyframe_webview").or_else(beside_froglight_webview),
         (Some(_), None) => None,
         (None, _) => std::env::var("FROG_WEBVIEW").ok().filter(|p| !p.is_empty()).map(std::path::PathBuf::from).or_else(beside_froglight_webview),
     };
-    if let (Some(path), Some(d)) = (webview_path, dom.as_ref()) {
-        let site = args.site.clone().unwrap_or_else(|| {
-            std::path::Path::new(bundle).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
-        });
-        let frames = webview::frames_of(&d.document, &d.map, &site);
-        if !frames.is_empty() {
-            match webview::WebViews::load(&path) {
-                Ok(mut views) => {
-                    views.set_frames(frames, &mut |_| {});
-                    host.webviews = Some(views);
-                }
-                Err(why) => eprintln!("web view: {why}"),
+    let mut follow = webview_path.map(|path| {
+        let bundle_folder = std::path::Path::new(bundle).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let (root, directory) = match &args.site {
+            Some(site) => {
+                let page = std::path::Path::new(site).join(&args.page);
+                (site.clone(), page.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| site.clone()))
             }
-        }
+            None => (bundle_folder.clone(), bundle_folder),
+        };
+        webview::Follow::new(path, root, directory)
+    });
+    if let Some(frames) = follow.as_mut().and_then(|f| f.frames(&view, &mut host.webviews)) {
+        host.set_frames(frames);
     }
     // A JS world only for a page that can run a script (QuickJS and the DOM in it cost megabytes).
     let has_scripts = !bytecode.is_empty() || dom.as_ref().is_some_and(|d| d.has_scripts());
@@ -1105,6 +1104,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             }
         } else if let Some(r) = reopen.as_mut() {
             r.frame(&mut view);
+        }
+        // A page compiled again (its scripts added, re-pointed or removed an iframe): the web views follow it.
+        if let Some(frames) = follow.as_mut().and_then(|f| f.frames(&view, &mut host.webviews)) {
+            host.set_frames(frames);
         }
         if let Err(err) = view.frame(&mut host, &mut list, bounds, scale) {
             if first_error.is_none() {
