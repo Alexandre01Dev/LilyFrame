@@ -12,11 +12,16 @@
 
 mod diff;
 mod engine;
+mod heapprof;
 mod host;
 mod js;
 mod webview;
 mod renderer;
 mod sys;
+
+/// FROG_HEAP_PROFILE=1: where the Rust heap goes (heapprof.rs), printed at the end of a capture.
+#[global_allocator]
+static HEAP: heapprof::Profiler = heapprof::Profiler;
 
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
@@ -1220,6 +1225,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         println!("selected: {:?}", view.selected_text());
                     }
                     let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(shot).as_ptr(), fb_w, fb_h) } == 0;
+                    heapprof::report();
                     unsafe { (e.window_destroy)(window) };
                     std::process::exit(if ok && std::path::Path::new(shot).exists() { 0 } else { 3 });
                 }
