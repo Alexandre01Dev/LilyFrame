@@ -185,6 +185,199 @@
   defineInsertion(ShadowRoot, ['set', 'parent']);
   defineInsertion(DocumentFragment, ['parent']);
   defineInsertion(CharacterData, ['child']);
+
+  // ---- The streaming HTML methods (streamHTML, streamAppendHTML, streamPrependHTML, streamBeforeHTML,
+  // streamAfterHTML, streamReplaceWithHTML and their Unsafe forms): a WritableStream whose chunks (strings) the HTML
+  // parser takes as they come, in the context the non-streaming method would use, its nodes going straight into the
+  // tree at the insertion point. The parse is native and logs what it changes; the changes are accounted for here
+  // (mutation records, ranges, connected steps, the sanitizer), and with runScripts (Unsafe) a script runs where its
+  // end tag is, the parse stopping for it. ----
+  function validSanitizerOptions(options) {
+    const s = options && options.sanitizer;
+    if (s && typeof s === 'object' && !(s instanceof Sanitizer)) {
+      if (s.elements && s.removeElements) throw new TypeError('A sanitizer configuration cannot have both elements and removeElements.');
+      if (s.attributes && s.removeAttributes) throw new TypeError('A sanitizer configuration cannot have both attributes and removeAttributes.');
+    }
+  }
+  // What the sanitizer does to a node the parse just put in: removes it (dropped, with what it will get), or takes off
+  // attributes. An element to be replaced by its children is unwrapped when the stream ends.
+  function sanitizeStreamed(node, s) {
+    const k = N.kind(node);
+    if (k === 7) return true;
+    if (k === 8) return !s.config.comments;
+    if (k !== 1) return false;
+    const key = elementKey(node);
+    if ((s.safe && UNSAFE_ELEMENTS.has(key)) || s.config.removeElements.has(key)) return true;
+    if (s.config.replaceWithChildrenElements.has(key)) s.unwrap.push(node);
+    else if (s.config.elements && !s.config.elements.has(key)) return true;
+    const scratch = N.createFragment(N.owner(node));
+    const copy = N.clone(node, 0, N.owner(node));
+    N.insert(scratch, copy, 0);
+    sanitizeTree(scratch, s.config, s.safe);
+    // The attributes the sanitizer kept: the others go.
+    const kept = N.first(scratch) ? new Set(Array.from({ length: N.attrCount(copy) }, (_, i) => (N.attrAt(copy, i, 0) || '') + ' ' + N.attrAt(copy, i, 2))) : new Set();
+    for (let i = N.attrCount(node) - 1; i >= 0; i--) {
+      const ns = N.attrAt(node, i, 0);
+      const local = N.attrAt(node, i, 2);
+      if (kept.has((ns || '') + ' ' + local)) continue;
+      if (ns) N.removeAttrNS(node, ns, local);
+      else N.removeAttr(node, N.attrAt(node, i, 4));
+    }
+    return false;
+  }
+  function applyStreamLog(log, n, s) {
+    for (let i = 0; i < n;) {
+      const op = log[i];
+      if (op === 1) {
+        const node = log[i + 1], parent = log[i + 2], prev = log[i + 3], next = log[i + 4], moved = log[i + 5];
+        i += 6;
+        if (s.dropped.has(parent) || (s.sanitize && !moved && sanitizeStreamed(node, s))) {
+          // Dropped by the sanitizer (or inside what was): out of the tree, unseen.
+          s.dropped.add(node);
+          N.remove(node);
+          continue;
+        }
+        if (N.kind(node) === 1 && isHtml(node, 'script')) {
+          if (s.runScripts) parserInserted.add(node);
+          else alreadyStarted.add(node);
+        }
+        if (!moved && N.kind(node) === 1 && isHtml(node, 'img')) updateImageData(node);
+        if (liveRanges.size) rangesInserted(parent, node);
+        queueChildList(parent, [node], [], prev, next);
+        childrenChanged(parent);
+        for (const d of moved ? inclusiveDescendantsShadowIncluding(node) : [node]) if (isConnected(d)) connectedSteps(d);
+      } else if (op === 2) {
+        const node = log[i + 1], parent = log[i + 2], prev = log[i + 3], next = log[i + 4];
+        i += 5;
+        if (s.dropped.has(node)) continue;
+        queueChildList(parent, [], [node], prev, next);
+        childrenChanged(parent);
+      } else if (op === 3) {
+        const node = log[i + 1], length = log[i + 2];
+        i += 3;
+        queueCharacterData(node, N.string(node, 3).slice(0, length));
+        characterDataChanged(node);
+      } else break;
+    }
+  }
+  // A script whose end tag the parse reached: it runs now (a script with src, or async, defer or a module, as a task).
+  function runStreamedScript(id) {
+    parserInserted.delete(id);
+    if (!isConnected(id) || alreadyStarted.has(id) || inDocument(id) !== mainDocument) return;
+    const kind = scriptKind(id);
+    if (!kind || kind === 'importmap') return;
+    alreadyStarted.add(id);
+    if (kind === 'classic' && N.getAttr(id, 'nomodule') !== null) return;
+    if (N.getAttr(id, 'src') !== null) {
+      queueTask(() => { if (runScriptElement(id, kind === 'module')) fireEvent(wrap(id), new Event('load')); });
+    } else runScriptElement(id, kind === 'module');
+  }
+  function streamInto(context, parent, reference, options, safe) {
+    options = options || {};
+    const doc = N.kind(parent) === 9 ? parent : N.owner(parent);
+    const sanitize = safe || options.sanitizer !== undefined;
+    const s = {
+      runScripts: !safe && !!options.runScripts, safe, sanitize,
+      config: sanitize ? normalizeConfig(options.sanitizer === 'default' ? null : options.sanitizer) : null,
+      dropped: new Set(), unwrap: [],
+    };
+    let handle = N.streamOpen(context, parent, reference || 0, noScripting(doc), s.runScripts ? 1 : 0);
+    const end = () => {
+      if (!handle) return;
+      N.streamFree(handle);
+      handle = 0;
+      for (const e of s.unwrap) {
+        const p = N.parent(e);
+        if (!p) continue;
+        const kids = childIds(e);
+        for (const kid of kids) insertNode(kid, p, e, false);
+        removeNode(e, false);
+      }
+      s.unwrap = [];
+    };
+    const feed = (chunk, last) => {
+      if (!handle) return;
+      let out = N.streamWrite(handle, chunk, last ? 1 : 0);
+      for (;;) {
+        const n = out.length;
+        const status = out[n - 2];
+        applyStreamLog(out, n - 2, s);
+        if (status === 2) {
+          end();
+          throw fail('HierarchyRequestError', 'The node the markup was to go before is no longer there.');
+        }
+        if (status === 1) {
+          runStreamedScript(out[n - 1]);
+          out = N.streamWrite(handle, '', last ? 1 : 0);
+          continue;
+        }
+        if (last || status === 3) end();
+        return;
+      }
+    };
+    return new WritableStream({
+      write(chunk) {
+        const text = typeof chunk === 'string' ? chunk : `${chunk}`;
+        try {
+          feed(text, false);
+        } catch (e) {
+          end();
+          throw e;
+        }
+      },
+      close() { feed('', true); },
+      abort() { end(); },
+    });
+  }
+  function childStreamParent(id) {
+    const parent = N.parent(id);
+    if (!parent || N.kind(parent) === 9 || (N.kind(parent) === 11 && !shadowRoots.has(parent)))
+      throw fail('HierarchyRequestError', 'The node has no parent element to stream markup into.');
+    return parent;
+  }
+  function defineStreaming(cls, kinds) {
+    for (const safe of [true, false]) {
+      const suffix = safe ? '' : 'Unsafe';
+      const methods = {};
+      if (kinds.includes('set')) methods['streamHTML' + suffix] = function (options) {
+        const id = this[ID];
+        validSanitizerOptions(options);
+        const context = shadowRoots.has(id) ? shadowRoots.get(id).host : contextFor(N.templateContent(id) ? id : N.kind(id) === 1 ? id : 0, docOfNode(id));
+        const target = N.templateContent(id) || id;
+        replaceAll(0, target);
+        return streamInto(context, target, 0, options, safe);
+      };
+      if (kinds.includes('parent')) {
+        for (const [name, first] of [['streamAppendHTML', false], ['streamPrependHTML', true]]) {
+          methods[name + suffix] = function (options) {
+            const id = this[ID];
+            validSanitizerOptions(options);
+            const target = N.templateContent(id) || id;
+            const context = contextFor(N.kind(target) === 11 ? (shadowRoots.has(target) ? target : 0) : target, docOfNode(id));
+            return streamInto(context, target, first ? N.first(target) : 0, options, safe);
+          };
+        }
+      }
+      if (kinds.includes('child')) {
+        for (const where of ['Before', 'After', 'ReplaceWith']) {
+          methods['stream' + where + 'HTML' + suffix] = function (options) {
+            const id = this[ID];
+            const parent = childStreamParent(id);
+            validSanitizerOptions(options);
+            const reference = where === 'Before' ? id : N.next(id);
+            const context = contextFor(parent, docOfNode(id));
+            if (where === 'ReplaceWith') removeNode(id, false);
+            return streamInto(context, parent, reference, options, safe);
+          };
+        }
+      }
+      define(cls.prototype, methods);
+    }
+  }
+  defineStreaming(Element, ['set', 'parent', 'child']);
+  defineStreaming(ShadowRoot, ['set', 'parent']);
+  defineStreaming(DocumentFragment, ['parent']);
+  defineStreaming(CharacterData, ['child']);
   // Document.parseHTML(html, options) and parseHTMLUnsafe: a new HTML document.
   for (const safe of [true, false]) {
     Document['parseHTML' + (safe ? '' : 'Unsafe')] = function (html, options) {

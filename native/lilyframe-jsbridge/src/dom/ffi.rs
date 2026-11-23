@@ -1,7 +1,7 @@
 //! The native DOM's functions for the C glue (`dombind.c`): ids in and out, UTF-8 slices in, strings and id lists out
 //! through the world's scratch buffers (valid until the next call). No logic of their own.
 
-use super::treebuilder::{parse_document, parse_fragment};
+use super::treebuilder::{parse_document, parse_fragment, stream_open, stream_write, StreamParser};
 use super::*;
 use std::ffi::c_char;
 
@@ -10,11 +10,14 @@ pub struct DomWorld {
     pub dom: Dom,
     text: String,
     ids: Vec<u32>,
+    /// The streaming parses going on (the streaming HTML methods), by handle.
+    streams: std::collections::HashMap<u32, StreamParser>,
+    next_stream: u32,
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lfdom_new() -> *mut DomWorld {
-    Box::into_raw(Box::new(DomWorld { dom: Dom::new(), text: String::new(), ids: Vec::new() }))
+    Box::into_raw(Box::new(DomWorld { dom: Dom::new(), text: String::new(), ids: Vec::new(), streams: Default::default(), next_stream: 1 }))
 }
 
 /// # Safety
@@ -393,6 +396,49 @@ pub unsafe extern "C" fn lfdom_template_content(w: *mut DomWorld, id: u32) -> u3
 pub unsafe extern "C" fn lfdom_parse_fragment(w: *mut DomWorld, context: u32, owner: u32, html: *const c_char, n: usize, no_scripting: u32) -> u32 {
     let w = world!(w);
     parse_fragment(&mut w.dom, context, owner, unsafe { s(html, n) }, no_scripting == 0)
+}
+
+/// A streaming parse into `parent` before `reference` (0: at the end) in the context of `context`: its handle (0: none).
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_stream_open(w: *mut DomWorld, context: u32, parent: u32, reference: u32, no_scripting: u32, run_scripts: u32) -> u32 {
+    let w = world!(w);
+    if !valid(w, context) || !valid(w, parent) || (reference != NONE && !valid(w, reference)) {
+        return 0;
+    }
+    let parser = stream_open(&mut w.dom, context, parent, reference, no_scripting == 0, run_scripts != 0);
+    let handle = w.next_stream;
+    w.next_stream += 1;
+    w.streams.insert(handle, parser);
+    handle
+}
+
+/// A chunk for a streaming parse (`last`: the end of its input): the log of what changed, then its status and script
+/// (see `stream_write`).
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `chunk` has `n` bytes; `length` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_stream_write(w: *mut DomWorld, handle: u32, chunk: *const c_char, n: usize, last: u32, length: *mut usize) -> *const u32 {
+    let w = world!(w);
+    let chunk = unsafe { s(chunk, n) };
+    let out = match w.streams.get_mut(&handle) {
+        Some(p) => stream_write(&mut w.dom, p, chunk, last != 0),
+        None => vec![3, NONE],
+    };
+    out_ids(w, out, length)
+}
+
+/// The end of a streaming parse (its state freed).
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_stream_free(w: *mut DomWorld, handle: u32) {
+    let w = world!(w);
+    w.streams.remove(&handle);
 }
 
 /// A whole document parsed into `doc` (empty); its quirks mode (0 no quirks, 1 quirks, 2 limited).

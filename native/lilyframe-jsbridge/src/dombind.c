@@ -44,6 +44,9 @@ uint32_t lfdom_clone(DomWorld *w, uint32_t id, uint32_t deep, uint32_t owner);
 void lfdom_adopt(DomWorld *w, uint32_t id, uint32_t doc);
 uint32_t lfdom_parse_fragment(DomWorld *w, uint32_t context, uint32_t owner, const char *html, size_t n, uint32_t no_scripting);
 uint32_t lfdom_parse_document(DomWorld *w, uint32_t doc, const char *html, size_t n, uint32_t no_scripting);
+uint32_t lfdom_stream_open(DomWorld *w, uint32_t context, uint32_t parent, uint32_t reference, uint32_t no_scripting, uint32_t run_scripts);
+const uint32_t *lfdom_stream_write(DomWorld *w, uint32_t handle, const char *chunk, size_t n, uint32_t last, size_t *length);
+void lfdom_stream_free(DomWorld *w, uint32_t handle);
 void lfdom_set_quirks(DomWorld *w, uint32_t doc, uint32_t mode);
 void lfdom_set_host_id(DomWorld *w, uint32_t id, double host);
 double lfdom_host_id(DomWorld *w, uint32_t id);
@@ -305,6 +308,30 @@ FN(parse_fragment)
     return JS_NewUint32(ctx, id);
 }
 
+FN(stream_open)
+{
+    (void)this_val;
+    return JS_NewUint32(ctx, lfdom_stream_open(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1), u(ctx, argc, argv, 2), u(ctx, argc, argv, 3), u(ctx, argc, argv, 4)));
+}
+
+/* A chunk for a streaming parse: [log..., status, script]. */
+FN(stream_write)
+{
+    (void)this_val;
+    str chunk;
+    if (sarg(ctx, argc, argv, 1, &chunk))
+        return JS_EXCEPTION;
+    size_t n = 0;
+    const uint32_t *out = lfdom_stream_write(W, u(ctx, argc, argv, 0), chunk.p, chunk.n, u(ctx, argc, argv, 2), &n);
+    sfree(ctx, &chunk);
+    JSValue array = JS_NewArray(ctx);
+    for (size_t i = 0; i < n; i++)
+        JS_SetPropertyUint32(ctx, array, (uint32_t)i, JS_NewUint32(ctx, out[i]));
+    return array;
+}
+
+FN(stream_free) { (void)this_val; lfdom_stream_free(W, u(ctx, argc, argv, 0)); return JS_UNDEFINED; }
+
 FN(parse_document)
 {
     (void)this_val;
@@ -459,6 +486,9 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("clone", 3, js_clone),
     JS_CFUNC_DEF("adopt", 2, js_adopt),
     JS_CFUNC_DEF("parseFragment", 3, js_parse_fragment),
+    JS_CFUNC_DEF("streamOpen", 5, js_stream_open),
+    JS_CFUNC_DEF("streamWrite", 3, js_stream_write),
+    JS_CFUNC_DEF("streamFree", 1, js_stream_free),
     JS_CFUNC_DEF("parseDocument", 2, js_parse_document),
     JS_CFUNC_DEF("setQuirks", 2, js_set_quirks),
     JS_CFUNC_DEF("setHostId", 2, js_set_host_id),

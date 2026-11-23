@@ -65,6 +65,129 @@ struct Builder<'a> {
     /// The scripting flag: off for a document with no browsing context (DOMParser's, a template's), where noscript is
     /// parsed as ordinary markup.
     scripting: bool,
+    /// Streaming into a live tree (the streaming HTML methods): where the nodes go, and what was done for the script
+    /// side to account for (its mutation records, steps and ranges).
+    stream: Option<Box<StreamSink>>,
+}
+
+/// A streaming parse's link to the live tree. The stack's root element stands for the context: what goes into it goes
+/// into `parent` before `reference` (NONE: at the end). Every change to the live tree is logged, as
+/// [1, node, parent, previous, next, moved] for an insertion (moved: it was elsewhere or has children),
+/// [2, node, parent, previous, next] for a removal and [3, text node, its UTF-16 length before] for text added to a
+/// Text node that was there before this chunk.
+pub struct StreamSink {
+    pub parent: Id,
+    pub reference: Id,
+    root: Id,
+    pub log: Vec<u32>,
+    fresh: std::collections::HashSet<Id>,
+    touched: std::collections::HashSet<Id>,
+    /// A script element whose end tag was just parsed (run scripts): the parse stops for it to run.
+    pub script: Id,
+    /// The reference node is no longer a child of the parent: nothing more goes in.
+    pub broken: bool,
+    run_scripts: bool,
+}
+
+/// A parse that goes on across calls: the tree builder's state between chunks.
+pub struct StreamParser {
+    saved: Option<Saved>,
+}
+
+struct Saved {
+    doc: Id,
+    tok: Tokenizer,
+    mode: Mode,
+    original: Mode,
+    templates: Vec<Mode>,
+    open: Vec<Id>,
+    active: Vec<Formatting>,
+    head: Id,
+    form: Id,
+    frameset_ok: bool,
+    foster: bool,
+    context: Id,
+    table_chars: Vec<char>,
+    skip_lf: bool,
+    quirks: u8,
+    done: bool,
+    pi_target: Option<String>,
+    scripting: bool,
+    stream: Option<Box<StreamSink>>,
+}
+
+/// A streaming parse into `parent` (a child of which `reference` is, or NONE), in the context of `context` (an element),
+/// as the fragment parsing algorithm sets one up.
+pub fn stream_open(dom: &mut Dom, context: Id, parent: Id, reference: Id, scripting: bool, run_scripts: bool) -> StreamParser {
+    let doc = if dom.kind(parent) == DOCUMENT { parent } else { dom.node(parent).owner };
+    let quirks = dom.quirks.get(&doc).copied().unwrap_or(NO_QUIRKS);
+    let mut b = Builder::new(dom, doc, "");
+    b.tok = Tokenizer::streaming();
+    b.quirks = quirks;
+    b.scripting = scripting;
+    b.context = context;
+    let (cns, cname) = (b.dom.node(context).ns, b.dom.local_name(context).to_string());
+    if cns == NS_HTML {
+        b.tok.state = match cname.as_str() {
+            "title" | "textarea" => State::Rcdata,
+            "style" | "xmp" | "iframe" | "noembed" | "noframes" => State::Rawtext,
+            "noscript" if scripting => State::Rawtext,
+            "script" => State::ScriptData,
+            "plaintext" => State::Plaintext,
+            _ => State::Data,
+        };
+        b.tok.set_last_start_tag(&cname);
+    }
+    let root = b.dom.create_element(doc, NS_HTML, "", "html");
+    b.open.push(root);
+    if b.dom.is_html(context, "template") {
+        b.templates.push(Mode::InTemplate);
+    }
+    b.reset_mode();
+    let mut at = context;
+    while at != NONE {
+        if b.dom.is_html(at, "form") {
+            b.form = at;
+            break;
+        }
+        at = b.dom.node(at).parent;
+    }
+    b.stream = Some(Box::new(StreamSink {
+        parent, reference, root, log: Vec::new(), fresh: Default::default(), touched: Default::default(), script: NONE,
+        broken: false, run_scripts,
+    }));
+    StreamParser { saved: Some(b.save()) }
+}
+
+/// Parses `chunk` (and, when `last`, to the end): the log, then the status (0 more input wanted, 1 stopped after a
+/// script, 2 the reference node left, 3 done) and the script.
+pub fn stream_write(dom: &mut Dom, p: &mut StreamParser, chunk: &str, last: bool) -> Vec<u32> {
+    let Some(saved) = p.saved.take() else { return vec![3, NONE] };
+    let mut b = Builder::restore(dom, saved);
+    {
+        let s = b.stream.as_mut().unwrap();
+        s.log.clear();
+        s.fresh.clear();
+        s.touched.clear();
+        s.script = NONE;
+        if s.reference != NONE && b.dom.node(s.reference).parent != s.parent {
+            s.broken = true;
+        }
+    }
+    if !b.stream.as_ref().unwrap().broken && !b.done {
+        b.tok.feed(chunk);
+        if last {
+            b.tok.finish();
+        }
+        b.run();
+    }
+    let s = b.stream.as_mut().unwrap();
+    let mut out = std::mem::take(&mut s.log);
+    let status = if s.broken { 2 } else if s.script != NONE { 1 } else if b.done { 3 } else { 0 };
+    out.push(status);
+    out.push(s.script);
+    p.saved = Some(b.save());
+    out
 }
 
 const SPECIAL: &[&str] = &[
@@ -139,6 +262,24 @@ pub fn parse_fragment(dom: &mut Dom, context: Id, owner: Id, html: &str, scripti
 }
 
 impl<'a> Builder<'a> {
+    fn save(self) -> Saved {
+        Saved {
+            doc: self.doc, tok: self.tok, mode: self.mode, original: self.original, templates: self.templates, open: self.open,
+            active: self.active, head: self.head, form: self.form, frameset_ok: self.frameset_ok, foster: self.foster,
+            context: self.context, table_chars: self.table_chars, skip_lf: self.skip_lf, quirks: self.quirks, done: self.done,
+            pi_target: self.pi_target, scripting: self.scripting, stream: self.stream,
+        }
+    }
+
+    fn restore(dom: &'a mut Dom, s: Saved) -> Builder<'a> {
+        Builder {
+            dom, doc: s.doc, tok: s.tok, mode: s.mode, original: s.original, templates: s.templates, open: s.open,
+            active: s.active, head: s.head, form: s.form, frameset_ok: s.frameset_ok, foster: s.foster, context: s.context,
+            table_chars: s.table_chars, skip_lf: s.skip_lf, quirks: s.quirks, done: s.done, pi_target: s.pi_target,
+            scripting: s.scripting, stream: s.stream,
+        }
+    }
+
     fn new(dom: &'a mut Dom, doc: Id, html: &str) -> Builder<'a> {
         Builder {
             dom,
@@ -160,6 +301,7 @@ impl<'a> Builder<'a> {
             done: false,
             pi_target: None,
             scripting: true,
+            stream: None,
         }
     }
 
@@ -167,6 +309,9 @@ impl<'a> Builder<'a> {
         while !self.done {
             self.tok.allow_cdata = self.adjusted_current().is_some_and(|n| self.dom.node(n).ns != NS_HTML);
             let mut token = self.tok.next_token();
+            if token == Token::Pause {
+                return;
+            }
             if self.skip_lf {
                 self.skip_lf = false;
                 if token == Token::Character('\n') {
@@ -179,8 +324,15 @@ impl<'a> Builder<'a> {
             }
             self.dispatch(token);
             self.pi_target = None;
+            if let Some(s) = &self.stream {
+                if s.script != NONE || s.broken {
+                    return;
+                }
+            }
         }
-        self.dom.quirks.insert(self.doc, self.quirks);
+        if self.stream.is_none() {
+            self.dom.quirks.insert(self.doc, self.quirks);
+        }
     }
 
     // ---- The stack and the elements on it. ----
@@ -342,7 +494,47 @@ impl<'a> Builder<'a> {
         } else {
             (target, NONE)
         };
-        if self.html(place.0, "template") { (self.template_contents(place.0), NONE) } else { place }
+        let place = if self.html(place.0, "template") { (self.template_contents(place.0), NONE) } else { place };
+        self.redirect(place)
+    }
+
+    fn redirect(&self, place: (Id, Id)) -> (Id, Id) {
+        match &self.stream {
+            Some(s) if place.0 == s.root => (s.parent, if place.1 == NONE { s.reference } else { place.1 }),
+            _ => place,
+        }
+    }
+
+    /// Streaming, at the insertion point, with the reference node gone from the parent: nothing more goes in.
+    fn blocked(&mut self, parent: Id) -> bool {
+        let Some(s) = self.stream.as_mut() else { return false };
+        if !s.broken && parent == s.parent && s.reference != NONE && self.dom.node(s.reference).parent != s.parent {
+            s.broken = true;
+        }
+        s.broken
+    }
+
+    /// Inserts `node` into `parent` before `before`, logged when streaming.
+    fn put(&mut self, parent: Id, node: Id, before: Id) {
+        let (parent, before) = self.redirect((parent, before));
+        if self.blocked(parent) {
+            return;
+        }
+        if let Some(s) = self.stream.as_mut() {
+            let old = *self.dom.node(node);
+            if old.parent != NONE {
+                s.log.extend_from_slice(&[2, node, old.parent, old.prev, old.next]);
+            }
+            let prev = if before == NONE { self.dom.node(parent).last } else { self.dom.node(before).prev };
+            let moved = (old.parent != NONE || old.first != NONE) as u32;
+            self.dom.insert(parent, node, before);
+            s.log.extend_from_slice(&[1, node, parent, prev, before, moved]);
+            if old.parent == NONE {
+                s.fresh.insert(node);
+            }
+            return;
+        }
+        self.dom.insert(parent, node, before);
     }
 
     fn template_contents(&self, template: Id) -> Id {
@@ -367,7 +559,7 @@ impl<'a> Builder<'a> {
     }
 
     fn insert_node_at(&mut self, node: Id, place: (Id, Id)) {
-        self.dom.insert(place.0, node, place.1);
+        self.put(place.0, node, place.1);
     }
 
     fn insert_element(&mut self, tag: &Tag, ns: u8) -> Id {
@@ -387,14 +579,23 @@ impl<'a> Builder<'a> {
         if self.dom.kind(parent) == DOCUMENT {
             return;
         }
+        if self.blocked(parent) {
+            return;
+        }
         let prev = if before == NONE { self.dom.node(parent).last } else { self.dom.node(before).prev };
         if prev != NONE && self.dom.kind(prev) == TEXT {
+            if let Some(s) = self.stream.as_mut() {
+                if !s.fresh.contains(&prev) && s.touched.insert(prev) {
+                    let old = self.dom.data(prev).encode_utf16().count() as u32;
+                    s.log.extend_from_slice(&[3, prev, old]);
+                }
+            }
             let mut text = self.dom.data(prev).to_string();
             text.push(c);
             self.dom.set_data(prev, &text);
         } else {
             let t = self.dom.create_text_like(self.doc, TEXT, &c.to_string());
-            self.dom.insert(parent, t, before);
+            self.put(parent, t, before);
         }
     }
 
@@ -404,7 +605,7 @@ impl<'a> Builder<'a> {
             Some(target) => self.dom.create_processing_instruction(self.doc, &target, text),
             None => self.dom.create_text_like(self.doc, COMMENT, text),
         };
-        self.dom.insert(place.0, c, place.1);
+        self.put(place.0, c, place.1);
     }
 
     fn tag(name: &str) -> Tag {
@@ -537,18 +738,18 @@ impl<'a> Builder<'a> {
                 if last_node == furthest_block {
                     bookmark = a + 1;
                 }
-                self.dom.insert(replacement, last_node, NONE);
+                self.put(replacement, last_node, NONE);
                 last_node = replacement;
             }
             let place = self.insertion_place(Some(common));
-            self.dom.insert(place.0, last_node, place.1);
+            self.put(place.0, last_node, place.1);
             let Formatting::Element(_, ftag) = self.active[fi].clone() else { unreachable!() };
             let new_element = self.create_element(&ftag, NS_HTML);
             let kids: Vec<Id> = self.dom.children(furthest_block).collect();
             for k in kids {
-                self.dom.insert(new_element, k, NONE);
+                self.put(new_element, k, NONE);
             }
-            self.dom.insert(furthest_block, new_element, NONE);
+            self.put(furthest_block, new_element, NONE);
             self.active.remove(fi);
             if bookmark > fi {
                 bookmark -= 1;
@@ -856,8 +1057,15 @@ impl<'a> Builder<'a> {
                 self.reprocess(self.original, Token::Eof);
             }
             Token::Tag(t) if t.end => {
-                self.open.pop();
+                let popped = self.open.pop().unwrap_or(NONE);
                 self.mode = self.original;
+                if t.name == "script" && popped != NONE && self.dom.is_html(popped, "script") {
+                    if let Some(s) = self.stream.as_mut() {
+                        if s.run_scripts {
+                            s.script = popped;
+                        }
+                    }
+                }
             }
             _ => {}
         }
@@ -865,8 +1073,8 @@ impl<'a> Builder<'a> {
 
     fn in_body(&mut self, token: Token) {
         match token {
-            // Turned into a comment before dispatch (run).
-            Token::ProcessingInstruction(..) => {}
+            // Turned into a comment before dispatch (run); the pause never gets here.
+            Token::ProcessingInstruction(..) | Token::Pause => {}
             Token::Character('\0') => {}
             Token::Character(c) if ws(c) => {
                 self.reconstruct_formatting();
@@ -1657,8 +1865,8 @@ impl<'a> Builder<'a> {
 
     fn in_template(&mut self, token: Token) {
         match token {
-            // Turned into a comment before dispatch (run).
-            Token::ProcessingInstruction(..) => {}
+            // Turned into a comment before dispatch (run); the pause never gets here.
+            Token::ProcessingInstruction(..) | Token::Pause => {}
             Token::Character(_) | Token::Comment(_) | Token::Doctype(_) => self.in_body(token),
             Token::Tag(ref t)
                 if (!t.end
@@ -1777,8 +1985,8 @@ impl<'a> Builder<'a> {
 
     fn foreign(&mut self, token: Token) {
         match token {
-            // Turned into a comment before dispatch (run).
-            Token::ProcessingInstruction(..) => {}
+            // Turned into a comment before dispatch (run); the pause never gets here.
+            Token::ProcessingInstruction(..) | Token::Pause => {}
             Token::Character('\0') => self.insert_char('\u{fffd}'),
             Token::Character(c) => {
                 if !ws(c) {

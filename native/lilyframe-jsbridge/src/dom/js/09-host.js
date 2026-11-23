@@ -51,6 +51,9 @@
     AbortController, AbortSignal, MessageChannel, MessagePort, BroadcastChannel, CustomElementRegistry, Location, History, Storage,
     Sanitizer, Observable, Subscriber, URL, URLSearchParams, TextEncoder: TextEncoderImpl, TextDecoder: TextDecoderImpl, Blob, File, FileReader, FormData, Headers, Request,
     Response, XMLHttpRequest, XMLHttpRequestEventTarget, Image, Audio, Option, Window,
+    ReadableStream, ReadableStreamDefaultReader, ReadableStreamBYOBReader, ReadableStreamDefaultController, ReadableByteStreamController,
+    ReadableStreamBYOBRequest, WritableStream, WritableStreamDefaultWriter, WritableStreamDefaultController, TransformStream,
+    TransformStreamDefaultController, CountQueuingStrategy, ByteLengthQueuingStrategy, TextEncoderStream, TextDecoderStream,
     WebKitMutationObserver: MutationObserver,
   };
   for (const [name, value] of Object.entries(globals))

@@ -1011,6 +1011,32 @@
   iface('HTMLModElement', 'ins del', (c) => reflect(c, 'cite:u dateTime:s:datetime'));
   iface('HTMLPictureElement', 'picture');
   iface('HTMLSourceElement', 'source', (c) => reflect(c, 'src:u type srcset sizes media width:n height:n'));
+  // An img element's image (the host draws it; here its events): when its src or srcset is set, or the parser makes
+  // it, a load event as a task for a URL, an error event for an empty one; a newer request replaces an older. Images
+  // load only in a document with a browsing context (not DOMParser's, a template's or a dropped stream node's).
+  const imageRequests = new Map(); // img id -> its latest request
+  function updateImageData(id) {
+    const doc = N.owner(id);
+    if (doc !== N.main() && !isFrameDocument(doc)) return;
+    const src = N.getAttr(id, 'src');
+    const srcset = N.getAttr(id, 'srcset');
+    if (src === null && srcset === null) return;
+    const n = (imageRequests.get(id) || 0) + 1;
+    imageRequests.set(id, n);
+    queueTask(() => {
+      if (imageRequests.get(id) !== n) return;
+      imageRequests.delete(id);
+      const ok = (srcset !== null && srcset.trim() !== '') || (src !== null && src !== '');
+      fireEvent(wrap(id), new Event(ok ? 'load' : 'error'));
+    });
+  }
+  {
+    const previous = attributeSteps;
+    attributeSteps = (e, local, ns, old, value) => {
+      previous(e, local, ns, old, value);
+      if (ns === null && (local === 'src' || local === 'srcset') && isHtml(e, 'img')) updateImageData(e);
+    };
+  }
   iface('HTMLImageElement', 'img', (c) => {
     reflect(c, 'alt src:u srcset sizes useMap:s:usemap isMap:b:ismap referrerPolicy:s:referrerpolicy name lowsrc:u align hspace:n vspace:n longDesc:u:longdesc border fetchPriority:s:fetchpriority');
     enumerated(c, 'crossOrigin', 'crossorigin', ['anonymous', 'use-credentials'], null, 'anonymous');
@@ -1024,7 +1050,7 @@
     Object.defineProperties(c.prototype, {
       naturalWidth: { get() { return 0; }, configurable: true },
       naturalHeight: { get() { return 0; }, configurable: true },
-      complete: { get() { return true; }, configurable: true },
+      complete: { get() { return !imageRequests.has(this[ID]); }, configurable: true },
       currentSrc: { get() { return this.src; }, configurable: true },
       x: { get() { return Math.round(boxOf(this[ID]).x); }, configurable: true },
       y: { get() { return Math.round(boxOf(this[ID]).y); }, configurable: true },

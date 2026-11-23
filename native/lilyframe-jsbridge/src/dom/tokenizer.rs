@@ -30,6 +30,8 @@ pub enum Token {
     ProcessingInstruction(String, String),
     Character(char),
     Eof,
+    /// Streaming: the input so far is used up, more may come (the tokenizer resumes where it stopped).
+    Pause,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +127,12 @@ pub struct Tokenizer {
     /// The adjusted current node is in foreign content (the tree builder says so): `<![CDATA[` opens a section.
     pub allow_cdata: bool,
     eof: bool,
+    /// Streaming (the streaming HTML methods): the input is not all here; a step that would need more of it is undone
+    /// and the tokenizer pauses until `feed` gives more or `finish` says there is no more.
+    streaming: bool,
+    paused: bool,
+    /// The last chunk ended with CR (made LF): a LF starting the next one is its pair.
+    after_cr: bool,
 }
 
 const REPLACEMENT: char = '\u{fffd}';
@@ -168,7 +176,52 @@ impl Tokenizer {
             doctype: Doctype::default(),
             allow_cdata: false,
             eof: false,
+            streaming: false,
+            paused: false,
+            after_cr: input.ends_with('\r'),
         }
+    }
+
+    /// A tokenizer for input that comes in chunks.
+    pub fn streaming() -> Tokenizer {
+        let mut t = Tokenizer::new("");
+        t.streaming = true;
+        t
+    }
+
+    /// More input (preprocessed as the rest was: CR LF and lone CR become LF, across chunks too).
+    pub fn feed(&mut self, chunk: &str) {
+        let mut it = chunk.chars().peekable();
+        if self.after_cr && it.peek() == Some(&'\n') {
+            it.next();
+        }
+        self.after_cr = false;
+        while let Some(c) = it.next() {
+            if c == '\r' {
+                if it.peek() == Some(&'\n') {
+                    it.next();
+                } else if it.peek().is_none() {
+                    self.after_cr = true;
+                }
+                self.input.push('\n');
+            } else {
+                self.input.push(c);
+            }
+        }
+    }
+
+    /// No more input: the end of the input is the end of the file.
+    pub fn finish(&mut self) {
+        self.streaming = false;
+    }
+
+    /// Streaming, with fewer than `n` characters left: pause (the step is undone, to run again with more input).
+    fn short(&mut self, n: usize) -> bool {
+        if self.streaming && self.input.len().saturating_sub(self.pos) < n {
+            self.paused = true;
+            return true;
+        }
+        false
     }
 
     /// For a fragment's context (a `title`'s text) and for the tree builder's switches after a start tag.
@@ -280,6 +333,10 @@ impl Tokenizer {
         let n = self.input.len();
         let mut i = self.pos;
         if i >= n {
+            if self.streaming {
+                self.paused = true;
+                return true;
+            }
             self.pos = n + 1;
             self.eof = true;
             return true;
@@ -293,6 +350,10 @@ impl Tokenizer {
             i += 1;
         }
         if i >= n {
+            if self.streaming {
+                self.paused = true;
+                return true;
+            }
             self.pos = n + 1;
             self.eof = true;
             return true;
@@ -313,6 +374,10 @@ impl Tokenizer {
             i += 1;
         }
         if i >= n {
+            if self.streaming {
+                self.paused = true;
+                return true;
+            }
             self.pos = n + 1;
             self.eof = true;
             return true;
@@ -349,6 +414,27 @@ impl Tokenizer {
     /// The character reference after an '&' (HTML §13.2.5.72 to .80), its text added where it belongs.
     fn character_reference(&mut self) {
         let start = self.pos;
+        if self.streaming {
+            let mut i = self.pos;
+            let n = self.input.len();
+            if i < n && self.input[i] == '#' {
+                i += 1;
+                if i < n && matches!(self.input[i], 'x' | 'X') {
+                    i += 1;
+                }
+                while i < n && self.input[i].is_ascii_hexdigit() {
+                    i += 1;
+                }
+            } else {
+                while i < n && self.input[i].is_ascii_alphanumeric() {
+                    i += 1;
+                }
+            }
+            if i >= n {
+                self.paused = true;
+                return;
+            }
+        }
         match self.input.get(self.pos).copied() {
             Some(c) if c.is_ascii_alphanumeric() => self.named_reference(start),
             Some('#') => {
@@ -437,7 +523,17 @@ impl Tokenizer {
             if self.eof {
                 return Token::Eof;
             }
+            if self.streaming && self.pos >= self.input.len() {
+                return Token::Pause;
+            }
+            let (pos, state) = (self.pos, self.state);
             self.step();
+            if self.paused {
+                self.paused = false;
+                self.pos = pos;
+                self.state = state;
+                return Token::Pause;
+            }
         }
     }
 
@@ -872,6 +968,9 @@ impl Tokenizer {
                 if c.is_some() {
                     self.reconsume();
                 }
+                if self.short(7) {
+                    return;
+                }
                 if self.starts_with("--") {
                     self.pos += 2;
                     self.comment.clear();
@@ -1082,6 +1181,9 @@ impl Tokenizer {
                 }
                 Some(_) => {
                     self.reconsume();
+                    if self.short(6) {
+                        return;
+                    }
                     if self.starts_with_ci("public") {
                         self.pos += 6;
                         self.state = AfterDoctypePublicKeyword;

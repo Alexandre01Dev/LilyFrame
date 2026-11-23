@@ -488,6 +488,7 @@
     const owner = N.owner(context) || currentDocumentId();
     const fragment = N.parseFragment(context, owner, html, noScripting(owner));
     for (const s of N.elements(fragment, 1, 'script')) alreadyStarted.add(s);
+    for (const img of N.elements(fragment, 1, 'img')) updateImageData(img);
     return fragment;
   }
   const alreadyStarted = new Set();

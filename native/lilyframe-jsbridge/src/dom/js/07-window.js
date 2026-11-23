@@ -954,9 +954,14 @@
     *values() { for (const [, v] of this.entries()) yield v; }
     [Symbol.iterator]() { return this.entries(); }
   }
-  const bodies = new WeakMap(); // Request/Response -> { bytes: Uint8Array|null, used, type }
+  const bodies = new WeakMap(); // Request/Response -> { bytes: Uint8Array|null, used, stream: ReadableStream|undefined }
   function extractBody(body) {
     if (body === undefined || body === null) return { bytes: null, type: null };
+    const rs = readableRecordOf(body);
+    if (rs) {
+      if (rs.disturbed || rs.reader !== undefined) throw new TypeError('The body stream is locked or disturbed.');
+      return { bytes: null, stream: body, type: null };
+    }
     if (typeof body === 'string') return { bytes: new TextEncoderImpl().encode(body), type: 'text/plain;charset=UTF-8' };
     if (body instanceof URLSearchParams) return { bytes: new TextEncoderImpl().encode(body.toString()), type: 'application/x-www-form-urlencoded;charset=UTF-8' };
     if (body instanceof Blob) return { bytes: blobData.get(body).bytes, type: body.type || null };
@@ -974,11 +979,30 @@
     }
     return { bytes: new TextEncoderImpl().encode(String(body)), type: 'text/plain;charset=UTF-8' };
   }
+  // A body is a byte stream, made when first asked for (a body read whole before that is a closed, disturbed one).
+  function bodyStream(b) {
+    if (b.stream === undefined && b.bytes !== null) {
+      b.stream = bytesReadable(b.used ? new Uint8Array(0) : b.bytes);
+      if (b.used) {
+        const rs = readableRecordOf(b.stream);
+        rs.disturbed = true;
+        controllerClose(rs.controller);
+      }
+    }
+    return b.stream === undefined ? null : b.stream;
+  }
+  const bodyUsed = (b) => (b.stream !== undefined ? readableRecordOf(b.stream).disturbed : b.used);
   const bodyMixin = {
-    get bodyUsed() { return bodies.get(this).used; },
-    get body() { return bodies.get(this).bytes === null ? null : { locked: false, getReader() { throw new TypeError('Streams are not available.'); } }; },
+    get bodyUsed() { return bodyUsed(bodies.get(this)); },
+    get body() { return bodyStream(bodies.get(this)); },
     _consume() {
       const b = bodies.get(this);
+      if (b.stream !== undefined) {
+        const rs = readableRecordOf(b.stream);
+        if (rs.disturbed || rs.reader !== undefined) return Promise.reject(new TypeError('The body was already read.'));
+        b.used = true;
+        return readAllBytes(b.stream);
+      }
       if (b.used) return Promise.reject(new TypeError('The body was already read.'));
       b.used = true;
       return Promise.resolve(b.bytes || new Uint8Array(0));
@@ -1000,11 +1024,13 @@
   class Request {
     constructor(input, init = {}) {
       let url, method = 'GET', headers, body = null, signal = null, credentials = 'same-origin', mode = 'cors', cache = 'default', redirect = 'follow';
+      let inputStream;
       if (input instanceof Request) {
         const s = requestState.get(input);
         ({ url, method, credentials, mode, cache, redirect } = s);
         headers = new Headers(s.headers);
         body = bodies.get(input).bytes;
+        inputStream = bodies.get(input).stream;
         signal = s.signal;
       } else {
         url = new URL(String(input), documentBaseURL(N.main())).href;
@@ -1020,14 +1046,14 @@
       if (init.mode !== undefined) mode = init.mode;
       if (init.cache !== undefined) cache = init.cache;
       if (init.redirect !== undefined) redirect = init.redirect;
-      let b = { bytes: body, type: null };
+      let b = { bytes: body, stream: inputStream, type: null };
       if (init.body !== undefined && init.body !== null) {
         if (method === 'GET' || method === 'HEAD') throw new TypeError('A GET or HEAD request cannot have a body.');
         b = extractBody(init.body);
         if (b.type && !headers.has('content-type')) headers.set('content-type', b.type);
       }
       requestState.set(this, { url, method, headers, signal: signal || new AbortController().signal, credentials, mode, cache, redirect });
-      bodies.set(this, { bytes: b.bytes, used: false });
+      bodies.set(this, { bytes: b.bytes, used: false, stream: b.stream });
     }
     get url() { return requestState.get(this).url; }
     get method() { return requestState.get(this).method; }
@@ -1040,8 +1066,11 @@
     get referrer() { return 'about:client'; }
     get destination() { return ''; }
     clone() {
-      if (bodies.get(this).used) throw new TypeError('The body was already read.');
-      return new Request(this);
+      const b = bodies.get(this);
+      if (bodyUsed(b) || (b.stream !== undefined && readableRecordOf(b.stream).reader !== undefined)) throw new TypeError('The body was already read.');
+      const r = new Request(this);
+      if (b.stream !== undefined) [b.stream, bodies.get(r).stream] = readableTee(readableRecordOf(b.stream));
+      return r;
     }
   }
   for (const k of Object.getOwnPropertyNames(bodyMixin)) Object.defineProperty(Request.prototype, k, Object.getOwnPropertyDescriptor(bodyMixin, k));
@@ -1054,7 +1083,7 @@
       const b = extractBody(body);
       if (b.type && !headers.has('content-type')) headers.set('content-type', b.type);
       responseState.set(this, { status, statusText: init.statusText === undefined ? '' : String(init.statusText), headers, url: '', type: 'default', redirected: false });
-      bodies.set(this, { bytes: b.bytes, used: false });
+      bodies.set(this, { bytes: b.bytes, used: false, stream: b.stream });
     }
     static error() { const r = new Response(null, { status: 200 }); Object.assign(responseState.get(r), { status: 0, type: 'error' }); return r; }
     static json(data, init = {}) {
@@ -1075,10 +1104,13 @@
     get type() { return responseState.get(this).type; }
     get redirected() { return responseState.get(this).redirected; }
     clone() {
-      if (bodies.get(this).used) throw new TypeError('The body was already read.');
+      const b = bodies.get(this);
+      if (bodyUsed(b) || (b.stream !== undefined && readableRecordOf(b.stream).reader !== undefined)) throw new TypeError('The body was already read.');
       const r = new Response(null);
       responseState.set(r, { ...responseState.get(this), headers: new Headers(this.headers) });
-      bodies.set(r, { bytes: bodies.get(this).bytes, used: false });
+      const copy = { bytes: b.bytes, used: false, stream: undefined };
+      if (b.stream !== undefined) [b.stream, copy.stream] = readableTee(readableRecordOf(b.stream));
+      bodies.set(r, copy);
       return r;
     }
   }
@@ -1110,10 +1142,12 @@
     return new Promise((resolve, reject) => {
       let done = false;
       abortAlgorithms(s.signal).push(() => { if (!done) { done = true; reject(s.signal.reason); } });
-      queueTask(() => {
+      const requestBody = bodies.get(request);
+      const bytesReady = requestBody.stream !== undefined ? readAllBytes(requestBody.stream) : Promise.resolve(requestBody.bytes);
+      bytesReady.then((bytes) => queueTask(() => {
         if (done) return;
         done = true;
-        const r = hostFetch(s.url, s.method, s.headers, bodies.get(request).bytes);
+        const r = hostFetch(s.url, s.method, s.headers, bytes);
         if (!r) { reject(new TypeError('Failed to fetch')); return; }
         const response = new Response(null, { status: r.status < 200 || r.status > 599 ? 200 : r.status, statusText: r.statusText, headers: r.headers });
         const rs = responseState.get(response);
@@ -1122,7 +1156,7 @@
         rs.type = 'basic';
         bodies.get(response).bytes = r.bytes;
         resolve(response);
-      });
+      }), (e) => { if (!done) { done = true; reject(e); } });
     });
   }
   class XMLHttpRequestEventTarget extends EventTarget {}
