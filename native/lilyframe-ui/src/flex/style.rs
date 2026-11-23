@@ -8,6 +8,13 @@ pub enum Length {
     Auto,
     Points(f64),
     Percent(f64),
+    /// The intrinsic size keywords (CSS Sizing 3 §3.2), for sizes, their limits and the flex basis only: the box's
+    /// min-content or max-content size, its fit-content size within the room it has, or that room (`stretch`, CSS
+    /// Sizing 4; `-webkit-fill-available`). In the block axis, all but `stretch` behave as `auto`, as in Chromium.
+    MinContent,
+    MaxContent,
+    FitContent,
+    Stretch,
 }
 
 impl Length {
@@ -17,11 +24,19 @@ impl Length {
         matches!(self, Length::Auto)
     }
 
+    /// One of the intrinsic size keywords.
+    pub fn is_keyword(self) -> bool {
+        matches!(
+            self,
+            Length::MinContent | Length::MaxContent | Length::FitContent | Length::Stretch
+        )
+    }
+
     /// The number carried by the length; `Auto` carries 0, as in C#.
     pub(crate) fn value(self) -> f64 {
         match self {
-            Length::Auto => 0.0,
             Length::Points(value) | Length::Percent(value) => value,
+            _ => 0.0,
         }
     }
 
@@ -29,7 +44,8 @@ impl Length {
         match self {
             Length::Points(value) => Some(value),
             Length::Percent(value) => reference.map(|reference| reference * value / 100.0),
-            Length::Auto => None,
+            // Auto, or a keyword the layout sizes itself.
+            _ => None,
         }
     }
 }
@@ -122,6 +138,11 @@ pub enum Display {
     /// A grid container (CSS Grid 1; `inline` makes it an `inline-grid`): its items placed in rows and columns
     /// (`pass::grid`).
     Grid,
+    /// `display: contents` (CSS Display 3 §2.5): no box of its own; its children are laid out, set in lines and
+    /// painted in its place, as its parent's. The retained document keeps it in the tree (events, accessibility) and
+    /// gives it an empty box; a layout source never shows it to the pass, which lays a root that is one out as a
+    /// block.
+    Contents,
 }
 
 impl Display {
@@ -534,7 +555,7 @@ impl Style {
             match value {
                 Length::Points(value) => Length::Points(zero(value)),
                 Length::Percent(value) => Length::Percent(zero(value)),
-                Length::Auto => Length::Auto,
+                other => other,
             }
         }
         fn edges(value: EdgeLengths) -> EdgeLengths {

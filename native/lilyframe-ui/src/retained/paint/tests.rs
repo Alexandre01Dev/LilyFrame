@@ -766,23 +766,28 @@ fn stateless(document: &UiDocument) -> Boxes {
         result: &mut Boxes,
     ) {
         let node = *layout.node(tree_ids[&slot]);
-        let absolute = rect(
-            origin.0 + node.bounds.x,
-            origin.1 + node.bounds.y,
-            node.bounds.width,
-            node.bounds.height,
-        );
+        // A contents node is an empty box at the origin; what it holds is placed in its parent.
+        let contents = document.styles[slot as usize].layout.display == Display::Contents
+            && document.slots[slot as usize].node.unwrap().parent.is_some();
+        let absolute = if contents {
+            rect(0.0, 0.0, 0.0, 0.0)
+        } else {
+            rect(
+                origin.0 + node.bounds.x,
+                origin.1 + node.bounds.y,
+                node.bounds.width,
+                node.bounds.height,
+            )
+        };
         result.insert(slot, (node, absolute));
+        let inner = if contents {
+            origin
+        } else {
+            (absolute.x, absolute.y)
+        };
         let mut child = document.slots[slot as usize].node.unwrap().first_child;
         while let Some(next) = child {
-            place(
-                document,
-                layout,
-                tree_ids,
-                next,
-                (absolute.x, absolute.y),
-                result,
-            );
+            place(document, layout, tree_ids, next, inner, result);
             child = document.slots[next as usize].node.unwrap().next_sibling;
         }
     }
@@ -5442,4 +5447,364 @@ fn percentage_widths_of_replaced_boxes_compress_to_nothing() {
             "{width:?} {max_width:?}"
         );
     }
+}
+
+/// A table cell's, row's or row group's min-height and max-height do nothing (Edge 158, WPT CSS2
+/// `min-height-applies-to-*`): an empty cell with a min-height of 50 is 0 tall, its row and group with it; a cell
+/// with a 50 tall child and a max-height of 10 is 50 tall; a row with a height of 40 and a max-height of 10 is 40.
+#[test]
+fn table_parts_ignore_min_and_max_heights() {
+    let part = |display: Display| {
+        let mut style = Style::default();
+        style.layout.display = display;
+        style
+    };
+    let lay_out = |cell: Style, row: Style, group: Style, child: Option<Style>| {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut operations = vec![
+            insert(None, root),
+            insert(Some(0), part(Display::Table)),
+            insert(Some(1), group),
+            insert(Some(2), row),
+            insert(Some(3), cell),
+        ];
+        if let Some(child) = child {
+            operations.push(insert(Some(4), child));
+        }
+        let ids = apply(&mut document, &operations, "");
+        let rects = rects_of(&document, &ids);
+        (rects[2].3, rects[3].3, rects[4].3)
+    };
+    let mut cell = part(Display::TableCell);
+    cell.layout.width = Length::Points(20.0);
+    let mut tall = cell;
+    tall.layout.min_height = Length::Points(50.0);
+    let mut row = part(Display::TableRow);
+    let mut group = part(Display::TableRowGroup);
+    assert_eq!(lay_out(tall, row, group, None), (0.0, 0.0, 0.0));
+    row.layout.min_height = Length::Points(50.0);
+    group.layout.min_height = Length::Points(50.0);
+    assert_eq!(lay_out(cell, row, group, None), (0.0, 0.0, 0.0));
+    let mut capped = cell;
+    capped.layout.max_height = Length::Points(10.0);
+    let mut child = sized(20.0, 50.0);
+    child.layout.display = Display::Block;
+    let (row, group) = (part(Display::TableRow), part(Display::TableRowGroup));
+    assert_eq!(lay_out(capped, row, group, Some(child)), (50.0, 50.0, 50.0));
+    let mut fixed = part(Display::TableRow);
+    fixed.layout.height = Length::Points(40.0);
+    fixed.layout.max_height = Length::Points(10.0);
+    assert_eq!(lay_out(cell, fixed, group, None), (40.0, 40.0, 40.0));
+}
+
+/// `display: contents` (document ABI 22) as Edge 158 lays it out: in a 300 wide flex row after a 50 wide item, a
+/// contents node (a background, padding and margins of its own, all ignored) holding a 60 × 20 block and a 24 × 20
+/// box: they are the row's items at 50 and 110, and the contents node is an empty box at the origin. It paints
+/// nothing and is never hit; what it holds is. Made a block, it is an item holding them.
+#[test]
+fn contents_nodes_give_their_children_to_their_parent() {
+    let (mut document, _) = document();
+    let mut row = sized(300.0, 40.0);
+    row.layout.display = Display::Flex;
+    let mut contents = sized(0.0, 0.0);
+    contents.layout.display = Display::Contents;
+    contents.layout.width = Length::Auto;
+    contents.layout.height = Length::Auto;
+    contents.layout.padding = flex::EdgeLengths::all(Length::Points(5.0));
+    contents.layout.margin = flex::EdgeLengths::all(Length::Points(7.0));
+    contents.rgba = 0xff00_00ff;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, row),
+            insert(Some(0), sized(50.0, 10.0)),
+            insert(Some(0), contents),
+            insert(Some(2), sized(60.0, 20.0)),
+            insert(Some(2), sized(24.0, 20.0)),
+            insert(Some(0), sized(10.0, 10.0)),
+        ],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[2], (0.0, 0.0, 0.0, 0.0));
+    assert_eq!(
+        (rects[1].0, rects[3], rects[4], rects[5].0),
+        (
+            0.0,
+            (50.0, 0.0, 60.0, 20.0),
+            (110.0, 0.0, 24.0, 20.0),
+            134.0
+        )
+    );
+    let list = document.display_list();
+    assert!(!list.commands.iter().any(|command| matches!(
+        command,
+        PaintCommand::Fill { node, .. } if *node == ids[2]
+    )));
+    assert_eq!(document.hit_test(60.0, 5.0), Some(ids[3]));
+    assert_eq!(document.hit_test(120.0, 5.0), Some(ids[4]));
+    // A block now: one item holding both, as wide as they are (a block's content stacks them: 60), with its padding.
+    let mut block = contents;
+    block.layout.display = Display::Block;
+    apply(&mut document, &[patch(ids[2], fields::DISPLAY, block)], "");
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[2].0, rects[2].2), (57.0, 70.0));
+    assert_eq!((rects[3].0, rects[3].1), (62.0, 12.0));
+}
+
+/// A contents node's inline children join their block's lines: "ab " then, inside it, "cd " and an inline box holding
+/// "ef", then " gh" make one line (8 a letter, a space 4): the box's text starts at 40.
+#[test]
+fn contents_nodes_in_lines_put_their_children_on_the_line() {
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let inline = |text: &mut String, string: &str| {
+        let mut style = text_leaf(Style::default(), font, text, string);
+        style.layout.display = Display::Block;
+        style.layout.inline = true;
+        style.layout.shrink = 1.0;
+        style
+    };
+    let mut block = sized(300.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let mut contents = Style::default();
+    contents.layout.display = Display::Contents;
+    let mut boxed = Style::default();
+    boxed.layout.display = Display::Block;
+    boxed.layout.inline = true;
+    let first = inline(&mut text, "ab ");
+    let second = inline(&mut text, "cd ");
+    let third = inline(&mut text, "ef");
+    let last = inline(&mut text, " gh");
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block),
+            insert(Some(0), first),
+            insert(Some(0), contents),
+            insert(Some(2), second),
+            insert(Some(2), boxed),
+            insert(Some(4), third),
+            insert(Some(0), last),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[0].3, 18.0);
+    assert_eq!(rects[2], (0.0, 0.0, 0.0, 0.0));
+    assert_eq!(
+        (rects[3].0, rects[4].0, rects[5].0, rects[6].0),
+        (20.0, 40.0, 40.0, 60.0)
+    );
+    assert_eq!((rects[3].1, rects[5].1, rects[6].1), (1.0, 1.0, 1.0));
+    // The painter sets the same line: "cd" and "ef" glyphs where the layout put them.
+    let list = document.display_list();
+    let xs: Vec<f64> = list.glyphs.iter().map(|glyph| glyph.x).collect();
+    assert_eq!(xs, [0.0, 8.0, 20.0, 28.0, 40.0, 48.0, 60.0, 68.0]);
+}
+
+/// The size keywords (document ABI 23) with the boxes Edge 158 gives a block holding two inline-blocks (40 and 30
+/// wide, 10 tall): `min-content` 40 (two lines; 50 with 5 of padding each side), `max-content` 70 (74 with a 2 border),
+/// `fit-content` 70 in a 300 room and 50 in a 50 one; as limits, `min-width: max-content` over a 10 width gives 70,
+/// `max-width: min-content` 40, `max-width: fit-content` 70; flex items sized and based by them; an absolute box with
+/// both insets sized by them; `stretch` fills the room less the margins.
+#[test]
+fn size_keywords_size_boxes_as_edge_does() {
+    use crate::flex::Position;
+    let pair = |operations: &mut Vec<Mutation>, parent: usize| {
+        for width in [40.0, 30.0] {
+            let mut inline = sized(width, 10.0);
+            inline.layout.display = Display::FlowRoot;
+            inline.layout.inline = true;
+            operations.push(insert(Some(parent), inline));
+        }
+    };
+    let block = |configure: &dyn Fn(&mut flex::Style)| {
+        let mut style = Style::default();
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        configure(&mut style.layout);
+        style
+    };
+    // Each case: the container's width and display, and its children's styles; the children's boxes.
+    let lay_out = |width: f64, flex_row: bool, children: Vec<Style>| {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = sized(width, 0.0);
+        container.layout.display = if flex_row {
+            Display::Flex
+        } else {
+            Display::Block
+        };
+        container.layout.align_items = Align::Stretch;
+        container.layout.height = Length::Auto;
+        container.layout.position = Position::Relative;
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        let mut indices = Vec::new();
+        for child in children {
+            operations.push(insert(Some(1), child));
+            let index = operations.len() - 1;
+            indices.push(index);
+            pair(&mut operations, index);
+        }
+        let ids = apply(&mut document, &operations, "");
+        let rects = rects_of(&document, &ids);
+        indices
+            .iter()
+            .map(|&index| (rects[index].2, rects[index].3))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        lay_out(
+            300.0,
+            false,
+            vec![
+                block(&|style| {
+                    style.width = Length::MinContent;
+                    style.padding.left = Length::Points(5.0);
+                    style.padding.right = Length::Points(5.0);
+                }),
+                block(&|style| {
+                    style.width = Length::MaxContent;
+                    style.border = edges(2.0);
+                }),
+                block(&|style| style.width = Length::FitContent),
+            ]
+        ),
+        [(50.0, 20.0), (74.0, 14.0), (70.0, 10.0)]
+    );
+    assert_eq!(
+        lay_out(
+            50.0,
+            false,
+            vec![
+                block(&|style| style.width = Length::FitContent),
+                block(&|style| style.width = Length::MaxContent),
+            ]
+        ),
+        [(50.0, 20.0), (70.0, 10.0)]
+    );
+    assert_eq!(
+        lay_out(
+            300.0,
+            false,
+            vec![
+                block(&|style| {
+                    style.min_width = Length::MaxContent;
+                    style.width = Length::Points(10.0);
+                }),
+                block(&|style| style.max_width = Length::MinContent),
+                block(&|style| style.max_width = Length::FitContent),
+            ]
+        ),
+        [(70.0, 10.0), (40.0, 20.0), (70.0, 10.0)]
+    );
+    assert_eq!(
+        lay_out(
+            300.0,
+            true,
+            vec![
+                block(&|style| style.width = Length::MinContent),
+                block(&|style| style.width = Length::MaxContent),
+                block(&|style| style.basis = Length::MinContent),
+            ]
+        ),
+        [(40.0, 20.0), (70.0, 20.0), (40.0, 20.0)]
+    );
+    let absolute = |width: Length| {
+        block(&move |style| {
+            style.position = Position::Absolute;
+            style.inset.left = Length::Points(0.0);
+            style.inset.right = Length::Points(0.0);
+            style.width = width;
+        })
+    };
+    assert_eq!(
+        lay_out(
+            300.0,
+            false,
+            vec![absolute(Length::MinContent), absolute(Length::FitContent)]
+        ),
+        [(40.0, 20.0), (70.0, 10.0)]
+    );
+    assert_eq!(
+        lay_out(
+            300.0,
+            false,
+            vec![block(&|style| {
+                style.width = Length::Stretch;
+                style.margin.left = Length::Points(10.0);
+            })]
+        ),
+        [(290.0, 10.0)]
+    );
+}
+
+/// A memory audit (`cargo test -- --ignored --nocapture memory_of_a_large_document`): a document of 2,401 nodes (400
+/// paragraphs of five words, as a page's text), what it holds after one batch, by store.
+#[test]
+#[ignore]
+fn memory_of_a_large_document() {
+    use crate::retained::Strut;
+    use crate::test_alloc::live_bytes;
+    let (mut document, font) = document();
+    let before = live_bytes();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 1000.0);
+    root.layout.display = Display::Block;
+    let mut operations = vec![insert(None, root)];
+    for _ in 0..400 {
+        let mut paragraph = sized(1000.0, 0.0);
+        paragraph.layout.display = Display::Block;
+        paragraph.layout.height = Length::Auto;
+        paragraph.strut = Some(Strut { font, style: SET });
+        operations.push(insert(Some(0), paragraph));
+        let index = operations.len() - 1;
+        for word in ["alpha ", "beta ", "gamma ", "delta ", "epsilon"] {
+            let mut leaf = text_leaf(Style::default(), font, &mut text, word);
+            leaf.layout.display = Display::Block;
+            leaf.layout.inline = true;
+            operations.push(insert(Some(index), leaf));
+        }
+    }
+    let batch = live_bytes();
+    let count = operations.len();
+    apply(&mut document, &operations, &text);
+    drop(operations);
+    let after = live_bytes();
+    println!(
+        "nodes {count}: {} KB live after the batch ({} KB of it the batch's own input), {} B a node",
+        (after - before) / 1024,
+        (batch - before) / 1024,
+        (after - before) / count as i64
+    );
+    for (name, bytes) in document.heap_report() {
+        println!(
+            "  {name:20} {:8} KB  {:6} B a node",
+            bytes / 1024,
+            bytes / count
+        );
+    }
+    // A small batch after it: the first batch's outputs are given back.
+    let ids: Vec<NodeId> = document
+        .snapshot()
+        .rects
+        .iter()
+        .map(|rect| rect.id)
+        .collect();
+    let mut narrower = sized(900.0, 1000.0);
+    narrower.layout.display = Display::Block;
+    apply(&mut document, &[patch(ids[0], fields::WIDTH, narrower)], "");
+    drop(ids);
+    println!(
+        "after a second batch: {} KB live, {} B a node",
+        (live_bytes() - before) / 1024,
+        (live_bytes() - before) / count as i64
+    );
 }

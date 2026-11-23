@@ -1000,6 +1000,14 @@ impl Node {
     }
 }
 
+/// Room a per-batch output keeps: past 1,024 entries and four times what this batch needs, it shrinks to that need.
+fn trim<T>(vec: &mut Vec<T>, needed: usize) {
+    if vec.capacity() > 1024 && vec.capacity() > 4 * needed {
+        vec.truncate(needed.min(vec.len()));
+        vec.shrink_to(needed.max(64));
+    }
+}
+
 /// Replaced content: what the host measures, or a box without children or text that has a ratio of its own (how a
 /// host sends an image or a canvas whose natural size it knows).
 fn replaced(style: &Style, node: &Node) -> bool {
@@ -1065,6 +1073,129 @@ struct StagedTree<'a> {
     grids: &'a [String],
 }
 
+impl UiDocument {
+    /// Bytes each of its stores holds, the layout's workspace by store (a memory audit).
+    #[cfg(test)]
+    pub(crate) fn heap_report(&self) -> Vec<(&'static str, usize)> {
+        fn vec<T>(vec: &Vec<T>) -> usize {
+            vec.capacity() * std::mem::size_of::<T>()
+        }
+        let mut report = vec![
+            ("slots (both)", vec(&self.slots) + vec(&self.staged_slots)),
+            (
+                "styles (both)",
+                vec(&self.styles) + vec(&self.staged_styles),
+            ),
+            ("texts", self.texts.heap_bytes()),
+            ("labels", self.labels.heap_bytes()),
+            ("grids", self.grids.heap_bytes()),
+            (
+                "marks",
+                vec(&self.marks) + vec(&self.touched) + vec(&self.restyled),
+            ),
+            (
+                "placement",
+                vec(&self.placement) + vec(&self.invalidated) + vec(&self.walk),
+            ),
+            (
+                "outputs",
+                vec(&self.inserted_by_op) + vec(&self.inserted) + vec(&self.commands),
+            ),
+        ];
+        report.extend(self.engine.heap_report());
+        report
+    }
+
+    /// The committed tree as boxes see it.
+    fn boxes(&self) -> Boxes<'_> {
+        Boxes {
+            slots: &self.slots,
+            styles: &self.styles,
+        }
+    }
+}
+
+/// The tree as boxes see it (CSS Display 3 §2.5): a `display: contents` node has no box, and its children are in its
+/// place. The layout pass, the lines and the painter walk it; events, focus and accessibility walk the nodes.
+#[derive(Clone, Copy)]
+struct Boxes<'a> {
+    slots: &'a [Slot],
+    styles: &'a [Style],
+}
+
+impl Boxes<'_> {
+    fn node(&self, node: u32) -> Option<&Node> {
+        self.slots.get(node as usize)?.node.as_ref()
+    }
+
+    /// A node without a box of its own.
+    fn contents(&self, node: u32) -> bool {
+        self.styles[node as usize].layout.display == flex::Display::Contents
+    }
+
+    /// `node`, or when it has no box the first node inside it or after it that has one.
+    fn from(&self, mut node: Option<u32>) -> Option<u32> {
+        let mut steps = self.slots.len().saturating_mul(2) + 2;
+        while let Some(current) = node {
+            steps = steps.checked_sub(1)?;
+            if !self.contents(current) {
+                return Some(current);
+            }
+            node = self
+                .node(current)?
+                .first_child
+                .or_else(|| self.after(current));
+        }
+        None
+    }
+
+    /// The node after `node` among its box's children: its next sibling, or the next sibling of the contents nodes it
+    /// ends.
+    fn after(&self, node: u32) -> Option<u32> {
+        let mut current = node;
+        loop {
+            let entry = self.node(current)?;
+            if let Some(next) = entry.next_sibling {
+                return Some(next);
+            }
+            let parent = entry.parent?;
+            if !self.contents(parent) || self.node(parent)?.parent.is_none() {
+                return None;
+            }
+            current = parent;
+        }
+    }
+
+    pub(crate) fn first_child(&self, node: u32) -> Option<u32> {
+        self.from(self.node(node)?.first_child)
+    }
+
+    pub(crate) fn next_sibling(&self, node: u32) -> Option<u32> {
+        self.from(self.after(node))
+    }
+
+    /// The nearest ancestor with a box (the root has one, as the layout lays it out).
+    pub(crate) fn parent(&self, node: u32) -> Option<u32> {
+        let mut parent = self.node(node)?.parent?;
+        while self.contents(parent) {
+            match self.node(parent)?.parent {
+                Some(above) => parent = above,
+                None => break,
+            }
+        }
+        Some(parent)
+    }
+}
+
+impl StagedTree<'_> {
+    fn boxes(&self) -> Boxes<'_> {
+        Boxes {
+            slots: self.slots,
+            styles: self.styles,
+        }
+    }
+}
+
 impl LayoutSource for StagedTree<'_> {
     fn capacity(&self) -> usize {
         self.slots.len()
@@ -1080,25 +1211,17 @@ impl LayoutSource for StagedTree<'_> {
         }
     }
 
+    // The pass sees the boxes: a `display: contents` node's children in its place.
     fn first_child(&self, node: u32) -> Option<u32> {
-        self.slots[node as usize]
-            .node
-            .as_ref()
-            .and_then(|node| node.first_child)
+        self.boxes().first_child(node)
     }
 
     fn next_sibling(&self, node: u32) -> Option<u32> {
-        self.slots[node as usize]
-            .node
-            .as_ref()
-            .and_then(|node| node.next_sibling)
+        self.boxes().next_sibling(node)
     }
 
     fn parent(&self, node: u32) -> Option<u32> {
-        self.slots[node as usize]
-            .node
-            .as_ref()
-            .and_then(|node| node.parent)
+        self.boxes().parent(node)
     }
 
     fn is_measured(&self, node: u32) -> bool {
@@ -1549,6 +1672,10 @@ impl UiDocument {
             .count();
         // Clear first: resize keeps the previous batch's entries, which must never resolve.
         self.inserted_by_op.clear();
+        // A batch much larger than this one (a page's first) left its outputs' room: give it back.
+        trim(&mut self.inserted_by_op, operations.len());
+        trim(&mut self.inserted, insert_count);
+        trim(&mut self.commands, operations.len());
         self.inserted_by_op
             .try_reserve(operations.len())
             .map_err(|_| Failure::of(RetainedError::AllocationFailed))?;
@@ -2141,6 +2268,15 @@ impl UiDocument {
         while let Some(&top) = self.placement.last() {
             let last = self.placement.len() - 1;
             match top.child {
+                Some(child)
+                    if self.staged_styles[child as usize].layout.display
+                        == flex::Display::Contents =>
+                {
+                    let next = self.staged_node(child)?.next_sibling;
+                    self.placement[last].child = next;
+                    let frame = self.enter_contents(child, &top)?;
+                    self.push_placement(frame)?;
+                }
                 Some(child) => {
                     let child_record = self
                         .engine
@@ -2164,6 +2300,12 @@ impl UiDocument {
                 }
                 None => {
                     self.placement.pop();
+                    // A contents node's children took records of the box it is in: the next ones are after them.
+                    if top.contents
+                        && let Some(parent) = self.placement.last_mut()
+                    {
+                        parent.index = top.index;
+                    }
                     let node = self.staged_node(top.slot)?;
                     if !node.bounds.same_bits(top.bounds) || node.fixed_inside != top.fixed {
                         let staged = self.node_mut(top.slot).map_err(Failure::of)?;
@@ -2179,6 +2321,39 @@ impl UiDocument {
             }
         }
         Ok(())
+    }
+
+    /// A `display: contents` node: an empty box at the origin (as Chromium's `getBoundingClientRect`), its depth, no
+    /// layout of its own; its children are placed with the records and origin of the box it is in.
+    fn enter_contents(&mut self, slot: u32, outer: &Placement) -> Result<Placement, Failure> {
+        let depth = outer.depth + 1;
+        if depth > MAX_DEPTH {
+            return Err(self.failure_at(slot, RetainedError::DepthLimit));
+        }
+        let node = self.staged_node(slot)?;
+        let first_child = node.first_child;
+        if !(node.depth == depth
+            && node.rect.is_some_and(|old| old.same_bits(Rect::EMPTY))
+            && node.layout.is_none())
+        {
+            let staged = self.node_mut(slot).map_err(Failure::of)?;
+            staged.rect = Some(Rect::EMPTY);
+            staged.depth = depth;
+            staged.layout = None;
+            staged.baseline = f64::NAN;
+            staged.scroller = [0.0; 4];
+        }
+        Ok(Placement {
+            slot,
+            record: outer.record,
+            rect: outer.rect,
+            depth,
+            child: first_child,
+            index: outer.index,
+            bounds: Rect::EMPTY,
+            fixed: false,
+            contents: true,
+        })
     }
 
     fn staged_fixed(&self, slot: u32) -> bool {
@@ -2281,6 +2456,7 @@ impl UiDocument {
             index: 0,
             bounds: Rect::EMPTY.union(rect),
             fixed: false,
+            contents: false,
         }))
     }
 
@@ -3023,14 +3199,20 @@ impl UiDocument {
         for &slot in &order {
             let node = self.slots[slot as usize].node.unwrap();
             let relative = layout.node(flex::NodeId(tree_ids[slot as usize])).bounds;
-            let origin = node
-                .parent
+            // Placed in its box's parent; a contents node is an empty box at the origin.
+            let origin = self
+                .boxes()
+                .parent(slot)
                 .map_or(Rect::EMPTY, |parent| absolute[parent as usize]);
-            let expected = Rect {
-                x: origin.x + relative.x,
-                y: origin.y + relative.y,
-                width: relative.width,
-                height: relative.height,
+            let expected = if self.boxes().contents(slot) && node.parent.is_some() {
+                Rect::EMPTY
+            } else {
+                Rect {
+                    x: origin.x + relative.x,
+                    y: origin.y + relative.y,
+                    width: relative.width,
+                    height: relative.height,
+                }
             };
             assert!(
                 node.rect.is_some_and(|rect| rect.same_bits(expected)),
@@ -3344,6 +3526,8 @@ struct Placement {
     /// Union of the boxes placed so far in this subtree, and whether a fixed box is below it.
     bounds: Rect,
     fixed: bool,
+    /// A `display: contents` node: `record`, `rect` and `index` are the box's it is in.
+    contents: bool,
 }
 
 mod paint;

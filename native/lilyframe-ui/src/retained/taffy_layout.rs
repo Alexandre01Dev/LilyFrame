@@ -254,23 +254,23 @@ impl LayoutBlockContainer for View<'_, '_, '_> {
 fn convert(style: &flex::Style) -> taffy::Style {
     fn dimension(length: flex::Length) -> Dimension {
         match length {
-            flex::Length::Auto => Dimension::auto(),
             flex::Length::Points(value) => Dimension::length(value as f32),
             flex::Length::Percent(value) => Dimension::percent(value as f32 / 100.0),
+            _ => Dimension::auto(),
         }
     }
     fn auto(length: flex::Length) -> LengthPercentageAuto {
         match length {
-            flex::Length::Auto => LengthPercentageAuto::auto(),
             flex::Length::Points(value) => LengthPercentageAuto::length(value as f32),
             flex::Length::Percent(value) => LengthPercentageAuto::percent(value as f32 / 100.0),
+            _ => LengthPercentageAuto::auto(),
         }
     }
     fn fixed(length: flex::Length) -> LengthPercentage {
         match length {
-            flex::Length::Auto => LengthPercentage::length(0.0),
             flex::Length::Points(value) => LengthPercentage::length(value as f32),
             flex::Length::Percent(value) => LengthPercentage::percent(value as f32 / 100.0),
+            _ => LengthPercentage::length(0.0),
         }
     }
     fn edges_auto(edges: &flex::EdgeLengths) -> taffy::Rect<LengthPercentageAuto> {

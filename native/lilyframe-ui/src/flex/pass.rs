@@ -419,6 +419,15 @@ struct VariantRecord {
     style: Style,
 }
 
+/// A flex basis that is a size keyword stands for the preferred size it would be; any other, for none.
+fn basis_keyword(basis: Length) -> Length {
+    if basis.is_keyword() {
+        basis
+    } else {
+        Length::Auto
+    }
+}
+
 /// The style of a base-size variant (C# `BasisNode`): the item without its main-axis min/max and, with
 /// `ignore_preferred`, without its preferred size.
 fn variant_style(original: &Style, row: bool, ignore_preferred: bool) -> Style {
@@ -427,13 +436,13 @@ fn variant_style(original: &Style, row: bool, ignore_preferred: bool) -> Style {
         style.min_width = Length::Auto;
         style.max_width = Length::Auto;
         if ignore_preferred {
-            style.width = Length::Auto;
+            style.width = basis_keyword(original.basis);
         }
     } else {
         style.min_height = Length::Auto;
         style.max_height = Length::Auto;
         if ignore_preferred {
-            style.height = Length::Auto;
+            style.height = basis_keyword(original.basis);
         }
     }
     style
@@ -472,12 +481,19 @@ struct Baseline {
 }
 
 /// An era ends when a pool outgrows its baseline by this factor plus a slack for small trees (and for pools that were
-/// nearly empty when it began): as many entries as the tree has nodes, from `ERA_SLACK_MIN` to `ERA_SLACK_MAX`. Each
-/// pool reserves room for its era once it begins, slack included, so the slack follows the tree: one batch adds about
-/// as many entries as the tree has nodes, and a fixed slack of 1,024 made a document of six boxes hold 3 MB.
+/// nearly empty when it began): as many entries as the pool had, at least `ERA_SLACK_MIN`, at most as many as the tree
+/// has nodes and `ERA_SLACK_MAX`. Each pool reserves room for its era once it begins, slack included, so the slack
+/// follows the tree and the pool: a fixed slack of 1,024 made a document of six boxes hold 3 MB, and one as large as
+/// the tree for every pool made a page of 2,400 nodes reserve 9 times the layout entries it used and 270 KB of flex
+/// variants it had none of.
 const ERA_FACTOR: usize = 3;
 const ERA_SLACK_MIN: usize = 4;
 const ERA_SLACK_MAX: usize = 1024;
+
+/// A pool's slack: as many entries as it had, within `ERA_SLACK_MIN` and the era's slack (the tree's size).
+fn pool_slack(base: usize, slack: usize) -> usize {
+    base.clamp(ERA_SLACK_MIN, slack.max(ERA_SLACK_MIN))
+}
 
 /// The variants' slack: an eighth of the era's, at least 2 (a variant holds a whole style, 448 bytes; most items
 /// need none, and an item at most four).
@@ -763,11 +779,14 @@ impl Workspace {
 
     fn prepare(&mut self, capacity: usize) -> Result<(), PassError> {
         if let Some(baseline) = self.baseline {
-            let outgrown = |len: usize, base: usize| len > ERA_FACTOR * base + baseline.slack;
+            let outgrown = |len: usize, base: usize| {
+                len > ERA_FACTOR * base + pool_slack(base, baseline.slack)
+            };
             if outgrown(self.records.len(), baseline.records)
                 || outgrown(self.record_children.len(), baseline.record_children)
                 || self.variants.len()
-                    > ERA_FACTOR * baseline.variants + variant_slack(baseline.slack)
+                    > ERA_FACTOR * baseline.variants
+                        + variant_slack(pool_slack(baseline.variants, baseline.slack))
                 || outgrown(self.layout_entries.len(), baseline.layout_entries)
                 || outgrown(self.intrinsic_entries.len(), baseline.intrinsic_entries)
                 || outgrown(self.collapses.len(), baseline.collapses)
@@ -816,6 +835,7 @@ impl Workspace {
         let slack = baseline.slack;
         // An era holds at most its threshold plus one more full layout.
         fn ensure<T>(vec: &mut Vec<T>, base: usize, slack: usize) {
+            let slack = pool_slack(base, slack);
             let needed = (ERA_FACTOR + 1) * base + 2 * slack;
             if vec.capacity() < needed {
                 let generous = (ERA_FACTOR + 2) * base + 4 * slack;
@@ -823,11 +843,16 @@ impl Workspace {
             }
         }
         fn ensure_pool<T: Copy>(pool: &mut Pool<T>, base: usize, slack: usize) {
+            let slack = pool_slack(base, slack);
             pool.reserve((ERA_FACTOR + 1) * base + 2 * slack);
         }
         ensure_pool(&mut self.records, baseline.records, slack);
         ensure(&mut self.record_children, baseline.record_children, slack);
-        ensure(&mut self.variants, baseline.variants, variant_slack(slack));
+        ensure(
+            &mut self.variants,
+            baseline.variants,
+            variant_slack(pool_slack(baseline.variants, slack)),
+        );
         ensure_pool(&mut self.layout_entries, baseline.layout_entries, slack);
         ensure_pool(
             &mut self.intrinsic_entries,
@@ -1269,8 +1294,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // size): a box without them has the same layout in every containing block, and one cache entry for all.
         let style = self.style(node);
         let (bits, present) = key([
-            cb_width.filter(|_| percent_of_width(&style)),
-            cb_height.filter(|_| percent_of_height(&style)),
+            cb_width.filter(|_| percent_of_width(&style) || reads_room(&style, true)),
+            cb_height.filter(|_| percent_of_height(&style) || reads_room(&style, false)),
             forced_width,
             forced_height,
             limit_width,
@@ -1354,8 +1379,40 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             forced_width.or_else(|| dimension(style.width, cb_width, extra_width, &style));
         let mut height =
             forced_height.or_else(|| dimension(style.height, cb_height, extra_height, &style));
+        // Size keywords (CSS Sizing 3 §3.2): the width from the content, within the room the box has; `stretch`
+        // heights fill a definite containing block.
+        let room = cb_width.map(|cb| (cb - margin.horizontal()).max(0.0));
+        if width.is_none() && style.width.is_keyword() {
+            width = self.keyword_width(
+                node,
+                depth,
+                style.width,
+                (cb_width, cb_height),
+                extra_width,
+                room,
+            )?;
+        }
+        if height.is_none() && style.height == Length::Stretch {
+            height = cb_height.map(|cb| (cb - margin.vertical()).max(extra_height));
+        }
+        let limits = if style.min_width.is_keyword() || style.max_width.is_keyword() {
+            Some(self.keyword_limits(
+                node,
+                depth,
+                &style,
+                (cb_width, cb_height),
+                extra_width,
+                room,
+            )?)
+        } else {
+            None
+        };
+        let sized = width.is_some();
         if let Some(value) = width {
             width = Some(clamp_dimension(value, &style, true, cb_width, extra_width));
+            if let Some(limits) = limits {
+                width = Some(within(width.unwrap_or(value), limits));
+            }
         }
         if let Some(value) = height {
             height = Some(clamp_dimension(
@@ -1456,7 +1513,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         } else {
             (0.0, 0.0)
         };
-        loop {
+        let record = loop {
             let (gutter_width, gutter_height) = gutters;
             let record = self.lay_out_box(
                 node,
@@ -1482,7 +1539,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 collapse,
             )?;
             if style.overflow != Overflow::Auto || scrollbar == 0.0 {
-                return Ok(record);
+                break record;
             }
             let (wider, taller) = self.overflows(record, &style, padding, gutters);
             let next = (
@@ -1490,10 +1547,30 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 if wider { scrollbar } else { gutter_height },
             );
             if next == gutters {
-                return Ok(record);
+                break record;
             }
             gutters = next;
+        };
+        // A width the content gave, outside a keyword limit: laid out again at the limit.
+        if !sized && let Some(limits) = limits {
+            let laid = self.ws.records[record as usize].width;
+            let limited = within(laid, limits);
+            if limited != laid {
+                return self.compute_core(
+                    node,
+                    depth,
+                    cb_width,
+                    cb_height,
+                    Some(limited),
+                    forced_height,
+                    None,
+                    limit_height,
+                    collapse,
+                    indefinite_height,
+                );
+            }
         }
+        Ok(record)
     }
 
     /// Whether a laid-out box's content goes past its scrollport, across and down: a leaf's content (as measured)
@@ -1714,7 +1791,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.table(node, depth, sizes, limit_width)?
         } else if style.display == Display::Grid {
             self.grid(node, depth, sizes, limit_width)?
-        } else if style.display.is_block() || style.display.is_table_part() {
+        } else if style.display.is_block()
+            || style.display.is_table_part()
+            // A layout source never shows a `display: contents` node, but for a root: laid out as a block.
+            || style.display == Display::Contents
+        {
             self.block(node, depth, sizes, limit_width, collapse)?
         } else {
             self.flex(node, depth, sizes, limit_width)?
@@ -1727,6 +1808,64 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             record_mut.flags |= HORIZONTAL_BAR;
         }
         Ok(record)
+    }
+
+    /// The border-box width a size keyword gives a box: its min-content or max-content width, its fit-content width
+    /// within `room`, or `room` itself (`stretch`; none without a definite room).
+    fn keyword_width(
+        &mut self,
+        node: u32,
+        depth: usize,
+        keyword: Length,
+        (cb_width, cb_height): (Option<f64>, Option<f64>),
+        extra: f64,
+        room: Option<f64>,
+    ) -> Result<Option<f64>, PassError> {
+        let gutter = scroll_gutter(&self.style(node));
+        let content = |this: &mut Self, minimum: bool| -> Result<f64, PassError> {
+            Ok(
+                this.intrinsic_content(node, depth, true, minimum, cb_width, cb_height, None)?
+                    + extra
+                    + gutter,
+            )
+        };
+        Ok(match keyword {
+            Length::MinContent => Some(content(self, true)?),
+            Length::MaxContent => Some(content(self, false)?),
+            Length::FitContent => {
+                let max = content(self, false)?;
+                Some(match room {
+                    Some(room) if room < max => f64::max(room, content(self, true)?),
+                    _ => max,
+                })
+            }
+            Length::Stretch => room.map(|room| room.max(extra)),
+            _ => None,
+        })
+    }
+
+    /// The widths a box's keyword `min-width` and `max-width` give (none for one that is not a keyword).
+    fn keyword_limits(
+        &mut self,
+        node: u32,
+        depth: usize,
+        style: &Style,
+        cbs: (Option<f64>, Option<f64>),
+        extra: f64,
+        room: Option<f64>,
+    ) -> Result<(Option<f64>, Option<f64>), PassError> {
+        let (min, max) = (style.min_width, style.max_width);
+        let low = if min.is_keyword() {
+            self.keyword_width(node, depth, min, cbs, extra, room)?
+        } else {
+            None
+        };
+        let high = if max.is_keyword() {
+            self.keyword_width(node, depth, max, cbs, extra, room)?
+        } else {
+            None
+        };
+        Ok((low, high))
     }
 
     /// Ask the measurer, or answer from the leaf's cache: a measurer is deterministic, so a request it answered for
@@ -1889,6 +2028,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             _ => None,
         };
+        // A min-content or max-content width contributes that size to both intrinsic sizes.
+        let minimum = match (row, if row { style.width } else { style.height }) {
+            (true, Length::MinContent) => true,
+            (true, Length::MaxContent) => false,
+            _ => minimum,
+        };
         let mut result = match specified.or(transferred) {
             Some(size) => size,
             None => {
@@ -1898,6 +2043,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
         };
         result = clamp_dimension(result, &style, row, reference, extra);
+        if row && (style.min_width.is_keyword() || style.max_width.is_keyword()) {
+            let limits =
+                self.keyword_limits(node, depth, &style, (cb_width, cb_height), extra, None)?;
+            result = within(result, limits);
+        }
         self.store_intrinsic(node, flags, bits, present, result)?;
         Ok(result)
     }
@@ -4445,8 +4595,6 @@ fn percent_of_height(style: &Style) -> bool {
     percent(style.height) || percent(style.min_height) || percent(style.max_height)
 }
 
-/// A block container that starts a formatting context of its own: a scroll container, or one whose content is
-/// aligned (`align-content` other than normal, which the style spells `stretch`).
 /// What `clear` does to the floats a max-content width counts beside the next box.
 fn clear_sides(clear: Clear, lefts: &mut f64, rights: &mut f64) {
     if matches!(clear, Clear::Left | Clear::Both) {
@@ -4457,6 +4605,8 @@ fn clear_sides(clear: Clear, lefts: &mut f64, rights: &mut f64) {
     }
 }
 
+/// A block container that starts a formatting context of its own: a scroll container, or one whose content is
+/// aligned (`align-content` other than normal, which the style spells `stretch`).
 fn independent_context(style: &Style) -> bool {
     scroll_container(style)
         || style.align_content != AlignContent::Stretch
@@ -4556,6 +4706,22 @@ fn dimension(length: Length, reference: Option<f64>, extra: f64, style: &Style) 
     Some(f64::max(extra, value + content_box))
 }
 
+/// `value` within keyword limits (a maximum, then a minimum that wins over it).
+fn within(value: f64, (low, high): (Option<f64>, Option<f64>)) -> f64 {
+    let value = high.map_or(value, |high| value.min(high));
+    low.map_or(value, |low| value.max(low))
+}
+
+/// A size of the box reads the room its containing block leaves (`fit-content`, `stretch`): its layout depends on it.
+fn reads_room(style: &Style, row: bool) -> bool {
+    let reads = |length: Length| matches!(length, Length::FitContent | Length::Stretch);
+    if row {
+        reads(style.width) || reads(style.min_width) || reads(style.max_width)
+    } else {
+        style.height == Length::Stretch
+    }
+}
+
 fn clamp_dimension(
     value: f64,
     style: &Style,
@@ -4563,6 +4729,20 @@ fn clamp_dimension(
     reference: Option<f64>,
     extra: f64,
 ) -> f64 {
+    // A table cell's, row's or row group's min-height and max-height do nothing (CSS 2.1 §17.5.3 leaves them
+    // undefined; Chromium ignores them).
+    if !row
+        && matches!(
+            style.display,
+            Display::TableCell
+                | Display::TableRow
+                | Display::TableRowGroup
+                | Display::TableHeaderGroup
+                | Display::TableFooterGroup
+        )
+    {
+        return value.max(extra);
+    }
     let minimum = dimension(
         if row {
             style.min_width
@@ -4772,3 +4952,90 @@ fn auto_margins(used: Edges, specified: &EdgeLengths, row: bool, value: f64) -> 
 
 #[cfg(test)]
 const _: () = assert!(std::mem::size_of::<BoxRecord>() == 128);
+
+impl<T> Pool<T> {
+    /// Bytes its chunks hold (a memory audit).
+    #[cfg(test)]
+    fn heap_bytes(&self) -> usize {
+        self.chunks
+            .iter()
+            .map(|chunk| chunk.capacity())
+            .sum::<usize>()
+            * std::mem::size_of::<T>()
+            + self.chunks.capacity() * std::mem::size_of::<Vec<T>>()
+    }
+}
+
+impl Workspace {
+    /// Bytes each of its stores holds (a memory audit).
+    #[cfg(test)]
+    pub(crate) fn heap_report(&self) -> Vec<(&'static str, usize)> {
+        fn vec<T>(vec: &Vec<T>) -> usize {
+            vec.capacity() * std::mem::size_of::<T>()
+        }
+        vec![
+            ("records", self.records.heap_bytes()),
+            (
+                "  records used",
+                self.records.len() * std::mem::size_of::<BoxRecord>(),
+            ),
+            (
+                "  layout entries used",
+                self.layout_entries.len() * std::mem::size_of::<LayoutEntry>(),
+            ),
+            (
+                "  variants used",
+                self.variants.len() * std::mem::size_of::<VariantRecord>(),
+            ),
+            (
+                "  measures used",
+                self.measures.len() * std::mem::size_of::<MeasureEntry>(),
+            ),
+            ("record_children", vec(&self.record_children)),
+            ("sources", vec(&self.sources)),
+            ("variants", vec(&self.variants)),
+            ("layout_entries", self.layout_entries.heap_bytes()),
+            ("intrinsic_entries", self.intrinsic_entries.heap_bytes()),
+            ("collapses", self.collapses.heap_bytes()),
+            ("last_baselines", self.last_baselines.heap_bytes()),
+            ("measures", vec(&self.measures) + vec(&self.spare_measures)),
+            (
+                "scratch",
+                vec(&self.items)
+                    + vec(&self.lines)
+                    + vec(&self.line_items)
+                    + vec(&self.flow)
+                    + vec(&self.children)
+                    + vec(&self.results)
+                    + vec(&self.statics)
+                    + vec(&self.unfrozen)
+                    + vec(&self.computed_stamp)
+                    + vec(&self.computed),
+            ),
+            (
+                "inline",
+                vec(&self.inline_entries)
+                    + vec(&self.inline_extents)
+                    + vec(&self.inline_rects)
+                    + vec(&self.inline_slot),
+            ),
+        ]
+    }
+}
+
+/// The sizes of the workspace's per-node entries (a memory audit, see `retained::tests::print_per_node_sizes`).
+#[cfg(test)]
+pub(crate) fn print_sizes() {
+    use std::mem::size_of;
+    println!(
+        "BoxRecord {} LayoutEntry {} IntrinsicEntry {} SourceSlots {} Heads {} MeasureEntry {} VariantRecord {} Collapse {}",
+        size_of::<BoxRecord>(),
+        size_of::<LayoutEntry>(),
+        size_of::<IntrinsicEntry>(),
+        size_of::<SourceSlots>(),
+        size_of::<Heads>(),
+        size_of::<MeasureEntry>(),
+        size_of::<VariantRecord>(),
+        size_of::<Collapse>()
+    );
+}

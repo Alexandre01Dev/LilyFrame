@@ -511,6 +511,51 @@ public sealed class RustUiPaintTests
     }
 
     [Fact]
+    public void SizeKeywordsGoThroughTheAbi()
+    {
+        // Document ABI 23: in a 300 wide block, a block holding a 40 and a 30 wide box (inline-blocks), max-content wide
+        // (70), and another min-content wide (40, two lines).
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle Holder(UiLength width) => Box(0, 0) with { Display = UiDisplay.Block, Width = width, Height = UiLength.Auto };
+        UiStyle Piece(double width) => Box(width, 10) with { Display = UiDisplay.InlineBlock };
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+        [
+            UiOperation.Insert(UiNodeRef.None, Box(300, 100) with { Display = UiDisplay.Block }),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Holder(UiLength.MaxContent)),
+            UiOperation.Insert(UiNodeRef.Inserted(1), Piece(40)),
+            UiOperation.Insert(UiNodeRef.Inserted(1), Piece(30)),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Holder(UiLength.MinContent)),
+            UiOperation.Insert(UiNodeRef.Inserted(4), Piece(40)),
+            UiOperation.Insert(UiNodeRef.Inserted(4), Piece(30)),
+        ], text, out _));
+        UiSceneItem[] scene = new UiSceneItem[7];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        Assert.Equal((70.0, 10.0), (scene[1].Width, scene[1].Height));
+        Assert.Equal((40.0, 20.0), (scene[4].Width, scene[4].Height));
+    }
+
+    [Fact]
+    public void ContentsNodesGiveTheirChildrenToTheirParent()
+    {
+        // Document ABI 22: in a 300 wide flex row after a 50 wide item, a display: contents node holding a 60 wide box:
+        // the box is the row's item at 50, the contents node an empty box at the origin.
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+        [
+            UiOperation.Insert(UiNodeRef.None, Box(300, 40)),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Box(50, 10)),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Box(0, 0) with { Display = UiDisplay.Contents }),
+            UiOperation.Insert(UiNodeRef.Inserted(2), Box(60, 20)),
+        ], text, out _));
+        UiSceneItem[] scene = new UiSceneItem[4];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        Assert.Equal((0.0, 0.0, 0.0, 0.0), (scene[2].X, scene[2].Y, scene[2].Width, scene[2].Height));
+        Assert.Equal((50.0, 60.0), (scene[3].X, scene[3].Width));
+    }
+
+    [Fact]
     public void FloatsAndClearGoThroughTheAbi()
     {
         // Document ABI 21: a 40 × 30 left float and a 20 × 10 right one in a 100 wide block, a flow root beside them

@@ -924,3 +924,40 @@ flow at their side, at their shrink-to-fit width, as high as they may; line boxe
 context roots and measured content beside them; `clear` below them; a formatting context's root as tall as its
 floats. The host maps `inline-start` and `inline-end` by the direction. Document ABIs 1 to 20 are refused; 84 static
 asserts.
+
+## Document ABI 22: display: contents
+
+No structure changes: `LF_UI_DISPLAY_CONTENTS` (19; C# `UiDisplay.Contents`) is CSS `display: contents` (CSS Display 3
+§2.5), as Chromium lays it out:
+
+- the node has no box of its own: its children are laid out in its place, as its parent's (a flex parent's items, a
+  grid's, its block's lines and blocks), and its own box properties (sizes, padding, borders, margins, background,
+  position, `z-index`) do nothing;
+- it stays in the tree, for events (a pointer event bubbles through it), focus and the accessibility tree, with an
+  empty box at the origin, as Chromium's `getBoundingClientRect` gives it (its subtree's bounds are its children's);
+- it is painted as nothing, never hit, never a stacking context; what it holds is painted and hit as its parent's
+  children are.
+
+The layout sees the tree as boxes do (`retained::Boxes`: a contents node's children in its place); placement gives a
+contents node's children the records of the box it is in. A root that is one is laid out as a block. Document ABIs 1
+to 21 are refused; 85 static asserts.
+
+## Document ABI 23: size keywords
+
+No structure changes: four `lf_ui_length` units (C# `UiLengthUnit`, `UiLength.MinContent` and the like;
+`flex::Length::MinContent`, `MaxContent`, `FitContent`, `Stretch`), value zero, for `width`, `height`, their `min-` and
+`max-` and the flex basis; in a margin, a padding, an inset or a gap they are malformed. As Edge 158 sizes them
+(CSS Sizing 3 §3.2, CSS Sizing 4 `stretch`):
+
+- `LF_UI_LENGTH_MIN_CONTENT` and `_MAX_CONTENT` (3, 4): the box's min-content or max-content width, its padding and
+  borders added, whatever its `box-sizing`; such a width contributes that size to its container's intrinsic sizes;
+- `_FIT_CONTENT` (5): its max-content width within the room its containing block leaves (less its margins), never
+  under its min-content width;
+- `_STRETCH` (6): that room (`-webkit-fill-available`); as a height, a definite containing block's height less the
+  margins;
+- in the block axis the others behave as `auto`, as in Chromium;
+- as `min-width` or `max-width` they limit the width (a box sized by its content is laid out again at the limit); as a
+  flex basis they give the base size as that width would.
+
+A box whose size reads the room (`fit-content`, `stretch`) is cached by its containing block's size. Document ABIs 1
+to 22 are refused; 86 static asserts.

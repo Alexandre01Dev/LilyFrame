@@ -51,6 +51,9 @@ public enum UiDisplay : uint
     Grid = 17,
     /// <summary>An inline-level grid: one unbreakable box in a line.</summary>
     InlineGrid = 18,
+    /// <summary>CSS <c>display: contents</c> (document ABI 22): no box of its own; its children are laid out and painted
+    /// in its place, as its parent's. It stays in the tree (events, focus, accessibility) with an empty box.</summary>
+    Contents = 19,
 }
 
 /// <summary>
@@ -676,6 +679,15 @@ public enum UiLengthUnit : uint
     Points = 1,
     /// <summary>0 to 100 of the containing block (margins and padding: of its width).</summary>
     Percent = 2,
+    /// <summary>Document ABI 23, sizes, their limits and the flex basis only (value 0): the min-content size.</summary>
+    MinContent = 3,
+    /// <summary>The max-content size.</summary>
+    MaxContent = 4,
+    /// <summary>The max-content size within the room the containing block leaves, never under the min-content one.
+    /// </summary>
+    FitContent = 5,
+    /// <summary>The room the containing block leaves (<c>-webkit-fill-available</c>).</summary>
+    Stretch = 6,
 }
 
 /// <summary>A CSS length (<c>lf_ui_length</c>, 16 bytes). The default value is <see cref="Auto"/>.</summary>
@@ -706,6 +718,18 @@ public readonly record struct UiLength
 
     /// <summary>A percentage, 0 to 100 (not 0 to 1).</summary>
     public static UiLength Percent(double value) => new(UiLengthUnit.Percent, value);
+
+    /// <summary><c>min-content</c> (document ABI 23; sizes, their limits and the flex basis only).</summary>
+    public static UiLength MinContent => new(UiLengthUnit.MinContent, 0);
+
+    /// <summary><c>max-content</c>.</summary>
+    public static UiLength MaxContent => new(UiLengthUnit.MaxContent, 0);
+
+    /// <summary><c>fit-content</c>.</summary>
+    public static UiLength FitContent => new(UiLengthUnit.FitContent, 0);
+
+    /// <summary><c>stretch</c> (<c>-webkit-fill-available</c>).</summary>
+    public static UiLength Stretch => new(UiLengthUnit.Stretch, 0);
 }
 
 /// <summary>Physical edge lengths (<c>lf_ui_edge_lengths</c>, 64 bytes).</summary>

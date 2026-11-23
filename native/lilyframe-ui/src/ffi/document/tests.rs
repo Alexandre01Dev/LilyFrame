@@ -339,16 +339,16 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 21);
+    assert_eq!(lf_ui_document_abi_version(), 23);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
     // 80 bytes shorter; 4: pointer events without paths; 5: no semantic block, records 32 bytes shorter) are refused
     // explicitly, never misread as version 9; 6 had the label range reserved, 7 every box a containing block, 8
     // styles 8 bytes shorter, 9 reserved words where the justification is, 10 styles 16 bytes shorter and a line
     // height of 0 for normal, 11 styles 8 bytes shorter and tree-order painting, 12 no line boxes (a container's text
     // fields had to be zero), 13 styles 8 bytes shorter, 14 styles 40 bytes shorter, 15 styles 112 bytes shorter, 16 styles 16 bytes shorter, 17 no scrolling, 18 no
-    // fixed position, 19 and 20 styles 8 and 16 bytes shorter.
+    // fixed position, 19 and 20 styles 8 and 16 bytes shorter, 21 no `display: contents`, 22 no size keywords.
     for refused in [
-        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
     ] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(
@@ -586,7 +586,7 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
         },
         // Unknown enumeration tags, one per enumeration.
         with_style(RawStyle {
-            display: 19,
+            display: 20,
             ..child.style
         }),
         with_style(RawStyle {
@@ -2030,4 +2030,67 @@ fn floats_round_trip_through_the_abi() {
         )
         .is_some()
     );
+}
+
+/// The size keywords (document ABI 23) decode in sizes, their limits and the flex basis, value zero, and encode back;
+/// in a margin, a padding, an inset or a gap, or with a value, they are malformed.
+#[test]
+fn size_keywords_round_trip_through_the_abi() {
+    use crate::flex::Length;
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let keyword = |unit: u32| RawLength {
+        unit,
+        reserved: 0,
+        value: 0.0,
+    };
+    let raw = RawStyle {
+        width: keyword(3),
+        min_width: keyword(4),
+        max_width: keyword(5),
+        basis: keyword(6),
+        ..base
+    };
+    let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+    assert_eq!(
+        (
+            style.layout.width,
+            style.layout.min_width,
+            style.layout.max_width,
+            style.layout.basis
+        ),
+        (
+            Length::MinContent,
+            Length::MaxContent,
+            Length::FitContent,
+            Length::Stretch
+        )
+    );
+    assert_eq!(raw_style(&style), raw);
+    let valued = RawLength {
+        value: 1.0,
+        ..keyword(3)
+    };
+    for malformed in [
+        RawStyle {
+            width: valued,
+            ..raw
+        },
+        RawStyle {
+            width: keyword(7),
+            ..raw
+        },
+        RawStyle {
+            row_gap: keyword(3),
+            ..raw
+        },
+        RawStyle {
+            margin: RawEdgeLengths {
+                left: keyword(4),
+                ..raw.margin
+            },
+            ..raw
+        },
+    ] {
+        assert!(decode_style(&malformed, FIELD_ALL, semantic_fields::ALL).is_none());
+    }
 }
