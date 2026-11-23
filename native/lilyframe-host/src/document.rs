@@ -728,6 +728,22 @@ impl Document {
     }
 
     /// A node's border box as last laid out (refresh the scene first).
+    /// A node's boxes as the CSSOM View reads them (document ABI 26), and its offset parent: None when it has no box
+    /// (display none on it or an ancestor, display contents, not laid out yet).
+    pub fn read_box(&mut self, n: usize) -> Option<(core::LayoutBox, Option<usize>)> {
+        let id = *self.ids.get(n)?;
+        let mut boxes = [core::LayoutBox::default()];
+        let mut result = core::PointerResult::default();
+        // SAFETY: one live identifier, one box to fill.
+        let status = unsafe { core::lf_ui_document_read_boxes(self.doc, &id, 1, boxes.as_mut_ptr(), 1, &mut result) };
+        let b = boxes[0];
+        if status != core::OK || b.flags & core::BOX_LAID_OUT == 0 {
+            return None;
+        }
+        let parent = if b.offset_parent.is_none() { None } else { self.node_of(b.offset_parent) };
+        Some((b, parent))
+    }
+
     pub fn box_of(&self, n: usize) -> Option<core::SceneItem> {
         let id = self.ids.get(n)?;
         self.scene_index.get(id).map(|&i| self.scene[i])

@@ -75,6 +75,31 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let dy = view.shift(Some(node)) as f64;
             Some(format!("[{},{},{},{}]", b.x, b.y + dy, b.width, b.height))
         }
+        "layout" => {
+            // The CSSOM View's boxes (ABI 26): [x, y, width, height, flags (1 scrolls, 2 fixed, 4 inline), margin, border,
+            // padding (left, top, right, bottom each), client width and height, scroll width and height, scroll x and y,
+            // the offset parent's id (-1 for none), offset x and y]; [] for an element without a box.
+            let Some(&node) = arg.trim().parse::<i32>().ok().and_then(|id| data.element_node.get(&id)) else { return Some("[]".into()) };
+            let Some((b, parent)) = view.doc.read_box(node) else { return Some("[]".into()) };
+            let dy = view.shift(Some(node)) as f64;
+            // The root as an offset parent: the window's box around the page has no element; its html element (which the DOM
+            // reads as body) stands for it.
+            let parent = parent
+                .and_then(|p| {
+                    element_of(&view.page, &data.node_element, p).or_else(|| {
+                        let html = view.page.nodes[p].children.first().copied().filter(|_| p == view.page.root())?;
+                        data.node_element.get(&html).copied()
+                    })
+                })
+                .unwrap_or(-1);
+            let flags = (b.flags & crate::core::BOX_SCROLLS != 0) as u32 | ((b.flags & crate::core::BOX_FIXED != 0) as u32) << 1 | ((b.flags & crate::core::BOX_INLINE != 0) as u32) << 2;
+            let mut values: Vec<f64> = vec![b.x, b.y + dy, b.width, b.height, flags as f64];
+            values.extend(b.margin);
+            values.extend(b.border);
+            values.extend(b.padding);
+            values.extend([b.client_width, b.client_height, b.scroll_width, b.scroll_height, b.scroll_x, b.scroll_y, parent as f64, b.offset_x, b.offset_y]);
+            Some(format!("[{}]", values.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")))
+        }
         "script.load" => {
             let src = arg.trim_matches('"');
             data.sources

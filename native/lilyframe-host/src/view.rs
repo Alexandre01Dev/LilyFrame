@@ -188,6 +188,8 @@ pub struct View {
     pub(crate) field_down_point: (f32, f32),
     /// A key the view used: the character it would type is not typed (FrogUI's SwallowTypedCharacters).
     pub(crate) swallow_text: bool,
+    /// Ctrl held (a list box's Ctrl+click adds or takes away an option).
+    pub(crate) ctrl: bool,
     pub cursor: CursorShape,
     pub frames: u64,
     wake: Option<Instant>,
@@ -266,6 +268,7 @@ impl View {
             field_down_at: now - Duration::from_secs(10),
             field_down_point: (0.0, 0.0),
             swallow_text: false,
+            ctrl: false,
             cursor: CursorShape::Default,
             frames: 0,
             wake: None,
@@ -673,6 +676,15 @@ impl View {
             rect
         };
         match owner {
+            Some(n)
+                if matches!(self.page.nodes[n].control, Control::Range | Control::ColorWell | Control::Progress | Control::Meter)
+                    && self.page.nodes[n].gauge.is_some() =>
+            {
+                if c.rgba != FILL_MARKER {
+                    list.rect(rect, c.rgba, 0.0, None);
+                }
+                self.paint_gauge(list, rect, n);
+            }
             Some(n) if self.page.nodes[n].control != Control::None => self.paint_control_face(list, rect, n, c.rgba),
             _ if c.rgba != FILL_MARKER => list.rect(fill, c.rgba, top, (bottom != top).then_some(bottom)),
             _ => {}
@@ -932,6 +944,66 @@ impl View {
             a = self.page.nodes[n].parent;
         }
         false
+    }
+
+    /// A slider, a colour well, a progress bar or a meter as Edge 158 draws them: an 8 px track, centred, its ends round,
+    /// #EFEFEF in #B2B2B2 (a meter's in #CBCBCB), filled #0075FF in #3B75BA to its value (a meter's #107C10, #FFB900 or
+    /// #D83B01 by region); a slider's 16 px thumb #0075FF; a colour well's swatch 4 px inside its padding, in #777777.
+    fn paint_gauge(&self, list: &mut DrawList, rect: Rect, n: usize) {
+        let node = &self.page.nodes[n];
+        let Some(gauge) = node.gauge.as_ref() else { return };
+        let b = node.style.border();
+        // The padding's values whatever their units, as the C# reads them.
+        let p: [f64; 4] = [0, 1, 2, 3].map(|i| node.style.f64_at(216 + 16 * i + 8));
+        let content = Rect::new(
+            rect.x + (b[0] + p[0]) as f32,
+            rect.y + (b[1] + p[1]) as f32,
+            rect.w - (b[0] + b[2] + p[0] + p[2]) as f32,
+            rect.h - (b[1] + b[3] + p[1] + p[3]) as f32,
+        );
+        if node.control == Control::ColorWell {
+            let swatch = Rect::new(content.x + 2.0, content.y + 4.0, content.w - 4.0, content.h - 8.0);
+            if swatch.w > 0.0 && swatch.h > 0.0 {
+                list.rect(swatch, gauge.rgba, 0.0, None);
+                list.ring(swatch, 0x777777FF, 1.0, 0.0);
+            }
+            return;
+        }
+        let track = Rect::new(content.x, content.y + (content.h - 8.0) / 2.0, content.w, 8.0);
+        if track.w <= 0.0 {
+            return;
+        }
+        let meter = node.control == Control::Meter;
+        list.rect(track, 0xEFEFEFFF, 4.0, None);
+        list.ring(track, if meter { 0xCBCBCBFF } else { 0xB2B2B2FF }, 1.0, 4.0);
+        if node.control == Control::Progress && gauge.indeterminate {
+            return;
+        }
+        let fraction = gauge.fraction() as f32;
+        let end = if node.control == Control::Range {
+            content.x + 8.0 + (content.w - 16.0) * fraction
+        } else {
+            content.x + content.w * fraction
+        };
+        if end > track.x {
+            let filled = Rect::new(track.x, track.y, end - track.x, track.h);
+            let fill = if !meter {
+                0x0075FFFF
+            } else {
+                match gauge.region() {
+                    0 => 0x107C10FF,
+                    1 => 0xFFB900FF,
+                    _ => 0xD83B01FF,
+                }
+            };
+            list.rect(filled, fill, 4.0, None);
+            if !meter {
+                list.ring(filled, 0x3B75BAFF, 1.0, 4.0);
+            }
+        }
+        if node.control == Control::Range {
+            list.rect(Rect::new(end - 8.0, content.y + content.h / 2.0 - 8.0, 16.0, 16.0), 0x0075FFFF, 8.0, None);
+        }
     }
 
     fn paint_control_face(&self, list: &mut DrawList, rect: Rect, n: usize, rgba: u32) {

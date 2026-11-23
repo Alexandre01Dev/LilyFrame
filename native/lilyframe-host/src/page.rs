@@ -80,6 +80,51 @@ pub enum Control {
     TextField = 1,
     TextArea = 2,
     Button = 3,
+    /// A drop-down list: its face and frame as a control's (no menu yet).
+    Select = 6,
+    /// A list box (select multiple, or a size over one): its options in rows.
+    ListBox = 7,
+    /// An option of a list box: `checked` when chosen.
+    ListOption = 8,
+    /// A slider, a colour well, a progress bar, a meter: drawn from their `gauge`.
+    Range = 9,
+    ColorWell = 10,
+    Progress = 11,
+    Meter = 12,
+}
+
+/// A slider's, progress bar's or meter's value, its range and a meter's regions; a colour well's colour in `rgba`
+/// (the C# `LilyGauge`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Gauge {
+    pub value: f64,
+    pub min: f64,
+    pub max: f64,
+    pub low: f64,
+    pub high: f64,
+    pub optimum: f64,
+    pub indeterminate: bool,
+    pub rgba: u32,
+}
+
+impl Gauge {
+    /// Where the value is in the range, 0 to 1.
+    pub fn fraction(&self) -> f64 {
+        if self.max > self.min { ((self.value - self.min) / (self.max - self.min)).clamp(0.0, 1.0) } else { 0.0 }
+    }
+
+    /// A meter's region for its value (HTML's meter algorithm): 0 optimum, 1 suboptimal, 2 even less good.
+    pub fn region(&self) -> u32 {
+        if self.optimum < self.low {
+            if self.value < self.low { 0 } else if self.value <= self.high { 1 } else { 2 }
+        } else if self.optimum > self.high {
+            if self.value > self.high { 0 } else if self.value >= self.low { 1 } else { 2 }
+        } else if self.value >= self.low && self.value <= self.high {
+            0
+        } else {
+            1
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,6 +214,13 @@ pub struct Node {
     pub media: Option<(String, u8)>,
     /// A replaced element's natural size (bundle format 5): the core measures its leaf by it.
     pub natural: Option<(f64, f64)>,
+    /// A slider's, progress bar's or meter's value and range, a colour well's colour (bundle format 6).
+    pub gauge: Option<Gauge>,
+    /// A list box's or option's choice: chosen, disabled, multiple, and the list's text colour (bundle format 6).
+    pub checked: bool,
+    pub disabled: bool,
+    pub multiple: bool,
+    pub list_text_rgba: u32,
 }
 
 /// The properties a bundle record carries, by tag.
@@ -201,6 +253,8 @@ pub mod prop {
     pub const SELECTION: u16 = 26;
     pub const MEDIA: u16 = 27;
     pub const NATURAL: u16 = 28;
+    pub const GAUGE: u16 = 29;
+    pub const CHOICE: u16 = 30;
     pub const COUNT: usize = 28;
 }
 
@@ -339,6 +393,13 @@ impl Node {
                     1 => Control::TextField,
                     2 => Control::TextArea,
                     3 => Control::Button,
+                    6 => Control::Select,
+                    7 => Control::ListBox,
+                    8 => Control::ListOption,
+                    9 => Control::Range,
+                    10 => Control::ColorWell,
+                    11 => Control::Progress,
+                    12 => Control::Meter,
                     _ => Control::None,
                 }
             }
@@ -386,6 +447,15 @@ impl Node {
             }
             prop::MEDIA => self.media = Some((r.str()?, r.u8()?)),
             prop::NATURAL => self.natural = Some((r.f64()?, r.f64()?)),
+            prop::GAUGE => {
+                let (value, min, max, low, high, optimum) = (r.f64()?, r.f64()?, r.f64()?, r.f64()?, r.f64()?, r.f64()?);
+                self.gauge = Some(Gauge { value, min, max, low, high, optimum, indeterminate: r.u8()? != 0, rgba: r.u32()? });
+            }
+            prop::CHOICE => {
+                let flags = r.u8()?;
+                (self.checked, self.disabled, self.multiple) = (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0);
+                self.list_text_rgba = r.u32()?;
+            }
             _ => {}
         }
         Some(())
@@ -430,6 +500,11 @@ impl Node {
             }
             prop::MEDIA => self.media = from.media.clone(),
             prop::NATURAL => self.natural = from.natural,
+            prop::GAUGE => self.gauge = from.gauge.clone(),
+            prop::CHOICE => {
+                (self.checked, self.disabled, self.multiple, self.list_text_rgba) =
+                    (from.checked, from.disabled, from.multiple, from.list_text_rgba);
+            }
             _ => {}
         }
     }
@@ -477,6 +552,12 @@ impl Node {
         );
         check(prop::MEDIA, self.media == other.media);
         check(prop::NATURAL, self.natural == other.natural);
+        check(prop::GAUGE, self.gauge == other.gauge);
+        check(
+            prop::CHOICE,
+            (self.checked, self.disabled, self.multiple, self.list_text_rgba)
+                == (other.checked, other.disabled, other.multiple, other.list_text_rgba),
+        );
         out
     }
 

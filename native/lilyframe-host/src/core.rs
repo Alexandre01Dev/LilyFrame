@@ -211,6 +211,37 @@ pub struct KeyEvent {
 
 #[derive(Debug, Clone, Copy, Default)]
 #[repr(C)]
+/// A node's boxes as the CSSOM View reads them (`lf_ui_box`, document ABI 26).
+pub struct LayoutBox {
+    pub node: NodeId,
+    pub flags: u32,
+    pub reserved: u32,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    /// Left, top, right, bottom each.
+    pub margin: [f64; 4],
+    pub border: [f64; 4],
+    pub padding: [f64; 4],
+    pub client_width: f64,
+    pub client_height: f64,
+    pub scroll_width: f64,
+    pub scroll_height: f64,
+    pub scroll_x: f64,
+    pub scroll_y: f64,
+    pub offset_parent: NodeId,
+    pub offset_x: f64,
+    pub offset_y: f64,
+}
+
+pub const BOX_LAID_OUT: u32 = 1;
+pub const BOX_SCROLLS: u32 = 2;
+pub const BOX_FIXED: u32 = 4;
+pub const BOX_INLINE: u32 = 8;
+
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
 pub struct PointerResult {
     pub scene_revision: u64,
     pub count: u32,
@@ -301,6 +332,7 @@ const _: () = {
     assert!(size_of::<KeyInput>() == 40);
     assert!(size_of::<KeyEvent>() == 48);
     assert!(size_of::<PointerResult>() == 24);
+    assert!(size_of::<LayoutBox>() == 232);
     assert!(size_of::<FontMetrics>() == 40);
     assert!(size_of::<GlyphAdvance>() == 16);
     assert!(size_of::<KernPair>() == 16);
@@ -330,6 +362,14 @@ unsafe extern "C" {
         out: *mut BatchResult,
     ) -> u32;
     pub fn lf_ui_document_read_scene(document: *mut Document, items: *mut SceneItem, capacity: u32, out: *mut SceneInfo) -> u32;
+    pub fn lf_ui_document_read_boxes(
+        document: *mut Document,
+        nodes: *const NodeId,
+        node_count: u32,
+        boxes: *mut LayoutBox,
+        box_capacity: u32,
+        out: *mut PointerResult,
+    ) -> u32;
     pub fn lf_ui_document_read_paint(
         document: *mut Document,
         commands: *mut PaintCommand,
