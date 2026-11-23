@@ -276,6 +276,26 @@ pub enum AlignContent {
     SpaceEvenly,
 }
 
+/// CSS `float` (CSS 2.1 §9.5): a child of a block container out of the flow, at its left or right, the line boxes
+/// beside it shortened. Ignored on a flex or grid item and on an absolute or fixed box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Float {
+    #[default]
+    None,
+    Left,
+    Right,
+}
+
+/// CSS `clear` (CSS 2.1 §9.5.2): the floats of its block formatting context a block-level box or a float goes below.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Clear {
+    #[default]
+    None,
+    Left,
+    Right,
+    Both,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Position {
     /// In flow, offset by its insets; a containing block for absolute descendants.
@@ -368,6 +388,9 @@ pub struct Style {
     /// Preferred width / height ratio, in the sizing box selected by `box_sizing`.
     pub aspect_ratio: Option<f64>,
     pub position: Position,
+    /// `float` and `clear`, which go with the position.
+    pub float: Float,
+    pub clear: Clear,
     pub inset: EdgeLengths,
     pub overflow: Overflow,
     /// The width of the box's scrollbars: `overflow: scroll` reserves it on both axes (the vertical bar's from the
@@ -481,6 +504,8 @@ impl Style {
         box_sizing: BoxSizing::ContentBox,
         aspect_ratio: None,
         position: Position::Relative,
+        float: Float::None,
+        clear: Clear::None,
         inset: EdgeLengths::AUTO,
         overflow: Overflow::Visible,
         scrollbar_width: 0.0,

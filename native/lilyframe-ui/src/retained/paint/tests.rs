@@ -4940,6 +4940,460 @@ fn margin_patches_carry_margin_trim() {
     assert_eq!(rects_of(&document, &ids[1..])[0].1, 1.0);
 }
 
+/// Floats (CSS 2.1 §9.5) with the boxes Edge 158 gives the same blocks in a 300 wide container: side by side and at
+/// the right, a block under them, a flow root beside them (narrowed), `clear` below them; a float that does not fit
+/// goes down, and none goes above an earlier one; a flow root holds its floats, a block does not; float margins; a
+/// nested block's floats push a later flow root, lower when it does not fit beside them; clearance swallows a margin
+/// it exceeds; a float shrinks to its content; a float in a block whose first child's margin collapses out of it goes
+/// down with it.
+#[test]
+fn floats_lay_out_as_edge_places_them() {
+    use crate::flex::{Clear, Float, Position};
+    #[derive(Clone, Copy)]
+    enum B {
+        Block(Option<f64>, Option<f64>),
+        Float(Float, Option<f64>, Option<f64>),
+        Root(Option<f64>, Option<f64>),
+    }
+    let style = |shape: B| {
+        let (width, height) = match shape {
+            B::Block(width, height) | B::Float(_, width, height) | B::Root(width, height) => {
+                (width, height)
+            }
+        };
+        let mut style = sized(width.unwrap_or(0.0), height.unwrap_or(0.0));
+        style.layout.display = match shape {
+            B::Root(..) => Display::FlowRoot,
+            _ => Display::Block,
+        };
+        style.layout.position = Position::Static;
+        if width.is_none() {
+            style.layout.width = Length::Auto;
+        }
+        if height.is_none() {
+            style.layout.height = Length::Auto;
+        }
+        if let B::Float(side, ..) = shape {
+            style.layout.float = side;
+        }
+        style
+    };
+    let lay_out = |operations: Vec<Mutation>| {
+        let (mut document, _) = document();
+        let ids = apply(&mut document, &operations, "");
+        rects_of(&document, &ids)
+    };
+    let tree = |children: &[(usize, Style)]| {
+        let mut operations = vec![
+            insert(None, style(B::Block(Some(1000.0), Some(600.0)))),
+            insert(Some(0), style(B::Block(Some(300.0), None))),
+        ];
+        for &(parent, child) in children {
+            operations.push(insert(Some(parent), child));
+        }
+        lay_out(operations)
+    };
+    let (left, right) = (Float::Left, Float::Right);
+    let cleared = |mut style: Style, clear: Clear| {
+        style.layout.clear = clear;
+        style
+    };
+    let margins = |mut style: Style, top: f64, right: f64, bottom: f64, left: f64| {
+        style.layout.margin = EdgeLengths {
+            left: Length::Points(left),
+            top: Length::Points(top),
+            right: Length::Points(right),
+            bottom: Length::Points(bottom),
+        };
+        style
+    };
+    let rects = tree(&[
+        (1, style(B::Float(left, Some(100.0), Some(50.0)))),
+        (1, style(B::Float(left, Some(80.0), Some(30.0)))),
+        (1, style(B::Float(right, Some(50.0), Some(70.0)))),
+        (1, style(B::Block(None, Some(20.0)))),
+        (1, style(B::Root(None, Some(20.0)))),
+        (1, cleared(style(B::Block(None, Some(10.0))), Clear::Left)),
+    ]);
+    assert_eq!(
+        &rects[1..],
+        &[
+            (0.0, 0.0, 300.0, 60.0),
+            (0.0, 0.0, 100.0, 50.0),
+            (100.0, 0.0, 80.0, 30.0),
+            (250.0, 0.0, 50.0, 70.0),
+            (0.0, 0.0, 300.0, 20.0),
+            (180.0, 20.0, 70.0, 20.0),
+            (0.0, 50.0, 300.0, 10.0),
+        ]
+    );
+    let rects = lay_out(vec![
+        insert(None, style(B::Block(Some(1000.0), Some(600.0)))),
+        insert(Some(0), style(B::Block(Some(200.0), None))),
+        insert(Some(1), style(B::Float(left, Some(150.0), Some(40.0)))),
+        insert(Some(1), style(B::Float(left, Some(100.0), Some(20.0)))),
+        insert(Some(1), style(B::Float(right, Some(40.0), Some(10.0)))),
+    ]);
+    assert_eq!(
+        &rects[1..],
+        &[
+            (0.0, 0.0, 200.0, 0.0),
+            (0.0, 0.0, 150.0, 40.0),
+            (0.0, 40.0, 100.0, 20.0),
+            (160.0, 40.0, 40.0, 10.0),
+        ]
+    );
+    let rects = tree(&[
+        (1, style(B::Root(Some(200.0), None))),
+        (2, style(B::Float(left, Some(50.0), Some(80.0)))),
+        (1, style(B::Block(Some(200.0), None))),
+        (4, style(B::Float(left, Some(50.0), Some(80.0)))),
+        (1, cleared(style(B::Block(None, None)), Clear::Both)),
+    ]);
+    assert_eq!(
+        (rects[1], rects[2], rects[4], rects[6]),
+        (
+            (0.0, 0.0, 300.0, 160.0),
+            (0.0, 0.0, 200.0, 80.0),
+            (0.0, 80.0, 200.0, 0.0),
+            (0.0, 160.0, 300.0, 0.0)
+        )
+    );
+    let rects = tree(&[
+        (
+            1,
+            margins(style(B::Block(None, Some(10.0))), 0.0, 0.0, 20.0, 0.0),
+        ),
+        (
+            1,
+            margins(
+                style(B::Float(left, Some(50.0), Some(50.0))),
+                10.0,
+                10.0,
+                10.0,
+                10.0,
+            ),
+        ),
+        (
+            1,
+            margins(
+                style(B::Float(right, Some(50.0), Some(50.0))),
+                5.0,
+                15.0,
+                5.0,
+                15.0,
+            ),
+        ),
+    ]);
+    assert_eq!(
+        &rects[1..],
+        &[
+            (0.0, 0.0, 300.0, 10.0),
+            (0.0, 0.0, 300.0, 10.0),
+            (10.0, 40.0, 50.0, 50.0),
+            (235.0, 35.0, 50.0, 50.0),
+        ]
+    );
+    let rects = tree(&[
+        (1, style(B::Block(None, None))),
+        (2, style(B::Float(left, Some(60.0), Some(60.0)))),
+        (1, style(B::Root(None, Some(10.0)))),
+        (1, style(B::Root(Some(280.0), Some(10.0)))),
+    ]);
+    assert_eq!(
+        (rects[1], rects[2], rects[4], rects[5]),
+        (
+            (0.0, 0.0, 300.0, 70.0),
+            (0.0, 0.0, 300.0, 0.0),
+            (60.0, 0.0, 240.0, 10.0),
+            (0.0, 60.0, 280.0, 10.0)
+        )
+    );
+    let rects = tree(&[
+        (1, style(B::Float(left, Some(50.0), Some(50.0)))),
+        (
+            1,
+            cleared(
+                margins(style(B::Block(None, Some(10.0))), 10.0, 0.0, 0.0, 0.0),
+                Clear::Both,
+            ),
+        ),
+        (
+            1,
+            cleared(
+                margins(style(B::Block(None, Some(10.0))), 80.0, 0.0, 0.0, 0.0),
+                Clear::Both,
+            ),
+        ),
+    ]);
+    assert_eq!(
+        (rects[1], rects[3], rects[4]),
+        (
+            (0.0, 0.0, 300.0, 150.0),
+            (0.0, 50.0, 300.0, 10.0),
+            (0.0, 140.0, 300.0, 10.0)
+        )
+    );
+    let rects = tree(&[
+        (1, style(B::Float(right, None, None))),
+        (2, style(B::Block(Some(70.0), Some(10.0)))),
+        (2, style(B::Block(Some(40.0), Some(10.0)))),
+    ]);
+    assert_eq!(rects[2], (230.0, 0.0, 70.0, 20.0));
+    let rects = tree(&[
+        (1, style(B::Block(None, Some(5.0)))),
+        (1, style(B::Block(None, None))),
+        (3, style(B::Float(left, Some(20.0), Some(20.0)))),
+        (
+            3,
+            margins(style(B::Block(None, Some(10.0))), 30.0, 0.0, 0.0, 0.0),
+        ),
+    ]);
+    assert_eq!(
+        (rects[3], rects[4], rects[5]),
+        (
+            (0.0, 35.0, 300.0, 10.0),
+            (0.0, 35.0, 20.0, 20.0),
+            (0.0, 35.0, 300.0, 10.0)
+        )
+    );
+    let rects = tree(&[
+        (1, style(B::Float(left, Some(200.0), Some(40.0)))),
+        (1, style(B::Root(Some(150.0), Some(10.0)))),
+    ]);
+    assert_eq!((rects[1].3, rects[3]), (50.0, (0.0, 40.0, 150.0, 10.0)));
+}
+
+/// Lines beside floats are shortened (CSS 2.1 §9.5): beside a 40 × 30 left float in a 100 wide block, "aaaa" and
+/// "bbbb" (32 each, a space 4) each take a 60 wide line at its right, the third line is the block's whole width; a word
+/// wider than the room beside an 80 wide float goes below it; a float between two words of a run goes at the run's
+/// first line, which keeps both words beside it, and the block (the root, a formatting context) holds it.
+#[test]
+fn lines_are_shortened_beside_floats() {
+    use crate::flex::{Float, Position};
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let word = |text: &mut String, string: &str| {
+        let mut style = text_leaf(Style::default(), font, text, string);
+        style.layout.display = Display::Block;
+        style.layout.inline = true;
+        style.layout.shrink = 1.0;
+        style
+    };
+    let block = || {
+        let mut block = sized(100.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        block
+    };
+    let float = |side: Float, width: f64, height: f64| {
+        let mut float = sized(width, height);
+        float.layout.display = Display::Block;
+        float.layout.float = side;
+        float
+    };
+    let operations = [
+        insert(None, block()),
+        insert(Some(0), float(Float::Left, 40.0, 30.0)),
+        insert(Some(0), word(&mut text, "aaaa ")),
+        insert(Some(0), word(&mut text, "bbbb ")),
+        insert(Some(0), word(&mut text, "cccc ")),
+        insert(Some(0), word(&mut text, "dddd")),
+    ];
+    let ids = apply(&mut document, &operations, &text);
+    let rects = rects_of(&document, &ids);
+    let at = |index: usize| (rects[index].0, rects[index].1);
+    assert_eq!(rects[0].3, 54.0);
+    assert_eq!(
+        (at(2), at(3), at(4), at(5)),
+        ((40.0, 1.0), (40.0, 19.0), (0.0, 37.0), (36.0, 37.0))
+    );
+    // The painter sets the same lines: the glyphs go where the layout put the words, and again once the layout is
+    // reused (a patch that only paints).
+    let glyphs = |document: &UiDocument| -> Vec<(f64, f64)> {
+        let list = document.display_list();
+        let mut xs: Vec<(f64, f64)> = Vec::new();
+        for command in list.commands.iter() {
+            if let PaintCommand::Text {
+                baseline,
+                first_glyph,
+                glyph_count,
+                ..
+            } = *command
+            {
+                for glyph in
+                    &list.glyphs[first_glyph as usize..(first_glyph + glyph_count) as usize]
+                {
+                    xs.push((glyph.x, baseline));
+                }
+            }
+        }
+        xs
+    };
+    let expected: Vec<(f64, f64)> = [(40.0, 13.0), (40.0, 31.0), (0.0, 49.0), (36.0, 49.0)]
+        .iter()
+        .flat_map(|&(x, baseline)| (0..4).map(move |glyph| (x + 8.0 * glyph as f64, baseline)))
+        .collect();
+    assert_eq!(glyphs(&document), expected);
+    let mut ink = operations[2];
+    if let Mutation::Insert { style, .. } = &mut ink {
+        style.text_rgba = 0x1122_33ff;
+        apply(
+            &mut document,
+            &[patch(ids[2], fields::TEXT_RGBA, *style)],
+            &text,
+        );
+    }
+    assert_eq!(glyphs(&document), expected);
+
+    let (mut document, _) = self::document();
+    let mut text = String::new();
+    let operations = [
+        insert(None, block()),
+        insert(Some(0), float(Float::Left, 80.0, 30.0)),
+        insert(Some(0), word(&mut text, "aaaa")),
+    ];
+    let ids = apply(&mut document, &operations, &text);
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[0].3, rects[2].0, rects[2].1), (48.0, 0.0, 31.0));
+
+    let (mut document, _) = self::document();
+    let mut text = String::new();
+    let operations = [
+        insert(None, block()),
+        insert(Some(0), word(&mut text, "aaaa ")),
+        insert(Some(0), float(Float::Right, 30.0, 20.0)),
+        insert(Some(0), word(&mut text, "bbbb")),
+    ];
+    let ids = apply(&mut document, &operations, &text);
+    let rects = rects_of(&document, &ids);
+    assert_eq!(
+        (rects[0].3, at_of(&rects, 1), rects[2], at_of(&rects, 3)),
+        (20.0, (0.0, 1.0), (70.0, 0.0, 30.0, 20.0), (36.0, 1.0))
+    );
+}
+
+fn at_of(rects: &[(f64, f64, f64, f64)], index: usize) -> (f64, f64) {
+    (rects[index].0, rects[index].1)
+}
+
+/// A float's shrink-to-fit width with floats in it, as Edge 158 sizes it: floats side by side add up (50 and 60 make
+/// 110, left or right), a `clear` starts again (60, two rows); a flow root, an inline-block and a run with a float in
+/// it go beside them (80, 80, 30 + 50 + 20), a block does not (50); the min-content width is the widest float (60).
+#[test]
+fn floats_add_up_in_a_shrink_to_fit_width() {
+    use crate::flex::{Clear, Float, Position};
+    enum K {
+        Float(Float, Clear),
+        Root,
+        Block,
+        InlineBlock,
+    }
+    let child = |kind: K, width: f64| {
+        let mut style = sized(width, 10.0);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        match kind {
+            K::Float(side, clear) => {
+                style.layout.float = side;
+                style.layout.clear = clear;
+            }
+            K::Root => style.layout.display = Display::FlowRoot,
+            K::Block => {}
+            K::InlineBlock => {
+                style.layout.display = Display::FlowRoot;
+                style.layout.inline = true;
+            }
+        }
+        style
+    };
+    let size_of = |parent_width: f64, children: Vec<Style>| {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut parent = sized(parent_width, 600.0);
+        parent.layout.display = Display::Block;
+        parent.layout.height = Length::Auto;
+        let mut outer = sized(0.0, 0.0);
+        outer.layout.display = Display::Block;
+        outer.layout.width = Length::Auto;
+        outer.layout.height = Length::Auto;
+        outer.layout.float = Float::Left;
+        let mut operations = vec![
+            insert(None, root),
+            insert(Some(0), parent),
+            insert(Some(1), outer),
+        ];
+        for style in children {
+            operations.push(insert(Some(2), style));
+        }
+        let ids = apply(&mut document, &operations, "");
+        let rect = rects_of(&document, &ids)[2];
+        (rect.2, rect.3)
+    };
+    let left = || K::Float(Float::Left, Clear::None);
+    assert_eq!(
+        size_of(1000.0, vec![child(left(), 50.0), child(left(), 60.0)]),
+        (110.0, 10.0)
+    );
+    assert_eq!(
+        size_of(
+            1000.0,
+            vec![
+                child(left(), 50.0),
+                child(K::Float(Float::Right, Clear::None), 60.0)
+            ]
+        )
+        .0,
+        110.0
+    );
+    assert_eq!(
+        size_of(
+            1000.0,
+            vec![
+                child(left(), 50.0),
+                child(K::Float(Float::Left, Clear::Left), 60.0)
+            ]
+        ),
+        (60.0, 20.0)
+    );
+    assert_eq!(
+        size_of(1000.0, vec![child(left(), 50.0), child(K::Root, 30.0)]).0,
+        80.0
+    );
+    assert_eq!(
+        size_of(1000.0, vec![child(left(), 50.0), child(K::Block, 30.0)]).0,
+        50.0
+    );
+    assert_eq!(
+        size_of(
+            1000.0,
+            vec![child(left(), 50.0), child(K::InlineBlock, 30.0)]
+        )
+        .0,
+        80.0
+    );
+    assert_eq!(
+        size_of(
+            1000.0,
+            vec![
+                child(K::InlineBlock, 30.0),
+                child(left(), 50.0),
+                child(K::InlineBlock, 20.0)
+            ]
+        )
+        .0,
+        100.0
+    );
+    assert_eq!(
+        size_of(0.0, vec![child(left(), 50.0), child(left(), 60.0)]),
+        (60.0, 20.0)
+    );
+}
+
 /// A replaced box (a leaf with a ratio, as a host sends a canvas) with a percentage width or maximum width contributes
 /// as if they resolved against zero to its container's min-content width (CSS Sizing 3 §5.2.2), as Edge 158 sizes WPT
 /// css-sizing `intrinsic-percent-replaced-028`: an inline-block around it in a block of no width is its borders alone.

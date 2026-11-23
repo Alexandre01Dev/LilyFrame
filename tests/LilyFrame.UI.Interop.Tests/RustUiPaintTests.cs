@@ -511,6 +511,41 @@ public sealed class RustUiPaintTests
     }
 
     [Fact]
+    public void FloatsAndClearGoThroughTheAbi()
+    {
+        // Document ABI 21: a 40 × 30 left float and a 20 × 10 right one in a 100 wide block, a flow root beside them
+        // (narrowed to 40), a cleared block below them; a patch of the position drops the float.
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle block = Box(100, 0) with { Display = UiDisplay.Block, Height = UiLength.Auto };
+        UiStyle left = Box(40, 30) with { Display = UiDisplay.Block, Float = UiFloat.Left };
+        UiStyle right = Box(20, 10) with { Display = UiDisplay.Block, Float = UiFloat.Right };
+        UiStyle root = Box(0, 5) with { Display = UiDisplay.FlowRoot, Width = UiLength.Auto };
+        UiStyle cleared = Box(100, 5) with { Display = UiDisplay.Block, Clear = UiClear.Both };
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+        [
+            UiOperation.Insert(UiNodeRef.None, block),
+            UiOperation.Insert(UiNodeRef.Inserted(0), left),
+            UiOperation.Insert(UiNodeRef.Inserted(0), right),
+            UiOperation.Insert(UiNodeRef.Inserted(0), root),
+            UiOperation.Insert(UiNodeRef.Inserted(0), cleared),
+        ], text, out _));
+        UiSceneItem[] scene = new UiSceneItem[5];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        Assert.Equal((0.0, 0.0, 40.0, 30.0), (scene[1].X, scene[1].Y, scene[1].Width, scene[1].Height));
+        Assert.Equal((80.0, 0.0), (scene[2].X, scene[2].Y));
+        Assert.Equal((40.0, 0.0, 40.0), (scene[3].X, scene[3].Y, scene[3].Width));
+        Assert.Equal(30.0, scene[4].Y);
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+            [UiOperation.Patch(UiNodeRef.Existing(fixture.Inserted[1]), UiStyleFields.Position, left with { Float = UiFloat.None })],
+            text, out _));
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        // In flow now: the right float, the flow root and the cleared block come after it.
+        Assert.Equal((80.0, 30.0), (scene[2].X, scene[2].Y));
+        Assert.Equal(40.0, scene[4].Y);
+    }
+
+    [Fact]
     public void GridStringsGoThroughTheAbi()
     {
         // Document ABI 16: a grid container's track lists and areas and an item's named line, as ranges of the

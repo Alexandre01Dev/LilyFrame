@@ -394,6 +394,31 @@ public enum UiAlignContent : uint
     SpaceEvenly = 6,
 }
 
+/// <summary>CSS <c>float</c> (<c>LF_UI_FLOAT_*</c>, document ABI 21), patched with <see cref="UiStyleFields.Position"/>:
+/// a child of a block container out of the flow at its left or right; a flex or grid item's does nothing.</summary>
+public enum UiFloat : uint
+{
+    /// <summary><c>none</c>.</summary>
+    None = 0,
+    /// <summary><c>left</c> (the host maps <c>inline-start</c> by the direction).</summary>
+    Left = 1,
+    /// <summary><c>right</c>.</summary>
+    Right = 2,
+}
+
+/// <summary>CSS <c>clear</c> (<c>LF_UI_CLEAR_*</c>, document ABI 21), patched with <see cref="UiStyleFields.Position"/>.</summary>
+public enum UiClear : uint
+{
+    /// <summary><c>none</c>.</summary>
+    None = 0,
+    /// <summary>Below the left floats.</summary>
+    Left = 1,
+    /// <summary>Below the right floats.</summary>
+    Right = 2,
+    /// <summary>Below every float.</summary>
+    Both = 3,
+}
+
 /// <summary>Positioning scheme (<c>LF_UI_POSITION_*</c>).</summary>
 public enum UiPosition : uint
 {
@@ -742,7 +767,7 @@ public readonly record struct UiEdges
 }
 
 /// <summary>
-/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 776 bytes, document ABI 20): the fields of
+/// A node's resolved flexbox style, paint, content and semantics (<c>lf_ui_style</c>, 784 bytes, document ABI 21): the fields of
 /// LilyFrame.Layout's <c>LayoutStyle</c>; the paint (<see cref="Rgba"/>, <see cref="BorderRgba"/>,
 /// <see cref="Radii"/>, <see cref="TextRgba"/>), which never affects layout; and the content: none, a measured leaf
 /// (<see cref="ContentKind"/> and <see cref="Content"/>), or a text leaf (<see cref="SetText"/>). Start from
@@ -950,6 +975,10 @@ public record struct UiStyle
     /// <summary>CSS <c>margin-trim</c> (document ABI 20), patched with <see cref="Margin"/>.</summary>
     public UiMarginTrim MarginTrim;
     private uint _marginTrimReserved;
+    /// <summary>CSS <c>float</c> (document ABI 21), patched with <see cref="Position"/>.</summary>
+    public UiFloat Float;
+    /// <summary>CSS <c>clear</c> (document ABI 21), patched with <see cref="Position"/>.</summary>
+    public UiClear Clear;
 
     /// <summary>
     /// Sets a grid container's strings, ranges of the batch's text (from <see cref="UiBatchText.Append(string)"/>; an
@@ -1105,6 +1134,8 @@ public record struct UiStyle
         if ((fields & UiStyleFields.AlignContent) != 0) masked.AlignContent = AlignContent;
         if ((fields & UiStyleFields.Position) != 0) {
             masked.Position = Position;
+            masked.Float = Float;
+            masked.Clear = Clear;
             masked.ZIndexKind = ZIndexKind;
             masked.ZIndex = ZIndex;
         }

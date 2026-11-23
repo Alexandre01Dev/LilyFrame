@@ -339,16 +339,16 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 20);
+    assert_eq!(lf_ui_document_abi_version(), 21);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
     // 80 bytes shorter; 4: pointer events without paths; 5: no semantic block, records 32 bytes shorter) are refused
     // explicitly, never misread as version 9; 6 had the label range reserved, 7 every box a containing block, 8
     // styles 8 bytes shorter, 9 reserved words where the justification is, 10 styles 16 bytes shorter and a line
     // height of 0 for normal, 11 styles 8 bytes shorter and tree-order painting, 12 no line boxes (a container's text
     // fields had to be zero), 13 styles 8 bytes shorter, 14 styles 40 bytes shorter, 15 styles 112 bytes shorter, 16 styles 16 bytes shorter, 17 no scrolling, 18 no
-    // fixed position, 19 styles 8 bytes shorter.
+    // fixed position, 19 and 20 styles 8 and 16 bytes shorter.
     for refused in [
-        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
     ] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(
@@ -1975,4 +1975,59 @@ fn margin_trim_round_trips_through_the_abi() {
         ..outside
     };
     assert!(decode_style(&outside, FIELD_ALL & !fields::MARGIN, semantic_fields::ALL).is_some());
+}
+
+/// `float_side` and `clear` (document ABI 21) decode with the position and encode back; a value past the last is
+/// malformed, and outside `LF_UI_FIELD_POSITION` they must be zero.
+#[test]
+fn floats_round_trip_through_the_abi() {
+    use crate::flex::{Clear, Float};
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let raw = RawStyle {
+        float_side: 2,
+        clear: 3,
+        ..base
+    };
+    let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+    assert_eq!(
+        (style.layout.float, style.layout.clear),
+        (Float::Right, Clear::Both)
+    );
+    assert_eq!(raw_style(&style), raw);
+    for malformed in [
+        RawStyle {
+            float_side: 3,
+            ..raw
+        },
+        RawStyle { clear: 4, ..raw },
+    ] {
+        assert!(decode_style(&malformed, FIELD_ALL, semantic_fields::ALL).is_none());
+    }
+    let outside = RawStyle {
+        position: 0,
+        z_index_kind: 0,
+        z_index: 0,
+        ..raw
+    };
+    assert!(
+        decode_style(
+            &outside,
+            FIELD_ALL & !fields::POSITION,
+            semantic_fields::ALL
+        )
+        .is_none()
+    );
+    let outside = RawStyle {
+        float_side: 0,
+        clear: 0,
+        ..outside
+    };
+    assert!(
+        decode_style(
+            &outside,
+            FIELD_ALL & !fields::POSITION,
+            semantic_fields::ALL
+        )
+        .is_some()
+    );
 }

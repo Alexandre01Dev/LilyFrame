@@ -615,6 +615,8 @@ impl StylePatch {
         }
         if has(fields::POSITION) {
             to.position = from.position;
+            to.float = from.float;
+            to.clear = from.clear;
         }
         // The scrollbars' width goes with the overflow (document ABI 9).
         if has(fields::OVERFLOW) {

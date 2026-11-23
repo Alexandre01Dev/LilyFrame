@@ -13,8 +13,8 @@ pub(crate) mod pass;
 mod style;
 
 pub use style::{
-    Align, AlignContent, BoxSizing, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
-    JustifyContent, Length, Overflow, Position, Style, TableStyle, VerticalAlign,
+    Align, AlignContent, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
+    Float, JustifyContent, Length, Overflow, Position, Style, TableStyle, VerticalAlign,
 };
 pub use style::{GridLine, GridStyle, Justify, JustifyAlign, margin_trim};
 

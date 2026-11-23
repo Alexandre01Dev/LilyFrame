@@ -248,11 +248,18 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * block-end margins, with every margin collapsing with them (CSS Box 4 margin-trim, as Chromium); the
  * boxes collapsing through at a trimmed end sit at the content's end. The inline bits are kept and do
  * nothing yet (flex and grid containers).
- * Document ABIs 1 to 19 are refused.
+ * Document ABI 21: floats. lf_ui_style grows by 8 bytes (784; lf_ui_op 872, its semantics mask at 864)
+ * with float_side (LF_UI_FLOAT_*, CSS float) and clear (LF_UI_CLEAR_*), under LF_UI_FIELD_POSITION.
+ * A float child of a block container is out of the flow at its left or right, at its shrink-to-fit
+ * width, as high as it may and as far to its side as earlier floats leave room for (lower where it
+ * does not fit); line boxes beside floats are shortened, formatting context roots and measured
+ * content go beside them, clear puts a box below them, and a formatting context's root holds its
+ * floats. A flex or grid item's float, and an absolute or fixed box's, does nothing.
+ * Document ABIs 1 to 20 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 20u
+#define LF_UI_DOCUMENT_ABI_VERSION 21u
 #define LF_UI_MAX_OPERATIONS 10000u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
@@ -509,6 +516,14 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_POSITION_ABSOLUTE 1u /* out of flow, in its containing block's padding box */
 #define LF_UI_POSITION_STATIC 2u   /* in flow, insets ignored; not a containing block (ABI 8) */
 #define LF_UI_POSITION_FIXED 3u    /* out of flow, in the root's padding box; moved by no scroll (ABI 19) */
+/* lf_ui_style.float_side and clear (ABI 21, under LF_UI_FIELD_POSITION). */
+#define LF_UI_FLOAT_NONE 0u
+#define LF_UI_FLOAT_LEFT 1u
+#define LF_UI_FLOAT_RIGHT 2u
+#define LF_UI_CLEAR_NONE 0u
+#define LF_UI_CLEAR_LEFT 1u
+#define LF_UI_CLEAR_RIGHT 2u
+#define LF_UI_CLEAR_BOTH 3u
 #define LF_UI_OVERFLOW_VISIBLE 0u
 #define LF_UI_OVERFLOW_HIDDEN 1u
 #define LF_UI_OVERFLOW_SCROLL 2u
@@ -739,7 +754,10 @@ typedef struct lf_ui_style {
     /* ABI 20, FIELD_MARGIN */
     uint32_t margin_trim;       /* offset 768: LF_UI_MARGIN_TRIM_* bits */
     uint32_t margin_trim_reserved; /* offset 772: zero */
-} lf_ui_style;                  /* size 776 */
+    /* ABI 21, FIELD_POSITION */
+    uint32_t float_side;        /* offset 776: LF_UI_FLOAT_* */
+    uint32_t clear;             /* offset 780: LF_UI_CLEAR_* */
+} lf_ui_style;                  /* size 784 */
 
 /*
  * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).
@@ -758,9 +776,9 @@ typedef struct lf_ui_op {
     lf_ui_node_ref parent;  /* offset 32 */
     lf_ui_node_ref before;  /* offset 56 */
     lf_ui_style style;      /* offset 80 */
-    uint32_t semantics;     /* offset 856: LF_UI_SEMANTIC_* mask */
-    uint32_t reserved;      /* offset 860: zero */
-} lf_ui_op;                 /* size 864 */
+    uint32_t semantics;     /* offset 864: LF_UI_SEMANTIC_* mask */
+    uint32_t reserved;      /* offset 868: zero */
+} lf_ui_op;                 /* size 872 */
 
 /* One axis of a measure request: LF_UI_MEASURE_*; size is set for EXACTLY and AT_MOST, else 0. */
 typedef struct lf_ui_measure_axis {
