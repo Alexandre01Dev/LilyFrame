@@ -14,7 +14,9 @@ const files = readFileSync(list, 'utf8').split(/\r?\n/).filter(Boolean);
 const types = { '.html': 'text/html', '.htm': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css',
   '.json': 'application/json', '.xml': 'application/xml', '.svg': 'image/svg+xml', '.xhtml': 'application/xhtml+xml',
   '.png': 'image/png', '.gif': 'image/gif', '.jpg': 'image/jpeg', '.txt': 'text/plain', '.py': 'text/plain' };
-const REPORT = `add_completion_callback(function (tests, status) {
+// As wptrunner's testharnessreport.js: no output in the page (its log would be part of what tests observe).
+const REPORT = `setup({ output: false });
+add_completion_callback(function (tests, status) {
   window.__wpt = JSON.stringify({ status: status.status, message: status.message,
     tests: tests.map(function (t) { return { name: t.name, status: t.status, message: t.message }; }) });
 });`;
@@ -81,8 +83,18 @@ try {
     await new Promise((r) => ws.addEventListener('open', r, { once: true }));
     let id = 0;
     const pending = new Map();
-    ws.addEventListener('message', (e) => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } });
-    const send = (method, params = {}) => new Promise((r) => { const n = ++id; pending.set(n, r); ws.send(JSON.stringify({ id: n, method, params })); });
+    // A test's alert, confirm or prompt would hold every evaluation: each is accepted at once.
+    ws.addEventListener('message', (e) => {
+      const m = JSON.parse(e.data);
+      if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
+      if (m.method === 'Page.javascriptDialogOpening') ws.send(JSON.stringify({ id: ++id, method: 'Page.handleJavaScriptDialog', params: { accept: true } }));
+    });
+    // Each call answered within 5 s, or given up (an empty answer).
+    const send = (method, params = {}) => Promise.race([
+      new Promise((r) => { const n = ++id; pending.set(n, r); ws.send(JSON.stringify({ id: n, method, params })); }),
+      new Promise((r) => setTimeout(() => r({}), 5000)),
+    ]);
+    await send('Page.enable');
     const page = f.replace(/\.(any|window)\.js$/, '.$1.html');
     await send('Page.navigate', { url: `http://localhost:${port}/${page}` });
     let got = null;

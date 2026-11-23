@@ -167,7 +167,8 @@ fn json_string(text: &str) -> String {
     out
 }
 
-const WPT_REPORT: &str = "<script>add_completion_callback(function (tests, status) { for (var i = 0; i < tests.length; i++) \
+// As wptrunner's testharnessreport.js: no output in the page (its log would be part of what tests observe).
+const WPT_REPORT: &str = "<script>setup({ output: false }); add_completion_callback(function (tests, status) { for (var i = 0; i < tests.length; i++) \
 console.log('WPT ' + ['PASS', 'FAIL', 'TIMEOUT', 'NOTRUN', 'PRECONDITION_FAILED'][tests[i].status] + ' ' + tests[i].name + (tests[i].message ? ' :: ' + tests[i].message : '')); \
 console.log('WPT-DONE ' + status.status + ' ' + (status.message || '')); });</script>";
 
