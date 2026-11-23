@@ -967,9 +967,12 @@ public record struct UiStyle
     public UiLength MaxWidth;
     /// <summary>Maximum height; auto is none.</summary>
     public UiLength MaxHeight;
-    /// <summary>Gap between lines of a row container, or items of a column container.</summary>
+    /// <summary>
+    /// Gap between lines of a row container, or items of a column container; auto is <c>normal</c> (none; in a subgrid's
+    /// subgridded axis, its parent grid's gap).
+    /// </summary>
     public UiLength RowGap;
-    /// <summary>Gap between items of a row container, or lines of a column container.</summary>
+    /// <summary>Gap between items of a row container, or lines of a column container; auto is <c>normal</c>.</summary>
     public UiLength ColumnGap;
     /// <summary>Padding.</summary>
     public UiEdgeLengths Padding;
@@ -1122,7 +1125,12 @@ public record struct UiStyle
     public UiClear Clear;
     /// <summary>CSS <c>contain</c>'s size containment (document ABI 29), patched with <see cref="UiStyleFields.Display"/>.</summary>
     public UiContain Contain;
-    private uint _containReserved;
+    /// <summary>
+    /// <c>-webkit-line-clamp</c> (document ABI 32) of a <c>display: -webkit-box; -webkit-box-orient: vertical</c> box (sent
+    /// as <see cref="UiDisplay.FlowRoot"/>): with an automatic height it ends after this many line boxes; 0 for none.
+    /// Patched with <see cref="UiStyleFields.Display"/>.
+    /// </summary>
+    public uint LineClamp;
     /// <summary>CSS <c>contain-intrinsic-size</c>: points, or <see cref="UiLength.Auto"/> for none, patched with
     /// <see cref="UiStyleFields.Display"/>.</summary>
     public UiLength ContainIntrinsicWidth;

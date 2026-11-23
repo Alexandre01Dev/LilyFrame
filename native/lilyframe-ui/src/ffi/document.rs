@@ -109,7 +109,7 @@ pub use pointer::{
 /// `contain_intrinsic_width` and `_height` (points, or auto for none), under `LF_UI_FIELD_DISPLAY` (`lf_ui_style` 824
 /// bytes, `lf_ui_op` 912).
 /// Version 30: `LF_UI_POSITION_STICKY` (4).
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 30;
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 32;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -424,7 +424,7 @@ pub struct RawStyle {
     /// `LF_UI_CONTAIN_*` bits and a reserved zero word, then `contain-intrinsic-size` (points, or auto for none),
     /// under `LF_UI_FIELD_DISPLAY` (document ABI 29).
     pub contain: u32,
-    pub contain_reserved: u32,
+    pub line_clamp: u32,
     pub contain_intrinsic_width: RawLength,
     pub contain_intrinsic_height: RawLength,
 }
@@ -1527,6 +1527,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             layout.contain = contain_bits(raw.contain)?;
             layout.contain_intrinsic_width = intrinsic_size(&raw.contain_intrinsic_width)?;
             layout.contain_intrinsic_height = intrinsic_size(&raw.contain_intrinsic_height)?;
+            layout.line_clamp = raw.line_clamp;
         },
         raw.display == 0
             && raw.writing_mode == 0
@@ -1534,6 +1535,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             && raw.contain == 0
             && zero_length(&raw.contain_intrinsic_width)
             && zero_length(&raw.contain_intrinsic_height)
+            && raw.line_clamp == 0
             && raw.table_layout == 0
             && raw.border_collapse == 0
             && raw.border_spacing_x.to_bits() == 0
@@ -1543,7 +1545,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             && raw.row_span == 0
             && grid(raw) == Some((GridStyle::DEFAULT, None))
     );
-    if raw.grid_reserved != 0 || raw.contain_reserved != 0 {
+    if raw.grid_reserved != 0 {
         return None;
     }
     field!(
@@ -2615,7 +2617,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             &[Clear::None, Clear::Left, Clear::Right, Clear::Both],
         ),
         contain: u32::from(layout.contain),
-        contain_reserved: 0,
+        line_clamp: layout.line_clamp,
         contain_intrinsic_width: length(layout.contain_intrinsic_width),
         contain_intrinsic_height: length(layout.contain_intrinsic_height),
     }

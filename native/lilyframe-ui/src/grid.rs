@@ -10,6 +10,8 @@
 //!   [`MAX_GRID_LINE`] tracks), `auto-fill` or `auto-fit`: at most
 //!   one automatic repeat in a list, whose sizes (and every other size of that list) are then fixed (a length or a
 //!   percentage at least at one end, never `fr` as the minimum);
+//! - a subgrid's (CSS Grid 2 §9): `subgrid`, then line names for its lines in order, one `[...]` per line, and
+//!   `repeat()`s of them (`<count>` a positive integer or `auto-fill`, at most one `auto-fill`): `subgrid [a] repeat(2, [b] [c])`;
 //! - auto tracks: one or more track sizes, no names and no repeat;
 //! - template areas: `none` (or nothing), else one or more double-quoted rows of the same number of cells, each cell a
 //!   name or one or more dots (`.`, no area), every name covering a rectangle: `"head head" "nav main"`;
@@ -88,6 +90,8 @@ pub trait TrackSink {
     /// A `repeat()` starts; its names and tracks follow, then [`TrackSink::end_repeat`].
     fn repeat(&mut self, _count: Repeat) {}
     fn end_repeat(&mut self) {}
+    /// The list is a subgrid's: its names follow, each `[...]` a line of its own, and no tracks.
+    fn subgrid(&mut self) {}
 }
 
 /// Checks a string and discards it.
@@ -101,6 +105,12 @@ pub fn track_list(text: &str, sink: &mut impl TrackSink) -> Result<(), GridError
     scan.space();
     if scan.done() || scan.keyword("none") && scan.end() {
         return Ok(());
+    }
+    let mut scan = Scan::new(text);
+    scan.space();
+    if scan.keyword("subgrid") {
+        sink.subgrid();
+        return subgrid_names(&mut scan, sink);
     }
     let mut scan = Scan::new(text);
     let mut auto_repeat = false;
@@ -166,6 +176,67 @@ pub fn track_list(text: &str, sink: &mut impl TrackSink) -> Result<(), GridError
         return Err(GridError::AutoRepeat);
     }
     Ok(())
+}
+
+/// Whether a track list is a subgrid's.
+pub fn is_subgrid(text: &str) -> bool {
+    let mut scan = Scan::new(text);
+    scan.space();
+    scan.keyword("subgrid")
+}
+
+/// A subgrid's line names after `subgrid`: `[...]` per line, and `repeat()`s of them.
+fn subgrid_names(scan: &mut Scan<'_>, sink: &mut impl TrackSink) -> Result<(), GridError> {
+    let mut auto_repeat = false;
+    loop {
+        scan.space();
+        if scan.done() {
+            return Ok(());
+        }
+        if scan.peek() == Some('[') {
+            scan.names(sink)?;
+            continue;
+        }
+        if !scan.function("repeat") {
+            return Err(GridError::Syntax);
+        }
+        scan.space();
+        let count = if scan.keyword("auto-fill") {
+            if auto_repeat {
+                return Err(GridError::AutoRepeat);
+            }
+            auto_repeat = true;
+            Repeat::AutoFill
+        } else {
+            let count = scan.integer()?;
+            if count == 0 {
+                return Err(GridError::Syntax);
+            }
+            Repeat::Count(count)
+        };
+        scan.space();
+        scan.expect(',')?;
+        sink.repeat(count);
+        let mut lines = 0;
+        loop {
+            scan.space();
+            match scan.peek() {
+                Some(')') => {
+                    scan.bump();
+                    break;
+                }
+                Some('[') => {
+                    scan.names(sink)?;
+                    lines += 1;
+                }
+                _ => return Err(GridError::Syntax),
+            }
+        }
+        if lines == 0 {
+            return Err(GridError::Syntax);
+        }
+        sink.end_repeat();
+    }
 }
 
 /// Parse auto tracks (`grid-auto-columns` or `-rows`): one or more track sizes; nothing is `auto`.
