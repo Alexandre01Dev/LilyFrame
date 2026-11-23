@@ -678,6 +678,8 @@ pub fn viewport_root(page: &mut CompiledPage) -> Option<crate::node::NodeId> {
         ..UiStyle::initial()
     });
     node.name = Some("#viewport".into());
+    // One more place, not twice as many (a page kept for its states has a tree no larger than its nodes).
+    page.tree.nodes.reserve_exact(1);
     let id = page.tree.add_node(node);
     page.tree.add(id, &[root]);
     Some(id)
