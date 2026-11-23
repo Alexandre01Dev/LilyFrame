@@ -79,6 +79,13 @@ struct Args {
     size: Option<(i32, i32)>,
     scroll: Option<f32>,
     capture: Option<String>,
+    /// `--site <folder>`: the page compiled in the process by the Rust compiler (no bundle, no .NET).
+    site: Option<String>,
+    page: String,
+    /// `--eval <function>`: one of the page's functions called once its scripts ran (`runScenario`).
+    eval: Option<String>,
+    /// `--capture-steps <prefix>`: a capture at each console message `TODO-STEP <name>` (<prefix>-<name>.bmp).
+    capture_steps: Option<String>,
     frames: u64,
     memory: bool,
     trim: bool,
@@ -139,6 +146,10 @@ fn parse() -> Result<Args, String> {
         size: None,
         scroll: None,
         capture: None,
+        site: None,
+        page: "index.html".into(),
+        eval: None,
+        capture_steps: None,
         frames: 30,
         memory: false,
         trim: true,
@@ -179,6 +190,16 @@ fn parse() -> Result<Args, String> {
             }
             "--scroll" => a.scroll = value(&mut i)?.parse().ok(),
             "--capture" => a.capture = Some(value(&mut i)?),
+            "--site" => a.site = Some(value(&mut i)?),
+            "--page" => a.page = value(&mut i)?,
+            "--eval" => a.eval = Some(value(&mut i)?),
+            "--capture-steps" => {
+                let prefix = value(&mut i)?;
+                if a.capture.is_none() {
+                    a.capture = Some(format!("{prefix}-final.bmp"));
+                }
+                a.capture_steps = Some(prefix);
+            }
             "--frames" => a.frames = value(&mut i)?.parse().map_err(|_| "--frames n")?,
             "--memory" => a.memory = true,
             "--trim" => a.trim = value(&mut i)? != "off",
@@ -284,7 +305,7 @@ fn main() {
             std::process::exit(64);
         }
     };
-    let Some(bundle) = args.bundle.clone() else {
+    let Some(bundle) = args.bundle.clone().or_else(|| args.site.clone()) else {
         eprintln!(
             "usage: froglight <page.lfb> [options]; make a bundle with: LilyFrameDesktop --site <folder> --bundle page.lfb"
         );
@@ -440,7 +461,17 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         options.behavior = w;
     }
     trace("engine loaded");
-    let mut opened = lilyframe_host::open(std::path::Path::new(bundle), Some(options))?;
+    let mut opened = match &args.site {
+        Some(site) => {
+            let (w, h) = args.size.unwrap_or((1000, 1000));
+            let clock = Instant::now();
+            let opened = lilyframe_host::open_site(site, &args.page, w as f64, h as f64, Some(options))?;
+            println!("{site}: compiled in the process in {:.1} ms ({} nodes)", clock.elapsed().as_secs_f64() * 1000.0, opened.view.page.nodes.len());
+            opened
+        }
+        None => lilyframe_host::open(std::path::Path::new(bundle), Some(options))?,
+    };
+    let mut live = opened.live.take();
     trace("bundle opened");
     if let Some(bar) = args.scrollbar.clone() {
         opened.view.bar_style(bar);
@@ -515,6 +546,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut view = opened.view;
     // The page's scripts, through the JS bridge (an optional module loaded at run time), started after the first frame
     // (the page laid out, so that scripts asking for boxes get them).
+    let mut steps_seen = 0usize;
     let dom = opened.dom.take();
     let bytecode = std::mem::take(&mut opened.scripts);
     let mut world = if dom.is_some() && args.scripts { js::JsBridge::new() } else { None };
@@ -758,6 +790,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     );
                     w.set_budget(250);
                     println!("scripts: started ({} of {} scripts' bytecode given)", s.bytecode_given, bytecode.len());
+                    let mut s = s;
+                    s.live = live.take();
+                    if let Some(name) = &args.eval {
+                        s.call_function(w, &mut view, name, "");
+                    }
                     scripts = Some(s);
                 }
                 None => {}
@@ -796,6 +833,19 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             );
             (drawn, skipped) = (0, 0);
             stats_at = Instant::now();
+        }
+        // A capture at each step a scenario logs (TODO-STEP <name>), once its changes are laid out and drawn.
+        if let (Some(prefix), Some(s)) = (&args.capture_steps, scripts.as_ref()) {
+            let messages = s.messages();
+            for (_, text) in messages.iter().skip(steps_seen) {
+                if let Some(rest) = text.strip_prefix("TODO-STEP ") {
+                    let name = rest.split(' ').next().unwrap_or("step");
+                    let shot = format!("{prefix}-{name}.bmp");
+                    let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(&shot).as_ptr(), fb_w, fb_h) } == 0;
+                    println!("step {name}: {} ({} compiles)", if ok { shot.as_str() } else { "not captured" }, s.compiles);
+                }
+            }
+            steps_seen = messages.len();
         }
         if let Some(shot) = &capture {
             let frames = view.frames;

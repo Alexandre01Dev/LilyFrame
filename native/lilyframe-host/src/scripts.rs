@@ -118,6 +118,11 @@ pub struct Scripts {
     pub texts_in_place: u32,
     pub bytecode_given: u32,
     reported: bool,
+    /// The page compiled in the process: the records are applied to its DOM, which is compiled again when they may
+    /// change what is drawn (FrogLight's `--site`). None for a bundle's page.
+    pub live: Option<crate::live::LiveSite>,
+    /// How many times scripts' changes compiled the page again.
+    pub compiles: u32,
 }
 
 /// A text nothing collapses or trims: no white space but single spaces between words.
@@ -169,6 +174,8 @@ impl Scripts {
             texts_in_place: 0,
             bytecode_given: 0,
             reported: false,
+            live: None,
+            compiles: 0,
         };
         for code in bytecode {
             if world.load_bytecode(&code.envelope) {
@@ -270,6 +277,16 @@ impl Scripts {
         self.call(world, view, "__lily_viewport", &format!("[{width},{height},1]"));
     }
 
+    /// Calls one of the page's functions by name (`--eval runScenario`), what it changes applied.
+    pub fn call_function(&mut self, world: &mut dyn JsWorld, view: &mut View, name: &str, arg: &str) -> String {
+        self.call(world, view, name, arg)
+    }
+
+    /// How many console messages there are so far (to read the new ones).
+    pub fn message_count(&self) -> usize {
+        self.data.borrow().messages.len()
+    }
+
     pub fn messages(&self) -> Vec<(String, String)> {
         self.data.borrow().messages.clone()
     }
@@ -302,10 +319,27 @@ impl Scripts {
         true
     }
 
+    /// The element and text maps of a DOM (after the page is compiled again).
+    fn bind(&mut self, dom: &Dom) {
+        let mut data = self.data.borrow_mut();
+        data.element_node = dom.map.iter().map(|&(e, n)| (e, n as usize)).collect();
+        data.node_element = dom.map.iter().map(|&(e, n)| (n as usize, e)).collect();
+        for (src, text) in &dom.sources {
+            data.sources.entry(src.clone()).or_insert_with(|| text.clone());
+        }
+    }
+
     fn apply(&mut self, view: &mut View, records: &str) {
         let Some(list) = json::parse(records) else { return };
         let before = self.needs_compile;
+        let mut compile = false;
+        let mut props = false;
         for m in list.array() {
+            if let Some(live) = self.live.as_mut() {
+                compile |= live.apply(m);
+                // A field's value, a checkbox's checkedness: what the page shows of them changes.
+                props |= m.get("o").and_then(Json::str) == Some("prop");
+            }
             let id = |k: &str| m.get(k).and_then(Json::int).map(|v| v as i32);
             match m.get("o").and_then(Json::str).unwrap_or("") {
                 "attr" => {
@@ -339,7 +373,29 @@ impl Scripts {
                 _ => {}
             }
         }
-        if self.needs_compile > before && !self.reported {
+        // A page compiled in the process is compiled again, with what changed (a text changed in place needs nothing).
+        if (self.needs_compile > before || props) && compile {
+            if let Some(live) = self.live.as_mut() {
+                match live.compile() {
+                    Ok(mut bundle) => match crate::page::Page::from_bundle(&bundle) {
+                        Ok(page) => {
+                            if let Err(e) = view.replace_page(page, &bundle.faces) {
+                                eprintln!("scripts: the page compiled again cannot be shown: {e}");
+                            } else {
+                                self.compiles += 1;
+                                if let Some(dom) = bundle.dom.take() {
+                                    self.bind(&dom);
+                                }
+                            }
+                        }
+                        Err(e) => eprintln!("scripts: the page compiled again is malformed: {e}"),
+                    },
+                    Err(e) => eprintln!("scripts: {e}"),
+                }
+            }
+            return;
+        }
+        if self.needs_compile > before && !self.reported && self.live.is_none() {
             self.reported = true;
             eprintln!(
                 "scripts: the page changed its structure or its style ({} records): FrogLight shows only texts changed in place \

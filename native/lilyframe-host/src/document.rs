@@ -111,6 +111,11 @@ fn text_style_raw(t: &TextStyle) -> core::TextStyleRaw {
 }
 
 impl Document {
+    /// The fonts this document was made with (their files read once), for the document a page compiled again gets.
+    pub fn take_fonts(&mut self) -> FontFiles {
+        std::mem::replace(&mut self.fonts, FontFiles::new(String::new(), HashMap::new()))
+    }
+
     pub fn new(fonts: FontFiles, node_count: usize) -> Result<Document, CoreError> {
         core::link();
         let mut doc = ptr::null_mut();

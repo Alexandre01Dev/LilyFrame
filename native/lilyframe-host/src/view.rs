@@ -180,6 +180,21 @@ pub struct View {
 }
 
 impl View {
+    /// The page compiled again (its scripts changed its DOM): a new document for it with the same fonts (and the faces
+    /// `faces` adds), the window, the scroll and the options kept.
+    pub fn replace_page(&mut self, page: Page, faces: &[(String, String)]) -> Result<(), String> {
+        let mut fonts = self.doc.take_fonts();
+        for (face, file) in faces.iter().filter(|f| !f.0.is_empty()) {
+            fonts.faces.entry(face.clone()).or_insert_with(|| file.clone());
+        }
+        let doc = Document::new(fonts, page.nodes.len()).map_err(|e| e.0)?;
+        let (bounds, scroll) = (self.bounds, self.scroll_y);
+        *self = View::new(page, doc, self.options.clone());
+        self.bounds = bounds;
+        self.scroll_y = scroll;
+        Ok(())
+    }
+
     pub fn new(page: Page, doc: Document, options: ViewOptions) -> View {
         let now = Instant::now();
         let mut fields = HashMap::new();
