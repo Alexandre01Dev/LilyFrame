@@ -235,6 +235,20 @@ pub struct View {
     sticky_boxes: Vec<StickyBox>,
     sticky_of: HashMap<usize, usize>,
     sticky_offsets: HashMap<usize, f32>,
+    /// Where the page's iframes find their pages (the site's folder, the page's): set by the host; None, they show none.
+    pub frame_site: Option<crate::frames::FrameSite>,
+    /// What runs the scripts of the page's iframes (a JS world each): set by the host; None, they do not run.
+    pub worlds: Option<crate::frames::Worlds>,
+    /// The page's iframes showing a page of ours, by node, once drawn or loaded; the nodes of those it has (found once).
+    pub(crate) iframes: HashMap<usize, crate::frames::Frame>,
+    pub(crate) iframe_nodes: Option<Vec<usize>>,
+    /// The iframe pressed in (it has the pointer until the release), the one last under the pointer.
+    pub(crate) pointer_frame: Option<usize>,
+    pub(crate) hover_frame: Option<usize>,
+    /// An iframe's page: its fonts are reported by the page around it (with its own), not to the host.
+    pub(crate) nested: bool,
+    pub(crate) own_fonts: Vec<(String, f32)>,
+    pub(crate) fonts_changed: bool,
 }
 
 /// A sticky box as the core placed it (as at a scroll of 0) and what holds it.
@@ -262,7 +276,9 @@ impl View {
         }
         let doc = Document::new(fonts, page.nodes.len()).map_err(|e| e.0)?;
         let (bounds, scroll, pointer, serial) = (self.bounds, self.scroll_y, self.states_at, self.page_serial);
+        let (site, worlds, nested) = (self.frame_site.take(), self.worlds.take(), self.nested);
         *self = View::new(page, doc, self.options.clone());
+        (self.frame_site, self.worlds, self.nested) = (site, worlds, nested);
         self.bounds = bounds;
         self.scroll_y = scroll;
         self.page_serial = serial + 1;
@@ -340,6 +356,15 @@ impl View {
             sticky_boxes: Vec::new(),
             sticky_of: HashMap::new(),
             sticky_offsets: HashMap::new(),
+            frame_site: None,
+            worlds: None,
+            iframes: HashMap::new(),
+            iframe_nodes: None,
+            pointer_frame: None,
+            hover_frame: None,
+            nested: false,
+            own_fonts: Vec::new(),
+            fonts_changed: false,
         }
     }
 
@@ -721,11 +746,15 @@ impl View {
             || self.selecting
             || self.field_selecting
             || (self.bar.style.hide_after > 0.0 && self.bar.visibility() > 0.0)
+            || self.frames_animating()
     }
 
     /// When the next frame is wanted at the latest (a caret's next blink).
     pub fn wake_at(&self) -> Option<Instant> {
-        self.wake
+        match (self.wake, self.frames_wake_at()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// One frame: the page laid out at `bounds` with its states, drawn into `list`.
@@ -883,6 +912,13 @@ impl View {
                 }
             }
         }
+        // The iframes not drawn: loaded as Edge loads them; the fonts their pages draw with reported with the page's.
+        if self.iframe_nodes.as_ref().is_none_or(|n| !n.is_empty()) {
+            self.load_undrawn_frames(scale);
+        }
+        if !self.nested && self.take_frame_fonts_changed() {
+            host.fonts_in_use(&self.all_fonts());
+        }
         self.frames += 1;
         Ok(())
     }
@@ -934,6 +970,13 @@ impl View {
         {
             self.paint_images(host, list, n, rect, top, scale);
         }
+        // An iframe showing a page of ours: its page in the content box, where the page paints the iframe.
+        if let Some(n) = owner
+            && self.native_frame(n)
+        {
+            self.paint_iframe(host, list, n, rect, scale);
+            return;
+        }
         // An iframe the host shows itself: its picture in the content box, where the page paints the iframe.
         if let Some(n) = owner
             && self.page.nodes[n].tag.as_deref() == Some("iframe")
@@ -950,7 +993,7 @@ impl View {
 
     /// A node's content box from its border box `rect`: less its borders and padding (whatever the padding's units, as
     /// the C# host reads them).
-    fn content_box(&self, rect: Rect, n: usize) -> Rect {
+    pub(crate) fn content_box(&self, rect: Rect, n: usize) -> Rect {
         let node = &self.page.nodes[n];
         let b = node.style.border();
         let p: [f64; 4] = [0, 1, 2, 3].map(|i| node.style.f64_at(216 + 16 * i + 8));
@@ -1100,7 +1143,14 @@ impl View {
                 fonts.push(used);
             }
         }
-        host.fonts_in_use(&fonts);
+        self.own_fonts = fonts;
+        // An iframe's page: reported by the page around it, with its own.
+        if self.nested {
+            self.fonts_changed = true;
+            return;
+        }
+        let all = self.all_fonts();
+        host.fonts_in_use(&all);
     }
 
     fn font_file(&mut self, face: &str) -> String {

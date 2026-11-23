@@ -223,8 +223,8 @@ script runs from the package's library after `frog add`, not before nor after `f
 `froglight/src/webview.rs` loads `lilyframe_webview.dll` (ABI `lfwv_*`, with WebView2Loader.dll beside it) the same way:
 the project's package (`native lilyframe_webview <rid> <path>`), else `FROG_WEBVIEW` or beside froglight without a project.
 It shows what the C# host gives its web view: `<iframe data-lily-webview>` (its `srcdoc` as HTML, its `src` as a site
-file) and iframes whose `src` is a web address; an iframe of our own site without the attribute is not its (FrogLight will
-show those natively). A view starts the first time its iframe is drawn (`lfwv_view_new`, `resize`, then `load`).
+file) and iframes whose `src` is a web address; an iframe of our own site without the attribute is not its (FrogLight
+shows those natively: next section). A view starts the first time its iframe is drawn (`lfwv_view_new`, `resize`, then `load`).
 
 - **Drawing**: `Host::frame_texture(node, content box, scale)`, asked by `View::paint_fill` for an iframe node: its newest
   picture (`lfwv_view_frame`, straight RGBA) uploaded as a texture and drawn in the content box in the page's painting
@@ -245,6 +245,42 @@ Checked: a page with a `srcdoc` and a site-file web view iframe, 100.0000 % of t
 one (its page turns blue), 100.0000 %; a page whose script, on a click, puts a node before its iframes, repoints one,
 removes one and adds one, after a click in the first (kept blue, unreloaded), 100.0000 % (48.6 % against the page before
 the script); the real `frog add lilyframe_webview` / `frog remove` turn it on and off.
+
+## Iframes of our own pages
+
+An iframe whose `srcdoc` or `src` names a page of the site (and without `data-lily-webview`) is shown natively, as the C#
+host's `LilyFrameView.Iframes` (35aa94b7) shows it: `lilyframe_host::frames`, shared by every host.
+
+- **Its page**: compiled in the process by the Rust compiler for the iframe's content box (`LiveSite::open_frame`, the
+  C# `LilyIframePages.Compile`): its `srcdoc` in standards mode, its addresses starting in its parent page's folder,
+  else the site's file (`site::page_options`, the C# `StaticSite.Options`), in a box that fills the frame
+  (`site::viewport_root_in`: a transparent canvas unless the page has one, no scrolling with `scrolling="no"`). Where
+  the site is: `View::frame_site`, from `--site`, else the bundle's `site` and `page` (LilyFrameDesktop writes them),
+  else the bundle's folder.
+- **Drawing**: a view of its own (`View`, nested: its own core document, scrolling and scrollbar, its fonts read once
+  and shared with the page's), drawn into the page's draw list inside the content box, clipped there, where the page
+  paints the iframe (the core's fill of its box). Out of the window it is not drawn.
+- **Loading**: as Edge 158 (the C# `IframeLoading.Browser`): every iframe once the page is laid out, a `loading="lazy"`
+  one once within 1,250 px of the window; none with an empty box (`display: none`).
+- **Scripts**: a page with scripts (and an iframe without a `sandbox` that forbids them) runs them in a JS world of its
+  own (`View::worlds`, FrogLight's JS bridge), started when the page is loaded, its timers pumped each frame, drawn or
+  not; its DOM changes compile the page again (`LiveSite`), as the page's own. Its `window.name` is the iframe's
+  `name`. A capture waits for the iframes' timers too.
+- **Pointer and keys**: the pointer over an iframe, or pressed in one until the release, goes to its page (its scripts
+  see presses, releases and clicks first); the wheel scrolls the innermost page that can scroll that way (Chromium's
+  scroll chaining); a press in an iframe focuses it in the page around it, and the keys and typed characters then go
+  to its page.
+- **Recompiled pages**: a page compiled again (its scripts, or a resize) keeps the iframes still showing the same page
+  (the same element, the C# `LilyIframe.SamePage`) with their page, scripts and scroll; the others are loaded anew.
+  An iframe's page that a resize must compile again is compiled again for its new box.
+
+Checked against LilyFrameDesktop (lf-lily-desktop-host a8137a7c, same Engine.dll, hidden captures): the `iframe` site
+(7 iframes: a site file, a srcdoc, one that scrolls, one with a script, `scrolling="no"`, one nested, one hidden, one in
+a line) 99.99 % in a bundle and with `--site`, after a click in the scripted one and wheel turns in three 99.99 %, the
+rest being border corners and scrollbar thumb ends that differ outside iframes too; `iframe-dynamic` (a frame's
+script adds, repoints and removes iframes of its own) 100.00 % (LilyFrameDesktop with `--frames 600`, its default
+capture being taken before the kept iframe's interval ends); `media-video-iframe` scrolled to its iframes 98.8-99.2 %,
+what is left being checkboxes, radio buttons and SVG images. The `iframe` page at rest: 4.6 MB private working set.
 
 Then, through `lilyframe_host::scripts` (shared, behind the `JsWorld` trait a host implements):
 
@@ -416,8 +452,7 @@ The difference left is the text's rasterization.
 - **The C# host's drawing since lf-lily-desktop-host 534fa760**: border corners and dashes as Chromium draws them,
   select menus, iframes (rectangles now snap half up, as its SnapToPixels): 99.85-100 % against LilyFrameDesktop at
   6768379a (same Engine.dll), what is left in dashed and dotted borders and field corners.
-- **Platform and modules**: the accessibility tree is not yet handed to the system; there are no iframes or web view;
-  only Windows has been run (the engine loader and `sys` are Windows-only).
+- **Platform and modules**: the accessibility tree is not yet handed to the system; only Windows has been run (the engine loader and `sys` are Windows-only).
 - **Core ABIs**: FrogLight is on document ABI 33 (core 307c6ae, the Rust compiler at the C# host's a8137a7c: direction,
   size containment, sticky, last baseline, subgrids, line clamping, flex-wrap balance) but still scrolls the page and
   places `position: fixed` and `position: sticky` itself, as the C# host does (a sticky box not inside another scroll

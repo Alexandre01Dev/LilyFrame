@@ -12,6 +12,7 @@ pub mod document;
 pub mod draw;
 pub mod ffi;
 pub mod field;
+pub mod frames;
 pub mod images;
 pub mod inflate;
 mod input;

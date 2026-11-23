@@ -64,6 +64,32 @@ pub mod keys {
     pub const RELEASE: i32 = 0;
     pub const PRESS: i32 = 1;
     pub const REPEAT: i32 = 2;
+
+    /// A key as the DOM names it (KeyboardEvent.key), for the keys a page listens to.
+    pub fn name(key: i32, mods: i32) -> String {
+        match key {
+            ENTER | KP_ENTER => "Enter".into(),
+            ESCAPE => "Escape".into(),
+            TAB => "Tab".into(),
+            BACKSPACE => "Backspace".into(),
+            DELETE => "Delete".into(),
+            LEFT => "ArrowLeft".into(),
+            RIGHT => "ArrowRight".into(),
+            UP => "ArrowUp".into(),
+            DOWN => "ArrowDown".into(),
+            HOME => "Home".into(),
+            END => "End".into(),
+            PAGE_UP => "PageUp".into(),
+            PAGE_DOWN => "PageDown".into(),
+            SPACE => " ".into(),
+            k if (65..=90).contains(&k) => {
+                let c = k as u8 as char;
+                if mods & MOD_SHIFT != 0 { c.to_string() } else { c.to_ascii_lowercase().to_string() }
+            }
+            k if (48..=57).contains(&k) => (k as u8 as char).to_string(),
+            _ => "Unidentified".into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -92,6 +118,10 @@ impl View {
         if self.field_wheel(&e, local) {
             return true;
         }
+        // The wheel scrolls the innermost page under the pointer that can scroll that way: an iframe's first.
+        if e.kind == PointerKind::Scroll && self.iframe_pointer(host, &e, local) {
+            return true;
+        }
         if self.scroll_pointer(&e, local) {
             self.states_at = None;
             return true;
@@ -99,6 +129,10 @@ impl View {
         self.states_at = Some(local);
         if e.kind == PointerKind::Down && e.button == 0 && self.options.states {
             self.states_active = self.deepest_at(local.0, local.1);
+        }
+        // Over an iframe showing a page of ours (or pressed in one): its page's.
+        if self.iframe_pointer(host, &e, local) {
+            return true;
         }
         let over = self.hit_at(local.0, local.1);
         // Over an iframe the host shows itself (a web view): its page's pointer.
@@ -149,7 +183,7 @@ impl View {
         if hovered && node.hover_rgba != 0 { node.hover_rgba } else { node.style.rgba() }
     }
 
-    fn hover(&mut self, over: Option<usize>) {
+    pub(crate) fn hover(&mut self, over: Option<usize>) {
         if over == self.hovered {
             return;
         }
@@ -770,7 +804,11 @@ impl View {
     }
 
     /// Characters typed (after the key that typed them): into the field being edited.
-    pub fn text(&mut self, _host: &mut dyn Host, codepoint: u32) {
+    pub fn text(&mut self, host: &mut dyn Host, codepoint: u32) {
+        // An iframe with the focus: its page's.
+        if self.iframe_text(host, codepoint) {
+            return;
+        }
         self.measure_lines();
         if std::mem::take(&mut self.swallow_text) {
             return;
@@ -790,6 +828,10 @@ impl View {
         self.measure_lines();
         // Ctrl held or not (GLFW's left and right control keys), for a list box's Ctrl+click.
         self.ctrl = if matches!(key, 341 | 345) { action != RELEASE } else { mods & MOD_CONTROL != 0 };
+        // An iframe with the focus: its page's keys.
+        if self.iframe_key(host, key, action, mods) {
+            return;
+        }
         if action == RELEASE {
             return;
         }
