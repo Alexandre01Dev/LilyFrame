@@ -79,6 +79,10 @@ No fixture that matched before a step stopped matching after it.
   (`intrinsic-percent-replaced-028`), css-grid 845 -> 847 of 910 (`percentage-size-indefinite-replaced`,
   `replaced-element-014`); css-flexbox, CSS2 normal-flow and visudet, css-display and Taffy unchanged.
   `FlexTree::set_replaced` marks such a node for the stateless engine.
+- **Column flex containers sized by their content** take their items' intrinsic contributions (fit-content within the
+  room) before the items are flexed, as Chromium: an item whose ratio widens it once flexed overflows the container
+  (WPT css-sizing `aspect-ratio/flex-aspect-ratio-013`, `-014`, `-024`). A contribution takes the limits a ratio
+  transfers from the other axis (a min-height makes a min-width, CSS Sizing 4 §5.2.1).
 
 This reverses one documented L5 choice: L5 stacked blocks without collapsing their margins, on purpose. The shared
 fixture that encoded it (`tests/LilyFrame.Layout.Tests/Fixtures/flex.json`) now has CSS's boxes and a root that is a

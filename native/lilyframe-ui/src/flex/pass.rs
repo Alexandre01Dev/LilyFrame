@@ -2111,6 +2111,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     + scroll_gutter(&style)
             }
         };
+        // A ratio transfers the other axis's limits (CSS Sizing 4 §5.2.1): a min-height makes a min-width.
+        if let (Some(ratio), None) = (style.aspect_ratio, specified) {
+            let other = extra_of(&style, !row, cb_width);
+            result = transferred_limits(
+                &style,
+                row,
+                ratio,
+                if row { cb_height } else { cb_width },
+                other,
+                extra,
+            )
+            .clamp(result);
+        }
         result = clamp_dimension(result, &style, row, reference, extra);
         if row && (style.min_width.is_keyword() || style.max_width.is_keyword()) {
             let limits =
@@ -2260,6 +2273,32 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.store_intrinsic(node, flags, bits, present, value)?;
             return Ok(value);
         }
+        // A column-wrap flex container's max-content width with a definite height (or maximum height): its items in
+        // the columns that height breaks them into, each as wide as its widest item, side by side (Chromium; WPT
+        // css-flexbox `intrinsic-size/col-wrap-*`).
+        if style.display == Display::Flex
+            && !is_row(&style)
+            && style.wrap != FlexWrap::NoWrap
+            && row
+            && !minimum
+        {
+            // Its height within its min and max heights (its maximum height when its height is indefinite).
+            let gutter = scroll_gutter(&style);
+            let room = inner_height
+                .map(|inner| inner + extra_height + gutter)
+                .or_else(|| dimension(style.max_height, cb_height, extra_height, &style))
+                .map(|height| {
+                    (clamp_dimension(height, &style, false, cb_height, extra_height)
+                        - extra_height
+                        - gutter)
+                        .max(0.0)
+                });
+            if let Some(room) = room {
+                let value = self.column_wrap_width(node, depth, &style, room, inner_width)?;
+                self.store_intrinsic(node, flags, bits, present, value)?;
+                return Ok(value);
+            }
+        }
         let mut sum_up = if style.display.is_block() {
             !row
         } else {
@@ -2401,6 +2440,58 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             *lefts += contribution;
         }
         Ok(*lefts + *rights)
+    }
+
+    /// A column-wrap flex container's max-content width, its items broken into columns of `room` (its inner height):
+    /// each item as tall as its flex base size within its min and max heights, each column as wide as its widest
+    /// item's max-content contribution, the columns and their gaps added up.
+    fn column_wrap_width(
+        &mut self,
+        node: u32,
+        depth: usize,
+        style: &Style,
+        room: f64,
+        inner_width: Option<f64>,
+    ) -> Result<f64, PassError> {
+        let row_gap = style.row_gap.resolve(Some(room)).unwrap_or(0.0);
+        let column_gap = style.column_gap.resolve(inner_width).unwrap_or(0.0);
+        let (child_base, count) = self.push_children(node)?;
+        let source = self.source;
+        let (mut total, mut columns) = (0.0f64, 0usize);
+        let (mut column_main, mut column_cross, mut in_column) = (0.0f64, 0.0f64, 0usize);
+        for index in 0..count {
+            let child = self.ws.children[child_base + index];
+            if !self.in_flow(child) {
+                continue;
+            }
+            let child_style = source.style(child);
+            let margins = child_style.margin.resolve(inner_width);
+            let extra = extra_of(child_style, false, inner_width);
+            let base = match dimension(child_style.basis, Some(room), extra, child_style)
+                .or_else(|| dimension(child_style.height, Some(room), extra, child_style))
+            {
+                Some(base) => base,
+                None => self.intrinsic(child, depth + 1, false, false, inner_width, Some(room))?,
+            };
+            let main =
+                clamp_dimension(base, child_style, false, Some(room), extra) + margins.vertical();
+            let cross = self.intrinsic(child, depth + 1, true, false, inner_width, Some(room))?
+                + margins.horizontal();
+            if in_column > 0 && column_main + row_gap + main > room + 1e-9 {
+                total += column_cross;
+                columns += 1;
+                (column_main, column_cross, in_column) = (0.0, 0.0, 0);
+            }
+            column_main += if in_column > 0 { row_gap } else { 0.0 } + main;
+            column_cross = column_cross.max(cross);
+            in_column += 1;
+        }
+        if in_column > 0 {
+            total += column_cross;
+            columns += 1;
+        }
+        self.ws.children.truncate(child_base);
+        Ok(total + columns.saturating_sub(1) as f64 * column_gap)
     }
 
     fn minimum_main(
@@ -2567,6 +2658,38 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             (extra_width + gutter_width, extra_height + gutter_height);
         let style = self.style(node);
         let row = is_row(&style);
+        // A column container sized by its content takes the width of its items' intrinsic contributions (fit-content
+        // within the room), before they are flexed: an item whose ratio widens it once flexed overflows it, as in
+        // Chromium.
+        let width = match width {
+            None if !row => {
+                // The children's percentage heights resolve against this box's height when it is definite.
+                let known_height = match height {
+                    Some(height) if !indefinite_height && self.reads_percent_height(node) => {
+                        Some((height - inset_height).max(0.0))
+                    }
+                    _ => None,
+                };
+                let content = |this: &mut Self, minimum: bool| -> Result<f64, PassError> {
+                    Ok(this.intrinsic_content(
+                        node,
+                        depth,
+                        true,
+                        minimum,
+                        cb_width,
+                        cb_height,
+                        known_height,
+                    )? + inset_width)
+                };
+                let max = content(self, false)?;
+                let fit = match limit_width {
+                    Some(limit) if limit < max => f64::max(limit, content(self, true)?),
+                    _ => max,
+                };
+                Some(clamp_dimension(fit, &style, true, cb_width, extra_width))
+            }
+            other => other,
+        };
         let reverse = is_reverse(&style);
         let cross_reverse = style.wrap == FlexWrap::WrapReverse;
         let inner_width = width.map(|width| (width - inset_width).max(0.0));

@@ -5903,3 +5903,95 @@ fn stretch_sizes_fill_the_room_their_margins_leave() {
         ((10.0, 105.0), (0.0, 100.0))
     );
 }
+
+/// A column flex container sized by its content takes its items' intrinsic contributions, before they are flexed, as
+/// Edge 158 lays out WPT css-sizing `aspect-ratio/flex-aspect-ratio-013` (an inline-flex column wrap 100 tall whose
+/// 1/1 item is 50 tall and grows to 100: the container is 50 wide, the item 100) and css-flexbox
+/// `flex-item-transferred-sizes-padding-border-sizing` (a floated column: an item's min-height of 100 transfers
+/// through its ratio to a min-width of 100, the container is 100 wide).
+#[test]
+fn column_containers_take_their_items_contributions() {
+    use crate::flex::{FlexDirection, FlexWrap, Float, Position};
+    let lay_out = |container: Style, item: Style| {
+        let (mut document, _) = document();
+        let mut root = sized(984.0, 600.0);
+        root.layout.display = Display::Block;
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, root),
+                insert(Some(0), container),
+                insert(Some(1), item),
+            ],
+            "",
+        );
+        let rects = rects_of(&document, &ids);
+        (rects[1].2, rects[1].3, rects[2].2, rects[2].3)
+    };
+    let mut wrap = Style::default();
+    wrap.layout.display = Display::Flex;
+    wrap.layout.inline = true;
+    wrap.layout.position = Position::Static;
+    wrap.layout.direction = FlexDirection::Column;
+    wrap.layout.wrap = FlexWrap::Wrap;
+    wrap.layout.height = Length::Points(100.0);
+    let mut grows = Style::default();
+    grows.layout.display = Display::Block;
+    grows.layout.aspect_ratio = Some(1.0);
+    grows.layout.min_height = Length::Points(0.0);
+    grows.layout.height = Length::Points(50.0);
+    grows.layout.grow = 1.0;
+    assert_eq!(lay_out(wrap, grows), (50.0, 100.0, 100.0, 100.0));
+    let mut floated = Style::default();
+    floated.layout.display = Display::Flex;
+    floated.layout.position = Position::Static;
+    floated.layout.direction = FlexDirection::Column;
+    floated.layout.float = Float::Left;
+    let mut padded = Style::default();
+    padded.layout.display = Display::Block;
+    padded.layout.box_sizing = BoxSizing::BorderBox;
+    padded.layout.padding.left = Length::Points(25.0);
+    padded.layout.padding.right = Length::Points(25.0);
+    padded.layout.min_height = Length::Points(100.0);
+    padded.layout.aspect_ratio = Some(1.0);
+    assert_eq!(lay_out(floated, padded), (100.0, 100.0, 100.0, 100.0));
+}
+
+/// A column-wrap flex container's max-content width is its columns side by side (Edge 158, WPT css-flexbox
+/// `intrinsic-size/col-wrap-001`): 100 tall, `width: max-content`, two 50 wide items of 100 base size make two columns:
+/// 100 wide, the items at 0 and 50.
+#[test]
+fn a_column_wrap_container_is_as_wide_as_its_columns() {
+    use crate::flex::{FlexDirection, FlexWrap, Position};
+    let (mut document, _) = document();
+    let mut root = sized(984.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = Style::default();
+    container.layout.display = Display::Flex;
+    container.layout.position = Position::Static;
+    container.layout.direction = FlexDirection::Column;
+    container.layout.wrap = FlexWrap::Wrap;
+    container.layout.height = Length::Points(100.0);
+    container.layout.width = Length::MaxContent;
+    let item = || {
+        let mut item = Style::default();
+        item.layout.display = Display::Block;
+        item.layout.width = Length::Points(50.0);
+        item.layout.min_height = Length::Points(0.0);
+        item.layout.basis = Length::Points(100.0);
+        item.layout.shrink = 0.0;
+        item
+    };
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), container),
+            insert(Some(1), item()),
+            insert(Some(1), item()),
+        ],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[1].2, rects[2].0, rects[3].0), (100.0, 0.0, 50.0));
+}
