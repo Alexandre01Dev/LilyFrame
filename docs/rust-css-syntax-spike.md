@@ -1,9 +1,9 @@
-# LillyFrame.UI: Rust CSS syntax preservation spike
+# LilyFrame.UI: Rust CSS syntax preservation spike
 
-[`native/lillyframe-css-syntax`](../native/lillyframe-css-syntax/README.md) is a standalone **internal Rust crate for this
-experiment**, not a second UI runtime. It is not referenced by [`native/lillyframe-ui`](rust-ui-spike.md), the existing
+[`native/lilyframe-css-syntax`](../native/lilyframe-css-syntax/README.md) is a standalone **internal Rust crate for this
+experiment**, not a second UI runtime. It is not referenced by [`native/lilyframe-ui`](rust-ui-spike.md), the existing
 fixed-box layout core, or by .NET. The dependency-free UI build/test scripts and ABI v1 remain unchanged. The eventual
-home is the **same** LillyFrame.UI native library. Typed MOSS and [standard CSS browser pass-through](moss.md) are unchanged.
+home is the **same** LilyFrame.UI native library. Typed MOSS and [standard CSS browser pass-through](moss.md) are unchanged.
 
 ## What the index preserves
 
@@ -55,7 +55,7 @@ later prelude. To avoid `StyleSheetParser`'s initial `@charset` skip, the same r
 `RuleBodyParser` for `@charset`. An unclosed block or comment can still consume everything up to EOF; later rule-looking
 text inside it is **not** independently identified by guessing. There is no claim of matching a browser's CSSOM or error
 recovery in every case. Diagnostic spans locate a token, recovered fragment, or budget stop in `Stylesheet.source`, with
-`Stylesheet.asset` supplying provenance. These experimental diagnostic kinds are not registered LillyFrame `LF` codes.
+`Stylesheet.asset` supplying provenance. These experimental diagnostic kinds are not registered LilyFrame `LF` codes.
 
 | Hard cap (also the default) | Value | Effect |
 |---|---:|---|
@@ -75,14 +75,14 @@ Ancestor scans may reread a nested body; the nesting cap bounds the number of su
 
 ## Offline build and dependency audit
 
-The commands and cache setup are in the [crate README](../native/lillyframe-css-syntax/README.md). Local `cargo metadata
+The commands and cache setup are in the [crate README](../native/lilyframe-css-syntax/README.md). Local `cargo metadata
 --offline --locked --format-version 1` resolved the graph below from the existing `$CARGO_HOME/registry` (default
 `$HOME/.cargo/registry`), without fetching. `cssparser` is exactly pinned to `=0.37.0`, default features are disabled, and
 `Cargo.lock` records versions and checksums. There were no enabled dependency features or resolved build/dev dependencies.
 
 | Crate | Resolved children | SPDX (from metadata) | License files in upstream crate archive |
 |---|---|---|---|
-| `lillyframe_css_syntax 0.1.0` | `cssparser` | `AGPL-3.0-only` | Repository root `LICENSE` |
+| `lilyframe_css_syntax 0.1.0` | `cssparser` | `AGPL-3.0-only` | Repository root `LICENSE` |
 | `cssparser 0.37.0` | `dtoa-short`, `itoa`, `smallvec` | `MPL-2.0` | `LICENSE` |
 | `dtoa-short 0.3.5` | `dtoa` | `MPL-2.0` | `LICENSE` |
 | `dtoa 1.0.11` | — | `MIT OR Apache-2.0` | `LICENSE-MIT`, `LICENSE-APACHE` |
@@ -95,7 +95,7 @@ license text from the exact locked packages. For the two MPL crates, retain MPL 
 MPL-covered source availability and notification (including changes, if any). For the dual-licensed crates, record the
 selected license and preserve its copyright and license/notice terms (e.g. copyright and permission notice if choosing
 MIT; check Apache-2.0 redistribution terms and any applicable notices if choosing that option). Audit again if locking or
-features change. Neither MPL crate is MIT-licensed by virtue of being linked with LillyFrame.
+features change. Neither MPL crate is MIT-licensed by virtue of being linked with LilyFrame.
 
 ## Later integration: one bulk interface, no per-property interop
 

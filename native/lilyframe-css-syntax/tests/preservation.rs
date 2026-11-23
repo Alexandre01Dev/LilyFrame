@@ -1,4 +1,4 @@
-use lillyframe_css_syntax::{
+use lilyframe_css_syntax::{
     BodyContents, Declaration, DiagnosticKind, Item, Limit, Limits, NativeSemantics, Rule,
     RuleKind, Span, Stylesheet, parse_stylesheet,
 };
@@ -195,7 +195,7 @@ fn grouping_envelopes_indexed_but_mixed_style_bodies_stay_raw() {
 #[test]
 fn indexes_generated_tailwind_fixture_without_utility_knowledge() {
     let source =
-        include_str!("../../../tests/LillyFrame.Tests/Fixtures/moss-web-tailwind-generated.css");
+        include_str!("../../../tests/LilyFrame.Tests/Fixtures/moss-web-tailwind-generated.css");
     let sheet = parse(source);
     assert!(std::ptr::eq(sheet.source, source));
     assert_eq!(diagnostics(&sheet), [DiagnosticKind::NativeNotImplemented]);

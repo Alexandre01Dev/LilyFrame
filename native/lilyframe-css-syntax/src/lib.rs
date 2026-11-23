@@ -1,4 +1,4 @@
-//! Experimental, lossless CSS syntax indexing for LillyFrame.UI. Not a CSS validator or runtime.
+//! Experimental, lossless CSS syntax indexing for LilyFrame.UI. Not a CSS validator or runtime.
 #![forbid(unsafe_code)]
 
 mod index;
