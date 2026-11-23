@@ -150,6 +150,18 @@ impl Transitions {
         !self.running.is_empty()
     }
 
+    /// The page's nodes numbered again (its scripts changed its tree): each transition follows its node; those of the
+    /// nodes taken out end.
+    pub fn renumber(&mut self, place: &dyn Fn(usize) -> Option<usize>) {
+        self.running.retain_mut(|r| match place(r.node) {
+            Some(n) => {
+                r.node = n;
+                true
+            }
+            None => false,
+        });
+    }
+
     /// Whether one moves this node.
     pub fn moves(&self, node: usize) -> bool {
         self.running.iter().any(|r| r.node == node)
@@ -333,6 +345,31 @@ impl Animations {
     /// Whether an animation still changes something, or has its end to write.
     pub fn active(&self) -> bool {
         !self.playing.is_empty()
+    }
+
+    /// The page's nodes numbered again (its scripts changed its tree): each animation follows its node, those of the
+    /// nodes taken out end; the nodes in `fresh` (new, or styled again) start theirs now.
+    pub fn renumber(&mut self, place: &dyn Fn(usize) -> Option<usize>, now: f64, page: &Page, fresh: &HashSet<usize>) {
+        for list in [&mut self.playing, &mut self.filled] {
+            list.retain_mut(|p| match place(p.node) {
+                Some(n) if !fresh.contains(&n) => {
+                    p.node = n;
+                    true
+                }
+                _ => false,
+            });
+        }
+        self.held = std::mem::take(&mut self.held).into_iter().filter_map(|(n, h)| place(n).filter(|m| !fresh.contains(m)).map(|m| (m, h))).collect();
+        let mut fresh: Vec<usize> = fresh.iter().copied().collect();
+        fresh.sort_unstable();
+        for n in fresh {
+            let Some(animations) = page.nodes.get(n).and_then(|node| node.motion.as_ref()).and_then(|m| m.animations.as_ref()) else { continue };
+            for (i, a) in animations.iter().enumerate() {
+                if !a.paused {
+                    self.playing.push(Playing { node: n, animation: i, start: now });
+                }
+            }
+        }
     }
 
     /// The animations of a page's nodes, started now (a page shown, its elements styled).

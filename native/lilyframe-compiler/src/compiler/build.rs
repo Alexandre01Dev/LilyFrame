@@ -21,6 +21,9 @@ impl Compilation {
     pub(super) fn viewport(&mut self, elements: &[CompiledElement], scrollbar: Option<CompiledScrollbar>) -> CompiledViewport {
         let html = elements[0].node;
         let body = elements.iter().find(|e| e.tag == "body" && self.tree[e.node].parent == Some(html)).map(|e| e.node);
+        for n in std::iter::once(html).chain(body) {
+            self.viewport_inputs.insert(n, (self.tree[n].style.overflow, self.tree[n].style.rgba));
+        }
         let from = match body {
             Some(b) if self.tree[html].style.overflow == UiOverflow::Visible => b,
             _ => html,
@@ -319,6 +322,8 @@ impl Compilation {
         }
         if self.pass.is_none() {
             self.built.insert(element, node);
+        } else if let Some(pass) = self.pass.as_mut() {
+            pass.fresh.insert(node, element);
         }
 
         // Where white-space keeps spaces or line breaks, white space is text too.

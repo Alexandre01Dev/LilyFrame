@@ -16,10 +16,14 @@ use std::collections::{HashMap, HashSet};
 /// One change of state being applied: what it restyles, and what it found on the way.
 #[derive(Default)]
 pub struct RestylePass {
-    restyled: HashSet<ElementId>,
-    visited: HashSet<ElementId>,
-    inherit_changed: HashSet<ElementId>,
-    before: HashMap<ElementId, Computed>,
+    pub(super) restyled: HashSet<ElementId>,
+    pub(super) visited: HashSet<ElementId>,
+    pub(super) inherit_changed: HashSet<ElementId>,
+    pub(super) before: HashMap<ElementId, Computed>,
+    /// The element each fresh node was built for (a structural change adopts some: `structure.rs`).
+    pub(super) fresh: HashMap<NodeId, ElementId>,
+    /// Each stand-in and the node it stands for.
+    pub(super) stand_ins: HashMap<NodeId, NodeId>,
 }
 
 /// A node the pass keeps as it is (it and what is under it): nothing changed for it.
@@ -28,7 +32,7 @@ const KEPT_NAME: &str = "\0kept";
 /// The pointer's element, the press's, the focus's, and whether the focus is visible.
 pub type PageState = (Option<ElementId>, Option<ElementId>, Option<ElementId>, bool);
 
-fn set_states(s: PageState) {
+pub(super) fn set_states(s: PageState) {
     selector::set_state(MatchState { hovered: s.0, active: s.1, focused: s.2, focus_visible: s.3, any_state: false });
 }
 
@@ -50,7 +54,9 @@ impl Compilation {
         let mut stand_in = Node::new(*self.tree[old].style);
         stand_in.name = Some(KEPT_NAME.into());
         stand_in.line_break = self.tree[old].line_break;
-        Some(self.tree.add_node(stand_in))
+        let id = self.tree.add_node(stand_in);
+        self.pass.as_mut().unwrap().stand_ins.insert(id, old);
+        Some(id)
     }
 
     /// An element computed again: what is under it is built again too when what it inherits changed.
@@ -59,72 +65,6 @@ impl Compilation {
         if !pass.before.get(&element).is_some_and(|before| inherits_same(before, now)) {
             pass.inherit_changed.insert(element);
         }
-    }
-
-    /// The page after its scripts changed attributes (each element with the attribute's name and value, None when
-    /// removed), restyled in place: what such a change can reach (the elements, what is under them, their next
-    /// siblings and what is under those) built again, the page's nodes patched with what differs; returns how many
-    /// nodes changed. None when it cannot be done in place: an element without a node (a change may give it one), a
-    /// style sheet's element, a node to add or remove (the patch's structure differs). The page must then be compiled
-    /// again. A display that changes keeps the element's node (an element shown as none has one): tested against the
-    /// page compiled again, node for node (`tests/incremental.rs`).
-    fn restyle_attributes(&mut self, changes: &[(ElementId, String, Option<String>)], patched: &mut HashSet<NodeId>) -> Option<usize> {
-        let mut changed: Vec<ElementId> = Vec::new();
-        for (element, name, value) in changes {
-            let e = *element;
-            if e >= self.dom.nodes.len() || self.dom[e].is_text() {
-                return None;
-            }
-            let tag = self.dom[e].tag.clone();
-            if tag == "style" || tag == "link" {
-                return None;
-            }
-            match value {
-                Some(v) => self.dom[e].set_attr(name, v.clone()),
-                None => {
-                    self.dom[e].remove_attr(name);
-                }
-            }
-            if name == "id" {
-                self.elements_by_id = None;
-            }
-            // What is not drawn (the head's elements, a script) changes nothing drawn.
-            let mut in_head = false;
-            let mut a = self.dom[e].parent;
-            while let Some(x) = a {
-                in_head |= self.dom[x].tag == "head";
-                a = self.dom[x].parent;
-            }
-            if in_head || matches!(tag.as_str(), "head" | "meta" | "title" | "script" | "base" | "template" | "noscript") {
-                continue;
-            }
-            if !self.node_of.contains_key(&e) {
-                return None;
-            }
-            changed.push(e);
-        }
-        // What a rule can reach from them: themselves, their subtrees (descendant and child combinators, inheritance)
-        // and their next siblings' (+ and ~). :has() is not evaluated (it never matches), so nothing above them.
-        let mut region: HashSet<ElementId> = HashSet::new();
-        for &element in &changed {
-            region.extend(self.dom.descendants_and_self(element));
-            for sibling in self.dom.next_elements(element) {
-                region.extend(self.dom.descendants_and_self(sibling));
-            }
-        }
-        // What was found about them for their states is found again.
-        for &element in &region {
-            self.state_rules.remove(&element);
-            self.conditions_of.remove(&element);
-            self.cascade.forget(element);
-        }
-        let restyled: HashSet<ElementId> = region.into_iter().filter(|e| self.node_of.contains_key(e)).collect();
-        if restyled.is_empty() {
-            return Some(0);
-        }
-        let unapplied = self.unapplied;
-        let count = self.rebuild(restyled, patched);
-        (self.unapplied == unapplied).then_some(count)
     }
 
     /// The element a node is (a text leaf or a generated box: the element it is part of); None outside the page.
@@ -274,7 +214,7 @@ impl Compilation {
 
     /// An element's place in the document: its index among its parent's children, at every level from the top (compared
     /// as a list, an ancestor comes before what is under it: document order).
-    fn document_path(&self, element: ElementId) -> Vec<usize> {
+    pub(super) fn document_path(&self, element: ElementId) -> Vec<usize> {
         let mut path = Vec::new();
         let mut e = element;
         while let Some(parent) = self.dom[e].parent {
@@ -540,13 +480,27 @@ impl CompiledPage {
     }
 
     /// The page after its scripts changed attributes of its elements (by their ids in its DOM; the value, None when the
-    /// attribute was removed), restyled in place: how many nodes changed, and which. None when that cannot be done in
-    /// place (the page keeps no compilation, a box would be added or removed, a display changed): the page must be
-    /// compiled again, and its nodes may then be half patched.
+    /// attribute was removed): the DOM changed, then the change compiled into the tree (`restructure`); how many nodes
+    /// changed or were added, and which kept ones changed. None when that cannot be done in place.
     pub fn restyle_attributes(&mut self, changes: &[(ElementId, String, Option<String>)]) -> Option<(usize, HashSet<NodeId>)> {
-        let mut patched = HashSet::new();
-        let count = self.with_compilation(|c| c.restyle_attributes(changes, &mut patched))??;
-        Some((count, patched))
+        let mut dom_changes = super::DomChanges::default();
+        for (e, name, value) in changes {
+            if *e >= self.dom.nodes.len() || self.dom[*e].is_text() {
+                return None;
+            }
+            match value {
+                Some(v) => self.dom[*e].set_attr(name, v.clone()),
+                None => {
+                    self.dom[*e].remove_attr(name);
+                }
+            }
+            if matches!(self.dom[*e].tag.as_str(), "style" | "link") {
+                dom_changes.sheets = true;
+            }
+            dom_changes.attributes.insert(*e);
+        }
+        let r = self.restructure(&dom_changes).ok()?;
+        Some((r.count, r.patched))
     }
 
     /// The page for a viewport of this size: how many nodes changed, and which.

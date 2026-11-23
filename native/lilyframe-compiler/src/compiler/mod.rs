@@ -10,6 +10,9 @@ mod hints;
 mod paint;
 mod pseudo;
 mod states;
+mod structure;
+
+pub use structure::DomChanges;
 pub mod transform;
 
 /// A CSS colour as straight 0xRRGGBBAA (the C# `HtmlCssCompiler.ParseColor`): what an SVG image's paints are read with.
@@ -75,6 +78,9 @@ pub struct CompileOptions {
     /// The page's stylesheets as its last compilation parsed them (a live page compiled again after its scripts changed
     /// its DOM): the same ones are not parsed again. None: each compilation parses them.
     pub cascade_seed: Option<Rc<RefCell<CascadeSeed>>>,
+    /// The compilation kept with the page even without states (a page whose scripts change it: its DOM's changes are
+    /// compiled into its tree, `CompiledPage::restructure`).
+    pub keep_compilation: bool,
 }
 
 impl Default for CompileOptions {
@@ -103,6 +109,7 @@ impl Default for CompileOptions {
             site: None,
             iframe_scripts: true,
             cascade_seed: None,
+            keep_compilation: false,
         }
     }
 }
@@ -206,7 +213,10 @@ pub fn compile_dom(mut dom: Dom, options: CompileOptions) -> CompiledPage {
     // The compilation stays with the page when it has states, with only what they read kept.
     if page.root.is_some()
         && compilation.options.states
-        && (compilation.cascade.has_states() || compilation.cascade.has_conditions() || !compilation.viewport_elements.is_empty())
+        && (compilation.options.keep_compilation
+            || compilation.cascade.has_states()
+            || compilation.cascade.has_conditions()
+            || !compilation.viewport_elements.is_empty())
     {
         std::mem::swap(&mut compilation.dom, &mut page.dom);
         compilation.trim();
@@ -247,6 +257,8 @@ pub struct Compilation {
     pub(crate) element_of: HashMap<NodeId, ElementId>,
     pub(crate) hidden_elements: HashSet<ElementId>,
     pub(crate) moved_to_viewport: HashMap<NodeId, (bool, bool)>,
+    /// What the viewport was made from: the html element's and the body's overflow and background before it took them.
+    pub(crate) viewport_inputs: HashMap<NodeId, (crate::ui::UiOverflow, u32)>,
     pub(crate) pass: Option<states::RestylePass>,
     pub(crate) state_rules: HashMap<ElementId, Vec<usize>>,
     pub(crate) page_state: states::PageState,
@@ -269,40 +281,7 @@ impl Compilation {
         let dark = options.color_scheme_dark.unwrap_or_else(crate::site::platform_dark);
         let media = Media { width: options.viewport_width, height: options.viewport_height, dark, scripting: options.scripting };
         let mut cascade = Cascade::new(media, options.load_stylesheet.clone());
-        // The stylesheets in the order they are added: the user agent's, the options', the page's in document order.
-        let input = |css: &str, origin: Origin, source: &str, media: Option<String>| SheetInput { css: Rc::from(css), origin, source: source.to_string(), media };
-        let mut inputs = vec![input(crate::ua::CSS, Origin::UserAgent, "the browser's defaults", None)];
-        // A browser running scripts renders no noscript (Chromium's sheet for scripting).
-        if options.scripting {
-            inputs.push(input("noscript { display: none !important; }", Origin::UserAgent, "the browser's defaults with scripts", None));
-        }
-        for (i, sheet) in options.stylesheets.iter().enumerate() {
-            inputs.push(input(sheet, Origin::Author, &format!("stylesheet {}", i + 1), None));
-        }
-        let mut unsupported = HashSet::new();
-        for element in dom.descendants_and_self(DOCUMENT) {
-            let e = &dom[element];
-            if e.tag == "style" {
-                let ty = e.attr("type").map(|t| t.trim().lower_invariant());
-                if ty.as_deref().is_none_or(|t| t.is_empty() || t == "text/css") {
-                    let text = e.text.as_deref().unwrap_or_default();
-                    inputs.push(input(text, Origin::Author, "<style>", e.attr("media").map(str::to_string)));
-                }
-            } else if e.tag == "link" {
-                let Some(rel) = e.attr("rel") else { continue };
-                let stylesheet = rel.split(' ').filter(|w| !w.is_empty()).any(|w| crate::selector::eq_ci(w, "stylesheet"));
-                if !stylesheet || rel.to_ascii_lowercase().contains("alternate") {
-                    continue;
-                }
-                let Some(href) = e.attr("href").map(str::to_string) else { continue };
-                match options.load_stylesheet.as_ref().and_then(|load| load(&href)) {
-                    Some(css) => inputs.push(input(&css, Origin::Author, &href, e.attr("media").map(str::to_string))),
-                    None => {
-                        unsupported.insert(format!("a stylesheet the compiler cannot load ({href})"));
-                    }
-                }
-            }
-        }
+        let (inputs, unsupported) = sheet_inputs(&options, &dom);
         cascade.add_all(inputs, options.cascade_seed.as_deref());
         Compilation {
             viewport_width: options.viewport_width,
@@ -324,6 +303,7 @@ impl Compilation {
             element_of: HashMap::new(),
             hidden_elements: HashSet::new(),
             moved_to_viewport: HashMap::new(),
+            viewport_inputs: HashMap::new(),
             pass: None,
             state_rules: HashMap::new(),
             page_state: (None, None, None, false),
@@ -407,6 +387,45 @@ impl Compilation {
             compilation: None,
         }
     }
+}
+
+/// The stylesheets a compilation adds, in order: the user agent's, the options', the page's (`<style>`, `<link
+/// rel=stylesheet>`) in document order; and the links it cannot load.
+pub(crate) fn sheet_inputs(options: &CompileOptions, dom: &Dom) -> (Vec<SheetInput>, HashSet<String>) {
+    let input = |css: &str, origin: Origin, source: &str, media: Option<String>| SheetInput { css: Rc::from(css), origin, source: source.to_string(), media };
+    let mut inputs = vec![input(crate::ua::CSS, Origin::UserAgent, "the browser's defaults", None)];
+    // A browser running scripts renders no noscript (Chromium's sheet for scripting).
+    if options.scripting {
+        inputs.push(input("noscript { display: none !important; }", Origin::UserAgent, "the browser's defaults with scripts", None));
+    }
+    for (i, sheet) in options.stylesheets.iter().enumerate() {
+        inputs.push(input(sheet, Origin::Author, &format!("stylesheet {}", i + 1), None));
+    }
+    let mut unsupported = HashSet::new();
+    for element in dom.descendants_and_self(DOCUMENT) {
+        let e = &dom[element];
+        if e.tag == "style" {
+            let ty = e.attr("type").map(|t| t.trim().lower_invariant());
+            if ty.as_deref().is_none_or(|t| t.is_empty() || t == "text/css") {
+                let text = e.text.as_deref().unwrap_or_default();
+                inputs.push(input(text, Origin::Author, "<style>", e.attr("media").map(str::to_string)));
+            }
+        } else if e.tag == "link" {
+            let Some(rel) = e.attr("rel") else { continue };
+            let stylesheet = rel.split(' ').filter(|w| !w.is_empty()).any(|w| crate::selector::eq_ci(w, "stylesheet"));
+            if !stylesheet || rel.to_ascii_lowercase().contains("alternate") {
+                continue;
+            }
+            let Some(href) = e.attr("href").map(str::to_string) else { continue };
+            match options.load_stylesheet.as_ref().and_then(|load| load(&href)) {
+                Some(css) => inputs.push(input(&css, Origin::Author, &href, e.attr("media").map(str::to_string))),
+                None => {
+                    unsupported.insert(format!("a stylesheet the compiler cannot load ({href})"));
+                }
+            }
+        }
+    }
+    (inputs, unsupported)
 }
 
 /// `StringComparer.Ordinal`: UTF-16 code unit order.

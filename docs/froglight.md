@@ -237,16 +237,30 @@ script runs from the package's library after `frog add`, not before nor after `f
   keep their rules and indexes (shared, not copied); a stylesheet changed or added re-parses only from there. On the
   workbench (1.8 MB of CSS, 16,000 rules) a compilation takes 110-200 ms instead of 250-340, and 5-15 MB more while it
   runs instead of 35-55. The records are those of a page compiled from scratch.
-- **Attributes restyled in place.** A batch of changes that only touches attributes (a class, an inline style, any
-  attribute but a handler) is restyled as a hover is (`CompiledPage::restyle_attributes`): the elements, what is under
-  them and their next siblings' subtrees are built again and the page's nodes patched; the core lays out again only
-  where nodes changed. A node to add or remove (a generated box, an element that gains or loses a box), an element
-  without a node, a style sheet's element, or a page that keeps no compilation (no states): compiled again.
-  `tests/incremental.rs` checks it against the same DOM compiled again, node for node (displays and positions included).
-- **Anything else** (nodes inserted, removed or moved, a style sheet's text, a text that cannot change in place, a
-  field's value): the page compiled again and shown in place of the old one.
-- `FROG_TRACE_COMPILES=1` prints each batch's kinds of change, each compilation's milliseconds and the process's
-  private bytes, and each restyle in place.
+- **Every change compiled into the page in place** (the page is never compiled again for its scripts). `LiveSite`
+  notes what each batch changed (`DomChanges`: the elements whose children changed, whose attributes changed, whether a
+  style sheet did); `LiveStates::restructure` compiles that into the page's tree (`CompiledPage::restructure`, the
+  compilation kept for any page with scripts):
+  - what a change can reach is built again in the page's states: each changed element's nearest element with a node,
+    what is under it and its next siblings' subtrees (a style sheet changed: the cascade made again from the seed, the
+    whole document);
+  - the fresh nodes are reconciled with the tree's: an element's node by its element, a text or a generated or
+    anonymous box by its place between elements; one that corresponds keeps its id and takes the fresh content whole,
+    a new one is adopted with what is under it, one that no longer corresponds is taken out; the tree is compacted
+    once it carries too many unused nodes;
+  - `View::rebase` numbers the page's nodes again in pre-order (`Page::rebase`: a kept node moved to its new place with
+    what the host keeps in it, a new or changed one made from its record) and tells the core's document
+    (`Document::rebase`: `OP_REMOVE_SUBTREE` for each subtree taken out, `OP_INSERT` for the new nodes in pre-order,
+    each before the next kept sibling, fonts made for new faces and characters, the changed nodes sent again whole);
+    what the view keeps by node follows its node (fields, iframes, hover and press, transitions and animations; the
+    selection goes).
+  When it cannot be done (the root element replaced, the html element's or the body's overflow or background, the
+  viewport's, changed, a kept node under a new one): the page compiled again, as before. Checked against the same DOM
+  compiled again: `lilyframe-compiler/tests/incremental.rs` (records, node for node: attributes, displays, positions,
+  generated boxes, nodes inserted, removed and moved, texts, style sheets added, changed and removed, 60 changes in a
+  row) and `lilyframe-host/tests/structure.rs` (the host's page node for node, and the same draw list).
+- `FROG_TRACE_COMPILES=1` prints each batch's kinds of change, how long compiling it in place took (the compiler's part
+  apart), how many nodes are new and sent again, the process's private bytes; and, when a page is compiled again, why.
 
 ## The web view (`frog add lilyframe_webview`)
 

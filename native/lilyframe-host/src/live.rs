@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage};
+use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage, DomChanges};
 use lilyframe_compiler::html::{self, Dom, Element, ElementId, DOCUMENT};
 use lilyframe_compiler::node::NodeId;
 use lilyframe_compiler::record::{node_section, read_nodes, record};
@@ -57,12 +57,54 @@ impl LiveStates {
         self.records(patched)
     }
 
-    /// The page after its scripts changed these attributes (elements by their ids in the compiled DOM, the value, None
-    /// for removed), restyled in place; the records of the nodes that changed. None: the page must be compiled again.
-    pub fn restyle_attributes(&mut self, changes: &[(ElementId, String, Option<String>)]) -> Option<Vec<(usize, Vec<u8>)>> {
-        let (_, patched) = self.page.restyle_attributes(changes)?;
-        Some(self.records(patched))
+    /// The page after its scripts changed its DOM (`dom`, the site's as it is now; `changes`, what changed): the
+    /// changes compiled into its tree in place (`CompiledPage::restructure`), and what that did in the page's places.
+    /// Err (why) when it cannot be done in place: the page must then be compiled again.
+    pub fn restructure(&mut self, dom: &Dom, changes: &DomChanges) -> Result<TreeChange, &'static str> {
+        self.page.dom = dom.clone();
+        let r = self.page.restructure(changes)?;
+        let (old_index, top) = match &r.remap {
+            None => (std::mem::take(&mut self.index), self.nodes[0]),
+            Some(map) => (
+                self.index.drain().filter_map(|(n, p)| map.get(n).copied().flatten().map(|m| (m, p))).collect(),
+                map.get(self.nodes[0]).copied().flatten().ok_or("the viewport's node taken out")?,
+            ),
+        };
+        let order = self.page.tree.descendants_and_self(top);
+        let index: HashMap<NodeId, i32> = order.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
+        let was: Vec<Option<usize>> = order.iter().map(|n| old_index.get(n).map(|&p| p as usize)).collect();
+        let parents: Vec<Option<usize>> =
+            order.iter().map(|&n| self.page.tree[n].parent.and_then(|p| index.get(&p)).map(|&i| i as usize)).collect();
+        // The records of the new nodes, of the kept ones whose content changed, and of those naming other nodes by their
+        // place (a field's text leaf, a counter's label), which may have moved.
+        let mut records = HashMap::new();
+        for (i, &n) in order.iter().enumerate() {
+            let node = &self.page.tree[n];
+            if was[i].is_none() || r.patched.contains(&n) || node.field.is_some() || node.counter.is_some() {
+                records.insert(i, record(&self.page.tree, n, &index));
+            }
+        }
+        let element_places = self
+            .page
+            .element_nodes()
+            .map(|m| m.iter().filter_map(|(&e, &n)| index.get(&n).map(|&p| (e, p as usize))).collect())
+            .unwrap_or_default();
+        (self.nodes, self.index) = (order, index);
+        Ok(TreeChange { was, parents, records, element_places })
     }
+}
+
+/// What compiling scripts' changes into a page's tree did, in the page's places (pre-order from the viewport's node).
+#[derive(Debug)]
+pub struct TreeChange {
+    /// Each place now: the place its node had before; None for a new node.
+    pub was: Vec<Option<usize>>,
+    /// Each place's parent now.
+    pub parents: Vec<Option<usize>>,
+    /// The records of the new nodes and of the kept ones whose content changed, by their place now.
+    pub records: HashMap<usize, Vec<u8>>,
+    /// Each element's place now (elements by their ids in the DOM).
+    pub element_places: Vec<(ElementId, usize)>,
 }
 
 /// The page compiled again for the window as it is now and shown in place of the old one, the element with the focus
@@ -162,6 +204,8 @@ pub struct LiveSite {
     height: f64,
     /// How many times the page was compiled.
     pub compiles: u32,
+    /// What the records applied since the page was last compiled or its changes compiled into it changed.
+    changes: DomChanges,
 }
 
 impl LiveSite {
@@ -217,10 +261,27 @@ impl LiveSite {
     ) -> LiveSite {
         // As a browser running scripts reads it (a noscript's content raw text), as the C# compiler does.
         let dom = html::parse_with(text, options.xhtml, options.scripting);
-        // Its stylesheets parsed once: each compilation after the scripts' changes starts from the last one's.
-        let options = CompileOptions { cascade_seed: Some(std::rc::Rc::new(std::cell::RefCell::new(Default::default()))), ..options };
-        let mut live =
-            LiveSite { options, root, directory, href, frame, dom, ids: HashMap::new(), by_id: HashMap::new(), width, height, compiles: 0 };
+        // Its stylesheets parsed once: each compilation after the scripts' changes starts from the last one's; its
+        // compilation kept, for the scripts' changes to be compiled into its tree (`LiveStates::restructure`).
+        let options = CompileOptions {
+            cascade_seed: Some(std::rc::Rc::new(std::cell::RefCell::new(Default::default()))),
+            keep_compilation: true,
+            ..options
+        };
+        let mut live = LiveSite {
+            options,
+            root,
+            directory,
+            href,
+            frame,
+            dom,
+            ids: HashMap::new(),
+            by_id: HashMap::new(),
+            width,
+            height,
+            compiles: 0,
+            changes: DomChanges::default(),
+        };
         // Ids in document order, the document 0 (the C# bundle writer's numbering).
         let mut next = 1;
         for n in nodes_and_self(&live.dom, DOCUMENT) {
@@ -389,6 +450,10 @@ impl LiveSite {
         match m.get("o").and_then(Json::str).unwrap_or("") {
             "attr" => {
                 let (Some(e), Some(name)) = (get(self, "i"), m.get("n").and_then(Json::str)) else { return false };
+                if !name.starts_with("on") {
+                    self.changes.attributes.insert(e);
+                    self.changes.sheets |= self.is_sheet(e);
+                }
                 match m.get("v").and_then(Json::str) {
                     Some(v) => self.dom[e].set_attr(name, v.to_string()),
                     None => {
@@ -401,6 +466,7 @@ impl LiveSite {
             // compiler reads from their attributes.
             "prop" => {
                 let (Some(e), Some(name)) = (get(self, "i"), m.get("n").and_then(Json::str)) else { return false };
+                self.changes.attributes.insert(e);
                 let value = m.get("v");
                 match name {
                     "value" => {
@@ -430,6 +496,8 @@ impl LiveSite {
             }
             "text" => {
                 let (Some(e), Some(x)) = (get(self, "i"), m.get("x").and_then(Json::str)) else { return false };
+                self.changes.parents.insert(e);
+                self.changes.sheets |= self.is_sheet(e);
                 let children = std::mem::take(&mut self.dom[e].children);
                 for c in children {
                     self.dom[c].parent = None;
@@ -443,6 +511,14 @@ impl LiveSite {
             }
             "data" | "raw" => {
                 let (Some(e), Some(x)) = (get(self, "i"), m.get("x").and_then(Json::str)) else { return false };
+                // A text node's data: its element's children changed; a style element's or a script's own text.
+                match self.dom[e].parent {
+                    Some(p) if self.dom[e].is_text() => {
+                        self.changes.parents.insert(p);
+                        self.changes.sheets |= self.is_sheet(p);
+                    }
+                    _ => self.changes.sheets |= self.is_sheet(e),
+                }
                 self.dom[e].text = Some(x.to_string());
                 m.get("o").and_then(Json::str) == Some("data") || self.dom[e].tag == "style"
             }
@@ -451,11 +527,19 @@ impl LiveSite {
                 let before = id("b").and_then(|b| self.by_id.get(&b).copied());
                 let Some(n) = m.get("n") else { return false };
                 let node = self.materialize(n);
+                // A node moved here leaves its parent.
+                if let Some(from) = self.dom[node].parent {
+                    self.changes.parents.insert(from);
+                }
                 self.dom.insert_before(parent, node, before);
+                self.changes.parents.insert(parent);
+                self.changes.sheets |= self.holds_sheet(node);
                 true
             }
             "remove" => {
-                let (Some(_), Some(e)) = (get(self, "p"), get(self, "i")) else { return false };
+                let (Some(p), Some(e)) = (get(self, "p"), get(self, "i")) else { return false };
+                self.changes.parents.insert(p);
+                self.changes.sheets |= self.holds_sheet(e);
                 self.dom.detach(e);
                 true
             }
@@ -466,6 +550,31 @@ impl LiveSite {
     /// The DOM element the JS bridge knows by `id`.
     pub fn element(&self, id: i32) -> Option<ElementId> {
         self.by_id.get(&id).copied()
+    }
+
+    /// The id the JS bridge knows a DOM element by.
+    pub fn js_id(&self, e: ElementId) -> Option<i32> {
+        self.ids.get(&e).copied()
+    }
+
+    /// The page's DOM as its scripts left it.
+    pub fn dom(&self) -> &Dom {
+        &self.dom
+    }
+
+    /// What the records applied since the last call changed (and forgets it).
+    pub fn take_changes(&mut self) -> DomChanges {
+        std::mem::take(&mut self.changes)
+    }
+
+    /// Whether an element is a style sheet's (a `<style>`, a `<link>`).
+    fn is_sheet(&self, e: ElementId) -> bool {
+        matches!(self.dom[e].tag.as_str(), "style" | "link")
+    }
+
+    /// Whether a style sheet's element is at or under `e`.
+    fn holds_sheet(&self, e: ElementId) -> bool {
+        nodes_and_self(&self.dom, e).into_iter().any(|n| self.is_sheet(n))
     }
 
     fn register(&mut self, node: ElementId, id: i32) {
@@ -496,6 +605,10 @@ impl LiveSite {
         self.register(node, id);
         for c in n.get("c").map(Json::array).unwrap_or(&[]) {
             let child = self.materialize(c);
+            // A node the page had, moved into the new one: it leaves its parent.
+            if let Some(from) = self.dom[child].parent {
+                self.changes.parents.insert(from);
+            }
             self.dom.insert_before(node, child, None);
         }
         node

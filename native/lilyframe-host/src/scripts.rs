@@ -183,9 +183,9 @@ pub struct Scripts {
     /// Records the page could not take without the compiler (structure, restyling attributes, style sheets).
     pub needs_compile: u32,
     pub texts_in_place: u32,
-    /// Batches of changed attributes restyled in place, and those that had to compile the page again.
-    pub attributes_in_place: u32,
-    pub attributes_compiled: u32,
+    /// Batches of changes compiled into the page's tree in place, and those that had to compile the whole page again.
+    pub structures_in_place: u32,
+    pub structures_compiled: u32,
     pub bytecode_given: u32,
     reported: bool,
     /// The page compiled in the process: the records are applied to its DOM, which is compiled again when they may
@@ -270,8 +270,8 @@ impl Scripts {
             next_due: None,
             needs_compile: 0,
             texts_in_place: 0,
-            attributes_in_place: 0,
-            attributes_compiled: 0,
+            structures_in_place: 0,
+            structures_compiled: 0,
             bytecode_given: 0,
             reported: false,
             live,
@@ -440,6 +440,50 @@ impl Scripts {
         }
     }
 
+    /// The DOM's changes compiled into the page's tree and shown (`LiveStates::restructure`, `View::rebase`); false when
+    /// that cannot be done (the page is then compiled again: the view may be half changed).
+    fn restructure(&mut self, view: &mut View, changes: &lilyframe_compiler::compiler::DomChanges, list: &Json) -> bool {
+        let Some(live) = self.live.as_ref() else { return false };
+        let started = Instant::now();
+        let Some(states) = view.page.live_mut() else { return false };
+        let change = match states.restructure(live.dom(), changes) {
+            Ok(c) => c,
+            Err(why) => {
+                self.structures_compiled += 1;
+                if crate::trace::enabled() {
+                    eprintln!("trace: {} compiled again: {why}", batch_kinds(list));
+                }
+                return false;
+            }
+        };
+        let compiled = started.elapsed().as_secs_f64() * 1000.0;
+        if let Err(e) = view.rebase(&change) {
+            self.structures_compiled += 1;
+            eprintln!("scripts: the page's changes could not be shown in place ({e}): compiled again");
+            return false;
+        }
+        // The elements' nodes now, for the scripts' questions (a box, the focus).
+        let mut data = self.data.borrow_mut();
+        data.element_node = change.element_places.iter().filter_map(|&(e, n)| live.js_id(e).map(|id| (id, n))).collect();
+        data.node_element = data.element_node.iter().map(|(&e, &n)| (n, e)).collect();
+        drop(data);
+        self.structures_in_place += 1;
+        if crate::trace::enabled() {
+            let added = change.was.iter().filter(|w| w.is_none()).count();
+            eprintln!(
+                "trace: {} in place in {:.1} ms (compiled {:.1}): {} nodes, {} new, {} sent again ({:.1} MB)",
+                batch_kinds(list),
+                started.elapsed().as_secs_f64() * 1000.0,
+                compiled,
+                change.was.len(),
+                added,
+                change.records.len() - added,
+                crate::trace::private_mb()
+            );
+        }
+        true
+    }
+
     /// The element and text maps of a DOM (after the page is compiled again).
     fn bind(&mut self, dom: &Dom) {
         let mut data = self.data.borrow_mut();
@@ -455,10 +499,6 @@ impl Scripts {
         let before = self.needs_compile;
         let mut compile = false;
         let mut props = false;
-        // Whether the changes add, remove or move nodes, change a style sheet or a text that cannot change in place; else
-        // the attributes they change (element in the compiled DOM, name, value or None), restyled in place.
-        let mut structural = false;
-        let mut attributes: Vec<(usize, String, Option<String>)> = Vec::new();
         for m in list.array() {
             if let Some(live) = self.live.as_mut() {
                 compile |= live.apply(m);
@@ -468,17 +508,8 @@ impl Scripts {
             let id = |k: &str| m.get(k).and_then(Json::int).map(|v| v as i32);
             match m.get("o").and_then(Json::str).unwrap_or("") {
                 "attr" => {
-                    let name = m.get("n").and_then(Json::str).unwrap_or("");
-                    if !name.starts_with("on") {
+                    if !m.get("n").and_then(Json::str).is_some_and(|n| n.starts_with("on")) {
                         self.needs_compile += 1;
-                        match (self.live.as_ref(), id("i")) {
-                            (Some(live), Some(i)) if live.element(i).is_some() => attributes.push((
-                                live.element(i).unwrap(),
-                                name.to_string(),
-                                m.get("v").and_then(Json::str).map(str::to_string),
-                            )),
-                            _ => structural = true,
-                        }
                     }
                 }
                 "text" => {
@@ -488,66 +519,35 @@ impl Scripts {
                     }
                     if !self.in_place(view, e, x) {
                         self.needs_compile += 1;
-                        structural = true;
                     }
                 }
                 "data" => {
                     let (Some(t), Some(x)) = (id("i"), m.get("x").and_then(Json::str)) else { continue };
                     match self.text_parent.get(&t).copied() {
                         Some(e) if self.in_place(view, e, x) => {}
-                        _ => {
-                            self.needs_compile += 1;
-                            structural = true;
-                        }
+                        _ => self.needs_compile += 1,
                     }
                 }
                 "raw" => {
                     // A script's text is the script's business; a style sheet's restyles the page.
                     if id("i").is_some_and(|e| self.styles.contains(&e)) {
                         self.needs_compile += 1;
-                        structural = true;
                     }
                 }
-                "insert" | "remove" => {
-                    self.needs_compile += 1;
-                    structural = true;
-                }
+                "insert" | "remove" => self.needs_compile += 1,
                 _ => {}
             }
         }
-        // Only attributes changed (a class, an inline style): the page restyled in place, as for a hover, its layout
-        // invalidated only where the core's nodes changed; compiled again when that cannot be (a box to add or remove).
-        if self.needs_compile > before && compile && !structural && !props && !attributes.is_empty() {
-            let started = Instant::now();
-            if view.restyle_attributes(&attributes) {
-                self.attributes_in_place += 1;
-                if crate::trace::enabled() {
-                    eprintln!(
-                        "trace: {} attributes restyled in place in {:.1} ms ({:.1} MB)",
-                        attributes.len(),
-                        started.elapsed().as_secs_f64() * 1000.0,
-                        crate::trace::private_mb()
-                    );
-                }
-                return;
-            }
-            self.attributes_compiled += 1;
-            if crate::trace::enabled() {
-                eprintln!("trace: {} attributes not restyled in place (a box to add or remove): compiled again", attributes.len());
-            }
+        // What the records changed, compiled into the page's tree in place (as a browser restyles and lays out only what
+        // changed); the whole page compiled again only when that cannot be done.
+        let changes = self.live.as_mut().map(|l| l.take_changes()).unwrap_or_default();
+        if (self.needs_compile > before || props) && compile && !changes.is_empty() && self.restructure(view, &changes, &list) {
+            return;
         }
         // A page compiled in the process is compiled again, with what changed (a text changed in place needs nothing).
         if (self.needs_compile > before || props) && compile {
             if crate::trace::enabled() {
-                let mut kinds: HashMap<&str, u32> = HashMap::new();
-                for m in list.array() {
-                    let o = m.get("o").and_then(Json::str).unwrap_or("?");
-                    let key = if o == "attr" { m.get("n").and_then(Json::str).map(|n| if n == "class" || n == "style" { n } else { "attr" }).unwrap_or("attr") } else { o };
-                    *kinds.entry(key).or_default() += 1;
-                }
-                let mut kinds: Vec<_> = kinds.into_iter().collect();
-                kinds.sort();
-                eprintln!("trace: batch {kinds:?}");
+                eprintln!("trace: batch {}", batch_kinds(&list));
             }
             self.recompile(view);
             return;
@@ -561,6 +561,19 @@ impl Scripts {
             );
         }
     }
+}
+
+/// A batch's kinds of change and how many of each (a class and an inline style apart from other attributes).
+fn batch_kinds(list: &Json) -> String {
+    let mut kinds: HashMap<&str, u32> = HashMap::new();
+    for m in list.array() {
+        let o = m.get("o").and_then(Json::str).unwrap_or("?");
+        let key = if o == "attr" { m.get("n").and_then(Json::str).map(|n| if n == "class" || n == "style" { n } else { "attr" }).unwrap_or("attr") } else { o };
+        *kinds.entry(key).or_default() += 1;
+    }
+    let mut kinds: Vec<_> = kinds.into_iter().collect();
+    kinds.sort();
+    format!("{kinds:?}")
 }
 
 #[cfg(test)]
