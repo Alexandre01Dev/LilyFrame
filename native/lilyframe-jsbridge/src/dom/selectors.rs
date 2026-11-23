@@ -65,6 +65,8 @@ enum Pseudo {
 #[derive(Clone, Debug, Default)]
 struct Compound {
     tag: Option<String>,
+    /// `|name` or `|*`: an element in no namespace.
+    no_namespace: bool,
     ids: Vec<String>,
     classes: Vec<String>,
     attrs: Vec<AttrSel>,
@@ -92,6 +94,20 @@ pub struct Selector {
 struct Parser<'a> {
     s: &'a [char],
     i: usize,
+    /// Inside a functional pseudo-class's argument (:is, :not, :has, ...): no pseudo-element there.
+    depth: u32,
+    /// The compound just parsed has a pseudo-element: no combinator may follow.
+    pseudo_element: bool,
+}
+
+/// Pseudo-elements a selector may name (they match no element: querySelector finds elements only).
+fn known_pseudo_element(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("-webkit-") || n.starts_with("-moz-") || n.starts_with("view-transition") || matches!(n.as_str(),
+        "before" | "after" | "first-line" | "first-letter" | "marker" | "placeholder" | "selection" | "backdrop" | "cue" | "cue-region"
+        | "slotted" | "part" | "highlight" | "file-selector-button" | "target-text" | "spelling-error" | "grammar-error"
+        | "details-content" | "picker" | "picker-icon" | "checkmark" | "scroll-marker" | "scroll-marker-group" | "scroll-button"
+        | "column" | "search-text")
 }
 
 type R<T> = Result<T, ()>;
@@ -278,12 +294,12 @@ impl<'a> Parser<'a> {
             parts.push((compound, pending));
             let had_ws = self.skip_ws();
             match self.peek() {
-                Some('>') | Some('+') | Some('~') => {
+                Some('>') | Some('+') | Some('~') if !self.pseudo_element => {
                     pending = self.combinator();
                     self.skip_ws();
                 }
                 Some(',') | Some(')') | None => break,
-                _ if had_ws => pending = Some(Combinator::Descendant),
+                _ if had_ws && !self.pseudo_element => pending = Some(Combinator::Descendant),
                 _ => return Err(()),
             }
         }
@@ -299,6 +315,7 @@ impl<'a> Parser<'a> {
     fn compound(&mut self) -> R<Compound> {
         let mut c = Compound::default();
         let mut any = false;
+        self.pseudo_element = false;
         match self.peek() {
             Some('*') => {
                 self.i += 1;
@@ -310,6 +327,17 @@ impl<'a> Parser<'a> {
                         c.tag = None;
                     }
                 }
+            }
+            Some('|') if self.s.get(self.i + 1) != Some(&'=') => {
+                self.i += 1;
+                c.no_namespace = true;
+                c.tag = if self.peek() == Some('*') {
+                    self.i += 1;
+                    None
+                } else {
+                    Some(self.ident()?)
+                };
+                any = true;
             }
             Some(ch) if Self::ident_start(ch) => {
                 let name = self.ident()?;
@@ -360,6 +388,7 @@ impl<'a> Parser<'a> {
                     }
                     c.ids.push(id);
                 }
+                Some('.') | Some('[') | Some('#') if self.pseudo_element => return Err(()),
                 Some('.') => {
                     self.i += 1;
                     c.classes.push(self.ident()?);
@@ -376,7 +405,7 @@ impl<'a> Parser<'a> {
                     }
                     self.skip_ws();
                     let op = match self.peek() {
-                        Some(']') => Op::Exists,
+                        Some(']') | None => Op::Exists,
                         Some('=') => Op::Equals,
                         Some('~') => Op::Includes,
                         Some('|') => Op::Dash,
@@ -414,26 +443,46 @@ impl<'a> Parser<'a> {
                         }
                         self.skip_ws();
                     }
-                    if self.peek() != Some(']') {
-                        return Err(());
+                    // The end of the selector closes an attribute selector left open (CSS closes what is open at EOF).
+                    match self.peek() {
+                        Some(']') => self.i += 1,
+                        None => {}
+                        _ => return Err(()),
                     }
-                    self.i += 1;
                     c.attrs.push(AttrSel { name, op, value, insensitive });
                 }
                 Some(':') => {
                     self.i += 1;
                     if self.peek() == Some(':') {
+                        // A pseudo-element: a known one, not inside a functional pseudo-class, only pseudo-classes after.
                         self.i += 1;
-                        self.ident()?;
+                        let name = self.ident()?;
+                        if !known_pseudo_element(&name) || self.depth > 0 || self.pseudo_element {
+                            return Err(());
+                        }
                         if self.peek() == Some('(') {
                             self.skip_parens()?;
                         }
                         c.pseudos.push(Pseudo::Never);
+                        self.pseudo_element = true;
                     } else {
                         let name = self.ident()?.to_ascii_lowercase();
+                        if matches!(name.as_str(), "before" | "after" | "first-line" | "first-letter") && self.peek() != Some('(') {
+                            // CSS 2's one-colon pseudo-elements.
+                            if self.depth > 0 || self.pseudo_element {
+                                return Err(());
+                            }
+                            c.pseudos.push(Pseudo::Never);
+                            self.pseudo_element = true;
+                            any = true;
+                            continue;
+                        }
                         if self.peek() == Some('(') {
                             self.i += 1;
-                            let p = self.functional(&name)?;
+                            self.depth += 1;
+                            let p = self.functional(&name);
+                            self.depth -= 1;
+                            let p = p?;
                             self.skip_ws();
                             if self.peek() != Some(')') {
                                 return Err(());
@@ -467,7 +516,8 @@ impl<'a> Parser<'a> {
                 _ => {}
             }
         }
-        Err(())
+        // The end of the selector closes what is open (CSS at EOF).
+        Ok(())
     }
 
     fn functional(&mut self, name: &str) -> R<Pseudo> {
@@ -661,8 +711,9 @@ impl Pseudo {
 
 impl Selector {
     pub fn parse(text: &str) -> Option<Selector> {
+        let text = text.replace("\r\n", "\n").replace(['\r', '\x0c'], "\n").replace('\0', "\u{fffd}");
         let chars: Vec<char> = text.chars().collect();
-        let mut p = Parser { s: &chars, i: 0 };
+        let mut p = Parser { s: &chars, i: 0, depth: 0, pseudo_element: false };
         let list = p.list(false).ok()?;
         p.skip_ws();
         if p.i != chars.len() {
@@ -747,6 +798,9 @@ fn matches_compound(dom: &Dom, c: &Compound, id: Id, scope: Id) -> bool {
         return false;
     }
     let html = in_html_document(dom, id);
+    if c.no_namespace && dom.node(id).ns != NS_NONE {
+        return false;
+    }
     if let Some(tag) = &c.tag {
         let local = dom.local_name(id);
         let same = if html { local == tag.to_ascii_lowercase() } else { local == tag };

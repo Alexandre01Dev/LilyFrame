@@ -98,7 +98,6 @@
     }
     if (prefix !== null && (prefix === '' || /[\t\n\f\r \/>\0]/.test(prefix))) throw fail('InvalidCharacterError', 'The qualified name is not valid.');
     if (element ? !validElementName(local) : !validAttributeName(local)) throw fail('InvalidCharacterError', 'The qualified name is not valid.');
-    if (colon >= 0 && local.includes(':') && element) throw fail('InvalidCharacterError', 'The qualified name is not valid.');
     if (prefix !== null && namespace === null) throw fail('NamespaceError', 'A prefix needs a namespace.');
     if (prefix === 'xml' && namespace !== XML_NS) throw fail('NamespaceError', 'The xml prefix is for the XML namespace.');
     if ((qualifiedName === 'xmlns' || prefix === 'xmlns') !== (namespace === XMLNS_NS)) throw fail('NamespaceError', 'xmlns is for the XMLNS namespace.');

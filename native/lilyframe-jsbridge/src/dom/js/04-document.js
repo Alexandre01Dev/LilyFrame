@@ -313,6 +313,8 @@
       return wrap(N.createDoctype(implementationOwner.get(this), qualifiedName, String(publicId), String(systemId)));
     }
     createDocument(namespace, qualifiedName, doctype = null) {
+      if (arguments.length < 2) throw new TypeError("Failed to execute 'createDocument': 2 arguments required.");
+      if (doctype !== null && doctype !== undefined && !(doctype instanceof DocumentType)) throw new TypeError("Failed to execute 'createDocument': parameter 3 is not of type 'DocumentType'.");
       namespace = namespace === undefined || namespace === null || namespace === '' ? null : String(namespace);
       const type = namespace === HTML_NS ? 'application/xhtml+xml' : namespace === SVG_NS ? 'image/svg+xml' : 'application/xml';
       const doc = newDocument('xml', type, 'about:blank');
