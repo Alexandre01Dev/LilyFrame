@@ -290,6 +290,7 @@ fn convert(style: &flex::Style) -> taffy::Style {
             flex::Align::Stretch => Some(AlignItems::STRETCH),
             flex::Align::Baseline => Some(AlignItems::BASELINE),
             flex::Align::Normal => None,
+            flex::Align::LastBaseline => Some(AlignItems::BASELINE),
         }
     }
     let overflow = match style.overflow {
@@ -310,7 +311,7 @@ fn convert(style: &flex::Style) -> taffy::Style {
         flex::BoxSizing::ContentBox => BoxSizing::ContentBox,
     };
     converted.position = match style.position {
-        flex::Position::Relative => Position::Relative,
+        flex::Position::Relative | flex::Position::Sticky => Position::Relative,
         flex::Position::Absolute | flex::Position::Fixed => Position::Absolute,
         flex::Position::Static => Position::Static,
     };
@@ -409,17 +410,17 @@ impl UiDocument {
     fn refresh_taffy_node(&self, state: &mut TaffyState, index: usize) {
         state.caches[index].clear();
         state.children[index].clear();
-        let Some(node) = self.staged_slots[index].node.as_ref() else {
+        let Some(node) = self.slots[index].node.as_ref() else {
             state.styles[index] = taffy::Style::DEFAULT;
             state.measured[index] = false;
             return;
         };
-        state.styles[index] = convert(&self.staged_styles[index].layout);
-        state.measured[index] = self.staged_styles[index].is_measured();
+        state.styles[index] = convert(&self.styles[index].layout);
+        state.measured[index] = self.styles[index].is_measured();
         let mut child = node.first_child;
         while let Some(slot) = child {
             state.children[index].push(NodeId::from(slot as usize));
-            child = self.staged_slots[slot as usize]
+            child = self.slots[slot as usize]
                 .node
                 .as_ref()
                 .and_then(|n| n.next_sibling);
@@ -434,7 +435,7 @@ impl UiDocument {
         let Some(root) = self.staged_root else {
             return Ok(());
         };
-        let count = self.staged_slots.len();
+        let count = self.slots.len();
         let mut state = std::mem::take(&mut self.taffy);
         let full = !state.built || state.stale || state.styles.len() > count;
         if full {
@@ -462,8 +463,8 @@ impl UiDocument {
         state.built = true;
         state.stale = false;
         let mut measuring = Measuring {
-            slots: &self.staged_slots,
-            styles: &self.staged_styles,
+            slots: &self.slots,
+            styles: &self.styles,
             texts: self.texts.staged_all(),
             fonts: &self.fonts,
             epoch: self.epoch,
@@ -514,7 +515,7 @@ impl UiDocument {
 
     /// Taffy's boxes into the staged nodes: absolute boxes top-down, bounds bottom-up.
     fn write_taffy_boxes(&mut self, root: u32, state: &TaffyState) -> Result<(), Failure> {
-        let count = self.staged_slots.len();
+        let count = self.slots.len();
         let (layouts, containing_block, children) =
             (&state.layouts, &state.containing_block, &state.children);
         // Absolute boxes, top-down: a box is relative to its parent, or to the containing block Taffy hoisted it to.

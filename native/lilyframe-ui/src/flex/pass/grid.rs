@@ -106,6 +106,9 @@ pub(super) struct GridItem {
     /// it on its row's shared baseline (CSS Grid 1 §11.5 step 1).
     ascent: f64,
     shim: f64,
+    /// Aligned on its row's last baseline: `ascent` is then its last baseline's distance from its margin box's bottom,
+    /// and the shim is below it.
+    last: bool,
     /// Per axis, what clamps its automatic minimum (the fixed maximums it spans, at least its padding and border),
     /// NaN when nothing does: applied once the shim is added.
     clamp: [(f64, f64); 2],
@@ -647,6 +650,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             );
             let dy = if entry.ascent.is_nan() {
                 dy
+            } else if entry.last {
+                // At the area's end, the shim below it.
+                area_height - laid.height - margins.vertical() - entry.shim
             } else {
                 entry.shim
             };
@@ -1236,6 +1242,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     contributions: [[f64::NAN; 3]; 2],
                     ascent: f64::NAN,
                     shim: 0.0,
+                    last: false,
                     clamp: [(f64::NAN, 0.0); 2],
                     row_height: f64::NAN,
                 },
@@ -2624,7 +2631,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         for item in items..items + count {
             let entry = self.ws.grid_items[item];
             let style = self.style(entry.node);
-            if alignment(&container, &style) != Align::Baseline
+            let align = alignment(&container, &style);
+            if !matches!(align, Align::Baseline | Align::LastBaseline)
                 || auto_count(&style.margin, false) > 0
             {
                 continue;
@@ -2634,8 +2642,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let record = self.item_record(frame, item, width, None, depth)?;
             let laid = self.ws.records[record as usize];
             let margins = style.margin.resolve(Some(width));
-            self.ws.grid_items[item].ascent =
-                margins.top + laid.first_baseline().unwrap_or(laid.height);
+            let last = align == Align::LastBaseline;
+            self.ws.grid_items[item].last = last;
+            self.ws.grid_items[item].ascent = if last {
+                margins.bottom + laid.height - self.ws.last_baseline(&laid).unwrap_or(laid.height)
+            } else {
+                margins.top + laid.first_baseline().unwrap_or(laid.height)
+            };
         }
         if !any {
             return Ok(());
@@ -2647,7 +2660,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             let shared = self.ws.grid_items[items..items + count]
                 .iter()
-                .filter(|other| other.lines[1].0 == entry.lines[1].0 && !other.ascent.is_nan())
+                .filter(|other| {
+                    other.lines[1].0 == entry.lines[1].0
+                        && !other.ascent.is_nan()
+                        && other.last == entry.last
+                })
                 .map(|other| other.ascent)
                 .fold(f64::NEG_INFINITY, f64::max);
             self.ws.grid_items[item].shim = shared - entry.ascent;

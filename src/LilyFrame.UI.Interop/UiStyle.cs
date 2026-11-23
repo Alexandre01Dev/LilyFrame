@@ -440,6 +440,9 @@ public enum UiAlign : uint
     /// <summary>CSS <c>normal</c> (document ABI 24): <see cref="Stretch"/> in a flex line; in a grid area, stretched for
     /// a box without a ratio, else at the start.</summary>
     Normal = 6,
+    /// <summary>CSS <c>last baseline</c> (document ABI 28): on the line's or row's shared last baseline, the group at
+    /// the end; in a flex column, at the end.</summary>
+    LastBaseline = 7,
 }
 
 /// <summary>Cross-axis distribution of flex lines (<c>LF_UI_ALIGN_CONTENT_*</c>).</summary>
@@ -471,6 +474,32 @@ public enum UiFloat : uint
     Left = 1,
     /// <summary><c>right</c>.</summary>
     Right = 2,
+}
+
+/// <summary>CSS <c>contain</c>'s size containment (<c>LF_UI_CONTAIN_*</c>, document ABI 29): a box contained in an axis
+/// sizes as if it had no content there (its <c>contain-intrinsic-size</c>, else nothing), then lays its children out in
+/// it.</summary>
+[Flags]
+public enum UiContain : uint
+{
+    /// <summary>No size containment.</summary>
+    None = 0,
+    /// <summary><c>contain: inline-size</c>.</summary>
+    InlineSize = 1,
+    /// <summary>The block axis (with <see cref="InlineSize"/>, <c>contain: size</c>).</summary>
+    BlockSize = 2,
+    /// <summary><c>contain: size</c> (and <c>strict</c>).</summary>
+    Size = 3,
+}
+
+/// <summary>CSS <c>direction</c> (<c>LF_UI_TEXT_DIRECTION_*</c>, document ABI 27), patched with <see cref="UiStyleFields.Display"/>:
+/// the host sends every node's computed value (it is inherited, and body's goes to html).</summary>
+public enum UiTextDirection : uint
+{
+    /// <summary><c>ltr</c>.</summary>
+    Ltr = 0,
+    /// <summary><c>rtl</c>: lines run from the right (from the bottom in a vertical writing mode).</summary>
+    Rtl = 1,
 }
 
 /// <summary>CSS <c>writing-mode</c> (<c>LF_UI_WRITING_MODE_*</c>, document ABI 25), patched with
@@ -520,6 +549,11 @@ public enum UiPosition : uint
     /// a stacking context, moved by no scroll offset and clipped by no ancestor but the root.
     /// </summary>
     Fixed = 3,
+    /// <summary>
+    /// CSS <c>position: sticky</c> (document ABI 30): in flow and a containing block, its insets keeping it inside its
+    /// scrollport (less its scroll container's padding) within its containing block; scroll offsets do not move it yet.
+    /// </summary>
+    Sticky = 4,
 }
 
 /// <summary>
@@ -1033,7 +1067,8 @@ public record struct UiStyle
     public uint ColumnSpan;
     /// <summary>A cell's <c>rowspan</c>; 0 is 1, at most 65534.</summary>
     public uint RowSpan;
-    private uint _reserved;
+    /// <summary>CSS <c>direction</c> (document ABI 27), patched with <see cref="UiStyleFields.Display"/>.</summary>
+    public UiTextDirection TextDirection;
     /// <summary>A grid container's <c>grid-template-columns</c> (document ABI 16): a range of the batch's text in the
     /// syntax of <c>lilyframe_ui.h</c> (<see cref="SetGridTemplate"/>), patched with <see cref="UiStyleFields.Display"/>,
     /// as every grid field.</summary>
@@ -1085,6 +1120,14 @@ public record struct UiStyle
     public UiFloat Float;
     /// <summary>CSS <c>clear</c> (document ABI 21), patched with <see cref="Position"/>.</summary>
     public UiClear Clear;
+    /// <summary>CSS <c>contain</c>'s size containment (document ABI 29), patched with <see cref="UiStyleFields.Display"/>.</summary>
+    public UiContain Contain;
+    private uint _containReserved;
+    /// <summary>CSS <c>contain-intrinsic-size</c>: points, or <see cref="UiLength.Auto"/> for none, patched with
+    /// <see cref="UiStyleFields.Display"/>.</summary>
+    public UiLength ContainIntrinsicWidth;
+    /// <summary>See <see cref="ContainIntrinsicWidth"/>.</summary>
+    public UiLength ContainIntrinsicHeight;
 
     /// <summary>
     /// Sets a grid container's strings, ranges of the batch's text (from <see cref="UiBatchText.Append(string)"/>; an
@@ -1202,6 +1245,10 @@ public record struct UiStyle
         {
             masked.Display = Display;
             masked.WritingMode = WritingMode;
+            masked.TextDirection = TextDirection;
+            masked.Contain = Contain;
+            masked.ContainIntrinsicWidth = ContainIntrinsicWidth;
+            masked.ContainIntrinsicHeight = ContainIntrinsicHeight;
             masked.TableLayout = TableLayout;
             masked.BorderCollapse = BorderCollapse;
             masked.BorderSpacingX = BorderSpacingX;

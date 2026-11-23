@@ -45,7 +45,9 @@ boxes with and without insets.
 
 - Text is measured and broken along the inline axis, but painted horizontally: the display list has no glyph
   orientation yet.
-- `direction: rtl` (the inline axis reversed) would be another frame.
+- `direction: rtl` is a frame too (document ABI 27): the inline axis reversed, `float` and `clear` swapped to stay
+  line-relative; a box in another direction only is placed in its parent's frame, its margins collapsing and its
+  baselines kept. Text runs are not reordered (no bidi).
 - Tables in a vertical writing mode read their parts' styles physically.
 - Scroll containers in a vertical writing mode scroll physically; their overflow reaches right to left in
   `vertical-rl` only as far as the layout's overflow does.

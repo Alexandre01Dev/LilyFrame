@@ -1011,3 +1011,46 @@ result's `scene_revision` changes whenever a box moves: a layout version for `Re
 
 `elementFromPoint` is `lf_ui_document_hit_test`, and scrolling is `lf_ui_document_set_scroll` and
 `lf_ui_document_scroll_states` (ABI 18). Document ABIs 1 to 25 are refused; 89 static asserts.
+
+## Document ABI 27: direction
+
+No structure changes: the style's word at offset 636, reserved and zero since ABI 15, is `text_direction` (CSS
+`direction`: `LF_UI_TEXT_DIRECTION_LTR` 0, `_RTL` 1; C# `UiStyle.TextDirection`, `UiTextDirection`), under
+`LF_UI_FIELD_DISPLAY`. A box lays its content out in its frame, its writing mode and its direction
+(docs/rust-ui-writing-modes.md): `rtl` reverses the inline axis, from the right (from the bottom in a vertical
+writing mode) for blocks, auto margins, flex lines, grid columns, static positions and inline-level boxes in their
+lines; `float` and `clear` stay line-relative and insets physical; a box in another direction than its parent's is
+placed in its parent's and its margins still collapse with its parent's. Text runs are not reordered (no bidi yet):
+a line's content goes from the inline start. The host sends every node's computed value (it is inherited; body's goes
+to html) and maps `text-align: left`/`right` by it. Document ABIs 1 to 26 are refused; 90 static asserts.
+
+## Document ABI 28: last baseline
+
+No structure changes: `LF_UI_ALIGN_LAST_BASELINE` (7; C# `UiAlign.LastBaseline`, `flex::Align::LastBaseline`) for
+`align_items` and `align_self`, CSS `last baseline`, as Edge 158 aligns it: in a flex row or a grid row the items'
+last baselines meet (a box without lines synthesizes its own at its border box's bottom), the group at the end, the line
+or the row as tall as the largest distance above that baseline plus the largest below (in a grid, a shim below the item
+as `baseline` has one above); in a flex column or a wrap-reverse line, at the end
+(`last_baseline_alignment_lays_out_as_edge_does`). Document ABIs 1 to 27 are refused; 91 static asserts.
+
+## Document ABI 29: size containment
+
+`lf_ui_style` grows by 40 bytes (824; `lf_ui_op` 912, its semantics mask at 904) with `contain` (`LF_UI_CONTAIN_*`
+bits: CSS `contain: size` and `strict` are `LF_UI_CONTAIN_SIZE`, `inline-size` is `LF_UI_CONTAIN_INLINE_SIZE`), a
+reserved zero word, and `contain_intrinsic_width` and `_height` (CSS `contain-intrinsic-size`: `POINTS`, or `AUTO` for
+none; `auto <length>` as the length), all under `LF_UI_FIELD_DISPLAY`; C# `UiStyle.Contain` (`UiContain`),
+`ContainIntrinsicWidth`, `ContainIntrinsicHeight`. A box contained in an axis sizes as if it had no content there (its
+`contain-intrinsic-size`, else nothing, plus its padding, border and scrollbar), then lays its children out in it: its
+intrinsic sizes in that axis, and its automatic block size, come from that; a block's width still fills its line; a
+measured leaf is measured as having that content size (`size_containment_lays_out_as_edge_does`: a block, inline-blocks,
+a float with `contain-intrinsic-size`, a flex container and item, `inline-size` on a block). Document ABIs 1 to 28 are
+refused; 92 static asserts.
+
+## Document ABI 30: sticky position
+
+No structure changes: `LF_UI_POSITION_STICKY` (4; C# `UiPosition.Sticky`, `flex::Position::Sticky`), CSS `position:
+sticky`: in flow and a containing block for absolute boxes, as `RELATIVE`, but its insets are not offsets. Each set one
+keeps its border box that far inside its nearest scrollport less its scroll container's padding (the root's box without
+one), its margin box within its containing block (its parent's content box), as Edge 158 lays it out at a scroll of 0
+(`sticky_boxes_lay_out_as_edge_does`); the document places it so, and the commits' stateless check agrees. Scroll
+offsets do not move it yet. Document ABIs 1 to 29 are refused; 93 static asserts.
