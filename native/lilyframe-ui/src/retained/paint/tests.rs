@@ -4626,3 +4626,67 @@ fn fixed_boxes_stay_where_the_root_puts_them() {
     );
     assert_eq!(document.hit_test(10.0, 10.0), Some(ids[1]));
 }
+
+/// An absolute box whose containing block is a grid but whose parent is not (a static box between them) takes the
+/// area its lines name all the same (CSS Grid 1 §9.1, Taffy's `grid_absolute_hoisted_descendant_grid_area`, boxes from
+/// Edge 158): rows 2 / 3 and columns 2 / 4 of 40-point tracks, the grid's padding 10 20 30 40, insets 1 2 3 4.
+#[test]
+fn a_hoisted_absolute_box_takes_its_grid_area() {
+    use crate::flex::{GridLine, Position};
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 0.0),
+        &[
+            (grid_part::TEMPLATE_COLUMNS, "40px 40px 40px"),
+            (grid_part::TEMPLATE_ROWS, "40px 40px 40px"),
+        ],
+    );
+    grid.layout.width = Length::Auto;
+    grid.layout.padding = EdgeLengths {
+        left: Length::Points(40.0),
+        top: Length::Points(10.0),
+        right: Length::Points(20.0),
+        bottom: Length::Points(30.0),
+    };
+    let mut between = grid_item(
+        0.0,
+        (GridLine::Auto, GridLine::Auto),
+        (GridLine::Auto, GridLine::Auto),
+    );
+    between.layout.height = Length::Auto;
+    between.layout.position = Position::Static;
+    let line = |number| GridLine::Line {
+        number,
+        named: false,
+    };
+    let mut hoisted = grid_item(0.0, (line(2), line(4)), (line(2), line(3)));
+    hoisted.layout.height = Length::Auto;
+    hoisted.layout.position = Position::Absolute;
+    hoisted.layout.inset = EdgeLengths {
+        left: Length::Points(3.0),
+        top: Length::Points(1.0),
+        right: Length::Points(4.0),
+        bottom: Length::Points(2.0),
+    };
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), between),
+            insert(Some(1), hoisted),
+        ],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids),
+        [
+            (0.0, 0.0, 180.0, 160.0),
+            (40.0, 10.0, 40.0, 40.0),
+            (83.0, 51.0, 73.0, 37.0)
+        ]
+    );
+}

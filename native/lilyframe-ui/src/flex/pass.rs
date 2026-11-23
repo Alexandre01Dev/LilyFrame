@@ -2663,6 +2663,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 child_count,
                 (final_width, final_height),
                 (gutter_width, gutter_height),
+                None,
             )?;
         }
         let record = self.new_box(
@@ -3456,6 +3457,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 child_count,
                 (width, height),
                 (gutter_width, gutter_height),
+                None,
             )?;
         }
         let record = self.new_box(
@@ -3689,7 +3691,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// A containing block (`node`, laid out `width` × `height`) lays out the absolute boxes its static
     /// descendants left [`PENDING`] (the root, the fixed ones too): each child record that is [`ESCAPING`] is replaced
     /// by a copy without them.
-    fn resolve_escaping(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn resolve_escaping(
         &mut self,
         node: u32,
         depth: usize,
@@ -3697,6 +3700,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         count: usize,
         (width, height): (f64, f64),
         gutters: (f64, f64),
+        grid: Option<grid::GridBlock<'s>>,
     ) -> Result<(), PassError> {
         let style = self.style(node);
         let cb = ContainingBlock {
@@ -3710,7 +3714,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let child = self.ws.results[result_base + index];
             let record = self.ws.records[child as usize];
             if record.flags & ESCAPING != 0 {
-                let resolved = self.resolve_below(child, depth + 1, cb, record.x, record.y)?;
+                let resolved =
+                    self.resolve_below(child, depth + 1, cb, record.x, record.y, grid)?;
                 self.ws.results[result_base + index] = resolved;
             }
         }
@@ -3727,6 +3732,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         cb: ContainingBlock,
         x: f64,
         y: f64,
+        grid: Option<grid::GridBlock<'s>>,
     ) -> Result<u32, PassError> {
         let parent = self.ws.records[record as usize];
         if depth > MAX_FLEX_DEPTH {
@@ -3756,6 +3762,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // A fixed box stays pending up to the root.
             let fixed = self.style(child_record.node).position == Position::Fixed;
             if child_record.flags & PENDING != 0 && (cb.root || !fixed) {
+                // In a grid, an absolute box's containing block is the area its lines name (CSS Grid 1 §9.1).
+                let cb = match grid {
+                    Some(grid) if !fixed => {
+                        let area = self.absolute_area(&grid, child_record.node);
+                        ContainingBlock {
+                            width: area[0].1,
+                            height: area[1].1,
+                            left: cb.left + area[0].0,
+                            top: cb.top + area[1].0,
+                            root: cb.root,
+                        }
+                    }
+                    _ => cb,
+                };
                 let frame = StaticFrame {
                     x: x + border.left + padding.left - cb.left,
                     y: y + border.top + padding.top - cb.top,
@@ -3789,6 +3809,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     cb,
                     x + child_record.x,
                     y + child_record.y,
+                    grid,
                 )?;
                 self.ws.results[base + index] = resolved;
             }

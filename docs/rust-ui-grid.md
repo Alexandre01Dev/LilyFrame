@@ -116,13 +116,14 @@ spans, negative numbers) against the grid with its implicit tracks; an `auto` li
 the padding edge. A start line is where its track starts, an end line where the track before it ends (the gutters stay
 out). The child is laid out in that area as in any containing block; with `auto` insets it sits where its
 `justify-self` and `align-self` put it in the area. A grid that does not contain them leaves them to its containing
-block.
+block. One whose containing block is a grid but whose parent is not (static boxes between them) takes the area its
+lines name all the same (CSS Grid 1 §9.1, as Chromium; the grid keeps its tracks until they are laid out).
 
 ## Not yet
 
 - Baseline alignment in columns (`justify-self: baseline`), last-baseline alignment.
-- Items with an aspect ratio filling their area's other size (`grid_aspect_ratio_fill_child_*`) and an absolute child
-  whose containing block is an ancestor grid (hoisted): three of Taffy's grid fixtures. The other two, automatic repeats over a list of 21,000 tracks, and three more not
+- Items with an aspect ratio filling their area's other size (`grid_aspect_ratio_fill_child_*`): two of Taffy's grid
+  fixtures. The other two, automatic repeats over a list of 21,000 tracks, and three more not
   compiled yet (`repeat(10001, …)`, `repeat(32768, …)`, `repeat(40000, …)`), wait for the host to send such strings;
   the core lays the first two out as Edge does (`huge_grids_lay_out_as_chromium_does`).
 - Subgrid, masonry, `direction: rtl`, writing modes.

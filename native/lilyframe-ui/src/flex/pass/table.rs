@@ -1297,6 +1297,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 child_count,
                 (used_width, used_height),
                 (gutter_width, gutter_height),
+                None,
             )?;
         }
         let record = self.new_box(
