@@ -1,0 +1,217 @@
+//! The JS bridge (`lilyframe_jsbridge.dll`, ABI `lfjs_*`), loaded at run time like Engine.dll when a page has scripts:
+//! an optional module, as `frog add lilyframe-jsbridge` makes it for the C# host. No .NET, no crate.
+
+use std::ffi::{c_char, c_void};
+use std::sync::OnceLock;
+
+use lilyframe_host::scripts::JsWorld;
+
+type HostFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_char, usize, *const c_char, usize) -> i32;
+
+struct Api {
+    abi_version: unsafe extern "C" fn() -> u32,
+    new: unsafe extern "C" fn(Option<HostFn>, *mut c_void, usize, usize, u32) -> *mut c_void,
+    free: unsafe extern "C" fn(*mut c_void),
+    set_budget: unsafe extern "C" fn(*mut c_void, u32),
+    call: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char, usize) -> i32,
+    run_jobs: unsafe extern "C" fn(*mut c_void) -> i32,
+    text: unsafe extern "C" fn(*mut c_void, *mut usize) -> *const c_char,
+    error: unsafe extern "C" fn(*mut c_void, *mut usize) -> *const c_char,
+    result: unsafe extern "C" fn(*mut c_void, *const c_char, usize),
+    load_bytecode: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> i32,
+}
+
+static API: OnceLock<Option<Api>> = OnceLock::new();
+
+const LFJS_DOM: u32 = 1;
+
+/// Where the bridge is: `FROG_JSBRIDGE`, beside the executable, the bridge's own build, the C# module's runtimes.
+fn find() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    if let Ok(p) = std::env::var("FROG_JSBRIDGE")
+        && !p.is_empty()
+    {
+        return Some(PathBuf::from(p));
+    }
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("lilyframe_jsbridge.dll"));
+    }
+    if let Ok(home) = std::env::var("USERPROFILE") {
+        let home = PathBuf::from(home);
+        candidates.push(
+            home.join(r"RiderProjects\lf-wt\lily-jsbridge\native\lilyframe-jsbridge\target\release\lilyframe_jsbridge.dll"),
+        );
+        candidates.push(
+            home.join(r"RiderProjects\lf-wt\lily-iframe\LilyFrame.JsBridge\runtimes\win-x64\native\lilyframe_jsbridge.dll"),
+        );
+    }
+    candidates.into_iter().find(|p| p.exists())
+}
+
+fn load() -> Option<Api> {
+    #[cfg(windows)]
+    unsafe {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn LoadLibraryW(name: *const u16) -> *mut c_void;
+            fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+        }
+        let path = find()?;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let module = LoadLibraryW(wide.as_ptr());
+        if module.is_null() {
+            return None;
+        }
+        let sym = |name: &[u8]| {
+            let p = GetProcAddress(module, name.as_ptr());
+            (!p.is_null()).then_some(p)
+        };
+        macro_rules! f {
+            ($name:literal) => {
+                std::mem::transmute(sym(concat!($name, "\0").as_bytes())?)
+            };
+        }
+        let api = Api {
+            abi_version: f!("lfjs_abi_version"),
+            new: f!("lfjs_new"),
+            free: f!("lfjs_free"),
+            set_budget: f!("lfjs_set_budget"),
+            call: f!("lfjs_call"),
+            run_jobs: f!("lfjs_run_jobs"),
+            text: f!("lfjs_text"),
+            error: f!("lfjs_error"),
+            result: f!("lfjs_result"),
+            load_bytecode: f!("lfjs_load_bytecode"),
+        };
+        eprintln!("scripts: the JS bridge from {}", path.display());
+        (((api.abi_version)()) == 1).then_some(api)
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+fn api() -> Option<&'static Api> {
+    API.get_or_init(load).as_ref()
+}
+
+unsafe extern "C" fn host(
+    _: *mut c_void,
+    js: *mut c_void,
+    op: *const c_char,
+    op_len: usize,
+    arg: *const c_char,
+    arg_len: usize,
+) -> i32 {
+    // SAFETY: the bridge passes valid (pointer, length) pairs for the call.
+    let text = |p: *const c_char, n: usize| unsafe {
+        String::from_utf8_lossy(std::slice::from_raw_parts(p.cast::<u8>(), n)).into_owned()
+    };
+    let (op, arg) = (text(op, op_len), if arg.is_null() { String::new() } else { text(arg, arg_len) });
+    let answer = std::panic::catch_unwind(|| lilyframe_host::scripts::host_op(&op, &arg)).ok().flatten();
+    if let (Some(answer), Some(api)) = (answer, api()) {
+        // SAFETY: as above; the bridge copies the result.
+        unsafe { (api.result)(js, answer.as_ptr().cast(), answer.len()) };
+    }
+    0
+}
+
+/// One isolated world with the emulated DOM.
+pub struct JsBridge {
+    js: *mut c_void,
+}
+
+impl JsBridge {
+    /// A world, when the bridge can be found and loaded.
+    pub fn new() -> Option<JsBridge> {
+        let api = api()?;
+        // SAFETY: the callback lives for the program; 64 MB of script memory at most.
+        let js = unsafe { (api.new)(Some(host), std::ptr::null_mut(), 64 << 20, 0, LFJS_DOM) };
+        if js.is_null() {
+            return None;
+        }
+        unsafe { (api.set_budget)(js, 5000) };
+        Some(JsBridge { js })
+    }
+
+    pub fn set_budget(&mut self, ms: u32) {
+        if let Some(api) = api() {
+            unsafe { (api.set_budget)(self.js, ms) };
+        }
+    }
+
+    fn string(&self, f: unsafe extern "C" fn(*mut c_void, *mut usize) -> *const c_char) -> String {
+        let mut n = 0usize;
+        // SAFETY: the bridge's buffer is valid until the next call.
+        let p = unsafe { f(self.js, &mut n) };
+        if p.is_null() {
+            String::new()
+        } else {
+            unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(p.cast::<u8>(), n)).into_owned() }
+        }
+    }
+}
+
+impl Drop for JsBridge {
+    fn drop(&mut self) {
+        if let Some(api) = api() {
+            unsafe { (api.free)(self.js) };
+        }
+    }
+}
+
+impl JsWorld for JsBridge {
+    fn call(&mut self, name: &str, arg: &str) -> Result<String, String> {
+        let api = api().ok_or("no JS bridge")?;
+        let name = std::ffi::CString::new(name).map_err(|e| e.to_string())?;
+        // NUL-terminated: QuickJS reads one byte past what it is given.
+        let mut buffer = Vec::with_capacity(arg.len() + 1);
+        buffer.extend_from_slice(arg.as_bytes());
+        buffer.push(0);
+        // SAFETY: both strings live through the call.
+        let status = unsafe { (api.call)(self.js, name.as_ptr(), buffer.as_ptr().cast(), arg.len()) };
+        if status == 0 { Ok(self.string(api.text)) } else { Err(self.string(api.error)) }
+    }
+
+    fn run_jobs(&mut self) -> Result<(), String> {
+        let api = api().ok_or("no JS bridge")?;
+        // SAFETY: a live world.
+        if unsafe { (api.run_jobs)(self.js) } < 0 { Err(self.string(api.error)) } else { Ok(()) }
+    }
+
+    fn load_bytecode(&mut self, envelope: &[u8]) -> bool {
+        let Some(api) = api() else { return false };
+        // SAFETY: the envelope lives through the call; it came from our own bundle, checked.
+        unsafe { (api.load_bytecode)(self.js, envelope.as_ptr(), envelope.len()) == 0 }
+    }
+}
+
+/// A GLFW key as the DOM names it (KeyboardEvent.key), for the keys a page listens to.
+pub fn key_name(key: i32, mods: i32) -> String {
+    use lilyframe_host::keys::*;
+    match key {
+        ENTER | KP_ENTER => "Enter".into(),
+        ESCAPE => "Escape".into(),
+        TAB => "Tab".into(),
+        BACKSPACE => "Backspace".into(),
+        DELETE => "Delete".into(),
+        LEFT => "ArrowLeft".into(),
+        RIGHT => "ArrowRight".into(),
+        UP => "ArrowUp".into(),
+        DOWN => "ArrowDown".into(),
+        HOME => "Home".into(),
+        END => "End".into(),
+        PAGE_UP => "PageUp".into(),
+        PAGE_DOWN => "PageDown".into(),
+        SPACE => " ".into(),
+        k if (65..=90).contains(&k) => {
+            let c = k as u8 as char;
+            if mods & MOD_SHIFT != 0 { c.to_string() } else { c.to_ascii_lowercase().to_string() }
+        }
+        k if (48..=57).contains(&k) => (k as u8 as char).to_string(),
+        _ => "Unidentified".into(),
+    }
+}

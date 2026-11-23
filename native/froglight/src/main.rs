@@ -13,6 +13,7 @@
 mod diff;
 mod engine;
 mod host;
+mod js;
 mod renderer;
 mod sys;
 
@@ -96,6 +97,8 @@ struct Args {
     type_text: Option<String>,
     stats: bool,
     hidden: bool,
+    /// Run the page's scripts through the JS bridge (--scripts off: the page as compiled).
+    scripts: bool,
     self_test: bool,
     exit_after: Option<f64>,
     /// None: Direct3D 11 where the engine has it; Some(false): OpenGL.
@@ -154,6 +157,7 @@ fn parse() -> Result<Args, String> {
         type_text: None,
         stats: false,
         hidden: false,
+        scripts: true,
         self_test: false,
         exit_after: None,
         d3d11: None,
@@ -233,6 +237,7 @@ fn parse() -> Result<Args, String> {
             "--type" => a.type_text = Some(value(&mut i)?),
             "--stats" => a.stats = true,
             "--hidden" => a.hidden = true,
+            "--scripts" => a.scripts = value(&mut i)? != "off",
             "--renderer" => a.d3d11 = Some(value(&mut i)? != "opengl"),
             "--memory-profile" => a.memory_profile = value(&mut i)? != "off",
             "--images" => a.images_displayed = value(&mut i)? == "displayed",
@@ -389,6 +394,34 @@ fn self_test(t: &mut SelfTest, view: &lilyframe_host::view::View, title: &str, f
     }
 }
 
+/// A press or a release sent to the page's scripts too: mousedown, mouseup, and click when both were on one element.
+fn script_pointer(
+    world: &mut Option<js::JsBridge>,
+    scripts: &mut Option<lilyframe_host::scripts::Scripts>,
+    view: &mut lilyframe_host::view::View,
+    down: &mut Option<usize>,
+    kind: PointerKind,
+    at: (f32, f32),
+    button: u32,
+) {
+    let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) else { return };
+    let node = view.node_at(at.0, at.1);
+    match kind {
+        PointerKind::Down => {
+            *down = node;
+            s.pointer(w, view, "mousedown", node, at.0, at.1, button);
+        }
+        PointerKind::Up => {
+            s.pointer(w, view, "mouseup", node, at.0, at.1, button);
+            if button == 0 && node.is_some() && *down == node {
+                s.pointer(w, view, "click", node, at.0, at.1, button);
+            }
+            *down = None;
+        }
+        _ => {}
+    }
+}
+
 fn trace(stage: &str) {
     if std::env::var_os("FROGLIGHT_TRACE_MEMORY").is_some() {
         let (ws, private) = sys::memory();
@@ -480,6 +513,18 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut host = host::EngineHost::new(e, window, scale, ImageStore::new(std::mem::take(&mut opened.images)));
     host.images.displayed = args.images_displayed;
     let mut view = opened.view;
+    // The page's scripts, through the JS bridge (an optional module loaded at run time), started after the first frame
+    // (the page laid out, so that scripts asking for boxes get them).
+    let dom = opened.dom.take();
+    let bytecode = std::mem::take(&mut opened.scripts);
+    let mut world = if dom.is_some() && args.scripts { js::JsBridge::new() } else { None };
+    if dom.is_some() && args.scripts && world.is_none() {
+        eprintln!(
+            "scripts: the page has scripts but no JS bridge was found (FROG_JSBRIDGE, lilyframe_jsbridge.dll beside froglight)"
+        );
+    }
+    let mut scripts: Option<lilyframe_host::scripts::Scripts> = None;
+    let mut down_node: Option<usize> = None;
     // A capture draws off screen: a render target the size of the window, read back at the end.
     let target = if capture.is_some() {
         let (mut fbo, mut tex, mut rbo) = (0u32, 0u32, 0u32);
@@ -523,10 +568,16 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         let dirty = !events.is_empty();
         for ev in events {
             match ev {
-                Event::Key(key, action, mods) => view.key(&mut host, key, action, mods),
+                Event::Key(key, action, mods) => {
+                    view.key(&mut host, key, action, mods);
+                    if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+                        s.key(w, &mut view, if action == 0 { "keyup" } else { "keydown" }, &js::key_name(key, mods), mods);
+                    }
+                }
                 Event::Char(cp) => view.text(&mut host, cp),
                 Event::Button(button, action, mods) => {
                     let kind = if action == 0 { PointerKind::Up } else { PointerKind::Down };
+                    script_pointer(&mut world, &mut scripts, &mut view, &mut down_node, kind, pointer, button as u32);
                     view.pointer(
                         &mut host,
                         Pointer {
@@ -579,7 +630,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             trimmed = false;
         }
         let now = Instant::now();
-        let woken = view.wake_at().is_some_and(|t| now >= t);
+        let script_wake = scripts.as_ref().and_then(|s| s.next_wake());
+        let woken = view.wake_at().is_some_and(|t| now >= t) || script_wake.is_some_and(|t| now >= t);
         let heartbeat = now.duration_since(last_frame) >= Duration::from_millis(500);
         let want = capture.is_some()
             || args.self_test
@@ -598,7 +650,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 list = DrawList::new();
                 sys::trim();
             }
-            let until = view.wake_at().map(|t| t.saturating_duration_since(now)).unwrap_or(Duration::from_millis(500));
+            let wake = match (view.wake_at(), script_wake) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let until = wake.map(|t| t.saturating_duration_since(now)).unwrap_or(Duration::from_millis(500));
             let until = until.min(Duration::from_millis(500).saturating_sub(now.duration_since(last_frame)));
             sys::wait_for_input(until.as_millis().clamp(1, 500) as u32);
             continue;
@@ -666,7 +722,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 match step {
                     Step::Click(x, y) => {
                         mv(&mut view, &mut host, x, y);
+                        script_pointer(&mut world, &mut scripts, &mut view, &mut down_node, PointerKind::Down, (x, y), 0);
                         view.pointer(&mut host, Pointer { kind: PointerKind::Down, x, y, button: 0, notches: 0.0, shift: false });
+                        script_pointer(&mut world, &mut scripts, &mut view, &mut down_node, PointerKind::Up, (x, y), 0);
                         view.pointer(&mut host, Pointer { kind: PointerKind::Up, x, y, button: 0, notches: 0.0, shift: false });
                         println!(
                             "click: {}",
@@ -687,6 +745,24 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         list.clear();
         let frame_started = Instant::now();
+        if let Some(w) = world.as_mut() {
+            match scripts.as_mut() {
+                Some(s) => s.frame(w, &mut view),
+                None if view.frames >= 1 => {
+                    let s = lilyframe_host::scripts::Scripts::start(
+                        w,
+                        &mut view,
+                        dom.as_ref().unwrap(),
+                        &bytecode,
+                        (bounds.w as f64, bounds.h as f64),
+                    );
+                    w.set_budget(250);
+                    println!("scripts: started ({} of {} scripts' bytecode given)", s.bytecode_given, bytecode.len());
+                    scripts = Some(s);
+                }
+                None => {}
+            }
+        }
         if let Err(err) = view.frame(&mut host, &mut list, bounds, scale) {
             if first_error.is_none() {
                 eprintln!("froglight: {err}");
@@ -725,7 +801,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             let frames = view.frames;
             // After the frames asked for, and once what moves on its own has come to rest (a scroll easing: the C#
             // host reaches it by drawing at the screen's rate; this capture draws as fast as it can).
-            if frames >= args.frames && (!view.animating() || frames >= args.frames + 600) {
+            let scripts_idle =
+                world.is_none() || scripts.as_ref().is_some_and(|s| s.next_wake().is_none()) || started.elapsed().as_secs() >= 10;
+            if frames >= args.frames && (!view.animating() || frames >= args.frames + 600) && scripts_idle {
                 if args.memory && trimmed_at.is_none() {
                     report_memory("before the trim", Some(&host));
                     if args.trim {

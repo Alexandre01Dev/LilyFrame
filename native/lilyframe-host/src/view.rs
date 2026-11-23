@@ -244,6 +244,11 @@ impl View {
         self.bar.style = style;
     }
 
+    /// The deepest node at a point of the window (what a script's mouse event targets).
+    pub fn node_at(&self, x: f32, y: f32) -> Option<usize> {
+        self.deepest_at(x - self.bounds.x, y - self.bounds.y)
+    }
+
     pub fn scroll_y(&self) -> f32 {
         self.scroll_y
     }

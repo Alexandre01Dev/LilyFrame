@@ -148,6 +148,8 @@ pub struct Bundle {
     pub images: HashMap<String, BundleImage>,
     /// The scripts' QuickJS bytecode (`JSBC`), each envelope checked; one that is not ours is dropped.
     pub scripts: Vec<crate::bytecode::Bytecode>,
+    /// The page's DOM for its scripts (`DOMS`), when it was compiled from HTML.
+    pub dom: Option<crate::scripts::Dom>,
 }
 
 impl Bundle {
@@ -195,6 +197,7 @@ impl Bundle {
                 b"MDIA" => read_media(&mut s, &mut bundle),
                 b"IMGS" => read_images(&mut s, &mut bundle, body_at),
                 b"JSBC" => read_scripts(&mut s, &mut bundle),
+                b"DOMS" => read_dom(&mut s, &mut bundle),
                 _ => Some(()),
             };
             if ok.is_none() {
@@ -286,6 +289,23 @@ fn read_scripts(s: &mut Reader, b: &mut Bundle) -> Option<()> {
             _ => eprintln!("bundle: a script's bytecode is not one of our envelopes; its source will run instead"),
         }
     }
+    Some(())
+}
+
+/// `DOMS`: the page's URL, its NODE tree (JSON), (element id, node index) pairs, then (src, text) pairs.
+fn read_dom(s: &mut Reader, b: &mut Bundle) -> Option<()> {
+    let href = s.str()?;
+    let document = s.str()?;
+    let mut map = Vec::new();
+    for _ in 0..s.i32()? {
+        map.push((s.i32()?, s.i32()?));
+    }
+    let mut sources = HashMap::new();
+    for _ in 0..s.i32()? {
+        let src = s.str()?;
+        sources.insert(src, s.str()?);
+    }
+    b.dom = Some(crate::scripts::Dom { href, document, map, sources });
     Some(())
 }
 

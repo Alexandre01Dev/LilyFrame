@@ -15,10 +15,12 @@ pub mod field;
 pub mod images;
 pub mod inflate;
 mod input;
+pub mod json;
 pub mod page;
 pub mod paint;
 pub mod paint_order;
 pub mod raster;
+pub mod scripts;
 pub mod scroll;
 pub mod scrollbar;
 pub mod selection;
@@ -38,6 +40,8 @@ pub struct Opened {
     pub viewport: (f64, f64),
     /// The page's scripts as QuickJS bytecode, for the JS bridge (`lfjs_load_bytecode`).
     pub scripts: Vec<bytecode::Bytecode>,
+    /// The page's DOM for its scripts (`DOMS`), if any.
+    pub dom: Option<scripts::Dom>,
 }
 
 /// Reads a bundle and builds its page and document (not laid out yet: the first frame does).
@@ -73,5 +77,6 @@ pub fn open(path: &std::path::Path, options: Option<view::ViewOptions>) -> Resul
         meta: std::mem::take(&mut bundle.meta),
         viewport,
         scripts: std::mem::take(&mut bundle.scripts),
+        dom: bundle.dom.take(),
     })
 }

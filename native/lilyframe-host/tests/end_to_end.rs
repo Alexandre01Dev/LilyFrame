@@ -344,3 +344,55 @@ fn the_c_abi_opens_draws_and_scrolls() {
     }
     std::fs::remove_file(path).ok();
 }
+
+/// A world that answers as the JS bridge would: its mutation records are the ones given.
+struct FakeWorld {
+    records: Vec<String>,
+    calls: Vec<String>,
+}
+
+impl lilyframe_host::scripts::JsWorld for FakeWorld {
+    fn call(&mut self, name: &str, arg: &str) -> Result<String, String> {
+        self.calls.push(format!("{name} {}", arg.len()));
+        Ok(if name == "__lily_mutations" { self.records.pop().unwrap_or_else(|| "[]".into()) } else { String::new() })
+    }
+    fn run_jobs(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn load_bytecode(&mut self, _: &[u8]) -> bool {
+        true
+    }
+}
+
+#[test]
+fn scripts_change_a_text_in_place_and_count_what_needs_the_compiler() {
+    let Some(path) = page() else { return };
+    let mut opened = lilyframe_host::open(&path, Some(options())).unwrap();
+    let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+    opened.view.frame(&mut host, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+    // Element 7 is the paragraph (node 2, its text leaf node 3); element 9 the card.
+    let dom = lilyframe_host::scripts::Dom {
+        href: "file:///page.html".into(),
+        document: r##"{"i":0,"t":"#document","a":{},"c":[{"i":7,"t":"p","a":{},"c":[{"i":8,"x":"Hello wide world"}]}]}"##.into(),
+        map: vec![(7, 2), (9, 1)],
+        sources: Default::default(),
+    };
+    let mut world = FakeWorld {
+        records: vec![
+            r#"[{"o":"data","i":8,"x":"Bonjour wide world"},{"o":"attr","i":9,"n":"class","v":"big"},{"o":"attr","i":9,"n":"onclick","v":"x()"},{"o":"insert","p":7,"b":null,"n":{"i":-1,"x":"!"}}]"#.into(),
+            "[]".into(),
+        ],
+        calls: Vec::new(),
+    };
+    let scripts = lilyframe_host::scripts::Scripts::start(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0));
+    assert!(world.calls[0].starts_with("__lily_load"));
+    assert!(world.calls.iter().any(|c| c.starts_with("__lily_run")));
+    assert_eq!(opened.view.page.nodes[3].text.as_deref(), Some("Bonjour wide world"));
+    assert_eq!(scripts.texts_in_place, 1);
+    // The class (may restyle) and the insert need the compiler; the handler does not.
+    assert_eq!(scripts.needs_compile, 2);
+    list.clear();
+    opened.view.frame(&mut host, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+    assert_eq!(list.items.iter().filter(|i| i.kind == ItemKind::Glyph).count(), 16, "Bonjour wide world: 16 glyphs");
+    std::fs::remove_file(path).ok();
+}
