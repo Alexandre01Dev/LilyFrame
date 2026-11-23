@@ -965,9 +965,33 @@ impl<'s, S: Source> Breaker<'s, S> {
         let mut forced = false;
         let mut clear = Clear::None;
         let mut hanging = 0.0;
+        // Edges of no width after a pending space, from where they start and how many pieces: they wait for what
+        // follows the space (after it if the line goes on; the end edges end the line if it breaks there).
+        let mut deferred: Option<(Cursor<'s, S>, usize)> = None;
         loop {
             let before = cursor.clone();
-            match cursor.next() {
+            let piece = cursor.next();
+            // What ends the line or the run, or more white space: the waiting edges where they are now.
+            if !matches!(
+                piece,
+                Some(
+                    Piece::Word { .. }
+                        | Piece::Atomic { .. }
+                        | Piece::Open { .. }
+                        | Piece::Close { .. }
+                )
+            ) && let Some((from, pieces)) = deferred.take()
+                && let Some((sink, offset, share, line)) = place.as_mut()
+            {
+                let space = if matches!(piece, Some(Piece::Space { .. })) {
+                    pending.unwrap_or(0.0)
+                } else {
+                    0.0
+                };
+                let x = *offset + width + space + *share * spaces as f64;
+                self.emit(&from, pieces, x, *line, &mut **sink);
+            }
+            match piece {
                 None => break,
                 Some(Piece::Space {
                     width: space, kept, ..
@@ -1039,7 +1063,17 @@ impl<'s, S: Source> Breaker<'s, S> {
                         content,
                     } = self.segment(&before);
                     if !content {
-                        // Edges of no width: where they are (before a pending space), taking no room.
+                        // Edges of no width after a pending space: they wait for what follows it.
+                        if placed && pending.is_some() {
+                            match &mut deferred {
+                                Some((_, count)) => *count += pieces,
+                                None => deferred = Some((before, pieces)),
+                            }
+                            extent = extent.join(piece_extent);
+                            cursor = after;
+                            continue;
+                        }
+                        // Elsewhere: where they are, taking no room.
                         if let Some((sink, offset, share, line)) = place.as_mut() {
                             let x = *offset + width + *share * spaces as f64;
                             self.emit(&before, pieces, x, *line, &mut **sink);
@@ -1050,15 +1084,17 @@ impl<'s, S: Source> Breaker<'s, S> {
                     }
                     let space = if placed { pending.unwrap_or(0.0) } else { 0.0 };
                     if placed && width + space + segment > line_width + FIT_EPSILON {
+                        // From the first edge waiting after the space, if any.
+                        let from = deferred.take().map_or(before, |(from, _)| from);
                         if pending.is_some() {
                             // The end edges right after the space the line breaks at end it, past its width if need
                             // be: the space goes at the line's end, the edges are glued to the content before it (as
                             // Edge 158 breaks `<span>ab </span><span>cd`).
-                            let (closes, edges, edges_extent, after) = self.closes(&before);
+                            let (closes, edges, edges_extent, after) = self.closes(&from);
                             if closes > 0 {
                                 if let Some((sink, offset, share, line)) = place.as_mut() {
                                     let x = *offset + width + *share * spaces as f64;
-                                    self.emit(&before, closes, x, *line, &mut **sink);
+                                    self.emit(&from, closes, x, *line, &mut **sink);
                                 }
                                 width += edges;
                                 hanging = edges;
@@ -1067,14 +1103,19 @@ impl<'s, S: Source> Breaker<'s, S> {
                                 break;
                             }
                         }
-                        cursor = before;
+                        cursor = from;
                         break;
                     }
                     let spaced = placed && pending.is_some();
+                    let waiting = deferred.take();
                     if let Some((sink, offset, share, line)) = place.as_mut() {
                         // Each collapsed space so far, this one's included, takes its share of a justified line.
                         let shares = (spaces + usize::from(spaced)) as f64;
                         let x = *offset + width + space + *share * shares;
+                        // The edges that waited after the space: there, before what follows them.
+                        if let Some((from, count)) = waiting {
+                            self.emit(&from, count, x, *line, &mut **sink);
+                        }
                         self.emit(&before, pieces, x, *line, &mut **sink);
                     }
                     width += space + segment;

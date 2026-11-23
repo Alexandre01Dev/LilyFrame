@@ -903,3 +903,35 @@ fn text_indent_moves_the_first_line_in_and_word_spacing_widens_spaces() {
     );
     assert_eq!(lines.widest, 42.0);
 }
+
+/// A space at the end of an inline box is the box's: its end edge comes after the space and the next box's start edge
+/// after it too, or the box's end edge ends the line when the line breaks at that space (as Edge 158 lays out
+/// `<span>ab </span><span>cd</span>`: the first span 20 wide on one line, 16 wide at the end of the first of two).
+#[test]
+fn a_space_at_an_inline_box_end_is_the_box_s() {
+    let mut tree = Tree::new();
+    let first = tree.add(0, Node::Inline);
+    tree.add(first, Node::Text("ab ", STYLE));
+    let second = tree.add(0, Node::Inline);
+    tree.add(second, Node::Text("cd", STYLE));
+    let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(
+        collect.edges,
+        [
+            (first, true, 0.0, 13.0),
+            (first, false, 20.0, 13.0),
+            (second, true, 20.0, 13.0),
+            (second, false, 36.0, 13.0)
+        ]
+    );
+    let (_, collect) = lay_out(&tree, 30.0, None, TextAlign::Start);
+    assert_eq!(
+        collect.edges,
+        [
+            (first, true, 0.0, 13.0),
+            (first, false, 16.0, 13.0),
+            (second, true, 0.0, 31.0),
+            (second, false, 16.0, 31.0)
+        ]
+    );
+}
