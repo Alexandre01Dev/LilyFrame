@@ -1000,6 +1000,14 @@ impl Node {
     }
 }
 
+/// Room a per-batch output keeps: past 1,024 entries and four times what this batch needs, it shrinks to that need.
+fn trim<T>(vec: &mut Vec<T>, needed: usize) {
+    if vec.capacity() > 1024 && vec.capacity() > 4 * needed {
+        vec.truncate(needed.min(vec.len()));
+        vec.shrink_to(needed.max(64));
+    }
+}
+
 /// Replaced content: what the host measures, or a box without children or text that has a ratio of its own (how a
 /// host sends an image or a canvas whose natural size it knows).
 fn replaced(style: &Style, node: &Node) -> bool {
@@ -1066,6 +1074,38 @@ struct StagedTree<'a> {
 }
 
 impl UiDocument {
+    /// Bytes each of its stores holds, the layout's workspace by store (a memory audit).
+    #[cfg(test)]
+    pub(crate) fn heap_report(&self) -> Vec<(&'static str, usize)> {
+        fn vec<T>(vec: &Vec<T>) -> usize {
+            vec.capacity() * std::mem::size_of::<T>()
+        }
+        let mut report = vec![
+            ("slots (both)", vec(&self.slots) + vec(&self.staged_slots)),
+            (
+                "styles (both)",
+                vec(&self.styles) + vec(&self.staged_styles),
+            ),
+            ("texts", self.texts.heap_bytes()),
+            ("labels", self.labels.heap_bytes()),
+            ("grids", self.grids.heap_bytes()),
+            (
+                "marks",
+                vec(&self.marks) + vec(&self.touched) + vec(&self.restyled),
+            ),
+            (
+                "placement",
+                vec(&self.placement) + vec(&self.invalidated) + vec(&self.walk),
+            ),
+            (
+                "outputs",
+                vec(&self.inserted_by_op) + vec(&self.inserted) + vec(&self.commands),
+            ),
+        ];
+        report.extend(self.engine.heap_report());
+        report
+    }
+
     /// The committed tree as boxes see it.
     fn boxes(&self) -> Boxes<'_> {
         Boxes {
@@ -1632,6 +1672,10 @@ impl UiDocument {
             .count();
         // Clear first: resize keeps the previous batch's entries, which must never resolve.
         self.inserted_by_op.clear();
+        // A batch much larger than this one (a page's first) left its outputs' room: give it back.
+        trim(&mut self.inserted_by_op, operations.len());
+        trim(&mut self.inserted, insert_count);
+        trim(&mut self.commands, operations.len());
         self.inserted_by_op
             .try_reserve(operations.len())
             .map_err(|_| Failure::of(RetainedError::AllocationFailed))?;
