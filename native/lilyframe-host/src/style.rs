@@ -90,9 +90,59 @@ const FIELD_RANGES: [&[(usize, usize)]; 32] = [
 const SEMANTIC_RANGES: [&[(usize, usize)]; 4] = [&[(536, 544)], &[(544, 552)], &[(552, 560)], &[(752, 768)]];
 
 /// The core's style as its 784 bytes, read and written by offset.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 #[repr(C, align(8))]
 pub struct Style(pub [u8; STYLE_SIZE]);
+
+/// A style shared between the nodes that have the same (a page of 27,000 nodes has a few hundred distinct styles), copied
+/// when one of them changes it: reads and writes go through it as through the style itself.
+#[derive(Clone, Default)]
+pub struct SharedStyle(std::rc::Rc<Style>);
+
+impl SharedStyle {
+    /// The one copy of `style` in `table` (added there when it is new).
+    pub fn interned(style: Style, table: &mut std::collections::HashMap<Style, SharedStyle>) -> SharedStyle {
+        if let Some(shared) = table.get(&style) {
+            return shared.clone();
+        }
+        let shared = SharedStyle(std::rc::Rc::new(style.clone()));
+        table.insert(style, shared.clone());
+        shared
+    }
+}
+
+impl From<Style> for SharedStyle {
+    fn from(style: Style) -> Self {
+        SharedStyle(std::rc::Rc::new(style))
+    }
+}
+
+impl std::ops::Deref for SharedStyle {
+    type Target = Style;
+    fn deref(&self) -> &Style {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for SharedStyle {
+    fn deref_mut(&mut self) -> &mut Style {
+        std::rc::Rc::make_mut(&mut self.0)
+    }
+}
+
+impl PartialEq for SharedStyle {
+    fn eq(&self, other: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+    }
+}
+
+impl Eq for SharedStyle {}
+
+impl std::fmt::Debug for SharedStyle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
 
 impl std::fmt::Debug for Style {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

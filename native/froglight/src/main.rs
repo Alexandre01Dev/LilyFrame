@@ -96,6 +96,10 @@ struct Bench {
     direction: f32,
     width: i32,
     height: i32,
+    /// The private working set's peak over the measured frames.
+    peak_private_ws: usize,
+    /// The private working set at rest when the bench started (after the at-rest trim, unless `--trim off`).
+    rest_private_ws: Option<usize>,
 }
 
 impl Bench {
@@ -116,18 +120,25 @@ impl Bench {
         }
         let over = |v: &[f64], ms: f64| v.iter().filter(|&&x| x > ms).count();
         let (peak_ws, peak_private) = sys::peak_memory();
+        let private_ws = sys::private_working_set();
         format!(
-            "bench {}: {} frames, window {}x{}\n  paint per frame: {}\n  frame to frame: {}\n  frames over 16.7 ms: {} (paint {}), over 33 ms: {} (paint {})\n  peak working set {}, peak private {}",
+            "bench {}: {} frames, window {}x{}{}\n  paint per frame: {}\n  frame to frame: {}\n  frames over 16.7 ms: {} (paint {}), over 33 ms: {} (paint {})\n  private working set: peak {}, at the end {} (Task Manager's Memory)\n  peak working set {}, peak private bytes {}",
             if self.kind == BenchKind::Scroll { "scroll" } else { "resize" },
             self.paint.len(),
             size.0,
             size.1,
+            match self.rest_private_ws {
+                Some(rest) => format!(", from rest after the at-rest trim (private working set {})", sys::mb(rest)),
+                None => ", without the at-rest trim (--trim off)".to_string(),
+            },
             stats(&self.paint),
             stats(&self.between),
             over(&self.between, 16.7),
             over(&self.paint, 16.7),
             over(&self.between, 33.0),
             over(&self.paint, 33.0),
+            sys::mb(self.peak_private_ws),
+            sys::mb(private_ws),
             sys::mb(peak_ws),
             sys::mb(peak_private)
         )
@@ -413,7 +424,12 @@ fn main() {
 
 fn report_memory(label: &str, host: Option<&host::EngineHost>) {
     let (ws, private) = sys::memory();
-    println!("memory: {label}: working set {}, private {}", sys::mb(ws), sys::mb(private));
+    println!(
+        "memory: {label}: working set {}, private {}, private working set {}",
+        sys::mb(ws),
+        sys::mb(private),
+        sys::mb(sys::private_working_set())
+    );
     if label == "before the trim" {
         let modules = sys::modules();
         let total: usize = modules.iter().map(|m| m.1).sum();
@@ -642,15 +658,26 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     // (the page laid out, so that scripts asking for boxes get them).
     let mut steps_seen = 0usize;
     let mut scenario_done = false;
-    let dom = opened.dom.take();
-    let bytecode = std::mem::take(&mut opened.scripts);
-    let mut world = if dom.is_some() && args.scripts { js::JsBridge::new() } else { None };
-    if dom.is_some() && args.scripts && world.is_none() {
+    let mut dom = opened.dom.take();
+    let mut bytecode = std::mem::take(&mut opened.scripts);
+    // A JS world only for a page that can run a script (QuickJS and the DOM in it cost megabytes).
+    let has_scripts = !bytecode.is_empty() || dom.as_ref().is_some_and(|d| d.has_scripts());
+    let mut world = if has_scripts && args.scripts { js::JsBridge::new() } else { None };
+    if has_scripts && args.scripts && world.is_none() {
         eprintln!(
             "scripts: the page has scripts but no JS bridge was found (FROG_JSBRIDGE, lilyframe_jsbridge.dll beside froglight)"
         );
     }
     let mut scripts: Option<lilyframe_host::scripts::Scripts> = None;
+    // Without a JS bridge the page's DOM and bytecode are of no use, nor is the site's DOM kept to be compiled again as
+    // scripts change it: given back now (a page compiled here is read again from its file if a resize needs it).
+    let mut reopen: Option<lilyframe_host::live::Reopen> = None;
+    if world.is_none() {
+        if let (Some(folder), Some(d), Some(_)) = (&args.site, &dom, &live) {
+            reopen = Some(lilyframe_host::live::Reopen::new(folder, &args.page, &d.map));
+        }
+        (dom, bytecode, live) = (None, Vec::new(), None);
+    }
     let mut down_node: Option<usize> = None;
     // A capture draws off screen: a render target the size of the window (or of the largest it is resized to), read
     // back at the end.
@@ -690,6 +717,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         direction: 1.0,
         width: 0,
         height: 0,
+        peak_private_ws: 0,
+        rest_private_ws: None,
     });
     // `--viewport`: the size the page is laid out at, in place of the window's.
     let mut viewport: Option<(f32, f32)> = None;
@@ -871,6 +900,12 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if let Some(b) = bench.as_mut() {
             if !b.started && frames >= 5 && !view.animating() || !b.started && frames >= 600 {
                 b.started = true;
+                // From rest, as a page opened a few seconds ago is: its at-rest trim done (the startup's garbage given
+                // back, what the frames touch comes back), as LilyFrameDesktop's reference figures are measured.
+                if args.trim {
+                    sys::trim();
+                    b.rest_private_ws = Some(sys::private_working_set());
+                }
                 let (cx, cy) = (bounds.w / 2.0, bounds.h / 2.0);
                 pointer = (cx, cy);
                 view.pointer(&mut host, Pointer { kind: PointerKind::Move, x: cx, y: cy, button: 0, notches: 0.0, shift: false });
@@ -989,6 +1024,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     );
                     w.set_budget(250);
                     println!("scripts: started ({} of {} scripts' bytecode given)", s.bytecode_given, bytecode.len());
+                    // The DOM's JSON and the bytecode are in the JS world now: given back.
+                    (dom, bytecode) = (None, Vec::new());
                     let mut s = s;
                     if let Some(name) = &args.eval {
                         s.call_function(w, &mut view, name, "");
@@ -997,6 +1034,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 }
                 None => {}
             }
+        } else if let Some(r) = reopen.as_mut() {
+            r.frame(&mut view);
         }
         if let Err(err) = view.frame(&mut host, &mut list, bounds, scale) {
             if first_error.is_none() {
@@ -1024,12 +1063,14 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             && b.started
         {
             b.paint.push(frame_started.elapsed().as_secs_f64() * 1000.0);
+            b.peak_private_ws = b.peak_private_ws.max(sys::private_working_set());
             if let Some(previous) = b.last_start {
                 b.between.push(frame_started.duration_since(previous).as_secs_f64() * 1000.0);
             }
             b.last_start = Some(frame_started);
             if b.paint.len() >= b.frames {
                 println!("{}", b.report((fb_w, fb_h)));
+                println!("  engine faces loaded: {} ({} glyphs cached)", host.fonts.len(), host.glyphs.len() + host.offset_glyphs.len());
                 unsafe { (e.window_destroy)(window) };
                 std::process::exit(0);
             }

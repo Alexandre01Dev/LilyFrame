@@ -129,6 +129,30 @@ impl Textures for EngineHost<'_> {
 }
 
 impl Host for EngineHost<'_> {
+    fn fonts_in_use(&mut self, fonts: &[(String, f32)]) {
+        let Some(unload) = self.e.optional.font_unload else { return };
+        // The keys `font` makes for them.
+        let keep: std::collections::HashSet<(String, u32)> =
+            fonts.iter().map(|(file, size)| (file.clone(), (size * self.scale).max(1.0).to_bits())).collect();
+        let gone: Vec<(String, u32)> = self.fonts.keys().filter(|k| !keep.contains(*k)).cloned().collect();
+        if gone.is_empty() {
+            return;
+        }
+        for key in gone {
+            if let Some(handle) = self.fonts.remove(&key)
+                && handle >= 0
+            {
+                // SAFETY: a face this host loaded, not drawn from since: the draw list is being made from the fonts kept.
+                unsafe { unload(handle, self.window) };
+                self.corrected.remove(&handle);
+            }
+        }
+        // The glyphs of the faces given back (a handle may be given again to another face).
+        let live: std::collections::HashSet<i32> = self.fonts.values().copied().collect();
+        self.glyphs.retain(|(font, _), _| live.contains(font));
+        self.offset_glyphs.retain(|(font, _, _), _| live.contains(font));
+    }
+
     fn place_glyph(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32) -> Option<(Glyph, f32)> {
         let font = self.font(font_file, size);
         let quarter_pens = self.scale == 1.0 && font >= 0 && self.is_corrected(font);

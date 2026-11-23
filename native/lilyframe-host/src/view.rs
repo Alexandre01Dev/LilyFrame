@@ -61,6 +61,10 @@ pub trait Host: Textures {
     fn is_svg(&self, address: &str) -> bool;
     fn clipboard_set(&mut self, text: &str);
     fn clipboard_get(&mut self) -> Option<String>;
+    /// The fonts (file, size as `glyph` is asked for it) the page's display list draws its text with, the whole page's
+    /// and not only what is in the window, each time it changes: a host may give back the faces it loaded for others
+    /// (a window resized through font sizes in vw makes new sizes at each width).
+    fn fonts_in_use(&mut self, _fonts: &[(String, f32)]) {}
 }
 
 /// The pointer's look a view asks for: the arrow, or a CSS keyword (LilyFrame's numbering: 0 auto … 35 zoom-out).
@@ -591,7 +595,6 @@ impl View {
         self.select_step();
 
         self.doc.refresh_paint()?;
-        let origin = (bounds.x, bounds.y);
         // The text's lines, read from the display list only while something uses them: a selection, a field being edited,
         // a drag (input reads them on its own when it needs them): a page laid out again need not measure every line.
         if !self.selection.is_empty() || self.editing.is_some() || self.selecting || self.field_selecting {
@@ -609,6 +612,7 @@ impl View {
                 let owners: Vec<Option<usize>> = commands.iter().map(|c| self.doc.node_of(c.node)).collect();
                 let kinds: Vec<u32> = commands.iter().map(|c| c.kind).collect();
                 let steps = paint_order::plan(&self.page, &owners, &kinds);
+                self.report_fonts(host, &commands, &owners);
                 (owners, steps)
             }
         };
@@ -853,6 +857,30 @@ impl View {
             }
             list.pop_clip();
         }
+    }
+
+    /// Tells the host which fonts this display list draws its text with (as `paint_glyphs` asks for them).
+    fn report_fonts(&mut self, host: &mut dyn Host, commands: &[core::PaintCommand], owners: &[Option<usize>]) {
+        let mut faces_and_fonts: Vec<(String, u32)> = Vec::new();
+        {
+            let mut seen: std::collections::HashSet<(&str, u32)> = std::collections::HashSet::new();
+            for (c, owner) in commands.iter().zip(owners) {
+                if c.kind == core::PAINT_TEXT {
+                    let face = owner.map_or("", |n| self.page.nodes[n].text_style.face.as_str());
+                    if seen.insert((face, c.font)) {
+                        faces_and_fonts.push((face.to_owned(), c.font));
+                    }
+                }
+            }
+        }
+        let mut fonts: Vec<(String, f32)> = Vec::new();
+        for (face, font) in faces_and_fonts {
+            let used = (self.font_file(&face), crate::document::platform_size(self.doc.font_size_of(font)).max(1.0) as f32);
+            if !fonts.contains(&used) {
+                fonts.push(used);
+            }
+        }
+        host.fonts_in_use(&fonts);
     }
 
     fn font_file(&mut self, face: &str) -> String {

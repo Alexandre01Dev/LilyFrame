@@ -301,7 +301,7 @@ impl Document {
 
     fn style_of(&mut self, page: &Page, n: usize) -> Style {
         let node: &Node = &page.nodes[n];
-        let mut style = node.style.clone();
+        let mut style: Style = (*node.style).clone();
         style.set_u32(752, node.cursor.keyword as u32 + 1);
         let image = if node.cursor.images.is_empty() { 0 } else { self.cursor_image_id(&node.cursor.clone()) };
         let node = &page.nodes[n];
@@ -350,7 +350,7 @@ impl Document {
             style.set_u32(0, DISPLAY_INLINE);
             style.set_u32(440, CONTENT_BREAK);
         } else if node.text.is_none()
-            && let Some((width, height)) = node.natural
+            && let Some(&(width, height)) = node.natural.as_deref()
             && node.children.is_empty()
         {
             // A replaced element: a leaf the core measures by its natural size, its ratio the style's; it has no text
@@ -459,7 +459,7 @@ impl Document {
             self.by_size.get_mut(&key).unwrap().nodes.extend(nodes);
         }
         let mut struts: Vec<(String, u64)> =
-            page.nodes.iter().filter(|n| n.text.is_none()).filter_map(|n| n.strut.as_ref().map(Self::key_of)).collect();
+            page.nodes.iter().filter(|n| n.text.is_none()).filter_map(|n| n.strut.as_deref().map(Self::key_of)).collect();
         struts.sort();
         struts.dedup();
         for key in struts {
@@ -510,6 +510,10 @@ impl Document {
         self.width = width;
         self.height = height;
         self.built = true;
+        // The build's buffers given back: the batch text and the scene commands it sized for the whole page (a later
+        // batch grows them again only as far as it needs).
+        self.text = Vec::new();
+        self.commands = vec![core::SceneCommand::default(); 256];
         Ok(())
     }
 
@@ -648,7 +652,7 @@ impl Document {
             let mut style = if p.fields & (field::CONTENT | field::TEXT_RGBA | field::DISPLAY) != 0 || p.semantics != 0 {
                 self.style_of(page, n)
             } else {
-                page.nodes[n].style.clone()
+                (*page.nodes[n].style).clone()
             };
             if let Some(rgba) = p.rgba {
                 style.set_rgba(rgba);

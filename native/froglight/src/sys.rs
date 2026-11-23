@@ -19,6 +19,9 @@ mod win {
         pub pagefile_usage: usize,
         pub peak_pagefile_usage: usize,
         pub private_usage: usize,
+        /// PROCESS_MEMORY_COUNTERS_EX2 (Windows 10 1809 on): the private pages in RAM, Task Manager's Memory column.
+        pub private_working_set_size: usize,
+        pub shared_commit_usage: u64,
     }
 
     #[repr(C)]
@@ -56,6 +59,18 @@ pub fn memory() -> (usize, usize) {
         }
     }
     (0, 0)
+}
+
+/// The private working set (Task Manager's Memory column): the process's own pages in RAM; 0 where not reported.
+pub fn private_working_set() -> usize {
+    #[cfg(windows)]
+    unsafe {
+        let mut m = win::ProcessMemoryCountersEx { cb: size_of::<win::ProcessMemoryCountersEx>() as u32, ..Default::default() };
+        if win::K32GetProcessMemoryInfo(win::GetCurrentProcess(), &mut m, m.cb) != 0 {
+            return m.private_working_set_size;
+        }
+    }
+    0
 }
 
 /// The peak working set and the peak private bytes of the process so far.

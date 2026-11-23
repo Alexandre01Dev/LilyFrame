@@ -3,7 +3,7 @@
 //! computed in advance.
 
 use crate::bundle::{Bundle, Reader};
-use crate::style::{Style, field};
+use crate::style::{SharedStyle, Style, field};
 
 /// How a text leaf looks (the C# host's `LilyTextStyle`).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -179,10 +179,11 @@ pub struct GridLine {
 pub struct Node {
     pub parent: Option<usize>,
     pub children: Vec<usize>,
-    pub style: Style,
+    /// Shared with the nodes of the same style.
+    pub style: SharedStyle,
     pub text: Option<String>,
     pub text_style: TextStyle,
-    pub strut: Option<TextStyle>,
+    pub strut: Option<Box<TextStyle>>,
     pub line_break: bool,
     pub selectable: bool,
     pub fixed: bool,
@@ -196,7 +197,7 @@ pub struct Node {
     pub grid: Option<Box<[String; 5]>>,
     /// Row start, row end, column start, column end.
     pub grid_placement: Option<Box<[GridLine; 4]>>,
-    pub border_sides: Option<BorderSides>,
+    pub border_sides: Option<Box<BorderSides>>,
     pub corner_radius: f32,
     pub image: Option<Box<Image>>,
     pub background: Option<Box<Image>>,
@@ -211,11 +212,11 @@ pub struct Node {
     pub z_index: Option<i32>,
     pub selection_rgba: u32,
     pub selection_text_rgba: u32,
-    pub media: Option<(String, u8)>,
+    pub media: Option<Box<(String, u8)>>,
     /// A replaced element's natural size (bundle format 5): the core measures its leaf by it.
-    pub natural: Option<(f64, f64)>,
+    pub natural: Option<Box<(f64, f64)>>,
     /// A slider's, progress bar's or meter's value and range, a colour well's colour (bundle format 6).
-    pub gauge: Option<Gauge>,
+    pub gauge: Option<Box<Gauge>>,
     /// A list box's or option's choice: chosen, disabled, multiple, and the list's text colour (bundle format 6).
     pub checked: bool,
     pub disabled: bool,
@@ -322,10 +323,10 @@ impl Node {
         let mut r = Reader::new(bytes);
         let text = || std::str::from_utf8(bytes).ok().map(str::to_owned);
         match tag {
-            prop::STYLE => self.style = Style::from_bytes(bytes)?,
+            prop::STYLE => self.style = Style::from_bytes(bytes)?.into(),
             prop::TEXT => self.text = Some(text()?),
             prop::TEXT_STYLE => self.text_style = text_style(&mut r)?,
-            prop::STRUT => self.strut = Some(text_style(&mut r)?),
+            prop::STRUT => self.strut = Some(Box::new(text_style(&mut r)?)),
             prop::FLAGS => {
                 let flags = r.u32()?;
                 self.line_break = flags & 1 != 0;
@@ -424,7 +425,7 @@ impl Node {
                 let mut line = || Some(GridLine { kind: r.u32()?, integer: r.i32()?, name: r.str()? });
                 self.grid_placement = Some(Box::new([line()?, line()?, line()?, line()?]));
             }
-            prop::BORDER_SIDES => self.border_sides = Some(sides(&mut r)?),
+            prop::BORDER_SIDES => self.border_sides = Some(Box::new(sides(&mut r)?)),
             prop::CORNER_RADIUS => self.corner_radius = r.f32()?,
             prop::IMAGE => self.image = Some(Box::new(image(&mut r)?)),
             prop::BACKGROUND => self.background = Some(Box::new(image(&mut r)?)),
@@ -445,11 +446,11 @@ impl Node {
                 self.selection_rgba = r.u32()?;
                 self.selection_text_rgba = r.u32()?;
             }
-            prop::MEDIA => self.media = Some((r.str()?, r.u8()?)),
-            prop::NATURAL => self.natural = Some((r.f64()?, r.f64()?)),
+            prop::MEDIA => self.media = Some(Box::new((r.str()?, r.u8()?))),
+            prop::NATURAL => self.natural = Some(Box::new((r.f64()?, r.f64()?))),
             prop::GAUGE => {
                 let (value, min, max, low, high, optimum) = (r.f64()?, r.f64()?, r.f64()?, r.f64()?, r.f64()?, r.f64()?);
-                self.gauge = Some(Gauge { value, min, max, low, high, optimum, indeterminate: r.u8()? != 0, rgba: r.u32()? });
+                self.gauge = Some(Box::new(Gauge { value, min, max, low, high, optimum, indeterminate: r.u8()? != 0, rgba: r.u32()? }));
             }
             prop::CHOICE => {
                 let flags = r.u8()?;
@@ -481,7 +482,7 @@ impl Node {
             prop::OUTLINE => self.outline = from.outline.clone(),
             prop::GRID => self.grid = from.grid.clone(),
             prop::GRID_PLACEMENT => self.grid_placement = from.grid_placement.clone(),
-            prop::BORDER_SIDES => self.border_sides = from.border_sides,
+            prop::BORDER_SIDES => self.border_sides = from.border_sides.clone(),
             prop::CORNER_RADIUS => self.corner_radius = from.corner_radius,
             prop::IMAGE => self.image = from.image.clone(),
             prop::BACKGROUND => self.background = from.background.clone(),
@@ -499,7 +500,7 @@ impl Node {
                 self.selection_text_rgba = from.selection_text_rgba;
             }
             prop::MEDIA => self.media = from.media.clone(),
-            prop::NATURAL => self.natural = from.natural,
+            prop::NATURAL => self.natural = from.natural.clone(),
             prop::GAUGE => self.gauge = from.gauge.clone(),
             prop::CHOICE => {
                 (self.checked, self.disabled, self.multiple, self.list_text_rgba) =
@@ -693,6 +694,14 @@ impl Page {
                 nodes[p].children.push(i);
             }
         }
+        // One copy of each distinct style (the nodes share it until one changes its own), and child lists no larger
+        // than their children.
+        let mut styles: std::collections::HashMap<Style, SharedStyle> = std::collections::HashMap::new();
+        for node in &mut nodes {
+            node.style = SharedStyle::interned((*node.style).clone(), &mut styles);
+            node.children.shrink_to_fit();
+        }
+        drop(styles);
         let mut deltas = Vec::with_capacity(bundle.deltas.len());
         for (d, raw) in bundle.deltas.iter().enumerate() {
             deltas.push(

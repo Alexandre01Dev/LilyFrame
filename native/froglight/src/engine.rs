@@ -44,6 +44,8 @@ pub struct Optional {
     pub font_is_corrected: Option<unsafe extern "C" fn(i32) -> i32>,
     /// A glyph at a quarter-pixel offset of its pen (0..3), as font_get_glyph_info_uv.
     pub font_get_glyph_info_subpixel: Option<GlyphInfoSubpixelFn>,
+    /// A face given back (its FreeType face, its glyphs).
+    pub font_unload: Option<unsafe extern "C" fn(i32, i32)>,
 }
 
 /// font_get_glyph_info_subpixel(font, codepoint, quarter, texture, width, height, bearing x, bearing y, advance, u0, v0,
@@ -95,6 +97,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32) -> i32>(p)),
                         font_get_glyph_info_subpixel: find(b"font_get_glyph_info_subpixel\0")
                             .map(|p| std::mem::transmute::<*mut c_void, GlyphInfoSubpixelFn>(p)),
+                        font_unload: find(b"font_unload\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, i32)>(p)),
                     };
                     Ok(Engine {
                         optional,

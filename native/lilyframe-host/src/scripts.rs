@@ -39,6 +39,22 @@ pub struct Dom {
     pub sources: HashMap<String, String>,
 }
 
+impl Dom {
+    /// Whether anything in the page can run a script: a `script` element or an `on…` handler attribute (a page
+    /// without either needs no JS world: its DOM is never read).
+    pub fn has_scripts(&self) -> bool {
+        // In the JSON a string's quotes are escaped: an unescaped `"t":"script"` is a tag, `{"on…":` or `,"on…":` an
+        // attribute's name (the DOM's names are in lower case).
+        let bytes = self.document.as_bytes();
+        self.document.contains(r#""t":"script""#)
+            || self.document.match_indices("\"on").any(|(at, _)| {
+                let rest = &bytes[at + 3..];
+                let name = rest.iter().take_while(|c| c.is_ascii_alphabetic()).count();
+                at > 0 && matches!(bytes[at - 1], b'{' | b',') && name > 0 && rest[name..].starts_with(b"\":")
+            })
+    }
+}
+
 struct HostData {
     sources: HashMap<String, String>,
     /// The site's folder (a page compiled in the process): a module the scripts import is read from it.
@@ -121,7 +137,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
     }
 }
 
-fn element_of(page: &crate::page::Page, node_element: &HashMap<usize, i32>, node: usize) -> Option<i32> {
+pub(crate) fn element_of(page: &crate::page::Page, node_element: &HashMap<usize, i32>, node: usize) -> Option<i32> {
     let mut at = Some(node);
     while let Some(n) = at {
         if let Some(&e) = node_element.get(&n) {
@@ -368,26 +384,14 @@ impl Scripts {
     /// A page compiled in the process compiled again, for the window as it is now, and shown in place of the old.
     fn recompile(&mut self, view: &mut View) {
         let Some(live) = self.live.as_mut() else { return };
-        live.set_viewport(view.bounds.w as f64, view.bounds.h as f64);
-        // The element with the focus keeps it in the page compiled again.
-        let (focused, visible) = view.doc.focused();
-        let focused = focused.and_then(|n| element_of(&view.page, &self.data.borrow().node_element, n));
-        match live.compile() {
-            Ok(mut bundle) => match crate::page::Page::from_bundle(&bundle) {
-                Ok(page) => {
-                    let page = page.with_live(bundle.live.take());
-                    if let Err(e) = view.replace_page(page, &bundle.faces) {
-                        eprintln!("scripts: the page compiled again cannot be shown: {e}");
-                    } else {
-                        self.compiles += 1;
-                        if let Some(dom) = bundle.dom.take() {
-                            self.bind(&dom);
-                        }
-                        view.refocus = focused.and_then(|e| self.data.borrow().element_node.get(&e).map(|&n| (n, visible)));
-                    }
+        let compiled = crate::live::recompile_into(live, view, &self.data.borrow().node_element);
+        match compiled {
+            Ok(dom) => {
+                self.compiles += 1;
+                if let Some(dom) = dom {
+                    self.bind(&dom);
                 }
-                Err(e) => eprintln!("scripts: the page compiled again is malformed: {e}"),
-            },
+            }
             Err(e) => eprintln!("scripts: {e}"),
         }
     }

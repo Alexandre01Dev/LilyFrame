@@ -58,6 +58,66 @@ impl LiveStates {
     }
 }
 
+/// The page compiled again for the window as it is now and shown in place of the old one, the element with the focus
+/// keeping it (`node_element`: the old page's elements by node); the new page's DOM for its scripts.
+pub fn recompile_into(
+    live: &mut LiveSite,
+    view: &mut crate::view::View,
+    node_element: &HashMap<usize, i32>,
+) -> Result<Option<crate::scripts::Dom>, String> {
+    live.set_viewport(view.bounds.w as f64, view.bounds.h as f64);
+    let (focused, visible) = view.doc.focused();
+    let focused = focused.and_then(|n| crate::scripts::element_of(&view.page, node_element, n));
+    let mut bundle = live.compile()?;
+    let page = crate::page::Page::from_bundle(&bundle).map_err(|e| format!("the page compiled again is malformed: {e}"))?;
+    let page = page.with_live(bundle.live.take());
+    view.replace_page(page, &bundle.faces).map_err(|e| format!("the page compiled again cannot be shown: {e}"))?;
+    let dom = bundle.dom.take();
+    if let Some(d) = &dom {
+        let element_node: HashMap<i32, usize> = d.map.iter().map(|&(e, n)| (e, n as usize)).collect();
+        view.refocus = focused.and_then(|e| element_node.get(&e).map(|&n| (n, visible)));
+    }
+    Ok(dom)
+}
+
+/// A page compiled in the process that runs no scripts: nothing of its site is kept (its DOM is its file's), it is read
+/// again from its file when a resize adds or removes boxes (what a restyle in place cannot do) and compiled for the
+/// window's size.
+pub struct Reopen {
+    folder: String,
+    page: String,
+    /// The page's elements by node (their ids as the DOM numbers them, the same at each reading).
+    node_element: HashMap<usize, i32>,
+    /// How many times the page was compiled again.
+    pub compiles: u32,
+}
+
+impl Reopen {
+    pub fn new(folder: &str, page: &str, map: &[(i32, i32)]) -> Reopen {
+        let node_element = map.iter().map(|&(e, n)| (n as usize, e)).collect();
+        Reopen { folder: folder.to_owned(), page: page.to_owned(), node_element, compiles: 0 }
+    }
+
+    /// The frame's turn: the page compiled again when a resize asked for it.
+    pub fn frame(&mut self, view: &mut crate::view::View) {
+        if !view.recompile_wanted {
+            return;
+        }
+        view.recompile_wanted = false;
+        let compiled = LiveSite::open(&self.folder, &self.page, view.bounds.w as f64, view.bounds.h as f64)
+            .and_then(|mut site| recompile_into(&mut site, view, &self.node_element));
+        match compiled {
+            Ok(dom) => {
+                self.compiles += 1;
+                if let Some(d) = dom {
+                    self.node_element = d.map.iter().map(|&(e, n)| (n as usize, e)).collect();
+                }
+            }
+            Err(e) => eprintln!("froglight: {e}"),
+        }
+    }
+}
+
 /// A page of a site, kept to be compiled again.
 pub struct LiveSite {
     options: CompileOptions,
