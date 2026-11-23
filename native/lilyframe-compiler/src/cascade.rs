@@ -1,0 +1,1259 @@
+//! CSS Cascading and Inheritance level 5 for one page, ported from the C# `Css/CssCascade.cs` and
+//! `Css/CssCascade.States.cs`: rules from the user agent's and the author's stylesheets sorted for each element by
+//! origin and importance, inline style, cascade layer, specificity and order of appearance; `@media` against the
+//! viewport, `@supports` against what the browser parses, `@import` through the loader, `@layer`; the rules a state
+//! of the pointer or the focus, or the viewport, can bring in.
+
+use crate::casing::InvariantCase;
+use crate::css_parser::{self, Declaration, Rule};
+use crate::html::{class_words, Dom, ElementId};
+use crate::number::parse_double;
+use crate::selector::{self, Complex, Match, MatchState, Simple, Specificity};
+use crate::validity;
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+/// Where a stylesheet comes from, the first criterion of the cascade.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    UserAgent,
+    Author,
+}
+
+/// What media queries are evaluated against: the viewport, in CSS pixels, of a screen at rest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Media {
+    pub width: f64,
+    pub height: f64,
+    /// prefers-color-scheme answers dark (the platform's, or the app's choice).
+    pub dark: bool,
+    pub scripting: bool,
+}
+
+/// A declaration that won its place in an element's cascade, with the rule it came from.
+#[derive(Clone, Debug)]
+pub struct Cascaded {
+    pub declaration: Rc<Declaration>,
+    pub source: Rc<str>,
+}
+
+struct Entry {
+    selector: Complex,
+    declarations: Rc<Vec<Rc<Declaration>>>,
+    origin: Origin,
+    layer: Rc<[i32]>,
+    order: i32,
+    unknown: Option<String>,
+    source: Rc<str>,
+    conditions: Rc<[String]>,
+}
+
+pub type Loader = Rc<dyn Fn(&str) -> Option<String>>;
+
+pub struct Cascade {
+    conditions: Rc<[String]>,
+    index: Option<RuleIndex>,
+    holds: HashMap<String, bool>,
+    viewport: Media,
+    load: Option<Loader>,
+    entries: Vec<Entry>,
+    layers: HashMap<String, Rc<[i32]>>,
+    child_count: HashMap<String, i32>,
+    anonymous: i32,
+    order: i32,
+    stateful: Option<RuleIndex>,
+    conditional: Option<RuleIndex>,
+    all_conditions: Option<Vec<String>>,
+    /// The compounds of the state rules that name a state before a combinator (`.nav:hover .item`, `tr:hover td`,
+    /// `a:focus + span`), and whether a sibling combinator follows: only an element one of them matches reaches beyond
+    /// itself when its state changes; None until first asked.
+    state_ancestors: Option<Vec<(Complex, bool)>>,
+    /// A state in a complex selector inside a pseudo-class (`:is(nav:hover *)`): every change reaches its subtree and
+    /// its next siblings', as before.
+    state_reach_unbounded: bool,
+    state_reach: HashMap<ElementId, (bool, bool)>,
+    /// Valid CSS the compiler cannot evaluate yet, once in the stylesheets.
+    pub unsupported: HashSet<String>,
+    /// What the browser drops: invalid selectors and the like.
+    pub warnings: Vec<String>,
+    /// The page's @keyframes by name: their keyframes as style rules (selectors, declarations) whose selectors are offsets.
+    pub keyframes: HashMap<String, Vec<(String, Vec<crate::css_parser::Declaration>)>>,
+}
+
+fn unlayered() -> Rc<[i32]> {
+    Rc::from([i32::MAX].as_slice())
+}
+
+#[derive(Clone)]
+struct Found {
+    rank: i32,
+    layer: Rc<[i32]>,
+    reverse: bool,
+    specificity: Specificity,
+    order: i32,
+    index: i32,
+    value: Cascaded,
+}
+
+fn precedence(a: &Found, b: &Found) -> Ordering {
+    let c = a.rank.cmp(&b.rank);
+    if c != Ordering::Equal {
+        return c;
+    }
+    let c = compare_layers(&a.layer, &b.layer);
+    if c != Ordering::Equal {
+        return if a.reverse { c.reverse() } else { c };
+    }
+    a.specificity.cmp(&b.specificity).then(a.order.cmp(&b.order)).then(a.index.cmp(&b.index))
+}
+
+fn compare_layers(a: &[i32], b: &[i32]) -> Ordering {
+    for i in 0..a.len().min(b.len()) {
+        if a[i] != b[i] {
+            return a[i].cmp(&b[i]);
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+impl Cascade {
+    pub fn new(media: Media, load: Option<Loader>) -> Cascade {
+        Cascade {
+            conditions: Rc::from(Vec::new()),
+            index: None,
+            holds: HashMap::new(),
+            viewport: media,
+            load,
+            entries: Vec::new(),
+            layers: HashMap::new(),
+            child_count: HashMap::new(),
+            anonymous: 0,
+            order: 0,
+            stateful: None,
+            conditional: None,
+            all_conditions: None,
+            state_ancestors: None,
+            state_reach_unbounded: false,
+            state_reach: HashMap::new(),
+            unsupported: HashSet::new(),
+            warnings: Vec::new(),
+            keyframes: HashMap::new(),
+        }
+    }
+
+    /// The viewport media queries are answered for.
+    pub fn media(&self) -> Media {
+        self.viewport
+    }
+
+    pub fn set_media(&mut self, value: Media) {
+        if value == self.viewport {
+            return;
+        }
+        self.viewport = value;
+        self.holds.clear();
+    }
+
+    /// Whether every media query list of `lists` holds for the viewport (one that cannot be answered does).
+    pub fn holds(&mut self, lists: &[String]) -> bool {
+        for list in lists {
+            let value = match self.holds.get(list) {
+                Some(&v) => v,
+                None => {
+                    let v = self.evaluate(list) != Some(false);
+                    self.holds.insert(list.clone(), v);
+                    v
+                }
+            };
+            if !value {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn with_condition(&mut self, list: Option<&str>, flatten: impl FnOnce(&mut Cascade)) {
+        let Some(list) = list else {
+            flatten(self);
+            return;
+        };
+        let outer = self.conditions.clone();
+        let mut inner: Vec<String> = outer.to_vec();
+        inner.push(list.to_string());
+        self.conditions = Rc::from(inner);
+        flatten(self);
+        self.conditions = outer;
+    }
+
+    /// Adds a stylesheet; its media list and layer, as a `<link media>` or an `@import` gives them.
+    pub fn add(&mut self, css: &str, origin: Origin, source: &str, media_list: Option<&str>, layer: Option<&str>) {
+        let sheet = css_parser::parse_stylesheet(css);
+        let mut key = unlayered();
+        let mut prefix = None;
+        if let Some(layer) = layer {
+            let p = if layer.is_empty() {
+                let p = format!("\0anonymous{}", self.anonymous);
+                self.anonymous += 1;
+                p
+            } else {
+                layer.to_string()
+            };
+            key = direct_rules(&self.register(&p));
+            prefix = Some(p);
+        }
+        let source: Rc<str> = Rc::from(source);
+        self.with_condition(media_list, |c| c.flatten(&sheet.rules, origin, &source, &key, prefix.as_deref(), None));
+    }
+
+    fn flatten(&mut self, rules: &[Rule], origin: Origin, source: &Rc<str>, layer: &Rc<[i32]>, layer_name: Option<&str>, unknown: Option<&str>) {
+        for rule in rules {
+            match rule {
+                Rule::Style { selectors, declarations } => self.add_style_rule(selectors, declarations, origin, source, layer, unknown),
+                Rule::Block { name, prelude, rules } if name == "media" => {
+                    if self.evaluate(prelude).is_none() {
+                        let why = unknown.map(str::to_string).unwrap_or_else(|| format!("@media {prelude}"));
+                        self.flatten(rules, origin, source, layer, layer_name, Some(&why));
+                    } else {
+                        self.with_condition(Some(prelude), |c| c.flatten(rules, origin, source, layer, layer_name, unknown));
+                    }
+                }
+                Rule::Block { name, prelude, rules } if name == "supports" => {
+                    if supports(prelude) {
+                        self.flatten(rules, origin, source, layer, layer_name, unknown);
+                    }
+                }
+                Rule::Block { name, prelude, rules } if name == "layer" => {
+                    let n = if prelude.is_empty() {
+                        let n = format!("\0anonymous{}", self.anonymous);
+                        self.anonymous += 1;
+                        n
+                    } else {
+                        prelude.trim().to_string()
+                    };
+                    let full = match layer_name {
+                        None => n,
+                        Some(l) => format!("{l}.{n}"),
+                    };
+                    let path = direct_rules(&self.register(&full));
+                    self.flatten(rules, origin, source, &path, Some(&full), unknown);
+                }
+                Rule::Block { name, rules, .. } if name == "container" || name == "scope" => {
+                    let why = unknown.map(str::to_string).unwrap_or_else(|| format!("@{name}"));
+                    self.flatten(rules, origin, source, layer, layer_name, Some(&why));
+                }
+                Rule::Block { name, prelude, rules } if name == "keyframes" || name == "-webkit-keyframes" => {
+                    // The last @keyframes of a name wins (CSS Animations 1 §4); its keyframes are read per element.
+                    let frames = rules
+                        .iter()
+                        .filter_map(|r| match r {
+                            Rule::Style { selectors, declarations } => Some((selectors.clone(), declarations.clone())),
+                            _ => None,
+                        })
+                        .collect();
+                    self.keyframes.insert(prelude.trim().trim_matches(['"', '\'']).to_string(), frames);
+                }
+                Rule::Block { .. } => {}
+                Rule::At { name, prelude } if name == "layer" => {
+                    for n in prelude.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+                        let full = match layer_name {
+                            None => n.to_string(),
+                            Some(l) => format!("{l}.{n}"),
+                        };
+                        self.register(&full);
+                    }
+                }
+                Rule::At { name, prelude } if name == "import" => self.import(prelude, origin, layer_name),
+                Rule::At { name, .. } if name == "property" => {
+                    self.unsupported.insert("@property (registered custom properties)".into());
+                }
+                Rule::At { .. } => {}
+            }
+        }
+    }
+
+    fn add_style_rule(&mut self, selectors: &str, declarations: &[Declaration], origin: Origin, source: &Rc<str>, layer: &Rc<[i32]>, unknown: Option<&str>) {
+        let list = match selector::parse(selectors, false) {
+            Ok(list) => list,
+            Err(selector::ParseError::Unsupported(u)) => {
+                self.unsupported.insert(format!("{u} ({selectors})"));
+                return;
+            }
+            Err(selector::ParseError::Invalid(i)) => {
+                self.warnings.push(format!("rule dropped, {i}: {selectors}"));
+                return;
+            }
+        };
+        let at = self.order;
+        self.order += 1;
+        let declarations: Rc<Vec<Rc<Declaration>>> = Rc::new(declarations.iter().cloned().map(Rc::new).collect());
+        let entry_source: Rc<str> = Rc::from(format!("{source}: {selectors}"));
+        for selector in list.selectors {
+            self.entries.push(Entry {
+                selector,
+                declarations: declarations.clone(),
+                origin,
+                layer: layer.clone(),
+                order: at,
+                unknown: unknown.map(str::to_string),
+                source: entry_source.clone(),
+                conditions: self.conditions.clone(),
+            });
+        }
+        self.index = None;
+        self.stateful = None;
+        self.conditional = None;
+        self.all_conditions = None;
+    }
+
+    fn import(&mut self, prelude: &str, origin: Origin, layer_name: Option<&str>) {
+        let Some((url, end)) = import_prelude(prelude) else {
+            self.warnings.push(format!("@import dropped: {prelude}"));
+            return;
+        };
+        let mut rest = prelude[end..].trim().to_string();
+        let mut layer: Option<String> = None;
+        if let Some((at, len, name)) = import_layer(&rest) {
+            let name = name.map(|n| n.trim().to_string()).unwrap_or_default();
+            layer = Some(match layer_name {
+                None => name,
+                Some(l) if name.is_empty() => l.to_string(),
+                Some(l) => format!("{l}.{name}"),
+            });
+            rest = format!("{}{}", &rest[..at], &rest[at + len..]).trim().to_string();
+        }
+        if let Some((at, len, condition)) = import_supports(&rest) {
+            if !supports(&format!("({condition})")) {
+                return;
+            }
+            rest = format!("{}{}", &rest[..at], &rest[at + len..]).trim().to_string();
+        }
+        let css = self.load.as_ref().and_then(|load| load(&url));
+        let Some(css) = css else {
+            self.unsupported.insert(format!("a stylesheet the compiler cannot load ({url})"));
+            return;
+        };
+        let media = if rest.is_empty() { None } else { Some(rest.as_str()) };
+        self.add(&css, origin, &url, media, layer.as_deref());
+    }
+
+    /// The declarations that apply to `element`, lowest precedence first; rules targeting a pseudo-element of the
+    /// element go to `pseudo`, lowest precedence first too.
+    pub fn cascade(&mut self, dom: &Dom, element: ElementId, inline_style: Option<&str>, pseudo: &mut Vec<(String, Cascaded)>) -> Vec<Cascaded> {
+        let mut found: Vec<Found> = Vec::new();
+        let mut generated: Vec<(String, Found)> = Vec::new();
+        if self.index.is_none() {
+            self.index = Some(RuleIndex::new(&self.entries, (0..self.entries.len()).collect()));
+        }
+        let candidates = self.index.as_ref().unwrap().candidates(dom, element);
+        for candidate in candidates {
+            let conditions = self.entries[candidate].conditions.clone();
+            if !conditions.is_empty() && !self.holds(&conditions) {
+                continue;
+            }
+            let entry = &self.entries[candidate];
+            let mut why = None;
+            let m = selector::matches(dom, &entry.selector, element, &mut why);
+            if m == Match::No {
+                continue;
+            }
+            if m == Match::Unknown || entry.unknown.is_some() {
+                let reason = why.or_else(|| entry.unknown.clone()).unwrap_or_default();
+                let text = format!("{reason} ({})", entry.source);
+                self.unsupported.insert(text);
+                continue;
+            }
+            for (i, declaration) in entry.declarations.iter().enumerate() {
+                let value = Cascaded { declaration: declaration.clone(), source: entry.source.clone() };
+                let rank = if entry.origin == Origin::UserAgent {
+                    if declaration.important { 5 } else { 0 }
+                } else if declaration.important {
+                    3
+                } else {
+                    1
+                };
+                let item = Found {
+                    rank,
+                    layer: entry.layer.clone(),
+                    reverse: declaration.important,
+                    specificity: entry.selector.specificity,
+                    order: entry.order,
+                    index: i as i32,
+                    value,
+                };
+                if let Some(name) = entry.selector.pseudo_element() {
+                    generated.push((name.to_string(), item));
+                    continue;
+                }
+                found.push(item);
+            }
+        }
+        if let Some(inline) = inline_style {
+            let source: Rc<str> = Rc::from("style attribute");
+            for (i, declaration) in css_parser::parse_declarations(inline).into_iter().enumerate() {
+                let important = declaration.important;
+                found.push(Found {
+                    rank: if important { 4 } else { 2 },
+                    layer: unlayered(),
+                    reverse: important,
+                    specificity: Specificity::default(),
+                    order: i32::MAX,
+                    index: i as i32,
+                    value: Cascaded { declaration: Rc::new(declaration), source: source.clone() },
+                });
+            }
+        }
+        found.sort_by(precedence);
+        generated.sort_by(|a, b| precedence(&a.1, &b.1));
+        pseudo.extend(generated.into_iter().map(|(n, f)| (n, f.value)));
+        found.into_iter().map(|f| f.value).collect()
+    }
+
+    // Layers: each named layer gets a path of indices (its parent's, then its rank among its siblings); a layer's
+    // own rules come after its sublayers; rules outside any layer come last.
+
+    fn register(&mut self, name: &str) -> Rc<[i32]> {
+        if let Some(existing) = self.layers.get(name) {
+            return existing.clone();
+        }
+        let dot = name.rfind('.');
+        let parent = dot.map_or("", |d| &name[..d]).to_string();
+        let parent_path: Rc<[i32]> = if dot.is_none() { Rc::from(Vec::new()) } else { self.register(&parent) };
+        let index = *self.child_count.get(&parent).unwrap_or(&0);
+        self.child_count.insert(parent, index + 1);
+        let mut path = parent_path.to_vec();
+        path.push(index);
+        let path: Rc<[i32]> = Rc::from(path);
+        self.layers.insert(name.to_string(), path.clone());
+        path
+    }
+
+    // Media queries (Media Queries level 4, the parts a static screen answers): true, false, or None when unknown.
+
+    /// Evaluates a media query list; None when it depends on something the compiler does not know.
+    pub fn evaluate(&self, media_list: &str) -> Option<bool> {
+        let text = media_list.trim().lower_invariant();
+        if text.is_empty() {
+            return Some(true);
+        }
+        let mut result = Some(false);
+        for query in selector::split_top_level(&text, b',') {
+            let value = self.query(query.trim());
+            if value == Some(true) {
+                return Some(true);
+            }
+            if value.is_none() {
+                result = None;
+            }
+        }
+        result
+    }
+
+    fn query(&self, query: &str) -> Option<bool> {
+        if query.starts_with('(') || query.starts_with("not (") || query.starts_with("not(") {
+            return self.condition(query);
+        }
+        if let Some((not, ty, end)) = media_type(query) {
+            let type_matches = Some(matches!(ty, "all" | "screen"));
+            let rest = query[end..].trim();
+            let mut condition = Some(true);
+            if !rest.is_empty() {
+                if !rest.starts_with("and") {
+                    return Some(false);
+                }
+                condition = self.condition(rest[3..].trim());
+            }
+            let both = if type_matches == Some(false) || condition == Some(false) {
+                Some(false)
+            } else if type_matches.is_none() || condition.is_none() {
+                None
+            } else {
+                Some(true)
+            };
+            return if not { both.map(|b| !b) } else { both };
+        }
+        self.condition(query)
+    }
+
+    fn condition(&self, text: &str) -> Option<bool> {
+        let text = text.trim();
+        if text.starts_with("not ") || text.starts_with("not(") {
+            return self.condition(&text[3..]).map(|b| !b);
+        }
+        let b = text.as_bytes();
+        let mut parts: Vec<&str> = Vec::new();
+        let mut joins: Vec<&str> = Vec::new();
+        let mut i = 0;
+        while i < b.len() {
+            while let Some(c) = text[i..].chars().next().filter(|c| c.is_whitespace()) {
+                i += c.len_utf8();
+            }
+            if i >= b.len() {
+                break;
+            }
+            if b[i] != b'(' {
+                let word = match text[i..].find(' ') {
+                    Some(s) => &text[i..i + s],
+                    None => &text[i..],
+                };
+                if word == "and" || word == "or" {
+                    joins.push(word);
+                    i += word.len();
+                    continue;
+                }
+                return Some(false);
+            }
+            let mut depth = 0;
+            let start = i;
+            while i < b.len() {
+                if b[i] == b'(' {
+                    depth += 1;
+                } else if b[i] == b')' {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                i += 1;
+            }
+            parts.push(&text[start + 1..i.min(b.len())]);
+            i += 1;
+        }
+        let distinct: HashSet<&str> = joins.iter().copied().collect();
+        if parts.is_empty() || distinct.len() > 1 {
+            return Some(false);
+        }
+        let is_or = joins.first() == Some(&"or");
+        let mut result = Some(!is_or);
+        for part in parts {
+            let inner = part.trim();
+            let value = if inner.starts_with('(') || inner.starts_with("not") { self.condition(inner) } else { self.feature(inner) };
+            result = if is_or {
+                if result == Some(true) || value == Some(true) {
+                    Some(true)
+                } else if result.is_none() || value.is_none() {
+                    None
+                } else {
+                    Some(false)
+                }
+            } else if result == Some(false) || value == Some(false) {
+                Some(false)
+            } else if result.is_none() || value.is_none() {
+                None
+            } else {
+                Some(true)
+            };
+        }
+        result
+    }
+
+    fn feature(&self, feature: &str) -> Option<bool> {
+        if let Some((left, op, right, op2)) = media_range(feature) {
+            let left = left.trim();
+            let right = right.trim();
+            let name_left = left.chars().next().is_some_and(char::is_alphabetic);
+            let name = if name_left { left } else { right };
+            let actual = self.dimension(name);
+            let bound = self.media_length(if name_left { right } else { left });
+            let (Some(actual), Some(bound)) = (actual, bound) else { return Some(false) };
+            let effective = if name_left {
+                op
+            } else {
+                match op {
+                    "<" => ">",
+                    "<=" => ">=",
+                    ">" => "<",
+                    ">=" => "<=",
+                    _ => op,
+                }
+            };
+            let mut result = compare(actual, effective, bound);
+            if let Some((op2, right2)) = op2 {
+                let upper = self.media_length(right2.trim());
+                result &= upper.is_some_and(|u| compare(actual, op2, u));
+            }
+            return Some(result);
+        }
+        let colon = feature.find(':');
+        let key = colon.map_or(feature, |c| &feature[..c]).trim();
+        let value = colon.map(|c| feature[c + 1..].trim());
+        let bare = if key.starts_with("min-") || key.starts_with("max-") { &key[4..] } else { key };
+        if matches!(bare, "width" | "height" | "device-width" | "device-height") {
+            let actual = if bare.ends_with("width") { self.viewport.width } else { self.viewport.height };
+            let Some(value) = value else { return Some(actual > 0.0) };
+            let Some(length) = self.media_length(value) else { return Some(false) };
+            return Some(if key.starts_with("min-") {
+                actual >= length
+            } else if key.starts_with("max-") {
+                actual <= length
+            } else {
+                (actual - length).abs() < 1e-9
+            });
+        }
+        if bare == "aspect-ratio" {
+            if let Some(value) = value {
+                let ratio: Vec<&str> = value.split('/').map(str::trim).collect();
+                let Some(a) = parse_double(ratio[0]) else { return Some(false) };
+                let b = if ratio.len() > 1 { parse_double(ratio[1]).unwrap_or(1.0) } else { 1.0 };
+                let actual = self.viewport.width / self.viewport.height;
+                let wanted = a / b;
+                return Some(if key.starts_with("min-") {
+                    actual >= wanted
+                } else if key.starts_with("max-") {
+                    actual <= wanted
+                } else {
+                    (actual - wanted).abs() < 1e-9
+                });
+            }
+        }
+        Some(match (key, value) {
+            ("orientation", Some("portrait")) => self.viewport.height >= self.viewport.width,
+            ("orientation", Some("landscape")) => self.viewport.width > self.viewport.height,
+            ("prefers-color-scheme", Some("light")) => !self.viewport.dark,
+            ("prefers-color-scheme", Some("dark")) => self.viewport.dark,
+            ("scripting", Some("enabled")) => self.viewport.scripting,
+            ("scripting", Some("none")) => !self.viewport.scripting,
+            ("prefers-reduced-motion", Some("no-preference"))
+            | ("prefers-reduced-transparency", Some("no-preference"))
+            | ("prefers-contrast", Some("no-preference"))
+            | ("forced-colors", Some("none"))
+            | ("inverted-colors", Some("none"))
+            | ("hover" | "any-hover", Some("hover"))
+            | ("pointer" | "any-pointer", Some("fine"))
+            | ("update", Some("fast"))
+            | ("display-mode", Some("browser"))
+            | ("color-gamut", Some("srgb"))
+            | ("dynamic-range", Some("standard"))
+            | ("grid", Some("0"))
+            | ("monochrome", Some("0")) => true,
+            ("color" | "hover" | "pointer" | "any-hover" | "any-pointer", None) => true,
+            ("monochrome" | "grid", None) => false,
+            ("resolution" | "min-resolution" | "max-resolution", Some(dpr)) => resolution(key, dpr),
+            ("-webkit-device-pixel-ratio" | "-webkit-min-device-pixel-ratio" | "-webkit-max-device-pixel-ratio", Some(ratio)) => {
+                parse_double(ratio).is_some_and(|r| {
+                    if key.contains("min") {
+                        1.0 >= r
+                    } else if key.contains("max") {
+                        1.0 <= r
+                    } else {
+                        r == 1.0
+                    }
+                })
+            }
+            _ => false,
+        })
+    }
+
+    fn dimension(&self, name: &str) -> Option<f64> {
+        match name {
+            "width" | "device-width" => Some(self.viewport.width),
+            "height" | "device-height" => Some(self.viewport.height),
+            "aspect-ratio" => Some(self.viewport.width / self.viewport.height),
+            _ => None,
+        }
+    }
+
+    /// A length in a media query: em and rem are the initial font size, 16 px.
+    fn media_length(&self, value: &str) -> Option<f64> {
+        let b = value.as_bytes();
+        let end = validity::scan_number(b, 0, true);
+        let unit_ok = end.is_some_and(|e| e < b.len() && b[e..].iter().all(|c| c.is_ascii_lowercase()));
+        if !unit_ok {
+            return if value == "0" { Some(0.0) } else { None };
+        }
+        let e = end.unwrap();
+        let number = parse_double(&value[..e])?;
+        let vw = self.viewport.width;
+        let vh = self.viewport.height;
+        match &value[e..] {
+            "px" => Some(number),
+            "em" | "rem" => Some(number * 16.0),
+            "vw" => Some(number * vw / 100.0),
+            "vh" => Some(number * vh / 100.0),
+            "in" => Some(number * 96.0),
+            "cm" => Some(number * 96.0 / 2.54),
+            "mm" => Some(number * 96.0 / 25.4),
+            "pt" => Some(number * 96.0 / 72.0),
+            "pc" => Some(number * 16.0),
+            _ => None,
+        }
+    }
+
+    // What can change an element's style after the page is compiled (CssCascade.States.cs).
+
+    fn stateful(&mut self) -> &RuleIndex {
+        if self.stateful.is_none() {
+            let rules: Vec<usize> =
+                (0..self.entries.len()).filter(|&i| self.entries[i].unknown.is_none() && selector::uses_state(&self.entries[i].selector)).collect();
+            self.stateful = Some(RuleIndex::new(&self.entries, rules));
+        }
+        self.stateful.as_ref().unwrap()
+    }
+
+    fn conditional(&mut self) -> &RuleIndex {
+        if self.conditional.is_none() {
+            let rules: Vec<usize> =
+                (0..self.entries.len()).filter(|&i| self.entries[i].unknown.is_none() && !self.entries[i].conditions.is_empty()).collect();
+            self.conditional = Some(RuleIndex::new(&self.entries, rules));
+        }
+        self.conditional.as_ref().unwrap()
+    }
+
+    /// Whether a rule of the page names a state of the pointer or the focus.
+    pub fn has_states(&mut self) -> bool {
+        let rules = self.stateful().rules.clone();
+        rules.iter().any(|&i| self.entries[i].origin == Origin::Author)
+    }
+
+    /// Whether a rule is under a media condition.
+    pub fn has_conditions(&mut self) -> bool {
+        !self.conditional().rules.is_empty()
+    }
+
+    /// The state rules that may apply to `element` in some state, in order.
+    pub fn state_rules_for(&mut self, dom: &Dom, element: ElementId) -> Vec<usize> {
+        self.stateful();
+        let index = self.stateful.as_ref().unwrap();
+        index.may_match(&self.entries, dom, element)
+    }
+
+    /// Whether a change of `element`'s state (hovered, pressed, focused, or no longer) can restyle what is under it (a rule
+    /// naming the state in a compound before a descendant or child combinator that it matches, in either state) or its
+    /// next siblings and what is under them (before a sibling combinator): (subtree, siblings). A change on `html`,
+    /// entered with the first hover, reached a big page's every element and every one's state rules (the C#
+    /// `CssCascade.StateReach`).
+    pub fn state_reach(&mut self, dom: &Dom, element: ElementId) -> (bool, bool) {
+        if self.state_ancestors.is_none() {
+            let rules = self.stateful().rules.clone();
+            let mut found = Vec::new();
+            let mut unbounded = false;
+            for i in rules {
+                let selector = &self.entries[i].selector;
+                for (c, compound) in selector.compounds.iter().enumerate() {
+                    let nested_lists = || {
+                        compound.parts.iter().filter_map(|p| match p {
+                            Simple::Pseudo(pseudo) => pseudo.selectors.as_ref(),
+                            _ => None,
+                        })
+                    };
+                    let direct = compound
+                        .parts
+                        .iter()
+                        .any(|p| matches!(p, Simple::Pseudo(pseudo) if pseudo.selectors.is_none() && selector::is_state(&pseudo.name)));
+                    let nested = nested_lists().any(|list| list.selectors.iter().any(selector::uses_state));
+                    if nested && nested_lists().any(|list| list.selectors.iter().any(state_on_ancestor)) {
+                        unbounded = true;
+                    }
+                    if !(direct || nested) || c == selector.compounds.len() - 1 {
+                        continue;
+                    }
+                    let siblings = selector.combinators[c..].iter().any(|&k| k != b' ' && k != b'>');
+                    found.push((Complex { compounds: vec![compound.clone()], combinators: Vec::new(), specificity: Specificity::default() }, siblings));
+                }
+            }
+            self.state_ancestors = Some(found);
+            self.state_reach_unbounded = unbounded;
+        }
+        if self.state_reach_unbounded {
+            return (true, true);
+        }
+        if let Some(&known) = self.state_reach.get(&element) {
+            return known;
+        }
+        let mut reach = (false, false);
+        let ancestors = self.state_ancestors.as_ref().unwrap();
+        if !ancestors.is_empty() {
+            let saved = selector::state();
+            // Matched with the element in every state, and in none: either side of the change.
+            for in_state in [true, false] {
+                let e = in_state.then_some(element);
+                selector::set_state(MatchState { focused: e, focus_visible: in_state, hovered: e, active: e, any_state: false });
+                for (compound, siblings) in ancestors {
+                    let mut why = None;
+                    if selector::matches(dom, compound, element, &mut why) != Match::No {
+                        reach = if *siblings { (true, true) } else { (true, reach.1) };
+                    }
+                }
+            }
+            selector::set_state(saved);
+        }
+        self.state_reach.insert(element, reach);
+        reach
+    }
+
+    /// Whether the state rule `rule` applies to `element` in the current state and viewport.
+    pub fn state_rule_matches(&mut self, rule: usize, dom: &Dom, element: ElementId) -> bool {
+        let entry_index = self.stateful().rules[rule];
+        let conditions = self.entries[entry_index].conditions.clone();
+        if !conditions.is_empty() && !self.holds(&conditions) {
+            return false;
+        }
+        let mut why = None;
+        selector::matches(dom, &self.entries[entry_index].selector, element, &mut why) == Match::Yes
+    }
+
+    /// The media conditions of the rules that may apply to `element` in some state (empty for none).
+    pub fn conditions_for(&mut self, dom: &Dom, element: ElementId) -> Vec<Rc<[String]>> {
+        self.conditional();
+        let index = self.conditional.as_ref().unwrap();
+        let mut out: Vec<Rc<[String]>> = Vec::new();
+        for i in index.may_match(&self.entries, dom, element) {
+            let c = self.entries[index.rules[i]].conditions.clone();
+            if !out.iter().any(|o| **o == *c) {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// The media query lists whose answer differs between `from` and `to`.
+    pub fn flipped(&mut self, from: Media, to: Media) -> HashSet<String> {
+        if self.all_conditions.is_none() {
+            let mut all: Vec<String> = Vec::new();
+            for e in &self.entries {
+                for c in e.conditions.iter() {
+                    if !all.contains(c) {
+                        all.push(c.clone());
+                    }
+                }
+            }
+            self.all_conditions = Some(all);
+        }
+        let all = self.all_conditions.clone().unwrap();
+        let now = self.viewport;
+        self.set_media(from);
+        let before: Vec<Option<bool>> = all.iter().map(|c| self.evaluate(c)).collect();
+        self.set_media(to);
+        let mut flipped = HashSet::new();
+        for (i, c) in all.iter().enumerate() {
+            if self.evaluate(c) != before[i] {
+                flipped.insert(c.clone());
+            }
+        }
+        self.set_media(now);
+        flipped
+    }
+}
+
+fn direct_rules(path: &[i32]) -> Rc<[i32]> {
+    let mut v = path.to_vec();
+    v.push(i32::MAX);
+    Rc::from(v)
+}
+
+fn resolution(key: &str, value: &str) -> bool {
+    let dppx = if let Some(v) = value.strip_suffix("dppx") {
+        parse_double(v)
+    } else if let Some(v) = value.strip_suffix('x') {
+        parse_double(v)
+    } else if let Some(v) = value.strip_suffix("dpi") {
+        parse_double(v).map(|d| d / 96.0)
+    } else if let Some(v) = value.strip_suffix("dpcm") {
+        parse_double(v).map(|d| d * 2.54 / 96.0)
+    } else {
+        None
+    };
+    let Some(dppx) = dppx else { return false };
+    if key.starts_with("min-") {
+        1.0 >= dppx
+    } else if key.starts_with("max-") {
+        1.0 <= dppx
+    } else {
+        (1.0 - dppx).abs() < 1e-9
+    }
+}
+
+fn compare(a: f64, op: &str, b: f64) -> bool {
+    match op {
+        "<" => a < b,
+        "<=" => a <= b,
+        ">" => a > b,
+        ">=" => a >= b,
+        _ => (a - b).abs() < 1e-9,
+    }
+}
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Where a case-insensitive `word` starts in `text` after a word boundary (`\bword`), from `from`.
+fn find_word(text: &str, word: &str, from: usize) -> Option<usize> {
+    let lower = text.to_ascii_lowercase();
+    let mut at = from;
+    while let Some(p) = lower.get(at..).and_then(|r| r.find(word)) {
+        let i = at + p;
+        let before_ok = text[..i].chars().next_back().is_none_or(|c| !is_word(c));
+        if before_ok {
+            return Some(i);
+        }
+        at = i + 1;
+        while !text.is_char_boundary(at) {
+            at += 1;
+        }
+    }
+    None
+}
+
+/// `^\s*(?:url\(\s*(?<q>['"]?)(?<url>[^'")]*)\k<q>\s*\)|(?<q2>['"])(?<url>[^'"]*)\k<q2>)`, ignoring case: the url
+/// and where the match ends.
+fn import_prelude(prelude: &str) -> Option<(String, usize)> {
+    let b = prelude.as_bytes();
+    let mut i = 0;
+    while let Some(c) = prelude[i..].chars().next().filter(|c| c.is_whitespace()) {
+        i += c.len_utf8();
+    }
+    let skip_ws = |mut j: usize| {
+        while let Some(c) = prelude[j..].chars().next().filter(|c| c.is_whitespace()) {
+            j += c.len_utf8();
+        }
+        j
+    };
+    if b.len() >= i + 4 && b[i..i + 4].eq_ignore_ascii_case(b"url(") {
+        let mut j = skip_ws(i + 4);
+        let quote = if j < b.len() && (b[j] == b'\'' || b[j] == b'"') { Some(b[j]) } else { None };
+        if quote.is_some() {
+            j += 1;
+        }
+        let start = j;
+        while j < b.len() && !matches!(b[j], b'\'' | b'"' | b')') {
+            j += 1;
+        }
+        let url = prelude[start..j].to_string();
+        if let Some(q) = quote {
+            if j < b.len() && b[j] == q {
+                j += 1;
+            } else {
+                return None;
+            }
+        }
+        let j = skip_ws(j);
+        if j < b.len() && b[j] == b')' {
+            return Some((url, j + 1));
+        }
+        return None;
+    }
+    if i < b.len() && (b[i] == b'\'' || b[i] == b'"') {
+        let q = b[i];
+        let start = i + 1;
+        let mut j = start;
+        while j < b.len() && !matches!(b[j], b'\'' | b'"') {
+            j += 1;
+        }
+        if j < b.len() && b[j] == q {
+            return Some((prelude[start..j].to_string(), j + 1));
+        }
+    }
+    None
+}
+
+/// `\blayer(?:\((?<name>[^)]*)\))?`, ignoring case: where, how long, the name.
+fn import_layer(rest: &str) -> Option<(usize, usize, Option<String>)> {
+    let at = find_word(rest, "layer", 0)?;
+    let after = at + 5;
+    if rest[after..].starts_with('(') {
+        if let Some(close) = rest[after + 1..].find(')') {
+            let name = rest[after + 1..after + 1 + close].to_string();
+            return Some((at, 5 + 1 + close + 1, Some(name)));
+        }
+    }
+    Some((at, 5, None))
+}
+
+/// `\bsupports\((?<condition>(?:[^()]|\([^()]*\))*)\)`, ignoring case: where, how long, the condition.
+fn import_supports(rest: &str) -> Option<(usize, usize, String)> {
+    let b = rest.as_bytes();
+    let mut from = 0;
+    while let Some(at) = find_word(rest, "supports(", from) {
+        let start = at + 9;
+        let mut j = start;
+        let mut ok = false;
+        while j < b.len() {
+            match b[j] {
+                b')' => {
+                    ok = true;
+                    break;
+                }
+                b'(' => match b[j + 1..].iter().position(|&c| c == b'(' || c == b')') {
+                    Some(p) if b[j + 1 + p] == b')' => j = j + 1 + p + 1,
+                    _ => break,
+                },
+                _ => j += 1,
+            }
+        }
+        if ok {
+            return Some((at, j + 1 - at, rest[start..j].to_string()));
+        }
+        from = at + 1;
+    }
+    None
+}
+
+/// `^(?<not>(?:not|only)\s+)?(?<type>[a-z-]+)(?=\s|$)`: whether it is `not`, the type and where it ends.
+fn media_type(query: &str) -> Option<(bool, &str, usize)> {
+    let ty = |from: usize| -> Option<usize> {
+        let b = query.as_bytes();
+        let mut j = from;
+        while j < b.len() && (b[j].is_ascii_lowercase() || b[j] == b'-') {
+            j += 1;
+        }
+        if j == from {
+            return None;
+        }
+        let next_ok = query[j..].chars().next().is_none_or(char::is_whitespace);
+        next_ok.then_some(j)
+    };
+    for prefix in ["not", "only"] {
+        if let Some(rest) = query.strip_prefix(prefix) {
+            let ws: usize = rest.chars().take_while(|c| c.is_whitespace()).map(char::len_utf8).sum();
+            if ws > 0 {
+                // \s+ is greedy, then backtracks: the type must start right after some of the white space, which
+                // [a-z-] cannot be, so only after all of it.
+                let from = prefix.len() + ws;
+                if let Some(end) = ty(from) {
+                    return Some((prefix == "not", &query[from..end], end));
+                }
+            }
+        }
+    }
+    ty(0).map(|end| (false, &query[..end], end))
+}
+
+/// `^(?<left>[^<>=]+?)\s*(?<op><=|>=|<|>|=)\s*(?<right>[^<>=]+?)(?:\s*(?<op2><=|<)\s*(?<right2>[^<>=]+))?$`.
+fn media_range(f: &str) -> Option<(&str, &str, &str, Option<(&str, &str)>)> {
+    let is_op = |c: u8| c == b'<' || c == b'>' || c == b'=';
+    let b = f.as_bytes();
+    let p = b.iter().position(|&c| is_op(c))?;
+    if p == 0 {
+        return None;
+    }
+    let left = &f[..p];
+    let oplen = if b.get(p + 1) == Some(&b'=') && b[p] != b'=' { 2 } else { 1 };
+    let op = &f[p..p + oplen];
+    let rest = &f[p + oplen..];
+    let rb = rest.as_bytes();
+    match rb.iter().position(|&c| is_op(c)) {
+        None => {
+            if rest.is_empty() {
+                return None;
+            }
+            Some((left, op, rest, None))
+        }
+        Some(q) => {
+            let right = &rest[..q];
+            if right.is_empty() || rb[q] != b'<' {
+                return None;
+            }
+            let op2len = if rb.get(q + 1) == Some(&b'=') { 2 } else { 1 };
+            let op2 = &rest[q..q + op2len];
+            let right2 = &rest[q + op2len..];
+            if right2.is_empty() || right2.bytes().any(is_op) {
+                return None;
+            }
+            Some((left, op, right, Some((op2, right2))))
+        }
+    }
+}
+
+/// Feature queries.
+pub fn supports(condition: &str) -> bool {
+    let text = condition.trim();
+    let tb = text.as_bytes();
+    if tb.len() > 3 && tb[..3].eq_ignore_ascii_case(b"not") && text[3..].chars().next().is_some_and(|c| c.is_whitespace() || c == '(') {
+        return !supports(&text[3..]);
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut joins: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < tb.len() {
+        while let Some(c) = text[i..].chars().next().filter(|c| c.is_whitespace()) {
+            i += c.len_utf8();
+        }
+        if i >= tb.len() {
+            break;
+        }
+        let Some(open) = text[i..].find('(').map(|p| p + i) else { return false };
+        let word = text[i..open].trim().lower_invariant();
+        if word == "and" || word == "or" {
+            joins.push(word);
+            i = open;
+            continue;
+        }
+        let mut depth = 0;
+        let mut end = open;
+        while end < tb.len() {
+            if tb[end] == b'(' {
+                depth += 1;
+            } else if tb[end] == b')' {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            end += 1;
+        }
+        let inside = &text[open + 1..end.min(tb.len())];
+        parts.push(if word.is_empty() { inside.to_string() } else { format!("{word}({inside})") });
+        i = end + 1;
+    }
+    let distinct: HashSet<&String> = joins.iter().collect();
+    if parts.is_empty() || distinct.len() > 1 {
+        return false;
+    }
+    let is_or = joins.first().map(String::as_str) == Some("or");
+    let test = |part: &String| -> bool {
+        let p = part.trim();
+        let lower = p.to_ascii_lowercase();
+        if lower.starts_with("selector(") {
+            return p.len() >= 10 && selector::parse(&p[9..p.len() - 1], false).is_ok();
+        }
+        if lower.starts_with("font-tech(") || lower.starts_with("font-format(") {
+            return false;
+        }
+        if p.starts_with('(') || lower.starts_with("not") {
+            return supports(p);
+        }
+        let Some(colon) = p.find(':') else { return false };
+        let property = p[..colon].trim().lower_invariant();
+        let value = p[colon + 1..].trim().lower_invariant();
+        property.starts_with("--") || validity::is_valid(&property, &value)
+    };
+    if is_or { parts.iter().any(test) } else { parts.iter().all(test) }
+}
+
+/// Rules found by the last compound of their selector: its id, else a class, else its tag, else anywhere.
+/// Whether a selector names a state on a compound before its last one (an ancestor's or a sibling's state), or in a
+/// selector nested in one of its compounds that does: a state on its last compound is the element's own.
+fn state_on_ancestor(selector: &Complex) -> bool {
+    let last = selector.compounds.len().saturating_sub(1);
+    for (i, compound) in selector.compounds.iter().enumerate() {
+        for part in &compound.parts {
+            let Simple::Pseudo(pseudo) = part else { continue };
+            let nested_state = pseudo.selectors.as_ref().is_some_and(|l| l.selectors.iter().any(selector::uses_state));
+            if i < last && (selector::is_state(&pseudo.name) || nested_state) {
+                return true;
+            }
+            if pseudo.selectors.as_ref().is_some_and(|l| l.selectors.iter().any(state_on_ancestor)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+struct RuleIndex {
+    /// The entries indexed, by their place in the cascade's list.
+    rules: Vec<usize>,
+    by_id: HashMap<String, Vec<usize>>,
+    by_class: HashMap<String, Vec<usize>>,
+    by_tag: HashMap<String, Vec<usize>>,
+    anywhere: Vec<usize>,
+}
+
+impl RuleIndex {
+    fn new(entries: &[Entry], rules: Vec<usize>) -> RuleIndex {
+        let mut index =
+            RuleIndex { rules, by_id: HashMap::new(), by_class: HashMap::new(), by_tag: HashMap::new(), anywhere: Vec::new() };
+        for i in 0..index.rules.len() {
+            let last = entries[index.rules[i]].selector.compounds.last().unwrap();
+            let id = last.parts.iter().find_map(|p| if let Simple::Id(n) = p { Some(n) } else { None });
+            let class = last.parts.iter().find_map(|p| if let Simple::Class(n) = p { Some(n) } else { None });
+            let ty = last.parts.iter().find_map(|p| if let Simple::Type(n) = p { (n != "*").then_some(n) } else { None });
+            if let Some(id) = id {
+                index.by_id.entry(id.clone()).or_default().push(i);
+            } else if let Some(class) = class {
+                index.by_class.entry(class.clone()).or_default().push(i);
+            } else if let Some(ty) = ty {
+                index.by_tag.entry(ty.clone()).or_default().push(i);
+            } else {
+                index.anywhere.push(i);
+            }
+        }
+        index
+    }
+
+    fn distinct_classes(dom: &Dom, element: ElementId) -> Vec<&str> {
+        let mut names: Vec<&str> = Vec::new();
+        if let Some(classes) = dom[element].attr("class") {
+            for n in class_words(classes) {
+                if !names.contains(&n) {
+                    names.push(n);
+                }
+            }
+        }
+        names
+    }
+
+    /// The rules whose last compound may match `element`, in order (the entries' own indices).
+    fn candidates(&self, dom: &Dom, element: ElementId) -> Vec<usize> {
+        let mut found: Vec<usize> = Vec::new();
+        if let Some(ids) = dom[element].id().and_then(|id| self.by_id.get(id)) {
+            found.extend_from_slice(ids);
+        }
+        for name in Self::distinct_classes(dom, element) {
+            if let Some(named) = self.by_class.get(name) {
+                found.extend_from_slice(named);
+            }
+        }
+        if let Some(tagged) = self.by_tag.get(&dom[element].tag) {
+            found.extend_from_slice(tagged);
+        }
+        found.extend_from_slice(&self.anywhere);
+        found.sort_unstable();
+        found.into_iter().map(|i| self.rules[i]).collect()
+    }
+
+    /// The rules that may apply to `element` in some state (its states unknown), in order (indices in this index).
+    fn may_match(&self, entries: &[Entry], dom: &Dom, element: ElementId) -> Vec<usize> {
+        if self.rules.is_empty() {
+            return Vec::new();
+        }
+        let mut found: Vec<usize> = Vec::new();
+        let state = MatchState { any_state: true, ..selector::state() };
+        selector::with_state(state, || {
+            let mut try_bucket = |bucket: Option<&Vec<usize>>| {
+                if let Some(bucket) = bucket {
+                    for &i in bucket {
+                        let mut why = None;
+                        if selector::matches(dom, &entries[self.rules[i]].selector, element, &mut why) != Match::No {
+                            found.push(i);
+                        }
+                    }
+                }
+            };
+            if let Some(id) = dom[element].id() {
+                try_bucket(self.by_id.get(id));
+            }
+            for name in Self::distinct_classes(dom, element) {
+                try_bucket(self.by_class.get(name));
+            }
+            try_bucket(self.by_tag.get(&dom[element].tag));
+            try_bucket(Some(&self.anywhere));
+        });
+        found.sort_unstable();
+        found
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::html::{parse, DOCUMENT};
+
+    #[test]
+    fn cascade_orders_layers_and_media() {
+        let dom = parse("<p id=x class=a style='color: green'>t</p>", false);
+        let p = dom.find_by_id(DOCUMENT, "x").unwrap();
+        let mut c = Cascade::new(Media { width: 800.0, height: 600.0, dark: false, scripting: true }, None);
+        c.add("p { color: red } @layer base { .a { color: blue !important } } @media (max-width: 500px) { #x { color: pink } } #x { margin: 0 }", Origin::Author, "a.css", None, None);
+        let mut pseudo = Vec::new();
+        let found = c.cascade(&dom, p, Some("color: green"), &mut pseudo);
+        let values: Vec<String> = found.iter().map(|f| format!("{}:{}", f.declaration.property, f.declaration.value)).collect();
+        assert_eq!(values, ["color:red", "margin:0", "color:green", "color:blue"]);
+        assert_eq!(c.evaluate("screen and (min-width: 600px) and (orientation: landscape)"), Some(true));
+        assert_eq!(c.evaluate("print, (400px <= width <= 700px)"), Some(false));
+        assert_eq!(c.evaluate("not all and (monochrome)"), Some(true));
+        assert!(supports("(display: grid) and (not (display: inline-grid))") == false);
+        assert!(supports("selector(:is(a))"));
+    }
+}

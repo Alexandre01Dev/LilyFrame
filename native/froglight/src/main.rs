@@ -1,0 +1,1274 @@
+//! FrogLight: a LilyFrame page in a FrogEngine window, in Rust, with no .NET and no NativeAOT in the process
+//! (LILYFRAME_PLAN.md §2, `desktop-light`). The page comes compiled in a bundle (`LilyFrameDesktop --site <folder>
+//! --bundle page.lfb`); the LilyFrame core (linked in) lays it out; the shared host logic (`lilyframe_host`) scrolls
+//! it, restyles it, selects and edits its text; FrogEngine's C ABI (Engine.dll) opens the window and draws.
+//!
+//!   froglight <page.lfb> [--size WxH] [--scroll y] [--capture shot.bmp [--frames n]] [--memory] [--trim on|off]
+//!             [--redraw needed|always] [--states on|off] [--scrollbar chrome|win11|win10|macos|linux|custom]
+//!             [--wheel chromium|instant|<px>|<pct>%] [--tab n] [--click x,y[;x,y…]] [--wheel-at x,y,n] [--key NAME]
+//!             [--move x,y] [--hover x,y] [--press x,y] [--select-all] [--select-word-at x,y] [--select x0,y0,x1,y1]
+//!             [--edit name=text] [--type text] [--stats] [--project <folder>]
+//!   froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]
+
+mod diff;
+mod engine;
+mod host;
+mod js;
+mod webview;
+mod renderer;
+mod sys;
+
+use std::cell::RefCell;
+use std::time::{Duration, Instant};
+
+use lilyframe_host::draw::{DrawList, Rect};
+use lilyframe_host::images::ImageStore;
+use lilyframe_host::scroll::ScrollBehavior;
+use lilyframe_host::scrollbar::ScrollbarStyle;
+use lilyframe_host::view::{CursorShape, ViewOptions};
+use lilyframe_host::{Pointer, PointerKind, keys};
+
+use crate::engine::{Engine, GlfwWindow, c};
+
+#[derive(Debug, Clone, Copy)]
+enum Event {
+    Key(i32, i32, i32),
+    Char(u32),
+    Button(i32, i32, i32),
+    Move(f64, f64),
+    Scroll(f64),
+    Resize,
+}
+
+thread_local! {
+    static EVENTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
+    /// While the events are polled: a frame drawn from the resize callback (Windows keeps the thread in its modal
+    /// loop, inside the poll, while the user drags the window's border).
+    static LIVE_RESIZE: std::cell::Cell<Option<*mut dyn FnMut()>> = const { std::cell::Cell::new(None) };
+    /// How many frames were drawn from the resize callback (reported at --exit-after).
+    static LIVE_FRAMES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn push(e: Event) {
+    EVENTS.with(|q| q.borrow_mut().push(e));
+}
+
+unsafe extern "C" fn on_key(_: *mut GlfwWindow, key: i32, _scancode: i32, action: i32, mods: i32) {
+    push(Event::Key(key, action, mods));
+}
+unsafe extern "C" fn on_char(_: *mut GlfwWindow, cp: u32) {
+    push(Event::Char(cp));
+}
+unsafe extern "C" fn on_button(_: *mut GlfwWindow, button: i32, action: i32, mods: i32) {
+    push(Event::Button(button, action, mods));
+}
+unsafe extern "C" fn on_move(_: *mut GlfwWindow, x: f64, y: f64) {
+    push(Event::Move(x, y));
+}
+unsafe extern "C" fn on_scroll(_: *mut GlfwWindow, _dx: f64, dy: f64) {
+    push(Event::Scroll(dy));
+}
+unsafe extern "C" fn on_resize(_: i32, _: i32, _: i32) {
+    push(Event::Resize);
+    // The page laid out and drawn at the new size now, not when the drag ends (until then Windows would show the last
+    // frame stretched). Taken out while it runs: a resize it causes does not draw again inside it.
+    if let Some(redraw) = LIVE_RESIZE.with(|h| h.take()) {
+        // SAFETY: set only around the poll, to a closure that outlives it (see the main loop).
+        unsafe { (*redraw)() };
+        LIVE_RESIZE.with(|h| h.set(Some(redraw)));
+    }
+}
+
+/// `--bench scroll[:N]` or `--bench resize[:N]`: N frames measured (LilyFrameDesktop's bench).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum BenchKind {
+    Scroll,
+    Resize,
+}
+
+/// A bench running: what it moves, the frames it measured.
+struct Bench {
+    kind: BenchKind,
+    frames: usize,
+    started: bool,
+    paint: Vec<f64>,
+    between: Vec<f64>,
+    last_start: Option<Instant>,
+    direction: f32,
+    width: i32,
+    height: i32,
+    /// The private working set's peak over the measured frames.
+    peak_private_ws: usize,
+    /// The private working set at rest when the bench started (after the at-rest trim, unless `--trim off`).
+    rest_private_ws: Option<usize>,
+}
+
+impl Bench {
+    fn report(&self, size: (i32, i32)) -> String {
+        fn stats(v: &[f64]) -> String {
+            let mut s = v.to_vec();
+            s.sort_by(f64::total_cmp);
+            let rank = |p: f64| s[((p * s.len() as f64).ceil() as usize).clamp(1, s.len()) - 1];
+            let mean = s.iter().sum::<f64>() / s.len().max(1) as f64;
+            format!(
+                "median {:.2} ms, p90 {:.2}, p99 {:.2}, max {:.2}, mean {:.2}",
+                rank(0.5),
+                rank(0.9),
+                rank(0.99),
+                s.last().copied().unwrap_or(0.0),
+                mean
+            )
+        }
+        let over = |v: &[f64], ms: f64| v.iter().filter(|&&x| x > ms).count();
+        let (peak_ws, peak_private) = sys::peak_memory();
+        let private_ws = sys::private_working_set();
+        format!(
+            "bench {}: {} frames, window {}x{}{}\n  paint per frame: {}\n  frame to frame: {}\n  frames over 16.7 ms: {} (paint {}), over 33 ms: {} (paint {})\n  private working set: peak {}, at the end {} (Task Manager's Memory)\n  peak working set {}, peak private bytes {}",
+            if self.kind == BenchKind::Scroll { "scroll" } else { "resize" },
+            self.paint.len(),
+            size.0,
+            size.1,
+            match self.rest_private_ws {
+                Some(rest) => format!(", from rest after the at-rest trim (private working set {})", sys::mb(rest)),
+                None => ", without the at-rest trim (--trim off)".to_string(),
+            },
+            stats(&self.paint),
+            stats(&self.between),
+            over(&self.between, 16.7),
+            over(&self.paint, 16.7),
+            over(&self.between, 33.0),
+            over(&self.paint, 33.0),
+            sys::mb(self.peak_private_ws),
+            sys::mb(private_ws),
+            sys::mb(peak_ws),
+            sys::mb(peak_private)
+        )
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Step {
+    Click(f32, f32),
+    Wheel(f32, f32, f32),
+    Key(i32),
+    Move(f32, f32),
+    /// The page laid out from now on at this size in the window (a window resized, for a hidden capture).
+    Viewport(f32, f32),
+    /// The window itself resized to this client size (as the user resizing it).
+    Window(i32, i32),
+}
+
+struct Args {
+    bundle: Option<String>,
+    size: Option<(i32, i32)>,
+    scroll: Option<f32>,
+    capture: Option<String>,
+    /// `--site <folder>`: the page compiled in the process by the Rust compiler (no bundle, no .NET).
+    site: Option<String>,
+    /// `--project <folder>`: where the project's `froglet.fletproj` is looked for (at or above), for the optional
+    /// modules it turns on (`frog add lilyframe_jsbridge`); by default the site's folder, or the bundle's.
+    project: Option<String>,
+    page: String,
+    /// `--eval <function>`: one of the page's functions called once its scripts ran (`runScenario`).
+    eval: Option<String>,
+    /// `--capture-steps <prefix>`: a capture at each console message `TODO-STEP <name>` (<prefix>-<name>.bmp).
+    capture_steps: Option<String>,
+    frames: u64,
+    memory: bool,
+    trim: bool,
+    redraw_always: bool,
+    states: bool,
+    scrollbar: Option<ScrollbarStyle>,
+    wheel: Option<ScrollBehavior>,
+    tabs: u32,
+    steps: Vec<Step>,
+    hover: Option<(f32, f32)>,
+    press: Option<(f32, f32)>,
+    select_all: bool,
+    select_word_at: Option<(f32, f32)>,
+    select: Option<(f32, f32, f32, f32)>,
+    edit: Option<(String, String)>,
+    type_text: Option<String>,
+    stats: bool,
+    hidden: bool,
+    /// Run the page's scripts through the JS bridge (--scripts off: the page as compiled).
+    scripts: bool,
+    self_test: bool,
+    exit_after: Option<f64>,
+    bench: Option<(BenchKind, usize)>,
+    /// `--bench …:away`: the pointer left outside the window (no :hover at all while it runs).
+    bench_away: bool,
+    /// None: Direct3D 11 where the engine has it; Some(false): OpenGL.
+    d3d11: Option<bool>,
+    memory_profile: bool,
+    /// Images uploaded no larger than they are drawn (--images displayed).
+    images_displayed: bool,
+}
+
+fn key_code(name: &str) -> Option<i32> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "escape" => keys::ESCAPE,
+        "enter" => keys::ENTER,
+        "tab" => keys::TAB,
+        "space" => keys::SPACE,
+        "down" => keys::DOWN,
+        "up" => keys::UP,
+        "left" => keys::LEFT,
+        "right" => keys::RIGHT,
+        "page_down" | "pagedown" => keys::PAGE_DOWN,
+        "page_up" | "pageup" => keys::PAGE_UP,
+        "home" => keys::HOME,
+        "end" => keys::END,
+        "backspace" => keys::BACKSPACE,
+        "delete" => keys::DELETE,
+        s if s.len() == 1 && s.as_bytes()[0].is_ascii_alphabetic() => s.as_bytes()[0].to_ascii_uppercase() as i32,
+        _ => return None,
+    })
+}
+
+fn floats(s: &str) -> Vec<f32> {
+    s.split(',').filter_map(|v| v.trim().parse().ok()).collect()
+}
+
+fn parse() -> Result<Args, String> {
+    let mut a = Args {
+        bundle: None,
+        size: None,
+        scroll: None,
+        capture: None,
+        site: None,
+        project: None,
+        page: "index.html".into(),
+        eval: None,
+        capture_steps: None,
+        frames: 30,
+        memory: false,
+        trim: true,
+        redraw_always: false,
+        states: true,
+        scrollbar: None,
+        wheel: None,
+        tabs: 0,
+        steps: Vec::new(),
+        hover: None,
+        press: None,
+        select_all: false,
+        select_word_at: None,
+        select: None,
+        edit: None,
+        type_text: None,
+        stats: false,
+        hidden: false,
+        scripts: true,
+        self_test: false,
+        exit_after: None,
+        bench: None,
+        bench_away: false,
+        d3d11: None,
+        memory_profile: true,
+        images_displayed: false,
+    };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0;
+    let value = |i: &mut usize| -> Result<String, String> {
+        *i += 1;
+        args.get(*i).cloned().ok_or_else(|| format!("{} needs a value", args[*i - 1]))
+    };
+    while i < args.len() {
+        match args[i].as_str() {
+            "--size" => {
+                let v = value(&mut i)?;
+                let (w, h) = v.split_once('x').ok_or("--size WxH")?;
+                a.size = Some((w.parse().map_err(|_| "--size WxH")?, h.parse().map_err(|_| "--size WxH")?));
+            }
+            "--scroll" => a.scroll = value(&mut i)?.parse().ok(),
+            "--viewport" => {
+                let v = value(&mut i)?;
+                let (w, h) = v.split_once('x').ok_or("--viewport WxH")?;
+                a.steps.push(Step::Viewport(w.parse().map_err(|_| "--viewport WxH")?, h.parse().map_err(|_| "--viewport WxH")?));
+            }
+            "--resize-window" => {
+                let v = value(&mut i)?;
+                let (w, h) = v.split_once('x').ok_or("--resize-window WxH")?;
+                a.steps.push(Step::Window(w.parse().map_err(|_| "--resize-window WxH")?, h.parse().map_err(|_| "--resize-window WxH")?));
+            }
+            "--capture" => a.capture = Some(value(&mut i)?),
+            "--site" => a.site = Some(value(&mut i)?),
+            "--project" => a.project = Some(value(&mut i)?),
+            "--page" => a.page = value(&mut i)?,
+            "--eval" => a.eval = Some(value(&mut i)?),
+            "--capture-steps" => {
+                let prefix = value(&mut i)?;
+                if a.capture.is_none() {
+                    a.capture = Some(format!("{prefix}-final.bmp"));
+                }
+                a.capture_steps = Some(prefix);
+            }
+            "--frames" => a.frames = value(&mut i)?.parse().map_err(|_| "--frames n")?,
+            "--memory" => a.memory = true,
+            "--trim" => a.trim = value(&mut i)? != "off",
+            "--redraw" => a.redraw_always = value(&mut i)? == "always",
+            "--states" => a.states = value(&mut i)? != "off",
+            "--scrollbar" => {
+                a.scrollbar =
+                    Some(ScrollbarStyle::parse(&value(&mut i)?).ok_or("--scrollbar chrome|win11|win10|macos|linux|custom")?)
+            }
+            "--wheel" => a.wheel = Some(ScrollBehavior::parse(&value(&mut i)?).ok_or("--wheel chromium|instant|<px>|<pct>%")?),
+            "--tab" => a.tabs = value(&mut i)?.parse().map_err(|_| "--tab n")?,
+            "--click" => {
+                for p in value(&mut i)?.split(';') {
+                    if let [x, y] = floats(p)[..] {
+                        a.steps.push(Step::Click(x, y));
+                    }
+                }
+            }
+            "--wheel-at" => {
+                if let [x, y, n] = floats(&value(&mut i)?)[..] {
+                    a.steps.push(Step::Wheel(x, y, n));
+                }
+            }
+            "--key" => a.steps.push(Step::Key(key_code(&value(&mut i)?).ok_or("--key: an unknown key")?)),
+            "--move" => {
+                if let [x, y] = floats(&value(&mut i)?)[..] {
+                    a.steps.push(Step::Move(x, y));
+                }
+            }
+            "--hover" => {
+                if let [x, y] = floats(&value(&mut i)?)[..] {
+                    a.hover = Some((x, y));
+                }
+            }
+            "--press" => {
+                if let [x, y] = floats(&value(&mut i)?)[..] {
+                    a.press = Some((x, y));
+                }
+            }
+            "--select-all" => a.select_all = true,
+            "--select-word-at" => {
+                if let [x, y] = floats(&value(&mut i)?)[..] {
+                    a.select_word_at = Some((x, y));
+                }
+            }
+            "--select" => {
+                if let [x0, y0, x1, y1] = floats(&value(&mut i)?)[..] {
+                    a.select = Some((x0, y0, x1, y1));
+                }
+            }
+            "--edit" => {
+                let v = value(&mut i)?;
+                let (name, text) = v.split_once('=').ok_or("--edit name=text")?;
+                a.edit = Some((name.into(), text.into()));
+            }
+            "--type" => a.type_text = Some(value(&mut i)?),
+            "--stats" => a.stats = true,
+            "--hidden" => a.hidden = true,
+            "--scripts" => a.scripts = value(&mut i)? != "off",
+            "--renderer" => a.d3d11 = Some(value(&mut i)? != "opengl"),
+            "--memory-profile" => a.memory_profile = value(&mut i)? != "off",
+            "--images" => a.images_displayed = value(&mut i)? == "displayed",
+            "--self-test" => {
+                a.self_test = true;
+                a.hidden = true;
+            }
+            "--exit-after" => a.exit_after = value(&mut i)?.parse().ok(),
+            "--bench" => {
+                const USAGE: &str = "--bench scroll[:N][:away] or resize[:N][:away]";
+                let v = value(&mut i)?;
+                let mut parts = v.split(':');
+                let kind = match parts.next().unwrap_or("") {
+                    "scroll" => BenchKind::Scroll,
+                    "resize" => BenchKind::Resize,
+                    _ => return Err(USAGE.into()),
+                };
+                let mut n = 300;
+                for part in parts {
+                    match part {
+                        "away" => a.bench_away = true,
+                        _ => n = part.parse().map_err(|_| USAGE)?,
+                    }
+                }
+                a.bench = Some((kind, n));
+            }
+            s if !s.starts_with("--") && a.bundle.is_none() => a.bundle = Some(s.to_owned()),
+            s => return Err(format!("unknown argument '{s}'")),
+        }
+        i += 1;
+    }
+    Ok(a)
+}
+
+fn main() {
+    let raw: Vec<String> = std::env::args().collect();
+    if raw.get(1).map(String::as_str) == Some("--diff") {
+        let (Some(a), Some(b)) = (raw.get(2), raw.get(3)) else {
+            eprintln!("froglight --diff a b [--diff-out d.bmp] [--rows y0,y1]");
+            std::process::exit(64);
+        };
+        let out = raw.iter().position(|s| s == "--diff-out").and_then(|i| raw.get(i + 1)).map(String::as_str);
+        let rows = raw.iter().position(|s| s == "--rows").and_then(|i| raw.get(i + 1)).and_then(|r| {
+            let v: Vec<usize> = r.split(',').filter_map(|x| x.parse().ok()).collect();
+            (v.len() == 2).then(|| (v[0], v[1]))
+        });
+        match diff::compare(a, b, out, rows) {
+            Ok(_) => std::process::exit(0),
+            Err(e) => {
+                eprintln!("froglight: {e}");
+                std::process::exit(2);
+            }
+        }
+    }
+    let args = match parse() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("froglight: {e}");
+            eprintln!(
+                "usage: froglight <page.lfb> [--size WxH] [--scroll y] [--capture shot.bmp] [--memory] … (see docs/froglight.md)"
+            );
+            std::process::exit(64);
+        }
+    };
+    let Some(bundle) = args.bundle.clone().or_else(|| args.site.clone()) else {
+        eprintln!(
+            "usage: froglight <page.lfb> [options]; make a bundle with: LilyFrameDesktop --site <folder> --bundle page.lfb"
+        );
+        std::process::exit(64);
+    };
+    if let Err(e) = run(args, &bundle) {
+        eprintln!("froglight: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn report_memory(label: &str, host: Option<&host::EngineHost>) {
+    let (ws, private) = sys::memory();
+    println!(
+        "memory: {label}: working set {}, private {}, private working set {}",
+        sys::mb(ws),
+        sys::mb(private),
+        sys::mb(sys::private_working_set())
+    );
+    if label == "before the trim" {
+        let modules = sys::modules();
+        let total: usize = modules.iter().map(|m| m.1).sum();
+        println!("memory: {} modules mapped, {} of images (shared where they are system DLLs)", modules.len(), sys::mb(total));
+        for (name, size) in modules.iter().take(10) {
+            println!("memory:   {name:<40} {}", sys::mb(*size));
+        }
+        if let Some(h) = host {
+            println!(
+                "memory: {} faces rasterized, {} glyphs, {} textures uploaded ({} of pixels sent)",
+                h.fonts.len(),
+                h.glyphs.len(),
+                h.textures.len() + h.images.textures,
+                sys::mb(h.texture_bytes)
+            );
+        }
+    }
+}
+
+#[derive(Default)]
+struct SelfTest {
+    window: Option<usize>,
+    stage: u32,
+    scrolled: f32,
+    failures: Vec<String>,
+}
+
+/// Input posted to the hidden window as the system posts it (Win32 messages GLFW turns into its callbacks), checked
+/// on the view: the pointer, a press, the wheel, the keys, typed characters.
+fn self_test(t: &mut SelfTest, view: &lilyframe_host::view::View, title: &str, frame: u64) {
+    const WM_KEYDOWN: u32 = 0x100;
+    const WM_KEYUP: u32 = 0x101;
+    const WM_MOUSEMOVE: u32 = 0x200;
+    const WM_MOUSEWHEEL: u32 = 0x20A;
+    let at = |x: i32, y: i32| ((y << 16) | (x & 0xFFFF)) as isize;
+    if t.window.is_none() {
+        t.window = sys::find_window(title);
+    }
+    let Some(w) = t.window else { return };
+    let key = |vk: usize, scan: isize, extended: bool| {
+        let l = 1 | (scan << 16) | if extended { 1 << 24 } else { 0 };
+        sys::post(w, WM_KEYDOWN, vk, l);
+        sys::post(w, WM_KEYUP, vk, l | (3 << 30));
+    };
+    match (t.stage, frame) {
+        (0, f) if f >= 3 => {
+            sys::post(w, WM_MOUSEMOVE, 0, at(200, 200));
+            // One notch down: WHEEL_DELTA 120 negative.
+            sys::post(w, WM_MOUSEWHEEL, ((-120i32 as u16) as usize) << 16, at(200, 200));
+            t.stage = 1;
+        }
+        (1, f) if f >= 40 && !view.animating() => {
+            t.scrolled = view.scroll_y();
+            if t.scrolled <= 0.0 && view.max_scroll_y() > 0.0 {
+                t.failures.push("the wheel did not scroll".into());
+            }
+            // End (VK_END, extended scan code 0x4F), then Home.
+            key(0x23, 0x4F, true);
+            t.stage = 2;
+        }
+        (2, f) if f >= 80 && !view.animating() => {
+            if (view.scroll_y() - view.max_scroll_y()).abs() > 0.5 {
+                t.failures.push(format!("End scrolled to {} of {}", view.scroll_y(), view.max_scroll_y()));
+            }
+            key(0x24, 0x47, true);
+            t.stage = 3;
+        }
+        (3, f) if f >= 120 && !view.animating() => {
+            if view.scroll_y() != 0.0 {
+                t.failures.push(format!("Home left the page at {}", view.scroll_y()));
+            }
+            // Tab moves the focus.
+            key(0x09, 0x0F, false);
+            t.stage = 4;
+        }
+        (4, f) if f >= 130 => {
+            if view.doc.focused().0.is_none() {
+                t.failures.push("Tab focused nothing".into());
+            }
+            println!(
+                "self-test: {} (wheel {:.0} px, End {:.0} px, Tab focused {:?})",
+                if t.failures.is_empty() { "ok" } else { "FAILED" },
+                t.scrolled,
+                view.max_scroll_y(),
+                view.doc.focused().0
+            );
+            for f in &t.failures {
+                println!("self-test: {f}");
+            }
+            std::process::exit(if t.failures.is_empty() { 0 } else { 5 });
+        }
+        _ => {}
+    }
+}
+
+/// A press or a release sent to the page's scripts too: mousedown, mouseup, and click when both were on one element.
+fn script_pointer(
+    world: &mut Option<js::JsBridge>,
+    scripts: &mut Option<lilyframe_host::scripts::Scripts>,
+    view: &mut lilyframe_host::view::View,
+    down: &mut Option<usize>,
+    kind: PointerKind,
+    at: (f32, f32),
+    button: u32,
+) {
+    let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) else { return };
+    let node = view.node_at(at.0, at.1);
+    match kind {
+        PointerKind::Down => {
+            *down = node;
+            s.pointer(w, view, "mousedown", node, at.0, at.1, button);
+        }
+        PointerKind::Up => {
+            s.pointer(w, view, "mouseup", node, at.0, at.1, button);
+            if button == 0 && node.is_some() && *down == node {
+                s.pointer(w, view, "click", node, at.0, at.1, button);
+            }
+            *down = None;
+        }
+        _ => {}
+    }
+}
+
+fn trace(stage: &str) {
+    if std::env::var_os("FROGLIGHT_TRACE_MEMORY").is_some() {
+        let (ws, private) = sys::memory();
+        eprintln!("trace: {stage}: working set {}, private {}", sys::mb(ws), sys::mb(private));
+    }
+}
+
+fn run(args: Args, bundle: &str) -> Result<(), String> {
+    let started = Instant::now();
+    trace("start");
+    let path = engine::find().ok_or("Engine.dll not found: set FROG_ENGINE or put it beside froglight.exe")?;
+    let e: &'static Engine = Box::leak(Box::new(Engine::load(&path)?));
+
+    let mut options = ViewOptions { states: args.states, ..ViewOptions::default() };
+    if let Some(w) = args.wheel.clone() {
+        options.behavior = w;
+    }
+    trace("engine loaded");
+    let mut opened = match &args.site {
+        Some(site) => {
+            let (w, h) = args.size.unwrap_or((1000, 1000));
+            let clock = Instant::now();
+            let opened = lilyframe_host::open_site(site, &args.page, w as f64, h as f64, Some(options))?;
+            println!("{site}: compiled in the process in {:.1} ms ({} nodes)", clock.elapsed().as_secs_f64() * 1000.0, opened.view.page.nodes.len());
+            opened
+        }
+        None => lilyframe_host::open(std::path::Path::new(bundle), Some(options))?,
+    };
+    let mut live = opened.live.take();
+    trace("bundle opened");
+    if let Some(bar) = args.scrollbar.clone() {
+        opened.view.bar_style(bar);
+    }
+    if let Some(y) = args.scroll {
+        opened.view.set_scroll_y(y);
+    }
+    let (width, height) = args.size.unwrap_or((opened.viewport.0 as i32, opened.viewport.1 as i32));
+    let capture = args.capture.clone();
+    let title = format!(
+        "FrogLight — {}",
+        opened
+            .meta
+            .get("site")
+            .map(|s| s.rsplit(['\\', '/']).next().unwrap_or(s).to_owned())
+            .unwrap_or_else(|| bundle.to_owned())
+    );
+
+    unsafe {
+        // Everything on this thread: events, layout and GL.
+        (e.engine_set_threading_mode)(1);
+        // The lightest API an interface needs (Direct3D 11: no OpenGL context at all) and the engine's interface memory
+        // profile (one shared glyph atlas, no depth buffer, the working set given back), where the engine has them;
+        // FROG_RENDERER and FROG_MEMORY_PROFILE in the environment still win.
+        if let Some(request) = e.optional.engine_request_backend
+            && e.optional.engine_set_ui_memory_profile.is_some()
+            && args.d3d11 != Some(false)
+        {
+            request(4);
+        }
+        if let Some(profile) = e.optional.engine_set_ui_memory_profile {
+            profile(args.memory_profile as i32);
+        }
+        if (e.engine_init)() == 0 {
+            return Err("the engine did not start".into());
+        }
+        (e.font_init)();
+        if capture.is_some() || args.hidden {
+            (e.window_set_hidden_hint)(1);
+        }
+    }
+    let window = unsafe { (e.window_create)(width, height, c(&title).as_ptr(), 0) };
+    if window < 0 {
+        return Err("the engine could not open a window".into());
+    }
+    unsafe {
+        (e.window_set_hidden_hint)(0);
+        (e.window_make_context_current)(window);
+        (e.window_set_vsync)(window, if capture.is_some() { 0 } else { 1 });
+        (e.glfw_set_key_callback)(window, Some(on_key));
+        (e.glfw_set_char_callback)(window, Some(on_char));
+        (e.glfw_set_mouse_button_callback)(window, Some(on_button));
+        (e.glfw_set_cursor_pos_callback)(window, Some(on_move));
+        (e.glfw_set_scroll_callback)(window, Some(on_scroll));
+        (e.window_set_resize_callback)(Some(on_resize));
+    }
+    let api = unsafe {
+        let p = (e.render_api_version)();
+        if p.is_null() { String::new() } else { std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned() }
+    };
+    trace("window created");
+    let mut renderer = renderer::Renderer::new(e, window)?;
+    trace("renderer created");
+    let (mut fb_w, mut fb_h, mut win_w, mut win_h) = (0, 0, 0, 0);
+    unsafe {
+        (e.window_get_framebuffer_size)(window, &mut fb_w, &mut fb_h);
+        (e.window_get_size)(window, &mut win_w, &mut win_h);
+    }
+    let scale = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 };
+    let mut host = host::EngineHost::new(e, window, scale, ImageStore::new(std::mem::take(&mut opened.images)));
+    host.images.displayed = args.images_displayed;
+    let mut view = opened.view;
+    view.frame_site = frame_site(args.site.as_deref(), &args.page, bundle, &opened.meta);
+    // A capture runs transitions and animations on a clock of its own, a 60th of a second a frame (as LilyFrameDesktop).
+    view.motion_virtual_clock = capture.is_some();
+    // The iframes' pages run their scripts each in a world of the JS bridge, when it is there (as the page's own).
+    if args.scripts {
+        view.worlds = Some(std::rc::Rc::new(|| {
+            js::JsBridge::new().map(|w| Box::new(w) as Box<dyn lilyframe_host::scripts::JsWorld>)
+        }));
+    }
+    // The page's scripts, through the JS bridge (an optional module loaded at run time), started after the first frame
+    // (the page laid out, so that scripts asking for boxes get them).
+    let mut steps_seen = 0usize;
+    let mut scenario_done = false;
+    let mut dom = opened.dom.take();
+    let mut bytecode = std::mem::take(&mut opened.scripts);
+    // The optional modules the project turns on, as the C# host reads them: only what its froglet.fletproj lists and
+    // .frog/packages has, each native library from its package. Without a project, the bridge is looked for as before.
+    let manifest_folder = args.project.clone().or_else(|| args.site.clone()).or_else(|| {
+        std::path::Path::new(bundle).parent().map(|p| p.to_string_lossy().into_owned()).filter(|p| !p.is_empty())
+    });
+    let modules = manifest_folder
+        .map(|f| {
+            lilyframe_host::project::load_project(
+                std::path::Path::new(&f),
+                &[lilyframe_host::project::JSBRIDGE, lilyframe_host::project::WEBVIEW],
+            )
+        })
+        .unwrap_or_default();
+    let bridge_listed = js::choose(&modules);
+    // The web view module, as the bridge: the project's package (the application's copy when it has none for this
+    // platform), FROG_WEBVIEW or beside froglight without a project; it shows the page's data-lily-webview iframes and
+    // those at web addresses (from the page's IFRAME records, read again each time the page is compiled again).
+    let webview_path = match (&modules.project, modules.get(lilyframe_host::project::WEBVIEW)) {
+        (Some(_), Some(m)) => m.library("lilyframe_webview").or_else(beside_froglight_webview),
+        (Some(_), None) => None,
+        (None, _) => std::env::var("FROG_WEBVIEW").ok().filter(|p| !p.is_empty()).map(std::path::PathBuf::from).or_else(beside_froglight_webview),
+    };
+    let mut follow = webview_path.map(|path| {
+        let bundle_folder = std::path::Path::new(bundle).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let (root, directory) = match &args.site {
+            Some(site) => {
+                let page = std::path::Path::new(site).join(&args.page);
+                (site.clone(), page.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| site.clone()))
+            }
+            None => (bundle_folder.clone(), bundle_folder),
+        };
+        webview::Follow::new(path, root, directory)
+    });
+    if let Some(frames) = follow.as_mut().and_then(|f| f.frames(&view, &mut host.webviews)) {
+        host.set_frames(frames);
+    }
+    // A JS world only for a page that can run a script (QuickJS and the DOM in it cost megabytes).
+    let has_scripts = !bytecode.is_empty() || dom.as_ref().is_some_and(|d| d.has_scripts());
+    let mut world = if has_scripts && args.scripts { js::JsBridge::new() } else { None };
+    if has_scripts && args.scripts && world.is_none() {
+        if bridge_listed {
+            eprintln!(
+                "scripts: the page has scripts but no JS bridge was found (FROG_JSBRIDGE, lilyframe_jsbridge.dll beside froglight)"
+            );
+        } else {
+            eprintln!(
+                "scripts: the page's scripts do not run: they need the JS bridge (frog add {})",
+                lilyframe_host::project::JSBRIDGE
+            );
+        }
+    }
+    let mut scripts: Option<lilyframe_host::scripts::Scripts> = None;
+    // Without a JS bridge the page's DOM and bytecode are of no use, nor is the site's DOM kept to be compiled again as
+    // scripts change it: given back now (a page compiled here is read again from its file if a resize needs it).
+    let mut reopen: Option<lilyframe_host::live::Reopen> = None;
+    if world.is_none() {
+        if let (Some(folder), Some(d), Some(_)) = (&args.site, &dom, &live) {
+            reopen = Some(lilyframe_host::live::Reopen::new(folder, &args.page, &d.map));
+        }
+        (dom, bytecode, live) = (None, Vec::new(), None);
+    }
+    let mut down_node: Option<usize> = None;
+    // A capture draws off screen: a render target the size of the window (or of the largest it is resized to), read
+    // back at the end.
+    let target = if capture.is_some() {
+        let (mut fbo, mut tex, mut rbo) = (0u32, 0u32, 0u32);
+        let (rt_w, rt_h) = args.steps.iter().fold((fb_w, fb_h), |(w, h), s| match s {
+            Step::Window(sw, sh) => (w.max(*sw), h.max(*sh)),
+            _ => (w, h),
+        });
+        let status = unsafe { (e.engine_create_render_target)(rt_w, rt_h, &mut fbo, &mut tex, &mut rbo) };
+        (status == 0).then_some(fbo)
+    } else {
+        None
+    };
+    println!(
+        "froglight: {bundle}: {} nodes, {} scripts as bytecode, window {width}x{height} ({api}), opened in {} ms",
+        view.page.nodes.len(),
+        opened.scripts.len(),
+        started.elapsed().as_millis()
+    );
+
+    let mut list = DrawList::new();
+    let mut pointer = (0f32, 0f32);
+    let mut cursor_shown = CursorShape::Default;
+    let mut settle = 3u32;
+    let mut last_frame = Instant::now() - Duration::from_secs(1);
+    let mut quiet_since = Instant::now();
+    let mut trimmed = false;
+    let mut steps_done = 0usize;
+    // When the last scripted step ran: a web view repaints what it did a little later.
+    let mut last_step_at = Instant::now();
+    let mut bench = args.bench.map(|(kind, frames)| Bench {
+        kind,
+        frames: frames.max(1),
+        started: false,
+        paint: Vec::new(),
+        between: Vec::new(),
+        last_start: None,
+        direction: 1.0,
+        width: 0,
+        height: 0,
+        peak_private_ws: 0,
+        rest_private_ws: None,
+    });
+    // `--viewport`: the size the page is laid out at, in place of the window's.
+    let mut viewport: Option<(f32, f32)> = None;
+    let mut tabs = args.tabs;
+    let mut trimmed_at: Option<u64> = None;
+    let (mut drawn, mut skipped) = (0u64, 0u64);
+    let mut stats_at = Instant::now();
+    let mut first_error: Option<String> = None;
+    let mut test = SelfTest::default();
+    loop {
+        if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
+            let (ws, private) = sys::memory();
+            println!(
+                "exit: working set {}, private {}; {} frames drawn while the window was resized",
+                sys::mb(ws),
+                sys::mb(private),
+                LIVE_FRAMES.with(|n| n.get())
+            );
+            break;
+        }
+        if target.is_none() {
+            // A window resized while the events are polled is drawn from the resize callback (see `on_resize`).
+            let mut redraw = || {
+                let (mut fw, mut fh, mut ww, mut wh) = (0, 0, 0, 0);
+                unsafe {
+                    (e.window_get_framebuffer_size)(window, &mut fw, &mut fh);
+                    (e.window_get_size)(window, &mut ww, &mut wh);
+                }
+                if fw <= 0 || fh <= 0 {
+                    return;
+                }
+                let scale = if ww > 0 { fw as f32 / ww as f32 } else { 1.0 };
+                host.scale = scale;
+                let bounds = match viewport {
+                    Some((w, h)) => Rect::new(0.0, 0.0, w, h),
+                    None => Rect::new(0.0, 0.0, fw as f32 / scale, fh as f32 / scale),
+                };
+                list.clear();
+                if view.frame(&mut host, &mut list, bounds, scale).is_err() {
+                    return;
+                }
+                unsafe { (e.render_set_viewport)(window) };
+                renderer.draw(e, &list, fw, fh, scale, 0xFFFFFFFF);
+                unsafe { (e.render_swap_buffers)(window) };
+                LIVE_FRAMES.with(|n| n.set(n.get() + 1));
+            };
+            let hook: *mut (dyn FnMut() + '_) = &mut redraw;
+            // SAFETY: the pointer is cleared right after the poll, while `redraw` is still alive; nothing else borrows
+            // what it captures meanwhile.
+            let hook: *mut (dyn FnMut() + 'static) = unsafe { std::mem::transmute(hook) };
+            LIVE_RESIZE.with(|h| h.set(Some(hook)));
+            unsafe { (e.window_poll_events)() };
+            LIVE_RESIZE.with(|h| h.set(None));
+        } else {
+            unsafe { (e.window_poll_events)() };
+        }
+        if unsafe { (e.window_should_close)(window) } != 0 {
+            break;
+        }
+        let events: Vec<Event> = EVENTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
+        let dirty = !events.is_empty();
+        for ev in events {
+            match ev {
+                Event::Key(key, action, mods) => {
+                    view.key(&mut host, key, action, mods);
+                    if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+                        s.key(w, &mut view, if action == 0 { "keyup" } else { "keydown" }, &js::key_name(key, mods), mods);
+                    }
+                }
+                Event::Char(cp) => view.text(&mut host, cp),
+                Event::Button(button, action, mods) => {
+                    let kind = if action == 0 { PointerKind::Up } else { PointerKind::Down };
+                    script_pointer(&mut world, &mut scripts, &mut view, &mut down_node, kind, pointer, button as u32);
+                    view.pointer(
+                        &mut host,
+                        Pointer {
+                            kind,
+                            x: pointer.0,
+                            y: pointer.1,
+                            button: button as u32,
+                            notches: 0.0,
+                            shift: mods & keys::MOD_SHIFT != 0,
+                        },
+                    );
+                }
+                Event::Move(x, y) => {
+                    pointer = (x as f32, y as f32);
+                    view.pointer(
+                        &mut host,
+                        Pointer { kind: PointerKind::Move, x: pointer.0, y: pointer.1, button: 0, notches: 0.0, shift: false },
+                    );
+                }
+                Event::Scroll(dy) => {
+                    view.pointer(
+                        &mut host,
+                        Pointer {
+                            kind: PointerKind::Scroll,
+                            x: pointer.0,
+                            y: pointer.1,
+                            button: 0,
+                            notches: -dy as f32,
+                            shift: false,
+                        },
+                    );
+                }
+                Event::Resize => {}
+            }
+        }
+        if view.cursor != cursor_shown {
+            cursor_shown = view.cursor;
+            let keyword = match cursor_shown {
+                CursorShape::Default => 0,
+                CursorShape::Keyword(k) => k as i32 + 1,
+            };
+            unsafe {
+                let shape = if keyword == 0 { std::ptr::null_mut() } else { (e.frog_cursor_css)(keyword) };
+                (e.frog_cursor_set)(window, shape);
+            }
+        }
+        if dirty {
+            settle = 3;
+            quiet_since = Instant::now();
+            trimmed = false;
+        }
+        let now = Instant::now();
+        let script_wake = scripts.as_ref().and_then(|s| s.next_wake());
+        let woken = view.wake_at().is_some_and(|t| now >= t) || script_wake.is_some_and(|t| now >= t);
+        let heartbeat = now.duration_since(last_frame) >= Duration::from_millis(500);
+        let want = capture.is_some()
+            || bench.is_some()
+            || args.self_test
+            || args.redraw_always
+            || dirty
+            || settle > 0
+            || view.animating()
+            || host.webviews.as_ref().is_some_and(|w| w.animating())
+            || woken
+            || heartbeat;
+        if !want {
+            skipped += 1;
+            if args.trim && !trimmed && now.duration_since(quiet_since) >= Duration::from_secs(2) {
+                trimmed = true;
+                // What the next frame rebuilds anyway: its vertices and its draw list.
+                renderer.release();
+                list = DrawList::new();
+                sys::trim();
+            }
+            let wake = match (view.wake_at(), script_wake) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let until = wake.map(|t| t.saturating_duration_since(now)).unwrap_or(Duration::from_millis(500));
+            let until = until.min(Duration::from_millis(500).saturating_sub(now.duration_since(last_frame)));
+            sys::wait_for_input(until.as_millis().clamp(1, 500) as u32);
+            continue;
+        }
+        settle = settle.saturating_sub(1);
+        if view.animating() {
+            quiet_since = now;
+            trimmed = false;
+        }
+        // The frame.
+        unsafe {
+            (e.window_get_framebuffer_size)(window, &mut fb_w, &mut fb_h);
+            (e.window_get_size)(window, &mut win_w, &mut win_h);
+        }
+        if fb_w <= 0 || fb_h <= 0 {
+            sys::wait_for_input(50);
+            continue;
+        }
+        let scale = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 };
+        host.scale = scale;
+        let bounds = match viewport {
+            Some((w, h)) => Rect::new(0.0, 0.0, w, h),
+            None => Rect::new(0.0, 0.0, fb_w as f32 / scale, fb_h as f32 / scale),
+        };
+        let frames = view.frames;
+        // The bench: from the fifth frame, the pointer at the window's centre (its :hover follows), then each frame the
+        // page scrolled 40 px (back at the bottom and the top) or the window 8 px wider or narrower (700 to 1300 px).
+        if let Some(b) = bench.as_mut() {
+            if !b.started && frames >= 5 && !view.animating() || !b.started && frames >= 600 {
+                b.started = true;
+                // From rest, as a page opened a few seconds ago is: its at-rest trim done (the startup's garbage given
+                // back, what the frames touch comes back), as LilyFrameDesktop's reference figures are measured.
+                if args.trim {
+                    sys::trim();
+                    b.rest_private_ws = Some(sys::private_working_set());
+                }
+                if !args.bench_away {
+                    let (cx, cy) = (bounds.w / 2.0, bounds.h / 2.0);
+                    pointer = (cx, cy);
+                    view.pointer(&mut host, Pointer { kind: PointerKind::Move, x: cx, y: cy, button: 0, notches: 0.0, shift: false });
+                }
+                (b.width, b.height) = (win_w, win_h);
+            } else if b.started {
+                match b.kind {
+                    BenchKind::Scroll => {
+                        let max = view.max_scroll_y();
+                        let mut y = view.scroll_y() + 40.0 * b.direction;
+                        if y >= max {
+                            (y, b.direction) = (max, -1.0);
+                        } else if y <= 0.0 {
+                            (y, b.direction) = (0.0, 1.0);
+                        }
+                        view.set_scroll_y(y);
+                    }
+                    BenchKind::Resize => {
+                        b.width += 8 * b.direction as i32;
+                        if b.width >= 1300 {
+                            (b.width, b.direction) = (1300, -1.0);
+                        } else if b.width <= 700 {
+                            (b.width, b.direction) = (700, 1.0);
+                        }
+                        if let Some(own) = sys::find_window(&title) {
+                            sys::set_client_size(own, b.width, b.height);
+                        }
+                    }
+                }
+            }
+        }
+        // Captures' scripted input, as LilyFrameDesktop runs it: from the second frame, one step every other frame.
+        if capture.is_some() || !args.steps.is_empty() {
+            if tabs > 0 && frames >= 1 {
+                while tabs > 0 {
+                    view.doc.move_focus(false);
+                    tabs -= 1;
+                }
+            }
+            if frames == 2 {
+                if args.select_all {
+                    view.select_all();
+                }
+                if let Some((x, y)) = args.select_word_at {
+                    view.select_word_at(x, y);
+                }
+                if let Some((x0, y0, x1, y1)) = args.select {
+                    view.select_from_to(x0, y0, x1, y1);
+                }
+                if let Some((x, y)) = args.hover {
+                    view.pointer(&mut host, Pointer { kind: PointerKind::Move, x, y, button: 0, notches: 0.0, shift: false });
+                }
+                if let Some((x, y)) = args.press {
+                    view.pointer(&mut host, Pointer { kind: PointerKind::Down, x, y, button: 0, notches: 0.0, shift: false });
+                }
+                if let Some((name, text)) = &args.edit
+                    && !view.edit(name, text)
+                {
+                    println!("edit: no field named {name}");
+                }
+            }
+            if frames == 3
+                && let Some(t) = &args.type_text
+            {
+                view.type_text(t);
+            }
+            // (Held while a web view has no picture yet, up to 15 s: what a person sees before acting.)
+            let web_first = host.webviews.as_ref().is_some_and(|w| w.pending()) && started.elapsed().as_secs() < 15;
+            if !web_first && frames >= 2 && (frames - 2) % 2 == 0 && ((frames - 2) / 2) as usize >= steps_done && steps_done < args.steps.len()
+            {
+                let step = args.steps[steps_done].clone();
+                last_step_at = Instant::now();
+                steps_done += 1;
+                let mv = |view: &mut lilyframe_host::view::View, host: &mut host::EngineHost, x: f32, y: f32| {
+                    view.pointer(host, Pointer { kind: PointerKind::Move, x, y, button: 0, notches: 0.0, shift: false });
+                };
+                match step {
+                    Step::Click(x, y) => {
+                        mv(&mut view, &mut host, x, y);
+                        script_pointer(&mut world, &mut scripts, &mut view, &mut down_node, PointerKind::Down, (x, y), 0);
+                        view.pointer(&mut host, Pointer { kind: PointerKind::Down, x, y, button: 0, notches: 0.0, shift: false });
+                        script_pointer(&mut world, &mut scripts, &mut view, &mut down_node, PointerKind::Up, (x, y), 0);
+                        view.pointer(&mut host, Pointer { kind: PointerKind::Up, x, y, button: 0, notches: 0.0, shift: false });
+                        println!(
+                            "click: {}",
+                            if view.editing_field().is_some() { "editing a field" } else { "no field focused" }
+                        );
+                    }
+                    Step::Move(x, y) => mv(&mut view, &mut host, x, y),
+                    Step::Wheel(x, y, n) => {
+                        mv(&mut view, &mut host, x, y);
+                        view.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x, y, button: 0, notches: n, shift: false });
+                    }
+                    Step::Key(k) => view.key(&mut host, k, keys::PRESS, 0),
+                    Step::Viewport(w, h) => viewport = Some((w, h)),
+                    Step::Window(w, h) => match sys::find_window(&title) {
+                        // From another thread, as the system resizes it: handled while the events are polled.
+                        Some(window) => drop(std::thread::spawn(move || sys::set_client_size(window, w, h))),
+                        None => println!("resize-window: the window is not found"),
+                    },
+                }
+            }
+        }
+        if args.self_test {
+            self_test(&mut test, &view, &title, view.frames);
+        }
+        list.clear();
+        let frame_started = Instant::now();
+        // The CSS animations' and transitions' events of the last frame, to the page's scripts (kept until they start;
+        // dropped without any).
+        if world.is_none() {
+            view.take_css_events();
+        }
+        if let Some(w) = world.as_mut() {
+            match scripts.as_mut() {
+                Some(s) => {
+                    for ev in view.take_css_events() {
+                        s.css(w, &mut view, &ev);
+                    }
+                    s.frame(w, &mut view)
+                }
+                None if view.frames >= 1 => {
+                    let s = lilyframe_host::scripts::Scripts::start_with(
+                        w,
+                        &mut view,
+                        dom.as_ref().unwrap(),
+                        &bytecode,
+                        (bounds.w as f64, bounds.h as f64),
+                        live.take(),
+                    );
+                    w.set_budget(250);
+                    println!("scripts: started ({} of {} scripts' bytecode given)", s.bytecode_given, bytecode.len());
+                    // The DOM's JSON and the bytecode are in the JS world now: given back.
+                    (dom, bytecode) = (None, Vec::new());
+                    let mut s = s;
+                    if let Some(name) = &args.eval {
+                        s.call_function(w, &mut view, name, "");
+                    }
+                    scripts = Some(s);
+                }
+                None => {}
+            }
+        } else if let Some(r) = reopen.as_mut() {
+            r.frame(&mut view);
+        }
+        // A page compiled again (its scripts added, re-pointed or removed an iframe): the web views follow it.
+        if let Some(frames) = follow.as_mut().and_then(|f| f.frames(&view, &mut host.webviews)) {
+            host.set_frames(frames);
+        }
+        if let Err(err) = view.frame(&mut host, &mut list, bounds, scale) {
+            if first_error.is_none() {
+                eprintln!("froglight: {err}");
+                first_error = Some(err.0.clone());
+            }
+            // A capture of a page the core refuses would wait for it forever.
+            if capture.is_some() {
+                unsafe { (e.window_destroy)(window) };
+                std::process::exit(4);
+            }
+        }
+        let frame_ms = frame_started.elapsed().as_secs_f64() * 1000.0;
+        if view.frames <= 2 || view.frames == 10 {
+            trace(&format!("frame {} laid out", view.frames));
+        }
+        unsafe {
+            match target {
+                Some(fbo) => (e.engine_bind_render_target)(fbo, fb_w, fb_h),
+                None => (e.render_set_viewport)(window),
+            }
+        }
+        renderer.draw(e, &list, fb_w, fb_h, scale, 0xFFFFFFFF);
+        if let Some(b) = bench.as_mut()
+            && b.started
+        {
+            b.paint.push(frame_started.elapsed().as_secs_f64() * 1000.0);
+            b.peak_private_ws = b.peak_private_ws.max(sys::private_working_set());
+            if let Some(previous) = b.last_start {
+                b.between.push(frame_started.duration_since(previous).as_secs_f64() * 1000.0);
+            }
+            b.last_start = Some(frame_started);
+            if b.paint.len() >= b.frames {
+                println!("{}", b.report((fb_w, fb_h)));
+                println!("  engine faces loaded: {} ({} glyphs cached)", host.fonts.len(), host.glyphs.len() + host.offset_glyphs.len());
+                unsafe { (e.window_destroy)(window) };
+                std::process::exit(0);
+            }
+        }
+        if view.frames <= 2 || view.frames == 10 {
+            trace(&format!("frame {} drawn ({} quads)", view.frames, list.items.len()));
+        }
+        last_frame = Instant::now();
+        drawn += 1;
+        if args.stats && stats_at.elapsed() >= Duration::from_secs(1) {
+            let (ws, private) = sys::memory();
+            println!(
+                "stats: {drawn} frames drawn, {skipped} skipped; animating {}; last frame {frame_ms:.2} ms, {} quads; working set {}, private {}",
+                view.animating(),
+                list.items.len(),
+                sys::mb(ws),
+                sys::mb(private)
+            );
+            (drawn, skipped) = (0, 0);
+            stats_at = Instant::now();
+        }
+        // A capture at each step a scenario logs (TODO-STEP <name>), once its changes are laid out and drawn.
+        if let (Some(prefix), Some(s)) = (&args.capture_steps, scripts.as_ref()) {
+            let messages = s.messages();
+            for (_, text) in messages.iter().skip(steps_seen) {
+                scenario_done |= text.starts_with("TODO-DONE");
+                if let Some(rest) = text.strip_prefix("TODO-STEP ") {
+                    let name = rest.split(' ').next().unwrap_or("step");
+                    let shot = format!("{prefix}-{name}.bmp");
+                    let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(&shot).as_ptr(), fb_w, fb_h) } == 0;
+                    println!("step {name}: {} ({} compiles)", if ok { shot.as_str() } else { "not captured" }, s.compiles);
+                }
+            }
+            steps_seen = messages.len();
+        }
+        if let Some(shot) = &capture {
+            let frames = view.frames;
+            // After the frames asked for, and once what moves on its own has come to rest (a scroll easing: the C#
+            // host reaches it by drawing at the screen's rate; this capture draws as fast as it can).
+            // A scenario captured step by step runs to its end (TODO-DONE), up to a minute.
+            let scripts_idle = if args.capture_steps.is_some() {
+                world.is_none() || scenario_done || started.elapsed().as_secs() >= 60
+            } else {
+                (world.is_none() || scripts.as_ref().is_some_and(|s| s.next_wake().is_none())) && !view.frame_timers_pending()
+                    || started.elapsed().as_secs() >= 10
+            };
+            // (A web view without its page or picture yet keeps it waiting up to 15 s.)
+            // A web view still repainting after a step (or its page): up to 3 s, whatever the frames.
+            let web_settling = host.webviews.as_ref().is_some_and(|w| w.animating()) && last_step_at.elapsed() < Duration::from_secs(3);
+            let web_first = host.webviews.as_ref().is_some_and(|w| w.pending()) && started.elapsed().as_secs() < 15;
+            if frames >= args.frames && !web_first && !web_settling && steps_done >= args.steps.len() && (!view.settling() || frames >= args.frames + 600) && scripts_idle {
+                if args.memory && trimmed_at.is_none() {
+                    report_memory("before the trim", Some(&host));
+                    if args.trim {
+                        sys::trim();
+                        report_memory("right after the trim", None);
+                        trimmed_at = Some(frames);
+                    }
+                }
+                if trimmed_at.is_none_or(|t| frames >= t + 3) {
+                    if trimmed_at.is_some() {
+                        report_memory("at rest, three frames after the trim", None);
+                    }
+                    println!("captured scrolled {:.1} px", view.scroll_y());
+                    if args.select_all || args.select_word_at.is_some() || args.select.is_some() {
+                        println!("selected: {:?}", view.selected_text());
+                    }
+                    let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(shot).as_ptr(), fb_w, fb_h) } == 0;
+                    unsafe { (e.window_destroy)(window) };
+                    std::process::exit(if ok && std::path::Path::new(shot).exists() { 0 } else { 3 });
+                }
+            }
+        }
+        // Presented even while capturing off screen: a frame never presented leaves its buffers queued in the driver.
+        unsafe { (e.render_swap_buffers)(window) };
+    }
+    unsafe { (e.window_destroy)(window) };
+    Ok(())
+}
+
+/// The web view module beside froglight.exe (with its WebView2Loader.dll), when it is there.
+/// Where the page's iframes find their pages (the site's folder, the page's): the site compiled here; for a bundle, the
+/// site LilyFrameDesktop wrote it from (its `site` and `page`) when it is there, else the bundle's folder.
+fn frame_site(
+    site: Option<&str>,
+    page: &str,
+    bundle: &str,
+    meta: &std::collections::HashMap<String, String>,
+) -> Option<lilyframe_host::frames::FrameSite> {
+    let of = |root: &str, page: &str| {
+        let file = std::path::Path::new(root).join(page);
+        let directory = file.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| root.to_string());
+        lilyframe_host::frames::FrameSite { root: root.to_string(), directory }
+    };
+    if let Some(site) = site {
+        return Some(of(site, page));
+    }
+    if let Some(root) = meta.get("site").filter(|s| std::path::Path::new(s).is_dir()) {
+        return Some(of(root, meta.get("page").map_or("index.html", |p| p.as_str())));
+    }
+    let folder = std::path::Path::new(bundle).parent()?.to_string_lossy().into_owned();
+    let folder = if folder.is_empty() { ".".to_string() } else { folder };
+    Some(lilyframe_host::frames::FrameSite { root: folder.clone(), directory: folder })
+}
+
+fn beside_froglight_webview() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let path = exe.parent()?.join(lilyframe_host::project::library_file("lilyframe_webview"));
+    path.is_file().then_some(path)
+}

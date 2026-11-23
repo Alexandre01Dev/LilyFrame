@@ -1,0 +1,1350 @@
+//! A page as a host shows it: the tree the core lays out, each node with the core's style and what the host draws or
+//! does beside it (the C# host's `LilyNode`), read from a bundle; and its CSS states, applied from the deltas the bundle
+//! computed in advance.
+
+use crate::bundle::{Bundle, Reader};
+use crate::style::{SharedStyle, Style, field};
+
+/// How a text leaf looks (the C# host's `LilyTextStyle`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TextStyle {
+    /// In CSS pixels, fractional as CSS computes it (13.333px).
+    pub font_size: f64,
+    pub rgba: u32,
+    pub line_height: f64,
+    pub letter_spacing: f64,
+    pub underline: bool,
+    /// The face, as the page's face resolver names it; empty for the page's own font.
+    pub face: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum BorderLine {
+    #[default]
+    Solid = 0,
+    Dashed = 1,
+    Dotted = 2,
+    Double = 3,
+    TwoTone = 4,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BorderSide {
+    pub line: BorderLine,
+    pub rgba: u32,
+    pub inner_rgba: u32,
+}
+
+/// Top, right, bottom, left.
+pub type BorderSides = [BorderSide; 4];
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outline {
+    pub width: f64,
+    pub offset: f64,
+    pub rgba: u32,
+    pub auto: bool,
+    pub line: BorderLine,
+    pub sides: Option<BorderSides>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Image {
+    pub address: String,
+    pub is_background: bool,
+    pub size: String,
+    pub position: String,
+    pub repeat: String,
+    pub alpha: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CursorImage {
+    pub address: String,
+    pub hotspot: Option<(f64, f64)>,
+}
+
+/// CSS `cursor`: the keyword as LilyFrame numbers it (0 auto … 35 zoom-out, LF_UI_CURSOR_* less one) and its images.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Cursor {
+    pub keyword: u8,
+    pub images: Vec<CursorImage>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum Control {
+    #[default]
+    None = 0,
+    TextField = 1,
+    TextArea = 2,
+    Button = 3,
+    /// A checkbox, a radio button: drawn as Edge draws them (`svg::toggle_svg`), `checked` and `disabled` from their
+    /// choice (bundle format 9).
+    Checkbox = 4,
+    Radio = 5,
+    /// A drop-down list: its face and frame as a control's (no menu yet), its chevron.
+    Select = 6,
+    /// A list box (select multiple, or a size over one): its options in rows.
+    ListBox = 7,
+    /// An option of a list box: `checked` when chosen.
+    ListOption = 8,
+    /// A slider, a colour well, a progress bar, a meter: drawn from their `gauge`.
+    Range = 9,
+    ColorWell = 10,
+    Progress = 11,
+    Meter = 12,
+}
+
+/// An `<iframe>`: the page it shows and how (bundle format 7, the C# `LilyIframe` less its site and options).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Iframe {
+    /// The `src` attribute as written (trimmed).
+    pub source: Option<String>,
+    /// The file `source` names in the site (absolute).
+    pub file: Option<String>,
+    /// The http or https address `source` names (a web view loads it).
+    pub url: Option<String>,
+    /// The `srcdoc` attribute: the page itself, which wins over `source`.
+    pub srcdoc: Option<String>,
+    pub name: Option<String>,
+    pub title: Option<String>,
+    /// Whether its scripts may run (not in a `sandbox` without `allow-scripts`).
+    pub scripts: bool,
+    /// `scrolling="no"`: its page does not scroll.
+    pub no_scrolling: bool,
+    /// `loading="lazy"`: loaded once it comes near the view.
+    pub lazy: bool,
+    /// `data-lily-webview`: shown by the platform's web view (the web view module), not by LilyFrame.
+    pub webview: bool,
+    /// A web view's delays when hidden, in seconds (None: the module's defaults), and never suspended nor unloaded.
+    pub suspend_after: Option<f64>,
+    pub unload_after: Option<f64>,
+    pub keep_alive: bool,
+}
+
+/// A slider's, progress bar's or meter's value, its range and a meter's regions; a colour well's colour in `rgba`
+/// (the C# `LilyGauge`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Gauge {
+    pub value: f64,
+    pub min: f64,
+    pub max: f64,
+    pub low: f64,
+    pub high: f64,
+    pub optimum: f64,
+    pub indeterminate: bool,
+    pub rgba: u32,
+}
+
+impl Gauge {
+    /// Where the value is in the range, 0 to 1.
+    pub fn fraction(&self) -> f64 {
+        if self.max > self.min { ((self.value - self.min) / (self.max - self.min)).clamp(0.0, 1.0) } else { 0.0 }
+    }
+
+    /// A meter's region for its value (HTML's meter algorithm): 0 optimum, 1 suboptimal, 2 even less good.
+    pub fn region(&self) -> u32 {
+        if self.optimum < self.low {
+            if self.value < self.low { 0 } else if self.value <= self.high { 1 } else { 2 }
+        } else if self.optimum > self.high {
+            if self.value > self.high { 0 } else if self.value >= self.low { 1 } else { 2 }
+        } else if self.value >= self.low && self.value <= self.high {
+            0
+        } else {
+            1
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FieldKind {
+    Text = 0,
+    Password = 1,
+    Email = 2,
+    Search = 3,
+    Url = 4,
+    Tel = 5,
+    Number = 6,
+    TextArea = 7,
+}
+
+/// A form field as compiled (its editing state lives in `field::Field`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldSpec {
+    pub kind: FieldKind,
+    pub value: String,
+    pub placeholder: String,
+    pub name: String,
+    pub read_only: bool,
+    pub disabled: bool,
+    pub native_look: bool,
+    pub max_length: i32,
+    pub value_rgba: u32,
+    pub placeholder_rgba: u32,
+    pub caret_rgba: u32,
+    /// The look under :focus when the page has no states of its own: background, border, text, a ring.
+    pub focus: Option<(Option<u32>, Option<u32>, Option<u32>, bool)>,
+    /// The text leaf that shows its value or placeholder.
+    pub leaf: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Counter {
+    pub label: Option<usize>,
+    pub one: String,
+    pub many: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GridLine {
+    pub kind: u32,
+    pub integer: i32,
+    pub name: String,
+}
+
+/// One node of the page.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Node {
+    pub parent: Option<usize>,
+    pub children: Vec<usize>,
+    /// Shared with the nodes of the same style.
+    pub style: SharedStyle,
+    pub text: Option<String>,
+    pub text_style: TextStyle,
+    pub strut: Option<Box<TextStyle>>,
+    pub line_break: bool,
+    pub selectable: bool,
+    pub fixed: bool,
+    pub click: bool,
+    pub cursor: Cursor,
+    pub field: Option<Box<FieldSpec>>,
+    pub control: Control,
+    pub tab_index: Option<i32>,
+    pub outline: Option<Box<Outline>>,
+    /// Columns, rows, areas, auto columns, auto rows.
+    pub grid: Option<Box<[String; 5]>>,
+    /// Row start, row end, column start, column end.
+    pub grid_placement: Option<Box<[GridLine; 4]>>,
+    pub border_sides: Option<Box<BorderSides>>,
+    pub corner_radius: f32,
+    pub image: Option<Box<Image>>,
+    pub background: Option<Box<Image>>,
+    pub radii_percent: [f64; 4],
+    pub hover_rgba: u32,
+    pub pressed_rgba: u32,
+    pub counter: Option<Box<Counter>>,
+    pub name: Option<String>,
+    pub tag: Option<String>,
+    pub label: Option<String>,
+    pub href: Option<String>,
+    pub z_index: Option<i32>,
+    pub selection_rgba: u32,
+    pub selection_text_rgba: u32,
+    pub media: Option<Box<(String, u8)>>,
+    /// A replaced element's natural size (bundle format 5): the core measures its leaf by it.
+    pub natural: Option<Box<(f64, f64)>>,
+    /// A slider's, progress bar's or meter's value and range, a colour well's colour (bundle format 6).
+    pub gauge: Option<Box<Gauge>>,
+    /// A list box's or option's choice: chosen, disabled, multiple, and the list's text colour (bundle format 6); a
+    /// checkbox's, radio button's or drop-down list's (format 9).
+    pub checked: bool,
+    pub disabled: bool,
+    pub multiple: bool,
+    pub list_text_rgba: u32,
+    /// An iframe's page and how it is shown (bundle format 7).
+    pub iframe: Option<Box<Iframe>>,
+    /// A radio button's group and a label's for (bundle format 9).
+    pub form: Option<Box<FormLink>>,
+    /// Its transitions and animations, the opacity an animation moves (bundle format 10).
+    pub motion: Option<Box<lilyframe_compiler::node::NodeMotion>>,
+    /// An element drawn as one picture faded as a whole (its opacity under 1, or moved): its opacity, everything inside
+    /// it compiled unfaded (bundle format 12, the C# `LilyNode.GroupOpacity`); a stacking context drawn as a layer.
+    pub group_opacity: Option<f64>,
+    /// A text leaf whose line height is a length: it keeps its pixels while its size moves (bundle format 12).
+    pub line_height_fixed: bool,
+}
+
+/// What ties a form control to others: a radio button's group (its name: checking it unchecks the others of the group),
+/// a label's `for` (a click on it clicks that control).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FormLink {
+    pub radio: Option<String>,
+    pub label_for: Option<String>,
+}
+
+/// The properties a bundle record carries, by tag.
+pub mod prop {
+    pub const STYLE: u16 = 1;
+    pub const TEXT: u16 = 2;
+    pub const TEXT_STYLE: u16 = 3;
+    pub const STRUT: u16 = 4;
+    pub const FLAGS: u16 = 5;
+    pub const CURSOR: u16 = 6;
+    pub const FIELD: u16 = 7;
+    pub const CONTROL: u16 = 8;
+    pub const TAB_INDEX: u16 = 9;
+    pub const OUTLINE: u16 = 10;
+    pub const GRID: u16 = 11;
+    pub const GRID_PLACEMENT: u16 = 12;
+    pub const BORDER_SIDES: u16 = 13;
+    pub const CORNER_RADIUS: u16 = 14;
+    pub const IMAGE: u16 = 15;
+    pub const BACKGROUND: u16 = 16;
+    pub const RADII_PERCENT: u16 = 17;
+    pub const HOVER: u16 = 18;
+    pub const PRESSED: u16 = 19;
+    pub const COUNTER: u16 = 20;
+    pub const NAME: u16 = 21;
+    pub const TAG: u16 = 22;
+    pub const LABEL: u16 = 23;
+    pub const HREF: u16 = 24;
+    pub const Z_INDEX: u16 = 25;
+    pub const SELECTION: u16 = 26;
+    pub const MEDIA: u16 = 27;
+    pub const NATURAL: u16 = 28;
+    pub const GAUGE: u16 = 29;
+    pub const CHOICE: u16 = 30;
+    pub const IFRAME: u16 = 31;
+    pub const RADIO: u16 = 32;
+    pub const LABEL_FOR: u16 = 33;
+    pub const TRANSITIONS: u16 = 34;
+    pub const ANIMATIONS: u16 = 35;
+    pub const GROUP_OPACITY: u16 = 36;
+    pub const COUNT: usize = 28;
+}
+
+/// A timing function as the bundle writes it: 0 linear (its points), 1 cubic-bezier, 2 steps.
+fn easing(r: &mut Reader) -> Option<lilyframe_compiler::motion::Easing> {
+    use lilyframe_compiler::motion::{Easing, StepPosition};
+    Some(match r.u8()? {
+        1 => Easing::CubicBezier(r.f64()?, r.f64()?, r.f64()?, r.f64()?),
+        2 => {
+            let count = r.i32()?;
+            let position = match r.u8()? {
+                0 => StepPosition::JumpStart,
+                2 => StepPosition::JumpNone,
+                3 => StepPosition::JumpBoth,
+                _ => StepPosition::JumpEnd,
+            };
+            Easing::Steps(count.max(1), position)
+        }
+        _ => {
+            let n = r.i32()?.max(0) as usize;
+            let mut points = Vec::with_capacity(n.min(64));
+            for _ in 0..n {
+                points.push((r.f64()?, r.f64()?));
+            }
+            Easing::Linear(points)
+        }
+    })
+}
+
+fn text_style(r: &mut Reader) -> Option<TextStyle> {
+    Some(TextStyle {
+        font_size: r.f64()?,
+        rgba: r.u32()?,
+        line_height: r.f64()?,
+        letter_spacing: r.f64()?,
+        underline: r.u8()? != 0,
+        face: r.str()?,
+    })
+}
+
+fn sides(r: &mut Reader) -> Option<BorderSides> {
+    let mut out = [BorderSide::default(); 4];
+    for side in out.iter_mut() {
+        let line = match r.u8()? {
+            1 => BorderLine::Dashed,
+            2 => BorderLine::Dotted,
+            3 => BorderLine::Double,
+            4 => BorderLine::TwoTone,
+            _ => BorderLine::Solid,
+        };
+        *side = BorderSide { line, rgba: r.u32()?, inner_rgba: r.u32()? };
+    }
+    Some(out)
+}
+
+fn image(r: &mut Reader) -> Option<Image> {
+    Some(Image {
+        address: r.str()?,
+        is_background: r.u8()? != 0,
+        size: r.str()?,
+        position: r.str()?,
+        repeat: r.str()?,
+        alpha: r.f64()?,
+    })
+}
+
+/// A record's properties: (tag, bytes), in the order written.
+pub fn props(record: &[u8]) -> Option<Vec<(u16, &[u8])>> {
+    let mut r = Reader::new(record);
+    let count = r.u16()? as usize;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let tag = r.u16()?;
+        let len = r.u32()? as usize;
+        out.push((tag, r.bytes(len)?));
+    }
+    Some(out)
+}
+
+impl Node {
+    /// A node from its bundle record (unknown properties are skipped).
+    pub fn from_record(record: &[u8]) -> Option<Node> {
+        let mut node = Node { selectable: true, ..Node::default() };
+        for (tag, bytes) in props(record)? {
+            node.set_prop(tag, bytes)?;
+        }
+        Some(node)
+    }
+
+    fn set_prop(&mut self, tag: u16, bytes: &[u8]) -> Option<()> {
+        let mut r = Reader::new(bytes);
+        let text = || std::str::from_utf8(bytes).ok().map(str::to_owned);
+        match tag {
+            prop::STYLE => self.style = Style::from_bytes(bytes)?.into(),
+            prop::TEXT => self.text = Some(text()?),
+            prop::TEXT_STYLE => self.text_style = text_style(&mut r)?,
+            prop::STRUT => self.strut = Some(Box::new(text_style(&mut r)?)),
+            prop::FLAGS => {
+                let flags = r.u32()?;
+                self.line_break = flags & 1 != 0;
+                self.selectable = flags & 2 != 0;
+                self.fixed = flags & 4 != 0;
+                self.click = flags & 8 != 0;
+                self.line_height_fixed = flags & 16 != 0;
+            }
+            prop::CURSOR => {
+                let keyword = r.u8()?;
+                let n = r.i32()?.max(0) as usize;
+                let mut images = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let address = r.str()?;
+                    let (x, y) = (r.f64()?, r.f64()?);
+                    images.push(CursorImage {
+                        address,
+                        hotspot: (x.is_finite() || y.is_finite()).then(|| (x.max(0.0), y.max(0.0))),
+                    });
+                }
+                self.cursor = Cursor { keyword, images };
+            }
+            prop::FIELD => {
+                let kind = match r.u8()? {
+                    1 => FieldKind::Password,
+                    2 => FieldKind::Email,
+                    3 => FieldKind::Search,
+                    4 => FieldKind::Url,
+                    5 => FieldKind::Tel,
+                    6 => FieldKind::Number,
+                    7 => FieldKind::TextArea,
+                    _ => FieldKind::Text,
+                };
+                let value = r.str()?;
+                let placeholder = r.str()?;
+                let name = r.str()?;
+                let flags = r.u8()?;
+                let max_length = r.i32()?;
+                let (value_rgba, placeholder_rgba, caret_rgba) = (r.u32()?, r.u32()?, r.u32()?);
+                let focus_flags = r.u8()?;
+                let (bg, border, text_rgba) = (r.u32()?, r.u32()?, r.u32()?);
+                let leaf = r.i32()?;
+                self.field = Some(Box::new(FieldSpec {
+                    kind,
+                    value,
+                    placeholder,
+                    name,
+                    read_only: flags & 1 != 0,
+                    disabled: flags & 2 != 0,
+                    native_look: flags & 4 != 0,
+                    max_length,
+                    value_rgba,
+                    placeholder_rgba,
+                    caret_rgba,
+                    focus: (focus_flags & 1 != 0).then_some((
+                        (focus_flags & 2 != 0).then_some(bg),
+                        (focus_flags & 4 != 0).then_some(border),
+                        (focus_flags & 8 != 0).then_some(text_rgba),
+                        focus_flags & 16 != 0,
+                    )),
+                    leaf: (leaf >= 0).then_some(leaf as usize),
+                }));
+            }
+            prop::CONTROL => {
+                self.control = match r.u8()? {
+                    1 => Control::TextField,
+                    2 => Control::TextArea,
+                    3 => Control::Button,
+                    4 => Control::Checkbox,
+                    5 => Control::Radio,
+                    6 => Control::Select,
+                    7 => Control::ListBox,
+                    8 => Control::ListOption,
+                    9 => Control::Range,
+                    10 => Control::ColorWell,
+                    11 => Control::Progress,
+                    12 => Control::Meter,
+                    _ => Control::None,
+                }
+            }
+            prop::TAB_INDEX => self.tab_index = Some(r.i32()?),
+            prop::OUTLINE => {
+                let width = r.f64()?;
+                let offset = r.f64()?;
+                let rgba = r.u32()?;
+                let auto = r.u8()? != 0;
+                let line = match r.u8()? {
+                    1 => BorderLine::Dashed,
+                    2 => BorderLine::Dotted,
+                    3 => BorderLine::Double,
+                    4 => BorderLine::TwoTone,
+                    _ => BorderLine::Solid,
+                };
+                let sides = if r.u8()? != 0 { Some(sides(&mut r)?) } else { None };
+                self.outline = Some(Box::new(Outline { width, offset, rgba, auto, line, sides }));
+            }
+            prop::GRID => self.grid = Some(Box::new([r.str()?, r.str()?, r.str()?, r.str()?, r.str()?])),
+            prop::GRID_PLACEMENT => {
+                let mut line = || Some(GridLine { kind: r.u32()?, integer: r.i32()?, name: r.str()? });
+                self.grid_placement = Some(Box::new([line()?, line()?, line()?, line()?]));
+            }
+            prop::BORDER_SIDES => self.border_sides = Some(Box::new(sides(&mut r)?)),
+            prop::CORNER_RADIUS => self.corner_radius = r.f32()?,
+            prop::IMAGE => self.image = Some(Box::new(image(&mut r)?)),
+            prop::BACKGROUND => self.background = Some(Box::new(image(&mut r)?)),
+            prop::RADII_PERCENT => self.radii_percent = [r.f64()?, r.f64()?, r.f64()?, r.f64()?],
+            prop::HOVER => self.hover_rgba = r.u32()?,
+            prop::PRESSED => self.pressed_rgba = r.u32()?,
+            prop::COUNTER => {
+                let label = r.i32()?;
+                self.counter =
+                    Some(Box::new(Counter { label: (label >= 0).then_some(label as usize), one: r.str()?, many: r.str()? }));
+            }
+            prop::NAME => self.name = Some(text()?),
+            prop::TAG => self.tag = Some(text()?),
+            prop::LABEL => self.label = Some(text()?),
+            prop::HREF => self.href = Some(text()?),
+            prop::Z_INDEX => self.z_index = Some(r.i32()?),
+            prop::SELECTION => {
+                self.selection_rgba = r.u32()?;
+                self.selection_text_rgba = r.u32()?;
+            }
+            prop::MEDIA => self.media = Some(Box::new((r.str()?, r.u8()?))),
+            prop::NATURAL => self.natural = Some(Box::new((r.f64()?, r.f64()?))),
+            prop::GAUGE => {
+                let (value, min, max, low, high, optimum) = (r.f64()?, r.f64()?, r.f64()?, r.f64()?, r.f64()?, r.f64()?);
+                self.gauge = Some(Box::new(Gauge { value, min, max, low, high, optimum, indeterminate: r.u8()? != 0, rgba: r.u32()? }));
+            }
+            prop::CHOICE => {
+                let flags = r.u8()?;
+                (self.checked, self.disabled, self.multiple) = (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0);
+                self.list_text_rgba = r.u32()?;
+            }
+            prop::IFRAME => {
+                let (present, flags) = (r.u8()?, r.u8()?);
+                let mut strings: [Option<String>; 6] = Default::default();
+                for (i, s) in strings.iter_mut().enumerate() {
+                    if present & (1 << i) != 0 {
+                        *s = Some(r.str()?);
+                    }
+                }
+                let suspend_after = if present & 64 != 0 { Some(r.f64()?) } else { None };
+                let unload_after = if present & 128 != 0 { Some(r.f64()?) } else { None };
+                let [source, file, url, srcdoc, name, title] = strings;
+                self.iframe = Some(Box::new(Iframe {
+                    source,
+                    file,
+                    url,
+                    srcdoc,
+                    name,
+                    title,
+                    scripts: flags & 1 != 0,
+                    no_scrolling: flags & 2 != 0,
+                    lazy: flags & 4 != 0,
+                    webview: flags & 8 != 0,
+                    keep_alive: flags & 16 != 0,
+                    suspend_after,
+                    unload_after,
+                }));
+            }
+            prop::TRANSITIONS => {
+                let count = r.i32()?.max(0) as usize;
+                let mut specs = Vec::with_capacity(count.min(64));
+                for _ in 0..count {
+                    let property = r.str()?;
+                    let (duration, delay) = (r.f64()?, r.f64()?);
+                    let easing = easing(&mut r)?;
+                    specs.push(lilyframe_compiler::motion::TransitionSpec { property, duration, delay, easing });
+                }
+                self.motion.get_or_insert_with(Default::default).transitions = Some(specs);
+            }
+            prop::ANIMATIONS => {
+                // Format 11 gives an animation's lengths, format 10 none: read as 11, else as 10 (the record read whole).
+                // Format 12 gives an animation's lengths and its keyframes' fonts, 11 its lengths (their kinds 4 less), 10
+                // neither: read as 12, else as 11, else as 10 (the record read whole).
+                let (animations, animated_opacity) =
+                    animations(bytes, 12).or_else(|| animations(bytes, 11)).or_else(|| animations(bytes, 10))?;
+                let motion = self.motion.get_or_insert_with(Default::default);
+                (motion.animations, motion.animated_opacity) = (Some(animations), animated_opacity);
+            }
+            prop::GROUP_OPACITY => self.group_opacity = Some(r.f64()?),
+            prop::RADIO => self.form.get_or_insert_with(Default::default).radio = Some(text()?),
+            prop::LABEL_FOR => self.form.get_or_insert_with(Default::default).label_for = Some(text()?),
+            _ => {}
+        }
+        Some(())
+    }
+}
+
+/// An element's animations from their record (ANIMATIONS), with their lengths (format 11) or without (format 10); None
+/// unless the record reads whole so.
+#[allow(clippy::type_complexity)]
+fn animations(bytes: &[u8], format: u32) -> Option<(Vec<lilyframe_compiler::motion::Animation>, Option<f64>)> {
+    use lilyframe_compiler::motion::{Animation, Direction, Fill, Keyframe, KeyframeFont};
+    let lengths = format >= 11;
+    // Format 11 numbered the lengths from 4 (before the font kinds came between).
+    let shift = if format == 11 { 4 } else { 0 };
+    use lilyframe_compiler::ui::{UiLength, UiLengthUnit};
+    let mut r = Reader::new(bytes);
+    let animated_opacity = if r.u8()? != 0 { Some(r.f64()?) } else { None };
+    let count = r.i32()?.max(0) as usize;
+    let mut animations = Vec::with_capacity(count.min(64));
+    for _ in 0..count {
+        let name = r.str()?;
+        let (duration, delay, iterations) = (r.f64()?, r.f64()?, r.f64()?);
+        let direction = match r.u8()? {
+            1 => Direction::Reverse,
+            2 => Direction::Alternate,
+            3 => Direction::AlternateReverse,
+            _ => Direction::Normal,
+        };
+        let fill = match r.u8()? {
+            1 => Fill::Forwards,
+            2 => Fill::Backwards,
+            3 => Fill::Both,
+            _ => Fill::None,
+        };
+        let paused = r.u8()? != 0;
+        let fields = r.u32()?;
+        let mut kinds = None;
+        if lengths {
+            let n = r.i32()?;
+            if !(0..=64).contains(&n) {
+                return None;
+            }
+            let mut list = Vec::with_capacity(n as usize);
+            for _ in 0..n {
+                list.push(r.u8()?.checked_add(shift)?);
+            }
+            kinds = (!list.is_empty()).then_some(list);
+        }
+        let frames_count = r.i32()?.max(0) as usize;
+        let mut frames = Vec::with_capacity(frames_count.min(64));
+        for _ in 0..frames_count {
+            let offset = r.f64()?;
+            let (rgba, border_rgba, text_rgba) = (r.u32()?, r.u32()?, r.u32()?);
+            let mut m = [0f64; 10];
+            for v in m.iter_mut() {
+                *v = r.f64()?;
+            }
+            let transform = lilyframe_compiler::ui::UiTransform::new(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9]);
+            let opacity = r.f64()?;
+            let easing = easing(&mut r)?;
+            let mut values = None;
+            if lengths {
+                let n = r.i32()?;
+                if !(0..=64).contains(&n) {
+                    return None;
+                }
+                let mut list = Vec::with_capacity(n as usize);
+                for _ in 0..n {
+                    let unit = UiLengthUnit(r.u32()?);
+                    list.push(UiLength { unit, reserved: 0, value: r.f64()? });
+                }
+                values = (!list.is_empty()).then_some(list);
+            }
+            let mut font = None;
+            if format >= 12 && r.u8()? != 0 {
+                font = Some(KeyframeFont { size: r.f64()?, line_height: r.f64()?, letter_spacing: r.f64()? });
+            }
+            frames.push(Keyframe { offset, rgba, border_rgba, text_rgba, transform, opacity, easing, lengths: values, font });
+        }
+        if frames.is_empty() {
+            continue;
+        }
+        animations.push(Animation { name, frames, duration, delay, iterations, direction, fill, paused, fields, lengths: kinds });
+    }
+    r.at_end().then_some((animations, animated_opacity))
+}
+
+impl Node {
+
+    /// Copies one property (by tag) from another node.
+    fn copy_prop(&mut self, from: &Node, tag: u16) {
+        match tag {
+            prop::STYLE => self.style = from.style.clone(),
+            prop::TEXT => self.text = from.text.clone(),
+            prop::TEXT_STYLE => self.text_style = from.text_style.clone(),
+            prop::STRUT => self.strut = from.strut.clone(),
+            prop::FLAGS => {
+                self.line_break = from.line_break;
+                self.selectable = from.selectable;
+                self.fixed = from.fixed;
+                self.click = from.click;
+                self.line_height_fixed = from.line_height_fixed;
+            }
+            prop::CURSOR => self.cursor = from.cursor.clone(),
+            prop::FIELD => self.field = from.field.clone(),
+            prop::CONTROL => self.control = from.control,
+            prop::TAB_INDEX => self.tab_index = from.tab_index,
+            prop::OUTLINE => self.outline = from.outline.clone(),
+            prop::GRID => self.grid = from.grid.clone(),
+            prop::GRID_PLACEMENT => self.grid_placement = from.grid_placement.clone(),
+            prop::BORDER_SIDES => self.border_sides = from.border_sides.clone(),
+            prop::CORNER_RADIUS => self.corner_radius = from.corner_radius,
+            prop::IMAGE => self.image = from.image.clone(),
+            prop::BACKGROUND => self.background = from.background.clone(),
+            prop::RADII_PERCENT => self.radii_percent = from.radii_percent,
+            prop::HOVER => self.hover_rgba = from.hover_rgba,
+            prop::PRESSED => self.pressed_rgba = from.pressed_rgba,
+            prop::COUNTER => self.counter = from.counter.clone(),
+            prop::NAME => self.name = from.name.clone(),
+            prop::TAG => self.tag = from.tag.clone(),
+            prop::LABEL => self.label = from.label.clone(),
+            prop::HREF => self.href = from.href.clone(),
+            prop::Z_INDEX => self.z_index = from.z_index,
+            prop::SELECTION => {
+                self.selection_rgba = from.selection_rgba;
+                self.selection_text_rgba = from.selection_text_rgba;
+            }
+            prop::MEDIA => self.media = from.media.clone(),
+            prop::NATURAL => self.natural = from.natural.clone(),
+            prop::GAUGE => self.gauge = from.gauge.clone(),
+            prop::CHOICE => {
+                (self.checked, self.disabled, self.multiple, self.list_text_rgba) =
+                    (from.checked, from.disabled, from.multiple, from.list_text_rgba);
+            }
+            prop::IFRAME => self.iframe = from.iframe.clone(),
+            prop::RADIO | prop::LABEL_FOR => self.form = from.form.clone(),
+            prop::TRANSITIONS | prop::ANIMATIONS => self.motion = from.motion.clone(),
+            prop::GROUP_OPACITY => self.group_opacity = from.group_opacity,
+            _ => {}
+        }
+    }
+
+    /// The tags whose value differs between two nodes (STYLE included when any member does).
+    fn differing(&self, other: &Node) -> Vec<u16> {
+        let mut out = Vec::new();
+        let mut check = |tag: u16, same: bool| {
+            if !same {
+                out.push(tag)
+            }
+        };
+        check(prop::STYLE, self.style == other.style);
+        check(prop::TEXT, self.text == other.text);
+        check(prop::TEXT_STYLE, self.text_style == other.text_style);
+        check(prop::STRUT, self.strut == other.strut);
+        check(
+            prop::FLAGS,
+            (self.line_break, self.selectable, self.fixed, self.click, self.line_height_fixed)
+                == (other.line_break, other.selectable, other.fixed, other.click, other.line_height_fixed),
+        );
+        check(prop::CURSOR, self.cursor == other.cursor);
+        check(prop::FIELD, self.field == other.field);
+        check(prop::CONTROL, self.control == other.control);
+        check(prop::TAB_INDEX, self.tab_index == other.tab_index);
+        check(prop::OUTLINE, self.outline == other.outline);
+        check(prop::GRID, self.grid == other.grid);
+        check(prop::GRID_PLACEMENT, self.grid_placement == other.grid_placement);
+        check(prop::BORDER_SIDES, self.border_sides == other.border_sides);
+        check(prop::CORNER_RADIUS, self.corner_radius == other.corner_radius);
+        check(prop::IMAGE, self.image == other.image);
+        check(prop::BACKGROUND, self.background == other.background);
+        check(prop::RADII_PERCENT, self.radii_percent == other.radii_percent);
+        check(prop::HOVER, self.hover_rgba == other.hover_rgba);
+        check(prop::PRESSED, self.pressed_rgba == other.pressed_rgba);
+        check(prop::COUNTER, self.counter == other.counter);
+        check(prop::NAME, self.name == other.name);
+        check(prop::TAG, self.tag == other.tag);
+        check(prop::LABEL, self.label == other.label);
+        check(prop::HREF, self.href == other.href);
+        check(prop::Z_INDEX, self.z_index == other.z_index);
+        check(
+            prop::SELECTION,
+            (self.selection_rgba, self.selection_text_rgba) == (other.selection_rgba, other.selection_text_rgba),
+        );
+        check(prop::MEDIA, self.media == other.media);
+        check(prop::NATURAL, self.natural == other.natural);
+        check(prop::GAUGE, self.gauge == other.gauge);
+        check(
+            prop::CHOICE,
+            (self.checked, self.disabled, self.multiple, self.list_text_rgba)
+                == (other.checked, other.disabled, other.multiple, other.list_text_rgba),
+        );
+        check(prop::IFRAME, self.iframe == other.iframe);
+        check(prop::RADIO, self.form == other.form);
+        check(prop::TRANSITIONS, self.motion == other.motion);
+        check(prop::GROUP_OPACITY, self.group_opacity == other.group_opacity);
+        out
+    }
+
+    pub fn is_clickable(&self) -> bool {
+        self.click || self.counter.is_some() || self.href.is_some()
+    }
+
+    pub fn is_focusable(&self) -> bool {
+        self.is_clickable()
+            || self.field.as_ref().is_some_and(|f| !f.disabled)
+            || self.control == Control::Button
+            || self.tab_index.is_some()
+    }
+
+    pub fn is_interactive(&self) -> bool {
+        self.hover_rgba != 0
+            || self.pressed_rgba != 0
+            || self.is_clickable()
+            || self.field.is_some()
+            || self.control != Control::None
+            || self.tag.as_deref() == Some("label")
+    }
+
+    pub fn is_toggle(&self) -> bool {
+        matches!(self.control, Control::Checkbox | Control::Radio)
+    }
+
+    /// The radii drawn in a border box of this size: its own and its percentages, scaled down together where they overlap.
+    pub fn radii_in(&self, width: f64, height: f64) -> [f64; 4] {
+        let side = width.min(height);
+        let px = self.style.radii();
+        let pct = self.radii_percent;
+        let r: Vec<f64> = (0..4).map(|i| px[i] + pct[i] / 100.0 * side).collect();
+        let mut f = 1.0f64;
+        for (length, sum) in [(width, r[0] + r[1]), (width, r[3] + r[2]), (height, r[0] + r[3]), (height, r[1] + r[2])] {
+            if sum > 0.0 {
+                f = f.min(length / sum);
+            }
+        }
+        [r[0] * f, r[1] * f, r[2] * f, r[3] * f]
+    }
+}
+
+/// What one entry of a state delta changes on one node.
+#[derive(Debug, Clone)]
+pub struct DeltaEntry {
+    pub node: usize,
+    pub value: Node,
+    /// The properties that differ from rest (STYLE: only `style_fields`/`style_semantics` of it).
+    pub props: Vec<u16>,
+    pub style_fields: u32,
+    pub style_semantics: u32,
+}
+
+/// A precomputed state: what hovering, pressing or focusing an element (or a range of window widths) patches.
+#[derive(Debug, Clone, Default)]
+pub struct Delta {
+    pub entries: Vec<DeltaEntry>,
+}
+
+/// A delta's entries decoded against the nodes at rest: what each changes.
+fn decode<'a, 'b>(
+    rest_of: &dyn Fn(usize) -> Option<&'b Node>,
+    raw: impl Iterator<Item = (usize, &'a [u8])>,
+) -> Result<Delta, String> {
+    let mut entries = Vec::new();
+    for (n, record) in raw {
+        let rest = rest_of(n).ok_or_else(|| format!("node {n} out of range"))?;
+        let mut value = Node::from_record(record).ok_or("a malformed record")?;
+        value.parent = rest.parent;
+        value.children = rest.children.clone();
+        let props = rest.differing(&value);
+        let (style_fields, style_semantics) = rest.style.changes(&value.style);
+        entries.push(DeltaEntry { node: n, value, props, style_fields, style_semantics });
+    }
+    Ok(Delta { entries })
+}
+
+/// The states a page is shown in now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StateKey {
+    pub hover: Option<usize>,
+    pub active: Option<usize>,
+    pub focus: Option<(usize, bool)>,
+    pub media: Option<usize>,
+}
+
+/// The page: its nodes as shown now, the same nodes at rest, and the deltas of its states.
+pub struct Page {
+    pub nodes: Vec<Node>,
+    /// The nodes some state patches, as they are at rest.
+    rest: std::collections::HashMap<usize, Node>,
+    deltas: Vec<Delta>,
+    hover: Vec<i32>,
+    active: Vec<i32>,
+    focus_visible: Vec<i32>,
+    focus_hidden: Vec<i32>,
+    /// Width ranges [from, to) with their patches, packed until a window that wide needs them.
+    media: Vec<(f64, f64, Vec<u8>)>,
+    /// The width ranges unpacked lately: (range, the slot of `deltas` it is in), most recent last.
+    media_slots: Vec<(usize, usize)>,
+    key: StateKey,
+    applied: Vec<usize>,
+    /// Whether the page has states at all (the bundle's `states` flag).
+    pub has_states: bool,
+    /// A page compiled in the process: its compilation, which restyles it for each state and window size (none for a
+    /// bundle's page, whose states are its deltas).
+    live: Option<crate::live::LiveStates>,
+}
+
+/// What a change of states did to one node.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Changed {
+    pub node: usize,
+    pub fields: u32,
+    pub semantics: u32,
+    /// A property the core does not hold changed (an outline, an image…): drawn again, nothing laid out.
+    pub host: bool,
+    /// The text or its look changed: the text leaf is sent again.
+    pub text: bool,
+    /// Only the text's colour changed (and perhaps its underline, which the host draws): its colour sent alone.
+    pub recoloured: bool,
+    /// Its outline changed (the outlined nodes are gathered again).
+    pub outline: bool,
+    /// Its colours, transformation and lengths before the change: what a transition starts from.
+    pub before: crate::motion::Values,
+    /// Its animations changed (a state gave it some, took them away or changed them): started or stopped.
+    pub animations: bool,
+    /// Its group opacity changed (a state fading it): what it was (None: none).
+    pub opacity: Option<Option<f64>>,
+}
+
+impl Page {
+    pub fn from_bundle(bundle: &Bundle) -> Result<Page, String> {
+        let mut nodes: Vec<Node> = Vec::with_capacity(bundle.nodes.len());
+        for (i, (parent, record)) in bundle.nodes.iter().enumerate() {
+            let mut node = Node::from_record(record).ok_or_else(|| format!("node {i}: a malformed record"))?;
+            node.parent = (*parent >= 0).then_some(*parent as usize);
+            if let Some(p) = node.parent {
+                if p >= i {
+                    return Err(format!("node {i}: its parent {p} is not before it"));
+                }
+            }
+            nodes.push(node);
+        }
+        for i in 0..nodes.len() {
+            if let Some(p) = nodes[i].parent {
+                nodes[p].children.push(i);
+            }
+        }
+        // One copy of each distinct style (the nodes share it until one changes its own), and child lists no larger
+        // than their children.
+        let mut styles: std::collections::HashMap<Style, SharedStyle> = std::collections::HashMap::new();
+        for node in &mut nodes {
+            node.style = SharedStyle::interned((*node.style).clone(), &mut styles);
+            node.children.shrink_to_fit();
+        }
+        drop(styles);
+        let mut deltas = Vec::with_capacity(bundle.deltas.len());
+        for (d, raw) in bundle.deltas.iter().enumerate() {
+            deltas.push(
+                decode(&|n| nodes.get(n), raw.iter().map(|(n, r)| (*n as usize, r.as_slice())))
+                    .map_err(|e| format!("state {d}: {e}"))?,
+            );
+        }
+        let count = nodes.len();
+        let map = |m: &Vec<i32>| -> Vec<i32> {
+            let mut v = m.clone();
+            v.resize(count, -1);
+            v
+        };
+        Ok(Page {
+            rest: deltas
+                .iter()
+                .flat_map(|d: &Delta| d.entries.iter().map(|e| e.node))
+                .collect::<std::collections::HashSet<usize>>()
+                .into_iter()
+                .map(|n| (n, nodes[n].clone()))
+                .collect(),
+            nodes,
+            deltas,
+            hover: map(&bundle.state_maps[0]),
+            active: map(&bundle.state_maps[1]),
+            focus_visible: map(&bundle.state_maps[2]),
+            focus_hidden: map(&bundle.state_maps[3]),
+            media: bundle.media.clone(),
+            media_slots: Vec::new(),
+            key: StateKey::default(),
+            applied: Vec::new(),
+            has_states: bundle.meta.get("states").is_some_and(|v| v == "1"),
+            live: None,
+        })
+    }
+
+    /// The page with its compilation's states (a page compiled in the process): they restyle it in place, as the C#
+    /// host's `LilyPageStates` does a page it compiled, rather than through a bundle's deltas and width ranges.
+    pub fn with_live(mut self, live: Option<crate::live::LiveStates>) -> Page {
+        if live.is_some() {
+            self.has_states = true;
+        }
+        self.live = live;
+        self
+    }
+
+    /// Whether the page's states come from its compilation (it then follows the window's size itself).
+    pub fn is_live(&self) -> bool {
+        self.live.is_some()
+    }
+
+    /// A page compiled in the process, for a window of this size: what its media queries and viewport units restyle.
+    pub fn resize(&mut self, width: f64, height: f64) -> Vec<Changed> {
+        let Some(live) = self.live.as_mut() else { return Vec::new() };
+        let records = live.resize(width, height);
+        self.assign_records(records)
+    }
+
+    /// The boxes the compilation's states and resizes should have added or removed, which are not.
+    pub fn unapplied(&self) -> u32 {
+        self.live.as_ref().map_or(0, |l| l.unapplied())
+    }
+
+    /// Nodes as their compilation patched them (their records).
+    fn assign_records(&mut self, records: Vec<(usize, Vec<u8>)>) -> Vec<Changed> {
+        let mut changes = Vec::new();
+        for (n, record) in records {
+            if n >= self.nodes.len() {
+                continue;
+            }
+            if let Some(value) = Node::from_record(&record) {
+                changes.extend(self.assign(n, value));
+            }
+        }
+        changes
+    }
+
+    /// The slot of `deltas` a width range is unpacked in (four kept; a slot in use is never given up).
+    fn media_slot(&mut self, m: usize) -> Option<usize> {
+        if let Some(i) = self.media_slots.iter().position(|s| s.0 == m) {
+            let entry = self.media_slots.remove(i);
+            self.media_slots.push(entry);
+            return Some(entry.1);
+        }
+        let packed = &self.media.get(m)?.2;
+        let bytes = crate::inflate::zlib(packed, packed.len() * 8).ok()?;
+        let mut r = crate::bundle::Reader::new(&bytes);
+        let count = r.i32()?.max(0) as usize;
+        let mut raw = Vec::with_capacity(count);
+        for _ in 0..count {
+            let n = r.i32()?;
+            raw.push((n.max(0) as usize, r.record()?));
+        }
+        let lookup = |n: usize| self.rest.get(&n).or(self.nodes.get(n));
+        let delta = decode(&lookup, raw.iter().map(|(n, rec)| (*n, *rec))).ok()?;
+        // Its nodes at rest, for the ones no state touched before (they are at rest now).
+        for e in &delta.entries {
+            if !self.rest.contains_key(&e.node) {
+                self.rest.insert(e.node, self.nodes[e.node].clone());
+            }
+        }
+        let slot = if self.media_slots.len() >= 4
+            && let Some(i) = self.media_slots.iter().position(|s| !self.applied.contains(&s.1))
+        {
+            let (_, slot) = self.media_slots.remove(i);
+            self.deltas[slot] = delta;
+            slot
+        } else {
+            self.deltas.push(delta);
+            self.deltas.len() - 1
+        };
+        self.media_slots.push((m, slot));
+        Some(slot)
+    }
+
+    pub fn root(&self) -> usize {
+        0
+    }
+
+    /// A node at rest (its current value when no state touches it).
+    pub fn rest(&self, node: usize) -> &Node {
+        self.rest.get(&node).unwrap_or(&self.nodes[node])
+    }
+
+    /// The node a state is looked up by: a text leaf stands for its element (its parent), as the compiler maps it.
+    fn element(&self, node: usize) -> usize {
+        if self.nodes[node].text.is_some() { self.nodes[node].parent.unwrap_or(node) } else { node }
+    }
+
+    /// The media variant for a window this wide, if the page has one there.
+    pub fn media_for(&self, width: f64) -> Option<usize> {
+        if self.live.is_some() {
+            return None;
+        }
+        self.media.iter().position(|(from, to, _)| width >= *from && width < *to)
+    }
+
+    pub fn state(&self) -> StateKey {
+        self.key
+    }
+
+    /// Shows the page in these states: each node gets its rest value, then the media variant's, the hover's, the
+    /// press's and the focus's patches over it (later ones winning a property both change). Returns what changed.
+    pub fn set_state(&mut self, key: StateKey) -> Vec<Changed> {
+        if key == self.key {
+            return Vec::new();
+        }
+        if let Some(live) = self.live.as_mut() {
+            self.key = key;
+            let records = live.apply(key.hover, key.active, key.focus);
+            return self.assign_records(records);
+        }
+        let media = key.media.and_then(|m| self.media_slot(m));
+        let lookup = |map: &Vec<i32>, node: Option<usize>| -> Option<usize> {
+            let node = node?;
+            let d = *map.get(node)?;
+            (d >= 0).then_some(d as usize)
+        };
+        let mut next = Vec::new();
+        next.extend(media);
+        next.extend(lookup(&self.hover, key.hover.map(|n| self.element(n))));
+        next.extend(lookup(&self.active, key.active.map(|n| self.element(n))));
+        if let Some((f, visible)) = key.focus {
+            next.extend(lookup(if visible { &self.focus_visible } else { &self.focus_hidden }, Some(self.element(f))));
+        }
+        self.key = key;
+        if next == self.applied {
+            return Vec::new();
+        }
+        // Every node the old or the new deltas touch, built again from rest.
+        let mut touched: Vec<usize> =
+            self.applied.iter().chain(next.iter()).flat_map(|&d| self.deltas[d].entries.iter().map(|e| e.node)).collect();
+        touched.sort_unstable();
+        touched.dedup();
+        let mut changes = Vec::new();
+        for n in touched {
+            let mut value = self.rest[&n].clone();
+            for &d in &next {
+                if let Some(entry) = self.deltas[d].entries.iter().find(|e| e.node == n) {
+                    for &tag in &entry.props {
+                        if tag == prop::STYLE {
+                            value.style.copy_fields(&entry.value.style, entry.style_fields, entry.style_semantics);
+                        } else {
+                            value.copy_prop(&entry.value, tag);
+                        }
+                    }
+                }
+            }
+            changes.extend(self.assign(n, value));
+        }
+        self.applied = next;
+        changes
+    }
+
+    /// Node `n` given `value` (its children and parent kept): what changed, if anything.
+    fn assign(&mut self, n: usize, mut value: Node) -> Option<Changed> {
+        {
+            let current = &self.nodes[n];
+            // What the host keeps for itself (a field's text as typed) is not the state's.
+            let in_field = current.parent.is_some_and(|p| self.nodes[p].field.is_some()) && current.text.is_some();
+            if in_field {
+                value.text = current.text.clone();
+                value.text_style = current.text_style.clone();
+            }
+            let differing = current.differing(&value);
+            if differing.is_empty() {
+                return None;
+            }
+            let mut before = crate::motion::Values::of(&current.style, current.text_style.rgba);
+            before.font = crate::motion::font_of(&current.text_style);
+            let animations = !lilyframe_compiler::motion::same_animations(
+                current.motion.as_ref().and_then(|m| m.animations.as_deref()),
+                value.motion.as_ref().and_then(|m| m.animations.as_deref()),
+            );
+            let opacity = (current.group_opacity != value.group_opacity).then_some(current.group_opacity);
+            let (fields, semantics) = current.style.changes(&value.style);
+            let text = differing.iter().any(|&t| t == prop::TEXT || t == prop::TEXT_STYLE);
+            // Only its colour or its underline (a hover's): the core measures nothing again (the underline is the host's).
+            let colour_only = text
+                && !differing.contains(&prop::TEXT)
+                && TextStyle { rgba: current.text_style.rgba, underline: current.text_style.underline, ..value.text_style.clone() }
+                    == current.text_style;
+            let recoloured = colour_only && value.text_style.rgba != current.text_style.rgba;
+            let text = text && !colour_only;
+            let host = differing.iter().any(|&t| t != prop::STYLE && t != prop::TEXT && t != prop::TEXT_STYLE);
+            let strut = differing.contains(&prop::STRUT);
+            let grid = differing.contains(&prop::GRID) || differing.contains(&prop::GRID_PLACEMENT);
+            let mut fields = fields;
+            if strut {
+                fields |= field::CONTENT;
+            }
+            if grid {
+                fields |= field::DISPLAY;
+            }
+            let children = std::mem::take(&mut self.nodes[n].children);
+            let parent = self.nodes[n].parent;
+            self.nodes[n] = value;
+            self.nodes[n].children = children;
+            self.nodes[n].parent = parent;
+            let outline = differing.contains(&prop::OUTLINE);
+            Some(Changed { node: n, fields, semantics, host, text, recoloured, outline, before, animations, opacity })
+        }
+    }
+
+    /// The nodes in pre-order (the core's insertion order): parents first, children in order.
+    pub fn preorder(&self) -> Vec<usize> {
+        // Records are written in pre-order already.
+        (0..self.nodes.len()).collect()
+    }
+
+    /// Whether `node` is `ancestor` or lies under it.
+    pub fn is_within(&self, node: usize, ancestor: usize) -> bool {
+        let mut at = Some(node);
+        while let Some(n) = at {
+            if n == ancestor {
+                return true;
+            }
+            at = self.nodes[n].parent;
+        }
+        false
+    }
+
+    /// The last node of `node`'s subtree in pre-order.
+    pub fn subtree_end(&self, node: usize) -> usize {
+        let mut last = node;
+        while let Some(&child) = self.nodes[last].children.last() {
+            last = child;
+        }
+        last
+    }
+}
+
+#[cfg(test)]
+mod iframe_record_tests {
+    use super::Node;
+    use lilyframe_compiler::node::{Iframe, Node as CompiledNode, Tree};
+    use lilyframe_compiler::ui::UiStyle;
+
+    fn round_trip(iframe: Iframe) -> super::Iframe {
+        let mut tree = Tree::default();
+        let mut node = CompiledNode::new(UiStyle::initial());
+        node.iframe = Some(Box::new(iframe));
+        let id = tree.add_node(node);
+        let index = std::collections::HashMap::from([(id, 0)]);
+        let bytes = lilyframe_compiler::record::record(&tree, id, &index);
+        *Node::from_record(&bytes).expect("the record reads").iframe.expect("an iframe")
+    }
+
+    #[test]
+    fn an_iframe_record_reads_as_written() {
+        let f = round_trip(Iframe {
+            source: Some("frame.html".into()),
+            file: Some("C:\\site\\frame.html".into()),
+            url: None,
+            srcdoc: Some("<p>Hello</p>".into()),
+            name: None,
+            title: Some("A frame".into()),
+            scripts: true,
+            no_scrolling: true,
+            lazy: false,
+            webview: true,
+            suspend_after: Some(2.5),
+            unload_after: None,
+            keep_alive: false,
+        });
+        assert_eq!(f.source.as_deref(), Some("frame.html"));
+        assert_eq!(f.file.as_deref(), Some("C:\\site\\frame.html"));
+        assert_eq!((f.url.as_deref(), f.name.as_deref()), (None, None));
+        assert_eq!(f.srcdoc.as_deref(), Some("<p>Hello</p>"));
+        assert_eq!(f.title.as_deref(), Some("A frame"));
+        assert_eq!((f.scripts, f.no_scrolling, f.lazy, f.webview, f.keep_alive), (true, true, false, true, false));
+        assert_eq!((f.suspend_after, f.unload_after), (Some(2.5), None));
+    }
+
+    #[test]
+    fn a_web_address_iframe_with_nothing_else() {
+        let f = round_trip(Iframe { url: Some("https://example.com/".into()), lazy: true, ..Default::default() });
+        assert_eq!(f.url.as_deref(), Some("https://example.com/"));
+        assert!(f.source.is_none() && f.srcdoc.is_none() && f.lazy && !f.scripts);
+    }
+}
+
+#[cfg(test)]
+mod animation_record_tests {
+    use super::Node;
+    use lilyframe_compiler::motion::{length, Animation, Direction, Easing, Fill, Keyframe};
+    use lilyframe_compiler::node::{Node as CompiledNode, NodeMotion, Tree};
+    use lilyframe_compiler::ui::{UiLength, UiStyle, UiTransform};
+
+    fn keyframe(offset: f64, width: f64) -> Keyframe {
+        let mut lengths = vec![UiLength::default(); length::COUNT];
+        lengths[0] = UiLength::Points(width);
+        Keyframe {
+            offset,
+            rgba: 0x3366_CCFF,
+            border_rgba: 0,
+            text_rgba: 0,
+            transform: UiTransform::default(),
+            opacity: 1.0,
+            easing: Easing::linear(),
+            lengths: Some(lengths),
+            font: Some(lilyframe_compiler::motion::KeyframeFont { size: 16.0, line_height: 1.25, letter_spacing: 0.5 }),
+        }
+    }
+
+    fn animation() -> Animation {
+        Animation {
+            name: "w".into(),
+            frames: vec![keyframe(0.0, 100.0), keyframe(1.0, 300.0)],
+            duration: 1000.0,
+            delay: -500.0,
+            iterations: 1.0,
+            direction: Direction::Normal,
+            fill: Fill::None,
+            paused: true,
+            fields: lilyframe_compiler::motion::field::LENGTH,
+            lengths: Some(vec![length::WIDTH]),
+        }
+    }
+
+    /// The ANIMATIONS property of a node with `animation`, as the compiler writes it (format 12).
+    fn record(animation: Animation) -> Vec<u8> {
+        let mut tree = Tree::default();
+        let mut node = CompiledNode::new(UiStyle::initial());
+        node.motion = Some(Box::new(NodeMotion { transitions: None, animations: Some(vec![animation]), animated_opacity: None }));
+        let id = tree.add_node(node);
+        let index = std::collections::HashMap::from([(id, 0)]);
+        lilyframe_compiler::record::record(&tree, id, &index)
+    }
+
+    #[test]
+    fn an_animation_with_lengths_reads_as_written() {
+        let read = Node::from_record(&record(animation())).expect("the record reads");
+        let animations = read.motion.and_then(|m| m.animations).expect("its animations");
+        assert_eq!(animations, vec![animation()]);
+    }
+
+    #[test]
+    fn a_format_10_animation_reads_without_lengths() {
+        // Format 10's layout: the format 12 record without its kinds' count, its keyframes' lengths and fonts.
+        let a = Animation {
+            lengths: None,
+            frames: animation().frames.into_iter().map(|k| Keyframe { lengths: None, font: None, ..k }).collect(),
+            ..animation()
+        };
+        let bytes = record(a.clone());
+        let props = super::props(&bytes).expect("its properties");
+        let (_, body) = props.iter().find(|(tag, _)| *tag == super::prop::ANIMATIONS).copied().expect("ANIMATIONS");
+        let mut old = body.to_vec();
+        // The trailing i32 0 and byte 0 of each keyframe (its lengths' count, no font), then the i32 0 after the fields
+        // (the kinds' count).
+        let frame = 8 + 12 + 80 + 8 + 1 + 4;
+        let frames_at = old.len() - 2 * (frame + 5) - 4;
+        for k in (0..2).rev() {
+            let end = frames_at + 4 + (k + 1) * (frame + 5);
+            old.drain(end - 5..end);
+        }
+        old.drain(frames_at - 4..frames_at);
+        let (animations, opacity) = super::animations(&old, 12).or_else(|| super::animations(&old, 11)).or_else(|| super::animations(&old, 10)).expect("format 10 reads");
+        assert_eq!((animations, opacity), (vec![a], None));
+    }
+}

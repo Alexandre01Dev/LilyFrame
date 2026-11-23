@@ -1,0 +1,463 @@
+//! Text selected as in a browser (the C# host's LilyTextSelection): the text lines the core drew, each character's
+//! place on its line (spaces, which the core draws no glyph for, placed from the font's advances), a selection
+//! between two places, words, a whole text, everything, and the copied text with its line breaks as innerText puts them.
+
+use std::collections::HashMap;
+
+use crate::core;
+use crate::document::Document;
+use crate::page::Page;
+use crate::style::{
+    DISPLAY_INLINE, DISPLAY_INLINE_BLOCK, DISPLAY_INLINE_FLEX, DISPLAY_INLINE_GRID, DISPLAY_INLINE_TABLE, DISPLAY_NONE,
+    DISPLAY_TABLE_CELL,
+};
+
+/// How selected text looks and how it is selected.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelectionStyle {
+    pub select_trailing_whitespace: bool,
+    pub background: u32,
+    pub text: u32,
+    pub hold_selects_word: bool,
+    pub hold_delay: f64,
+    pub enabled: bool,
+}
+
+impl SelectionStyle {
+    pub fn windows() -> Self {
+        Self {
+            background: 0x3367D1FF,
+            text: 0xFFFFFFFF,
+            select_trailing_whitespace: true,
+            hold_selects_word: false,
+            hold_delay: 0.5,
+            enabled: true,
+        }
+    }
+    pub fn macos() -> Self {
+        Self { background: 0xB3D7FFFF, text: 0, select_trailing_whitespace: false, ..Self::windows() }
+    }
+    pub fn linux() -> Self {
+        Self { background: 0x3584E4FF, text: 0xFFFFFFFF, select_trailing_whitespace: false, ..Self::windows() }
+    }
+    pub fn platform() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::macos()
+        } else if cfg!(target_os = "linux") {
+            Self::linux()
+        } else {
+            Self::windows()
+        }
+    }
+}
+
+/// A place in a text leaf: the leaf and a character offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place {
+    pub leaf: usize,
+    pub offset: usize,
+}
+
+/// One line of a text leaf, as drawn, in window coordinates.
+#[derive(Debug, Clone)]
+pub struct Line {
+    pub leaf: usize,
+    pub order: usize,
+    pub start: usize,
+    pub characters: Vec<char>,
+    pub starts: Vec<f32>,
+    pub end: f32,
+    pub top: f32,
+    pub bottom: f32,
+    pub baseline: f32,
+    /// For each glyph drawn, the index of its character on the line.
+    pub glyphs: Vec<usize>,
+    /// The leaf's shift its top, bottom and baseline have (the scroll, for what is not fixed).
+    pub shift: f32,
+}
+
+impl Line {
+    pub fn left(&self) -> f32 {
+        self.starts.first().copied().unwrap_or(self.end)
+    }
+}
+
+#[derive(Default)]
+pub struct TextSelection {
+    pub lines: Vec<Line>,
+    by_command: HashMap<usize, usize>,
+    order: Option<HashMap<usize, usize>>,
+    /// The display list's revision and the origin the lines were read at.
+    measured: Option<(u64, (f32, f32))>,
+    pub anchor: Option<Place>,
+    pub focus: Option<Place>,
+}
+
+pub fn is_word_character(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '\'' | '\u{2019}' | '_')
+}
+
+impl TextSelection {
+    pub fn is_empty(&self) -> bool {
+        match (self.anchor, self.focus) {
+            (Some(a), Some(f)) => a == f,
+            _ => true,
+        }
+    }
+
+    /// Reads the lines of every text leaf from the display list (window coordinates: origin, and each leaf's shift).
+    pub fn measure(&mut self, page: &Page, document: &mut Document, origin: (f32, f32), shift: &dyn Fn(usize) -> f32) {
+        // The same display list at the same origin: only the shifts may have changed (a scroll), each line moved by its own.
+        if self.measured == Some((document.paint_revision(), origin)) {
+            for line in &mut self.lines {
+                let dy = shift(line.leaf);
+                if dy != line.shift {
+                    let by = dy - line.shift;
+                    (line.top, line.bottom, line.baseline, line.shift) = (line.top + by, line.bottom + by, line.baseline + by, dy);
+                }
+            }
+            return;
+        }
+        self.measured = Some((document.paint_revision(), origin));
+        if self.order.is_none() {
+            let mut order = HashMap::new();
+            for (i, n) in (0..page.nodes.len()).filter(|&n| page.nodes[n].text.is_some()).enumerate() {
+                order.insert(n, i);
+            }
+            self.order = Some(order);
+        }
+        self.lines.clear();
+        self.by_command.clear();
+        let mut cursors: HashMap<usize, usize> = HashMap::new();
+        let commands = document.paint.clone();
+        for (i, command) in commands.iter().enumerate() {
+            if command.kind != core::PAINT_TEXT {
+                continue;
+            }
+            let Some(leaf) = document.node_of(command.node) else { continue };
+            let Some(full) = page.nodes[leaf].text.as_ref() else { continue };
+            let full: Vec<char> = full.chars().collect();
+            let style = page.nodes[leaf].text_style.clone();
+            let dy = shift(leaf);
+            let start = *cursors.get(&leaf).unwrap_or(&0);
+            let mut cursor = start;
+            let mut characters = Vec::new();
+            let mut starts = Vec::new();
+            let mut glyphs = Vec::new();
+            let mut end: Option<f32> = None;
+            let left = origin.0 + command.rect.x;
+            let spaces = |at: f32,
+                          cursor: &mut usize,
+                          characters: &mut Vec<char>,
+                          starts: &mut Vec<f32>,
+                          end: &mut Option<f32>,
+                          document: &mut Document| {
+                let mut at = at;
+                while *cursor < full.len() && full[*cursor].is_whitespace() {
+                    let space = full[*cursor];
+                    characters.push(space);
+                    starts.push(at);
+                    if space != '\n' && space != '\r' {
+                        at += document.advance(&style, space) as f32;
+                    }
+                    *end = Some(at);
+                    *cursor += 1;
+                    if space == '\n' || space == '\r' && (*cursor >= full.len() || full[*cursor] != '\n') {
+                        break;
+                    }
+                }
+            };
+            let placed: Vec<core::PaintGlyph> = document.glyphs_of(command).to_vec();
+            for glyph in placed {
+                let Some(ch) = char::from_u32(glyph.codepoint) else { continue };
+                let x = origin.0 + glyph.x;
+                spaces(end.unwrap_or(left), &mut cursor, &mut characters, &mut starts, &mut end, document);
+                let window = (full.len() - cursor.min(full.len())).min(4);
+                let found = full[cursor..cursor + window].iter().position(|&c| c == ch).map(|p| p + cursor);
+                if let Some(found) = found {
+                    while cursor < found {
+                        characters.push(full[cursor]);
+                        starts.push(x);
+                        cursor += 1;
+                    }
+                }
+                glyphs.push(characters.len());
+                characters.push(ch);
+                starts.push(x);
+                if found.is_some() {
+                    cursor += 1;
+                }
+                end = Some(x + document.advance(&style, ch) as f32);
+            }
+            spaces(end.unwrap_or(left), &mut cursor, &mut characters, &mut starts, &mut end, document);
+            cursors.insert(leaf, cursor);
+            let right = (origin.0 + command.rect.x + command.rect.width).max(end.unwrap_or(left));
+            let order = self.order.as_ref().unwrap().get(&leaf).copied().unwrap_or(0);
+            self.by_command.insert(i, self.lines.len());
+            self.lines.push(Line {
+                leaf,
+                order,
+                start,
+                characters,
+                starts,
+                end: right,
+                top: origin.1 + command.rect.y + dy,
+                bottom: origin.1 + command.rect.y + command.rect.height + dy,
+                baseline: origin.1 + command.baseline + dy,
+                glyphs,
+                shift: dy,
+            });
+        }
+    }
+
+    /// Whether the lines were read from this display list at this origin (their shifts may be a scroll behind).
+    pub fn is_current(&self, revision: u64, origin: (f32, f32)) -> bool {
+        self.measured == Some((revision, origin))
+    }
+
+    pub fn lines_of(&self, leaf: usize) -> Vec<&Line> {
+        let mut v: Vec<&Line> = self.lines.iter().filter(|l| l.leaf == leaf).collect();
+        v.sort_by_key(|l| l.start);
+        v
+    }
+
+    pub fn line_of(&self, command: usize) -> Option<&Line> {
+        self.by_command.get(&command).map(|&i| &self.lines[i])
+    }
+
+    /// The character boundary nearest `x` on a line.
+    pub fn index_at(line: &Line, x: f32) -> usize {
+        for i in 0..line.starts.len() {
+            let end = if i + 1 < line.starts.len() { line.starts[i + 1] } else { line.end };
+            if x < (line.starts[i] + end) / 2.0 {
+                return i;
+            }
+        }
+        line.starts.len()
+    }
+
+    pub fn clear(&mut self) {
+        self.anchor = None;
+        self.focus = None;
+    }
+
+    pub fn set(&mut self, place: Option<Place>, extend: bool) {
+        match place {
+            None => {
+                if !extend {
+                    self.clear();
+                }
+            }
+            Some(p) => {
+                if !extend || self.anchor.is_none() {
+                    self.anchor = Some(p);
+                }
+                self.focus = Some(p);
+            }
+        }
+    }
+
+    fn line_at(&self, place: Place) -> Option<&Line> {
+        self.lines
+            .iter()
+            .find(|l| l.leaf == place.leaf && place.offset >= l.start && place.offset <= l.start + l.characters.len())
+    }
+
+    pub fn select_word(&mut self, place: Place, trailing_whitespace: bool) {
+        let Some(line) = self.line_at(place) else { return };
+        if line.characters.is_empty() {
+            return;
+        }
+        let i = place.offset.saturating_sub(line.start).min(line.characters.len() - 1);
+        let (from, mut to) = word_range(&line.characters, i);
+        if trailing_whitespace && is_word_character(line.characters[from]) {
+            while to < line.characters.len() && line.characters[to].is_whitespace() {
+                to += 1;
+            }
+        }
+        let (leaf, start) = (line.leaf, line.start);
+        self.anchor = Some(Place { leaf, offset: start + from });
+        self.focus = Some(Place { leaf, offset: start + to });
+    }
+
+    fn texts(&self, page: &Page) -> Vec<usize> {
+        let mut v: Vec<usize> = self.lines.iter().filter(|l| page.nodes[l.leaf].selectable).map(|l| l.leaf).collect();
+        v.sort_by_key(|&n| self.order_of(n));
+        v.dedup();
+        v
+    }
+
+    fn length_of(&self, leaf: usize) -> usize {
+        self.lines.iter().filter(|l| l.leaf == leaf).map(|l| l.start + l.characters.len()).max().unwrap_or(0)
+    }
+
+    pub fn select_break(&mut self, page: &Page, place: Place) {
+        let texts = self.texts(page);
+        let at = texts.iter().position(|&t| t == place.leaf);
+        let length = self.length_of(place.leaf);
+        match at {
+            Some(a) if place.offset >= length && a + 1 < texts.len() => {
+                self.anchor = Some(place);
+                self.focus = Some(Place { leaf: texts[a + 1], offset: 0 });
+            }
+            Some(a) if place.offset == 0 && a > 0 => {
+                self.anchor = Some(Place { leaf: texts[a - 1], offset: self.length_of(texts[a - 1]) });
+                self.focus = Some(place);
+            }
+            _ => {
+                self.anchor = Some(place);
+                self.focus = Some(place);
+            }
+        }
+    }
+
+    pub fn select_text(&mut self, place: Place) {
+        let length: usize = self.lines.iter().filter(|l| l.leaf == place.leaf).map(|l| l.characters.len()).sum();
+        self.anchor = Some(Place { leaf: place.leaf, offset: 0 });
+        self.focus = Some(Place { leaf: place.leaf, offset: length });
+    }
+
+    pub fn select_all(&mut self, page: &Page) {
+        let selectable: Vec<&Line> = self.lines.iter().filter(|l| page.nodes[l.leaf].selectable).collect();
+        let (Some(first), Some(last)) =
+            (selectable.iter().min_by_key(|l| (l.order, l.start)), selectable.iter().max_by_key(|l| (l.order, l.start)))
+        else {
+            return;
+        };
+        self.anchor = Some(Place { leaf: first.leaf, offset: 0 });
+        self.focus = Some(Place { leaf: last.leaf, offset: last.start + last.characters.len() });
+    }
+
+    fn order_of(&self, leaf: usize) -> usize {
+        self.order.as_ref().and_then(|o| o.get(&leaf).copied()).unwrap_or(0)
+    }
+
+    fn ordered(&self) -> (Place, Place) {
+        let (a, f) = (self.anchor.unwrap(), self.focus.unwrap());
+        if (self.order_of(a.leaf), a.offset) <= (self.order_of(f.leaf), f.offset) { (a, f) } else { (f, a) }
+    }
+
+    /// The part of a line selected (character indices on the line), if any.
+    pub fn range(&self, page: &Page, line: &Line) -> Option<(usize, usize)> {
+        if self.is_empty() || !page.nodes[line.leaf].selectable {
+            return None;
+        }
+        let (from, to) = self.ordered();
+        let (fo, to_o) = (self.order_of(from.leaf), self.order_of(to.leaf));
+        if line.order < fo || line.order > to_o {
+            return None;
+        }
+        let start = if line.order == fo { from.offset.saturating_sub(line.start) } else { 0 };
+        let end = if line.order == to_o {
+            (to.offset as isize - line.start as isize).clamp(0, line.characters.len() as isize) as usize
+        } else {
+            line.characters.len()
+        };
+        (end > start).then_some((start, end))
+    }
+
+    /// The selected text: a text's lines joined by spaces, texts by the line breaks between them.
+    pub fn text(&self, page: &Page) -> String {
+        if self.is_empty() {
+            return String::new();
+        }
+        let (from, to) = self.ordered();
+        let mut text = String::new();
+        let mut previous = (from.offset > 0 && from.offset >= self.length_of(from.leaf)).then_some(from.leaf);
+        let mut lines: Vec<&Line> = self.lines.iter().collect();
+        lines.sort_by_key(|l| (l.order, l.start));
+        for line in lines {
+            let range = self.range(page, line);
+            let ends_here = range.is_none() && previous.is_some() && line.leaf == to.leaf && to.offset == 0 && line.start == 0;
+            if range.is_none() && !ends_here {
+                continue;
+            }
+            match previous {
+                Some(p) if p != line.leaf => text.push_str(&breaks(page, p, line.leaf)),
+                Some(p) if p == line.leaf && !text.is_empty() && !text.ends_with(char::is_whitespace) => text.push(' '),
+                _ => {}
+            }
+            if let Some((a, b)) = range {
+                text.extend(&line.characters[a..b]);
+            }
+            previous = Some(line.leaf);
+            if ends_here {
+                break;
+            }
+        }
+        if !text.is_empty() && text.chars().all(|c| c == '\n' || c == '\t') {
+            return "\n".into();
+        }
+        text
+    }
+
+    /// Whether the point is over selectable text.
+    pub fn over(&self, page: &Page, x: f32, y: f32) -> bool {
+        self.lines.iter().any(|l| page.nodes[l.leaf].selectable && y >= l.top && y < l.bottom && x >= l.left() && x < l.end)
+    }
+}
+
+fn word_range(characters: &[char], i: usize) -> (usize, usize) {
+    let kind = |c: char| -> u8 {
+        if is_word_character(c) {
+            0
+        } else if c.is_whitespace() {
+            1
+        } else {
+            2
+        }
+    };
+    let k = kind(characters[i]);
+    let (mut from, mut to) = (i, i + 1);
+    while from > 0 && kind(characters[from - 1]) == k {
+        from -= 1;
+    }
+    while to < characters.len() && kind(characters[to]) == k {
+        to += 1;
+    }
+    (from, to)
+}
+
+/// What separates two texts in copied text: the most a box edge between them asks for, and a line break per br.
+fn breaks(page: &Page, a: usize, b: usize) -> String {
+    let (mut lines, mut tab) = (0usize, false);
+    let edge = |n: usize, lines: &mut usize, tab: &mut bool| {
+        let node = &page.nodes[n];
+        if node.tag.as_deref() == Some("p") {
+            *lines = (*lines).max(2);
+        } else if node.style.display() == DISPLAY_TABLE_CELL {
+            *tab = true;
+        } else if !matches!(
+            node.style.display(),
+            DISPLAY_INLINE
+                | DISPLAY_INLINE_BLOCK
+                | DISPLAY_INLINE_FLEX
+                | DISPLAY_INLINE_GRID
+                | DISPLAY_INLINE_TABLE
+                | DISPLAY_NONE
+        ) {
+            *lines = (*lines).max(1);
+        }
+    };
+    let mut n = page.nodes[a].parent;
+    while let Some(p) = n {
+        if page.is_within(b, p) {
+            break;
+        }
+        edge(p, &mut lines, &mut tab);
+        n = page.nodes[p].parent;
+    }
+    let mut n = page.nodes[b].parent;
+    while let Some(p) = n {
+        if page.is_within(a, p) {
+            break;
+        }
+        edge(p, &mut lines, &mut tab);
+        n = page.nodes[p].parent;
+    }
+    let between = (a + 1..b).filter(|&i| page.nodes[i].line_break).count();
+    if lines == 0 && between == 0 {
+        return if tab { "\t".into() } else { String::new() };
+    }
+    "\n".repeat(lines.max(between))
+}

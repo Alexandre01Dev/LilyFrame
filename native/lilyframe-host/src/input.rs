@@ -1,0 +1,1141 @@
+//! A view's input (the C# host's LilyFrameView pointer, keyboard, selection and field handlers): the wheel, the
+//! scrollbar, presses that focus and click (links to `#id` scroll), text selected by dragging, double and triple
+//! presses, fields edited, Tab and Shift+Tab, Enter and Space, the scrolling keys, Ctrl+A and Ctrl+C, and the cursor.
+
+use std::time::Instant;
+
+use crate::page::Control;
+use crate::selection::{Line, Place, TextSelection};
+use crate::style::{
+    DISPLAY_FLEX, DISPLAY_GRID, DISPLAY_INLINE, DISPLAY_INLINE_BLOCK, DISPLAY_INLINE_FLEX, DISPLAY_INLINE_GRID,
+    DISPLAY_INLINE_TABLE, DISPLAY_NONE, DISPLAY_TABLE, DISPLAY_TABLE_FOOTER_GROUP, DISPLAY_TABLE_HEADER_GROUP, DISPLAY_TABLE_ROW,
+    DISPLAY_TABLE_ROW_GROUP, POSITION_ABSOLUTE,
+};
+use crate::view::{CURSOR_POINTER, CURSOR_TEXT, CursorShape, Host, View};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerKind {
+    Move,
+    Down,
+    Up,
+    /// The wheel: `notches` positive scroll down.
+    Scroll,
+}
+
+/// A pointer event in window coordinates.
+#[derive(Debug, Clone, Copy)]
+pub struct Pointer {
+    pub kind: PointerKind,
+    pub x: f32,
+    pub y: f32,
+    /// 0 left, 1 right, 2 middle.
+    pub button: u32,
+    pub notches: f32,
+    pub shift: bool,
+}
+
+/// GLFW's key codes and modifiers, as the engine passes them.
+pub mod keys {
+    pub const SPACE: i32 = 32;
+    pub const A: i32 = 65;
+    pub const C: i32 = 67;
+    pub const V: i32 = 86;
+    pub const X: i32 = 88;
+    pub const Y: i32 = 89;
+    pub const Z: i32 = 90;
+    pub const ESCAPE: i32 = 256;
+    pub const ENTER: i32 = 257;
+    pub const TAB: i32 = 258;
+    pub const BACKSPACE: i32 = 259;
+    pub const DELETE: i32 = 261;
+    pub const RIGHT: i32 = 262;
+    pub const LEFT: i32 = 263;
+    pub const DOWN: i32 = 264;
+    pub const UP: i32 = 265;
+    pub const PAGE_UP: i32 = 266;
+    pub const PAGE_DOWN: i32 = 267;
+    pub const HOME: i32 = 268;
+    pub const END: i32 = 269;
+    pub const KP_ENTER: i32 = 335;
+    pub const MOD_SHIFT: i32 = 1;
+    pub const MOD_CONTROL: i32 = 2;
+    pub const MOD_ALT: i32 = 4;
+    pub const MOD_SUPER: i32 = 8;
+    pub const RELEASE: i32 = 0;
+    pub const PRESS: i32 = 1;
+    pub const REPEAT: i32 = 2;
+
+    /// A key as the DOM names it (KeyboardEvent.key), for the keys a page listens to.
+    pub fn name(key: i32, mods: i32) -> String {
+        match key {
+            ENTER | KP_ENTER => "Enter".into(),
+            ESCAPE => "Escape".into(),
+            TAB => "Tab".into(),
+            BACKSPACE => "Backspace".into(),
+            DELETE => "Delete".into(),
+            LEFT => "ArrowLeft".into(),
+            RIGHT => "ArrowRight".into(),
+            UP => "ArrowUp".into(),
+            DOWN => "ArrowDown".into(),
+            HOME => "Home".into(),
+            END => "End".into(),
+            PAGE_UP => "PageUp".into(),
+            PAGE_DOWN => "PageDown".into(),
+            SPACE => " ".into(),
+            k if (65..=90).contains(&k) => {
+                let c = k as u8 as char;
+                if mods & MOD_SHIFT != 0 { c.to_string() } else { c.to_ascii_lowercase().to_string() }
+            }
+            k if (48..=57).contains(&k) => (k as u8 as char).to_string(),
+            _ => "Unidentified".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SelectionPoint {
+    place: Place,
+    past_end: bool,
+    inert: bool,
+}
+
+fn distance(a: (f32, f32), b: (f32, f32)) -> f32 {
+    ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
+}
+
+impl View {
+    /// A pointer event; returns whether the view used it. `cursor` is what the pointer looks like afterwards.
+    pub fn pointer(&mut self, host: &mut dyn Host, e: Pointer) -> bool {
+        // The text's lines for a press, a release or a drag (a move over the page needs none: the text cursor is found from
+        // the text commands' boxes; measuring every line of a big page at each move brought all of it back in memory).
+        if e.kind != PointerKind::Move || self.selecting || self.field_selecting {
+            self.measure_lines();
+        }
+        let local = (e.x - self.bounds.x, e.y - self.bounds.y);
+        if e.kind == PointerKind::Up && e.button == 0 {
+            self.states_active = None;
+        }
+        if self.field_wheel(&e, local) {
+            return true;
+        }
+        // The wheel scrolls the innermost page under the pointer that can scroll that way: an iframe's first.
+        if e.kind == PointerKind::Scroll && self.iframe_pointer(host, &e, local) {
+            return true;
+        }
+        if self.scroll_pointer(&e, local) {
+            self.states_at = None;
+            return true;
+        }
+        self.states_at = Some(local);
+        if e.kind == PointerKind::Down && e.button == 0 && self.options.states {
+            self.states_active = self.deepest_at(local.0, local.1);
+        }
+        // Over an iframe showing a page of ours (or pressed in one): its page's.
+        if self.iframe_pointer(host, &e, local) {
+            return true;
+        }
+        let over = self.hit_at(local.0, local.1);
+        // Over an iframe the host shows itself (a web view): its page's pointer.
+        if let Some(frame) = self.deepest_at(local.0, local.1)
+            && self.page.nodes[frame].tag.as_deref() == Some("iframe")
+            && host.frame_pointer(frame, &e)
+        {
+            return true;
+        }
+        if self.field_pointer(host, &e, (e.x, e.y), over) {
+            return true;
+        }
+        if self.select_pointer(&e, local, over) {
+            return true;
+        }
+        match e.kind {
+            PointerKind::Move => self.hover(over),
+            PointerKind::Down if e.button == 0 => {
+                self.hover(over);
+                self.pressed = over;
+                let f = self.focusable_at(local.0, local.1);
+                self.doc.focus(&self.page, f, false);
+                if let Some(o) = over
+                    && self.page.nodes[o].pressed_rgba != 0
+                {
+                    let rgba = self.page.nodes[o].pressed_rgba;
+                    self.doc.set_background(o, rgba);
+                }
+            }
+            PointerKind::Up if e.button == 0 => {
+                let pressed = self.pressed.take();
+                if let Some(p) = pressed {
+                    let rgba = self.background(p, p == over.unwrap_or(usize::MAX));
+                    self.doc.set_background(p, rgba);
+                    if Some(p) == over {
+                        self.activate(p);
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.cursor = self.cursor_for(over, (e.x, e.y));
+        true
+    }
+
+    fn background(&self, n: usize, hovered: bool) -> u32 {
+        let node = &self.page.nodes[n];
+        if hovered && node.hover_rgba != 0 { node.hover_rgba } else { node.style.rgba() }
+    }
+
+    pub(crate) fn hover(&mut self, over: Option<usize>) {
+        if over == self.hovered {
+            return;
+        }
+        if let Some(h) = self.hovered
+            && Some(h) != self.pressed
+        {
+            let rgba = self.background(h, false);
+            self.doc.set_background(h, rgba);
+        }
+        self.hovered = over;
+        if let Some(o) = over
+            && Some(o) != self.pressed
+        {
+            let rgba = self.background(o, true);
+            self.doc.set_background(o, rgba);
+        }
+    }
+
+    /// A list box's option chosen: the only one (a click), or added or taken away (`toggle`, Ctrl on a multiple one);
+    /// the chosen ones white on #767676, the others in the list's colour (Edge 158).
+    pub fn choose_list_option(&mut self, option: usize, toggle: bool) {
+        let mut list = self.page.nodes[option].parent;
+        while let Some(l) = list.filter(|&l| self.page.nodes[l].control != Control::ListBox) {
+            list = self.page.nodes[l].parent;
+        }
+        let Some(list) = list else { return };
+        if self.page.nodes[option].disabled || self.page.nodes[list].disabled {
+            return;
+        }
+        let multiple = self.page.nodes[list].multiple;
+        let text_rgba = self.page.nodes[list].list_text_rgba;
+        // The list's subtree: the nodes after it in preorder while they are under it.
+        let mut options = Vec::new();
+        let mut stack = vec![list];
+        while let Some(n) = stack.pop() {
+            if self.page.nodes[n].control == Control::ListOption {
+                options.push(n);
+            }
+            stack.extend(self.page.nodes[n].children.iter().rev());
+        }
+        for other in options {
+            let was = self.page.nodes[other].checked;
+            let chosen = if toggle && multiple { if other == option { !was } else { was } } else { other == option };
+            if chosen == was && other != option {
+                continue;
+            }
+            self.page.nodes[other].checked = chosen;
+            // Its own background too: the pointer leaving it puts that back.
+            let rgba = if chosen { 0x767676FF } else { 0 };
+            self.page.nodes[other].style.set_rgba(rgba);
+            self.doc.set_background(other, rgba);
+            if let Some(leaf) = self.page.nodes[other].children.iter().copied().find(|&c| self.page.nodes[c].text.is_some()) {
+                self.page.nodes[leaf].text_style.rgba = if chosen { 0xFFFFFFFF } else { text_rgba };
+                self.doc.text_changed(&self.page, leaf);
+            }
+        }
+    }
+
+    /// The arrows in a focused list box: the option after or before the chosen one, alone.
+    fn list_box_key(&mut self, key: i32) -> bool {
+        use keys::*;
+        if !matches!(key, DOWN | UP | HOME | END) {
+            return false;
+        }
+        let Some(list) = self.doc.focused().0.filter(|&f| self.page.nodes[f].control == Control::ListBox) else { return false };
+        let mut options = Vec::new();
+        let mut stack = vec![list];
+        while let Some(n) = stack.pop() {
+            if self.page.nodes[n].control == Control::ListOption && !self.page.nodes[n].disabled {
+                options.push(n);
+            }
+            stack.extend(self.page.nodes[n].children.iter().rev());
+        }
+        if options.is_empty() {
+            return true;
+        }
+        let at = options.iter().rposition(|&o| self.page.nodes[o].checked);
+        let next = match key {
+            DOWN => at.map_or(0, |a| (a + 1).min(options.len() - 1)),
+            UP => at.map_or(0, |a| a.saturating_sub(1)),
+            HOME => 0,
+            _ => options.len() - 1,
+        };
+        self.choose_list_option(options[next], false);
+        true
+    }
+
+    /// A click on a button or a link: its counter counts; a `#id` link scrolls to its target.
+    pub fn activate(&mut self, n: usize) {
+        if self.page.nodes[n].control == Control::ListOption {
+            let toggle = self.ctrl;
+            self.choose_list_option(n, toggle);
+            return;
+        }
+        // A checkbox toggles, a radio button is checked (the others of its group unchecked); a label does it to its
+        // control (its for attribute's, else the one in it), as a browser does.
+        if let Some(t) = self.toggle_of(n).filter(|&t| !self.page.nodes[t].disabled) {
+            if self.page.nodes[t].control == Control::Checkbox {
+                self.page.nodes[t].checked = !self.page.nodes[t].checked;
+            } else if !self.page.nodes[t].checked {
+                let group = self.page.nodes[t].form.as_ref().and_then(|f| f.radio.clone());
+                if let Some(group) = group {
+                    for node in self.page.nodes.iter_mut() {
+                        if node.control == Control::Radio && node.form.as_ref().and_then(|f| f.radio.as_deref()) == Some(group.as_str()) {
+                            node.checked = false;
+                        }
+                    }
+                }
+                self.page.nodes[t].checked = true;
+            }
+        }
+        if let Some(counter) = self.page.nodes[n].counter.clone() {
+            let clicks = self.clicks.entry(n).or_insert(0);
+            *clicks += 1;
+            let text = if *clicks == 1 { counter.one.clone() } else { counter.many.replace("{n}", &clicks.to_string()) };
+            if let Some(label) = counter.label {
+                self.page.nodes[label].text = Some(text);
+                self.doc.text_changed(&self.page, label);
+            }
+        }
+        if let Some(href) = self.page.nodes[n].href.clone()
+            && let Some(id) = href.strip_prefix('#')
+        {
+            self.scroll_to_id(&percent_decode(id));
+        }
+    }
+
+    /// The checkbox or radio button a click on `n` acts on: itself, or a label's (its `for`'s, else the one in it).
+    fn toggle_of(&self, n: usize) -> Option<usize> {
+        let node = &self.page.nodes[n];
+        if node.is_toggle() {
+            return Some(n);
+        }
+        if node.tag.as_deref() != Some("label") {
+            return None;
+        }
+        if let Some(id) = node.form.as_ref().and_then(|f| f.label_for.as_deref()) {
+            return self.page.nodes.iter().position(|o| o.name.as_deref() == Some(id) && o.is_toggle());
+        }
+        let mut stack = vec![n];
+        while let Some(m) = stack.pop() {
+            if self.page.nodes[m].is_toggle() {
+                return Some(m);
+            }
+            stack.extend(self.page.nodes[m].children.iter().rev().copied());
+        }
+        None
+    }
+
+    /// Whether a point of the window is over the page's selectable text: its lines when they are current, otherwise its
+    /// text commands' boxes (the C# LilyTextSelection.Over).
+    fn over_text(&self, x: f32, y: f32) -> bool {
+        let origin = (self.bounds.x, self.bounds.y);
+        if self.selection.is_current(self.doc.paint_revision(), origin) {
+            return self.selection.over(&self.page, x, y);
+        }
+        self.doc.paint.iter().any(|c| {
+            if c.kind != crate::core::PAINT_TEXT {
+                return false;
+            }
+            let Some(leaf) = self.doc.node_of(c.node).filter(|&n| self.page.nodes[n].selectable) else { return false };
+            let (left, top) = (origin.0 + c.rect.x, origin.1 + c.rect.y + self.shift(Some(leaf)));
+            y >= top && y < top + c.rect.height && x >= left && x < left + c.rect.width
+        })
+    }
+
+    fn cursor_for(&self, over: Option<usize>, p: (f32, f32)) -> CursorShape {
+        let Some(n) = over else { return CursorShape::Default };
+        let keyword = self.page.nodes[n].cursor.keyword;
+        if keyword == 0 {
+            if self.field_node_of(Some(n)).is_some()
+                || self.options.selection.enabled && self.over_text(p.0, p.1)
+            {
+                return CursorShape::Keyword(CURSOR_TEXT);
+            }
+            return if self.page.nodes[n].click { CursorShape::Keyword(CURSOR_POINTER) } else { CursorShape::Default };
+        }
+        CursorShape::Keyword(keyword)
+    }
+
+    /// The wheel, and the scrollbar's arrows, thumb and track.
+    fn scroll_pointer(&mut self, e: &Pointer, local: (f32, f32)) -> bool {
+        let g = self.bar_geometry();
+        let p = (e.x, e.y);
+        let on_bar = g.shown && g.bar.contains(p.0, p.1);
+        let arrow = if g.up.contains(p.0, p.1) {
+            -1
+        } else if g.down.contains(p.0, p.1) {
+            1
+        } else {
+            0
+        };
+        match e.kind {
+            PointerKind::Scroll if self.scrolls() => {
+                let delta = self.options.behavior.wheel_delta(e.notches as f64, self.bounds.h as f64);
+                self.scroll_by(delta, true);
+                true
+            }
+            PointerKind::Down if e.button == 0 && on_bar => {
+                if arrow != 0 {
+                    self.bar.pressed_arrow = arrow;
+                    self.arrow_pressed = Instant::now();
+                    self.arrow_repeated = self.arrow_pressed;
+                    self.scroll_by(arrow as f64 * self.options.behavior.arrow_step, false);
+                } else if g.thumb.contains(p.0, p.1) {
+                    self.motion.stop();
+                    self.bar.dragging = true;
+                    self.drag_start_y = local.1;
+                    self.drag_start_scroll = self.scroll_y;
+                } else {
+                    let page = self.bounds.h as f64 * self.options.behavior.page_fraction;
+                    self.scroll_by(if p.1 < g.thumb.y { -page } else { page }, false);
+                }
+                true
+            }
+            PointerKind::Move if self.bar.dragging => {
+                let room = g.bar.h - g.up.h - g.down.h - g.thumb.h;
+                let max = self.max_scroll_y();
+                let to = (self.drag_start_scroll + (local.1 - self.drag_start_y) * if room > 0.0 { max / room } else { 0.0 })
+                    .clamp(0.0, max);
+                self.set_scroll_y(to);
+                true
+            }
+            PointerKind::Up if e.button == 0 && (self.bar.dragging || self.bar.pressed_arrow != 0) => {
+                self.bar.dragging = false;
+                self.bar.pressed_arrow = 0;
+                true
+            }
+            PointerKind::Move => {
+                self.bar.hot = on_bar;
+                self.bar.over_thumb = on_bar && g.thumb.contains(p.0, p.1);
+                self.bar.over_arrow = if on_bar { arrow } else { 0 };
+                if on_bar {
+                    self.bar.touch();
+                    self.hover(None);
+                    self.cursor = CursorShape::Default;
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Selecting text as a browser does: a press outside buttons and links, Shift extends, double and triple presses.
+    fn select_pointer(&mut self, e: &Pointer, local: (f32, f32), over: Option<usize>) -> bool {
+        let p = (e.x, e.y);
+        match e.kind {
+            PointerKind::Down
+                if e.button == 0
+                    && !over.is_some_and(|o| {
+                        self.page.nodes[o].is_clickable()
+                            || matches!(
+                                self.page.nodes[o].control,
+                                Control::Checkbox | Control::Radio | Control::Select | Control::ListBox | Control::ListOption
+                            )
+                            || self.page.nodes[o].tag.as_deref() == Some("label")
+                    })
+                    && self.options.selection.enabled =>
+            {
+                let now = Instant::now();
+                let again = now.duration_since(self.down_at).as_secs_f64() < 0.5 && distance(p, self.down_point) < 5.0;
+                self.presses = if again { self.presses % 3 + 1 } else { 1 };
+                (self.down_at, self.down_point, self.drag_point, self.held) = (now, p, p, false);
+                let at = self.selection_at(p);
+                let place = at.map(|a| a.place);
+                match (self.presses, at) {
+                    (2, Some(word)) if !word.past_end => {
+                        let trailing = self.options.selection.select_trailing_whitespace;
+                        self.selection.select_word(word.place, trailing);
+                    }
+                    (2, Some(a)) if a.inert => self.selection.clear(),
+                    (2, Some(a)) => self.selection.select_break(&self.page, a.place),
+                    (3, Some(a)) => self.selection.select_text(a.place),
+                    _ => self.selection.set(place, e.shift),
+                }
+                self.selecting = true;
+                let f = self.focusable_at(local.0, local.1);
+                self.doc.focus(&self.page, f, false);
+                true
+            }
+            PointerKind::Move if self.selecting => {
+                self.drag_point = p;
+                if distance(p, self.down_point) >= 4.0 {
+                    self.held = true;
+                }
+                if self.presses == 1 && self.held {
+                    let place = self.selection_at(p).map(|a| a.place);
+                    self.selection.set(place, true);
+                }
+                self.cursor = CursorShape::Keyword(CURSOR_TEXT);
+                true
+            }
+            PointerKind::Up if e.button == 0 && self.selecting => {
+                self.selecting = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Each frame while selecting: hold still to select the word; drag past the window's edge to scroll.
+    pub(crate) fn select_step(&mut self) {
+        if !self.selecting {
+            return;
+        }
+        let style = &self.options.selection;
+        if !self.held
+            && self.presses == 1
+            && style.hold_selects_word
+            && self.down_at.elapsed().as_secs_f64() >= style.hold_delay
+            && let Some(held) = self.selection_at(self.down_point).filter(|a| !a.past_end)
+        {
+            let trailing = style.select_trailing_whitespace;
+            self.selection.select_word(held.place, trailing);
+            self.held = true;
+        }
+        let above = self.bounds.y - self.drag_point.1;
+        let below = self.drag_point.1 - (self.bounds.y + self.bounds.h);
+        if self.scrolls() && (above > 0.0 || below > 0.0) {
+            let step = (above.max(below) / 2.0 + 2.0).min(40.0);
+            let to = (self.scroll_y + if below > 0.0 { step } else { -step }).clamp(0.0, self.max_scroll_y());
+            self.set_scroll_y(to);
+            let y = self.drag_point.1.clamp(self.bounds.y, self.bounds.y + self.bounds.h - 1.0);
+            let place = self.selection_at((self.drag_point.0, y)).map(|a| a.place);
+            self.selection.set(place, true);
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        self.measure_lines();
+        self.selection.select_all(&self.page);
+    }
+
+    pub fn selected_text(&self) -> String {
+        self.selection.text(&self.page)
+    }
+
+    /// Selects the word at a point of the window, as a double click does.
+    pub fn select_word_at(&mut self, x: f32, y: f32) {
+        self.measure_lines();
+        if let Some(at) = self.selection_at((x, y)) {
+            if at.inert {
+                self.selection.clear();
+            } else if at.past_end {
+                self.selection.select_break(&self.page, at.place);
+            } else {
+                let trailing = self.options.selection.select_trailing_whitespace;
+                self.selection.select_word(at.place, trailing);
+            }
+        }
+    }
+
+    /// A press at the first point and a drag to the second.
+    pub fn select_from_to(&mut self, x0: f32, y0: f32, x1: f32, y1: f32) {
+        self.measure_lines();
+        let a = self.selection_at((x0, y0)).map(|a| a.place);
+        self.selection.set(a, false);
+        let b = self.selection_at((x1, y1)).map(|a| a.place);
+        self.selection.set(b, true);
+    }
+
+    // ---- Where a point is in the text, as Blink's PositionForPoint finds it ----
+
+    fn selection_at(&self, p: (f32, f32)) -> Option<SelectionPoint> {
+        let node = self.deepest_at(p.0 - self.bounds.x, p.1 - self.bounds.y).unwrap_or(self.page.root());
+        let mut at = Some(node);
+        while let Some(n) = at {
+            if self.page.nodes[n].control == Control::Button || self.page.nodes[n].tag.as_deref() == Some("button") {
+                return self.place_after(n).map(|b| SelectionPoint { inert: true, ..b });
+            }
+            at = self.page.nodes[n].parent;
+        }
+        self.position_for_point(node, p)
+    }
+
+    fn position_for_point(&self, n: usize, p: (f32, f32)) -> Option<SelectionPoint> {
+        let node = &self.page.nodes[n];
+        if node.text.is_some() {
+            return in_lines(&self.page, &self.lines(n), p).or_else(|| self.place_after(n));
+        }
+        if self.is_inline_level(n) && !self.is_atomic_inline(n) {
+            return self.position_for_point(self.containing_block(n), p);
+        }
+        if node.image.as_ref().is_some_and(|i| !i.is_background) || node.media.is_some() || node.field.is_some() {
+            return self.place_after(n);
+        }
+        self.in_block(n, p)
+    }
+
+    fn lines(&self, n: usize) -> Vec<Line> {
+        if self.page.nodes[n].text.is_none() {
+            return Vec::new();
+        }
+        self.selection.lines_of(n).into_iter().cloned().collect()
+    }
+
+    fn in_block(&self, block: usize, p: (f32, f32)) -> Option<SelectionPoint> {
+        let children = self.candidates(block);
+        if children.is_empty() {
+            return self.place_after(block);
+        }
+        if children.len() == 1 && children[0].node.is_none() {
+            return in_lines(&self.page, &children[0].lines, p).or_else(|| self.place_after(block));
+        }
+        let display = self.page.nodes[block].style.display();
+        if matches!(
+            display,
+            DISPLAY_FLEX
+                | DISPLAY_INLINE_FLEX
+                | DISPLAY_GRID
+                | DISPLAY_INLINE_GRID
+                | DISPLAY_TABLE
+                | DISPLAY_INLINE_TABLE
+                | DISPLAY_TABLE_ROW_GROUP
+                | DISPLAY_TABLE_HEADER_GROUP
+                | DISPLAY_TABLE_FOOTER_GROUP
+                | DISPLAY_TABLE_ROW
+        ) {
+            let nearest = children.iter().min_by(|a, b| a.distance(p).total_cmp(&b.distance(p))).unwrap();
+            return self.enter(nearest, p);
+        }
+        for child in &children {
+            if p.1 < child.bottom {
+                return self.enter(child, p);
+            }
+        }
+        self.enter(children.last().unwrap(), p)
+    }
+
+    fn enter(&self, child: &Candidate, p: (f32, f32)) -> Option<SelectionPoint> {
+        match child.node {
+            None => in_lines(&self.page, &child.lines, p),
+            Some(n) => self.position_for_point(n, p),
+        }
+    }
+
+    fn candidates(&self, block: usize) -> Vec<Candidate> {
+        let mut out = Vec::new();
+        let mut run: Vec<Line> = Vec::new();
+        let end_run = |run: &mut Vec<Line>, out: &mut Vec<Candidate>| {
+            if run.is_empty() {
+                return;
+            }
+            let lines = std::mem::take(run);
+            let left = lines.iter().map(Line::left).fold(f32::MAX, f32::min);
+            let top = lines.iter().map(|l| l.top).fold(f32::MAX, f32::min);
+            let right = lines.iter().map(|l| l.end).fold(f32::MIN, f32::max);
+            let bottom = lines.iter().map(|l| l.bottom).fold(f32::MIN, f32::max);
+            out.push(Candidate { node: None, lines, left, top, right, bottom });
+        };
+        for &child in &self.page.nodes[block].children {
+            let c = &self.page.nodes[child];
+            if c.text.is_none()
+                && (c.style.display() == DISPLAY_NONE
+                    || c.style.position() == POSITION_ABSOLUTE
+                    || c.fixed
+                    || self.doc.box_of(child).is_none())
+            {
+                continue;
+            }
+            if self.is_inline_level(child) {
+                if c.text.is_some() {
+                    run.extend(self.lines(child));
+                } else {
+                    for d in child..=self.page.subtree_end(child) {
+                        if self.in_flow(d) {
+                            run.extend(self.lines(d));
+                        }
+                    }
+                }
+                continue;
+            }
+            end_run(&mut run, &mut out);
+            let b = self.doc.box_of(child).unwrap();
+            let left = self.bounds.x + b.x as f32;
+            let top = self.bounds.y + b.y as f32 + self.shift(Some(child));
+            out.push(Candidate {
+                node: Some(child),
+                lines: Vec::new(),
+                left,
+                top,
+                right: left + b.width as f32,
+                bottom: top + b.height as f32,
+            });
+        }
+        end_run(&mut run, &mut out);
+        out
+    }
+
+    fn in_flow(&self, n: usize) -> bool {
+        let mut at = Some(n);
+        while let Some(x) = at {
+            let node = &self.page.nodes[x];
+            if node.style.position() == POSITION_ABSOLUTE || node.fixed || node.style.display() == DISPLAY_NONE {
+                return false;
+            }
+            if !self.is_inline_level(x) {
+                break;
+            }
+            at = node.parent;
+        }
+        true
+    }
+
+    fn place_after(&self, n: usize) -> Option<SelectionPoint> {
+        let mut last = None;
+        let mut after = false;
+        let end = self.page.subtree_end(n);
+        for m in 0..self.page.nodes.len() {
+            if m == n {
+                after = true;
+                continue;
+            }
+            let node = &self.page.nodes[m];
+            if node.text.is_none() || !node.selectable || self.selection.lines_of(m).is_empty() {
+                continue;
+            }
+            if after && !(m > n && m <= end) {
+                let inert = !self.in_flow_of(m);
+                return Some(SelectionPoint { place: Place { leaf: m, offset: 0 }, past_end: true, inert });
+            }
+            if !after {
+                last = Some(m);
+            }
+        }
+        let last = last?;
+        let length: usize = self.selection.lines_of(last).iter().map(|l| l.characters.len()).sum();
+        Some(SelectionPoint { place: Place { leaf: last, offset: length }, past_end: true, inert: false })
+    }
+
+    fn in_flow_of(&self, text: usize) -> bool {
+        let mut at = Some(text);
+        while let Some(n) = at {
+            if self.page.nodes[n].style.position() == POSITION_ABSOLUTE || self.page.nodes[n].fixed {
+                return false;
+            }
+            at = self.page.nodes[n].parent;
+        }
+        true
+    }
+
+    fn is_inline_level(&self, n: usize) -> bool {
+        let node = &self.page.nodes[n];
+        node.text.is_some()
+            || node.line_break
+            || matches!(
+                node.style.display(),
+                DISPLAY_INLINE | DISPLAY_INLINE_BLOCK | DISPLAY_INLINE_FLEX | DISPLAY_INLINE_GRID | DISPLAY_INLINE_TABLE
+            )
+    }
+
+    fn is_atomic_inline(&self, n: usize) -> bool {
+        matches!(
+            self.page.nodes[n].style.display(),
+            DISPLAY_INLINE_BLOCK | DISPLAY_INLINE_FLEX | DISPLAY_INLINE_GRID | DISPLAY_INLINE_TABLE
+        )
+    }
+
+    fn containing_block(&self, n: usize) -> usize {
+        let mut at = self.page.nodes[n].parent;
+        while let Some(p) = at {
+            if !self.is_inline_level(p) || self.is_atomic_inline(p) {
+                return p;
+            }
+            at = self.page.nodes[p].parent;
+        }
+        self.page.root()
+    }
+
+    // ---- Fields ----
+
+    fn field_wheel(&mut self, e: &Pointer, local: (f32, f32)) -> bool {
+        if e.kind != PointerKind::Scroll {
+            return false;
+        }
+        let Some(n) = self.field_node_of(self.deepest_at(local.0, local.1)) else { return false };
+        if !self.fields.get(&n).is_some_and(|f| f.multiline()) {
+            return false;
+        }
+        let max = self.field_max_scroll_y(n);
+        let now = self.field_scroll_y.get(&n).copied().unwrap_or(0.0);
+        let height = self.field_inner(n, true).map(|r| r.h).unwrap_or(0.0);
+        let next = (now + self.options.behavior.wheel_delta(e.notches as f64, height as f64) as f32).clamp(0.0, max);
+        if next == now {
+            return false;
+        }
+        self.field_scroll_y.insert(n, next);
+        true
+    }
+
+    fn field_index_at(&self, n: usize, point: (f32, f32)) -> usize {
+        let Some(field) = self.fields.get(&n) else { return 0 };
+        let Some(leaf) = field.spec.leaf.filter(|_| !field.shows_placeholder()) else { return 0 };
+        let lines = self.selection.lines_of(leaf);
+        if lines.is_empty() {
+            return 0;
+        }
+        let y = point.1 + self.field_scroll_y.get(&n).copied().unwrap_or(0.0);
+        let line = lines
+            .iter()
+            .min_by(|a, b| {
+                let d = |l: &&Line| {
+                    if y < l.top {
+                        l.top - y
+                    } else if y >= l.bottom {
+                        y - l.bottom + 0.001
+                    } else {
+                        0.0
+                    }
+                };
+                d(a).total_cmp(&d(b))
+            })
+            .unwrap();
+        line.start + TextSelection::index_at(line, point.0 + self.field_scroll.get(&n).copied().unwrap_or(0.0))
+    }
+
+    fn field_pointer(&mut self, _host: &mut dyn Host, e: &Pointer, point: (f32, f32), over: Option<usize>) -> bool {
+        match e.kind {
+            PointerKind::Down if e.button == 0 => {
+                let Some(n) = self.field_node_of(over).filter(|n| self.fields.get(n).is_some_and(|f| !f.spec.disabled)) else {
+                    return false;
+                };
+                let now = Instant::now();
+                let again =
+                    now.duration_since(self.field_down_at).as_secs_f64() < 0.5 && distance(point, self.field_down_point) < 5.0;
+                self.field_presses = if again { self.field_presses % 3 + 1 } else { 1 };
+                (self.field_down_at, self.field_down_point) = (now, point);
+                let editing = self.editing == Some(n);
+                self.selection.clear();
+                self.doc.focus(&self.page, Some(n), false);
+                self.sync_field_focus();
+                let index = self.field_index_at(n, point);
+                let f = self.fields.get_mut(&n).unwrap();
+                match self.field_presses {
+                    2 => f.select_word(index),
+                    3 => f.select_line(index),
+                    _ => f.move_to(index, editing && e.shift),
+                }
+                self.field_selecting = self.field_presses == 1;
+                self.show_caret();
+                self.cursor = CursorShape::Keyword(CURSOR_TEXT);
+                true
+            }
+            PointerKind::Move if self.field_selecting && self.editing.is_some() => {
+                let n = self.editing.unwrap();
+                let index = self.field_index_at(n, point);
+                if let Some(f) = self.fields.get_mut(&n) {
+                    f.move_to(index, true);
+                }
+                self.show_caret();
+                self.cursor = CursorShape::Keyword(CURSOR_TEXT);
+                true
+            }
+            PointerKind::Up if e.button == 0 && self.field_selecting => {
+                self.field_selecting = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Characters typed (after the key that typed them): into the field being edited.
+    pub fn text(&mut self, host: &mut dyn Host, codepoint: u32) {
+        // An iframe with the focus: its page's.
+        if self.iframe_text(host, codepoint) {
+            return;
+        }
+        self.measure_lines();
+        if std::mem::take(&mut self.swallow_text) {
+            return;
+        }
+        let Some(n) = self.editing else { return };
+        let Some(c) = char::from_u32(codepoint).filter(|&c| (c as u32) >= 0x20 && c != '\u{7F}') else { return };
+        if let Some(f) = self.fields.get_mut(&n)
+            && f.type_text(&c.to_string())
+        {
+            self.field_changed(n);
+        }
+    }
+
+    /// A key, as GLFW reports it (key code, action, modifiers).
+    pub fn key(&mut self, host: &mut dyn Host, key: i32, action: i32, mods: i32) {
+        use keys::*;
+        self.measure_lines();
+        // Ctrl held or not (GLFW's left and right control keys), for a list box's Ctrl+click.
+        self.ctrl = if matches!(key, 341 | 345) { action != RELEASE } else { mods & MOD_CONTROL != 0 };
+        // An iframe with the focus: its page's keys.
+        if self.iframe_key(host, key, action, mods) {
+            return;
+        }
+        if action == RELEASE {
+            return;
+        }
+        self.swallow_text = false;
+        self.sync_field_focus();
+        if self.editing.is_some() && self.field_key(host, key, action, mods) {
+            return;
+        }
+        if self.list_box_key(key) {
+            return;
+        }
+        let shift = mods & MOD_SHIFT != 0;
+        let command = mods & (MOD_CONTROL | MOD_SUPER) != 0;
+        match key {
+            TAB => {
+                self.doc.move_focus(shift);
+            }
+            ENTER | KP_ENTER | SPACE if action == PRESS => {
+                let (focused, _) = self.doc.focused();
+                if let Some(f) = focused.filter(|&f| self.page.nodes[f].is_clickable()) {
+                    self.activate(f);
+                    self.swallow_text = true;
+                } else if key == SPACE && self.scrolls() {
+                    let page = self.bounds.h as f64 * self.options.behavior.page_fraction;
+                    self.scroll_by(if shift { -page } else { page }, false);
+                    self.swallow_text = true;
+                }
+            }
+            DOWN | UP | PAGE_DOWN | PAGE_UP | HOME | END if self.scrolls() => {
+                let from = if self.motion.running { self.motion.target() } else { self.scroll_y as f64 };
+                let b = &self.options.behavior;
+                let page = self.bounds.h as f64 * b.page_fraction;
+                let delta = match key {
+                    DOWN => b.arrow_step,
+                    UP => -b.arrow_step,
+                    PAGE_DOWN => page,
+                    PAGE_UP => -page,
+                    HOME => -from,
+                    _ => self.max_scroll_y() as f64 - from,
+                };
+                self.scroll_by(delta, false);
+            }
+            ESCAPE => self.doc.focus(&self.page, None, false),
+            A if command && self.options.selection.enabled => {
+                self.selection.select_all(&self.page);
+                self.swallow_text = true;
+            }
+            C if command && !self.selection.is_empty() => {
+                let text = self.selection.text(&self.page);
+                host.clipboard_set(&text);
+                self.swallow_text = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn field_key(&mut self, host: &mut dyn Host, key: i32, action: i32, mods: i32) -> bool {
+        use keys::*;
+        let n = self.editing.unwrap();
+        let mac = cfg!(target_os = "macos");
+        let shift = mods & MOD_SHIFT != 0;
+        let command = if mac { mods & MOD_SUPER != 0 } else { mods & MOD_CONTROL != 0 };
+        let word = if mac { mods & MOD_ALT != 0 } else { mods & MOD_CONTROL != 0 };
+        if key == TAB {
+            return false;
+        }
+        if (key == UP || key == DOWN) && self.fields.get(&n).is_some_and(|f| f.multiline()) {
+            self.move_line(n, if key == UP { -1 } else { 1 }, shift);
+            self.show_caret();
+            return true;
+        }
+        let Some(f) = self.fields.get_mut(&n) else { return false };
+        match key {
+            LEFT | RIGHT => {
+                let d = if key == LEFT { -1 } else { 1 };
+                if mac && command { f.move_to_line_edge(d, shift) } else { f.move_by(d, word, shift) }
+            }
+            HOME | END => {
+                let d = if key == HOME { -1 } else { 1 };
+                if command || mac { f.move_to_edge(d, shift) } else { f.move_to_line_edge(d, shift) }
+            }
+            UP | DOWN if mac => f.move_to_edge(if key == UP { -1 } else { 1 }, shift),
+            BACKSPACE => {
+                f.backspace(word);
+            }
+            DELETE => {
+                f.delete(word);
+            }
+            A if command => f.select_all(),
+            C if command => {
+                if f.has_selection() && f.spec.kind != crate::page::FieldKind::Password {
+                    host.clipboard_set(&f.selected_text());
+                }
+            }
+            X if command => {
+                if f.has_selection() && f.spec.kind != crate::page::FieldKind::Password {
+                    host.clipboard_set(&f.selected_text());
+                    f.insert("");
+                }
+            }
+            V if command => {
+                if let Some(pasted) = host.clipboard_get().filter(|p| !p.is_empty()) {
+                    f.insert(&pasted);
+                }
+            }
+            Z if command => {
+                if shift {
+                    f.redo();
+                } else {
+                    f.undo();
+                }
+            }
+            Y if command && !mac => {
+                f.redo();
+            }
+            ENTER | KP_ENTER => {
+                if f.multiline() {
+                    f.type_text("\n");
+                } else if action == PRESS {
+                    eprintln!("field submitted: {}", f.spec.name);
+                }
+            }
+            _ => {}
+        }
+        if command {
+            self.swallow_text = true;
+        }
+        if self.fields.get(&n).is_some_and(|f| f.changed) {
+            self.field_changed(n);
+        }
+        self.show_caret();
+        true
+    }
+
+    fn move_line(&mut self, n: usize, direction: i32, extend: bool) {
+        let Some(leaf) = self.fields.get(&n).and_then(|f| f.spec.leaf) else { return };
+        let Some(caret) = self.caret_place(n) else { return };
+        let lines: Vec<Line> = self.selection.lines_of(leaf).into_iter().cloned().collect();
+        let f = self.fields.get_mut(&n).unwrap();
+        let at = lines
+            .iter()
+            .position(|l| f.caret >= l.start && f.caret < l.start + l.characters.len())
+            .unwrap_or(lines.len().saturating_sub(1));
+        let target = at as i32 + direction;
+        if target < 0 {
+            f.move_to_edge(-1, extend);
+        } else if target as usize >= lines.len() {
+            f.move_to_edge(1, extend);
+        } else {
+            let l = &lines[target as usize];
+            f.move_to(l.start + TextSelection::index_at(l, caret.0), extend);
+        }
+    }
+
+    /// Focuses a field by its node's name and types into it (for captures).
+    pub fn edit(&mut self, name: &str, text: &str) -> bool {
+        self.measure_lines();
+        let Some(n) = (0..self.page.nodes.len())
+            .find(|&n| self.page.nodes[n].name.as_deref() == Some(name) && self.fields.contains_key(&n))
+        else {
+            return false;
+        };
+        self.doc.focus(&self.page, Some(n), false);
+        self.sync_field_focus();
+        for c in text.chars() {
+            if let Some(f) = self.fields.get_mut(&n) {
+                f.type_text(&c.to_string());
+            }
+        }
+        self.field_changed(n);
+        true
+    }
+
+    /// The field being edited, if any: its node.
+    pub fn editing_field(&self) -> Option<usize> {
+        self.editing
+    }
+
+    /// Types into the field being edited (for captures).
+    pub fn type_text(&mut self, text: &str) {
+        self.measure_lines();
+        let Some(n) = self.editing else { return };
+        for c in text.chars() {
+            if let Some(f) = self.fields.get_mut(&n) {
+                f.type_text(&c.to_string());
+            }
+        }
+        self.field_changed(n);
+    }
+}
+
+struct Candidate {
+    node: Option<usize>,
+    lines: Vec<Line>,
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+}
+
+impl Candidate {
+    fn distance(&self, p: (f32, f32)) -> f32 {
+        let dx = if p.0 < self.left {
+            self.left - p.0
+        } else if p.0 > self.right {
+            p.0 - self.right
+        } else {
+            0.0
+        };
+        let dy = if p.1 < self.top {
+            self.top - p.1
+        } else if p.1 > self.bottom {
+            p.1 - self.bottom
+        } else {
+            0.0
+        };
+        dx * dx + dy * dy
+    }
+}
+
+/// Blink's PositionForPointWithInlineChildren over these lines.
+fn in_lines(page: &crate::page::Page, all: &[Line], p: (f32, f32)) -> Option<SelectionPoint> {
+    let mut lines: Vec<&Line> = all.iter().collect();
+    lines.sort_by(|a, b| a.top.total_cmp(&b.top).then(a.left().total_cmp(&b.left())));
+    if lines.is_empty() {
+        return None;
+    }
+    let first = lines
+        .iter()
+        .find(|l| p.1 < l.bottom)
+        .copied()
+        .unwrap_or_else(|| lines.iter().max_by(|a, b| a.bottom.total_cmp(&b.bottom)).copied().unwrap());
+    let mut band: Vec<&Line> = lines.iter().filter(|l| l.top < first.bottom && l.bottom > first.top).copied().collect();
+    band.sort_by(|a, b| a.left().total_cmp(&b.left()));
+    let line =
+        if p.0 < band[0].left() { band[0] } else { band.iter().rev().find(|l| p.0 >= l.left()).copied().unwrap_or(band[0]) };
+    if !page.nodes[line.leaf].selectable {
+        return None;
+    }
+    Some(SelectionPoint {
+        place: Place { leaf: line.leaf, offset: line.start + TextSelection::index_at(line, p.0) },
+        past_end: p.0 >= line.end,
+        inert: false,
+    })
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 3 <= bytes.len()
+            && let Some(v) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}

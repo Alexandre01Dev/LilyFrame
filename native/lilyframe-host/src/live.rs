@@ -1,0 +1,491 @@
+//! A static site's page compiled in the process by the Rust compiler (`lilyframe_compiler`), no .NET and no bundle
+//! file: the page, its DOM for its scripts (each node an id, as the C# bundle writer numbers them), and the changes
+//! scripts report applied to the compiler's DOM, which is compiled again (the C# host's `LilyFrameScripts` rule).
+
+use std::collections::{HashMap, HashSet};
+
+use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage};
+use lilyframe_compiler::html::{self, Dom, Element, ElementId, DOCUMENT};
+use lilyframe_compiler::node::NodeId;
+use lilyframe_compiler::record::{node_section, read_nodes, record};
+use lilyframe_compiler::site::{decode_text, desktop_options, page_options, platform_faces, site_options, viewport_root_in};
+
+use crate::bundle::Bundle;
+use crate::json::{self, Json};
+
+/// A compiled page's states (`:hover`, `:active`, `:focus`, media queries, viewport units): its compilation, which
+/// restyles its nodes in place (the C# `LilyPageStates`), and each node's place in the page.
+pub struct LiveStates {
+    page: CompiledPage,
+    /// Each node of the page by its place, and back.
+    nodes: Vec<NodeId>,
+    index: HashMap<NodeId, i32>,
+}
+
+impl std::fmt::Debug for LiveStates {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LiveStates({} nodes)", self.nodes.len())
+    }
+}
+
+impl LiveStates {
+    /// The records of the nodes a change patched, by their place.
+    fn records(&self, patched: HashSet<NodeId>) -> Vec<(usize, Vec<u8>)> {
+        let mut out: Vec<(usize, Vec<u8>)> =
+            patched.iter().filter_map(|n| self.index.get(n).map(|&i| (i as usize, record(&self.page.tree, *n, &self.index)))).collect();
+        out.sort_unstable_by_key(|e| e.0);
+        out
+    }
+
+    /// The page restyled for these states (nodes by their place: the one under the pointer, the pressed one, the
+    /// focused one and whether the keyboard focused it); the records of the nodes that changed.
+    pub fn apply(&mut self, hover: Option<usize>, active: Option<usize>, focus: Option<(usize, bool)>) -> Vec<(usize, Vec<u8>)> {
+        let node = |i: Option<usize>| i.and_then(|i| self.nodes.get(i).copied());
+        let (hovered, pressed, focused) = (node(hover), node(active), node(focus.map(|f| f.0)));
+        let (_, patched) = self.page.apply_states(hovered, pressed, focused, focus.is_some_and(|f| f.1));
+        self.records(patched)
+    }
+
+    /// The boxes states and resizes should have added or removed, which are not (they restyle boxes in place).
+    pub fn unapplied(&self) -> u32 {
+        self.page.unapplied()
+    }
+
+    /// The page for a window of this size; the records of the nodes that changed.
+    pub fn resize(&mut self, width: f64, height: f64) -> Vec<(usize, Vec<u8>)> {
+        let (_, patched) = self.page.resize(width, height);
+        self.records(patched)
+    }
+}
+
+/// The page compiled again for the window as it is now and shown in place of the old one, the element with the focus
+/// keeping it (`node_element`: the old page's elements by node); the new page's DOM for its scripts.
+pub fn recompile_into(
+    live: &mut LiveSite,
+    view: &mut crate::view::View,
+    node_element: &HashMap<usize, i32>,
+) -> Result<Option<crate::scripts::Dom>, String> {
+    live.set_viewport(view.bounds.w as f64, view.bounds.h as f64);
+    let (focused, visible) = view.doc.focused();
+    let focused = focused.and_then(|n| crate::scripts::element_of(&view.page, node_element, n));
+    let mut bundle = live.compile()?;
+    let page = crate::page::Page::from_bundle(&bundle).map_err(|e| format!("the page compiled again is malformed: {e}"))?;
+    let page = page.with_live(bundle.live.take());
+    // Its iframes still showing the same page (the same element) go on in the new page, with their scroll and state.
+    let frames = view.take_frames();
+    view.replace_page(page, &bundle.faces).map_err(|e| format!("the page compiled again cannot be shown: {e}"))?;
+    let dom = bundle.dom.take();
+    if let Some(d) = &dom {
+        let element_node: HashMap<i32, usize> = d.map.iter().map(|&(e, n)| (e, n as usize)).collect();
+        view.refocus = focused.and_then(|e| element_node.get(&e).map(|&n| (n, visible)));
+        // What ran on the previous page goes on on its elements' new nodes (its transitions now, its animations with the
+        // first frame).
+        view.adopt(&|old| node_element.get(&old).and_then(|e| element_node.get(e).copied()));
+        if !frames.is_empty() {
+            view.give_frames(frames, &|old| node_element.get(&old).and_then(|e| element_node.get(e).copied()));
+        }
+    }
+    Ok(dom)
+}
+
+/// A page compiled in the process that runs no scripts: nothing of its site is kept (its DOM is its file's), it is read
+/// again from its file when a resize adds or removes boxes (what a restyle in place cannot do) and compiled for the
+/// window's size.
+pub struct Reopen {
+    folder: String,
+    page: String,
+    /// The page's elements by node (their ids as the DOM numbers them, the same at each reading).
+    node_element: HashMap<usize, i32>,
+    /// How many times the page was compiled again.
+    pub compiles: u32,
+}
+
+impl Reopen {
+    pub fn new(folder: &str, page: &str, map: &[(i32, i32)]) -> Reopen {
+        let node_element = map.iter().map(|&(e, n)| (n as usize, e)).collect();
+        Reopen { folder: folder.to_owned(), page: page.to_owned(), node_element, compiles: 0 }
+    }
+
+    /// The frame's turn: the page compiled again when a resize asked for it.
+    pub fn frame(&mut self, view: &mut crate::view::View) {
+        if !view.recompile_wanted {
+            return;
+        }
+        view.recompile_wanted = false;
+        let compiled = LiveSite::open(&self.folder, &self.page, view.bounds.w as f64, view.bounds.h as f64)
+            .and_then(|mut site| recompile_into(&mut site, view, &self.node_element));
+        match compiled {
+            Ok(dom) => {
+                self.compiles += 1;
+                if let Some(d) = dom {
+                    self.node_element = d.map.iter().map(|&(e, n)| (n as usize, e)).collect();
+                }
+            }
+            Err(e) => eprintln!("froglight: {e}"),
+        }
+    }
+}
+
+/// A page of a site, kept to be compiled again.
+pub struct LiveSite {
+    options: CompileOptions,
+    root: String,
+    /// The page's folder (its scripts' files are found from there), its address (`location.href`).
+    directory: String,
+    href: String,
+    /// An iframe's page: the box it fills is the frame's (a transparent canvas; no scrolling with `scrolling="no"`).
+    frame: Option<bool>,
+    /// The compiler's DOM (scripts change it).
+    dom: Dom,
+    /// Each DOM node's id, as the JS bridge knows it, and back.
+    ids: HashMap<ElementId, i32>,
+    by_id: HashMap<i32, ElementId>,
+    width: f64,
+    height: f64,
+    /// How many times the page was compiled.
+    pub compiles: u32,
+}
+
+impl LiveSite {
+    /// Reads the page `page` of the site in `folder` for a window of `width` by `height`.
+    pub fn open(folder: &str, page: &str, width: f64, height: f64) -> Result<LiveSite, String> {
+        let (options, file) = site_options(folder, page, desktop_options(width, height));
+        let bytes = std::fs::read(&file).map_err(|e| format!("{file}: {e}"))?;
+        let root = lilyframe_compiler::site::full_path(folder);
+        let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
+        let href = format!("file:///{}", file.replace('\\', "/"));
+        Ok(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), None, width, height))
+    }
+
+    /// The page an iframe shows, for a frame of `width` by `height` (`LilyIframePages.Compile`): its `srcdoc`, in
+    /// standards mode, its addresses starting in its parent page's folder `directory`; else the site's file `file`
+    /// names (absolute); None for neither (an empty frame, as `about:blank`). `root` is the site's folder.
+    pub fn open_frame(
+        root: &str,
+        directory: &str,
+        srcdoc: Option<&str>,
+        file: Option<&str>,
+        no_scrolling: bool,
+        width: f64,
+        height: f64,
+    ) -> Result<Option<LiveSite>, String> {
+        let (width, height) = (width.max(1.0), height.max(1.0));
+        let root = lilyframe_compiler::site::full_path(root);
+        let base = desktop_options(width, height);
+        if let Some(html) = srcdoc {
+            let directory = lilyframe_compiler::site::full_path(directory);
+            let options = CompileOptions { standards_mode: Some(true), ..page_options(&root, &directory, base) };
+            return Ok(Some(LiveSite::from_html(options, root, directory, "about:srcdoc".into(), html, Some(no_scrolling), width, height)));
+        }
+        let Some(file) = file else { return Ok(None) };
+        let file = lilyframe_compiler::site::full_path(file);
+        let bytes = std::fs::read(&file).map_err(|e| format!("{file}: {e}"))?;
+        let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
+        let options = page_options(&root, &directory, base);
+        let href = format!("file:///{}", file.replace('\\', "/"));
+        Ok(Some(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), Some(no_scrolling), width, height)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_html(
+        options: CompileOptions,
+        root: String,
+        directory: String,
+        href: String,
+        text: &str,
+        frame: Option<bool>,
+        width: f64,
+        height: f64,
+    ) -> LiveSite {
+        // As a browser running scripts reads it (a noscript's content raw text), as the C# compiler does.
+        let dom = html::parse_with(text, options.xhtml, options.scripting);
+        let mut live =
+            LiveSite { options, root, directory, href, frame, dom, ids: HashMap::new(), by_id: HashMap::new(), width, height, compiles: 0 };
+        // Ids in document order, the document 0 (the C# bundle writer's numbering).
+        let mut next = 1;
+        for n in nodes_and_self(&live.dom, DOCUMENT) {
+            let id = if n == DOCUMENT { 0 } else { next };
+            if n != DOCUMENT {
+                next += 1;
+            }
+            live.ids.insert(n, id);
+            live.by_id.insert(id, n);
+        }
+        live
+    }
+
+    /// The site's folder.
+    pub fn root(&self) -> &str {
+        &self.root
+    }
+
+    /// The page's folder (an iframe's srcdoc page: its parent page's).
+    pub fn directory(&self) -> &str {
+        &self.directory
+    }
+
+    /// The window the page is compiled for from now on (it was resized).
+    pub fn set_viewport(&mut self, width: f64, height: f64) {
+        if width > 0.0 && height > 0.0 {
+            (self.width, self.height) = (width, height);
+        }
+    }
+
+    /// The page compiled from its DOM as it is now, as a bundle (in memory): its nodes in their window, the fonts they
+    /// use, and its DOM for its scripts.
+    pub fn compile(&mut self) -> Result<Bundle, String> {
+        let dom = std::mem::take(&mut self.dom);
+        let mut page = compile_dom(dom, CompileOptions { viewport_width: self.width, viewport_height: self.height, ..self.options.clone() });
+        self.compiles += 1;
+        let dom = std::mem::take(&mut page.dom);
+        let bundle = self.bundle(page, &dom);
+        self.dom = dom;
+        bundle
+    }
+
+    fn bundle(&self, mut page: CompiledPage, dom: &Dom) -> Result<Bundle, String> {
+        let (canvas, no_scrolling) = match self.frame {
+            Some(no_scrolling) => (0, no_scrolling),
+            None => (0xFFFFFFFF, false),
+        };
+        let Some(root) = viewport_root_in(&mut page, canvas, no_scrolling) else {
+            return Err(format!("the page is not compiled: {}", page.unsupported.join("; ")));
+        };
+        let section = node_section(&page.tree, root);
+        let nodes = read_nodes(&section);
+        let order = page.tree.descendants_and_self(root);
+        let index: HashMap<usize, i32> = order.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
+        let mut bundle = Bundle::default();
+        for (parent, props) in nodes {
+            let mut record = (props.len() as u16).to_le_bytes().to_vec();
+            for (tag, bytes) in props {
+                record.extend_from_slice(&tag.to_le_bytes());
+                record.extend_from_slice(&(bytes.len() as i32).to_le_bytes());
+                record.extend_from_slice(&bytes);
+            }
+            bundle.nodes.push((parent, record));
+        }
+        // The fonts: the page's own (Times New Roman), then each face its texts and struts name.
+        let faces = platform_faces();
+        bundle.faces.push((String::new(), faces.get("times new roman").cloned().unwrap_or_default()));
+        let mut used: Vec<String> = Vec::new();
+        for &n in &order {
+            let node = &page.tree[n];
+            for face in [node.text.as_ref().and(node.text_style.face.as_ref()), node.strut.as_ref().and_then(|s| s.face.as_ref())].into_iter().flatten() {
+                if !used.contains(face) {
+                    used.push(face.clone());
+                }
+            }
+        }
+        for face in used {
+            if let Some(file) = faces.get(&face) {
+                bundle.faces.push((face, file.clone()));
+            }
+        }
+        bundle.meta.insert("viewport.width".into(), lilyframe_compiler::number::format_double(self.width));
+        bundle.meta.insert("viewport.height".into(), lilyframe_compiler::number::format_double(self.height));
+        bundle.meta.insert("states".into(), if page.has_states() { "1" } else { "0" }.into());
+        // The DOM for the scripts: the tree, each element's node, the scripts' files.
+        let mut map = Vec::new();
+        for (&element, &node) in &page.built {
+            if let (Some(&id), Some(&at)) = (self.ids.get(&element), index.get(&node)) {
+                map.push((id, at));
+            }
+        }
+        map.sort_unstable();
+        let mut sources = HashMap::new();
+        let directory = &self.directory;
+        for n in nodes_and_self(dom, DOCUMENT) {
+            let e = &dom[n];
+            if e.tag == "script" {
+                if let Some(src) = e.attr("src").filter(|s| !s.contains("://") && !s.starts_with("//")) {
+                    let path = lilyframe_compiler::site::full_path(&format!("{directory}\\{}", lilyframe_compiler::site::unescape(src.split(['?', '#']).next().unwrap_or(""))));
+                    if let Ok(text) = std::fs::read(&path) {
+                        sources.insert(src.to_string(), decode_text(&text));
+                    }
+                }
+            }
+        }
+        bundle.dom = Some(crate::scripts::Dom {
+            href: self.href.clone(),
+            document: self.tree_json(dom, DOCUMENT),
+            map,
+            sources,
+        });
+        // A page with states keeps a copy of its DOM for them (the scripts change the site's).
+        if page.has_states() {
+            // What states do not read: the elements' list and the reports.
+            (page.elements, page.unsupported, page.warnings, page.not_drawn) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            page.built = HashMap::new();
+            page.dom = dom.clone();
+            bundle.live = Some(LiveStates { page, nodes: order, index });
+        }
+        Ok(bundle)
+    }
+
+    /// The `__lily_load` NODE tree of the DOM from `n` (ids, tags, attributes, raw texts, children).
+    fn tree_json(&self, dom: &Dom, n: ElementId) -> String {
+        let mut out = String::new();
+        self.write_json(dom, n, &mut out);
+        out
+    }
+
+    fn write_json(&self, dom: &Dom, n: ElementId, out: &mut String) {
+        let e = &dom[n];
+        let id = self.ids.get(&n).copied().unwrap_or(-1);
+        if e.is_text() {
+            out.push_str(&format!("{{\"i\":{id},\"x\":{}}}", json::quote(e.text.as_deref().unwrap_or(""))));
+            return;
+        }
+        out.push_str(&format!("{{\"i\":{id},\"t\":{},\"a\":{{", json::quote(&e.tag)));
+        let mut first = true;
+        for (k, v) in e.attributes.iter().filter(|(k, _)| !k.starts_with('#')) {
+            if !first {
+                out.push(',');
+            }
+            first = false;
+            out.push_str(&format!("{}:{}", json::quote(k), json::quote(v)));
+        }
+        out.push('}');
+        if e.tag == "script" || e.tag == "style" {
+            out.push_str(&format!(",\"r\":{}}}", json::quote(e.text.as_deref().unwrap_or(""))));
+            return;
+        }
+        out.push_str(",\"c\":[");
+        for (i, &c) in e.children.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            self.write_json(dom, c, out);
+        }
+        out.push_str("]}");
+    }
+
+    /// Applies one of the DOM's change records (`__lily_mutations`) to the compiler's DOM; whether it may change what
+    /// is drawn (and so needs the page compiled again).
+    pub fn apply(&mut self, m: &Json) -> bool {
+        let id = |k: &str| m.get(k).and_then(Json::int).map(|v| v as i32);
+        let get = |live: &LiveSite, k: &str| id(k).and_then(|i| live.by_id.get(&i).copied());
+        match m.get("o").and_then(Json::str).unwrap_or("") {
+            "attr" => {
+                let (Some(e), Some(name)) = (get(self, "i"), m.get("n").and_then(Json::str)) else { return false };
+                match m.get("v").and_then(Json::str) {
+                    Some(v) => self.dom[e].set_attr(name, v.to_string()),
+                    None => {
+                        self.dom[e].remove_attr(name);
+                    }
+                }
+                !name.starts_with("on")
+            }
+            // A field's value, a checkbox's checkedness, an option's selectedness: what the page shows of them is what the
+            // compiler reads from their attributes.
+            "prop" => {
+                let (Some(e), Some(name)) = (get(self, "i"), m.get("n").and_then(Json::str)) else { return false };
+                let value = m.get("v");
+                match name {
+                    "value" => {
+                        let v = value.and_then(Json::str).unwrap_or("").to_string();
+                        if self.dom[e].tag == "textarea" {
+                            let children = std::mem::take(&mut self.dom[e].children);
+                            for c in children {
+                                self.dom[c].parent = None;
+                            }
+                            let t = self.dom.create(Element { tag: "#text".into(), text: Some(v), ..Default::default() });
+                            self.dom.add(e, t);
+                        } else {
+                            self.dom[e].set_attr("value", v);
+                        }
+                    }
+                    "checked" | "selected" => {
+                        let on = value.and_then(Json::boolean).unwrap_or(false);
+                        if on {
+                            self.dom[e].set_attr(name, String::new());
+                        } else {
+                            self.dom[e].remove_attr(name);
+                        }
+                    }
+                    _ => return false,
+                }
+                true
+            }
+            "text" => {
+                let (Some(e), Some(x)) = (get(self, "i"), m.get("x").and_then(Json::str)) else { return false };
+                let children = std::mem::take(&mut self.dom[e].children);
+                for c in children {
+                    self.dom[c].parent = None;
+                }
+                if let Some(t) = id("t") {
+                    let node = self.dom.create(Element { tag: "#text".into(), text: Some(x.to_string()), ..Default::default() });
+                    self.register(node, t);
+                    self.dom.add(e, node);
+                }
+                true
+            }
+            "data" | "raw" => {
+                let (Some(e), Some(x)) = (get(self, "i"), m.get("x").and_then(Json::str)) else { return false };
+                self.dom[e].text = Some(x.to_string());
+                m.get("o").and_then(Json::str) == Some("data") || self.dom[e].tag == "style"
+            }
+            "insert" => {
+                let Some(parent) = get(self, "p") else { return false };
+                let before = id("b").and_then(|b| self.by_id.get(&b).copied());
+                let Some(n) = m.get("n") else { return false };
+                let node = self.materialize(n);
+                self.dom.insert_before(parent, node, before);
+                true
+            }
+            "remove" => {
+                let (Some(_), Some(e)) = (get(self, "p"), get(self, "i")) else { return false };
+                self.dom.detach(e);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn register(&mut self, node: ElementId, id: i32) {
+        self.ids.insert(node, id);
+        self.by_id.insert(id, node);
+    }
+
+    /// A node the DOM sent: one the page already has (it moved), or a new one built from it.
+    fn materialize(&mut self, n: &Json) -> ElementId {
+        let id = n.get("i").and_then(Json::int).unwrap_or(-1) as i32;
+        if let Some(&existing) = self.by_id.get(&id) {
+            return existing;
+        }
+        let Some(tag) = n.get("t").and_then(Json::str) else {
+            let text = n.get("x").and_then(Json::str).unwrap_or("").to_string();
+            let node = self.dom.create(Element { tag: "#text".into(), text: Some(text), ..Default::default() });
+            self.register(node, id);
+            return node;
+        };
+        let mut element = Element::new(tag);
+        element.text = n.get("r").and_then(Json::str).map(str::to_string);
+        if let Some(Json::Object(attributes)) = n.get("a") {
+            for (k, v) in attributes {
+                element.set_attr(k, v.str().unwrap_or("").to_string());
+            }
+        }
+        let node = self.dom.create(element);
+        self.register(node, id);
+        for c in n.get("c").map(Json::array).unwrap_or(&[]) {
+            let child = self.materialize(c);
+            self.dom.insert_before(node, child, None);
+        }
+        node
+    }
+}
+
+/// This node and every node under it, text included, in document order.
+fn nodes_and_self(dom: &Dom, n: ElementId) -> Vec<ElementId> {
+    let mut out = Vec::new();
+    let mut stack = vec![n];
+    while let Some(x) = stack.pop() {
+        out.push(x);
+        for &c in dom[x].children.iter().rev() {
+            stack.push(c);
+        }
+    }
+    out
+}

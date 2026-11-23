@@ -1,0 +1,1044 @@
+//! The page laid out and painted by the core (the C# host's LilyDocument): its retained document built from the
+//! page's nodes in one batch, one core font per face and size (measured as a browser measures, from the font file,
+//! kerned), every later change sent as one patch batch, and the display list and scene read back.
+
+use std::collections::{BTreeSet, HashMap};
+use std::ptr;
+
+use crate::core::{self, NodeId, Op};
+use crate::page::{Node, Page, TextStyle};
+use crate::style::{
+    CONTENT_BREAK, CONTENT_NONE, CONTENT_REPLACED, CONTENT_TEXT, DISPLAY_INLINE, LINE_HEIGHT_NORMAL, Length, Style, field, semantic,
+};
+use crate::truetype::{TrueType, common_characters};
+
+/// The fonts a page names: the page's own face (""), and each face's file.
+pub struct FontFiles {
+    pub default_file: String,
+    pub faces: HashMap<String, String>,
+    loaded: HashMap<String, Option<std::rc::Rc<TrueType>>>,
+}
+
+impl FontFiles {
+    pub fn new(default_file: String, faces: HashMap<String, String>) -> Self {
+        Self { default_file, faces, loaded: HashMap::new() }
+    }
+
+    /// The font files another page's document already read (its iframes' pages measure with the same, not read twice).
+    pub fn share_loaded(&mut self, from: &FontFiles) {
+        for (file, font) in &from.loaded {
+            self.loaded.entry(file.clone()).or_insert_with(|| font.clone());
+        }
+    }
+
+    /// The font file a face is drawn and measured in: its own, else the page's font.
+    pub fn file_of(&self, face: &str) -> &str {
+        if face.is_empty() {
+            return &self.default_file;
+        }
+        match self.faces.get(face) {
+            Some(f) if !f.is_empty() => f,
+            _ => &self.default_file,
+        }
+    }
+
+    /// The face read as a browser reads it.
+    pub fn metrics(&mut self, face: &str) -> Option<std::rc::Rc<TrueType>> {
+        let file = self.file_of(face).to_owned();
+        self.loaded.entry(file.clone()).or_insert_with(|| TrueType::load(&file).map(std::rc::Rc::new)).clone()
+    }
+}
+
+struct FontEntry {
+    size: f64,
+    font: *mut core::TextFont,
+    number: u32,
+    characters: BTreeSet<u32>,
+    nodes: Vec<usize>,
+}
+
+/// An error from the core, with what was being done.
+#[derive(Debug, Clone)]
+pub struct CoreError(pub String);
+
+impl std::fmt::Display for CoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Default)]
+struct Pending {
+    fields: u32,
+    semantics: u32,
+    rgba: Option<u32>,
+}
+
+/// The core's document for a page.
+pub struct Document {
+    doc: *mut core::Document,
+    pub fonts: FontFiles,
+    /// Fonts by face and size (the size's bits: one core font per fractional CSS size, as the C# host registers them).
+    by_size: HashMap<(String, u64), FontEntry>,
+    pub ids: Vec<NodeId>,
+    nodes_by_id: HashMap<NodeId, usize>,
+    pending: Vec<(usize, Pending)>,
+    pending_index: HashMap<usize, usize>,
+    text: Vec<u8>,
+    commands: Vec<core::SceneCommand>,
+    revision: u64,
+    built: bool,
+    width: f64,
+    height: f64,
+    pub batches: u32,
+    // The display list, read again when the document changed.
+    paint_revision: u64,
+    pub paint: Vec<core::PaintCommand>,
+    pub glyphs: Vec<core::PaintGlyph>,
+    scene_revision: u64,
+    pub scene: Vec<core::SceneItem>,
+    scene_index: HashMap<NodeId, usize>,
+    cursor_images: Vec<crate::page::Cursor>,
+    /// The replaced elements' natural sizes and ratios, by content key less one (boxed: the measure callback reads them
+    /// through a pointer while the document may move).
+    naturals: Box<Vec<(f64, f64, f64)>>,
+    natural_keys: HashMap<(u64, u64, u64), u64>,
+    /// Bumped by every batch but those that only recolour (a background, a text, a border's colour): what depends on the
+    /// boxes' places and sizes (the scene, the content's height) is read again only when this changes.
+    geometry_revision: u64,
+    scene_geometry: u64,
+    /// The colours given since the display list was read (a fill's, a text's, by node), while every batch since was
+    /// colours only and the list current before them: the list stands, drawn with them (`fill_rgba`, `text_rgba`).
+    recoloured: HashMap<NodeId, (Option<u32>, Option<u32>)>,
+    recolour_current: bool,
+    /// Those colours' patches, not sent to the core yet: they go with the next batch that does more (the core applying
+    /// even a colour patch walked its whole document, all of it back in memory).
+    deferred: Vec<(usize, Pending)>,
+    /// The nodes with a fill in the list last read (a colour can only be given to a fill that is drawn).
+    filled: Option<std::collections::HashSet<NodeId>>,
+}
+
+/// What the core asks of a replaced element's leaf (the C# `NaturalSizes.Answer`): a side it fixed gives the other by
+/// the ratio (none: the natural length); both fixed, as given; none, the natural size.
+pub fn natural_answer(width: f64, height: f64, ratio: f64, across: core::MeasureAxis, down: core::MeasureAxis) -> core::Size {
+    let (fixed_width, fixed_height) = (across.mode == core::MEASURE_EXACTLY, down.mode == core::MEASURE_EXACTLY);
+    match (fixed_width, fixed_height) {
+        (true, true) => core::Size { width: across.size, height: down.size },
+        (true, false) => core::Size { width: across.size, height: if ratio > 0.0 { across.size / ratio } else { height } },
+        (false, true) => core::Size { width: if ratio > 0.0 { down.size * ratio } else { width }, height: down.size },
+        (false, false) => core::Size { width, height },
+    }
+}
+
+/// The measure callback: each request's leaf answered from its natural size; returns how many it answered.
+unsafe extern "C" fn measure_naturals(context: *mut std::ffi::c_void, requests: *const core::MeasureRequest, count: u32, sizes: *mut core::Size) -> u32 {
+    // SAFETY: the context is the document's boxed natural sizes, alive during the apply that calls this; the core passes
+    // `count` requests and as many sizes to fill.
+    let (naturals, requests, sizes) = unsafe {
+        (&*(context as *const Vec<(f64, f64, f64)>), std::slice::from_raw_parts(requests, count as usize), std::slice::from_raw_parts_mut(sizes, count as usize))
+    };
+    for (request, size) in requests.iter().zip(sizes.iter_mut()) {
+        *size = match naturals.get((request.content as usize).wrapping_sub(1)) {
+            Some(&(w, h, ratio)) if request.content > 0 => natural_answer(w, h, ratio, request.width, request.height),
+            _ => core::Size::default(),
+        };
+    }
+    // How many it answered (anything but count is LF_UI_MEASUREMENT_FAILED).
+    count
+}
+
+impl Drop for Document {
+    fn drop(&mut self) {
+        // SAFETY: each pointer came from the core and is destroyed once.
+        unsafe {
+            core::lf_ui_document_destroy(self.doc);
+            for entry in self.by_size.values() {
+                core::lf_ui_text_font_destroy(entry.font);
+            }
+        }
+    }
+}
+
+fn text_style_raw(t: &TextStyle) -> core::TextStyleRaw {
+    core::TextStyleRaw { font_size: t.font_size, line_height: t.line_height, letter_spacing: t.letter_spacing }
+}
+
+impl Document {
+    /// The fonts this document was made with (their files read once), for the document a page compiled again gets.
+    pub fn take_fonts(&mut self) -> FontFiles {
+        std::mem::replace(&mut self.fonts, FontFiles::new(String::new(), HashMap::new()))
+    }
+
+    pub fn new(fonts: FontFiles, node_count: usize) -> Result<Document, CoreError> {
+        core::link();
+        let mut doc = ptr::null_mut();
+        // SAFETY: the out pointer is valid.
+        let status = unsafe { core::lf_ui_document_create(core::DOCUMENT_ABI, (node_count as u32).min(core::DOCUMENT_MAX_NODES), &mut doc) };
+        if status != core::OK || doc.is_null() {
+            return Err(CoreError(format!("the core refused to create a document (status {status}; document ABI {})", unsafe {
+                core::lf_ui_document_abi_version()
+            })));
+        }
+        Ok(Document {
+            doc,
+            fonts,
+            by_size: HashMap::new(),
+            ids: Vec::new(),
+            nodes_by_id: HashMap::new(),
+            pending: Vec::new(),
+            pending_index: HashMap::new(),
+            text: Vec::new(),
+            commands: vec![core::SceneCommand::default(); 256],
+            revision: 0,
+            built: false,
+            width: -1.0,
+            height: -1.0,
+            batches: 0,
+            paint_revision: u64::MAX,
+            paint: Vec::new(),
+            glyphs: Vec::new(),
+            scene_revision: u64::MAX,
+            geometry_revision: 0,
+            scene_geometry: u64::MAX,
+            recoloured: HashMap::new(),
+            recolour_current: false,
+            deferred: Vec::new(),
+            filled: None,
+            scene: Vec::new(),
+            scene_index: HashMap::new(),
+            cursor_images: Vec::new(),
+            naturals: Box::default(),
+            natural_keys: HashMap::new(),
+        })
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn node_of(&self, id: NodeId) -> Option<usize> {
+        self.nodes_by_id.get(&id).copied()
+    }
+
+    /// The font size of a document font a text command names.
+    pub fn font_size_of(&self, number: u32) -> f64 {
+        self.by_size.values().find(|e| e.number == number).map(|e| e.size).unwrap_or(16.0)
+    }
+
+    /// The face a document font was made for.
+    pub fn font_face_of(&self, number: u32) -> &str {
+        self.by_size.iter().find(|(_, e)| e.number == number).map(|(k, _)| k.0.as_str()).unwrap_or("")
+    }
+
+    fn create_font(&mut self, face: &str, size: f64, used: impl Iterator<Item = u32>) -> Result<(), CoreError> {
+        // Measured at the font the browser makes for the size (platform_size), set at the size itself: the core scales
+        // nothing.
+        let measured = platform_size(size);
+        let key = (face.to_owned(), size.to_bits());
+        let source = self
+            .fonts
+            .metrics(face)
+            .ok_or_else(|| CoreError(format!("the font file of '{face}' ({}) cannot be read", self.fonts.file_of(face))))?;
+        // Printable ASCII and what the page uses (a character typed later rebuilds the font): the C# host adds Latin-1
+        // too, which measures nothing differently but multiplies the kerning pairs the core keeps per font.
+        let mut characters: BTreeSet<u32> = common_characters().into_iter().filter(|&c| c <= 0x7E).collect();
+        characters.extend(used.filter(|&c| !(0xD800..=0xDFFF).contains(&c) && c <= 0xFFFF));
+        if let Some(old) = self.by_size.get(&key) {
+            characters.extend(old.characters.iter().copied());
+        }
+        let (ascent, descent, gap) = source.line_metrics(measured);
+        let metrics =
+            core::FontMetrics { pixel_size: size, ascent, descent: -descent, line_gap: gap, missing_advance: 0.0 };
+        let glyphs: Vec<core::GlyphAdvance> = characters
+            .iter()
+            .filter_map(|&c| {
+                let advance = source.advance(c, measured)?;
+                (advance.is_finite() && advance >= 0.0).then_some(core::GlyphAdvance { codepoint: c, reserved: 0, advance })
+            })
+            .collect();
+        let list: Vec<u32> = characters.iter().copied().collect();
+        let pairs: Vec<core::KernPair> = source
+            .kerning_pairs(&list, measured)
+            .into_iter()
+            .map(|(left, right, adjustment)| core::KernPair { left, right, adjustment })
+            .collect();
+        let mut font = ptr::null_mut();
+        // SAFETY: the arrays live through the call.
+        let status = unsafe {
+            core::lf_ui_text_font_create_kerned(
+                core::TEXT_ABI,
+                &metrics,
+                glyphs.as_ptr(),
+                glyphs.len() as u32,
+                pairs.as_ptr(),
+                pairs.len() as u32,
+                &mut font,
+            )
+        };
+        if status != core::OK || font.is_null() {
+            return Err(CoreError(format!("the core refused the font '{face}' at {size} px: status {status}")));
+        }
+        let mut number = 0u32;
+        // SAFETY: the document and the font are live.
+        let status = unsafe { core::lf_ui_document_add_font(self.doc, font, &mut number) };
+        if status != core::OK {
+            unsafe { core::lf_ui_text_font_destroy(font) };
+            return Err(CoreError(format!("registering the font '{face}' at {size} px: status {status}")));
+        }
+        let nodes = self.by_size.remove(&key).map(|old| {
+            // SAFETY: the document keeps its own reference; this one is ours.
+            unsafe { core::lf_ui_text_font_destroy(old.font) };
+            old.nodes
+        });
+        self.by_size.insert(key, FontEntry { size, font, number, characters, nodes: nodes.unwrap_or_default() });
+        Ok(())
+    }
+
+    fn key_of(t: &TextStyle) -> (String, u64) {
+        (t.face.clone(), t.font_size.to_bits())
+    }
+
+    fn append_text(&mut self, s: &str) -> (u32, u32) {
+        if s.is_empty() {
+            return (0, 0);
+        }
+        let offset = self.text.len() as u32;
+        self.text.extend_from_slice(s.as_bytes());
+        (offset, s.len() as u32)
+    }
+
+    fn cursor_image_id(&mut self, cursor: &crate::page::Cursor) -> u32 {
+        if let Some(i) = self.cursor_images.iter().position(|c| c == cursor) {
+            return i as u32 + 1;
+        }
+        self.cursor_images.push(cursor.clone());
+        self.cursor_images.len() as u32
+    }
+
+    /// A node's whole style for the core (LilyDocument.StyleOf): its style, its pointer and focus semantics, its text.
+    /// The content key of a natural size and ratio (one per distinct triple, from 1).
+    fn natural_key(&mut self, width: f64, height: f64, ratio: f64) -> u64 {
+        let naturals = &mut self.naturals;
+        *self.natural_keys.entry((width.to_bits(), height.to_bits(), ratio.to_bits())).or_insert_with(|| {
+            naturals.push((width, height, ratio));
+            naturals.len() as u64
+        })
+    }
+
+    fn style_of(&mut self, page: &Page, n: usize) -> Style {
+        let node: &Node = &page.nodes[n];
+        let mut style: Style = (*node.style).clone();
+        style.set_u32(752, node.cursor.keyword as u32 + 1);
+        let image = if node.cursor.images.is_empty() { 0 } else { self.cursor_image_id(&node.cursor.clone()) };
+        let node = &page.nodes[n];
+        style.set_u32(756, image);
+        style.set_u32(760, if node.selectable { core::USER_SELECT_TEXT } else { core::USER_SELECT_NONE });
+        style.set_u32(764, if node.field.is_some() { core::POINTER_EDITABLE } else { 0 });
+        if node.corner_radius > 0.0 && style.radii() == [0.0; 4] {
+            style.set_radii([node.corner_radius as f64; 4]);
+        }
+        let set_focusable = |style: &mut Style, tab: i32| {
+            style.set_u32(536, core::FOCUS_FOCUSABLE);
+            style.set_i32(540, tab);
+        };
+        if node.is_clickable() {
+            set_focusable(&mut style, 0);
+            style.set_u32(544, if node.href.is_some() { core::ROLE_LINK } else { core::ROLE_BUTTON });
+        } else if node.field.as_ref().is_some_and(|f| !f.disabled) {
+            set_focusable(&mut style, node.tab_index.unwrap_or(0));
+            style.set_u32(544, core::ROLE_TEXT_FIELD);
+        } else if node.tab_index.is_some() || node.control == crate::page::Control::Button {
+            set_focusable(&mut style, node.tab_index.unwrap_or(0));
+            if node.control == crate::page::Control::Button {
+                style.set_u32(544, core::ROLE_BUTTON);
+            }
+        }
+        let set_strut = |style: &mut Style, font: u32, t: Option<&TextStyle>| {
+            style.set_u32(440, CONTENT_NONE);
+            style.set_u32(448, 0);
+            style.set_u32(452, 0);
+            style.set_u32(496, font);
+            style.set_u32(500, 0);
+            style.set_u32(504, 0);
+            let t = t.cloned().unwrap_or_default();
+            style.set_f64(512, t.font_size);
+            style.set_f64(520, t.line_height);
+            style.set_u32(576, if t.line_height == 0.0 { LINE_HEIGHT_NORMAL } else { 1 });
+            style.set_f64(528, t.letter_spacing);
+        };
+        if node.line_break {
+            let strut = node.strut.clone();
+            let number = strut.as_ref().and_then(|s| self.by_size.get(&Self::key_of(s)).map(|e| e.number));
+            match (number, strut.as_ref()) {
+                (Some(number), Some(s)) => set_strut(&mut style, number, Some(s)),
+                _ => set_strut(&mut style, 0, None),
+            }
+            style.set_u32(0, DISPLAY_INLINE);
+            style.set_u32(440, CONTENT_BREAK);
+        } else if node.text.is_none()
+            && let Some(&(width, height)) = node.natural.as_deref()
+            && node.children.is_empty()
+        {
+            // A replaced element: a leaf the core measures by its natural size, its ratio the style's, and sizes as CSS
+            // sizes replaced boxes (document ABI 35); it has no text fields (white space, alignment and line height are
+            // its lines', and it has none).
+            let ratio = style.f64_at(64);
+            let key = self.natural_key(width, height, ratio);
+            style.set_u32(440, CONTENT_REPLACED);
+            style.set_u32(448, key as u32);
+            style.set_u32(452, (key >> 32) as u32);
+            style.set_u32(568, 0);
+            style.set_u32(572, 0);
+            style.set_u32(576, 0);
+        } else if node.text.is_none()
+            && let Some(strut) = node.strut.clone()
+            && let Some(number) = self.by_size.get(&Self::key_of(&strut)).map(|e| e.number)
+        {
+            let unit = page.nodes[n].style.line_height_unit();
+            set_strut(&mut style, number, Some(&strut));
+            if strut.line_height == 0.0 && unit != LINE_HEIGHT_NORMAL {
+                style.set_u32(576, unit);
+            }
+        }
+        let node = &page.nodes[n];
+        let label = node.label.clone().filter(|l| !l.is_empty());
+        let grid = node.grid.clone();
+        let placement = node.grid_placement.clone();
+        let text = node.text.clone();
+        let text_style = node.text_style.clone();
+        let unit = node.style.line_height_unit();
+        let (lo, ll) = match label {
+            Some(l) => self.append_text(&l),
+            None => (0, 0),
+        };
+        style.set_u32(552, if ll == 0 { 0 } else { lo });
+        style.set_u32(556, ll);
+        if let Some(g) = grid {
+            for (i, s) in g.iter().enumerate() {
+                let (o, l) = self.append_text(s);
+                style.set_u32(640 + 8 * i, if l == 0 { 0 } else { o });
+                style.set_u32(644 + 8 * i, l);
+            }
+        }
+        if let Some(lines) = placement {
+            // Row start, row end, column start, column end at 688, 704, 720, 736.
+            for (i, line) in lines.iter().enumerate() {
+                let at = 688 + 16 * i;
+                let (o, l) = if line.name.is_empty() { (0, 0) } else { self.append_text(&line.name) };
+                style.set_u32(at, line.kind);
+                style.set_i32(at + 4, line.integer);
+                style.set_u32(at + 8, o);
+                style.set_u32(at + 12, l);
+            }
+        }
+        if let Some(t) = text {
+            let number = self.by_size.get(&Self::key_of(&text_style)).map(|e| e.number).unwrap_or(0);
+            style.set_u32(460, text_style.rgba);
+            let (o, l) = self.append_text(&t);
+            style.set_u32(440, CONTENT_TEXT);
+            style.set_u32(448, 0);
+            style.set_u32(452, 0);
+            style.set_u32(496, number);
+            style.set_u32(500, o);
+            style.set_u32(504, l);
+            style.set_f64(512, text_style.font_size as f64);
+            style.set_f64(520, text_style.line_height);
+            style.set_u32(576, if text_style.line_height == 0.0 { LINE_HEIGHT_NORMAL } else { 1 });
+            style.set_f64(528, text_style.letter_spacing);
+            if text_style.line_height == 0.0 && unit != LINE_HEIGHT_NORMAL {
+                style.set_u32(576, unit);
+            }
+        }
+        style
+    }
+
+    /// Lays the page out at this size: the first call builds the document in one batch, later ones send what changed.
+    pub fn layout(&mut self, page: &Page, width: f64, height: f64) -> Result<(), CoreError> {
+        let (width, height) = (width.max(0.0), height.max(0.0));
+        if !self.built {
+            return self.build(page, width, height);
+        }
+        if width != self.width || height != self.height {
+            self.pending_for(page.root()).fields |= field::WIDTH | field::HEIGHT;
+            self.width = width;
+            self.height = height;
+        }
+        if !self.pending.is_empty() {
+            self.apply_pending(page)?;
+        }
+        Ok(())
+    }
+
+    fn build(&mut self, page: &Page, width: f64, height: f64) -> Result<(), CoreError> {
+        let mut groups: HashMap<(String, u64), Vec<usize>> = HashMap::new();
+        for n in 0..page.nodes.len() {
+            if page.nodes[n].text.is_some() {
+                groups.entry(Self::key_of(&page.nodes[n].text_style)).or_default().push(n);
+            }
+        }
+        let mut keys: Vec<_> = groups.keys().cloned().collect();
+        keys.sort();
+        for key in keys {
+            let nodes = groups.remove(&key).unwrap();
+            let used: Vec<u32> =
+                nodes.iter().flat_map(|&n| page.nodes[n].text.as_deref().unwrap_or("").chars().map(|c| c as u32)).collect();
+            self.create_font(&key.0, f64::from_bits(key.1), used.into_iter())?;
+            self.by_size.get_mut(&key).unwrap().nodes.extend(nodes);
+        }
+        let mut struts: Vec<(String, u64)> =
+            page.nodes.iter().filter(|n| n.text.is_none()).filter_map(|n| n.strut.as_deref().map(Self::key_of)).collect();
+        struts.sort();
+        struts.dedup();
+        for key in struts {
+            if !self.by_size.contains_key(&key) {
+                self.create_font(&key.0, f64::from_bits(key.1), std::iter::empty())?;
+            }
+        }
+        // The tree in preorder, in batches of at most the core's LF_UI_MAX_OPERATIONS (a page of more nodes, up to the
+        // document's 2^20, is built in several applies): a parent in an earlier batch is named by its id.
+        self.text.clear();
+        let mut all_ids = vec![NodeId::default(); page.nodes.len()];
+        let mut ops: Vec<Op> = Vec::with_capacity(page.nodes.len().min(core::MAX_OPERATIONS));
+        let mut batch: Vec<usize> = Vec::new();
+        let mut in_batch: HashMap<usize, u32> = HashMap::new();
+        for n in page.preorder() {
+            if ops.len() == core::MAX_OPERATIONS {
+                self.flush_build(page, &mut ops, &mut batch, &mut all_ids)?;
+                in_batch.clear();
+            }
+            let mut style = self.style_of(page, n);
+            if n == page.root() {
+                style.set_width(Length::Points(width));
+                style.set_height(Length::Points(height));
+            }
+            let parent = match page.nodes[n].parent {
+                Some(p) => match in_batch.get(&p) {
+                    Some(&at) => core::NodeRef::inserted(at),
+                    None => core::NodeRef::existing(all_ids[p]),
+                },
+                None => core::NodeRef::default(),
+            };
+            in_batch.insert(n, ops.len() as u32);
+            batch.push(n);
+            ops.push(Op {
+                kind: core::OP_INSERT,
+                fields: field::ALL,
+                target: core::NodeRef::default(),
+                parent,
+                before: core::NodeRef::default(),
+                style,
+                semantics: semantic::ALL,
+                reserved: 0,
+            });
+        }
+        self.flush_build(page, &mut ops, &mut batch, &mut all_ids)?;
+        self.nodes_by_id = all_ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        self.ids = all_ids;
+        self.width = width;
+        self.height = height;
+        self.built = true;
+        // The build's buffers given back: the batch text and the scene commands it sized for the whole page (a later
+        // batch grows them again only as far as it needs).
+        self.text = Vec::new();
+        self.commands = vec![core::SceneCommand::default(); 256];
+        Ok(())
+    }
+
+    /// One batch of the build applied: its nodes' ids into `all_ids`.
+    fn flush_build(&mut self, page: &Page, ops: &mut Vec<Op>, batch: &mut Vec<usize>, all_ids: &mut [NodeId]) -> Result<(), CoreError> {
+        if ops.is_empty() {
+            return Ok(());
+        }
+        let mut ids = vec![NodeId::default(); ops.len()];
+        self.apply_batch(ops, &mut ids).map_err(|e| {
+            let detail = e
+                .1
+                .and_then(|i| batch.get(i as usize))
+                .and_then(|&n| page.nodes.get(n))
+                .map(|n| {
+                    format!(
+                        " The node: {} (display {}, content {}).",
+                        n.name.clone().unwrap_or_default(),
+                        n.style.display(),
+                        n.style.content_kind()
+                    )
+                })
+                .unwrap_or_default();
+            CoreError(format!("{}{detail}", e.0))
+        })?;
+        for (i, &n) in batch.iter().enumerate() {
+            all_ids[n] = ids[i];
+        }
+        ops.clear();
+        batch.clear();
+        self.text.clear();
+        Ok(())
+    }
+
+    fn apply_batch(&mut self, ops: &[Op], ids: &mut [NodeId]) -> Result<(), (String, Option<u32>)> {
+        self.apply_batch_moving(ops, ids, true)
+    }
+
+    /// A batch; `moves`: whether it may move boxes (false for one that only recolours).
+    fn apply_batch_moving(&mut self, ops: &[Op], ids: &mut [NodeId], moves: bool) -> Result<(), (String, Option<u32>)> {
+        if moves {
+            self.geometry_revision += 1;
+        }
+        let mut result = core::BatchResult::default();
+        let mut call = |doc: &mut Document, result: &mut core::BatchResult| unsafe {
+            // SAFETY: every buffer is live and sized as passed.
+            core::lf_ui_document_apply(
+                doc.doc,
+                doc.revision,
+                ops.as_ptr(),
+                ops.len() as u32,
+                if doc.text.is_empty() { ptr::null() } else { doc.text.as_ptr() },
+                doc.text.len() as u32,
+                if ids.is_empty() { ptr::null_mut() } else { ids.as_mut_ptr() },
+                ids.len() as u32,
+                doc.commands.as_mut_ptr(),
+                doc.commands.len() as u32,
+                Some(measure_naturals),
+                &*doc.naturals as *const Vec<(f64, f64, f64)> as *mut std::ffi::c_void,
+                result,
+            )
+        };
+        let mut status = call(self, &mut result);
+        if status == core::BUFFER_TOO_SMALL {
+            let need = (result.command_count as usize).max(self.commands.len() * 2);
+            self.commands.resize(need, core::SceneCommand::default());
+            status = call(self, &mut result);
+        }
+        if status != core::OK {
+            let at = (result.error_operation != core::NO_OPERATION).then_some(result.error_operation);
+            return Err((
+                format!(
+                    "The LilyFrame core refused the batch: status {status}{}.",
+                    at.map(|a| format!(" at operation {a}")).unwrap_or_default()
+                ),
+                at,
+            ));
+        }
+        self.revision = result.document_revision;
+        self.batches += 1;
+        Ok(())
+    }
+
+    fn pending_for(&mut self, n: usize) -> &mut Pending {
+        let i = *self.pending_index.entry(n).or_insert_with(|| {
+            self.pending.push((n, Pending::default()));
+            self.pending.len() - 1
+        });
+        &mut self.pending[i].1
+    }
+
+    /// Sends these fields of a node's style again at the next layout.
+    pub fn restyle(&mut self, page: &Page, n: usize, fields: u32, semantics: u32) {
+        if fields & field::CONTENT != 0
+            && page.nodes[n].text.is_none()
+            && let Some(strut) = page.nodes[n].strut.clone()
+            && !self.by_size.contains_key(&Self::key_of(&strut))
+        {
+            let _ = self.create_font(&strut.face, strut.font_size, std::iter::empty());
+        }
+        let p = self.pending_for(n);
+        p.fields |= fields;
+        p.semantics |= semantics & (semantic::FOCUS | semantic::ROLE | semantic::POINTER);
+    }
+
+    /// Gives a node this background at the next layout (hover, pressed, back to its own).
+    pub fn set_background(&mut self, n: usize, rgba: u32) {
+        let p = self.pending_for(n);
+        p.fields |= field::RGBA;
+        p.rgba = Some(rgba);
+    }
+
+    /// A text leaf's colour changed, nothing else of it: its colour sent alone (nothing measured again).
+    pub fn text_recoloured(&mut self, n: usize) {
+        self.pending_for(n).fields |= field::TEXT_RGBA;
+    }
+
+    /// Whether a pending change is a colour the display list can take without being read again: a background that is
+    /// drawn (it has a fill) and is no image's or control's marker, a text leaf's colour, a border's colour on a border
+    /// of no width (currentColor following the text).
+    fn recolourable(&mut self, page: &Page, n: usize, p: &Pending, rgba: u32) -> bool {
+        const COLOURS: u32 = field::RGBA | field::TEXT_RGBA | field::BORDER_RGBA;
+        if p.fields & !COLOURS != 0 || p.semantics != 0 {
+            return false;
+        }
+        let node = &page.nodes[n];
+        if p.fields & field::TEXT_RGBA != 0 && node.text.is_none() {
+            return false;
+        }
+        if p.fields & field::BORDER_RGBA != 0 && node.style.border().iter().any(|&w| w != 0.0) {
+            return false;
+        }
+        if p.fields & field::RGBA != 0 {
+            if rgba == crate::view::FILL_MARKER || node.style.rgba() == crate::view::FILL_MARKER {
+                return false;
+            }
+            let paint = &self.paint;
+            let filled = self.filled.get_or_insert_with(|| {
+                paint.iter().filter(|c| c.kind == core::PAINT_FILL && c.rgba != crate::view::FILL_MARKER).map(|c| c.node).collect()
+            });
+            // A background not drawn stays so while it stays transparent; one that appears needs the list read again.
+            if !filled.contains(&self.ids[n]) && rgba & 0xFF != 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// A fill command's colour as it is now (a colour given since the list was read wins).
+    pub fn fill_rgba(&self, c: &core::PaintCommand) -> u32 {
+        match self.recoloured.get(&c.node) {
+            Some(&(Some(fill), _)) => fill,
+            _ => c.rgba,
+        }
+    }
+
+    /// A text command's colour as it is now (a colour given since the list was read wins).
+    pub fn text_rgba(&self, c: &core::PaintCommand) -> u32 {
+        match self.recoloured.get(&c.node) {
+            Some(&(_, Some(text))) => text,
+            _ => c.rgba,
+        }
+    }
+
+    /// The boxes' revision: changed by every batch that may move them, not by one that only recolours.
+    pub fn geometry_revision(&self) -> u64 {
+        self.geometry_revision
+    }
+
+    /// The core's document revision as it is now (a probe of its scene, nothing read).
+    fn core_revision(&self) -> u64 {
+        let mut info = core::SceneInfo::default();
+        // SAFETY: no buffer, the info only.
+        unsafe { core::lf_ui_document_read_scene(self.doc, ptr::null_mut(), 0, &mut info) };
+        info.document_revision
+    }
+
+    /// A text leaf's text or look changed: sent again (with a new font when it has a character the old one lacks).
+    pub fn text_changed(&mut self, page: &Page, n: usize) {
+        let node = &page.nodes[n];
+        let key = Self::key_of(&node.text_style);
+        let text = node.text.clone().unwrap_or_default();
+        let missing = match self.by_size.get(&key) {
+            Some(entry) => text.chars().any(|c| (c as u32) <= 0xFFFF && !entry.characters.contains(&(c as u32))),
+            None => true,
+        };
+        if missing {
+            let created = self.create_font(&key.0, f64::from_bits(key.1), text.chars().map(|c| c as u32));
+            if created.is_ok() {
+                let entry = self.by_size.get_mut(&key).unwrap();
+                if !entry.nodes.contains(&n) {
+                    entry.nodes.push(n);
+                }
+                for other in entry.nodes.clone() {
+                    self.pending_for(other).fields |= field::CONTENT | field::TEXT_RGBA;
+                }
+                return;
+            }
+        }
+        self.pending_for(n).fields |= field::CONTENT | field::TEXT_RGBA;
+    }
+
+    /// The style a pending patch sends for node `n`.
+    fn pending_style(&mut self, page: &Page, n: usize, p: &Pending) -> Style {
+        let mut style = if p.fields & (field::CONTENT | field::TEXT_RGBA | field::DISPLAY) != 0 || p.semantics != 0 {
+            self.style_of(page, n)
+        } else {
+            (*page.nodes[n].style).clone()
+        };
+        if let Some(rgba) = p.rgba {
+            style.set_rgba(rgba);
+        }
+        if n == page.root() {
+            style.set_width(Length::Points(self.width));
+            style.set_height(Length::Points(self.height));
+        }
+        style
+    }
+
+    fn apply_pending(&mut self, page: &Page) -> Result<(), CoreError> {
+        self.text.clear();
+        let mut pending = std::mem::take(&mut self.pending);
+        self.pending_index.clear();
+        const COLOURS: u32 = field::RGBA | field::TEXT_RGBA | field::BORDER_RGBA;
+        let moves = pending.iter().any(|(_, p)| p.fields & !COLOURS != 0 || p.semantics != 0);
+        // Colours only, on a list read and current: drawn from here with them (see refresh_paint), and kept from the core
+        // until a batch that does more.
+        let current = self.paint_revision != u64::MAX && (self.paint_revision == self.revision || self.recolour_current);
+        if current && !moves {
+            let mut given = Vec::with_capacity(pending.len());
+            for (n, p) in &pending {
+                let style = self.pending_style(page, *n, p);
+                if !self.recolourable(page, *n, p, style.rgba()) {
+                    given.clear();
+                    break;
+                }
+                let fill = (p.fields & field::RGBA != 0).then(|| style.rgba());
+                let text = (p.fields & field::TEXT_RGBA != 0).then(|| page.nodes[*n].text_style.rgba);
+                given.push((self.ids[*n], fill, text));
+            }
+            if given.len() == pending.len() {
+                for (node, fill, text) in given {
+                    let was = self.recoloured.get(&node).copied().unwrap_or_default();
+                    self.recoloured.insert(node, (fill.or(was.0), text.or(was.1)));
+                }
+                self.recolour_current = true;
+                for (n, p) in pending {
+                    match self.deferred.iter_mut().find(|d| d.0 == n) {
+                        Some(d) => {
+                            // A later background wins, the page's own (None) too.
+                            if p.fields & field::RGBA != 0 {
+                                d.1.rgba = p.rgba;
+                            }
+                            d.1.fields |= p.fields;
+                        }
+                        None => self.deferred.push((n, p)),
+                    }
+                }
+                return Ok(());
+            }
+        }
+        // Anything else: the colours held back go with it (the node's later values winning).
+        for (n, d) in std::mem::take(&mut self.deferred) {
+            match pending.iter_mut().find(|p| p.0 == n) {
+                Some(p) => {
+                    // The held-back background stands only where this batch gives none (None is the page's own).
+                    if p.1.fields & field::RGBA == 0 {
+                        p.1.rgba = d.rgba;
+                    }
+                    p.1.fields |= d.fields;
+                }
+                None => pending.push((n, d)),
+            }
+        }
+        let mut ops = Vec::with_capacity(pending.len());
+        for (n, p) in pending {
+            let style = self.pending_style(page, n, &p);
+            ops.push(Op {
+                kind: core::OP_PATCH,
+                fields: p.fields,
+                target: core::NodeRef::existing(self.ids[n]),
+                parent: core::NodeRef::default(),
+                before: core::NodeRef::default(),
+                style: style.masked(p.fields, p.semantics),
+                semantics: p.semantics,
+                reserved: 0,
+            });
+        }
+        self.apply_batch_moving(&ops, &mut [], moves).map_err(|e| CoreError(e.0))?;
+        // The list no longer stands: read again (and its colours given since forgotten) at the next paint.
+        self.recolour_current = false;
+        Ok(())
+    }
+
+    /// The display list of the committed document (read again only when it changed).
+    /// The document revision the display list was last read at.
+    pub fn paint_revision(&self) -> u64 {
+        self.paint_revision
+    }
+
+    pub fn refresh_paint(&mut self) -> Result<(), CoreError> {
+        if self.paint_revision == self.revision {
+            return Ok(());
+        }
+        // Only colours changed since the list was read (a hover's), and nothing else in the core: the list stands, drawn
+        // with them. Reading a big page's list again walked its whole document in the core, all of it back in memory.
+        if self.recolour_current && self.core_revision() == self.revision {
+            return Ok(());
+        }
+        self.recolour_current = false;
+        self.recoloured.clear();
+        self.filled = None;
+        let mut info = core::PaintInfo::default();
+        let read = |doc: &mut Document, info: &mut core::PaintInfo| unsafe {
+            // SAFETY: the buffers are live and sized as passed.
+            core::lf_ui_document_read_paint(
+                doc.doc,
+                if doc.paint.is_empty() { ptr::null_mut() } else { doc.paint.as_mut_ptr() },
+                doc.paint.len() as u32,
+                if doc.glyphs.is_empty() { ptr::null_mut() } else { doc.glyphs.as_mut_ptr() },
+                doc.glyphs.len() as u32,
+                info,
+            )
+        };
+        // The room the last reads made (truncated after each read, the capacity stays).
+        let (commands, glyphs) = (self.paint.capacity(), self.glyphs.capacity());
+        self.paint.resize(commands, core::PaintCommand::default());
+        self.glyphs.resize(glyphs, core::PaintGlyph::default());
+        let mut status = read(self, &mut info);
+        if status == core::BUFFER_TOO_SMALL {
+            // A quarter more than asked: a page laid out again at another width rarely needs a second read.
+            let more = |n: u32| n as usize + n as usize / 4 + 16;
+            self.paint.resize(more(info.command_count), core::PaintCommand::default());
+            self.glyphs.resize(more(info.glyph_count), core::PaintGlyph::default());
+            status = read(self, &mut info);
+        }
+        if status != core::OK {
+            return Err(CoreError(format!("reading the display list: status {status}")));
+        }
+        self.paint.truncate(info.command_count as usize);
+        self.glyphs.truncate(info.glyph_count as usize);
+        self.paint_revision = self.revision;
+        Ok(())
+    }
+
+    /// The committed scene, in painter order: every node's border box.
+    pub fn refresh_scene(&mut self) -> Result<(), CoreError> {
+        // The boxes: read again only when a batch may have moved them (not after a recolour).
+        if self.scene_revision == self.revision || self.scene_geometry == self.geometry_revision {
+            return Ok(());
+        }
+        let mut info = core::SceneInfo::default();
+        let mut status = unsafe {
+            // SAFETY: as above.
+            core::lf_ui_document_read_scene(self.doc, self.scene.as_mut_ptr(), self.scene.len() as u32, &mut info)
+        };
+        if status == core::BUFFER_TOO_SMALL {
+            self.scene.resize(info.item_count as usize, core::SceneItem::default());
+            status =
+                unsafe { core::lf_ui_document_read_scene(self.doc, self.scene.as_mut_ptr(), self.scene.len() as u32, &mut info) };
+        }
+        if status != core::OK {
+            return Err(CoreError(format!("reading the scene: status {status}")));
+        }
+        self.scene.truncate(info.item_count as usize);
+        self.scene_index = self.scene.iter().enumerate().map(|(i, s)| (s.id, i)).collect();
+        self.scene_revision = self.revision;
+        self.scene_geometry = self.geometry_revision;
+        Ok(())
+    }
+
+    /// A node's border box as last laid out (refresh the scene first).
+    /// A node's boxes as the CSSOM View reads them (document ABI 26), and its offset parent: None when it has no box
+    /// (display none on it or an ancestor, display contents, not laid out yet).
+    pub fn read_box(&mut self, n: usize) -> Option<(core::LayoutBox, Option<usize>)> {
+        let id = *self.ids.get(n)?;
+        let mut boxes = [core::LayoutBox::default()];
+        let mut result = core::PointerResult::default();
+        // SAFETY: one live identifier, one box to fill.
+        let status = unsafe { core::lf_ui_document_read_boxes(self.doc, &id, 1, boxes.as_mut_ptr(), 1, &mut result) };
+        let b = boxes[0];
+        if status != core::OK || b.flags & core::BOX_LAID_OUT == 0 {
+            return None;
+        }
+        let parent = if b.offset_parent.is_none() { None } else { self.node_of(b.offset_parent) };
+        Some((b, parent))
+    }
+
+    pub fn box_of(&self, n: usize) -> Option<core::SceneItem> {
+        let id = self.ids.get(n)?;
+        self.scene_index.get(id).map(|&i| self.scene[i])
+    }
+
+    /// The glyphs of a TEXT command.
+    pub fn glyphs_of(&self, c: &core::PaintCommand) -> &[core::PaintGlyph] {
+        let start = c.first_glyph as usize;
+        let end = (start + c.glyph_count as usize).min(self.glyphs.len());
+        &self.glyphs[start.min(end)..end]
+    }
+
+    fn keys(&mut self, input: core::KeyInput) {
+        let mut events = vec![core::KeyEvent::default(); 8];
+        let mut paths = vec![NodeId::default(); 64];
+        let mut result = core::PointerResult::default();
+        let mut status = unsafe {
+            // SAFETY: as above.
+            core::lf_ui_document_key_events(
+                self.doc,
+                &input,
+                1,
+                events.as_mut_ptr(),
+                events.len() as u32,
+                paths.as_mut_ptr(),
+                paths.len() as u32,
+                &mut result,
+            )
+        };
+        if status == core::BUFFER_TOO_SMALL {
+            events.resize((result.count as usize).max(16), core::KeyEvent::default());
+            paths.resize((result.path_count as usize).max(128), NodeId::default());
+            status = unsafe {
+                core::lf_ui_document_key_events(
+                    self.doc,
+                    &input,
+                    1,
+                    events.as_mut_ptr(),
+                    events.len() as u32,
+                    paths.as_mut_ptr(),
+                    paths.len() as u32,
+                    &mut result,
+                )
+            };
+        }
+        let _ = status;
+    }
+
+    /// The node the core has focused, and whether its focus is visible.
+    pub fn focused(&self) -> (Option<usize>, bool) {
+        let (mut id, mut visible) = (NodeId::default(), 0u32);
+        // SAFETY: the out pointers are valid.
+        unsafe { core::lf_ui_document_focused(self.doc, &mut id, &mut visible) };
+        (self.node_of(id), visible != 0)
+    }
+
+    /// Moves the focus to the next (or previous) node in tab order, visibly.
+    pub fn move_focus(&mut self, backwards: bool) -> Option<usize> {
+        self.keys(core::KeyInput {
+            kind: if backwards { core::KEY_FOCUS_PREVIOUS } else { core::KEY_FOCUS_NEXT },
+            ..Default::default()
+        });
+        self.focused().0
+    }
+
+    /// Focuses a node (not visibly unless asked), or nothing.
+    pub fn focus(&mut self, page: &Page, n: Option<usize>, visible: bool) {
+        match n.filter(|&n| page.nodes[n].is_focusable()) {
+            Some(n) => self.keys(core::KeyInput {
+                kind: core::KEY_FOCUS_NODE,
+                flags: if visible { core::KEY_INPUT_FOCUS_VISIBLE } else { 0 },
+                node: self.ids[n],
+                ..Default::default()
+            }),
+            None => self.keys(core::KeyInput { kind: core::KEY_BLUR, ..Default::default() }),
+        }
+    }
+
+    /// One line of a text leaf's font, as the core lays it out.
+    pub fn line_metrics(&mut self, t: &TextStyle) -> (f64, f64) {
+        match self.fonts.metrics(&t.face) {
+            Some(f) => {
+                let (a, d, _) = f.line_metrics(t.font_size);
+                (a, d)
+            }
+            None => (t.font_size * 0.8, t.font_size * 0.2),
+        }
+    }
+
+    /// How far a character advances in a text leaf: its face at its size, plus its letter spacing.
+    pub fn advance(&mut self, t: &TextStyle, c: char) -> f64 {
+        self.fonts.metrics(&t.face).and_then(|f| f.advance(c as u32, platform_size(t.font_size))).unwrap_or(0.0) + t.letter_spacing
+    }
+
+    /// The height of one line, measured by the core.
+    pub fn line_height(&mut self, t: &TextStyle) -> f64 {
+        let Some(entry) = self.by_size.get(&Self::key_of(t)) else { return t.font_size * 1.15 };
+        let request = core::MeasureRequest::default();
+        let mut size = core::Size::default();
+        let style = text_style_raw(t);
+        // SAFETY: the font is live; the text is static.
+        unsafe { core::lf_ui_text_measure(entry.font, b"Ag".as_ptr(), 2, &style, &request, &mut size) };
+        size.height
+    }
+}
+
+/// The size Chromium makes a font at for a CSS size, as the C# host's BrowserFontSource.PlatformSize: its font cache
+/// keys sizes in hundredths of a pixel, computed in single precision and truncated (FontCacheKey,
+/// kFontSizePrecisionMultiplier), and the font it lays out and draws with is that one. An h3's 18.72px is a font of
+/// 18.71 (18.72f * 100f is 1871.9999), 13.333px one of 13.33; 13.28px stays 13.28.
+pub fn platform_size(size: f64) -> f64 {
+    (((size as f32) * 100.0).floor() / 100.0) as f64
+}

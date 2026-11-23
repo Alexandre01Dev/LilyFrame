@@ -1,0 +1,264 @@
+//! What the view asks of FrogLight: glyphs from the engine's fonts (FreeType, one atlas per face and size, at the
+//! window's density), images and arrows as engine textures, the clipboard through GLFW.
+
+use std::collections::HashMap;
+use std::ffi::CStr;
+
+use lilyframe_host::draw::Rect;
+use lilyframe_host::images::ImageStore;
+use lilyframe_host::scrollbar::Textures;
+use lilyframe_host::view::{Glyph, Host, ImageTexture};
+
+use crate::engine::{Engine, c};
+
+const GL_RGBA: i32 = 0x1908;
+const LINEAR: i32 = 1;
+
+pub struct EngineHost<'a> {
+    pub e: &'a Engine,
+    pub window: i32,
+    pub scale: f32,
+    /// Faces by file and physical size (its f32 bits: fractional sizes are faces of their own).
+    pub fonts: HashMap<(String, u32), i32>,
+    pub glyphs: HashMap<(i32, u32), Option<Glyph>>,
+    /// Glyphs at quarter-pixel offsets of their pen (1..3), and whether each face is drawn corrected.
+    pub offset_glyphs: HashMap<(i32, u32, i32), Option<Glyph>>,
+    pub corrected: HashMap<i32, bool>,
+    pub textures: HashMap<String, u32>,
+    pub images: ImageStore,
+    pub texture_bytes: usize,
+    /// The web view module, when the project turned it on: the iframes it shows.
+    pub webviews: Option<crate::webview::WebViews>,
+}
+
+impl<'a> EngineHost<'a> {
+    pub fn new(e: &'a Engine, window: i32, scale: f32, images: ImageStore) -> Self {
+        Self {
+            e,
+            window,
+            scale,
+            fonts: HashMap::new(),
+            glyphs: HashMap::new(),
+            offset_glyphs: HashMap::new(),
+            corrected: HashMap::new(),
+            textures: HashMap::new(),
+            images,
+            texture_bytes: 0,
+            webviews: None,
+        }
+    }
+
+    /// The iframes the web view shows now (from a page compiled again): views of those gone or showing something else
+    /// end, their textures deleted.
+    pub fn set_frames(&mut self, frames: HashMap<usize, crate::webview::FrameInfo>) {
+        let (e, window) = (self.e, self.window);
+        if let Some(views) = self.webviews.as_mut() {
+            // SAFETY: a texture of this window, deleted once.
+            views.set_frames(frames, &mut |t| unsafe { (e.texture_delete)(t, window) });
+        }
+    }
+
+    fn font(&mut self, file: &str, size: f32) -> i32 {
+        // Exactly the size times the scale, as the C# host's UIFontCache.Get(path, float): a whole size loads as it
+        // always did, a fractional one through font_load_px (the nearest whole size with an engine that lacks it).
+        let physical = (size * self.scale).max(1.0);
+        let key = (file.to_owned(), physical.to_bits());
+        if let Some(&h) = self.fonts.get(&key) {
+            return h;
+        }
+        let name = c(file);
+        // SAFETY: the engine is loaded and the window's context is current.
+        let handle = unsafe {
+            match self.e.optional.font_load_px {
+                Some(load_px) if physical != physical.floor() => load_px(name.as_ptr(), physical, self.window),
+                _ => (self.e.font_load)(name.as_ptr(), (physical.round_ties_even() as i32).max(1), self.window),
+            }
+        };
+        if handle >= 0 {
+            // FrogUI's CacheCommonCharacters: ASCII rasterized up front.
+            unsafe { (self.e.font_cache_char_range)(handle, 32, 126, self.window) };
+        }
+        self.fonts.insert(key, handle);
+        handle
+    }
+
+    /// Whether the engine draws this face corrected (FROG_TEXT_RENDERING=edge): false with an engine without text options.
+    fn is_corrected(&mut self, font: i32) -> bool {
+        if let Some(&known) = self.corrected.get(&font) {
+            return known;
+        }
+        // SAFETY: a face handle of this engine.
+        let corrected = self.e.optional.font_is_corrected.is_some_and(|f| unsafe { f(font) } == 1);
+        self.corrected.insert(font, corrected);
+        corrected
+    }
+
+    /// The glyph at a quarter-pixel offset (1..3) of its pen, in logical pixels (scale 1 only).
+    fn offset_glyph(&mut self, font: i32, codepoint: u32, quarter: i32) -> Option<Glyph> {
+        if let Some(g) = self.offset_glyphs.get(&(font, codepoint, quarter)) {
+            return *g;
+        }
+        let f = self.e.optional.font_get_glyph_info_subpixel?;
+        let (mut tex, mut w, mut h, mut bx, mut by, mut adv) = (0u32, 0, 0, 0, 0, 0);
+        let (mut u0, mut v0, mut u1, mut v1) = (0f32, 0f32, 0f32, 0f32);
+        // SAFETY: the out pointers are valid.
+        let status = unsafe {
+            f(font, codepoint, quarter, &mut tex, &mut w, &mut h, &mut bx, &mut by, &mut adv, &mut u0, &mut v0, &mut u1, &mut v1)
+        };
+        let g = (status >= 0).then(|| Glyph {
+            texture: tex,
+            width: w as f32,
+            height: h as f32,
+            bearing_x: bx as f32,
+            bearing_y: by as f32,
+            uv: Rect::new(u0, v0, u1 - u0, v1 - v0),
+        });
+        self.offset_glyphs.insert((font, codepoint, quarter), g);
+        g
+    }
+
+    pub fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> u32 {
+        if width == 0 || height == 0 || rgba.len() < (width * height * 4) as usize {
+            return 0;
+        }
+        self.texture_bytes += rgba.len();
+        // SAFETY: the pixels live through the call.
+        unsafe {
+            (self.e.texture_create_from_pixels)(rgba.as_ptr(), width as i32, height as i32, 0, GL_RGBA, LINEAR, self.window)
+        }
+    }
+}
+
+impl Textures for EngineHost<'_> {
+    fn texture(&mut self, key: &str, width: u32, height: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+        if let Some(&t) = self.textures.get(key) {
+            return t;
+        }
+        let rgba = make();
+        let t = self.upload(width, height, &rgba);
+        self.textures.insert(key.to_owned(), t);
+        t
+    }
+}
+
+impl Host for EngineHost<'_> {
+    fn fonts_in_use(&mut self, fonts: &[(String, f32)]) {
+        let Some(unload) = self.e.optional.font_unload else { return };
+        // The keys `font` makes for them.
+        let keep: std::collections::HashSet<(String, u32)> =
+            fonts.iter().map(|(file, size)| (file.clone(), (size * self.scale).max(1.0).to_bits())).collect();
+        let gone: Vec<(String, u32)> = self.fonts.keys().filter(|k| !keep.contains(*k)).cloned().collect();
+        if gone.is_empty() {
+            return;
+        }
+        for key in gone {
+            if let Some(handle) = self.fonts.remove(&key)
+                && handle >= 0
+            {
+                // SAFETY: a face this host loaded, not drawn from since: the draw list is being made from the fonts kept.
+                unsafe { unload(handle, self.window) };
+                self.corrected.remove(&handle);
+            }
+        }
+        // The glyphs of the faces given back (a handle may be given again to another face).
+        let live: std::collections::HashSet<i32> = self.fonts.values().copied().collect();
+        self.glyphs.retain(|(font, _), _| live.contains(font));
+        self.offset_glyphs.retain(|(font, _, _), _| live.contains(font));
+    }
+
+    fn place_glyph(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32) -> Option<(Glyph, f32)> {
+        let font = self.font(font_file, size);
+        let quarter_pens = self.scale == 1.0 && font >= 0 && self.is_corrected(font);
+        if !quarter_pens {
+            let g = self.glyph(font_file, size, codepoint)?;
+            return Some((g, lilyframe_host::draw::round(pen_x + g.bearing_x)));
+        }
+        // Skia's rounding, as the C# host's CachedFont.PlaceGlyph: the pen plus an eighth, its quarter picking one of
+        // four rasterisations of the glyph.
+        let shifted = pen_x + 0.125;
+        let whole = shifted.floor();
+        let quarter = (((shifted - whole) * 4.0) as i32).clamp(0, 3);
+        let g = if quarter == 0 { self.glyph(font_file, size, codepoint) } else { self.offset_glyph(font, codepoint, quarter) }?;
+        Some((g, whole + g.bearing_x))
+    }
+
+    fn text_corrected(&mut self, font_file: &str, size: f32) -> bool {
+        let font = self.font(font_file, size);
+        font >= 0 && self.is_corrected(font)
+    }
+
+    fn glyph(&mut self, font_file: &str, size: f32, codepoint: u32) -> Option<Glyph> {
+        let font = self.font(font_file, size);
+        if font < 0 {
+            return None;
+        }
+        if let Some(g) = self.glyphs.get(&(font, codepoint)) {
+            return *g;
+        }
+        let (mut tex, mut w, mut h, mut bx, mut by, mut adv) = (0u32, 0, 0, 0, 0, 0);
+        let (mut u0, mut v0, mut u1, mut v1) = (0f32, 0f32, 0f32, 0f32);
+        // SAFETY: the out pointers are valid.
+        let status = unsafe {
+            (self.e.font_get_glyph_info_uv)(
+                font, codepoint, &mut tex, &mut w, &mut h, &mut bx, &mut by, &mut adv, &mut u0, &mut v0, &mut u1, &mut v1,
+            )
+        };
+        let s = self.scale;
+        // Logical pixels, rounded as FrogUI's CachedFont.ToLogical rounds them.
+        let g = (status == 0).then(|| Glyph {
+            texture: tex,
+            width: (w as f32 / s).round_ties_even(),
+            height: (h as f32 / s).round_ties_even(),
+            bearing_x: (bx as f32 / s).round_ties_even(),
+            bearing_y: (by as f32 / s).round_ties_even(),
+            uv: Rect::new(u0, v0, u1 - u0, v1 - v0),
+        });
+        self.glyphs.insert((font, codepoint), g);
+        g
+    }
+
+    fn image(&mut self, key: &str, rounded: Option<(f32, f32, f32)>, shown: (f32, f32)) -> Option<ImageTexture> {
+        let mut images = std::mem::replace(&mut self.images, ImageStore::new(HashMap::new()));
+        let result = images.image(key, rounded, shown, &mut |_, w, h, rgba| self.upload(w, h, rgba));
+        self.images = images;
+        result
+    }
+
+    fn image_size(&self, key: &str) -> Option<(u32, u32)> {
+        self.images.size(key)
+    }
+
+    fn has_image(&self, key: &str) -> bool {
+        self.images.has(key)
+    }
+
+    fn is_svg(&self, address: &str) -> bool {
+        self.images.is_svg(address)
+    }
+
+    fn clipboard_set(&mut self, text: &str) {
+        // SAFETY: the string lives through the call.
+        unsafe { (self.e.glfw_set_clipboard)(self.window, c(text).as_ptr()) }
+    }
+
+    fn clipboard_get(&mut self) -> Option<String> {
+        // SAFETY: GLFW owns the returned string until the next clipboard call; it is copied at once.
+        let p = unsafe { (self.e.glfw_get_clipboard)(self.window) };
+        (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
+    }
+
+    fn frame_texture(&mut self, node: usize, content: Rect, scale: f32) -> Option<ImageTexture> {
+        let mut views = self.webviews.take()?;
+        let (e, window) = (self.e, self.window);
+        // SAFETY: a texture of this window, deleted once.
+        let picture = views.texture(node, content, scale, &mut |w, h, rgba| self.upload(w, h, rgba), &mut |t| unsafe {
+            (e.texture_delete)(t, window)
+        });
+        self.webviews = Some(views);
+        picture.map(|(texture, width, height)| ImageTexture { texture, width, height })
+    }
+
+    fn frame_pointer(&mut self, node: usize, pointer: &lilyframe_host::Pointer) -> bool {
+        self.webviews.as_mut().is_some_and(|w| w.pointer(node, pointer))
+    }
+}
