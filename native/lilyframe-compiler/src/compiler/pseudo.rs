@@ -45,7 +45,7 @@ impl Compilation {
         let mut sink = HashSet::new();
         let mut not_drawn = HashSet::new();
         let mut p = Computed::inherit(c);
-        let expanded = expand(declarations.clone(), &mut sink);
+        let expanded = expand(declarations.clone(), &mut sink, &mut self.warnings);
         self.apply_declarations(&mut p, c, &expanded, &mut sink, &mut not_drawn, false);
         if p.display == "none" {
             return None;

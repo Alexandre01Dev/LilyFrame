@@ -34,6 +34,8 @@ pub mod prop {
     pub const SELECTION: u16 = 26;
     pub const MEDIA: u16 = 27;
     pub const NATURAL: u16 = 28;
+    pub const GAUGE: u16 = 29;
+    pub const CHOICE: u16 = 30;
 }
 
 /// .NET's `BinaryWriter`, little-endian.
@@ -231,6 +233,23 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
         add(prop::NATURAL, &|b| {
             b.f64(width);
             b.f64(height);
+        });
+    }
+    // A slider's, progress bar's or meter's value and range, a colour well's colour.
+    if let Some(g) = &n.gauge {
+        add(prop::GAUGE, &|b| {
+            for v in [g.value, g.min, g.max, g.low, g.high, g.optimum] {
+                b.f64(v);
+            }
+            b.u8(g.indeterminate as u8);
+            b.u32(g.rgba);
+        });
+    }
+    // A list box's or option's choice: chosen, disabled, multiple, and the list's text colour.
+    if matches!(n.control, crate::node::Control::ListBox | crate::node::Control::ListOption) {
+        add(prop::CHOICE, &|b| {
+            b.u8((n.checked as u8) | (n.disabled as u8) << 1 | (n.multiple as u8) << 2);
+            b.u32(n.list_text_rgba);
         });
     }
     let mut w = Writer::default();

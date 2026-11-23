@@ -58,6 +58,42 @@ impl Compilation {
         if tag == "br" {
             (s.width, s.height) = (UiLength::Percent(100.0), UiLength::Zero);
         }
+        if tag == "select" && super::build::is_list_box(&self.dom, element) {
+            // Chromium's list box, measured in Edge 158: rows of the normal line height and 2 px, as many as its size (4
+            // for multiple), its border; as wide as its widest option with its 2 px on each side (20 px before one in a
+            // group, a group's label in bold), the scrollbar's 15 px always kept, its border.
+            let face = self.face_of(c);
+            let row = self.list_box_row(c);
+            let mut widest: f64 = 0.0;
+            let items: Vec<ElementId> = super::build::descendants(&self.dom, element)
+                .into_iter()
+                .filter(|&e| matches!(self.dom[e].tag.as_str(), "option" | "optgroup"))
+                .collect();
+            for item in items {
+                if self.dom[item].tag == "optgroup" {
+                    let label = self.dom[item].attr("label").unwrap_or("").to_string();
+                    let mut bold = c.clone();
+                    bold.font_weight = 700;
+                    let bold_face = self.face_of(&bold);
+                    let width = self.options.text_width.as_ref().and_then(|tw| tw(&bold_face, c.font_size, &label)).unwrap_or(0.0);
+                    widest = widest.max(width + 4.0);
+                    continue;
+                }
+                let grouped = self.dom[item].parent.is_some_and(|p| self.dom[p].tag == "optgroup");
+                let text = crate::values::collapse(&self.dom[item].attr("label").map(str::to_string).unwrap_or_else(|| super::build::text_content(&self.dom, item)));
+                let width = self.options.text_width.as_ref().and_then(|tw| tw(&face, c.font_size, &text)).unwrap_or(0.0);
+                widest = widest.max(width + if grouped { 22.0 } else { 4.0 });
+            }
+            if s.width.unit == UiLengthUnit::Auto {
+                s.width = UiLength::Points(widest + super::build::LIST_BOX_SCROLLBAR + s.border.left + s.border.right);
+            }
+            if s.height.unit == UiLengthUnit::Auto {
+                s.height = UiLength::Points(super::build::list_box_rows(&self.dom, element) as f64 * row + s.border.top + s.border.bottom);
+            }
+            // The scrollbar's room: the options end before it.
+            s.padding = UiEdgeLengths { right: UiLength::Points(super::build::LIST_BOX_SCROLLBAR), ..s.padding };
+            return None;
+        }
         if tag == "select" {
             // Chromium's menu list: its widest option's text, 4 px before it and 16 px after (the arrow), its border.
             let face = self.face_of(c);
@@ -68,6 +104,39 @@ impl Compilation {
                 .unwrap_or(0.0);
             if s.width.unit == UiLengthUnit::Auto {
                 s.width = UiLength::Points((widest + s.padding.left.value + s.padding.right.value + s.border.left + s.border.right).ceil());
+            }
+            return None;
+        }
+        let input = super::build::input_type(&self.dom, element);
+        if input.as_deref() == Some("range") {
+            // Chromium's slider: 129 by 16 where CSS gives no size (Edge 158), its 2 px margins from the sheet.
+            if s.width.unit == UiLengthUnit::Auto {
+                s.width = UiLength::Points(129.0);
+            }
+            if s.height.unit == UiLengthUnit::Auto {
+                s.height = UiLength::Points(16.0);
+            }
+            if s.rgba & 0xFF == 0 {
+                s.rgba = FILL_MARKER;
+            }
+            // Its baseline is its content box's bottom (Edge 158), not its margin box's.
+            if s.vertical_align == UiVerticalAlign::Baseline {
+                let below = super::build::points(s.margin.bottom) + s.border.bottom + super::build::points(s.padding.bottom);
+                s.set_vertical_align(UiVerticalAlign::Length, -below);
+            }
+            return None;
+        }
+        if tag == "progress" || tag == "meter" {
+            if s.rgba & 0xFF == 0 {
+                s.rgba = FILL_MARKER;
+            }
+            return None;
+        }
+        if input.as_deref() == Some("color") {
+            // Its baseline is its swatch wrapper's content bottom: 4 px above its own content box's (Edge 158).
+            if s.vertical_align == UiVerticalAlign::Baseline {
+                let below = super::build::points(s.margin.bottom) + s.border.bottom + super::build::points(s.padding.bottom) + 4.0;
+                s.set_vertical_align(UiVerticalAlign::Length, -below);
             }
             return None;
         }
@@ -120,6 +189,20 @@ impl Compilation {
                 self.natural = Some((width.unwrap_or(300.0), height.unwrap_or(150.0)));
             }
             return drawn;
+        }
+        if tag == "object" {
+            let (w, h) = self.object_size(element)?;
+            self.natural(s, w, h);
+            let data = self.dom[element].attr("data").unwrap_or("").to_string();
+            let shown = self.options.resolve_image.as_ref().and_then(|r| r(&data))?;
+            if s.rgba & 0xFF == 0 {
+                s.rgba = FILL_MARKER;
+            }
+            let mut image = Image::new(&shown);
+            image.size = "100% 100%".into();
+            image.repeat = "no-repeat".into();
+            image.alpha = if c.visible { c.group_opacity() } else { 0.0 };
+            return Some(image);
         }
         if tag != "img" {
             return None;
@@ -422,7 +505,7 @@ impl Compilation {
         let mut ordered: Vec<Declaration> = declarations.iter().map(|d| (*d.declaration).clone()).collect();
         let at = author.unwrap_or(ordered.len());
         ordered.splice(at..at, hints);
-        let list = expand(ordered, sink);
+        let list = expand(ordered, sink, &mut self.warnings);
         let is_root_element = self.dom[element].parent.is_some_and(|p| self.dom[p].tag == "#document");
         self.apply_declarations(&mut c, parent, &list, sink, not_drawn, is_root_element);
         // Chromium (121 and later): the standard properties win over ::-webkit-scrollbar; then its width and parts.
@@ -588,7 +671,7 @@ fn check_pseudo_elements(pseudo: &[(String, Cascaded)], sink: &mut HashSet<Strin
 }
 
 /// The `font` shorthand into its longhands, and the two-sided logical borders into the physical sides.
-pub(crate) fn expand(declarations: Vec<Declaration>, sink: &mut HashSet<String>) -> Vec<Declaration> {
+pub(crate) fn expand(declarations: Vec<Declaration>, sink: &mut HashSet<String>, warnings: &mut HashSet<String>) -> Vec<Declaration> {
     let mut list = Vec::with_capacity(declarations.len());
     let with = |d: &Declaration, property: &str, value: &str| Declaration { property: property.to_string(), value: value.to_string(), important: d.important };
     for d in declarations {
@@ -612,7 +695,11 @@ pub(crate) fn expand(declarations: Vec<Declaration>, sink: &mut HashSet<String>)
             continue;
         }
         let Some(m) = font_shorthand(&value) else {
-            sink.insert(format!("font: {value}"));
+            if font_shorthand(&format!("{value} a")).is_some() {
+                warnings.insert(format!("{}font: {value}", super::INVALID_PREFIX));
+            } else {
+                sink.insert(format!("font: {value}"));
+            }
             continue;
         };
         let (mut style, mut weight) = ("normal".to_string(), "normal".to_string());

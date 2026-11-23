@@ -86,6 +86,8 @@ fn prop_name(tag: u16) -> &'static str {
         prop::SELECTION => "selection",
         prop::MEDIA => "media",
         prop::NATURAL => "natural",
+        prop::GAUGE => "gauge",
+        prop::CHOICE => "choice",
         _ => "?",
     }
 }

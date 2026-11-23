@@ -329,6 +329,16 @@ impl Compilation {
             let body = self.dom.elements(root).find(|&e| self.dom[e].tag == "body");
             let of = |e: Option<ElementId>| e.and_then(|e| self.computed.get(&e)).and_then(|v| v.scrollbar.clone());
             let scrollbar = of(Some(root)).or_else(|| of(body));
+            // The principal writing mode (CSS Writing Modes 3 §8): the root's used writing mode is the body's.
+            if body.is_some() {
+                let body_node = elements.iter().find(|e| e.tag == "body" && self.tree[e.node].parent == Some(node)).map(|e| e.node);
+                if let Some(body_node) = body_node {
+                    let mode = self.tree[body_node].style.writing_mode;
+                    if mode != self.tree[node].style.writing_mode {
+                        self.tree[node].style.writing_mode = mode;
+                    }
+                }
+            }
             viewport = Some(self.viewport(&elements, scrollbar));
         }
         let cascade_unsupported: Vec<String> = self.cascade.unsupported.iter().cloned().collect();

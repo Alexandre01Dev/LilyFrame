@@ -1,10 +1,11 @@
 # The C# compiler, file by file
 
-Reference: FrogEngine-Csharp `lf-lily-desktop-host` 188ed84d (merged into `lily/froglight-bundle`), the core at
+Reference: FrogEngine-Csharp `lf-lily-desktop-host` 46cc14d1 (merged into `lily/froglight-bundle`), the core at
 document ABI 26 (`lily/moss-on-core` 0672e30 merged here: writing modes at ABI 25, set by both compilers). Pages are
 compiled as Edge shows them: scripting on (a noscript not rendered), prefers-color-scheme from the platform (the
 Windows apps' theme, `site::platform_dark`). Oracle: `LilyFrameDesktop --site <dir> --size 1000x1000 --bundle x.lfb` (bundle
-format 5: the core's 784-byte style, a text's font size a double, a replaced element's natural size as tag 28), built
+format 6: the core's 784-byte style, a text's font size a double, a replaced element's natural size as tag 28, a
+gauge as tag 29, a list box's choice as tag 30), built
 with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in release (the .NET build copies that
 `lilyframe_ui.dll`, it does not build it).
 
@@ -27,7 +28,7 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported |
 
-## Checked (at 188ed84d)
+## Checked (at 46cc14d1)
 
 - Sites: `cargo run --release --example compile_site -- <site> --oracle <bundle.lfb>`: the NODE section of states,
   borders, forms, tables, html5-test-page, agency and bootstrap-cheatsheet at 1000x1000 identical, byte for byte; their
@@ -36,8 +37,8 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
   and bootstrap-cheatsheet, sampled for their viewport units). The states of bootstrap-cheatsheet take 18-31 s here
   (the C# bundle writer 38-59 s in all), nearly all of it the 262 ranges' resizes.
 - WPT: `examples/compile_wpt <wpt> css/<suite> <records>` against `LilyFrameConformance --wpt … --records <folder>`:
-  CSS2 7,835, css-flexbox 1,039, css-grid 1,474, css-tables 183, css-overflow 554, css-sizing 594, css-display 290
-  tests identical (11,969), none differs; the rest is compiled on neither side. big-bootstrap-docs-navbar (14,833
+  CSS2 7,886, css-flexbox 1,042, css-grid 1,475, css-tables 184, css-overflow 564, css-sizing 602, css-display 291
+  tests identical (12,044), none differs; the rest is compiled on neither side. big-bootstrap-docs-navbar (14,833
   nodes) and big-wikipedia-earth (26,913) identical too.
 - What it took beyond the port: .NET's invariant casing (`casing.rs`, dumped from the runtime: simple mappings, no
   Turkish i), a negative zero kept (`-0pt` is -0px), File.ReadAllText's byte order marks.
