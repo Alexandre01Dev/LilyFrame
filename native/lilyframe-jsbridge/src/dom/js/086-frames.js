@@ -74,17 +74,23 @@
     }
   }
   ownHooks.retireFrames = () => { for (const f of [...frames.values()]) retire(f); frames.clear(); };
-  function loadFrame(iframe) {
+  // An iframe's page: put in (initial: by the parser or a script), its src or srcdoc set, or reloaded. The about:blank
+  // of an iframe just put in (no srcdoc; no src, an empty one or about:blank) fires its load event at once, before the
+  // inserting script goes on (the HTML spec's iframe load event steps, as Edge does); any other page's load comes
+  // later, after the timers already due (a navigation is never quicker than setTimeout 0 in a browser).
+  function loadFrame(iframe, initial = false) {
     const srcdoc = N.getAttr(iframe, 'srcdoc');
     const src = N.getAttr(iframe, 'src');
     const owner = N.owner(iframe);
+    const blank = srcdoc === null && (src === null || src === '' || /^about:blank/i.test(src));
+    const atOnce = initial && blank;
     let doc;
-    if (frameScripts && newRealm && (srcdoc !== null || src === null || src === '' || /^about:blank/i.test(src)))
-      return loadRealm(iframe, srcdoc !== null ? 'about:srcdoc' : 'about:blank', srcdoc ?? '');
+    if (frameScripts && newRealm && (srcdoc !== null || blank))
+      return loadRealm(iframe, srcdoc !== null ? 'about:srcdoc' : 'about:blank', srcdoc ?? '', atOnce);
     if (srcdoc !== null) {
       doc = newDocument('html', 'text/html', 'about:srcdoc');
       N.parseDocument(doc, srcdoc);
-    } else if (src === null || src === '' || /^about:blank/i.test(src)) {
+    } else if (blank) {
       doc = blankDocument('about:blank');
     } else {
       let url;
@@ -110,14 +116,18 @@
     frames.set(iframe, entry);
     entry.window = frameWindow(iframe, doc);
     documents.get(doc).readyState = 'complete';
-    queueTask(() => {
+    if (atOnce) {
+      fireEvent(wrap(iframe), new Event('load'));
+      return;
+    }
+    addInternalTimer(() => {
       if (frames.get(iframe) !== entry) return;
       fireEvent(entry.window.eventTarget, new Event('DOMContentLoaded'));
       fireEvent(wrap(iframe), new Event('load'));
-    });
+    }, 1);
   }
   // An iframe's page in a realm of its own: its document is built and its scripts run there.
-  function loadRealm(iframe, url, html) {
+  function loadRealm(iframe, url, html, atOnce) {
     const doc = newDocument('html', 'text/html', url);
     retire(frames.get(iframe));
     const realm = newRealm(doc, G);
@@ -130,16 +140,20 @@
     documents.get(doc).readyState = 'complete';
     realm.__lily_load(JSON.stringify({ href: url, html, viewport, frameScripts }));
     realm.__lily_run();
-    queueTask(() => {
+    if (atOnce) {
+      fireEvent(wrap(iframe), new Event('load'));
+      return;
+    }
+    addInternalTimer(() => {
       if (frames.get(iframe) !== entry) return;
       fireEvent(wrap(iframe), new Event('load'));
-    });
+    }, 1);
   }
   {
     const previousConnected = connectedSteps;
     connectedSteps = (id) => {
       previousConnected(id);
-      if (isHtml(id, 'iframe') && inDocument(id) === mainDocument && !frames.has(id)) loadFrame(id);
+      if (isHtml(id, 'iframe') && inDocument(id) === mainDocument && !frames.has(id)) loadFrame(id, true);
     };
     const previousDisconnected = disconnectedSteps;
     disconnectedSteps = (id) => {

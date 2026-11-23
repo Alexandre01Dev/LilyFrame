@@ -359,3 +359,30 @@ fn module_specifiers_resolve_as_their_urls_do() {
     assert_eq!(w.eval("__lily_resolve('dep', '/lib/a.js')"), "/lib/dep/index.js");
     assert_eq!(w.eval("__lily_module_url('/lib/a.js')"), "http://site.test/lib/a.js");
 }
+
+#[test]
+fn an_iframe_put_in_has_its_blank_page_loaded_at_once_and_any_other_page_after_the_timers_due() {
+    // Edge 158's order: the initial about:blank's load event before the inserting script goes on (again when the
+    // iframe is put back), a srcdoc's or a new src's after a setTimeout 0 made before it.
+    let w = World::new();
+    const PAGE: &str = r##"{"href":"http://site.test/m.html","document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[]}]}]}}"##;
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        "var log = [];
+         function make(id, setup) { const f = document.createElement('iframe'); f.onload = () => log.push(id); if (setup) setup(f); return f; }
+         setTimeout(() => log.push('timeout'), 0);
+         document.body.append(make('blank')); log.push('after blank');
+         document.body.append(make('srcdoc', (f) => { f.srcdoc = '<b>x</b>'; })); log.push('after srcdoc');
+         const again = make('again'); document.body.append(again); again.src = 'about:blank'; log.push('after src');
+         const back = make('back'); document.body.append(back); back.remove(); document.body.append(back); log.push('after back');
+         const ids = [setTimeout(() => {}, 5), setTimeout(() => {}, 5)].join();",
+    );
+    w.call("__lily_pump", "100");
+    assert_eq!(
+        w.eval("log.join()"),
+        "blank,after blank,after srcdoc,again,after src,back,back,after back,timeout,srcdoc,again"
+    );
+    // The engine's own timers take none of the page's timer ids.
+    assert_eq!(w.eval("ids"), "2,3");
+}
