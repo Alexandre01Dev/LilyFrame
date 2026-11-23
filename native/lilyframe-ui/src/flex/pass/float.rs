@@ -24,6 +24,10 @@ use crate::flex::{Clear, Float};
 /// Pieces of the context closer than this are the same place.
 const EPSILON: f64 = 1e-9;
 
+/// In a run's float anchors, a float inside an inline box: this bit or-ed with its node (a container's child has its
+/// index there instead).
+pub(super) const NESTED_FLOAT: u32 = 1 << 31;
+
 /// A float's margin box in its block formatting context.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Exclusion {

@@ -849,6 +849,23 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 InlineKind::Atomic | InlineKind::Block => {
                     self.place(entry.record, x, y, entry.margins, inner_width, inner_height)?
                 }
+                // A float inside an inline box that the container has placed: there, relative to that box.
+                InlineKind::Other
+                    if entry.parent != NONE
+                        && let Some(&(_, placed)) = self
+                            .ws
+                            .nested_floats
+                            .iter()
+                            .rev()
+                            .find(|&&(node, _)| node == entry.node) =>
+                {
+                    let laid = self.ws.records[placed as usize];
+                    self.push_record(BoxRecord {
+                        x: laid.x - origin_x,
+                        y: laid.y - origin_y,
+                        ..laid
+                    })?
+                }
                 InlineKind::Other => {
                     let record = self.compute(
                         entry.node,
@@ -929,6 +946,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let (base, first, end) = children;
         let mut entry = start;
         let mut anchor: Option<(u32, f64)> = None;
+        // The same, of text and atomic inlines only (for the floats inside inline boxes).
+        let mut leaves: Option<(u32, f64)> = None;
         // The line a forced break ended, and what it clears: a float after it goes on the next line.
         let mut broken: Option<(u32, crate::flex::Clear)> = None;
         for index in first..end {
@@ -975,6 +994,33 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             self.ws.results[result_base + index] = self.ws.inline_entries[entry].record;
             let stop = self.ws.inline_entries[entry].end as usize;
             let mut on_a_line = false;
+            for at in entry..stop {
+                let inner = self.ws.inline_entries[at];
+                if inner.kind == InlineKind::Other && self.floating(inner.node) {
+                    let at_anchor = leaves.and_then(|(line, reach)| {
+                        let [top, height, start] = *self.ws.run_lines.get(line as usize)?;
+                        Some([top, top + height, (reach - start.min(reach)).max(0.0)])
+                    });
+                    push(
+                        &mut self.ws.float_anchors,
+                        (
+                            super::float::NESTED_FLOAT | inner.node,
+                            at_anchor,
+                            crate::flex::Clear::None,
+                        ),
+                    )?;
+                    continue;
+                }
+                let extent = self.ws.inline_extents[at];
+                if inner.kind != InlineKind::Box
+                    && extent.placed
+                    && extent.line != NONE
+                    && leaves
+                        .is_none_or(|(line, reach)| (extent.line, extent.line_end) > (line, reach))
+                {
+                    leaves = Some((extent.line, extent.line_end));
+                }
+            }
             for extent in &self.ws.inline_extents[entry..stop] {
                 on_a_line |= extent.placed && extent.line != NONE;
                 if extent.placed

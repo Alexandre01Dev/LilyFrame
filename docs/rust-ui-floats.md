@@ -58,6 +58,14 @@ that one stay on that line, beside it (rule 5 keeps them no higher). A clearing 
 in the run's height, as Edge 158 does (`a_clearing_break_puts_the_next_line_below_the_floats`,
 `a_float_after_a_break_and_spaces_goes_on_the_next_line`). The painter replays the clearance with the rooms.
 
+## Floats inside inline boxes
+
+A float inside an inline box (`<span><img style="float: left"></span>`) is its container's, as one of its
+children would be: the run anchors it where the text and atomic inlines before it end (the inline box's own edges do
+not count: Edge 158 puts a float that starts a span before the span's padding), the container places it with its
+other floats in document order and lays the run out again around it, and its record is relative to its inline box
+(`a_float_inside_an_inline_box_goes_where_the_content_before_it_ends`, WPT CSS2 `float-in-inline-001`).
+
 ## Painting
 
 The painter breaks a run's lines again to set its glyphs. Beside floats it uses the rooms the layout gave each line
@@ -67,7 +75,7 @@ the in-flow boxes (CSS paints floats after the in-flow blocks' backgrounds and b
 
 ## Not yet
 
-- A float inside an inline box (`<span><img style="float: left"></span>`) is laid out where it is, not as a float.
+- A float inside an inline box does not count in its container's intrinsic sizes.
 - The band a line checks is its strut's height: a line taller than its strut beside a float that ends within it is
   not shortened for the rest of its height.
 - Painting order: floats with the in-flow boxes, in tree order.

@@ -593,6 +593,9 @@ pub(crate) struct Workspace {
     /// wide that content is there, from the run's top (`None` before any); a run's lines' tops, heights and where
     /// their content starts.
     float_anchors: Vec<(u32, Option<[f64; 3]>, Clear)>,
+    /// The floats inside a run's inline boxes the container has placed: each one's node and record (in the
+    /// container's coordinates), for the run's next layout.
+    nested_floats: Vec<(u32, u32)>,
     run_lines: Vec<[f64; 3]>,
     /// `flex-wrap: balance`'s least costs and the breaks that give them, per line count and item (`collect_lines`).
     balance_costs: Vec<f64>,
@@ -800,6 +803,7 @@ impl Workspace {
         self.exclusions.clear();
         self.float_children.clear();
         self.float_anchors.clear();
+        self.nested_floats.clear();
         self.run_lines.clear();
         self.balance_costs.clear();
         self.balance_breaks.clear();
@@ -4449,9 +4453,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     (content_left, run_top),
                     true,
                 )?;
+                let nested = self.ws.nested_floats.len();
                 if self.ws.float_anchors.len() > anchors {
                     for at in anchors..self.ws.float_anchors.len() {
                         let (member, anchor, cleared) = self.ws.float_anchors[at];
+                        // A float inside an inline box: placed the same way, its record kept for the run's boxes.
+                        if member & float::NESTED_FLOAT != 0 {
+                            let node = member & !float::NESTED_FLOAT;
+                            let placed = self.lay_out_float_after(
+                                node,
+                                depth,
+                                (inner_width, inner_height),
+                                content_left,
+                                run_top,
+                                (anchor, cleared),
+                            )?;
+                            push(&mut self.ws.nested_floats, (node, placed))?;
+                            continue;
+                        }
                         let child = self.ws.children[child_base + member as usize];
                         let placed = self.lay_out_float_after(
                             child,
@@ -4475,6 +4494,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     )?;
                     self.ws.float_anchors.truncate(anchors);
                 }
+                self.ws.nested_floats.truncate(nested);
                 for at in scratch..self.ws.float_children.len() {
                     let (member, placed) = self.ws.float_children[at];
                     self.ws.results[result_base + member as usize] = placed;
