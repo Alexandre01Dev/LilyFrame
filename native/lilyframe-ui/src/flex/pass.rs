@@ -3308,20 +3308,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 active.join(top).resolve()
             };
             let x = style.border.left + padding.left + child_margin.left + justified;
+            let child_top = committed + offset;
             let placed = self.place(
                 record,
                 x,
-                committed + offset,
+                child_top,
                 child_margin,
                 Some(inner_width),
                 inner_height,
             )?;
             self.ws.results[result_base + index] = placed;
             let placed_record = &self.ws.records[placed as usize];
+            // The container's baselines come from where its children are before their relative offsets (as Chromium).
             if first_baseline.is_none() {
                 first_baseline = placed_record
                     .first_baseline()
-                    .map(|baseline| placed_record.y + baseline);
+                    .map(|baseline| child_top + baseline);
             }
             let last = if inline_block {
                 self.inline_block_part(child, placed_record)
@@ -3329,7 +3331,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 self.ws.last_baseline(placed_record)
             };
             if let Some(last) = last {
-                last_baseline = Some(placed_record.y + last);
+                last_baseline = Some(child_top + last);
             }
             if collapsing_first {
                 first = first.join(top);
