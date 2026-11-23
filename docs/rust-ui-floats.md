@@ -26,7 +26,8 @@ CSS 2.1 §9.5 floats, in block containers: `flex::Style.float` (`Float::None`, `
 - **Lines.** A run's lines are as wide as the room the floats leave over their height: `inline::Shape`, asked for
   the band of the container's strut height first, then again for the line's own height when it is taller and that
   room is narrower (the line broken again there, a few times at most; as Edge 158 lays out WPT CSS2
-  `floats-wrap-top-below-inline-001l`). A line whose first piece does not fit goes down to where a float ends. A float
+  `floats-wrap-top-below-inline-001l`); a float of no height narrows a line whose band holds it,
+  `floats-zero-height-wrap-002`). A line whose first piece does not fit goes down to where a float ends. A float
   among a run's children goes where it comes: the run is laid out once to find where the content before it ends
   (`InlineExtent::line` and `line_end`, `Workspace::float_anchors`), the float goes at the top of that line when it
   fits beside the content there, else below it (at the run's top with nothing before it), and the run is laid out

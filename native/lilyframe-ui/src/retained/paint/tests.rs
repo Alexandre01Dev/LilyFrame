@@ -9721,3 +9721,51 @@ fn a_float_inside_an_inline_box_counts_in_its_container_s_intrinsic_sizes() {
     assert_eq!(rects[1].2, 66.0);
     assert_eq!((rects[4].0, rects[4].1), (50.0, 1.0));
 }
+
+/// A float of no height narrows the lines whose band holds it (as Edge 158 lays out WPT CSS2
+/// `floats-zero-height-wrap-002`): under a 10 x 30 left float and a 100 wide zero-height one clearing it (at 30),
+/// three 300 x 20 bottom-aligned inline-blocks in a 500 wide block go at 10 on the first line, at 100 on the second
+/// (20 to 40 high, the zero-height float inside it) and at 0 on the third.
+#[test]
+fn a_float_of_no_height_narrows_the_lines_beside_it() {
+    use crate::flex::{Clear, Float, Position, VerticalAlign};
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut block = sized(500.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.position = Position::Static;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let float = |width: f64, height: f64, clear: Clear| {
+        let mut style = sized(width, height);
+        style.layout.display = Display::Block;
+        style.layout.float = Float::Left;
+        style.layout.clear = clear;
+        style
+    };
+    let inline_block = || {
+        let mut style = sized(300.0, 20.0);
+        style.layout.display = Display::FlowRoot;
+        style.layout.inline = true;
+        style.layout.vertical_align = VerticalAlign::Bottom;
+        style
+    };
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block),
+            insert(Some(0), float(10.0, 30.0, Clear::None)),
+            insert(Some(0), float(100.0, 0.0, Clear::Left)),
+            insert(Some(0), inline_block()),
+            insert(Some(0), inline_block()),
+            insert(Some(0), inline_block()),
+        ],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    let at = |index: usize| (rects[index].0, rects[index].1);
+    assert_eq!(
+        (at(2), at(3), at(4), at(5)),
+        ((0.0, 30.0), (10.0, 0.0), (100.0, 20.0), (0.0, 40.0))
+    );
+}
