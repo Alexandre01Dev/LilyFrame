@@ -136,6 +136,16 @@ internal sealed partial class LayoutPass
             mainSize = Math.Max(0, ClampDimension(Math.Min(mainSize, mainCap.Value) + mainExtra,
                 style, row, row ? cbWidth : cbHeight, mainExtra) - mainExtra);
         }
+        if (row && !definiteMain.HasValue && style.Wrap == FlexWrap.NoWrap && limitWidth.HasValue
+            && Math.Max(0, limitWidth.Value - mainExtra) < naturalMain - 1e-9) {
+            // A single-line row sized by its content in less room than it wants is fit-content wide: never below its
+            // min-content width (CSS Sizing 3 §5.1, as Chromium), its maximum still winning (the core mirrors it).
+            double minimum = Math.Min(IntrinsicContent(node, true, true, cbWidth, cbHeight), naturalMain);
+            if (mainSize < minimum - 1e-9) {
+                mainSize = Math.Max(0, ClampDimension(minimum + mainExtra, style, row, row ? cbWidth : cbHeight,
+                    mainExtra) - mainExtra);
+            }
+        }
         if (row && !definiteMain.HasValue && style.Wrap != FlexWrap.NoWrap) {
             // A wrapping row sized by its content is fit-content wide, as CSS and Chromium size it: max-content (every
             // item on one line) within the space it has, never less than its widest item; not its longest line.

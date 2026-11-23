@@ -48,7 +48,8 @@ public static class NodeRoles
         Info(NodeKind.Image, NodeRole.Image, false, "img"),
         Info(NodeKind.List, NodeRole.Box, false, "ul", "ol"),
         Info(NodeKind.ListItem, NodeRole.Box, false, "li"),
-        Info(NodeKind.Divider, NodeRole.Box, false, "hr"));
+        Info(NodeKind.Divider, NodeRole.Box, false, "hr"),
+        Info(NodeKind.WebView, NodeRole.Box, false, "iframe"));
 
     private static readonly ImmutableDictionary<NodeKind, NodeRoleInfo> BY_KIND =
         ALL.ToImmutableDictionary(info => info.Kind);

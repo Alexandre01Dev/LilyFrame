@@ -5,7 +5,7 @@
 
 use super::{Boxes, NodeId, Rect, UiDocument, committed_node};
 use crate::flex::pass::frame;
-use crate::flex::{Display, Edges, Position, WritingMode};
+use crate::flex::{Display, Edges, Position};
 use crate::layout::MAX_DEPTH;
 
 /// [`NodeBoxes::flags`] bits.
@@ -205,7 +205,7 @@ impl UiDocument {
         let Some(record) = self.engine.child_record(identity.children, index) else {
             return resolved;
         };
-        let parent_mode: WritingMode = self.styles[parent as usize].layout.writing_mode;
+        let parent_mode = frame::Frame::of(&self.styles[parent as usize].layout);
         (
             frame::physical_edges(record.margins, parent_mode),
             frame::physical_edges(record.padding, parent_mode),

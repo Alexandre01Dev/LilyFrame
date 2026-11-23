@@ -31,7 +31,7 @@
 //! once to measure it and once to place it.
 #![forbid(unsafe_code)]
 
-use crate::flex::VerticalAlign;
+use crate::flex::{Clear, VerticalAlign};
 use crate::text::{self, Font, LineMetrics, Segments, TextAlign, TextStyle, Words};
 
 /// A line accepts another piece while it stays within this much of its width (rounding of sums).
@@ -56,6 +56,9 @@ pub(crate) enum Item<'a> {
     },
     /// A forced line break (`<br>`), with its own font's line box, which its line holds.
     Break { strut: Option<LineMetrics> },
+    /// A block-level box inside an inline box (CSS 2.1 §9.2.1.1): a line of its own, as wide as the line, as tall as
+    /// its margin box (no strut).
+    Block { width: f64, height: f64 },
     /// An inline box: its children are items in its place, after its start edge (its left margin, border and padding)
     /// and before its end edge (right); `strut` is its own font's line box, which the lines its edges are on hold, and
     /// `em` that font, which its children align to (its parent's without one).
@@ -76,6 +79,10 @@ pub(crate) trait Source {
     fn next_sibling(&self, node: u32) -> Option<u32>;
     fn parent(&self, node: u32) -> Option<u32>;
     /// An inline-level node's `vertical-align`.
+    /// The floats a forced break's next line goes below (`br { clear: both }`).
+    fn clear(&self, _node: u32) -> Clear {
+        Clear::None
+    }
     fn vertical_align(&self, _node: u32) -> VerticalAlign {
         VerticalAlign::Baseline
     }
@@ -197,6 +204,9 @@ pub(crate) trait Sink {
     fn word(&mut self, _node: u32, _text: &str, _x: f64, _width: f64, _baseline: f64) {}
     /// An atomic inline's margin box, its top-left corner at (`x`, `top`).
     fn atomic(&mut self, _node: u32, _x: f64, _top: f64) {}
+
+    /// A block inside an inline box, on its own line at `top`.
+    fn block(&mut self, _node: u32, _x: f64, _top: f64) {}
     /// An inline box starts: its start edge (from its left margin edge) at `x`, on `baseline`.
     fn open(&mut self, _node: u32, _x: f64, _baseline: f64) {}
     /// An inline box ends: its end edge (from its right padding edge) at `x`, on `baseline`.
@@ -263,6 +273,8 @@ enum Piece<'s> {
         descent: f64,
         place: Place,
     },
+    /// A block inside an inline box: alone on its line.
+    Block { node: u32, width: f64, height: f64 },
     /// A forced break: a `<br>` (its node, its font's extent), or a text run's newline (no node, no extent).
     Break {
         node: Option<u32>,
@@ -618,6 +630,14 @@ impl<'s, S: Source> Cursor<'s, S> {
                         place,
                     });
                 }
+                Item::Block { width, height } => {
+                    self.finish(node);
+                    return Some(Piece::Block {
+                        node,
+                        width,
+                        height,
+                    });
+                }
                 Item::Break { strut } => {
                     self.finish(node);
                     let (ascent, descent) = strut_extent(strut);
@@ -694,6 +714,8 @@ struct Line<'s, S: Source> {
     spaces: usize,
     /// A forced break ends it.
     forced: bool,
+    /// The floats the next line goes below (its forced break's `clear`).
+    clear: Clear,
 }
 
 /// The vertical extent a line's pieces give it: above and below its baseline, and how far below its top (above its
@@ -792,6 +814,10 @@ pub(crate) trait Shape {
     /// The room of a line at `top` at least `height` tall: its left offset and width, and the next place below `top`
     /// where it changes (a float's bottom), `None` when no float is beside or below it.
     fn room(&self, top: f64, height: f64) -> (f64, f64, Option<f64>);
+    /// Where a line at `top` or lower goes below the floats `clear` names.
+    fn clearance(&self, top: f64, _clear: Clear) -> f64 {
+        top
+    }
 }
 
 /// A run's line breaker over `width`, or the room `shape` leaves of it.
@@ -932,6 +958,7 @@ impl<'s, S: Source> Breaker<'s, S> {
         let mut pending: Option<f64> = None;
         let mut placed = false;
         let mut forced = false;
+        let mut clear = Clear::None;
         loop {
             let before = cursor.clone();
             match cursor.next() {
@@ -952,6 +979,27 @@ impl<'s, S: Source> Breaker<'s, S> {
                     });
                 }
                 Some(Piece::Opportunity) => {}
+                Some(Piece::Block {
+                    node,
+                    width: block,
+                    height,
+                }) => {
+                    // A block in an inline box ends the line before it and takes one of its own, as tall as its
+                    // margin box (CSS 2.1 §9.2.1.1, as Chromium's block-in-inline).
+                    if placed {
+                        cursor = before;
+                        forced = true;
+                        break;
+                    }
+                    if let Some((sink, offset, _, line)) = place.as_mut() {
+                        sink.block(node, *offset + width, line.top);
+                    }
+                    width += block;
+                    extent = Extent::of(None).with(height, 0.0, Place::LINE);
+                    placed = true;
+                    forced = true;
+                    break;
+                }
                 Some(Piece::Break {
                     node,
                     ascent,
@@ -964,6 +1012,9 @@ impl<'s, S: Source> Breaker<'s, S> {
                     {
                         let x = *offset + width + *share * spaces as f64;
                         sink.line_break(node, x, line.baseline_of(at));
+                    }
+                    if let Some(node) = node {
+                        clear = self.source.clear(node);
                     }
                     forced = true;
                     break;
@@ -1025,6 +1076,7 @@ impl<'s, S: Source> Breaker<'s, S> {
             descent,
             spaces,
             forced,
+            clear,
         })
     }
 
@@ -1112,6 +1164,11 @@ impl<'s, S: Source> Breaker<'s, S> {
         while let Some((line, left, line_width)) = next {
             let height = line.ascent + line.descent;
             let mut next_top = top + height;
+            if line.clear != Clear::None
+                && let Some(shape) = self.shape
+            {
+                next_top = shape.clearance(next_top, line.clear);
+            }
             next = self.line_at(&line.end, line.forced, &mut next_top);
             let room = line_width - line.width;
             let last = next.is_none() || line.forced;
@@ -1141,6 +1198,10 @@ impl<'s, S: Source> Breaker<'s, S> {
             lines.first_baseline.get_or_insert(baseline);
             lines.last_baseline = Some(baseline);
             lines.height = top + height;
+            // A clearing break that ends the run: its clearance is in the run's height (Edge 158).
+            if line.clear != Clear::None && next.is_none() {
+                lines.height = lines.height.max(next_top);
+            }
             top = next_top;
             lines.count += 1;
             lines.widest = lines.widest.max(line.width);

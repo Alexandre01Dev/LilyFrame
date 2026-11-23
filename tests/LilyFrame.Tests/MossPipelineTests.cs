@@ -163,7 +163,7 @@ public sealed class MossPipelineTests
     [Fact]
     public void NodeKindsAreClosedAndAccessibilityRequirementsAreData()
     {
-        Assert.Equal(18, NodeKinds.All.Length);
+        Assert.Equal(19, NodeKinds.All.Length);
         Assert.False(typeof(Node).GetProperty(nameof(Node.Kind))!.GetSetMethod(nonPublic: true)!.IsPublic);
         Assert.Contains(NodeKinds.Get(NodeKind.Image).A11y, requirement => requirement.Id == "image-alt");
         Assert.Contains(NodeKinds.Get(NodeKind.Button).A11y, requirement => requirement.Id == "accessible-name");

@@ -1,0 +1,110 @@
+{
+ "ICoreWebView2Environment": [
+  "CreateCoreWebView2Controller"
+ ],
+ "ICoreWebView2Controller": [
+  "put_IsVisible",
+  "put_Bounds",
+  "Close",
+  "get_CoreWebView2"
+ ],
+ "ICoreWebView2Controller2": [
+  "put_DefaultBackgroundColor"
+ ],
+ "ICoreWebView2Controller3": [
+  "put_RasterizationScale",
+  "put_ShouldDetectMonitorScaleChanges"
+ ],
+ "ICoreWebView2": [
+  "get_Settings",
+  "get_Source",
+  "Navigate",
+  "NavigateToString",
+  "add_NavigationCompleted",
+  "add_SourceChanged",
+  "add_HistoryChanged",
+  "AddScriptToExecuteOnDocumentCreated",
+  "ExecuteScript",
+  "Reload",
+  "PostWebMessageAsJson",
+  "PostWebMessageAsString",
+  "add_WebMessageReceived",
+  "CallDevToolsProtocolMethod",
+  "get_CanGoBack",
+  "get_CanGoForward",
+  "GoBack",
+  "GoForward",
+  "GetDevToolsProtocolEventReceiver",
+  "add_DocumentTitleChanged",
+  "get_DocumentTitle",
+  "RemoveScriptToExecuteOnDocumentCreated"
+ ],
+ "ICoreWebView2_3": [
+  "TrySuspend",
+  "Resume",
+  "SetVirtualHostNameToFolderMapping"
+ ],
+ "ICoreWebView2_13": [
+  "get_Profile"
+ ],
+ "ICoreWebView2_19": [
+  "put_MemoryUsageTargetLevel"
+ ],
+ "ICoreWebView2Profile": [
+  "put_PreferredColorScheme"
+ ],
+ "ICoreWebView2Settings": [
+  "put_AreDefaultContextMenusEnabled",
+  "put_AreDevToolsEnabled",
+  "put_IsStatusBarEnabled",
+  "put_IsZoomControlEnabled"
+ ],
+ "ICoreWebView2DevToolsProtocolEventReceiver": [
+  "add_DevToolsProtocolEventReceived"
+ ],
+ "ICoreWebView2DevToolsProtocolEventReceivedEventArgs": [
+  "get_ParameterObjectAsJson"
+ ],
+ "ICoreWebView2WebMessageReceivedEventArgs": [
+  "get_WebMessageAsJson"
+ ],
+ "ICoreWebView2NavigationCompletedEventArgs": [
+  "get_IsSuccess"
+ ],
+ "ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler": [
+  "Invoke"
+ ],
+ "ICoreWebView2CreateCoreWebView2ControllerCompletedHandler": [
+  "Invoke"
+ ],
+ "ICoreWebView2NavigationCompletedEventHandler": [
+  "Invoke"
+ ],
+ "ICoreWebView2SourceChangedEventHandler": [
+  "Invoke"
+ ],
+ "ICoreWebView2HistoryChangedEventHandler": [
+  "Invoke"
+ ],
+ "ICoreWebView2DocumentTitleChangedEventHandler": [
+  "Invoke"
+ ],
+ "ICoreWebView2WebMessageReceivedEventHandler": [
+  "Invoke"
+ ],
+ "ICoreWebView2DevToolsProtocolEventReceivedEventHandler": [
+  "Invoke"
+ ],
+ "ICoreWebView2CallDevToolsProtocolMethodCompletedHandler": [
+  "Invoke"
+ ],
+ "ICoreWebView2ExecuteScriptCompletedHandler": [
+  "Invoke"
+ ],
+ "ICoreWebView2TrySuspendCompletedHandler": [
+  "Invoke"
+ ],
+ "ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler": [
+  "Invoke"
+ ]
+}

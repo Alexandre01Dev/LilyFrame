@@ -24,4 +24,10 @@ public enum NodeKind
     ListItem,
     Spacer,
     Divider,
+
+    /// <summary>
+    /// The platform's web view (the optional lilyframe_webview package): a full browser in a box, for a page LilyFrame
+    /// does not render itself. An iframe on the web; natively the platform's view off screen, drawn as a texture.
+    /// </summary>
+    WebView,
 }

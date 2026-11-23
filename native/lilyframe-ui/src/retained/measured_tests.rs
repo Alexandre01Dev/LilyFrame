@@ -947,7 +947,7 @@ fn measurement_strategies() {
                     let mut current = Some(node.slot);
                     while let Some(slot) = current {
                         pending.engine.invalidate(slot);
-                        current = pending.staged_slots[slot as usize]
+                        current = pending.slots[slot as usize]
                             .node
                             .and_then(|node| node.parent);
                     }

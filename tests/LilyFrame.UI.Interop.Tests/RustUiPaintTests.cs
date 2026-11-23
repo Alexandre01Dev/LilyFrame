@@ -622,6 +622,55 @@ public sealed class RustUiPaintTests
     }
 
     [Fact]
+    public void DirectionGoesThroughTheAbi()
+    {
+        // Document ABI 27: in a 300 wide rtl block, a 100 wide child 20 from its right margin edge is at 180.
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle block = Box(300, 50) with { Display = UiDisplay.Block, TextDirection = UiTextDirection.Rtl };
+        UiStyle child = Box(100, 10) with
+        {
+            Display = UiDisplay.Block,
+            Margin = new UiEdgeLengths(UiLength.Zero, UiLength.Zero, UiLength.Points(20), UiLength.Zero),
+            TextDirection = UiTextDirection.Rtl,
+        };
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+            [UiOperation.Insert(UiNodeRef.None, block), UiOperation.Insert(UiNodeRef.Inserted(0), child)], text, out _));
+        UiSceneItem[] scene = new UiSceneItem[2];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        Assert.Equal((180.0, 0.0), (scene[1].X, scene[1].Y));
+    }
+
+    [Fact]
+    public void ContainmentGoesThroughTheAbi()
+    {
+        // Document ABI 29: a size-contained block is as tall as its padding whatever its 80 x 40 child, and as its
+        // contain-intrinsic-size says with one.
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle block = Box(300, 0) with { Display = UiDisplay.Block, Height = UiLength.Auto };
+        UiStyle contained = block with
+        {
+            Width = UiLength.Auto,
+            Padding = UiEdgeLengths.All(UiLength.Points(5)),
+            BoxSizing = UiBoxSizing.ContentBox,
+            Contain = UiContain.Size,
+        };
+        UiStyle child = Box(80, 40) with { Display = UiDisplay.Block };
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+        [
+            UiOperation.Insert(UiNodeRef.None, block),
+            UiOperation.Insert(UiNodeRef.Inserted(0), contained),
+            UiOperation.Insert(UiNodeRef.Inserted(1), child),
+            UiOperation.Insert(UiNodeRef.Inserted(0), contained with { ContainIntrinsicHeight = UiLength.Points(30) }),
+        ], text, out _));
+        UiSceneItem[] scene = new UiSceneItem[4];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        Assert.Equal(10.0, scene[1].Height);
+        Assert.Equal(40.0, scene[3].Height);
+    }
+
+    [Fact]
     public void LayoutReadsGoThroughTheAbi()
     {
         // Document ABI 26: a 200 × 100 scroll container 10 from the left, border 2, holding a 300 × 400 box, scrolled
