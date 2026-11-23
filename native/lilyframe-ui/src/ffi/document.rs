@@ -19,14 +19,13 @@ use crate::flex::{
     MeasureMode, MeasureRequest, Overflow, Position, Size, TableStyle, VerticalAlign,
 };
 
-use crate::layout::MAX_NODES;
 #[cfg(test)]
 use crate::retained::grid_part;
 use crate::retained::{
-    Corners, Failure, GridText, KeyInput, Label, MAX_OPERATIONS, MAX_TEXT_BYTES, Measurer,
-    Mutation, NodeId, NodeRef, PaintCommand, PaintGlyph, PaintSink, PointerInput, RetainedError,
-    Role, SceneCommand, Strut, Style, StylePatch, Text, UiDocument, access, cursor, fields,
-    pointer_flags, semantic_fields, user_select,
+    Corners, Failure, GridText, KeyInput, Label, MAX_DOCUMENT_NODES, MAX_OPERATIONS,
+    MAX_TEXT_BYTES, Measurer, Mutation, NodeId, NodeRef, PaintCommand, PaintGlyph, PaintSink,
+    PointerInput, RetainedError, Role, SceneCommand, Strut, Style, StylePatch, Text, UiDocument,
+    access, cursor, fields, pointer_flags, semantic_fields, user_select,
 };
 use crate::text::{LineHeight, TextAlign, TextStyle, WhiteSpace};
 
@@ -766,7 +765,7 @@ pub unsafe extern "C" fn lf_ui_document_create(
     if abi_version != DOCUMENT_ABI_VERSION {
         return ABI_MISMATCH;
     }
-    if reserve as usize > MAX_NODES {
+    if reserve as usize > MAX_DOCUMENT_NODES {
         return INVALID_COUNT;
     }
     let result = catch_unwind(|| {
@@ -1010,7 +1009,7 @@ pub unsafe extern "C" fn lf_ui_document_read_scene(
         // Read the committed arena directly: no snapshot vector is built, nothing is allocated.
         let scene = handle.document.committed_scene();
         let count = scene.remaining();
-        // Live count is bounded by MAX_NODES, which fits in u32.
+        // Live count is bounded by MAX_DOCUMENT_NODES, which fits in u32.
         info.item_count = count as u32;
         if (item_capacity as usize) < count {
             BUFFER_TOO_SMALL
@@ -1379,7 +1378,7 @@ fn apply_checked(
         panic!("injected panic after staging");
     }
     if staged.inserted > output.inserted_capacity || staged.commands > output.command_capacity {
-        // Both counts are bounded by MAX_OPERATIONS + MAX_NODES, which fits in u32.
+        // Both counts are bounded by MAX_OPERATIONS + MAX_DOCUMENT_NODES, which fits in u32.
         report.inserted = staged.inserted as u32;
         report.commands = staged.commands as u32;
         document.discard_staged();

@@ -13,7 +13,7 @@ The exports are declared in `native/lilyframe-ui/include/lilyframe_ui.h` and imp
 | Export | Role |
 |---|---|
 | `lf_ui_document_abi_version()` | Version of the document structures and exports (currently 3, measured leaves; see [Document ABI 2](#document-abi-2-flexbox-styles-n1) and [Document ABI 3](#document-abi-3-measured-leaves-and-the-measure-callback-n1)), separate from the stateless ABI 1. |
-| `lf_ui_document_create(abi_version, reserve, &doc)` | Refuses any `abi_version` but its own (`LF_UI_ABI_MISMATCH`); reserves up to 10,000 nodes. |
+| `lf_ui_document_create(abi_version, reserve, &doc)` | Refuses any `abi_version` but its own (`LF_UI_ABI_MISMATCH`); reserves up to `LF_UI_DOCUMENT_MAX_NODES` (1,048,576) nodes, the most one document holds (the flat layout keeps `LF_UI_MAX_NODES`, 10,000, which refused a page of Wikipedia). |
 | `lf_ui_document_apply(doc, expected_revision, ops, n, ids, ids_cap, commands, commands_cap, &result)` | One whole batch, one call. |
 | `lf_ui_document_read_scene(doc, items, cap, &info)` | Full committed scene in painter order, for a first frame or a resynchronization. |
 | `lf_ui_document_destroy(doc)` | Exactly once, before unloading the module. |

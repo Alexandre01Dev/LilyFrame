@@ -23,7 +23,7 @@ public sealed unsafe class RustUiDocument : IDisposable
 {
     private const uint EXPECTED_ABI_VERSION = 1;
     private const uint EXPECTED_DOCUMENT_ABI_VERSION = 24;
-    private const uint MAX_RESERVE = 10_000;
+    private const uint MAX_RESERVE = 1 << 20;
 
     // The measurer of the Apply running on this thread, for the trampoline (saved and restored, so a measurer may
     // apply another document).

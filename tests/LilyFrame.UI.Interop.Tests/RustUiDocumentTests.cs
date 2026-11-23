@@ -106,7 +106,12 @@ public sealed class RustUiDocumentTests
         using RustUiDocument document = new(Library);
         Assert.Equal(1u, document.AbiVersion);
         Assert.Equal(24u, document.DocumentAbiVersion);
-        Assert.Throws<ArgumentOutOfRangeException>(() => new RustUiDocument(Library, 10_001));
+        // A document holds more than the flat layout's 10,000 nodes (LF_UI_DOCUMENT_MAX_NODES).
+        using (RustUiDocument large = new(Library, 10_001))
+        {
+            Assert.Equal(24u, large.DocumentAbiVersion);
+        }
+        Assert.Throws<ArgumentOutOfRangeException>(() => new RustUiDocument(Library, (1u << 20) + 1));
         Assert.Throws<ArgumentException>(() => new RustUiDocument("relative/library.dylib"));
     }
 

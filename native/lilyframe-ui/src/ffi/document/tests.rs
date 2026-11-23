@@ -1,7 +1,7 @@
 use std::ptr::{null, null_mut};
 
 use super::*;
-use crate::layout::MAX_COORDINATE;
+use crate::layout::{MAX_COORDINATE, MAX_NODES};
 use crate::test_alloc::allocations;
 
 const ROOT_STYLE: (f64, f64) = (2000.0, 200.0);
@@ -330,7 +330,11 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
         assert_eq!(lf_ui_document_create(0, 0, &mut handle), ABI_MISMATCH);
         assert_eq!(
-            lf_ui_document_create(DOCUMENT_ABI_VERSION, MAX_NODES as u32 + 1, &mut handle),
+            lf_ui_document_create(
+                DOCUMENT_ABI_VERSION,
+                MAX_DOCUMENT_NODES as u32 + 1,
+                &mut handle
+            ),
             INVALID_COUNT
         );
         assert_eq!(

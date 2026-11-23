@@ -261,6 +261,8 @@ static int check_document(void *module)
     if (create(LF_UI_DOCUMENT_ABI_VERSION + 1u, 0, &document) != LF_UI_ABI_MISMATCH || document != NULL
         || create(1u, 0, &document) != LF_UI_ABI_MISMATCH || document != NULL
         || create(2u, 0, &document) != LF_UI_ABI_MISMATCH || document != NULL
+        || create(LF_UI_DOCUMENT_ABI_VERSION, LF_UI_DOCUMENT_MAX_NODES + 1u, &document) != LF_UI_INVALID_COUNT
+        || document != NULL
         || create(LF_UI_DOCUMENT_ABI_VERSION, 4, &document) != LF_UI_OK || document == NULL) {
         fputs("C11 smoke: document creation did not check the ABI version\n", stderr);
         return 1;
@@ -419,14 +421,14 @@ static int check_document(void *module)
     const char batch_text[] = "  ab cd";
     lf_ui_paint_command paint[16];
     lf_ui_paint_glyph placed[8];
-    lf_ui_paint_info info = { 0 };
+    lf_ui_paint_info paint_info = { 0 };
     if (apply(document, result.document_revision, &leaf, 1, (const uint8_t *)batch_text, 7, &text_id, 1,
               commands, 6, NULL, NULL, &result) != LF_UI_OK
-        || read_paint(document, paint, 0, placed, 0, &info) != LF_UI_BUFFER_TOO_SMALL
-        || read_paint(document, paint, 16, placed, 8, &info) != LF_UI_OK || info.glyph_count != 4
-        || paint[info.command_count - 1u].kind != LF_UI_PAINT_TEXT
-        || paint[info.command_count - 1u].glyph_count != 4 || paint[info.command_count - 1u].rect.width != 27
-        || placed[3].codepoint != 'd' || placed[3].x != paint[info.command_count - 1u].rect.x + 21) {
+        || read_paint(document, paint, 0, placed, 0, &paint_info) != LF_UI_BUFFER_TOO_SMALL
+        || read_paint(document, paint, 16, placed, 8, &paint_info) != LF_UI_OK || paint_info.glyph_count != 4
+        || paint[paint_info.command_count - 1u].kind != LF_UI_PAINT_TEXT
+        || paint[paint_info.command_count - 1u].glyph_count != 4 || paint[paint_info.command_count - 1u].rect.width != 27
+        || placed[3].codepoint != 'd' || placed[3].x != paint[paint_info.command_count - 1u].rect.x + 21) {
         fputs("C11 smoke: unexpected display list for a text leaf\n", stderr);
         goto done;
     }

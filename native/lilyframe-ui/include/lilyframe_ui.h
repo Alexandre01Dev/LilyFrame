@@ -276,6 +276,8 @@ void lf_ui_context_destroy(lf_ui_context *context);
  */
 #define LF_UI_DOCUMENT_ABI_VERSION 24u
 #define LF_UI_MAX_OPERATIONS 10000u
+/* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
+#define LF_UI_DOCUMENT_MAX_NODES 1048576u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
  * INVALID_TREE, INVALID_NODE for an invalid final style, DEPTH_LIMIT, GEOMETRY_LIMIT for a box
@@ -285,7 +287,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_STALE_REVISION 12u        /* expected_revision is not the committed revision */
 #define LF_UI_REVISION_EXHAUSTED 13u
 #define LF_UI_DOCUMENT_EPOCH_EXHAUSTED 14u
-#define LF_UI_NODE_LIMIT 15u            /* more than LF_UI_MAX_NODES live nodes or arena slots */
+#define LF_UI_NODE_LIMIT 15u            /* more than LF_UI_DOCUMENT_MAX_NODES live nodes or arena slots */
 #define LF_UI_WORK_LIMIT 16u            /* cumulative per-batch traversal budget exceeded */
 #define LF_UI_INVALID_REFERENCE 17u     /* a temporary reference to a non-earlier or non-insert op */
 #define LF_UI_WRONG_DOCUMENT 18u        /* an identifier from another document */
@@ -890,7 +892,7 @@ typedef struct lf_ui_document lf_ui_document;
 
 uint32_t lf_ui_document_abi_version(void);
 
-/* abi_version must equal LF_UI_DOCUMENT_ABI_VERSION; reserve is 0..LF_UI_MAX_NODES nodes of
+/* abi_version must equal LF_UI_DOCUMENT_ABI_VERSION; reserve is 0..LF_UI_DOCUMENT_MAX_NODES nodes of
  * storage. On success writes a newly owned document; on error the out slot is untouched. */
 uint32_t lf_ui_document_create(uint32_t abi_version, uint32_t reserve, lf_ui_document **out_document);
 

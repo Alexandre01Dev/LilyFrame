@@ -5,7 +5,7 @@
 use super::test_styles::{Direction, Fixed, Patch, style};
 use super::*;
 use crate::UiRect;
-use crate::layout::{COLUMN, MAX_COORDINATE, MAX_DEPTH, ROOT, ROW, UiNode, layout};
+use crate::layout::{COLUMN, MAX_COORDINATE, MAX_DEPTH, MAX_NODES, ROOT, ROW, UiNode, layout};
 
 fn insert(parent: Option<NodeRef>, before: Option<NodeRef>, style: impl Into<Style>) -> Mutation {
     Mutation::Insert {
@@ -665,6 +665,8 @@ fn cumulative_move_ancestry_work_is_bounded_and_transactional() {
 #[test]
 fn enforces_node_and_operation_capacity_boundaries() {
     let mut document = UiDocument::new().unwrap();
+    // The mechanism, at the flat layout's limit: a document at MAX_DOCUMENT_NODES would take gigabytes.
+    document.limit_nodes(MAX_NODES);
     let mut operations = Vec::new();
     operations.push(insert(
         None,
@@ -2274,4 +2276,24 @@ fn print_per_node_sizes() {
         size_of::<flex::JustifyAlign>()
     );
     crate::flex::pass::print_sizes();
+}
+
+/// A document holds more nodes than the flat layout's `MAX_NODES` (a page of Wikipedia has some 30,000), up to
+/// `MAX_DOCUMENT_NODES`.
+#[test]
+fn a_document_holds_more_nodes_than_the_flat_layout() {
+    let mut document = UiDocument::new().unwrap();
+    assert_eq!(
+        document.reserve(MAX_DOCUMENT_NODES + 1),
+        Err(RetainedError::NodeLimit)
+    );
+    apply(&mut document, &[insert(None, None, style(100.0, 100.0))]);
+    let root = document.snapshot().rects[0].id;
+    for _ in 0..3 {
+        let operations =
+            vec![insert(Some(NodeRef::Existing(root)), None, style(1.0, 1.0)); MAX_OPERATIONS];
+        apply(&mut document, &operations);
+    }
+    assert_eq!(document.snapshot().rects.len(), 3 * MAX_OPERATIONS + 1);
+    assert!(3 * MAX_OPERATIONS + 1 > MAX_NODES);
 }
