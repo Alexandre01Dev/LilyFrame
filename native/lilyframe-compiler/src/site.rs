@@ -550,6 +550,34 @@ fn strip_font_kind(name: &str) -> &str {
     name
 }
 
+/// The options a page of the site in `folder` is compiled with (its style sheets, images, fonts found in the site),
+/// the page's file and its folder.
+pub fn site_options(folder: &str, page: &str, options: CompileOptions) -> (CompileOptions, String) {
+    let root = full_path(folder);
+    let file = full_path(&combine(&root, page));
+    let directory = directory_of(&file);
+    let (r1, d1) = (root.clone(), directory.clone());
+    let (r2, d2) = (root.clone(), directory.clone());
+    let (r3, d3) = (root.clone(), directory.clone());
+    let options = CompileOptions {
+        load_stylesheet: Some(Rc::new(move |href: &str| {
+            Some(match resolve(&r1, &d1, href) {
+                Some(css) => match std::fs::read(&css).map(|b| decode_text(&b)) {
+                    Ok(text) => rebase_urls(&text, &directory_of(&css), &r1),
+                    Err(_) => String::new(),
+                },
+                None => String::new(),
+            })
+        })),
+        image_size: Some(Rc::new(move |src: &str| image_address(&r2, &d2, src).and_then(|a| image_size(&a)))),
+        font_metrics: options.font_metrics.clone().or_else(|| Some(Rc::new(font_metrics))),
+        text_width: options.text_width.clone().or_else(|| Some(Rc::new(text_width))),
+        resolve_image: Some(Rc::new(move |src: &str| image_address(&r3, &d3, src))),
+        ..options
+    };
+    (options, file)
+}
+
 /// Compiles the page `page` of the site in `folder` with `options` (as `StaticSite.Compile`, offline).
 pub fn compile_site(folder: &str, page: &str, options: CompileOptions) -> std::io::Result<CompiledPage> {
     let root = full_path(folder);

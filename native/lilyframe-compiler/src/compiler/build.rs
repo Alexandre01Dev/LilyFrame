@@ -236,6 +236,9 @@ impl Compilation {
             self.node_of.insert(element, node);
             self.element_of.insert(node, element);
         }
+        if self.pass.is_none() {
+            self.built.insert(element, node);
+        }
 
         // Where white-space keeps spaces or line breaks, white space is text too.
         let preserves = matches!(c.white_space.as_str(), "pre" | "pre-wrap" | "pre-line" | "break-spaces");

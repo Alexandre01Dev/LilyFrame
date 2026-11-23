@@ -110,6 +110,10 @@ pub struct CompiledPage {
     pub warnings: Vec<String>,
     pub viewport: Option<CompiledViewport>,
     pub not_drawn: Vec<String>,
+    /// The document it was compiled from (what scripts change, and what is compiled again).
+    pub dom: Dom,
+    /// The node each element became when the page was built.
+    pub built: HashMap<ElementId, NodeId>,
 }
 
 /// Properties that do not move a box: paint, interaction, and what only other layout modes read.
@@ -122,7 +126,11 @@ pub const INVALID_PREFIX: &str = "ignored, invalid CSS: ";
 
 /// Compiles the page `html` with `options`.
 pub fn compile(html: &str, options: CompileOptions) -> CompiledPage {
-    let mut dom = html::parse(html, options.xhtml);
+    compile_dom(html::parse(html, options.xhtml), options)
+}
+
+/// Compiles a document already read (or changed since: scripts change it, and it is compiled again).
+pub fn compile_dom(mut dom: Dom, options: CompileOptions) -> CompiledPage {
     if let Some(platform) = &options.platform {
         if let Some(h) = dom.find(DOCUMENT, "html") {
             dom[h].try_add_attr(PLATFORM_ATTRIBUTE, platform.platforms.clone());
@@ -146,6 +154,8 @@ pub fn compile(html: &str, options: CompileOptions) -> CompiledPage {
             warnings: Vec::new(),
             viewport: None,
             not_drawn: Vec::new(),
+            dom,
+            built: HashMap::new(),
         };
     };
     let mut compilation = Compilation::new(options, dom);
@@ -180,6 +190,8 @@ pub struct Compilation {
     pub(crate) counters: Vec<pseudo::Counter>,
     pub(crate) elements_by_id: Option<HashMap<String, ElementId>>,
     pub(crate) uses_viewport: bool,
+    /// The node each element became when the page was built (not by a restyling pass).
+    pub(crate) built: HashMap<ElementId, NodeId>,
 }
 
 impl Compilation {
@@ -240,6 +252,7 @@ impl Compilation {
             counters: Vec::new(),
             elements_by_id: None,
             uses_viewport: false,
+            built: HashMap::new(),
         }
     }
 
@@ -295,6 +308,8 @@ impl Compilation {
             warnings: sorted(&self.warnings),
             viewport,
             not_drawn: sorted(&self.not_drawn),
+            dom: std::mem::take(&mut self.dom),
+            built: std::mem::take(&mut self.built),
         }
     }
 }
