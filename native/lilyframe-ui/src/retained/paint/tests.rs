@@ -9593,3 +9593,33 @@ fn an_auto_scrollbar_does_not_count_in_a_table_cell_s_widths() {
     assert_eq!(rect_in(&laid, &ids, table).2, 10.0);
     assert_eq!(rect_in(&laid, &ids, inline_block).2, 25.0);
 }
+
+/// In the fixed table layout, a cell's percentage width is of the room for its box as `box-sizing` says: a content
+/// box's padding and border come on top (Edge 158: `width: 50%` with 1 of padding on each side, first in a 200 wide
+/// table without spacing, is 102 wide, the two auto cells 49; WPT css-tables `calc-percent-plus-0px-fixed`).
+#[test]
+fn a_fixed_table_s_percentage_widths_are_of_the_cell_s_box() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+        style.layout.table.fixed = true;
+        style.layout.width = Length::Points(200.0);
+    }
+    let row = tables.part(table, Display::TableRow);
+    let a = tables.cell(row, "x", 0, 0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[a] {
+        style.layout.width = Length::Percent(50.0);
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        style.layout.padding.left = Length::Points(1.0);
+        style.layout.padding.right = Length::Points(1.0);
+    }
+    let b = tables.cell(row, "y", 0, 0);
+    let c = tables.cell(row, "z", 0, 0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(
+        (at(a).2, at(b).0, at(b).2, at(c).2),
+        (102.0, 102.0, 49.0, 49.0)
+    );
+}

@@ -1176,11 +1176,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             for cell in first.first_cell..first.first_cell + first.cell_count {
                 let entry = self.ws.table_cells[cell as usize];
                 let style = self.style(entry.node);
+                // A percentage is of the room, for the cell's box as `box-sizing` says: a content box's padding and
+                // border come on top (Edge 158: `width: 50%` in a 190 wide room, padding 1 and border 1, is 99 wide).
                 let width = match style.width {
                     Length::Points(_) => {
                         dimension(style.width, None, extra_of(&style, true, None), &style)
                     }
-                    Length::Percent(percent) => Some(percent / 100.0 * room),
+                    Length::Percent(_) => dimension(
+                        style.width,
+                        Some(room),
+                        extra_of(&style, true, None),
+                        &style,
+                    ),
                     _ => None,
                 };
                 let Some(width) = width else {
