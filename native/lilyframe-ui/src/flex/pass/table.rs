@@ -1424,6 +1424,19 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             self.ws.results[base + cell_entry.index as usize] = placed;
         }
         self.finish(depth + 1, child_base, child_count, base)?;
+        // A positioned row is the containing block of the absolute boxes its cells hold (as Chromium).
+        let style = self.style(entry.node);
+        if self.contains_absolutes(entry.node, &style) {
+            self.resolve_escaping(
+                entry.node,
+                depth,
+                base,
+                child_count,
+                (row_width, entry.height),
+                (0.0, 0.0),
+                None,
+            )?;
+        }
         let record = self.new_box(
             entry.node,
             Size {
@@ -1480,6 +1493,19 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
         }
         self.finish(depth + 1, child_base, child_count, base)?;
+        // So is a positioned row group.
+        let style = self.style(entry.node);
+        if self.contains_absolutes(entry.node, &style) {
+            self.resolve_escaping(
+                entry.node,
+                depth,
+                base,
+                child_count,
+                (width, (bottom - top).max(0.0)),
+                (0.0, 0.0),
+                None,
+            )?;
+        }
         let record = self.new_box(
             entry.node,
             Size {
