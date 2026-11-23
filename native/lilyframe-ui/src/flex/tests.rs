@@ -2408,9 +2408,60 @@ fn vertical(top: f64, bottom: f64) -> EdgeLengths {
     }
 }
 
+/// A minimum or maximum height that changes a box's height drops its last child's bottom margin: it is not inside the
+/// box, nor after it (Edge 158, a 49 high child with a 10 bottom margin: `min-height` 50, 55 and 59 make the box that
+/// high with the next box right after it, `max-height: 30px` too; `min-height: 40px` changes nothing, the margin
+/// collapses through, the next box at 59; the box's own 3 margin is kept, the next box at 53).
+#[test]
+fn a_height_limit_that_changes_the_height_drops_the_last_bottom_margin() {
+    let lay_out = |limits: Style| {
+        let mut tree = block_root();
+        let parent = tree.add(NodeId::ROOT, block(limits)).unwrap();
+        tree.add(
+            parent,
+            block(Style {
+                height: p(49.0),
+                margin: vertical(0.0, 10.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+        let next = tree
+            .add(
+                NodeId::ROOT,
+                block(Style {
+                    height: p(5.0),
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        (bounds(&layout, parent).height, bounds(&layout, next).y)
+    };
+    let min = |height: f64| Style {
+        min_height: p(height),
+        ..Style::default()
+    };
+    assert_eq!(lay_out(Style::default()), (49.0, 59.0));
+    assert_eq!(lay_out(min(50.0)), (50.0, 50.0));
+    assert_eq!(lay_out(min(55.0)), (55.0, 55.0));
+    assert_eq!(lay_out(min(59.0)), (59.0, 59.0));
+    assert_eq!(lay_out(min(40.0)), (49.0, 59.0));
+    let max = Style {
+        max_height: p(30.0),
+        ..Style::default()
+    };
+    assert_eq!(lay_out(max), (30.0, 30.0));
+    let own = Style {
+        margin: vertical(0.0, 3.0),
+        ..min(50.0)
+    };
+    assert_eq!(lay_out(own), (50.0, 53.0));
+}
+
 /// Chromium's boxes for Taffy's `block_margin_y_*` fixtures (Edge 158): a minimum height that makes a box taller
-/// than its content keeps its last child's bottom margin inside it, and margins that collapsed through every child
-/// into a box's top margin are not counted again at its bottom.
+/// than its content and its last child's bottom margin drops that margin, and margins that collapsed through every
+/// child into a box's top margin are not counted again at its bottom.
 #[test]
 fn block_margins_collapse_around_minimum_heights_and_borders() {
     // last_child_collapse_blocked_by_min_height

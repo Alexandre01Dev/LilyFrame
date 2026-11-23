@@ -62,8 +62,9 @@ can resolve against the supplied dimensions. A result's `Bounds` is relative to 
   parent (in a block container, where the box would have been in the flow); display:none.
 - Block flow with vertical margin collapsing (CSS 2.1 §8.3.1): adjoining sibling margins, a box's top and bottom
   margins with its first and last child's (unless border, padding, a height or a scroll container separates
-  them), and margins collapsing through empty boxes. As in Chromium, a minimum height that makes a box taller
-  than its content keeps its last child's bottom margin inside it. The root, flex items, scroll containers and
+  them), and margins collapsing through empty boxes. As in Chromium, a minimum or maximum height that changes a
+  box's height drops its last child's bottom margin (neither inside the box nor after it). The root, flex items,
+  scroll containers and
   blocks with an `align-content` other than normal (`stretch`) start formatting contexts of their own; such an
   `align-content` moves the content as a whole within the free space (safe; distributed values fall back to start
   or center).

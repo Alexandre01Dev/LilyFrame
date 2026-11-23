@@ -54,7 +54,8 @@ No fixture that matched before a step stopped matching after it.
   child (auto height as well), and through empty boxes (no border, padding, height, minimum height or line box).
   The root, flex items, scroll containers and blocks with an `align-content` other than normal start formatting
   contexts of their own; flex containers bring their own margins. Two Chromium rules on top of Taffy's algorithm: a
-  minimum height that makes a box taller than its content keeps its last child's bottom margin inside it, and
+  minimum or maximum height that changes a box's height drops its last child's bottom margin (neither inside the
+  box nor after it, as LayoutNG drops the end margin strut), and
   margins that collapsed through every child into a box's top margin do not count again at its bottom. Layout cache
   keys carry whether a block is laid out inside its parent's formatting context.
 - **Static positions in block flow.** An absolute box without insets in a block container sits where it would have

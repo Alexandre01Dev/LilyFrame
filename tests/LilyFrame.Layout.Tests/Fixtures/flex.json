@@ -317,5 +317,25 @@
       ] }
     ] },
     "expected": { "root": [0,0,200,200], "a": [0,0,200,150], "c": [0,0,200,0], "b": [0,150,200,50], "d": [0,0,200,50] }
+  },
+  {
+    "name": "a minimum height that changes the height drops the last child's bottom margin",
+    "tree": { "id": "root", "style": { "display": "block", "width": 100, "overflow": "hidden" }, "children": [
+      { "id": "p", "style": { "display": "block", "minHeight": 55 }, "children": [
+        { "id": "c", "style": { "display": "block", "height": 49, "margin": { "bottom": 10 } } }
+      ] },
+      { "id": "n", "style": { "display": "block", "height": 5 } }
+    ] },
+    "expected": { "root": [0,0,100,60], "p": [0,0,100,55], "c": [0,0,100,49], "n": [0,55,100,5] }
+  },
+  {
+    "name": "a maximum height that changes the height drops the last child's bottom margin",
+    "tree": { "id": "root", "style": { "display": "block", "width": 100, "overflow": "hidden" }, "children": [
+      { "id": "p", "style": { "display": "block", "maxHeight": 30 }, "children": [
+        { "id": "c", "style": { "display": "block", "height": 49, "margin": { "bottom": 10 } } }
+      ] },
+      { "id": "n", "style": { "display": "block", "height": 5 } }
+    ] },
+    "expected": { "root": [0,0,100,35], "p": [0,0,100,30], "c": [0,0,100,49], "n": [0,30,100,5] }
   }
 ]
