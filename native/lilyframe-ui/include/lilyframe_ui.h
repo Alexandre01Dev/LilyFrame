@@ -217,6 +217,8 @@ void lf_ui_context_destroy(lf_ui_context *context);
  *     is 0px), minmax(<min>, <max>) (the minimum not in fr) or fit-content(<n>px or <n>%);
  *     repeat(<count>, <names and sizes>) with a positive count, auto-fill or auto-fit: at most one
  *     automatic repeat, and then every size of the list fixed (a length or a percentage at one end);
+ *   a subgrid's track list (ABI 31): subgrid, then line names ([a b], one list a line) and
+ *     repeat(<count or auto-fill>, <line names>) (at most one auto-fill);
  *   auto tracks: one or more track sizes (empty: auto);
  *   template areas: none (or empty), else double-quoted rows of the same number of cells, a cell a
  *     name or a run of dots, each name covering a rectangle: "head head" "nav main";
@@ -303,11 +305,19 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * nearest scrollport less its scroll container's padding (the root's box without one), its margin box
  * within its containing block (its parent's content box), as Edge 158 at a scroll of 0; scroll offsets
  * do not move it yet. No structure changes.
- * Document ABIs 1 to 29 are refused.
+ * Document ABI 31: subgrids (CSS Grid 2 §9). A track list may be a subgrid's: subgrid, then line
+ * names for its lines in order ([a] [] [b c], one list a line) and repeat()s of them (a positive count
+ * or auto-fill, at most one auto-fill): a grid item whose list is subgrid lays out in its parent's
+ * tracks in that axis (its items sized with them, its margin, border and padding and half its gap's
+ * difference from its parent's as extra margins at its edges and gutters), its lines named by its own
+ * names and its parent's; outside a grid, or across writing modes or directions, it is none. A gap
+ * of LF_UI_LENGTH_AUTO (as an unset one) is normal: none, but in a subgridded axis the parent grid's
+ * gap. No structure changes.
+ * Document ABIs 1 to 30 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 30u
+#define LF_UI_DOCUMENT_ABI_VERSION 31u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u

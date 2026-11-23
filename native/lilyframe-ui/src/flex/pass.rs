@@ -578,6 +578,13 @@ pub(crate) struct Workspace {
     grid_cells: Vec<u8>,
     grid_order: Vec<u32>,
     grid_area_scratch: crate::grid::AreaScratch,
+    /// The subgrids being placed or laid out (CSS Grid 2 §9), nested ones above, and where their tracks start and
+    /// end in their content boxes once their parents' are sized.
+    grid_subgrids: Vec<grid::Subgrid>,
+    grid_subgrid_lines: Vec<grid::SubgridLine>,
+    /// What the grids' items carried up from their subgrids hold besides, and room to carry a subgrid's in.
+    grid_carried: Vec<grid::GridCarried>,
+    grid_carried_scratch: Vec<grid::GridCarried>,
     /// The floats of the block formatting contexts being laid out (`float.rs`), nested ones above, and a run's
     /// floats (by child index) with their placed records until its lines are laid out.
     exclusions: Vec<float::Exclusion>,
@@ -809,6 +816,10 @@ impl Workspace {
         self.grid_areas.clear();
         self.grid_cells.clear();
         self.grid_order.clear();
+        self.grid_subgrids.clear();
+        self.grid_subgrid_lines.clear();
+        self.grid_carried.clear();
+        self.grid_carried_scratch.clear();
         if result.is_ok() && self.baseline.is_none() {
             self.settle();
         }
@@ -1541,7 +1552,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     .lengths()
                     .into_iter()
                     .any(|length| matches!(length, Length::Percent(_))));
-        let around = around || based;
+        // A subgrid lays out in its parent's tracks, which the key does not hold.
+        let around = around || based || self.subgridded(node);
         if !around && let Some(cached) = self.lookup_layout(node, bits, present) {
             return Ok(cached);
         }
@@ -2444,6 +2456,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     }
 
     fn lookup_intrinsic(&self, node: u32, flags: u8, bits: [u64; 2], present: u8) -> Option<f64> {
+        // A subgrid's sizes follow its parent's placement, which the key does not hold.
+        if self.subgridded(node) {
+            return None;
+        }
         let mut entry = self.heads(node).intrinsic;
         while entry != NONE {
             let candidate = &self.ws.intrinsic_entries[entry as usize];
@@ -2463,6 +2479,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         present: u8,
         value: f64,
     ) -> Result<(), PassError> {
+        if self.subgridded(node) {
+            return Ok(());
+        }
         let next = self.heads(node).intrinsic;
         let index = self.ws.intrinsic_entries.len();
         if index >= NONE as usize {

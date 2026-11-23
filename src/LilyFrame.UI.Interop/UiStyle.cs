@@ -967,9 +967,12 @@ public record struct UiStyle
     public UiLength MaxWidth;
     /// <summary>Maximum height; auto is none.</summary>
     public UiLength MaxHeight;
-    /// <summary>Gap between lines of a row container, or items of a column container.</summary>
+    /// <summary>
+    /// Gap between lines of a row container, or items of a column container; auto is <c>normal</c> (none; in a subgrid's
+    /// subgridded axis, its parent grid's gap).
+    /// </summary>
     public UiLength RowGap;
-    /// <summary>Gap between items of a row container, or lines of a column container.</summary>
+    /// <summary>Gap between items of a row container, or lines of a column container; auto is <c>normal</c>.</summary>
     public UiLength ColumnGap;
     /// <summary>Padding.</summary>
     public UiEdgeLengths Padding;

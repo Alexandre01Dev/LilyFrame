@@ -452,6 +452,7 @@ pub struct Style {
     pub padding: EdgeLengths,
     pub border: Edges,
     pub margin: EdgeLengths,
+    /// Gaps between rows and columns; `Auto` is `normal`: none, but in a subgrid's subgridded axis its parent's gap.
     pub row_gap: Length,
     pub column_gap: Length,
     pub box_sizing: BoxSizing,
@@ -585,8 +586,8 @@ impl Style {
         padding: EdgeLengths::ZERO,
         border: Edges::all(0.0),
         margin: EdgeLengths::ZERO,
-        row_gap: Length::ZERO,
-        column_gap: Length::ZERO,
+        row_gap: Length::Auto,
+        column_gap: Length::Auto,
         box_sizing: BoxSizing::ContentBox,
         aspect_ratio: None,
         position: Position::Relative,

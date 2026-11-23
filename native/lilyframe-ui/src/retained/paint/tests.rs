@@ -7546,3 +7546,312 @@ fn a_block_inside_an_inline_box_takes_a_line_of_its_own() {
     assert_eq!(rects[1].3, 18.0, "{:?}", rects[1]);
     assert!(rects[4].0 > 0.0 && rects[4].1 < 18.0, "{:?}", rects[4]);
 }
+
+/// Subgrids (CSS Grid 2 §9) as Edge 158 lays them out: a row subgrid's items in its parent's rows, its own gap
+/// centered in its parent's gutter (items 30 apart in rows of 30 with a gap of 10: at 0 and 35) and its bottom border
+/// on its last row though no item is there (40); a subgrid in both axes sizes its parent's columns with its items, its
+/// padding and half the difference of its gap from its parent's as extra margins (columns 40 and 45 for items 30 and
+/// 40, padding 5, gaps 20 in 10); its lines take its parent's names beside its own.
+#[test]
+fn subgrids_lay_out_as_edge_does() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let line = |number| GridLine::Line {
+        number,
+        named: false,
+    };
+    let auto = (GridLine::Auto, GridLine::Auto);
+    // Rows: a gap of its own, a border on a row no item is in.
+    let (mut document, _) = self::document();
+    let mut text = String::new();
+    let mut grid = grid_container(
+        &mut text,
+        100.0,
+        (0.0, 0.0),
+        &[
+            (grid_part::TEMPLATE_COLUMNS, "auto auto"),
+            (grid_part::TEMPLATE_ROWS, "auto auto auto"),
+        ],
+    );
+    grid.layout.justify_content = flex::JustifyContent::FlexStart;
+    grid.layout.align_content = flex::AlignContent::FlexStart;
+    let x = |row| grid_item(30.0, (line(1), GridLine::Auto), (line(row), GridLine::Auto));
+    let mut rows = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 10.0),
+        &[(grid_part::TEMPLATE_ROWS, "subgrid")],
+    );
+    rows.layout.width = Length::Auto;
+    rows.layout.column_gap = Length::Auto;
+    (rows.layout.grid.column_start, rows.layout.grid.column_end) = (line(2), GridLine::Auto);
+    (rows.layout.grid.row_start, rows.layout.grid.row_end) = (
+        line(1),
+        GridLine::Span {
+            count: 3,
+            named: false,
+        },
+    );
+    rows.layout.border.bottom = 40.0;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), x(1)),
+            insert(Some(0), x(2)),
+            insert(Some(0), rows),
+            insert(Some(3), grid_item(10.0, auto, auto)),
+            insert(Some(3), grid_item(10.0, auto, auto)),
+        ],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids),
+        [
+            (0.0, 0.0, 100.0, 100.0),
+            (0.0, 0.0, 0.0, 30.0),
+            (0.0, 30.0, 0.0, 30.0),
+            (0.0, 0.0, 0.0, 100.0),
+            (0.0, 0.0, 0.0, 10.0),
+            (0.0, 35.0, 0.0, 10.0),
+        ]
+    );
+
+    // Both axes: the parent's columns from the subgrid's items, padding and gap difference.
+    let (mut document, _) = self::document();
+    let mut text = String::new();
+    let mut grid = grid_container(
+        &mut text,
+        300.0,
+        (10.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "auto auto auto")],
+    );
+    grid.layout.justify_content = flex::JustifyContent::FlexStart;
+    let fixed = |width: f64| {
+        let mut item = grid_item(10.0, auto, auto);
+        item.layout.width = Length::Points(width);
+        item
+    };
+    let mut first = fixed(15.0);
+    (first.layout.grid.column_start, first.layout.grid.column_end) = (line(1), GridLine::Auto);
+    let mut both = grid_container(
+        &mut text,
+        0.0,
+        (20.0, 0.0),
+        &[
+            (grid_part::TEMPLATE_COLUMNS, "subgrid"),
+            (grid_part::TEMPLATE_ROWS, "subgrid"),
+        ],
+    );
+    both.layout.width = Length::Auto;
+    both.layout.row_gap = Length::Auto;
+    both.layout.padding.left = Length::Points(5.0);
+    (both.layout.grid.column_start, both.layout.grid.column_end) = (line(2), line(4));
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), first),
+            insert(Some(0), both),
+            insert(Some(2), fixed(30.0)),
+            insert(Some(2), fixed(40.0)),
+        ],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids),
+        [
+            (0.0, 0.0, 300.0, 10.0),
+            (0.0, 0.0, 15.0, 10.0),
+            (25.0, 0.0, 95.0, 10.0),
+            (30.0, 0.0, 30.0, 10.0),
+            (80.0, 0.0, 40.0, 10.0),
+        ]
+    );
+
+    // Names: `[a] 50 [b] 50 [a] 50 [b]` with `subgrid [x] [] [y]` across it: `b / a` is the first track, `x / y` the
+    // first two, `span b / -1` the last two.
+    let (mut document, _) = self::document();
+    let mut text = String::new();
+    let grid = grid_container(
+        &mut text,
+        300.0,
+        (0.0, 0.0),
+        &[(
+            grid_part::TEMPLATE_COLUMNS,
+            "[a] 50px [b] 50px [a] 50px [b]",
+        )],
+    );
+    let mut names = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "subgrid [x] [] [y]")],
+    );
+    names.layout.width = Length::Auto;
+    names.layout.align_self = Align::Auto;
+    (names.layout.grid.column_start, names.layout.grid.column_end) = (line(1), line(4));
+    let named = GridLine::Line {
+        number: 0,
+        named: true,
+    };
+    let between = |text: &mut String, (start, end): (GridLine, GridLine), names: (&str, &str)| {
+        let mut item = grid_item(10.0, (start, end), auto);
+        item.grid = grid_text(
+            text,
+            &[
+                (grid_part::COLUMN_START, names.0),
+                (grid_part::COLUMN_END, names.1),
+            ],
+        );
+        item
+    };
+    let one = between(&mut text, (named, named), ("b", "a"));
+    let two = between(&mut text, (named, named), ("x", "y"));
+    let three = between(
+        &mut text,
+        (
+            GridLine::Span {
+                count: 1,
+                named: true,
+            },
+            line(-1),
+        ),
+        ("b", ""),
+    );
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), names),
+            insert(Some(1), one),
+            insert(Some(1), two),
+            insert(Some(1), three),
+        ],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids),
+        [
+            (0.0, 0.0, 300.0, 30.0),
+            (0.0, 0.0, 150.0, 30.0),
+            (0.0, 0.0, 50.0, 10.0),
+            (0.0, 10.0, 100.0, 10.0),
+            (50.0, 20.0, 100.0, 10.0),
+        ]
+    );
+
+    // A row subgrid's width follows the rows it takes (WPT `row-subgrid-intrinsic-size-transfer-001`): an item of
+    // ratio 1 and 100% high in a row of 100 makes the subgrid, and its parent at its max-content width, 100 wide.
+    let (mut document, _) = self::document();
+    let mut text = String::new();
+    let mut row = sized(1000.0, 600.0);
+    row.layout.align_items = Align::FlexStart;
+    let mut grid = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 0.0),
+        &[
+            (grid_part::TEMPLATE_COLUMNS, "auto"),
+            (grid_part::TEMPLATE_ROWS, "100px"),
+        ],
+    );
+    grid.layout.width = Length::Auto;
+    let mut rows = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_ROWS, "subgrid")],
+    );
+    rows.layout.width = Length::Auto;
+    rows.layout.row_gap = Length::Auto;
+    let mut square = grid_item(0.0, auto, auto);
+    square.layout.height = Length::Percent(100.0);
+    square.layout.aspect_ratio = Some(1.0);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, row),
+            insert(Some(0), grid),
+            insert(Some(1), rows),
+            insert(Some(2), square),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(
+        rects[1..],
+        [
+            (0.0, 0.0, 100.0, 100.0),
+            (0.0, 0.0, 100.0, 100.0),
+            (0.0, 0.0, 100.0, 100.0),
+        ]
+    );
+
+    // Baselines shared with the parent's row (as Edge): a 16 × 16 item and a subgrid's, below its margin, border and
+    // padding (15, 9, 6), both at 30; a 40 high item and a subgrid's 16 high one below a padding of 6, at 0 and 24.
+    for (edges, tall, expected) in [
+        (
+            (15.0, 9.0, 6.0),
+            16.0,
+            [
+                (0.0, 0.0, 50.0, 55.0),
+                (0.0, 30.0, 16.0, 16.0),
+                (16.0, 15.0, 34.0, 40.0),
+                (25.0, 30.0, 16.0, 16.0),
+            ],
+        ),
+        (
+            (0.0, 0.0, 6.0),
+            40.0,
+            [
+                (0.0, 0.0, 32.0, 40.0),
+                (0.0, 0.0, 16.0, 40.0),
+                (16.0, 0.0, 16.0, 40.0),
+                (16.0, 24.0, 16.0, 16.0),
+            ],
+        ),
+    ] {
+        let (mut document, _) = self::document();
+        let mut text = String::new();
+        let mut row = sized(1000.0, 600.0);
+        row.layout.align_items = Align::FlexStart;
+        let mut grid = grid_container(
+            &mut text,
+            0.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_COLUMNS, "auto auto")],
+        );
+        grid.layout.width = Length::Auto;
+        let based = |height: f64| {
+            let mut item = grid_item(height, auto, auto);
+            item.layout.width = Length::Points(16.0);
+            item.layout.align_self = Align::Baseline;
+            item
+        };
+        let mut rows = grid_container(
+            &mut text,
+            0.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_ROWS, "subgrid")],
+        );
+        rows.layout.width = Length::Auto;
+        rows.layout.row_gap = Length::Auto;
+        let (margin, border, padding) = edges;
+        rows.layout.margin.top = Length::Points(margin);
+        rows.layout.border = flex::Edges::all(border);
+        rows.layout.padding.top = Length::Points(padding);
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, row),
+                insert(Some(0), grid),
+                insert(Some(1), based(tall)),
+                insert(Some(1), rows),
+                insert(Some(3), based(16.0)),
+            ],
+            &text,
+        );
+        assert_eq!(rects_of(&document, &ids)[1..], expected);
+    }
+}

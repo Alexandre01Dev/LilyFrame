@@ -1054,3 +1054,16 @@ keeps its border box that far inside its nearest scrollport less its scroll cont
 one), its margin box within its containing block (its parent's content box), as Edge 158 lays it out at a scroll of 0
 (`sticky_boxes_lay_out_as_edge_does`); the document places it so, and the commits' stateless check agrees. Scroll
 offsets do not move it yet. Document ABIs 1 to 29 are refused; 93 static asserts.
+
+## Document ABI 31: subgrids
+
+No structure changes. A grid container's track list may be a subgrid's (CSS Grid 2 §9): `subgrid`, then line names
+for its lines in order, one `[...]` a line (`[]` names none), and `repeat()`s of them (a positive count or
+`auto-fill`, at most one `auto-fill`): `subgrid [a] repeat(2, [b] [c])`. A grid item whose list is a subgrid's lays out
+in its parent's tracks in that axis, its items sized with its parent's other items, its margin, border and padding (and
+half the difference of its gap from its parent's) extra margins of the items at its edges (gutters), an empty item
+carrying an edge no item touches; its lines take its parent's names and area edges beside its own. A subgrid outside a
+grid, across writing modes or directions, or spanning more than 1,000 tracks is `none` (a grid of its own). A gap of
+`LF_UI_LENGTH_AUTO` (C# `UiLength.Auto`, as an unset one) is `normal`: none, but in a subgridded axis the parent
+grid's gap; hosts send `auto` for `normal` (C#'s `UiStyle.Initial` keeps zero gaps). How it is laid out:
+`rust-ui-grid.md`. Document ABIs 1 to 30 are refused.
