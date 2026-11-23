@@ -1,8 +1,11 @@
 # The C# compiler, file by file
 
-Reference: FrogEngine-Csharp `lf-lily-desktop-host` 42725793 (merged into `lily/froglight-bundle` 4f6aad7c), the core
-at document ABI 23 (`lily/moss-on-core` 590dec7 merged here). Oracle: `LilyFrameDesktop --site <dir> --size 1000x1000
---bundle x.lfb` (bundle format 4: the core's 784-byte style, a text's font size a double).
+Reference: FrogEngine-Csharp `lf-lily-desktop-host` 6768379a (merged into `lily/froglight-bundle`), the core at
+document ABI 26 (`lily/moss-on-core` 0672e30 merged here; ABI 25 names the style's word at offset 772 writing_mode,
+which neither compiler sets yet). Oracle: `LilyFrameDesktop --site <dir> --size 1000x1000 --bundle x.lfb` (bundle
+format 5: the core's 784-byte style, a text's font size a double, a replaced element's natural size as tag 28), built
+with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in release (the .NET build copies that
+`lilyframe_ui.dll`, it does not build it).
 
 | C# | Rust | State |
 |---|---|---|
@@ -21,17 +24,17 @@ at document ABI 23 (`lily/moss-on-core` 590dec7 merged here). Oracle: `LilyFrame
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported |
 
-## Checked (at 42725793)
+## Checked (at 6768379a)
 
 - Sites: `cargo run --release --example compile_site -- <site> --oracle <bundle.lfb>`: the NODE section of states,
   borders, forms, tables, html5-test-page, agency and bootstrap-cheatsheet at 1000x1000 identical, byte for byte; their
   STAT sections identical too (every node hovered, pressed, focused from the keyboard and otherwise: 30, 79 and 520
   deltas on states, agency and bootstrap-cheatsheet), and their MDIA sections once unpacked (262 width ranges on agency
-  and bootstrap-cheatsheet, sampled for their viewport units). The states of bootstrap-cheatsheet take 18-19 s here
-  (the C# bundle writer 38 s in all), nearly all of it the 262 ranges' resizes.
+  and bootstrap-cheatsheet, sampled for their viewport units). The states of bootstrap-cheatsheet take 18-31 s here
+  (the C# bundle writer 38-59 s in all), nearly all of it the 262 ranges' resizes.
 - WPT: `examples/compile_wpt <wpt> css/<suite> <records>` against `LilyFrameConformance --wpt … --records <folder>`:
-  CSS2 7,835, css-flexbox 899, css-grid 1,454, css-tables 173, css-overflow 531, css-sizing 534, css-display 290 tests
-  identical (11,716), none differs; the rest is compiled on neither side.
+  CSS2 7,835, css-flexbox 921, css-grid 1,326, css-tables 173, css-overflow 533, css-sizing 539, css-display 290
+  tests identical, none differs; the rest is compiled on neither side.
 - What it took beyond the port: .NET's invariant casing (`casing.rs`, dumped from the runtime: simple mappings, no
   Turkish i), a negative zero kept (`-0pt` is -0px), File.ReadAllText's byte order marks.
 
