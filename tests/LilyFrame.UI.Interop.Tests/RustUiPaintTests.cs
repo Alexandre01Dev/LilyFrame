@@ -1003,6 +1003,38 @@ public sealed class RustUiPaintTests
     }
 
     [Fact]
+    public void FontsAreRemovedAndReplacedOnceNoNodeNamesThem()
+    {
+        using Fixture fixture = new();
+        Assert.Equal(UiTextStatus.Ok, fixture.Engine.CreateFont(METRICS, Glyphs(), out RustTextFont? created));
+        RustTextFont spare = created!;
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.AddFont(spare, out uint second));
+        UiBatchText text = new();
+        UiStyle leaf = Box(100, 50);
+        leaf.SetText(fixture.FontNumber, text.Append("hello"), new UiTextStyle(16));
+        leaf.TextRgba = 0x0000_00ff;
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+            [UiOperation.Insert(UiNodeRef.None, Box(200, 100)), UiOperation.Insert(UiNodeRef.Inserted(0), leaf)],
+            text, out _));
+
+        // The leaf names the first font; the second is free.
+        Assert.Equal(UiDocumentStatus.FontInUse, fixture.Document.RemoveFont(fixture.FontNumber));
+        Assert.Equal(UiDocumentStatus.FontInUse, fixture.Document.ReplaceFont(fixture.FontNumber, spare));
+        Assert.Equal(UiDocumentStatus.InvalidFont, fixture.Document.RemoveFont(9));
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReplaceFont(second, fixture.Font));
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.RemoveFont(second));
+        Assert.Equal(UiDocumentStatus.InvalidFont, fixture.Document.RemoveFont(second));
+        // Its number comes back first; the document's share outlives the font's disposal.
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.AddFont(spare, out uint again));
+        Assert.Equal(second, again);
+        spare.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => fixture.Document.ReplaceFont(second, spare));
+        UiDisplayList list = new();
+        list.Read(fixture.Document);
+        Assert.Equal(5, list.Glyphs.Length);
+    }
+
+    [Fact]
     public void AFontFromAnotherLoadedLibraryIsRefused()
     {
         string directory = Path.Combine(Path.GetTempPath(), "lily-paint-font-" + Guid.NewGuid().ToString("N"));

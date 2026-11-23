@@ -502,3 +502,43 @@ fn reading_the_display_list_allocates_nothing_and_is_refused_from_a_callback() {
             .any(|command| matches!(command, PaintCommand::Content { key: 3, .. }))
     );
 }
+
+#[test]
+fn fonts_are_removed_and_replaced_across_the_abi() {
+    let mut doc = Doc::new();
+    let text_font = font();
+    assert_eq!(doc.add_font(text_font), (OK, 1));
+    assert_eq!(doc.add_font(text_font), (OK, 2));
+    let text = "hello";
+    let (status, _) = doc.apply(
+        &[
+            insert(None, &sized(200.0, 100.0)),
+            insert(Some(0), &text_style(1, 0, 5)),
+        ],
+        text.as_bytes(),
+    );
+    assert_eq!(status, OK);
+    // SAFETY: live handle and font; null pointers are documented.
+    unsafe {
+        assert_eq!(lf_ui_document_remove_font(doc.handle, 1), FONT_IN_USE);
+        assert_eq!(
+            lf_ui_document_replace_font(doc.handle, 1, text_font),
+            FONT_IN_USE
+        );
+        assert_eq!(lf_ui_document_remove_font(doc.handle, 3), INVALID_FONT);
+        assert_eq!(
+            lf_ui_document_replace_font(doc.handle, 2, null_mut()),
+            INVALID_FONT
+        );
+        assert_eq!(lf_ui_document_remove_font(null_mut(), 2), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_replace_font(doc.handle, 2, text_font), OK);
+        assert_eq!(lf_ui_document_remove_font(doc.handle, 2), OK);
+        assert_eq!(lf_ui_document_remove_font(doc.handle, 2), INVALID_FONT);
+    }
+    // The removed number comes back first.
+    assert_eq!(doc.add_font(text_font), (OK, 2));
+    // SAFETY: created above, destroyed once; the document keeps its shares.
+    unsafe { lf_ui_text_font_destroy(text_font) };
+    let (status, info) = doc.read_paint(u32::MAX, u32::MAX);
+    assert_eq!((status, info.glyph_count), (OK, 5));
+}

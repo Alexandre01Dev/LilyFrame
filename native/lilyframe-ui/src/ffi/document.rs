@@ -109,7 +109,7 @@ pub use pointer::{
 /// `contain_intrinsic_width` and `_height` (points, or auto for none), under `LF_UI_FIELD_DISPLAY` (`lf_ui_style` 824
 /// bytes, `lf_ui_op` 912).
 /// Version 30: `LF_UI_POSITION_STICKY` (4).
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 34;
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 35;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -157,6 +157,8 @@ const INVALID_MEASUREMENT: u32 = 30;
 const REENTRANT_CALL: u32 = 31;
 /// Shared with the text ABI: a font the document does not hold, or a null font.
 const INVALID_FONT: u32 = 32;
+/// `LF_UI_FONT_IN_USE`: a font to remove or replace is named by a node's text or strut.
+const FONT_IN_USE: u32 = 37;
 /// Shared with the text ABI: the batch's text is not UTF-8, or a text range does not fit it.
 const INVALID_TEXT: u32 = 33;
 
@@ -1103,6 +1105,78 @@ pub unsafe extern "C" fn lf_ui_document_add_font(
             record::font(document as usize, &recorded);
             // SAFETY: shape-checked writable slot.
             unsafe { out_font.write(number) };
+            OK
+        }
+        Err(error) => status_of(error),
+    }
+}
+
+/// Stops holding the font numbered `font`, which no committed node's text or strut may name
+/// (`LF_UI_FONT_IN_USE`); `lf_ui_document_add_font` gives its number out again. `LF_UI_INVALID_FONT` when no font has
+/// that number.
+///
+/// # Safety
+///
+/// `document` must be a live handle from `lf_ui_document_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_remove_font(
+    document: *mut UiDocumentHandle,
+    font: u32,
+) -> u32 {
+    if checked_range(document, 1).is_none() {
+        return INVALID_ARGUMENT;
+    }
+    // SAFETY: shape-checked, exclusively owned for the call.
+    let Some(handle) = (unsafe { enter(document) }) else {
+        return REENTRANT_CALL;
+    };
+    if handle.poisoned {
+        return DOCUMENT_POISONED;
+    }
+    match handle.document.remove_font(font) {
+        Ok(()) => {
+            #[cfg(feature = "record")]
+            record::font_removed(document as usize, font);
+            OK
+        }
+        Err(error) => status_of(error),
+    }
+}
+
+/// Holds `replacement` under the number of the font numbered `font`, which no committed node's text or strut may
+/// name (`LF_UI_FONT_IN_USE`); the document drops its share of the font it held there. `LF_UI_INVALID_FONT` when no
+/// font has that number, or for a null replacement.
+///
+/// # Safety
+///
+/// `document` must be a live handle from `lf_ui_document_create`; `replacement` a live font of this library, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_replace_font(
+    document: *mut UiDocumentHandle,
+    font: u32,
+    replacement: *const UiTextFont,
+) -> u32 {
+    if checked_range(document, 1).is_none() {
+        return INVALID_ARGUMENT;
+    }
+    if checked_range(replacement, 1).is_none() {
+        return INVALID_FONT;
+    }
+    // SAFETY: shape-checked, exclusively owned for the call.
+    let Some(handle) = (unsafe { enter(document) }) else {
+        return REENTRANT_CALL;
+    };
+    if handle.poisoned {
+        return DOCUMENT_POISONED;
+    }
+    // SAFETY: the caller passes a live font of this library; it is only read.
+    let shared = unsafe { &*replacement }.shared();
+    #[cfg(feature = "record")]
+    let recorded = std::sync::Arc::clone(&shared);
+    match handle.document.replace_font(font, shared) {
+        Ok(()) => {
+            #[cfg(feature = "record")]
+            record::font_replaced(document as usize, font, &recorded);
             OK
         }
         Err(error) => status_of(error),
@@ -2264,6 +2338,7 @@ pub(crate) fn status_of(error: RetainedError) -> u32 {
         RetainedError::MissingMeasurer | RetainedError::MeasurementFailed => MEASUREMENT_FAILED,
         RetainedError::InvalidMeasurement => INVALID_MEASUREMENT,
         RetainedError::InvalidFont => INVALID_FONT,
+        RetainedError::FontInUse => FONT_IN_USE,
         RetainedError::InvalidText => INVALID_TEXT,
     }
 }
