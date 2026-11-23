@@ -105,6 +105,11 @@ pub struct ViewOptions {
     pub states: bool,
     pub focus_ring_rgba: u32,
     pub caret_blink: Duration,
+    /// Whether the page can be zoomed, as a browser's: Ctrl and the wheel, Ctrl + - and 0 (Cmd on a Mac too), and the
+    /// trackpad's pinch when `pinch_zoom`. On by default; off, Ctrl and the wheel scrolls.
+    pub zoom_enabled: bool,
+    /// Whether a trackpad's pinch zooms the page (macOS) as Ctrl and the wheel do, when `zoom_enabled` too. On by default.
+    pub pinch_zoom: bool,
 }
 
 impl Default for ViewOptions {
@@ -116,6 +121,8 @@ impl Default for ViewOptions {
             states: true,
             focus_ring_rgba: 0x4CC2FFFF,
             caret_blink: system_caret_blink(),
+            zoom_enabled: true,
+            pinch_zoom: true,
         }
     }
 }
@@ -229,6 +236,12 @@ pub struct View {
     pub(crate) bounce: Option<crate::scroll::Bounce>,
     pub(crate) momentum_absorbed: bool,
     pub(crate) last_precise: Option<Instant>,
+    /// The page's zoom (1 for 100 %): a host lays it out for its window's size over it and draws it that much larger
+    /// (FrogLight: the device's scale times it); `pinch` a pinch in progress (the zoom it began at, the scale the
+    /// fingers made since, where they are in the window); `zoom_anchor` the page point a pinch's zoom keeps under them.
+    pub(crate) zoom: f32,
+    pub(crate) pinch: Option<(f32, f32, f32, f32)>,
+    pub(crate) zoom_anchor: Option<(f32, f32)>,
     rest_look: HashMap<usize, (u32, u32)>,
     pub(crate) field_selecting: bool,
     pub(crate) field_presses: u32,
@@ -347,6 +360,9 @@ impl View {
             bounce: None,
             momentum_absorbed: false,
             last_precise: None,
+            zoom: 1.0,
+            pinch: None,
+            zoom_anchor: None,
             rest_look: HashMap::new(),
             field_selecting: false,
             field_presses: 0,
@@ -428,6 +444,8 @@ impl View {
             self.momentum_absorbed = true;
         }
         self.precise_phase = (phase, momentum);
+        // In the page's units: a zoomed page moves by the fingers' points over its zoom.
+        let dy = dy / self.zoom;
         let handled = dy != 0.0
             && self.pointer(host, crate::input::Pointer { kind: crate::input::PointerKind::Pixels, x, y, button: 0, notches: dy, shift: false });
         self.last_precise = Some(Instant::now());
@@ -485,6 +503,73 @@ impl View {
     /// Whether the window's page is drawn past an end (its elastic band stretched or springing back).
     pub fn stretched(&self) -> f32 {
         self.stretch
+    }
+
+    /// Chromium's zoom levels (Ctrl and the wheel, Ctrl + and -; Ctrl 0 back to 100 %), as the C# host's.
+    pub const ZOOM_LEVELS: [f32; 17] =
+        [0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
+
+    /// The page's zoom, as a browser's (1 for 100 %). The host lays the page out for its window's size over it and
+    /// draws it that much larger: FrogLight passes `frame` bounds divided by it and a pixel scale multiplied by it.
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// Sets the page's zoom, within Chromium's levels' range (25 to 500 %).
+    pub fn set_zoom(&mut self, zoom: f32) {
+        self.zoom = zoom.clamp(Self::ZOOM_LEVELS[0], Self::ZOOM_LEVELS[16]);
+    }
+
+    /// The next zoom level up (+1) or down (-1) from the current one.
+    pub fn zoom_step(&mut self, direction: i32) {
+        let levels = &Self::ZOOM_LEVELS;
+        let mut at = 0;
+        while at < levels.len() - 1 && levels[at] < self.zoom - 0.001 {
+            at += 1;
+        }
+        let next = if direction > 0 {
+            if levels[at] > self.zoom + 0.001 { at } else { at + 1 }
+        } else {
+            at.saturating_sub(1)
+        };
+        self.set_zoom(levels[next.min(levels.len() - 1)]);
+    }
+
+    /// A trackpad's pinch (macOS): the page zooms as Ctrl and the wheel zoom it, when the options allow it
+    /// (`zoom_enabled`, `pinch_zoom`). `scale` what the fingers made since the last call, (`x`, `y`) where they are in
+    /// the window, `phases` `input::pinch_phase` bits. While they move the page is drawn scaled around them
+    /// (`pinch_scale`; a layout of a big page costs more than a frame); when they lift the zoom is applied and the point
+    /// that was under them put back there. Returns whether the zoom changed.
+    pub fn pinch(&mut self, scale: f32, x: f32, y: f32, phases: u8) -> bool {
+        use crate::input::pinch_phase::{BEGAN, CHANGED, ENDED};
+        if !self.options.zoom_enabled || !self.options.pinch_zoom {
+            self.pinch = None;
+            return false;
+        }
+        if self.pinch.is_none() && phases & (BEGAN | CHANGED) != 0 {
+            self.pinch = Some((self.zoom, 1.0, x, y));
+        }
+        let Some((start, made, _, _)) = self.pinch else { return false };
+        let zoom = (start * made * if scale > 0.0 { scale } else { 1.0 }).clamp(Self::ZOOM_LEVELS[0], Self::ZOOM_LEVELS[16]);
+        self.pinch = Some((start, zoom / start, x, y));
+        if phases & ENDED == 0 {
+            return false;
+        }
+        self.pinch = None;
+        if (zoom - self.zoom).abs() < 0.001 {
+            return false;
+        }
+        // The page point under the fingers: its share of the content height, put back under them once laid out.
+        let window_y = y - self.bounds.y * self.zoom;
+        let page_y = self.scroll_y + window_y / self.zoom;
+        self.zoom_anchor = Some((if self.content_height > 0.0 { page_y / self.content_height } else { 0.0 }, window_y));
+        self.set_zoom(zoom);
+        true
+    }
+
+    /// The scale a pinch in progress draws the page at, and about which point of the window (1 when none).
+    pub fn pinch_scale(&self) -> (f32, f32, f32) {
+        self.pinch.map_or((1.0, 0.0, 0.0), |(_, s, x, y)| (s, x, y))
     }
 
     /// Scrolls by `delta` from where the motion is going, animated as the wheel or the keyboard animates.
@@ -894,6 +979,11 @@ impl View {
                 Some(x) => self.stretch = x,
                 None => (self.stretch, self.bounce) = (0.0, None),
             }
+        }
+        // Laid out at the zoom a pinch applied: the point that was under the fingers is put back under them.
+        if let Some((fraction, window_y)) = self.zoom_anchor.take() {
+            let to = fraction * self.content_height - window_y / self.zoom;
+            self.move_to(to.clamp(0.0, self.max_scroll_y()) as f64);
         }
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
         self.place_sticky();

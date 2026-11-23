@@ -121,7 +121,14 @@ pub struct Optional {
     pub window_scroll_event: Option<ScrollEventFn>,
     /// Tests: a scroll event put in the window's queue as the system gives it (engine_debug_post_scroll).
     pub engine_debug_post_scroll: Option<unsafe extern "C" fn(i32, f64, f64, i32, i32, i32) -> i32>,
+    /// The window's trackpad pinch callback (macOS): window_set_magnify_callback(window, fn).
+    pub window_set_magnify_callback: Option<unsafe extern "C" fn(i32, Option<MagnifyFn>)>,
+    /// Tests: a pinch delivered to the window's pinch callback (engine_debug_post_magnify).
+    pub engine_debug_post_magnify: Option<unsafe extern "C" fn(i32, f64, f64, f64, i32) -> i32>,
 }
+
+/// A trackpad's pinch: (window, magnification, x, y, phase), the zoom growing by 1 + magnification.
+pub type MagnifyFn = unsafe extern "C" fn(i32, f64, f64, f64, i32);
 
 /// window_scroll_event(dx, dy, flags): flags bit 0 precise, bits 1-3 the fingers' phase, bits 4-6 the momentum's.
 pub type ScrollEventFn = unsafe extern "C" fn(*mut f64, *mut f64, *mut i32) -> i32;
@@ -168,6 +175,10 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, ScrollEventFn>(p)),
                         engine_debug_post_scroll: find(b"engine_debug_post_scroll\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, f64, f64, i32, i32, i32) -> i32>(p)),
+                        window_set_magnify_callback: find(b"window_set_magnify_callback\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, Option<MagnifyFn>)>(p)),
+                        engine_debug_post_magnify: find(b"engine_debug_post_magnify\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, f64, f64, f64, i32) -> i32>(p)),
                     };
                     let engine = Engine {
                         optional,

@@ -501,3 +501,64 @@ fn a_trackpad_scrolls_at_once_by_its_pixels_and_keeps_the_scroller_it_began_over
     assert_eq!(view.stretched(), 0.0);
     std::fs::remove_file(path).ok();
 }
+
+#[test]
+fn the_page_zooms_by_levels_by_ctrl_and_the_wheel_and_by_a_pinch_when_the_options_allow_it() {
+    use lilyframe_host::pinch_phase::{BEGAN, CHANGED, ENDED};
+    use lilyframe_host::view::View;
+    let Some(path) = page() else { return };
+    let mut opened = lilyframe_host::open(&path, Some(options())).unwrap();
+    let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+    let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    let view = &mut opened.view;
+    // Chromium's levels, within 25 to 500 %.
+    view.zoom_step(-1);
+    assert_eq!(view.zoom(), 0.9);
+    view.set_zoom(2.0);
+    view.zoom_step(1);
+    assert_eq!(view.zoom(), 2.5);
+    view.set_zoom(40.0);
+    assert_eq!(view.zoom(), View::ZOOM_LEVELS[16]);
+    view.set_zoom(1.0);
+    // A pinch: drawn scaled around the fingers while they move, the zoom applied when they lift.
+    assert!(!view.pinch(1.5, 200.0, 150.0, BEGAN | CHANGED));
+    assert_eq!(view.pinch_scale(), (1.5, 200.0, 150.0));
+    assert_eq!(view.zoom(), 1.0);
+    assert!(!view.pinch(1.2, 200.0, 150.0, CHANGED));
+    assert!(view.pinch(1.0, 200.0, 150.0, ENDED));
+    assert!((view.zoom() - 1.8).abs() < 1e-4, "{}", view.zoom());
+    assert_eq!(view.pinch_scale().0, 1.0);
+    // Past the limits the pinch stops at them.
+    view.pinch(100.0, 200.0, 150.0, BEGAN | CHANGED | ENDED);
+    assert_eq!(view.zoom(), 5.0);
+    view.set_zoom(1.0);
+    // Ctrl and the wheel: a level up (the page does not scroll).
+    view.key(&mut host, 341, keys::PRESS, keys::MOD_CONTROL);
+    view.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x: 50.0, y: 50.0, button: 0, notches: -1.0, shift: false });
+    assert_eq!(view.zoom(), 1.1);
+    assert_eq!(view.scroll_y(), 0.0);
+    view.key(&mut host, 341, keys::RELEASE, 0);
+    // Ctrl 0: back to 100 %.
+    view.key(&mut host, 48, keys::PRESS, keys::MOD_CONTROL);
+    assert_eq!(view.zoom(), 1.0);
+    std::fs::remove_file(&path).ok();
+
+    // The pinch off (or the zoom off): the fingers do nothing; the zoom off, Ctrl and the wheel scrolls.
+    let Some(path) = page() else { return };
+    let mut off = lilyframe_host::open(&path, Some(ViewOptions { pinch_zoom: false, ..options() })).unwrap();
+    off.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    off.view.pinch(2.0, 200.0, 150.0, BEGAN | CHANGED | ENDED);
+    assert_eq!(off.view.zoom(), 1.0);
+    std::fs::remove_file(&path).ok();
+    let Some(path) = page() else { return };
+    let mut off = lilyframe_host::open(&path, Some(ViewOptions { zoom_enabled: false, ..options() })).unwrap();
+    off.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    off.view.pinch(2.0, 200.0, 150.0, BEGAN | CHANGED | ENDED);
+    off.view.key(&mut host, 341, keys::PRESS, keys::MOD_CONTROL);
+    off.view.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x: 50.0, y: 50.0, button: 0, notches: 1.0, shift: false });
+    off.view.key(&mut host, 61, keys::PRESS, keys::MOD_CONTROL);
+    assert_eq!(off.view.zoom(), 1.0);
+    assert!(off.view.scroll_y() > 0.0, "Ctrl and the wheel scrolls a page that does not zoom");
+    std::fs::remove_file(&path).ok();
+}

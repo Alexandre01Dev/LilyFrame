@@ -33,6 +33,13 @@ pub(crate) enum ScrollLatch {
     Field(usize),
 }
 
+/// A pinch's phases as bits (`View::pinch`): the fingers began, moved, lifted.
+pub mod pinch_phase {
+    pub const BEGAN: u8 = 1;
+    pub const CHANGED: u8 = 2;
+    pub const ENDED: u8 = 4;
+}
+
 /// window_scroll_event's phase codes (the fingers' gesture and the momentum's).
 pub mod scroll_phase {
     pub const NONE: u8 = 0;
@@ -102,6 +109,17 @@ fn distance(a: (f32, f32), b: (f32, f32)) -> f32 {
 impl View {
     /// A pointer event; returns whether the view used it. `cursor` is what the pointer looks like afterwards.
     pub fn pointer(&mut self, host: &mut dyn Host, e: Pointer) -> bool {
+        // Zoomed: the pointer in the page's units (the window's corner fixed).
+        let mut e = e;
+        if self.zoom != 1.0 {
+            e.x = self.bounds.x + (e.x - self.bounds.x * self.zoom) / self.zoom;
+            e.y = self.bounds.y + (e.y - self.bounds.y * self.zoom) / self.zoom;
+        }
+        // Ctrl and the wheel: the next zoom level (as Chromium; the page does not scroll).
+        if e.kind == PointerKind::Scroll && self.ctrl && self.options.zoom_enabled && e.notches != 0.0 {
+            self.zoom_step(if e.notches < 0.0 { 1 } else { -1 });
+            return true;
+        }
         // The text's lines for a press, a release or a drag (a move over the page needs none: the text cursor is found from
         // the text commands' boxes; measuring every line of a big page at each move brought all of it back in memory).
         if e.kind != PointerKind::Move || self.selecting || self.field_selecting {
@@ -849,6 +867,16 @@ impl View {
         }
         let shift = mods & MOD_SHIFT != 0;
         let command = mods & (MOD_CONTROL | MOD_SUPER) != 0;
+        // Ctrl + and -, Ctrl 0 (Cmd on a Mac too): the page's zoom, as Chromium.
+        let zoom_keys = if cfg!(target_os = "macos") { MOD_CONTROL | MOD_SUPER } else { MOD_CONTROL };
+        if self.options.zoom_enabled && mods & zoom_keys != 0 && matches!(key, 61 | 45 | 48 | 334 | 333 | 320) {
+            if matches!(key, 48 | 320) {
+                self.set_zoom(1.0);
+            } else {
+                self.zoom_step(if matches!(key, 61 | 334) { 1 } else { -1 });
+            }
+            return;
+        }
         match key {
             TAB => {
                 self.doc.move_focus(shift);

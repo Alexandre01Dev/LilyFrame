@@ -39,6 +39,8 @@ enum Event {
     Scroll(f64),
     /// A precise scroll (a trackpad): pixels, positive down, with the gesture's and the momentum's phases.
     Precise(f64, u8, u8),
+    /// A trackpad's pinch: its magnification, where the fingers are (window), its phase (window_scroll_event's codes).
+    Pinch(f64, f64, f64, i32),
     Resize,
 }
 
@@ -80,6 +82,9 @@ unsafe extern "C" fn on_scroll(_: *mut GlfwWindow, _dx: f64, dy: f64) {
         }
     }
     push(Event::Scroll(dy));
+}
+unsafe extern "C" fn on_magnify(_: i32, magnification: f64, x: f64, y: f64, phase: i32) {
+    push(Event::Pinch(magnification, x, y, phase));
 }
 unsafe extern "C" fn on_resize(_: i32, _: i32, _: i32) {
     push(Event::Resize);
@@ -167,6 +172,9 @@ enum Step {
     /// (positive: down), then a momentum from `first` pixels decaying over `momentum` events; held: the fingers stay
     /// (no end, no momentum).
     Trackpad(f32, u32, f32, u32, bool),
+    /// A trackpad pinch to `scale` in `steps` events at the window's centre (engine_debug_post_magnify); held: the
+    /// fingers stay on (the page drawn scaled, not laid out at the new zoom yet).
+    Pinch(f32, u32, bool),
     Key(i32),
     Move(f32, f32),
     /// The page laid out from now on at this size in the window (a window resized, for a hidden capture).
@@ -195,6 +203,11 @@ struct Args {
     trim: bool,
     redraw_always: bool,
     states: bool,
+    /// --page-zoom on|off: the page can be zoomed (Ctrl and the wheel, Ctrl + - 0, the pinch); --pinch-zoom on|off: the
+    /// trackpad's pinch zooms it; --zoom <percent>: the zoom it opens at.
+    page_zoom: bool,
+    pinch_zoom: bool,
+    zoom: Option<f32>,
     scrollbar: Option<ScrollbarStyle>,
     wheel: Option<ScrollBehavior>,
     tabs: u32,
@@ -264,6 +277,9 @@ fn parse() -> Result<Args, String> {
         trim: true,
         redraw_always: false,
         states: true,
+        page_zoom: true,
+        pinch_zoom: true,
+        zoom: None,
         scrollbar: None,
         wheel: None,
         tabs: 0,
@@ -327,6 +343,18 @@ fn parse() -> Result<Args, String> {
             "--trim" => a.trim = value(&mut i)? != "off",
             "--redraw" => a.redraw_always = value(&mut i)? == "always",
             "--states" => a.states = value(&mut i)? != "off",
+            "--page-zoom" => a.page_zoom = value(&mut i)? != "off",
+            "--pinch-zoom" => a.pinch_zoom = value(&mut i)? != "off",
+            "--zoom" => a.zoom = value(&mut i)?.trim_end_matches('%').parse::<f32>().ok().map(|p| p / 100.0),
+            "--pinch" => {
+                // scale,steps[,hold]: a trackpad pinch through the engine (engine_debug_post_magnify).
+                let text = value(&mut i)?;
+                let v: Vec<f32> = text.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                match v.as_slice() {
+                    [s, n] if *s > 0.0 && *n >= 1.0 => a.steps.push(Step::Pinch(*s, *n as u32, text.ends_with(",hold"))),
+                    _ => return Err("--pinch scale,steps[,hold]".into()),
+                }
+            }
             "--scrollbar" => {
                 a.scrollbar =
                     Some(ScrollbarStyle::parse(&value(&mut i)?).ok_or("--scrollbar chrome|win11|win10|macos|linux|custom")?)
@@ -622,7 +650,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         .ok_or_else(|| format!("{} not found: set FROG_ENGINE or put it beside froglight", engine::LIBRARY))?;
     let e: &'static Engine = Box::leak(Box::new(Engine::load(&path)?));
 
-    let mut options = ViewOptions { states: args.states, ..ViewOptions::default() };
+    let mut options =
+        ViewOptions { states: args.states, zoom_enabled: args.page_zoom, pinch_zoom: args.pinch_zoom, ..ViewOptions::default() };
     if let Some(w) = args.wheel.clone() {
         options.behavior = w;
     }
@@ -644,6 +673,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     }
     if let Some(y) = args.scroll {
         opened.view.set_scroll_y(y);
+    }
+    if let Some(zoom) = args.zoom {
+        opened.view.set_zoom(zoom);
     }
     let (width, height) = args.size.unwrap_or((opened.viewport.0 as i32, opened.viewport.1 as i32));
     let capture = args.capture.clone();
@@ -696,6 +728,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         (e.glfw_set_cursor_pos_callback)(window, Some(on_move));
         (e.glfw_set_scroll_callback)(window, Some(on_scroll));
         SCROLL_EVENT.with(|f| f.set(e.optional.window_scroll_event));
+        if let Some(set) = e.optional.window_set_magnify_callback {
+            set(window, Some(on_magnify));
+        }
         (e.window_set_resize_callback)(Some(on_resize));
     }
     let api = unsafe {
@@ -841,11 +876,13 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
             let (ws, private) = sys::memory();
             println!(
-                "exit: working set {}, private {}; {} frames drawn while the window was resized; scrolled {:.1}",
+                "exit: working set {}, private {}; {} frames drawn while the window was resized; scrolled {:.1}, zoom {:.0} %, pinch {:.2}",
                 sys::mb(ws),
                 sys::mb(private),
                 LIVE_FRAMES.with(|n| n.get()),
-                view.scroll_y()
+                view.scroll_y(),
+                view.zoom() * 100.0,
+                view.pinch_scale().0
             );
             break;
         }
@@ -860,10 +897,12 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 if fw <= 0 || fh <= 0 {
                     return;
                 }
-                let scale = if ww > 0 { fw as f32 / ww as f32 } else { 1.0 };
+                // Zoomed: laid out for the window over the zoom, drawn at the device's scale times it.
+                let z = view.zoom();
+                let scale = if ww > 0 { fw as f32 / ww as f32 } else { 1.0 } * z;
                 host.scale = scale;
                 let bounds = match viewport {
-                    Some((w, h)) => Rect::new(0.0, 0.0, w, h),
+                    Some((w, h)) => Rect::new(0.0, 0.0, w / z, h / z),
                     None => Rect::new(0.0, 0.0, fw as f32 / scale, fh as f32 / scale),
                 };
                 list.clear();
@@ -937,6 +976,15 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 Event::Precise(dy, phase, momentum) => {
                     view.precise_scroll(&mut host, pointer.0, pointer.1, dy as f32, phase, momentum);
                 }
+                Event::Pinch(magnification, x, y, phase) => {
+                    use lilyframe_host::pinch_phase::{BEGAN, CHANGED, ENDED};
+                    let bits = match phase {
+                        1 | 2 => BEGAN,
+                        5 | 6 => ENDED,
+                        _ => CHANGED,
+                    };
+                    view.pinch((1.0 + magnification) as f32, x as f32, y as f32, bits);
+                }
                 Event::Resize => {}
             }
         }
@@ -1003,10 +1051,13 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             sys::wait_for_input(50);
             continue;
         }
-        let scale = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 };
+        // Zoomed: the page laid out for the window's size over its zoom and drawn at the device's scale times it (text
+        // and images rasterized at their drawn size, as a browser's).
+        let zoom = view.zoom();
+        let scale = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 } * zoom;
         host.scale = scale;
         let bounds = match viewport {
-            Some((w, h)) => Rect::new(0.0, 0.0, w, h),
+            Some((w, h)) => Rect::new(0.0, 0.0, w / zoom, h / zoom),
             None => Rect::new(0.0, 0.0, fb_w as f32 / scale, fb_h as f32 / scale),
         };
         let frames = view.frames;
@@ -1140,6 +1191,22 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         },
                         None => println!("trackpad: this engine has no engine_debug_post_scroll"),
                     },
+                    Step::Pinch(scale, count, hold) => match e.optional.engine_debug_post_magnify {
+                        Some(post) => unsafe {
+                            // As the trackpad gives it: began, `count` events each scaling by the same factor, ended.
+                            let (cx, cy) = (win_w as f64 / 2.0, win_h as f64 / 2.0);
+                            let each = (scale as f64).powf(1.0 / count as f64) - 1.0;
+                            post(window, 0.0, cx, cy, 2);
+                            for _ in 0..count {
+                                post(window, each, cx, cy, 3);
+                            }
+                            if !hold {
+                                post(window, 0.0, cx, cy, 5);
+                            }
+                            println!("pinch: posted");
+                        },
+                        None => println!("pinch: this engine has no engine_debug_post_magnify"),
+                    },
                     Step::Wheel(x, y, n) => {
                         mv(&mut view, &mut host, x, y);
                         view.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x, y, button: 0, notches: n, shift: false });
@@ -1200,6 +1267,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 unsafe { (e.window_destroy)(window) };
                 std::process::exit(4);
             }
+        }
+        // A pinch in progress: the page drawn scaled around the fingers (laid out at the new zoom once they lift).
+        let (pinch, pinch_x, pinch_y) = view.pinch_scale();
+        if pinch != 1.0 {
+            list.scale_about(pinch_x / zoom, pinch_y / zoom, pinch);
         }
         let frame_ms = frame_started.elapsed().as_secs_f64() * 1000.0;
         if view.frames <= 2 || view.frames == 10 {
