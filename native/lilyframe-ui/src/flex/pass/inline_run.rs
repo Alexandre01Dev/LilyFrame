@@ -659,6 +659,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             };
             self.ws.inline_rects[index] = rect;
         }
+        // A relatively positioned inline box moves with what it holds: its vertical percentages refer to the
+        // container's content height only when that is a length (the painter resolves them the same way).
+        let offset_height = match self.style(container).height {
+            Length::Points(_) => inner_height,
+            _ => None,
+        };
         // Records, relative to the parent's box, from the last entry up; an inline box's after its children's.
         for index in (start..len).rev() {
             let entry = self.ws.inline_entries[index];
@@ -699,13 +705,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     }
                     let count = self.ws.results.len() - base;
                     self.note_computed(entry.node);
+                    let (dx, dy) = self
+                        .style(entry.node)
+                        .relative_offset(inner_width, offset_height);
                     let record = self.with_children(
                         BoxRecord {
                             node: entry.node,
                             children: 0,
                             child_count: 0,
-                            x,
-                            y,
+                            x: x + dx,
+                            y: y + dy,
                             width: rect.width,
                             height: rect.height,
                             padding: Edges::default(),

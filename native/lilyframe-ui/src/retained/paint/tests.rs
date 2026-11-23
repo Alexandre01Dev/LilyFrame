@@ -4690,3 +4690,71 @@ fn a_hoisted_absolute_box_takes_its_grid_area() {
         ]
     );
 }
+
+/// A relatively positioned inline box moves with what it holds (CSS 2 §9.4.3), its percentages against its container's
+/// content box (WPT css-position `position-relative-003` and `-005`): a span at top: 100%; left: 100% of a 100 × 100
+/// block moves 100 down and right, a span inside it at -20 comes back by 20, and the text inside is laid out and painted
+/// with them.
+#[test]
+fn relative_inline_boxes_move_what_they_hold() {
+    use crate::flex::Position;
+    use crate::retained::{PaintCommand, Strut};
+    let lay = |moved: bool| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(100.0, 100.0);
+        block.layout.display = Display::Block;
+        block.strut = Some(Strut { font, style: SET });
+        let inline = |style: Style| {
+            let mut style = style;
+            style.layout.display = Display::Block;
+            style.layout.inline = true;
+            style.layout.width = Length::Auto;
+            style.layout.height = Length::Auto;
+            style.layout.shrink = 1.0;
+            style.layout.position = Position::Static;
+            style
+        };
+        let mut outer = inline(Style::default());
+        outer.strut = Some(Strut { font, style: SET });
+        let mut inner = outer;
+        if moved {
+            outer.layout.position = Position::Relative;
+            outer.layout.inset.top = Length::Percent(100.0);
+            outer.layout.inset.left = Length::Percent(100.0);
+            inner.layout.position = Position::Relative;
+            inner.layout.inset.top = Length::Points(-20.0);
+            inner.layout.inset.left = Length::Points(-20.0);
+        }
+        let words = inline(text_leaf(Style::default(), font, &mut text, "ab"));
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, block),
+                insert(Some(0), outer),
+                insert(Some(1), inner),
+                insert(Some(2), words),
+            ],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        let line = document
+            .display_list()
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                PaintCommand::Text { node, line, .. } if *node == ids[3] => Some((line.x, line.y)),
+                _ => None,
+            })
+            .unwrap();
+        (rects, line)
+    };
+    let (still, still_line) = lay(false);
+    let (moved, moved_line) = lay(true);
+    let by = |index: usize| (moved[index].0 - still[index].0, moved[index].1 - still[index].1);
+    assert_eq!(by(0), (0.0, 0.0));
+    assert_eq!(by(1), (100.0, 100.0));
+    assert_eq!(by(2), (80.0, 80.0));
+    assert_eq!(by(3), (80.0, 80.0));
+    assert_eq!((moved_line.0 - still_line.0, moved_line.1 - still_line.1), (80.0, 80.0));
+}

@@ -173,3 +173,13 @@ bench's pages have none yet, so its results and timings are those above.
 - The C# binding (`RustUiPaintTests.ABlockLaysItsInlineChildrenOutInLines`) builds the same paragraph through the ABI
   and centers it with a `CONTENT` patch; `VerticalAlignRaisesASuperscriptAndPatchesWithAlignSelf` raises a
   superscript, then lowers it by a length with an `ALIGN_SELF` patch.
+
+## Relatively positioned inline boxes
+
+An inline box with `position: relative` moves, with everything it holds (its text, the inline boxes and atomic
+inlines inside it, its fragments' backgrounds and borders), by its insets (CSS 2 §9.4.3); its line is laid out as if it
+had not moved. Its percentages refer to its container's content box, the vertical ones only when the container's height
+is a length (else 0): the layout moves its record (what it holds follows, records being relative to their parent) and
+the painter moves its words and fragments the same way, finding the lines' vertical anchor from where its first word
+would be unmoved. WPT css-position 65 -> 67 of 86 compiled (`position-relative-003`, `-005`), CSS2 positioning 330 ->
+335 of 417, css-flexbox 576 -> 577; Taffy unchanged.

@@ -298,6 +298,27 @@ impl Position {
     }
 }
 
+impl Style {
+    /// How far a relatively positioned box moves (CSS 2 §9.4.3): `left`, else minus `right`, against `width`; `top`,
+    /// else minus `bottom`, against `height` (percentages of an unknown size are 0). Nothing for any other position.
+    pub fn relative_offset(&self, width: Option<f64>, height: Option<f64>) -> (f64, f64) {
+        if self.position != Position::Relative {
+            return (0.0, 0.0);
+        }
+        let x = self
+            .inset
+            .left
+            .resolve(width)
+            .unwrap_or_else(|| -self.inset.right.resolve(width).unwrap_or(0.0));
+        let y = self
+            .inset
+            .top
+            .resolve(height)
+            .unwrap_or_else(|| -self.inset.bottom.resolve(height).unwrap_or(0.0));
+        (x, y)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Overflow {
     #[default]

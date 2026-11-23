@@ -747,6 +747,7 @@ impl UiDocument {
                 let mut sink = FragmentPainter {
                     document: self,
                     out: &mut *out,
+                    shifts: Shifts::of(self, slot, content_box),
                     left: content_box.x,
                     containing: content_box.width,
                     anchor: None,
@@ -767,6 +768,7 @@ impl UiDocument {
             let mut sink = RunPainter {
                 document: self,
                 out: &mut *out,
+                shifts: Shifts::of(self, slot, content_box),
                 left: content_box.x,
                 anchor: None,
                 current: None,
@@ -1006,9 +1008,56 @@ impl Fragment {
 /// Paints a run's inline boxes' fragments (and those of text runs with a background or borders), line by line in tree
 /// order, before its text: a fragment has its box's background and its top and bottom borders, its left border and
 /// left corners on the line the box starts on, its right ones on the line it ends on (`box-decoration-break: slice`).
+/// How far the relatively positioned inline boxes of a container's lines move what they hold.
+#[derive(Clone, Copy)]
+struct Shifts {
+    container: u32,
+    width: f64,
+    height: Option<f64>,
+}
+
+impl Shifts {
+    fn of(document: &UiDocument, container: u32, content_box: PaintRect) -> Shifts {
+        Shifts {
+            container,
+            width: content_box.width,
+            // Vertical percentages refer to the content height only when it is a length (as the layout does).
+            height: matches!(
+                document.styles[container as usize].layout.height,
+                crate::flex::Length::Points(_)
+            )
+            .then_some(content_box.height),
+        }
+    }
+
+    /// The offsets of `node`'s inline boxes, its own included, up to the container.
+    fn at(self, document: &UiDocument, node: u32) -> (f64, f64) {
+        let (mut x, mut y) = (0.0, 0.0);
+        let mut current = node;
+        for _ in 0..DEPTH {
+            if current == self.container {
+                break;
+            }
+            let layout = &document.styles[current as usize].layout;
+            if layout.inline && layout.display == Display::Block {
+                let (dx, dy) = layout.relative_offset(Some(self.width), self.height);
+                x += dx;
+                y += dy;
+            }
+            let Some(parent) = document.slots[current as usize].node.and_then(|node| node.parent)
+            else {
+                break;
+            };
+            current = parent;
+        }
+        (x, y)
+    }
+}
+
 struct FragmentPainter<'d, 'a, 'b, S: PaintSink> {
     document: &'d UiDocument,
     out: &'a mut Counting<'b, S>,
+    shifts: Shifts,
     /// The container's content box's left and width.
     left: f64,
     containing: f64,
@@ -1037,11 +1086,13 @@ impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
 
     fn anchor_at(&mut self, node: u32, baseline: f64) {
         if self.anchor.is_none() {
+            // Where its box would be, not moved by the inline boxes it is in.
+            let moved = self.shifts.at(self.document, node).1;
             let entry = self.document.slots[node as usize].node;
             let first = entry.and_then(|entry| Some(entry.rect?.y + entry.baseline));
             self.anchor = first
                 .filter(|first| first.is_finite())
-                .map(|first| first - baseline);
+                .map(|first| first - moved - baseline);
         }
     }
 
@@ -1100,10 +1151,11 @@ impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
                 )
             }
         };
-        let baseline = anchor + fragment.baseline;
+        let (dx, dy) = self.shifts.at(document, fragment.node);
+        let baseline = anchor + fragment.baseline + dy;
         let top = baseline - area.0 - inset.top;
         let rect = PaintRect {
-            x: self.left + fragment.left,
+            x: self.left + fragment.left + dx,
             y: top,
             width: fragment.right - fragment.left,
             height: baseline + area.1 + inset.bottom - top,
@@ -1213,7 +1265,8 @@ impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
             .margin
             .resolve(Some(self.containing));
         if self.anchor.is_none() {
-            self.anchor = Some(rect.y - margins.top - top);
+            let moved = self.shifts.at(document, node).1;
+            self.anchor = Some(rect.y - moved - margins.top - top);
         }
         self.hold(x, x + rect.width + margins.horizontal());
     }
@@ -1297,6 +1350,7 @@ impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
 struct RunPainter<'d, 'a, 'b, S: PaintSink> {
     document: &'d UiDocument,
     out: &'a mut Counting<'b, S>,
+    shifts: Shifts,
     /// The container's content box's left.
     left: f64,
     /// From the run's coordinates to absolute ones, vertically: found from the first word's run, whose box knows its
@@ -1323,12 +1377,13 @@ impl<S: PaintSink> RunPainter<'_, '_, '_, S> {
             return;
         }
         let metrics = text::line_metrics(font, &leaf.style);
-        let baseline = baseline + anchor;
+        let (dx, dy) = self.shifts.at(document, slot);
+        let baseline = baseline + anchor + dy;
         let glyphs = self.out.counts.glyphs;
         self.out.command(PaintCommand::Text {
             node: document.id_of(slot),
             line: PaintRect {
-                x: self.left + start,
+                x: self.left + start + dx,
                 y: baseline - metrics.baseline,
                 width: end - start,
                 height: metrics.height,
@@ -1358,11 +1413,12 @@ impl<S: PaintSink> inline::Sink for RunPainter<'_, '_, '_, S> {
     fn word(&mut self, node: u32, word: &str, x: f64, width: f64, baseline: f64) {
         let document = self.document;
         if self.anchor.is_none() {
+            let moved = self.shifts.at(document, node).1;
             let entry = document.slots[node as usize].node;
             let first = entry.and_then(|entry| Some(entry.rect?.y + entry.baseline));
             self.anchor = first
                 .filter(|first| first.is_finite())
-                .map(|first| first - baseline);
+                .map(|first| first - moved - baseline);
         }
         match self.current {
             Some((slot, line, _, ref mut end, _)) if slot == node && line == baseline => {
@@ -1378,11 +1434,12 @@ impl<S: PaintSink> inline::Sink for RunPainter<'_, '_, '_, S> {
             && visible(style.text_rgba)
             && let Some(font) = document.font(leaf.font)
         {
+            let dx = self.shifts.at(document, node).0;
             text::place_word(
                 font,
                 &leaf.style,
                 word,
-                self.left + x,
+                self.left + x + dx,
                 &mut GlyphsOut(&mut *self.out),
             );
         }
