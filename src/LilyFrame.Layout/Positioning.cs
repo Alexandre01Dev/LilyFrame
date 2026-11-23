@@ -350,7 +350,10 @@ internal sealed partial class LayoutPass
             return Start(margins, horizontal, false);
         }
         if (main) {
-            (start, _) = Distribution(parent.JustifyContent.ToString(), free, 1);
+            // Alone on its line: space-around and space-evenly center it, though it overflows (as Edge 158).
+            string justify = parent.JustifyContent is JustifyContent.SpaceAround or JustifyContent.SpaceEvenly
+                ? nameof(JustifyContent.Center) : parent.JustifyContent.ToString();
+            (start, _) = Distribution(justify, free, 1);
             reverse = IsReverse(parent);
         } else {
             start = Alignment(parent, child) switch {

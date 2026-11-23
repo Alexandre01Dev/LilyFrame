@@ -205,6 +205,7 @@ impl UiFlexWrap {
     pub const NoWrap: Self = Self(0);
     pub const Wrap: Self = Self(1);
     pub const WrapReverse: Self = Self(2);
+    pub const Balance: Self = Self(3);
 }
 
 #[repr(transparent)]
@@ -231,6 +232,7 @@ impl UiAlign {
     pub const Stretch: Self = Self(4);
     pub const Baseline: Self = Self(5);
     pub const Normal: Self = Self(6);
+    pub const LastBaseline: Self = Self(7);
 }
 
 #[repr(transparent)]
@@ -253,6 +255,28 @@ impl UiFloat {
     pub const None: Self = Self(0);
     pub const Left: Self = Self(1);
     pub const Right: Self = Self(2);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiContain(pub u32);
+impl UiContain {
+    pub const None: Self = Self(0);
+    pub const InlineSize: Self = Self(1);
+    pub const BlockSize: Self = Self(2);
+    pub const Size: Self = Self(3);
+}
+impl core::ops::BitOr for UiContain { type Output = Self; fn bitor(self, o: Self) -> Self { Self(self.0 | o.0) } }
+impl core::ops::BitOrAssign for UiContain { fn bitor_assign(&mut self, o: Self) { self.0 |= o.0; } }
+impl core::ops::BitAnd for UiContain { type Output = Self; fn bitand(self, o: Self) -> Self { Self(self.0 & o.0) } }
+impl UiContain { pub fn has(self, o: Self) -> bool { self.0 & o.0 != 0 } }
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiTextDirection(pub u32);
+impl UiTextDirection {
+    pub const Ltr: Self = Self(0);
+    pub const Rtl: Self = Self(1);
 }
 
 #[repr(transparent)]
@@ -284,6 +308,7 @@ impl UiPosition {
     pub const Absolute: Self = Self(1);
     pub const Static: Self = Self(2);
     pub const Fixed: Self = Self(3);
+    pub const Sticky: Self = Self(4);
 }
 
 #[repr(transparent)]
@@ -441,7 +466,7 @@ impl UiLengthUnit {
     pub const Stretch: Self = Self(6);
 }
 
-/// `lf_ui_style`, as the C# `UiStyle` lays it out (document ABI 21: 784 bytes).
+/// `lf_ui_style`, as the C# `UiStyle` lays it out (document ABI 33: 824 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct UiStyle {
@@ -507,7 +532,7 @@ pub struct UiStyle {
     pub caption_side: UiCaptionSide,
     pub column_span: u32,
     pub row_span: u32,
-    pub reserved: u32,
+    pub text_direction: UiTextDirection,
     pub grid_template_columns_offset: u32,
     pub grid_template_columns_length: u32,
     pub grid_template_rows_offset: u32,
@@ -532,8 +557,12 @@ pub struct UiStyle {
     pub writing_mode: UiWritingMode,
     pub float: UiFloat,
     pub clear: UiClear,
+    pub contain: UiContain,
+    pub line_clamp: u32,
+    pub contain_intrinsic_width: UiLength,
+    pub contain_intrinsic_height: UiLength,
 }
-const _: () = assert!(core::mem::size_of::<UiStyle>() == 784);
+const _: () = assert!(core::mem::size_of::<UiStyle>() == 824);
 
 /// Each field of the record and where it starts, for diagnostics.
 pub const STYLE_FIELDS: &[(&str, usize)] = &[
@@ -599,7 +628,7 @@ pub const STYLE_FIELDS: &[(&str, usize)] = &[
     ("caption_side", core::mem::offset_of!(UiStyle, caption_side)),
     ("column_span", core::mem::offset_of!(UiStyle, column_span)),
     ("row_span", core::mem::offset_of!(UiStyle, row_span)),
-    ("reserved", core::mem::offset_of!(UiStyle, reserved)),
+    ("text_direction", core::mem::offset_of!(UiStyle, text_direction)),
     ("grid_template_columns_offset", core::mem::offset_of!(UiStyle, grid_template_columns_offset)),
     ("grid_template_columns_length", core::mem::offset_of!(UiStyle, grid_template_columns_length)),
     ("grid_template_rows_offset", core::mem::offset_of!(UiStyle, grid_template_rows_offset)),
@@ -624,4 +653,8 @@ pub const STYLE_FIELDS: &[(&str, usize)] = &[
     ("writing_mode", core::mem::offset_of!(UiStyle, writing_mode)),
     ("float", core::mem::offset_of!(UiStyle, float)),
     ("clear", core::mem::offset_of!(UiStyle, clear)),
+    ("contain", core::mem::offset_of!(UiStyle, contain)),
+    ("line_clamp", core::mem::offset_of!(UiStyle, line_clamp)),
+    ("contain_intrinsic_width", core::mem::offset_of!(UiStyle, contain_intrinsic_width)),
+    ("contain_intrinsic_height", core::mem::offset_of!(UiStyle, contain_intrinsic_height)),
 ];

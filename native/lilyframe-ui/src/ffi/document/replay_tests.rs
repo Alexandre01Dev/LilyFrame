@@ -172,7 +172,7 @@ fn time(documents: &[Recorded]) -> (f64, f64, f64, usize, u64) {
             let mut ids = Vec::new();
             for (operations, text) in &recorded.batches {
                 let result = document
-                    .apply_batch_text(document.document_revision(), operations, text, None)
+                    .apply_batch_text(document.document_revision(), operations, text, Some(&mut FixedMeasurer))
                     .unwrap();
                 ids.extend(result.inserted_ids.into_iter().flatten());
             }
@@ -238,5 +238,56 @@ fn recorded_page_times() {
             documents.len(),
             bytes / 1024
         );
+    }
+}
+
+/// Replaced content (images) measured as a fixed box: the recording keeps no answers, the memory does not depend on them.
+struct FixedMeasurer;
+
+impl crate::retained::Measurer for FixedMeasurer {
+    fn measure(&mut self, _: NodeId, _: u64, _: flex::MeasureRequest) -> Option<flex::Size> {
+        Some(flex::Size { width: 100.0, height: 60.0 })
+    }
+}
+
+/// What a recorded page's documents hold once built (`LILYFRAME_REPLAY`, `--ignored --nocapture`): live bytes and the
+/// document's own audit, by store, per node.
+#[test]
+#[ignore = "memory of recorded pages, run on demand with LILYFRAME_REPLAY"]
+fn recorded_page_memory() {
+    let Some(paths) = std::env::var_os("LILYFRAME_REPLAY") else {
+        return;
+    };
+    for path in paths.to_string_lossy().split(';').filter(|path| !path.is_empty()) {
+        for recorded in read(path) {
+            let before = crate::test_alloc::live_bytes();
+            let mut document = UiDocument::new().unwrap();
+            document.verify_commits = false;
+            for font in &recorded.fonts {
+                document.add_font(Arc::clone(font)).unwrap();
+            }
+            let mut nodes = 0usize;
+            for (operations, text) in &recorded.batches {
+                let result = document
+                    .apply_batch_text(document.document_revision(), operations, text, Some(&mut FixedMeasurer))
+                    .unwrap();
+                nodes += result.inserted_ids.into_iter().flatten().count();
+            }
+            let live = crate::test_alloc::live_bytes() - before;
+            let (live_styles, distinct) = document.distinct_styles();
+            println!("  styles: {live_styles} live, {distinct} distinct");
+            let report = document.heap_report();
+            let audited: usize = report.iter().map(|(_, bytes)| bytes).sum();
+            println!(
+                "{} batches, {nodes} nodes: {} KB live, {} B a node; audited {} KB",
+                recorded.batches.len(),
+                live / 1024,
+                live / nodes.max(1) as i64,
+                audited / 1024
+            );
+            for (name, bytes) in report {
+                println!("  {name:24} {:7} KB {:6} B a node", bytes / 1024, bytes / nodes.max(1));
+            }
+        }
     }
 }

@@ -73,7 +73,7 @@ impl Compilation {
         }
         // The writing mode before anything (the logical properties map in it), the family before the size, the size's
         // change with the generic family, then the line height.
-        for d in list.iter().filter(|d| d.property == "writing-mode") {
+        for d in list.iter().filter(|d| d.property == "writing-mode" || d.property == "direction") {
             self.apply(c, parent, d, sink, not_drawn, is_root_element);
         }
         for first in ["font-family", "font-size"] {
@@ -93,7 +93,7 @@ impl Compilation {
     }
 
     fn apply(&mut self, c: &mut Computed, parent: &Computed, d: &Declaration, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>, is_root_element: bool) {
-        let property = crate::values::logical_to_physical_in(&d.property, &c.writing_mode);
+        let property = crate::values::logical_to_physical_in(&d.property, &c.writing_mode, &c.direction);
         // visibility hides without moving a box, but collapse takes a flex item out of its line.
         if property == "visibility" && d.value.to_ascii_lowercase().contains("collapse") {
             sink.insert("visibility: collapse".into());
@@ -268,6 +268,31 @@ impl Compilation {
             };
         }
         match property {
+            "display" if value == "-webkit-box" || value == "-webkit-inline-box" => {
+                // Laid out only clamped (see finish); otherwise the display it had stays (a legacy flexbox is not compiled).
+                c.webkit_box = Some(value.to_string());
+                true
+            }
+            "-webkit-box-orient" => {
+                if !matches!(value, "horizontal" | "vertical" | "inline-axis" | "block-axis") {
+                    return false;
+                }
+                c.box_vertical = matches!(value, "vertical" | "block-axis");
+                true
+            }
+            "-webkit-line-clamp" => {
+                if value == "none" {
+                    c.line_clamp = 0;
+                    return true;
+                }
+                match value.parse::<u32>() {
+                    Ok(clamp) if clamp != 0 && value.bytes().all(|b| b.is_ascii_digit()) => {
+                        c.line_clamp = clamp;
+                        true
+                    }
+                    _ => false,
+                }
+            }
             "display" => {
                 let ok = matches!(
                     value,
@@ -298,7 +323,8 @@ impl Compilation {
                 true
             }
             "position" => {
-                if !matches!(value, "static" | "relative" | "absolute" | "fixed") {
+                // sticky: in flow, kept inside its scrollport by its insets (document ABI 30).
+                if !matches!(value, "static" | "relative" | "absolute" | "fixed" | "sticky") {
                     return false;
                 }
                 c.position = value.to_string();
@@ -352,6 +378,8 @@ impl Compilation {
                     "nowrap" => Some(UiFlexWrap::NoWrap),
                     "wrap" => Some(UiFlexWrap::Wrap),
                     "wrap-reverse" => Some(UiFlexWrap::WrapReverse),
+                    // Lines of balanced lengths (document ABI 33).
+                    "balance" => Some(UiFlexWrap::Balance),
                     _ => None,
                 }
             ),
@@ -359,7 +387,7 @@ impl Compilation {
                 c.style.direction = UiFlexDirection::Row;
                 c.style.wrap = UiFlexWrap::NoWrap;
                 for part in &parts {
-                    let p = if part.contains("wrap") { "flex-wrap" } else { "flex-direction" };
+                    let p = if part.contains("wrap") || *part == "balance" { "flex-wrap" } else { "flex-direction" };
                     if !self.apply_one(c, parent, p, part) {
                         return false;
                     }
@@ -456,8 +484,8 @@ impl Compilation {
                     return false;
                 }
                 // Start then end, as their longhands map in the element's writing mode.
-                let first = crate::values::logical_to_physical_in(&format!("{property}-start"), &c.writing_mode);
-                let second = crate::values::logical_to_physical_in(&format!("{property}-end"), &c.writing_mode);
+                let first = crate::values::logical_to_physical_in(&format!("{property}-start"), &c.writing_mode, &c.direction);
+                let second = crate::values::logical_to_physical_in(&format!("{property}-end"), &c.writing_mode, &c.direction);
                 self.apply_one(c, parent, &first, parts[0]) && self.apply_one(c, parent, &second, parts[parts.len() - 1])
             }
             "padding-left" => edge(value, false, &mut c.style.padding, 0),
@@ -619,8 +647,12 @@ impl Compilation {
                 true
             }
             "direction" => {
+                // Laid out by the core (document ABI 27): every node carries it (text_direction, see finish).
+                if !matches!(value, "ltr" | "rtl") {
+                    return false;
+                }
                 c.direction = value.to_string();
-                value == "ltr"
+                true
             }
             "writing-mode" => {
                 // Laid out by the core (document ABI 25); the SVG 1.1 names as Chromium reads them.
@@ -792,16 +824,20 @@ impl Compilation {
             }
             "float" => {
                 c.style.float = match value {
-                    "left" | "inline-start" => UiFloat::Left,
-                    "right" | "inline-end" => UiFloat::Right,
+                    "left" => UiFloat::Left,
+                    "right" => UiFloat::Right,
+                    "inline-start" => if c.direction == "rtl" { UiFloat::Right } else { UiFloat::Left },
+                    "inline-end" => if c.direction == "rtl" { UiFloat::Left } else { UiFloat::Right },
                     _ => UiFloat::None,
                 };
                 matches!(value, "none" | "left" | "right" | "inline-start" | "inline-end")
             }
             "clear" => {
                 c.style.clear = match value {
-                    "left" | "inline-start" => UiClear::Left,
-                    "right" | "inline-end" => UiClear::Right,
+                    "left" => UiClear::Left,
+                    "right" => UiClear::Right,
+                    "inline-start" => if c.direction == "rtl" { UiClear::Right } else { UiClear::Left },
+                    "inline-end" => if c.direction == "rtl" { UiClear::Left } else { UiClear::Right },
                     "both" => UiClear::Both,
                     _ => UiClear::None,
                 };
@@ -809,8 +845,58 @@ impl Compilation {
             }
             "transform" | "translate" | "rotate" | "scale" | "perspective" => value == "none",
             "animation" | "animation-name" => value == "none",
-            "-webkit-line-clamp" => value == "none",
-            "contain" | "container-type" | "content-visibility" | "zoom" | "columns" | "column-count" | "column-width" | "container"
+            "contain" => {
+                // Size containment (document ABI 29): size and strict in both axes, inline-size in the inline one; paint
+                // containment (paint, content, strict) clips to the padding box; layout and style change nothing drawn.
+                let mut contain = UiContain::None;
+                let mut paint_contained = false;
+                for part in &parts {
+                    match *part {
+                        "none" if parts.len() == 1 => {}
+                        "strict" => (contain, paint_contained) = (UiContain::Size, true),
+                        "content" | "paint" => paint_contained = true,
+                        "size" => contain |= UiContain::Size,
+                        "inline-size" => contain |= UiContain::InlineSize,
+                        "layout" | "style" => {}
+                        _ => return false,
+                    }
+                }
+                c.style.contain = contain;
+                c.paint_contained = paint_contained;
+                true
+            }
+            "contain-intrinsic-size" | "contain-intrinsic-width" | "contain-intrinsic-height" => {
+                // Points, or none (the core's auto); "auto <length>" is the length (no size is remembered here). Values
+                // Edge 158 does not take (from-element, the responsive iframes' proposal) leave the sizes alone.
+                if parts.contains(&"from-element") {
+                    return true;
+                }
+                let mut lengths: Vec<&str> = parts.iter().copied().filter(|p| *p != "auto").collect();
+                let (mut width, mut height) = (UiLength::Auto, UiLength::Auto);
+                if lengths == ["none"] {
+                    lengths.clear();
+                } else if lengths.is_empty()
+                    || lengths.len() > 2
+                    || lengths.iter().any(|l| !crate::values::length(l, false).is_some_and(|one| one.unit == UiLengthUnit::Points))
+                {
+                    return false;
+                }
+                if let Some(first) = lengths.first() {
+                    width = crate::values::length(first, false).unwrap();
+                    height = width;
+                    if let Some(second) = lengths.get(1) {
+                        height = crate::values::length(second, false).unwrap();
+                    }
+                }
+                if property != "contain-intrinsic-height" {
+                    c.style.contain_intrinsic_width = width;
+                }
+                if property != "contain-intrinsic-width" {
+                    c.style.contain_intrinsic_height = if property == "contain-intrinsic-height" { width } else { height };
+                }
+                true
+            }
+            "container-type" | "content-visibility" | "zoom" | "columns" | "column-count" | "column-width" | "container"
             | "container-name" | "list-style-position" | "box-decoration-break" | "shape-outside" => {
                 matches!(value, "none" | "normal" | "visible" | "auto" | "1" | "100%" | "outside" | "slice")
             }

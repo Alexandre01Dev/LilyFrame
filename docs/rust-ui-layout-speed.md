@@ -133,5 +133,10 @@ of flex variants and 320 KB of measures for none).
 - A batch's outputs (inserted ids, scene commands) past 1,024 entries and four times the next batch's need shrink to
   it: 9.5 MB once a second batch comes.
 
-Left: the committed and staged copies of every slot and style (about 1 KB a node); an undo journal of the slots a batch
-touches would keep one.
+- One copy of the slots and styles: a batch edits them in place and journals each committed slot it touches and style
+  it restyles, the first time; a commit forgets the journal, a rollback puts it back (the tests keep a second copy and
+  check every rollback against it). The arena grows by doubling: at a batch's start, past a quarter of spare room (and
+  what the host reserved), it gives the rest back past an eighth. 10.1 to 7.8 MB after the first batch, 9.5 to 6.0 MB
+  once a second batch comes (2,542 bytes a node), every zero-allocation test unchanged.
+
+Left: the styles, 808 bytes each, most of them the defaults; the records' era reservation (2 MB, 350 KB used).

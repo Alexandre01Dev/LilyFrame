@@ -97,7 +97,7 @@ public sealed class MossCssCorrectnessTests
     {
         string css = PageBaseStylesheet.Css(PageDefaults.Standard);
 
-        Assert.Contains(":where(div,ul,ol,li,hr){display:flex}", css, StringComparison.Ordinal);
+        Assert.Contains(":where(div,ul,ol,li,hr,iframe){display:flex}", css, StringComparison.Ordinal);
         Assert.Contains(":where(span,h1,h2,h3,h4,h5,h6,p,a){display:block}", css, StringComparison.Ordinal);
         Assert.Contains(":where(img){display:block}", css, StringComparison.Ordinal);
         Assert.Contains(":where(span,h1,h2,h3,h4,h5,h6,p,a)>:where(span,a){display:inline}", css,

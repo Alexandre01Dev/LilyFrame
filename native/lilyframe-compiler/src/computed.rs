@@ -94,6 +94,13 @@ pub struct Computed {
     pub selection_text: Option<u32>,
     pub scrollbar: Option<CompiledScrollbar>,
     pub is_fixed: bool,
+    /// contain: paint (or content, strict): its content clipped to its padding box (see finish).
+    pub paint_contained: bool,
+    /// display: -webkit-box or -webkit-inline-box, -webkit-box-orient: vertical, -webkit-line-clamp: N (not inherited):
+    /// with all three, Edge 158 lays the box out as a block flow root whose lines stop after the Nth (document ABI 32).
+    pub webkit_box: Option<String>,
+    pub box_vertical: bool,
+    pub line_clamp: u32,
     pub background_url: Option<String>,
     pub background_size: String,
     pub background_position: String,
@@ -157,7 +164,14 @@ impl Computed {
     pub fn initial() -> Computed {
         Computed {
             // align-items' initial value is normal (document ABI 24), not stretch.
-            style: UiStyle { align_items: crate::ui::UiAlign::Normal, ..UiStyle::initial() }.into(),
+            // Gaps normal (the core's auto, document ABI 31), so that a subgrid with none takes its parent's.
+            style: UiStyle {
+                align_items: crate::ui::UiAlign::Normal,
+                row_gap: crate::ui::UiLength::Auto,
+                column_gap: crate::ui::UiLength::Auto,
+                ..UiStyle::initial()
+            }
+            .into(),
             display: "inline".into(),
             position: "static".into(),
             border_left: 3.0,
@@ -215,6 +229,10 @@ impl Computed {
             selection_text: None,
             scrollbar: None,
             is_fixed: false,
+            paint_contained: false,
+            webkit_box: None,
+            box_vertical: false,
+            line_clamp: 0,
             background_url: None,
             background_size: "auto".into(),
             background_position: "0% 0%".into(),

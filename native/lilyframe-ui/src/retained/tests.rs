@@ -537,7 +537,7 @@ fn generation_maximum_retires_slot_without_wrapping() {
         }],
     );
     document.slots[root.slot as usize].generation = u32::MAX - 1;
-    document.staged_slots[root.slot as usize].generation = u32::MAX - 1;
+    document.shadow.0[root.slot as usize].generation = u32::MAX - 1;
     let max_generation = only_id(&apply(
         &mut document,
         &[insert(None, None, style(10.0, 10.0))],
@@ -571,7 +571,7 @@ fn generation_exhaustion_error_is_transactional_for_a_corrupt_free_entry_guard()
         }],
     );
     document.slots[root.slot as usize].generation = u32::MAX;
-    document.staged_slots[root.slot as usize].generation = u32::MAX;
+    document.shadow.0[root.slot as usize].generation = u32::MAX;
     let revision = document.document_revision();
     assert_eq!(
         document.apply_batch(revision, &[insert(None, None, style(10.0, 10.0))]),
@@ -1929,7 +1929,7 @@ fn random_batches_compute_only_invalidated_nodes_or_children_of_computed_ones_an
 fn the_commit_verifier_detects_a_box_that_differs_from_the_stateless_layout() {
     let (mut document, _, _, leaves) = panel_document(1, 2);
     let slot = leaves[0][1].slot() as usize;
-    for arena in [&mut document.slots, &mut document.staged_slots] {
+    for arena in [&mut document.slots, &mut document.shadow.0] {
         let node = arena[slot].node.as_mut().unwrap();
         node.rect = node.rect.map(|rect| Rect {
             x: rect.x + 0.5,

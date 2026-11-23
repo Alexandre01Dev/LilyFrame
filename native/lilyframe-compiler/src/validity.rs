@@ -75,13 +75,17 @@ const OTHER_PROPERTIES: &[&str] = &[
     "grid-auto-rows", "grid-auto-flow", "grid-row", "grid-column", "grid-row-start", "grid-row-end",
     "grid-column-start", "grid-column-end", "grid-area", "place-items", "place-content", "place-self", "transform",
     "contain", "visibility", "white-space", "word-break", "overflow-wrap", "vertical-align", "font", "font-weight",
-    "scrollbar-width", "scrollbar-gutter", "content-visibility", "box-shadow", "flex-line-count", "font-family",
+    "scrollbar-width", "scrollbar-gutter", "content-visibility", "box-shadow", "font-family",
     "font-stretch", "text-transform", "line-break", "hyphens", "text-wrap", "text-wrap-mode", "white-space-collapse",
     "zoom", "columns", "column-count", "column-width", "container", "container-name", "container-type",
     "list-style-position", "box-decoration-break", "shape-outside", "-webkit-box-sizing", "animation",
     "animation-name", "translate", "rotate", "scale", "perspective", "word-wrap", "border-inline-start",
     "border-inline-end", "border-block-start", "border-block-end", "content", "unicode-bidi", "text-orientation",
     "-webkit-line-clamp", "clip",
+    // Read with display: -webkit-box and -webkit-line-clamp (document ABI 32).
+    "-webkit-box-orient",
+    // Size containment's sizes (document ABI 29).
+    "contain-intrinsic-size", "contain-intrinsic-width", "contain-intrinsic-height",
 ];
 
 /// The properties a box's size is: fit-content() and stretch() are not theirs in Edge 158.

@@ -36,6 +36,9 @@ public static partial class StaticHtmlEmitter
             [NodeKind.List] = Define("ul", TagStrategy.List, isVoid: false, "ordered"),
             [NodeKind.ListItem] = Define("li", TagStrategy.Fixed, isVoid: false),
             [NodeKind.Divider] = Define("hr", TagStrategy.Fixed, isVoid: true),
+            // A plain iframe: the browser is the web view. Its life-cycle props are the native host's only.
+            [NodeKind.WebView] = Define("iframe", TagStrategy.Fixed, isVoid: false, "src", "html", "title", "keepAlive",
+                "suspendAfter", "unloadAfter"),
         }.ToImmutableDictionary();
 
     /// <summary>
@@ -608,7 +611,26 @@ public static partial class StaticHtmlEmitter
                     : node.GetProp("alt") is StringProp imageAlt ? imageAlt.Value : string.Empty;
                 AppendAttribute("alt", alt);
             }
+            else if (node.Kind == NodeKind.WebView)
+            {
+                // Its page given as text wins over its address, as srcdoc does over src.
+                if (node.GetProp("html") is StringProp html)
+                {
+                    AppendAttribute("srcdoc", html.Value);
+                }
+                else if (node.GetProp("src") is StringProp src && IsSafeUri(src.Value))
+                {
+                    AppendAttribute("src", src.Value);
+                }
 
+                if (node.GetProp("title") is StringProp title && !string.IsNullOrWhiteSpace(title.Value))
+                {
+                    AppendAttribute("title", title.Value);
+                }
+
+                // Loaded when it nears the screen, as the native view starts only when shown.
+                AppendAttribute("loading", "lazy");
+            }
         }
 
         private void AppendAttribute(string name, string value)
