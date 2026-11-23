@@ -139,6 +139,15 @@ fn main() {
     let js = unsafe { lfjs_new(Some(host), &mut *site as *mut Site as *mut c_void, 512 << 20, 8 << 20, LFJS_DOM) };
     assert!(!js.is_null(), "the DOM did not start");
     unsafe { lfjs_set_budget(js, 20000) };
+    // The site's bytecode (examples/compile --site, or FrogEngine's build): each script whose source has an envelope
+    // runs from it.
+    if let Ok(entries) = std::fs::read_dir(root.join(".lily").join("bytecode")) {
+        for entry in entries.flatten() {
+            if let Ok(bytes) = std::fs::read(entry.path()) {
+                unsafe { lfjs_load_bytecode(js, bytes.as_ptr(), bytes.len()) };
+            }
+        }
+    }
     let href = format!("http://web-platform.test:8000/{page}");
     let load = format!("{{\"href\":{},\"viewport\":[800,600,1],\"html\":{}}}", json_string(&href), json_string(&html));
     call(js, "__lily_load", &load);
@@ -151,6 +160,12 @@ fn main() {
         now = now.max(due.ceil() as u64).max(now + 1);
         call(js, "__lily_pump", &now.to_string());
     }
-    eprintln!("[{} ms of the page's time, {:.0} ms of the wall's, {} KB of memory]", now, start.elapsed().as_secs_f64() * 1000.0, unsafe { lfjs_memory_used(js) } / 1024);
+    eprintln!(
+        "[{} ms of the page's time, {:.0} ms of the wall's, {} KB of memory, {} scripts from bytecode]",
+        now,
+        start.elapsed().as_secs_f64() * 1000.0,
+        unsafe { lfjs_memory_used(js) } / 1024,
+        unsafe { lfjs_bytecode_hits(js) }
+    );
     unsafe { lfjs_free(js) };
 }

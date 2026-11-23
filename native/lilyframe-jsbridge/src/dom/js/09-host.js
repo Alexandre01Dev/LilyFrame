@@ -135,9 +135,25 @@
     }
     return null;
   }
+  // A module of the page's site is named by its path in the site (/lib/x.js), as its build compiled it (its bytecode
+  // then serves): other modules by their URL.
+  function moduleName(url) {
+    try {
+      const u = new URL(url);
+      const page = new URL(currentURL());
+      if (u.protocol === page.protocol && u.host === page.host && !u.hash) return u.pathname + u.search;
+    } catch { /* not a URL */ }
+    return url;
+  }
+  function moduleURL(name) {
+    try { return new URL(name, currentURL()).href; } catch { return name; }
+  }
   function resolveModule(specifier, base) {
+    return moduleName(resolveModuleURL(specifier, base));
+  }
+  function resolveModuleURL(specifier, base) {
     let baseURL;
-    try { baseURL = new URL(base).href; } catch { baseURL = documentBaseURL(mainDocument); }
+    try { baseURL = base.startsWith('/') ? new URL(base, currentURL()).href : new URL(base).href; } catch { baseURL = documentBaseURL(mainDocument); }
     let asURL = null;
     if (/^(\/|\.\/|\.\.\/)/.test(specifier)) asURL = new URL(specifier, baseURL).href;
     else { try { asURL = new URL(specifier).href; } catch { asURL = null; } }
@@ -163,7 +179,7 @@
     return url;
   }
   const moduleSources = (url) => {
-    const code = hostCall('script.load', sitePath(url));
+    const code = hostCall('script.load', url.startsWith('/') ? url : sitePath(url));
     if (code === undefined || code === null) throw new TypeError(`Failed to fetch the module '${url}'.`);
     return code;
   };
@@ -185,7 +201,11 @@
       name = module ? currentURL().split('#')[0] + '#inline-module-' + ++inlineModules : currentURL() + ' (inline script)';
       code = N.string(id, 4);
     }
-    try { evalScript(code, name, module); } catch (e) { reportException(e); }
+    try {
+      const evaluation = evalScript(code, name, module);
+      // A module evaluates to a promise: its rejection is the module script's error.
+      if (module && evaluation && typeof evaluation.then === 'function') evaluation.then(undefined, reportException);
+    } catch (e) { reportException(e); }
     currentScript = previous;
     return src !== null;
   }
@@ -505,5 +525,6 @@
   };
   hostFunctions.__lily_resolve = resolveModule;
   hostFunctions.__lily_module_source = moduleSources;
+  hostFunctions.__lily_module_url = moduleURL;
   for (const [name, fn] of Object.entries(hostFunctions))
     Object.defineProperty(G, name, { value: fn, writable: false, configurable: false, enumerable: false });

@@ -48,6 +48,8 @@ struct lilyjs {
     uint32_t bytecode_hits;
     /* The native DOM (src/dom), when the world has one; freed with the world. */
     void *dom;
+    /* Compiling (lilyjs_compile): a module's imports are placeholders, resolved for real when it runs. */
+    int compiling;
 };
 
 void lfdom_free(void *w);
@@ -350,6 +352,9 @@ static JSValue microtasks_call(JSContext *ctx, JSValueConst this_val, int argc, 
  * gives a module's source with __lily_module_source(url); a world without them resolves relative paths itself and asks
  * the host for "module.load". A module whose source the host gave the bytecode of runs from it.
  */
+/* Not in quickjs.h, exported by the amalgam: a module's name. */
+JSAtom JS_GetModuleName(JSContext *ctx, JSModuleDef *m);
+
 static JSValue global_function(JSContext *ctx, const char *name)
 {
     JSValue global = JS_GetGlobalObject(ctx);
@@ -364,7 +369,10 @@ static JSValue global_function(JSContext *ctx, const char *name)
 
 static char *module_normalize(JSContext *ctx, const char *base, const char *name, void *opaque)
 {
-    (void)opaque;
+    lilyjs *js = (lilyjs *)opaque;
+    /* Compiling: the specifier as written (placeholders stand in for the modules; the page resolves them later). */
+    if (js->compiling)
+        return js_strdup(ctx, name);
     JSValue resolve = global_function(ctx, "__lily_resolve");
     if (!JS_IsUndefined(resolve)) {
         JSValue args[2] = { JS_NewString(ctx, name), JS_NewString(ctx, base ? base : "") };
@@ -412,9 +420,20 @@ static char *module_normalize(JSContext *ctx, const char *base, const char *name
     return out;
 }
 
+static int placeholder_init(JSContext *ctx, JSModuleDef *m)
+{
+    (void)ctx;
+    (void)m;
+    return 0;
+}
+
 static JSModuleDef *module_loader(JSContext *ctx, const char *name, void *opaque)
 {
     lilyjs *js = (lilyjs *)opaque;
+    /* QuickJS resolves a module's imports as it creates it, compiling only included: an empty module stands in (the
+       bytecode keeps the specifiers, not the modules). */
+    if (js->compiling)
+        return JS_NewCModule(ctx, name, placeholder_init);
     JSValue source;
     JSValue give = global_function(ctx, "__lily_module_source");
     if (!JS_IsUndefined(give)) {
@@ -445,18 +464,59 @@ static JSModuleDef *module_loader(JSContext *ctx, const char *name, void *opaque
     JS_FreeValue(ctx, source);
     if (code == NULL)
         return NULL;
-    JSValue module;
+    JSValue module = JS_UNDEFINED;
     const struct bytecode *b = find_bytecode(js, code, length, 1);
     if (b != NULL) {
-        js->bytecode_hits++;
+        /* A module is known by its name (QuickJS's cache): its bytecode serves only if it was compiled under this one
+           (a site's modules are named by their path in the site, at build and at run time alike). */
         module = JS_ReadObject(ctx, b->payload, b->length, JS_READ_OBJ_BYTECODE);
-    } else
+        if (!JS_IsException(module)) {
+            JSAtom atom = JS_GetModuleName(ctx, (JSModuleDef *)JS_VALUE_GET_PTR(module));
+            const char *compiled = JS_AtomToCString(ctx, atom);
+            int same = compiled != NULL && strcmp(compiled, name) == 0;
+            if (compiled)
+                JS_FreeCString(ctx, compiled);
+            JS_FreeAtom(ctx, atom);
+            if (same)
+                js->bytecode_hits++;
+            else {
+                JS_FreeValue(ctx, module);
+                module = JS_UNDEFINED;
+            }
+        } else {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            module = JS_UNDEFINED;
+        }
+    }
+    if (JS_IsUndefined(module))
         module = JS_Eval(ctx, code, length, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
     JS_FreeCString(ctx, code);
     if (JS_IsException(module))
         return NULL;
     JSModuleDef *m = (JSModuleDef *)JS_VALUE_GET_PTR(module);
     JS_FreeValue(ctx, module);
+    /* import.meta.url: the module's address (the DOM's __lily_module_url), its name otherwise. */
+    JSValue meta = JS_GetImportMeta(ctx, m);
+    if (!JS_IsException(meta)) {
+        JSValue url = JS_UNDEFINED;
+        JSValue address = global_function(ctx, "__lily_module_url");
+        if (!JS_IsUndefined(address)) {
+            JSValue arg = JS_NewString(ctx, name);
+            url = JS_Call(ctx, address, JS_UNDEFINED, 1, &arg);
+            JS_FreeValue(ctx, arg);
+            JS_FreeValue(ctx, address);
+            if (JS_IsException(url)) {
+                JS_FreeValue(ctx, JS_GetException(ctx));
+                url = JS_UNDEFINED;
+            }
+        }
+        if (!JS_IsString(url)) {
+            JS_FreeValue(ctx, url);
+            url = JS_NewString(ctx, name);
+        }
+        JS_DefinePropertyValueStr(ctx, meta, "url", url, JS_PROP_C_W_E);
+        JS_FreeValue(ctx, meta);
+    }
     return m;
 }
 
@@ -674,7 +734,9 @@ LILYJS_API int lilyjs_compile(lilyjs *js, const char *code, size_t length, const
     memcpy(source, code, length);
     source[length] = 0;
     int type = (flags & LILYJS_BYTECODE_MODULE) ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL;
+    js->compiling = 1;
     JSValue function = JS_Eval(js->ctx, source, length, filename ? filename : "<script>", type | JS_EVAL_FLAG_COMPILE_ONLY);
+    js->compiling = 0;
     free(source);
     if (JS_IsException(function)) {
         take_exception(js);
@@ -682,8 +744,10 @@ LILYJS_API int lilyjs_compile(lilyjs *js, const char *code, size_t length, const
         return js->interrupted ? LILYJS_INTERRUPTED : LILYJS_EXCEPTION;
     }
     int write = JS_WRITE_OBJ_BYTECODE;
+    /* Stripped: no source text; and no debug information but for a module, which needs its name (import.meta finds
+       its module by the name its functions carry). */
     if (flags & LILYJS_BYTECODE_STRIP)
-        write |= JS_WRITE_OBJ_STRIP_SOURCE | JS_WRITE_OBJ_STRIP_DEBUG;
+        write |= (flags & LILYJS_BYTECODE_MODULE) ? JS_WRITE_OBJ_STRIP_SOURCE : JS_WRITE_OBJ_STRIP_SOURCE | JS_WRITE_OBJ_STRIP_DEBUG;
     size_t size = 0;
     uint8_t *bytes = JS_WriteObject(js->ctx, &size, function, write);
     JS_FreeValue(js->ctx, function);
