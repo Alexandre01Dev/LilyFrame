@@ -539,3 +539,35 @@ impl Gradient {
         crate::motion::mix(colours[i - 1], colours[i], (t - a) / (b - a))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pixel(rgba: &[u8], i: usize) -> u32 {
+        u32::from_be_bytes(rgba[i * 4..i * 4 + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn a_vertical_linear_gradient_is_a_strip_mixed_at_each_pixel_centre() {
+        let g = Gradient::parse("lily-gradient:linear-gradient(#ff0000ff, #0000ffff)").expect("a gradient");
+        assert_eq!(g.axis_aligned(), Some(true));
+        let rgba = g.render(10.0, 4.0, 1, 4);
+        // Centres at 1/8, 3/8, 5/8, 7/8 of the way down.
+        assert_eq!(pixel(&rgba, 0), crate::motion::mix(0xff0000ff, 0x0000ffff, 0.125));
+        assert_eq!(pixel(&rgba, 3), crate::motion::mix(0xff0000ff, 0x0000ffff, 0.875));
+    }
+
+    #[test]
+    fn hard_stops_and_hints_read_and_bad_texts_do_not() {
+        assert!(Gradient::parse("linear-gradient(90deg, #ff0000ff 50%, #0000ffff 50%)").is_some());
+        assert!(Gradient::parse("linear-gradient(to right, #000000ff, 20%, #ffffffff)").is_some());
+        assert!(Gradient::parse("radial-gradient(circle at top left, #000000ff, #ffffffff)").is_some());
+        assert!(Gradient::parse("conic-gradient(from 90deg, #000000ff, #ffffffff)").is_some());
+        assert!(Gradient::parse("linear-gradient(#000000ff, 20%)").is_none());
+        assert!(Gradient::parse("linear-gradient(red, blue)").is_none());
+        let hard = Gradient::parse("linear-gradient(90deg, #ff0000ff 50%, #0000ffff 50%)").unwrap();
+        let rgba = hard.render(4.0, 1.0, 4, 1);
+        assert_eq!((pixel(&rgba, 1), pixel(&rgba, 2)), (0xff0000ff, 0x0000ffff));
+    }
+}
