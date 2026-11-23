@@ -1079,3 +1079,11 @@ it, and so does each block holding that line; the content after keeps its place 
 (`line_clamp_lays_out_as_edge_does`). A definite height, or fewer lines than N, changes nothing. Boxes laid out while
 lines are counted are not cached. Edge 158 does nothing with the standard `line-clamp`: hosts drop it. Document ABIs 1 to
 31 are refused.
+
+## Document ABI 33: balanced flex lines
+
+No structure changes: `LF_UI_WRAP_BALANCE` (3; C# `UiFlexWrap.Balance`, `flex::FlexWrap::Balance`), CSS
+`flex-wrap: balance` (CSS Flexbox 2): as many lines as `WRAP` makes in the container's main size, the items shared
+among them (in order) so that the squares of what each line leaves add up to the least, the last line's too, a tie to
+the earlier lines' holding more, as Edge 158 breaks them (ten 20 wide items in 90: 4, 3 and 3, not 4, 4 and 2). Past
+4,096 items the lines stay as `WRAP` makes them. Document ABIs 1 to 32 are refused.

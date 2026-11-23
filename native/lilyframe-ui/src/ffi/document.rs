@@ -109,7 +109,7 @@ pub use pointer::{
 /// `contain_intrinsic_width` and `_height` (points, or auto for none), under `LF_UI_FIELD_DISPLAY` (`lf_ui_style` 824
 /// bytes, `lf_ui_op` 912).
 /// Version 30: `LF_UI_POSITION_STICKY` (4).
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 32;
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 33;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -2074,7 +2074,12 @@ fn direction(value: u32) -> Option<FlexDirection> {
 fn wrap(value: u32) -> Option<FlexWrap> {
     tag(
         value,
-        &[FlexWrap::NoWrap, FlexWrap::Wrap, FlexWrap::WrapReverse],
+        &[
+            FlexWrap::NoWrap,
+            FlexWrap::Wrap,
+            FlexWrap::WrapReverse,
+            FlexWrap::Balance,
+        ],
     )
 }
 
@@ -2392,7 +2397,12 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         ),
         wrap: index(
             layout.wrap,
-            &[FlexWrap::NoWrap, FlexWrap::Wrap, FlexWrap::WrapReverse],
+            &[
+                FlexWrap::NoWrap,
+                FlexWrap::Wrap,
+                FlexWrap::WrapReverse,
+                FlexWrap::Balance,
+            ],
         ),
         justify_content: index(
             layout.justify_content,

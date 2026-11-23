@@ -320,11 +320,14 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * independent formatting contexts nor inline-blocks): it ends after the Nth (its bottom padding and
  * border after it), and so does each block holding that line; the content after is laid out as
  * before (it overflows), as Edge 158. Standard line-clamp does nothing in Edge 158: hosts drop it.
- * Document ABIs 1 to 31 are refused.
+ * Document ABI 33: LF_UI_WRAP_BALANCE (3), CSS flex-wrap: balance: as many lines as WRAP makes, the
+ * items shared among them so that the squares of what each line leaves add up to the least (the last
+ * line's too; a tie to the earlier lines' holding more), as Edge 158. No structure changes.
+ * Document ABIs 1 to 32 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 32u
+#define LF_UI_DOCUMENT_ABI_VERSION 33u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -560,6 +563,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_WRAP_NO_WRAP 0u
 #define LF_UI_WRAP_WRAP 1u
 #define LF_UI_WRAP_WRAP_REVERSE 2u
+#define LF_UI_WRAP_BALANCE 3u      /* flex-wrap: balance (ABI 33) */
 #define LF_UI_JUSTIFY_FLEX_START 0u
 #define LF_UI_JUSTIFY_FLEX_END 1u
 #define LF_UI_JUSTIFY_CENTER 2u
