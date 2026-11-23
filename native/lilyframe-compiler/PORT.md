@@ -36,8 +36,9 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
   and bootstrap-cheatsheet, sampled for their viewport units). The states of bootstrap-cheatsheet take 18-31 s here
   (the C# bundle writer 38-59 s in all), nearly all of it the 262 ranges' resizes.
 - WPT: `examples/compile_wpt <wpt> css/<suite> <records>` against `LilyFrameConformance --wpt … --records <folder>`:
-  CSS2 7,835, css-flexbox 921, css-grid 1,326, css-tables 173, css-overflow 533, css-sizing 539, css-display 290
-  tests identical, none differs; the rest is compiled on neither side.
+  CSS2 7,835, css-flexbox 1,039, css-grid 1,474, css-tables 183, css-overflow 554, css-sizing 594, css-display 290
+  tests identical (11,969), none differs; the rest is compiled on neither side. big-bootstrap-docs-navbar (14,833
+  nodes) and big-wikipedia-earth (26,913) identical too.
 - What it took beyond the port: .NET's invariant casing (`casing.rs`, dumped from the runtime: simple mappings, no
   Turkish i), a negative zero kept (`-0pt` is -0px), File.ReadAllText's byte order marks.
 
