@@ -824,7 +824,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 }
                 unsafe { (e.render_set_viewport)(window) };
                 renderer.draw(e, &list, fw, fh, scale, 0xFFFFFFFF);
-                unsafe { (e.window_swap_buffers)(window) };
+                unsafe { (e.render_swap_buffers)(window) };
                 LIVE_FRAMES.with(|n| n.set(n.get() + 1));
             };
             let hook: *mut (dyn FnMut() + '_) = &mut redraw;
@@ -1216,7 +1216,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             }
         }
         // Presented even while capturing off screen: a frame never presented leaves its buffers queued in the driver.
-        unsafe { (e.window_swap_buffers)(window) };
+        unsafe { (e.render_swap_buffers)(window) };
     }
     unsafe { (e.window_destroy)(window) };
     Ok(())

@@ -129,6 +129,9 @@ engine! {
     window_should_close: fn(i32) -> i32;
     window_destroy: fn(i32);
     window_swap_buffers: fn(i32);
+    // Presents as window_swap_buffers does, and lets the engine's interface memory profile trim the working set after
+    // the load's tail and after bursts (engine_memory onPresent, FrogEngine-CPP lf-ui-d3d caa72b8).
+    render_swap_buffers: fn(i32);
     window_set_vsync: fn(i32, i32);
     window_get_framebuffer_size: fn(i32, *mut i32, *mut i32);
     window_get_size: fn(i32, *mut i32, *mut i32);
