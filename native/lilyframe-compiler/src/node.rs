@@ -422,6 +422,8 @@ pub struct Image {
     pub position: String,
     pub repeat: String,
     pub alpha: f64,
+    /// The background layer under this one (CSS Backgrounds 3 §2.2: the first listed is on top), and so on down.
+    pub under: Option<Box<Image>>,
 }
 
 impl Image {
@@ -433,6 +435,7 @@ impl Image {
             position: "0% 0%".into(),
             repeat: "repeat".into(),
             alpha: 1.0,
+            under: None,
         }
     }
 }
