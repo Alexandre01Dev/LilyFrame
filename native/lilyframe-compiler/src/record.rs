@@ -274,3 +274,83 @@ pub fn node_section(tree: &Tree, root: NodeId) -> Vec<u8> {
     }
     w.bytes
 }
+
+/// A NODE section body read back: each node's parent and properties.
+pub fn read_nodes(body: &[u8]) -> Vec<(i32, Vec<(u16, Vec<u8>)>)> {
+    let count = i32::from_le_bytes(body[0..4].try_into().unwrap()) as usize;
+    let mut at = 4;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let parent = i32::from_le_bytes(body[at..at + 4].try_into().unwrap());
+        at += 4;
+        let props = u16::from_le_bytes(body[at..at + 2].try_into().unwrap()) as usize;
+        at += 2;
+        let mut list = Vec::with_capacity(props);
+        for _ in 0..props {
+            let tag = u16::from_le_bytes(body[at..at + 2].try_into().unwrap());
+            let len = i32::from_le_bytes(body[at + 2..at + 6].try_into().unwrap()) as usize;
+            at += 6;
+            list.push((tag, body[at..at + len].to_vec()));
+            at += len;
+        }
+        out.push((parent, list));
+    }
+    out
+}
+
+/// What differs between two NODE section bodies, node by node (a style field by its name), at most `max` lines.
+pub fn describe_differences(ours: &[u8], theirs: &[u8], max: usize) -> Vec<String> {
+    let (a, b) = (read_nodes(ours), read_nodes(theirs));
+    let mut lines = Vec::new();
+    if a.len() != b.len() {
+        lines.push(format!("{} nodes here, {} in C#", a.len(), b.len()));
+    }
+    let text = |props: &[(u16, Vec<u8>)], tag: u16| props.iter().find(|p| p.0 == tag).map(|p| String::from_utf8_lossy(&p.1).into_owned()).unwrap_or_default();
+    for k in 0..a.len().min(b.len()) {
+        if lines.len() >= max {
+            break;
+        }
+        let (x, y) = (&a[k], &b[k]);
+        if x == y {
+            continue;
+        }
+        let name = format!("{} '{}'", text(&y.1, prop::NAME), text(&y.1, prop::TEXT).chars().take(24).collect::<String>());
+        if x.0 != y.0 {
+            lines.push(format!("node {k} {name}: parent {} here, {} in C#", x.0, y.0));
+        }
+        let tags: Vec<u16> = x.1.iter().map(|p| p.0).collect();
+        let theirs_tags: Vec<u16> = y.1.iter().map(|p| p.0).collect();
+        if tags != theirs_tags {
+            lines.push(format!("node {k} {name}: props {tags:?} here, {theirs_tags:?} in C#"));
+        }
+        for (p, q) in x.1.iter().zip(y.1.iter()) {
+            if p.0 != q.0 || p.1 == q.1 {
+                continue;
+            }
+            if p.0 == prop::STYLE && p.1.len() == q.1.len() {
+                let fields = crate::ui::STYLE_FIELDS;
+                let mut seen: Vec<usize> = Vec::new();
+                for j in 0..p.1.len() {
+                    if p.1[j] != q.1[j] {
+                        let f = fields.iter().rposition(|f| f.1 <= j).unwrap();
+                        if !seen.contains(&f) {
+                            seen.push(f);
+                        }
+                    }
+                }
+                let detail: Vec<String> = seen
+                    .iter()
+                    .map(|&f| {
+                        let start = fields[f].1;
+                        let end = fields.get(f + 1).map_or(p.1.len(), |n| n.1);
+                        format!("{} {:02x?} vs {:02x?}", fields[f].0, &p.1[start..end], &q.1[start..end])
+                    })
+                    .collect();
+                lines.push(format!("node {k} {name}: style {}", detail.join("; ")));
+            } else {
+                lines.push(format!("node {k} {name}: prop {} {:?} here, {:?} in C#", p.0, String::from_utf8_lossy(&p.1), String::from_utf8_lossy(&q.1)));
+            }
+        }
+    }
+    lines
+}

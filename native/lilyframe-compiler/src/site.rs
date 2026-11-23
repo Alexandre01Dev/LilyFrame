@@ -2,6 +2,7 @@
 //! `LilyImages` it reads with): its page, its style sheets with their `url()`s made relative to the site, its images'
 //! addresses and natural sizes, the platform's fonts (Windows' registry) for faces, metrics and text widths.
 
+use crate::casing::InvariantCase;
 use crate::compiler::{compile, CompileOptions, CompiledPage, Platform};
 use crate::truetype::TrueType;
 use std::collections::{HashMap, HashSet};
@@ -51,7 +52,7 @@ fn directory_of(path: &str) -> String {
 }
 
 fn starts_with_ignore_case(a: &str, prefix: &str) -> bool {
-    a.len() >= prefix.len() && a.is_char_boundary(prefix.len()) && a[..prefix.len()].to_lowercase() == prefix.to_lowercase()
+    a.len() >= prefix.len() && a.is_char_boundary(prefix.len()) && a[..prefix.len()].lower_invariant() == prefix.lower_invariant()
 }
 
 /// `^[a-zA-Z][a-zA-Z0-9+.-]*:`.
@@ -286,7 +287,7 @@ pub fn image_size(address: &str) -> Option<(f64, f64)> {
     let head_bytes = &data[..data.len().min(512)];
     let head = String::from_utf8_lossy(head_bytes);
     let head = head.trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']).to_string();
-    let lower = head.to_lowercase();
+    let lower = head.lower_invariant();
     let svg = lower.starts_with("<svg") || (lower.starts_with("<?xml") && lower.contains("<svg"));
     if svg { svg_size(&String::from_utf8_lossy(&data)) } else { raster_size(&data) }
 }
@@ -515,7 +516,7 @@ fn read_faces() -> HashMap<String, String> {
                         file = String::from_utf16_lossy(&dst[..(n as usize - 1).min(dst.len())]);
                     }
                 }
-                let extension = file.rfind('.').map(|i| file[i..].to_lowercase()).unwrap_or_default();
+                let extension = file.rfind('.').map(|i| file[i..].lower_invariant()).unwrap_or_default();
                 if name.contains('&') || (extension != ".ttf" && extension != ".otf") {
                     continue;
                 }
@@ -554,19 +555,15 @@ pub fn compile_site(folder: &str, page: &str, options: CompileOptions) -> std::i
     let root = full_path(folder);
     let file = full_path(&combine(&root, page));
     let directory = directory_of(&file);
-    let html = String::from_utf8_lossy(&std::fs::read(&file)?).into_owned();
-    let html = html.strip_prefix('\u{FEFF}').unwrap_or(&html).to_string();
+    let html = decode_text(&std::fs::read(&file)?);
     let (r1, d1) = (root.clone(), directory.clone());
     let (r2, d2) = (root.clone(), directory.clone());
     let (r3, d3) = (root.clone(), directory.clone());
     let options = CompileOptions {
         load_stylesheet: Some(Rc::new(move |href: &str| {
             Some(match resolve(&r1, &d1, href) {
-                Some(css) => match std::fs::read(&css).map(|b| String::from_utf8_lossy(&b).into_owned()) {
-                    Ok(text) => {
-                        let text = text.strip_prefix('\u{FEFF}').unwrap_or(&text).to_string();
-                        rebase_urls(&text, &directory_of(&css), &r1)
-                    }
+                Some(css) => match std::fs::read(&css).map(|b| decode_text(&b)) {
+                    Ok(text) => rebase_urls(&text, &directory_of(&css), &r1),
                     Err(_) => String::new(),
                 },
                 None => String::new(),
@@ -628,4 +625,37 @@ pub fn viewport_root(page: &mut CompiledPage) -> Option<crate::node::NodeId> {
     let id = page.tree.add_node(node);
     page.tree.add(id, &[root]);
     Some(id)
+}
+
+/// A text file's bytes as .NET's `File.ReadAllText` reads them: its byte order mark's encoding (UTF-8, UTF-16 or
+/// UTF-32, either order), UTF-8 without one; what does not decode replaced by U+FFFD.
+pub fn decode_text(bytes: &[u8]) -> String {
+    let utf16 = |b: &[u8], big: bool| -> String {
+        let units: Vec<u16> = b.chunks(2).map(|c| if c.len() < 2 { 0xFFFD } else if big { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }).collect();
+        String::from_utf16_lossy(&units)
+    };
+    let utf32 = |b: &[u8], big: bool| -> String {
+        b.chunks(4)
+            .map(|c| {
+                if c.len() < 4 {
+                    return '\u{FFFD}';
+                }
+                let v = if big { u32::from_be_bytes([c[0], c[1], c[2], c[3]]) } else { u32::from_le_bytes([c[0], c[1], c[2], c[3]]) };
+                char::from_u32(v).unwrap_or('\u{FFFD}')
+            })
+            .collect()
+    };
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        String::from_utf8_lossy(&bytes[3..]).into_owned()
+    } else if bytes.starts_with(&[0xFF, 0xFE, 0, 0]) {
+        utf32(&bytes[4..], false)
+    } else if bytes.starts_with(&[0, 0, 0xFE, 0xFF]) {
+        utf32(&bytes[4..], true)
+    } else if bytes.starts_with(&[0xFF, 0xFE]) {
+        utf16(&bytes[2..], false)
+    } else if bytes.starts_with(&[0xFE, 0xFF]) {
+        utf16(&bytes[2..], true)
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
 }

@@ -1,5 +1,6 @@
 //! `Compilation.Build` and what it calls first (the C# `HtmlCssCompiler.cs`, from `Viewport` to `VideoOf`).
 
+use crate::casing::InvariantCase;
 use super::{lower_invariant, round, upper_invariant, CompiledElement, CompiledViewport, Compilation};
 use crate::computed::{CompiledScrollbar, Computed, LineHeightKind};
 use crate::html::ElementId;
@@ -302,7 +303,7 @@ impl Compilation {
         }
         if !inside && tag == "input" && is_button(&self.dom, element) {
             let e = &self.dom[element];
-            let ty = e.attr("type").unwrap_or("").trim().to_lowercase();
+            let ty = e.attr("type").unwrap_or("").trim().lower_invariant();
             let label = e.attr("value").map(str::to_string).unwrap_or_else(|| match ty.as_str() {
                 "submit" => "Submit".into(),
                 "reset" => "Reset".into(),
@@ -489,7 +490,7 @@ impl Compilation {
         let e = &self.dom[element];
         let kind = match e.tag.as_str() {
             "textarea" => Some(FieldKind::TextArea),
-            "input" => match e.attr("type").unwrap_or("").trim().to_lowercase().as_str() {
+            "input" => match e.attr("type").unwrap_or("").trim().lower_invariant().as_str() {
                 "" | "text" => Some(FieldKind::Text),
                 "password" => Some(FieldKind::Password),
                 "email" => Some(FieldKind::Email),
@@ -599,7 +600,7 @@ impl Compilation {
             if value.to_ascii_lowercase().contains("var(") {
                 value = self.substitute(&value, &c.custom, 0).unwrap_or_default();
             }
-            if let Some(read) = self.try_color(&value.to_lowercase()) {
+            if let Some(read) = self.try_color(&value.lower_invariant()) {
                 color = Some(read.unwrap_or(c.color));
             }
         }
@@ -636,7 +637,7 @@ impl Compilation {
                 .filter(|&x| self.dom[x].tag == "source")
                 .map(|x| {
                     let s = self.dom[x].attr("src").map(|v| v.trim().to_string());
-                    let t = self.dom[x].attr("type").unwrap_or("").trim().to_lowercase();
+                    let t = self.dom[x].attr("type").unwrap_or("").trim().lower_invariant();
                     (s, t)
                 })
                 .find(|(s, t)| s.as_deref().is_some_and(|s| !s.is_empty()) && !t.contains("ogg"))
@@ -675,7 +676,7 @@ impl Compilation {
             s.rgba = FILL_MARKER;
         }
         let mut controls_list: Vec<String> = Vec::new();
-        for w in e.attr("controlslist").unwrap_or("").to_lowercase().split(' ').filter(|w| !w.is_empty()) {
+        for w in e.attr("controlslist").unwrap_or("").lower_invariant().split(' ').filter(|w| !w.is_empty()) {
             if !controls_list.iter().any(|c| c == w) {
                 controls_list.push(w.to_string());
             }
@@ -826,7 +827,7 @@ fn outline_of(c: &Computed, style: &UiStyle) -> Option<Outline> {
 /// A button: `<button>`, or an `<input>` of type submit, button or reset.
 pub fn is_button(dom: &crate::html::Dom, element: ElementId) -> bool {
     let e = &dom[element];
-    e.tag == "button" || e.tag == "input" && matches!(e.attr("type").unwrap_or("").trim().to_lowercase().as_str(), "submit" | "button" | "reset")
+    e.tag == "button" || e.tag == "input" && matches!(e.attr("type").unwrap_or("").trim().lower_invariant().as_str(), "submit" | "button" | "reset")
 }
 
 /// A button in the platform's look.
@@ -879,7 +880,7 @@ pub fn is_toggle(dom: &crate::html::Dom, element: ElementId) -> Option<Control> 
     if e.tag != "input" {
         return None;
     }
-    super::stubs::toggle_kind(&e.attr("type").unwrap_or("").trim().to_lowercase())
+    super::stubs::toggle_kind(&e.attr("type").unwrap_or("").trim().lower_invariant())
 }
 
 /// Its box-shadows, a colour left out being the text colour.

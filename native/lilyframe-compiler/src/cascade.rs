@@ -4,6 +4,7 @@
 //! viewport, `@supports` against what the browser parses, `@import` through the loader, `@layer`; the rules a state
 //! of the pointer or the focus, or the viewport, can bring in.
 
+use crate::casing::InvariantCase;
 use crate::css_parser::{self, Declaration, Rule};
 use crate::html::{class_words, Dom, ElementId};
 use crate::number::parse_double;
@@ -403,7 +404,7 @@ impl Cascade {
 
     /// Evaluates a media query list; None when it depends on something the compiler does not know.
     pub fn evaluate(&self, media_list: &str) -> Option<bool> {
-        let text = media_list.trim().to_lowercase();
+        let text = media_list.trim().lower_invariant();
         if text.is_empty() {
             return Some(true);
         }
@@ -978,7 +979,7 @@ pub fn supports(condition: &str) -> bool {
             break;
         }
         let Some(open) = text[i..].find('(').map(|p| p + i) else { return false };
-        let word = text[i..open].trim().to_lowercase();
+        let word = text[i..open].trim().lower_invariant();
         if word == "and" || word == "or" {
             joins.push(word);
             i = open;
@@ -1019,8 +1020,8 @@ pub fn supports(condition: &str) -> bool {
             return supports(p);
         }
         let Some(colon) = p.find(':') else { return false };
-        let property = p[..colon].trim().to_lowercase();
-        let value = p[colon + 1..].trim().to_lowercase();
+        let property = p[..colon].trim().lower_invariant();
+        let value = p[colon + 1..].trim().lower_invariant();
         property.starts_with("--") || validity::is_valid(&property, &value)
     };
     if is_or { parts.iter().any(test) } else { parts.iter().all(test) }

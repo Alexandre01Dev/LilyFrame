@@ -64,7 +64,7 @@ fn parse_rules(s: &str, i: &mut usize, nested: bool) -> Vec<Rule> {
             while *i < b.len() && is_name_byte(b[*i]) {
                 *i += 1;
             }
-            let name = s[start..*i].to_lowercase();
+            let name = s[start..*i].lower_invariant();
             let end = find(s, *i, b'{', b';');
             let prelude = s[*i..end.min(b.len())].trim().to_string();
             if end >= b.len() || b[end] == b';' || b[end] == b'}' {
@@ -126,7 +126,7 @@ fn style_rule(selectors: &str, body: &str, into: &mut Vec<Rule>) {
             flush(&mut run, &mut first, into);
             if let Some(rest) = prelude.strip_prefix('@') {
                 let at = rest.bytes().position(|c| !is_name_byte(c)).unwrap_or(rest.len());
-                let name = rest[..at].to_lowercase();
+                let name = rest[..at].lower_invariant();
                 let after = rest[at..].trim().to_string();
                 if GROUPING_RULES.contains(&name.as_str()) {
                     let mut nested = Vec::new();
@@ -221,7 +221,7 @@ fn parse_declaration(declaration: &str) -> Option<Declaration> {
         return None;
     }
     if !property.starts_with("--") {
-        property = property.to_lowercase();
+        property = property.lower_invariant();
     }
     let mut value = declaration[colon + 1..].trim();
     let mut important = false;
@@ -395,3 +395,4 @@ mod tests {
         assert_eq!(d[1].value, "'/*x*/'");
     }
 }
+use crate::casing::InvariantCase;

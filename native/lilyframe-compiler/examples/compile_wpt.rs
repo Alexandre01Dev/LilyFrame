@@ -4,8 +4,8 @@
 //! `cargo run --release --example compile_wpt -- <wpt folder> <dir, e.g. css/css-flexbox> <records folder> [--show N]`
 
 use lilyframe_compiler::compiler::{compile, CompileOptions};
-use lilyframe_compiler::record::node_section;
-use lilyframe_compiler::site::{full_path, image_address, image_size};
+use lilyframe_compiler::record::{describe_differences, node_section};
+use lilyframe_compiler::site::{decode_text, full_path, image_address, image_size};
 use lilyframe_compiler::truetype::TrueType;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -112,7 +112,7 @@ fn main() {
                     return Some("@font-face { font-family: 'Ahem'; }".into());
                 }
                 let inside = full.to_lowercase().starts_with(&root.to_lowercase());
-                Some(if inside { std::fs::read(&full).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default() } else { String::new() })
+                Some(if inside { std::fs::read(&full).map(|b| decode_text(&b)).unwrap_or_default() } else { String::new() })
             })),
             font_metrics: Some(Rc::new(move |face: &str, size: f64| match f1.get(face)? {
                 Face::Ahem => Some((size, size)),
@@ -168,6 +168,9 @@ fn main() {
                             shown += 1;
                             let at = ours.iter().zip(theirs.iter()).position(|(a, b)| a != b).unwrap_or(ours.len().min(theirs.len()));
                             println!("  {name}: differs at byte {at} ({} here, {} in C#)", ours.len(), theirs.len());
+                            for line in describe_differences(&ours, &theirs, 4) {
+                                println!("      {}", line.chars().take(240).collect::<String>());
+                            }
                         }
                     }
                     Err(_) => {

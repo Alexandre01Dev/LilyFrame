@@ -1,5 +1,6 @@
 //! `::before` and `::after`, and CSS counters (the C# `HtmlCssCompiler.PseudoElements.cs`).
 
+use crate::casing::InvariantCase;
 use super::build::{align_of, FILL_MARKER};
 use super::compute::expand;
 use super::{lower_invariant, Compilation};
@@ -303,7 +304,7 @@ fn counter_text(n: i32, style: &str) -> Option<String> {
         }
         "lower-roman" | "upper-roman" => {
             if (1..=3999).contains(&n) {
-                if style == "lower-roman" { roman(n).to_lowercase() } else { roman(n) }
+                if style == "lower-roman" { roman(n).lower_invariant() } else { roman(n) }
             } else {
                 n.to_string()
             }

@@ -2,6 +2,7 @@
 //! text with character references, comments, raw text for `script` and `style`, the table parts and the implied
 //! `html`, `head` and `body` the HTML parser makes. The tree is an arena: an element is its index, the document 0.
 
+use crate::casing::InvariantCase;
 use crate::entities::ENTITIES;
 
 pub type ElementId = usize;
@@ -227,7 +228,7 @@ pub fn parse(html: &str, xml: bool) -> Dom {
             continue;
         }
         if let Some(rest) = tag.strip_prefix('/') {
-            let mut name = rest.trim().to_lowercase();
+            let mut name = rest.trim().lower_invariant();
             if xml {
                 if let Some(colon) = name.find(':').filter(|&c| c > 0) {
                     name = name[colon + 1..].to_string();
@@ -443,7 +444,7 @@ fn parse_tag(tag: &str, xml: bool) -> (Element, String) {
     while i < t.len() && !is_white(t[i].1) {
         i += 1;
     }
-    let mut name = tag[..at(i)].to_lowercase();
+    let mut name = tag[..at(i)].lower_invariant();
     if xml {
         if let Some(colon) = name.find(':').filter(|&c| c > 0) {
             name = name[colon + 1..].to_string();
@@ -458,7 +459,7 @@ fn parse_tag(tag: &str, xml: bool) -> (Element, String) {
         while i < t.len() && !is_white(t[i].1) && t[i].1 != '=' {
             i += 1;
         }
-        let attribute = tag[at(name_start)..at(i)].to_lowercase();
+        let attribute = tag[at(name_start)..at(i)].lower_invariant();
         if attribute.is_empty() {
             break;
         }
@@ -493,7 +494,7 @@ fn parse_tag(tag: &str, xml: bool) -> (Element, String) {
 /// Whether a page is laid out in quirks mode, as the HTML Standard decides it from the doctype (see the C#).
 pub fn is_quirks_mode(dom: &Dom) -> bool {
     let Some(doctype) = dom[DOCUMENT].attr("#doctype") else { return true };
-    let text = doctype.to_lowercase();
+    let text = doctype.lower_invariant();
     let name = text.split([' ', '\t', '\n', '\r']).find(|w| !w.is_empty()).unwrap_or("");
     if name != "html" {
         return true;

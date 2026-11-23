@@ -311,8 +311,9 @@ pub fn format(value: f64) -> String {
     if !value.is_finite() {
         return crate::number::format_double(value);
     }
+    // .NET Core 3.0 and later keep the sign of a negative zero, and of a negative number that rounds to zero.
     if value == 0.0 {
-        return "0".into();
+        return if value.is_sign_negative() { "-0".into() } else { "0".into() };
     }
     let e = format!("{:.14e}", value);
     let (mantissa, exponent) = e.split_once('e').unwrap();
@@ -375,8 +376,7 @@ pub fn format(value: f64) -> String {
         frac.pop();
     }
     let mut out = String::new();
-    let all_zero = int_part.iter().all(|&d| d == 0) && frac.is_empty();
-    if negative && !all_zero {
+    if negative {
         out.push('-');
     }
     let int_str: String = int_part.iter().skip_while(|&&d| d == 0).map(|&d| (b'0' + d) as char).collect();
@@ -841,6 +841,7 @@ mod tests {
         assert_eq!(format(1.0 / 3.0), "0.333333333333");
         assert_eq!(format(-2.5), "-2.5");
         assert_eq!(format(1234.0), "1234");
+        assert_eq!(format(-0.0), "-0");
         assert_eq!(resolve_math("calc(10px + 2 * 5px) auto min(50%, 20%)"), "20px auto 20%");
         assert_eq!(resolve_math("clamp(1px, 5px, 3px)"), "3px");
         assert_eq!(resolve_math("calc(1px + 10%)"), "calc(1px + 10%)");

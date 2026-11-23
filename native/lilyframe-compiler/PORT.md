@@ -25,3 +25,8 @@ the core's 784-byte style at document ABI 21); the Rust compiler writes the same
 `cargo run --release --example compile_site -- <site> --oracle <bundle.lfb>`: the NODE section of the 7 sites (states,
 borders, forms, tables, html5-test-page, agency, bootstrap-cheatsheet) at 1000x1000 is identical, byte for byte, to
 the C# bundle's (75 KB to 2 MB). 70-220 ms a page in release, the platform's fonts read once.
+
+WPT (`examples/compile_wpt` against `LilyFrameConformance --wpt … --records <folder>`, lily/froglight-bundle c8511e65):
+css/CSS2 7,739, css/css-flexbox 825, css/css-grid 1,221, css/css-tables 165 tests identical, none differs (the
+rest compiled on neither side). What it took beyond the port: .NET's invariant casing (`casing.rs`, dumped from the
+runtime: simple mappings, no Turkish i), a negative zero kept (`-0pt` is -0), and File.ReadAllText's byte order marks.

@@ -11,6 +11,7 @@ mod paint;
 mod pseudo;
 mod stubs;
 
+use crate::casing::InvariantCase;
 use crate::cascade::{Cascade, Cascaded, Loader, Media, Origin};
 use crate::computed::{CompiledScrollbar, Computed};
 use crate::html::{self, Dom, ElementId, DOCUMENT};
@@ -192,7 +193,7 @@ impl Compilation {
         for element in dom.descendants_and_self(DOCUMENT) {
             let e = &dom[element];
             if e.tag == "style" {
-                let ty = e.attr("type").map(|t| t.trim().to_lowercase());
+                let ty = e.attr("type").map(|t| t.trim().lower_invariant());
                 if ty.as_deref().is_none_or(|t| t.is_empty() || t == "text/css") {
                     let text = e.text.clone().unwrap_or_default();
                     let media = e.attr("media").map(str::to_string);
@@ -308,31 +309,12 @@ pub fn round(v: f64) -> f64 {
     v.round_ties_even()
 }
 
-/// `ToUpperInvariant`, char by char (a character without a one-character upper case stays).
+/// `ToUpperInvariant`.
 pub fn upper_invariant(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            let mut u = c.to_uppercase();
-            match (u.next(), u.next()) {
-                (Some(x), None) => x,
-                _ => c,
-            }
-        })
-        .collect()
+    crate::casing::InvariantCase::upper_invariant(s)
 }
 
-/// `ToLowerInvariant`, char by char.
+/// `ToLowerInvariant`.
 pub fn lower_invariant(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if c == '\u{130}' {
-                return 'i';
-            }
-            let mut u = c.to_lowercase();
-            match (u.next(), u.next()) {
-                (Some(x), None) => x,
-                _ => c,
-            }
-        })
-        .collect()
+    crate::casing::InvariantCase::lower_invariant(s)
 }

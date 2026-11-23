@@ -1,6 +1,7 @@
 //! Selectors Level 4 as Chromium reads them, for a page at rest and in the pointer's and the focus's states, ported
 //! from the C# `Css/CssSelector.cs` (`CssSelectors`): parsing, specificity and matching against the reader's tree.
 
+use crate::casing::InvariantCase;
 use crate::html::{class_words, Dom, ElementId};
 use std::cell::Cell;
 use std::cmp::Ordering;
@@ -294,11 +295,7 @@ fn match_simple(dom: &Dom, part: &Simple, element: ElementId, unknown: &mut Opti
 }
 
 fn upper1(c: char) -> char {
-    let mut u = c.to_uppercase();
-    match (u.next(), u.next()) {
-        (Some(x), None) => x,
-        _ => c,
-    }
+    crate::casing::upper(c)
 }
 
 /// .NET's `StringComparison.OrdinalIgnoreCase` equality (simple case mapping, char by char).
@@ -401,7 +398,7 @@ fn takes_text(dom: &Dom, element: ElementId) -> bool {
     e.tag == "textarea"
         || e.tag == "input"
             && matches!(
-                e.attr("type").unwrap_or("").trim().to_lowercase().as_str(),
+                e.attr("type").unwrap_or("").trim().lower_invariant().as_str(),
                 "" | "text" | "password" | "email" | "search" | "url" | "tel" | "number" | "date" | "time"
                     | "datetime-local" | "month" | "week"
             )
@@ -537,7 +534,7 @@ fn direction(dom: &Dom, element: ElementId) -> String {
     let mut e = Some(element);
     while let Some(x) = e {
         if let Some(dir) = dom[x].attr("dir") {
-            let d = dir.to_lowercase();
+            let d = dir.lower_invariant();
             if d == "ltr" || d == "rtl" {
                 return d;
             }
@@ -654,7 +651,7 @@ fn parse_compound(s: &str, i: &mut usize) -> Result<Compound, ParseError> {
             if !parts.is_empty() {
                 return invalid("a type selector after another selector");
             }
-            parts.push(Simple::Type(name.to_lowercase()));
+            parts.push(Simple::Type(name.lower_invariant()));
         } else if c == b'#' {
             *i += 1;
             if *i >= b.len() || !is_name_char(char_at(s, *i).unwrap()) && b[*i] != b'\\' {
@@ -679,7 +676,7 @@ fn parse_compound(s: &str, i: &mut usize) -> Result<Compound, ParseError> {
             if !is_ident_start(s, *i) {
                 return invalid("an empty pseudo-class");
             }
-            let pname = name(s, i).to_lowercase();
+            let pname = name(s, i).lower_invariant();
             let mut argument = None;
             if *i < b.len() && b[*i] == b'(' {
                 let Some(close) = close(s, *i) else { return invalid("an unclosed parenthesis in a selector") };
@@ -771,7 +768,7 @@ fn parse_pseudo_class(name: &str, argument: Option<String>) -> Result<PseudoClas
             Ok(pc(list, Some(nth), argument.clone()))
         }
         "dir" => {
-            let d = argument.trim().to_lowercase();
+            let d = argument.trim().lower_invariant();
             if d != "ltr" && d != "rtl" {
                 return invalid(format!(":dir({argument})"));
             }
@@ -817,7 +814,7 @@ fn parse_signed(s: &str) -> Option<i32> {
 /// CSS's An+B microsyntax: `odd`, `even`, `3`, `2n+1`, `-n+3`… (the C# regex
 /// `^(?:(?<only>[+-]?\d+)|(?<a>[+-]?\d*)n(?:\s*(?<b>[+-]\s*\d+))?)$`).
 fn an_plus_b(text: &str) -> Option<(i32, i32)> {
-    let s = text.trim().to_lowercase();
+    let s = text.trim().lower_invariant();
     if s == "odd" {
         return Some((2, 1));
     }
@@ -880,7 +877,7 @@ fn parse_attribute(s: &str, i: &mut usize) -> Result<Simple, ParseError> {
     if !is_ident_start(inner, j) {
         return invalid(format!("an invalid attribute selector [{inner}]"));
     }
-    let attr_name = name(inner, &mut j).to_lowercase();
+    let attr_name = name(inner, &mut j).lower_invariant();
     if j < ib.len() && ib[j] == b'|' && (j + 1 >= ib.len() || ib[j + 1] != b'=') {
         return unsupported("a namespace in an attribute selector");
     }
@@ -926,7 +923,7 @@ fn parse_attribute(s: &str, i: &mut usize) -> Result<Simple, ParseError> {
     skip_whitespace(inner, &mut j);
     let mut ignore_case = false;
     if j < ib.len() {
-        let flag = inner[j..].trim().to_lowercase();
+        let flag = inner[j..].trim().lower_invariant();
         if flag != "i" && flag != "s" {
             return invalid(format!("an invalid attribute selector [{inner}]"));
         }
