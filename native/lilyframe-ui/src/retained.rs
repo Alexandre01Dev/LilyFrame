@@ -417,7 +417,7 @@ struct Measuring<'a, 'h> {
     slots: &'a [Slot],
     styles: &'a StyleTable,
     texts: &'a [String],
-    fonts: &'a [Arc<Font>],
+    fonts: &'a [Option<Arc<Font>>],
     epoch: u64,
     host: Option<&'a mut (dyn Measurer + 'h)>,
     failed: bool,
@@ -435,7 +435,7 @@ impl flex::ContentMeasurer for Measuring<'_, '_> {
         let style = &self.styles[index];
         if let Some(text) = style.text {
             // Validated when staged: the font exists and the style is in range.
-            return match self.fonts.get((text.font as usize).wrapping_sub(1)) {
+            return match font_at(self.fonts, text.font) {
                 Some(font) => {
                     text::measure(font, &self.texts[index], &text.style, request).unwrap_or(NO_SIZE)
                 }
@@ -460,21 +460,21 @@ impl flex::ContentMeasurer for Measuring<'_, '_> {
     fn baseline(&mut self, node: flex::NodeId) -> Option<f64> {
         let index = node.0 as usize;
         let text = self.styles[index].text?;
-        let font = self.fonts.get((text.font as usize).wrapping_sub(1))?;
+        let font = font_at(self.fonts, text.font)?;
         text::first_baseline(font, &self.texts[index], &text.style)
     }
 
     fn last_baseline(&mut self, node: flex::NodeId, height: f64) -> Option<f64> {
         let index = node.0 as usize;
         let text = self.styles[index].text?;
-        let font = self.fonts.get((text.font as usize).wrapping_sub(1))?;
+        let font = font_at(self.fonts, text.font)?;
         Some(text::last_baseline(font, &text.style, height))
     }
 
     fn overflow_width(&mut self, node: flex::NodeId, width: f64) -> Option<f64> {
         let index = node.0 as usize;
         let text = self.styles[index].text?;
-        let font = self.fonts.get((text.font as usize).wrapping_sub(1))?;
+        let font = font_at(self.fonts, text.font)?;
         text::overflow_width(font, &self.texts[index], &text.style, width)
     }
 
@@ -487,11 +487,16 @@ impl flex::ContentMeasurer for Measuring<'_, '_> {
     }
 }
 
+/// The font numbered `number` (from 1), when the document holds it.
+fn font_at(fonts: &[Option<Arc<Font>>], number: u32) -> Option<&Arc<Font>> {
+    fonts.get((number as usize).wrapping_sub(1))?.as_ref()
+}
+
 /// A leaf's content in a line: its text run, or a forced break.
 fn inline_content<'a>(
     styles: &'a StyleTable,
     texts: &'a [String],
-    fonts: &'a [Arc<Font>],
+    fonts: &'a [Option<Arc<Font>>],
     index: usize,
 ) -> Option<flex::InlineContent<'a>> {
     let style = styles.get(index)?;
@@ -499,7 +504,7 @@ fn inline_content<'a>(
         return Some(flex::InlineContent::Break);
     }
     let text = style.text.as_ref()?;
-    let font = fonts.get((text.font as usize).wrapping_sub(1))?;
+    let font = font_at(fonts, text.font)?;
     Some(flex::InlineContent::Text {
         font,
         text: &texts[index],
@@ -508,9 +513,9 @@ fn inline_content<'a>(
 }
 
 /// A container's strut and line alignment.
-fn strut(style: &Style, fonts: &[Arc<Font>]) -> Option<flex::Strut> {
+fn strut(style: &Style, fonts: &[Option<Arc<Font>>]) -> Option<flex::Strut> {
     let strut = style.strut?;
-    let font = fonts.get((strut.font as usize).wrapping_sub(1));
+    let font = font_at(fonts, strut.font);
     Some(flex::Strut {
         metrics: font.map(|font| text::line_metrics(font, &strut.style)),
         align: strut.style.align,
@@ -801,6 +806,8 @@ pub enum RetainedError {
     InvalidMeasurement,
     /// A text leaf names a font the document does not hold.
     InvalidFont,
+    /// A font to remove or replace is still named by a node's text or strut.
+    FontInUse,
     /// A text's range is outside the batch's text or not on character boundaries, or too long.
     InvalidText,
 }
@@ -1335,8 +1342,10 @@ pub struct UiDocument {
     grids: strings::SlotStrings,
     /// Room to join a node's grid strings and check its template areas in, kept between batches.
     grid_scratch: (String, crate::grid::AreaScratch),
-    /// The fonts text leaves are set in, numbered from 1; never removed before the document.
-    fonts: Vec<Arc<Font>>,
+    /// The fonts text leaves are set in, numbered from 1 (`None`: removed, its number in `free_fonts`).
+    fonts: Vec<Option<Arc<Font>>>,
+    /// Numbers of removed fonts, which `add_font` gives out again first.
+    free_fonts: Vec<u32>,
 
     // Per-batch journal. `marks.len() >= slots.len()` always holds.
     batch: u64,
@@ -1440,6 +1449,7 @@ impl UiDocument {
             grids: strings::SlotStrings::default(),
             grid_scratch: (String::new(), crate::grid::AreaScratch::default()),
             fonts: Vec::new(),
+            free_fonts: Vec::new(),
             batch: 0,
             marks: Vec::new(),
             touched: Vec::new(),
@@ -1579,21 +1589,66 @@ impl UiDocument {
         self.apply_batch_text(expected_revision, operations, "", measurer)
     }
 
-    /// Hold `font` for text leaves; returns its number (from 1), which styles name in [`Text::font`].
+    /// Hold `font` for text leaves; returns its number (from 1), which styles name in [`Text::font`]: the number of
+    /// a removed font when there is one, else the next. At most [`MAX_FONTS`] are held at once.
     pub fn add_font(&mut self, font: Arc<Font>) -> Result<u32, RetainedError> {
+        if let Some(number) = self.free_fonts.pop() {
+            self.fonts[number as usize - 1] = Some(font);
+            return Ok(number);
+        }
         if self.fonts.len() >= MAX_FONTS {
             return Err(RetainedError::InvalidFont);
         }
         self.fonts
             .try_reserve(1)
             .map_err(|_| RetainedError::AllocationFailed)?;
-        self.fonts.push(font);
+        // Room for this number in the free list: removing it later allocates nothing.
+        self.free_fonts
+            .try_reserve(self.fonts.len() + 1 - self.free_fonts.len())
+            .map_err(|_| RetainedError::AllocationFailed)?;
+        self.fonts.push(Some(font));
         Ok(self.fonts.len() as u32)
     }
 
     /// The font numbered `font` (from 1).
     pub fn font(&self, font: u32) -> Option<&Arc<Font>> {
-        self.fonts.get((font as usize).wrapping_sub(1))
+        font_at(&self.fonts, font)
+    }
+
+    /// Stop holding the font numbered `font`, which no node's text or strut may name: the document drops its share
+    /// of it, and [`Self::add_font`] gives the number out again. Between batches.
+    pub fn remove_font(&mut self, font: u32) -> Result<(), RetainedError> {
+        self.unused_font(font)?;
+        self.fonts[font as usize - 1] = None;
+        // Reserved when the number was made.
+        self.free_fonts.push(font);
+        Ok(())
+    }
+
+    /// Hold `replacement` under the number of the font numbered `font`, which no node's text or strut may name (its
+    /// nodes' layout would otherwise be stale). Between batches.
+    pub fn replace_font(&mut self, font: u32, replacement: Arc<Font>) -> Result<(), RetainedError> {
+        self.unused_font(font)?;
+        self.fonts[font as usize - 1] = Some(replacement);
+        Ok(())
+    }
+
+    /// `InvalidFont` when no font has this number, `FontInUse` when a committed node's text or strut names it.
+    fn unused_font(&self, font: u32) -> Result<(), RetainedError> {
+        if self.font(font).is_none() {
+            return Err(RetainedError::InvalidFont);
+        }
+        let named = self.slots.iter().enumerate().any(|(index, slot)| {
+            slot.node.is_some()
+                && self.styles.get(index).is_some_and(|style| {
+                    style.text.is_some_and(|text| text.font == font)
+                        || style.strut.is_some_and(|strut| strut.font == font)
+                })
+        });
+        if named {
+            return Err(RetainedError::FontInUse);
+        }
+        Ok(())
     }
 
     /// The committed accessible name of a node, when it has one.
@@ -2751,7 +2806,8 @@ impl UiDocument {
             if pending.arena_changed {
                 let committed_len = self.committed_len;
                 // The arena holds the batch already: only the count of z-indexed styles follows.
-                self.z_indexed += self.styles
+                self.z_indexed += self
+                    .styles
                     .iter_from(committed_len)
                     .filter(|style| style.z_index.is_some())
                     .count();

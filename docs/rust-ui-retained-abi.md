@@ -1079,3 +1079,17 @@ it, and so does each block holding that line; the content after keeps its place 
 (`line_clamp_lays_out_as_edge_does`). A definite height, or fewer lines than N, changes nothing. Boxes laid out while
 lines are counted are not cached. Edge 158 does nothing with the standard `line-clamp`: hosts drop it. Document ABIs 1 to
 31 are refused.
+
+## Document ABI 33: fonts removed and replaced
+
+No structure changes. A document gives back the fonts a host no longer sets text in:
+`lf_ui_document_remove_font(document, font)` stops holding the font numbered `font` (the document drops its share of
+it), and `lf_ui_document_add_font` gives that number out again before a new one;
+`lf_ui_document_replace_font(document, font, replacement)` holds `replacement` under that number instead (C#
+`RustUiDocument.RemoveFont`, `ReplaceFont`). Both refuse a font that a committed node's text or strut names
+(`LF_UI_FONT_IN_USE`, 37; C# `UiDocumentStatus.FontInUse`): the nodes laid out in it would be stale. A host recycles the
+numbers of fonts no text leaf uses any more, as the C# host does for sizes a resize left behind (each viewport-sized
+heading size is a font). No font with that number: `LF_UI_INVALID_FONT`; a batch naming a removed font is refused with
+it. Between batches, as `add_font`; neither allocates (the free list is reserved when a number is made). At most 1,024
+fonts are held at once. The recorder writes them (`R`, `P`); a recording with them is not replayed (the replay adds
+every font first). Document ABIs 1 to 32 are refused.

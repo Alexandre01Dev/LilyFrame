@@ -8234,3 +8234,104 @@ fn line_clamp_lays_out_as_edge_does() {
         assert_eq!(rects[1].3, height);
     }
 }
+
+/// Fonts given back (document ABI 33): refused while a committed node's text or strut names them, their numbers given
+/// out again by `add_font`, a replacement laid out by the next batch that names it, a removed font refused in a batch.
+#[test]
+fn fonts_are_removed_and_replaced_once_no_node_names_them() {
+    use crate::retained::Strut;
+    let wide = {
+        let mut glyphs: Vec<(u32, f64)> = vec![(' ' as u32, 5.0)];
+        glyphs.extend(('a'..='z').map(|letter| (letter as u32, 10.0)));
+        let metrics = FontMetrics {
+            pixel_size: 16.0,
+            ascent: 12.0,
+            descent: -4.0,
+            line_gap: 2.0,
+            missing_advance: 0.0,
+        };
+        Arc::new(Font::new(metrics, &glyphs).unwrap())
+    };
+    let (mut document, first) = document();
+    let second = document.add_font(font()).unwrap();
+    let third = document.add_font(font()).unwrap();
+    assert_eq!((first, second, third), (1, 2, 3));
+    let mut text = String::new();
+    let mut root = sized(400.0, 100.0);
+    root.strut = Some(Strut {
+        font: third,
+        style: SET,
+    });
+    let leaf = text_leaf(Style::default(), first, &mut text, "hello");
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), leaf)],
+        &text,
+    );
+    assert_eq!(document.snapshot().rects[1].width, 40.0);
+
+    // Named by the leaf's text and the root's strut.
+    assert_eq!(document.remove_font(first), Err(RetainedError::FontInUse));
+    assert_eq!(
+        document.replace_font(first, Arc::clone(&wide)),
+        Err(RetainedError::FontInUse)
+    );
+    assert_eq!(document.remove_font(third), Err(RetainedError::FontInUse));
+    assert_eq!(document.remove_font(0), Err(RetainedError::InvalidFont));
+    assert_eq!(document.remove_font(9), Err(RetainedError::InvalidFont));
+
+    // Font 2 is named by nothing: removed once, its number given out again.
+    assert_eq!(document.remove_font(second), Ok(()));
+    assert!(document.font(second).is_none());
+    assert_eq!(
+        document.remove_font(second),
+        Err(RetainedError::InvalidFont)
+    );
+    let mut renamed = text.clone();
+    let named = text_leaf(Style::default(), second, &mut renamed, "hello");
+    let revision = document.document_revision();
+    assert_eq!(
+        document
+            .apply_batch_text(
+                revision,
+                &[patch(ids[1], fields::CONTENT, named)],
+                &renamed,
+                Some(&mut Host)
+            )
+            .unwrap_err(),
+        RetainedError::InvalidFont
+    );
+    assert_eq!(document.add_font(Arc::clone(&wide)), Ok(second));
+    apply(
+        &mut document,
+        &[patch(ids[1], fields::CONTENT, named)],
+        &renamed,
+    );
+    assert_eq!(document.snapshot().rects[1].width, 50.0);
+
+    // Font 1 is free now: replaced in place, then named again and laid out in its replacement.
+    assert_eq!(document.replace_font(first, Arc::clone(&wide)), Ok(()));
+    let mut again = renamed.clone();
+    let back = text_leaf(Style::default(), first, &mut again, "hello");
+    apply(
+        &mut document,
+        &[patch(ids[1], fields::CONTENT, back)],
+        &again,
+    );
+    assert_eq!(document.snapshot().rects[1].width, 50.0);
+    assert!(Arc::ptr_eq(document.font(first).unwrap(), &wide));
+
+    // A removed node names nothing.
+    apply(
+        &mut document,
+        &[Mutation::RemoveSubtree {
+            target: NodeRef::Existing(ids[1]),
+        }],
+        "",
+    );
+    assert_eq!(document.remove_font(first), Ok(()));
+    assert_eq!(document.remove_font(second), Ok(()));
+    assert_eq!(document.add_font(font()), Ok(second));
+    assert_eq!(document.add_font(font()), Ok(first));
+    assert_eq!(document.add_font(font()), Ok(4));
+}

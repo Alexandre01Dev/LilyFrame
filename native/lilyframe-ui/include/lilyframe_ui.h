@@ -320,11 +320,15 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * independent formatting contexts nor inline-blocks): it ends after the Nth (its bottom padding and
  * border after it), and so does each block holding that line; the content after is laid out as
  * before (it overflows), as Edge 158. Standard line-clamp does nothing in Edge 158: hosts drop it.
- * Document ABIs 1 to 31 are refused.
+ * Document ABI 33: fonts can be removed and replaced (lf_ui_document_remove_font,
+ * lf_ui_document_replace_font) while no committed node's text or strut names them (else
+ * LF_UI_FONT_IN_USE); lf_ui_document_add_font gives a removed font's number out again first. No
+ * structure changes.
+ * Document ABIs 1 to 32 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 32u
+#define LF_UI_DOCUMENT_ABI_VERSION 33u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -356,6 +360,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 /* Shared with the text ABI below: LF_UI_INVALID_FONT (32) for a text leaf naming a font the document
  * does not hold (error_node) or a NULL font, LF_UI_INVALID_TEXT (33) for a batch text that is not
  * UTF-8 or a text leaf's range outside it or inside a character (error_operation). */
+#define LF_UI_FONT_IN_USE 37u           /* a font to remove or replace is named by a node's text or strut (ABI 33) */
 
 #define LF_UI_OP_INSERT 1u
 #define LF_UI_OP_PATCH 2u
@@ -1467,11 +1472,23 @@ typedef struct lf_ui_paint_info {
     uint32_t reserved;           /* offset 28: zero */
 } lf_ui_paint_info;              /* size 32 */
 
-/* Holds font for the document's text leaves and writes its number (from 1, at most 1024 fonts, then
- * LF_UI_INVALID_FONT) to *out_font (0 on error). The document shares the font: it may be destroyed
+/* Holds font for the document's text leaves and writes its number (from 1, at most 1024 fonts held at
+ * once, then LF_UI_INVALID_FONT) to *out_font (0 on error): a removed font's number when there is one. The document shares the font: it may be destroyed
  * with lf_ui_text_font_destroy afterwards, the document keeps it until its own destruction. font must
  * come from this loaded library. NULL font: LF_UI_INVALID_FONT. */
 uint32_t lf_ui_document_add_font(lf_ui_document *document, const lf_ui_text_font *font, uint32_t *out_font);
+
+/* Stops holding the font numbered font (ABI 33): the document drops its share of it, and
+ * lf_ui_document_add_font gives the number out again. No committed node's text or strut may name it
+ * (LF_UI_FONT_IN_USE); LF_UI_INVALID_FONT when no font has that number. Between batches, as add_font. */
+uint32_t lf_ui_document_remove_font(lf_ui_document *document, uint32_t font);
+
+/* Holds replacement under the number of the font numbered font, dropping the document's share of the
+ * one it held (ABI 33). No committed node's text or strut may name it (LF_UI_FONT_IN_USE): a host
+ * recycles the numbers of fonts it no longer sets text in. LF_UI_INVALID_FONT when no font has that
+ * number, or for a NULL replacement. */
+uint32_t lf_ui_document_replace_font(lf_ui_document *document, uint32_t font,
+                                     const lf_ui_text_font *replacement);
 
 /* Writes the display list: commands and glyphs while the buffers have room (NULL when the capacity
  * is 0), and out_info for every status but INVALID_ARGUMENT. BUFFER_TOO_SMALL: out_info holds the
