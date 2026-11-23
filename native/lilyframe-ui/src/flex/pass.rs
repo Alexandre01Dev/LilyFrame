@@ -419,6 +419,15 @@ struct VariantRecord {
     style: Style,
 }
 
+/// A flex basis that is a size keyword stands for the preferred size it would be; any other, for none.
+fn basis_keyword(basis: Length) -> Length {
+    if basis.is_keyword() {
+        basis
+    } else {
+        Length::Auto
+    }
+}
+
 /// The style of a base-size variant (C# `BasisNode`): the item without its main-axis min/max and, with
 /// `ignore_preferred`, without its preferred size.
 fn variant_style(original: &Style, row: bool, ignore_preferred: bool) -> Style {
@@ -427,13 +436,13 @@ fn variant_style(original: &Style, row: bool, ignore_preferred: bool) -> Style {
         style.min_width = Length::Auto;
         style.max_width = Length::Auto;
         if ignore_preferred {
-            style.width = Length::Auto;
+            style.width = basis_keyword(original.basis);
         }
     } else {
         style.min_height = Length::Auto;
         style.max_height = Length::Auto;
         if ignore_preferred {
-            style.height = Length::Auto;
+            style.height = basis_keyword(original.basis);
         }
     }
     style
@@ -1269,8 +1278,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // size): a box without them has the same layout in every containing block, and one cache entry for all.
         let style = self.style(node);
         let (bits, present) = key([
-            cb_width.filter(|_| percent_of_width(&style)),
-            cb_height.filter(|_| percent_of_height(&style)),
+            cb_width.filter(|_| percent_of_width(&style) || reads_room(&style, true)),
+            cb_height.filter(|_| percent_of_height(&style) || reads_room(&style, false)),
             forced_width,
             forced_height,
             limit_width,
@@ -1354,8 +1363,40 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             forced_width.or_else(|| dimension(style.width, cb_width, extra_width, &style));
         let mut height =
             forced_height.or_else(|| dimension(style.height, cb_height, extra_height, &style));
+        // Size keywords (CSS Sizing 3 §3.2): the width from the content, within the room the box has; `stretch`
+        // heights fill a definite containing block.
+        let room = cb_width.map(|cb| (cb - margin.horizontal()).max(0.0));
+        if width.is_none() && style.width.is_keyword() {
+            width = self.keyword_width(
+                node,
+                depth,
+                style.width,
+                (cb_width, cb_height),
+                extra_width,
+                room,
+            )?;
+        }
+        if height.is_none() && style.height == Length::Stretch {
+            height = cb_height.map(|cb| (cb - margin.vertical()).max(extra_height));
+        }
+        let limits = if style.min_width.is_keyword() || style.max_width.is_keyword() {
+            Some(self.keyword_limits(
+                node,
+                depth,
+                &style,
+                (cb_width, cb_height),
+                extra_width,
+                room,
+            )?)
+        } else {
+            None
+        };
+        let sized = width.is_some();
         if let Some(value) = width {
             width = Some(clamp_dimension(value, &style, true, cb_width, extra_width));
+            if let Some(limits) = limits {
+                width = Some(within(width.unwrap_or(value), limits));
+            }
         }
         if let Some(value) = height {
             height = Some(clamp_dimension(
@@ -1456,7 +1497,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         } else {
             (0.0, 0.0)
         };
-        loop {
+        let record = loop {
             let (gutter_width, gutter_height) = gutters;
             let record = self.lay_out_box(
                 node,
@@ -1482,7 +1523,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 collapse,
             )?;
             if style.overflow != Overflow::Auto || scrollbar == 0.0 {
-                return Ok(record);
+                break record;
             }
             let (wider, taller) = self.overflows(record, &style, padding, gutters);
             let next = (
@@ -1490,10 +1531,30 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 if wider { scrollbar } else { gutter_height },
             );
             if next == gutters {
-                return Ok(record);
+                break record;
             }
             gutters = next;
+        };
+        // A width the content gave, outside a keyword limit: laid out again at the limit.
+        if !sized && let Some(limits) = limits {
+            let laid = self.ws.records[record as usize].width;
+            let limited = within(laid, limits);
+            if limited != laid {
+                return self.compute_core(
+                    node,
+                    depth,
+                    cb_width,
+                    cb_height,
+                    Some(limited),
+                    forced_height,
+                    None,
+                    limit_height,
+                    collapse,
+                    indefinite_height,
+                );
+            }
         }
+        Ok(record)
     }
 
     /// Whether a laid-out box's content goes past its scrollport, across and down: a leaf's content (as measured)
@@ -1733,6 +1794,64 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(record)
     }
 
+    /// The border-box width a size keyword gives a box: its min-content or max-content width, its fit-content width
+    /// within `room`, or `room` itself (`stretch`; none without a definite room).
+    fn keyword_width(
+        &mut self,
+        node: u32,
+        depth: usize,
+        keyword: Length,
+        (cb_width, cb_height): (Option<f64>, Option<f64>),
+        extra: f64,
+        room: Option<f64>,
+    ) -> Result<Option<f64>, PassError> {
+        let gutter = scroll_gutter(&self.style(node));
+        let content = |this: &mut Self, minimum: bool| -> Result<f64, PassError> {
+            Ok(
+                this.intrinsic_content(node, depth, true, minimum, cb_width, cb_height, None)?
+                    + extra
+                    + gutter,
+            )
+        };
+        Ok(match keyword {
+            Length::MinContent => Some(content(self, true)?),
+            Length::MaxContent => Some(content(self, false)?),
+            Length::FitContent => {
+                let max = content(self, false)?;
+                Some(match room {
+                    Some(room) if room < max => f64::max(room, content(self, true)?),
+                    _ => max,
+                })
+            }
+            Length::Stretch => room.map(|room| room.max(extra)),
+            _ => None,
+        })
+    }
+
+    /// The widths a box's keyword `min-width` and `max-width` give (none for one that is not a keyword).
+    fn keyword_limits(
+        &mut self,
+        node: u32,
+        depth: usize,
+        style: &Style,
+        cbs: (Option<f64>, Option<f64>),
+        extra: f64,
+        room: Option<f64>,
+    ) -> Result<(Option<f64>, Option<f64>), PassError> {
+        let (min, max) = (style.min_width, style.max_width);
+        let low = if min.is_keyword() {
+            self.keyword_width(node, depth, min, cbs, extra, room)?
+        } else {
+            None
+        };
+        let high = if max.is_keyword() {
+            self.keyword_width(node, depth, max, cbs, extra, room)?
+        } else {
+            None
+        };
+        Ok((low, high))
+    }
+
     /// Ask the measurer, or answer from the leaf's cache: a measurer is deterministic, so a request it answered for
     /// this content is answered again without calling it (L5 calls it whenever its own caches miss). The list is
     /// kept most recently used first, so the answers every layout asks for (max- and min-content) stay in it.
@@ -1893,6 +2012,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             _ => None,
         };
+        // A min-content or max-content width contributes that size to both intrinsic sizes.
+        let minimum = match (row, if row { style.width } else { style.height }) {
+            (true, Length::MinContent) => true,
+            (true, Length::MaxContent) => false,
+            _ => minimum,
+        };
         let mut result = match specified.or(transferred) {
             Some(size) => size,
             None => {
@@ -1902,6 +2027,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
         };
         result = clamp_dimension(result, &style, row, reference, extra);
+        if row && (style.min_width.is_keyword() || style.max_width.is_keyword()) {
+            let limits =
+                self.keyword_limits(node, depth, &style, (cb_width, cb_height), extra, None)?;
+            result = within(result, limits);
+        }
         self.store_intrinsic(node, flags, bits, present, result)?;
         Ok(result)
     }
@@ -4558,6 +4688,22 @@ fn dimension(length: Length, reference: Option<f64>, extra: f64, style: &Style) 
         0.0
     };
     Some(f64::max(extra, value + content_box))
+}
+
+/// `value` within keyword limits (a maximum, then a minimum that wins over it).
+fn within(value: f64, (low, high): (Option<f64>, Option<f64>)) -> f64 {
+    let value = high.map_or(value, |high| value.min(high));
+    low.map_or(value, |low| value.max(low))
+}
+
+/// A size of the box reads the room its containing block leaves (`fit-content`, `stretch`): its layout depends on it.
+fn reads_room(style: &Style, row: bool) -> bool {
+    let reads = |length: Length| matches!(length, Length::FitContent | Length::Stretch);
+    if row {
+        reads(style.width) || reads(style.min_width) || reads(style.max_width)
+    } else {
+        style.height == Length::Stretch
+    }
 }
 
 fn clamp_dimension(

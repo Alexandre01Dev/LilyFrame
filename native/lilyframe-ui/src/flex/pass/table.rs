@@ -305,7 +305,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     f64::NAN,
                 ),
                 Length::Percent(percent) => (f64::NAN, percent),
-                Length::Auto => (f64::NAN, f64::NAN),
+                _ => (f64::NAN, f64::NAN),
             };
             let min = max_of(min, fixed);
             let max = if fixed.is_nan() {
@@ -693,7 +693,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     entry.percent = max_of(entry.percent, value);
                     entry.declared_percent = max_of(entry.declared_percent, value);
                 }
-                Length::Auto => {}
+                _ => {}
             }
         }
     }
@@ -853,7 +853,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         dimension(style.width, None, extra_of(&style, true, None), &style)
                     }
                     Length::Percent(percent) => Some(percent / 100.0 * room),
-                    Length::Auto => None,
+                    _ => None,
                 };
                 let Some(width) = width else {
                     continue;

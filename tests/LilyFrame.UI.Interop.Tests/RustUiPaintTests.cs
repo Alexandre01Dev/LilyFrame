@@ -511,6 +511,31 @@ public sealed class RustUiPaintTests
     }
 
     [Fact]
+    public void SizeKeywordsGoThroughTheAbi()
+    {
+        // Document ABI 23: in a 300 wide block, a block holding a 40 and a 30 wide box (inline-blocks), max-content wide
+        // (70), and another min-content wide (40, two lines).
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        UiStyle Holder(UiLength width) => Box(0, 0) with { Display = UiDisplay.Block, Width = width, Height = UiLength.Auto };
+        UiStyle Piece(double width) => Box(width, 10) with { Display = UiDisplay.InlineBlock };
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+        [
+            UiOperation.Insert(UiNodeRef.None, Box(300, 100) with { Display = UiDisplay.Block }),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Holder(UiLength.MaxContent)),
+            UiOperation.Insert(UiNodeRef.Inserted(1), Piece(40)),
+            UiOperation.Insert(UiNodeRef.Inserted(1), Piece(30)),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Holder(UiLength.MinContent)),
+            UiOperation.Insert(UiNodeRef.Inserted(4), Piece(40)),
+            UiOperation.Insert(UiNodeRef.Inserted(4), Piece(30)),
+        ], text, out _));
+        UiSceneItem[] scene = new UiSceneItem[7];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        Assert.Equal((70.0, 10.0), (scene[1].Width, scene[1].Height));
+        Assert.Equal((40.0, 20.0), (scene[4].Width, scene[4].Height));
+    }
+
+    [Fact]
     public void ContentsNodesGiveTheirChildrenToTheirParent()
     {
         // Document ABI 22: in a 300 wide flex row after a 50 wide item, a display: contents node holding a 60 wide box:

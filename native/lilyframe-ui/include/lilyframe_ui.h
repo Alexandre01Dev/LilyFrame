@@ -260,11 +260,18 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * flex parent, inline content of its block's lines). It stays in the tree for events, focus and the
  * accessibility tree, with an empty box at the origin (as Chromium's getBoundingClientRect); its own
  * box properties do nothing. A root that is one is laid out as a block. No structure changes.
- * Document ABIs 1 to 21 are refused.
+ * Document ABI 23: the size keywords (CSS Sizing 3 §3.2, CSS Sizing 4 stretch) as lf_ui_length units,
+ * value 0, for width, height, their min and max and the flex basis only (elsewhere malformed):
+ * LF_UI_LENGTH_MIN_CONTENT and _MAX_CONTENT (the box's min-content or max-content width), _FIT_CONTENT
+ * (its max-content width within the room its containing block leaves, never under its min-content one)
+ * and _STRETCH (that room; -webkit-fill-available). In the block axis all but STRETCH (a definite
+ * containing block's height less the margins) behave as auto, as in Chromium. As min-width or
+ * max-width they limit the width; as a flex basis they size the base size. No structure changes.
+ * Document ABIs 1 to 22 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 22u
+#define LF_UI_DOCUMENT_ABI_VERSION 23u
 #define LF_UI_MAX_OPERATIONS 10000u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
@@ -540,6 +547,10 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_LENGTH_AUTO 0u
 #define LF_UI_LENGTH_POINTS 1u
 #define LF_UI_LENGTH_PERCENT 2u         /* 0..100, of the containing block (margins and padding: its width) */
+#define LF_UI_LENGTH_MIN_CONTENT 3u     /* ABI 23, sizes only, value 0: the min-content size */
+#define LF_UI_LENGTH_MAX_CONTENT 4u     /* the max-content size */
+#define LF_UI_LENGTH_FIT_CONTENT 5u     /* the max-content size within the room, never under the min-content one */
+#define LF_UI_LENGTH_STRETCH 6u         /* the room the containing block leaves (-webkit-fill-available) */
 #define LF_UI_CONTENT_NONE 0u           /* laid out by its style */
 #define LF_UI_CONTENT_MEASURED 1u       /* a leaf the measure callback sizes; content is the host's key */
 #define LF_UI_CONTENT_TEXT 2u           /* a text leaf: font, text range and text style; content zero */

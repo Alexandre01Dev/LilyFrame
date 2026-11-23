@@ -941,3 +941,23 @@ No structure changes: `LF_UI_DISPLAY_CONTENTS` (19; C# `UiDisplay.Contents`) is 
 The layout sees the tree as boxes do (`retained::Boxes`: a contents node's children in its place); placement gives a
 contents node's children the records of the box it is in. A root that is one is laid out as a block. Document ABIs 1
 to 21 are refused; 85 static asserts.
+
+## Document ABI 23: size keywords
+
+No structure changes: four `lf_ui_length` units (C# `UiLengthUnit`, `UiLength.MinContent` and the like;
+`flex::Length::MinContent`, `MaxContent`, `FitContent`, `Stretch`), value zero, for `width`, `height`, their `min-` and
+`max-` and the flex basis; in a margin, a padding, an inset or a gap they are malformed. As Edge 158 sizes them
+(CSS Sizing 3 §3.2, CSS Sizing 4 `stretch`):
+
+- `LF_UI_LENGTH_MIN_CONTENT` and `_MAX_CONTENT` (3, 4): the box's min-content or max-content width, its padding and
+  borders added, whatever its `box-sizing`; such a width contributes that size to its container's intrinsic sizes;
+- `_FIT_CONTENT` (5): its max-content width within the room its containing block leaves (less its margins), never
+  under its min-content width;
+- `_STRETCH` (6): that room (`-webkit-fill-available`); as a height, a definite containing block's height less the
+  margins;
+- in the block axis the others behave as `auto`, as in Chromium;
+- as `min-width` or `max-width` they limit the width (a box sized by its content is laid out again at the limit); as a
+  flex basis they give the base size as that width would.
+
+A box whose size reads the room (`fit-content`, `stretch`) is cached by its containing block's size. Document ABIs 1
+to 22 are refused; 86 static asserts.

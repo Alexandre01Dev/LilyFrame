@@ -5607,3 +5607,141 @@ fn contents_nodes_in_lines_put_their_children_on_the_line() {
     let xs: Vec<f64> = list.glyphs.iter().map(|glyph| glyph.x).collect();
     assert_eq!(xs, [0.0, 8.0, 20.0, 28.0, 40.0, 48.0, 60.0, 68.0]);
 }
+
+/// The size keywords (document ABI 23) with the boxes Edge 158 gives a block holding two inline-blocks (40 and 30
+/// wide, 10 tall): `min-content` 40 (two lines; 50 with 5 of padding each side), `max-content` 70 (74 with a 2 border),
+/// `fit-content` 70 in a 300 room and 50 in a 50 one; as limits, `min-width: max-content` over a 10 width gives 70,
+/// `max-width: min-content` 40, `max-width: fit-content` 70; flex items sized and based by them; an absolute box with
+/// both insets sized by them; `stretch` fills the room less the margins.
+#[test]
+fn size_keywords_size_boxes_as_edge_does() {
+    use crate::flex::Position;
+    let pair = |operations: &mut Vec<Mutation>, parent: usize| {
+        for width in [40.0, 30.0] {
+            let mut inline = sized(width, 10.0);
+            inline.layout.display = Display::FlowRoot;
+            inline.layout.inline = true;
+            operations.push(insert(Some(parent), inline));
+        }
+    };
+    let block = |configure: &dyn Fn(&mut flex::Style)| {
+        let mut style = Style::default();
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        configure(&mut style.layout);
+        style
+    };
+    // Each case: the container's width and display, and its children's styles; the children's boxes.
+    let lay_out = |width: f64, flex_row: bool, children: Vec<Style>| {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = sized(width, 0.0);
+        container.layout.display = if flex_row {
+            Display::Flex
+        } else {
+            Display::Block
+        };
+        container.layout.align_items = Align::Stretch;
+        container.layout.height = Length::Auto;
+        container.layout.position = Position::Relative;
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        let mut indices = Vec::new();
+        for child in children {
+            operations.push(insert(Some(1), child));
+            let index = operations.len() - 1;
+            indices.push(index);
+            pair(&mut operations, index);
+        }
+        let ids = apply(&mut document, &operations, "");
+        let rects = rects_of(&document, &ids);
+        indices
+            .iter()
+            .map(|&index| (rects[index].2, rects[index].3))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        lay_out(
+            300.0,
+            false,
+            vec![
+                block(&|style| {
+                    style.width = Length::MinContent;
+                    style.padding.left = Length::Points(5.0);
+                    style.padding.right = Length::Points(5.0);
+                }),
+                block(&|style| {
+                    style.width = Length::MaxContent;
+                    style.border = edges(2.0);
+                }),
+                block(&|style| style.width = Length::FitContent),
+            ]
+        ),
+        [(50.0, 20.0), (74.0, 14.0), (70.0, 10.0)]
+    );
+    assert_eq!(
+        lay_out(
+            50.0,
+            false,
+            vec![
+                block(&|style| style.width = Length::FitContent),
+                block(&|style| style.width = Length::MaxContent),
+            ]
+        ),
+        [(50.0, 20.0), (70.0, 10.0)]
+    );
+    assert_eq!(
+        lay_out(
+            300.0,
+            false,
+            vec![
+                block(&|style| {
+                    style.min_width = Length::MaxContent;
+                    style.width = Length::Points(10.0);
+                }),
+                block(&|style| style.max_width = Length::MinContent),
+                block(&|style| style.max_width = Length::FitContent),
+            ]
+        ),
+        [(70.0, 10.0), (40.0, 20.0), (70.0, 10.0)]
+    );
+    assert_eq!(
+        lay_out(
+            300.0,
+            true,
+            vec![
+                block(&|style| style.width = Length::MinContent),
+                block(&|style| style.width = Length::MaxContent),
+                block(&|style| style.basis = Length::MinContent),
+            ]
+        ),
+        [(40.0, 20.0), (70.0, 20.0), (40.0, 20.0)]
+    );
+    let absolute = |width: Length| {
+        block(&move |style| {
+            style.position = Position::Absolute;
+            style.inset.left = Length::Points(0.0);
+            style.inset.right = Length::Points(0.0);
+            style.width = width;
+        })
+    };
+    assert_eq!(
+        lay_out(
+            300.0,
+            false,
+            vec![absolute(Length::MinContent), absolute(Length::FitContent)]
+        ),
+        [(40.0, 20.0), (70.0, 10.0)]
+    );
+    assert_eq!(
+        lay_out(
+            300.0,
+            false,
+            vec![block(&|style| {
+                style.width = Length::Stretch;
+                style.margin.left = Length::Points(10.0);
+            })]
+        ),
+        [(290.0, 10.0)]
+    );
+}

@@ -94,7 +94,9 @@ pub use pointer::{
 /// Version 21: floats. The style's `float_side` (`LF_UI_FLOAT_*`) and `clear` (`LF_UI_CLEAR_*`), under
 /// `LF_UI_FIELD_POSITION` (`lf_ui_style` 784 bytes, `lf_ui_op` 872).
 /// Version 22: `LF_UI_DISPLAY_CONTENTS` (19): no box of its own, its children in its place.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 22;
+/// Version 23: the size keywords `LF_UI_LENGTH_MIN_CONTENT`, `_MAX_CONTENT`, `_FIT_CONTENT` and `_STRETCH` (3 to 6,
+/// value zero) for the sizes, their limits and the flex basis.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 23;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -213,6 +215,10 @@ const REF_INSERTED: u32 = 2;
 const LENGTH_AUTO: u32 = 0;
 const LENGTH_POINTS: u32 = 1;
 const LENGTH_PERCENT: u32 = 2;
+const LENGTH_MIN_CONTENT: u32 = 3;
+const LENGTH_MAX_CONTENT: u32 = 4;
+const LENGTH_FIT_CONTENT: u32 = 5;
+const LENGTH_STRETCH: u32 = 6;
 
 const SCENE_INSERT: u32 = 1;
 const SCENE_REMOVE: u32 = 2;
@@ -1596,37 +1602,37 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     );
     field!(
         fields::BASIS,
-        layout.basis = length(&raw.basis)?,
+        layout.basis = size(&raw.basis)?,
         zero_length(&raw.basis)
     );
     field!(
         fields::WIDTH,
-        layout.width = length(&raw.width)?,
+        layout.width = size(&raw.width)?,
         zero_length(&raw.width)
     );
     field!(
         fields::HEIGHT,
-        layout.height = length(&raw.height)?,
+        layout.height = size(&raw.height)?,
         zero_length(&raw.height)
     );
     field!(
         fields::MIN_WIDTH,
-        layout.min_width = length(&raw.min_width)?,
+        layout.min_width = size(&raw.min_width)?,
         zero_length(&raw.min_width)
     );
     field!(
         fields::MIN_HEIGHT,
-        layout.min_height = length(&raw.min_height)?,
+        layout.min_height = size(&raw.min_height)?,
         zero_length(&raw.min_height)
     );
     field!(
         fields::MAX_WIDTH,
-        layout.max_width = length(&raw.max_width)?,
+        layout.max_width = size(&raw.max_width)?,
         zero_length(&raw.max_width)
     );
     field!(
         fields::MAX_HEIGHT,
-        layout.max_height = length(&raw.max_height)?,
+        layout.max_height = size(&raw.max_height)?,
         zero_length(&raw.max_height)
     );
     field!(
@@ -1824,6 +1830,21 @@ fn length(raw: &RawLength) -> Option<Length> {
         LENGTH_PERCENT => Some(Length::Percent(raw.value)),
         _ => None,
     }
+}
+
+/// A size, its limits or the flex basis: a length, or a size keyword (value zero).
+fn size(raw: &RawLength) -> Option<Length> {
+    if raw.reserved != 0 {
+        return None;
+    }
+    let keyword = match raw.unit {
+        LENGTH_MIN_CONTENT => Length::MinContent,
+        LENGTH_MAX_CONTENT => Length::MaxContent,
+        LENGTH_FIT_CONTENT => Length::FitContent,
+        LENGTH_STRETCH => Length::Stretch,
+        _ => return length(raw),
+    };
+    (raw.value.to_bits() == 0).then_some(keyword)
 }
 
 fn zero_length(raw: &RawLength) -> bool {
@@ -2289,6 +2310,16 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 unit: LENGTH_PERCENT,
                 reserved: 0,
                 value,
+            },
+            keyword => RawLength {
+                unit: match keyword {
+                    Length::MinContent => LENGTH_MIN_CONTENT,
+                    Length::MaxContent => LENGTH_MAX_CONTENT,
+                    Length::FitContent => LENGTH_FIT_CONTENT,
+                    _ => LENGTH_STRETCH,
+                },
+                reserved: 0,
+                value: 0.0,
             },
         }
     }
