@@ -109,11 +109,16 @@ pub use pointer::{
 /// `contain_intrinsic_width` and `_height` (points, or auto for none), under `LF_UI_FIELD_DISPLAY` (`lf_ui_style` 824
 /// bytes, `lf_ui_op` 912).
 /// Version 30: `LF_UI_POSITION_STICKY` (4).
-/// Version 37: `text_indent` (824, a length: auto for none, points or a percentage) and `word_spacing` (840), under
-/// `LF_UI_FIELD_CONTENT` (`lf_ui_style` 848 bytes, `lf_ui_op` 936).
-/// Version 38: `font_kerning` (848, `LF_UI_FONT_KERNING_*`) and a reserved zero word, under `LF_UI_FIELD_CONTENT`
-/// (`lf_ui_style` 856 bytes, `lf_ui_op` 944).
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 38;
+/// Versions 31 to 36: see `include/lilyframe_ui.h`.
+/// Version 37: transforms. The style's `transform` (ten doubles at its end, `lf_ui_style` 904 bytes, `lf_ui_op` 992),
+/// under `LF_UI_FIELD_POSITION`: `retained::Transform`'s `a b c d e f ew fw eh fh`, all zero (or the identity) for
+/// none. A transformed box is a stacking context; the display list and hit-testing draw it through its transformation
+/// when it only moves and scales along the axes (the others are drawn untransformed for now). No layout changes.
+/// Version 38: `text_indent` (904, a length: auto for none, points or a percentage) and `word_spacing` (920), under
+/// `LF_UI_FIELD_CONTENT` (`lf_ui_style` 928 bytes, `lf_ui_op` 1016).
+/// Version 39: `font_kerning` (928, `LF_UI_FONT_KERNING_*`) and a reserved zero word, under `LF_UI_FIELD_CONTENT`
+/// (`lf_ui_style` 936 bytes, `lf_ui_op` 1024).
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 39;
 
 /// `LF_UI_FONT_KERNING_*`: CSS `font-kerning`.
 const FONT_KERNINGS: [FontKerning; 3] = [FontKerning::Auto, FontKerning::Normal, FontKerning::None];
@@ -257,6 +262,10 @@ const PAINT_TEXT: u32 = 3;
 const PAINT_CONTENT: u32 = 4;
 const PAINT_PUSH_CLIP: u32 = 5;
 const PAINT_POP_CLIP: u32 = 6;
+/// Document ABI 37: a transformation pushed (its matrix's `a b c d` in `radii` top left, top right, bottom right,
+/// bottom left; `e f` in `rect.x`, `rect.y`), and popped.
+const PAINT_PUSH_TRANSFORM: u32 = 7;
+const PAINT_POP_TRANSFORM: u32 = 8;
 
 /// `lf_ui_node_id`: all-zero means "no node".
 #[repr(C)]
@@ -437,12 +446,15 @@ pub struct RawStyle {
     pub line_clamp: u32,
     pub contain_intrinsic_width: RawLength,
     pub contain_intrinsic_height: RawLength,
+    /// The transformation (document ABI 37), under `LF_UI_FIELD_POSITION`: `retained::Transform`'s
+    /// `a b c d e f ew fw eh fh`; all zero, or the identity, for none.
+    pub transform: [f64; 10],
     /// A block container's `text-indent` (auto for none, points or a percentage, any sign) and a text's `word-spacing`
-    /// (any sign), under `LF_UI_FIELD_CONTENT` (document ABI 37).
+    /// (any sign), under `LF_UI_FIELD_CONTENT` (document ABI 38).
     pub text_indent: RawLength,
     pub word_spacing: f64,
     /// A text's `font-kerning` (`LF_UI_FONT_KERNING_*`) and a reserved zero word, under `LF_UI_FIELD_CONTENT`
-    /// (document ABI 38).
+    /// (document ABI 39).
     pub font_kerning: u32,
     pub text_reserved: u32,
 }
@@ -701,12 +713,13 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 944);
-    assert!(std::mem::offset_of!(RawOperation, semantics) == 936);
-    assert!(size_of::<RawStyle>() == 856);
-    assert!(std::mem::offset_of!(RawStyle, font_kerning) == 848);
-    assert!(std::mem::offset_of!(RawStyle, text_indent) == 824);
-    assert!(std::mem::offset_of!(RawStyle, word_spacing) == 840);
+    assert!(size_of::<RawOperation>() == 1024);
+    assert!(std::mem::offset_of!(RawOperation, semantics) == 1016);
+    assert!(size_of::<RawStyle>() == 936);
+    assert!(std::mem::offset_of!(RawStyle, transform) == 824);
+    assert!(std::mem::offset_of!(RawStyle, text_indent) == 904);
+    assert!(std::mem::offset_of!(RawStyle, word_spacing) == 920);
+    assert!(std::mem::offset_of!(RawStyle, font_kerning) == 928);
     assert!(std::mem::offset_of!(RawStyle, contain) == 784);
     assert!(std::mem::offset_of!(RawStyle, contain_intrinsic_width) == 792);
     assert!(std::mem::offset_of!(RawStyle, contain_intrinsic_height) == 808);
@@ -1314,6 +1327,31 @@ fn raw_paint(command: PaintCommand) -> RawPaintCommand {
             node: raw_id(Some(node)),
             ..RawPaintCommand::default()
         },
+        PaintCommand::PushTransform {
+            node,
+            matrix: [a, b, c, d, e, f],
+        } => RawPaintCommand {
+            kind: PAINT_PUSH_TRANSFORM,
+            node: raw_id(Some(node)),
+            rect: RawPaintRect {
+                x: e as f32,
+                y: f as f32,
+                width: 0.0,
+                height: 0.0,
+            },
+            radii: RawPaintCorners {
+                top_left: a as f32,
+                top_right: b as f32,
+                bottom_right: c as f32,
+                bottom_left: d as f32,
+            },
+            ..RawPaintCommand::default()
+        },
+        PaintCommand::PopTransform { node } => RawPaintCommand {
+            kind: PAINT_POP_TRANSFORM,
+            node: raw_id(Some(node)),
+            ..RawPaintCommand::default()
+        },
     }
 }
 
@@ -1691,12 +1729,14 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
                 Z_INDEX_INTEGER => Some(raw.z_index),
                 _ => return None,
             };
+            style.transform = transform(&raw.transform)?;
         },
         raw.position == 0
             && raw.z_index_kind == 0
             && raw.z_index == 0
             && raw.float_side == 0
             && raw.clear == 0
+            && raw.transform.iter().all(|value| value.to_bits() == 0)
     );
     field!(
         fields::OVERFLOW,
@@ -2758,6 +2798,9 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         line_clamp: layout.line_clamp,
         contain_intrinsic_width: length(layout.contain_intrinsic_width),
         contain_intrinsic_height: length(layout.contain_intrinsic_height),
+        transform: style.transform.map_or([0.0; 10], |t| {
+            [t.a, t.b, t.c, t.d, t.e, t.f, t.ew, t.fw, t.eh, t.fh]
+        }),
         text_indent: text.map_or(RawLength::default(), |(_, text)| match text.indent {
             TextIndent {
                 value,
@@ -2781,6 +2824,30 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         }),
         text_reserved: 0,
     }
+}
+
+/// A style's transformation (document ABI 36): `None` when it is not finite; all zero or the identity is none.
+fn transform(raw: &[f64; 10]) -> Option<Option<crate::retained::Transform>> {
+    if raw.iter().all(|value| value.to_bits() == 0) {
+        return Some(None);
+    }
+    if !raw.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    let [a, b, c, d, e, f, ew, fw, eh, fh] = *raw;
+    let transform = crate::retained::Transform {
+        a,
+        b,
+        c,
+        d,
+        e,
+        f,
+        ew,
+        fw,
+        eh,
+        fh,
+    };
+    Some((transform != crate::retained::Transform::IDENTITY).then_some(transform))
 }
 
 /// `LF_UI_CONTAIN_*` bits: any of the two.

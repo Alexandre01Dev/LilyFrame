@@ -641,7 +641,7 @@ public enum UiWhiteSpace : uint
 }
 
 /// <summary>
-/// A text's CSS <c>font-kerning</c> (<c>LF_UI_FONT_KERNING_*</c>, document ABI 38): whether the font's kerning pairs
+/// A text's CSS <c>font-kerning</c> (<c>LF_UI_FONT_KERNING_*</c>, document ABI 39): whether the font's kerning pairs
 /// apply, within its words and with the next text.
 /// </summary>
 public enum UiFontKerning : uint
@@ -668,6 +668,44 @@ public enum UiTextAlign : uint
     Center = 2,
     /// <summary>Every line but the last fills the width, the room shared by the spaces between its words.</summary>
     Justify = 3,
+}
+
+/// <summary>
+/// A box's transformation (<c>lf_ui_style.transform</c>, document ABI 37): the map of the points of its border box,
+/// relative to its top left corner, <c>x' = A x + C y + E + Ew w + Eh h</c>, <c>y' = B x + D y + F + Fw w + Fh h</c> for a
+/// border box <c>w</c> by <c>h</c> (percentages of <c>translate</c> and <c>transform-origin</c> are of it). All zero (the
+/// default) or <see cref="Identity"/> is none. The core draws and hit-tests a box through it when it only moves and
+/// scales along the axes (<see cref="AxisAligned"/>); others are drawn as none for now.
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct UiTransform : IEquatable<UiTransform>
+{
+    public double A, B, C, D, E, F, Ew, Fw, Eh, Fh;
+
+    public UiTransform(double a, double b, double c, double d, double e, double f, double ew, double fw, double eh, double fh) =>
+        (A, B, C, D, E, F, Ew, Fw, Eh, Fh) = (a, b, c, d, e, f, ew, fw, eh, fh);
+
+    public static UiTransform Identity => new(1, 0, 0, 1, 0, 0, 0, 0, 0, 0);
+
+    /// <summary>None: the default (all zero) or the identity.</summary>
+    public readonly bool IsNone => Equals(default) || Equals(Identity);
+
+    /// <summary>It only moves and scales along the axes, without flipping: what the core draws transformed.</summary>
+    public readonly bool AxisAligned => B == 0 && C == 0 && A > 0 && D > 0;
+
+    public readonly bool Equals(UiTransform other) =>
+        A.Equals(other.A) && B.Equals(other.B) && C.Equals(other.C) && D.Equals(other.D) && E.Equals(other.E) &&
+        F.Equals(other.F) && Ew.Equals(other.Ew) && Fw.Equals(other.Fw) && Eh.Equals(other.Eh) && Fh.Equals(other.Fh);
+
+    public override readonly bool Equals(object? obj) => obj is UiTransform other && Equals(other);
+
+    public override readonly int GetHashCode() => HashCode.Combine(HashCode.Combine(A, B, C, D, E), HashCode.Combine(F, Ew, Fw, Eh, Fh));
+
+    public override readonly string ToString() => FormattableString.Invariant($"({A} {B} {C} {D} {E} {F}; w {Ew} {Fw}; h {Eh} {Fh})");
+
+    public static bool operator ==(UiTransform left, UiTransform right) => left.Equals(right);
+
+    public static bool operator !=(UiTransform left, UiTransform right) => !left.Equals(right);
 }
 
 /// <summary>Whether <see cref="UiStyle.ZIndex"/> is <c>auto</c> or an integer (<c>LF_UI_Z_INDEX_*</c>, document ABI 12).</summary>
@@ -1167,18 +1205,24 @@ public record struct UiStyle
     /// <summary>See <see cref="ContainIntrinsicWidth"/>.</summary>
     public UiLength ContainIntrinsicHeight;
     /// <summary>
-    /// CSS <c>text-indent</c> of a block container (document ABI 37): how far the first line of its content starts in,
+    /// CSS <c>transform</c> (document ABI 37), with <c>transform-origin</c>, <c>translate</c>, <c>rotate</c> and
+    /// <c>scale</c> folded in: the default (all zero) or <see cref="UiTransform.Identity"/> for none. Patched with
+    /// <see cref="UiStyleFields.Position"/>; paint and hit-testing only, the box a stacking context.
+    /// </summary>
+    public UiTransform Transform;
+    /// <summary>
+    /// CSS <c>text-indent</c> of a block container (document ABI 38): how far the first line of its content starts in,
     /// points or a percentage of its width (any sign), <see cref="UiLength.Auto"/> for none. Patched with
     /// <see cref="UiStyleFields.Content"/>, beside its strut fields.
     /// </summary>
     public UiLength TextIndent;
     /// <summary>
-    /// CSS <c>word-spacing</c> of a text (document ABI 37): added after each space and no-break space, kept or collapsed;
+    /// CSS <c>word-spacing</c> of a text (document ABI 38): added after each space and no-break space, kept or collapsed;
     /// any sign. Patched with <see cref="UiStyleFields.Content"/>.
     /// </summary>
     public double WordSpacing;
     /// <summary>
-    /// CSS <c>font-kerning</c> of a text (document ABI 38): <see cref="UiFontKerning.None"/> sets it without the font's
+    /// CSS <c>font-kerning</c> of a text (document ABI 39): <see cref="UiFontKerning.None"/> sets it without the font's
     /// kerning pairs. Patched with <see cref="UiStyleFields.Content"/>.
     /// </summary>
     public UiFontKerning FontKerning;
@@ -1347,6 +1391,7 @@ public record struct UiStyle
             masked.Clear = Clear;
             masked.ZIndexKind = ZIndexKind;
             masked.ZIndex = ZIndex;
+            masked.Transform = Transform;
         }
         if ((fields & UiStyleFields.Overflow) != 0) {
             masked.Overflow = Overflow;

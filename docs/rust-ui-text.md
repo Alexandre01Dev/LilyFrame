@@ -31,7 +31,7 @@ the description below; it lives in FrogEngine and is the next step (see the end)
 - lines fill greedily, word after word, while they fit;
 - a character's advance is the font's advance scaled from the font's pixel size to the style's font size, plus the
   letter spacing after every character (spaces included, as browsers add it; negative spacing narrows, and a word or
-  a line narrower than nothing takes no room), and the word spacing (document ABI 37) after each space and no-break
+  a line narrower than nothing takes no room), and the word spacing (document ABI 38) after each space and no-break
   space, kept or collapsed; a character the font has no glyph for counts the font's `missing_advance`;
 - a line is `normal` (the font's `ascent − descent + line_gap`, scaled), `line_height × font_size` tall, or a length
   (document ABI 11; the text ABI's `lf_ui_text_style` still reads a line height of 0 as `normal`);
@@ -94,7 +94,7 @@ last character also kerns with the next text's first when nothing comes between 
 no room and the next is set in the same font, size, letter and word spacing at the same place (Edge 158 shapes such
 texts as one run: `P<span>A</span>` kerns P and A, the pair in P's advance, so the span starts that much sooner;
 padding, a margin, a border, another font or spacing, or a `vertical-align` keeps them apart). `font-kerning: none`
-(document ABI 38) sets a text without its font's pairs. Not yet across a
+(document ABI 39) sets a text without its font's pairs. Not yet across a
 collapsed space at a text's end. Measuring, setting and inline runs all apply them, so a word's width and its glyphs'
 positions agree. Lookups stop at a 128-bit mask of the ASCII characters that start a pair,
 else binary-search the pairs; a font without pairs sets text exactly as before.

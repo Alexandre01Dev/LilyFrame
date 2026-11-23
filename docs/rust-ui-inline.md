@@ -69,7 +69,7 @@ The layout pass and the painter each implement both, so the same code decides li
   enforce (`ContentMeasurer::last_baseline`, `text::last_baseline`).
 - Alignment: the container's `text-align` places each line; a justified line but the last (and one a forced break
   ends) shares its room among its collapsed spaces. A line wider than the content box starts at its left.
-- `text-indent` (document ABI 37, the container's strut field): the first line of the run the container's content
+- `text-indent` (document ABI 38, the container's strut field): the first line of the run the container's content
   starts with (its first child that is shown, in flow and not a float is in it) starts that far in, its room that
   much less; text-align places the rest. A percentage is of the container's width (none in a max-content size, as
   Edge 158 sizes `float: left; text-indent: 20%`). The indent counts in the first line's max-content width, and a
