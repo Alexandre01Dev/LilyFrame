@@ -23,11 +23,8 @@ fn file_for(site: &Site, address: &str) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-/// WPT's .sub. files: {{GET[name]}} becomes the request's query parameter (percent-decoded), {{host}} the test host.
-fn substitute(path: &std::path::Path, address: &str, text: String) -> String {
-    if !path.to_string_lossy().contains(".sub.") {
-        return text;
-    }
+/// A query parameter of an address, percent-decoded (`+` a space), as wptserve's request.GET gives it.
+fn query_param(address: &str, name: &str) -> Option<String> {
     let query = address.split('#').next().unwrap_or("").split_once('?').map(|(_, q)| q).unwrap_or("");
     let decode = |s: &str| {
         let bytes = s.replace('+', " ").into_bytes();
@@ -46,6 +43,27 @@ fn substitute(path: &std::path::Path, address: &str, text: String) -> String {
         }
         String::from_utf8_lossy(&out).into_owned()
     };
+    query.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        (decode(k) == name).then(|| decode(v))
+    })
+}
+
+/// WPT's Python handlers this runner answers as wptserve would: dom/nodes/encoding.py, a page declaring its label.
+fn wpt_handler(path: &std::path::Path, address: &str) -> Option<String> {
+    if path.file_name()? != "encoding.py" {
+        return None;
+    }
+    let label = query_param(address, "label").unwrap_or_default();
+    let escaped = label.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;");
+    Some(format!("<!doctype html><meta charset=\"{escaped}\">"))
+}
+
+/// WPT's .sub. files: {{GET[name]}} becomes the request's query parameter (percent-decoded), {{host}} the test host.
+fn substitute(path: &std::path::Path, address: &str, text: String) -> String {
+    if !path.to_string_lossy().contains(".sub.") {
+        return text;
+    }
     let mut out = String::new();
     let mut rest = text.as_str();
     while let Some(at) = rest.find("{{") {
@@ -54,10 +72,7 @@ fn substitute(path: &std::path::Path, address: &str, text: String) -> String {
         let Some(close) = after.find("}}") else { out.push_str(&rest[at..]); rest = ""; break };
         let key = &after[..close];
         let value = if let Some(name) = key.strip_prefix("GET[").and_then(|k| k.strip_suffix(']')) {
-            query.split('&').find_map(|pair| {
-                let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-                (decode(k) == name).then(|| decode(v))
-            }).unwrap_or_default()
+            query_param(address, name).unwrap_or_default()
         } else if key == "host" {
             "web-platform.test".to_string()
         } else {
@@ -83,7 +98,9 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             None
         }
         "resource.exists" => Some(if file_for(site, &arg).is_some() { "1".to_string() } else { "0".to_string() }),
-        "script.load" | "module.load" => file_for(site, &arg).and_then(|f| std::fs::read_to_string(&f).ok().map(|text| substitute(&f, &arg, text))),
+        "script.load" | "module.load" => file_for(site, &arg).and_then(|f| {
+            wpt_handler(&f, &arg).or_else(|| std::fs::read_to_string(&f).ok().map(|text| substitute(&f, &arg, text)))
+        }),
         "fetch" => {
             let url = arg.split("\"url\":\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or("").to_string();
             file_for(site, &url).and_then(|f| std::fs::read_to_string(f).ok()).map(|body| {

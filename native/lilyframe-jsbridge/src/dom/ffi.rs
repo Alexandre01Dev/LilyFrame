@@ -307,6 +307,22 @@ pub unsafe extern "C" fn lfdom_create_element(w: *mut DomWorld, doc: u32, ns: *c
     id
 }
 
+/// An element whose name is its local name as it is, colons included, with no prefix (`document.createElement`).
+///
+/// # Safety
+/// `w` came from `lfdom_new`; the strings have their byte lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_create_element_local(w: *mut DomWorld, doc: u32, ns: *const c_char, nn: usize, local: *const c_char, ln: usize) -> u32 {
+    let w = world!(w);
+    let (uri, local) = unsafe { (s(ns, nn), s(local, ln)) };
+    let code = ns_code(uri);
+    let id = w.dom.create_element(doc, code, "", local);
+    if code == NS_OTHER {
+        w.dom.set_ns_uri(id, uri);
+    }
+    id
+}
+
 /// A text-like node: kind 3 text, 4 CDATA, 8 comment, 7 processing instruction (with its target).
 ///
 /// # Safety

@@ -1400,9 +1400,9 @@
     return null;
   }
   // document.createElement(NS): a defined custom element is constructed synchronously.
-  createElementFor = (doc, ns, qn, is) => {
-    const local = qn.includes(':') ? qn.slice(qn.indexOf(':') + 1) : qn;
-    const def = ns === HTML_NS && !qn.includes(':') ? lookupDefinition(doc, ns, local, is) : null;
+  createElementFor = (doc, ns, qn, is, asLocal = false) => {
+    const local = asLocal || !qn.includes(':') ? qn : qn.slice(qn.indexOf(':') + 1);
+    const def = ns === HTML_NS && (asLocal || !qn.includes(':')) ? lookupDefinition(doc, ns, local, is) : null;
     if (def && def.name === def.localName) {
       const previous = constructingDocument;
       constructingDocument = doc;
@@ -1415,7 +1415,7 @@
         return id;
       } catch (e) {
         reportException(e);
-        const id = N.createElement(doc, HTML_NS, qn);
+        const id = N.createElement(doc, HTML_NS, qn, asLocal);
         ceStates.set(id, { state: 'failed', definition: null });
         bind(Object.create(HTMLUnknownElement.prototype), id);
         return id;
@@ -1423,7 +1423,7 @@
         constructingDocument = previous;
       }
     }
-    const id = N.createElement(doc, ns, qn);
+    const id = N.createElement(doc, ns, qn, asLocal);
     if (def) {
       isValues.set(id, is);
       ceStates.set(id, { state: 'undefined', definition: null });

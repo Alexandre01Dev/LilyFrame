@@ -108,6 +108,8 @@
       } else {
         doc = newDocument('html', 'text/html', url);
         N.setQuirks(doc, N.parseDocument(doc, text));
+        const encoding = prescanEncoding(text);
+        if (encoding) documents.get(doc).encoding = encoding;
       }
     }
     for (const s of N.elements(doc, 1, 'script')) alreadyStarted.add(s);

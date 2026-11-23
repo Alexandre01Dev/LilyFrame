@@ -386,3 +386,31 @@ fn an_iframe_put_in_has_its_blank_page_loaded_at_once_and_any_other_page_after_t
     // The engine's own timers take none of the page's timer ids.
     assert_eq!(w.eval("ids"), "2,3");
 }
+
+#[test]
+fn a_pages_encoding_is_what_its_meta_declares_as_the_html_parsers_prescan_finds_it() {
+    // document.characterSet (charset, inputEncoding) of a page parsed from its text: the Encoding Standard's name of
+    // the label its first usable meta declares (a charset attribute, or content with http-equiv=content-type), UTF-16
+    // as UTF-8 and x-user-defined as windows-1252 (HTML's prescan), UTF-8 when nothing does; an about:srcdoc page's is
+    // UTF-8 whatever it says.
+    let cases = [
+        ("<!doctype html><meta charset=\"latin1\">", "windows-1252"),
+        ("<!-- <meta charset=koi8-r> --><META HTTP-EQUIV='Content-Type' CONTENT='text/html; charset=\"ISO-8859-2\"'>", "ISO-8859-2"),
+        ("<meta content='text/html; charset=koi8-r'><meta charset=gbk>", "GBK"),
+        ("<meta charset='utf-16le'>", "UTF-8"),
+        ("<meta charset=x-user-defined>", "windows-1252"),
+        ("<meta charset=nonsense><meta charset=' Shift_JIS '>", "Shift_JIS"),
+        ("<p title='<meta charset=big5>'>no</p>", "UTF-8"),
+        ("<title>none</title>", "UTF-8"),
+    ];
+    for (href, (html, expected)) in cases.iter().map(|c| ("http://site.test/m.html", *c)).chain([("about:srcdoc", ("<meta charset=koi8-r>", "UTF-8"))]) {
+        let w = World::new();
+        w.call("__lily_load", &format!("{{\"href\":\"{href}\",\"html\":{html:?}}}"));
+        w.call("__lily_run", "");
+        assert_eq!(
+            w.eval("[document.characterSet, document.charset, document.inputEncoding].join()"),
+            [expected; 3].join(","),
+            "{html} at {href}"
+        );
+    }
+}

@@ -39,7 +39,163 @@
   }
   const isDocument = (id) => N.kind(id) === 9;
 
-  let createElementFor = (doc, ns, qn, is) => N.createElement(doc, ns, qn);
+  // ---- A document's encoding: the Encoding Standard's names and labels, and the HTML parser's prescan of a page. ----
+
+  // encoding.spec.whatwg.org, "Encodings": each name and its labels.
+  const ENCODINGS = {
+    'UTF-8': 'unicode-1-1-utf-8 unicode11utf8 unicode20utf8 utf-8 utf8 x-unicode20utf8',
+    IBM866: '866 cp866 csibm866 ibm866',
+    'ISO-8859-2': 'csisolatin2 iso-8859-2 iso-ir-101 iso8859-2 iso88592 iso_8859-2 iso_8859-2:1987 l2 latin2',
+    'ISO-8859-3': 'csisolatin3 iso-8859-3 iso-ir-109 iso8859-3 iso88593 iso_8859-3 iso_8859-3:1988 l3 latin3',
+    'ISO-8859-4': 'csisolatin4 iso-8859-4 iso-ir-110 iso8859-4 iso88594 iso_8859-4 iso_8859-4:1988 l4 latin4',
+    'ISO-8859-5': 'csisolatincyrillic cyrillic iso-8859-5 iso-ir-144 iso8859-5 iso88595 iso_8859-5 iso_8859-5:1988',
+    'ISO-8859-6': 'arabic asmo-708 csiso88596e csiso88596i csisolatinarabic ecma-114 iso-8859-6 iso-8859-6-e iso-8859-6-i '
+      + 'iso-ir-127 iso8859-6 iso88596 iso_8859-6 iso_8859-6:1987',
+    'ISO-8859-7': 'csisolatingreek ecma-118 elot_928 greek greek8 iso-8859-7 iso-ir-126 iso8859-7 iso88597 iso_8859-7 '
+      + 'iso_8859-7:1987 sun_eu_greek',
+    'ISO-8859-8': 'csiso88598e csisolatinhebrew hebrew iso-8859-8 iso-8859-8-e iso-ir-138 iso8859-8 iso88598 iso_8859-8 '
+      + 'iso_8859-8:1988 visual',
+    'ISO-8859-8-I': 'csiso88598i iso-8859-8-i logical',
+    'ISO-8859-10': 'csisolatin6 iso-8859-10 iso-ir-157 iso8859-10 iso885910 l6 latin6',
+    'ISO-8859-13': 'iso-8859-13 iso8859-13 iso885913',
+    'ISO-8859-14': 'iso-8859-14 iso8859-14 iso885914',
+    'ISO-8859-15': 'csisolatin9 iso-8859-15 iso8859-15 iso885915 iso_8859-15 l9',
+    'ISO-8859-16': 'iso-8859-16',
+    'KOI8-R': 'cskoi8r koi koi8 koi8-r koi8_r',
+    'KOI8-U': 'koi8-ru koi8-u',
+    macintosh: 'csmacintosh mac macintosh x-mac-roman',
+    'windows-874': 'dos-874 iso-8859-11 iso8859-11 iso885911 tis-620 windows-874',
+    'windows-1250': 'cp1250 windows-1250 x-cp1250',
+    'windows-1251': 'cp1251 windows-1251 x-cp1251',
+    'windows-1252': 'ansi_x3.4-1968 ascii cp1252 cp819 csisolatin1 ibm819 iso-8859-1 iso-ir-100 iso8859-1 iso88591 iso_8859-1 '
+      + 'iso_8859-1:1987 l1 latin1 us-ascii windows-1252 x-cp1252',
+    'windows-1253': 'cp1253 windows-1253 x-cp1253',
+    'windows-1254': 'cp1254 csisolatin5 iso-8859-9 iso-ir-148 iso8859-9 iso88599 iso_8859-9 iso_8859-9:1989 l5 latin5 '
+      + 'windows-1254 x-cp1254',
+    'windows-1255': 'cp1255 windows-1255 x-cp1255',
+    'windows-1256': 'cp1256 windows-1256 x-cp1256',
+    'windows-1257': 'cp1257 windows-1257 x-cp1257',
+    'windows-1258': 'cp1258 windows-1258 x-cp1258',
+    'x-mac-cyrillic': 'x-mac-cyrillic x-mac-ukrainian',
+    GBK: 'chinese csgb2312 csiso58gb231280 gb2312 gb_2312 gb_2312-80 gbk iso-ir-58 x-gbk',
+    gb18030: 'gb18030',
+    Big5: 'big5 big5-hkscs cn-big5 csbig5 x-x-big5',
+    'EUC-JP': 'cseucpkdfmtjapanese euc-jp x-euc-jp',
+    'ISO-2022-JP': 'csiso2022jp iso-2022-jp',
+    Shift_JIS: 'csshiftjis ms932 ms_kanji shift-jis shift_jis sjis windows-31j x-sjis',
+    'EUC-KR': 'cseuckr csksc56011987 euc-kr iso-ir-149 korean ks_c_5601-1987 ks_c_5601-1989 ksc5601 ksc_5601 windows-949',
+    replacement: 'csiso2022kr hz-gb-2312 iso-2022-cn iso-2022-cn-ext iso-2022-kr replacement',
+    'UTF-16BE': 'unicodefffe utf-16be',
+    'UTF-16LE': 'csunicode iso-10646-ucs-2 ucs-2 unicode unicodefeff utf-16 utf-16le',
+    'x-user-defined': 'x-user-defined',
+  };
+  const encodingOfLabel = new Map();
+  for (const [name, labels] of Object.entries(ENCODINGS)) for (const label of labels.split(' ')) encodingOfLabel.set(label, name);
+  // The Encoding Standard's "get an encoding": the label without ASCII whitespace around it, in ASCII lowercase.
+  const getEncoding = (label) =>
+    encodingOfLabel.get(String(label).replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '').replace(/[A-Z]+/g, (c) => c.toLowerCase())) ?? null;
+  const SPACE = /[\t\n\f\r ]/;
+  const lowerAscii = (c) => (c >= 'A' && c <= 'Z' ? c.toLowerCase() : c);
+  // HTML's "algorithm for extracting a character encoding from a meta element" (a content attribute's charset=).
+  function encodingFromContent(s) {
+    let at = 0;
+    for (;;) {
+      const found = s.slice(at).search(/charset/i);
+      if (found < 0) return null;
+      at += found + 7;
+      while (at < s.length && SPACE.test(s[at])) at++;
+      if (s[at] !== '=') continue;
+      at++;
+      while (at < s.length && SPACE.test(s[at])) at++;
+      if (at >= s.length) return null;
+      const q = s[at];
+      if (q === '"' || q === "'") {
+        const end = s.indexOf(q, at + 1);
+        return end < 0 ? null : getEncoding(s.slice(at + 1, end));
+      }
+      let end = at;
+      while (end < s.length && !SPACE.test(s[end]) && s[end] !== ';') end++;
+      return getEncoding(s.slice(at, end));
+    }
+  }
+  // HTML's "prescan a byte stream to determine its encoding" on a page's first 1024 characters (what a meta element
+  // declares; null when nothing does): the encoding a page fetched as bytes would be decoded with.
+  function prescanEncoding(text) {
+    const s = String(text).slice(0, 1024);
+    let at = 0;
+    // HTML's "get an attribute": [name, value] (both lowercased), or null at the tag's end.
+    const attribute = () => {
+      while (at < s.length && (SPACE.test(s[at]) || s[at] === '/')) at++;
+      if (at >= s.length || s[at] === '>') return null;
+      let name = '', value = '';
+      for (;;) {
+        if (at >= s.length) return [name, value];
+        const c = s[at];
+        if (c === '=' && name !== '') { at++; break; }
+        if (SPACE.test(c)) {
+          while (at < s.length && SPACE.test(s[at])) at++;
+          if (s[at] !== '=') return [name, value];
+          at++;
+          break;
+        }
+        if (c === '/' || c === '>') return [name, value];
+        name += lowerAscii(c);
+        at++;
+      }
+      while (at < s.length && SPACE.test(s[at])) at++;
+      if (at >= s.length) return [name, value];
+      const q = s[at];
+      if (q === '"' || q === "'") {
+        at++;
+        while (at < s.length && s[at] !== q) value += lowerAscii(s[at++]);
+        at++;
+        return [name, value];
+      }
+      if (q === '>') return [name, value];
+      while (at < s.length && !SPACE.test(s[at]) && s[at] !== '>') value += lowerAscii(s[at++]);
+      return [name, value];
+    };
+    while (at < s.length) {
+      if (s.startsWith('<!--', at)) {
+        const end = s.indexOf('-->', at + 2);
+        if (end < 0) return null;
+        at = end + 3;
+      } else if (/^<meta[\t\n\f\r /]/i.test(s.slice(at, at + 6))) {
+        at += 5;
+        const seen = new Set();
+        let gotPragma = false, needPragma = null, charset = null;
+        for (let a = attribute(); a; a = attribute()) {
+          const [name, value] = a;
+          if (seen.has(name)) continue;
+          seen.add(name);
+          if (name === 'http-equiv') {
+            if (value === 'content-type') gotPragma = true;
+          } else if (name === 'content') {
+            const found = charset === null ? encodingFromContent(value) : null;
+            if (found !== null) { charset = found; needPragma = true; }
+          } else if (name === 'charset') {
+            charset = getEncoding(value);
+            needPragma = false;
+          }
+        }
+        if (needPragma === null || (needPragma && !gotPragma) || charset === null) continue;
+        if (charset === 'UTF-16BE' || charset === 'UTF-16LE') return 'UTF-8';
+        if (charset === 'x-user-defined') return 'windows-1252';
+        return charset;
+      } else if (/^<\/?[a-zA-Z]/.test(s.slice(at, at + 3))) {
+        while (at < s.length && !SPACE.test(s[at]) && s[at] !== '>') at++;
+        while (attribute());
+      } else if (s.startsWith('<!', at) || s.startsWith('</', at) || s.startsWith('<?', at)) {
+        const end = s.indexOf('>', at + 2);
+        if (end < 0) return null;
+        at = end + 1;
+      } else at++;
+    }
+    return null;
+  }
+
+  // asLocal: qn is a local name as it is (createElement: "f:oo" has no prefix), else a qualified name (createElementNS).
+  let createElementFor = (doc, ns, qn, is, asLocal = false) => N.createElement(doc, ns, qn, asLocal);
   let readyState = 'loading';
   let currentScript = null;
 
@@ -62,9 +218,10 @@
     get URL() { return documentURL(this[ID]); }
     get documentURI() { return documentURL(this[ID]); }
     get compatMode() { return N.quirks(this[ID]) === 1 ? 'BackCompat' : 'CSS1Compat'; }
-    get characterSet() { return 'UTF-8'; }
-    get charset() { return 'UTF-8'; }
-    get inputEncoding() { return 'UTF-8'; }
+    // What its page declared (a page parsed from its text: prescanEncoding), UTF-8 otherwise.
+    get characterSet() { return documents.get(this[ID])?.encoding ?? 'UTF-8'; }
+    get charset() { return documents.get(this[ID])?.encoding ?? 'UTF-8'; }
+    get inputEncoding() { return documents.get(this[ID])?.encoding ?? 'UTF-8'; }
     get contentType() { return documents.get(this[ID])?.type ?? 'application/xml'; }
     get doctype() { for (let c = N.first(this[ID]); c; c = N.next(c)) if (N.kind(c) === 10) return wrap(c); return null; }
     get documentElement() { return wrap(documentElementOf(this[ID])); }
@@ -83,7 +240,7 @@
       if (d?.kind !== 'xml') localName = asciiLower(localName);
       const is = typeof options === 'string' ? options : options && options.is !== undefined ? String(options.is) : null;
       const ns = d?.kind !== 'xml' || d?.type === 'application/xhtml+xml' ? HTML_NS : '';
-      return wrap(createElementFor(doc, ns, localName, is));
+      return wrap(createElementFor(doc, ns, localName, is, true));
     }
     createElementNS(namespace, qualifiedName, options) {
       const { namespace: ns, prefix, local } = validateAndExtract(namespace, qualifiedName, true);

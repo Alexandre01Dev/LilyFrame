@@ -34,6 +34,7 @@ void lfdom_set_attr_ns(DomWorld *w, uint32_t id, const char *ns, size_t nn, cons
 uint32_t lfdom_remove_attr(DomWorld *w, uint32_t id, const char *name, size_t n);
 uint32_t lfdom_remove_attr_ns(DomWorld *w, uint32_t id, const char *ns, size_t nn, const char *local, size_t ln);
 uint32_t lfdom_create_element(DomWorld *w, uint32_t doc, const char *ns, size_t nn, const char *q, size_t qn);
+uint32_t lfdom_create_element_local(DomWorld *w, uint32_t doc, const char *ns, size_t nn, const char *l, size_t ln);
 uint32_t lfdom_create_text(DomWorld *w, uint32_t doc, uint32_t kind, const char *text, size_t n, const char *target, size_t tn);
 uint32_t lfdom_create_fragment(DomWorld *w, uint32_t doc);
 uint32_t lfdom_create_document(DomWorld *w);
@@ -247,7 +248,10 @@ FN(create_element)
         sfree(ctx, &ns);
         return JS_EXCEPTION;
     }
-    uint32_t id = lfdom_create_element(W, u(ctx, argc, argv, 0), ns.p, ns.n, q.p, q.n);
+    /* A fourth argument, true: the name is a local name as it is (createElement), not a qualified name. */
+    int local = argc > 3 && JS_ToBool(ctx, argv[3]) > 0;
+    uint32_t id = local ? lfdom_create_element_local(W, u(ctx, argc, argv, 0), ns.p, ns.n, q.p, q.n)
+                        : lfdom_create_element(W, u(ctx, argc, argv, 0), ns.p, ns.n, q.p, q.n);
     sfree(ctx, &ns);
     sfree(ctx, &q);
     return JS_NewUint32(ctx, id);

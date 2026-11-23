@@ -510,6 +510,7 @@
       frameScripts = !!m.frameScripts;
       readyState = 'loading';
       clock = 0;
+      delete documents.get(mainDocument).encoding;
       pageModel = m.document ?? null;
       pageSource = typeof m.html === 'string' ? m.html : null;
     },
@@ -526,6 +527,9 @@
           N.setHtmlDocument(scratch, true);
           const quirks = N.parseDocument(scratch, source);
           N.setQuirks(mainDocument, quirks);
+          // The encoding its meta declares (an about:srcdoc page's is UTF-8).
+          const encoding = mainState().url === 'about:srcdoc' ? null : prescanEncoding(source);
+          if (encoding) documents.get(mainDocument).encoding = encoding;
           const nodes = childIds(scratch);
           for (const n of nodes) N.remove(n);
           for (const n of nodes) N.adopt(n, mainDocument);
