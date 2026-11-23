@@ -170,6 +170,14 @@ public enum UiPointerFlags : uint
 [StructLayout(LayoutKind.Sequential)]
 public readonly record struct UiCursorHit(UiNodeId Node, UiCursor Cursor, uint Image);
 
+/// <summary>
+/// A node's scroll position (<c>lf_ui_scroll</c>, 48 bytes, document ABI 18): where to scroll it (<see cref="MaxX"/>
+/// and <see cref="MaxY"/> ignored), or where it is scrolled and how far it scrolls: its scrollable overflow past its
+/// scrollport, right and down (0 for a box that is not a scroll container).
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public readonly record struct UiScroll(UiNodeId Node, double X, double Y, double MaxX = 0, double MaxY = 0);
+
 /// <summary>A grid container's CSS <c>grid-auto-flow</c> (<c>LF_UI_GRID_FLOW_*</c>, document ABI 16).</summary>
 [Flags]
 public enum UiGridFlow : uint
@@ -376,6 +384,11 @@ public enum UiPosition : uint
     Absolute = 1,
     /// <summary>In flow, insets ignored; not a containing block (document ABI 8).</summary>
     Static = 2,
+    /// <summary>
+    /// CSS <c>position: fixed</c> (document ABI 19), the root as the viewport: out of flow in the root's padding box,
+    /// a stacking context, moved by no scroll offset and clipped by no ancestor but the root.
+    /// </summary>
+    Fixed = 3,
 }
 
 /// <summary>

@@ -39,7 +39,8 @@ public sealed class DocumentLayoutOracleTests
         AssertSameMembers<JustifyContent, UiJustifyContent>(uiOnly: 1);
         AssertSameMembers<Align, UiAlign>();
         AssertSameMembers<AlignContent, UiAlignContent>();
-        AssertSameMembers<Position, UiPosition>();
+        // Fixed (document ABI 19) is the UI's only.
+        AssertSameMembers<Position, UiPosition>(uiOnly: 1);
         AssertSameMembers<Overflow, UiOverflow>();
         AssertSameMembers<BoxSizing, UiBoxSizing>();
         AssertSameMembers<LengthUnit, UiLengthUnit>();

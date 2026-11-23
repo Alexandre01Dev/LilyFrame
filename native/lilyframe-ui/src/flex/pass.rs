@@ -126,6 +126,8 @@ struct ContainingBlock {
     height: f64,
     left: f64,
     top: f64,
+    /// The root: it lays out the fixed boxes too.
+    root: bool,
 }
 
 /// Where an absolute box's static position is measured: its parent's content box, in the containing block's
@@ -856,7 +858,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
 
     fn in_flow(&self, node: u32) -> bool {
         let style = self.source.style(node);
-        style.position != Position::Absolute && style.display != Display::None
+        !style.position.out_of_flow() && style.display != Display::None
     }
 
     fn fail(&self, node: u32, error: FlexError) -> PassError {
@@ -1483,8 +1485,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         for index in 0..laid.child_count as usize {
             let child =
                 self.ws.records[self.ws.record_children[laid.children as usize + index] as usize];
-            let in_flow =
-                self.source.style(self.source_of(child.node)).position != Position::Absolute;
+            let in_flow = !self
+                .source
+                .style(self.source_of(child.node))
+                .position
+                .out_of_flow();
             let (end_x, end_y) = if in_flow {
                 (padding.right, padding.bottom)
             } else {
@@ -2647,6 +2652,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             padding,
             None,
             (gutter_width, gutter_height),
+            false,
         )?;
         self.finish(depth, child_base, child_count, result_base)?;
         if self.contains_absolutes(node, &style) {
@@ -3166,7 +3172,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // with its first child's when no border or padding separates them, and its bottom margin with its last
         // child's when its height is also auto; a scroll container, or a block whose content is aligned, starts a
         // formatting context of its own.
-        let own = collapse && !independent_context(&style) && style.position != Position::Absolute;
+        let own = collapse && !independent_context(&style) && !style.position.out_of_flow();
         let own_top = own && padding.top == 0.0 && style.border.top == 0.0;
         let own_bottom =
             own && padding.bottom == 0.0 && style.border.bottom == 0.0 && height.is_none();
@@ -3399,7 +3405,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             },
             through: all_through
                 && !independent_context(&style)
-                && style.position != Position::Absolute
+                && !style.position.out_of_flow()
                 && !blocks_collapse_through(&style, padding, sizes.height, cb_height),
         };
         // align-content on a block container (CSS Box Alignment §5.4) moves the content as a whole within the free
@@ -3436,6 +3442,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             padding,
             Some(statics),
             (gutter_width, gutter_height),
+            false,
         )?;
         self.ws.statics.truncate(statics);
         self.finish(depth, child_base, child_count, result_base)?;
@@ -3481,11 +3488,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(record)
     }
 
-    /// The absolute children of `parent`. A positioned box (or the root) is their containing block: insets and
-    /// percentages refer to its padding box, and they are laid out here. A static box only records them as
-    /// [`PENDING`]; its containing block, an ancestor, lays them out (`resolve_escaping`).
+    /// The absolute and fixed children of `parent` (only the fixed ones when `fixed_only`). A positioned box (or the
+    /// root) is the absolute ones' containing block, the root the fixed ones': insets and percentages refer to its
+    /// padding box, and they are laid out here. Any other box only records them as [`PENDING`]; their containing
+    /// block, an ancestor, lays them out (`resolve_escaping`).
     #[allow(clippy::too_many_arguments)]
-    fn position_absolute(
+    pub(super) fn position_absolute(
         &mut self,
         parent: u32,
         depth: usize,
@@ -3497,6 +3505,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         padding: Edges,
         statics: Option<usize>,
         gutters: (f64, f64),
+        fixed_only: bool,
     ) -> Result<(), PassError> {
         let parent_style = self.style(parent);
         let contains = self.contains_absolutes(parent, &parent_style);
@@ -3507,10 +3516,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
             let style = source.style(child);
-            if style.position != Position::Absolute || style.display == Display::None {
+            let fixed = style.position == Position::Fixed;
+            if !style.position.out_of_flow()
+                || style.display == Display::None
+                || (fixed_only && !fixed)
+            {
                 continue;
             }
             let block_y = statics.map(|base| self.ws.statics[base + index]);
+            let contains = if fixed { parent == self.root } else { contains };
             if !contains {
                 let children = self.ws.record_children.len() as u32;
                 let pending = self.push_record(BoxRecord {
@@ -3671,7 +3685,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     }
 
     /// A containing block (`node`, laid out `width` × `height`) lays out the absolute boxes its static
-    /// descendants left [`PENDING`]: each child record that is [`ESCAPING`] is replaced by a copy without them.
+    /// descendants left [`PENDING`] (the root, the fixed ones too): each child record that is [`ESCAPING`] is replaced
+    /// by a copy without them.
     fn resolve_escaping(
         &mut self,
         node: u32,
@@ -3687,6 +3702,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             height: (height - style.border.vertical() - gutters.1).max(0.0),
             left: style.border.left,
             top: style.border.top,
+            root: node == self.root,
         };
         for index in 0..count {
             let child = self.ws.results[result_base + index];
@@ -3735,7 +3751,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         for index in 0..count {
             let child = self.ws.results[base + index];
             let child_record = self.ws.records[child as usize];
-            if child_record.flags & PENDING != 0 {
+            // A fixed box stays pending up to the root.
+            let fixed = self.style(child_record.node).position == Position::Fixed;
+            if child_record.flags & PENDING != 0 && (cb.root || !fixed) {
                 let frame = StaticFrame {
                     x: x + border.left + padding.left - cb.left,
                     y: y + border.top + padding.top - cb.top,

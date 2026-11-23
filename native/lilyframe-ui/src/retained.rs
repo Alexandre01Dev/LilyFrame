@@ -616,8 +616,10 @@ impl StylePatch {
         if has(fields::POSITION) {
             to.position = from.position;
         }
+        // The scrollbars' width goes with the overflow (document ABI 9).
         if has(fields::OVERFLOW) {
             to.overflow = from.overflow;
+            to.scrollbar_width = from.scrollbar_width;
         }
         if has(fields::BOX_SIZING) {
             to.box_sizing = from.box_sizing;
@@ -976,6 +978,12 @@ struct Node {
     /// The baseline it sits on in a line, from the top of `rect` (NaN when the box has none): an inline-block's
     /// last (CSS 2.1 §10.8.1), any other box's first. The painter sets a line of inline boxes again from it.
     baseline: f64,
+    /// A scroll container's end padding (right, bottom: its in-flow children's scrollable overflow reaches past them)
+    /// and the scrollbars the layout gave it (the vertical bar's width, the horizontal bar's height); zero for any
+    /// other box. Single precision: padding and scrollbars in points, and nodes stay small.
+    scroller: [f32; 4],
+    /// A fixed box is below it: hit-testing does not prune it by its bounds or its clip.
+    fixed_inside: bool,
 }
 
 impl Node {
@@ -1179,6 +1187,8 @@ pub struct UiDocument {
     staged_focus_visible: bool,
     key_events: Vec<focus::KeyEvent>,
     key_paths: Vec<NodeId>,
+    /// The committed nodes the host scrolled away from their origin (`scroll`).
+    scrolls: Vec<scroll::ScrollOffset>,
 
     #[cfg(test)]
     layout_invocations: u64,
@@ -1202,6 +1212,8 @@ pub struct UiDocument {
 impl UiDocument {
     /// Create an empty document with a process-unique epoch. Epochs do not survive module reloads.
     pub fn new() -> Result<Self, RetainedError> {
+        // Rust 1.99 renamed `fetch_update` to `try_update`; older toolchains have only the old name.
+        #[allow(deprecated)]
         let epoch = NEXT_DOCUMENT_EPOCH
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                 current.checked_add(1)
@@ -1254,6 +1266,7 @@ impl UiDocument {
             staged_focus_visible: false,
             key_events: Vec::new(),
             key_paths: Vec::new(),
+            scrolls: Vec::new(),
             #[cfg(test)]
             layout_invocations: 0,
             #[cfg(test)]
@@ -2121,23 +2134,35 @@ impl UiDocument {
                     match self.enter(child, child_record, top.rect.x, top.rect.y, top.depth + 1)? {
                         Some(frame) => self.push_placement(frame)?,
                         None => {
-                            let bounds = self.staged_node(child)?.bounds;
+                            let node = self.staged_node(child)?;
+                            let (bounds, fixed) =
+                                (node.bounds, node.fixed_inside || self.staged_fixed(child));
                             self.placement[last].bounds = self.placement[last].bounds.union(bounds);
+                            self.placement[last].fixed |= fixed;
                         }
                     }
                 }
                 None => {
                     self.placement.pop();
-                    if !self.staged_node(top.slot)?.bounds.same_bits(top.bounds) {
-                        self.node_mut(top.slot).map_err(Failure::of)?.bounds = top.bounds;
+                    let node = self.staged_node(top.slot)?;
+                    if !node.bounds.same_bits(top.bounds) || node.fixed_inside != top.fixed {
+                        let staged = self.node_mut(top.slot).map_err(Failure::of)?;
+                        staged.bounds = top.bounds;
+                        staged.fixed_inside = top.fixed;
                     }
+                    let fixed = top.fixed || self.staged_fixed(top.slot);
                     if let Some(parent) = self.placement.last_mut() {
                         parent.bounds = parent.bounds.union(top.bounds);
+                        parent.fixed |= fixed;
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    fn staged_fixed(&self, slot: u32) -> bool {
+        self.staged_styles[slot as usize].layout.position == flex::Position::Fixed
     }
 
     fn push_placement(&mut self, frame: Placement) -> Result<(), Failure> {
@@ -2193,11 +2218,30 @@ impl UiDocument {
         } else {
             laid_out.baseline
         };
+        // A scroll container keeps what its scrollable overflow needs: its end padding and its scrollbars.
+        let scroller = if scroll::scrolls(layout.overflow) {
+            let bar = |flag: u8| {
+                if laid_out.flags & flag != 0 {
+                    layout.scrollbar_width as f32
+                } else {
+                    0.0
+                }
+            };
+            [
+                laid_out.padding.right as f32,
+                laid_out.padding.bottom as f32,
+                bar(crate::flex::pass::VERTICAL_BAR),
+                bar(crate::flex::pass::HORIZONTAL_BAR),
+            ]
+        } else {
+            [0.0; 4]
+        };
         let node = self.staged_node(slot)?;
         if node.depth == depth
             && node.rect.is_some_and(|old| old.same_bits(rect))
             && node.layout == Some(identity)
             && node.baseline.to_bits() == baseline.to_bits()
+            && node.scroller == scroller
         {
             return Ok(None);
         }
@@ -2207,6 +2251,7 @@ impl UiDocument {
         staged.depth = depth;
         staged.layout = Some(identity);
         staged.baseline = baseline;
+        staged.scroller = scroller;
         Ok(Some(Placement {
             slot,
             record,
@@ -2215,6 +2260,7 @@ impl UiDocument {
             child: first_child,
             index: 0,
             bounds: Rect::EMPTY.union(rect),
+            fixed: false,
         }))
     }
 
@@ -2313,6 +2359,8 @@ impl UiDocument {
             self.document_revision = pending.document_revision;
             self.scene_revision = pending.scene_revision;
             self.staging = false;
+            // Offsets past how far their nodes scroll now come back; removed nodes' go.
+            self.clamp_scrolls();
             self.touched.clear();
             self.restyled.clear();
             #[cfg(test)]
@@ -2511,6 +2559,8 @@ impl UiDocument {
             depth: 0,
             layout: None,
             baseline: f64::NAN,
+            scroller: [0.0; 4],
+            fixed_inside: false,
         };
         if self.staged_free.last().is_some() {
             self.free_low_water = self.free_low_water.min(self.staged_free.len() - 1);
@@ -3266,8 +3316,9 @@ struct Placement {
     /// The next child to place, and its position among the record's children.
     child: Option<u32>,
     index: u32,
-    /// Union of the boxes placed so far in this subtree.
+    /// Union of the boxes placed so far in this subtree, and whether a fixed box is below it.
     bounds: Rect,
+    fixed: bool,
 }
 
 mod paint;
@@ -3286,6 +3337,9 @@ mod focus;
 pub use focus::{
     KeyAction, KeyError, KeyEvent, KeyEventKind, KeyFailure, KeyInput, MAX_KEY_INPUTS,
 };
+
+mod scroll;
+pub use scroll::{ScrollError, ScrollState};
 
 mod pointer;
 pub use pointer::{

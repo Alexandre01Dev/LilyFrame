@@ -836,3 +836,52 @@ tracks: Chromium's `kGridMaxTracks`, so `LF_UI_MAX_GRID_LINE` is now 10000000 (w
 past 10000 were refused). A host that clamped at 10000 sends the values as they are. The core holds no structure per
 track (`rust-ui-grid.md`, large grids): `repeat(10000000, 1px)` lays out as fast as `1px`. The header has 80 static
 asserts. Bench unchanged (Taffy 1404 of 1422, grid 533 of 539, WPT 571); Rust tests 295.
+
+## Document ABI 18: scrolling
+
+No structure changes; two functions, with `lf_ui_scroll` (48 bytes, C# `UiScroll`): `node` (offset 0), `x`, `y`
+(16, 24), `max_x`, `max_y` (32, 40). The scroll position is the core's, so that every host (FrogEngine's C#,
+FrogLight's Rust) hit-tests, routes events and draws scrolled boxes the same way.
+
+- `lf_ui_document_set_scroll(document, scrolls, count, states, capacity, result)` (C# `RustUiDocument.SetScroll`):
+  each entry scrolls its node to its `x` and `y` (`max_x`, `max_y` ignored), in order, each clamped between 0 and how
+  far the node scrolls; one state per entry comes back (the node, where it is scrolled, how far it scrolls; all zero for
+  an identifier naming no live node, which changes nothing). A non-finite offset is `LF_UI_MALFORMED_INPUT` at its entry
+  (`error_input`) and changes nothing; buffers and statuses as for hit-testing (at most `LF_UI_MAX_POINTER_INPUTS`
+  entries, `states` at least as many).
+- `lf_ui_document_scroll_states(document, nodes, count, states, capacity, result)` (C# `ScrollStates`): each node's
+  state.
+
+A scroll container is a box whose `overflow` is hidden, scroll or auto (not `clip`, not `visible`: they stay at 0). How
+far it scrolls is what its scrollable overflow reaches past its scrollport, right and down (CSS Overflow 3, as
+Chromium and as the layout decides `auto` scrollbars): its children's border boxes, the in-flow ones with its end
+padding after them, and what their descendants reach while no box clips them, past its padding box less its
+scrollbars; what overflows above or to the left cannot be scrolled to. It draws its descendants moved up and left by
+its offset; its own box, border and clip stay where they are. Hit-testing (`hit_test`, `cursor_at`, pointer events'
+targets and their `local_x`, `local_y`), the display list and the accessibility tree's bounds see the boxes where they
+are drawn; `read_scene` keeps them where they are laid out. An offset holds until the host sets another, a batch leaves
+it past how far its node scrolls (it is clamped again), or the node is removed. The host draws the display list again
+after scrolling (no revision changes). Document ABIs 1 to 17 are refused; the header compiles with MSVC with the 81
+static asserts of `c_abi_smoke.c`.
+
+Not yet: scrolling to what overflows the start of a reversed flex axis, a
+text leaf's own text scrolling (its long words, its lines past its height: 0), smooth scrolling, scroll snapping,
+`scrollIntoView` and keyboard scrolling (the host's: it knows how far each box scrolls).
+
+## Document ABI 19: fixed position
+
+No structure changes: `LF_UI_POSITION_FIXED` (3; C# `UiPosition.Fixed`) is CSS `position: fixed` with the root as the
+viewport, as Chromium lays out and paints it (measured in Edge 158):
+
+- out of flow, laid out in the root's padding box whatever its ancestors (a positioned ancestor is not its containing
+  block): its insets and percentages refer to the root's; without insets, at its static position, where the layout
+  puts it in its parent, whatever any box is scrolled;
+- always a stacking context (its `z-index`, else 0), painted in its parent stacking context's order like any;
+- drawn, hit (`hit_test`, `cursor_at`, pointer events) and in the accessibility tree where it is laid out: no scroll
+  offset of a box it is in moves it (offsets of scroll containers inside it move what they hold), and no clip of a box
+  it is in cuts it off but the root's; the display list closes the clips open around it and opens them again after;
+- it adds nothing to the scrollable overflow of the boxes it is in.
+
+A fixed box inside a clip with no room (a scroll container of no width or height) is neither painted nor hit, which
+Chromium paints. Document ABIs 1 to 18 are refused; 82 static asserts. The managed `LilyFrame.Layout` has no fixed
+position.

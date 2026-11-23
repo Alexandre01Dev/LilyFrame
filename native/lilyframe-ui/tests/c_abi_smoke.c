@@ -36,7 +36,9 @@ _Static_assert(sizeof(lf_ui_key_input) == 40 && offsetof(lf_ui_key_input, node) 
 _Static_assert(sizeof(lf_ui_key_event) == 48 && offsetof(lf_ui_key_event, target) == 24, "key event layout");
 _Static_assert(sizeof(lf_ui_access_node) == 56 && offsetof(lf_ui_access_node, bounds) == 40, "access node layout");
 _Static_assert(sizeof(lf_ui_access_info) == 24 && offsetof(lf_ui_access_info, focused) == 16, "access info layout");
-_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 17u, "static position (document ABI 8)");
+_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 19u, "static position (document ABI 8)");
+_Static_assert(LF_UI_POSITION_FIXED == 3u, "fixed position (document ABI 19)");
+_Static_assert(sizeof(lf_ui_scroll) == 48 && offsetof(lf_ui_scroll, x) == 16 && offsetof(lf_ui_scroll, max_y) == 40, "scroll states (document ABI 18)");
 _Static_assert(LF_UI_DISPLAY_INLINE == 4u && LF_UI_DISPLAY_INLINE_BLOCK == 5u && LF_UI_DISPLAY_INLINE_FLEX == 6u && LF_UI_CONTENT_BREAK == 3u, "inline formatting (document ABI 13)");
 _Static_assert(offsetof(lf_ui_style, vertical_align) == 588 && offsetof(lf_ui_style, vertical_align_value) == 592 && LF_UI_VERTICAL_ALIGN_MIDDLE == 5u && LF_UI_VERTICAL_ALIGN_PERCENT == 9u, "vertical-align (document ABI 14)");
 _Static_assert(LF_UI_WHITE_SPACE_PRE == 2u && LF_UI_WHITE_SPACE_PRE_WRAP == 3u && LF_UI_WHITE_SPACE_PRE_LINE == 4u && LF_UI_WHITE_SPACE_BREAK_SPACES == 5u, "white-space (document ABI 14)");

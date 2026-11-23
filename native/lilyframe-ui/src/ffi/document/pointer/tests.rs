@@ -544,3 +544,133 @@ fn node_states_report_hover_and_press_from_every_pointer() {
     };
     assert_eq!(states[2], STATE_HOVERED);
 }
+
+/// Scrolling through the C ABI (document ABI 18): a 100 × 100 column with `overflow: auto` holding 60 then 240 scrolls
+/// 200 down; each entry's state comes back clamped (a box that does not scroll at 0, an unknown node all zero); a
+/// non-finite offset is malformed at its entry and changes nothing; hit-testing sees the content where it scrolls.
+#[test]
+fn scroll_offsets_round_trip_through_the_abi() {
+    let mut handle = null_mut();
+    // SAFETY: live writable slot.
+    assert_eq!(
+        unsafe { lf_ui_document_create(DOCUMENT_ABI_VERSION, 4, &mut handle) },
+        OK
+    );
+    let mut page = insert(None, 100.0, 100.0, 0.0);
+    page.style = fixed_raw(100.0, 100.0, 0.0, 0.0, true, 0);
+    page.style.overflow = 3;
+    let operations = [
+        page,
+        insert(Some(0), 100.0, 60.0, 0.0),
+        insert(Some(0), 100.0, 240.0, 0.0),
+    ];
+    let mut ids = [RawNodeId::default(); 3];
+    let mut commands = [RawSceneCommand::default(); 8];
+    let mut batch = RawBatchResult::default();
+    // SAFETY: distinct live buffers used only by this call.
+    let status = unsafe {
+        lf_ui_document_apply(
+            handle,
+            0,
+            operations.as_ptr(),
+            3,
+            null(),
+            0,
+            ids.as_mut_ptr(),
+            3,
+            commands.as_mut_ptr(),
+            8,
+            None,
+            null_mut(),
+            &mut batch,
+        )
+    };
+    assert_eq!(status, OK);
+    let [page, first, second] = ids;
+    let entry = |node: RawNodeId, x: f64, y: f64| RawScroll {
+        node,
+        x,
+        y,
+        ..RawScroll::default()
+    };
+    let unknown = RawNodeId { slot: 77, ..page };
+    let scrolls = [
+        entry(page, 30.0, 50.0),
+        entry(first, 5.0, 5.0),
+        entry(unknown, 1.0, 1.0),
+    ];
+    let mut states = [RawScroll::default(); 3];
+    let mut result = RawPointerResult::default();
+    // SAFETY: distinct live buffers; capacity 2 is below the entry count.
+    let status = unsafe {
+        lf_ui_document_set_scroll(
+            handle,
+            scrolls.as_ptr(),
+            3,
+            states.as_mut_ptr(),
+            2,
+            &mut result,
+        )
+    };
+    assert_eq!((status, result.count), (BUFFER_TOO_SMALL, 3));
+    let bad = [entry(page, 0.0, 10.0), entry(page, f64::INFINITY, 0.0)];
+    // SAFETY: as above.
+    let status = unsafe {
+        lf_ui_document_set_scroll(handle, bad.as_ptr(), 2, states.as_mut_ptr(), 3, &mut result)
+    };
+    assert_eq!((status, result.error_input), (MALFORMED_INPUT, 1));
+    // SAFETY: as above, with enough capacity.
+    let status = unsafe {
+        lf_ui_document_set_scroll(
+            handle,
+            scrolls.as_ptr(),
+            3,
+            states.as_mut_ptr(),
+            3,
+            &mut result,
+        )
+    };
+    assert_eq!((status, result.count), (OK, 3));
+    let scrolled = RawScroll {
+        node: page,
+        x: 0.0,
+        y: 50.0,
+        max_x: 0.0,
+        max_y: 200.0,
+    };
+    let still = RawScroll {
+        node: first,
+        ..RawScroll::default()
+    };
+    assert_eq!(states, [scrolled, still, RawScroll::default()]);
+    // Read back; the malformed call changed nothing before.
+    let mut read = [RawScroll::default(); 3];
+    // SAFETY: as above.
+    let status = unsafe {
+        lf_ui_document_scroll_states(
+            handle,
+            [page, first, unknown].as_ptr(),
+            3,
+            read.as_mut_ptr(),
+            3,
+            &mut result,
+        )
+    };
+    assert_eq!((status, read), (OK, states));
+    // The second child, drawn from 10, is under (50, 20); the first is above.
+    let mut hit = [RawNodeId::default(); 1];
+    // SAFETY: as above.
+    let status = unsafe {
+        lf_ui_document_hit_test(
+            handle,
+            [RawPoint { x: 50.0, y: 20.0 }].as_ptr(),
+            1,
+            hit.as_mut_ptr(),
+            1,
+            &mut result,
+        )
+    };
+    assert_eq!((status, hit[0]), (OK, second));
+    // SAFETY: the handle is live and destroyed once.
+    unsafe { lf_ui_document_destroy(handle) };
+}

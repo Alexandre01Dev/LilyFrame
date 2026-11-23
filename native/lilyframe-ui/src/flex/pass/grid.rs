@@ -681,20 +681,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 padding,
                 (gutter_width, gutter_height),
             )?;
-        } else {
-            self.position_absolute(
-                node,
-                depth,
-                child_base,
-                child_count,
-                result_base,
-                used_width,
-                used_height,
-                padding,
-                None,
-                (gutter_width, gutter_height),
-            )?;
         }
+        // Fixed children (and absolute ones when the grid does not contain them): the root's, or pending.
+        let contains = self.contains_absolutes(node, &style);
+        self.position_absolute(
+            node,
+            depth,
+            child_base,
+            child_count,
+            result_base,
+            used_width,
+            used_height,
+            padding,
+            None,
+            (gutter_width, gutter_height),
+            contains,
+        )?;
         self.end_grid_frame(&frame);
         self.finish(depth, child_base, child_count, result_base)?;
         if self.contains_absolutes(node, &style) {

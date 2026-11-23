@@ -285,6 +285,17 @@ pub enum Position {
     Absolute,
     /// In flow, insets ignored; not a containing block: absolute descendants belong to an ancestor.
     Static,
+    /// Out of flow, placed in the root's padding box (the viewport's) whatever its ancestors (CSS 2 §9.6.1), and
+    /// a stacking context; drawn where it is laid out whatever its ancestors scroll, clipped by none of them but the
+    /// root.
+    Fixed,
+}
+
+impl Position {
+    /// Out of flow: absolutely positioned or fixed.
+    pub const fn out_of_flow(self) -> bool {
+        matches!(self, Position::Absolute | Position::Fixed)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
