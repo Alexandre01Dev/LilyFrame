@@ -11,7 +11,9 @@ use crate::scrollbar::{ScrollbarKind, ScrollbarStyle};
 /// Bundle format 6: the core's style at document ABI 23 and on (784 bytes), a text's font size a double, a replaced
 /// element's natural size (tag 28) for the core to measure its leaf by, align normal (document ABI 24); a gauge (tag
 /// 29) and a list box's choice (tag 30).
-pub const VERSION: u32 = 6;
+/// The format this reader writes of and takes (6 too: format 7 only adds the IFRAME record, tag 31).
+pub const VERSION: u32 = 7;
+pub const OLDEST_VERSION: u32 = 6;
 
 /// A little-endian reader over a byte slice; every read is checked.
 pub struct Reader<'a> {
@@ -178,8 +180,8 @@ impl Bundle {
             return Err("not a LilyFrame bundle".into());
         }
         let version = r.u32().ok_or("truncated header")?;
-        if version != VERSION {
-            return Err(format!("bundle version {version}, this reader takes {VERSION}"));
+        if !(OLDEST_VERSION..=VERSION).contains(&version) {
+            return Err(format!("bundle version {version}, this reader takes {OLDEST_VERSION} to {VERSION}"));
         }
         r.u32().ok_or("truncated header")?;
         let mut bundle = Bundle::default();

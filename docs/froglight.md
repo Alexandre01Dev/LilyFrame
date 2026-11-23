@@ -129,13 +129,14 @@ What `froglight` does:
   frame being shown stretched; between frames it waits for input (`MsgWaitForMultipleObjectsEx`) and gives the working set back
   after two quiet seconds.
 
-## The bundle (`.lfb`, format 6)
+## The bundle (`.lfb`, format 7)
 
 All numbers are little-endian. A file is:
 
-- the magic `LFBUNDLE`, then the version (u32, 6: the core's style at document ABI 23 and on, 784 bytes; a text
+- the magic `LFBUNDLE`, then the version (u32, 7: the core's style at document ABI 23 and on, 784 bytes; a text
   style's font size a double, fractional as CSS computes it; a replaced element's natural size, tag 28; align normal
-  as at ABI 24; a gauge, tag 29; a list box's choice, tag 30), then a reserved u32;
+  as at ABI 24; a gauge, tag 29; a list box's choice, tag 30; an iframe, tag 31; FrogLight reads 6 and 7), then a
+  reserved u32;
 - sections up to `END\0`. Each section is a 4-byte tag, a reserved u32, a u64 length, then its bytes. A reader skips
   any section it does not know.
 
@@ -161,7 +162,9 @@ More detail on the record-based sections:
   hover and pressed colours, a counter, the name, the tag, the label, the link, the z-index, the selection colours, a
   video, a replaced element's natural size (two doubles), a gauge (value, minimum, maximum, low, high, optimum,
   indeterminate, a colour well's colour), a list box's or option's choice (chosen, disabled, multiple, the list's text
-  colour).
+  colour), an iframe (`page::Iframe`, the C# `LilyIframe`: a byte saying which of src, the site's file it names, the
+  web address it names, srcdoc, name, title, and a web view's two delays follow; a byte of flags: scripts allowed,
+  scrolling="no", loading="lazy", data-lily-webview, kept alive; then those strings and doubles).
 - **Form controls** (format 6, as the C# host since lf-lily-desktop-host 46cc14d1): a list box's options are rows of
   boxes and texts in the records (a chosen one white on #767676); a click chooses one (Ctrl adds or takes one away in a
   multiple list), the arrows move the choice while it has the focus. A slider, a colour well, a progress bar and a meter

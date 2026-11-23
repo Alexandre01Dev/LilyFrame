@@ -93,6 +93,33 @@ pub enum Control {
     Meter = 12,
 }
 
+/// An `<iframe>`: the page it shows and how (bundle format 7, the C# `LilyIframe` less its site and options).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Iframe {
+    /// The `src` attribute as written (trimmed).
+    pub source: Option<String>,
+    /// The file `source` names in the site (absolute).
+    pub file: Option<String>,
+    /// The http or https address `source` names (a web view loads it).
+    pub url: Option<String>,
+    /// The `srcdoc` attribute: the page itself, which wins over `source`.
+    pub srcdoc: Option<String>,
+    pub name: Option<String>,
+    pub title: Option<String>,
+    /// Whether its scripts may run (not in a `sandbox` without `allow-scripts`).
+    pub scripts: bool,
+    /// `scrolling="no"`: its page does not scroll.
+    pub no_scrolling: bool,
+    /// `loading="lazy"`: loaded once it comes near the view.
+    pub lazy: bool,
+    /// `data-lily-webview`: shown by the platform's web view (the web view module), not by LilyFrame.
+    pub webview: bool,
+    /// A web view's delays when hidden, in seconds (None: the module's defaults), and never suspended nor unloaded.
+    pub suspend_after: Option<f64>,
+    pub unload_after: Option<f64>,
+    pub keep_alive: bool,
+}
+
 /// A slider's, progress bar's or meter's value, its range and a meter's regions; a colour well's colour in `rgba`
 /// (the C# `LilyGauge`).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -222,6 +249,8 @@ pub struct Node {
     pub disabled: bool,
     pub multiple: bool,
     pub list_text_rgba: u32,
+    /// An iframe's page and how it is shown (bundle format 7).
+    pub iframe: Option<Box<Iframe>>,
 }
 
 /// The properties a bundle record carries, by tag.
@@ -256,6 +285,7 @@ pub mod prop {
     pub const NATURAL: u16 = 28;
     pub const GAUGE: u16 = 29;
     pub const CHOICE: u16 = 30;
+    pub const IFRAME: u16 = 31;
     pub const COUNT: usize = 28;
 }
 
@@ -457,6 +487,33 @@ impl Node {
                 (self.checked, self.disabled, self.multiple) = (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0);
                 self.list_text_rgba = r.u32()?;
             }
+            prop::IFRAME => {
+                let (present, flags) = (r.u8()?, r.u8()?);
+                let mut strings: [Option<String>; 6] = Default::default();
+                for (i, s) in strings.iter_mut().enumerate() {
+                    if present & (1 << i) != 0 {
+                        *s = Some(r.str()?);
+                    }
+                }
+                let suspend_after = if present & 64 != 0 { Some(r.f64()?) } else { None };
+                let unload_after = if present & 128 != 0 { Some(r.f64()?) } else { None };
+                let [source, file, url, srcdoc, name, title] = strings;
+                self.iframe = Some(Box::new(Iframe {
+                    source,
+                    file,
+                    url,
+                    srcdoc,
+                    name,
+                    title,
+                    scripts: flags & 1 != 0,
+                    no_scrolling: flags & 2 != 0,
+                    lazy: flags & 4 != 0,
+                    webview: flags & 8 != 0,
+                    keep_alive: flags & 16 != 0,
+                    suspend_after,
+                    unload_after,
+                }));
+            }
             _ => {}
         }
         Some(())
@@ -506,6 +563,7 @@ impl Node {
                 (self.checked, self.disabled, self.multiple, self.list_text_rgba) =
                     (from.checked, from.disabled, from.multiple, from.list_text_rgba);
             }
+            prop::IFRAME => self.iframe = from.iframe.clone(),
             _ => {}
         }
     }
@@ -559,6 +617,7 @@ impl Node {
             (self.checked, self.disabled, self.multiple, self.list_text_rgba)
                 == (other.checked, other.disabled, other.multiple, other.list_text_rgba),
         );
+        check(prop::IFRAME, self.iframe == other.iframe);
         out
     }
 
@@ -965,5 +1024,55 @@ impl Page {
             last = child;
         }
         last
+    }
+}
+
+#[cfg(test)]
+mod iframe_record_tests {
+    use super::Node;
+    use lilyframe_compiler::node::{Iframe, Node as CompiledNode, Tree};
+    use lilyframe_compiler::ui::UiStyle;
+
+    fn round_trip(iframe: Iframe) -> super::Iframe {
+        let mut tree = Tree::default();
+        let mut node = CompiledNode::new(UiStyle::initial());
+        node.iframe = Some(Box::new(iframe));
+        let id = tree.add_node(node);
+        let index = std::collections::HashMap::from([(id, 0)]);
+        let bytes = lilyframe_compiler::record::record(&tree, id, &index);
+        *Node::from_record(&bytes).expect("the record reads").iframe.expect("an iframe")
+    }
+
+    #[test]
+    fn an_iframe_record_reads_as_written() {
+        let f = round_trip(Iframe {
+            source: Some("frame.html".into()),
+            file: Some("C:\\site\\frame.html".into()),
+            url: None,
+            srcdoc: Some("<p>Hello</p>".into()),
+            name: None,
+            title: Some("A frame".into()),
+            scripts: true,
+            no_scrolling: true,
+            lazy: false,
+            webview: true,
+            suspend_after: Some(2.5),
+            unload_after: None,
+            keep_alive: false,
+        });
+        assert_eq!(f.source.as_deref(), Some("frame.html"));
+        assert_eq!(f.file.as_deref(), Some("C:\\site\\frame.html"));
+        assert_eq!((f.url.as_deref(), f.name.as_deref()), (None, None));
+        assert_eq!(f.srcdoc.as_deref(), Some("<p>Hello</p>"));
+        assert_eq!(f.title.as_deref(), Some("A frame"));
+        assert_eq!((f.scripts, f.no_scrolling, f.lazy, f.webview, f.keep_alive), (true, true, false, true, false));
+        assert_eq!((f.suspend_after, f.unload_after), (Some(2.5), None));
+    }
+
+    #[test]
+    fn a_web_address_iframe_with_nothing_else() {
+        let f = round_trip(Iframe { url: Some("https://example.com/".into()), lazy: true, ..Default::default() });
+        assert_eq!(f.url.as_deref(), Some("https://example.com/"));
+        assert!(f.source.is_none() && f.srcdoc.is_none() && f.lazy && !f.scripts);
     }
 }
