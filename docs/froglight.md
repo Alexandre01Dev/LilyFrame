@@ -34,6 +34,15 @@ A page compiled in the process is identical to the C# bundle's (hidden captures 
 html5-test-page: 100.00 %), compiled in 48-83 ms. Images are not decoded yet: `--site` shows none (a bundle still
 carries them).
 
+Its states come from its compilation, kept with the page, as the C# host's `LilyPageStates` does a page it compiled:
+`:hover`, `:active`, `:focus`, `:focus-visible` and `:focus-within` restyle it in place, and a resized window
+restyles its media queries and viewport units (width and height) before it is laid out. Where a resize would add or
+remove boxes (which a restyle in place cannot do, in either host), the page is compiled again for the window's size.
+The element with the focus keeps it when scripts make the page compile again. Hidden captures against the C# bundle
+(hovered, pressed and focused at 45 places on states, 12 on forms): identical; resized from 1000x1000 to 480-1300 px
+wide: identical to the page compiled at that size. The cost: the compilation stays in memory (about 27 MB more on
+bootstrap-cheatsheet's 2,328 nodes, half of it the compiler's node tree).
+
 FrogLight looks for `Engine.dll` in this order: `FROG_ENGINE`, beside the executable,
 `CLionProjects\FrogEngine-CPP-lf-d3d\cmake-build-release`, then the C# host's `Core\runtimes`. If the engine has
 Direct3D 11 and the interface memory profile (FrogEngine-CPP `lf-ui-d3d`), FrogLight asks for both:
@@ -60,7 +69,8 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   trim, right after it, and three frames later.
 - **Scripted input for captures**: `--tab n`, `--click x,y[;x,y…]`, `--wheel-at x,y,n`, `--key NAME`, `--move x,y`,
   `--hover x,y`, `--press x,y`, `--select-all`, `--select-word-at x,y`, `--select x0,y0,x1,y1`, `--edit name=text`,
-  `--type text`.
+  `--type text`; `--resize-window WxH` resizes the window itself (its client area, as the system does when the user
+  drags its border; one step each, so several make a drag), `--viewport WxH` lays the page out at that size inside it.
 - **Diagnostics**: `--stats` (frames drawn and skipped, and memory, every second); `--hidden --exit-after s` (the real
   loop in a hidden window, for memory at rest); `--self-test` (Win32 messages posted to the hidden window — the
   pointer, the wheel, End, Home, Tab — go through GLFW's callbacks to the page and are checked).
@@ -100,7 +110,9 @@ What `froglight` does:
   frame, one draw per run of quads sharing a texture and a clip);
 - rasterizes glyphs from the engine's FreeType fonts and uploads images as engine textures;
 - draws only when needed: after input or a resize, while something animates, at the caret's next blink, and twice a
-  second besides; between frames it waits for input (`MsgWaitForMultipleObjectsEx`) and gives the working set back
+  second besides; while the user drags the window's border (Windows keeps the thread in its modal loop, inside the
+  poll), it lays the page out and draws it from the resize callback, so the page follows the drag instead of the last
+  frame being shown stretched; between frames it waits for input (`MsgWaitForMultipleObjectsEx`) and gives the working set back
   after two quiet seconds.
 
 ## The bundle (`.lfb`, format 4)
@@ -276,8 +288,11 @@ The difference left is the text's rasterization.
 - **Smaller C# features**: middle-click autoscroll, macOS look-up, cursor `url()` images (the keyword shows instead).
 - **Work still done by the build tool**: rasterizing SVG (drawn at the compiled size and scaled otherwise), decoding
   images (PNG and JPEG). A native SVG rasterizer and image decoders would remove the C# step.
-- **Viewport units on resize**: lengths in `vh` stay at the compiled height; `vw` is sampled every 10 px.
-- **State changes the C# host also cannot apply**: a state that adds or removes boxes.
+- **Viewport units on resize** (a bundle's page): lengths in `vh` stay at the compiled height; `vw` is sampled every
+  10 px. A page compiled in the process follows the window exactly.
+- **State changes the C# host also cannot apply**: a state that adds or removes boxes (a `::before` it gives content).
+- **Scripts while the window is dragged**: their timers wait for the drag to end (the frame drawn meanwhile is the
+  page's, not the scripts').
 - **Script changes in a bundle's page**: structural changes and restyling need the compiler; with `--site` the page is
   compiled again at each such change (the whole page: fast for small pages, not incremental yet).
 - **Checkboxes and radio buttons**: the C# host draws them through its SVG renderer (LilyTogglePainter, LilySvg);

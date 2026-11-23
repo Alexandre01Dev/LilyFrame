@@ -232,6 +232,11 @@ impl Scripts {
 
     /// The frame's turn: the timers due by now (requestAnimationFrame among them), what they changed applied.
     pub fn frame(&mut self, world: &mut dyn JsWorld, view: &mut View) {
+        // A window resized across a breakpoint that adds or removes boxes: the page compiled again for its size.
+        if view.recompile_wanted && self.live.is_some() {
+            view.recompile_wanted = false;
+            self.recompile(view);
+        }
         let now = self.started.elapsed().as_secs_f64() * 1000.0;
         if self.next_due.is_some_and(|due| due > now) {
             return;
@@ -335,6 +340,33 @@ impl Scripts {
         true
     }
 
+    /// A page compiled in the process compiled again, for the window as it is now, and shown in place of the old.
+    fn recompile(&mut self, view: &mut View) {
+        let Some(live) = self.live.as_mut() else { return };
+        live.set_viewport(view.bounds.w as f64, view.bounds.h as f64);
+        // The element with the focus keeps it in the page compiled again.
+        let (focused, visible) = view.doc.focused();
+        let focused = focused.and_then(|n| element_of(&view.page, &self.data.borrow().node_element, n));
+        match live.compile() {
+            Ok(mut bundle) => match crate::page::Page::from_bundle(&bundle) {
+                Ok(page) => {
+                    let page = page.with_live(bundle.live.take());
+                    if let Err(e) = view.replace_page(page, &bundle.faces) {
+                        eprintln!("scripts: the page compiled again cannot be shown: {e}");
+                    } else {
+                        self.compiles += 1;
+                        if let Some(dom) = bundle.dom.take() {
+                            self.bind(&dom);
+                        }
+                        view.refocus = focused.and_then(|e| self.data.borrow().element_node.get(&e).map(|&n| (n, visible)));
+                    }
+                }
+                Err(e) => eprintln!("scripts: the page compiled again is malformed: {e}"),
+            },
+            Err(e) => eprintln!("scripts: {e}"),
+        }
+    }
+
     /// The element and text maps of a DOM (after the page is compiled again).
     fn bind(&mut self, dom: &Dom) {
         let mut data = self.data.borrow_mut();
@@ -391,24 +423,7 @@ impl Scripts {
         }
         // A page compiled in the process is compiled again, with what changed (a text changed in place needs nothing).
         if (self.needs_compile > before || props) && compile {
-            if let Some(live) = self.live.as_mut() {
-                match live.compile() {
-                    Ok(mut bundle) => match crate::page::Page::from_bundle(&bundle) {
-                        Ok(page) => {
-                            if let Err(e) = view.replace_page(page, &bundle.faces) {
-                                eprintln!("scripts: the page compiled again cannot be shown: {e}");
-                            } else {
-                                self.compiles += 1;
-                                if let Some(dom) = bundle.dom.take() {
-                                    self.bind(&dom);
-                                }
-                            }
-                        }
-                        Err(e) => eprintln!("scripts: the page compiled again is malformed: {e}"),
-                    },
-                    Err(e) => eprintln!("scripts: {e}"),
-                }
-            }
+            self.recompile(view);
             return;
         }
         if self.needs_compile > before && !self.reported && self.live.is_none() {

@@ -111,22 +111,75 @@ pub fn mb(bytes: usize) -> String {
     format!("{:.1} MB", bytes as f64 / 1048576.0)
 }
 
-/// The window GLFW made for a title (its class is GLFW30), hidden or not.
+/// The window GLFW made for a title (its class is GLFW30), hidden or not: this process's own (another FrogLight may
+/// show the same page).
 pub fn find_window(title: &str) -> Option<usize> {
     #[cfg(windows)]
     {
+        use std::ffi::c_void;
         #[link(name = "user32")]
         unsafe extern "system" {
-            fn FindWindowW(class: *const u16, title: *const u16) -> *mut std::ffi::c_void;
+            fn FindWindowExW(parent: *mut c_void, after: *mut c_void, class: *const u16, title: *const u16) -> *mut c_void;
+            fn GetWindowThreadProcessId(window: *mut c_void, process: *mut u32) -> u32;
         }
         let class: Vec<u16> = "GLFW30".encode_utf16().chain(Some(0)).collect();
         let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
-        // SAFETY: both strings are NUL-terminated.
-        let h = unsafe { FindWindowW(class.as_ptr(), title.as_ptr()) };
-        return (!h.is_null()).then_some(h as usize);
+        let me = std::process::id();
+        let mut after = std::ptr::null_mut();
+        loop {
+            // SAFETY: both strings are NUL-terminated; `after` is null or a window the previous call returned.
+            let h = unsafe { FindWindowExW(std::ptr::null_mut(), after, class.as_ptr(), title.as_ptr()) };
+            if h.is_null() {
+                return None;
+            }
+            let mut process = 0u32;
+            // SAFETY: a window handle, and a process id to fill.
+            unsafe { GetWindowThreadProcessId(h, &mut process) };
+            if process == me {
+                return Some(h as usize);
+            }
+            after = h;
+        }
     }
     #[cfg(not(windows))]
     None
+}
+
+/// Resizes a window so its client area is `width` by `height` (as the user dragging its border ends up; for
+/// `--resize-window`).
+pub fn set_client_size(window: usize, width: i32, height: i32) {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        #[derive(Default)]
+        struct Rect {
+            left: i32,
+            top: i32,
+            right: i32,
+            bottom: i32,
+        }
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetWindowRect(window: *mut std::ffi::c_void, rect: *mut Rect) -> i32;
+            fn GetClientRect(window: *mut std::ffi::c_void, rect: *mut Rect) -> i32;
+            fn SetWindowPos(window: *mut std::ffi::c_void, after: *mut std::ffi::c_void, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+        }
+        const SWP_NOMOVE: u32 = 0x2;
+        const SWP_NOZORDER: u32 = 0x4;
+        const SWP_NOACTIVATE: u32 = 0x10;
+        // Posted to the window's thread when called from another (as --resize-window does).
+        const SWP_ASYNCWINDOWPOS: u32 = 0x4000;
+        let h = window as *mut std::ffi::c_void;
+        let (mut outer, mut inner) = (Rect::default(), Rect::default());
+        // SAFETY: a window handle FindWindowW returned, and rectangles to fill.
+        unsafe {
+            GetWindowRect(h, &mut outer);
+            GetClientRect(h, &mut inner);
+            let dx = (outer.right - outer.left) - (inner.right - inner.left);
+            let dy = (outer.bottom - outer.top) - (inner.bottom - inner.top);
+            SetWindowPos(h, std::ptr::null_mut(), 0, 0, width + dx, height + dy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        }
+    }
 }
 
 /// Posts a window message, as the system would (for --self-test).

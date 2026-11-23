@@ -151,6 +151,8 @@ pub struct Bundle {
     pub scripts: Vec<crate::bytecode::Bytecode>,
     /// The page's DOM for its scripts (`DOMS`), when it was compiled from HTML.
     pub dom: Option<crate::scripts::Dom>,
+    /// A page compiled in the process: its compilation, for its states (it has no STAT or MDIA section).
+    pub live: Option<crate::live::LiveStates>,
 }
 
 impl Bundle {

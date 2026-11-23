@@ -2,15 +2,61 @@
 //! file: the page, its DOM for its scripts (each node an id, as the C# bundle writer numbers them), and the changes
 //! scripts report applied to the compiler's DOM, which is compiled again (the C# host's `LilyFrameScripts` rule).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage};
 use lilyframe_compiler::html::{self, Dom, Element, ElementId, DOCUMENT};
-use lilyframe_compiler::record::{node_section, read_nodes};
+use lilyframe_compiler::node::NodeId;
+use lilyframe_compiler::record::{node_section, read_nodes, record};
 use lilyframe_compiler::site::{decode_text, desktop_options, platform_faces, site_options, viewport_root};
 
 use crate::bundle::Bundle;
 use crate::json::{self, Json};
+
+/// A compiled page's states (`:hover`, `:active`, `:focus`, media queries, viewport units): its compilation, which
+/// restyles its nodes in place (the C# `LilyPageStates`), and each node's place in the page.
+pub struct LiveStates {
+    page: CompiledPage,
+    /// Each node of the page by its place, and back.
+    nodes: Vec<NodeId>,
+    index: HashMap<NodeId, i32>,
+}
+
+impl std::fmt::Debug for LiveStates {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LiveStates({} nodes)", self.nodes.len())
+    }
+}
+
+impl LiveStates {
+    /// The records of the nodes a change patched, by their place.
+    fn records(&self, patched: HashSet<NodeId>) -> Vec<(usize, Vec<u8>)> {
+        let mut out: Vec<(usize, Vec<u8>)> =
+            patched.iter().filter_map(|n| self.index.get(n).map(|&i| (i as usize, record(&self.page.tree, *n, &self.index)))).collect();
+        out.sort_unstable_by_key(|e| e.0);
+        out
+    }
+
+    /// The page restyled for these states (nodes by their place: the one under the pointer, the pressed one, the
+    /// focused one and whether the keyboard focused it); the records of the nodes that changed.
+    pub fn apply(&mut self, hover: Option<usize>, active: Option<usize>, focus: Option<(usize, bool)>) -> Vec<(usize, Vec<u8>)> {
+        let node = |i: Option<usize>| i.and_then(|i| self.nodes.get(i).copied());
+        let (hovered, pressed, focused) = (node(hover), node(active), node(focus.map(|f| f.0)));
+        let (_, patched) = self.page.apply_states(hovered, pressed, focused, focus.is_some_and(|f| f.1));
+        self.records(patched)
+    }
+
+    /// The boxes states and resizes should have added or removed, which are not (they restyle boxes in place).
+    pub fn unapplied(&self) -> u32 {
+        self.page.unapplied()
+    }
+
+    /// The page for a window of this size; the records of the nodes that changed.
+    pub fn resize(&mut self, width: f64, height: f64) -> Vec<(usize, Vec<u8>)> {
+        let (_, patched) = self.page.resize(width, height);
+        self.records(patched)
+    }
+}
 
 /// A page of a site, kept to be compiled again.
 pub struct LiveSite {
@@ -54,19 +100,27 @@ impl LiveSite {
         &self.root
     }
 
+    /// The window the page is compiled for from now on (it was resized).
+    pub fn set_viewport(&mut self, width: f64, height: f64) {
+        if width > 0.0 && height > 0.0 {
+            (self.width, self.height) = (width, height);
+        }
+    }
+
     /// The page compiled from its DOM as it is now, as a bundle (in memory): its nodes in their window, the fonts they
     /// use, and its DOM for its scripts.
     pub fn compile(&mut self) -> Result<Bundle, String> {
         let dom = std::mem::take(&mut self.dom);
         let mut page = compile_dom(dom, CompileOptions { viewport_width: self.width, viewport_height: self.height, ..self.options.clone() });
         self.compiles += 1;
-        let bundle = self.bundle(&mut page);
-        self.dom = std::mem::take(&mut page.dom);
+        let dom = std::mem::take(&mut page.dom);
+        let bundle = self.bundle(page, &dom);
+        self.dom = dom;
         bundle
     }
 
-    fn bundle(&self, page: &mut CompiledPage) -> Result<Bundle, String> {
-        let Some(root) = viewport_root(page) else {
+    fn bundle(&self, mut page: CompiledPage, dom: &Dom) -> Result<Bundle, String> {
+        let Some(root) = viewport_root(&mut page) else {
             return Err(format!("the page is not compiled: {}", page.unsupported.join("; ")));
         };
         let section = node_section(&page.tree, root);
@@ -102,7 +156,7 @@ impl LiveSite {
         }
         bundle.meta.insert("viewport.width".into(), lilyframe_compiler::number::format_double(self.width));
         bundle.meta.insert("viewport.height".into(), lilyframe_compiler::number::format_double(self.height));
-        bundle.meta.insert("states".into(), "0".into());
+        bundle.meta.insert("states".into(), if page.has_states() { "1" } else { "0" }.into());
         // The DOM for the scripts: the tree, each element's node, the scripts' files.
         let mut map = Vec::new();
         for (&element, &node) in &page.built {
@@ -113,8 +167,8 @@ impl LiveSite {
         map.sort_unstable();
         let mut sources = HashMap::new();
         let directory = self.file.rsplit_once('\\').map_or("", |d| d.0).to_string();
-        for n in nodes_and_self(&page.dom, DOCUMENT) {
-            let e = &page.dom[n];
+        for n in nodes_and_self(dom, DOCUMENT) {
+            let e = &dom[n];
             if e.tag == "script" {
                 if let Some(src) = e.attr("src").filter(|s| !s.contains("://") && !s.starts_with("//")) {
                     let path = lilyframe_compiler::site::full_path(&format!("{directory}\\{}", lilyframe_compiler::site::unescape(src.split(['?', '#']).next().unwrap_or(""))));
@@ -126,10 +180,18 @@ impl LiveSite {
         }
         bundle.dom = Some(crate::scripts::Dom {
             href: format!("file:///{}", self.file.replace('\\', "/")),
-            document: self.tree_json(&page.dom, DOCUMENT),
+            document: self.tree_json(dom, DOCUMENT),
             map,
             sources,
         });
+        // A page with states keeps a copy of its DOM for them (the scripts change the site's).
+        if page.has_states() {
+            // What states do not read: the elements' list and the reports.
+            (page.elements, page.unsupported, page.warnings, page.not_drawn) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            page.built = HashMap::new();
+            page.dom = dom.clone();
+            bundle.live = Some(LiveStates { page, nodes: order, index });
+        }
         Ok(bundle)
     }
 

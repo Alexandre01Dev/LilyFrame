@@ -148,6 +148,13 @@ pub struct View {
     states_hover: Option<usize>,
     states_key: (Option<(f32, f32)>, f32, u64),
     states_width: f32,
+    states_height: f32,
+    /// A page compiled in the process that a resize could not restyle in place (it adds or removes boxes): to be
+    /// compiled again for the window's size.
+    pub recompile_wanted: bool,
+    /// The node to focus once the page is laid out (the element that had the focus before the page was compiled
+    /// again), and whether visibly.
+    pub refocus: Option<(usize, bool)>,
     // Selecting with the mouse.
     pub(crate) selecting: bool,
     pub(crate) held: bool,
@@ -188,10 +195,12 @@ impl View {
             fonts.faces.entry(face.clone()).or_insert_with(|| file.clone());
         }
         let doc = Document::new(fonts, page.nodes.len()).map_err(|e| e.0)?;
-        let (bounds, scroll) = (self.bounds, self.scroll_y);
+        let (bounds, scroll, pointer) = (self.bounds, self.scroll_y, self.states_at);
         *self = View::new(page, doc, self.options.clone());
         self.bounds = bounds;
         self.scroll_y = scroll;
+        // The pointer is where it was: what it is over is looked for again in the new page.
+        self.states_at = pointer;
         Ok(())
     }
 
@@ -225,6 +234,9 @@ impl View {
             states_hover: None,
             states_key: (None, -1.0, u64::MAX),
             states_width: -1.0,
+            states_height: -1.0,
+            recompile_wanted: false,
+            refocus: None,
             selecting: false,
             held: false,
             presses: 0,
@@ -459,6 +471,11 @@ impl View {
 
     fn restyle(&mut self, state: StateKey) -> bool {
         let changes = self.page.set_state(state);
+        self.restyled(changes)
+    }
+
+    /// Tells the document what a change of states changed; whether something did.
+    fn restyled(&mut self, changes: Vec<crate::page::Changed>) -> bool {
         if changes.is_empty() {
             return false;
         }
@@ -494,8 +511,17 @@ impl View {
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
         self.bounds = bounds;
         self.wake = None;
-        // A window resized across a media query's width: the page as compiled for that width.
-        if self.options.states && self.states_width != bounds.w && bounds.w > 0.0 {
+        // A page compiled in the process follows the window's size (its media queries and viewport units restyled before
+        // it is laid out, as LilyFrameView does); a bundle's, the width ranges it was compiled for.
+        if self.options.states && self.page.is_live() {
+            if (self.states_width, self.states_height) != (bounds.w, bounds.h) && bounds.w > 0.0 && bounds.h > 0.0 {
+                (self.states_width, self.states_height) = (bounds.w, bounds.h);
+                let unapplied = self.page.unapplied();
+                let changes = self.page.resize(bounds.w as f64, bounds.h as f64);
+                self.restyled(changes);
+                self.recompile_wanted |= self.page.unapplied() > unapplied;
+            }
+        } else if self.options.states && self.states_width != bounds.w && bounds.w > 0.0 {
             self.states_width = bounds.w;
             let media = self.page.media_for(bounds.w as f64);
             if media != self.page.state().media {
@@ -504,6 +530,9 @@ impl View {
             }
         }
         self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
+        if let Some((n, visible)) = self.refocus.take() {
+            self.doc.focus(&self.page, Some(n), visible);
+        }
         if self.options.states && self.page.has_states && self.apply_states() {
             self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
         }

@@ -41,6 +41,11 @@ enum Event {
 
 thread_local! {
     static EVENTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
+    /// While the events are polled: a frame drawn from the resize callback (Windows keeps the thread in its modal
+    /// loop, inside the poll, while the user drags the window's border).
+    static LIVE_RESIZE: std::cell::Cell<Option<*mut dyn FnMut()>> = const { std::cell::Cell::new(None) };
+    /// How many frames were drawn from the resize callback (reported at --exit-after).
+    static LIVE_FRAMES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 fn push(e: Event) {
@@ -64,6 +69,13 @@ unsafe extern "C" fn on_scroll(_: *mut GlfwWindow, _dx: f64, dy: f64) {
 }
 unsafe extern "C" fn on_resize(_: i32, _: i32, _: i32) {
     push(Event::Resize);
+    // The page laid out and drawn at the new size now, not when the drag ends (until then Windows would show the last
+    // frame stretched). Taken out while it runs: a resize it causes does not draw again inside it.
+    if let Some(redraw) = LIVE_RESIZE.with(|h| h.take()) {
+        // SAFETY: set only around the poll, to a closure that outlives it (see the main loop).
+        unsafe { (*redraw)() };
+        LIVE_RESIZE.with(|h| h.set(Some(redraw)));
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -72,6 +84,10 @@ enum Step {
     Wheel(f32, f32, f32),
     Key(i32),
     Move(f32, f32),
+    /// The page laid out from now on at this size in the window (a window resized, for a hidden capture).
+    Viewport(f32, f32),
+    /// The window itself resized to this client size (as the user resizing it).
+    Window(i32, i32),
 }
 
 struct Args {
@@ -189,6 +205,16 @@ fn parse() -> Result<Args, String> {
                 a.size = Some((w.parse().map_err(|_| "--size WxH")?, h.parse().map_err(|_| "--size WxH")?));
             }
             "--scroll" => a.scroll = value(&mut i)?.parse().ok(),
+            "--viewport" => {
+                let v = value(&mut i)?;
+                let (w, h) = v.split_once('x').ok_or("--viewport WxH")?;
+                a.steps.push(Step::Viewport(w.parse().map_err(|_| "--viewport WxH")?, h.parse().map_err(|_| "--viewport WxH")?));
+            }
+            "--resize-window" => {
+                let v = value(&mut i)?;
+                let (w, h) = v.split_once('x').ok_or("--resize-window WxH")?;
+                a.steps.push(Step::Window(w.parse().map_err(|_| "--resize-window WxH")?, h.parse().map_err(|_| "--resize-window WxH")?));
+            }
             "--capture" => a.capture = Some(value(&mut i)?),
             "--site" => a.site = Some(value(&mut i)?),
             "--page" => a.page = value(&mut i)?,
@@ -558,10 +584,15 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     }
     let mut scripts: Option<lilyframe_host::scripts::Scripts> = None;
     let mut down_node: Option<usize> = None;
-    // A capture draws off screen: a render target the size of the window, read back at the end.
+    // A capture draws off screen: a render target the size of the window (or of the largest it is resized to), read
+    // back at the end.
     let target = if capture.is_some() {
         let (mut fbo, mut tex, mut rbo) = (0u32, 0u32, 0u32);
-        let status = unsafe { (e.engine_create_render_target)(fb_w, fb_h, &mut fbo, &mut tex, &mut rbo) };
+        let (rt_w, rt_h) = args.steps.iter().fold((fb_w, fb_h), |(w, h), s| match s {
+            Step::Window(sw, sh) => (w.max(*sw), h.max(*sh)),
+            _ => (w, h),
+        });
+        let status = unsafe { (e.engine_create_render_target)(rt_w, rt_h, &mut fbo, &mut tex, &mut rbo) };
         (status == 0).then_some(fbo)
     } else {
         None
@@ -581,6 +612,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut quiet_since = Instant::now();
     let mut trimmed = false;
     let mut steps_done = 0usize;
+    // `--viewport`: the size the page is laid out at, in place of the window's.
+    let mut viewport: Option<(f32, f32)> = None;
     let mut tabs = args.tabs;
     let mut trimmed_at: Option<u64> = None;
     let (mut drawn, mut skipped) = (0u64, 0u64);
@@ -590,10 +623,50 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     loop {
         if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
             let (ws, private) = sys::memory();
-            println!("exit: working set {}, private {}", sys::mb(ws), sys::mb(private));
+            println!(
+                "exit: working set {}, private {}; {} frames drawn while the window was resized",
+                sys::mb(ws),
+                sys::mb(private),
+                LIVE_FRAMES.with(|n| n.get())
+            );
             break;
         }
-        unsafe { (e.window_poll_events)() };
+        if target.is_none() {
+            // A window resized while the events are polled is drawn from the resize callback (see `on_resize`).
+            let mut redraw = || {
+                let (mut fw, mut fh, mut ww, mut wh) = (0, 0, 0, 0);
+                unsafe {
+                    (e.window_get_framebuffer_size)(window, &mut fw, &mut fh);
+                    (e.window_get_size)(window, &mut ww, &mut wh);
+                }
+                if fw <= 0 || fh <= 0 {
+                    return;
+                }
+                let scale = if ww > 0 { fw as f32 / ww as f32 } else { 1.0 };
+                host.scale = scale;
+                let bounds = match viewport {
+                    Some((w, h)) => Rect::new(0.0, 0.0, w, h),
+                    None => Rect::new(0.0, 0.0, fw as f32 / scale, fh as f32 / scale),
+                };
+                list.clear();
+                if view.frame(&mut host, &mut list, bounds, scale).is_err() {
+                    return;
+                }
+                unsafe { (e.render_set_viewport)(window) };
+                renderer.draw(e, &list, fw, fh, scale, 0xFFFFFFFF);
+                unsafe { (e.window_swap_buffers)(window) };
+                LIVE_FRAMES.with(|n| n.set(n.get() + 1));
+            };
+            let hook: *mut (dyn FnMut() + '_) = &mut redraw;
+            // SAFETY: the pointer is cleared right after the poll, while `redraw` is still alive; nothing else borrows
+            // what it captures meanwhile.
+            let hook: *mut (dyn FnMut() + 'static) = unsafe { std::mem::transmute(hook) };
+            LIVE_RESIZE.with(|h| h.set(Some(hook)));
+            unsafe { (e.window_poll_events)() };
+            LIVE_RESIZE.with(|h| h.set(None));
+        } else {
+            unsafe { (e.window_poll_events)() };
+        }
         if unsafe { (e.window_should_close)(window) } != 0 {
             break;
         }
@@ -708,7 +781,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         let scale = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 };
         host.scale = scale;
-        let bounds = Rect::new(0.0, 0.0, fb_w as f32 / scale, fb_h as f32 / scale);
+        let bounds = match viewport {
+            Some((w, h)) => Rect::new(0.0, 0.0, w, h),
+            None => Rect::new(0.0, 0.0, fb_w as f32 / scale, fb_h as f32 / scale),
+        };
         let frames = view.frames;
         // Captures' scripted input, as LilyFrameDesktop runs it: from the second frame, one step every other frame.
         if capture.is_some() || !args.steps.is_empty() {
@@ -770,6 +846,12 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         view.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x, y, button: 0, notches: n, shift: false });
                     }
                     Step::Key(k) => view.key(&mut host, k, keys::PRESS, 0),
+                    Step::Viewport(w, h) => viewport = Some((w, h)),
+                    Step::Window(w, h) => match sys::find_window(&title) {
+                        // From another thread, as the system resizes it: handled while the events are polled.
+                        Some(window) => drop(std::thread::spawn(move || sys::set_client_size(window, w, h))),
+                        None => println!("resize-window: the window is not found"),
+                    },
                 }
             }
         }

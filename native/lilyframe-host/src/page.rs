@@ -571,6 +571,9 @@ pub struct Page {
     applied: Vec<usize>,
     /// Whether the page has states at all (the bundle's `states` flag).
     pub has_states: bool,
+    /// A page compiled in the process: its compilation, which restyles it for each state and window size (none for a
+    /// bundle's page, whose states are its deltas).
+    live: Option<crate::live::LiveStates>,
 }
 
 /// What a change of states did to one node.
@@ -635,7 +638,49 @@ impl Page {
             key: StateKey::default(),
             applied: Vec::new(),
             has_states: bundle.meta.get("states").is_some_and(|v| v == "1"),
+            live: None,
         })
+    }
+
+    /// The page with its compilation's states (a page compiled in the process): they restyle it in place, as the C#
+    /// host's `LilyPageStates` does a page it compiled, rather than through a bundle's deltas and width ranges.
+    pub fn with_live(mut self, live: Option<crate::live::LiveStates>) -> Page {
+        if live.is_some() {
+            self.has_states = true;
+        }
+        self.live = live;
+        self
+    }
+
+    /// Whether the page's states come from its compilation (it then follows the window's size itself).
+    pub fn is_live(&self) -> bool {
+        self.live.is_some()
+    }
+
+    /// A page compiled in the process, for a window of this size: what its media queries and viewport units restyle.
+    pub fn resize(&mut self, width: f64, height: f64) -> Vec<Changed> {
+        let Some(live) = self.live.as_mut() else { return Vec::new() };
+        let records = live.resize(width, height);
+        self.assign_records(records)
+    }
+
+    /// The boxes the compilation's states and resizes should have added or removed, which are not.
+    pub fn unapplied(&self) -> u32 {
+        self.live.as_ref().map_or(0, |l| l.unapplied())
+    }
+
+    /// Nodes as their compilation patched them (their records).
+    fn assign_records(&mut self, records: Vec<(usize, Vec<u8>)>) -> Vec<Changed> {
+        let mut changes = Vec::new();
+        for (n, record) in records {
+            if n >= self.nodes.len() {
+                continue;
+            }
+            if let Some(value) = Node::from_record(&record) {
+                changes.extend(self.assign(n, value));
+            }
+        }
+        changes
     }
 
     /// The slot of `deltas` a width range is unpacked in (four kept; a slot in use is never given up).
@@ -692,6 +737,9 @@ impl Page {
 
     /// The media variant for a window this wide, if the page has one there.
     pub fn media_for(&self, width: f64) -> Option<usize> {
+        if self.live.is_some() {
+            return None;
+        }
         self.media.iter().position(|(from, to, _)| width >= *from && width < *to)
     }
 
@@ -704,6 +752,11 @@ impl Page {
     pub fn set_state(&mut self, key: StateKey) -> Vec<Changed> {
         if key == self.key {
             return Vec::new();
+        }
+        if let Some(live) = self.live.as_mut() {
+            self.key = key;
+            let records = live.apply(key.hover, key.active, key.focus);
+            return self.assign_records(records);
         }
         let media = key.media.and_then(|m| self.media_slot(m));
         let lookup = |map: &Vec<i32>, node: Option<usize>| -> Option<usize> {
@@ -741,6 +794,15 @@ impl Page {
                     }
                 }
             }
+            changes.extend(self.assign(n, value));
+        }
+        self.applied = next;
+        changes
+    }
+
+    /// Node `n` given `value` (its children and parent kept): what changed, if anything.
+    fn assign(&mut self, n: usize, mut value: Node) -> Option<Changed> {
+        {
             let current = &self.nodes[n];
             // What the host keeps for itself (a field's text as typed) is not the state's.
             let in_field = current.parent.is_some_and(|p| self.nodes[p].field.is_some()) && current.text.is_some();
@@ -750,7 +812,7 @@ impl Page {
             }
             let differing = current.differing(&value);
             if differing.is_empty() {
-                continue;
+                return None;
             }
             let (fields, semantics) = current.style.changes(&value.style);
             let text = differing.iter().any(|&t| t == prop::TEXT || t == prop::TEXT_STYLE);
@@ -769,10 +831,8 @@ impl Page {
             self.nodes[n] = value;
             self.nodes[n].children = children;
             self.nodes[n].parent = parent;
-            changes.push(Changed { node: n, fields, semantics, host, text });
+            Some(Changed { node: n, fields, semantics, host, text })
         }
-        self.applied = next;
-        changes
     }
 
     /// The nodes in pre-order (the core's insertion order): parents first, children in order.
