@@ -1,7 +1,7 @@
 # The C# compiler, file by file
 
-Reference: FrogEngine-Csharp `lf-lily-desktop-host` 421d29ed (merged into `lily/froglight-bundle`), the core at
-document ABI 36 (`lily/css-transforms` 6a4af0d merged here: transforms; direction, size containment, sticky, last
+Reference: FrogEngine-Csharp `lf-lily-desktop-host` 1a33e6d0 (merged into `lily/froglight-bundle`), the core at
+document ABI 37 (`lily/css-transforms` f7e5e0e merged here: transforms, rotations drawn; justify-self baseline at 36; direction, size containment, sticky, last
 baseline, subgrids, line clamping, flex-wrap balance since ABI 33; writing modes since ABI 25). Pages are
 compiled as Edge shows them: scripting on (a noscript not rendered), prefers-color-scheme from the platform (the
 Windows apps' theme, `site::platform_dark`). Oracle: `LilyFrameDesktop --site <dir> --size 1000x1000 --bundle x.lfb` (bundle
@@ -31,7 +31,12 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported |
 
-## Checked (at 421d29ed, document ABI 36)
+## Checked (at 1a33e6d0, document ABI 37)
+
+- A rotation, a skew or a flip is drawn (no longer reported as drawn untransformed); `lily-tests/rotate` NODE, STAT and
+  MDIA identical.
+
+## Checked before (at 421d29ed, document ABI 36)
 
 - `CssTransform.cs` is `compiler/transform.rs`; `LilyTransitions.cs` and `LilyAnimations.cs` are `motion.rs` for what
   the compiler builds (transition specs, timing functions, animation lists, keyframes computed as the element with
