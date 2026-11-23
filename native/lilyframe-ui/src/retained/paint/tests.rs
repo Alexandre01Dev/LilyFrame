@@ -7030,9 +7030,6 @@ fn rtl_lays_out_as_edge_does() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// A flex item with a ratio and a definite width keeps it whatever its height's limits (WPT css-flexbox
-/// `image-as-flexitem-size-001`, row 6: `width: 30px; max-height: 10px` is 30 x 10, `width: 10px; min-height: 30px` is
-
 /// `align-items: last baseline` as Edge 158 lays it out: in a flex row and a grid row the items' last baselines meet
 /// (boxes without lines synthesize theirs at their border box's bottom) with the group at the end, the line or row as
 /// tall as the largest distance above that baseline plus the largest below; in a flex column, at the end.
@@ -7989,7 +7986,7 @@ fn a_flex_row_is_never_narrower_than_its_min_content() {
             insert(Some(0), zero),
             insert(Some(1), flex),
             insert(Some(2), item),
-            insert(Some(3), float.clone()),
+            insert(Some(3), float),
             insert(Some(3), float),
         ],
         "",
@@ -8070,7 +8067,7 @@ fn space_around_centers_an_absolute_flex_child() {
                 insert(Some(0), flex),
                 insert(Some(1), absolute),
                 insert(Some(0), flexed),
-                insert(Some(3), item.clone()),
+                insert(Some(3), item),
                 insert(Some(3), item),
             ],
             "",
@@ -8115,7 +8112,7 @@ fn a_column_wrap_item_fits_in_its_line() {
             insert(None, root),
             insert(Some(0), column),
             insert(Some(1), item),
-            insert(Some(2), float.clone()),
+            insert(Some(2), float),
             insert(Some(2), float),
             insert(Some(1), wide),
         ],
