@@ -615,6 +615,8 @@ impl StylePatch {
         }
         if has(fields::POSITION) {
             to.position = from.position;
+            to.float = from.float;
+            to.clear = from.clear;
         }
         // The scrollbars' width goes with the overflow (document ABI 9).
         if has(fields::OVERFLOW) {
@@ -998,6 +1000,15 @@ impl Node {
     }
 }
 
+/// Replaced content: what the host measures, or a box without children or text that has a ratio of its own (how a
+/// host sends an image or a canvas whose natural size it knows).
+fn replaced(style: &Style, node: &Node) -> bool {
+    style.content.is_some()
+        || (style.text.is_none()
+            && node.first_child.is_none()
+            && style.layout.aspect_ratio.is_some())
+}
+
 /// Styles are stored canonically (every zero is +0), so equal styles are equal field by field.
 fn same_style(left: &Style, right: &Style) -> bool {
     left == right
@@ -1092,6 +1103,13 @@ impl LayoutSource for StagedTree<'_> {
 
     fn is_measured(&self, node: u32) -> bool {
         self.slots[node as usize].node.is_some() && self.styles[node as usize].is_measured()
+    }
+
+    fn is_replaced(&self, node: u32) -> bool {
+        self.slots[node as usize]
+            .node
+            .as_ref()
+            .is_some_and(|entry| replaced(&self.styles[node as usize], entry))
     }
 
     fn grid_text(&self, node: u32) -> Option<&str> {
@@ -2898,6 +2916,11 @@ impl UiDocument {
                 && let Some(tree) = tree.as_mut()
             {
                 tree.set_grid_text(id, &self.grids[slot as usize]).unwrap();
+            }
+            if replaced(&style, &node)
+                && let Some(tree) = tree.as_mut()
+            {
+                tree.set_replaced(id).unwrap();
             }
             assert_eq!(id.0 as usize, contents.len());
             contents.push(match (style.content, style.text) {

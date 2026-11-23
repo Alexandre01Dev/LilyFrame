@@ -17,17 +17,20 @@
 use std::borrow::Cow;
 
 use super::style::{
-    Align, AlignContent, BoxSizing, Display, EdgeLengths, Edges, FlexDirection, FlexWrap, Justify,
-    JustifyAlign, JustifyContent, Length, Overflow, Position, Style, margin_trim,
+    Align, AlignContent, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
+    Float, Justify, JustifyAlign, JustifyContent, Length, Overflow, Position, Style, margin_trim,
 };
 use super::{
     Constraints, ContentMeasurer, FlexError, MAX_FLEX_DEPTH, MeasureAxis, MeasureMode,
     MeasureRequest, NodeId, Size,
 };
 
+pub(crate) mod float;
 mod grid;
 mod inline_run;
 mod table;
+
+use float::FloatSpace;
 
 #[cfg(test)]
 pub(crate) use grid::PLACE_AGAINST_ITEMS;
@@ -61,6 +64,10 @@ pub(crate) trait LayoutSource {
     fn next_sibling(&self, node: u32) -> Option<u32>;
     fn parent(&self, node: u32) -> Option<u32>;
     fn is_measured(&self, node: u32) -> bool;
+    /// Whether a node is replaced content (an image, a canvas), not text or a container.
+    fn is_replaced(&self, _node: u32) -> bool {
+        false
+    }
     /// A node's grid strings (`crate::grid`'s syntax): a grid container's track lists, template areas and auto
     /// tracks, a grid item's line names, by part, NUL between them; `None` without any.
     fn grid_text(&self, _node: u32) -> Option<&str> {
@@ -118,6 +125,9 @@ pub(crate) const THROUGH: u8 = 4;
 pub(crate) const VERTICAL_BAR: u8 = 8;
 /// The box has a horizontal scrollbar (taken from its height).
 pub(crate) const HORIZONTAL_BAR: u8 = 16;
+/// The box laid floats out in its parent's block formatting context (`float.rs`): its layout is not cached, since a
+/// cached one would not place them again.
+pub(crate) const FLOATS: u8 = 32;
 
 /// A containing block's padding box, and where it starts in its border box.
 #[derive(Clone, Copy, Debug)]
@@ -534,6 +544,13 @@ pub(crate) struct Workspace {
     grid_cells: Vec<u8>,
     grid_order: Vec<u32>,
     grid_area_scratch: crate::grid::AreaScratch,
+    /// The floats of the block formatting contexts being laid out (`float.rs`), nested ones above, and a run's
+    /// floats (by child index) with their placed records until its lines are laid out.
+    exclusions: Vec<float::Exclusion>,
+    float_children: Vec<(u32, u32)>,
+    /// The rooms runs' lines got beside floats, for the painter (era-scoped, as the records they go with).
+    float_lines: Vec<float::FloatLines>,
+    float_rooms: Vec<float::Room>,
     /// Containers whose children the last pass walked for a content size (test instrumentation).
     #[cfg(test)]
     content_walks: usize,
@@ -578,6 +595,8 @@ impl Workspace {
         self.intrinsic_entries.clear();
         self.collapses.clear();
         self.last_baselines.clear();
+        self.float_lines.clear();
+        self.float_rooms.clear();
         let kept = self.compact_measures();
         for slots in &mut self.sources {
             let (measures, measure_count) = if kept {
@@ -635,6 +654,18 @@ impl Workspace {
         self.era
     }
 
+    /// The rooms the lines of a block container's run got beside floats, by the container's record's children (its
+    /// layout identity) and the run's first child: what the painter breaks the same lines with.
+    pub(crate) fn float_rooms(&self, children: u32, first: u32) -> Option<&[float::Room]> {
+        let lines = self
+            .float_lines
+            .iter()
+            .rev()
+            .find(|lines| lines.children == children && lines.first == first)?;
+        self.float_rooms
+            .get(lines.start as usize..(lines.start + lines.count) as usize)
+    }
+
     /// A record's last baseline (see [`BoxRecord::last`]).
     pub(crate) fn last_baseline(&self, record: &BoxRecord) -> Option<f64> {
         if record.last == NONE {
@@ -688,6 +719,8 @@ impl Workspace {
             measurer,
             root,
             content: (0.0, 0.0),
+            floats: FloatSpace::default(),
+            shared: None,
         }
         .run(root, available);
         // Scratch is empty after a successful pass; an error leaves whatever the failed call had pushed.
@@ -699,6 +732,8 @@ impl Workspace {
         self.results.clear();
         self.statics.clear();
         self.unfrozen.clear();
+        self.exclusions.clear();
+        self.float_children.clear();
         if !self.inline_entries.is_empty() {
             // A failed pass left a run open: no node is in a run any more.
             self.inline_entries.clear();
@@ -835,6 +870,10 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     /// The content size of the last measured leaf (an `overflow: auto` leaf compares it with its content box to
     /// know whether it needs scrollbars).
     content: (f64, f64),
+    /// The block formatting context of the block container being laid out, and the one a block child in its flow is
+    /// about to lay its floats out in (`float.rs`).
+    floats: FloatSpace,
+    shared: Option<(u32, FloatSpace)>,
 }
 
 impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
@@ -908,7 +947,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut last = index + 1;
         while end < count {
             let child = self.ws.children[base + end];
-            if self.inline_level(child) {
+            if self.inline_level(child) || self.floating(child) {
                 end += 1;
                 last = end;
             } else if !self.in_flow(child) {
@@ -1247,7 +1286,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if node == self.root {
             present |= ROOT;
         }
-        if let Some(cached) = self.lookup_layout(node, bits, present) {
+        // A block laid out among floats of its parent's context, or one that places floats there, is laid out each
+        // time (`float.rs`).
+        let around = matches!(self.shared, Some((shared, space))
+            if shared == node && self.ws.exclusions.len() > space.base);
+        if !around && let Some(cached) = self.lookup_layout(node, bits, present) {
             return Ok(cached);
         }
         let record = self.compute_core(
@@ -1265,6 +1308,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let result = self.ws.records[record as usize];
         if !result.width.is_finite() || !result.height.is_finite() {
             return Err(self.fail(node, FlexError::NotFinite));
+        }
+        if around || result.flags & FLOATS != 0 {
+            return Ok(record);
         }
         let next = self.heads(node).layout;
         let index = self.ws.layout_entries.len();
@@ -1809,7 +1855,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             return Ok(0.0);
         }
         let extra = extra_of(&style, row, cb_width);
-        let reference = if row { cb_width } else { cb_height };
+        // A replaced box with a percentage width or maximum width contributes as if they resolved against zero to a
+        // min-content width (CSS Sizing 3 §5.2.2, compressible replaced elements; Edge 158).
+        let compressible = row
+            && minimum
+            && self.source.is_replaced(self.source_of(node))
+            && (matches!(style.width, Length::Percent(_))
+                || matches!(style.max_width, Length::Percent(_)));
+        let reference = if compressible {
+            Some(0.0)
+        } else if row {
+            cb_width
+        } else {
+            cb_height
+        };
         let specified = dimension(
             if row { style.width } else { style.height },
             reference,
@@ -2003,16 +2062,45 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let mut in_flow = 0usize;
         let mut run_end = 0usize;
+        // A block container's floats side by side add up in its max-content width (until a `clear`), and a run of
+        // lines or a box that avoids floats goes beside them; a block does not (as Edge 158).
+        let beside = style.display.is_block() && row && !minimum;
+        let (mut lefts, mut rights) = (0.0f64, 0.0f64);
         for index in 0..count {
             let child = self.ws.children[child_base + index];
             if index < run_end || !self.in_flow(child) {
                 continue;
             }
             in_flow += 1;
+            if style.display.is_block() && self.floating(child) {
+                let contribution = self.float_contribution(
+                    child,
+                    depth,
+                    (row, minimum),
+                    (inner_width, inner_height),
+                    beside.then_some((&mut lefts, &mut rights)),
+                )?;
+                value = f64::max(value, contribution);
+                continue;
+            }
             if style.display.is_block() && self.inline_level(child) {
                 // A run of inline-level boxes: its widest unbreakable piece, its one line, or its lines' height.
                 let end = self.run_end(child_base, index, count);
                 run_end = end;
+                // The run's own floats are beside its lines too.
+                for at in index..end {
+                    let member = self.ws.children[child_base + at];
+                    if self.floating(member) {
+                        let contribution = self.float_contribution(
+                            member,
+                            depth,
+                            (row, minimum),
+                            (inner_width, inner_height),
+                            beside.then_some((&mut lefts, &mut rights)),
+                        )?;
+                        value = f64::max(value, contribution);
+                    }
+                }
                 let contribution = if row {
                     self.run_inline_size(
                         node,
@@ -2032,7 +2120,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         false,
                     )?
                     .height
-                };
+                } + if beside { lefts + rights } else { 0.0 };
                 value = if sum_up {
                     value + contribution
                 } else {
@@ -2040,9 +2128,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 };
                 continue;
             }
+            if beside {
+                clear_sides(source.style(child).clear, &mut lefts, &mut rights);
+            }
             let contribution =
                 self.intrinsic(child, depth + 1, row, minimum, inner_width, inner_height)?
-                    + sum(source.style(child).margin.resolve(inner_width), row);
+                    + sum(source.style(child).margin.resolve(inner_width), row)
+                    + if beside && self.avoids_floats(child) {
+                        lefts + rights
+                    } else {
+                        0.0
+                    };
             value = if sum_up {
                 value + contribution
             } else {
@@ -2060,6 +2156,32 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let value = value.max(0.0);
         self.store_intrinsic(node, flags, bits, present, value)?;
         Ok(value)
+    }
+
+    /// A float child's intrinsic contribution; for a max-content width (`sides`), the floats so far on each side
+    /// with it, and the widest of them together.
+    fn float_contribution(
+        &mut self,
+        child: u32,
+        depth: usize,
+        (row, minimum): (bool, bool),
+        (inner_width, inner_height): (Option<f64>, Option<f64>),
+        sides: Option<(&mut f64, &mut f64)>,
+    ) -> Result<f64, PassError> {
+        let child_style = self.source.style(child);
+        let contribution =
+            self.intrinsic(child, depth + 1, row, minimum, inner_width, inner_height)?
+                + sum(child_style.margin.resolve(inner_width), row);
+        let Some((lefts, rights)) = sides else {
+            return Ok(contribution);
+        };
+        clear_sides(child_style.clear, lefts, rights);
+        if child_style.float == Float::Right {
+            *rights += contribution;
+        } else {
+            *lefts += contribution;
+        }
+        Ok(*lefts + *rights)
     }
 
     fn minimum_main(
@@ -3143,7 +3265,23 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     known_height,
                 )? + extra_width
                     + gutter_width;
-                let mut natural = f64::min(natural, limit_width.unwrap_or(INFINITY));
+                // Shrink-to-fit (CSS 2.1 §10.3.5): the room, within the min-content and max-content widths.
+                let mut natural = match limit_width {
+                    Some(limit) if limit < natural => f64::max(
+                        limit,
+                        self.intrinsic_content(
+                            node,
+                            depth,
+                            true,
+                            true,
+                            cb_width,
+                            cb_height,
+                            known_height,
+                        )? + extra_width
+                            + gutter_width,
+                    ),
+                    _ => natural,
+                };
                 if let (Some(ratio), None) = (style.aspect_ratio, height) {
                     natural = transferred_limits(
                         &style,
@@ -3169,6 +3307,26 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             push(&mut self.ws.results, NONE)?;
         }
         let source = self.source;
+        // The block formatting context (`float.rs`): its parent's when this box is in its flow (handed over just
+        // before), else its own.
+        let outer_space = self.floats;
+        let shared = match self.shared {
+            Some((shared, space)) if shared == node => {
+                self.shared = None;
+                Some(space)
+            }
+            _ => None,
+        };
+        let own_context = shared.is_none();
+        let space = shared.unwrap_or(FloatSpace {
+            base: self.ws.exclusions.len(),
+            x: 0.0,
+            y: 0.0,
+        });
+        let floats_at_entry = self.ws.exclusions.len();
+        let lines_at_entry = self.ws.float_lines.len();
+        self.floats = space;
+        let content_left = style.border.left + padding.left;
         // Margin collapsing (CSS 2.1 §8.3.1). A block box in its parent's formatting context shares its top margin
         // with its first child's when no border or padding separates them, and its bottom margin with its last
         // child's when its height is also auto; a scroll container, or a block whose content is aligned, starts a
@@ -3198,6 +3356,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if index < run_end || !self.in_flow(child) {
                 continue;
             }
+            if self.floating(child) {
+                // Out of the flow, where the next box would start (margins collapsing through this box's top are
+                // outside it).
+                let top = committed
+                    + if collapsing_first && own_top {
+                        0.0
+                    } else {
+                        active.resolve()
+                    };
+                self.ws.results[result_base + index] = self.lay_out_float(
+                    child,
+                    depth,
+                    (inner_width, inner_height),
+                    content_left,
+                    top,
+                )?;
+                continue;
+            }
             if self.inline_level(child) {
                 // This child, and the inline-level (or out-of-flow) ones after it, in line boxes: an anonymous block
                 // box, without margins; one with lines ends the margins collapsing before it.
@@ -3209,15 +3385,35 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     active.resolve()
                 };
                 let run_top = committed + offset;
+                // The run's floats go at its top (where its first line is), before its lines are broken around them.
+                let scratch = self.ws.float_children.len();
+                for at in index..end {
+                    let member = self.ws.children[child_base + at];
+                    if self.floating(member) {
+                        let placed = self.lay_out_float(
+                            member,
+                            depth,
+                            (inner_width, inner_height),
+                            content_left,
+                            run_top,
+                        )?;
+                        push(&mut self.ws.float_children, (at as u32, placed))?;
+                    }
+                }
                 let lines = self.lay_out_run(
                     node,
                     depth,
                     (child_base, index, end),
                     result_base,
                     (Some(inner_width), inner_height),
-                    (style.border.left + padding.left, run_top),
+                    (content_left, run_top),
                     true,
                 )?;
+                for at in scratch..self.ws.float_children.len() {
+                    let (member, placed) = self.ws.float_children[at];
+                    self.ws.results[result_base + member as usize] = placed;
+                }
+                self.ws.float_children.truncate(scratch);
                 if lines.count > 0 {
                     if first_baseline.is_none() {
                         first_baseline = lines.first_baseline.map(|baseline| run_top + baseline);
@@ -3253,7 +3449,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             );
             // A table is as wide as its content, within the line (CSS 2.1 §17.5.2), as if aligned.
             let aligned = aligned || child_style.display == Display::Table;
-            let fill_width = if child_style.width.is_auto() && !ratio_width && !aligned {
+            let fill = if child_style.width.is_auto() && !ratio_width && !aligned {
                 Some((inner_width - child_margin.horizontal()).max(0.0))
             } else {
                 None
@@ -3263,102 +3459,185 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 inner_width
             };
-            let record = self.compute(
-                child,
-                depth + 1,
-                Some(inner_width),
-                inner_height,
-                fill_width,
-                None,
-                Some(line),
-                None,
-                child_style.display.is_block(),
-                false,
-            )?;
-            let laid_out = self.ws.records[record as usize];
-            let free = inner_width - laid_out.width - child_margin.horizontal();
-            let auto = auto_count(&child_style.margin, true);
-            if auto > 0 && free > 0.0 {
-                child_margin =
-                    auto_margins(child_margin, &child_style.margin, true, free / auto as f64);
-            }
-            // Auto margins take the free space first; otherwise the box goes where it is justified, past the
-            // line's start too unless it is safe.
-            let justified = if auto > 0 {
-                0.0
-            } else {
-                let offset = match justify.value {
-                    Justify::End => free,
-                    Justify::Center => free / 2.0,
-                    _ => 0.0,
-                };
-                if justify.safe && offset < 0.0 {
+            // Floats (`float.rs`): `clear` puts the box below the floats it names; a box that avoids floats goes
+            // beside them (lower where it does not fit), an auto width narrowed to the room; a block in this box's
+            // flow lays its floats out in this context, told where it is, and again if it lands elsewhere.
+            let clear_line = self
+                .clearance_line(child_style.clear)
+                .map(|line| line - space.y);
+            let avoids = self.has_floats() && self.avoids_floats(child);
+            let shares = child_style.display == Display::Block && !self.avoids_floats(child);
+            let floats_before = self.ws.exclusions.len();
+            let mut attempt = committed
+                + if collapsing_first && own_top {
                     0.0
                 } else {
-                    offset
+                    active.join(MarginSet::of(child_margin.top)).resolve()
+                };
+            if let Some(line) = clear_line {
+                attempt = attempt.max(line);
+            }
+            let (left_edge, right_edge) =
+                (space.x + content_left, space.x + content_left + inner_width);
+            let mut tries = 0usize;
+            let mut shift = 0.0;
+            loop {
+                tries += 1;
+                let mut fill_width = fill;
+                let mut room = inner_width;
+                if avoids {
+                    let (from, to, _) = self.opening(space.y + attempt, 0.0, left_edge, right_edge);
+                    shift = from - left_edge;
+                    room = (to - from).max(0.0);
+                    if fill.is_some() {
+                        fill_width = Some((room - child_margin.horizontal()).max(0.0));
+                    }
                 }
-            };
-            let child_collapse = self.collapse_of(&laid_out);
-            let mut top = child_collapse.top.with(child_margin.top);
-            let mut bottom = child_collapse.bottom.with(child_margin.bottom);
-            let through = child_collapse.through;
-            // margin-trim: block-start trims the first in-flow child's top margin with all that collapses with it
-            // (the children before it that collapse through, theirs too).
-            if collapsing_first && style.margin_trim & margin_trim::BLOCK_START != 0 {
-                top = MarginSet::ZERO;
-                if through {
-                    bottom = MarginSet::ZERO;
+                if shares {
+                    self.shared = Some((
+                        child,
+                        FloatSpace {
+                            base: space.base,
+                            x: left_edge + child_margin.left,
+                            y: space.y + attempt,
+                        },
+                    ));
                 }
-            }
-            // Margins that collapse with this box's own top margin are outside it.
-            let offset = if collapsing_first && own_top {
-                0.0
-            } else {
-                active.join(top).resolve()
-            };
-            let x = style.border.left + padding.left + child_margin.left + justified;
-            let child_top = committed + offset;
-            let placed = self.place(
-                record,
-                x,
-                child_top,
-                child_margin,
-                Some(inner_width),
-                inner_height,
-            )?;
-            self.ws.results[result_base + index] = placed;
-            let placed_record = &self.ws.records[placed as usize];
-            // The container's baselines come from where its children are before their relative offsets (as Chromium).
-            if first_baseline.is_none() {
-                first_baseline = placed_record
-                    .first_baseline()
-                    .map(|baseline| child_top + baseline);
-            }
-            let last = if inline_block {
-                self.inline_block_part(child, placed_record)
-            } else {
-                self.ws.last_baseline(placed_record)
-            };
-            if let Some(last) = last {
-                last_baseline = Some(child_top + last);
-            }
-            if collapsing_first {
-                first = first.join(top);
-                if through {
-                    first = first.join(bottom);
+                let record = self.compute(
+                    child,
+                    depth + 1,
+                    Some(inner_width),
+                    inner_height,
+                    fill_width,
+                    None,
+                    Some(line),
+                    None,
+                    child_style.display.is_block(),
+                    false,
+                );
+                self.shared = None;
+                let record = record?;
+                let laid_out = self.ws.records[record as usize];
+                let free = room - laid_out.width - child_margin.horizontal();
+                let auto = auto_count(&child_style.margin, true);
+                if auto > 0 && free > 0.0 {
+                    child_margin =
+                        auto_margins(child_margin, &child_style.margin, true, free / auto as f64);
+                }
+                // Auto margins take the free space first; otherwise the box goes where it is justified, past the
+                // line's start too unless it is safe.
+                let justified = if auto > 0 {
+                    0.0
                 } else {
-                    collapsing_first = false;
+                    let offset = match justify.value {
+                        Justify::End => free,
+                        Justify::Center => free / 2.0,
+                        _ => 0.0,
+                    };
+                    if justify.safe && offset < 0.0 {
+                        0.0
+                    } else {
+                        offset
+                    }
+                };
+                let child_collapse = self.collapse_of(&laid_out);
+                let mut top = child_collapse.top.with(child_margin.top);
+                let mut bottom = child_collapse.bottom.with(child_margin.bottom);
+                let through = child_collapse.through;
+                // margin-trim: block-start trims the first in-flow child's top margin with all that collapses with it
+                // (the children before it that collapse through, theirs too).
+                if collapsing_first && style.margin_trim & margin_trim::BLOCK_START != 0 {
+                    top = MarginSet::ZERO;
+                    if through {
+                        bottom = MarginSet::ZERO;
+                    }
                 }
-            }
-            if through {
-                // Its top and bottom margins adjoin: they join the pending ones and nothing is committed.
-                active = active.join(top).join(bottom);
-                static_y = committed + laid_out.height + offset;
-            } else {
-                all_through = false;
-                committed += laid_out.height + offset;
-                active = bottom;
-                static_y = committed + active.resolve();
+                // Margins that collapse with this box's own top margin are outside it.
+                let mut offset = if collapsing_first && own_top {
+                    0.0
+                } else {
+                    active.join(top).resolve()
+                };
+                let mut child_top = committed + offset;
+                // Clearance, or room beside the floats lower down: the box goes there, its margins no longer adjoin.
+                let floor = clear_line.unwrap_or(f64::NEG_INFINITY).max(if avoids {
+                    attempt
+                } else {
+                    f64::NEG_INFINITY
+                });
+                let cleared = floor > child_top;
+                if cleared {
+                    child_top = floor;
+                    offset = child_top - committed;
+                }
+                if avoids && tries <= self.exclusions().len() + 1 {
+                    let (from, to, next) =
+                        self.opening(space.y + child_top, laid_out.height, left_edge, right_edge);
+                    if let Some(next) = next
+                        && to - from < laid_out.width + child_margin.horizontal() - 1e-9
+                        && next > space.y + child_top
+                    {
+                        attempt = next - space.y;
+                        continue;
+                    }
+                }
+                if shares
+                    && tries < 3
+                    && (floats_before > space.base || self.ws.exclusions.len() > floats_before)
+                    && (child_top - attempt).abs() > 1e-9
+                {
+                    self.ws.exclusions.truncate(floats_before);
+                    attempt = child_top;
+                    continue;
+                }
+                let x = content_left + child_margin.left + justified + shift;
+                let placed = self.place(
+                    record,
+                    x,
+                    child_top,
+                    child_margin,
+                    Some(inner_width),
+                    inner_height,
+                )?;
+                self.ws.results[result_base + index] = placed;
+                let placed_record = &self.ws.records[placed as usize];
+                // The container's baselines come from where its children are before their relative offsets (as Chromium).
+                if first_baseline.is_none() {
+                    first_baseline = placed_record
+                        .first_baseline()
+                        .map(|baseline| child_top + baseline);
+                }
+                let last = if inline_block {
+                    self.inline_block_part(child, placed_record)
+                } else {
+                    self.ws.last_baseline(placed_record)
+                };
+                if let Some(last) = last {
+                    last_baseline = Some(child_top + last);
+                }
+                if collapsing_first {
+                    if cleared {
+                        collapsing_first = false;
+                    } else {
+                        first = first.join(top);
+                        if through {
+                            first = first.join(bottom);
+                        } else {
+                            collapsing_first = false;
+                        }
+                    }
+                }
+                if through && !cleared {
+                    // Its top and bottom margins adjoin: they join the pending ones and nothing is committed.
+                    active = active.join(top).join(bottom);
+                    static_y = committed + laid_out.height + offset;
+                } else {
+                    all_through = false;
+                    committed += laid_out.height + offset;
+                    active = bottom;
+                    static_y = committed + active.resolve();
+                }
+                break;
             }
         }
         let trim_end = style.margin_trim & margin_trim::BLOCK_END != 0;
@@ -3367,7 +3646,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // the content's end (Edge 158).
             for index in (0..child_count).rev() {
                 let child = self.ws.children[child_base + index];
-                if !self.in_flow(child) {
+                if !self.in_flow(child) || self.floating(child) {
                     continue;
                 }
                 let placed = self.ws.results[result_base + index];
@@ -3390,10 +3669,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         } else {
             active
         };
+        // A formatting context's root holds its floats (CSS 2.1 §10.6.7).
+        let floats_bottom = if own_context {
+            self.floats_bottom().unwrap_or(f64::NEG_INFINITY)
+        } else {
+            f64::NEG_INFINITY
+        };
         let content_end = |offset: f64| {
             f64::max(
                 0.0,
-                committed + offset + padding.bottom + style.border.bottom + gutter_height,
+                f64::max(committed + offset, floats_bottom)
+                    + padding.bottom
+                    + style.border.bottom
+                    + gutter_height,
             )
         };
         let mut own_bottom = own_bottom;
@@ -3517,9 +3805,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let record_mut = &mut self.ws.records[record as usize];
         record_mut.baseline = first_baseline.unwrap_or(f64::NAN);
         record_mut.collapse = collapse;
+        if !own_context && self.ws.exclusions.len() > floats_at_entry {
+            record_mut.flags |= FLOATS;
+        }
+        let children = record_mut.children;
+        for lines in &mut self.ws.float_lines[lines_at_entry..] {
+            if lines.children == NONE {
+                lines.children = children;
+            }
+        }
         self.set_last_baseline(record, last_baseline)?;
         self.ws.results.truncate(result_base);
         self.ws.children.truncate(child_base);
+        if own_context {
+            self.ws.exclusions.truncate(space.base);
+        }
+        self.floats = outer_space;
         Ok(record)
     }
 
@@ -4146,6 +4447,16 @@ fn percent_of_height(style: &Style) -> bool {
 
 /// A block container that starts a formatting context of its own: a scroll container, or one whose content is
 /// aligned (`align-content` other than normal, which the style spells `stretch`).
+/// What `clear` does to the floats a max-content width counts beside the next box.
+fn clear_sides(clear: Clear, lefts: &mut f64, rights: &mut f64) {
+    if matches!(clear, Clear::Left | Clear::Both) {
+        *lefts = 0.0;
+    }
+    if matches!(clear, Clear::Right | Clear::Both) {
+        *rights = 0.0;
+    }
+}
+
 fn independent_context(style: &Style) -> bool {
     scroll_container(style)
         || style.align_content != AlignContent::Stretch

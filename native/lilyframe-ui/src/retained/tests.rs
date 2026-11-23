@@ -1965,6 +1965,9 @@ fn stateless_boxes(document: &UiDocument) -> Vec<(NodeId, [u64; 4])> {
                 )
                 .unwrap(),
         };
+        if super::replaced(&document.styles[slot as usize], &node) {
+            tree.as_mut().unwrap().set_replaced(id).unwrap();
+        }
         tree_ids[slot as usize] = id.0;
         order.push(slot);
         current = next_in_tree(&document.slots, root, slot).unwrap();

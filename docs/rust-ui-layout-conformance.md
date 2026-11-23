@@ -68,6 +68,17 @@ No fixture that matched before a step stopped matching after it.
 - **`align-content` on block containers** (CSS Box Alignment §5.4). Other than normal (the style spells it
   `stretch`, as the compiler does), it moves the content as a whole within the free space: end, center, and the
   distributed values' fallbacks (start, center), never above the content box.
+- **Shrink-to-fit floors at min-content** (CSS 2.1 §10.3.5). A box sized to fit its content within the room (an
+  inline-block, a float, a block aligned start, end or center) is the room within its min-content and max-content
+  widths: in a room narrower than its min-content it no longer shrinks under it. WPT css-flexbox 621 -> 623 of 694
+  compiled (`align-content-wrap-002`, `flexbox-align-self-vert-003`), css-sizing one page each way; Taffy and the
+  other suites unchanged. Mirrored in `LilyFrame.Layout`.
+- **Compressible replaced boxes** (CSS Sizing 3 §5.2.2). A replaced box (content the host measures, or a box without
+  children or text that has a ratio of its own: an image, a canvas) with a percentage width or maximum width
+  contributes as if they resolved against zero to a min-content width. WPT css-sizing 129 -> 130 of 206 compiled
+  (`intrinsic-percent-replaced-028`), css-grid 845 -> 847 of 910 (`percentage-size-indefinite-replaced`,
+  `replaced-element-014`); css-flexbox, CSS2 normal-flow and visudet, css-display and Taffy unchanged.
+  `FlexTree::set_replaced` marks such a node for the stateless engine.
 
 This reverses one documented L5 choice: L5 stacked blocks without collapsing their margins, on purpose. The shared
 fixture that encoded it (`tests/LilyFrame.Layout.Tests/Fixtures/flex.json`) now has CSS's boxes and a root that is a

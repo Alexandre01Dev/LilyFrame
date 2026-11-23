@@ -731,6 +731,17 @@ impl UiDocument {
                     return;
                 }
             }
+            // Beside floats, the lines get the rooms the layout gave them (in the order it asked).
+            let replay = self.slots[slot as usize]
+                .node
+                .and_then(|node| node.layout)
+                .filter(|identity| identity.era == self.engine.era())
+                .and_then(|identity| self.engine.float_rooms(identity.children, first))
+                .map(|rooms| crate::flex::pass::float::ReplayShape {
+                    rooms,
+                    width: content_box.width,
+                    next: std::cell::Cell::new(0),
+                });
             let breaker = Breaker {
                 source: &source,
                 run: Run {
@@ -739,6 +750,9 @@ impl UiDocument {
                     end,
                 },
                 width: content_box.width,
+                shape: replay
+                    .as_ref()
+                    .map(|replay| replay as &dyn crate::inline::Shape),
                 strut: metrics,
                 align,
                 em,
@@ -764,6 +778,9 @@ impl UiDocument {
                 };
                 breaker.lay_out(&mut sink);
                 sink.end();
+                if let Some(replay) = &replay {
+                    replay.next.set(0);
+                }
             }
             let mut sink = RunPainter {
                 document: self,

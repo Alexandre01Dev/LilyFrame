@@ -911,3 +911,16 @@ CSS Box 4 `margin-trim` on a block container, as Edge 158 lays out WPT css-box `
 
 The inline bits are kept and do nothing yet (they trim flex and grid items). The compiler of the bench does not send
 `margin-trim` yet, so its WPT pages are counted when it does. Document ABIs 1 to 19 are refused; 83 static asserts.
+
+## Document ABI 21: floats
+
+`lf_ui_style` grows by 8 bytes (784; `lf_ui_op` 872, its semantics mask at 864): `float_side` (`LF_UI_FLOAT_NONE`,
+`_LEFT`, `_RIGHT`; `float` is a C keyword) and `clear` (`LF_UI_CLEAR_NONE`, `_LEFT`, `_RIGHT`, `_BOTH`), under
+`LF_UI_FIELD_POSITION`: a patch of the position carries them. C# `UiStyle.Float` (`UiFloat`) and `UiStyle.Clear`
+(`UiClear`). A value past the last is malformed.
+
+CSS 2.1 floats in block containers, as Edge 158 lays them out ([rust-ui-floats.md](rust-ui-floats.md)): out of the
+flow at their side, at their shrink-to-fit width, as high as they may; line boxes beside them shortened; formatting
+context roots and measured content beside them; `clear` below them; a formatting context's root as tall as its
+floats. The host maps `inline-start` and `inline-end` by the direction. Document ABIs 1 to 20 are refused; 84 static
+asserts.

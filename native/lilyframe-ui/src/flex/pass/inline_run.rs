@@ -214,12 +214,19 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// Whether a block container's child is laid out in line boxes.
     pub(super) fn inline_level(&self, node: u32) -> bool {
         let style = self.source.style(node);
-        style.inline && !style.position.out_of_flow() && style.display != Display::None
+        style.inline
+            && !style.position.out_of_flow()
+            && style.display != Display::None
+            && style.float == crate::flex::Float::None
     }
 
     fn inline_kind(&self, node: u32) -> InlineKind {
         let style = self.source.style(node);
-        if style.display == Display::None || style.position.out_of_flow() {
+        // A float is not on the lines: the container places it (`float.rs`).
+        if style.display == Display::None
+            || style.position.out_of_flow()
+            || style.float != crate::flex::Float::None
+        {
             return InlineKind::Other;
         }
         if !style.inline || style.display != Display::Block {
@@ -452,7 +459,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// Lay the run out in lines `width` wide, its extents in `ws.inline_extents`.
-    fn break_run(&mut self, container: u32, run: Run, width: f64) -> inline::Lines {
+    /// `floats`: the run's top and content box's left in the current block formatting context, to break its lines
+    /// around the context's floats.
+    fn break_run(
+        &mut self,
+        container: u32,
+        run: Run,
+        width: f64,
+        floats: Option<(f64, f64)>,
+    ) -> inline::Lines {
+        let base = self.floats.base;
+        let first = self.source_of(run.first);
+        let rooms_at = self.ws.float_rooms.len();
         let measurer = self.measurer.as_deref();
         let strut: Option<Strut> =
             measurer.and_then(|measurer| measurer.strut(NodeId(self.source_of(container))));
@@ -468,10 +486,21 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             entries: &ws.inline_entries,
             slot: &ws.inline_slot,
         };
+        let shape = floats.map(|(left, top)| super::float::RecordingShape {
+            inner: super::float::FloatShape {
+                exclusions: &ws.exclusions[base..],
+                left,
+                top,
+                width,
+            },
+            rooms: std::cell::RefCell::new(&mut ws.float_rooms),
+            failed: std::cell::Cell::new(false),
+        });
         let breaker = Breaker {
             source: &source,
             run,
             width,
+            shape: shape.as_ref().map(|shape| shape as &dyn inline::Shape),
             strut: metrics,
             align,
             em,
@@ -482,7 +511,22 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             entries: &ws.inline_entries,
             extents: &mut ws.inline_extents[..len],
         };
-        breaker.lay_out(&mut sink)
+        let lines = breaker.lay_out(&mut sink);
+        // The rooms the lines got go with the container, for the painter; none at all when one could not be kept.
+        if let Some(complete) = shape.map(|shape| !shape.failed.get()) {
+            let count = ws.float_rooms.len() - rooms_at;
+            if complete && ws.float_lines.try_reserve(1).is_ok() {
+                ws.float_lines.push(super::float::FloatLines {
+                    children: NONE,
+                    first,
+                    start: rooms_at as u32,
+                    count: count as u32,
+                });
+            } else {
+                ws.float_rooms.truncate(rooms_at);
+            }
+        }
+        lines
     }
 
     /// Forget the run's entries from `start`.
@@ -525,13 +569,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 source: &source,
                 run,
                 width: 0.0,
+                shape: None,
                 strut: None,
                 align: TextAlign::Start,
                 em: Em::default(),
             }
             .widest_segment()
         } else {
-            self.break_run(container, run, INFINITY).widest
+            self.break_run(container, run, INFINITY, None).widest
         };
         self.end_run(start);
         Ok(size)
@@ -561,7 +606,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             self.end_run(start);
             return Ok(inline::Lines::default());
         }
-        let lines = self.break_run(container, run, inner_width.unwrap_or(INFINITY));
+        // A run laid out in a block formatting context with floats is broken around them.
+        let floats =
+            (place && self.has_floats()).then_some((self.floats.x + left, self.floats.y + top));
+        let lines = self.break_run(container, run, inner_width.unwrap_or(INFINITY), floats);
         if !place {
             self.end_run(start);
             return Ok(lines);

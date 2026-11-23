@@ -14,9 +14,9 @@ use std::slice;
 use super::text::UiTextFont;
 use super::{BUFFER_TOO_SMALL, INVALID_ARGUMENT, OK, PANIC, checked_range, overlaps};
 use crate::flex::{
-    Align, AlignContent, BoxSizing, Display, EdgeLengths, Edges, FlexDirection, FlexWrap, GridLine,
-    GridStyle, Justify, JustifyAlign, JustifyContent, Length, MeasureAxis, MeasureMode,
-    MeasureRequest, Overflow, Position, Size, TableStyle, VerticalAlign,
+    Align, AlignContent, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
+    Float, GridLine, GridStyle, Justify, JustifyAlign, JustifyContent, Length, MeasureAxis,
+    MeasureMode, MeasureRequest, Overflow, Position, Size, TableStyle, VerticalAlign,
 };
 
 use crate::layout::MAX_NODES;
@@ -91,7 +91,9 @@ pub use pointer::{
 /// scroll offset and clipped by no ancestor but the root.
 /// Version 20: `margin-trim`. The style's `margin_trim` (`LF_UI_MARGIN_TRIM_*` bits, under `LF_UI_FIELD_MARGIN`)
 /// and a reserved word (`lf_ui_style` 776 bytes, `lf_ui_op` 864).
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 20;
+/// Version 21: floats. The style's `float_side` (`LF_UI_FLOAT_*`) and `clear` (`LF_UI_CLEAR_*`), under
+/// `LF_UI_FIELD_POSITION` (`lf_ui_style` 784 bytes, `lf_ui_op` 872).
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 21;
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -394,6 +396,9 @@ pub struct RawStyle {
     /// `LF_UI_MARGIN_TRIM_*` bits, under `LF_UI_FIELD_MARGIN`, and a reserved zero word.
     pub margin_trim: u32,
     pub margin_trim_reserved: u32,
+    /// `LF_UI_FLOAT_*` and `LF_UI_CLEAR_*`, under `LF_UI_FIELD_POSITION`.
+    pub float_side: u32,
+    pub clear: u32,
 }
 
 /// `lf_ui_grid_line`: one end of a grid item's placement: `LF_UI_GRID_LINE_*`, an integer and a name in the batch's
@@ -650,10 +655,11 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 864);
-    assert!(std::mem::offset_of!(RawOperation, semantics) == 856);
-    assert!(size_of::<RawStyle>() == 776);
+    assert!(size_of::<RawOperation>() == 872);
+    assert!(std::mem::offset_of!(RawOperation, semantics) == 864);
+    assert!(size_of::<RawStyle>() == 784);
     assert!(std::mem::offset_of!(RawStyle, margin_trim) == 768);
+    assert!(std::mem::offset_of!(RawStyle, float_side) == 776);
     assert!(std::mem::offset_of!(RawStyle, cursor) == 752);
     assert!(std::mem::offset_of!(RawStyle, pointer) == 764);
     assert!(std::mem::offset_of!(RawStyle, grid_template_columns_offset) == 640);
@@ -1538,13 +1544,22 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         fields::POSITION,
         {
             layout.position = position(raw.position)?;
+            layout.float = tag(raw.float_side, &[Float::None, Float::Left, Float::Right])?;
+            layout.clear = tag(
+                raw.clear,
+                &[Clear::None, Clear::Left, Clear::Right, Clear::Both],
+            )?;
             style.z_index = match raw.z_index_kind {
                 Z_INDEX_AUTO if raw.z_index == 0 => None,
                 Z_INDEX_INTEGER => Some(raw.z_index),
                 _ => return None,
             };
         },
-        raw.position == 0 && raw.z_index_kind == 0 && raw.z_index == 0
+        raw.position == 0
+            && raw.z_index_kind == 0
+            && raw.z_index == 0
+            && raw.float_side == 0
+            && raw.clear == 0
     );
     field!(
         fields::OVERFLOW,
@@ -2526,6 +2541,11 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         pointer: style.pointer,
         margin_trim: u32::from(layout.margin_trim),
         margin_trim_reserved: 0,
+        float_side: index(layout.float, &[Float::None, Float::Left, Float::Right]),
+        clear: index(
+            layout.clear,
+            &[Clear::None, Clear::Left, Clear::Right, Clear::Both],
+        ),
     }
 }
 
