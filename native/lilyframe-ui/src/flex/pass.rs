@@ -1968,8 +1968,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 .style(self.source_of(child.node))
                 .position
                 .out_of_flow();
+            // In the block axis the end padding goes after the child's margin box, a negative margin pulling it in
+            // (Edge 158, WPT css-overflow `overflow-negative-margin`: a 100 high child with a -10 margin and 10 of
+            // padding after it fills a 100 high scroller without a scrollbar).
             let (end_x, end_y) = if in_flow {
-                (padding.right, padding.bottom)
+                (padding.right, child.margins.bottom + padding.bottom)
             } else {
                 (0.0, 0.0)
             };

@@ -9908,3 +9908,28 @@ fn a_table_beside_floats_fits_the_room_they_leave() {
     );
     assert_eq!(rect_in(&laid, &ids, second).0, 100.0);
 }
+
+/// A scroller's end padding goes after its last child's margin box in the block axis, a negative margin pulling it
+/// in (as Edge 158 lays out WPT css-overflow `overflow-negative-margin`): a 100 high child with a -10 bottom margin
+/// and 10 of padding after it fill a 100 x 100 `overflow: auto` box without a scrollbar, the child 100 wide.
+#[test]
+fn a_scroller_s_end_padding_goes_after_its_child_s_margin_box() {
+    use crate::flex::{Overflow, Position};
+    let (mut document, _) = document();
+    let mut scroller = sized(100.0, 100.0);
+    scroller.layout.display = Display::Block;
+    scroller.layout.position = Position::Static;
+    scroller.layout.overflow = Overflow::Auto;
+    scroller.layout.scrollbar_width = 15.0;
+    scroller.layout.padding.bottom = Length::Points(10.0);
+    let mut child = sized(0.0, 100.0);
+    child.layout.display = Display::Block;
+    child.layout.width = Length::Auto;
+    child.layout.margin.bottom = Length::Points(-10.0);
+    let ids = apply(
+        &mut document,
+        &[insert(None, scroller), insert(Some(0), child)],
+        "",
+    );
+    assert_eq!(rects_of(&document, &ids)[1].2, 100.0);
+}
