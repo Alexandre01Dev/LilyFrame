@@ -2776,7 +2776,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(*lefts + *rights)
     }
 
-    /// A column-wrap flex container's max-content width, its items broken into columns of `room` (its inner height):
+    /// A column-wrap flex container's max-content width, its items (in `order`) broken into columns of `room` (its inner height):
     /// each item as tall as its flex base size within its min and max heights, each column as wide as its widest
     /// item's max-content contribution, the columns and their gaps added up.
     fn column_wrap_width(
@@ -2790,13 +2790,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let row_gap = style.row_gap.resolve(Some(room)).unwrap_or(0.0);
         let column_gap = style.column_gap.resolve(inner_width).unwrap_or(0.0);
         let (child_base, count) = self.push_children(node)?;
-        let (mut total, mut columns) = (0.0f64, 0usize);
-        let (mut column_main, mut column_cross, mut in_column) = (0.0f64, 0.0f64, 0usize);
+        let flow_base = self.ws.flow.len();
         for index in 0..count {
             let child = self.ws.children[child_base + index];
-            if !self.in_flow(child) {
-                continue;
+            if self.in_flow(child) {
+                push(&mut self.ws.flow, (child, index as u32))?;
             }
+        }
+        self.sort_flow(flow_base);
+        let (mut total, mut columns) = (0.0f64, 0usize);
+        let (mut column_main, mut column_cross, mut in_column) = (0.0f64, 0.0f64, 0usize);
+        for flow in flow_base..self.ws.flow.len() {
+            let (child, _) = self.ws.flow[flow];
             let child_style = self.style(child);
             let child_style = &*child_style;
             let margins = child_style.margin.resolve(inner_width);
@@ -2824,6 +2829,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             total += column_cross;
             columns += 1;
         }
+        self.ws.flow.truncate(flow_base);
         self.ws.children.truncate(child_base);
         Ok(total + columns.saturating_sub(1) as f64 * column_gap)
     }

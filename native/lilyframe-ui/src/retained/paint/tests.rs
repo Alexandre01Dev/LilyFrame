@@ -7987,3 +7987,46 @@ fn a_flex_row_is_never_narrower_than_its_min_content() {
         [(0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 200.0, 100.0)]
     );
 }
+
+/// A column-wrap flex container's max-content width breaks its items into columns in `order` (WPT css-flexbox
+/// `intrinsic-size/col-wrap-006`, as Edge 158): 90, 100 and 10 high items ordered 0, 2, 1 in a column of 100 make
+/// two columns of 50 (90 + 10, then 100), not three.
+#[test]
+fn a_column_wrap_width_follows_order() {
+    use crate::flex::{FlexDirection, FlexWrap};
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.align_items = Align::FlexStart;
+    let mut column = sized(0.0, 100.0);
+    column.layout.width = Length::MaxContent;
+    column.layout.direction = FlexDirection::Column;
+    column.layout.wrap = FlexWrap::Wrap;
+    let item = |height: f64, order: i32| {
+        let mut item = sized(50.0, height);
+        item.layout.grow = 0.0;
+        item.layout.shrink = 0.0;
+        item.layout.min_height = Length::Points(0.0);
+        item.layout.order = order;
+        item
+    };
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), column),
+            insert(Some(1), item(90.0, 0)),
+            insert(Some(1), item(100.0, 2)),
+            insert(Some(1), item(10.0, 1)),
+        ],
+        "",
+    );
+    assert_eq!(
+        rects_of(&document, &ids)[1..],
+        [
+            (0.0, 0.0, 100.0, 100.0),
+            (0.0, 0.0, 50.0, 90.0),
+            (50.0, 0.0, 50.0, 100.0),
+            (0.0, 90.0, 50.0, 10.0),
+        ]
+    );
+}
