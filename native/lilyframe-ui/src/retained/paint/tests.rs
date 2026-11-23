@@ -9773,11 +9773,13 @@ fn a_float_of_no_height_narrows_the_lines_beside_it() {
 /// A box that avoids floats keeps its border box clear of them, but its margins may overlap them (CSS 2.1 §9.5, as
 /// Edge 158 lays out WPT CSS2 `float-avoids-float-with-margin-012` and `new-fc-beside-float-with-margin`): between a
 /// 20 px left float and a 20 px right one in a 100 wide block, a 30 wide flow root with a 40 left margin is at 40 on
-/// their line; beside a 50 px left float, a 50 wide one with a 1 right margin is at 50, its margin past the block.
+/// their line; beside a 50 px left float, a 50 wide one with a 1 right margin is at 50, its margin past the block. A
+/// negative margin is the box's own where no float reaches into the block: beside a zero-width float, an automatic
+/// width with margins of -50 is 200 wide from -50 (`zero-width-floats`).
 #[test]
 fn a_box_that_avoids_floats_may_overlap_them_with_its_margins() {
     use crate::flex::{Float, Position};
-    let lay_out = |floats: &[(Float, f64)], margins: (f64, f64), width: f64| {
+    let lay_out = |floats: &[(Float, f64)], margins: (f64, f64), width: Option<f64>| {
         let (mut document, _) = document();
         let mut block = sized(100.0, 0.0);
         block.layout.display = Display::Block;
@@ -9790,27 +9792,40 @@ fn a_box_that_avoids_floats_may_overlap_them_with_its_margins() {
             float.layout.float = side;
             operations.push(insert(Some(0), float));
         }
-        let mut root = sized(width, 20.0);
+        let mut root = sized(width.unwrap_or(0.0), 20.0);
         root.layout.display = Display::FlowRoot;
+        if width.is_none() {
+            root.layout.width = Length::Auto;
+        }
         root.layout.margin.left = Length::Points(margins.0);
         root.layout.margin.right = Length::Points(margins.1);
         operations.push(insert(Some(0), root));
         let ids = apply(&mut document, &operations, "");
         let rects = rects_of(&document, &ids);
         let last = rects[rects.len() - 1];
-        (last.0, last.1)
+        (last.0, last.1, last.2)
     };
     assert_eq!(
         lay_out(
             &[(Float::Left, 20.0), (Float::Right, 20.0)],
             (40.0, 0.0),
-            30.0
+            Some(30.0)
         ),
-        (40.0, 0.0)
+        (40.0, 0.0, 30.0)
     );
     assert_eq!(
-        lay_out(&[(Float::Left, 50.0)], (0.0, 1.0), 50.0),
-        (50.0, 0.0)
+        lay_out(&[(Float::Left, 50.0)], (0.0, 1.0), Some(50.0)),
+        (50.0, 0.0, 50.0)
+    );
+    assert_eq!(
+        lay_out(&[(Float::Left, 0.0)], (-50.0, -50.0), None),
+        (-50.0, 0.0, 200.0)
+    );
+    // A float that reaches into the block keeps a negative margin from pulling the box over it
+    // (`flexbox_fbfc2`).
+    assert_eq!(
+        lay_out(&[(Float::Left, 50.0)], (-50.0, 0.0), Some(40.0)),
+        (50.0, 0.0, 40.0)
     );
 }
 

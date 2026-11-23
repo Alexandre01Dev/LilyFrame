@@ -36,8 +36,9 @@ CSS 2.1 §9.5 floats, in block containers: `flex::Style.float` (`Float::None`, `
   table in the flow never overlap a float's margin box with their border box: it goes beside the floats (an auto width
   narrowed to the room), or lower, where a float ends, when its border box does not fit beside them. Its margins may
   overlap the floats: its border box starts at the floats' edge or after its own margin, whichever is further, and
-  only the border box has to fit (Edge 158, WPT CSS2 `float-avoids-float-with-margin-012`,
-  `new-fc-beside-float-with-margin`).
+  only the border box has to fit. On a side where no float reaches into its containing block, its margin is its own,
+  a negative one too (Edge 158, WPT CSS2 `float-avoids-float-with-margin-012`, `new-fc-beside-float-with-margin`,
+  `zero-width-floats`; css-flexbox `flexbox_fbfc2`).
 - **`clear`.** A block-level box goes below the floats it names: when its top border edge would be above their
   bottom, it goes there (clearance), and its top margin no longer collapses with the margins before it or with its
   parent's.
