@@ -112,11 +112,16 @@ impl Compilation {
         let field = if inside { None } else { self.field_of(element, &mut style, &c, parent) };
         // A video: played by the platform's player, its pictures and controls drawn by the host.
         let media = if !inside && tag == "video" { Some(self.video_of(element, &mut style)) } else { None };
+        // An iframe: a page of its own in its content box, shown by the host (FrogLight does not show it yet).
+        let iframe = !inside && tag == "iframe";
+        if iframe {
+            iframe_of(&mut style);
+        }
         let replaced_tags = [
             "img", "input", "select", "textarea", "video", "audio", "canvas", "iframe", "svg", "object", "embed", "picture", "progress",
             "meter", "math",
         ];
-        if !inside && field.is_none() && media.is_none() && !is_button(&self.dom, element) && replaced_tags.contains(&tag.as_str()) {
+        if !inside && field.is_none() && media.is_none() && !iframe && !is_button(&self.dom, element) && replaced_tags.contains(&tag.as_str()) {
             let e = &self.dom[element];
             let sized = match tag.as_str() {
                 "img" => self.natural_size(element).is_some(),
@@ -245,7 +250,11 @@ impl Compilation {
         let has_elements = children_ids.iter().any(|&ch| !self.dom[ch].is_text());
         // Text beside elements: runs in the element's lines, or flex items in a flex container.
         let d = self.tree[node].style.display;
-        let flows = matches!(d, UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::TableCell | UiDisplay::TableCaption);
+        let laid_out = if d == UiDisplay::Contents { parent.style.display } else { d };
+        let flows = matches!(
+            laid_out,
+            UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::TableCell | UiDisplay::TableCaption | UiDisplay::Contents
+        );
         // In lines, even white space alone between elements is a run.
         let runs = has_elements && (has_text || flows && !inside && children_ids.iter().any(|&ch| self.dom[ch].is_text()));
         if has_text && (!has_elements || runs) && !inside {
@@ -275,6 +284,10 @@ impl Compilation {
         if has_field {
             let leaf = self.field_text(node, &c);
             self.tree.add(node, &[leaf]);
+            return node;
+        }
+        // What an iframe holds in the HTML is never rendered (its page replaces it).
+        if tag == "iframe" {
             return node;
         }
         // An svg's content is its picture, not boxes of the page's layout.
@@ -425,7 +438,7 @@ impl Compilation {
 
     /// A text leaf in the element's text style: its size, line height, spacing, face, colour, underline.
     pub(crate) fn text_leaf(&mut self, text: &str, c: &Computed) -> NodeId {
-        let size = round(c.font_size) as i32;
+        let size = c.font_size;
         let line_height = match c.line_height_kind {
             LineHeightKind::Number => c.line_height,
             LineHeightKind::Length => {
@@ -459,7 +472,7 @@ impl Compilation {
             ..UiStyle::initial()
         };
         let ts = TextStyle {
-            font_size: size.max(1),
+            font_size: size.max(1.0),
             rgba: color,
             line_height,
             letter_spacing: c.letter_spacing,
@@ -579,7 +592,7 @@ impl Compilation {
             LineHeightKind::Normal => 0.0,
         };
         TextStyle {
-            font_size: (round(c.font_size) as i32).max(1),
+            font_size: c.font_size.max(1.0),
             rgba: 0,
             line_height,
             letter_spacing: c.letter_spacing,
@@ -892,4 +905,21 @@ fn shadows_of(c: &Computed) -> Option<Vec<crate::node::Shadow>> {
 /// A colour with an opacity applied to its alpha.
 pub fn fade(rgba: u32, opacity: f64) -> u32 {
     super::paint::fade(rgba, opacity)
+}
+
+/// An iframe sized as Chromium sizes a replaced element without a natural size: 300 by 150 CSS pixels for a side the
+/// page leaves auto (its content box), and a fill where the host draws its page.
+fn iframe_of(s: &mut UiStyle) {
+    let across = points(s.padding.left) + points(s.padding.right) + s.border.left + s.border.right;
+    let down = points(s.padding.top) + points(s.padding.bottom) + s.border.top + s.border.bottom;
+    let border_box = s.box_sizing == UiBoxSizing::BorderBox;
+    if s.width.unit == UiLengthUnit::Auto {
+        s.width = UiLength::Points(300.0 + if border_box { across } else { 0.0 });
+    }
+    if s.height.unit == UiLengthUnit::Auto {
+        s.height = UiLength::Points(150.0 + if border_box { down } else { 0.0 });
+    }
+    if s.rgba & 0xFF == 0 {
+        s.rgba = FILL_MARKER;
+    }
 }

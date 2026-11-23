@@ -27,6 +27,7 @@ impl UiDisplay {
     pub const TableColumnGroup: Self = Self(16);
     pub const Grid: Self = Self(17);
     pub const InlineGrid: Self = Self(18);
+    pub const Contents: Self = Self(19);
 }
 
 #[repr(transparent)]
@@ -407,6 +408,10 @@ impl UiLengthUnit {
     pub const Auto: Self = Self(0);
     pub const Points: Self = Self(1);
     pub const Percent: Self = Self(2);
+    pub const MinContent: Self = Self(3);
+    pub const MaxContent: Self = Self(4);
+    pub const FitContent: Self = Self(5);
+    pub const Stretch: Self = Self(6);
 }
 
 /// `lf_ui_style`, as the C# `UiStyle` lays it out (document ABI 21: 784 bytes).

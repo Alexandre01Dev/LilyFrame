@@ -1,8 +1,8 @@
 # The C# compiler, file by file
 
-Reference: FrogEngine-Csharp `lf-lily-desktop-host` 53643fb5 (merged into `lily/froglight-bundle` dc765746),
-`LilyFrame.FrogEngine/`. Oracle: `LilyFrameDesktop --site <dir> --size 1000x1000 --bundle x.lfb` (bundle format 3,
-the core's 784-byte style at document ABI 21); the Rust compiler writes the same `NODE` records.
+Reference: FrogEngine-Csharp `lf-lily-desktop-host` 42725793 (merged into `lily/froglight-bundle` 4f6aad7c), the core
+at document ABI 23 (`lily/moss-on-core` 590dec7 merged here). Oracle: `LilyFrameDesktop --site <dir> --size 1000x1000
+--bundle x.lfb` (bundle format 4: the core's 784-byte style, a text's font size a double).
 
 | C# | Rust | State |
 |---|---|---|
@@ -20,13 +20,18 @@ the core's 784-byte style at document ABI 21); the Rust compiler writes the same
 | `LilyNode.cs` and the node's parts | `node.rs` | ported |
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 
-## Checked
+## Checked (at 42725793)
 
-`cargo run --release --example compile_site -- <site> --oracle <bundle.lfb>`: the NODE section of the 7 sites (states,
-borders, forms, tables, html5-test-page, agency, bootstrap-cheatsheet) at 1000x1000 is identical, byte for byte, to
-the C# bundle's (75 KB to 2 MB). 70-220 ms a page in release, the platform's fonts read once.
+- Sites: `cargo run --release --example compile_site -- <site> --oracle <bundle.lfb>`: the NODE section of states,
+  borders, forms, tables, html5-test-page, agency and bootstrap-cheatsheet at 1000x1000 identical, byte for byte.
+- WPT: `examples/compile_wpt <wpt> css/<suite> <records>` against `LilyFrameConformance --wpt … --records <folder>`:
+  CSS2 7,835, css-flexbox 899, css-grid 1,454, css-tables 173, css-overflow 531, css-sizing 534, css-display 290 tests
+  identical (11,716), none differs; the rest is compiled on neither side.
+- What it took beyond the port: .NET's invariant casing (`casing.rs`, dumped from the runtime: simple mappings, no
+  Turkish i), a negative zero kept (`-0pt` is -0px), File.ReadAllText's byte order marks.
 
-WPT (`examples/compile_wpt` against `LilyFrameConformance --wpt … --records <folder>`, lily/froglight-bundle c8511e65):
-css/CSS2 7,739, css/css-flexbox 825, css/css-grid 1,221, css/css-tables 165 tests identical, none differs (the
-rest compiled on neither side). What it took beyond the port: .NET's invariant casing (`casing.rs`, dumped from the
-runtime: simple mappings, no Turkish i), a negative zero kept (`-0pt` is -0), and File.ReadAllText's byte order marks.
+## Not ported yet
+
+- `HtmlCssCompiler.States.cs`: restyling for the pointer's and the focus's states and the viewport (the bundle's STAT
+  and MDIA sections); `kept` and `recomputed` are stubs (a page is compiled at rest).
+- An iframe's own page (`LilyIframe`): its box is sized and filled as the C# does, its page is not compiled.

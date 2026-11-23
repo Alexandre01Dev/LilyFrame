@@ -78,7 +78,13 @@ const OTHER_PROPERTIES: &[&str] = &[
     "list-style-position", "box-decoration-break", "shape-outside", "-webkit-box-sizing", "animation",
     "animation-name", "translate", "rotate", "scale", "perspective", "word-wrap", "border-inline-start",
     "border-inline-end", "border-block-start", "border-block-end", "content", "unicode-bidi", "text-orientation",
-    "-webkit-line-clamp", "line-clamp",
+    "-webkit-line-clamp",
+];
+
+/// The properties a box's size is: fit-content() and stretch() are not theirs in Edge 158.
+const SIZE_PROPERTIES: &[&str] = &[
+    "width", "height", "min-width", "min-height", "max-width", "max-height", "flex-basis", "inline-size", "block-size",
+    "min-inline-size", "min-block-size", "max-inline-size", "max-block-size",
 ];
 
 pub const WIDE_KEYWORDS: &[&str] = &["inherit", "initial", "unset", "revert", "revert-layer"];
@@ -156,6 +162,16 @@ pub fn is_valid(property: &str, value: &str) -> bool {
     if value.is_empty() {
         return false;
     }
+    // Edge 158 has neither fit-content() nor stretch() on a box's size: dropped, as it drops them.
+    if SIZE_PROPERTIES.contains(&property) && (value.starts_with("fit-content(") || value.starts_with("stretch(")) {
+        return false;
+    }
+    if (property == "grid-template-columns" || property == "grid-template-rows") && !auto_repeat_valid(value) {
+        return false;
+    }
+    if (property == "grid-template" || property == "grid") && value.split('/').any(|part| !auto_repeat_valid(part)) {
+        return false;
+    }
     // A CSS-wide keyword, or a value with a function in it (calc(), var(), min()…): valid when the property is.
     if WIDE_KEYWORDS.contains(&value) || starts_with_function(value) || value.contains('(') {
         return known(property);
@@ -174,7 +190,8 @@ pub fn is_valid(property: &str, value: &str) -> bool {
                     || matches!(
                         *t,
                         "auto" | "none" | "max-content" | "min-content" | "fit-content" | "stretch" | "normal"
-                            | "-webkit-fill-available" | "thin" | "medium" | "thick" | "content"
+                            | "-webkit-fill-available" | "-webkit-fit-content" | "-webkit-min-content" | "-webkit-max-content"
+                            | "thin" | "medium" | "thick" | "content"
                     )
             });
     }
@@ -208,4 +225,100 @@ fn known(property: &str) -> bool {
         || LENGTH_PROPERTIES.contains(&property)
         || NUMBER_PROPERTIES.contains(&property)
         || OTHER_PROPERTIES.contains(&property)
+}
+
+/// A track list with an auto-repeat has only that one and only fixed sizes, in it and beside it (CSS Grid 2 §7.2.3);
+/// a list without an auto-repeat is not judged here.
+pub fn auto_repeat_valid(value: &str) -> bool {
+    if !value.contains("auto-fill") && !value.contains("auto-fit") {
+        return true;
+    }
+    let mut autos = 0;
+    for token in top_level_tokens(value) {
+        if token.starts_with('[') || token == "subgrid" {
+            continue;
+        }
+        if token.starts_with("repeat(") && token.ends_with(')') {
+            let inner = &token[7..token.len() - 1];
+            let Some(comma) = top_level_comma(inner) else { return false };
+            let count = inner[..comma].trim();
+            if count == "auto-fill" || count == "auto-fit" {
+                autos += 1;
+            }
+            for track in top_level_tokens(&inner[comma + 1..]) {
+                if !track.starts_with('[') && !fixed_size(&track) {
+                    return false;
+                }
+            }
+            continue;
+        }
+        if !fixed_size(&token) {
+            return false;
+        }
+    }
+    autos <= 1
+}
+
+fn fixed_breadth(t: &str) -> bool {
+    (is_length(t) && !t.starts_with('-') && !t.ends_with("fr"))
+        || t.starts_with("calc(")
+        || t.starts_with("min(")
+        || t.starts_with("max(")
+        || t.starts_with("clamp(")
+}
+
+fn inflexible(t: &str) -> bool {
+    fixed_breadth(t) || matches!(t, "min-content" | "max-content" | "auto")
+}
+
+fn track_breadth(t: &str) -> bool {
+    inflexible(t) || (t.ends_with("fr") && is_number(&t[..t.len() - 2]) && !t.starts_with('-'))
+}
+
+fn fixed_size(t: &str) -> bool {
+    if fixed_breadth(t) {
+        return true;
+    }
+    if !t.starts_with("minmax(") || !t.ends_with(')') {
+        return false;
+    }
+    let inner = &t[7..t.len() - 1];
+    let Some(comma) = top_level_comma(inner) else { return false };
+    let (min, max) = (inner[..comma].trim(), inner[comma + 1..].trim());
+    (fixed_breadth(min) && track_breadth(max)) || (inflexible(min) && fixed_breadth(max))
+}
+
+/// The value's tokens split at white space outside parentheses and brackets.
+fn top_level_tokens(value: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut depth = 0i32;
+    let mut start: Option<usize> = None;
+    for (i, c) in value.char_indices().chain(std::iter::once((value.len(), ' '))) {
+        if c == '(' || c == '[' {
+            depth += 1;
+        } else if c == ')' || c == ']' {
+            depth -= 1;
+        }
+        if c.is_whitespace() && depth == 0 {
+            if let Some(s) = start.take() {
+                tokens.push(value[s..i].to_string());
+            }
+        } else if start.is_none() {
+            start = Some(i);
+        }
+    }
+    tokens
+}
+
+fn top_level_comma(value: &str) -> Option<usize> {
+    let mut depth = 0i32;
+    for (i, c) in value.char_indices() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            ',' if depth == 0 => return Some(i),
+            _ => {}
+        }
+    }
+    None
 }

@@ -272,6 +272,7 @@ impl Compilation {
                         | "block list-item" | "table" | "inline-table" | "block table" | "inline table" | "table-row-group"
                         | "table-header-group" | "table-footer-group" | "table-row" | "table-cell" | "table-caption"
                         | "table-column" | "table-column-group" | "grid" | "inline-grid" | "block grid" | "inline grid"
+                        | "contents"
                 );
                 if !ok {
                     return false;
@@ -418,14 +419,15 @@ impl Compilation {
             "order" => set!(c.style.order, signed_int(value)),
             "flex-grow" => set!(c.style.grow, number(value).filter(|&g| g >= 0.0)),
             "flex-shrink" => set!(c.style.shrink, number(value).filter(|&g| g >= 0.0)),
-            "flex-basis" => set!(c.style.basis, length(value, true)),
+            // content is auto's; the size keywords pass (document ABI 23).
+            "flex-basis" => set!(c.style.basis, if value == "content" { Some(UiLength::Auto) } else { size(value, true) }),
             "flex" => flex(&parts, &mut c.style),
-            "width" => set!(c.style.width, length(value, true)),
-            "height" => set!(c.style.height, length(value, true)),
-            "min-width" => set!(c.style.min_width, length(value, true)),
-            "min-height" => set!(c.style.min_height, length(value, true)),
-            "max-width" => set!(c.style.max_width, if value == "none" { Some(UiLength::Auto) } else { length(value, false) }),
-            "max-height" => set!(c.style.max_height, if value == "none" { Some(UiLength::Auto) } else { length(value, false) }),
+            "width" => set!(c.style.width, size(value, true)),
+            "height" => set!(c.style.height, size(value, true)),
+            "min-width" => set!(c.style.min_width, size(value, true)),
+            "min-height" => set!(c.style.min_height, size(value, true)),
+            "max-width" => set!(c.style.max_width, if value == "none" { Some(UiLength::Auto) } else { size(value, false) }),
+            "max-height" => set!(c.style.max_height, if value == "none" { Some(UiLength::Auto) } else { size(value, false) }),
             "aspect-ratio" => set!(c.style.aspect_ratio, ratio(value)),
             "gap" | "grid-gap" => {
                 if parts.is_empty() || parts.len() > 2 {
@@ -804,7 +806,7 @@ impl Compilation {
             }
             "transform" | "translate" | "rotate" | "scale" | "perspective" => value == "none",
             "animation" | "animation-name" => value == "none",
-            "-webkit-line-clamp" | "line-clamp" => value == "none",
+            "-webkit-line-clamp" => value == "none",
             "contain" | "container-type" | "content-visibility" | "zoom" | "columns" | "column-count" | "column-width" | "container"
             | "container-name" | "list-style-position" | "box-decoration-break" | "shape-outside" => {
                 matches!(value, "none" | "normal" | "visible" | "auto" | "1" | "100%" | "outside" | "slice")
@@ -1057,4 +1059,16 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         }
     }
     true
+}
+
+/// A size (width, height, their minimum and maximum, flex-basis): a length or a percentage, or a size keyword
+/// (document ABI 23) and Chromium's prefixed aliases.
+fn size(value: &str, allow_auto: bool) -> Option<UiLength> {
+    match value {
+        "min-content" | "-webkit-min-content" => Some(UiLength::MinContent),
+        "max-content" | "-webkit-max-content" => Some(UiLength::MaxContent),
+        "fit-content" | "-webkit-fit-content" => Some(UiLength::FitContent),
+        "stretch" | "-webkit-fill-available" => Some(UiLength::Stretch),
+        _ => length(value, allow_auto),
+    }
 }

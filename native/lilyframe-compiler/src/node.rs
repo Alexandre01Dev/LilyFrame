@@ -9,7 +9,8 @@ pub type NodeId = usize;
 /// How a text leaf looks (`LilyTextStyle`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextStyle {
-    pub font_size: i32,
+    /// The size in CSS pixels, fractional as CSS computes it (13.333px, an h3's 18.72px).
+    pub font_size: f64,
     pub rgba: u32,
     pub line_height: f64,
     pub letter_spacing: f64,

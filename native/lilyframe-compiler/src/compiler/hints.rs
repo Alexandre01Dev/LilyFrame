@@ -36,7 +36,7 @@ pub fn hints(dom: &Dom, element: ElementId) -> Vec<Declaration> {
         }
         return dimensions;
     }
-    if !matches!(e.tag.as_str(), "table" | "td" | "th" | "tr" | "tbody" | "thead" | "tfoot" | "col" | "colgroup") {
+    if !matches!(e.tag.as_str(), "table" | "td" | "th" | "tr" | "tbody" | "thead" | "tfoot" | "col" | "colgroup" | "iframe") {
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -110,6 +110,17 @@ pub fn hints(dom: &Dom, element: ElementId) -> Vec<Declaration> {
             aligns(&mut out);
         }
         "col" | "colgroup" => size(&mut out, "width", "width"),
+        "iframe" => {
+            // Chromium: width and height as lengths, and frameborder="0" (or anything that does not start with a
+            // non-zero number) takes its border away.
+            size(&mut out, "width", "width");
+            size(&mut out, "height", "height");
+            if let Some(frame_border) = e.attr("frameborder") {
+                if pixels(Some(frame_border.trim())).unwrap_or(0) == 0 {
+                    add(&mut out, "border-width", "0px".into());
+                }
+            }
+        }
         _ => {}
     }
     out

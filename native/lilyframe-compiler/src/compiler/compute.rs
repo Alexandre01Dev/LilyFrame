@@ -319,9 +319,6 @@ impl Compilation {
                 sink.insert(format!("text in a font the host does not measure ({face})"));
             }
         }
-        if c.font_size != round(c.font_size) {
-            sink.insert(format!("text at a fractional font size ({}px)", format_double(c.font_size)));
-        }
         if !matches!(c.text_align.as_str(), "start" | "left" | "match-parent" | "center" | "right" | "end" | "justify") {
             sink.insert(format!("text-align: {} on text", c.text_align));
         }

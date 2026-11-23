@@ -23,6 +23,10 @@ impl UiLength {
     pub fn Percent(value: f64) -> UiLength {
         UiLength { unit: UiLengthUnit::Percent, reserved: 0, value }
     }
+    pub const MinContent: UiLength = UiLength { unit: UiLengthUnit::MinContent, reserved: 0, value: 0.0 };
+    pub const MaxContent: UiLength = UiLength { unit: UiLengthUnit::MaxContent, reserved: 0, value: 0.0 };
+    pub const FitContent: UiLength = UiLength { unit: UiLengthUnit::FitContent, reserved: 0, value: 0.0 };
+    pub const Stretch: UiLength = UiLength { unit: UiLengthUnit::Stretch, reserved: 0, value: 0.0 };
 }
 
 /// `lf_ui_edge_lengths`: padding, margin or inset.

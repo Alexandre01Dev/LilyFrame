@@ -34,6 +34,7 @@ h4 { margin-top: 1.33em; margin-bottom: 1.33em; font-size: 1em; font-weight: bol
 h5 { margin-top: 1.67em; margin-bottom: 1.67em; font-size: 0.83em; font-weight: bold; }
 h6 { margin-top: 2.33em; margin-bottom: 2.33em; font-size: 0.67em; font-weight: bold; }
 hr { margin: 0.5em auto; border-width: 1px; border-style: inset; overflow: hidden; }
+iframe { border: 2px inset; }
 fieldset { margin-left: 2px; margin-right: 2px; padding: 0.35em 0.75em 0.625em; border: 2px groove; }
 b, strong, th { font-weight: bolder; }
 pre, listing, xmp, plaintext, code, kbd, samp, tt { font-family: monospace; }

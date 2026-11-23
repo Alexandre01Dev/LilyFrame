@@ -236,7 +236,7 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
 }
 
 fn text_style(b: &mut Writer, t: &TextStyle) {
-    b.i32(t.font_size);
+    b.f64(t.font_size);
     b.u32(t.rgba);
     b.f64(t.line_height);
     b.f64(t.letter_spacing);

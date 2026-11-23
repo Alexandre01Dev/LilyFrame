@@ -51,6 +51,8 @@ pub struct Computed {
     /// How the font size was given (a keyword 1 to 8, else absolute or relative), inherited with it.
     pub font_size_keyword: i32,
     pub font_size_absolute: bool,
+    /// The display of the element whose box this one's is laid out in: its parent's, past display: contents.
+    pub parent_display: Option<String>,
     pub counter_reset: Option<String>,
     pub counter_increment: Option<String>,
     pub counter_set: Option<String>,
@@ -165,6 +167,7 @@ impl Computed {
             font_size: 16.0,
             font_size_keyword: 4,
             font_size_absolute: false,
+            parent_display: None,
             counter_reset: None,
             counter_increment: None,
             counter_set: None,
@@ -243,6 +246,11 @@ impl Computed {
         c.font_size = parent.font_size;
         c.font_size_keyword = parent.font_size_keyword;
         c.font_size_absolute = parent.font_size_absolute;
+        c.parent_display = Some(if parent.display == "contents" {
+            parent.parent_display.clone().unwrap_or_else(|| "block".into())
+        } else {
+            parent.display.clone()
+        });
         c.line_height = parent.line_height;
         c.line_height_kind = parent.line_height_kind;
         c.font_family = parent.font_family.clone();

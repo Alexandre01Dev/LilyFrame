@@ -19,12 +19,24 @@ pub fn finish(c: &mut Computed, parent: &Computed, tag: &str, sink: &mut HashSet
     if c.position == "absolute" || c.position == "fixed" {
         c.style.float = UiFloat::None;
     }
-    let blockify = matches!(parent.display.as_str(), "flex" | "inline-flex" | "grid" | "inline-grid")
+    let blockify = matches!(c.parent_display.as_deref().unwrap_or(&parent.display), "flex" | "inline-flex" | "grid" | "inline-grid")
         || c.position == "absolute"
         || c.position == "fixed"
         || tag == "html"
         || c.style.float != UiFloat::None;
     let mut display = c.display.as_str();
+    // display: contents: the root's is block; a replaced element's or a form control's is none.
+    if display == "contents" {
+        if tag == "html" {
+            display = "block";
+        } else if matches!(
+            tag,
+            "img" | "svg" | "video" | "audio" | "canvas" | "iframe" | "object" | "embed" | "input" | "select" | "textarea" | "progress"
+                | "meter" | "br" | "wbr"
+        ) {
+            display = "none";
+        }
+    }
     if blockify {
         display = match display {
             "inline" | "inline-block" | "list-item" => "block",
@@ -37,7 +49,17 @@ pub fn finish(c: &mut Computed, parent: &Computed, tag: &str, sink: &mut HashSet
         };
     }
     s.display = match display {
-        "block" | "list-item" => UiDisplay::Block,
+        // The root element starts the page's formatting context (Chromium): its children's margins do not collapse
+        // through it.
+        "block" | "list-item" => {
+            if tag == "html" {
+                UiDisplay::FlowRoot
+            } else {
+                UiDisplay::Block
+            }
+        }
+        // No box: its children laid out and painted in its place (document ABI 22).
+        "contents" => UiDisplay::Contents,
         "flow-root" => UiDisplay::FlowRoot,
         "flex" => UiDisplay::Flex,
         "none" => UiDisplay::None,
