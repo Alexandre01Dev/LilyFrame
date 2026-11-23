@@ -248,6 +248,8 @@ impl Compilation {
         for leaf in leaves {
             self.computed.remove(&leaf);
         }
+        // The table no larger than what it keeps (it had a place for every element: 22 MB on big-wikipedia-earth).
+        self.computed.shrink_to_fit();
     }
 
     /// Gives `old`, and what is under it, what `fresh` has that differs; returns how many nodes changed.
