@@ -350,19 +350,25 @@
 
   // ---- DOMParser and XMLSerializer. ----
 
+  // A parser's documents take the URL of its own realm's document, as it is when it parses (whichever realm's method runs).
+  const parserURLs = shared.parserURLs || (shared.parserURLs = new WeakMap());
   class DOMParser {
+    constructor() { parserURLs.set(this, () => documentURL(currentDocumentId())); }
     parseFromString(string, type) {
+      const urlOf = parserURLs.get(this);
+      if (!urlOf) throw new TypeError('Illegal invocation.');
       string = String(string);
       type = String(type);
+      const url = urlOf();
       if (type === 'text/html') {
-        const doc = newDocument('html', 'text/html', documentURL(currentDocumentId()));
+        const doc = newDocument('html', 'text/html', url);
         N.parseDocument(doc, string, 1);
         for (const s of N.elements(doc, 1, 'script')) alreadyStarted.add(s);
         return wrap(doc);
       }
       if (!['text/xml', 'application/xml', 'application/xhtml+xml', 'image/svg+xml'].includes(type))
         throw new TypeError(`'${type}' is not a supported type.`);
-      const doc = newDocument('xml', type, documentURL(currentDocumentId()));
+      const doc = newDocument('xml', type, url);
       documents.get(doc).flavor = 'plain';
       parseXml(doc, string);
       return wrap(doc);
