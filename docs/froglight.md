@@ -37,6 +37,10 @@ Without them it draws on OpenGL. `--renderer opengl` and `--memory-profile off` 
 
 The options are LilyFrameDesktop's, so that one capture command runs on both hosts:
 
+- **Scripts**: the page's scripts run through the JS bridge (below); `--scripts off` shows the page as compiled.
+- **Images**: `--images displayed` uploads a raster no larger than it is drawn (box-filtered down): far less texture
+  memory for photos shown smaller than they are, pixels that differ slightly from the GPU's own minification (off by
+  default).
 - **Window and look**: `--size WxH`, `--scroll y`, `--scrollbar chrome|win11|win10|macos|linux|custom`,
   `--wheel chromium|instant|<px>|<pct>%`, `--states on|off`.
 - **Drawing and memory**: `--redraw needed|always` (needed by default), `--trim on|off`.
@@ -108,6 +112,7 @@ A string is an i32 UTF-8 length followed by its bytes.
 | `MDIA` | Window-width ranges (from, to), each with its patches packed apart with zlib. |
 | `IMGS` | Images by address: RGBA decoded and bled as `LilyImages` decodes them, packed with zlib. An SVG is stored at its natural size, and at `address|WxH` for each size it is shown at in the compiled viewport. |
 | `JSBC` | The scripts' QuickJS bytecode. |
+| `DOMS` | The page's DOM for its scripts: its URL, the JS bridge's `__lily_load` NODE tree (JSON), (element id, node index) pairs, and its `<script src>` texts by `src` (the site's own files). |
 
 More detail on the record-based sections:
 
@@ -133,6 +138,31 @@ More detail on the record-based sections:
 
   A host passes `Bytecode::for_source(source)` to `lfjs_load_bytecode` before running that source. QuickJS's
   bytecode reader is not safe against hostile input, so nothing from the network is ever loaded.
+
+## Scripts
+
+A bundle compiled from HTML carries the page's DOM (`DOMS`). FrogLight loads the JS bridge (`lilyframe_jsbridge.dll`,
+ABI `lfjs_*`: QuickJS-ng and the emulated DOM) at run time. It looks in `FROG_JSBRIDGE`, beside the executable, then
+the bridge's own build; it is an optional module, and nothing is linked at build time. Then, through
+`lilyframe_host::scripts` (shared, behind the `JsWorld` trait a host implements):
+
+- **After the first frame**: the DOM goes to `__lily_load`, the bundle's bytecode envelopes to `lfjs_load_bytecode`,
+  then `__lily_run` runs the scripts.
+- **Each frame**: `__lily_pump(now)` runs the timers due, `requestAnimationFrame` among them; the window wakes when the
+  next one is due.
+- **Input**: presses and releases become `mousedown`, `mouseup` and `click` on the element under the pointer; keys
+  become `keydown` and `keyup` on the focused element.
+- **Host operations**: `console`, `box`, `script.load` (from the bundle), `focus` and `active` are answered.
+  `fetch` gets no answer: nothing comes from the network.
+- **Mutations**: a text that an element's box holds alone is changed in place. The box may hold it directly or
+  through boxes of one child each, such as a button's centred block. That is the C# host's rule, which covers the
+  countup.js case. Handler attributes change nothing on screen.
+
+Everything else needs the HTML/CSS compiler, which the C# host runs again: an attribute that may restyle, an inserted
+or removed element, a style sheet's text. FrogLight counts those records and reports them once. A page whose
+scripts build their own interface (TodoMVC and frameworks) therefore shows only its static part until the cascade
+runs without .NET. A natural base for that is the JS bridge's native DOM (`lfdom_*`: WHATWG parsing and
+Selectors 4 in Rust).
 
 ## Measured (this machine: Windows 11, RX 7800 XT, 2026-11-23)
 
@@ -167,13 +197,30 @@ Measured on a hidden window, in the real loop, at rest after the trim (`--hidden
 For comparison, the C# host after its trim was at 19.8 MB working set and 301 MB private on agency (OpenGL), and
 41 MB working set on the cheatsheet (Direct3D 11, from the D3D session).
 
+After the next round (lf-ui-d3d 49c0d0b with its LeanDriver option), private MB at rest, before → after:
+
+| Page | Before | After | With `--images displayed` |
+|---|---|---|---|
+| states | 33.6 | 33.3 | — |
+| agency | 86.3 | 77.2 | 59.6 |
+| cheatsheet | 88.5 | 80.6 | — |
+
+The gains came from two changes:
+
+- Images are read again from the bundle file when first shown, instead of being kept packed in memory.
+- The CPU copy of the vertices and the draw list are given back at rest.
+
+`--images displayed` keeps agency's pixels 99.88 % within 8 of the C# host's, but takes it a little further from Edge
+(58.4 % identical against 60.9 %).
+
 The target is 20 to 25 MB. FrogLight is under it in working set on small pages, and not yet in private bytes. Where
 the private bytes go (`FROGLIGHT_TRACE_MEMORY=1`, `examples/memory_probe`):
 
 - **Direct3D 11**: about 27 MB for the device and the swap chain.
 - **The engine's fonts**: several MB for each face and size `font_load` opens, 27 of them on the cheatsheet.
 - **Images**: agency uploads 26.8 MB of RGBA.
-- **The core document**: about 15 MB for the cheatsheet's 2,439 nodes.
+- **The core document**: about 16 MB for the cheatsheet's 2,439 nodes, about 6.8 KB a node, whatever the reserve
+  passed to `lf_ui_document_create` (the core's own structures).
 - **FrogLight's own page**: 7 MB for the cheatsheet, down from 13 MB.
 
 Two traps found along the way:
@@ -183,6 +230,17 @@ Two traps found along the way:
 - Building each font from the C# host's ~250 common characters multiplies the kerning pairs; FrogLight uses printable
   ASCII plus the page's own characters, which measures nothing differently.
 
+### Scripts against Edge 158
+
+The page is `conformance-data/sites/js-countup`, written for this: it counts up to 12,345 with
+`requestAnimationFrame` and eases out like countup.js, and has a click counter. Edge was driven over DevTools in real
+time, at 1000×800:
+
+- **End state**: 98.97 % identical pixels, 99.50 % within 8 (98.43 % with `--scripts off`).
+- **After two clicks**: 98.99 %.
+
+The difference left is the text's rasterization.
+
 ### Speed
 
 - A bundle opens in 0.2 to 0.35 s.
@@ -191,13 +249,14 @@ Two traps found along the way:
 
 ### Tests
 
-`cargo test` in `native/lilyframe-host` runs 19 tests:
+`cargo test` in `native/lilyframe-host` runs 23 tests:
 
 - **Unit tests**: inflate, styles, TrueType against Arial, the scroll curves, the polygon raster, fields, shades,
   image placement, bytecode envelopes.
 - **End-to-end tests** (`tests/end_to_end.rs`, no window): a bundle written in Rust is opened, laid out and drawn;
-  they cover a precomputed hover, the wheel and keys, selection and copy, the C ABI, a refused file, and bytecode
-  carried with a tampered envelope dropped.
+  they cover a precomputed hover, the wheel and keys, selection and copy, the C ABI, a refused file, bytecode carried
+  with a tampered envelope dropped, and scripts' mutations through a fake world (a text in place, what needs the
+  compiler counted).
 
 ## Not yet (FrogLight debt)
 
@@ -207,8 +266,7 @@ Two traps found along the way:
   images (PNG and JPEG). A native SVG rasterizer and image decoders would remove the C# step.
 - **Viewport units on resize**: lengths in `vh` stay at the compiled height; `vw` is sampled every 10 px.
 - **State changes the C# host also cannot apply**: a state that adds or removes boxes.
-- **Scripts**: they are carried as bytecode but not run yet. That needs the JS bridge (`native/lilyframe-jsbridge`),
-  with its DOM mutations applied to the page.
+- **Script changes beyond text**: structural changes and restyling made by scripts need the compiler in Rust.
 - **Platform and modules**: the accessibility tree is not yet handed to the system; there are no iframes or web view;
   only Windows has been run (the engine loader and `sys` are Windows-only).
 - **Core ABIs**: FrogLight stays on document ABI 17, as the C# host does: scrolling and `position: fixed` are the
