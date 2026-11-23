@@ -844,7 +844,12 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 if view.frame(&mut host, &mut list, bounds, scale).is_err() {
                     return;
                 }
-                unsafe { (e.render_set_viewport)(window) };
+                // The window's frame started (its swap chain resized to the window: otherwise Windows shows the
+                // old size's buffer stretched), then its viewport.
+                unsafe {
+                    (e.window_clear)(window);
+                    (e.render_set_viewport)(window);
+                }
                 renderer.draw(e, &list, fw, fh, scale, 0xFFFFFFFF);
                 unsafe { (e.render_swap_buffers)(window) };
                 LIVE_FRAMES.with(|n| n.set(n.get() + 1));
@@ -1159,7 +1164,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         unsafe {
             match target {
                 Some(fbo) => (e.engine_bind_render_target)(fbo, fb_w, fb_h),
-                None => (e.render_set_viewport)(window),
+                None => {
+                    // The window's frame started: its swap chain follows the window's size (see the live resize).
+                    (e.window_clear)(window);
+                    (e.render_set_viewport)(window);
+                }
             }
         }
         renderer.draw(e, &list, fb_w, fb_h, scale, 0xFFFFFFFF);

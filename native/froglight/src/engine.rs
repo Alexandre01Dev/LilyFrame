@@ -174,6 +174,9 @@ engine! {
     texture_create_from_pixels: fn(*const u8, i32, i32, i32, i32, i32, i32) -> u32;
     texture_delete: fn(u32, i32);
     render_set_viewport: fn(i32);
+    // Starts the window's frame: under Direct3D 11, 12 and Vulkan it reads the window's size and resizes the swap
+    // chain to it (render_set_viewport and render_swap_buffers do not), then binds and clears the back buffer.
+    window_clear: fn(i32);
     render_make_context_current: fn(i32) -> i32;
     bind_pipeline_rt: fn(u32);
     use_shader_rt: fn(i32);
