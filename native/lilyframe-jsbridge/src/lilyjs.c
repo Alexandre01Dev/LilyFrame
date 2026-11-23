@@ -861,6 +861,8 @@ LILYJS_API size_t lilyjs_memory_used(lilyjs *js)
             JS_LilyFunctionStats(js->rt, st);
             fprintf(stderr, "functions: %zu, %zu still to read from bytecode (their first call), %zu bytes of bodies read\n",
                     st[0], st[0] - st[1], st[3]);
+            extern void JS_LilyArenaStats(JSRuntime *rt, FILE *f);
+            JS_LilyArenaStats(js->rt, stderr);
         }
     }
     return (size_t)usage.malloc_size;

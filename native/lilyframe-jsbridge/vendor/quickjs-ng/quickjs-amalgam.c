@@ -18500,6 +18500,32 @@ static void compute_value_size(JSValue val, JSMemoryUsage_helper *hp)
 
 /* LilyFrame (LFJS_MEMORY_DUMP): the functions read from bytecode, those whose body is read (called, or read eagerly) of
    all, and the bytes of the bodies read (bytecode, positions, locals, cpool). */
+/* LilyFrame (LFJS_MEMORY_DUMP): the small-block arenas by size class: arenas, their bytes, the bytes of the blocks
+   in use; capacity minus use is what freed blocks keep in arenas still partly used (fragmentation). */
+void JS_LilyArenaStats(JSRuntime *rt, FILE *f)
+{
+    size_t total_arenas = 0, total_cap = 0, total_used = 0;
+    int i;
+    for (i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++) {
+        struct list_head *el;
+        size_t arenas = 0, cap = 0, used = 0;
+        list_for_each(el, &rt->arena_state.arena_list[i]) {
+            JSArena *ar = list_entry(el, JSArena, link);
+            arenas++;
+            cap += JS_ARENA_SIZE;
+            used += (size_t)ar->n_used_blocks * arena_block_sizes[i];
+        }
+        total_arenas += arenas;
+        total_cap += cap;
+        total_used += used;
+        if (arenas)
+            fprintf(f, "  arena class %4d: %6zu arenas, %9zu bytes, %9zu in blocks used (%4.1f%%)\n",
+                    arena_block_sizes[i], arenas, cap, used, cap ? 100.0 * used / cap : 0);
+    }
+    fprintf(f, "arenas: %zu, %zu bytes, %zu in blocks used, %zu free inside arenas\n",
+            total_arenas, total_cap, total_used, total_cap - total_used);
+}
+
 void JS_LilyFunctionStats(JSRuntime *rt, size_t out[4])
 {
     struct list_head *el;
