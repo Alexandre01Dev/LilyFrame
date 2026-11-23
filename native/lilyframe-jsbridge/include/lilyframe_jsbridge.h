@@ -86,6 +86,39 @@ size_t lfjs_memory_used(lfjs *js);
 /* The emulated DOM's source (JavaScript), for a host that wants to read it. */
 const char *lfjs_dom_source(size_t *length);
 
+/*
+ * Bytecode, compiled ahead of time (a page's build: tools examples/compile, or the host's own build step) so a page
+ * starts without parsing or compiling its scripts; the emulated DOM itself is compiled once per process this way.
+ * An envelope around QuickJS's JS_WriteObject output, little-endian:
+ *   0   "LFJSBC\0" and the envelope's version (1)                          8 bytes
+ *   8   flags: LFJS_BYTECODE_MODULE, LFJS_BYTECODE_STRIP                   4
+ *   12  the QuickJS version that wrote it, NUL-padded ("0.18.0")          16
+ *   28  the source's hash (lfjs_source_hash)                              8
+ *   36  the payload's hash (FNV-1a 64)                                    8
+ *   44  the payload's length                                              4
+ *   48  the payload
+ * A site's envelopes are files <site root>/.lily/bytecode/<source hash as 16 lower-case hex digits>.lfjsbc. A host gives
+ * a world the envelope of each script source it is about to run (lfjs_load_bytecode): evaluating that very source then
+ * runs the bytecode, unparsed; a changed script has another hash and runs from its source; an envelope of another
+ * QuickJS version or damaged is refused (LFJS_BAD_BYTECODE: the source runs). QuickJS's bytecode reader is not safe
+ * against hostile input: give a world only bytecode the host produced itself (its bundle's, its package's), never
+ * bytecode that came from the network. The web export keeps the JavaScript sources.
+ */
+#define LFJS_BAD_BYTECODE 4
+#define LFJS_BYTECODE_MODULE 1u /* a module */
+#define LFJS_BYTECODE_STRIP 2u  /* no source text, no debug information */
+
+/* FNV-1a, 64 bits, of a script's UTF-8 source: what its bytecode is known by. */
+uint64_t lfjs_source_hash(const char *code, size_t length);
+/* Compiles a script (nothing runs) into an envelope, in lfjs_text (binary: use its length). */
+int lfjs_compile_to_bytecode(lfjs *js, const char *code, size_t length, const char *filename, uint32_t flags);
+/* Gives the world a script's envelope, used when a script with that very source is evaluated. */
+int lfjs_load_bytecode(lfjs *js, const uint8_t *data, size_t length);
+/* Runs an envelope's script now. */
+int lfjs_run_bytecode(lfjs *js, const uint8_t *data, size_t length);
+/* How many of the world's evaluations ran bytecode instead of their source. */
+uint32_t lfjs_bytecode_hits(lfjs *js);
+
 #ifdef __cplusplus
 }
 #endif

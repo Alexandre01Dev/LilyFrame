@@ -78,6 +78,41 @@ LILYJS_API void lilyjs_result(lilyjs *js, const char *text, size_t length);
 /* Bytes QuickJS has allocated for this world. */
 LILYJS_API size_t lilyjs_memory_used(lilyjs *js);
 
+/*
+ * Bytecode, compiled ahead of time (a page's build) so a page starts without parsing or compiling its scripts.
+ * An envelope around QuickJS's JS_WriteObject output (little-endian):
+ *   0   "LFJSBC\0" and the envelope's version (1)       8 bytes
+ *   8   flags: 1 a module, 2 stripped (no source, no debug information)   4
+ *   12  the QuickJS version that wrote it, NUL-padded  16
+ *   28  the source's hash (lilyjs_source_hash)          8
+ *   36  the payload's hash                              8
+ *   44  the payload's length                            4
+ *   48  the payload
+ * QuickJS's bytecode reader is not safe against hostile input: a host gives a world only bytecode it produced itself
+ * (its bundle's, its package's), never bytecode that came from the network.
+ */
+#define LILYJS_BYTECODE_MODULE 1
+#define LILYJS_BYTECODE_STRIP 2
+#define LILYJS_BAD_BYTECODE 4 /* not an envelope, another QuickJS version, a damaged payload: use the source */
+
+/* FNV-1a, 64 bits, of the source's UTF-8 bytes: what a script is known by. */
+LILYJS_API uint64_t lilyjs_source_hash(const char *code, size_t length);
+
+/* Compiles code (nothing runs) into an envelope, in lilyjs_text (binary: use its length). */
+LILYJS_API int lilyjs_compile(lilyjs *js, const char *code, size_t length, const char *filename, uint32_t flags);
+
+/*
+ * Gives the world one script's bytecode: when a script whose source has its hash is evaluated (lilyjs_eval, or the
+ * DOM's __lily_eval), the bytecode runs instead of the source being parsed. LILYJS_BAD_BYTECODE: not kept.
+ */
+LILYJS_API int lilyjs_add_bytecode(lilyjs *js, const uint8_t *data, size_t length);
+
+/* Runs an envelope's script now (no source needed); lilyjs_text has its value as a string. */
+LILYJS_API int lilyjs_run_bytecode(lilyjs *js, const uint8_t *data, size_t length);
+
+/* How many evaluations ran bytecode instead of their source. */
+LILYJS_API uint32_t lilyjs_bytecode_hits(lilyjs *js);
+
 #ifdef __cplusplus
 }
 #endif

@@ -37,7 +37,19 @@ unsafe extern "C" {
     fn lilyjs_error(js: *mut Lfjs, length: *mut usize) -> *const c_char;
     fn lilyjs_result(js: *mut Lfjs, text: *const c_char, length: usize);
     fn lilyjs_memory_used(js: *mut Lfjs) -> usize;
+    fn lilyjs_source_hash(code: *const c_char, length: usize) -> u64;
+    fn lilyjs_compile(js: *mut Lfjs, code: *const c_char, length: usize, filename: *const c_char, flags: u32) -> c_int;
+    fn lilyjs_add_bytecode(js: *mut Lfjs, data: *const u8, length: usize) -> c_int;
+    fn lilyjs_run_bytecode(js: *mut Lfjs, data: *const u8, length: usize) -> c_int;
+    fn lilyjs_bytecode_hits(js: *mut Lfjs) -> u32;
 }
+
+pub const LFJS_BAD_BYTECODE: c_int = 4;
+pub const LFJS_BYTECODE_MODULE: u32 = 1;
+pub const LFJS_BYTECODE_STRIP: u32 = 2;
+
+/// The DOM's bytecode, compiled by the first world of the process: the next ones run it without parsing dom.js.
+static DOM_BYTECODE: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lfjs_abi_version() -> u32 {
@@ -61,7 +73,20 @@ pub unsafe extern "C" fn lfjs_new(host: LfjsHost, user: *mut c_void, memory_limi
             return js;
         }
         let name = c"lily-dom.js";
-        let status = lilyjs_eval(js, DOM_SOURCE.as_ptr().cast(), DOM_SOURCE.len() - 1, name.as_ptr(), 0);
+        let bytecode = DOM_BYTECODE.get_or_init(|| {
+            (lilyjs_compile(js, DOM_SOURCE.as_ptr().cast(), DOM_SOURCE.len() - 1, name.as_ptr(), LFJS_BYTECODE_STRIP) == LFJS_OK).then(|| {
+                let mut length = 0;
+                let text = lilyjs_text(js, &mut length);
+                std::slice::from_raw_parts(text as *const u8, length).to_vec()
+            })
+        });
+        let mut status = match bytecode {
+            Some(bytes) => lilyjs_run_bytecode(js, bytes.as_ptr(), bytes.len()),
+            None => LFJS_BAD_BYTECODE,
+        };
+        if status == LFJS_BAD_BYTECODE {
+            status = lilyjs_eval(js, DOM_SOURCE.as_ptr().cast(), DOM_SOURCE.len() - 1, name.as_ptr(), 0);
+        }
         if status != LFJS_OK {
             lilyjs_free(js);
             return std::ptr::null_mut();
@@ -141,6 +166,53 @@ pub unsafe extern "C" fn lfjs_dom_source(length: *mut usize) -> *const c_char {
         unsafe { *length = DOM_SOURCE.len() - 1 };
     }
     DOM_SOURCE.as_ptr().cast()
+}
+
+/// FNV-1a (64 bits) of a script's UTF-8 source: what its bytecode is known by.
+///
+/// # Safety
+/// `code` has `length` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_source_hash(code: *const c_char, length: usize) -> u64 {
+    unsafe { lilyjs_source_hash(code, length) }
+}
+
+/// Compiles a script (nothing runs) into a bytecode envelope, in `lfjs_text` (binary: use its length). Flags:
+/// `LFJS_BYTECODE_MODULE`, `LFJS_BYTECODE_STRIP` (no source text, no debug information).
+///
+/// # Safety
+/// `js` is a live world; `code` has `length` bytes; `filename` is null or NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_compile_to_bytecode(js: *mut Lfjs, code: *const c_char, length: usize, filename: *const c_char, flags: u32) -> c_int {
+    unsafe { lilyjs_compile(js, code, length, filename, flags) }
+}
+
+/// Gives the world a script's bytecode (the host's own: its bundle's or package's, never the network's): when a script
+/// with that very source is evaluated, the bytecode runs instead. `LFJS_BAD_BYTECODE`: another QuickJS, or damaged.
+///
+/// # Safety
+/// `js` is a live world; `data` has `length` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_load_bytecode(js: *mut Lfjs, data: *const u8, length: usize) -> c_int {
+    unsafe { lilyjs_add_bytecode(js, data, length) }
+}
+
+/// Runs an envelope's script now.
+///
+/// # Safety
+/// `js` is a live world; `data` has `length` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_run_bytecode(js: *mut Lfjs, data: *const u8, length: usize) -> c_int {
+    unsafe { lilyjs_run_bytecode(js, data, length) }
+}
+
+/// How many of the world's evaluations ran bytecode instead of their source.
+///
+/// # Safety
+/// `js` is a live world.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_bytecode_hits(js: *mut Lfjs) -> u32 {
+    unsafe { lilyjs_bytecode_hits(js) }
 }
 
 #[cfg(test)]

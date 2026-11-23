@@ -211,3 +211,77 @@ fn a_real_npm_library_counts_up_in_the_emulated_dom() {
     assert!(changes.contains(r#"{"o":"remove","p":3,"i":4}"#), "{changes}");
     assert!(changes.ends_with(r#""x":"1,234"}}]"#), "{}", &changes[changes.len() - 120..]);
 }
+
+const COUNTUP: &str = include_str!("../tests/npm/countup.js-2.10.1/countUp.umd.js");
+
+/// A script's bytecode envelope, compiled in a world of its own (as a build does).
+fn compile(code: &str, flags: u32) -> Vec<u8> {
+    let w = World::new();
+    let status = unsafe { lfjs_compile_to_bytecode(w.js, code.as_ptr().cast(), code.len(), c"lib.js".as_ptr(), flags) };
+    assert_eq!(status, LFJS_OK, "{}", w.error());
+    let mut length = 0usize;
+    let p = unsafe { lfjs_text(w.js, &mut length) };
+    unsafe { std::slice::from_raw_parts(p as *const u8, length).to_vec() }
+}
+
+#[test]
+fn a_pages_script_runs_from_its_bytecode_instead_of_its_source() {
+    let envelope = compile(COUNTUP, LFJS_BYTECODE_STRIP);
+    assert_eq!(&envelope[..8], b"LFJSBC\0\x01");
+    assert_eq!(&envelope[12..18], b"0.18.0");
+    assert_eq!(u64::from_le_bytes(envelope[28..36].try_into().unwrap()), unsafe { lfjs_source_hash(COUNTUP.as_ptr().cast(), COUNTUP.len()) });
+    // The same page as the countup test, its library given as bytecode: the source is still read (it names the
+    // bytecode), never parsed.
+    let w = World::new();
+    assert_eq!(unsafe { lfjs_load_bytecode(w.js, envelope.as_ptr(), envelope.len()) }, LFJS_OK);
+    const COUNTER: &str = r##"{"href":"file:///site/count.html","document":{"i":0,"t":"#document","c":[
+     {"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[
+      {"i":3,"t":"span","a":{"id":"n"},"c":[{"i":4,"x":"0"}]},
+      {"i":5,"t":"script","a":{"src":"countUp.umd.js"},"r":""},
+      {"i":6,"t":"script","a":{},"r":"new countUp.CountUp('n', 1234, { duration: 1 }).start();"}
+     ]}]}]}}"##;
+    w.call("__lily_load", COUNTER);
+    w.call("__lily_run", "");
+    assert_eq!(unsafe { lfjs_bytecode_hits(w.js) }, 1);
+    let mut now = 0;
+    while !w.call("__lily_pump", &now.to_string()).is_empty() && now < 4000 {
+        now += 16;
+    }
+    assert_eq!(w.eval("document.getElementById('n').textContent"), "1,234");
+    // Stripped: no source text to show.
+    assert!(!w.eval("String(countUp.CountUp)").contains("formattingFn"));
+}
+
+#[test]
+fn bytecode_of_another_quickjs_damaged_or_of_another_source_is_not_used() {
+    let envelope = compile("var answer = 42;", 0);
+    let w = World::new();
+    let mut other_engine = envelope.clone();
+    other_engine[16] = b'9';
+    assert_eq!(unsafe { lfjs_load_bytecode(w.js, other_engine.as_ptr(), other_engine.len()) }, LFJS_BAD_BYTECODE);
+    let mut damaged = envelope.clone();
+    let last = damaged.len() - 1;
+    damaged[last] ^= 0x55;
+    assert_eq!(unsafe { lfjs_load_bytecode(w.js, damaged.as_ptr(), damaged.len()) }, LFJS_BAD_BYTECODE);
+    assert_eq!(unsafe { lfjs_run_bytecode(w.js, b"not an envelope".as_ptr(), 15) }, LFJS_BAD_BYTECODE);
+    // Given, but the page's script changed since: its source runs.
+    assert_eq!(unsafe { lfjs_load_bytecode(w.js, envelope.as_ptr(), envelope.len()) }, LFJS_OK);
+    assert_eq!(w.eval("var answer = 43; answer"), "43");
+    assert_eq!(unsafe { lfjs_bytecode_hits(w.js) }, 0);
+    assert_eq!(w.eval("var answer = 42;"), "");
+    assert_eq!(unsafe { lfjs_bytecode_hits(w.js) }, 1);
+    assert_eq!(w.eval("answer"), "42");
+}
+
+#[test]
+fn a_modules_bytecode_runs_and_a_script_keeps_its_debug_information_unless_stripped() {
+    let module = compile("export const x = 20; globalThis.fromModule = x * 2 + 2;", LFJS_BYTECODE_MODULE | LFJS_BYTECODE_STRIP);
+    let w = World::new();
+    assert_eq!(unsafe { lfjs_run_bytecode(w.js, module.as_ptr(), module.len()) }, LFJS_OK, "{}", w.error());
+    assert_eq!(w.eval("fromModule"), "42");
+    let kept = compile("function named() { return 'body text'; }", 0);
+    let stripped = compile("function named() { return 'body text'; }", LFJS_BYTECODE_STRIP);
+    assert!(stripped.len() < kept.len(), "{} vs {}", stripped.len(), kept.len());
+    assert_eq!(unsafe { lfjs_run_bytecode(w.js, kept.as_ptr(), kept.len()) }, LFJS_OK);
+    assert!(w.eval("String(named)").contains("body text"));
+}

@@ -37,7 +37,126 @@ struct lilyjs {
     size_t text_length;
     char *error;
     size_t error_length;
+    /* Bytecode the host gave (lilyjs_add_bytecode), by its source's hash. */
+    struct bytecode {
+        uint64_t hash;
+        uint32_t flags;
+        uint8_t *payload;
+        size_t length;
+    } *bytecode;
+    size_t bytecode_count, bytecode_capacity;
+    uint32_t bytecode_hits;
 };
+
+/* ---- Bytecode envelopes (lilyjs.h). ---- */
+
+#define ENVELOPE_HEADER 48
+static const uint8_t ENVELOPE_MAGIC[8] = {'L', 'F', 'J', 'S', 'B', 'C', 0, 1};
+
+static uint64_t fnv1a(const uint8_t *data, size_t length)
+{
+    uint64_t hash = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < length; i++) {
+        hash ^= data[i];
+        hash *= 0x100000001b3ull;
+    }
+    return hash;
+}
+
+static void put32(uint8_t *p, uint32_t v)
+{
+    for (int i = 0; i < 4; i++)
+        p[i] = (uint8_t)(v >> (8 * i));
+}
+
+static void put64(uint8_t *p, uint64_t v)
+{
+    for (int i = 0; i < 8; i++)
+        p[i] = (uint8_t)(v >> (8 * i));
+}
+
+static uint32_t get32(const uint8_t *p)
+{
+    uint32_t v = 0;
+    for (int i = 0; i < 4; i++)
+        v |= (uint32_t)p[i] << (8 * i);
+    return v;
+}
+
+static uint64_t get64(const uint8_t *p)
+{
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++)
+        v |= (uint64_t)p[i] << (8 * i);
+    return v;
+}
+
+/* This QuickJS's version as an envelope writes it: 16 bytes, NUL-padded. */
+static void engine_field(uint8_t field[16])
+{
+    const char *version = JS_GetVersion();
+    size_t n = strlen(version);
+    memset(field, 0, 16);
+    memcpy(field, version, n < 15 ? n : 15);
+}
+
+/* An envelope this QuickJS can run, its parts out; 0 otherwise (another version, damaged, not an envelope). */
+static int open_envelope(const uint8_t *data, size_t length, const uint8_t **payload, size_t *payload_length,
+                         uint32_t *flags, uint64_t *source_hash)
+{
+    uint8_t engine[16];
+    if (data == NULL || length < ENVELOPE_HEADER || memcmp(data, ENVELOPE_MAGIC, 8) != 0)
+        return 0;
+    engine_field(engine);
+    if (memcmp(data + 12, engine, 16) != 0)
+        return 0;
+    uint32_t n = get32(data + 44);
+    if ((size_t)n != length - ENVELOPE_HEADER || fnv1a(data + ENVELOPE_HEADER, n) != get64(data + 36))
+        return 0;
+    *flags = get32(data + 8);
+    *source_hash = get64(data + 28);
+    *payload = data + ENVELOPE_HEADER;
+    *payload_length = n;
+    return 1;
+}
+
+/* A script's bytecode, read and run (consumed by JS_EvalFunction); a module's imports resolved first. */
+static JSValue run_payload(JSContext *ctx, const uint8_t *payload, size_t length, uint32_t flags)
+{
+    JSValue function = JS_ReadObject(ctx, payload, length, JS_READ_OBJ_BYTECODE);
+    if (JS_IsException(function))
+        return function;
+    if ((flags & LILYJS_BYTECODE_MODULE) && JS_ResolveModule(ctx, function) < 0) {
+        JS_FreeValue(ctx, function);
+        return JS_EXCEPTION;
+    }
+    return JS_EvalFunction(ctx, function);
+}
+
+/* The bytecode given for this source, if any. */
+static const struct bytecode *find_bytecode(lilyjs *js, const char *code, size_t length, int module)
+{
+    if (js->bytecode_count == 0)
+        return NULL;
+    uint64_t hash = fnv1a((const uint8_t *)code, length);
+    for (size_t i = 0; i < js->bytecode_count; i++) {
+        const struct bytecode *b = &js->bytecode[i];
+        if (b->hash == hash && ((b->flags & LILYJS_BYTECODE_MODULE) != 0) == (module != 0))
+            return b;
+    }
+    return NULL;
+}
+
+/* A script by its source, or by its bytecode when the host gave the bytecode of that very source. */
+static JSValue evaluate(lilyjs *js, const char *code, size_t length, const char *filename, int module)
+{
+    const struct bytecode *b = find_bytecode(js, code, length, module);
+    if (b != NULL) {
+        js->bytecode_hits++;
+        return run_payload(js->ctx, b->payload, b->length, b->flags);
+    }
+    return JS_Eval(js->ctx, code, length, filename ? filename : "<script>", module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL);
+}
 
 static void set_buffer(char **buffer, size_t *length, const char *text, size_t text_length)
 {
@@ -203,7 +322,7 @@ static JSValue eval_call(JSContext *ctx, JSValueConst this_val, int argc, JSValu
         return JS_EXCEPTION;
     const char *name = argc > 1 ? JS_ToCString(ctx, argv[1]) : NULL;
     int module = argc > 2 && JS_ToBool(ctx, argv[2]);
-    JSValue value = JS_Eval(ctx, code, length, name ? name : "<script>", module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL);
+    JSValue value = evaluate((lilyjs *)JS_GetContextOpaque(ctx), code, length, name, module);
     JS_FreeCString(ctx, code);
     if (name)
         JS_FreeCString(ctx, name);
@@ -258,15 +377,19 @@ LILYJS_API void lilyjs_free(lilyjs *js)
     JS_FreeRuntime(js->rt);
     free(js->text);
     free(js->error);
+    for (size_t i = 0; i < js->bytecode_count; i++)
+        free(js->bytecode[i].payload);
+    free(js->bytecode);
     free(js);
 }
 
 LILYJS_API void lilyjs_set_budget(lilyjs *js, uint32_t milliseconds) { js->budget = milliseconds; }
 
+static int finish(lilyjs *js, JSValue value, int module);
+
 LILYJS_API int lilyjs_eval(lilyjs *js, const char *code, size_t length, const char *filename, int module)
 {
     enter(js);
-    int flags = module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL;
     /* QuickJS reads its input up to a NUL byte past its length: the code is copied into a terminated buffer. */
     char *source = (char *)malloc(length + 1);
     if (source == NULL) {
@@ -276,8 +399,16 @@ LILYJS_API int lilyjs_eval(lilyjs *js, const char *code, size_t length, const ch
     }
     memcpy(source, code, length);
     source[length] = 0;
-    JSValue value = JS_Eval(js->ctx, source, length, filename ? filename : "<script>", flags);
+    JSValue value = evaluate(js, source, length, filename, module);
     free(source);
+    int status = finish(js, value, module);
+    leave(js);
+    return status;
+}
+
+/* An entry point's value: a module's promise settled (its jobs run now, its rejection the error), else the value. */
+static int finish(lilyjs *js, JSValue value, int module)
+{
     int status;
     if (module && !JS_IsException(value) && JS_IsPromise(value)) {
         /* A module evaluates to a promise (top-level await): its jobs run now, its rejection is the error. */
@@ -296,7 +427,6 @@ LILYJS_API int lilyjs_eval(lilyjs *js, const char *code, size_t length, const ch
     } else {
         status = take_value(js, value);
     }
-    leave(js);
     return status;
 }
 
@@ -369,3 +499,112 @@ LILYJS_API size_t lilyjs_memory_used(lilyjs *js)
     JS_ComputeMemoryUsage(js->rt, &usage);
     return (size_t)usage.malloc_size;
 }
+
+LILYJS_API uint64_t lilyjs_source_hash(const char *code, size_t length)
+{
+    return fnv1a((const uint8_t *)code, length);
+}
+
+LILYJS_API int lilyjs_compile(lilyjs *js, const char *code, size_t length, const char *filename, uint32_t flags)
+{
+    enter(js);
+    char *source = (char *)malloc(length + 1);
+    if (source == NULL) {
+        leave(js);
+        set_buffer(&js->error, &js->error_length, "out of memory", 13);
+        return LILYJS_EXCEPTION;
+    }
+    memcpy(source, code, length);
+    source[length] = 0;
+    int type = (flags & LILYJS_BYTECODE_MODULE) ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL;
+    JSValue function = JS_Eval(js->ctx, source, length, filename ? filename : "<script>", type | JS_EVAL_FLAG_COMPILE_ONLY);
+    free(source);
+    if (JS_IsException(function)) {
+        take_exception(js);
+        leave(js);
+        return js->interrupted ? LILYJS_INTERRUPTED : LILYJS_EXCEPTION;
+    }
+    int write = JS_WRITE_OBJ_BYTECODE;
+    if (flags & LILYJS_BYTECODE_STRIP)
+        write |= JS_WRITE_OBJ_STRIP_SOURCE | JS_WRITE_OBJ_STRIP_DEBUG;
+    size_t size = 0;
+    uint8_t *bytes = JS_WriteObject(js->ctx, &size, function, write);
+    JS_FreeValue(js->ctx, function);
+    if (bytes == NULL) {
+        take_exception(js);
+        leave(js);
+        return LILYJS_EXCEPTION;
+    }
+    uint8_t *envelope = (uint8_t *)malloc(ENVELOPE_HEADER + size + 1);
+    if (envelope == NULL) {
+        js_free(js->ctx, bytes);
+        leave(js);
+        set_buffer(&js->error, &js->error_length, "out of memory", 13);
+        return LILYJS_EXCEPTION;
+    }
+    memcpy(envelope, ENVELOPE_MAGIC, 8);
+    put32(envelope + 8, flags & (LILYJS_BYTECODE_MODULE | LILYJS_BYTECODE_STRIP));
+    engine_field(envelope + 12);
+    put64(envelope + 28, fnv1a((const uint8_t *)code, length));
+    put64(envelope + 36, fnv1a(bytes, size));
+    put32(envelope + 44, (uint32_t)size);
+    memcpy(envelope + ENVELOPE_HEADER, bytes, size);
+    envelope[ENVELOPE_HEADER + size] = 0;
+    js_free(js->ctx, bytes);
+    free(js->text);
+    js->text = (char *)envelope;
+    js->text_length = ENVELOPE_HEADER + size;
+    leave(js);
+    return LILYJS_OK;
+}
+
+LILYJS_API int lilyjs_add_bytecode(lilyjs *js, const uint8_t *data, size_t length)
+{
+    const uint8_t *payload;
+    size_t payload_length;
+    uint32_t flags;
+    uint64_t hash;
+    if (!open_envelope(data, length, &payload, &payload_length, &flags, &hash))
+        return LILYJS_BAD_BYTECODE;
+    uint8_t *copy = (uint8_t *)malloc(payload_length);
+    if (copy == NULL)
+        return LILYJS_BAD_BYTECODE;
+    memcpy(copy, payload, payload_length);
+    for (size_t i = 0; i < js->bytecode_count; i++) {
+        if (js->bytecode[i].hash == hash && js->bytecode[i].flags == flags) {
+            free(js->bytecode[i].payload);
+            js->bytecode[i].payload = copy;
+            js->bytecode[i].length = payload_length;
+            return LILYJS_OK;
+        }
+    }
+    if (js->bytecode_count == js->bytecode_capacity) {
+        size_t capacity = js->bytecode_capacity ? js->bytecode_capacity * 2 : 8;
+        struct bytecode *grown = (struct bytecode *)realloc(js->bytecode, capacity * sizeof(struct bytecode));
+        if (grown == NULL) {
+            free(copy);
+            return LILYJS_BAD_BYTECODE;
+        }
+        js->bytecode = grown;
+        js->bytecode_capacity = capacity;
+    }
+    js->bytecode[js->bytecode_count++] = (struct bytecode){hash, flags, copy, payload_length};
+    return LILYJS_OK;
+}
+
+LILYJS_API int lilyjs_run_bytecode(lilyjs *js, const uint8_t *data, size_t length)
+{
+    const uint8_t *payload;
+    size_t payload_length;
+    uint32_t flags;
+    uint64_t hash;
+    if (!open_envelope(data, length, &payload, &payload_length, &flags, &hash))
+        return LILYJS_BAD_BYTECODE;
+    enter(js);
+    JSValue value = run_payload(js->ctx, payload, payload_length, flags);
+    int status = finish(js, value, (flags & LILYJS_BYTECODE_MODULE) != 0);
+    leave(js);
+    return status;
+}
+
+LILYJS_API uint32_t lilyjs_bytecode_hits(lilyjs *js) { return js->bytecode_hits; }
