@@ -1,0 +1,283 @@
+//! The few system calls FrogLight makes itself: memory counters, the working set given back, waiting for input. Windows,
+//! and macOS (the physical footprint, Activity Monitor's Memory column, in place of the private working set).
+#![allow(non_snake_case, clippy::upper_case_acronyms)]
+
+#[cfg(windows)]
+mod win {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct ProcessMemoryCountersEx {
+        pub cb: u32,
+        pub page_fault_count: u32,
+        pub peak_working_set_size: usize,
+        pub working_set_size: usize,
+        pub quota_peak_paged_pool_usage: usize,
+        pub quota_paged_pool_usage: usize,
+        pub quota_peak_non_paged_pool_usage: usize,
+        pub quota_non_paged_pool_usage: usize,
+        pub pagefile_usage: usize,
+        pub peak_pagefile_usage: usize,
+        pub private_usage: usize,
+        /// PROCESS_MEMORY_COUNTERS_EX2 (Windows 10 1809 on): the private pages in RAM, Task Manager's Memory column.
+        pub private_working_set_size: usize,
+        pub shared_commit_usage: u64,
+    }
+
+    #[repr(C)]
+    pub struct ModuleInfo {
+        pub base: *mut c_void,
+        pub size: u32,
+        pub entry: *mut c_void,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        pub fn GetCurrentProcess() -> *mut c_void;
+        pub fn K32GetProcessMemoryInfo(process: *mut c_void, counters: *mut ProcessMemoryCountersEx, cb: u32) -> i32;
+        pub fn SetProcessWorkingSetSize(process: *mut c_void, min: usize, max: usize) -> i32;
+        pub fn GetProcessHeap() -> *mut c_void;
+        pub fn HeapCompact(heap: *mut c_void, flags: u32) -> usize;
+        pub fn K32EnumProcessModules(process: *mut c_void, modules: *mut *mut c_void, cb: u32, needed: *mut u32) -> i32;
+        pub fn K32GetModuleInformation(process: *mut c_void, module: *mut c_void, info: *mut ModuleInfo, cb: u32) -> i32;
+        pub fn K32GetModuleBaseNameW(process: *mut c_void, module: *mut c_void, name: *mut u16, size: u32) -> u32;
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        pub fn MsgWaitForMultipleObjectsEx(count: u32, handles: *const *mut c_void, ms: u32, wake: u32, flags: u32) -> u32;
+    }
+}
+
+/// macOS: proc_pid_rusage(RUSAGE_INFO_V4), read for the resident size (at 64), the physical footprint (at 72) and the
+/// footprint's lifetime peak (at 240).
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::ffi::c_void;
+    unsafe extern "C" {
+        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut c_void) -> i32;
+        fn getpid() -> i32;
+        pub fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
+    }
+
+    /// (resident size, physical footprint, lifetime peak footprint), zeros if the call fails.
+    pub fn rusage() -> (usize, usize, usize) {
+        let mut info = [0u64; 37]; // rusage_info_v4: 296 bytes
+        let ok = unsafe { proc_pid_rusage(getpid(), 4, info.as_mut_ptr() as *mut c_void) } == 0;
+        if !ok {
+            return (0, 0, 0);
+        }
+        (info[64 / 8] as usize, info[72 / 8] as usize, info[240 / 8] as usize)
+    }
+}
+
+/// The process's working set and private bytes (macOS: the resident size and the physical footprint).
+pub fn memory() -> (usize, usize) {
+    #[cfg(target_os = "macos")]
+    {
+        let (resident, footprint, _) = mac::rusage();
+        (resident, footprint)
+    }
+    #[cfg(not(target_os = "macos"))]
+    memory_counters()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn memory_counters() -> (usize, usize) {
+    #[cfg(windows)]
+    unsafe {
+        let mut m = win::ProcessMemoryCountersEx { cb: size_of::<win::ProcessMemoryCountersEx>() as u32, ..Default::default() };
+        if win::K32GetProcessMemoryInfo(win::GetCurrentProcess(), &mut m, m.cb) != 0 {
+            return (m.working_set_size, m.private_usage);
+        }
+    }
+    (0, 0)
+}
+
+/// The private working set (Task Manager's Memory column): the process's own pages in RAM; macOS: the physical
+/// footprint (Activity Monitor's Memory column), GPU memory included; 0 where not reported.
+pub fn private_working_set() -> usize {
+    #[cfg(target_os = "macos")]
+    {
+        mac::rusage().1
+    }
+    #[cfg(not(target_os = "macos"))]
+    private_counter()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn private_counter() -> usize {
+    #[cfg(windows)]
+    unsafe {
+        let mut m = win::ProcessMemoryCountersEx { cb: size_of::<win::ProcessMemoryCountersEx>() as u32, ..Default::default() };
+        if win::K32GetProcessMemoryInfo(win::GetCurrentProcess(), &mut m, m.cb) != 0 {
+            return m.private_working_set_size;
+        }
+    }
+    0
+}
+
+/// The peak working set and the peak private bytes of the process so far (macOS: 0, and the peak footprint).
+pub fn peak_memory() -> (usize, usize) {
+    #[cfg(target_os = "macos")]
+    {
+        (0, mac::rusage().2)
+    }
+    #[cfg(not(target_os = "macos"))]
+    peak_counters()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn peak_counters() -> (usize, usize) {
+    #[cfg(windows)]
+    unsafe {
+        let mut m = win::ProcessMemoryCountersEx { cb: size_of::<win::ProcessMemoryCountersEx>() as u32, ..Default::default() };
+        if win::K32GetProcessMemoryInfo(win::GetCurrentProcess(), &mut m, m.cb) != 0 {
+            return (m.peak_working_set_size, m.peak_pagefile_usage);
+        }
+    }
+    (0, 0)
+}
+
+/// The modules mapped in the process, largest first (name, bytes).
+pub fn modules() -> Vec<(String, usize)> {
+    let mut out: Vec<(String, usize)> = Vec::new();
+    #[cfg(windows)]
+    unsafe {
+        let process = win::GetCurrentProcess();
+        let mut handles = vec![std::ptr::null_mut(); 1024];
+        let mut needed = 0u32;
+        if win::K32EnumProcessModules(process, handles.as_mut_ptr(), (handles.len() * size_of::<usize>()) as u32, &mut needed)
+            == 0
+        {
+            return out;
+        }
+        let count = (needed as usize / size_of::<usize>()).min(handles.len());
+        for &m in &handles[..count] {
+            let mut info = win::ModuleInfo { base: std::ptr::null_mut(), size: 0, entry: std::ptr::null_mut() };
+            let mut name = [0u16; 260];
+            let n = win::K32GetModuleBaseNameW(process, m, name.as_mut_ptr(), 260) as usize;
+            if win::K32GetModuleInformation(process, m, &mut info, size_of::<win::ModuleInfo>() as u32) != 0 {
+                out.push((String::from_utf16_lossy(&name[..n]), info.size as usize));
+            }
+        }
+    }
+    out.sort_by(|a, b| b.1.cmp(&a.1));
+    out
+}
+
+/// Gives the pages the process does not touch back to the system (LilyMemory.Trim's working set), and the heap's
+/// free blocks.
+pub fn trim() {
+    #[cfg(windows)]
+    unsafe {
+        win::HeapCompact(win::GetProcessHeap(), 0);
+        win::SetProcessWorkingSetSize(win::GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+    // macOS keeps no working set to give back; what the allocator holds free is: its free pages go back to the system.
+    #[cfg(target_os = "macos")]
+    unsafe {
+        mac::malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+}
+
+/// Sleeps until a window message arrives for this thread or `ms` pass.
+pub fn wait_for_input(ms: u32) {
+    #[cfg(windows)]
+    unsafe {
+        const QS_ALLINPUT: u32 = 0x04FF;
+        const MWMO_INPUTAVAILABLE: u32 = 0x0004;
+        win::MsgWaitForMultipleObjectsEx(0, std::ptr::null(), ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    }
+    #[cfg(not(windows))]
+    std::thread::sleep(std::time::Duration::from_millis(ms as u64));
+}
+
+pub fn mb(bytes: usize) -> String {
+    format!("{:.1} MB", bytes as f64 / 1048576.0)
+}
+
+/// The window GLFW made for a title (its class is GLFW30), hidden or not: this process's own (another FrogLight may
+/// show the same page).
+pub fn find_window(title: &str) -> Option<usize> {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn FindWindowExW(parent: *mut c_void, after: *mut c_void, class: *const u16, title: *const u16) -> *mut c_void;
+            fn GetWindowThreadProcessId(window: *mut c_void, process: *mut u32) -> u32;
+        }
+        let class: Vec<u16> = "GLFW30".encode_utf16().chain(Some(0)).collect();
+        let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
+        let me = std::process::id();
+        let mut after = std::ptr::null_mut();
+        loop {
+            // SAFETY: both strings are NUL-terminated; `after` is null or a window the previous call returned.
+            let h = unsafe { FindWindowExW(std::ptr::null_mut(), after, class.as_ptr(), title.as_ptr()) };
+            if h.is_null() {
+                return None;
+            }
+            let mut process = 0u32;
+            // SAFETY: a window handle, and a process id to fill.
+            unsafe { GetWindowThreadProcessId(h, &mut process) };
+            if process == me {
+                return Some(h as usize);
+            }
+            after = h;
+        }
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+/// Resizes a window so its client area is `width` by `height` (as the user dragging its border ends up; for
+/// `--resize-window`).
+pub fn set_client_size(window: usize, width: i32, height: i32) {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        #[derive(Default)]
+        struct Rect {
+            left: i32,
+            top: i32,
+            right: i32,
+            bottom: i32,
+        }
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetWindowRect(window: *mut std::ffi::c_void, rect: *mut Rect) -> i32;
+            fn GetClientRect(window: *mut std::ffi::c_void, rect: *mut Rect) -> i32;
+            fn SetWindowPos(window: *mut std::ffi::c_void, after: *mut std::ffi::c_void, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+        }
+        const SWP_NOMOVE: u32 = 0x2;
+        const SWP_NOZORDER: u32 = 0x4;
+        const SWP_NOACTIVATE: u32 = 0x10;
+        // Posted to the window's thread when called from another (as --resize-window does).
+        const SWP_ASYNCWINDOWPOS: u32 = 0x4000;
+        let h = window as *mut std::ffi::c_void;
+        let (mut outer, mut inner) = (Rect::default(), Rect::default());
+        // SAFETY: a window handle FindWindowW returned, and rectangles to fill.
+        unsafe {
+            GetWindowRect(h, &mut outer);
+            GetClientRect(h, &mut inner);
+            let dx = (outer.right - outer.left) - (inner.right - inner.left);
+            let dy = (outer.bottom - outer.top) - (inner.bottom - inner.top);
+            SetWindowPos(h, std::ptr::null_mut(), 0, 0, width + dx, height + dy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        }
+    }
+}
+
+/// Posts a window message, as the system would (for --self-test).
+pub fn post(window: usize, message: u32, w: usize, l: isize) {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn PostMessageW(window: *mut std::ffi::c_void, message: u32, w: usize, l: isize) -> i32;
+        }
+        // SAFETY: a window handle FindWindowW returned.
+        unsafe { PostMessageW(window as *mut std::ffi::c_void, message, w, l) };
+    }
+}

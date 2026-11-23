@@ -1968,8 +1968,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 .style(self.source_of(child.node))
                 .position
                 .out_of_flow();
+            // In the block axis the end padding goes after the child's margin box, a negative margin pulling it in
+            // (Edge 158, WPT css-overflow `overflow-negative-margin`: a 100 high child with a -10 margin and 10 of
+            // padding after it fills a 100 high scroller without a scrollbar).
             let (end_x, end_y) = if in_flow {
-                (padding.right, padding.bottom)
+                (padding.right, child.margins.bottom + padding.bottom)
             } else {
                 (0.0, 0.0)
             };
@@ -4649,6 +4652,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 (space.x + content_left, space.x + content_left + inner_width);
             let mut tries = 0usize;
             let mut shift = 0.0;
+            // The height of the band beside the floats it is placed in: none first, then its own when that band is
+            // narrower.
+            let mut band = 0.0;
             // Each try lays the box out with the lines the clamp had left before it.
             let clamp_before = self.clamp;
             loop {
@@ -4657,11 +4663,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let mut fill_width = fill;
                 let mut room = inner_width;
                 if avoids {
-                    let (from, to, _) = self.opening(space.y + attempt, 0.0, left_edge, right_edge);
-                    shift = from - left_edge;
-                    room = (to - from).max(0.0);
+                    let (from, to, _) =
+                        self.opening(space.y + attempt, band, left_edge, right_edge);
+                    let (start, end, _) =
+                        avoiding_span(from, to, (left_edge, right_edge), child_margin);
+                    shift = start - (left_edge + child_margin.left);
+                    room = (end - start).max(0.0) + child_margin.horizontal();
                     if fill.is_some() {
-                        fill_width = Some((room - child_margin.horizontal()).max(0.0));
+                        fill_width = Some((end - start).max(0.0));
                     }
                 }
                 if shares {
@@ -4674,6 +4683,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         },
                     ));
                 }
+                // An aligned box (a table) beside floats is as wide as its content within the room they leave (as
+                // Edge 158 lays out WPT CSS2 `floats-wrap-bfc-002-left-table`: a 300 wide table beside a 100 px float
+                // in 300, 200 wide).
+                let limit = if avoids && aligned {
+                    line.min((room - child_margin.horizontal()).max(0.0))
+                } else {
+                    line
+                };
                 let record = self.compute(
                     child,
                     depth + 1,
@@ -4681,7 +4698,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     inner_height,
                     fill_width,
                     None,
-                    Some(line),
+                    Some(limit),
                     None,
                     child_style.display.is_block(),
                     false,
@@ -4744,11 +4761,26 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 if avoids && tries <= self.exclusions().len() + 1 {
                     let (from, to, next) =
                         self.opening(space.y + child_top, laid_out.height, left_edge, right_edge);
+                    // It fits when its border box does (WPT CSS2 `new-fc-beside-float-with-margin`: a right margin
+                    // past the containing block's edge leaves it beside the float).
+                    let (start, end, fit_end) =
+                        avoiding_span(from, to, (left_edge, right_edge), child_margin);
                     if let Some(next) = next
-                        && to - from < laid_out.width + child_margin.horizontal() - 1e-9
+                        && start + laid_out.width > fit_end + 1e-9
                         && next > space.y + child_top
                     {
                         attempt = next - space.y;
+                        band = 0.0;
+                        continue;
+                    }
+                    // Beside the floats over its whole height, which may leave it less room than its top's band (as
+                    // Edge 158 lays out WPT CSS2 `floats-wrap-top-below-bfc-001l`): laid out again in that room.
+                    let used = left_edge + child_margin.left + shift;
+                    if band < laid_out.height
+                        && (start > used + 1e-9
+                            || (fill.is_some() && used + laid_out.width > end + 1e-9))
+                    {
+                        band = laid_out.height;
                         continue;
                     }
                 }
@@ -5643,6 +5675,27 @@ fn static_position(
     } else {
         start
     }
+}
+
+/// Where the border box of a box that avoids floats goes in the opening `from` to `to` they leave in the containing
+/// block's `edges`: its start, the end of an automatic width, and the end it must not pass (CSS 2.1 §9.5, as Edge 158
+/// lays out WPT CSS2 `float-avoids-float-with-margin-012`, `zero-width-floats`, `floats-wrap-bfc-with-margin-009` and
+/// css-flexbox `flexbox_fbfc2`). On a side where a float reaches into the containing block, the border box stays off
+/// it, a positive margin overlapping it (it starts after its own margin when that is further than the float's edge);
+/// on a side where none does, the margin is the box's own, a negative one too.
+fn avoiding_span(from: f64, to: f64, (left, right): (f64, f64), margins: Edges) -> (f64, f64, f64) {
+    const EPSILON: f64 = 1e-9;
+    let start = if from > left + EPSILON {
+        from.max(left + margins.left)
+    } else {
+        left + margins.left
+    };
+    let (end, fit_end) = if to < right - EPSILON {
+        (to.min(right - margins.right), to)
+    } else {
+        (right - margins.right, right - margins.right.min(0.0))
+    };
+    (start, end, fit_end)
 }
 
 /// Whether an absolute box's static position in `horizontal` (or the block axis) is centered in its static position

@@ -1,0 +1,488 @@
+//! The core's style record (`lf_ui_style`, document ABI 40, 936 bytes) as raw bytes, the members each patch field
+//! (`LF_UI_FIELD_*`) and semantic field (`LF_UI_SEMANTIC_*`) covers, and typed reads of what the host needs.
+
+pub const STYLE_SIZE: usize = 936;
+/// The style before document ABI 38 (text-indent, word-spacing, font-kerning), as bundles of format 12 hold it.
+pub const STYLE_SIZE_ABI37: usize = 904;
+/// The style of bundles 8 and 9 (document ABI 33): read zero-extended.
+pub const STYLE_SIZE_ABI33: usize = 824;
+/// The record's size in bundles of format 6 and 7 (document ABI 23 to 26): what follows is zero (left to right, no
+/// containment nor line clamp, automatic intrinsic sizes).
+pub const STYLE_SIZE_ABI26: usize = 784;
+
+/// `LF_UI_FIELD_*` bits.
+pub mod field {
+    pub const DISPLAY: u32 = 1 << 0;
+    pub const DIRECTION: u32 = 1 << 1;
+    pub const WRAP: u32 = 1 << 2;
+    pub const JUSTIFY_CONTENT: u32 = 1 << 3;
+    pub const ALIGN_ITEMS: u32 = 1 << 4;
+    pub const ALIGN_SELF: u32 = 1 << 5;
+    pub const ALIGN_CONTENT: u32 = 1 << 6;
+    pub const POSITION: u32 = 1 << 7;
+    pub const OVERFLOW: u32 = 1 << 8;
+    pub const BOX_SIZING: u32 = 1 << 9;
+    pub const ORDER: u32 = 1 << 10;
+    pub const RGBA: u32 = 1 << 11;
+    pub const GROW: u32 = 1 << 12;
+    pub const SHRINK: u32 = 1 << 13;
+    pub const ASPECT_RATIO: u32 = 1 << 14;
+    pub const BASIS: u32 = 1 << 15;
+    pub const WIDTH: u32 = 1 << 16;
+    pub const HEIGHT: u32 = 1 << 17;
+    pub const MIN_WIDTH: u32 = 1 << 18;
+    pub const MIN_HEIGHT: u32 = 1 << 19;
+    pub const MAX_WIDTH: u32 = 1 << 20;
+    pub const MAX_HEIGHT: u32 = 1 << 21;
+    pub const ROW_GAP: u32 = 1 << 22;
+    pub const COLUMN_GAP: u32 = 1 << 23;
+    pub const PADDING: u32 = 1 << 24;
+    pub const MARGIN: u32 = 1 << 25;
+    pub const INSET: u32 = 1 << 26;
+    pub const BORDER: u32 = 1 << 27;
+    pub const CONTENT: u32 = 1 << 28;
+    pub const BORDER_RGBA: u32 = 1 << 29;
+    pub const RADII: u32 = 1 << 30;
+    pub const TEXT_RGBA: u32 = 1 << 31;
+    pub const ALL: u32 = 0xFFFF_FFFF;
+}
+
+/// `LF_UI_SEMANTIC_*` bits.
+pub mod semantic {
+    pub const FOCUS: u32 = 1 << 0;
+    pub const ROLE: u32 = 1 << 1;
+    pub const LABEL: u32 = 1 << 2;
+    pub const POINTER: u32 = 1 << 3;
+    pub const ALL: u32 = 15;
+}
+
+/// The byte ranges of `lf_ui_style` each field bit covers (its decoder reads them, a patch zeroes them outside its mask).
+const FIELD_RANGES: [&[(usize, usize)]; 32] = [
+    // DISPLAY: display, a table's fields, a grid's strings and an item's lines, the writing mode (ABI 25), the direction
+    // (ABI 27), size containment and its intrinsic sizes (ABI 29), the line clamp (ABI 32).
+    &[(0, 4), (600, 640), (640, 684), (688, 752), (772, 776), (784, 824)],
+    &[(4, 8)],
+    &[(8, 12)],
+    &[(12, 16)],
+    &[(16, 20), (444, 448)],
+    &[(20, 24), (508, 512), (588, 600)],
+    &[(24, 28)],
+    &[(28, 32), (580, 588), (776, 784), (824, 904)],
+    &[(32, 36), (560, 568)],
+    &[(36, 40)],
+    &[(40, 44)],
+    &[(44, 48)],
+    &[(48, 56)],
+    &[(56, 64)],
+    &[(64, 72)],
+    &[(72, 88)],
+    &[(88, 104)],
+    &[(104, 120)],
+    &[(120, 136)],
+    &[(136, 152)],
+    &[(152, 168)],
+    &[(168, 184)],
+    &[(184, 200)],
+    &[(200, 216)],
+    &[(216, 280)],
+    &[(280, 344), (768, 772)],
+    &[(344, 408)],
+    &[(408, 440)],
+    // CONTENT: kind, key, font, text range, size, line height, letter spacing, white space, alignment, line height unit.
+    // Then text-indent and word-spacing (ABI 38), font-kerning and its reserved word (ABI 39).
+    &[(440, 444), (448, 456), (496, 508), (512, 536), (568, 580), (904, 936)],
+    &[(456, 460)],
+    &[(464, 496)],
+    &[(460, 464)],
+];
+
+const SEMANTIC_RANGES: [&[(usize, usize)]; 4] = [&[(536, 544)], &[(544, 552)], &[(552, 560)], &[(752, 768)]];
+
+/// The core's style as its 936 bytes, read and written by offset.
+#[derive(Clone, PartialEq, Eq, Hash)]
+#[repr(C, align(8))]
+pub struct Style(pub [u8; STYLE_SIZE]);
+
+/// A style shared between the nodes that have the same (a page of 27,000 nodes has a few hundred distinct styles), copied
+/// when one of them changes it: reads and writes go through it as through the style itself.
+#[derive(Clone, Default)]
+pub struct SharedStyle(std::rc::Rc<Style>);
+
+impl SharedStyle {
+    /// The one copy of `style` in `table` (added there when it is new).
+    pub fn interned(style: Style, table: &mut std::collections::HashMap<Style, SharedStyle>) -> SharedStyle {
+        if let Some(shared) = table.get(&style) {
+            return shared.clone();
+        }
+        let shared = SharedStyle(std::rc::Rc::new(style.clone()));
+        table.insert(style, shared.clone());
+        shared
+    }
+}
+
+impl From<Style> for SharedStyle {
+    fn from(style: Style) -> Self {
+        SharedStyle(std::rc::Rc::new(style))
+    }
+}
+
+impl std::ops::Deref for SharedStyle {
+    type Target = Style;
+    fn deref(&self) -> &Style {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for SharedStyle {
+    fn deref_mut(&mut self) -> &mut Style {
+        std::rc::Rc::make_mut(&mut self.0)
+    }
+}
+
+impl PartialEq for SharedStyle {
+    fn eq(&self, other: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+    }
+}
+
+impl Eq for SharedStyle {}
+
+impl std::fmt::Debug for SharedStyle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::fmt::Debug for Style {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Style(display {}, overflow {}, position {})", self.display(), self.overflow(), self.position())
+    }
+}
+
+/// A CSS length as the core takes it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Length {
+    Auto,
+    Points(f64),
+    Percent(f64),
+}
+
+impl Length {
+    /// The points it resolves to against `of` (auto: 0).
+    pub fn resolve(self, of: f64) -> f64 {
+        match self {
+            Length::Auto => 0.0,
+            Length::Points(p) => p,
+            Length::Percent(p) => p / 100.0 * of,
+        }
+    }
+
+    /// Only a length in points (what the host reads off a field's padding): 0 otherwise.
+    pub fn points(self) -> f64 {
+        match self {
+            Length::Points(p) => p,
+            _ => 0.0,
+        }
+    }
+}
+
+pub const DISPLAY_FLEX: u32 = 0;
+pub const DISPLAY_BLOCK: u32 = 1;
+pub const DISPLAY_NONE: u32 = 2;
+pub const DISPLAY_INLINE: u32 = 4;
+pub const DISPLAY_INLINE_BLOCK: u32 = 5;
+pub const DISPLAY_INLINE_FLEX: u32 = 6;
+pub const DISPLAY_TABLE: u32 = 7;
+pub const DISPLAY_INLINE_TABLE: u32 = 8;
+pub const DISPLAY_TABLE_ROW_GROUP: u32 = 9;
+pub const DISPLAY_TABLE_HEADER_GROUP: u32 = 10;
+pub const DISPLAY_TABLE_FOOTER_GROUP: u32 = 11;
+pub const DISPLAY_TABLE_ROW: u32 = 12;
+pub const DISPLAY_TABLE_CELL: u32 = 13;
+pub const DISPLAY_GRID: u32 = 17;
+pub const DISPLAY_INLINE_GRID: u32 = 18;
+pub const OVERFLOW_VISIBLE: u32 = 0;
+pub const OVERFLOW_SCROLL: u32 = 2;
+pub const OVERFLOW_AUTO: u32 = 3;
+pub const POSITION_RELATIVE: u32 = 0;
+pub const POSITION_ABSOLUTE: u32 = 1;
+pub const POSITION_FIXED: u32 = 3;
+/// In flow, kept inside its scrollport by its insets (document ABI 30).
+pub const POSITION_STICKY: u32 = 4;
+pub const FLOAT_NONE: u32 = 0;
+pub const CONTENT_NONE: u32 = 0;
+/// A leaf the host measures (a replaced element: its natural size), its content the host's key.
+pub const CONTENT_MEASURED: u32 = 1;
+pub const CONTENT_TEXT: u32 = 2;
+pub const CONTENT_BREAK: u32 = 3;
+/// A replaced element (document ABI 35): measured by the host as CONTENT_MEASURED, sized as CSS sizes replaced boxes.
+pub const CONTENT_REPLACED: u32 = 4;
+pub const LINE_HEIGHT_NORMAL: u32 = 0;
+pub const LENGTH_AUTO: u32 = 0;
+pub const LENGTH_POINTS: u32 = 1;
+pub const LENGTH_PERCENT: u32 = 2;
+
+/// Where each length kind of `lilyframe_compiler::motion::length` is (WIDTH = 4 first): a `UiLength` (unit, reserved,
+/// value) for the sizes, gaps, padding, margins and insets, a number of pixels for the border widths and the radii.
+const LENGTH_AT: [usize; 28] = [
+    88, 104, 120, 136, 152, 168, // width, height, min-width, min-height, max-width, max-height
+    232, 248, 264, 216, // padding top, right, bottom, left
+    296, 312, 328, 280, // margin top, right, bottom, left
+    360, 376, 392, 344, // top, right, bottom, left
+    184, 200, // row-gap, column-gap
+    416, 424, 432, 408, // border widths top, right, bottom, left
+    464, 472, 480, 488, // radii top-left, top-right, bottom-right, bottom-left
+];
+/// The first kind given in pixels (the border widths, then the radii).
+const LENGTH_PIXELS_FROM: usize = 20;
+
+impl Default for Style {
+    fn default() -> Self {
+        Style([0; STYLE_SIZE])
+    }
+}
+
+impl Style {
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        // An older style: the members added since are zero (text-indent auto, word-spacing 0, font-kerning auto).
+        if bytes.len() == STYLE_SIZE_ABI26 || bytes.len() == STYLE_SIZE_ABI33 || bytes.len() == STYLE_SIZE_ABI37 {
+            let mut array = [0u8; STYLE_SIZE];
+            array[..bytes.len()].copy_from_slice(bytes);
+            return Some(Style(array));
+        }
+        let array: [u8; STYLE_SIZE] = bytes.try_into().ok()?;
+        Some(Style(array))
+    }
+
+    pub fn u32_at(&self, at: usize) -> u32 {
+        u32::from_le_bytes(self.0[at..at + 4].try_into().unwrap())
+    }
+
+    pub fn i32_at(&self, at: usize) -> i32 {
+        self.u32_at(at) as i32
+    }
+
+    pub fn f64_at(&self, at: usize) -> f64 {
+        f64::from_le_bytes(self.0[at..at + 8].try_into().unwrap())
+    }
+
+    pub fn set_u32(&mut self, at: usize, value: u32) {
+        self.0[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    pub fn set_i32(&mut self, at: usize, value: i32) {
+        self.set_u32(at, value as u32);
+    }
+
+    pub fn set_f64(&mut self, at: usize, value: f64) {
+        self.0[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    pub fn length_at(&self, at: usize) -> Length {
+        match self.u32_at(at) {
+            LENGTH_POINTS => Length::Points(self.f64_at(at + 8)),
+            LENGTH_PERCENT => Length::Percent(self.f64_at(at + 8)),
+            _ => Length::Auto,
+        }
+    }
+
+    pub fn set_length(&mut self, at: usize, length: Length) {
+        let (unit, value) = match length {
+            Length::Auto => (LENGTH_AUTO, 0.0),
+            Length::Points(p) => (LENGTH_POINTS, p),
+            Length::Percent(p) => (LENGTH_PERCENT, p),
+        };
+        self.set_u32(at, unit);
+        self.set_u32(at + 4, 0);
+        self.set_f64(at + 8, value);
+    }
+
+    pub fn display(&self) -> u32 {
+        self.u32_at(0)
+    }
+
+    /// A length by its kind (`lilyframe_compiler::motion::length`): a border width or a radius as pixels.
+    pub fn length_of(&self, kind: u8) -> lilyframe_compiler::ui::UiLength {
+        use lilyframe_compiler::ui::{UiLength, UiLengthUnit};
+        let i = kind.wrapping_sub(lilyframe_compiler::motion::length::WIDTH) as usize;
+        let Some(&at) = LENGTH_AT.get(i) else { return UiLength::default() };
+        if i >= LENGTH_PIXELS_FROM {
+            return UiLength::Points(self.f64_at(at));
+        }
+        UiLength { unit: UiLengthUnit(self.u32_at(at)), reserved: self.u32_at(at + 4), value: self.f64_at(at + 8) }
+    }
+
+    /// A length set by its kind (a border width's or a radius's value alone).
+    pub fn set_length_of(&mut self, kind: u8, l: lilyframe_compiler::ui::UiLength) {
+        let i = kind.wrapping_sub(lilyframe_compiler::motion::length::WIDTH) as usize;
+        let Some(&at) = LENGTH_AT.get(i) else { return };
+        if i >= LENGTH_PIXELS_FROM {
+            self.set_f64(at, l.value);
+            return;
+        }
+        self.set_u32(at, l.unit.0);
+        self.set_u32(at + 4, l.reserved);
+        self.set_f64(at + 8, l.value);
+    }
+    /// The transformation (document ABI 36): a b c d e f ew fw eh fh; all zero for none.
+    pub fn transform(&self) -> [f64; 10] {
+        std::array::from_fn(|i| self.f64_at(824 + 8 * i))
+    }
+
+    pub fn set_transform(&mut self, t: &[f64; 10]) {
+        for (i, v) in t.iter().enumerate() {
+            self.0[824 + 8 * i..832 + 8 * i].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+
+    /// Whether it is transformed (neither all zero nor the identity).
+    pub fn transformed(&self) -> bool {
+        let t = self.transform();
+        t != [0.0; 10] && t != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    }
+
+    pub fn position(&self) -> u32 {
+        self.u32_at(28)
+    }
+    pub fn overflow(&self) -> u32 {
+        self.u32_at(32)
+    }
+    pub fn rgba(&self) -> u32 {
+        self.u32_at(44)
+    }
+    pub fn set_rgba(&mut self, rgba: u32) {
+        self.set_u32(44, rgba);
+    }
+    pub fn width(&self) -> Length {
+        self.length_at(88)
+    }
+    pub fn set_width(&mut self, l: Length) {
+        self.set_length(88, l)
+    }
+    pub fn set_height(&mut self, l: Length) {
+        self.set_length(104, l)
+    }
+    /// Margins left, top, right, bottom.
+    pub fn margin(&self) -> [Length; 4] {
+        [self.length_at(280), self.length_at(296), self.length_at(312), self.length_at(328)]
+    }
+    /// Insets left, top, right, bottom.
+    pub fn inset(&self) -> [Length; 4] {
+        [self.length_at(344), self.length_at(360), self.length_at(376), self.length_at(392)]
+    }
+    pub fn float(&self) -> u32 {
+        self.u32_at(776)
+    }
+    /// Padding left, top, right, bottom.
+    pub fn padding(&self) -> [Length; 4] {
+        [self.length_at(216), self.length_at(232), self.length_at(248), self.length_at(264)]
+    }
+    /// Border widths left, top, right, bottom.
+    pub fn border(&self) -> [f64; 4] {
+        [self.f64_at(408), self.f64_at(416), self.f64_at(424), self.f64_at(432)]
+    }
+    pub fn content_kind(&self) -> u32 {
+        self.u32_at(440)
+    }
+    pub fn border_rgba(&self) -> u32 {
+        self.u32_at(456)
+    }
+    pub fn set_border_rgba(&mut self, rgba: u32) {
+        self.set_u32(456, rgba);
+    }
+    pub fn text_rgba(&self) -> u32 {
+        self.u32_at(460)
+    }
+    /// Corner radii top-left, top-right, bottom-right, bottom-left.
+    pub fn radii(&self) -> [f64; 4] {
+        [self.f64_at(464), self.f64_at(472), self.f64_at(480), self.f64_at(488)]
+    }
+    pub fn set_radii(&mut self, r: [f64; 4]) {
+        for (i, v) in r.iter().enumerate() {
+            self.set_f64(464 + 8 * i, *v);
+        }
+    }
+    pub fn line_height_unit(&self) -> u32 {
+        self.u32_at(576)
+    }
+    pub fn scrollbar_width(&self) -> f64 {
+        self.f64_at(560)
+    }
+
+    /// The patch field bits and semantic bits whose members differ between two styles.
+    pub fn changes(&self, other: &Style) -> (u32, u32) {
+        let differ = |ranges: &[(usize, usize)]| ranges.iter().any(|&(a, b)| self.0[a..b] != other.0[a..b]);
+        let mut fields = 0u32;
+        for (bit, ranges) in FIELD_RANGES.iter().enumerate() {
+            if differ(ranges) {
+                fields |= 1 << bit;
+            }
+        }
+        let mut semantics = 0u32;
+        for (bit, ranges) in SEMANTIC_RANGES.iter().enumerate() {
+            if differ(ranges) {
+                semantics |= 1 << bit;
+            }
+        }
+        (fields, semantics)
+    }
+
+    /// Copies the members of `fields` and `semantics` from `from`.
+    pub fn copy_fields(&mut self, from: &Style, fields: u32, semantics: u32) {
+        for (bit, ranges) in FIELD_RANGES.iter().enumerate() {
+            if fields & (1 << bit) != 0 {
+                for &(a, b) in ranges.iter() {
+                    self.0[a..b].copy_from_slice(&from.0[a..b]);
+                }
+            }
+        }
+        for (bit, ranges) in SEMANTIC_RANGES.iter().enumerate() {
+            if semantics & (1 << bit) != 0 {
+                for &(a, b) in ranges.iter() {
+                    self.0[a..b].copy_from_slice(&from.0[a..b]);
+                }
+            }
+        }
+    }
+
+    /// This style with every member outside `fields` and `semantics` zeroed, as a PATCH carries it.
+    pub fn masked(&self, fields: u32, semantics: u32) -> Style {
+        let mut out = Style::default();
+        out.copy_fields(self, fields, semantics);
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges_cover_the_record_once() {
+        let mut owner = [0u8; STYLE_SIZE];
+        for ranges in FIELD_RANGES.iter().chain(SEMANTIC_RANGES.iter()) {
+            for &(a, b) in ranges.iter() {
+                for byte in owner.iter_mut().take(b).skip(a) {
+                    assert_eq!(*byte, 0, "a member under two fields");
+                    *byte = 1;
+                }
+            }
+        }
+        // Only the reserved word is under no field: 684..688.
+        let free: Vec<usize> = (0..STYLE_SIZE).filter(|&i| owner[i] == 0).collect();
+        assert_eq!(free, vec![684, 685, 686, 687]);
+    }
+
+    #[test]
+    fn changes_and_copies() {
+        let mut a = Style::default();
+        let mut b = Style::default();
+        b.set_rgba(0x112233FF);
+        b.set_width(Length::Points(12.0));
+        assert_eq!(a.changes(&b), (field::RGBA | field::WIDTH, 0));
+        a.copy_fields(&b, field::RGBA, 0);
+        assert_eq!(a.rgba(), 0x112233FF);
+        assert_eq!(a.width(), Length::Auto);
+        assert_eq!(b.masked(field::WIDTH, 0).rgba(), 0);
+    }
+}

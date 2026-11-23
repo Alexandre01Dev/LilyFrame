@@ -1,0 +1,529 @@
+//! A node as the page bundle writes it (the C# `LilyBundle.Record`): the core's style record, then what the host
+//! draws or does beside it, each property a tag and its bytes, little-endian as .NET's `BinaryWriter` writes them.
+
+use crate::node::{BorderSides, Image, NodeId, TextStyle, Tree};
+use std::collections::HashMap;
+
+/// The bundle's property tags (`LilyBundle.Prop`).
+pub mod prop {
+    pub const STYLE: u16 = 1;
+    pub const TEXT: u16 = 2;
+    pub const TEXT_STYLE: u16 = 3;
+    pub const STRUT: u16 = 4;
+    pub const FLAGS: u16 = 5;
+    pub const CURSOR: u16 = 6;
+    pub const FIELD: u16 = 7;
+    pub const CONTROL: u16 = 8;
+    pub const TAB_INDEX: u16 = 9;
+    pub const OUTLINE: u16 = 10;
+    pub const GRID: u16 = 11;
+    pub const GRID_PLACEMENT: u16 = 12;
+    pub const BORDER_SIDES: u16 = 13;
+    pub const CORNER_RADIUS: u16 = 14;
+    pub const IMAGE: u16 = 15;
+    pub const BACKGROUND: u16 = 16;
+    pub const RADII_PERCENT: u16 = 17;
+    pub const HOVER: u16 = 18;
+    pub const PRESSED: u16 = 19;
+    pub const COUNTER: u16 = 20;
+    pub const NAME: u16 = 21;
+    pub const TAG: u16 = 22;
+    pub const LABEL: u16 = 23;
+    pub const HREF: u16 = 24;
+    pub const Z_INDEX: u16 = 25;
+    pub const SELECTION: u16 = 26;
+    pub const MEDIA: u16 = 27;
+    pub const NATURAL: u16 = 28;
+    pub const GAUGE: u16 = 29;
+    pub const CHOICE: u16 = 30;
+    pub const IFRAME: u16 = 31;
+    pub const RADIO: u16 = 32;
+    pub const LABEL_FOR: u16 = 33;
+    pub const TRANSITIONS: u16 = 34;
+    pub const ANIMATIONS: u16 = 35;
+    /// An element's group opacity (format 12).
+    pub const GROUP_OPACITY: u16 = 36;
+}
+
+/// .NET's `BinaryWriter`, little-endian.
+#[derive(Default)]
+pub struct Writer {
+    pub bytes: Vec<u8>,
+}
+
+impl Writer {
+    pub fn u8(&mut self, v: u8) {
+        self.bytes.push(v);
+    }
+    pub fn u16(&mut self, v: u16) {
+        self.bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn i32(&mut self, v: i32) {
+        self.bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn u32(&mut self, v: u32) {
+        self.bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn f32(&mut self, v: f32) {
+        self.bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn f64(&mut self, v: f64) {
+        self.bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn raw(&mut self, v: &[u8]) {
+        self.bytes.extend_from_slice(v);
+    }
+    /// `Str`: the UTF-8 bytes' count, then the bytes (null as empty).
+    pub fn str(&mut self, s: Option<&str>) {
+        let s = s.unwrap_or("");
+        self.i32(s.len() as i32);
+        self.raw(s.as_bytes());
+    }
+}
+
+const FLAG_LINE_BREAK: u32 = 1;
+const FLAG_SELECTABLE: u32 = 2;
+const FLAG_FIXED: u32 = 4;
+const FLAG_CLICK: u32 = 8;
+/// A text leaf whose line height is a length (format 12).
+const FLAG_LINE_HEIGHT_FIXED: u32 = 16;
+
+/// The node's record; `index` gives a node's place in the bundle's list (for a field's leaf, a counter's label).
+pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> {
+    let n = &tree[id];
+    let mut props: Vec<(u16, Vec<u8>)> = Vec::new();
+    let mut add = |tag: u16, body: &dyn Fn(&mut Writer)| {
+        let mut w = Writer::default();
+        body(&mut w);
+        props.push((tag, w.bytes));
+    };
+    add(prop::STYLE, &|b| b.raw(n.style.as_bytes()));
+    if let Some(text) = &n.text {
+        add(prop::TEXT, &|b| b.raw(text.as_bytes()));
+        add(prop::TEXT_STYLE, &|b| text_style(b, &n.text_style));
+    }
+    if let Some(strut) = &n.strut {
+        add(prop::STRUT, &|b| text_style(b, strut));
+    }
+    let flags = if n.line_break { FLAG_LINE_BREAK } else { 0 }
+        | if n.selectable { FLAG_SELECTABLE } else { 0 }
+        | if n.fixed { FLAG_FIXED } else { 0 }
+        | if n.click { FLAG_CLICK } else { 0 }
+        | if n.line_height_fixed { FLAG_LINE_HEIGHT_FIXED } else { 0 };
+    add(prop::FLAGS, &|b| b.u32(flags));
+    if n.cursor.keyword != crate::node::CursorKind::Auto || !n.cursor.images.is_empty() {
+        add(prop::CURSOR, &|b| {
+            b.u8(n.cursor.keyword as u8);
+            b.i32(n.cursor.images.len() as i32);
+            for image in &n.cursor.images {
+                b.str(Some(&image.address));
+                b.f64(image.hotspot_x.unwrap_or(f64::NAN));
+                b.f64(image.hotspot_y.unwrap_or(f64::NAN));
+            }
+        });
+    }
+    if let Some(field) = &n.field {
+        add(prop::FIELD, &|b| {
+            b.u8(field.kind as u8);
+            b.str(Some(&field.value));
+            b.str(Some(&field.placeholder));
+            b.str(field.name.as_deref());
+            b.u8((field.read_only as u8) | (field.disabled as u8) << 1 | (field.native_look as u8) << 2);
+            b.i32(field.max_length);
+            b.u32(field.value_rgba);
+            b.u32(field.placeholder_rgba);
+            b.u32(field.caret_rgba);
+            let focus = field.focus.as_ref();
+            b.u8(match focus {
+                None => 0,
+                Some(f) => {
+                    1 | if f.background.is_none() { 0 } else { 2 }
+                        | if f.border.is_none() { 0 } else { 4 }
+                        | if f.text.is_none() { 0 } else { 8 }
+                        | if f.outline { 16 } else { 0 }
+                }
+            });
+            b.u32(focus.and_then(|f| f.background).unwrap_or(0));
+            b.u32(focus.and_then(|f| f.border).unwrap_or(0));
+            b.u32(focus.and_then(|f| f.text).unwrap_or(0));
+            b.i32(field.leaf.and_then(|l| index.get(&l).copied()).unwrap_or(-1));
+        });
+    }
+    if n.control != crate::node::Control::None {
+        add(prop::CONTROL, &|b| b.u8(n.control as u8));
+    }
+    if let Some(tab) = n.tab_index {
+        add(prop::TAB_INDEX, &|b| b.i32(tab));
+    }
+    if let Some(outline) = &n.outline {
+        add(prop::OUTLINE, &|b| {
+            b.f64(outline.width);
+            b.f64(outline.offset);
+            b.u32(outline.rgba);
+            b.u8(outline.auto as u8);
+            b.u8(outline.line as u8);
+            b.u8(outline.sides.is_some() as u8);
+            if let Some(sides) = &outline.sides {
+                sides_of(b, sides);
+            }
+        });
+    }
+    if let Some(grid) = &n.grid {
+        add(prop::GRID, &|b| {
+            for s in [&grid.columns, &grid.rows, &grid.areas, &grid.auto_columns, &grid.auto_rows] {
+                b.str(s.as_deref());
+            }
+        });
+    }
+    if let Some(place) = &n.grid_placement {
+        add(prop::GRID_PLACEMENT, &|b| {
+            for line in [&place.row_start, &place.row_end, &place.column_start, &place.column_end] {
+                b.u32(line.kind.0);
+                b.i32(line.integer);
+                b.str(line.name.as_deref());
+            }
+        });
+    }
+    if let Some(sides) = &n.border_sides {
+        add(prop::BORDER_SIDES, &|b| sides_of(b, sides));
+    }
+    if n.corner_radius != 0.0 {
+        add(prop::CORNER_RADIUS, &|b| b.f32(n.corner_radius));
+    }
+    if let Some(picture) = &n.image {
+        add(prop::IMAGE, &|b| image(b, picture));
+    }
+    if let Some(background) = &n.background {
+        add(prop::BACKGROUND, &|b| image(b, background));
+    }
+    if n.radii_percent != Default::default() {
+        let pct = n.radii_percent;
+        add(prop::RADII_PERCENT, &|b| {
+            b.f64(pct.top_left);
+            b.f64(pct.top_right);
+            b.f64(pct.bottom_right);
+            b.f64(pct.bottom_left);
+        });
+    }
+    if n.hover_rgba != 0 {
+        add(prop::HOVER, &|b| b.u32(n.hover_rgba));
+    }
+    if n.pressed_rgba != 0 {
+        add(prop::PRESSED, &|b| b.u32(n.pressed_rgba));
+    }
+    if let Some(counter) = &n.counter {
+        add(prop::COUNTER, &|b| {
+            b.i32(index.get(&counter.label).copied().unwrap_or(-1));
+            b.str(Some(&counter.one));
+            b.str(Some(&counter.many));
+        });
+    }
+    for (tag, value) in [(prop::NAME, &n.name), (prop::TAG, &n.tag), (prop::LABEL, &n.label), (prop::HREF, &n.href)] {
+        if let Some(v) = value {
+            add(tag, &|b| b.raw(v.as_bytes()));
+        }
+    }
+    if let Some(z) = n.z_index {
+        add(prop::Z_INDEX, &|b| b.i32(z));
+    }
+    if n.selection_rgba != 0 || n.selection_text_rgba != 0 {
+        add(prop::SELECTION, &|b| {
+            b.u32(n.selection_rgba);
+            b.u32(n.selection_text_rgba);
+        });
+    }
+    if let Some(video) = &n.media {
+        add(prop::MEDIA, &|b| {
+            b.str(video.address.as_deref());
+            b.u8((video.controls as u8) | (video.autoplay as u8) << 1 | (video.looping as u8) << 2 | (video.muted as u8) << 3);
+        });
+    }
+    // A replaced element's natural size: the host measures its leaf by it.
+    if let Some(&(width, height)) = n.natural.as_deref() {
+        add(prop::NATURAL, &|b| {
+            b.f64(width);
+            b.f64(height);
+        });
+    }
+    // A slider's, progress bar's or meter's value and range, a colour well's colour.
+    if let Some(g) = &n.gauge {
+        add(prop::GAUGE, &|b| {
+            for v in [g.value, g.min, g.max, g.low, g.high, g.optimum] {
+                b.f64(v);
+            }
+            b.u8(g.indeterminate as u8);
+            b.u32(g.rgba);
+        });
+    }
+    // A list box's, option's, checkbox's, radio button's or drop-down list's choice: chosen (checked), disabled, multiple, and the list's
+    // text colour (format 9 for the toggles).
+    if matches!(
+        n.control,
+        crate::node::Control::ListBox
+            | crate::node::Control::ListOption
+            | crate::node::Control::Checkbox
+            | crate::node::Control::Radio
+            | crate::node::Control::Select
+    ) {
+        add(prop::CHOICE, &|b| {
+            b.u8((n.checked as u8) | (n.disabled as u8) << 1 | (n.multiple as u8) << 2);
+            b.u32(n.list_text_rgba);
+        });
+    }
+    // An iframe's page and how it is shown (format 7): which strings and delays follow, its flags, then them.
+    if let Some(f) = n.iframe.as_deref() {
+        add(prop::IFRAME, &|b| {
+            let strings = [&f.source, &f.file, &f.url, &f.srcdoc, &f.name, &f.title];
+            let mut present = 0u8;
+            for (i, s) in strings.iter().enumerate() {
+                if s.is_some() {
+                    present |= 1 << i;
+                }
+            }
+            present |= (f.suspend_after.is_some() as u8) << 6 | (f.unload_after.is_some() as u8) << 7;
+            b.u8(present);
+            b.u8((f.scripts as u8) | (f.no_scrolling as u8) << 1 | (f.lazy as u8) << 2 | (f.webview as u8) << 3 | (f.keep_alive as u8) << 4);
+            for s in strings.into_iter().flatten() {
+                b.str(Some(s));
+            }
+            for v in [f.suspend_after, f.unload_after].into_iter().flatten() {
+                b.f64(v);
+            }
+        });
+    }
+    // A radio button's group (format 9: checking it unchecks the others of the group), a label's for (a click on it
+    // clicks that control).
+    if n.control == crate::node::Control::Radio
+        && let Some(group) = &n.radio_name
+    {
+        add(prop::RADIO, &|b| b.raw(group.as_bytes()));
+    }
+    if let Some(label_for) = &n.label_for {
+        add(prop::LABEL_FOR, &|b| b.raw(label_for.as_bytes()));
+    }
+    // Its transitions (format 10): each a property, a duration and a delay in milliseconds, a timing function.
+    if let Some(transitions) = n.motion.as_ref().and_then(|m| m.transitions.as_ref()).filter(|t| !t.is_empty()) {
+        add(prop::TRANSITIONS, &|b| {
+            b.i32(transitions.len() as i32);
+            for spec in transitions {
+                b.str(Some(&spec.property));
+                b.f64(spec.duration);
+                b.f64(spec.delay);
+                easing_of(b, &spec.easing);
+            }
+        });
+    }
+    // Its animations (format 10), its keyframes as its values, and its own opacity when one animates it.
+    // Its group opacity (format 12): an element drawn as one picture faded as a whole, compiled at opacity 1.
+    if let Some(group) = n.group_opacity {
+        add(prop::GROUP_OPACITY, &|b| b.f64(group));
+    }
+    if let Some(motion) = n.motion.as_deref()
+        && let Some(animations) = motion.animations.as_ref().filter(|a| !a.is_empty())
+    {
+        add(prop::ANIMATIONS, &|b| {
+            b.u8(motion.animated_opacity.is_some() as u8);
+            if let Some(own) = motion.animated_opacity {
+                b.f64(own);
+            }
+            b.i32(animations.len() as i32);
+            for a in animations {
+                b.str(Some(&a.name));
+                b.f64(a.duration);
+                b.f64(a.delay);
+                b.f64(a.iterations);
+                b.u8(a.direction as u8);
+                b.u8(a.fill as u8);
+                b.u8(a.paused as u8);
+                b.u32(a.fields);
+                // The lengths its keyframes move (format 11).
+                let kinds = a.lengths.as_deref().unwrap_or(&[]);
+                b.i32(kinds.len() as i32);
+                for &kind in kinds {
+                    b.u8(kind);
+                }
+                b.i32(a.frames.len() as i32);
+                for k in &a.frames {
+                    b.f64(k.offset);
+                    b.u32(k.rgba);
+                    b.u32(k.border_rgba);
+                    b.u32(k.text_rgba);
+                    let m = &k.transform;
+                    for v in [m.a, m.b, m.c, m.d, m.e, m.f, m.ew, m.fw, m.eh, m.fh] {
+                        b.f64(v);
+                    }
+                    b.f64(k.opacity);
+                    easing_of(b, &k.easing);
+                    // Its lengths in the order of the length kinds (format 11), when it has them.
+                    let lengths = k.lengths.as_deref().unwrap_or(&[]);
+                    b.i32(lengths.len() as i32);
+                    for l in lengths {
+                        b.u32(l.unit.0);
+                        b.f64(l.value);
+                    }
+                    // Its font's size, line height and letter spacing (format 12), when it has one.
+                    b.u8(k.font.is_some() as u8);
+                    if let Some(font) = &k.font {
+                        b.f64(font.size);
+                        b.f64(font.line_height);
+                        b.f64(font.letter_spacing);
+                    }
+                }
+            }
+        });
+    }
+    let mut w = Writer::default();
+    w.u16(props.len() as u16);
+    for (tag, bytes) in props {
+        w.u16(tag);
+        w.i32(bytes.len() as i32);
+        w.raw(&bytes);
+    }
+    w.bytes
+}
+
+/// A timing function: 0 linear (its points: input, output), 1 cubic-bezier (x1 y1 x2 y2), 2 steps (count, position).
+fn easing_of(b: &mut Writer, easing: &crate::motion::Easing) {
+    use crate::motion::Easing;
+    match easing {
+        Easing::CubicBezier(x1, y1, x2, y2) => {
+            b.u8(1);
+            for v in [*x1, *y1, *x2, *y2] {
+                b.f64(v);
+            }
+        }
+        Easing::Steps(count, position) => {
+            b.u8(2);
+            b.i32(*count);
+            b.u8(*position as u8);
+        }
+        Easing::Linear(points) => {
+            b.u8(0);
+            b.i32(points.len() as i32);
+            for (input, output) in points {
+                b.f64(*input);
+                b.f64(*output);
+            }
+        }
+    }
+}
+
+fn text_style(b: &mut Writer, t: &TextStyle) {
+    b.f64(t.font_size);
+    b.u32(t.rgba);
+    b.f64(t.line_height);
+    b.f64(t.letter_spacing);
+    b.u8(t.underline as u8);
+    b.str(t.face.as_deref());
+}
+
+fn sides_of(b: &mut Writer, sides: &BorderSides) {
+    for side in [&sides.top, &sides.right, &sides.bottom, &sides.left] {
+        b.u8(side.line as u8);
+        b.u32(side.rgba);
+        b.u32(side.inner_rgba);
+    }
+}
+
+fn image(b: &mut Writer, image: &Image) {
+    b.str(Some(&image.address));
+    b.u8(image.is_background as u8);
+    b.str(Some(&image.size));
+    b.str(Some(&image.position));
+    b.str(Some(&image.repeat));
+    b.f64(image.alpha);
+}
+
+/// The bundle's `NODE` section body: the count, then each node in pre-order with its parent's place (-1 for the
+/// root) and its record.
+pub fn node_section(tree: &Tree, root: NodeId) -> Vec<u8> {
+    let nodes = tree.descendants_and_self(root);
+    let index: HashMap<NodeId, i32> = nodes.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
+    let mut w = Writer::default();
+    w.i32(nodes.len() as i32);
+    for &n in &nodes {
+        w.i32(tree[n].parent.and_then(|p| index.get(&p).copied()).unwrap_or(-1));
+        w.raw(&record(tree, n, &index));
+    }
+    w.bytes
+}
+
+/// A NODE section body read back: each node's parent and properties.
+pub fn read_nodes(body: &[u8]) -> Vec<(i32, Vec<(u16, Vec<u8>)>)> {
+    let count = i32::from_le_bytes(body[0..4].try_into().unwrap()) as usize;
+    let mut at = 4;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let parent = i32::from_le_bytes(body[at..at + 4].try_into().unwrap());
+        at += 4;
+        let props = u16::from_le_bytes(body[at..at + 2].try_into().unwrap()) as usize;
+        at += 2;
+        let mut list = Vec::with_capacity(props);
+        for _ in 0..props {
+            let tag = u16::from_le_bytes(body[at..at + 2].try_into().unwrap());
+            let len = i32::from_le_bytes(body[at + 2..at + 6].try_into().unwrap()) as usize;
+            at += 6;
+            list.push((tag, body[at..at + len].to_vec()));
+            at += len;
+        }
+        out.push((parent, list));
+    }
+    out
+}
+
+/// What differs between two NODE section bodies, node by node (a style field by its name), at most `max` lines.
+pub fn describe_differences(ours: &[u8], theirs: &[u8], max: usize) -> Vec<String> {
+    let (a, b) = (read_nodes(ours), read_nodes(theirs));
+    let mut lines = Vec::new();
+    if a.len() != b.len() {
+        lines.push(format!("{} nodes here, {} in C#", a.len(), b.len()));
+    }
+    let text = |props: &[(u16, Vec<u8>)], tag: u16| props.iter().find(|p| p.0 == tag).map(|p| String::from_utf8_lossy(&p.1).into_owned()).unwrap_or_default();
+    for k in 0..a.len().min(b.len()) {
+        if lines.len() >= max {
+            break;
+        }
+        let (x, y) = (&a[k], &b[k]);
+        if x == y {
+            continue;
+        }
+        let name = format!("{} '{}'", text(&y.1, prop::NAME), text(&y.1, prop::TEXT).chars().take(24).collect::<String>());
+        if x.0 != y.0 {
+            lines.push(format!("node {k} {name}: parent {} here, {} in C#", x.0, y.0));
+        }
+        let tags: Vec<u16> = x.1.iter().map(|p| p.0).collect();
+        let theirs_tags: Vec<u16> = y.1.iter().map(|p| p.0).collect();
+        if tags != theirs_tags {
+            lines.push(format!("node {k} {name}: props {tags:?} here, {theirs_tags:?} in C#"));
+        }
+        for (p, q) in x.1.iter().zip(y.1.iter()) {
+            if p.0 != q.0 || p.1 == q.1 {
+                continue;
+            }
+            if p.0 == prop::STYLE && p.1.len() == q.1.len() {
+                let fields = crate::ui::STYLE_FIELDS;
+                let mut seen: Vec<usize> = Vec::new();
+                for j in 0..p.1.len() {
+                    if p.1[j] != q.1[j] {
+                        let f = fields.iter().rposition(|f| f.1 <= j).unwrap();
+                        if !seen.contains(&f) {
+                            seen.push(f);
+                        }
+                    }
+                }
+                let detail: Vec<String> = seen
+                    .iter()
+                    .map(|&f| {
+                        let start = fields[f].1;
+                        let end = fields.get(f + 1).map_or(p.1.len(), |n| n.1);
+                        format!("{} {:02x?} vs {:02x?}", fields[f].0, &p.1[start..end], &q.1[start..end])
+                    })
+                    .collect();
+                lines.push(format!("node {k} {name}: style {}", detail.join("; ")));
+            } else {
+                lines.push(format!("node {k} {name}: prop {} {:?} here, {:?} in C#", p.0, String::from_utf8_lossy(&p.1), String::from_utf8_lossy(&q.1)));
+            }
+        }
+    }
+    lines
+}

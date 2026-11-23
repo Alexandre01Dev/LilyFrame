@@ -1,0 +1,671 @@
+//! The native DOM's functions for the C glue (`dombind.c`): ids in and out, UTF-8 slices in, strings and id lists out
+//! through the world's scratch buffers (valid until the next call). No logic of their own.
+
+use super::treebuilder::{parse_document, parse_fragment, stream_no_shadow_hosts, stream_open, stream_write, StreamParser};
+use super::*;
+use std::ffi::c_char;
+
+/// A world's DOM and its scratch buffers.
+pub struct DomWorld {
+    pub dom: Dom,
+    text: String,
+    ids: Vec<u32>,
+    /// The streaming parses going on (the streaming HTML methods), by handle.
+    streams: std::collections::HashMap<u32, StreamParser>,
+    next_stream: u32,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lfdom_new() -> *mut DomWorld {
+    Box::into_raw(Box::new(DomWorld { dom: Dom::new(), text: String::new(), ids: Vec::new(), streams: Default::default(), next_stream: 1 }))
+}
+
+/// # Safety
+/// `w` came from `lfdom_new` and is not used after.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_free(w: *mut DomWorld) {
+    if !w.is_null() {
+        drop(unsafe { Box::from_raw(w) });
+    }
+}
+
+unsafe fn s<'a>(p: *const c_char, n: usize) -> &'a str {
+    if p.is_null() || n == 0 {
+        return "";
+    }
+    unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(p as *const u8, n)) }
+}
+
+fn out_text(w: &mut DomWorld, text: &str, length: *mut usize) -> *const c_char {
+    w.text.clear();
+    w.text.push_str(text);
+    unsafe { *length = w.text.len() };
+    w.text.as_ptr() as *const c_char
+}
+
+fn out_ids(w: &mut DomWorld, ids: Vec<u32>, length: *mut usize) -> *const u32 {
+    w.ids = ids;
+    unsafe { *length = w.ids.len() };
+    w.ids.as_ptr()
+}
+
+fn valid(w: &DomWorld, id: u32) -> bool {
+    id != NONE && (id as usize) < w.dom.nodes.len() && w.dom.nodes[id as usize].flags & FREE == 0
+}
+
+macro_rules! world {
+    ($w:ident) => {
+        unsafe { &mut *$w }
+    };
+}
+
+macro_rules! link {
+    ($($name:ident => $field:ident),*) => {$(
+        /// # Safety
+        /// `w` came from `lfdom_new`.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name(w: *mut DomWorld, id: u32) -> u32 {
+            let w = world!(w);
+            if valid(w, id) { w.dom.nodes[id as usize].$field } else { NONE }
+        }
+    )*};
+}
+
+link!(lfdom_parent => parent, lfdom_first => first, lfdom_last => last, lfdom_prev => prev, lfdom_next => next, lfdom_owner => owner);
+
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_kind(w: *mut DomWorld, id: u32) -> u32 {
+    let w = world!(w);
+    if valid(w, id) { w.dom.nodes[id as usize].kind as u32 } else { 0 }
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_ns(w: *mut DomWorld, id: u32) -> u32 {
+    let w = world!(w);
+    if valid(w, id) { w.dom.nodes[id as usize].ns as u32 } else { 0 }
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_main(w: *mut DomWorld) -> u32 {
+    world!(w).dom.main
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_root(w: *mut DomWorld, id: u32) -> u32 {
+    world!(w).dom.root_of(id)
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_contains(w: *mut DomWorld, a: u32, b: u32) -> u32 {
+    world!(w).dom.contains(a, b) as u32
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_index(w: *mut DomWorld, id: u32) -> u32 {
+    world!(w).dom.index_of(id)
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_child_count(w: *mut DomWorld, id: u32) -> u32 {
+    world!(w).dom.child_count(id)
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_child_at(w: *mut DomWorld, id: u32, index: u32) -> u32 {
+    world!(w).dom.child_at(id, index)
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_compare(w: *mut DomWorld, a: u32, b: u32) -> u32 {
+    world!(w).dom.compare_position(a, b)
+}
+
+/// Which string of a node: 0 local name, 1 prefix, 2 namespace URI, 3 data, 4 textContent, 5 innerHTML, 6 outerHTML,
+/// 7 a doctype's public id, 8 its system id.
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `length` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_string(w: *mut DomWorld, id: u32, which: u32, length: *mut usize) -> *const c_char {
+    let w = world!(w);
+    if !valid(w, id) {
+        return out_text(w, "", length);
+    }
+    let text: String = match which {
+        0 => w.dom.local_name(id).to_string(),
+        1 => w.dom.prefix(id).to_string(),
+        2 => w.dom.namespace_uri(id).to_string(),
+        3 => w.dom.data(id).to_string(),
+        4 => w.dom.text_content(id),
+        5 => w.dom.serialize_children(id),
+        6 => w.dom.serialize_outer(id),
+        7 => w.dom.doctype_ids.get(&id).map(|p| p.0.clone()).unwrap_or_default(),
+        8 => w.dom.doctype_ids.get(&id).map(|p| p.1.clone()).unwrap_or_default(),
+        _ => String::new(),
+    };
+    out_text(w, &text, length)
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`; `text` has `n` bytes of UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_set_data(w: *mut DomWorld, id: u32, text: *const c_char, n: usize) {
+    let w = world!(w);
+    if valid(w, id) {
+        w.dom.set_data(id, unsafe { s(text, n) });
+    }
+}
+
+/// `textContent = text`; the text node made (0 for none).
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `text` has `n` bytes of UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_set_text_content(w: *mut DomWorld, id: u32, text: *const c_char, n: usize) -> u32 {
+    let w = world!(w);
+    if valid(w, id) { w.dom.set_text_content(id, unsafe { s(text, n) }) } else { NONE }
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_attr_count(w: *mut DomWorld, id: u32) -> u32 {
+    let w = world!(w);
+    if valid(w, id) { w.dom.attrs(id).len() as u32 } else { 0 }
+}
+
+/// An attribute's part: 0 namespace URI, 1 prefix, 2 local name, 3 value, 4 qualified name.
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `length` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_attr_at(w: *mut DomWorld, id: u32, index: u32, which: u32, length: *mut usize) -> *const c_char {
+    let w = world!(w);
+    let text = match w.dom.attrs(id).get(index as usize) {
+        Some(a) => match which {
+            0 => w.dom.attr_namespace(a).to_string(),
+            1 => w.dom.atoms.get(a.prefix).to_string(),
+            2 => w.dom.atoms.get(a.local).to_string(),
+            3 => a.value.clone(),
+            _ => w.dom.qualified(a).into_owned(),
+        },
+        None => String::new(),
+    };
+    out_text(w, &text, length)
+}
+
+/// The value of the attribute of this qualified name; whether there is one.
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `name` has `n` bytes; `found` and `length` are writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_get_attr(w: *mut DomWorld, id: u32, name: *const c_char, n: usize, found: *mut u32, length: *mut usize) -> *const c_char {
+    let w = world!(w);
+    let value = if valid(w, id) { w.dom.get_attr(id, unsafe { s(name, n) }).map(str::to_string) } else { None };
+    unsafe { *found = value.is_some() as u32 };
+    out_text(w, value.as_deref().unwrap_or(""), length)
+}
+
+fn ns_code(uri: &str) -> u8 {
+    NAMESPACES.iter().position(|n| *n == uri).map_or(NS_OTHER, |i| i as u8)
+}
+
+/// A namespace for an attribute: its code, and its URI's atom for another namespace (None: no attribute can have it).
+fn attr_ns(w: &mut DomWorld, uri: &str, intern: bool) -> Option<(u8, u32)> {
+    match ns_code(uri) {
+        NS_OTHER if intern => Some((NS_OTHER, w.dom.atoms.intern(uri))),
+        NS_OTHER => w.dom.atoms.find(uri).map(|a| (NS_OTHER, a)),
+        code => Some((code, 0)),
+    }
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`; the strings have their byte lengths; `found` and `length` are writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_get_attr_ns(w: *mut DomWorld, id: u32, ns: *const c_char, nn: usize, local: *const c_char, ln: usize, found: *mut u32, length: *mut usize) -> *const c_char {
+    let w = world!(w);
+    let value = attr_ns(w, unsafe { s(ns, nn) }, false).and_then(|(code, uri)| w.dom.get_attr_uri(id, code, uri, unsafe { s(local, ln) })).map(str::to_string);
+    unsafe { *found = value.is_some() as u32 };
+    out_text(w, value.as_deref().unwrap_or(""), length)
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`; the strings have their byte lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_set_attr(w: *mut DomWorld, id: u32, name: *const c_char, n: usize, value: *const c_char, vn: usize) {
+    let w = world!(w);
+    if valid(w, id) {
+        w.dom.set_attr(id, unsafe { s(name, n) }, unsafe { s(value, vn) });
+    }
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`; the strings have their byte lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_set_attr_ns(w: *mut DomWorld, id: u32, ns: *const c_char, nn: usize, qualified: *const c_char, qn: usize, value: *const c_char, vn: usize) {
+    let w = world!(w);
+    if !valid(w, id) {
+        return;
+    }
+    let qualified = unsafe { s(qualified, qn) };
+    let (prefix, local) = qualified.split_once(':').unwrap_or(("", qualified));
+    let (code, uri) = attr_ns(w, unsafe { s(ns, nn) }, true).unwrap_or((NS_NONE, 0));
+    w.dom.set_attr_uri(id, code, uri, prefix, local, unsafe { s(value, vn) });
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`; `name` has `n` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_remove_attr(w: *mut DomWorld, id: u32, name: *const c_char, n: usize) -> u32 {
+    let w = world!(w);
+    (valid(w, id) && w.dom.remove_attr(id, unsafe { s(name, n) })) as u32
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`; the strings have their byte lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_remove_attr_ns(w: *mut DomWorld, id: u32, ns: *const c_char, nn: usize, local: *const c_char, ln: usize) -> u32 {
+    let w = world!(w);
+    if !valid(w, id) {
+        return 0;
+    }
+    attr_ns(w, unsafe { s(ns, nn) }, false).is_some_and(|(code, uri)| w.dom.remove_attr_uri(id, code, uri, unsafe { s(local, ln) })) as u32
+}
+
+/// An element in `doc`: its namespace URI and qualified name (its prefix and local name split there).
+///
+/// # Safety
+/// `w` came from `lfdom_new`; the strings have their byte lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_create_element(w: *mut DomWorld, doc: u32, ns: *const c_char, nn: usize, qualified: *const c_char, qn: usize) -> u32 {
+    let w = world!(w);
+    let (uri, qualified) = unsafe { (s(ns, nn), s(qualified, qn)) };
+    let (prefix, local) = qualified.split_once(':').unwrap_or(("", qualified));
+    let code = ns_code(uri);
+    let id = w.dom.create_element(doc, code, prefix, local);
+    if code == NS_OTHER {
+        w.dom.set_ns_uri(id, uri);
+    }
+    id
+}
+
+/// An element whose name is its local name as it is, colons included, with no prefix (`document.createElement`).
+///
+/// # Safety
+/// `w` came from `lfdom_new`; the strings have their byte lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_create_element_local(w: *mut DomWorld, doc: u32, ns: *const c_char, nn: usize, local: *const c_char, ln: usize) -> u32 {
+    let w = world!(w);
+    let (uri, local) = unsafe { (s(ns, nn), s(local, ln)) };
+    let code = ns_code(uri);
+    let id = w.dom.create_element(doc, code, "", local);
+    if code == NS_OTHER {
+        w.dom.set_ns_uri(id, uri);
+    }
+    id
+}
+
+/// A text-like node: kind 3 text, 4 CDATA, 8 comment, 7 processing instruction (with its target).
+///
+/// # Safety
+/// `w` came from `lfdom_new`; the strings have their byte lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_create_text(w: *mut DomWorld, doc: u32, kind: u32, text: *const c_char, n: usize, target: *const c_char, tn: usize) -> u32 {
+    let w = world!(w);
+    let text = unsafe { s(text, n) };
+    if kind as u8 == PROCESSING_INSTRUCTION {
+        return w.dom.create_processing_instruction(doc, unsafe { s(target, tn) }, text);
+    }
+    w.dom.create_text_like(doc, kind as u8, text)
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_create_fragment(w: *mut DomWorld, doc: u32) -> u32 {
+    world!(w).dom.create_fragment(doc)
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_create_document(w: *mut DomWorld) -> u32 {
+    world!(w).dom.create_document()
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`; the strings have their byte lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_create_doctype(w: *mut DomWorld, doc: u32, name: *const c_char, n: usize, public: *const c_char, pn: usize, system: *const c_char, sn: usize) -> u32 {
+    let w = world!(w);
+    w.dom.create_doctype(doc, unsafe { s(name, n) }, unsafe { s(public, pn) }, unsafe { s(system, sn) })
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_insert(w: *mut DomWorld, parent: u32, node: u32, before: u32) {
+    let w = world!(w);
+    if valid(w, parent) && valid(w, node) {
+        w.dom.insert(parent, node, before);
+    }
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_remove(w: *mut DomWorld, node: u32) {
+    let w = world!(w);
+    if valid(w, node) {
+        w.dom.remove(node);
+    }
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_clone(w: *mut DomWorld, id: u32, deep: u32, owner: u32) -> u32 {
+    let w = world!(w);
+    if valid(w, id) { w.dom.clone_node(id, deep != 0, owner) } else { NONE }
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_adopt(w: *mut DomWorld, id: u32, doc: u32) {
+    let w = world!(w);
+    if valid(w, id) {
+        w.dom.adopt(id, doc);
+    }
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_template_content(w: *mut DomWorld, id: u32) -> u32 {
+    world!(w).dom.templates.get(&id).copied().unwrap_or(NONE)
+}
+
+/// `html` parsed in the context of `context`: a fragment owned by `owner`.
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `html` has `n` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_parse_fragment(w: *mut DomWorld, context: u32, owner: u32, html: *const c_char, n: usize, no_scripting: u32) -> u32 {
+    let w = world!(w);
+    parse_fragment(&mut w.dom, context, owner, unsafe { s(html, n) }, no_scripting == 0)
+}
+
+/// The template element whose contents `fragment` is (0: none).
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_template_host(w: *mut DomWorld, fragment: u32) -> u32 {
+    let w = world!(w);
+    w.dom.templates.iter().find(|(_, content)| **content == fragment).map(|(template, _)| *template).unwrap_or(NONE)
+}
+
+/// A streaming parse into `parent` before `reference` (0: at the end) in the context of `context`: its handle (0: none).
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_stream_open(w: *mut DomWorld, context: u32, parent: u32, reference: u32, no_scripting: u32, run_scripts: u32, shadow_roots: u32) -> u32 {
+    let w = world!(w);
+    if !valid(w, context) || !valid(w, parent) || (reference != NONE && !valid(w, reference)) {
+        return 0;
+    }
+    let parser = stream_open(&mut w.dom, context, parent, reference, no_scripting == 0, run_scripts != 0, shadow_roots != 0);
+    let handle = w.next_stream;
+    w.next_stream += 1;
+    w.streams.insert(handle, parser);
+    handle
+}
+
+/// A chunk for a streaming parse (`last`: the end of its input): the log of what changed, then its status and script
+/// (see `stream_write`).
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `chunk` has `n` bytes; `length` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_stream_write(w: *mut DomWorld, handle: u32, chunk: *const c_char, n: usize, last: u32, length: *mut usize) -> *const u32 {
+    let w = world!(w);
+    let chunk = unsafe { s(chunk, n) };
+    let out = match w.streams.get_mut(&handle) {
+        Some(p) => stream_write(&mut w.dom, p, chunk, last != 0),
+        None => vec![3, NONE],
+    };
+    out_ids(w, out, length)
+}
+
+/// The elements a streaming parse gives no declarative shadow root (space-separated local names).
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `names` has `n` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_stream_no_shadow_hosts(w: *mut DomWorld, handle: u32, names: *const c_char, n: usize) {
+    let w = world!(w);
+    let names = unsafe { s(names, n) };
+    if let Some(p) = w.streams.get_mut(&handle) {
+        stream_no_shadow_hosts(p, names);
+    }
+}
+
+/// The end of a streaming parse (its state freed).
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_stream_free(w: *mut DomWorld, handle: u32) {
+    let w = world!(w);
+    w.streams.remove(&handle);
+}
+
+/// A whole document parsed into `doc` (empty); its quirks mode (0 no quirks, 1 quirks, 2 limited).
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `html` has `n` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_parse_document(w: *mut DomWorld, doc: u32, html: *const c_char, n: usize, no_scripting: u32) -> u32 {
+    let w = world!(w);
+    parse_document(&mut w.dom, doc, unsafe { s(html, n) }, no_scripting == 0) as u32
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_quirks(w: *mut DomWorld, doc: u32) -> u32 {
+    world!(w).dom.quirks.get(&doc).copied().unwrap_or(0) as u32
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_set_quirks(w: *mut DomWorld, doc: u32, mode: u32) {
+    world!(w).dom.quirks.insert(doc, mode as u8);
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_set_host_id(w: *mut DomWorld, id: u32, host: f64) {
+    world!(w).dom.set_host_id(id, host as i64);
+}
+
+/// The host's id of a node (NaN when the host never saw it).
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_host_id(w: *mut DomWorld, id: u32) -> f64 {
+    world!(w).dom.host_id_of(id).map_or(f64::NAN, |h| h as f64)
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_by_host_id(w: *mut DomWorld, host: f64) -> u32 {
+    world!(w).dom.node_of_host_id(host as i64)
+}
+
+/// Whether changes to the host's document are recorded (off while the page's own nodes are put in).
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_set_recording(w: *mut DomWorld, on: u32) {
+    world!(w).dom.set_recording(on != 0);
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`; `length` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_take_records(w: *mut DomWorld, length: *mut usize) -> *const c_char {
+    let w = world!(w);
+    let records = w.dom.take_records();
+    out_text(w, &records, length)
+}
+
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_version(w: *mut DomWorld) -> f64 {
+    world!(w).dom.version as f64
+}
+
+/// Elements under `root` (in tree order): 0 every element, 1 of this qualified name (HTML ones lower-cased first),
+/// 2 having all these classes, 3 with this id (the first only).
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `arg` has `n` bytes; `length` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_elements(w: *mut DomWorld, root: u32, how: u32, arg: *const c_char, n: usize, length: *mut usize) -> *const u32 {
+    let w = world!(w);
+    let arg = unsafe { s(arg, n) };
+    let dom = &w.dom;
+    let lower = arg.to_ascii_lowercase();
+    let classes: Vec<&str> = arg.split_ascii_whitespace().collect();
+    let mut ids = Vec::new();
+    if valid(w, root) {
+        for id in dom.descendants(root) {
+            if dom.kind(id) != ELEMENT {
+                continue;
+            }
+            let keep = match how {
+                0 => true,
+                1 => {
+                    let qualified = if dom.prefix(id).is_empty() { dom.local_name(id).to_string() } else { format!("{}:{}", dom.prefix(id), dom.local_name(id)) };
+                    arg == "*" || if dom.html_in_html(id) { qualified == lower } else { qualified == arg }
+                }
+                2 => {
+                    let have = dom.get_attr_ns(id, NS_NONE, "class").unwrap_or("");
+                    let quirks = dom.quirks.get(&dom.node(id).owner).copied() == Some(super::treebuilder::QUIRKS);
+                    !classes.is_empty()
+                        && classes.iter().all(|c| {
+                            have.split_ascii_whitespace().any(|h| if quirks { h.eq_ignore_ascii_case(c) } else { h == *c })
+                        })
+                }
+                _ => dom.get_attr_ns(id, NS_NONE, "id") == Some(arg),
+            };
+            if keep {
+                ids.push(id);
+                if how == 3 {
+                    break;
+                }
+            }
+        }
+    }
+    out_ids(w, ids, length)
+}
+
+/// The elements under `root` matching `selector` (all, or the first); `error` set for an invalid selector.
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `selector` has `n` bytes; `error` and `length` are writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_query(w: *mut DomWorld, root: u32, selector: *const c_char, n: usize, all: u32, error: *mut u32, length: *mut usize) -> *const u32 {
+    let w = world!(w);
+    let found = w.dom.query(root, unsafe { s(selector, n) }, all != 0);
+    unsafe { *error = found.is_none() as u32 };
+    out_ids(w, found.unwrap_or_default(), length)
+}
+
+/// 1 when `id` matches, 0 when not, 2 for an invalid selector.
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `selector` has `n` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_matches(w: *mut DomWorld, id: u32, selector: *const c_char, n: usize) -> u32 {
+    let w = world!(w);
+    match w.dom.matches_selector(id, unsafe { s(selector, n) }) {
+        Some(m) => m as u32,
+        None => 2,
+    }
+}
+
+/// The closest inclusive ancestor matching; `error` set for an invalid selector.
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `selector` has `n` bytes; `error` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_closest(w: *mut DomWorld, id: u32, selector: *const c_char, n: usize, error: *mut u32) -> u32 {
+    let w = world!(w);
+    let found = w.dom.closest(id, unsafe { s(selector, n) });
+    unsafe { *error = found.is_none() as u32 };
+    found.unwrap_or(NONE)
+}
+
+/// Element states for the state pseudo-classes (selectors::CHECKED, FOCUS...).
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_set_state(w: *mut DomWorld, id: u32, bits: u32, on: u32) {
+    let w = world!(w);
+    if valid(w, id) {
+        w.dom.set_state(id, bits as u16, on != 0);
+    }
+}
+
+/// Marks a document as an HTML document (names folded to lower case, HTML's rules) or an XML one.
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_set_html_document(w: *mut DomWorld, doc: u32, html: u32) {
+    let w = world!(w);
+    if html != 0 {
+        w.dom.html_documents.insert(doc);
+    } else {
+        w.dom.html_documents.remove(&doc);
+    }
+}
+
+/// `host`'s shadow root is `root` (a fragment): the core knows shadow trees (for `:host`, and the host's view later).
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_set_shadow(w: *mut DomWorld, host: u32, root: u32) {
+    let w = world!(w);
+    w.dom.shadows.insert(host, root);
+}

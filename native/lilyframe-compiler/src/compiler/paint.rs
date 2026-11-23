@@ -1,0 +1,1023 @@
+//! The paint properties (the C# `HtmlCssCompiler.Paint.cs`): colours, backgrounds, borders' colours and styles,
+//! radii, underlines, opacity, visibility, cursors, outlines, shadows; what the host does not draw reported.
+
+use super::build::FILL_MARKER;
+use super::{Compilation, INVALID_PREFIX};
+use crate::computed::{Computed, BLACK};
+use crate::node::{shade, BorderLine, BorderSide, BorderSides, Cursor, Shadow};
+use crate::number::parse_double;
+use crate::ui::*;
+use crate::validity::WIDE_KEYWORDS;
+use crate::values::{px, resolve_math};
+use std::collections::HashSet;
+use std::sync::OnceLock;
+
+/// Paint properties: carried to the core's style for the host to draw, or reported as not drawn.
+pub const PAINT: &[&str] = &[
+    "color", "background-color", "background", "background-image", "border-color", "border-left-color", "border-top-color",
+    "border-right-color", "border-bottom-color", "border-radius", "border-top-left-radius", "border-top-right-radius",
+    "border-bottom-right-radius", "border-bottom-left-radius", "text-decoration", "text-decoration-line", "opacity", "visibility",
+    "box-shadow", "text-shadow", "filter", "backdrop-filter", "mix-blend-mode", "clip-path", "mask", "mask-image", "border-image",
+    "transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "list-style", "list-style-type", "list-style-image",
+    "background-size", "background-position", "background-repeat", "scrollbar-color", "z-index", "user-select", "appearance",
+    "-webkit-appearance", "outline", "outline-style", "outline-width", "outline-color", "outline-offset", "caret-color", "cursor",
+    "clip", "-webkit-mask", "-webkit-mask-image", "-webkit-mask-size", "-webkit-mask-position", "-webkit-mask-repeat", "mask-size",
+    "mask-position", "mask-repeat",
+];
+
+const BORDER_STYLE_WORDS: &[&str] = &["none", "hidden", "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset"];
+const OUTLINE_STYLE_WORDS: &[&str] = &["none", "hidden", "auto", "solid", "dotted", "dashed", "double", "groove", "ridge", "inset", "outset"];
+
+impl Compilation {
+    /// A paint declaration (lower case, custom properties substituted) applied to the computed values.
+    pub(crate) fn apply_paint(&mut self, c: &mut Computed, parent: &Computed, property: &str, value: &str, cased: &str, not_drawn: &mut HashSet<String>) {
+        let wide = WIDE_KEYWORDS.contains(&value);
+        let inherit = value == "inherit";
+        match property {
+            "color" => {
+                if matches!(value, "inherit" | "unset" | "currentcolor" | "revert" | "revert-layer") {
+                    c.color = parent.color;
+                } else if value == "initial" {
+                    c.color = BLACK;
+                } else if let Some(color) = try_color(value) {
+                    c.color = color.unwrap_or(parent.color);
+                } else {
+                    self.invalid(property, value);
+                }
+            }
+            "background-color" => {
+                if wide {
+                    c.background = if inherit { parent.background } else { Some(0) };
+                } else if let Some(background) = try_color(value) {
+                    c.background = background;
+                } else {
+                    self.invalid(property, value);
+                }
+            }
+            "background" => {
+                if wide {
+                    c.background = if inherit { parent.background } else { Some(0) };
+                    c.background_image = inherit && parent.background_image;
+                    if inherit {
+                        c.background_url = parent.background_url.clone();
+                        c.background_size = parent.background_size.clone();
+                        c.background_position = parent.background_position.clone();
+                        c.background_repeat = parent.background_repeat.clone();
+                    } else {
+                        c.background_url = None;
+                        c.background_size = "auto".into();
+                        c.background_position = "0% 0%".into();
+                        c.background_repeat = "repeat".into();
+                    }
+                    return;
+                }
+                // Layers separated by commas, the first on top; the colour is the last layer's.
+                let layers = split_top_level(value, ',');
+                let mut found = Some(0);
+                for token in tokens(layers.last().unwrap()) {
+                    if let Some(color) = try_color(&token) {
+                        found = color;
+                    }
+                }
+                c.background_image = false;
+                for l in &layers {
+                    c.background_image |= image_of(l, not_drawn);
+                }
+                c.background = found;
+                c.background_url = url(cased, not_drawn);
+                let top = layers.iter().find(|l| l.contains("url(")).unwrap_or(&layers[0]).clone();
+                let (position, size, repeat) = layer(&top);
+                c.background_repeat = repeat;
+                c.background_position = self.units(&position, c);
+                c.background_size = self.units(&size, c);
+            }
+            "background-image" => {
+                c.background_image = if wide { inherit && parent.background_image } else { image_of(value, not_drawn) };
+                c.background_url = if wide {
+                    if inherit { parent.background_url.clone() } else { None }
+                } else {
+                    url(cased, not_drawn)
+                };
+            }
+            "cursor" => {
+                if wide {
+                    c.cursor = if inherit || matches!(value, "unset" | "revert" | "revert-layer") { parent.cursor.clone() } else { Some(Cursor::auto()) };
+                } else {
+                    let resolve = self.options.resolve_image.clone();
+                    let resolver = move |u: &str| resolve.as_ref().and_then(|r| r(u));
+                    match Cursor::parse(value, cased, &resolver) {
+                        Some(cursor) => c.cursor = Some(cursor),
+                        None => self.invalid(property, value),
+                    }
+                }
+            }
+            "user-select" => {
+                c.selectable = match value {
+                    "none" => false,
+                    "text" | "all" | "contain" => true,
+                    "initial" => true,
+                    _ => parent.selectable,
+                };
+            }
+            "appearance" | "-webkit-appearance" => {
+                c.appearance = if wide {
+                    if inherit { parent.appearance.clone() } else { "none".into() }
+                } else {
+                    value.to_string()
+                };
+            }
+            "caret-color" => {
+                if value == "inherit" || value == "unset" {
+                    c.caret_color = parent.caret_color;
+                } else if matches!(value, "auto" | "initial" | "currentcolor") {
+                    c.caret_color = None;
+                } else if let Some(caret) = try_color(value) {
+                    c.caret_color = caret;
+                }
+            }
+            "outline" | "outline-style" | "outline-width" => {
+                if property == "outline" {
+                    (c.outline_color, c.outline_width) = (None, 3.0);
+                }
+                let list = if wide { vec!["none".to_string()] } else { tokens(value) };
+                for token in &list {
+                    let t = token.as_str();
+                    if OUTLINE_STYLE_WORDS.contains(&t) {
+                        c.outline_style = t.to_string();
+                    } else if matches!(t, "thin" | "medium" | "thick") {
+                        c.outline_width = match t {
+                            "thin" => 1.0,
+                            "medium" => 3.0,
+                            _ => 5.0,
+                        };
+                    } else if let Some(o) = px(t) {
+                        c.outline_width = o;
+                    } else if property == "outline" && t != "invert" && t != "currentcolor" {
+                        if let Some(color) = try_color(t) {
+                            c.outline_color = color;
+                        }
+                    }
+                }
+                if property == "outline"
+                    && !tokens(value).iter().any(|t| OUTLINE_STYLE_WORDS.contains(&t.as_str()))
+                    && tokens(value).iter().any(|t| t == "0" || px(t) == Some(0.0))
+                {
+                    c.outline_style = "none".into();
+                }
+            }
+            "outline-color" => {
+                if wide || value == "currentcolor" || value == "invert" {
+                    c.outline_color = None;
+                } else if let Some(color) = try_color(value) {
+                    c.outline_color = color;
+                }
+            }
+            "outline-offset" => {
+                if wide {
+                    c.outline_offset = 0.0;
+                } else if let Some(o) = px(value) {
+                    c.outline_offset = o;
+                }
+            }
+            "z-index" => {
+                if wide || value == "auto" {
+                    c.z_index = if inherit { parent.z_index } else { None };
+                } else {
+                    let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
+                    let z = if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) { value.parse::<i32>().ok() } else { None };
+                    match z {
+                        Some(z) => c.z_index = Some(z),
+                        None => self.invalid(property, value),
+                    }
+                }
+            }
+            "scrollbar-color" => {
+                if value == "inherit" || value == "unset" {
+                    (c.scrollbar_thumb, c.scrollbar_track) = (parent.scrollbar_thumb, parent.scrollbar_track);
+                } else if matches!(value, "auto" | "initial" | "revert" | "revert-layer") {
+                    (c.scrollbar_thumb, c.scrollbar_track) = (None, None);
+                } else {
+                    let t = tokens(value);
+                    let pair = if t.len() == 2 { Some((try_color(&t[0]), try_color(&t[1]))) } else { None };
+                    match pair {
+                        Some((Some(thumb), Some(track))) => {
+                            (c.scrollbar_thumb, c.scrollbar_track) = (Some(thumb.unwrap_or(c.color)), Some(track.unwrap_or(c.color)));
+                        }
+                        _ => self.invalid(property, value),
+                    }
+                }
+            }
+            "background-size" => {
+                c.background_size = if wide {
+                    if inherit { parent.background_size.clone() } else { "auto".into() }
+                } else {
+                    let first = split_top_level(value, ',').remove(0);
+                    self.units(&first, c)
+                };
+            }
+            "background-position" => {
+                c.background_position = if wide {
+                    if inherit { parent.background_position.clone() } else { "0% 0%".into() }
+                } else {
+                    let first = split_top_level(value, ',').remove(0);
+                    self.units(&first, c)
+                };
+            }
+            "background-repeat" => {
+                c.background_repeat = if wide {
+                    if inherit { parent.background_repeat.clone() } else { "repeat".into() }
+                } else {
+                    split_top_level(value, ',').remove(0)
+                };
+            }
+            "border-color" => {
+                if wide {
+                    if inherit {
+                        (c.border_color_top, c.border_color_right, c.border_color_bottom, c.border_color_left) =
+                            (parent.border_color_top, parent.border_color_right, parent.border_color_bottom, parent.border_color_left);
+                    } else {
+                        (c.border_color_top, c.border_color_right, c.border_color_bottom, c.border_color_left) = (None, None, None, None);
+                    }
+                    return;
+                }
+                let mut colors: Vec<Option<u32>> = Vec::new();
+                for token in tokens(value) {
+                    match try_color(&token) {
+                        Some(color) => colors.push(color),
+                        None => {
+                            self.invalid(property, value);
+                            return;
+                        }
+                    }
+                }
+                if colors.is_empty() || colors.len() > 4 {
+                    self.invalid(property, value);
+                    return;
+                }
+                let top = colors[0];
+                let right = if colors.len() > 1 { colors[1] } else { top };
+                let bottom = if colors.len() > 2 { colors[2] } else { top };
+                let left = if colors.len() > 3 { colors[3] } else { right };
+                (c.border_color_top, c.border_color_right, c.border_color_bottom, c.border_color_left) = (top, right, bottom, left);
+            }
+            "border-left-color" | "border-top-color" | "border-right-color" | "border-bottom-color" => {
+                let which = property.as_bytes()[7];
+                let color = if wide {
+                    if inherit { side(parent, which) } else { None }
+                } else {
+                    match try_color(value) {
+                        Some(color) => color,
+                        None => {
+                            self.invalid(property, value);
+                            return;
+                        }
+                    }
+                };
+                match which {
+                    b'l' => c.border_color_left = color,
+                    b't' => c.border_color_top = color,
+                    b'r' => c.border_color_right = color,
+                    _ => c.border_color_bottom = color,
+                }
+            }
+            "border-radius" => {
+                if wide {
+                    if inherit {
+                        (c.radii, c.radii_percent) = (parent.radii, parent.radii_percent);
+                    } else {
+                        (c.radii, c.radii_percent) = (UiCorners::default(), UiCorners::default());
+                    }
+                    return;
+                }
+                let halves: Vec<&str> = value.split('/').collect();
+                if halves.len() > 1 {
+                    not_drawn.insert("elliptical border-radius (drawn circular)".into());
+                }
+                let mut radii: Vec<(f64, f64)> = Vec::new();
+                for token in tokens(halves[0]) {
+                    match self.radius(&token, c) {
+                        Some(r) => radii.push(r),
+                        None => {
+                            self.invalid(property, value);
+                            return;
+                        }
+                    }
+                }
+                if radii.is_empty() || radii.len() > 4 {
+                    self.invalid(property, value);
+                    return;
+                }
+                let tl = radii[0];
+                let tr = if radii.len() > 1 { radii[1] } else { tl };
+                let br = if radii.len() > 2 { radii[2] } else { tl };
+                let bl = if radii.len() > 3 { radii[3] } else { tr };
+                c.radii = UiCorners::new(tl.0, tr.0, br.0, bl.0);
+                c.radii_percent = UiCorners::new(tl.1, tr.1, br.1, bl.1);
+            }
+            "border-top-left-radius" | "border-top-right-radius" | "border-bottom-right-radius" | "border-bottom-left-radius" => {
+                let r = if wide {
+                    if inherit { (corner(&parent.radii, property), corner(&parent.radii_percent, property)) } else { (0.0, 0.0) }
+                } else {
+                    let first = tokens(value).into_iter().next();
+                    match first.and_then(|f| self.radius(&f, c)) {
+                        Some(read) => read,
+                        None => {
+                            self.invalid(property, value);
+                            return;
+                        }
+                    }
+                };
+                c.radii = with_corner(c.radii, property, r.0);
+                c.radii_percent = with_corner(c.radii_percent, property, r.1);
+            }
+            "text-decoration" | "text-decoration-line" => {
+                if wide {
+                    c.underline_own = inherit && parent.underline_own;
+                    return;
+                }
+                let words = tokens(value);
+                c.underline_own = words.iter().any(|w| w == "underline");
+                for line in words.iter().filter(|w| matches!(w.as_str(), "overline" | "line-through" | "blink")) {
+                    not_drawn.insert(format!("text-decoration: {line}"));
+                }
+                if c.underline_own && words.iter().any(|w| matches!(w.as_str(), "dotted" | "dashed" | "wavy" | "double")) {
+                    not_drawn.insert("text-decoration-style other than solid".into());
+                }
+            }
+            "box-shadow" => {
+                if wide || value == "none" {
+                    c.box_shadows = if wide && inherit { parent.box_shadows.clone() } else { None };
+                    return;
+                }
+                let mut shadows = Vec::new();
+                for l in split_top_level(value, ',') {
+                    let (mut inset, mut colored) = (false, false);
+                    let mut color = None;
+                    let mut lengths: Vec<f64> = Vec::new();
+                    for token in tokens(l.trim()) {
+                        if token == "inset" && !inset {
+                            inset = true;
+                            continue;
+                        }
+                        let p = self.units(&token, c);
+                        if matches!(p.as_str(), "0" | "+0" | "-0") {
+                            lengths.push(0.0);
+                            continue;
+                        }
+                        if let Some(n) = p.strip_suffix("px").and_then(parse_double) {
+                            lengths.push(n);
+                            continue;
+                        }
+                        if !colored {
+                            if let Some(rgba) = try_color(&token) {
+                                (color, colored) = (rgba, true);
+                                continue;
+                            }
+                        }
+                        self.invalid(property, value);
+                        return;
+                    }
+                    if lengths.len() < 2 || lengths.len() > 4 || (lengths.len() >= 3 && lengths[2] < 0.0) {
+                        self.invalid(property, value);
+                        return;
+                    }
+                    shadows.push(Shadow {
+                        x: lengths[0],
+                        y: lengths[1],
+                        blur: if lengths.len() > 2 { lengths[2] } else { 0.0 },
+                        spread: if lengths.len() > 3 { lengths[3] } else { 0.0 },
+                        rgba: color,
+                        inset,
+                    });
+                }
+                c.box_shadows = Some(shadows);
+            }
+            "opacity" => {
+                if wide {
+                    c.opacity = if inherit { parent.opacity } else { 1.0 };
+                    return;
+                }
+                let percent = value.ends_with('%');
+                let Some(o) = parse_double(if percent { &value[..value.len() - 1] } else { value }) else {
+                    self.invalid(property, value);
+                    return;
+                };
+                c.opacity = (if percent { o / 100.0 } else { o }).clamp(0.0, 1.0);
+            }
+            "visibility" => {
+                c.visible = match value {
+                    "hidden" => false,
+                    "visible" => true,
+                    "initial" => true,
+                    _ => parent.visible,
+                };
+            }
+            "list-style" | "list-style-type" => {
+                c.list_markers = match value {
+                    "inherit" | "unset" => parent.list_markers,
+                    "initial" => true,
+                    _ => {
+                        let t = tokens(value);
+                        !t.iter().any(|x| x == "none") || t.iter().any(|x| x.starts_with("url("))
+                    }
+                };
+                if value.contains("url(") {
+                    not_drawn.insert("list-style-image".into());
+                }
+            }
+            "list-style-image" => {
+                if !wide && value != "none" {
+                    not_drawn.insert("list-style-image".into());
+                }
+            }
+            "clip" => {
+                // CSS 2 §11.1.2: an absolutely positioned box shows only the rectangle; one of no area (the visually
+                // hidden pattern) shows nothing of it; another is not drawn clipped yet.
+                c.clip_empty = false;
+                if wide || value == "auto" {
+                    return;
+                }
+                if !value.starts_with("rect(") || !value.ends_with(')') {
+                    self.invalid(property, value);
+                    return;
+                }
+                let sides: Vec<String> = value[5..value.len() - 1].split([',', ' ']).filter(|s| !s.is_empty()).map(str::to_string).collect();
+                if sides.len() != 4 {
+                    self.invalid(property, value);
+                    return;
+                }
+                let (font_size, rem) = (c.font_size, self.root_font_size);
+                let mut side = |i: usize| -> Option<f64> {
+                    if sides[i] == "auto" {
+                        return None;
+                    }
+                    let px = crate::values::resolve_math(&self.resolve_units(&sides[i], font_size, rem, c));
+                    Some(if px == "0" {
+                        0.0
+                    } else {
+                        px.strip_suffix("px").and_then(parse_double).unwrap_or(f64::NAN)
+                    })
+                };
+                let (top, right, bottom, left) = (side(0), side(1), side(2), side(3));
+                c.clip_empty = matches!((right, left), (Some(r), Some(l)) if r <= l) || matches!((bottom, top), (Some(b), Some(t)) if b <= t);
+                if !c.clip_empty {
+                    not_drawn.insert("clip: rect() of some area (drawn unclipped)".into());
+                }
+            }
+            "transition" => {
+                // Run by the host's transition runner when a state changes what they name (not inherited).
+                if wide {
+                    let from = if inherit { parent.motion.as_deref().cloned().unwrap_or_default() } else { Default::default() };
+                    c.with_motion(|m| {
+                        (m.transition_properties, m.transition_durations, m.transition_easings, m.transition_delays) =
+                            (from.transition_properties, from.transition_durations, from.transition_easings, from.transition_delays)
+                    });
+                    return;
+                }
+                let Some((p, d, e, l)) = crate::motion::TransitionSpec::shorthand(value) else {
+                    self.invalid(property, value);
+                    return;
+                };
+                c.with_motion(|m| (m.transition_properties, m.transition_durations, m.transition_easings, m.transition_delays) = (Some(p), Some(d), Some(e), Some(l)));
+            }
+            "transition-property" | "transition-duration" | "transition-timing-function" | "transition-delay" => {
+                let from = parent.motion.as_deref();
+                let v = if wide {
+                    if inherit {
+                        from.and_then(|m| match property {
+                            "transition-property" => m.transition_properties.clone(),
+                            "transition-duration" => m.transition_durations.clone(),
+                            "transition-timing-function" => m.transition_easings.clone(),
+                            _ => m.transition_delays.clone(),
+                        })
+                    } else {
+                        None
+                    }
+                } else {
+                    Some(crate::motion::list(value))
+                };
+                c.with_motion(|m| match property {
+                    "transition-property" => m.transition_properties = v,
+                    "transition-duration" => m.transition_durations = v,
+                    "transition-timing-function" => m.transition_easings = v,
+                    _ => m.transition_delays = v,
+                });
+            }
+            "transition-behavior" => {}
+            _ => {
+                // Shadows, filters, blending, clipping, masks, border images: drawn by a browser, not by the host yet.
+                if !wide && value != "none" && value != "normal" {
+                    not_drawn.insert(property.to_string());
+                }
+            }
+        }
+    }
+
+    fn invalid(&mut self, property: &str, value: &str) {
+        self.warnings.insert(format!("{INVALID_PREFIX}{property}: {value}"));
+    }
+
+    /// A background's size or position in pixels (em, rem, viewport units, calc() of one kind).
+    fn units(&mut self, value: &str, c: &Computed) -> String {
+        let rem = self.root_font_size;
+        let resolved = self.resolve_units(value, c.font_size, rem, c);
+        resolve_math(&resolved)
+    }
+
+    /// A radius: pixels, or a percentage of the box's size.
+    fn radius(&mut self, token: &str, c: &Computed) -> Option<(f64, f64)> {
+        if let Some(p) = token.strip_suffix('%') {
+            return parse_double(p).filter(|&p| p >= 0.0).map(|p| (0.0, p));
+        }
+        let p = self.units(token, c);
+        if token == "0" {
+            return Some((0.0, 0.0));
+        }
+        px(&p).filter(|&r| r >= 0.0).map(|r| (r, 0.0))
+    }
+
+    /// The colour part of a border shorthand (left out: currentcolor).
+    pub(crate) fn border_shorthand_paint(&mut self, c: &mut Computed, parent: &Computed, property: &str, value: &str, _not_drawn: &mut HashSet<String>) {
+        let mut color = None;
+        if value == "inherit" {
+            color = side(parent, if property.len() > 6 { property.as_bytes()[7] } else { b't' });
+        } else {
+            for token in tokens(value) {
+                if let Some(read) = try_color(&token) {
+                    color = read;
+                }
+            }
+        }
+        if property == "border" || property == "border-left" {
+            c.border_color_left = color;
+        }
+        if property == "border" || property == "border-top" {
+            c.border_color_top = color;
+        }
+        if property == "border" || property == "border-right" {
+            c.border_color_right = color;
+        }
+        if property == "border" || property == "border-bottom" {
+            c.border_color_bottom = color;
+        }
+    }
+
+    /// The paint the core's style carries, once every declaration is in.
+    pub(crate) fn finish_paint(&mut self, s: &mut UiStyle, c: &Computed, _not_drawn: &mut HashSet<String>, image_drawn: bool) {
+        let alpha = if c.visible { c.group_opacity() } else { 0.0 };
+        let mut background = c.background.unwrap_or(c.color);
+        if c.background_image && !image_drawn && background & 0xFF == 0 {
+            background = 0x5A5A5AFF;
+        }
+        s.rgba = if image_drawn && background & 0xFF == 0 && alpha > 0.0 { FILL_MARKER } else { fade(background, alpha) };
+        // The core has one border colour: the first visible side's (top, right, bottom, left).
+        let sides = [
+            (c.styled_top && c.border_top > 0.0, c.border_color_top),
+            (c.styled_right && c.border_right > 0.0, c.border_color_right),
+            (c.styled_bottom && c.border_bottom > 0.0, c.border_color_bottom),
+            (c.styled_left && c.border_left > 0.0, c.border_color_left),
+        ];
+        // None wide yet: the first styled side's, which a border width an animation or a transition widens is drawn in.
+        let styled = [
+            (c.styled_top, c.border_color_top),
+            (c.styled_right, c.border_color_right),
+            (c.styled_bottom, c.border_color_bottom),
+            (c.styled_left, c.border_color_left),
+        ];
+        let border = match sides.iter().find(|x| x.0) {
+            Some(x) => x.1.unwrap_or(c.color),
+            None => styled.iter().find(|x| x.0).map_or(c.color, |x| x.1.unwrap_or(c.color)),
+        };
+        s.border_rgba = fade(border, alpha);
+        s.radii = c.radii;
+    }
+
+    /// The border styles of a border shorthand or of `border-style` and its sides.
+    pub(crate) fn border_styles(&mut self, c: &mut Computed, parent: &Computed, property: &str, value: &str) {
+        let styles: [String; 4] = if value == "inherit" {
+            [parent.border_style_top.clone(), parent.border_style_right.clone(), parent.border_style_bottom.clone(), parent.border_style_left.clone()]
+        } else if WIDE_KEYWORDS.contains(&value) {
+            ["none".into(), "none".into(), "none".into(), "none".into()]
+        } else {
+            let named: Vec<String> = tokens(value).into_iter().filter(|t| BORDER_STYLE_WORDS.contains(&t.as_str())).collect();
+            if property == "border-style" {
+                if named.is_empty() || named.len() > 4 {
+                    return;
+                }
+                let n = |i: usize| named[i].clone();
+                let fourth = if named.len() > 3 {
+                    n(3)
+                } else if named.len() > 1 {
+                    n(1)
+                } else {
+                    n(0)
+                };
+                [n(0), if named.len() > 1 { n(1) } else { n(0) }, if named.len() > 2 { n(2) } else { n(0) }, fourth]
+            } else {
+                if property.ends_with("-style") && named.is_empty() {
+                    return;
+                }
+                let one = named.first().cloned().unwrap_or_else(|| "none".into());
+                [one.clone(), one.clone(), one.clone(), one]
+            }
+        };
+        let all = property == "border" || property == "border-style";
+        let [top, right, bottom, left] = styles;
+        if all || property.starts_with("border-top") {
+            c.border_style_top = top;
+        }
+        if all || property.starts_with("border-right") {
+            c.border_style_right = right;
+        }
+        if all || property.starts_with("border-bottom") {
+            c.border_style_bottom = bottom;
+        }
+        if all || property.starts_with("border-left") {
+            c.border_style_left = left;
+        }
+    }
+
+    /// A border the core's one colour cannot draw, side by side; None when it is one solid colour.
+    pub(crate) fn sides_of(&mut self, c: &Computed, s: &UiStyle, not_drawn: &mut HashSet<String>) -> Option<BorderSides> {
+        let alpha = if c.visible { c.group_opacity() } else { 0.0 };
+        let colour = |own: Option<u32>, style: &str| {
+            fade(own.unwrap_or(if matches!(style, "inset" | "outset" | "groove" | "ridge") { 0xEEEEEEFF } else { c.color }), alpha)
+        };
+        let sides = [
+            (c.styled_top && s.border.top > 0.0, c.border_style_top.as_str(), colour(c.border_color_top, &c.border_style_top)),
+            (c.styled_right && s.border.right > 0.0, c.border_style_right.as_str(), colour(c.border_color_right, &c.border_style_right)),
+            (c.styled_bottom && s.border.bottom > 0.0, c.border_style_bottom.as_str(), colour(c.border_color_bottom, &c.border_style_bottom)),
+            (c.styled_left && s.border.left > 0.0, c.border_style_left.as_str(), colour(c.border_color_left, &c.border_style_left)),
+        ];
+        let shown: Vec<&(bool, &str, u32)> = sides.iter().filter(|x| x.0).collect();
+        if shown.is_empty() || shown.iter().all(|x| x.1 == "solid" && x.2 == shown[0].2) {
+            return None;
+        }
+        if s.radii != UiCorners::default() || c.radii_percent != UiCorners::default() {
+            for side in shown.iter().filter(|x| x.1 != "solid") {
+                not_drawn.insert(format!("border-style: {} on rounded corners (drawn solid)", side.1));
+            }
+            if shown.iter().any(|x| x.2 != shown[0].2) {
+                not_drawn.insert("border colours that differ per side on rounded corners (drawn in one)".into());
+            }
+            return None;
+        }
+        Some(BorderSides {
+            top: side_of(sides[0].1, 't', sides[0].2),
+            right: side_of(sides[1].1, 'r', sides[1].2),
+            bottom: side_of(sides[2].1, 'b', sides[2].2),
+            left: side_of(sides[3].1, 'l', sides[3].2),
+        })
+    }
+
+    /// Some(None) for currentcolor; None when it is no colour.
+    pub(crate) fn try_color(&self, value: &str) -> Option<Option<u32>> {
+        try_color(value)
+    }
+}
+
+fn with_corner(mut k: UiCorners, property: &str, value: f64) -> UiCorners {
+    match property {
+        "border-top-left-radius" => k.top_left = value,
+        "border-top-right-radius" => k.top_right = value,
+        "border-bottom-right-radius" => k.bottom_right = value,
+        _ => k.bottom_left = value,
+    }
+    k
+}
+
+fn corner(radii: &UiCorners, property: &str) -> f64 {
+    match property {
+        "border-top-left-radius" => radii.top_left,
+        "border-top-right-radius" => radii.top_right,
+        "border-bottom-right-radius" => radii.bottom_right,
+        _ => radii.bottom_left,
+    }
+}
+
+fn side(c: &Computed, which: u8) -> Option<u32> {
+    match which {
+        b'l' => c.border_color_left,
+        b't' => c.border_color_top,
+        b'r' => c.border_color_right,
+        _ => c.border_color_bottom,
+    }
+}
+
+/// A side of a border or an outline of this style: inset, outset, groove and ridge in Chromium's shades.
+pub fn side_of(style: &str, which: char, color: u32) -> BorderSide {
+    let top_left = which == 't' || which == 'l';
+    let light = || shade(color, true);
+    let dark = || shade(color, false);
+    let (line, rgba, inner) = match style {
+        "inset" => (BorderLine::Solid, if top_left { dark() } else { light() }, 0),
+        "outset" => (BorderLine::Solid, if top_left { light() } else { dark() }, 0),
+        "groove" => (BorderLine::TwoTone, if top_left { dark() } else { light() }, if top_left { light() } else { dark() }),
+        "ridge" => (BorderLine::TwoTone, if top_left { light() } else { dark() }, if top_left { dark() } else { light() }),
+        _ => (line_of(style), color, color),
+    };
+    BorderSide { line, rgba, inner_rgba: inner, css_style: Some(style.to_string()), css_rgba: color }
+}
+
+pub fn line_of(style: &str) -> BorderLine {
+    match style {
+        "dashed" => BorderLine::Dashed,
+        "dotted" => BorderLine::Dotted,
+        "double" => BorderLine::Double,
+        "groove" | "ridge" => BorderLine::TwoTone,
+        _ => BorderLine::Solid,
+    }
+}
+
+/// A colour with its alpha multiplied by `alpha`.
+pub fn fade(rgba: u32, alpha: f64) -> u32 {
+    if alpha >= 1.0 {
+        return rgba;
+    }
+    (rgba & 0xFFFFFF00) | ((rgba & 0xFF) as f64 * alpha.clamp(0.0, 1.0)).round_ties_even() as u32
+}
+
+/// Whether a background layer has an image (a URL, a gradient), recorded as not drawn.
+fn image_of(layer: &str, not_drawn: &mut HashSet<String>) -> bool {
+    let gradient = layer.contains("gradient(");
+    let has_url = layer.contains("url(");
+    if gradient {
+        not_drawn.insert("background gradient (a grey fill where no colour is under it)".into());
+    }
+    if layer.contains("image-set(") {
+        not_drawn.insert("background image-set() (a grey fill where no colour is under it)".into());
+    }
+    gradient || has_url || layer.contains("image-set(")
+}
+
+/// The regex `url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)` (ignoring case): each match's address.
+fn url_matches(value: &str) -> Vec<String> {
+    let b = value.as_bytes();
+    let ws = |mut j: usize| {
+        while let Some(c) = value.get(j..).and_then(|r| r.chars().next()).filter(|c| c.is_whitespace()) {
+            j += c.len_utf8();
+        }
+        j
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 4 <= b.len() {
+        if !b[i..i + 4].eq_ignore_ascii_case(b"url(") {
+            i += 1;
+            continue;
+        }
+        let start = ws(i + 4);
+        let attempt = |quote: Option<u8>| -> Option<(String, usize)> {
+            let mut j = start;
+            match quote {
+                Some(q) => {
+                    if b.get(j) != Some(&q) {
+                        return None;
+                    }
+                    j += 1;
+                    let from = j;
+                    while j < b.len() && b[j] != q {
+                        j += 1;
+                    }
+                    if j >= b.len() {
+                        return None;
+                    }
+                    let text = value[from..j].to_string();
+                    let k = ws(j + 1);
+                    (b.get(k) == Some(&b')')).then(|| (text, k + 1))
+                }
+                None => {
+                    let from = j;
+                    while j < b.len() {
+                        let ch = value[j..].chars().next().unwrap();
+                        if ch == ')' || ch.is_whitespace() {
+                            break;
+                        }
+                        j += ch.len_utf8();
+                    }
+                    let text = value[from..j].to_string();
+                    let k = ws(j);
+                    (b.get(k) == Some(&b')')).then(|| (text, k + 1))
+                }
+            }
+        };
+        match attempt(Some(b'"')).or_else(|| attempt(Some(b'\''))).or_else(|| attempt(None)) {
+            Some((text, end)) => {
+                out.push(text);
+                i = end;
+            }
+            None => i += 1,
+        }
+    }
+    out
+}
+
+/// The address of a value's first `url()` (the top layer's), as written; None when it has none.
+fn url(value: &str, not_drawn: &mut HashSet<String>) -> Option<String> {
+    let urls = url_matches(value);
+    if urls.len() > 1 {
+        not_drawn.insert("several background images (the top one drawn)".into());
+    }
+    let address = urls.first()?.trim().to_string();
+    (!address.is_empty()).then_some(address)
+}
+
+/// A background layer's position, size and repeat (CSS's initial values for what it leaves out).
+fn layer(layer: &str) -> (String, String, String) {
+    let (mut position, mut size, mut repeat) = (Vec::new(), Vec::new(), Vec::new());
+    let mut after_slash = false;
+    for token in tokens(&space_slashes(layer)) {
+        let t = token.as_str();
+        if t == "/" {
+            after_slash = true;
+        } else if t.contains('(')
+            || try_color(t).is_some()
+            || matches!(t, "scroll" | "fixed" | "local" | "border-box" | "padding-box" | "content-box" | "text")
+        {
+            continue;
+        } else if matches!(t, "repeat" | "no-repeat" | "repeat-x" | "repeat-y" | "space" | "round") {
+            repeat.push(token);
+        } else if after_slash && size.len() < 2 {
+            size.push(token);
+        } else {
+            position.push(token);
+        }
+    }
+    (
+        if position.is_empty() { "0% 0%".into() } else { position.join(" ") },
+        if size.is_empty() { "auto".into() } else { size.join(" ") },
+        if repeat.is_empty() { "repeat".into() } else { repeat.join(" ") },
+    )
+}
+
+fn space_slashes(layer: &str) -> String {
+    let mut spaced = String::with_capacity(layer.len() + 4);
+    let mut depth = 0;
+    for ch in layer.chars() {
+        depth += match ch {
+            '(' => 1,
+            ')' => -1,
+            _ => 0,
+        };
+        if ch == '/' && depth == 0 {
+            spaced.push_str(" / ");
+        } else {
+            spaced.push(ch);
+        }
+    }
+    spaced
+}
+
+/// A CSS colour (lower case) as straight 0xRRGGBBAA, currentcolor black; None when it is not one.
+pub fn parse_color(value: &str) -> Option<u32> {
+    try_color(value).map(|c| c.unwrap_or(BLACK))
+}
+
+/// Whitespace-separated tokens, a parenthesised group kept whole.
+pub fn tokens(value: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start: Option<usize> = None;
+    for (i, ch) in value.char_indices().chain(std::iter::once((value.len(), ' '))) {
+        if ch == '(' {
+            depth += 1;
+        } else if ch == ')' {
+            depth = (depth - 1).max(0);
+        }
+        let space = depth == 0 && ch.is_whitespace();
+        if !space && start.is_none() {
+            start = Some(i);
+        } else if space {
+            if let Some(s) = start.take() {
+                out.push(value[s..i].to_string());
+            }
+        }
+    }
+    out
+}
+
+/// `value` split at `separator` outside parentheses, each part trimmed.
+pub fn split_top_level(value: &str, separator: char) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0;
+    for (i, ch) in value.char_indices() {
+        if ch == '(' {
+            depth += 1;
+        } else if ch == ')' {
+            depth = (depth - 1).max(0);
+        } else if ch == separator && depth == 0 {
+            parts.push(value[start..i].trim().to_string());
+            start = i + ch.len_utf8();
+        }
+    }
+    parts.push(value[start..].trim().to_string());
+    parts
+}
+
+/// `Math.Round(x, 4)`: scaled, rounded half to even, scaled back.
+fn round4(x: f64) -> f64 {
+    (x * 10000.0).round_ties_even() / 10000.0
+}
+
+/// A CSS colour (lower case) as straight 0xRRGGBBAA: a named or system colour, hex, and every CSS Color 4 and 5
+/// function (`css_color.rs`); Some(None) for currentcolor.
+pub fn try_color(value: &str) -> Option<Option<u32>> {
+    let value = value.trim();
+    if value == "currentcolor" {
+        return Some(None);
+    }
+    let color = crate::css_color::try_parse(value, &simple)?;
+    Some(Some(crate::css_color::pack(color)))
+}
+
+/// A colour without a function: hex, a named or system colour, transparent (straight 0xRRGGBBAA).
+fn simple(value: &str) -> Option<u32> {
+    if let Some(digits) = value.strip_prefix('#') {
+        if !matches!(digits.len(), 3 | 4 | 6 | 8) || !digits.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let digits: String = if digits.len() <= 4 { digits.chars().flat_map(|c| [c, c]).collect() } else { digits.to_string() };
+        let channel_at = |i: usize| u8::from_str_radix(&digits[i * 2..i * 2 + 2], 16).unwrap();
+        let alpha = if digits.len() == 8 { channel_at(3) as f64 / 255.0 } else { 1.0 };
+        return Some(pack(channel_at(0), channel_at(1), channel_at(2), round4(alpha)));
+    }
+    named_colors().get(value).copied()
+}
+
+/// `(byte)Math.Clamp(Math.Round(value, MidpointRounding.AwayFromZero), 0, 255)`.
+fn channel(value: f64) -> u8 {
+    value.round().clamp(0.0, 255.0) as u8
+}
+
+fn pack(r: u8, g: u8, b: u8, alpha: f64) -> u32 {
+    (r as u32) << 24 | (g as u32) << 16 | (b as u32) << 8 | channel(alpha * 255.0) as u32
+}
+
+const NAMED_TABLE: &str = "aliceblue f0f8ff antiquewhite faebd7 aqua 00ffff aquamarine 7fffd4 azure f0ffff beige f5f5dc bisque ffe4c4 \
+black 000000 blanchedalmond ffebcd blue 0000ff blueviolet 8a2be2 brown a52a2a burlywood deb887 \
+cadetblue 5f9ea0 chartreuse 7fff00 chocolate d2691e coral ff7f50 cornflowerblue 6495ed cornsilk fff8dc \
+crimson dc143c cyan 00ffff darkblue 00008b darkcyan 008b8b darkgoldenrod b8860b darkgray a9a9a9 \
+darkgreen 006400 darkgrey a9a9a9 darkkhaki bdb76b darkmagenta 8b008b darkolivegreen 556b2f \
+darkorange ff8c00 darkorchid 9932cc darkred 8b0000 darksalmon e9967a darkseagreen 8fbc8f \
+darkslateblue 483d8b darkslategray 2f4f4f darkslategrey 2f4f4f darkturquoise 00ced1 darkviolet 9400d3 \
+deeppink ff1493 deepskyblue 00bfff dimgray 696969 dimgrey 696969 dodgerblue 1e90ff firebrick b22222 \
+floralwhite fffaf0 forestgreen 228b22 fuchsia ff00ff gainsboro dcdcdc ghostwhite f8f8ff gold ffd700 \
+goldenrod daa520 gray 808080 green 008000 greenyellow adff2f grey 808080 honeydew f0fff0 hotpink ff69b4 \
+indianred cd5c5c indigo 4b0082 ivory fffff0 khaki f0e68c lavender e6e6fa lavenderblush fff0f5 \
+lawngreen 7cfc00 lemonchiffon fffacd lightblue add8e6 lightcoral f08080 lightcyan e0ffff \
+lightgoldenrodyellow fafad2 lightgray d3d3d3 lightgreen 90ee90 lightgrey d3d3d3 lightpink ffb6c1 \
+lightsalmon ffa07a lightseagreen 20b2aa lightskyblue 87cefa lightslategray 778899 lightslategrey 778899 \
+lightsteelblue b0c4de lightyellow ffffe0 lime 00ff00 limegreen 32cd32 linen faf0e6 magenta ff00ff \
+maroon 800000 mediumaquamarine 66cdaa mediumblue 0000cd mediumorchid ba55d3 mediumpurple 9370db \
+mediumseagreen 3cb371 mediumslateblue 7b68ee mediumspringgreen 00fa9a mediumturquoise 48d1cc \
+mediumvioletred c71585 midnightblue 191970 mintcream f5fffa mistyrose ffe4e1 moccasin ffe4b5 \
+navajowhite ffdead navy 000080 oldlace fdf5e6 olive 808000 olivedrab 6b8e23 orange ffa500 \
+orangered ff4500 orchid da70d6 palegoldenrod eee8aa palegreen 98fb98 paleturquoise afeeee \
+palevioletred db7093 papayawhip ffefd5 peachpuff ffdab9 peru cd853f pink ffc0cb plum dda0dd \
+powderblue b0e0e6 purple 800080 rebeccapurple 663399 red ff0000 rosybrown bc8f8f royalblue 4169e1 \
+saddlebrown 8b4513 salmon fa8072 sandybrown f4a460 seagreen 2e8b57 seashell fff5ee sienna a0522d \
+silver c0c0c0 skyblue 87ceeb slateblue 6a5acd slategray 708090 slategrey 708090 snow fffafa \
+springgreen 00ff7f steelblue 4682b4 tan d2b48c teal 008080 thistle d8bfd8 tomato ff6347 \
+turquoise 40e0d0 violet ee82ee wheat f5deb3 white ffffff whitesmoke f5f5f5 yellow ffff00 \
+yellowgreen 9acd32 \
+canvas ffffff canvastext 000000 linktext 0000ee visitedtext 551a8b activetext ff0000 buttonface efefef \
+buttontext 000000 buttonborder 767676 field ffffff fieldtext 000000 highlight 3399ff highlighttext ffffff \
+selecteditem 3399ff selecteditemtext ffffff mark ffff00 marktext 000000 graytext 6d6d6d accentcolor 0075ff \
+accentcolortext ffffff -webkit-link 0000ee";
+
+/// CSS Color 4's named colours, and the system colours as Chromium has them in a light page.
+fn named_colors() -> &'static std::collections::HashMap<&'static str, u32> {
+    static TABLE: OnceLock<std::collections::HashMap<&'static str, u32>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let words: Vec<&str> = NAMED_TABLE.split(' ').filter(|w| !w.is_empty()).collect();
+        let mut colors = std::collections::HashMap::new();
+        colors.insert("transparent", 0u32);
+        let mut i = 0;
+        while i + 1 < words.len() {
+            colors.insert(words[i], u32::from_str_radix(words[i + 1], 16).unwrap() << 8 | 0xFF);
+            i += 2;
+        }
+        colors
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colours() {
+        assert_eq!(try_color("#fff"), Some(Some(0xFFFFFFFF)));
+        assert_eq!(try_color("#11223380"), Some(Some(0x11223380)));
+        assert_eq!(try_color("rgba(0, 0, 0, .5)"), Some(Some(0x00000080)));
+        assert_eq!(try_color("rgb(255 0 0 / 50%)"), Some(Some(0xFF000080)));
+        assert_eq!(try_color("hsl(120, 100%, 50%)"), Some(Some(0x00FF00FF)));
+        assert_eq!(try_color("currentcolor"), Some(None));
+        assert_eq!(try_color("rebeccapurple"), Some(Some(0x663399FF)));
+        assert_eq!(try_color("nope"), None);
+        assert_eq!(tokens("1px solid rgba(0, 0, 0, .5)"), ["1px", "solid", "rgba(0, 0, 0, .5)"]);
+        assert_eq!(url_matches("url( \"a b\" ), url(c.png) URL('d')"), ["a b", "c.png", "d"]);
+        assert_eq!(fade(0xFF0000FF, 0.5), 0xFF000080);
+    }
+}

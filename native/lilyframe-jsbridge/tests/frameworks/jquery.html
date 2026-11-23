@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Todos: jQuery 3</title></head>
+<body>
+<div id="app"><section class="todoapp">
+  <header class="header"><h1>todos</h1><input class="new-todo" placeholder="What needs to be done?"></header>
+  <ul class="todo-list"></ul>
+  <footer class="footer"><span class="todo-count"></span>
+    <ul class="filters">
+      <li><a href="#/">All</a></li>
+      <li><a href="#/active">Active</a></li>
+      <li><a href="#/completed">Completed</a></li>
+    </ul></footer>
+</section></div>
+<script src="lib/jquery.min.js"></script>
+<script src="driver.js"></script>
+<script>
+  let todos = [], editing = null, next = 1;
+  const filter = () => (location.hash === '#/active' ? 'active' : location.hash === '#/completed' ? 'completed' : 'all');
+  function draw() {
+    const f = filter();
+    const $list = $('.todo-list').empty();
+    for (const t of todos.filter((x) => f === 'all' || (f === 'active') !== x.done)) {
+      const $li = $('<li>').attr('data-id', t.id).toggleClass('completed', t.done).toggleClass('editing', editing === t.id);
+      const $view = $('<div class="view">').appendTo($li);
+      $('<input class="toggle" type="checkbox">').prop('checked', t.done).appendTo($view);
+      $('<label>').text(t.text).appendTo($view);
+      $('<button class="destroy">').appendTo($view);
+      if (editing === t.id) $('<input class="edit">').val(t.text).appendTo($li);
+      $list.append($li);
+    }
+    const left = todos.filter((t) => !t.done).length;
+    $('.todo-count').html('<strong>' + left + '</strong> ' + (left === 1 ? 'item' : 'items') + ' left');
+    $('.filters a').each(function () { $(this).toggleClass('selected', $(this).attr('href') === (f === 'all' ? '#/' : '#/' + f)); });
+  }
+  const todoOf = (el) => todos.find((t) => t.id === Number($(el).closest('li').attr('data-id')));
+  $('.new-todo').on('keydown', function (e) {
+    if (e.key !== 'Enter' || !$(this).val().trim()) return;
+    todos.push({ id: next++, text: $(this).val().trim(), done: false });
+    $(this).val('');
+    draw();
+  });
+  $('.todo-list')
+    .on('change', '.toggle', function () { const t = todoOf(this); t.done = !t.done; draw(); })
+    .on('dblclick', 'label', function () { editing = todoOf(this).id; draw(); })
+    .on('keydown', '.edit', function (e) { if (e.key !== 'Enter') return; todoOf(this).text = $(this).val().trim(); editing = null; draw(); })
+    .on('click', '.destroy', function () { const t = todoOf(this); todos = todos.filter((x) => x !== t); draw(); });
+  $(window).on('hashchange', draw);
+  draw();
+  runScenario();
+</script>
+</body>
+</html>
