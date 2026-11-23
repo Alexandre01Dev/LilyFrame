@@ -470,7 +470,24 @@ fn parse() -> Result<Args, String> {
     Ok(a)
 }
 
+/// macOS: the system allocator in its space-efficient mode (`MallocSpaceEfficient`): what is freed goes back to the
+/// system at once and its caches stay small. libmalloc reads the variable before `main`, so the process starts itself
+/// again with it (`exec`: the same process, its arguments and its descriptors). Wikipedia at rest 128 -> 88-100 MB,
+/// its scrolling peak 176-182 -> 121-137 MB, the same CPU time. `FROGLIGHT_MALLOC_DEFAULT` keeps the default allocator.
+#[cfg(target_os = "macos")]
+fn space_efficient_malloc() {
+    use std::os::unix::process::CommandExt;
+    if std::env::var_os("MallocSpaceEfficient").is_some() || std::env::var_os("FROGLIGHT_MALLOC_DEFAULT").is_some() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else { return };
+    let error = std::process::Command::new(exe).args(std::env::args_os().skip(1)).env("MallocSpaceEfficient", "1").exec();
+    eprintln!("froglight: not restarted with MallocSpaceEfficient ({error}); going on with the default allocator");
+}
+
 fn main() {
+    #[cfg(target_os = "macos")]
+    space_efficient_malloc();
     let raw: Vec<String> = std::env::args().collect();
     if raw.get(1).map(String::as_str) == Some("--diff") {
         let (Some(a), Some(b)) = (raw.get(2), raw.get(3)) else {
@@ -947,6 +964,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         let events: Vec<Event> = EVENTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
         let dirty = !events.is_empty();
+        let traced: Vec<String> = if std::env::var_os("FROGLIGHT_TRACE_FRAMES").is_some() {
+            events.iter().map(|e| format!("{e:?}")).collect()
+        } else {
+            Vec::new()
+        };
         for ev in events {
             match ev {
                 Event::Key(key, action, mods) => {
@@ -1044,6 +1066,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             || woken;
         let want = asked || heartbeat;
         let heartbeat_only = heartbeat && !asked;
+        if want && !heartbeat_only && std::env::var_os("FROGLIGHT_TRACE_FRAMES").is_some() {
+            eprintln!("frame {} at {:.2}s: dirty {dirty} ({:?}) settle {settle} animating {} woken {woken}", view.frames,
+                started.elapsed().as_secs_f64(), traced, view.animating());
+        }
         if !want {
             skipped += 1;
             if args.trim && !trimmed && now.duration_since(quiet_since) >= Duration::from_secs(2) {
