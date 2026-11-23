@@ -393,7 +393,10 @@
         if (kind === 'classic' && N.getAttr(id, 'nomodule') !== null) continue;
         const external = N.getAttr(id, 'src') !== null;
         if (kind === 'module' || (external && (N.getAttr(id, 'defer') !== null || N.getAttr(id, 'async') !== null))) later.push([id, kind === 'module']);
-        else if (runScriptElement(id, false)) fireEvent(wrap(id), new Event('load'));
+        else {
+          checkpoint();
+          if (runScriptElement(id, false)) fireEvent(wrap(id), new Event('load'));
+        }
         checkpoint();
         continue;
       }
@@ -425,6 +428,8 @@
       if (isHtml(c, 'iframe')) { loadFrame(c, true); syncFrameIndices(); }
       if (isHtml(c, 'script')) {
         for (const k of kids) N.insert(c, k, 0);
+        // Its text, put in after it as the parser does (observers see it).
+        if (registered.size && kids.length) queueChildList(c, kids, [], 0, 0);
         parserInserted.add(c);
         const kind = scriptKind(c);
         if (kind === 'importmap') { addImportMap(N.string(c, 4)); continue; }
@@ -433,7 +438,11 @@
         if (kind === 'classic' && N.getAttr(c, 'nomodule') !== null) continue;
         const external = N.getAttr(c, 'src') !== null;
         if (kind === 'module' || (external && (N.getAttr(c, 'defer') !== null || N.getAttr(c, 'async') !== null))) later.push([c, kind === 'module']);
-        else if (runScriptElement(c, false)) fireEvent(wrap(c), new Event('load'));
+        else {
+          // HTML's script end tag: a microtask checkpoint first (observers hear of what the parser put in).
+          checkpoint();
+          if (runScriptElement(c, false)) fireEvent(wrap(c), new Event('load'));
+        }
         checkpoint();
         continue;
       }

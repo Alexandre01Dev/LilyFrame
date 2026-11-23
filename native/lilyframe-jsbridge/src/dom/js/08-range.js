@@ -357,6 +357,17 @@
       if (parent && s.en === parent && s.eo === i + 1) s.eo++;
     });
   };
+  // Node.normalize merging `current`, a following text node, into `node`, whose data were `length` long before it.
+  rangesMerging = (node, current, length) => {
+    const parent = N.parent(current);
+    const i = indexOf(current);
+    eachRange((s) => {
+      if (s.sn === current) { s.sn = node; s.so += length; }
+      if (s.en === current) { s.en = node; s.eo += length; }
+      if (parent && s.sn === parent && s.so === i) { s.sn = node; s.so = length; }
+      if (parent && s.en === parent && s.eo === i) { s.en = node; s.eo = length; }
+    });
+  };
   G.Range = Range;
   G.StaticRange = StaticRange;
   G.AbstractRange = AbstractRange;

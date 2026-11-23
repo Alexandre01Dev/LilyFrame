@@ -395,12 +395,16 @@
             }
             if (joined) {
               replaceData(c, data.length, 0, joined);
-              let r = N.next(c);
-              while (r && N.kind(r) === 3) {
-                const after = N.next(r);
-                removeNode(r);
-                r = after;
+              // The DOM's normalize: live ranges in or between the following text nodes move into this one, then
+              // those nodes go.
+              let length = data.length;
+              const merged = [];
+              for (let r = N.next(c); r && N.kind(r) === 3; r = N.next(r)) {
+                if (liveRanges.size) rangesMerging(c, r, length);
+                length += N.string(r, 3).length;
+                merged.push(r);
               }
+              for (const r of merged) removeNode(r);
             }
             c = N.next(c);
           } else c = next;
@@ -780,16 +784,35 @@
     set data(value) { replaceData(this[ID], 0, Infinity, value === null ? '' : String(value)); }
     get length() { return N.string(this[ID], 3).length; }
     substringData(offset, count) {
+      characterDataArguments('substringData', arguments.length, 2);
       const data = N.string(this[ID], 3);
       offset = offset >>> 0;
       count = count >>> 0;
       if (offset > data.length) throw fail('IndexSizeError', 'The offset is greater than the data length.');
       return data.substring(offset, offset + count);
     }
-    appendData(data) { replaceData(this[ID], N.string(this[ID], 3).length, 0, String(data)); }
-    insertData(offset, data) { replaceData(this[ID], offset >>> 0, 0, String(data)); }
-    deleteData(offset, count) { replaceData(this[ID], offset >>> 0, count >>> 0, ''); }
-    replaceData(offset, count, data) { replaceData(this[ID], offset >>> 0, count >>> 0, String(data)); }
+    appendData(data) {
+      characterDataArguments('appendData', arguments.length, 1);
+      replaceData(this[ID], N.string(this[ID], 3).length, 0, String(data));
+    }
+    insertData(offset, data) {
+      characterDataArguments('insertData', arguments.length, 2);
+      replaceData(this[ID], offset >>> 0, 0, String(data));
+    }
+    deleteData(offset, count) {
+      characterDataArguments('deleteData', arguments.length, 2);
+      replaceData(this[ID], offset >>> 0, count >>> 0, '');
+    }
+    replaceData(offset, count, data) {
+      characterDataArguments('replaceData', arguments.length, 3);
+      replaceData(this[ID], offset >>> 0, count >>> 0, String(data));
+    }
+  }
+  // WebIDL: fewer arguments than an operation requires is a TypeError, as Edge words it.
+  function characterDataArguments(name, given, required) {
+    if (given < required) {
+      throw new TypeError(`Failed to execute '${name}' on 'CharacterData': ${required} argument${required > 1 ? 's' : ''} required, but only ${given} present.`);
+    }
   }
   const currentDocumentId = () => idOf(G.document) || N.main();
   class Text extends CharacterData {
@@ -823,6 +846,7 @@
     get assignedSlot() { return assignedSlotOf(this[ID]); }
   }
   let rangesSplit = () => {};
+  let rangesMerging = () => {};
   let assignedSlotOf = () => null;
   class CDATASection extends Text {}
   class Comment extends CharacterData {

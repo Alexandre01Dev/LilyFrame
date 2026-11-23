@@ -260,7 +260,8 @@
     createProcessingInstruction(target, data) {
       target = String(target);
       data = String(data);
-      if (!NAME.test(target) || loneSurrogate(target)) throw fail('InvalidCharacterError', `'${target}' is not a valid target.`);
+      // XML's Name: astral code points up to U+EFFFF only (U+F0000 and above start with a surrogate from U+DB80).
+      if (!NAME.test(target) || loneSurrogate(target) || /[\uDB80-\uDBFF]/.test(target)) throw fail('InvalidCharacterError', `'${target}' is not a valid target.`);
       if (data.includes('?>')) throw fail('InvalidCharacterError', "The data contains '?>'.");
       return wrap(N.createText(this[ID], 7, data, target));
     }
