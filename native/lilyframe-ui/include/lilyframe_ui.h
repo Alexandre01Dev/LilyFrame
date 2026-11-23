@@ -255,11 +255,16 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * does not fit); line boxes beside floats are shortened, formatting context roots and measured
  * content go beside them, clear puts a box below them, and a formatting context's root holds its
  * floats. A flex or grid item's float, and an absolute or fixed box's, does nothing.
- * Document ABIs 1 to 20 are refused.
+ * Document ABI 22: LF_UI_DISPLAY_CONTENTS (19), CSS display: contents: the node has no box of its own;
+ * its children are laid out, set in lines and painted in its place, as its parent's (flex items of a
+ * flex parent, inline content of its block's lines). It stays in the tree for events, focus and the
+ * accessibility tree, with an empty box at the origin (as Chromium's getBoundingClientRect); its own
+ * box properties do nothing. A root that is one is laid out as a block. No structure changes.
+ * Document ABIs 1 to 21 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 21u
+#define LF_UI_DOCUMENT_ABI_VERSION 22u
 #define LF_UI_MAX_OPERATIONS 10000u
 
 /* Additional status codes (all calls also use LF_UI_OK, INVALID_ARGUMENT, INVALID_COUNT,
@@ -456,6 +461,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_DISPLAY_TABLE_COLUMN 15u
 #define LF_UI_DISPLAY_TABLE_COLUMN_GROUP 16u
 #define LF_UI_DISPLAY_GRID 17u                /* ABI 16: a grid container (CSS Grid 1) */
+#define LF_UI_DISPLAY_CONTENTS 19u            /* ABI 22: no box; its children in its place */
 #define LF_UI_DISPLAY_INLINE_GRID 18u         /* an inline-level grid: one unbreakable box in a line */
 #define LF_UI_TABLE_LAYOUT_AUTO 0u
 #define LF_UI_TABLE_LAYOUT_FIXED 1u

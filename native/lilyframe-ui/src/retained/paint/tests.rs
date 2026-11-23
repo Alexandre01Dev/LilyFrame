@@ -766,23 +766,28 @@ fn stateless(document: &UiDocument) -> Boxes {
         result: &mut Boxes,
     ) {
         let node = *layout.node(tree_ids[&slot]);
-        let absolute = rect(
-            origin.0 + node.bounds.x,
-            origin.1 + node.bounds.y,
-            node.bounds.width,
-            node.bounds.height,
-        );
+        // A contents node is an empty box at the origin; what it holds is placed in its parent.
+        let contents = document.styles[slot as usize].layout.display == Display::Contents
+            && document.slots[slot as usize].node.unwrap().parent.is_some();
+        let absolute = if contents {
+            rect(0.0, 0.0, 0.0, 0.0)
+        } else {
+            rect(
+                origin.0 + node.bounds.x,
+                origin.1 + node.bounds.y,
+                node.bounds.width,
+                node.bounds.height,
+            )
+        };
         result.insert(slot, (node, absolute));
+        let inner = if contents {
+            origin
+        } else {
+            (absolute.x, absolute.y)
+        };
         let mut child = document.slots[slot as usize].node.unwrap().first_child;
         while let Some(next) = child {
-            place(
-                document,
-                layout,
-                tree_ids,
-                next,
-                (absolute.x, absolute.y),
-                result,
-            );
+            place(document, layout, tree_ids, next, inner, result);
             child = document.slots[next as usize].node.unwrap().next_sibling;
         }
     }
@@ -5492,4 +5497,113 @@ fn table_parts_ignore_min_and_max_heights() {
     fixed.layout.height = Length::Points(40.0);
     fixed.layout.max_height = Length::Points(10.0);
     assert_eq!(lay_out(cell, fixed, group, None), (40.0, 40.0, 40.0));
+}
+
+/// `display: contents` (document ABI 22) as Edge 158 lays it out: in a 300 wide flex row after a 50 wide item, a
+/// contents node (a background, padding and margins of its own, all ignored) holding a 60 × 20 block and a 24 × 20
+/// box: they are the row's items at 50 and 110, and the contents node is an empty box at the origin. It paints
+/// nothing and is never hit; what it holds is. Made a block, it is an item holding them.
+#[test]
+fn contents_nodes_give_their_children_to_their_parent() {
+    let (mut document, _) = document();
+    let mut row = sized(300.0, 40.0);
+    row.layout.display = Display::Flex;
+    let mut contents = sized(0.0, 0.0);
+    contents.layout.display = Display::Contents;
+    contents.layout.width = Length::Auto;
+    contents.layout.height = Length::Auto;
+    contents.layout.padding = flex::EdgeLengths::all(Length::Points(5.0));
+    contents.layout.margin = flex::EdgeLengths::all(Length::Points(7.0));
+    contents.rgba = 0xff00_00ff;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, row),
+            insert(Some(0), sized(50.0, 10.0)),
+            insert(Some(0), contents),
+            insert(Some(2), sized(60.0, 20.0)),
+            insert(Some(2), sized(24.0, 20.0)),
+            insert(Some(0), sized(10.0, 10.0)),
+        ],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[2], (0.0, 0.0, 0.0, 0.0));
+    assert_eq!(
+        (rects[1].0, rects[3], rects[4], rects[5].0),
+        (
+            0.0,
+            (50.0, 0.0, 60.0, 20.0),
+            (110.0, 0.0, 24.0, 20.0),
+            134.0
+        )
+    );
+    let list = document.display_list();
+    assert!(!list.commands.iter().any(|command| matches!(
+        command,
+        PaintCommand::Fill { node, .. } if *node == ids[2]
+    )));
+    assert_eq!(document.hit_test(60.0, 5.0), Some(ids[3]));
+    assert_eq!(document.hit_test(120.0, 5.0), Some(ids[4]));
+    // A block now: one item holding both, as wide as they are (a block's content stacks them: 60), with its padding.
+    let mut block = contents;
+    block.layout.display = Display::Block;
+    apply(&mut document, &[patch(ids[2], fields::DISPLAY, block)], "");
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[2].0, rects[2].2), (57.0, 70.0));
+    assert_eq!((rects[3].0, rects[3].1), (62.0, 12.0));
+}
+
+/// A contents node's inline children join their block's lines: "ab " then, inside it, "cd " and an inline box holding
+/// "ef", then " gh" make one line (8 a letter, a space 4): the box's text starts at 40.
+#[test]
+fn contents_nodes_in_lines_put_their_children_on_the_line() {
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let inline = |text: &mut String, string: &str| {
+        let mut style = text_leaf(Style::default(), font, text, string);
+        style.layout.display = Display::Block;
+        style.layout.inline = true;
+        style.layout.shrink = 1.0;
+        style
+    };
+    let mut block = sized(300.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let mut contents = Style::default();
+    contents.layout.display = Display::Contents;
+    let mut boxed = Style::default();
+    boxed.layout.display = Display::Block;
+    boxed.layout.inline = true;
+    let first = inline(&mut text, "ab ");
+    let second = inline(&mut text, "cd ");
+    let third = inline(&mut text, "ef");
+    let last = inline(&mut text, " gh");
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block),
+            insert(Some(0), first),
+            insert(Some(0), contents),
+            insert(Some(2), second),
+            insert(Some(2), boxed),
+            insert(Some(4), third),
+            insert(Some(0), last),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[0].3, 18.0);
+    assert_eq!(rects[2], (0.0, 0.0, 0.0, 0.0));
+    assert_eq!(
+        (rects[3].0, rects[4].0, rects[5].0, rects[6].0),
+        (20.0, 40.0, 40.0, 60.0)
+    );
+    assert_eq!((rects[3].1, rects[5].1, rects[6].1), (1.0, 1.0, 1.0));
+    // The painter sets the same line: "cd" and "ef" glyphs where the layout put them.
+    let list = document.display_list();
+    let xs: Vec<f64> = list.glyphs.iter().map(|glyph| glyph.x).collect();
+    assert_eq!(xs, [0.0, 8.0, 20.0, 28.0, 40.0, 48.0, 60.0, 68.0]);
 }

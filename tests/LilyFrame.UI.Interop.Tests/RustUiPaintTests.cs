@@ -511,6 +511,26 @@ public sealed class RustUiPaintTests
     }
 
     [Fact]
+    public void ContentsNodesGiveTheirChildrenToTheirParent()
+    {
+        // Document ABI 22: in a 300 wide flex row after a 50 wide item, a display: contents node holding a 60 wide box:
+        // the box is the row's item at 50, the contents node an empty box at the origin.
+        using Fixture fixture = new();
+        UiBatchText text = new();
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(
+        [
+            UiOperation.Insert(UiNodeRef.None, Box(300, 40)),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Box(50, 10)),
+            UiOperation.Insert(UiNodeRef.Inserted(0), Box(0, 0) with { Display = UiDisplay.Contents }),
+            UiOperation.Insert(UiNodeRef.Inserted(2), Box(60, 20)),
+        ], text, out _));
+        UiSceneItem[] scene = new UiSceneItem[4];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
+        Assert.Equal((0.0, 0.0, 0.0, 0.0), (scene[2].X, scene[2].Y, scene[2].Width, scene[2].Height));
+        Assert.Equal((50.0, 60.0), (scene[3].X, scene[3].Width));
+    }
+
+    [Fact]
     public void FloatsAndClearGoThroughTheAbi()
     {
         // Document ABI 21: a 40 × 30 left float and a 20 × 10 right one in a 100 wide block, a flow root beside them

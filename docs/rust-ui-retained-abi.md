@@ -924,3 +924,20 @@ flow at their side, at their shrink-to-fit width, as high as they may; line boxe
 context roots and measured content beside them; `clear` below them; a formatting context's root as tall as its
 floats. The host maps `inline-start` and `inline-end` by the direction. Document ABIs 1 to 20 are refused; 84 static
 asserts.
+
+## Document ABI 22: display: contents
+
+No structure changes: `LF_UI_DISPLAY_CONTENTS` (19; C# `UiDisplay.Contents`) is CSS `display: contents` (CSS Display 3
+§2.5), as Chromium lays it out:
+
+- the node has no box of its own: its children are laid out in its place, as its parent's (a flex parent's items, a
+  grid's, its block's lines and blocks), and its own box properties (sizes, padding, borders, margins, background,
+  position, `z-index`) do nothing;
+- it stays in the tree, for events (a pointer event bubbles through it), focus and the accessibility tree, with an
+  empty box at the origin, as Chromium's `getBoundingClientRect` gives it (its subtree's bounds are its children's);
+- it is painted as nothing, never hit, never a stacking context; what it holds is painted and hit as its parent's
+  children are.
+
+The layout sees the tree as boxes do (`retained::Boxes`: a contents node's children in its place); placement gives a
+contents node's children the records of the box it is in. A root that is one is laid out as a block. Document ABIs 1
+to 21 are refused; 85 static asserts.
