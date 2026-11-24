@@ -7474,6 +7474,202 @@ fn sticky_boxes_lay_out_as_edge_does() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// An inline box that a block splits is bounded as Chromium bounds it (Edge 158, probed in 1000 with a 20 px block):
+/// the union of its pieces that are not empty: the block's line, as wide as the line and as tall as the block (a
+/// 100 wide block too), its lines where it holds text or has an inline edge that takes room (padding-left: that line
+/// too; a line where it only opens, after text outside it, does not count), nothing for an empty block (no size,
+/// where the block is).
+#[test]
+fn an_inline_box_split_by_a_block_is_bounded_by_its_pieces() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    // (text before the span, its padding-left, the block's width and height) -> the span's box.
+    for (before, padding, block_width, block_height, expected) in [
+        (false, 0.0, None, 20.0, (0.0, 0.0, 300.0, 20.0)),
+        (false, 0.0, Some(100.0), 20.0, (0.0, 0.0, 300.0, 20.0)),
+        (true, 0.0, None, 20.0, (0.0, 18.0, 300.0, 20.0)),
+        (false, 0.0, None, 0.0, (0.0, 0.0, 0.0, 0.0)),
+        // The line before the block holds its padding: 1 to 17 (the font's content area), then the block from 18.
+        (false, 10.0, None, 20.0, (0.0, 1.0, 300.0, 37.0)),
+    ] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = sized(300.0, 0.0);
+        container.layout.display = Display::Block;
+        container.layout.height = Length::Auto;
+        container.strut = Some(Strut { font, style: SET });
+        let mut span = Style::default();
+        span.layout.display = Display::Block;
+        span.layout.inline = true;
+        span.layout.shrink = 1.0;
+        span.layout.position = Position::Static;
+        span.layout.padding.left = Length::Points(padding);
+        span.strut = Some(Strut { font, style: SET });
+        let mut block = sized(0.0, block_height);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.width = block_width.map_or(Length::Auto, Length::Points);
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        if before {
+            let mut leaf = text_leaf(Style::default(), font, &mut text, "ab");
+            leaf.layout.inline = true;
+            operations.push(insert(Some(1), leaf));
+        }
+        let at = operations.len();
+        operations.push(insert(Some(1), span));
+        operations.push(insert(Some(at), block));
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[at], expected, "before {before}, padding {padding}, block {block_width:?} x {block_height}");
+    }
+}
+
+/// The margins of a block on the first or last line of an inline box collapse as a block child's would (Edge 158,
+/// probed): alone in a span in a container, its 10 px margins go above and below the container; after a block with a
+/// 30 px bottom margin, its 20 px top margin collapses into the 30; its 20 px bottom margin collapses with the 30 px
+/// top margin of the block after it.
+#[test]
+fn a_block_s_margins_collapse_out_of_an_inline_box() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let block = |height: f64, top: f64, bottom: f64| {
+        let mut block = sized(0.0, height);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.width = Length::Auto;
+        block.layout.margin.top = Length::Points(top);
+        block.layout.margin.bottom = Length::Points(bottom);
+        block
+    };
+    let span = || {
+        let mut span = Style::default();
+        span.layout.display = Display::Block;
+        span.layout.inline = true;
+        span.layout.shrink = 1.0;
+        span.layout.position = Position::Static;
+        span.strut = Some(Strut { font, style: SET });
+        span
+    };
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = block(0.0, 0.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.strut = Some(Strut { font, style: SET });
+    let mut alone = container;
+    alone.layout.margin.top = Length::Points(0.0);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            // A container holding only the span: the block at its top, the margins outside it.
+            insert(Some(0), alone),
+            insert(Some(1), span()),
+            insert(Some(2), block(20.0, 10.0, 10.0)),
+            // A block with a 30 bottom margin, then a span with a block of 20 margins, then a block with a 30 top
+            // margin.
+            insert(Some(0), block(10.0, 0.0, 30.0)),
+            insert(Some(0), span()),
+            insert(Some(5), block(20.0, 20.0, 20.0)),
+            insert(Some(0), block(10.0, 30.0, 0.0)),
+        ],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    // The container at 10 (its margin collapsed with the block's), 20 tall; the block at its top.
+    assert_eq!(rects[1], (0.0, 10.0, 1000.0, 20.0));
+    assert_eq!(rects[3], (0.0, 10.0, 1000.0, 20.0));
+    // After the container (ending at 30, its bottom margin 10): 10 + 30 collapses to 30, the block at 60; then 30
+    // again before the block inside the span (at 100), and 30 after it.
+    assert_eq!(rects[4].1, 40.0);
+    assert_eq!(rects[6].1, 80.0);
+    assert_eq!(rects[7].1, 130.0);
+}
+
+/// The margins of a block's first child in an inline box collapse through the block as in its container's flow (Edge
+/// 158, probed: `<div><span><div><div style="margin-top: 15px; height: 10px">` puts the inner block at the top of
+/// the outer one, which is 10 tall, the 15 above the div).
+#[test]
+fn a_block_s_child_margins_collapse_through_it_in_an_inline_box() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let block = |height: f64, top: f64| {
+        let mut block = sized(0.0, height);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.width = Length::Auto;
+        block.layout.margin.top = Length::Points(top);
+        block
+    };
+    let mut span = Style::default();
+    span.layout.display = Display::Block;
+    span.layout.inline = true;
+    span.layout.shrink = 1.0;
+    span.layout.position = Position::Static;
+    span.strut = Some(Strut { font, style: SET });
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut outer = block(0.0, 0.0);
+    outer.layout.height = Length::Auto;
+    let mut container = outer;
+    container.strut = Some(Strut { font, style: SET });
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), container),
+            insert(Some(1), span),
+            insert(Some(2), outer),
+            insert(Some(3), block(10.0, 15.0)),
+        ],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1], (0.0, 15.0, 1000.0, 10.0));
+    assert_eq!(rects[3], (0.0, 15.0, 1000.0, 10.0));
+    assert_eq!(rects[4], (0.0, 15.0, 1000.0, 10.0));
+}
+
+/// A block-start `margin-trim` trims the top margin of a block on the first line of an inline box, as its first block
+/// child's (Edge 158, WPT css-box `margin-trim/block-container-block-in-inline-001`): the block at the container's top,
+/// the container no lower.
+#[test]
+fn a_block_start_margin_trim_trims_a_block_in_an_inline_box() {
+    use crate::flex::{Position, margin_trim};
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = sized(0.0, 0.0);
+    container.layout.display = Display::Block;
+    container.layout.position = Position::Static;
+    (container.layout.width, container.layout.height) = (Length::Auto, Length::Auto);
+    container.layout.margin_trim = margin_trim::BLOCK_START;
+    container.strut = Some(Strut { font, style: SET });
+    let mut span = Style::default();
+    span.layout.display = Display::Block;
+    span.layout.inline = true;
+    span.layout.shrink = 1.0;
+    span.layout.position = Position::Static;
+    span.strut = Some(Strut { font, style: SET });
+    let mut block = sized(0.0, 50.0);
+    block.layout.display = Display::Block;
+    block.layout.position = Position::Static;
+    block.layout.width = Length::Auto;
+    block.layout.margin.top = Length::Points(30.0);
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), container), insert(Some(1), span), insert(Some(2), block)],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1], (0.0, 0.0, 1000.0, 50.0));
+    assert_eq!(rects[3], (0.0, 0.0, 1000.0, 50.0));
+}
+
 /// A block inside an inline box (CSS 2.1 §9.2.1.1), as Edge 158 lays it out: the line before it ends, the block takes
 /// a line of its own as wide as the line and as tall as its margin box (no strut), the line after it holds the rest; the
 /// inline box spans them all, as wide as the line; a block alone in an inline box makes no line before or after it.
