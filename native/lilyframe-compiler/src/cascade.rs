@@ -539,17 +539,20 @@ impl Cascade {
             let format = part.to_ascii_lowercase();
             let lower = address.to_ascii_lowercase();
             let path = lower.split(['?', '#']).next().unwrap_or("");
-            // format("woff"): WOFF 1.0 (not "woff2"); without format(), a .woff file.
+            // Its format() by its exact name: truetype, opentype (their -variations too) or woff (WOFF 1.0, not woff2);
+            // embedded-opentype (an .eot, which only names "opentype" inside it), svg and woff2 are not read. Without
+            // format(), by its file's extension: .ttf, .otf or .woff (the C# host's CssCascade).
             let named = format.find("format(").map(|at| {
                 let rest = &format[at + 7..];
                 rest[..rest.find(')').unwrap_or(rest.len())].trim().trim_matches(['"', '\'']).trim().to_string()
             });
-            let woff = match &named {
-                Some(name) => name == "woff",
-                None => path.ends_with(".woff"),
+            let readable = match &named {
+                Some(name) => matches!(
+                    name.as_str(),
+                    "truetype" | "opentype" | "truetype-variations" | "opentype-variations" | "woff" | "woff-variations"
+                ),
+                None => path.ends_with(".ttf") || path.ends_with(".otf") || path.ends_with(".woff"),
             };
-            let readable = format.contains("truetype") || format.contains("opentype")
-                || ((path.ends_with(".ttf") || path.ends_with(".otf")) && !format.contains("format(")) || woff;
             if readable {
                 file = Some(address);
                 break;
