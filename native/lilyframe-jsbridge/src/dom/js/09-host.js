@@ -53,6 +53,7 @@
     requestIdleCallback: (cb, options) => addTimer(() => cb({ didTimeout: false, timeRemaining: () => 10 }), options && options.timeout ? Math.min(1, options.timeout) : 1, [], false),
     cancelIdleCallback: clearTimer,
     structuredClone, postMessage, fetch, matchMedia, getComputedStyle, getSelection, reportError: (e) => reportException(e),
+    atob: atobImpl, btoa: btoaImpl,
     alert: (m) => hostCall('console', ['info', 'alert: ' + (m === undefined ? '' : String(m))]),
     confirm: (m) => { hostCall('console', ['info', 'confirm: ' + (m === undefined ? '' : String(m))]); return false; },
     prompt: (m) => { hostCall('console', ['info', 'prompt: ' + (m === undefined ? '' : String(m))]); return null; },
@@ -125,9 +126,9 @@
       const toBase64 = (bytes) => {
         let s = '';
         for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-        return btoa(s);
+        return btoaImpl(s);
       };
-      const fromBase64 = (b) => { const s = atob(b); const out = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i); return out; };
+      const fromBase64 = (b) => { const s = atobImpl(b); const out = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i); return out; };
       const fs = Object.freeze({
         stat: (path) => answer('fs.stat', String(path), path),
         readdir: (path) => answer('fs.readdir', String(path), path),

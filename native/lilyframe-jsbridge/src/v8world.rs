@@ -119,9 +119,13 @@ impl Drop for World {
 
 static INIT: Once = Once::new();
 
+/// The platform, for its foreground tasks to be run (a WebAssembly module compiled in the background resolves there).
+static PLATFORM: std::sync::OnceLock<v8::SharedRef<v8::Platform>> = std::sync::OnceLock::new();
+
 fn initialize() {
     INIT.call_once(|| {
         let platform = v8::new_default_platform(0, false).make_shared();
+        let _ = PLATFORM.set(platform.clone());
         v8::V8::initialize_platform(platform);
         v8::V8::initialize();
     });
@@ -1071,6 +1075,10 @@ pub unsafe fn lilyjs_call(js: *mut Lfjs, name: *const c_char, arg: *const c_char
 
 pub unsafe fn lilyjs_run_jobs(js: *mut Lfjs) -> c_int {
     entry(js, |w, tc| {
+        // The platform's tasks for this isolate first (WebAssembly.instantiate's compilation finishing), then the jobs.
+        if let Some(platform) = PLATFORM.get() {
+            while v8::Platform::pump_message_loop(platform, tc, false) {}
+        }
         tc.perform_microtask_checkpoint();
         if tc.has_caught() {
             take_exception(w, tc);
