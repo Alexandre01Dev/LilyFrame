@@ -3452,3 +3452,184 @@ fn an_item_that_does_not_grow_contributes_at_most_its_hypothetical_main_size() {
         assert_eq!(bounds(&layout, NodeId::ROOT).width, expected, "case {index}");
     }
 }
+
+/// An item with a ratio that a single-line row's definite height stretches contributes the width its ratio gives that
+/// height, and has it as its automatic minimum (Edge 158: `aspect-ratio: 2` in a max-content row 100 high is 200
+/// wide, 180 with a top margin of 10, 200 with `flex-basis: 30px`; nothing when the row wraps or centers its items).
+#[test]
+fn a_stretched_item_s_ratio_gives_its_contribution_from_its_stretched_height() {
+    let item = Style {
+        aspect_ratio: Some(2.0),
+        ..Style::default()
+    };
+    let cases = [
+        (FlexWrap::NoWrap, Align::Stretch, item, 200.0),
+        (
+            FlexWrap::NoWrap,
+            Align::Stretch,
+            Style {
+                margin: EdgeLengths {
+                    top: p(10.0),
+                    ..EdgeLengths::all(p(0.0))
+                },
+                ..item
+            },
+            180.0,
+        ),
+        (FlexWrap::NoWrap, Align::Stretch, Style { basis: p(30.0), ..item }, 200.0),
+        (FlexWrap::Wrap, Align::Stretch, item, 0.0),
+        (FlexWrap::NoWrap, Align::Center, item, 0.0),
+    ];
+    for (index, (wrap, align_items, item, expected)) in cases.into_iter().enumerate() {
+        let root = Style {
+            width: Length::MaxContent,
+            height: p(100.0),
+            wrap,
+            align_items,
+            ..Style::default()
+        };
+        let (layout, ids) = flex(root, &[item]);
+        assert_eq!(bounds(&layout, NodeId::ROOT).width, expected, "case {index}");
+        assert_eq!(bounds(&layout, ids[0]).width, expected, "case {index}");
+    }
+}
+
+/// A column's item that is not stretched fits in the column's width less its own margins (Chromium, Taffy
+/// `flex_column_align_start_shrink_to_fit_excludes_margin`: a wrapping row of ten 20-wide boxes with a left margin of
+/// 20 in a 100-wide column is 80 wide, on three lines).
+#[test]
+fn a_column_item_not_stretched_fits_in_the_width_its_margins_leave() {
+    let mut tree = FlexTree::new(Style {
+        direction: FlexDirection::Column,
+        width: p(100.0),
+        height: Length::Auto,
+        ..Style::default()
+    });
+    let item = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                wrap: FlexWrap::Wrap,
+                align_self: Align::FlexStart,
+                margin: EdgeLengths {
+                    left: p(20.0),
+                    ..EdgeLengths::all(p(0.0))
+                },
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    for _ in 0..10 {
+        tree.add(item, leaf(20.0, 10.0, Style { shrink: 0.0, ..Style::default() })).unwrap();
+    }
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    let bounds = bounds(&layout, item);
+    assert_eq!((bounds.x, bounds.width, bounds.height), (20.0, 80.0, 30.0));
+}
+
+/// A column item's automatic minimum height measures its content with its own height indefinite for its children's
+/// percentages (Chromium): a `height: 100%` child of an item `height: 200px; flex-basis: 100px` makes no minimum of
+/// 200 (Taffy `blockflex_min_content_ignores_own_height_as_percentage_basis`: the column is 100 high), and an item
+/// `height: 100%; flex: 0.9` around such a child in a 100 high column leaves its `flex: 0.1` sibling 10 (WPT
+/// css-flexbox `flex-minimum-height-flex-items-012`).
+#[test]
+fn a_column_item_s_minimum_ignores_its_own_height_for_its_children_s_percentages() {
+    let full = Style {
+        display: Display::Block,
+        height: Length::Percent(100.0),
+        ..Style::default()
+    };
+    let mut tree = FlexTree::new(Style {
+        direction: FlexDirection::Column,
+        width: p(100.0),
+        height: Length::Auto,
+        ..Style::default()
+    });
+    let item = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                display: Display::Block,
+                basis: p(100.0),
+                height: p(200.0),
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    let child = tree.add(item, full).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(
+        [NodeId::ROOT, item, child].map(|node| bounds(&layout, node).height),
+        [100.0, 100.0, 100.0]
+    );
+
+    let mut tree = FlexTree::new(Style {
+        direction: FlexDirection::Column,
+        width: p(100.0),
+        height: p(100.0),
+        ..Style::default()
+    });
+    let small = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                height: p(10.0),
+                grow: 0.1,
+                basis: p(0.0),
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    let large = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                height: Length::Percent(100.0),
+                grow: 0.9,
+                basis: p(0.0),
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    tree.add(large, Style { display: Display::Flex, ..full }).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    let heights = [small, large].map(|node| bounds(&layout, node).height);
+    assert!((heights[0] - 10.0).abs() < 0.02 && (heights[1] - 90.0).abs() < 0.02, "{heights:?}");
+}
+
+/// A flex container whose height its ratio gives is at least as high as its content, within its maximum height: its
+/// lines in a row, its items before they flex in a column (Edge 158, WPT css-sizing `aspect-ratio/flex-aspect-ratio-040`
+/// to `-044`: a 100 wide `aspect-ratio: 2 / 1` container around a 100 high item is 100 high; with `max-height:
+/// 100px` around 200, 100; around 30, the ratio's 50).
+#[test]
+fn a_flex_container_s_ratio_height_is_at_least_its_content_s() {
+    let cases = [
+        (FlexDirection::Row, Length::Auto, Style { height: p(100.0), ..Style::default() }, 100.0),
+        (
+            FlexDirection::Column,
+            Length::Auto,
+            Style { height: p(100.0), shrink: 0.0, ..Style::default() },
+            100.0,
+        ),
+        (FlexDirection::Row, p(100.0), Style { grow: 1.0, height: p(200.0), ..Style::default() }, 100.0),
+        (
+            FlexDirection::Column,
+            p(100.0),
+            Style { basis: p(200.0), shrink: 0.0, ..Style::default() },
+            100.0,
+        ),
+        (FlexDirection::Row, Length::Auto, Style { height: p(30.0), ..Style::default() }, 50.0),
+    ];
+    for (index, (direction, max_height, item, expected)) in cases.into_iter().enumerate() {
+        let root = Style {
+            direction,
+            width: p(100.0),
+            height: Length::Auto,
+            max_height,
+            aspect_ratio: Some(2.0),
+            ..Style::default()
+        };
+        let (layout, _) = flex(root, &[Style { width: Length::Percent(100.0), ..item }]);
+        assert_eq!(bounds(&layout, NodeId::ROOT).height, expected, "case {index}");
+    }
+}

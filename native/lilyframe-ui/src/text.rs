@@ -842,10 +842,15 @@ impl<'a> Setter<'a> {
                 let metrics = self.font.metrics;
                 (metrics.ascent - metrics.descent + metrics.line_gap) * self.scale()
             }
-            // In Chromium's 1/64 px layout unit (`ComputedLineHeightAsFixed`): a number times the font size floored,
-            // a length rounded (Edge 158: 1.2 at 16 px is 19.1875, 19.2px is 19.203125).
+            // In Chromium's 1/64 px layout unit (`ComputedLineHeightAsFixed`), a length rounded. A number is a float
+            // percent (`Length::Percent`, the number times 100) of the font size rounded to the unit
+            // (`ComputedFontSizeAsFixed`), multiplied then divided by 100 in floats and truncated
+            // (`MinimumValueForLength`). Edge 158: 1.2 at 16 px is 19.1875, 1.3 at 20 px 26, 2.5 at 20.8 px 51.984375
+            // (of 20.796875); 19.2px is 19.203125.
             LineHeight::Number(multiple) => {
-                (f64::from(multiple as f32 * self.style.font_size as f32) * 64.0).floor() / 64.0
+                let size = (self.style.font_size as f32 * 64.0).round() / 64.0;
+                let height = size * (multiple * 100.0) as f32 / 100.0;
+                (f64::from(height) * 64.0).trunc() / 64.0
             }
             LineHeight::Length(length) => (length * 64.0).round() / 64.0,
         }
