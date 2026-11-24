@@ -4191,12 +4191,16 @@ fn repeats_lay_out_as_their_tracks_written_out() {
         };
         let repeated = lay(&compact, false);
         let one_by_one = lay(&written, false);
+        // Within a few 64ths: Chromium shares a spanning item's space and the free space out to sets of tracks (a
+        // repeat's tracks between the lines items take), each set's share in 1/64 px, where written out the tracks
+        // take theirs one by one (Edge 158: `repeat(4, auto)` with two tracks under a 643 64ths item has them
+        // `5.01562px 5.01562px`, `auto auto auto auto` `5.01562px 5.03125px`).
         let close = |a: &[(f64, f64, f64, f64)], b: &[(f64, f64, f64, f64)]| {
             a.iter().zip(b).all(|(a, b)| {
-                (a.0 - b.0).abs() < 1e-6
-                    && (a.1 - b.1).abs() < 1e-6
-                    && (a.2 - b.2).abs() < 1e-6
-                    && (a.3 - b.3).abs() < 1e-6
+                (a.0 - b.0).abs() < 0.25
+                    && (a.1 - b.1).abs() < 0.25
+                    && (a.2 - b.2).abs() < 0.25
+                    && (a.3 - b.3).abs() < 0.25
             })
         };
         assert!(
@@ -10437,6 +10441,40 @@ fn a_table_variant_keeps_its_anonymous_cell_by_its_source() {
     assert_eq!(rects[2], (0.0, 0.0, 10.0, 20.0));
 }
 
+/// An item spanning tracks shares its extra space out in Chromium's layout unit (`DistributeExtraSpaceToSets`): each
+/// track its part of what is left, in 64ths truncated, the last the rest (Edge 158): a 20 wide item over three `auto`
+/// columns makes them 426, 427 and 427 64ths wide, a 100 wide one 2133, 2133 and 2134, also with `fit-content(40px)`
+/// first.
+#[test]
+fn a_spanning_item_shares_its_space_in_64ths_as_chromium() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let line = |number: i32| GridLine::Line { number, named: false };
+    for (columns, width, widths) in [
+        ("auto auto auto", 20.0, vec![426, 427, 427]),
+        ("auto auto auto", 100.0, vec![2133, 2133, 2134]),
+        ("fit-content(40px) auto auto", 100.0, vec![2133, 2133, 2134]),
+    ] {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let mut grid = grid_container(&mut text, 300.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, columns)]);
+        grid.layout.justify_content = flex::JustifyContent::FlexStart;
+        let mut wide = grid_item(5.0, (line(1), line(-1)), (line(1), GridLine::Auto));
+        wide.layout.width = Length::Points(width);
+        let mut operations = vec![insert(None, grid), insert(Some(0), wide)];
+        for column in 1..=3 {
+            operations.push(insert(
+                Some(0),
+                grid_item(5.0, (line(column), GridLine::Auto), (line(2), GridLine::Auto)),
+            ));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        let actual: Vec<i64> = rects[2..].iter().map(|rect| (rect.2 * 64.0).round() as i64).collect();
+        assert_eq!(actual, widths, "{columns} {width}");
+    }
+}
+
 /// An absolute box with a ratio and one size takes the other from the ratio, not from its insets (Edge 158, WPT
 /// css-sizing `aspect-ratio/abspos-005`, `-006`): 100 wide with a 1/1 ratio between a top and a bottom inset 500
 /// apart, it is 100 high; 100 high between a left and a right inset 500 apart, 100 wide.
@@ -10463,5 +10501,33 @@ fn an_absolute_box_s_ratio_gives_the_size_its_insets_would_stretch() {
         let ids = apply(&mut document, &[insert(None, parent), insert(Some(0), item)], "");
         let rect = rects_of(&document, &ids)[1];
         assert_eq!((rect.2, rect.3), (100.0, 100.0), "{width:?} {height:?}");
+    }
+}
+
+/// The free space goes to the tracks' base sizes in Chromium's layout unit (§11.6 maximize,
+/// `DistributeExtraSpaceToSetsEqually`): the tracks by their room, the smallest first, each its part of what is left
+/// in 64ths truncated, at most its room (Edge 158): three `minmax(0px, 10px)` columns in 20.046875 are 427, 428 and 428
+/// 64ths wide; `minmax(0px, 2px)` first, 128, 577 and 578.
+#[test]
+fn the_free_space_goes_to_the_tracks_in_64ths_as_chromium() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    for (columns, widths) in [
+        ("minmax(0px, 10px) minmax(0px, 10px) minmax(0px, 10px)", vec![427, 428, 428]),
+        ("minmax(0px, 2px) minmax(0px, 10px) minmax(0px, 10px)", vec![128, 577, 578]),
+    ] {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let mut grid = grid_container(&mut text, 20.046875, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, columns)]);
+        grid.layout.justify_content = flex::JustifyContent::FlexStart;
+        let mut operations = vec![insert(None, grid)];
+        for _ in 0..3 {
+            operations.push(insert(Some(0), grid_item(5.0, auto, auto)));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        let actual: Vec<i64> = rects[1..].iter().map(|rect| (rect.2 * 64.0).round() as i64).collect();
+        assert_eq!(actual, widths, "{columns}");
     }
 }
