@@ -155,28 +155,19 @@ pub fn fnv1a(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// The folder decoded fonts are kept in: `fonts` in `LILYFRAME_CACHE` when it is set, else in LilyFrame's cache
-/// (`%LOCALAPPDATA%\LilyFrame` on Windows, `~/Library/Caches/LilyFrame` on macOS, `$XDG_CACHE_HOME/lilyframe` or
-/// `~/.cache/lilyframe` elsewhere). None without any of these variables.
+/// The folder decoded fonts are kept in, `fonts` in LilyFrame's cache as FrogLight's start-up snapshots are kept in
+/// its `startup` (froglight `snapshot.rs`): `LILYFRAME_CACHE` when it is set, else `%LOCALAPPDATA%\LilyFrame`, else
+/// `~/.cache/lilyframe`. None without any of these variables.
 pub fn cache_folder() -> Option<String> {
-    let variable = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-    if cfg!(windows) {
-        let root = match variable("LILYFRAME_CACHE") {
-            Some(root) => root,
-            None => combine(&variable("LOCALAPPDATA")?, "LilyFrame"),
-        };
-        // Not made absolute: Path.GetFullPath would expand short names (ALEXAN~1) where full_path does not.
-        return Some(combine(&root, "fonts"));
-    }
-    let root = match variable("LILYFRAME_CACHE") {
-        Some(root) => std::path::PathBuf::from(root),
-        None if cfg!(target_os = "macos") => std::path::Path::new(&variable("HOME")?).join("Library/Caches/LilyFrame"),
-        None => match variable("XDG_CACHE_HOME") {
-            Some(cache) => std::path::Path::new(&cache).join("lilyframe"),
-            None => std::path::Path::new(&variable("HOME")?).join(".cache/lilyframe"),
-        },
+    let variable = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let join = |a: &str, b: &str| if cfg!(windows) { combine(a, b) } else { std::path::Path::new(a).join(b).to_string_lossy().into_owned() };
+    let root = match (variable("LILYFRAME_CACHE"), variable("LOCALAPPDATA")) {
+        (Some(root), _) => root,
+        (None, Some(local)) => join(&local, "LilyFrame"),
+        (None, None) => join(&join(&variable("HOME")?, ".cache"), "lilyframe"),
     };
-    Some(root.join("fonts").to_string_lossy().into_owned())
+    // Not made absolute: Path.GetFullPath would expand short names (ALEXAN~1) where full_path does not.
+    Some(join(&root, "fonts"))
 }
 
 /// The cache file of a WOFF's sfnt: its FNV-1a in hexadecimal, `.otf` for CFF outlines (`OTTO`), `.ttf` otherwise.
