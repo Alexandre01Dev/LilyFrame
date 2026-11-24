@@ -7670,6 +7670,54 @@ fn a_block_start_margin_trim_trims_a_block_in_an_inline_box() {
     assert_eq!(rects[3], (0.0, 0.0, 1000.0, 50.0));
 }
 
+/// A block scroll container's baseline does not leave its border box (Chromium clamps it; Edge 158, WPT css-flexbox
+/// `alignment/flex-align-baseline-overflow-001`): an `overflow: hidden` item 40 tall whose text is 100 px down aligns on
+/// its bottom border edge, the other item's first baseline (13) at 40; 100 px up, on its top one.
+#[test]
+fn a_scroll_container_s_baseline_stays_in_its_box() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    for (shift, expected) in [(100.0, 27.0), (-100.0, 0.0)] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut row = sized(1000.0, 600.0);
+        row.layout.align_items = Align::Baseline;
+        let block = |height: Option<f64>| {
+            let mut block = sized(100.0, height.unwrap_or(0.0));
+            block.layout.display = Display::Block;
+            block.layout.position = Position::Static;
+            if height.is_none() {
+                block.layout.height = Length::Auto;
+            }
+            block.strut = Some(Strut { font, style: SET });
+            block
+        };
+        let mut scroller = block(Some(40.0));
+        scroller.layout.overflow = Overflow::Hidden;
+        let mut moved = block(None);
+        moved.layout.margin.top = Length::Points(shift);
+        let leaf = |text: &mut String, string: &str| {
+            let mut leaf = text_leaf(Style::default(), font, text, string);
+            leaf.layout.inline = true;
+            leaf
+        };
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, row),
+                insert(Some(0), block(None)),
+                insert(Some(1), leaf(&mut text, "ab")),
+                insert(Some(0), scroller),
+                insert(Some(3), moved),
+                insert(Some(4), leaf(&mut text, "cd")),
+            ],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[1].1, rects[3].1), (expected, if shift < 0.0 { 13.0 } else { 0.0 }), "shift {shift}");
+    }
+}
+
 /// A block inside an inline box (CSS 2.1 §9.2.1.1), as Edge 158 lays it out: the line before it ends, the block takes
 /// a line of its own as wide as the line and as tall as its margin box (no strut), the line after it holds the rest; the
 /// inline box spans them all, as wide as the line; a block alone in an inline box makes no line before or after it.

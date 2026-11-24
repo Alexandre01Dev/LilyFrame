@@ -5492,6 +5492,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.ws.collapses.push(collapse)?;
             index as u32
         };
+        let (first_baseline, last_baseline) = if style.overflow != Overflow::Visible {
+            self.scroll_container_baselines(record, first_baseline, last_baseline)
+        } else {
+            (first_baseline, last_baseline)
+        };
         let record_mut = &mut self.ws.records[record as usize];
         record_mut.baseline = first_baseline.unwrap_or(f64::NAN);
         record_mut.collapse = collapse;
@@ -5512,6 +5517,21 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         self.floats = outer_space;
         Ok(record)
+    }
+
+    /// A block scroll container's baselines do not leave its border box (Chromium clamps them; Edge 158, WPT css-flexbox
+    /// `alignment/flex-align-baseline-overflow-001`: content pushed 200 px down gives the box its bottom border edge as
+    /// its baseline, 200 px up its top one).
+    #[inline(never)]
+    fn scroll_container_baselines(
+        &self,
+        record: u32,
+        first: Option<f64>,
+        last: Option<f64>,
+    ) -> (Option<f64>, Option<f64>) {
+        let height = self.ws.records[record as usize].height;
+        let clamp = |baseline: f64| baseline.clamp(0.0, height.max(0.0));
+        (first.map(clamp), last.map(clamp))
     }
 
     /// The absolute and fixed children of `parent` (only the fixed ones when `fixed_only`). A positioned box (or the
