@@ -85,6 +85,8 @@ const FLAG_FIXED: u32 = 4;
 const FLAG_CLICK: u32 = 8;
 /// Never the pointer's target (`pointer-events: none`, `visibility: hidden`); a reader without it ignores the bit.
 const FLAG_NO_POINTER: u32 = 16;
+/// A form control the page draws (`appearance: none`): its own frame, no arrow.
+const FLAG_PAGE_LOOK: u32 = 32;
 
 /// The node's record; `index` gives a node's place in the bundle's list (for a field's leaf, a counter's label).
 pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> {
@@ -107,7 +109,8 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
         | if n.selectable { FLAG_SELECTABLE } else { 0 }
         | if n.fixed { FLAG_FIXED } else { 0 }
         | if n.click { FLAG_CLICK } else { 0 }
-        | if n.no_pointer { FLAG_NO_POINTER } else { 0 };
+        | if n.no_pointer { FLAG_NO_POINTER } else { 0 }
+        | if n.page_look { FLAG_PAGE_LOOK } else { 0 };
     add(prop::FLAGS, &|b| b.u32(flags));
     if n.cursor.keyword != crate::node::CursorKind::Auto || !n.cursor.images.is_empty() {
         add(prop::CURSOR, &|b| {

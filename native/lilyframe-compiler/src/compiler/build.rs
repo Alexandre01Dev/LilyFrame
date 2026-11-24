@@ -303,6 +303,7 @@ impl Compilation {
             _ if !inside && tag == "meter" => Control::Meter,
             _ => Control::None,
         };
+        node.page_look = matches!(node.control, Control::Select | Control::ListBox) && c.appearance == "none";
         {
             let e = &self.dom[element];
             node.checked = e.has_attr("checked");

@@ -514,6 +514,9 @@ pub struct Node {
     /// Never the pointer's target (`pointer-events: none`, `visibility: hidden`): hit-testing passes through it to
     /// what is under it (its children may still be targets).
     pub no_pointer: bool,
+    /// A form control the page draws (`appearance: none`): its own border and background, no arrow; it still acts as
+    /// the control.
+    pub page_look: bool,
     pub selection_rgba: u32,
     pub selection_text_rgba: u32,
     pub z_index: Option<i32>,
@@ -586,6 +589,7 @@ impl Node {
             fixed: false,
             selectable: true,
             no_pointer: false,
+            page_look: false,
             selection_rgba: 0,
             selection_text_rgba: 0,
             z_index: None,

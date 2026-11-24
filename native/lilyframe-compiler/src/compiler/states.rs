@@ -309,10 +309,10 @@ impl Compilation {
             }
         } else {
             let (o, f) = (&self.tree[old], &self.tree[fresh]);
-            if o.outline != f.outline || o.border_sides != f.border_sides || o.fixed != f.fixed || o.z_index != f.z_index || o.no_pointer != f.no_pointer {
-                let (outline, sides, fixed, z, no_pointer) = (f.outline.clone(), f.border_sides.clone(), f.fixed, f.z_index, f.no_pointer);
+            if o.outline != f.outline || o.border_sides != f.border_sides || o.fixed != f.fixed || o.z_index != f.z_index || o.no_pointer != f.no_pointer || o.page_look != f.page_look {
+                let (outline, sides, fixed, z, no_pointer, page_look) = (f.outline.clone(), f.border_sides.clone(), f.fixed, f.z_index, f.no_pointer, f.page_look);
                 let o = &mut self.tree[old];
-                (o.outline, o.border_sides, o.fixed, o.z_index, o.no_pointer) = (outline, sides, fixed, z, no_pointer);
+                (o.outline, o.border_sides, o.fixed, o.z_index, o.no_pointer, o.page_look) = (outline, sides, fixed, z, no_pointer, page_look);
                 changed = true;
             }
             let (o, f) = (&self.tree[old], &self.tree[fresh]);

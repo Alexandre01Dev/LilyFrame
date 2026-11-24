@@ -1236,7 +1236,7 @@ impl View {
     fn paint_border(&self, host: &mut dyn Host, list: &mut DrawList, c: &core::PaintCommand, owner: Option<usize>, rect: Rect, scale: f32) {
         let [left, top, right, bottom] = c.border;
         if let Some(n) = owner {
-            if self.page.nodes[n].control != Control::None {
+            if self.page.nodes[n].control != Control::None && !self.page.nodes[n].page_look {
                 self.paint_control_frame(host, list, rect, n, scale);
                 return;
             }
@@ -1670,7 +1670,7 @@ impl View {
             node.field.as_ref().and_then(|f| f.focus).is_some_and(|f| f.3)
         } else {
             let (focused, visible) = self.doc.focused();
-            matches!(node.control, Control::Button | Control::Select) && focused == Some(n) && visible
+            matches!(node.control, Control::Button | Control::Select) && !node.page_look && focused == Some(n) && visible
         };
         if ring {
             list.ring(Rect::new(rect.x - 2.0, rect.y - 2.0, rect.w + 4.0, rect.h + 4.0), FOCUS_RING, 2.0, CONTROL_RADIUS + 2.0);
