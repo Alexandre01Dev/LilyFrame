@@ -3660,3 +3660,25 @@ fn automatic_margins_share_their_room_in_64ths() {
         assert_eq!(bounds(&layout, ids[0]).x, 81.5, "{display:?}");
     }
 }
+
+/// Stretched lines share the free cross space in 64ths as Chromium's `LayoutUnitDiffuser` does (Edge 158, WPT
+/// css-flexbox `flex-lines/multi-line-wrap-with-column-reverse`): three column lines in 1000 are 333.328125,
+/// 333.34375 and 333.328125 wide.
+#[test]
+fn stretched_lines_share_the_free_space_in_64ths() {
+    let root = Style {
+        direction: FlexDirection::Column,
+        wrap: FlexWrap::Wrap,
+        width: p(1000.0),
+        height: p(100.0),
+        ..Style::default()
+    };
+    let item = Style {
+        width: Length::Auto,
+        height: p(100.0),
+        ..Style::default()
+    };
+    let (layout, ids) = flex(root, &[item, item, item]);
+    let widths: Vec<f64> = ids.iter().map(|&id| bounds(&layout, id).width).collect();
+    assert_eq!(widths, [333.328125, 333.34375, 333.328125]);
+}

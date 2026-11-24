@@ -4060,9 +4060,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             && cross_free > 0.0
             && line_count != 0
         {
-            let count = line_count as f64;
+            // Shared in 64ths as Chromium's `LayoutUnitDiffuser` shares it (Edge 158: 1000 among three lines is
+            // 333.328125, 333.34375 and 333.328125, WPT css-flexbox `flex-lines/multi-line-wrap-with-column-reverse`).
+            let mut diffuser = Diffuser::new(cross_free, line_count);
             for line in &mut self.ws.lines[line_base..line_base + line_count] {
-                line.cross_size += cross_free / count;
+                line.cross_size += diffuser.next();
             }
             cross_free = 0.0;
         }

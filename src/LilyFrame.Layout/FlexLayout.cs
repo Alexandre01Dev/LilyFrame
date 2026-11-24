@@ -186,8 +186,10 @@ internal sealed partial class LayoutPass
         }
         double crossFree = crossSize - lines.Sum(line => line.CrossSize) - Math.Max(0, lines.Count - 1) * crossGap;
         if (style.Wrap != FlexWrap.NoWrap && style.AlignContent == AlignContent.Stretch && crossFree > 0 && lines.Count > 0) {
+            // Shared in 64ths as Chromium's LayoutUnitDiffuser shares it (as the Rust core).
+            Diffuser diffuser = new(crossFree, lines.Count);
             foreach (FlexLine line in lines) {
-                line.CrossSize += crossFree / lines.Count;
+                line.CrossSize += diffuser.Next();
             }
             crossFree = 0;
         }
