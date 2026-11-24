@@ -195,6 +195,141 @@ fn css_events_of_a_frame_reach_their_elements_when_a_handler_changes_the_page() 
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A page compiled in the process whose media queries give elements other boxes at another width (a menu shown at
+/// 600 px and more, a placeholder taken out): the resize restructures its tree in place (`LiveStates::resize`,
+/// `View::rebase`), never compiling it again; the page then the same, node for node, as the page compiled at that width
+/// (the C# host's restyle exact).
+#[test]
+fn a_resize_that_gives_elements_other_boxes_restructures_the_tree_in_place() {
+    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+        return;
+    }
+    const RESPONSIVE: &str = "<!doctype html><html><head><style>
+body { font: 16px Arial; margin: 8px }
+.wide { display: none; color: navy }
+@media (min-width: 600px) { .wide { display: block } .narrow { display: none } }
+</style></head><body>
+<p class=narrow>a <b>small</b> window</p>
+<nav class=wide><a href=#>one</a> <a href=#>two</a></nav>
+<p>always</p>
+</body></html>";
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-restyle-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), RESPONSIVE).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let options = ViewOptions::default();
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", 400.0, 300.0, Some(options.clone())).unwrap();
+    draw(&mut opened.view);
+    let narrow = opened.view.page.nodes.len();
+    // Wider: the menu's boxes added, the placeholder's taken out.
+    let mut list = DrawList::new();
+    opened.view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 800.0, 300.0), 1.0).expect("a frame");
+    assert!(!opened.view.recompile_wanted, "restructured in place, not compiled again");
+    let fresh = lilyframe_host::open_site(&folder, "index.html", 800.0, 300.0, Some(options.clone())).unwrap();
+    assert_ne!(opened.view.page.nodes.len(), narrow, "boxes added and taken out");
+    assert_eq!(opened.view.page.nodes.len(), fresh.view.page.nodes.len(), "as many nodes as the page compiled at 800");
+    for (i, (a, b)) in opened.view.page.nodes.iter().zip(&fresh.view.page.nodes).enumerate() {
+        assert!(a == b, "node {i} differs from the page compiled at 800:\n{a:?}\n{b:?}");
+    }
+    // And back: the page compiled at 400 again.
+    let mut list = DrawList::new();
+    opened.view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).expect("a frame");
+    let back = lilyframe_host::open_site(&folder, "index.html", 400.0, 300.0, Some(options)).unwrap();
+    assert_eq!(opened.view.page.nodes.len(), back.view.page.nodes.len());
+    for (i, (a, b)) in opened.view.page.nodes.iter().zip(&back.view.page.nodes).enumerate() {
+        assert!(a == b, "node {i} differs from the page compiled at 400:\n{a:?}\n{b:?}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A text field hidden in a narrow window (`visibility: hidden`, Bootstrap's off-canvas menu) and shown in a wide one:
+/// the resize shows it in its new colours, and it shows its placeholder as the page compiled at that width does: when
+/// only its styles change (its records patched) and when other boxes come with it (the tree restructured, the field in
+/// another place).
+#[test]
+fn a_field_shown_by_a_resize_shows_its_placeholder() {
+    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+        return;
+    }
+    for (i, wide_only) in ["", "<p class=wide>menu</p>"].into_iter().enumerate() {
+        field_shown_by_a_resize(i, wide_only);
+    }
+}
+
+fn field_shown_by_a_resize(i: usize, wide_only: &str) {
+    let form = format!(
+        "<!doctype html><html><head><style>
+body {{ font: 16px Arial; margin: 8px }}
+@media (max-width: 599px) {{ .menu {{ visibility: hidden }} .wide {{ display: none }} }}
+</style></head><body>
+<div class=menu>{wide_only}<form><input type=text placeholder=Search> <button>Go</button></form></div>
+<p>after</p>
+</body></html>"
+    );
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-field-{}-{i}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), form).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let options = ViewOptions::default();
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", 400.0, 300.0, Some(options.clone())).unwrap();
+    draw(&mut opened.view);
+    let mut list = DrawList::new();
+    opened.view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 800.0, 300.0), 1.0).expect("a frame");
+    let mut list = DrawList::new();
+    opened.view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 800.0, 300.0), 1.0).expect("a frame");
+    assert!(!opened.view.recompile_wanted, "restyled in place, not compiled again");
+    let fresh = lilyframe_host::open_site(&folder, "index.html", 800.0, 300.0, Some(options)).unwrap();
+    assert_eq!(opened.view.page.nodes.len(), fresh.view.page.nodes.len(), "as many nodes as the page compiled at 800");
+    for (i, (a, b)) in opened.view.page.nodes.iter().zip(&fresh.view.page.nodes).enumerate() {
+        assert!(a == b, "node {i} differs from the page compiled at 800:\n{a:?}\n{b:?}");
+    }
+    let field = opened.view.fields.values().next().expect("the input's field");
+    let leaf = field.spec.leaf.expect("its text leaf");
+    assert_eq!(opened.view.page.nodes[leaf].text.as_deref(), Some("Search"), "its placeholder shown");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A page compiled in the process whose :hover gives an element other boxes (a drop-down shown under the hovered menu):
+/// the hover restructures the tree in place and taking the pointer away gives the page its boxes back, as compiled.
+#[test]
+fn a_hover_that_gives_elements_other_boxes_restructures_the_tree_in_place() {
+    use lilyframe_host::{Pointer, PointerKind};
+    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+        return;
+    }
+    const MENU: &str = "<!doctype html><html><head><style>
+body { font: 16px Arial; margin: 0 }
+#menu { height: 40px; background: #eee }
+.drop { display: none }
+#menu:hover .drop { display: block }
+</style></head><body>
+<div id=menu>Menu<ul class=drop><li>first</li><li>second</li></ul></div>
+<p>after</p>
+</body></html>";
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-hover-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), MENU).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let options = ViewOptions::default();
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", 400.0, 300.0, Some(options.clone())).unwrap();
+    draw(&mut opened.view);
+    let at_rest: Vec<_> = opened.view.page.nodes.clone();
+    let mut host = FakeHost;
+    opened.view.pointer(&mut host, Pointer { kind: PointerKind::Move, x: 20.0, y: 15.0, button: 0, notches: 0.0, shift: false });
+    draw(&mut opened.view);
+    assert!(!opened.view.recompile_wanted, "restructured in place, not compiled again");
+    assert!(opened.view.page.nodes.len() > at_rest.len(), "the drop-down's boxes added");
+    assert!(opened.view.page.nodes.iter().any(|n| n.text.as_deref() == Some("second")), "its items shown");
+    // The pointer away: the boxes taken out again, the page as compiled.
+    opened.view.pointer(&mut host, Pointer { kind: PointerKind::Move, x: 300.0, y: 250.0, button: 0, notches: 0.0, shift: false });
+    draw(&mut opened.view);
+    assert_eq!(opened.view.page.nodes.len(), at_rest.len());
+    for (i, (a, b)) in opened.view.page.nodes.iter().zip(&at_rest).enumerate() {
+        assert!(a == b, "node {i} differs from the page at rest:\n{a:?}\n{b:?}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn a_page_written_as_a_bundle_reads_back_and_draws_the_same() {
     if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
