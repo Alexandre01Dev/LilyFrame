@@ -43,6 +43,18 @@ pub struct Platform {
 pub const PLATFORM_ATTRIBUTE: &str = "data-lily-platform";
 pub const TARGET_ATTRIBUTE: &str = "data-lily-target";
 
+/// How a family's face is picked for a weight among the weights it has (the C# `LilyWeightMatching`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeightMatching {
+    /// CSS Fonts 4 §5.2: between 400 and 500, up to 500 then down then up; below 400, down then up; above 500, up then
+    /// down.
+    Css,
+    /// DirectWrite's, as Edge 158 draws installed fonts on Windows (measured on Segoe UI: 500 is Semibold, 750 Bold, where
+    /// CSS takes Regular and Black): the nearest weight, on a tie the lighter below 400 (325 is Light) and the heavier
+    /// from it (650 is Bold, 800 Black).
+    DirectWrite,
+}
+
 /// `CompileOptions`.
 #[derive(Clone)]
 pub struct CompileOptions {
@@ -75,6 +87,9 @@ pub struct CompileOptions {
     pub site: Option<(String, String)>,
     /// Whether iframes' scripts may run; true by default.
     pub iframe_scripts: bool,
+    /// How an installed family's weights are matched: as DirectWrite does on Windows, where Edge leaves the choice to it,
+    /// as CSS Fonts 4 says elsewhere.
+    pub weight_matching: WeightMatching,
     /// The page's stylesheets as its last compilation parsed them (a live page compiled again after its scripts changed
     /// its DOM): the same ones are not parsed again. None: each compilation parses them.
     pub cascade_seed: Option<Rc<RefCell<CascadeSeed>>>,
@@ -108,6 +123,7 @@ impl Default for CompileOptions {
             resolve_image: None,
             site: None,
             iframe_scripts: true,
+            weight_matching: if cfg!(windows) { WeightMatching::DirectWrite } else { WeightMatching::Css },
             cascade_seed: None,
             keep_compilation: false,
         }

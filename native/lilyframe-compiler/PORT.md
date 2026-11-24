@@ -35,7 +35,20 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at 500e0526, lf-lily-unified 1f8a37c9)
+## Checked (at 497f28bf)
+
+- An installed family's weights matched as DirectWrite does on Windows (`CompileOptions::weight_matching`,
+  `WeightMatching::DirectWrite` by default there, `Css` elsewhere): the nearest weight, on a tie the lighter below 400
+  and the heavier from it (Segoe UI 500 is Semibold, 750 Bold). Tests: the C# FontWeightTests' cases
+  (`tests/font_weight.rs`).
+- Against LilyFrameDesktop at 497f28bf: a page of Segoe UI's weights from 1 to 1000 (system-ui, Arial and Georgia
+  between their faces), bootstrap-cheatsheet, bs5-checkout and bs5-pricing NODE, STAT and MDIA identical.
+- bs5-dashboard's MDIA differs, NODE and STAT identical: its navbar's mobile buttons (under `d-md-none`, built hidden at
+  1000 px) shown again under 768 px are built again here (their strut, their icons' size), where the C# host's width
+  pass keeps the hidden nodes (LilyFrameDesktop compiled at 1000 px and narrowed to 600 px loses them; compiled at 600
+  px it has them). The C# host's to fix (rebuild what is under an element shown again, as `build` does here).
+
+## Checked before (at 500e0526, lf-lily-unified 1f8a37c9)
 
 - Character references as the HTML Standard reads them (`html::decode`, `decode_with` for attributes; §13.2.5.72-80):
   the longest name of WHATWG's table, legacy names without their semicolon except in an attribute before a letter, a

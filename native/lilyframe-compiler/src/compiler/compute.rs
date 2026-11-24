@@ -485,6 +485,12 @@ impl Compilation {
         if available.is_empty() {
             return fallback;
         }
+        // On Windows, as DirectWrite matches them (Edge leaves installed fonts to it): the nearest weight, on a tie the
+        // lighter below 400 and the heavier from it (the first of equals, as LINQ's stable OrderBy).
+        if self.options.weight_matching == super::WeightMatching::DirectWrite {
+            let nearest = available.iter().min_by_key(|w| ((w.1 - weight).abs(), if weight < 400 { w.1 } else { -w.1 }));
+            return nearest.map_or(fallback, |w| w.0.clone());
+        }
         // Stable orderings, as LINQ's OrderBy and OrderByDescending.
         let up = |filter: &dyn Fn(i32) -> bool| {
             let mut v: Vec<&(String, i32)> = available.iter().filter(|w| filter(w.1)).collect();
