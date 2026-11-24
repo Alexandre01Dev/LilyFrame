@@ -203,8 +203,11 @@ fn decoded(file: &str) -> Option<String> {
     if &magic == b"wOF2" {
         return None;
     }
+    // A TrueType or OpenType face or collection as it is; anything else (an .eot, an SVG font, a page served in its
+    // place) is not a font the host reads, and the engine must never be handed it (the C# host's Woff.Decoded).
     if &magic != b"wOFF" {
-        return Some(file.to_string());
+        let sfnt = magic == [0, 1, 0, 0] || &magic == b"OTTO" || &magic == b"true" || &magic == b"ttcf";
+        return sfnt.then(|| file.to_string());
     }
     let woff = std::fs::read(file).ok()?;
     let length = sfnt_length(&woff)?;
