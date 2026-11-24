@@ -27,6 +27,12 @@
     for (let i = 0; i < count; i++) if (N.attrAt(e, i, 4) === qn) return i;
     return -1;
   }
+  // The element the mouse's pointer is captured by (setPointerCapture), 0 for none; whether that changed since the host's
+  // input last looked (gotpointercapture, lostpointercapture).
+  let pointerCapture = 0;
+  let pointerCaptureChanged = false;
+  // document.execCommand's clipboard commands (09-host.js).
+  let execClipboard = () => false;
   // What follows a change to an attribute: observers' records, the element's own steps, custom elements' callback.
   let attributeSteps = () => {};
   function changedAttribute(e, local, ns, old, value) {
@@ -383,9 +389,16 @@
     get assignedSlot() { return assignedSlotOf(this[ID]); }
     requestFullscreen() { return Promise.reject(new TypeError('Fullscreen is not available.')); }
     requestPointerLock() {}
-    setPointerCapture() {}
-    releasePointerCapture() {}
-    hasPointerCapture() { return false; }
+    // The mouse's pointer (id 1) captured: its events go to this element until released or the button goes up
+    // (09-host.js, the host's pointer input).
+    setPointerCapture(pointerId) {
+      if (Number(pointerId) !== 1) throw new DOMException('No active pointer with the given id is found.', 'NotFoundError');
+      if (pointerCapture !== this[ID]) { pointerCapture = this[ID]; pointerCaptureChanged = true; }
+    }
+    releasePointerCapture(pointerId) {
+      if (Number(pointerId) === 1 && pointerCapture === this[ID]) { pointerCapture = 0; pointerCaptureChanged = true; }
+    }
+    hasPointerCapture(pointerId) { return Number(pointerId) === 1 && pointerCapture === this[ID]; }
     animate() { return { finished: Promise.resolve(), cancel() {}, play() {}, pause() {}, finish() {}, addEventListener() {}, removeEventListener() {} }; }
     getAnimations() { return []; }
     checkVisibility() { return isConnected(this[ID]) && !this.closest('[hidden]'); }
@@ -520,9 +533,13 @@
   // (an older one) or the element has no box. The host's answer: [x, y, width, height, flags (1 scrolls, 2 fixed,
   // 4 inline), margin, border, padding (left, top, right, bottom each), client width and height, scroll width and
   // height, scroll x and y, the offset parent's host id (-1 for none), offset x and y].
+  // What the page changed given to the host and laid out before a question about its layout (a forced reflow; the host
+  // module sets it).
+  let forceLayout = () => {};
   function layoutOf(id) {
     const h = N.hostId(id);
     if (h !== h) return null;
+    forceLayout();
     const r = hostJson('layout', String(h));
     if (!Array.isArray(r)) return null;
     // [] : no box (display none, not laid out): all zero, no offset parent.
@@ -535,6 +552,7 @@
   }
   function boxOf(id) {
     const h = N.hostId(id);
+    if (h === h) forceLayout();
     const r = h === h ? hostJson('box', String(h)) : undefined;
     const [x, y, w, hgt] = Array.isArray(r) ? r : [0, 0, 0, 0];
     return new DOMRect(x, y, w, hgt);

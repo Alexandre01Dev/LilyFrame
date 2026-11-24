@@ -667,5 +667,5 @@ pub unsafe extern "C" fn lfdom_set_html_document(w: *mut DomWorld, doc: u32, htm
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_set_shadow(w: *mut DomWorld, host: u32, root: u32) {
     let w = world!(w);
-    w.dom.shadows.insert(host, root);
+    w.dom.attach_shadow(host, root);
 }

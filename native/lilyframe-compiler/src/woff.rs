@@ -178,8 +178,8 @@ pub fn cache_name(woff: &[u8]) -> String {
 
 /// The font file a site's `@font-face` source becomes: a WOFF 1.0 or WOFF 2.0 file's sfnt, decoded into the cache
 /// ([`cache_folder`], [`cache_name`]) unless it is there already (a WOFF 1.0's of its size; a WOFF 2.0's, whose size
-/// is known only once decoded, written whole or not at all); any other file itself (a TrueType or OpenType font).
-/// None when the font does not decode or its sfnt cannot be written. Remembered per file, its size and its time of
+/// is known only once decoded, written whole or not at all); a TrueType or OpenType face or collection itself;
+/// anything else (an .eot, an SVG font) nothing. None too when the font does not decode or its sfnt cannot be written. Remembered per file, its size and its time of
 /// change.
 pub fn font_file(file: &str) -> Option<String> {
     type Seen = HashMap<String, (u64, Option<std::time::SystemTime>, Option<String>)>;
@@ -354,6 +354,8 @@ mod tests {
         std::fs::write(&ttf, [0, 1, 0, 0]).unwrap();
         let woff2 = folder.join("c.woff2");
         std::fs::write(&woff2, b"wOF2....").unwrap();
+        let eot = folder.join("d.eot");
+        std::fs::write(&eot, [0x10, 0x20, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00]).unwrap();
         // SAFETY: the only test of this crate that reads or sets LILYFRAME_CACHE.
         unsafe { std::env::set_var("LILYFRAME_CACHE", folder.join("cache")) };
         let decoded = font_file(&file.to_string_lossy()).expect("decoded");
@@ -361,7 +363,8 @@ mod tests {
         assert!(std::path::Path::new(&decoded).starts_with(folder.join("cache").join("fonts")), "{decoded}");
         assert_eq!(std::fs::read(&decoded).unwrap(), to_sfnt(&sample()).unwrap());
         assert_eq!(font_file(&ttf.to_string_lossy()).as_deref(), Some(&*ttf.to_string_lossy()));
-        assert_eq!(font_file(&woff2.to_string_lossy()), None);
+        assert_eq!(font_file(&woff2.to_string_lossy()), None, "a WOFF 2.0 that does not decode");
+        assert_eq!(font_file(&eot.to_string_lossy()), None, "not an sfnt (an .eot)");
         unsafe { std::env::remove_var("LILYFRAME_CACHE") };
         let _ = std::fs::remove_dir_all(&folder);
     }
