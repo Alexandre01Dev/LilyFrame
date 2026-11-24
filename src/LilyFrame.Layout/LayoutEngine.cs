@@ -145,7 +145,7 @@ internal sealed partial class LayoutPass
             ? Block(node, cbWidth, cbHeight, width, height, padding, margin, extraWidth, extraHeight, limitWidth,
                 collapse, ratioHeight, indefiniteHeight)
             : Flex(node, cbWidth, cbHeight, width, height, padding, margin, extraWidth, extraHeight, limitWidth,
-                indefiniteHeight);
+                ratioHeight, indefiniteHeight);
     }
 
     private static MeasureAxis Axis(double? exact, double? limit, double extra) => exact.HasValue

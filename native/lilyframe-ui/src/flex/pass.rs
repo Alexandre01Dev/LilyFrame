@@ -3475,7 +3475,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             margin,
             extra_width,
             extra_height,
-            ratio_height: _,
+            ratio_height,
             gutter_width,
             gutter_height,
             indefinite_height,
@@ -3736,7 +3736,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let natural_main = natural_main.unwrap_or(0.0);
         self.drop_lines(line_base);
+        // A height its ratio gives has the content's as its automatic minimum, within its maximum (CSS Sizing 4
+        // §5.1; Edge 158: a 100 wide `aspect-ratio: 2 / 1` column around a 100 high item is 100 high, WPT css-sizing
+        // `aspect-ratio/flex-aspect-ratio-041`): a column's items before they flex, a row's lines.
         let mut main_size = match definite_main {
+            Some(main) if ratio_height && !row => main.max(
+                (clamp_dimension(natural_main + main_inset, &style, row, main_reference, main_extra)
+                    - main_inset)
+                    .max(0.0),
+            ),
             Some(main) => main,
             None => (clamp_dimension(
                 natural_main + main_inset,
@@ -3905,6 +3913,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         let natural_cross = lines_cross(self.ws) + line_gaps;
         let cross_size = match definite_cross {
+            Some(cross) if ratio_height && row => cross.max(
+                (clamp_dimension(natural_cross + cross_inset, &style, !row, cross_reference, cross_extra)
+                    - cross_inset)
+                    .max(0.0),
+            ),
             Some(cross) => cross,
             None => (clamp_dimension(
                 natural_cross + cross_inset,

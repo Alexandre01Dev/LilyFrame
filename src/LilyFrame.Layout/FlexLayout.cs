@@ -49,7 +49,7 @@ internal sealed partial class LayoutPass
 
     private LayoutBox Flex(LayoutNode node, double? cbWidth, double? cbHeight, double? width, double? height,
         Edges padding, Edges margin, double extraWidth, double extraHeight, double? limitWidth,
-        bool indefiniteHeight) {
+        bool ratioHeight, bool indefiniteHeight) {
         LayoutStyle style = node.Style;
         bool row = IsRow(style);
         // A column container sized by its content takes its items' intrinsic contributions (fit-content within the
@@ -132,8 +132,12 @@ internal sealed partial class LayoutPass
         }
         List<FlexLine> lines = CollectLines(items, style.Wrap, mainCap, mainGap, row);
         double naturalMain = lines.Count == 0 ? 0 : lines.Max(line => line.OuterHypothetical(row, mainGap));
-        double mainSize = definiteMain ?? Math.Max(0, ClampDimension(naturalMain + mainExtra, style,
+        // A height its ratio gives has the content's as its automatic minimum, within its maximum (as the Rust core).
+        double contentMain = Math.Max(0, ClampDimension(naturalMain + mainExtra, style,
             row, row ? cbWidth : cbHeight, mainExtra) - mainExtra);
+        double mainSize = definiteMain is double givenMain
+            ? ratioHeight && !row ? Math.Max(givenMain, contentMain) : givenMain
+            : contentMain;
         if (!definiteMain.HasValue && mainCap.HasValue) {
             // Min constraints win over a max/available cap.
             mainSize = Math.Max(0, ClampDimension(Math.Min(mainSize, mainCap.Value) + mainExtra,
@@ -172,8 +176,11 @@ internal sealed partial class LayoutPass
         }
         double crossExtra = row ? extraHeight : extraWidth;
         double naturalCross = lines.Sum(line => line.CrossSize) + Math.Max(0, lines.Count - 1) * crossGap;
-        double crossSize = definiteCross ?? Math.Max(0, ClampDimension(naturalCross + crossExtra, style,
+        double contentCross = Math.Max(0, ClampDimension(naturalCross + crossExtra, style,
             !row, row ? cbHeight : cbWidth, crossExtra) - crossExtra);
+        double crossSize = definiteCross is double givenCross
+            ? ratioHeight && row ? Math.Max(givenCross, contentCross) : givenCross
+            : contentCross;
         if (style.Wrap == FlexWrap.NoWrap && lines.Count != 0) {
             lines[0].CrossSize = crossSize;
         }

@@ -3596,3 +3596,40 @@ fn a_column_item_s_minimum_ignores_its_own_height_for_its_children_s_percentages
     let heights = [small, large].map(|node| bounds(&layout, node).height);
     assert!((heights[0] - 10.0).abs() < 0.02 && (heights[1] - 90.0).abs() < 0.02, "{heights:?}");
 }
+
+/// A flex container whose height its ratio gives is at least as high as its content, within its maximum height: its
+/// lines in a row, its items before they flex in a column (Edge 158, WPT css-sizing `aspect-ratio/flex-aspect-ratio-040`
+/// to `-044`: a 100 wide `aspect-ratio: 2 / 1` container around a 100 high item is 100 high; with `max-height:
+/// 100px` around 200, 100; around 30, the ratio's 50).
+#[test]
+fn a_flex_container_s_ratio_height_is_at_least_its_content_s() {
+    let cases = [
+        (FlexDirection::Row, Length::Auto, Style { height: p(100.0), ..Style::default() }, 100.0),
+        (
+            FlexDirection::Column,
+            Length::Auto,
+            Style { height: p(100.0), shrink: 0.0, ..Style::default() },
+            100.0,
+        ),
+        (FlexDirection::Row, p(100.0), Style { grow: 1.0, height: p(200.0), ..Style::default() }, 100.0),
+        (
+            FlexDirection::Column,
+            p(100.0),
+            Style { basis: p(200.0), shrink: 0.0, ..Style::default() },
+            100.0,
+        ),
+        (FlexDirection::Row, Length::Auto, Style { height: p(30.0), ..Style::default() }, 50.0),
+    ];
+    for (index, (direction, max_height, item, expected)) in cases.into_iter().enumerate() {
+        let root = Style {
+            direction,
+            width: p(100.0),
+            height: Length::Auto,
+            max_height,
+            aspect_ratio: Some(2.0),
+            ..Style::default()
+        };
+        let (layout, _) = flex(root, &[Style { width: Length::Percent(100.0), ..item }]);
+        assert_eq!(bounds(&layout, NodeId::ROOT).height, expected, "case {index}");
+    }
+}
