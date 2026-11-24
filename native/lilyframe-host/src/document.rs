@@ -186,6 +186,8 @@ pub struct Document {
     /// A scroll container moved since the display list was read (the core's offsets leave the document's revision as it
     /// is): read again at the next paint.
     scrolled_since_read: bool,
+    /// The scroll containers moved since the page's scripts last heard (`take_scrolled`): their scroll events.
+    pub(crate) scrolled: Vec<usize>,
     /// Those colours' patches, not sent to the core yet: they go with the next batch that does more (the core applying
     /// even a colour patch walked its whole document, all of it back in memory).
     deferred: Vec<(usize, Pending)>,
@@ -281,6 +283,7 @@ impl Document {
             recoloured: HashMap::new(),
             recolour_current: false,
             scrolled_since_read: false,
+            scrolled: Vec::new(),
             deferred: Vec::new(),
             filled: None,
             scene: Vec::new(),
@@ -1300,7 +1303,15 @@ impl Document {
         }
         // The commands' places changed, not their order: the list is read again (the plan holds while its shape does).
         self.scrolled_since_read = true;
+        if !self.scrolled.contains(&n) {
+            self.scrolled.push(n);
+        }
         Some(state)
+    }
+
+    /// The scroll containers moved since the last call (each once), for the page's scripts.
+    pub fn take_scrolled(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.scrolled)
     }
 
     /// A scroll container's state: where it is scrolled and how far it scrolls (zeros for a box that does not); None for a
