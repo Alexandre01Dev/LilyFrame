@@ -274,6 +274,287 @@ pub(crate) trait Sink {
     fn line_break(&mut self, _node: u32, _x: f64, _baseline: f64) {}
     /// A line box: its top, height and baseline (from the run's top).
     fn line(&mut self, _top: f64, _height: f64, _baseline: f64) {}
+    /// An atomic inline `width` wide (what the line breaker calls; the bidi sink reorders by the width).
+    fn atomic_sized(&mut self, node: u32, x: f64, top: f64, _width: f64) {
+        self.atomic(node, x, top);
+    }
+    /// An inline box's start edge, `width` wide.
+    fn open_sized(&mut self, node: u32, x: f64, baseline: f64, _width: f64) {
+        self.open(node, x, baseline);
+    }
+    /// An inline box's end edge, `width` wide.
+    fn close_sized(&mut self, node: u32, x: f64, baseline: f64, _width: f64) {
+        self.close(node, x, baseline);
+    }
+}
+
+/// A piece a [`BidiSink`] holds until its line ends.
+#[derive(Clone, Debug)]
+enum Held {
+    Word { node: u32, text: String, x: f64, width: f64, baseline: f64 },
+    Atomic { node: u32, x: f64, top: f64, width: f64 },
+    Open { node: u32, x: f64, baseline: f64, width: f64 },
+    Close { node: u32, x: f64, baseline: f64, width: f64 },
+    Break { node: u32, x: f64, baseline: f64 },
+}
+
+/// A line's unit for the bidi algorithm: a word or an atomic inline, the white space between two pieces (`piece`
+/// `None`), or the place of an inline box with nothing in it on the line (`piece` `None`, `empty` set).
+#[derive(Clone, Copy, Debug)]
+struct Unit {
+    piece: Option<usize>,
+    /// Where it is in the line's logical order: `2 i` for the held piece `i`, `2 i - 1` between the pieces `i - 1` and
+    /// `i`, `2 n` at the end of a line of `n` pieces.
+    at: usize,
+    /// How far the line breaker advanced over it.
+    width: f64,
+    class: crate::bidi::Class,
+    empty: bool,
+}
+
+/// An inline box on a line: the held pieces of its start and end edges, `None` when it starts on a line before or ends
+/// on a line after.
+#[derive(Clone, Copy, Debug)]
+struct BoxOnLine {
+    open: Option<usize>,
+    close: Option<usize>,
+}
+
+impl BoxOnLine {
+    /// Whether the unit at `at` is in it.
+    fn holds(self, at: usize) -> bool {
+        self.open.is_none_or(|open| 2 * open < at) && self.close.is_none_or(|close| at < 2 * close)
+    }
+}
+
+/// A sink that holds each line's pieces and gives them to `inner` in the order the bidi algorithm puts them
+/// (`crate::bidi`), in the line's frame: a right-to-left paragraph (`paragraph` 1) is laid out left to right and its
+/// frame mirrors it, so its lines are given in the reverse of their visual order. As in Chromium
+/// (`NGInlineLayoutAlgorithm::BidiReorder`, `NGInlineLayoutStateStack::UpdateAfterReorder`), the line's content is
+/// reordered and each inline box is rebuilt around its own: its start edge before the first of its pieces, its end
+/// edge after the last, in the frame (Edge 158 keeps `<span>abc</span> <span>def</span>` left to right in an `rtl`
+/// block with each span's borders around its word, and puts a period after Latin text on its left). An inline box with
+/// nothing on the line takes the place of what follows it.
+struct BidiSink<'a> {
+    inner: &'a mut dyn Sink,
+    paragraph: u8,
+    held: Vec<Held>,
+}
+
+impl BidiSink<'_> {
+    #[inline(never)]
+    fn flush(&mut self) {
+        use crate::bidi::{self, Class};
+        let held = std::mem::take(&mut self.held);
+        // The inline boxes on the line, each start edge with its end edge.
+        let mut boxes: Vec<BoxOnLine> = Vec::new();
+        let mut open: Vec<(u32, usize)> = Vec::new();
+        for (index, piece) in held.iter().enumerate() {
+            match *piece {
+                Held::Open { node, .. } => {
+                    open.push((node, boxes.len()));
+                    boxes.push(BoxOnLine { open: Some(index), close: None });
+                }
+                Held::Close { node, .. } => match open.last() {
+                    Some(&(opened, at)) if opened == node => {
+                        open.pop();
+                        boxes[at].close = Some(index);
+                    }
+                    _ => boxes.push(BoxOnLine { open: None, close: Some(index) }),
+                },
+                _ => {}
+            }
+        }
+        // The units, in logical order: the gap between two pieces is white space when it is wider than a layout unit,
+        // else what the line breaker rounded the piece before up by (or kerned it in by), which goes with it.
+        let mut units: Vec<Unit> = Vec::with_capacity(held.len() * 2);
+        let mut end: Option<f64> = None;
+        for (index, piece) in held.iter().enumerate() {
+            let (x, width) = match *piece {
+                Held::Word { x, width, .. }
+                | Held::Atomic { x, width, .. }
+                | Held::Open { x, width, .. }
+                | Held::Close { x, width, .. } => (x, width),
+                Held::Break { .. } => continue,
+            };
+            if let Some(end) = end {
+                let gap = x - end;
+                if gap > crate::text::UNIT + 1e-9 {
+                    units.push(Unit { piece: None, at: 2 * index - 1, width: gap, class: Class::N, empty: false });
+                } else if let Some(last) = units.last_mut() {
+                    last.width = (last.width + gap).max(0.0);
+                }
+            }
+            end = Some(x + width);
+            let class = match piece {
+                Held::Word { text, .. } => bidi::text_class(text),
+                Held::Atomic { .. } => Class::N,
+                _ => continue,
+            };
+            units.push(Unit { piece: Some(index), at: 2 * index, width, class, empty: false });
+        }
+        // Each box with nothing on the line holds an empty unit, before its end edge (or at the line's end); inner
+        // boxes first, as an outer box holds what they hold.
+        let mut inner_first: Vec<usize> = (0..boxes.len()).collect();
+        inner_first.sort_by_key(|&index| {
+            let line_box = boxes[index];
+            line_box.close.unwrap_or(held.len()) as isize - line_box.open.map_or(-1, |open| open as isize)
+        });
+        for &index in &inner_first {
+            let line_box = boxes[index];
+            if !units.iter().any(|unit| line_box.holds(unit.at)) {
+                let at = line_box.close.map_or(2 * held.len(), |close| 2 * close - 1);
+                units.push(Unit { piece: None, at, width: 0.0, class: Class::N, empty: true });
+            }
+        }
+        units.sort_by_key(|unit| unit.at);
+        let reorders = self.paragraph % 2 == 1
+            || units.iter().any(|unit| matches!(unit.class, Class::R | Class::Al | Class::An));
+        let mut order: Vec<usize> = Vec::new();
+        if reorders && !units.is_empty() {
+            let classes: Vec<Class> = units.iter().map(|unit| unit.class).collect();
+            let mut levels = Vec::new();
+            bidi::resolve(&classes, self.paragraph, &mut levels);
+            // An empty box takes the level of what follows it (the paragraph's at the line's end).
+            let mut next = self.paragraph;
+            for (unit, level) in units.iter().zip(levels.iter_mut()).rev() {
+                if unit.empty {
+                    *level = next;
+                } else {
+                    next = *level;
+                }
+            }
+            bidi::visual_order(&levels, &mut order);
+            if self.paragraph % 2 == 1 {
+                order.reverse();
+            }
+        }
+        // A line the algorithm leaves in its order is given as it was laid out.
+        if order.iter().enumerate().all(|(at, &unit)| at == unit) {
+            for piece in held {
+                self.give(piece);
+            }
+            return;
+        }
+        // Each box's first and last places in the new order; boxes in logical order are outer before inner.
+        let mut first: Vec<usize> = vec![usize::MAX; boxes.len()];
+        let mut last: Vec<usize> = vec![0; boxes.len()];
+        for (place, &unit) in order.iter().enumerate() {
+            for (index, line_box) in boxes.iter().enumerate() {
+                if line_box.holds(units[unit].at) {
+                    first[index] = first[index].min(place);
+                    last[index] = last[index].max(place);
+                }
+            }
+        }
+        let mut by_start: Vec<usize> = (0..boxes.len()).collect();
+        // Outer boxes first: the one that starts earlier, or ends later.
+        by_start.sort_by_key(|&index| {
+            let line_box = boxes[index];
+            (line_box.open.map_or(0, |open| open + 1), std::cmp::Reverse(line_box.close.unwrap_or(usize::MAX)))
+        });
+        let start = held
+            .iter()
+            .find_map(|piece| match *piece {
+                Held::Word { x, .. } | Held::Atomic { x, .. } | Held::Open { x, .. } | Held::Close { x, .. } => Some(x),
+                Held::Break { .. } => None,
+            })
+            .unwrap_or(0.0);
+        let mut cursor = start;
+        let mut closing: Vec<usize> = Vec::new();
+        for (place, &unit) in order.iter().enumerate() {
+            for &index in &by_start {
+                if first[index] != place {
+                    continue;
+                }
+                if let Some(open) = boxes[index].open
+                    && let Held::Open { node, baseline, width, .. } = held[open]
+                {
+                    self.inner.open_sized(node, cursor, baseline, width);
+                    cursor += width;
+                }
+            }
+            match units[unit].piece.map(|piece| &held[piece]) {
+                Some(Held::Word { node, text, width, baseline, .. }) => {
+                    self.inner.word(*node, text, cursor, *width, *baseline);
+                }
+                Some(Held::Atomic { node, top, width, .. }) => self.inner.atomic_sized(*node, cursor, *top, *width),
+                _ => {}
+            }
+            cursor += units[unit].width;
+            // Inner boxes first.
+            closing.clear();
+            closing.extend(by_start.iter().rev().copied().filter(|&index| last[index] == place));
+            for &index in &closing {
+                if let Some(close) = boxes[index].close
+                    && let Held::Close { node, baseline, width, .. } = held[close]
+                {
+                    self.inner.close_sized(node, cursor, baseline, width);
+                    cursor += width;
+                }
+            }
+        }
+        for piece in held {
+            if let Held::Break { node, x, baseline } = piece {
+                self.inner.line_break(node, x, baseline);
+            }
+        }
+    }
+
+    /// Gives a piece to `inner` where the line breaker put it.
+    fn give(&mut self, piece: Held) {
+        match piece {
+            Held::Word { node, text, x, width, baseline } => self.inner.word(node, &text, x, width, baseline),
+            Held::Atomic { node, x, top, width } => self.inner.atomic_sized(node, x, top, width),
+            Held::Open { node, x, baseline, width } => self.inner.open_sized(node, x, baseline, width),
+            Held::Close { node, x, baseline, width } => self.inner.close_sized(node, x, baseline, width),
+            Held::Break { node, x, baseline } => self.inner.line_break(node, x, baseline),
+        }
+    }
+}
+
+impl Sink for BidiSink<'_> {
+    fn word(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
+        self.held.push(Held::Word { node, text: text.to_owned(), x, width, baseline });
+    }
+
+    fn atomic(&mut self, node: u32, x: f64, top: f64) {
+        self.atomic_sized(node, x, top, 0.0);
+    }
+
+    fn atomic_sized(&mut self, node: u32, x: f64, top: f64, width: f64) {
+        self.held.push(Held::Atomic { node, x, top, width });
+    }
+
+    fn block(&mut self, node: u32, x: f64, top: f64) {
+        self.flush();
+        self.inner.block(node, x, top);
+    }
+
+    fn open(&mut self, node: u32, x: f64, baseline: f64) {
+        self.open_sized(node, x, baseline, 0.0);
+    }
+
+    fn open_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
+        self.held.push(Held::Open { node, x, baseline, width });
+    }
+
+    fn close(&mut self, node: u32, x: f64, baseline: f64) {
+        self.close_sized(node, x, baseline, 0.0);
+    }
+
+    fn close_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
+        self.held.push(Held::Close { node, x, baseline, width });
+    }
+
+    fn line_break(&mut self, node: u32, x: f64, baseline: f64) {
+        self.held.push(Held::Break { node, x, baseline });
+    }
+
+    fn line(&mut self, top: f64, height: f64, baseline: f64) {
+        self.flush();
+        self.inner.line(top, height, baseline);
+    }
 }
 
 /// What laying a run out gave.
@@ -992,6 +1273,9 @@ pub(crate) struct Breaker<'s, S: Source> {
     pub indent: f64,
     /// The container's font, which its inline-level children align to.
     pub em: Em,
+    /// The paragraph is right to left (its container's `direction`): its lines are reordered by the bidi algorithm,
+    /// and so are a left-to-right one's that hold right-to-left text.
+    pub rtl: bool,
 }
 
 impl<'s, S: Source> Breaker<'s, S> {
@@ -1415,21 +1699,21 @@ impl<'s, S: Source> Breaker<'s, S> {
                     ..
                 }) => {
                     x += snap.before(None, width);
-                    sink.atomic(node, x, line.baseline_of(place) - own);
+                    sink.atomic_sized(node, x, line.baseline_of(place) - own, width);
                     x += width;
                 }
                 Some(Piece::Open {
                     node, width, place, ..
                 }) => {
                     x += snap.before(None, width);
-                    sink.open(node, x, line.baseline_of(place));
+                    sink.open_sized(node, x, line.baseline_of(place), width);
                     x += width;
                 }
                 Some(Piece::Close {
                     node, width, place, ..
                 }) => {
                     x += snap.before(None, width);
-                    sink.close(node, x, line.baseline_of(place));
+                    sink.close_sized(node, x, line.baseline_of(place), width);
                     x += width;
                 }
                 Some(Piece::Space { node, width, .. }) => x += snap.before(Some(node), width) + width,
@@ -1486,6 +1770,50 @@ impl<'s, S: Source> Breaker<'s, S> {
 
     /// Lay the run out in lines into `sink`.
     pub(crate) fn lay_out(&self, sink: &mut dyn Sink) -> Lines {
+        if self.rtl || self.has_right_to_left() {
+            let mut bidi = BidiSink {
+                inner: sink,
+                paragraph: u8::from(self.rtl),
+                held: Vec::new(),
+            };
+            return self.lay_out_into(&mut bidi);
+        }
+        self.lay_out_into(sink)
+    }
+
+    /// Whether the run holds right-to-left text (its lines need the bidi algorithm in a left-to-right paragraph).
+    fn has_right_to_left(&self) -> bool {
+        let mut node = Some(self.run.first);
+        while let Some(current) = node {
+            if Some(current) == self.run.end {
+                return false;
+            }
+            if self.holds_right_to_left(current, 0) {
+                return true;
+            }
+            node = self.source.next_sibling(current);
+        }
+        false
+    }
+
+    fn holds_right_to_left(&self, node: u32, depth: usize) -> bool {
+        match self.source.item(node) {
+            Item::Text { text, .. } => crate::bidi::has_right_to_left(text),
+            Item::Inline { .. } if depth < 256 => {
+                let mut child = self.source.first_child(node);
+                while let Some(current) = child {
+                    if self.holds_right_to_left(current, depth + 1) {
+                        return true;
+                    }
+                    child = self.source.next_sibling(current);
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn lay_out_into(&self, sink: &mut dyn Sink) -> Lines {
         let mut lines = Lines::default();
         let mut forced_start = true;
         let mut top = 0.0;

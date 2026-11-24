@@ -176,6 +176,7 @@ fn lay_out_in(tree: &Tree, width: f64, em: Em) -> (Lines, Collect) {
         align: TextAlign::Start,
         em,
         indent: 0.0,
+        rtl: false,
     };
     let mut collect = Collect::default();
     let lines = breaker.lay_out(&mut collect);
@@ -230,6 +231,7 @@ fn lay_out(
         align,
         em: Em::default(),
         indent: 0.0,
+        rtl: false,
     };
     let mut collect = Collect::default();
     let lines = breaker.lay_out(&mut collect);
@@ -306,6 +308,7 @@ fn words_of_runs_that_touch_are_one_word() {
         align: TextAlign::Start,
         em: Em::default(),
         indent: 0.0,
+        rtl: false,
     };
     assert_eq!(breaker.widest_segment(), 96.0);
 }
@@ -498,6 +501,7 @@ fn inline_box_edges_take_room_glued_to_their_content() {
         align: TextAlign::Start,
         em: Em::default(),
         indent: 0.0,
+        rtl: false,
     };
     assert_eq!(breaker.widest_segment(), 44.0);
 }
@@ -546,6 +550,7 @@ fn end_edges_after_the_breaking_space_end_the_line() {
         align: TextAlign::Start,
         em: Em::default(),
         indent: 0.0,
+        rtl: false,
     };
     // "cd" and the end edge (26), the start edge and "ef" (36), not the edges and "ef" together (46).
     assert_eq!(breaker.widest_segment(), 36.0);
@@ -937,6 +942,7 @@ fn text_indent_moves_the_first_line_in_and_word_spacing_widens_spaces() {
         align: TextAlign::Start,
         em: Em::default(),
         indent: 10.0,
+        rtl: false,
     };
     let mut collect = Collect::default();
     let lines = breaker(40.0).lay_out(&mut collect);

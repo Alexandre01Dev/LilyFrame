@@ -897,6 +897,7 @@ impl UiDocument {
                 strut: metrics,
                 align,
                 em,
+                rtl: self.styles[slot as usize].layout.text_direction == crate::flex::Direction::Rtl,
                 // As the layout indents it: the run that starts the container's content.
                 indent: match strut {
                     Some(strut) if starts == Some(first) => {
