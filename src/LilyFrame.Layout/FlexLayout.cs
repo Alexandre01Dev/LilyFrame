@@ -96,7 +96,7 @@ internal sealed partial class LayoutPass
                 LayoutNode baseNode = BasisNode(child, row, childStyle.Basis.Unit != LengthUnit.Auto);
                 natural = row
                     ? Compute(baseNode, innerW, percentH, null, crossForce)
-                    : Compute(baseNode, innerW, percentH, crossForce, null, definiteCross);
+                    : Compute(baseNode, innerW, percentH, crossForce, null, Room(definiteCross, childMargins));
                 basis = Main(natural, row);
             }
             double minimum = MinimumMain(child, row, innerW, percentH, crossForce);
@@ -165,8 +165,8 @@ internal sealed partial class LayoutPass
                 double? crossForce = InitialCross(style, item.Node.Style, definiteCross, item.Margins, row);
                 item.Box = row
                     ? Compute(item.Node, innerW, percentH, item.Target, crossForce)
-                    : Compute(item.Node, innerW, percentH, crossForce, item.Target, definiteCross, null, false,
-                        !definiteMain.HasValue && !item.DefiniteBasis);
+                    : Compute(item.Node, innerW, percentH, crossForce, item.Target, Room(definiteCross, item.Margins),
+                        null, false, !definiteMain.HasValue && !item.DefiniteBasis);
                 line.CrossSize = Math.Max(line.CrossSize, Cross(item.Box, row) + Sum(item.Margins, !row));
             }
         }
@@ -203,6 +203,10 @@ internal sealed partial class LayoutPass
         }
         return new LayoutBox(node, new LayoutSize(finalWidth, finalHeight), padding, margin, results);
     }
+
+    /// A column item not stretched fits in the container's width less its own margins (as the Rust core).
+    private static double? Room(double? width, Edges margins) =>
+        width is double room ? Math.Max(0, room - Sum(margins, true)) : null;
 
     private static double? InitialCross(LayoutStyle parent, LayoutStyle child, double? crossSize,
         Edges margins, bool row) => parent.Wrap == FlexWrap.NoWrap && crossSize.HasValue

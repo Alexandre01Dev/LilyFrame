@@ -3518,6 +3518,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                             false,
                         )?
                     } else {
+                        // A column item not stretched fits in the container's width less its own margins (Taffy
+                        // `flex_column_align_start_shrink_to_fit_excludes_margin`: 80 wide with a 20 margin in 100).
                         self.compute(
                             base,
                             depth + 1,
@@ -3525,7 +3527,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                             percent_height,
                             cross_force,
                             None,
-                            definite_cross,
+                            definite_cross.map(|room| (room - child_margins.horizontal()).max(0.0)),
                             None,
                             false,
                             false,
@@ -3763,7 +3765,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         percent_height,
                         cross_force,
                         Some(item.target),
-                        definite_cross,
+                        definite_cross.map(|room| (room - item.margins.horizontal()).max(0.0)),
                         None,
                         false,
                         indefinite,

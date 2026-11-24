@@ -3493,3 +3493,36 @@ fn a_stretched_item_s_ratio_gives_its_contribution_from_its_stretched_height() {
         assert_eq!(bounds(&layout, ids[0]).width, expected, "case {index}");
     }
 }
+
+/// A column's item that is not stretched fits in the column's width less its own margins (Chromium, Taffy
+/// `flex_column_align_start_shrink_to_fit_excludes_margin`: a wrapping row of ten 20-wide boxes with a left margin of
+/// 20 in a 100-wide column is 80 wide, on three lines).
+#[test]
+fn a_column_item_not_stretched_fits_in_the_width_its_margins_leave() {
+    let mut tree = FlexTree::new(Style {
+        direction: FlexDirection::Column,
+        width: p(100.0),
+        height: Length::Auto,
+        ..Style::default()
+    });
+    let item = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                wrap: FlexWrap::Wrap,
+                align_self: Align::FlexStart,
+                margin: EdgeLengths {
+                    left: p(20.0),
+                    ..EdgeLengths::all(p(0.0))
+                },
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    for _ in 0..10 {
+        tree.add(item, leaf(20.0, 10.0, Style { shrink: 0.0, ..Style::default() })).unwrap();
+    }
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    let bounds = bounds(&layout, item);
+    assert_eq!((bounds.x, bounds.width, bounds.height), (20.0, 80.0, 30.0));
+}
