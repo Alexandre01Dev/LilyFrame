@@ -3489,6 +3489,31 @@ fn auto_fill_repeats_as_many_tracks_as_fit() {
     );
 }
 
+/// A grid with a ratio and a minimum height only repeats `auto-fill` columns to fill the minimum width the ratio
+/// transfers (CSS Sizing 4 §5.2.1; Edge 158, WPT css-grid `grid-definition/grid-auto-repeat-aspect-ratio-001`): an
+/// inline grid `aspect-ratio: 1/1; min-height: 60px` of `repeat(auto-fill, 50px)` has two columns, 100 by 100.
+#[test]
+fn auto_fill_repeats_to_a_minimum_a_ratio_transfers() {
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut grid = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "repeat(auto-fill, 50px)")],
+    );
+    grid.layout.inline = true;
+    grid.layout.width = Length::Auto;
+    grid.layout.min_height = Length::Points(60.0);
+    grid.layout.aspect_ratio = Some(1.0);
+    let ids = apply(&mut document, &[insert(None, root), insert(Some(0), grid)], &text);
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[1].2, rects[1].3), (100.0, 100.0));
+}
+
 /// A grid flex item of two `auto` columns holding "ab" (16) and "cdef" (32), 4 apart, is its max-content wide (52).
 #[test]
 fn a_grid_has_intrinsic_widths() {

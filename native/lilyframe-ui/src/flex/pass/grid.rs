@@ -968,7 +968,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let inner = |length: Length, reference: Option<f64>, extra: f64| {
             dimension(length, reference, extra, style).map(|value| (value - extra).max(0.0))
         };
-        [
+        let mut limits = [
             (
                 inner(style.min_width, cb_width, extra_width),
                 inner(style.max_width, cb_width, extra_width),
@@ -977,7 +977,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 inner(style.min_height, cb_height, extra_height),
                 inner(style.max_height, cb_height, extra_height),
             ),
-        ]
+        ];
+        // A ratio transfers the other axis's minimum to an axis without one (CSS Sizing 4 §5.2.1; Edge 158, WPT
+        // css-grid `grid-definition/grid-auto-repeat-aspect-ratio-001`: `aspect-ratio: 1/1; min-height: 60px` repeats
+        // `auto-fill` 50 px columns twice, to fill 60 across).
+        if let Some(ratio) = style.aspect_ratio {
+            for (axis, row, reference, other, extra) in [
+                (0, true, cb_height, extra_height, extra_width),
+                (1, false, cb_width, extra_width, extra_height),
+            ] {
+                let minimum = transferred_limits(style, row, ratio, reference, other, extra).minimum;
+                if limits[axis].0.is_none() && minimum.is_finite() {
+                    limits[axis].0 = Some((minimum - extra).max(0.0));
+                }
+            }
+        }
+        limits
     }
 
     /// Truncate the grid pools back to before `frame`.
