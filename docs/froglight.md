@@ -515,13 +515,16 @@ not ported).
 
 ## SVG images and form controls
 
-`lilyframe_host::svg` is the C# host's LilySvg in Rust, with FrogUI's SvgPathParser (curves in 16 segments, arcs in 6 a
-quarter turn) and its small XML reader (SvgXml): paths, rectangles (rounded too), circles, ellipses, lines, polylines,
-polygons; fills and strokes in solid colours with their opacities, `fill-rule`, `stroke-width` (butt caps, round
-joins); transforms; groups and `use`; `<style>` rules by element, class and id, and `style` attributes; the root's
-`viewBox` and `preserveAspectRatio`; a gradient in its first stop's colour; antialiased with five samples down each row
-and exact spans across, in the C#'s arithmetic (single-precision points and transforms as System.Numerics, opacities
-in double, rounding half to even), transparent pixels bled from their neighbours as `LilyImageData.Bled`.
+`lilyframe_host::svg` re-exports LilyFrame's SVG engine, the crate `native/lilyframe-svg` (its README), which the C#
+host calls too, through the core's `lf_svg_*` exports: one code for both hosts. It began as the C# host's LilySvg in
+Rust (FrogUI's SvgPathParser: curves in 16 segments, arcs in 6 a quarter turn; its small XML reader): paths, rectangles
+(rounded too), circles, ellipses, lines, polylines, polygons; fills and strokes with their opacities, `fill-rule`,
+`stroke-width` (butt caps, round joins); transforms; groups and `use`; `<style>` rules by element, class and id, and
+`style` attributes; the root's `viewBox` and `preserveAspectRatio`; antialiased with five samples down each row and
+exact spans across, in the C#'s arithmetic (single-precision points and transforms as System.Numerics, opacities in
+double, rounding half to even), transparent pixels bled from their neighbours as `LilyImageData.Bled`. Since
+`lily/svg`: linear and radial gradients, clip paths, `currentColor`, and text and tspans in the platform's fonts (on
+Windows each glyph drawn by DirectWrite as Edge draws an image's text).
 
 - **SVG images of a page compiled in the process** (`--site`, an iframe's page): read from their file or `data:` URL
   the first time (`ImageStore`), drawn at each size they are shown at; a bundle's page takes the bundle's pictures
@@ -543,7 +546,9 @@ in double, rounding half to even), transparent pixels bled from their neighbours
 Checked: the 41 SVG images LilyFrameDesktop drew into the bundles of the corpus (Wikipedia's icons, Bootstrap's data
 URLs, a 1280×720 poster) drawn again here are identical byte for byte; a page of checkboxes, radio buttons (default
 size, 24 px, 30×16, disabled) and drop-down lists 100.00 % against LilyFrameDesktop in a bundle and with `--site`,
-and after clicks on a checkbox, a label and a radio button's label 100.00 %.
+and after clicks on a checkbox, a label and a radio button's label 100.00 %. With the shared engine (`lily/svg`): the 118
+SVG images the C# host drew through `lf_svg_*` into five bundles (svg-features, media-svg, orig-ecommerce-cart,
+bs5-heroes, tw3-saas-landing) drawn again by the linked crate are identical byte for byte (`svg_check`).
 
 ## Iframes of our own pages
 
