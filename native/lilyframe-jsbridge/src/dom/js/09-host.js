@@ -774,8 +774,24 @@
     return true;
   }
   // document.execCommand's clipboard commands, as Monaco calls them.
-  execClipboard = (command) => {
+  execClipboard = (command, value) => {
     const id = focused;
+    // The editing commands a page calls on a text control (VS Code's Select All in an input box, a script's insertText).
+    if (command === 'selectall') {
+      if (!editable(id)) return false;
+      const el = wrap(id);
+      el.setSelectionRange(0, el.value.length);
+      return true;
+    }
+    if (command === 'inserttext' || command === 'delete' || command === 'forwarddelete') {
+      if (!editable(id)) return false;
+      const el = wrap(id);
+      let [s, e] = [el.selectionStart, el.selectionEnd];
+      if (command === 'inserttext') { editText(id, s, e, String(value ?? ''), 'insertText', String(value ?? '')); return true; }
+      if (s === e) { if (command === 'delete') s = Math.max(0, s - 1); else e = Math.min(el.value.length, e + 1); }
+      if (s !== e) editText(id, s, e, '', command === 'delete' ? 'deleteContentBackward' : 'deleteContentForward');
+      return true;
+    }
     if (command === 'paste') return pasteAction(id, editable(id) ? (t) => { const el = wrap(id); editText(id, el.selectionStart, el.selectionEnd, t, 'insertFromPaste', t); } : null);
     if (command !== 'copy' && command !== 'cut') return false;
     let selected = null, after = null;
