@@ -5,6 +5,7 @@
 pub mod arabic;
 pub mod cascade;
 pub mod casing;
+pub mod clip_path;
 pub mod compiler;
 pub mod computed;
 pub mod css_color;

@@ -31,6 +31,14 @@ pub fn full_path(path: &str) -> String {
     out
 }
 
+/// A path this module builds (Windows' form: `\` separators, as `full_path` gives it) as this platform opens it: as it is
+/// on Windows; elsewhere its separators as `/` (`\Users\a\site\x.svg` is `/Users/a/site/x.svg` on macOS, where a
+/// backslash names no folder). Addresses keep their Windows form (bundles stay byte for byte the C# host's); only the
+/// file system sees this one.
+pub fn os_path(path: &str) -> std::borrow::Cow<'_, str> {
+    if cfg!(windows) { std::borrow::Cow::Borrowed(path) } else { std::borrow::Cow::Owned(path.replace('\\', "/")) }
+}
+
 /// `Path.Combine(a, b)`: `b` when it is rooted, else the two joined by one separator.
 pub fn combine(a: &str, b: &str) -> String {
     let rooted = b.starts_with('\\') || b.starts_with('/') || (b.len() >= 2 && b.as_bytes()[1] == b':');
@@ -306,7 +314,7 @@ pub fn read_image(address: &str) -> Option<Vec<u8>> {
             Some(unescape(data).into_bytes())
         };
     }
-    let bytes = std::fs::read(address).ok()?;
+    let bytes = std::fs::read(&*os_path(address)).ok()?;
     (bytes.len() <= 32 * 1024 * 1024).then_some(bytes)
 }
 
@@ -674,7 +682,7 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
     CompileOptions {
         load_stylesheet: Some(Rc::new(move |href: &str| {
             Some(match resolve(&r1, &d1, href) {
-                Some(css) => match std::fs::read(&css).map(|b| decode_text(&b)) {
+                Some(css) => match std::fs::read(&*os_path(&css)).map(|b| decode_text(&b)) {
                     Ok(text) => rebase_urls(&text, &directory_of(&css), &r1),
                     Err(_) => String::new(),
                 },
@@ -694,7 +702,7 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
 /// Compiles the page `page` of the site in `folder` with `options` (as `StaticSite.Compile`, offline).
 pub fn compile_site(folder: &str, page: &str, options: CompileOptions) -> std::io::Result<CompiledPage> {
     let (options, file) = site_options(folder, page, options);
-    let html = decode_text(&std::fs::read(&file)?);
+    let html = decode_text(&std::fs::read(&*os_path(&file))?);
     Ok(compile(&html, options))
 }
 

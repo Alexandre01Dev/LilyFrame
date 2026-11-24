@@ -837,6 +837,28 @@ fn ws_len(s: &str) -> usize {
     s.chars().take_while(|c| c.is_whitespace()).map(char::len_utf8).sum()
 }
 
+/// Where a math function at `at` ends (after its closing parenthesis), as the C# `FontShorthand` regex matches one:
+/// `(?:calc|clamp|min|max)\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)`, parentheses nested three deep at most.
+fn math_function_end(value: &str, at: usize) -> Option<usize> {
+    let rest = &value[at..];
+    let open = ["calc(", "clamp(", "min(", "max("].iter().find(|f| rest.starts_with(**f))?.len();
+    let mut depth = 1;
+    for (i, c) in rest[open..].char_indices() {
+        match c {
+            '(' if depth == 3 => return None,
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at + open + i + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// The C# `FontShorthand` regex.
 pub fn font_shorthand(value: &str) -> Option<FontShorthand<'_>> {
     let b = value.as_bytes();
@@ -857,10 +879,10 @@ pub fn font_shorthand(value: &str) -> Option<FontShorthand<'_>> {
         break;
     }
     let pre = &value[..i];
-    // (?<size>[+]?(?:\d+\.?\d*|\.\d+)(?:px|em|rem|%|pt|vw|vh|ex|ch)|keywords|0)
+    // (?<size>math|[+]?(?:\d+\.?\d*|\.\d+)(?:px|em|rem|%|pt|vw|vh|ex|ch)|keywords|0)
     let size_start = i;
-    let mut size_end = None;
-    {
+    let mut size_end = math_function_end(value, i);
+    if size_end.is_none() {
         let mut j = i;
         if j < b.len() && b[j] == b'+' {
             j += 1;
@@ -887,17 +909,21 @@ pub fn font_shorthand(value: &str) -> Option<FontShorthand<'_>> {
     }
     let mut j = size_end?;
     let size = &value[size_start..j];
-    // (?:\s*/\s*(?<lh>[^\s]+))?
+    // (?:\s*/\s*(?<lh>math|[^\s]+))?: the first that the family can follow (whitespace, then something), else none.
     let mut line_height = None;
     {
         let mut k = j + ws_len(&value[j..]);
         if value[k..].starts_with('/') {
             k += 1;
             k += ws_len(&value[k..]);
-            let lh_len = value[k..].find(|c: char| c.is_whitespace()).unwrap_or(value.len() - k);
-            if lh_len > 0 {
-                line_height = Some(&value[k..k + lh_len]);
-                j = k + lh_len;
+            let run = value[k..].find(|c: char| c.is_whitespace()).unwrap_or(value.len() - k);
+            let ends = [math_function_end(value, k), (run > 0).then_some(k + run)];
+            if let Some(end) = ends.into_iter().flatten().find(|&end| {
+                let ws = ws_len(&value[end..]);
+                ws > 0 && end + ws < value.len()
+            }) {
+                line_height = Some(&value[k..end]);
+                j = end;
             }
         }
     }

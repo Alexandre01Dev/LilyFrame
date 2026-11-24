@@ -7,6 +7,7 @@ use crate::{LayoutError, MAX_NODES, UiNode, UiRect, layout};
 
 mod document;
 mod reuse;
+mod svg;
 mod text;
 pub use document::{
     UiDocumentHandle, lf_ui_document_abi_version, lf_ui_document_add_font, lf_ui_document_apply,
@@ -20,6 +21,7 @@ pub use document::{
 pub use reuse::{
     UiContext, lf_ui_context_create, lf_ui_context_destroy, lf_ui_context_layout_batch,
 };
+pub use svg::{lf_svg_abi_version, lf_svg_natural_size, lf_svg_render};
 pub use text::{
     UiTextFont, lf_ui_text_abi_version, lf_ui_text_font_create, lf_ui_text_font_destroy,
     lf_ui_text_measure,

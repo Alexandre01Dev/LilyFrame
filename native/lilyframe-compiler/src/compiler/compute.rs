@@ -183,7 +183,16 @@ impl Compilation {
                 (Some(w), Some(h)) if w > 0.0 && h > 0.0 => w / h,
                 _ => view_box_ratio(self.dom[element].attr("viewbox")),
             };
-            if ratio > 0.0 {
+            if ratio > 0.0 && width.is_none() && height.is_none() && s.width.unit == UiLength::Auto.unit && s.height.unit == UiLength::Auto.unit {
+                // A ratio and no size at all (a view box alone): Chromium stretches it across its containing block (CSS 2
+                // §10.3.2's suggestion), its height by the ratio, and its min- and max-content contributions are nothing
+                // (0 by 0 in an inline-block, a float or a table cell; flex items share the line). The C# host's d3979b61.
+                if s.aspect_ratio == 0.0 {
+                    s.aspect_ratio = ratio;
+                }
+                s.width = UiLength::Stretch;
+                self.natural = Some((0.0, 0.0));
+            } else if ratio > 0.0 {
                 if s.aspect_ratio == 0.0 {
                     s.aspect_ratio = ratio;
                 }
@@ -282,8 +291,34 @@ impl Compilation {
             .rev()
             .find(|d| d.declaration.property == "fill")
             .map(|d| resolved(d.declaration.value.trim(), &custom));
+        // The page's rules on what the svg holds (and on what its uses point to elsewhere): their SVG properties, as a
+        // style before the element's own, since Edge cascades the page's CSS into an inline svg and presentation
+        // attributes lose to it (sb-new-age's gradient stops take their stop-color from the page).
+        let mut walk: Vec<ElementId> = self.dom[svg].children.clone();
+        {
+            let by_id = self.elements_by_id.as_ref().unwrap();
+            walk.extend(referenced.iter().filter_map(|id| by_id.get(id).copied()).filter(|&t| !is_inside(&self.dom, t, svg)));
+        }
+        let mut page_styles: std::collections::HashMap<ElementId, String> = std::collections::HashMap::new();
+        while let Some(e) = walk.pop() {
+            if self.dom[e].is_text() || self.dom[e].tag == "script" || self.dom[e].tag == "foreignobject" {
+                continue;
+            }
+            walk.extend(self.dom[e].children.iter().copied());
+            let cascaded = self.cascade.cascade(&self.dom, e, None, &mut Vec::new());
+            let mut parts: Vec<String> = Vec::new();
+            for property in SVG_PAGE_PROPERTIES {
+                if let Some(d) = cascaded.iter().rev().find(|d| d.declaration.property == property) {
+                    parts.push(format!("{property}:{}", replace_current_color(&resolved(d.declaration.value.trim(), &custom), &color)));
+                }
+            }
+            if !parts.is_empty() {
+                page_styles.insert(e, parts.join(";"));
+            }
+        }
         let by_id = self.elements_by_id.as_ref().unwrap();
         let mut markup = String::new();
+        #[allow(clippy::too_many_arguments)]
         fn write(
             dom: &crate::html::Dom,
             by_id: &std::collections::HashMap<String, ElementId>,
@@ -294,9 +329,11 @@ impl Compilation {
             fill: &Option<String>,
             referenced: &[String],
             custom: &crate::computed::CustomProperties,
+            page_styles: &std::collections::HashMap<ElementId, String>,
             markup: &mut String,
         ) {
             let el = &dom[e];
+            let page_style = if root { None } else { page_styles.get(&e) };
             if el.is_text() {
                 markup.push_str(&html_encode(el.text.as_deref().unwrap_or("")));
                 return;
@@ -319,6 +356,9 @@ impl Compilation {
                 if root && matches!(name.as_str(), "xmlns" | "style" | "width" | "height" | "class") {
                     continue;
                 }
+                if page_style.is_some() && name == "style" {
+                    continue;
+                }
                 let attribute = match name.as_str() {
                     "viewbox" => "viewBox",
                     "preserveaspectratio" => "preserveAspectRatio",
@@ -337,26 +377,37 @@ impl Compilation {
                     markup.push('"');
                 }
             }
+            if let Some(page) = page_style {
+                // The page's declarations, then the element's own style (which wins over them).
+                let own = el.attr("style").map(|s| replace_current_color(&resolved(s, custom), color));
+                let style = match own {
+                    Some(own) => format!("{page};{own}"),
+                    None => page.clone(),
+                };
+                markup.push_str(" style=\"");
+                markup.push_str(&html_encode(&style));
+                markup.push('"');
+            }
             markup.push('>');
             if root && !referenced.is_empty() {
                 markup.push_str("<defs>");
                 for id in referenced {
                     if let Some(&target) = by_id.get(id) {
                         if !is_inside(dom, target, svg) {
-                            write(dom, by_id, target, false, svg, color, fill, referenced, custom, markup);
+                            write(dom, by_id, target, false, svg, color, fill, referenced, custom, page_styles, markup);
                         }
                     }
                 }
                 markup.push_str("</defs>");
             }
             for &child in &el.children {
-                write(dom, by_id, child, false, svg, color, fill, referenced, custom, markup);
+                write(dom, by_id, child, false, svg, color, fill, referenced, custom, page_styles, markup);
             }
             markup.push_str("</");
             markup.push_str(tag);
             markup.push('>');
         }
-        write(&self.dom, by_id, svg, true, svg, &color, &fill, &referenced, &custom, &mut markup);
+        write(&self.dom, by_id, svg, true, svg, &color, &fill, &referenced, &custom, &page_styles, &mut markup);
         let address = format!("data:image/svg+xml,{}", escape_data_string(&markup));
         let mut image = Image::new(&address);
         image.size = "100% 100%".into();
@@ -366,15 +417,16 @@ impl Compilation {
     }
 
     /// An image's natural size: its file's (its address, `image_source`), else its width and height attributes'.
-    pub(crate) fn natural_size(&self, element: ElementId) -> Option<(f64, f64)> {
-        let e = &self.dom[element];
-        if let Some(src) = self.image_source(element) {
+    pub(crate) fn natural_size(&mut self, element: ElementId) -> Option<(f64, f64)> {
+        // A srcset candidate's file at its density: a 1900w file shown for 1000 CSS px is 1000 wide (HTML §4.8.4.3.6).
+        if let Some((src, density)) = self.image_choice(element) {
             if let Some((w, h)) = self.options.image_size.as_ref().and_then(|f| f(&src)) {
                 if w > 0.0 && h > 0.0 {
-                    return Some((w, h));
+                    return Some((w / density, h / density));
                 }
             }
         }
+        let e = &self.dom[element];
         let (Some(w), Some(h)) = (e.attr("width"), e.attr("height")) else { return None };
         match (parse_double(w), parse_double(h)) {
             (Some(aw), Some(ah)) if aw > 0.0 && ah > 0.0 => Some((aw, ah)),
@@ -382,12 +434,20 @@ impl Compilation {
         }
     }
 
-    /// An image's address as Chromium picks it (the C# `ImageSource`, c3bb5009): in a `<picture>`, the first `<source>`
-    /// before it whose `media` holds and whose type this host decodes (WebP, AVIF, JPEG XL and HEIC passed over), by its
-    /// srcset; else its `src`, else its own srcset. None for none.
-    pub(crate) fn image_source(&self, image: ElementId) -> Option<String> {
+    /// An image's address as Chromium picks it (`image_choice`); None for none.
+    pub(crate) fn image_source(&mut self, image: ElementId) -> Option<String> {
+        self.image_choice(image).map(|(source, _)| source)
+    }
+
+    /// An image's address and density as Chromium picks them (the C# `ImageChoice`, 324aa4bc): in a `<picture>`, the
+    /// first `<source>` before it whose `media` holds and whose type this host decodes (WebP, AVIF, JPEG XL and HEIC passed
+    /// over), by its srcset and sizes; else the img's own srcset (its `src` a 1x candidate when the set has no width
+    /// descriptor and no 1x), else its `src`. Among a set's candidates, Chromium's choice at a device scale of 1
+    /// (HTMLSrcsetParser's SelectionLogic). None for none.
+    pub(crate) fn image_choice(&mut self, image: ElementId) -> Option<(String, f64)> {
         if let Some(picture) = self.dom[image].parent.filter(|&p| self.dom[p].tag == "picture") {
-            for &source in &self.dom[picture].children {
+            let children = self.dom[picture].children.clone();
+            for source in children {
                 if source == image {
                     break;
                 }
@@ -395,27 +455,157 @@ impl Compilation {
                 if s.tag != "source" {
                     continue;
                 }
-                // `cascade.Holds([media])`: a list that cannot be answered holds.
-                if let Some(media) = s.attr("media").map(str::trim).filter(|m| !m.is_empty())
-                    && self.cascade.evaluate(media) == Some(false)
-                {
-                    continue;
+                // A source chosen by a media query: the image is chosen again when the viewport changes (`cascade.Holds`:
+                // a list that cannot be answered holds).
+                if let Some(media) = s.attr("media").map(str::trim).filter(|m| !m.is_empty()).map(str::to_string) {
+                    self.chosen_by_viewport(image);
+                    if self.cascade.evaluate(&media) == Some(false) {
+                        continue;
+                    }
                 }
+                let s = &self.dom[source];
                 if matches!(s.attr("type").unwrap_or("").trim().to_lowercase().as_str(), "image/webp" | "image/avif" | "image/jxl" | "image/heic")
                 {
                     continue;
                 }
-                if let Some(chosen) = srcset_candidate(s.attr("srcset"))
-                    && !undecoded(&chosen)
+                let (srcset, sizes) = (s.attr("srcset").map(str::to_string), s.attr("sizes").map(str::to_string));
+                if let Some(chosen) = self.pick(image, srcset.as_deref(), sizes.as_deref(), None)
+                    && !undecoded(&chosen.0)
                 {
                     return Some(chosen);
                 }
             }
         }
-        match self.dom[image].attr("src").map(str::trim) {
-            Some(src) if !src.is_empty() => Some(src.to_string()),
-            _ => srcset_candidate(self.dom[image].attr("srcset")),
+        let e = &self.dom[image];
+        let src = e.attr("src").map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let (srcset, sizes) = (e.attr("srcset").map(str::to_string), e.attr("sizes").map(str::to_string));
+        self.pick(image, srcset.as_deref(), sizes.as_deref(), src.as_deref())
+    }
+
+    /// An image whose choice follows the viewport (a source's media, sizes): chosen again when it is resized (its style
+    /// computed again, its natural size patched; the C# host's ChosenByViewport, 84973f1a).
+    fn chosen_by_viewport(&mut self, image: ElementId) {
+        if self.options.states {
+            self.viewport_elements.insert(image);
         }
+    }
+
+    /// A srcset's candidate as Chromium picks it at a device scale of 1, its src a 1x candidate where it counts.
+    fn pick(&mut self, image: ElementId, srcset: Option<&str>, sizes: Option<&str>, src: Option<&str>) -> Option<(String, f64)> {
+        let parsed = srcset_candidates(srcset.unwrap_or(""));
+        let widths = parsed.iter().any(|c| c.1 == 'w');
+        // Width descriptors: densities from sizes, whose conditions and default (100vw) follow the viewport.
+        if widths {
+            self.chosen_by_viewport(image);
+        }
+        let source_size = if widths { self.source_size(sizes) } else { 0.0 };
+        let mut candidates: Vec<(String, f64)> = Vec::new();
+        for (url, kind, value) in parsed {
+            let density = match kind {
+                'w' => {
+                    if source_size > 0.0 {
+                        value / source_size
+                    } else {
+                        0.0
+                    }
+                }
+                'x' => value,
+                _ => 1.0,
+            };
+            if density > 0.0 && density.is_finite() {
+                candidates.push((url, density));
+            }
+        }
+        if let Some(src) = src
+            && !widths
+            && !candidates.iter().any(|c| c.1 == 1.0)
+        {
+            candidates.push((src.to_string(), 1.0));
+        }
+        if candidates.is_empty() {
+            return None;
+        }
+        // By density, the first of each density kept (a stable sort keeps them in their order).
+        candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let mut unique: Vec<(String, f64)> = Vec::new();
+        for c in candidates {
+            if unique.last().is_none_or(|u| u.1 != c.1) {
+                unique.push(c);
+            }
+        }
+        let scale = 1.0f64;
+        let mut i = 0;
+        while i + 1 < unique.len() {
+            let next = unique[i + 1].1;
+            if next < scale {
+                i += 1;
+                continue;
+            }
+            let current = unique[i].1;
+            if (scale <= 1.0 && scale > current) || scale >= (current * next).sqrt() {
+                i += 1;
+            }
+            break;
+        }
+        Some(unique.swap_remove(i.min(unique.len() - 1)))
+    }
+
+    /// The sizes attribute's length (HTML §4.8.4.3.11): its first entry whose media condition holds; 100vw without one.
+    fn source_size(&mut self, sizes: Option<&str>) -> f64 {
+        for entry in super::paint::split_top_level(sizes.unwrap_or(""), ',') {
+            let item = entry.trim();
+            if item.is_empty() {
+                continue;
+            }
+            // Its length is its last token (a function's whole call); what is before it, its media condition.
+            let chars: Vec<(usize, char)> = item.char_indices().collect();
+            let start: usize;
+            if item.ends_with(')') {
+                let mut depth = 0;
+                let mut k = chars.len() as isize - 1;
+                while k >= 0 {
+                    let ch = chars[k as usize].1;
+                    depth += if ch == ')' { 1 } else if ch == '(' { -1 } else { 0 };
+                    if depth == 0 {
+                        break;
+                    }
+                    k -= 1;
+                }
+                while k > 0 && (chars[k as usize - 1].1.is_ascii_alphabetic() || chars[k as usize - 1].1 == '-') {
+                    k -= 1;
+                }
+                // A condition's parenthesis, with no length after it: not an entry.
+                if k < 0 || chars[k as usize].1 == '(' {
+                    continue;
+                }
+                start = chars[k as usize].0;
+            } else {
+                start = item.rfind([' ', '\t', '\n', ')']).map_or(0, |p| p + 1);
+            }
+            let (length, condition) = (&item[start..], item[..start].trim());
+            if !condition.is_empty() && self.cascade.evaluate(condition) == Some(false) {
+                continue;
+            }
+            if let Some(px) = self.size_length(length) {
+                return px;
+            }
+        }
+        self.viewport_width
+    }
+
+    /// A source size's length in CSS px: px, vw, vh, vmin, vmax, em and rem (the initial font size, 16 px).
+    fn size_length(&mut self, length: &str) -> Option<f64> {
+        let v = super::lower_invariant(length.trim());
+        let (w, h) = (self.viewport_width, self.viewport_height);
+        for (unit, factor) in [("vmin", w.min(h) / 100.0), ("vmax", w.max(h) / 100.0), ("vw", w / 100.0), ("vh", h / 100.0), ("rem", 16.0), ("em", 16.0), ("px", 1.0)] {
+            if let Some(number) = v.strip_suffix(unit)
+                && let Some(n) = parse_double(number)
+                && n >= 0.0
+            {
+                return Some(n * factor);
+            }
+        }
+        (v == "0").then_some(0.0)
     }
 
     /// The element's background images, the top one with the lower ones chained under it (`Image::under`): every
@@ -902,6 +1092,34 @@ fn view_box_ratio(view_box: Option<&str>) -> f64 {
     }
 }
 
+/// The SVG properties an inline svg's elements take from the page's rules (`inline_svg`), in the order they are written.
+const SVG_PAGE_PROPERTIES: [&str; 24] = [
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "stroke",
+    "stroke-width",
+    "stroke-opacity",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-miterlimit",
+    "stop-color",
+    "stop-opacity",
+    "opacity",
+    "display",
+    "visibility",
+    "clip-rule",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "text-anchor",
+    "dominant-baseline",
+    "letter-spacing",
+];
+
 fn is_inside(dom: &crate::html::Dom, e: ElementId, ancestor: ElementId) -> bool {
     let mut at = Some(e);
     while let Some(x) = at {
@@ -978,25 +1196,58 @@ fn undecoded(url: &str) -> bool {
     path.ends_with(".webp") || path.ends_with(".avif") || path.ends_with(".jxl")
 }
 
-/// A srcset's 1x candidate, else its first (a data: URL taken whole: its commas are its own). The C# `Candidate`.
-fn srcset_candidate(srcset: Option<&str>) -> Option<String> {
-    let set = srcset?.trim();
-    if set.is_empty() {
-        return None;
-    }
-    if set.len() >= 5 && set.as_bytes()[..5].eq_ignore_ascii_case(b"data:") {
-        return Some(set.split(' ').next().unwrap_or("").to_string());
-    }
-    let mut first: Option<&str> = None;
-    for candidate in set.split(',') {
-        let parts: Vec<&str> = candidate.trim().split(' ').filter(|p| !p.is_empty()).collect();
-        if parts.is_empty() {
+/// A srcset's candidates (HTML §4.8.4.3.10): each URL a run of characters up to a space (a data: URL keeps its commas),
+/// then its descriptor (w, x, or none; h ignored). A candidate with a malformed descriptor is dropped. The C#
+/// `SrcsetCandidates` (324aa4bc).
+fn srcset_candidates(srcset: &str) -> Vec<(String, char, f64)> {
+    let mut result = Vec::new();
+    let b = srcset.as_bytes();
+    let next_char = |i: usize| srcset[i..].chars().next().unwrap();
+    let mut i = 0;
+    while i < b.len() {
+        while i < b.len() && (next_char(i).is_whitespace() || b[i] == b',') {
+            i += next_char(i).len_utf8();
+        }
+        if i >= b.len() {
+            break;
+        }
+        let start = i;
+        while i < b.len() && !next_char(i).is_whitespace() {
+            i += next_char(i).len_utf8();
+        }
+        let mut url = &srcset[start..i];
+        let mut descriptors = "";
+        if url.ends_with(',') {
+            url = url.trim_end_matches(',');
+        } else {
+            let (mut depth, from) = (0, i);
+            while i < b.len() && (depth > 0 || b[i] != b',') {
+                depth += if b[i] == b'(' { 1 } else if b[i] == b')' { -1 } else { 0 };
+                i += next_char(i).len_utf8();
+            }
+            descriptors = srcset[from..i].trim();
+        }
+        if url.is_empty() {
             continue;
         }
-        first.get_or_insert(parts[0]);
-        if parts.len() == 1 || parts[1] == "1x" {
-            return Some(parts[0].to_string());
+        let (mut kind, mut value, mut bad) = ('\0', 0.0, false);
+        for d in descriptors.split(' ').filter(|d| !d.is_empty()) {
+            let last_char = d.chars().last().unwrap();
+            let last = last_char.to_lowercase().next().unwrap_or(last_char);
+            let number = &d[..d.len() - last_char.len_utf8()];
+            if matches!(last, 'w' | 'x')
+                && kind == '\0'
+                && let Some(v) = parse_double(number)
+                && v > 0.0
+            {
+                (kind, value) = (last, v);
+            } else if last != 'h' {
+                bad = true;
+            }
+        }
+        if !bad {
+            result.push((url.to_string(), kind, value));
         }
     }
-    first.map(str::to_string)
+    result
 }
