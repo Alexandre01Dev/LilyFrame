@@ -37,6 +37,7 @@ const SET: TextStyle = TextStyle {
     word_spacing: 0.0,
     indent: crate::text::TextIndent::NONE,
     kerning: crate::text::FontKerning::Auto,
+    wrap: crate::text::TextWrap::NORMAL,
     white_space: crate::text::WhiteSpace::Normal,
     align: crate::text::TextAlign::Start,
 };
@@ -7764,6 +7765,88 @@ fn calc_lengths_lay_out_as_chromium_evaluates_them() {
     assert_eq!((rects[2].0, rects[2].2), (-70.0, 130.0));
     assert_eq!((rects[3].0, rects[3].2), (0.0, 300.0));
     assert_eq!(rects[5].2, 80.0);
+}
+
+/// In a run of lines, `overflow-wrap: break-word` breaks a word that does not fit a line of its own where it overflows
+/// (CSS Text 3 §5.5, document ABI 41), also inside an inline box that starts the line: "abcdefghij" in 30 (letters 8
+/// wide) takes four lines of 18, 24 wide; `word-break: break-all` fills each line ("ab cdefgh": three lines).
+#[test]
+fn a_run_breaks_a_word_that_overflows_its_line() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    use crate::text::{OverflowWrap, TextWrap, WordBreak};
+    for (wrap, string, in_span, lines) in [
+        (TextWrap { overflow: OverflowWrap::BreakWord, word_break: WordBreak::Normal }, "abcdefghij", false, 4.0),
+        (TextWrap { overflow: OverflowWrap::BreakWord, word_break: WordBreak::Normal }, "abcdefghij", true, 4.0),
+        (TextWrap::NORMAL, "abcdefghij", false, 1.0),
+        (TextWrap { overflow: OverflowWrap::Normal, word_break: WordBreak::BreakAll }, "ab cdefgh", false, 3.0),
+    ] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = sized(30.0, 0.0);
+        container.layout.display = Display::Block;
+        container.layout.height = Length::Auto;
+        container.strut = Some(Strut { font, style: SET });
+        let mut leaf = text_leaf(Style::default(), font, &mut text, string);
+        leaf.layout.inline = true;
+        if let Some(leaf_text) = leaf.text.as_mut() {
+            leaf_text.style.wrap = wrap;
+        }
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        if in_span {
+            let mut span = Style::default();
+            span.layout.display = Display::Block;
+            span.layout.inline = true;
+            span.layout.shrink = 1.0;
+            span.layout.position = Position::Static;
+            span.strut = Some(Strut { font, style: SET });
+            operations.push(insert(Some(1), span));
+            operations.push(insert(Some(2), leaf));
+        } else {
+            operations.push(insert(Some(1), leaf));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1].3, lines * 18.0, "{wrap:?} {string} {in_span}: {rects:?}");
+    }
+}
+
+/// A run's min-content size counts a word that may break anywhere letter by letter (`overflow-wrap: anywhere`,
+/// Edge 158 probed): a flex item of "abcdefghij" (letters 8) shrinks to its 30 wide row and takes four lines;
+/// with `break-word` its min-content keeps the word whole, 80, on one line.
+#[test]
+fn a_run_s_min_content_breaks_an_anywhere_word() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    use crate::text::{OverflowWrap, TextWrap, WordBreak};
+    for (overflow, expected) in [(OverflowWrap::Anywhere, (30.0, 72.0)), (OverflowWrap::BreakWord, (80.0, 18.0))] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut row = sized(30.0, 0.0);
+        row.layout.height = Length::Auto;
+        row.layout.position = Position::Static;
+        let mut item = sized(0.0, 0.0);
+        item.layout.display = Display::Block;
+        (item.layout.width, item.layout.height) = (Length::Auto, Length::Auto);
+        item.layout.shrink = 1.0;
+        item.strut = Some(Strut { font, style: SET });
+        let mut leaf = text_leaf(Style::default(), font, &mut text, "abcdefghij");
+        leaf.layout.inline = true;
+        if let Some(leaf_text) = leaf.text.as_mut() {
+            leaf_text.style.wrap = TextWrap { overflow, word_break: WordBreak::Normal };
+        }
+        let ids = apply(
+            &mut document,
+            &[insert(None, root), insert(Some(0), row), insert(Some(1), item), insert(Some(2), leaf)],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[2].2, rects[2].3), expected, "{overflow:?}");
+    }
 }
 
 /// A block inside an inline box (CSS 2.1 §9.2.1.1), as Edge 158 lays it out: the line before it ends, the block takes

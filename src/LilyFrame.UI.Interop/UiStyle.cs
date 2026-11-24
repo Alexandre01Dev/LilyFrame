@@ -655,6 +655,27 @@ public enum UiFontKerning : uint
 }
 
 /// <summary>
+/// CSS <c>overflow-wrap</c> (bits 0 and 1) and <c>word-break</c> (bits 2 and 3) of a text, document ABI 41
+/// (<c>LF_UI_TEXT_FLAGS_*</c>): one value of each, or-ed; zero is <c>normal</c> for both.
+/// </summary>
+[Flags]
+public enum UiTextFlags : uint
+{
+    /// <summary>Both <c>normal</c>.</summary>
+    None = 0,
+    /// <summary><c>overflow-wrap: break-word</c>: a word that does not fit a line of its own breaks where it overflows.</summary>
+    OverflowWrapBreakWord = 1,
+    /// <summary><c>overflow-wrap: anywhere</c>: the same, and min-content sizes break it anywhere too.</summary>
+    OverflowWrapAnywhere = 2,
+    /// <summary><c>word-break: break-all</c>: lines break between any two letters.</summary>
+    WordBreakBreakAll = 1 << 2,
+    /// <summary><c>word-break: keep-all</c>.</summary>
+    WordBreakKeepAll = 2 << 2,
+    /// <summary><c>word-break: break-word</c>: <c>normal</c> with <c>overflow-wrap: anywhere</c>.</summary>
+    WordBreakBreakWord = 3 << 2,
+}
+
+/// <summary>
 /// A text leaf's CSS <c>text-align</c> (<c>LF_UI_TEXT_ALIGN_*</c>, document ABI 11), left to right: where each line goes
 /// in the content box. Paint only: patching it alone lays nothing out again. A line wider than the box is at the start.
 /// </summary>
@@ -1241,7 +1262,11 @@ public record struct UiStyle
     /// kerning pairs. Patched with <see cref="UiStyleFields.Content"/>.
     /// </summary>
     public UiFontKerning FontKerning;
-    private uint _textReserved;
+    /// <summary>
+    /// CSS <c>overflow-wrap</c> and <c>word-break</c> of a text (document ABI 41): one value of each, or-ed. Patched
+    /// with <see cref="UiStyleFields.Content"/>.
+    /// </summary>
+    public UiTextFlags TextFlags;
 
     /// <summary>
     /// Sets a grid container's strings, ranges of the batch's text (from <see cref="UiBatchText.Append(string)"/>; an
@@ -1447,6 +1472,7 @@ public record struct UiStyle
             masked.LetterSpacing = LetterSpacing;
             masked.WordSpacing = WordSpacing;
             masked.FontKerning = FontKerning;
+            masked.TextFlags = TextFlags;
             masked.TextIndent = TextIndent;
             masked.WhiteSpace = WhiteSpace;
             masked.TextAlign = TextAlign;

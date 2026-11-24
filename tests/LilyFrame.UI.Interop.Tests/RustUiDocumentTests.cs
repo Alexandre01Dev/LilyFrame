@@ -73,7 +73,7 @@ public sealed class RustUiDocumentTests
             ("WritingMode", 772), ("Float", 776), ("Clear", 780),
             ("Contain", 784), ("LineClamp", 788), ("ContainIntrinsicWidth", 792), ("ContainIntrinsicHeight", 808),
             ("Transform", 824), ("TextIndent", 904), ("WordSpacing", 920), ("FontKerning", 928),
-            ("_textReserved", 932));
+            ("TextFlags", 932));
         Assert.Equal((0u, 1u, 2u), ((uint)UiFontKerning.Auto, (uint)UiFontKerning.Normal, (uint)UiFontKerning.None));
         Assert.Equal((1u, 3u, 2u), ((uint)UiWhiteSpace.NoWrap, (uint)UiTextAlign.Justify, (uint)UiLineHeightUnit.Length));
         Assert.Equal((2u, 3u, 4u, 5u), ((uint)UiWhiteSpace.Pre, (uint)UiWhiteSpace.PreWrap, (uint)UiWhiteSpace.PreLine,

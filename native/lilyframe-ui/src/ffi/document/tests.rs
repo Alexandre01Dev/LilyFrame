@@ -1642,6 +1642,35 @@ fn text_indent_and_word_spacing_round_trip_through_the_abi() {
     }
 }
 
+/// A text's `overflow-wrap` and `word-break` decode from `text_flags` under the content mask and encode back (document
+/// ABI 41); an `overflow-wrap` past `anywhere` or a flag past `word-break` is malformed (that test is with
+/// `font-kerning`'s).
+#[test]
+fn text_flags_round_trip_through_the_abi() {
+    use crate::text::{OverflowWrap, TextWrap, WordBreak};
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    for (flags, wrap) in [
+        (0, TextWrap::NORMAL),
+        (1, TextWrap { overflow: OverflowWrap::BreakWord, word_break: WordBreak::Normal }),
+        (2, TextWrap { overflow: OverflowWrap::Anywhere, word_break: WordBreak::Normal }),
+        (4, TextWrap { overflow: OverflowWrap::Normal, word_break: WordBreak::BreakAll }),
+        (8, TextWrap { overflow: OverflowWrap::Normal, word_break: WordBreak::KeepAll }),
+        (13, TextWrap { overflow: OverflowWrap::BreakWord, word_break: WordBreak::BreakWord }),
+    ] {
+        let raw = RawStyle {
+            font_size: 16.0,
+            text_flags: flags,
+            ..base
+        };
+        let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+        assert_eq!(style.strut.expect("a container's text fields are its strut").style.wrap, wrap);
+        assert_eq!(raw_style(&style).text_flags, flags);
+        if flags != 0 {
+            assert!(decode_style(&raw, FIELD_ALL & !fields::CONTENT, semantic_fields::ALL).is_none());
+        }
+    }
+}
+
 /// A text's `font-kerning` decodes under the content mask and encodes back (document ABI 39); an unknown value or a
 /// nonzero reserved word is malformed.
 #[test]
@@ -1675,9 +1704,15 @@ fn font_kerning_round_trips_through_the_abi() {
             font_kerning: 3,
             ..base
         },
+        // A text flag past `word-break` (document ABI 41), and an `overflow-wrap` past `anywhere`.
         RawStyle {
             font_size: 16.0,
-            text_reserved: 1,
+            text_flags: 1 << 4,
+            ..base
+        },
+        RawStyle {
+            font_size: 16.0,
+            text_flags: 3,
             ..base
         },
     ] {

@@ -30,6 +30,7 @@ const STYLE: TextStyle = TextStyle {
     word_spacing: 0.0,
     indent: crate::text::TextIndent::NONE,
     kerning: crate::text::FontKerning::Auto,
+    wrap: crate::text::TextWrap::NORMAL,
     white_space: WhiteSpace::Normal,
     align: TextAlign::Start,
 };
@@ -893,6 +894,7 @@ fn text_kerns_across_inline_boxes_that_take_no_room() {
     // `font-kerning: none` on the first, the second or both.
     const UNKERNED: TextStyle = TextStyle {
         kerning: crate::text::FontKerning::None,
+        wrap: crate::text::TextWrap::NORMAL,
         ..STYLE
     };
     for (first, second) in [(UNKERNED, STYLE), (STYLE, UNKERNED), (UNKERNED, UNKERNED)] {

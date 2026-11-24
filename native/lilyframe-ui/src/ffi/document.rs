@@ -27,7 +27,9 @@ use crate::retained::{
     PointerInput, RetainedError, Role, SceneCommand, Strut, Style, StylePatch, Text, UiDocument,
     access, cursor, fields, pointer_flags, semantic_fields, user_select,
 };
-use crate::text::{FontKerning, LineHeight, TextAlign, TextIndent, TextStyle, WhiteSpace};
+use crate::text::{
+    FontKerning, LineHeight, OverflowWrap, TextAlign, TextIndent, TextStyle, TextWrap, WhiteSpace, WordBreak,
+};
 
 mod accessibility;
 mod cssom;
@@ -459,10 +461,10 @@ pub struct RawStyle {
     /// (any sign), under `LF_UI_FIELD_CONTENT` (document ABI 38).
     pub text_indent: RawLength,
     pub word_spacing: f64,
-    /// A text's `font-kerning` (`LF_UI_FONT_KERNING_*`) and a reserved zero word, under `LF_UI_FIELD_CONTENT`
-    /// (document ABI 39).
+    /// A text's `font-kerning` (`LF_UI_FONT_KERNING_*`, document ABI 39) and its `LF_UI_TEXT_FLAGS_*` (document ABI
+    /// 41: `overflow-wrap` and `word-break`), under `LF_UI_FIELD_CONTENT`.
     pub font_kerning: u32,
-    pub text_reserved: u32,
+    pub text_flags: u32,
 }
 
 /// `lf_ui_grid_line`: one end of a grid item's placement: `LF_UI_GRID_LINE_*`, an integer and a name in the batch's
@@ -1867,7 +1869,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         && zero_length(&raw.text_indent)
         && raw.word_spacing.to_bits() == 0
         && raw.font_kerning == 0
-        && raw.text_reserved == 0;
+        && raw.text_flags == 0;
     let text_style = || {
         Some(TextStyle {
             font_size: raw.font_size,
@@ -1883,10 +1885,8 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
                 _ => return None,
             },
             indent: text_indent(&raw.text_indent)?,
-            kerning: match raw.text_reserved {
-                0 => *FONT_KERNINGS.get(raw.font_kerning as usize)?,
-                _ => return None,
-            },
+            kerning: *FONT_KERNINGS.get(raw.font_kerning as usize)?,
+            wrap: text_wrap(raw.text_flags)?,
         })
     };
     field!(
@@ -2055,6 +2055,29 @@ fn text_indent(raw: &RawLength) -> Option<TextIndent> {
         }),
         _ => None,
     }
+}
+
+/// `LF_UI_TEXT_FLAGS_*` (document ABI 41): `overflow-wrap` in bits 0 and 1, `word-break` in bits 2 and 3, the others
+/// zero.
+const TEXT_FLAGS_OVERFLOW_WRAP: u32 = 0b11;
+const TEXT_FLAGS_WORD_BREAK: u32 = 0b1100;
+const OVERFLOW_WRAPS: [OverflowWrap; 3] = [OverflowWrap::Normal, OverflowWrap::BreakWord, OverflowWrap::Anywhere];
+const WORD_BREAKS: [WordBreak; 4] = [WordBreak::Normal, WordBreak::BreakAll, WordBreak::KeepAll, WordBreak::BreakWord];
+
+fn text_wrap(flags: u32) -> Option<TextWrap> {
+    if flags & !(TEXT_FLAGS_OVERFLOW_WRAP | TEXT_FLAGS_WORD_BREAK) != 0 {
+        return None;
+    }
+    Some(TextWrap {
+        overflow: *OVERFLOW_WRAPS.get((flags & TEXT_FLAGS_OVERFLOW_WRAP) as usize)?,
+        word_break: WORD_BREAKS[((flags & TEXT_FLAGS_WORD_BREAK) >> 2) as usize],
+    })
+}
+
+fn text_flags(wrap: TextWrap) -> u32 {
+    let overflow = OVERFLOW_WRAPS.iter().position(|value| *value == wrap.overflow).unwrap_or(0) as u32;
+    let word_break = WORD_BREAKS.iter().position(|value| *value == wrap.word_break).unwrap_or(0) as u32;
+    overflow | word_break << 2
 }
 
 fn zero_length(raw: &RawLength) -> bool {
@@ -2841,7 +2864,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             FontKerning::Normal => 1,
             FontKerning::None => 2,
         }),
-        text_reserved: 0,
+        text_flags: text.map_or(0, |(_, text)| text_flags(text.wrap)),
     }
 }
 

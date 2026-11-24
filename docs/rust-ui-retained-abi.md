@@ -1183,7 +1183,7 @@ is 0, so its lines are as tall as their other content (Edge 158: two 50 wide inl
 side by side at 0 and 50, on the block's top). No structure changes; the text ABI still refuses it
 (`LF_UI_INVALID_TEXT_STYLE`). Document ABIs 1 to 39 are refused.
 
-## Document ABI 41: calc() lengths
+## Document ABI 41: calc() lengths, overflow-wrap and word-break
 
 A length may be `calc()` of a length and a percentage, `LF_UI_LENGTH_CALC` (7): the px part in `value`, the
 percentage part (0–100) as an IEEE single's bits in `reserved`, both taken as floats as Chromium keeps them
@@ -1192,5 +1192,13 @@ and never below 0 for a size, a size limit, the flex basis, a gap or padding (`C
 non-negative property: `width: calc(50% - 600px)` in 1000 is 0); a margin or an inset keeps its sign. Without its
 reference it is indefinite as a percentage is (unless its percentage is 0). Taken wherever a length is but
 `text_indent`, the vertical-align value and `contain-intrinsic-size`; a table column or cell takes a calculated width as
-auto for now (not checked against Edge). No structure changes (`UiLength.Calc`, `UiLengthUnit.Calc` in C#). Document ABIs 1 to 40 are
-refused.
+auto for now (not checked against Edge).
+
+The style's reserved word at 932 is `text_flags` (`LF_UI_TEXT_FLAGS_*`, `UiTextFlags` in C#), with a text's other
+fields: `overflow-wrap` in its bits 0 and 1, `word-break` in bits 2 and 3, the others zero (CSS Text 3 §5).
+`overflow-wrap: break-word` breaks a word that does not fit a line of its own where it overflows (its longest start
+that fits, at least one character, never before a combining mark or around a joiner), in a run of lines and in a
+measured text alike; `anywhere` does too, and a text's or a run's min-content size is then its widest letter;
+`word-break: break-all` breaks lines between any two letters, as at a zero-width space; `break-word` is `anywhere`'s;
+`keep-all` is `normal` (the core does not break between CJK letters). No structure changes. Document ABIs 1 to 40
+are refused.
