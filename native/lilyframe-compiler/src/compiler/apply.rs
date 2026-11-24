@@ -66,6 +66,24 @@ impl Compilation {
         if let Some(own) = own {
             c.custom = self.custom_layer(&c.custom, own);
         }
+        // A font shorthand with a var() (expand kept it whole): split now that the custom properties are known, in its
+        // place, so that a longhand after it still wins (font: var(--body); font-size: 10px). Invalid at computed-value
+        // time: unset (CSS Variables 1 §3).
+        let split: Vec<Declaration>;
+        let list: &[Declaration] = if list.iter().any(|d| d.property == "font") {
+            let mut out = Vec::with_capacity(list.len() + 8);
+            for d in list {
+                if d.property != "font" {
+                    out.push(d.clone());
+                    continue;
+                }
+                out.extend(self.font_longhands_now(c, d, sink));
+            }
+            split = out;
+            &split
+        } else {
+            list
+        };
         // The writing mode before anything (the logical properties map in it), the family before the size, the size's
         // change with the generic family, then the line height.
         for d in list.iter().filter(|d| d.property == "writing-mode" || d.property == "direction") {
@@ -87,8 +105,25 @@ impl Compilation {
         }
     }
 
+    /// A font shorthand's longhands with its var() substituted from the element's custom properties; invalid at
+    /// computed-value time, unset's.
+    fn font_longhands_now(&mut self, c: &Computed, d: &Declaration, sink: &mut HashSet<String>) -> Vec<Declaration> {
+        let value = self.substitute(&d.value, &c.custom, 0).unwrap_or_else(|| "unset".into());
+        super::compute::font_longhands(d, &value, sink, &mut self.warnings)
+            .or_else(|| super::compute::font_longhands(d, "unset", sink, &mut self.warnings))
+            .unwrap_or_default()
+    }
+
     pub(crate) fn apply(&mut self, c: &mut Computed, parent: &Computed, d: &Declaration, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>, is_root_element: bool) {
         let property = crate::values::logical_to_physical_in(&d.property, &c.writing_mode, &c.direction);
+        // A font shorthand with a var() (expand kept it whole): its values substituted, then its longhands applied in its
+        // place (CSS Variables 1 §3: a shorthand's pending substitution). Invalid at computed-value time: unset.
+        if property == "font" {
+            for longhand in self.font_longhands_now(c, d, sink) {
+                self.apply(c, parent, &longhand, sink, not_drawn, is_root_element);
+            }
+            return;
+        }
         // visibility hides without moving a box, but collapse takes a flex item out of its line.
         if property == "visibility" && d.value.to_ascii_lowercase().contains("collapse") {
             sink.insert("visibility: collapse".into());

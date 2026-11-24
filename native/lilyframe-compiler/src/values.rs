@@ -49,6 +49,12 @@ pub fn logical_to_physical_in(property: &str, writing_mode: &str, direction: &st
 /// Logical properties in a horizontal, left-to-right page, and Chromium's aliases.
 pub fn logical_to_physical(property: &str) -> &str {
     match property {
+        // Logical corner radii (CSS Logical 1 §4.6): border-<block>-<inline>-radius (rtl swaps them above; the C# host's
+        // 41f7bb51).
+        "border-start-start-radius" => "border-top-left-radius",
+        "border-start-end-radius" => "border-top-right-radius",
+        "border-end-start-radius" => "border-bottom-left-radius",
+        "border-end-end-radius" => "border-bottom-right-radius",
         // Chromium's alias of the decoration shorthand.
         "-webkit-text-decoration" => "text-decoration",
         // Chromium's aliases of transforms, animations and transitions.

@@ -751,7 +751,6 @@ fn check_pseudo_elements(pseudo: &[(String, Cascaded)], sink: &mut HashSet<Strin
 /// The `font` shorthand into its longhands, and the two-sided logical borders into the physical sides.
 pub(crate) fn expand(declarations: Vec<Declaration>, sink: &mut HashSet<String>, warnings: &mut HashSet<String>) -> Vec<Declaration> {
     let mut list = Vec::with_capacity(declarations.len());
-    let with = |d: &Declaration, property: &str, value: &str| Declaration { property: property.to_string(), value: value.to_string(), important: d.important };
     for d in declarations {
         if let Some(sides) = logical_border(&d) {
             list.extend(sides);
@@ -761,42 +760,51 @@ pub(crate) fn expand(declarations: Vec<Declaration>, sink: &mut HashSet<String>,
             list.push(d);
             continue;
         }
-        let value = super::lower_invariant(d.value.trim());
-        if value.contains("var(") {
-            sink.insert("font: var(…)".into());
+        // With a var(), split once its values are known (when applied, in the cascade's order: font_longhands).
+        if d.value.to_ascii_lowercase().contains("var(") {
+            list.push(d);
             continue;
         }
-        if WIDE_KEYWORDS.contains(&value.as_str()) {
-            for p in ["font-style", "font-weight", "font-size", "line-height", "font-family", "font-kerning"] {
-                list.push(with(&d, p, &value));
-            }
-            continue;
+        if let Some(longhands) = font_longhands(&d, &d.value, sink, warnings) {
+            list.extend(longhands);
         }
-        let Some(m) = font_shorthand(&value) else {
-            if font_shorthand(&format!("{value} a")).is_some() {
-                warnings.insert(format!("{}font: {value}", super::INVALID_PREFIX));
-            } else {
-                sink.insert(format!("font: {value}"));
-            }
-            continue;
-        };
-        let (mut style, mut weight) = ("normal".to_string(), "normal".to_string());
-        for word in m.pre.split(' ').filter(|w| !w.is_empty()) {
-            if word == "italic" || word == "oblique" {
-                style = word.to_string();
-            } else if matches!(word, "bold" | "bolder" | "lighter") || crate::number::parse_int(word).is_some() {
-                weight = word.to_string();
-            }
-        }
-        list.push(with(&d, "font-style", &style));
-        list.push(with(&d, "font-weight", &weight));
-        list.push(with(&d, "font-size", m.size));
-        list.push(with(&d, "line-height", m.line_height.unwrap_or("normal")));
-        list.push(with(&d, "font-family", m.family.trim()));
-        // The shorthand resets its other longhands too (CSS Fonts 4 §2.8): font-kerning among those compiled.
-        list.push(with(&d, "font-kerning", "auto"));
     }
     list
+}
+
+/// The font shorthand's longhands (CSS Fonts 4 §2.8), every one of them set (the shorthand resets the others too:
+/// font-kerning among those compiled); None when the value is not one (reported: a size without a family is invalid,
+/// dropped as Edge drops it, font: 20px/1). The C# `FontLonghands` (b09b54a9).
+pub(crate) fn font_longhands(d: &Declaration, text: &str, sink: &mut HashSet<String>, warnings: &mut HashSet<String>) -> Option<Vec<Declaration>> {
+    let with = |property: &str, value: &str| Declaration { property: property.to_string(), value: value.to_string(), important: d.important };
+    let value = super::lower_invariant(text.trim());
+    if WIDE_KEYWORDS.contains(&value.as_str()) {
+        return Some(["font-style", "font-weight", "font-size", "line-height", "font-family", "font-kerning"].iter().map(|p| with(p, &value)).collect());
+    }
+    let Some(m) = font_shorthand(&value) else {
+        if font_shorthand(&format!("{value} a")).is_some() {
+            warnings.insert(format!("{}font: {value}", super::INVALID_PREFIX));
+        } else {
+            sink.insert(format!("font: {value}"));
+        }
+        return None;
+    };
+    let (mut style, mut weight) = ("normal".to_string(), "normal".to_string());
+    for word in m.pre.split(' ').filter(|w| !w.is_empty()) {
+        if word == "italic" || word == "oblique" {
+            style = word.to_string();
+        } else if matches!(word, "bold" | "bolder" | "lighter") || crate::number::parse_int(word).is_some() {
+            weight = word.to_string();
+        }
+    }
+    Some(vec![
+        with("font-style", &style),
+        with("font-weight", &weight),
+        with("font-size", m.size),
+        with("line-height", m.line_height.unwrap_or("normal")),
+        with("font-family", m.family.trim()),
+        with("font-kerning", "auto"),
+    ])
 }
 
 /// border-inline is border-left and border-right; border-block-width: 1px 3px the top's 1px and the bottom's 3px.

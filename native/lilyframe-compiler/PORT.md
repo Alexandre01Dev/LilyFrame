@@ -35,7 +35,18 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at 3b967bbd)
+## Checked (at b09b54a9 and 41f7bb51)
+
+- A font shorthand with a var() is no longer dropped: `expand` keeps it whole; `apply_declarations` splits it right
+  after the custom properties (`compute::font_longhands`, shared with `expand`), in its place in the cascade, so a
+  longhand after it still wins; `apply` splits one it is given; invalid at computed-value time, it is unset. Logical
+  corner radii (`border-start-start-radius`…) are their physical corners, rtl swapping them. Tests:
+  `tests/font_shorthand_var.rs` (the C# FontShorthandVarTests).
+- Against LilyFrameDesktop at 41f7bb51: a page of logical radii (ltr, rtl, vertical-rl) and font shorthands with var(),
+  fx-variables-colors, orig-chat, orig-docs-code, orig-blog-longread, bulma-admin and bulma-kanban NODE, STAT and MDIA
+  identical.
+
+## Checked before (at 3b967bbd)
 
 - The browser's sheet (`ua.rs`) has HTML §15.3.5's `[dir]:dir(ltr), bdi:dir(ltr) { direction: ltr }` and the rtl rule:
   dir="rtl" gives direction: rtl, not only :dir() selectors. `text-align: -webkit-match-parent` takes the parent's
