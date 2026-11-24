@@ -11948,3 +11948,45 @@ fn grid_rows_see_the_columns_as_justify_content_spreads_them() {
     assert_eq!((rects[1].2, rects[1].3), (200.0, 18.0));
 }
 
+/// A wrapping row of automatic width in no room is as wide as its items' widest min-content contribution, their flex
+/// bases aside (Edge 158, WPT css-flexbox `intrinsic-size/row-wrap-001`): a float of items `flex: 1 1 200px` and
+/// `flex: 1 1 400px`, both `width: 50px` (the first around a 100 wide block), is 50 wide; items `flex: 1 0 50px;
+/// width: 200px` and `flex: 2 0 150px; width: 50px; margin-left: 300px` make it 350.
+#[test]
+fn a_wrapping_row_in_no_room_is_its_widest_min_content_contribution() {
+    use crate::flex::{Float, FlexWrap};
+    let cases: [([(f64, f64, f64, f64, f64); 2], f64); 2] = [
+        ([(200.0, 50.0, 1.0, 1.0, 0.0), (400.0, 50.0, 1.0, 1.0, 0.0)], 50.0),
+        ([(50.0, 200.0, 1.0, 0.0, 0.0), (150.0, 50.0, 2.0, 0.0, 300.0)], 350.0),
+    ];
+    for (items, expected) in cases {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut zero = sized(0.0, 100.0);
+        zero.layout.display = Display::Block;
+        let mut flex = sized(0.0, 100.0);
+        flex.layout.display = Display::Flex;
+        flex.layout.width = Length::Auto;
+        flex.layout.wrap = FlexWrap::Wrap;
+        flex.layout.float = Float::Left;
+        flex.layout.align_items = Align::Stretch;
+        let mut operations = vec![insert(None, root), insert(Some(0), zero), insert(Some(1), flex)];
+        for (basis, width, grow, shrink, margin) in items {
+            let mut item = sized(width, 0.0);
+            item.layout.display = Display::Block;
+            item.layout.height = Length::Auto;
+            (item.layout.grow, item.layout.shrink) = (grow, shrink);
+            item.layout.basis = Length::Points(basis);
+            item.layout.margin.left = Length::Points(margin);
+            operations.push(insert(Some(2), item));
+            let mut inner = sized(100.0, 0.0);
+            inner.layout.display = Display::Block;
+            let item = operations.len() - 1;
+            operations.push(insert(Some(item), inner));
+        }
+        let ids = apply(&mut document, &operations, "");
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[2].2, expected, "{items:?}");
+    }
+}
