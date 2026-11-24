@@ -33,6 +33,7 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `HtmlCssCompiler.States.cs` (restyling for states and the viewport) | `compiler/states.rs` (`CompiledPage::apply_states`, `resize`, `media_breaks`) | ported (the restyled elements ordered by their path of child indices, as lf-lily-desktop-host 7b326284) |
 | `StaticSite.cs`, `PlatformFonts`, `TrueTypeMetrics` | `site.rs`, `truetype.rs` (FrogLight's) | ported |
 | `Woff.cs` (a site's @font-face WOFF 1.0 decoded to its sfnt, cached by FNV-1a of its bytes) | `woff.rs` (inflate: `zlib.rs`) | ported (same bytes, same cache path; WOFF 2.0 not read) |
+| `Woff2.cs` (WOFF 2.0: directory, glyf/loca and hmtx transforms, checksums; .NET's BrotliDecoder) | `woff2.rs`, `brotli.rs` (RFC 7932 in Rust, dictionary and transforms the reference library's) | ported (same sfnt bytes: KaTeX's 20 and the corpus's 5 fonts; collections not read) |
 | `LilyNode.cs` and the node's parts | `node.rs` | ported |
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
