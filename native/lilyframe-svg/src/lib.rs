@@ -894,7 +894,8 @@ pub fn render_in(svg: &str, width: u32, height: u32, viewport_width: f64, viewpo
     }
     let view = M::new(sx as f32, 0.0, 0.0, sy as f32, (tx - b[0] * sx) as f32, (ty - b[1] * sy) as f32);
     let mut canvas = Canvas::new(width as usize, height as usize);
-    canvas.raster.msaa = root.attr("data-lily-msaa").is_some_and(|v| v.trim() == "4");
+    let msaa = root.attr("data-lily-msaa").is_some_and(|v| v.trim() == "4");
+    canvas.raster.msaa = msaa;
     let rules = rules(&root);
     let mut all = Vec::new();
     root.descendants(&mut all);
@@ -905,7 +906,7 @@ pub fn render_in(svg: &str, width: u32, height: u32, viewport_width: f64, viewpo
         }
     }
     let legacy_stroke = root.attr("data-lily-stroke").map(str::trim) == Some("legacy");
-    let context = Context { rules: &rules, ids: &ids, legacy_stroke, nesting: std::cell::Cell::new(0), root: &root };
+    let context = Context { rules: &rules, ids: &ids, legacy_stroke, nesting: std::cell::Cell::new(0), root: &root, msaa };
     context.draw(&root, &Paint::initial(), &view, &mut canvas, v2(b[2] as f32, b[3] as f32), 0, None);
     let mut rgba = canvas.rgba;
     bleed(width as usize, height as usize, &mut rgba);
@@ -921,6 +922,8 @@ struct Context<'a> {
     root: &'a Element,
     /// How deep in patterns and masks drawing is (a pattern drawing itself stops).
     nesting: std::cell::Cell<u32>,
+    /// data-lily-msaa="4" on the root: every layer drawn with Direct3D's four samples, as the canvas.
+    msaa: bool,
 }
 
 type Shape = Vec<(Vec<V2>, bool)>;
@@ -951,6 +954,13 @@ fn is_container(name: &str) -> bool {
 }
 
 impl Context<'_> {
+    /// A layer of `width`×`height` pixels, sampled as the canvas is.
+    fn canvas(&self, width: usize, height: usize) -> Canvas {
+        let mut c = Canvas::new(width, height);
+        c.raster.msaa = self.msaa;
+        c
+    }
+
     /// Draws `e` and what it holds, in `transform` (its parent's user space to the canvas), within `clip` when there is one.
     #[allow(clippy::too_many_arguments)]
     fn draw(&self, e: &Element, inherited: &Paint, transform: &M, canvas: &mut Canvas, viewport: V2, depth: u32, clip: Option<&Mask>) {
@@ -994,7 +1004,7 @@ impl Context<'_> {
         if opacity < 1.0 && opacity > 0.0 && self.paints(e, &paint, depth) > 1 {
             let mut faded = paint.clone();
             faded.opacity = inherited.opacity;
-            let mut layer = Canvas::new(canvas.width, canvas.height());
+            let mut layer = self.canvas(canvas.width, canvas.height());
             self.draw_content(e, &faded, &local, &mut layer, viewport, depth, None);
             canvas.composite(&layer, opacity, clip);
             return;
@@ -1371,7 +1381,7 @@ impl Context<'_> {
         if opacity < 1.0 && opacity > 0.0 && self.paints(e, &paint, depth) > 1 {
             let mut faded = paint.clone();
             faded.opacity = inherited.opacity;
-            let mut layer = Canvas::new(canvas.width, canvas.height());
+            let mut layer = self.canvas(canvas.width, canvas.height());
             self.use_content(e, target, &faded, local, &mut layer, viewport, depth, None);
             canvas.composite(&layer, opacity, clip);
             return;
