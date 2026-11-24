@@ -7474,6 +7474,58 @@ fn sticky_boxes_lay_out_as_edge_does() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// An inline box that a block splits is bounded as Chromium bounds it (Edge 158, probed in 1000 with a 20 px block):
+/// the union of its pieces that are not empty: the block's line, as wide as the line and as tall as the block (a
+/// 100 wide block too), its lines where it holds text or has an inline edge that takes room (padding-left: that line
+/// too; a line where it only opens, after text outside it, does not count), nothing for an empty block (no size,
+/// where the block is).
+#[test]
+fn an_inline_box_split_by_a_block_is_bounded_by_its_pieces() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    // (text before the span, its padding-left, the block's width and height) -> the span's box.
+    for (before, padding, block_width, block_height, expected) in [
+        (false, 0.0, None, 20.0, (0.0, 0.0, 300.0, 20.0)),
+        (false, 0.0, Some(100.0), 20.0, (0.0, 0.0, 300.0, 20.0)),
+        (true, 0.0, None, 20.0, (0.0, 18.0, 300.0, 20.0)),
+        (false, 0.0, None, 0.0, (0.0, 0.0, 0.0, 0.0)),
+        // The line before the block holds its padding: 1 to 17 (the font's content area), then the block from 18.
+        (false, 10.0, None, 20.0, (0.0, 1.0, 300.0, 37.0)),
+    ] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = sized(300.0, 0.0);
+        container.layout.display = Display::Block;
+        container.layout.height = Length::Auto;
+        container.strut = Some(Strut { font, style: SET });
+        let mut span = Style::default();
+        span.layout.display = Display::Block;
+        span.layout.inline = true;
+        span.layout.shrink = 1.0;
+        span.layout.position = Position::Static;
+        span.layout.padding.left = Length::Points(padding);
+        span.strut = Some(Strut { font, style: SET });
+        let mut block = sized(0.0, block_height);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.width = block_width.map_or(Length::Auto, Length::Points);
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        if before {
+            let mut leaf = text_leaf(Style::default(), font, &mut text, "ab");
+            leaf.layout.inline = true;
+            operations.push(insert(Some(1), leaf));
+        }
+        let at = operations.len();
+        operations.push(insert(Some(1), span));
+        operations.push(insert(Some(at), block));
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[at], expected, "before {before}, padding {padding}, block {block_width:?} x {block_height}");
+    }
+}
+
 /// A block inside an inline box (CSS 2.1 §9.2.1.1), as Edge 158 lays it out: the line before it ends, the block takes
 /// a line of its own as wide as the line and as tall as its margin box (no strut), the line after it holds the rest; the
 /// inline box spans them all, as wide as the line; a block alone in an inline box makes no line before or after it.

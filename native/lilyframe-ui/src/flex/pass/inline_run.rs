@@ -45,6 +45,8 @@ pub(super) struct InlineEntry {
     strut: Option<LineMetrics>,
     area: (f64, f64),
     size: f64,
+    /// An inline box that holds a block (CSS 2.1 §9.2.1.1), at any depth through inline boxes: split by it.
+    split: bool,
 }
 
 /// Where the lines put a node, in the run's coordinates (from the container's content box's left and the run's top).
@@ -168,6 +170,9 @@ struct RunSink<'a> {
     /// Where the current line's content starts (its first piece, after its alignment's offset).
     line_start: f64,
     lines: &'a mut Vec<[f64; 3]>,
+    /// Whether the current line holds an atomic inline inside a split inline box: a piece of the box there, on the
+    /// line's baseline once the line ends.
+    split_atomics: bool,
 }
 
 impl RunSink<'_> {
@@ -196,6 +201,64 @@ impl RunSink<'_> {
     fn entry(&self, node: u32) -> Option<&InlineEntry> {
         self.entries.get(*self.slot.get(node as usize)? as usize)
     }
+
+    /// An edge of a split inline box that takes no room: no piece of the box there (Chromium gives a box that a block
+    /// splits no fragment on a line where it holds nothing and has no inline edge; Edge 158 reports
+    /// `ab<span><div></div></span>` as the block's line alone), but the line still reaches it.
+    fn bare_edge(&mut self, node: u32, side: f64) {
+        self.line_start = self.line_start.min(side);
+        let line = self.line;
+        if let Some(extent) = self.extent(node) {
+            extent.reach(line, side);
+        }
+    }
+
+    /// Whether `entry` is inside a split inline box.
+    fn in_a_split_box(&self, entry: InlineEntry) -> bool {
+        let mut parent = entry.parent;
+        while let Some(box_entry) = self.entries.get(parent as usize) {
+            if box_entry.split {
+                return true;
+            }
+            parent = box_entry.parent;
+        }
+        false
+    }
+
+    /// The atomic inlines of the line ending on `baseline` inside split boxes: a piece of each split box they are in
+    /// (Edge 158 gives a span that a block splits its line after the block when a table cell is there, WPT CSS2
+    /// `table-in-inline-001`).
+    #[inline(never)]
+    fn atomics_in_split_boxes(&mut self, baseline: f64) {
+        for index in 0..self.entries.len().min(self.extents.len()) {
+            let entry = self.entries[index];
+            let extent = self.extents[index];
+            if entry.kind == InlineKind::Atomic && extent.placed && extent.line == self.line {
+                self.in_split_boxes(entry, extent.left, extent.left + entry.width, baseline);
+            }
+        }
+    }
+
+    /// A word of `entry`'s from `x` to `right` on `baseline`: a piece of each split box it is in.
+    #[inline(never)]
+    fn in_split_boxes(&mut self, entry: InlineEntry, x: f64, right: f64, baseline: f64) {
+        let mut parent = entry.parent;
+        while let Some(&box_entry) = self.entries.get(parent as usize) {
+            if box_entry.split
+                && let Some(extent) = self.extents.get_mut(parent as usize)
+            {
+                if !extent.placed {
+                    extent.first = baseline;
+                }
+                extent.placed = true;
+                extent.left = extent.left.min(x);
+                extent.right = extent.right.max(right);
+                extent.low = extent.low.min(baseline);
+                extent.high = extent.high.max(baseline);
+            }
+            parent = box_entry.parent;
+        }
+    }
 }
 
 impl inline::Sink for RunSink<'_> {
@@ -213,6 +276,11 @@ impl inline::Sink for RunSink<'_> {
             extent.high = extent.high.max(baseline);
             extent.reach(line, x + width);
         }
+        if let Some(&entry) = self.entry(node)
+            && entry.parent != NONE
+        {
+            self.in_split_boxes(entry, x, x + width, baseline);
+        }
     }
 
     fn atomic(&mut self, node: u32, x: f64, top: f64) {
@@ -225,13 +293,23 @@ impl inline::Sink for RunSink<'_> {
             extent.first = top;
             extent.reach(line, x + width);
         }
+        if let Some(&entry) = self.entry(node)
+            && entry.kind == InlineKind::Atomic
+            && self.in_a_split_box(entry)
+        {
+            self.split_atomics = true;
+        }
     }
 
     fn block(&mut self, node: u32, x: f64, top: f64) {
         self.atomic(node, x, top);
     }
 
-    fn line(&mut self, top: f64, height: f64, _baseline: f64) {
+    fn line(&mut self, top: f64, height: f64, baseline: f64) {
+        if self.split_atomics {
+            self.split_atomics = false;
+            self.atomics_in_split_boxes(baseline);
+        }
         if self.lines.try_reserve(1).is_ok() {
             self.lines.push([top, height, self.line_start]);
         }
@@ -244,17 +322,39 @@ impl inline::Sink for RunSink<'_> {
     }
 
     fn open(&mut self, node: u32, x: f64, baseline: f64) {
-        let Some(margin) = self.entry(node).map(|entry| entry.margins.left) else {
+        let Some(&entry) = self.entry(node) else {
             return;
         };
+        let margin = entry.margins.left;
+        if entry.split && margin == 0.0 && entry.inset.left == 0.0 {
+            self.bare_edge(node, x + margin);
+            return;
+        }
         self.edge(node, x + margin, baseline);
+        // A split box's piece on a line where it holds nothing is its edge's borders and padding (Edge 158: 10 wide
+        // for `padding-left: 10px`).
+        if entry.split
+            && let Some(extent) = self.extent(node)
+        {
+            extent.right = extent.right.max(x + margin + entry.inset.left);
+        }
     }
 
     fn close(&mut self, node: u32, x: f64, baseline: f64) {
-        let Some(inset) = self.entry(node).map(|entry| entry.inset.right) else {
+        let Some(&entry) = self.entry(node) else {
             return;
         };
+        let inset = entry.inset.right;
+        if entry.split && inset == 0.0 && entry.margins.right == 0.0 {
+            self.bare_edge(node, x + inset);
+            return;
+        }
         self.edge(node, x + inset, baseline);
+        if entry.split
+            && let Some(extent) = self.extent(node)
+        {
+            extent.left = extent.left.min(x);
+        }
     }
 }
 
@@ -373,6 +473,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 strut: None,
                 area: (0.0, 0.0),
                 size: 0.0,
+                split: false,
             },
         )?;
         if kind == InlineKind::Box {
@@ -431,6 +532,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 .try_reserve(len - self.ws.inline_rects.len())
                 .map_err(|_| allocation_failed())?;
             self.ws.inline_rects.resize(len, Rect4::at(0.0, 0.0));
+        }
+        // The inline boxes a block splits: its ancestors in the run.
+        for index in start..len {
+            if self.ws.inline_entries[index].kind != InlineKind::Block {
+                continue;
+            }
+            let mut parent = self.ws.inline_entries[index].parent;
+            while parent != NONE && !self.ws.inline_entries[parent as usize].split {
+                self.ws.inline_entries[parent as usize].split = true;
+                parent = self.ws.inline_entries[parent as usize].parent;
+            }
         }
         for index in start..len {
             let entry = self.ws.inline_entries[index];
@@ -627,6 +739,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             line: 0,
             line_start: INFINITY,
             lines: &mut ws.run_lines,
+            split_atomics: false,
         };
         let lines = breaker.lay_out(&mut sink);
         // The rooms the lines got go with the container, for the painter; none at all when one could not be kept.
@@ -712,6 +825,97 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         Ok(size)
     }
 
+    /// The box of an inline box that a block splits, once what it holds is placed, as Chromium bounds it (Edge 158, 20
+    /// probes): the union of its pieces that are not empty, else no size where the first is.
+    /// - On a line: its own font's content area within its padding and borders, where it holds a word or has an inline
+    ///   edge that takes room (the sink gives it no piece where it has neither).
+    /// - On a block's line: the whole line, as tall as the block's border box (`<span><div style="width: 100px;
+    ///   height: 20px"></div></span>` is 1000 wide in 1000); nothing for an empty block.
+    /// - What it holds otherwise: a split box and text both ways, an atomic inline across only (as an inline box that is
+    ///   not split).
+    #[inline(never)]
+    fn split_box_rect(
+        &self,
+        index: usize,
+        entry: InlineEntry,
+        extent: InlineExtent,
+        (left, top): (f64, f64),
+        inner_width: Option<f64>,
+    ) -> Rect4 {
+        let solid = |rect: &Rect4| rect.width > 0.0 && rect.height > 0.0;
+        let mut bounds: Option<Rect4> = None;
+        let mut first: Option<(f64, f64)> = None;
+        let mut take = |rect: Rect4, bounds: &mut Option<Rect4>| {
+            if first.is_none() {
+                first = Some((rect.x, rect.y));
+            }
+            if solid(&rect) {
+                *bounds = Some(bounds.map_or(rect, |outer| outer.union(rect)));
+            }
+        };
+        if extent.placed {
+            let (ascent, descent) = entry.area;
+            let y = top + extent.low - ascent - entry.inset.top;
+            let bottom = top + extent.high + descent + entry.inset.bottom;
+            let (from, to) = (extent.left.min(extent.right), extent.left.max(extent.right));
+            let own = Rect4 {
+                x: left + from,
+                y,
+                width: to - from,
+                height: bottom - y,
+                baseline: top + extent.first - y,
+                placed: true,
+            };
+            take(own, &mut bounds);
+        }
+        let mut across: Option<(f64, f64)> = None;
+        let mut child = index + 1;
+        while child < entry.end as usize {
+            let inner = self.ws.inline_rects[child];
+            let kind = self.ws.inline_entries[child].kind;
+            if inner.placed {
+                match kind {
+                    InlineKind::Block => take(
+                        Rect4 {
+                            x: left,
+                            width: inner_width.unwrap_or(inner.width),
+                            ..inner
+                        },
+                        &mut bounds,
+                    ),
+                    InlineKind::Atomic => {
+                        let (from, to) = across.unwrap_or((inner.x, inner.x + inner.width));
+                        across = Some((from.min(inner.x), to.max(inner.x + inner.width)));
+                    }
+                    _ => take(inner, &mut bounds),
+                }
+            }
+            child = self.ws.inline_entries[child].end as usize;
+        }
+        match (bounds, across) {
+            (Some(rect), Some((from, to))) => {
+                let x = rect.x.min(from);
+                let right = (rect.x + rect.width).max(to);
+                Rect4 {
+                    x,
+                    width: right - x,
+                    ..rect
+                }
+            }
+            (Some(rect), None) => rect,
+            (None, Some((from, to))) => Rect4 {
+                x: from,
+                width: to - from,
+                placed: true,
+                ..Rect4::at(from, first.map_or(top, |(_, y)| y))
+            },
+            (None, None) => {
+                let (x, y) = first.unwrap_or((left, top));
+                Rect4 { placed: true, ..Rect4::at(x, y) }
+            }
+        }
+    }
+
     /// Lay a run out in `width` from `(left, top)` in its container's box: fill `results` for its inline-level
     /// children and return its lines.
     #[allow(clippy::too_many_arguments)]
@@ -784,6 +988,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         baseline: f64::NAN,
                         placed: true,
                     }
+                }
+                InlineKind::Box if entry.split => {
+                    self.split_box_rect(index, entry, extent, (left, top), inner_width)
                 }
                 InlineKind::Box => {
                     // Its fragments: its own font's content area within its padding and borders, between its edges,
