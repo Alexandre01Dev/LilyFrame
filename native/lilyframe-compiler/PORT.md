@@ -16,7 +16,8 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 
 | C# | Rust | State |
 |---|---|---|
-| `Html/HtmlDocument.cs` | `html.rs`, `entities.rs` (.NET's HtmlDecode table, dumped from the runtime) | ported |
+| `Html/HtmlDocument.cs` | `html.rs` | ported |
+| `Html/HtmlEntities.cs` | `entities.rs` (WHATWG's 2 231 names: a copy of the JS bridge's table, which the C# one is generated from) | ported |
 | `Html/XhtmlReader.cs` | `xhtml.rs` | ported |
 | `Css/CssParser.cs` | `css_parser.rs` | ported |
 | `Css/CssSelector.cs` | `selector.rs` (thread-local match state for the C# `[ThreadStatic]` fields) | ported |
@@ -34,7 +35,17 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at a7577b4c, lf-lily-unified a3397ec2)
+## Checked (at 500e0526, lf-lily-unified 1f8a37c9)
+
+- Character references as the HTML Standard reads them (`html::decode`, `decode_with` for attributes; §13.2.5.72-80):
+  the longest name of WHATWG's table, legacy names without their semicolon except in an attribute before a letter, a
+  digit or `=`, numbers with an optional semicolon, Windows-1252's characters for 0x80-0x9F, U+FFFD for 0, surrogates
+  and past U+10FFFF. Tests: the C# HtmlCharacterReferenceTests' 18 cases (`html::tests`).
+- Against LilyFrameDesktop at 1f8a37c9: a character reference page (names old and new, legacy ones in text and in
+  attributes, numbers, astral and invisible characters, a selector naming an attribute with one) and bs5-masonry
+  (`&lcub;`, `&rcub;`) NODE, STAT and MDIA identical.
+
+## Checked before (at a7577b4c, lf-lily-unified a3397ec2)
 
 - XHTML (`.xht`, `.xhtml`: `site::is_xhtml`, a file iframe too, a srcdoc never) read as XML (`xhtml.rs`): the tree as
   written, `/>` closing any element, a style's or script's text its character data (entities decoded, CDATA as
