@@ -2906,9 +2906,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // lines or a box that avoids floats goes beside them; a block does not (as Edge 158).
         let beside = style.display.is_block() && row && !minimum;
         let (mut lefts, mut rights) = (0.0f64, 0.0f64);
+        // A flex container's items along its main axis: white space alone makes none (as it lays them out).
+        let flex_main = style.display == Display::Flex && is_row(&style) == row;
+        let mut floor = 0.0f64;
         for index in 0..count {
             let child = self.ws.children[child_base + index];
-            if index < run_end || !self.in_flow(child) {
+            if index < run_end || !self.in_flow(child) || (flex_main && self.white_space_only(child)) {
                 continue;
             }
             in_flow += 1;
@@ -2980,7 +2983,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if beside {
                 clear_sides(self.own_style(child).clear, &mut lefts, &mut rights);
             }
-            let contribution =
+            let mut contribution =
                 self.intrinsic(child, depth + 1, row, minimum, inner_width, inner_height)?
                     + sum(self.style(child).margin.resolve(inner_width), row)
                     + if beside && self.avoids_floats(child) {
@@ -2988,6 +2991,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     } else {
                         0.0
                     };
+            if flex_main {
+                let multi_line = style.wrap != FlexWrap::NoWrap;
+                let (capped, least) = self.flex_contribution(
+                    child,
+                    depth,
+                    (row, minimum, multi_line),
+                    (inner_width, inner_height),
+                    contribution,
+                )?;
+                contribution = capped;
+                floor = floor.max(least);
+            }
             value = if sum_up {
                 value + contribution
             } else {
@@ -3002,9 +3017,56 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     .resolve(if row { inner_width } else { inner_height })
                     .unwrap_or(0.0);
         }
-        let value = value.max(0.0);
+        let value = value.max(floor).max(0.0);
         self.store_intrinsic(node, flags, bits, present, value)?;
         Ok(value)
+    }
+
+    /// A flex item's `contribution` to its container's main size as Edge 158 has it (not CSS Flexbox §9.9.1's flex
+    /// fractions): at most its hypothetical main size (its definite flex basis within its maximum and its minimum,
+    /// automatic or not) when it does not grow, at least that when it does not shrink (`flex: 0 1 10px` with 30 of
+    /// content and no minimum makes a max-content row 10 wide, `flex: 0 0 50px` within `max-width: 20px` 20, WPT
+    /// css-flexbox `gap-019`, Taffy `xpadding_border_overrides_size_flex_basis_0`); a multi-line container's
+    /// min-content size takes the items' own contributions. With the min-content contribution of an item so capped
+    /// in a multi-line container's max-content size, which that size is never below (Edge 158: 50 for items of 30, 30
+    /// and 50 capped at 10).
+    #[inline(never)]
+    fn flex_contribution(
+        &mut self,
+        child: u32,
+        depth: usize,
+        (row, minimum, multi_line): (bool, bool, bool),
+        (inner_width, inner_height): (Option<f64>, Option<f64>),
+        contribution: f64,
+    ) -> Result<(f64, f64), PassError> {
+        let style = self.style(child);
+        let (grows, shrinks) = (style.grow != 0.0, style.shrink != 0.0);
+        if (grows && shrinks) || (minimum && multi_line) {
+            return Ok((contribution, 0.0));
+        }
+        let extra = extra_of(&style, row, inner_width);
+        let Some(basis) = dimension(style.basis, None, extra, &style) else {
+            return Ok((contribution, 0.0));
+        };
+        let reference = if row { inner_width } else { inner_height };
+        let maximum = if row { style.max_width } else { style.max_height };
+        let maximum = dimension(maximum, reference, extra, &style).unwrap_or(INFINITY);
+        let least = self.minimum_main(child, depth + 1, row, inner_width, inner_height)?;
+        let margins = sum(style.margin.resolve(inner_width), row);
+        let hypothetical = basis.min(maximum).max(least) + margins;
+        let mut value = contribution;
+        if !shrinks {
+            value = value.max(hypothetical);
+        }
+        if !grows {
+            value = value.min(hypothetical);
+        }
+        let floor = if multi_line && !minimum && value < contribution {
+            self.intrinsic(child, depth + 1, row, true, inner_width, inner_height)? + margins
+        } else {
+            0.0
+        };
+        Ok((value, floor))
     }
 
     /// Whether `node` is an inline box (not an atomic inline, nor a float): what it holds is on its container's lines.

@@ -105,15 +105,52 @@ internal sealed partial class LayoutPass
             sum = false;
         }
         double value = 0;
+        bool flexMain = style.Display == Display.Flex && IsRow(style) == row;
+        double floor = 0;
         foreach (LayoutNode child in children) {
-            double contribution = Intrinsic(child, row, minimum, innerW, innerH)
-                + Sum(child.Style.Margin.Resolve(innerW), row);
+            double margins = Sum(child.Style.Margin.Resolve(innerW), row);
+            double contribution = Intrinsic(child, row, minimum, innerW, innerH) + margins;
+            if (flexMain) {
+                (contribution, double least) = FlexContribution(child, row, minimum, style.Wrap != FlexWrap.NoWrap,
+                    innerW, innerH, contribution, margins);
+                floor = Math.Max(floor, least);
+            }
             value = sum ? value + contribution : Math.Max(value, contribution);
         }
         if (sum && children.Length > 1 && style.Display == Display.Flex) {
             value += (children.Length - 1) * ((row ? style.ColumnGap : style.RowGap).Resolve(row ? innerW : innerH) ?? 0);
         }
-        return Math.Max(0, value);
+        return Math.Max(0, Math.Max(value, floor));
+    }
+
+    /// A flex item's contribution to its container's main size as Edge 158 has it (as the Rust core): at most its
+    /// hypothetical main size (its definite flex basis within its maximum and minimum) when it does not grow, at least
+    /// that when it does not shrink; a multi-line container's min-content size takes the items' own contributions.
+    /// With the min-content contribution of an item so capped in a multi-line container's max-content size, which that
+    /// size is never below.
+    private (double Value, double Floor) FlexContribution(LayoutNode child, bool row, bool minimum, bool multiLine,
+        double? innerW, double? innerH, double contribution, double margins) {
+        LayoutStyle style = child.Style;
+        bool grows = style.Grow != 0, shrinks = style.Shrink != 0;
+        double extra = Extra(child, row, innerW);
+        if ((grows && shrinks) || (minimum && multiLine)
+            || Dimension(style.Basis, null, extra, style) is not double basis) {
+            return (contribution, 0);
+        }
+        double maximum = Dimension(row ? style.MaxWidth : style.MaxHeight, row ? innerW : innerH, extra, style)
+            ?? double.PositiveInfinity;
+        double hypothetical = Math.Max(Math.Min(basis, maximum), MinimumMain(child, row, innerW, innerH)) + margins;
+        double value = contribution;
+        if (!shrinks) {
+            value = Math.Max(value, hypothetical);
+        }
+        if (!grows) {
+            value = Math.Min(value, hypothetical);
+        }
+        double floor = multiLine && !minimum && value < contribution
+            ? Intrinsic(child, row, true, innerW, innerH) + margins
+            : 0;
+        return (value, floor);
     }
 
     private double MinimumMain(LayoutNode child, bool row, double? cbWidth, double? cbHeight) {
