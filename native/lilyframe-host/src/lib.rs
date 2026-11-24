@@ -24,6 +24,7 @@ pub mod motion;
 pub mod page;
 pub mod paint;
 pub mod paint_order;
+pub mod pinch;
 pub mod project;
 pub mod pty;
 pub mod raster;

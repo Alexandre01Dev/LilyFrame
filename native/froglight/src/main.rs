@@ -10,9 +10,11 @@
 //!             [--edit name=text] [--type text] [--stats] [--project <folder>]
 //!   froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod cpuprof;
 mod diff;
 mod engine;
+#[cfg(windows)]
 mod heapprof;
 mod host;
 mod js;
@@ -20,7 +22,29 @@ mod webview;
 mod renderer;
 mod sys;
 
-/// FROG_HEAP_PROFILE=1: where the Rust heap goes (heapprof.rs), printed at the end of a capture.
+/// The profilers read Windows' stacks and PDBs (cpuprof.rs: x64 only): elsewhere they are absent, and asking for one
+/// says so instead of linking kernel32 and dbghelp, which a Mac or a Linux machine does not have.
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+mod cpuprof {
+    pub fn start() {
+        if std::env::var_os("FROG_CPU_PROFILE").is_some() {
+            eprintln!("FROG_CPU_PROFILE: the CPU profiler is Windows x64 only; ignored");
+        }
+    }
+    pub fn report() {}
+}
+#[cfg(not(windows))]
+mod heapprof {
+    pub fn report() {
+        if std::env::var_os("FROG_HEAP_PROFILE").is_some() {
+            eprintln!("FROG_HEAP_PROFILE: the heap profiler is Windows only; ignored");
+        }
+    }
+}
+
+/// FROG_HEAP_PROFILE=1: where the Rust heap goes (heapprof.rs), printed at the end of a capture. Windows only; elsewhere
+/// the system allocator as it is.
+#[cfg(windows)]
 #[global_allocator]
 static HEAP: heapprof::Profiler = heapprof::Profiler;
 
@@ -185,8 +209,8 @@ enum Step {
     /// (positive: down), then a momentum from `first` pixels decaying over `momentum` events; held: the fingers stay
     /// (no end, no momentum).
     Trackpad(f32, u32, f32, u32, bool),
-    /// A trackpad pinch to `scale` in `steps` events at the window's centre (engine_debug_post_magnify); held: the
-    /// fingers stay on (the page drawn scaled, not laid out at the new zoom yet).
+    /// A trackpad pinch to `scale` in `steps` events at the window's centre or at --pinch-at
+    /// (engine_debug_post_magnify); held: the fingers stay on (no "ended" phase).
     Pinch(f32, u32, bool),
     Move(f32, f32),
     /// Text typed, character after character (each its key down, its character, its key up).
@@ -226,11 +250,13 @@ struct Args {
     trim: bool,
     redraw_always: bool,
     states: bool,
-    /// --page-zoom on|off: the page can be zoomed (Ctrl and the wheel, Ctrl + - 0, the pinch); --pinch-zoom on|off: the
-    /// trackpad's pinch zooms it; --zoom <percent>: the zoom it opens at.
+    /// --page-zoom on|off: the page can be zoomed (Ctrl and the wheel, Ctrl + - 0) and magnified by the pinch;
+    /// --pinch-zoom on|off: the trackpad's pinch magnifies it as a browser's does, its layout kept; --zoom <percent>: the
+    /// zoom it opens at; --pinch-at x,y: where --pinch happens (the window's centre by default).
     page_zoom: bool,
     pinch_zoom: bool,
     zoom: Option<f32>,
+    pinch_at: Option<(f64, f64)>,
     /// --trackpad px,count,x: the gesture is sideways.
     trackpad_sideways: bool,
     scrollbar: Option<ScrollbarStyle>,
@@ -328,6 +354,7 @@ fn parse() -> Result<Args, String> {
         page_zoom: true,
         pinch_zoom: true,
         zoom: None,
+        pinch_at: None,
         trackpad_sideways: false,
         scrollbar: None,
         wheel: None,
@@ -395,6 +422,10 @@ fn parse() -> Result<Args, String> {
             "--page-zoom" => a.page_zoom = value(&mut i)? != "off",
             "--pinch-zoom" => a.pinch_zoom = value(&mut i)? != "off",
             "--zoom" => a.zoom = value(&mut i)?.trim_end_matches('%').parse::<f32>().ok().map(|p| p / 100.0),
+            "--pinch-at" => match floats(&value(&mut i)?)[..] {
+                [x, y] => a.pinch_at = Some((x as f64, y as f64)),
+                _ => return Err("--pinch-at x,y".into()),
+            },
             "--pinch" => {
                 // scale,steps[,hold]: a trackpad pinch through the engine (engine_debug_post_magnify).
                 let text = value(&mut i)?;
@@ -1131,7 +1162,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
             let (ws, private) = sys::memory();
             println!(
-                "exit: working set {}, private {}; {} frames drawn while the window was resized; scrolled {:.1} (sideways {:.1} of {:.1}), zoom {:.0} %, pinch {:.2}",
+                "exit: working set {}, private {}; {} frames drawn while the window was resized; scrolled {:.1} (sideways {:.1} of {:.1}), zoom {:.0} %, pinch {:.2} at {:.0},{:.0}",
                 sys::mb(ws),
                 sys::mb(private),
                 LIVE_FRAMES.with(|n| n.get()),
@@ -1139,7 +1170,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 view.scroll_x(),
                 view.max_scroll_x(),
                 view.zoom() * 100.0,
-                view.pinch_scale().0
+                view.pinch_scale().0,
+                view.pinch_scale().1,
+                view.pinch_scale().2
             );
             cpuprof::report();
             break;
@@ -1158,7 +1191,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 // Zoomed: laid out for the window over the zoom, drawn at the device's scale times it.
                 let z = view.zoom();
                 let scale = if ww > 0 { fw as f32 / ww as f32 } else { 1.0 } * z;
-                host.scale = scale;
+                // Magnified by a pinch: text and images rasterized for the pixels they cover on the screen (once the
+                // fingers lifted; stretched while they move).
+                host.scale = scale * view.pinch_raster_scale();
                 let bounds = match viewport {
                     Some((w, h)) => Rect::new(0.0, 0.0, w / z, h / z),
                     None => Rect::new(0.0, 0.0, fw as f32 / scale, fh as f32 / scale),
@@ -1181,7 +1216,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     (e.window_clear)(window);
                     (e.render_set_viewport)(window);
                 }
-                renderer.draw(e, &list, fw, fh, scale, 0xFFFFFFFF);
+                // Magnified by a pinch: the list drawn that much larger (View::frame made it for that).
+                renderer.draw(e, &list, fw, fh, scale * view.pinch_scale().0, 0xFFFFFFFF);
                 unsafe { (e.render_swap_buffers)(window) };
                 LIVE_FRAMES.with(|n| n.set(n.get() + 1));
             };
@@ -1378,7 +1414,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         // and images rasterized at their drawn size, as a browser's).
         let zoom = view.zoom();
         let scale = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 } * zoom;
-        host.scale = scale;
+        // Magnified by a pinch: text and images rasterized for the pixels they cover on the screen (once the
+        // fingers lifted; stretched while they move).
+        host.scale = scale * view.pinch_raster_scale();
         let bounds = match viewport {
             Some((w, h)) => Rect::new(0.0, 0.0, w / zoom, h / zoom),
             None => Rect::new(0.0, 0.0, fb_w as f32 / scale, fb_h as f32 / scale),
@@ -1546,8 +1584,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     },
                     Step::Pinch(scale, count, hold) => match e.optional.engine_debug_post_magnify {
                         Some(post) => unsafe {
-                            // As the trackpad gives it: began, `count` events each scaling by the same factor, ended.
-                            let (cx, cy) = (win_w as f64 / 2.0, win_h as f64 / 2.0);
+                            // As the trackpad gives it: began, `count` events each scaling by the same factor, ended; at
+                            // the window's centre or at --pinch-at.
+                            let (cx, cy) = args.pinch_at.unwrap_or((win_w as f64 / 2.0, win_h as f64 / 2.0));
                             let each = (scale as f64).powf(1.0 / count as f64) - 1.0;
                             post(window, 0.0, cx, cy, 2);
                             for _ in 0..count {
@@ -1637,6 +1676,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if let Some(frames) = follow.as_mut().and_then(|f| f.frames(&view, &mut host.webviews)) {
             host.set_frames(frames);
         }
+        // The magnification as it is now (a pinch handled since the scale was set above).
+        host.scale = scale * view.pinch_raster_scale();
         if let Err(err) = view.frame(&mut host, &mut list, bounds, scale) {
             if first_error.is_none() {
                 eprintln!("froglight: {err}");
@@ -1648,11 +1689,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 std::process::exit(4);
             }
         }
-        // A pinch in progress: the page drawn scaled around the fingers (laid out at the new zoom once they lift).
-        let (pinch, pinch_x, pinch_y) = view.pinch_scale();
-        if pinch != 1.0 {
-            list.scale_about(pinch_x / zoom, pinch_y / zoom, pinch);
-        }
+        // Magnified by a pinch: the list is drawn that much larger, as a browser's pinch-zoom (View::frame laid it out
+        // for that: the part shown at the window's corner, text made for the pixels it covers, the bars at their size).
+        let draw_scale = scale * view.pinch_scale().0;
         let frame_ms = frame_started.elapsed().as_secs_f64() * 1000.0;
         if view.frames <= 2 || view.frames == 10 {
             trace(&format!("frame {} laid out", view.frames));
@@ -1660,7 +1699,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         // A frame drawn only because half a second passed (the heartbeat) that comes out as the picture already on
         // screen is not drawn again: it would cost the GPU and, on Metal, the window's spare drawable, which rest gives
         // back (13.6 MB at 2000x1704).
-        let picture = picture_key(&list, fb_w, fb_h, scale);
+        let picture = picture_key(&list, fb_w, fb_h, draw_scale);
         if heartbeat_only && target.is_none() && shown == Some(picture) {
             last_frame = Instant::now();
             skipped += 1;
@@ -1676,7 +1715,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 }
             }
         }
-        renderer.draw(e, &list, fb_w, fb_h, scale, 0xFFFFFFFF);
+        renderer.draw(e, &list, fb_w, fb_h, draw_scale, 0xFFFFFFFF);
         if let Some(b) = bench.as_mut()
             && b.started
         {
