@@ -10658,3 +10658,42 @@ fn white_space_only_text_makes_no_flex_item() {
     );
     assert_eq!(rects_of(&document, &ids)[1].0, 85.0);
 }
+
+/// An absolute box inside an inline box has its static position where the content before it ends (as Chromium; Edge
+/// 158, WPT css-position `static-position/htb-ltr-ltr`): after "abc" and a span's "de", an inline-level one is 40 in
+/// on their line; a block-level one is at the start of the line below.
+#[test]
+fn an_absolute_box_in_an_inline_box_has_its_static_position_after_its_line_content() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    for (inline, at) in [(true, (40.0, 0.0)), (false, (0.0, 18.0))] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(400.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Relative;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        let mut span = Style::default();
+        span.layout.display = Display::Block;
+        span.layout.inline = true;
+        let mut absolute = sized(10.0, 10.0);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inline = inline;
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, block),
+                insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, "abc"))),
+                insert(Some(0), span),
+                insert(Some(2), inline_level(text_leaf(Style::default(), font, &mut text, "de"))),
+                insert(Some(2), absolute),
+                insert(Some(2), inline_level(text_leaf(Style::default(), font, &mut text, "fg"))),
+            ],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[4].0, rects[4].1), at, "inline: {inline}");
+    }
+}
