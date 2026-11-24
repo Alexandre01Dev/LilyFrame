@@ -36,7 +36,25 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at d3979b61)
+## Checked (at 72060ac9)
+
+- @counter-style (72060ac9): `Rule::CounterStyle`, `Cascade::counter_styles` (the last of a name wins, in its place;
+  none, decimal, disc and the CSS-wide keywords passed over); `compiler/counter_styles.rs` as the C#
+  HtmlCssCompiler.CounterStyles (`represent`: the page's rule, else cjk-decimal, else the predefined styles; systems
+  cyclic, fixed, symbolic, alphabetic, numeric, additive, extends; symbols, additive-symbols, negative, prefix, suffix,
+  range, pad, fallback). A marker is prefix + representation + suffix, counter() the representation alone. pad counts
+  text elements as characters, a combining mark with the one before it (.NET's StringInfo also joins other clusters).
+- content: a token ends at a string outside its parentheses; content: url() in ::before and ::after is an inline-block of
+  the image's natural size among the generated text ("::before image", its picture its background).
+- `lily/unified` d34cfaf merged (date and time inputs, the core's N1 fixes).
+- Tests: `tests/counter_styles.rs` (the C# CounterStyleTests, and content: url()).
+- Against LilyFrameDesktop at 72060ac9: a counters page (every system, a negative sign, a style named in another case,
+  counter() in a custom style, Wikipedia's " ("counter(list-item)"\a0 ", a breadcrumb of url() chevrons, a clearfix
+  with an image), orig-forms-complex (date inputs) and every earlier page NODE, STAT and MDIA identical (the two big
+  pages' STAT and h5up-stellar's icons as before; lily/unified's FrogLight-only outputs left out); WPT 15,208 identical,
+  none differs.
+
+## Checked before (at d3979b61)
 
 - The canvas (d3979b61, CSS Backgrounds 3 §2.11): the root element's background, or the body's when the root's is none
   (`Compilation::viewport`: a colour that is not the fill marker, or images). Its colour is the viewport's (never the
