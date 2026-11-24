@@ -206,7 +206,7 @@ impl Compilation {
             style.rgba = FILL_MARKER;
         }
         // Its strut's line height as a number, zero included: line-height: 0 is not normal.
-        style.line_height_unit = if c.line_height_kind == LineHeightKind::Normal { UiLineHeightUnit::Normal } else { UiLineHeightUnit::Number };
+        style.line_height_unit = line_height_unit(c.line_height_kind);
         let mut node = Node::new(style);
         {
             let e = &self.dom[element];
@@ -623,7 +623,7 @@ impl Compilation {
                 "break-spaces" => UiWhiteSpace::BreakSpaces,
                 _ => UiWhiteSpace::Normal,
             },
-            line_height_unit: if c.line_height_kind == LineHeightKind::Normal { UiLineHeightUnit::Normal } else { UiLineHeightUnit::Number },
+            line_height_unit: line_height_unit(c.line_height_kind),
             // Inherited: the core lays its lines out in it (document ABI 25), in its direction (document ABI 27).
             writing_mode: super::finish::writing_mode_of(&c.writing_mode),
             text_direction: if c.direction == "rtl" { UiTextDirection::Rtl } else { UiTextDirection::Ltr },
@@ -1410,6 +1410,17 @@ impl Compilation {
             });
         }
         result
+    }
+}
+
+/// A line height's unit as the core takes it: normal, a number (zero included: line-height: 0 is not normal), or a length
+/// (document ABI 11's LF_UI_LINE_HEIGHT_LENGTH: the host sends it as a length, which the core rounds to 1/64 px as
+/// Chromium; the C# host's 529e75d5).
+fn line_height_unit(kind: LineHeightKind) -> UiLineHeightUnit {
+    match kind {
+        LineHeightKind::Normal => UiLineHeightUnit::Normal,
+        LineHeightKind::Length => UiLineHeightUnit::Length,
+        LineHeightKind::Number => UiLineHeightUnit::Number,
     }
 }
 

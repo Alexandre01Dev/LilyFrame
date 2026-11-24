@@ -8,7 +8,7 @@ use std::ptr;
 use crate::core::{self, NodeId, Op};
 use crate::page::{Node, Page, TextStyle};
 use crate::style::{
-    CONTENT_BREAK, CONTENT_NONE, CONTENT_REPLACED, CONTENT_TEXT, DISPLAY_INLINE, LINE_HEIGHT_NORMAL, Length, Style, field, semantic,
+    CONTENT_BREAK, CONTENT_NONE, CONTENT_REPLACED, CONTENT_TEXT, DISPLAY_INLINE, LINE_HEIGHT_LENGTH, LINE_HEIGHT_NORMAL, Length, Style, field, semantic,
 };
 use crate::truetype::{TrueType, common_characters};
 
@@ -439,11 +439,27 @@ impl Document {
             style.set_u32(576, if t.line_height == 0.0 { LINE_HEIGHT_NORMAL } else { 1 });
             style.set_f64(528, t.letter_spacing);
         };
+        // A line height the page gave as a length sent as a length (document ABI 11's LF_UI_LINE_HEIGHT_LENGTH), not as its
+        // ratio to the font size: the core rounds a length to 1/64 px and a number as Chromium's float percent, as Edge does
+        // (the ratio the text style carries multiplied back; the C# host's 529e75d5, `LineHeightAsLength`).
+        let as_length = |style: &mut Style, unit: u32| -> bool {
+            if unit != LINE_HEIGHT_LENGTH {
+                return false;
+            }
+            let length = style.f64_at(520) * style.f64_at(512);
+            style.set_f64(520, length);
+            style.set_u32(576, LINE_HEIGHT_LENGTH);
+            true
+        };
         if node.line_break {
             let strut = node.strut.clone();
+            let unit = node.style.line_height_unit();
             let number = strut.as_ref().and_then(|s| self.by_size.get(&Self::key_of(s)).map(|e| e.number));
             match (number, strut.as_ref()) {
-                (Some(number), Some(s)) => set_strut(&mut style, number, Some(s)),
+                (Some(number), Some(s)) => {
+                    set_strut(&mut style, number, Some(s));
+                    as_length(&mut style, unit);
+                }
                 _ => set_strut(&mut style, 0, None),
             }
             style.set_u32(0, DISPLAY_INLINE);
@@ -472,7 +488,7 @@ impl Document {
             // ABI 40: its font is the face's 1 px one, scaled by 0).
             let unit = page.nodes[n].style.line_height_unit();
             set_strut(&mut style, number, Some(&strut));
-            if strut.line_height == 0.0 && unit != LINE_HEIGHT_NORMAL {
+            if !as_length(&mut style, unit) && strut.line_height == 0.0 && unit != LINE_HEIGHT_NORMAL {
                 style.set_u32(576, unit);
             }
         } else if node.text.is_none() {
@@ -525,7 +541,7 @@ impl Document {
             style.set_f64(520, text_style.line_height);
             style.set_u32(576, if text_style.line_height == 0.0 { LINE_HEIGHT_NORMAL } else { 1 });
             style.set_f64(528, text_style.letter_spacing);
-            if text_style.line_height == 0.0 && unit != LINE_HEIGHT_NORMAL {
+            if !as_length(&mut style, unit) && text_style.line_height == 0.0 && unit != LINE_HEIGHT_NORMAL {
                 style.set_u32(576, unit);
             }
         }

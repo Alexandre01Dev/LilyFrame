@@ -329,6 +329,9 @@ As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0, 0693f6fb, f8936d9f 
   before the context, outside its transformation and its layer. The composite quad is drawn in shader mode 6 (a
   premultiplied picture, texture × colour as it is; engine f684537, the C# host's 2ff21a71): in mode 0, text drawn as
   Edge (ui_lcd.frag) premultiplied the layer's colour again, a card at opacity 0.4 coming out at 0.16.
+- **Line heights as lengths** (the C# host's 529e75d5): a box or a text whose line height the page gave as a length
+  (the compiler's `line_height_unit` Length) is sent to the core as a length (ratio × font size, LF_UI_LINE_HEIGHT_LENGTH,
+  `Document::style_of`), which the core rounds to 1/64 px as Chromium; a <br>'s strut too.
 - **Text decorations** (the C# host's e44dbf9b): underline, overline and line-through, placed as Edge 158 places them
   (`View::paint_glyphs`): with s the size, t = max(1, s/10), a thickness of max(1, ⌊t⌋) and a the document font's
   ascent rounded (`Document::ascent_of`), the underline's top at the baseline + ⌈t/2⌉, the overline's at the baseline

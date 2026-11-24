@@ -36,7 +36,19 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at e44dbf9b)
+## Checked (at 529e75d5)
+
+- What the core asked of the host (529e75d5): a line height given as a length is sent with LF_UI_LINE_HEIGHT_LENGTH
+  (the box's and the text leaf's `line_height_unit`; the host sends ratio × size); border widths snapped as Edge at a
+  device pixel ratio of 1 (≤ 0 is 0, under 1 is 1, more floored); an absolute or fixed box that was inline or
+  inline-block goes as inline-block (before blockification); justify-content left and right in a right-to-left row
+  (left the end, right the start; right the start in a vertical writing mode), justify-items' and justify-self's left
+  and right against the container's direction (`justify_items_side`, `justify_self_side`; start in a vertical writing
+  mode, safe kept). Tests: `tests/core_requests.rs`.
+- Against LilyFrameDesktop at 529e75d5, both on the core of lily/unified cf042cc: the corpus's 65 pages NODE, STAT and MDIA identical (the two big pages' STAT as before); WPT 14,790 pages
+  identical, none differs.
+
+## Checked before (at e44dbf9b)
 
 - Arabic shaping (365e63fc): a text leaf's text goes through `arabic::shape` first (before text-transform): with a
   character of U+0600-U+06FF, each letter takes its presentation form (Forms-B, Forms-A for the Persian and Urdu

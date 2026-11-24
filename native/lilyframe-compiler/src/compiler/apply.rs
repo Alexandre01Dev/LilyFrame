@@ -500,8 +500,14 @@ impl Compilation {
                     && self.apply_one(c, parent, "align-self", parts[0])
                     && self.apply_one(c, parent, "justify-self", parts[parts.len() - 1])
             }
-            "justify-items" => set!(c.style.justify_items, justify(value, false)),
-            "justify-self" => set!(c.style.justify_self, justify(value, true)),
+            "justify-items" => {
+                c.justify_items_side = side_of(value);
+                set!(c.style.justify_items, justify(value, false))
+            }
+            "justify-self" => {
+                c.justify_self_side = side_of(value);
+                set!(c.style.justify_self, justify(value, true))
+            }
             "order" => set!(c.style.order, signed_int(value)),
             "flex-grow" => set!(c.style.grow, number(value).filter(|&g| g >= 0.0)),
             "flex-shrink" => set!(c.style.shrink, number(value).filter(|&g| g >= 0.0)),
@@ -1125,6 +1131,17 @@ pub fn substitute(value: &str, custom: &CustomProperties, depth: i32) -> Option<
     Some(result.trim().to_string())
 }
 
+/// justify-items' and justify-self's physical keyword, when the value ends with one.
+fn side_of(value: &str) -> Option<&'static str> {
+    if value.ends_with("left") {
+        Some("left")
+    } else if value.ends_with("right") {
+        Some("right")
+    } else {
+        None
+    }
+}
+
 /// A CSS-wide keyword's value copied from `source` (the parent's or the initial values); false when it cannot be.
 pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
     let from = *source.style;
@@ -1154,8 +1171,14 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
             s.align_content = from.align_content;
             c.set_logical(LOGICAL_CONTENT, source.has(LOGICAL_CONTENT));
         }
-        "justify-items" => s.justify_items = from.justify_items,
-        "justify-self" => s.justify_self = from.justify_self,
+        "justify-items" => {
+            s.justify_items = from.justify_items;
+            c.justify_items_side = source.justify_items_side;
+        }
+        "justify-self" => {
+            s.justify_self = from.justify_self;
+            c.justify_self_side = source.justify_self_side;
+        }
         "order" => s.order = from.order,
         "flex-grow" => s.grow = from.grow,
         "flex-shrink" => s.shrink = from.shrink,
