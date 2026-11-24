@@ -3514,6 +3514,36 @@ fn auto_fill_repeats_to_a_minimum_a_ratio_transfers() {
     assert_eq!((rects[1].2, rects[1].3), (100.0, 100.0));
 }
 
+/// A grid whose height comes from its ratio is never shorter than its rows (CSS Sizing 4 §5.1, its automatic minimum;
+/// Edge 158, WPT css-sizing `aspect-ratio/grid-aspect-ratio-039`): 100 wide, `aspect-ratio: 2/1`, it is 50 high empty
+/// and 100 high around a 100 high item; `min-height: 0` keeps it at 50.
+#[test]
+fn a_grid_s_ratio_height_is_never_below_its_rows() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    for (item, min_height, expected) in [
+        (false, Length::Auto, 50.0),
+        (true, Length::Auto, 100.0),
+        (true, Length::Points(0.0), 50.0),
+    ] {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut grid = grid_container(&mut text, 100.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "auto")]);
+        grid.layout.aspect_ratio = Some(2.0);
+        grid.layout.min_height = min_height;
+        let mut operations = vec![insert(None, root), insert(Some(0), grid)];
+        if item {
+            let auto = (GridLine::Auto, GridLine::Auto);
+            operations.push(insert(Some(1), grid_item(100.0, auto, auto)));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[1].2, rects[1].3), (100.0, expected), "{item} {min_height:?}");
+    }
+}
+
 /// A grid flex item of two `auto` columns holding "ab" (16) and "cdef" (32), 4 apart, is its max-content wide (52).
 #[test]
 fn a_grid_has_intrinsic_widths() {

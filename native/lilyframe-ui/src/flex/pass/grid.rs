@@ -647,6 +647,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             gutter_width,
             gutter_height,
             indefinite_height,
+            ratio_height,
             ..
         } = sizes;
         let style = self.style(node);
@@ -703,6 +704,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let rows_height = self.axis_size(&frame, 1, gaps[1]);
         let used_height = match height {
+            // The automatic minimum height of a grid whose height comes from its ratio is its rows', within its
+            // maximum (CSS Sizing 4 §5.1; Edge 158, WPT css-sizing `aspect-ratio/grid-aspect-ratio-039`: a grid 100
+            // wide, `aspect-ratio: 2/1`, around a 100 high item is 100 high).
+            Some(height) if ratio_height => height.max(clamp_dimension(
+                rows_height + inset_height,
+                &style,
+                false,
+                cb_height,
+                extra_height,
+            )),
             Some(height) => height,
             None => {
                 let used = clamp_dimension(
