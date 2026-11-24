@@ -10860,6 +10860,36 @@ fn an_inline_absolute_child_starts_where_its_line_s_content_before_it_ends() {
     }
 }
 
+/// A line height that is a number is a float percent of the font size rounded to 1/64 px, multiplied and divided by
+/// 100 in floats, then truncated, as Chromium's `ComputedLineHeightAsFixed` (Edge 158): 1.3 at 20 px is 26 and 1.4 at
+/// 15 px 21, where the number times the size in double floored to 25.984375 and 20.984375; 2.5 at 20.8 px is
+/// 51.984375 (of 20.796875), where the float product rounded up to 52; 1.15 at 13 px is 14.9375.
+#[test]
+fn number_line_heights_are_a_float_percent_of_the_font_size_as_chromium() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    use crate::text::LineHeight;
+    let line = |multiple: f64, font_size: f64| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(300.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.height = Length::Auto;
+        let style = TextStyle { line_height: LineHeight::Number(multiple), font_size, ..SET };
+        block.strut = Some(Strut { font, style });
+        let mut leaf = inline_level(text_leaf(Style::default(), font, &mut text, "ab"));
+        leaf.text.as_mut().unwrap().style = style;
+        let ids = apply(&mut document, &[insert(None, block), insert(Some(0), leaf)], &text);
+        rects_of(&document, &ids)[0].3
+    };
+    assert_eq!(line(1.3, 20.0), 26.0);
+    assert_eq!(line(1.4, 15.0), 21.0);
+    assert_eq!(line(2.5, 20.8), 51.984375);
+    assert_eq!(line(1.15, 13.0), 14.9375);
+    assert_eq!(line(1.2, 16.0), 19.1875);
+}
+
 /// A space at the end of the last line goes, even before an inline box's end padding (as Chromium; Edge 158, WPT
 /// CSS2 `inline-formatting-context-007`): a span with 100 of end padding holding "ab " at the block's end is 116 wide,
 /// not 120.
