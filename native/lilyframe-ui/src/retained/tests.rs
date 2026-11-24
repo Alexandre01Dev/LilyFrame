@@ -629,6 +629,11 @@ fn depth_limit_at_the_existing_boundary() {
 
 #[test]
 fn cumulative_move_ancestry_work_is_bounded_and_transactional() {
+    // Its moves make chains of up to MAX_DEPTH levels.
+    on_deep_stack(move_ancestry_work_is_bounded);
+}
+
+fn move_ancestry_work_is_bounded() {
     let mut document = UiDocument::new().unwrap();
     let mut initial = Vec::new();
     initial.push(insert(

@@ -4072,25 +4072,39 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     .map(|&index| factor(&self.ws.items[index as usize])),
             );
             if factor_sum < 1.0 && (initial_free * factor_sum).abs() < free.abs() {
-                free = initial_free * factor_sum;
+                // In Chromium's layout unit (`LayoutUnit(double)` truncates).
+                free = (initial_free * factor_sum * 64.0).trunc() / 64.0;
             }
-            let weight_sum = total(
+            let mut weight_sum = total(
                 self.ws
                     .unfrozen
                     .iter()
                     .map(|&index| weight(&self.ws.items[index as usize])),
             );
             let mut total_violation = 0.0;
-            for position in 0..self.ws.unfrozen.len() {
+            // As Chromium's `LineFlexer::ResolveFlexibleLengths`: from the last item to the first, each takes its
+            // fraction of the free space still left (its weight over the weights of the items up to it), rounded to
+            // 1/64 px (`LayoutUnit::FromDoubleRound`), and the first takes what is left, so the free space goes out
+            // exactly (Edge 158: six items growing in 200 are 2133, 2134, 2133, 2134, 2133 and 2133 64ths wide).
+            let mut left = free;
+            for position in (0..self.ws.unfrozen.len()).rev() {
                 let index = self.ws.unfrozen[position] as usize;
                 let item_weight = weight(&self.ws.items[index]);
-                let item = &mut self.ws.items[index];
-                let proposed = item.basis
-                    + if weight_sum > 0.0 {
-                        free * item_weight / weight_sum
+                let fraction = item_weight / weight_sum;
+                let extra = if fraction == 1.0 {
+                    left
+                } else {
+                    let extra = left * fraction;
+                    if extra.is_finite() {
+                        (extra * 64.0).round() / 64.0
                     } else {
                         0.0
-                    };
+                    }
+                };
+                left -= extra;
+                weight_sum -= item_weight;
+                let item = &mut self.ws.items[index];
+                let proposed = item.basis + extra;
                 item.target = item.clamp(proposed);
                 item.violation = item.target - proposed;
                 total_violation += item.violation;

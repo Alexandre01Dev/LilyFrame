@@ -248,15 +248,31 @@ internal sealed partial class LayoutPass
             double free = available - fixedSpace - line.Items.Sum(item => item.Frozen ? item.Target : item.Basis);
             double factorSum = unfrozen.Sum(item => grow ? item.Node.Style.Grow : item.Node.Style.Shrink);
             if (factorSum < 1 && Math.Abs(initialFree * factorSum) < Math.Abs(free)) {
-                free = initialFree * factorSum;
+                // In Chromium's layout unit (LayoutUnit(double) truncates).
+                free = Math.Truncate(initialFree * factorSum * 64) / 64;
             }
             double weightSum = unfrozen.Sum(item => grow ? item.Node.Style.Grow
                 : item.Node.Style.Shrink * Math.Max(0, item.Basis - Extra(item.Node, row, cbWidth)));
             double totalViolation = 0;
-            foreach (FlexItem item in unfrozen) {
+            // As Chromium's LineFlexer and the Rust core: from the last item to the first, each takes its fraction of the
+            // free space still left (its weight over the weights of the items up to it), rounded to 1/64 point
+            // (LayoutUnit::FromDoubleRound); the first takes what is left, so the free space goes out exactly.
+            double left = free;
+            for (int position = unfrozen.Length - 1; position >= 0; position--) {
+                FlexItem item = unfrozen[position];
                 double weight = grow ? item.Node.Style.Grow
                     : item.Node.Style.Shrink * Math.Max(0, item.Basis - Extra(item.Node, row, cbWidth));
-                double proposed = item.Basis + (weightSum > 0 ? free * weight / weightSum : 0);
+                double fraction = weight / weightSum;
+                double extra;
+                if (fraction == 1.0) {
+                    extra = left;
+                } else {
+                    extra = left * fraction;
+                    extra = double.IsFinite(extra) ? Math.Round(extra * 64, MidpointRounding.AwayFromZero) / 64 : 0;
+                }
+                left -= extra;
+                weightSum -= weight;
+                double proposed = item.Basis + extra;
                 item.Target = item.Clamp(proposed);
                 item.Violation = item.Target - proposed;
                 totalViolation += item.Violation;
