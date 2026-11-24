@@ -37,7 +37,18 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (with the C# host's 9c0e2153, `lf-lily-restyle-exact`)
+## Checked (at 5c1ef83f, lf-lily-emoji-sequences)
+
+- A default ignorable takes no room whatever the font gives it (5c1ef83f): `truetype.rs` (both copies)
+  `default_ignorable` and `advance`, the C# `TrueTypeMetrics.DefaultIgnorable` (Segoe UI Emoji's VS16 is 21.97 px wide).
+- FrogLight: `lilyframe-host` `clusters` (the C# `LilyClusters`: emoji sequences as stand-ins of their shaped width,
+  the engine's `font_shape_clusters` and `font_cluster_advance`, installed by `froglight/src/engine.rs`), `document.rs`
+  `core_text` and the stand-ins' advances. The bundle keeps the leaves' own text: nothing of this is written to it.
+- Tests: `lilyframe-host/tests/clusters.rs`.
+- Against LilyFrameDesktop at 5c1ef83f merged with master 1dfc25fb (FROG_ENGINE: FrogEngine-CPP lf-emoji-sequences
+  b77b3e1): a page of 32 sequences, typo-emoji, typo-cjk and the counter styles page NODE, STAT and MDIA identical.
+
+## Checked before (with the C# host's 9c0e2153, `lf-lily-restyle-exact`)
 
 - A restyle can give the page compiled in that state or at that width (`CompiledPage::set_restructures`, the C#
   Restructures; false by default here: the bundle writer's tree is the compiled page's, and the host's live states
@@ -57,7 +68,7 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
   out): no tree differs; the records differ only in a hidden field keeping its field (33 nodes: its value kept, as a
   hidden input's). `compile_site --restructure` for one page and width.
 - Tests: `tests/changing_boxes.rs` (9; the C# ChangingBoxesTests, 8).
-## Checked (at e85a4016, lf-lily-font-fallback)
+## Checked before (at e85a4016, lf-lily-font-fallback)
 
 - Font fallback by character as Edge 158 picks it on Windows (e85a4016): `fallback.rs` (the C# `LilyFontFallback`:
   `FallbackRequest`, `FallbackRun`, `script_of`, `generic`, `standard`; the engine's `font_fallback_runs`, installed by
