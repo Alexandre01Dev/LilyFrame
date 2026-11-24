@@ -184,6 +184,10 @@ impl View {
             return true;
         }
         let over = self.hit_at(local.0, local.1);
+        // Where the keys scroll from: the node pressed, up to the page (Chromium's scroller of the last click).
+        if e.kind == PointerKind::Down && e.button == 0 {
+            self.keys_scroll_from = self.deepest_at(local.0, local.1);
+        }
         // Over an iframe the host shows itself (a web view): its page's pointer.
         if let Some(frame) = self.deepest_at(local.0, local.1)
             && self.page.nodes[frame].tag.as_deref() == Some("iframe")
@@ -452,6 +456,44 @@ impl View {
             if let Some((down, sideways)) = self.box_bars.get_mut(&n) {
                 down.touch();
                 sideways.touch();
+            }
+            return true;
+        }
+        false
+    }
+
+    /// An arrow, Page Up or Down, Home or End on a box that scrolls (the C# host's `BoxKey`, b81b94c1): the innermost
+    /// around the last pressed node (or the focused one, after Tab) that can still go that way moves (a step, a page of
+    /// its scrollport, to an end); false when none can.
+    fn box_key(&mut self, key: i32) -> bool {
+        use keys::*;
+        let mut at = self.keys_scroll_from.filter(|&n| n < self.page.nodes.len()).or_else(|| self.doc.focused().0);
+        while let Some(n) = at {
+            if n == self.page.root() {
+                break;
+            }
+            at = self.page.nodes[n].parent;
+            if !self.user_scrolls(n) {
+                continue;
+            }
+            let Some(state) = self.doc.scroll_state(n).filter(|s| s.max_y > 0.0) else { continue };
+            let b = &self.options.behavior;
+            let page = self.scrollports.get(&n).map_or(self.bounds.h, |p| p.0.h) as f64 * b.page_fraction;
+            let y = match key {
+                DOWN => state.y + b.arrow_step,
+                UP => state.y - b.arrow_step,
+                PAGE_DOWN => state.y + page,
+                PAGE_UP => state.y - page,
+                HOME => 0.0,
+                _ => state.max_y,
+            }
+            .clamp(0.0, state.max_y);
+            if y == state.y {
+                continue;
+            }
+            self.doc.scroll(n, state.x, y);
+            if let Some(bars) = self.box_bars.get_mut(&n) {
+                bars.0.touch();
             }
             return true;
         }
@@ -1154,6 +1196,7 @@ impl View {
         }
         match key {
             TAB => {
+                self.keys_scroll_from = None;
                 self.doc.move_focus(shift);
             }
             ENTER | KP_ENTER | SPACE if action == PRESS => {
@@ -1167,6 +1210,8 @@ impl View {
                     self.swallow_text = true;
                 }
             }
+            // A box that scrolls, around the focus or the last press, before the page.
+            DOWN | UP | PAGE_DOWN | PAGE_UP | HOME | END if self.box_key(key) => {}
             DOWN | UP | PAGE_DOWN | PAGE_UP | HOME | END if self.scrolls() => {
                 let from = if self.motion.running { self.motion.target() } else { self.scroll_y as f64 };
                 let b = &self.options.behavior;

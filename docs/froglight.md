@@ -338,7 +338,9 @@ As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0, 0693f6fb, f8936d9f 
   the reads (`Document::paint_read`), not the revision. Its bars are drawn in the window's style in its scrollport right
   after its content (at its POP_CLIP: over its content, under what follows; `View::paint_box_bars`), and the pointer
   drags their thumbs, presses their arrows (a step) and tracks (a page of the box), lights them and leaves the page's
-  hover (`box_bar_pointer`). An auto box takes no gutter yet (the core reserves one only for scroll): its bar lies over
+  hover (`box_bar_pointer`). The arrows, Page Up and Down, Home and End move the innermost box that scrolls around the
+  node last pressed (or the focused one after Tab) before the page (`box_key`, the C# host's b81b94c1: Chromium scrolls
+  the scroller of the last click). An auto box takes no gutter yet (the core reserves one only for scroll): its bar lies over
   its content's edge, as in the C# host. Hit-testing reads the scene, which keeps a scrolled box's content where it is
   laid out (both hosts).
 - **List markers** (the C# host's cb1285f7): the compiler puts a list item's marker in its first line (a node named

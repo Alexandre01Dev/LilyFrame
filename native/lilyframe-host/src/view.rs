@@ -264,6 +264,9 @@ pub struct View {
     pub(crate) scrollports: HashMap<usize, (Rect, Rect)>,
     pub box_geometry: Vec<(usize, Geometry, Geometry, Rect)>,
     pub(crate) box_drag: Option<(usize, bool, f32, f64)>,
+    /// The node the keys scroll from (the last pressed; the C# host's b81b94c1): its innermost box that scrolls that way
+    /// moves before the page.
+    pub(crate) keys_scroll_from: Option<usize>,
     /// The current precise scroll's phases (the fingers', the momentum's), as `precise_scroll` was given them.
     pub(crate) precise_phase: (u8, u8),
     /// The window's elastic band past an end (macOS's rubber band): pixels the page is drawn past its scroll (negative:
@@ -615,6 +618,7 @@ impl View {
             scrollports: HashMap::new(),
             box_geometry: Vec::new(),
             box_drag: None,
+            keys_scroll_from: None,
             precise_phase: (0, 0),
             stretch: 0.0,
             stretch_raw: 0.0,
@@ -1487,6 +1491,12 @@ impl View {
         self.sticky_for = (u64::MAX, u64::MAX);
         self.hovered = self.hovered.and_then(place);
         self.pressed = self.pressed.and_then(place);
+        // The boxes that scroll: their bars, scrollports and the thumb dragged on their new nodes; where the keys scroll from.
+        self.box_bars = std::mem::take(&mut self.box_bars).into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect();
+        self.scrollports = std::mem::take(&mut self.scrollports).into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect();
+        self.box_geometry.clear();
+        self.box_drag = self.box_drag.and_then(|(n, across, from, scroll)| place(n).map(|p| (p, across, from, scroll)));
+        self.keys_scroll_from = self.keys_scroll_from.and_then(place);
         self.states_active = self.states_active.and_then(place);
         self.states_hover = self.states_hover.and_then(place);
         self.editing = self.editing.and_then(place);

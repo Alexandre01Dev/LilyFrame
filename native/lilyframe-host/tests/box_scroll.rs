@@ -4,7 +4,7 @@
 //! their track pressed. Laid out by the real core; needs Windows' fonts (skipped elsewhere).
 
 use lilyframe_host::draw::{DrawList, Rect};
-use lilyframe_host::{Pointer, PointerKind};
+use lilyframe_host::{keys, Pointer, PointerKind};
 use lilyframe_host::scroll::ScrollBehavior;
 use lilyframe_host::scrollbar::Textures;
 use lilyframe_host::view::{Glyph, Host, ImageTexture, View, ViewOptions};
@@ -127,5 +127,26 @@ fn boxes_scroll_with_the_wheel_their_bars_and_the_page_after_them() {
     view.pointer(&mut FakeHost, at(PointerKind::Down, tx, below, 0.0));
     view.pointer(&mut FakeHost, at(PointerKind::Up, tx, below, 0.0));
     assert!((view.doc.scroll_state(b).unwrap().y - (150.0 + 87.5)).abs() < 0.5, "{:?}", view.doc.scroll_state(b));
+
+    // The keys scroll the box last pressed (the C# host's b81b94c1): an arrow a step, Home and End its ends; at its end,
+    // the page; after Tab, the page (nothing focused in a box).
+    view.doc.scroll(b, 0.0, 0.0);
+    draw(view);
+    view.pointer(&mut FakeHost, at(PointerKind::Down, 100.0, 50.0, 0.0));
+    view.pointer(&mut FakeHost, at(PointerKind::Up, 100.0, 50.0, 0.0));
+    view.key(&mut FakeHost, keys::DOWN, keys::PRESS, 0);
+    assert!((view.doc.scroll_state(b).unwrap().y - 40.0).abs() < 1e-3, "{:?}", view.doc.scroll_state(b));
+    view.key(&mut FakeHost, keys::END, keys::PRESS, 0);
+    assert!((view.doc.scroll_state(b).unwrap().y - 300.0).abs() < 1e-3);
+    assert_eq!(view.scroll_y(), 0.0);
+    view.key(&mut FakeHost, keys::DOWN, keys::PRESS, 0);
+    assert!(view.scroll_y() > 0.0, "the page scrolled once the box was at its end");
+    view.key(&mut FakeHost, keys::HOME, keys::PRESS, 0);
+    assert_eq!(view.doc.scroll_state(b).unwrap().y, 0.0);
+    view.key(&mut FakeHost, keys::TAB, keys::PRESS, 0);
+    view.set_scroll_y(0.0);
+    view.key(&mut FakeHost, keys::DOWN, keys::PRESS, 0);
+    assert_eq!(view.doc.scroll_state(b).unwrap().y, 0.0);
+    assert!(view.scroll_y() > 0.0);
     std::fs::remove_dir_all(&dir).ok();
 }
