@@ -3016,7 +3016,8 @@ impl View {
                 && d.width > 0.0
                 && d.height > 0.0
             {
-                quads.push((d.texture, Rect::new(x, host.snap(baseline - d.bearing_y), d.width, d.height), d.uv, dots_rgba));
+                let color = host.texture_is_color(d.texture);
+                quads.push((d.texture, Rect::new(x, host.snap(baseline - d.bearing_y), d.width, d.height), d.uv, dots_rgba, color));
             }
         }
         let mut lines: Vec<Rect> = Vec::new();
