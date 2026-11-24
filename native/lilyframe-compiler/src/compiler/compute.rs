@@ -291,10 +291,12 @@ impl Compilation {
             walk.extend(referenced.iter().filter_map(|id| by_id.get(id).copied()).filter(|&t| !is_inside(&self.dom, t, svg)));
         }
         let mut page_styles: std::collections::HashMap<ElementId, String> = std::collections::HashMap::new();
+        let mut has_text = false;
         while let Some(e) = walk.pop() {
             if self.dom[e].is_text() || self.dom[e].tag == "script" || self.dom[e].tag == "foreignobject" {
                 continue;
             }
+            has_text |= self.dom[e].tag == "text";
             walk.extend(self.dom[e].children.iter().copied());
             let cascaded = self.cascade.cascade(&self.dom, e, None, &mut Vec::new());
             let mut parts: Vec<String> = Vec::new();
@@ -307,6 +309,23 @@ impl Compilation {
                 page_styles.insert(e, parts.join(";"));
             }
         }
+        // Its root's style: the page's fill on it, and for a svg holding text the font it inherits from the page (the SVG
+        // engine would set it in Times New Roman 16 px otherwise).
+        let mut root_style: Vec<String> = Vec::new();
+        if let Some(fill) = &fill {
+            root_style.push(format!("fill:{}", replace_current_color(fill, &color)));
+        }
+        if has_text {
+            root_style.push(format!("font-family:{}", c.font_family));
+            root_style.push(format!("font-size:{}px", c.font_size));
+            if c.font_weight != 400 {
+                root_style.push(format!("font-weight:{}", c.font_weight));
+            }
+            if c.font_style == "italic" || c.font_style == "oblique" {
+                root_style.push(format!("font-style:{}", c.font_style));
+            }
+        }
+        let root_style = (!root_style.is_empty()).then(|| root_style.join(";"));
         let by_id = self.elements_by_id.as_ref().unwrap();
         let mut markup = String::new();
         #[allow(clippy::too_many_arguments)]
@@ -317,7 +336,7 @@ impl Compilation {
             root: bool,
             svg: ElementId,
             color: &str,
-            fill: &Option<String>,
+            root_style: &Option<String>,
             referenced: &[String],
             custom: &crate::computed::CustomProperties,
             page_styles: &std::collections::HashMap<ElementId, String>,
@@ -362,9 +381,9 @@ impl Compilation {
                 markup.push('"');
             }
             if root {
-                if let Some(fill) = fill {
-                    markup.push_str(" style=\"fill:");
-                    markup.push_str(&html_encode(&replace_current_color(fill, color)));
+                if let Some(style) = root_style {
+                    markup.push_str(" style=\"");
+                    markup.push_str(&html_encode(style));
                     markup.push('"');
                 }
             }
@@ -385,20 +404,20 @@ impl Compilation {
                 for id in referenced {
                     if let Some(&target) = by_id.get(id) {
                         if !is_inside(dom, target, svg) {
-                            write(dom, by_id, target, false, svg, color, fill, referenced, custom, page_styles, markup);
+                            write(dom, by_id, target, false, svg, color, root_style, referenced, custom, page_styles, markup);
                         }
                     }
                 }
                 markup.push_str("</defs>");
             }
             for &child in &el.children {
-                write(dom, by_id, child, false, svg, color, fill, referenced, custom, page_styles, markup);
+                write(dom, by_id, child, false, svg, color, root_style, referenced, custom, page_styles, markup);
             }
             markup.push_str("</");
             markup.push_str(tag);
             markup.push('>');
         }
-        write(&self.dom, by_id, svg, true, svg, &color, &fill, &referenced, &custom, &page_styles, &mut markup);
+        write(&self.dom, by_id, svg, true, svg, &color, &root_style, &referenced, &custom, &page_styles, &mut markup);
         let address = format!("data:image/svg+xml,{}", escape_data_string(&markup));
         let mut image = Image::new(&address);
         image.size = "100% 100%".into();
