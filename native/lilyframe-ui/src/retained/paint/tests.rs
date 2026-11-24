@@ -10532,6 +10532,54 @@ fn the_free_space_goes_to_the_tracks_in_64ths_as_chromium() {
     }
 }
 
+/// A box with a ratio that its content sizes (a float, a flex column's item that is not stretched) has its fit-content
+/// width and the height its ratio gives it, its maximum height bounding that width through the ratio (Edge 158: a
+/// float with `aspect-ratio: 2` around 101 of content is 101 x 50.5, with `max-height: 20px` 40 x 20; Taffy
+/// `aspect_ratio_flex_column_fill_max_width`): "ab cd ef gh" (76 wide) makes it 76 x 38, or 40 x 20.
+#[test]
+fn a_box_its_content_sizes_has_the_height_its_ratio_gives() {
+    use crate::flex::{FlexDirection, Float};
+    for (float, max_height, expected) in [
+        (false, None, (76.0, 38.0)),
+        (false, Some(20.0), (40.0, 20.0)),
+        (true, None, (76.0, 38.0)),
+        (true, Some(20.0), (40.0, 20.0)),
+    ] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut root = sized(100.0, 100.0);
+        if float {
+            root.layout.display = Display::Block;
+        } else {
+            root.layout.display = Display::Flex;
+            root.layout.direction = FlexDirection::Column;
+            root.layout.align_items = Align::FlexStart;
+        }
+        let mut item = sized(0.0, 0.0);
+        item.layout.display = Display::Block;
+        (item.layout.width, item.layout.height) = (Length::Auto, Length::Auto);
+        item.layout.shrink = 1.0;
+        item.layout.box_sizing = BoxSizing::ContentBox;
+        item.layout.aspect_ratio = Some(2.0);
+        if let Some(value) = max_height {
+            item.layout.max_height = Length::Points(value);
+        }
+        if float {
+            item.layout.float = Float::Left;
+        }
+        let mut words = text_leaf(Style::default(), font, &mut text, "ab cd ef gh");
+        words.layout.display = Display::Block;
+        words.layout.inline = true;
+        let ids = apply(
+            &mut document,
+            &[insert(None, root), insert(Some(0), item), insert(Some(1), words)],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[1].2, rects[1].3), expected, "float {float}, max-height {max_height:?}");
+    }
+}
+
 /// A grid item whose width or height is `min-content` or `max-content` contributes its min-content size as its
 /// minimum, as a length does, not its automatic minimum within the fixed maximum it spans (Chromium; Edge 158 makes a
 /// `minmax(auto, 50px)` track 100 for an item of that size, Taffy `grid_minmax_auto_fixed_item_*_content`).

@@ -1676,6 +1676,138 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(record)
     }
 
+    /// A box's sizes through its ratio (CSS Sizing 4 §5): its fit-content width first when its content sizes it, then
+    /// the size of an automatic axis from the other's, and whether its height is its ratio's. Out of `compute_core`'s
+    /// frame, which recurses once per tree level.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn ratio_sizes(
+        &mut self,
+        node: u32,
+        depth: usize,
+        style: &Style,
+        (mut width, mut height): (Option<f64>, Option<f64>),
+        (cb_width, cb_height): (Option<f64>, Option<f64>),
+        (extra_width, extra_height): (f64, f64),
+        limit_width: Option<f64>,
+    ) -> Result<(Option<f64>, Option<f64>, bool), PassError> {
+        // A box with a ratio that its content sizes (shrink-to-fit: a float, an absolute or inline-level box, the item
+        // of a flex column or a grid that does not stretch it) has its fit-content width first, so that its automatic
+        // height is its ratio's, its height's limits bounding that width through the ratio (CSS Sizing 4 §5.1; Edge
+        // 158: a float with `aspect-ratio: 2` around 101 of content is 101 x 50.5, its children's percentage heights
+        // resolving against that; with `max-height: 20px` 40 x 20; Taffy `aspect_ratio_flex_column_fill_max_width`).
+        if width.is_none()
+            && height.is_none()
+            && style.aspect_ratio.is_some()
+            && style.display != Display::Table
+            && !(style.inline && style.display == Display::Block)
+            && self.measuring != node
+            && !self.is_measured(node)
+        {
+            width = Some(self.fit_content_width(
+                node,
+                depth,
+                (cb_width, cb_height),
+                extra_width + scroll_gutter(&style),
+                limit_width,
+            )?);
+        }
+        let mut ratio_height = false;
+        if let Some(ratio) = style.aspect_ratio {
+            // A size the parent gave (stretch, fill, shrink-to-fit) to an axis whose own size is auto, with the other
+            // axis indefinite: the other axis's limits, through the ratio, bound it first. Not a flexed main size: the
+            // flex layout bounded it already when its basis was the content (Edge 158, WPT css-flexbox
+            // `image-as-flexitem-size-005`: an image with `flex: 1` and `max-height: 10px` in 40 is 40 x 10).
+            match (width, height) {
+                (Some(value), None)
+                    if self.flexed != node && dimension(style.width, cb_width, extra_width, &style).is_none() =>
+                {
+                    let limits = transferred_limits(
+                        &style,
+                        true,
+                        ratio,
+                        cb_height,
+                        extra_height,
+                        extra_width,
+                    );
+                    width = Some(clamp_dimension(
+                        limits.clamp(value),
+                        &style,
+                        true,
+                        cb_width,
+                        extra_width,
+                    ));
+                }
+                (None, Some(value))
+                    if self.flexed != node && dimension(style.height, cb_height, extra_height, &style).is_none() =>
+                {
+                    let limits = transferred_limits(
+                        &style,
+                        false,
+                        ratio,
+                        cb_width,
+                        extra_width,
+                        extra_height,
+                    );
+                    height = Some(clamp_dimension(
+                        limits.clamp(value),
+                        &style,
+                        false,
+                        cb_height,
+                        extra_height,
+                    ));
+                }
+                _ => {}
+            }
+            match (width, height) {
+                (Some(value), None) => {
+                    height = Some(transfer(
+                        value,
+                        extra_width,
+                        extra_height,
+                        ratio,
+                        true,
+                        style.box_sizing,
+                    ));
+                    ratio_height = style.min_height.is_auto() && !scroll_container(&style);
+                }
+                (None, Some(value)) => {
+                    width = Some(transfer(
+                        value,
+                        extra_height,
+                        extra_width,
+                        ratio,
+                        false,
+                        style.box_sizing,
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok((width, height, ratio_height))
+    }
+
+    /// The border-box width `node`'s content gives it within `limit` (shrink-to-fit, CSS 2.1 §10.3.5): its max-content
+    /// width, or the limit within its min-content and max-content widths. Out of `compute_core`'s frame, which recurses.
+    #[inline(never)]
+    fn fit_content_width(
+        &mut self,
+        node: u32,
+        depth: usize,
+        (cb_width, cb_height): (Option<f64>, Option<f64>),
+        inset: f64,
+        limit: Option<f64>,
+    ) -> Result<f64, PassError> {
+        let max = self.intrinsic_content(node, depth, true, false, cb_width, cb_height, None)? + inset;
+        Ok(match limit {
+            Some(limit) if limit < max => f64::max(
+                limit,
+                self.intrinsic_content(node, depth, true, true, cb_width, cb_height, None)? + inset,
+            ),
+            _ => max,
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn compute_core(
         &mut self,
@@ -1766,78 +1898,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 extra_height,
             ));
         }
-        let mut ratio_height = false;
-        if let Some(ratio) = style.aspect_ratio {
-            // A size the parent gave (stretch, fill, shrink-to-fit) to an axis whose own size is auto, with the other
-            // axis indefinite: the other axis's limits, through the ratio, bound it first. Not a flexed main size: the
-            // flex layout bounded it already when its basis was the content (Edge 158, WPT css-flexbox
-            // `image-as-flexitem-size-005`: an image with `flex: 1` and `max-height: 10px` in 40 is 40 x 10).
-            match (width, height) {
-                (Some(value), None)
-                    if self.flexed != node && dimension(style.width, cb_width, extra_width, &style).is_none() =>
-                {
-                    let limits = transferred_limits(
-                        &style,
-                        true,
-                        ratio,
-                        cb_height,
-                        extra_height,
-                        extra_width,
-                    );
-                    width = Some(clamp_dimension(
-                        limits.clamp(value),
-                        &style,
-                        true,
-                        cb_width,
-                        extra_width,
-                    ));
-                }
-                (None, Some(value))
-                    if self.flexed != node && dimension(style.height, cb_height, extra_height, &style).is_none() =>
-                {
-                    let limits = transferred_limits(
-                        &style,
-                        false,
-                        ratio,
-                        cb_width,
-                        extra_width,
-                        extra_height,
-                    );
-                    height = Some(clamp_dimension(
-                        limits.clamp(value),
-                        &style,
-                        false,
-                        cb_height,
-                        extra_height,
-                    ));
-                }
-                _ => {}
-            }
-            match (width, height) {
-                (Some(value), None) => {
-                    height = Some(transfer(
-                        value,
-                        extra_width,
-                        extra_height,
-                        ratio,
-                        true,
-                        style.box_sizing,
-                    ));
-                    ratio_height = style.min_height.is_auto() && !scroll_container(&style);
-                }
-                (None, Some(value)) => {
-                    width = Some(transfer(
-                        value,
-                        extra_height,
-                        extra_width,
-                        ratio,
-                        false,
-                        style.box_sizing,
-                    ));
-                }
-                _ => {}
-            }
-        }
+        let ratio_height;
+        (width, height, ratio_height) = self.ratio_sizes(
+            node,
+            depth,
+            &style,
+            (width, height),
+            (cb_width, cb_height),
+            (extra_width, extra_height),
+            limit_width,
+        )?;
         if let Some(value) = width {
             width = Some(clamp_dimension(value, &style, true, cb_width, extra_width));
         }
