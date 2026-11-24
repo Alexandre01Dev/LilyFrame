@@ -512,9 +512,10 @@ impl Compilation {
             }
         } else {
             // What a box has only while it is shown (a hidden one has none: its link's address, its place in the tab order,
-            // its control, its gauge, a select's options, its outer shadows, a line break, its natural size), and its cursor
-            // and whether its text is selectable: a box one width hides and another shows takes them (a navbar's links
-            // compiled collapsed had no address once shown), a state changing its cursor or its shadows too. The C# Patch.
+            // its control, its gauge, a select's options, its outer shadows, a line break; its natural size below), and its
+            // cursor and whether its text is selectable: a box one width hides and another shows takes them (a navbar's
+            // links compiled collapsed had no address once shown), a state changing its cursor or its shadows too. The C#
+            // Patch.
             let (o, f) = (&self.tree[old], &self.tree[fresh]);
             if o.tab_index != f.tab_index
                 || o.href != f.href
@@ -537,12 +538,6 @@ impl Compilation {
                     (o.options, o.selected_index) = (options, selected);
                 }
                 changed = true;
-            }
-            // A replaced element's natural size (a srcset candidate chosen again at another width, at its density; none
-            // while hidden). The C# Patch.
-            if self.tree[old].natural != self.tree[fresh].natural {
-                self.tree[old].natural = self.tree[fresh].natural.clone();
-                fields |= FIELD_CONTENT;
             }
             // A field's colours (its value's, its placeholder's, its caret's, with the focus): what typing shows next.
             if let (Some(o), Some(f)) = (self.tree[old].field.as_deref(), self.tree[fresh].field.as_deref())

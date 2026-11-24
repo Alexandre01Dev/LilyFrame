@@ -36,7 +36,28 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at 4469254f)
+## Checked (with the C# host's 9c0e2153, `lf-lily-restyle-exact`)
+
+- A restyle can give the page compiled in that state or at that width (`CompiledPage::set_restructures`, the C#
+  Restructures; false by default here: the bundle writer's tree is the compiled page's, and the host's live states
+  patch its nodes by their places, compiling the page again when a resize leaves boxes unapplied): boxes added are
+  adopted, those gone taken out of the tree (`rearrange`, `rebased`; the C# Rearrange, Rebased), and an element whose
+  box is another thing to its parent's (`outer_kind`) has its parent built again (`parents_built_again`): the spaces
+  between list items inline-block, a button's content box, a hidden button's spaces. The tree then keeps the pass's
+  nodes (unused ones with them) until a DOM change compacts it.
+- Restructuring or not: children between elements paired skipping old boxes of another kind (`pair_between`); a
+  field's text in the field's look and its colours followed (`field_rearranged` when its children change); what only a
+  shown box has patched (address, tab order, control, gauge, options, shadows, line break, cursor, selectable, a text
+  leaf's pointer flags); `changes()` covers float, clear, writing mode, containment, line clamp, table and grid
+  placement fields, margin-trim; a style differing only outside them taken; a ::before's or ::after's viewport units
+  register its element (`generated`).
+- `examples/restyle_props.rs`: each page of a sites folder compiled at 1000x700, resized (restructuring) through 390,
+  768, 1280, 1920 and 1000 px, each node's record against the page compiled there. Conformance sites (171, big- left
+  out): no tree differs; the records differ only in a hidden field keeping its field (33 nodes: its value kept, as a
+  hidden input's). `compile_site --restructure` for one page and width.
+- Tests: `tests/changing_boxes.rs` (9; the C# ChangingBoxesTests, 8).
+
+## Checked before (at 4469254f)
 
 - text-overflow (6453d461, ccb989f2): not inherited, clip or ellipsis (another value invalid); `node.text_overflow` on a
   block container that clips its overflow (not inline, not contents); TEXT_OVERFLOW 47 (46 is BLEND), no payload, after
@@ -101,8 +122,7 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
   pages' STAT as before; lily/unified's FrogLight-only outputs left out, as at 8df79e55), except h5up-stellar's icons:
   'Font Awesome 5 Free' here, Times New Roman in C# (as before this change). WPT 15,202 identical, none differs.
 
-## Checked before (at 8df79e55)
-## Checked (with the C# host's 9cdf4e0b and 5e2e2055, `lf-lily-unapplied`)
+## Checked before (with the C# host's 9cdf4e0b and 5e2e2055, `lf-lily-unapplied`)
 
 - A restyle's children paired, not zipped (`compiler/states.rs` `pair_children`, `pair_between`, `withdraw`; the C#
   PairChildren, PairBetween, Withdraw): an element's node by its element (`key_of_old`, `key_of_fresh` of
@@ -120,7 +140,7 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
   identical (NODE, STAT, MDIA) before and after; on pages that already differ here (html5-test-page,
   bootstrap-cheatsheet, agency, bulma-admin) the differences are the same before and after.
 
-## Checked (at 8df79e55)
+## Checked before (at 8df79e55)
 
 - <picture> and srcset (c3bb5009): a <picture> is an inline box around its img, no longer a replaced element (nor
   reported); the img's address, for its natural size and its picture, is `Compilation::image_source`: in a <picture>,
