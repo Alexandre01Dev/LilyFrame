@@ -365,10 +365,21 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * Document ABI 40: a text's or strut's font_size may be 0 (CSS font-size: 0): its characters advance
  * by their letter and word spacing only, and a normal or numeric line height is 0. The text ABI still
  * refuses it (LF_UI_INVALID_TEXT_STYLE). No structure changes. Document ABIs 1 to 39 are refused.
+ * Document ABI 41: calc() of a length and a percentage, LF_UI_LENGTH_CALC (7): the length in px in
+ * value, the percentage (0..100) as an IEEE single's bits in reserved, both taken as floats (Chromium's
+ * PixelsAndPercent): px + percent / 100 * the reference, in the 1/64 px layout unit, never below 0
+ * for a size, a limit, the flex basis, a gap or padding. Wherever a length is taken but text_indent,
+ * the vertical-align value and contain-intrinsic-size. The style's reserved word at 932 is text_flags
+ * (TEXT, LF_UI_TEXT_FLAGS_*): overflow-wrap in its bits 0 and 1 (break-word: a word that does not fit a
+ * line of its own breaks where it overflows; anywhere: also for min-content sizes), word-break in bits 2
+ * and 3 (break-all: lines break between any two letters; keep-all; break-word: anywhere's), an inline
+ * box's unicode-bidi in bits 4 to 6 (with its strut: in its direction, what RLE/LRE, RLI/LRI, RLO/LRO or
+ * both an isolate and an override open for the bidi algorithm, from its start edge to its end edge),
+ * the others zero. No structure changes. Document ABIs 1 to 40 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 40u
+#define LF_UI_DOCUMENT_ABI_VERSION 41u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -667,6 +678,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_LENGTH_MAX_CONTENT 4u     /* the max-content size */
 #define LF_UI_LENGTH_FIT_CONTENT 5u     /* the max-content size within the room, never under the min-content one */
 #define LF_UI_LENGTH_STRETCH 6u         /* the room the containing block leaves (-webkit-fill-available) */
+#define LF_UI_LENGTH_CALC 7u            /* ABI 41: calc(px + %): px in value, the percentage's float bits in reserved */
 #define LF_UI_CONTENT_NONE 0u           /* laid out by its style */
 #define LF_UI_CONTENT_MEASURED 1u       /* a leaf the measure callback sizes; content is the host's key */
 #define LF_UI_CONTENT_TEXT 2u           /* a text leaf: font, text range and text style; content zero */
@@ -723,7 +735,8 @@ typedef struct lf_ui_node_ref {
     lf_ui_node_id id;      /* offset 8: REF_EXISTING: a committed node; else all zero */
 } lf_ui_node_ref;          /* size 24 */
 
-/* A CSS length. AUTO: value and reserved zero. POINTS or PERCENT: reserved zero. */
+/* A CSS length. AUTO: value and reserved zero. POINTS or PERCENT: reserved zero. CALC (document ABI 41):
+ * the px part in value, the percentage part's float bits in reserved. */
 typedef struct lf_ui_length {
     uint32_t unit;          /* offset 0: LF_UI_LENGTH_* */
     uint32_t reserved;      /* offset 4: zero */
@@ -902,13 +915,25 @@ typedef struct lf_ui_style {
     double word_spacing;        /* offset 920: TEXT: added after each space and no-break space, any sign */
     /* ABI 39, FIELD_CONTENT */
     uint32_t font_kerning;      /* offset 928: TEXT: LF_UI_FONT_KERNING_* */
-    uint32_t text_reserved;     /* offset 932: zero */
+    uint32_t text_flags;        /* offset 932: TEXT (document ABI 41): LF_UI_TEXT_FLAGS_* */
 } lf_ui_style;                  /* size 936 */
 
 /* CSS font-kerning (document ABI 39): the font's kerning pairs apply but with NONE. */
 #define LF_UI_FONT_KERNING_AUTO 0u
 #define LF_UI_FONT_KERNING_NORMAL 1u
 #define LF_UI_FONT_KERNING_NONE 2u
+/* lf_ui_style.text_flags (document ABI 41): one overflow-wrap value, one word-break value and one unicode-bidi
+ * value, or-ed. */
+#define LF_UI_TEXT_FLAGS_OVERFLOW_WRAP_BREAK_WORD 1u
+#define LF_UI_TEXT_FLAGS_OVERFLOW_WRAP_ANYWHERE 2u
+#define LF_UI_TEXT_FLAGS_WORD_BREAK_BREAK_ALL 4u
+#define LF_UI_TEXT_FLAGS_WORD_BREAK_KEEP_ALL 8u
+#define LF_UI_TEXT_FLAGS_WORD_BREAK_BREAK_WORD 12u
+#define LF_UI_TEXT_FLAGS_UNICODE_BIDI_EMBED 16u
+#define LF_UI_TEXT_FLAGS_UNICODE_BIDI_ISOLATE 32u
+#define LF_UI_TEXT_FLAGS_UNICODE_BIDI_BIDI_OVERRIDE 48u
+#define LF_UI_TEXT_FLAGS_UNICODE_BIDI_ISOLATE_OVERRIDE 64u
+#define LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT 80u
 
 /*
  * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).

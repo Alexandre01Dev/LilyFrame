@@ -128,6 +128,10 @@ pub(crate) enum Item<'a> {
 /// The tree of a run, as the line breaker reads it.
 pub(crate) trait Source {
     fn item(&self, node: u32) -> Item<'_>;
+    /// An inline box's `unicode-bidi` when it opens something for the bidi algorithm, and whether it is right to left.
+    fn embedding(&self, _node: u32) -> Option<(crate::text::UnicodeBidi, bool)> {
+        None
+    }
     fn first_child(&self, node: u32) -> Option<u32>;
     fn next_sibling(&self, node: u32) -> Option<u32>;
     fn parent(&self, node: u32) -> Option<u32>;
@@ -343,6 +347,8 @@ struct BidiSink<'a> {
     paragraph: u8,
     held: Vec<Held>,
     embeddings: crate::bidi::Embeddings,
+    /// Each inline box's embedding (`Source::embedding`).
+    embedding: &'a dyn Fn(u32) -> Option<(crate::text::UnicodeBidi, bool)>,
 }
 
 impl BidiSink<'_> {
@@ -392,6 +398,20 @@ impl BidiSink<'_> {
                 }
             }
             end = Some(x + width);
+            // An inline box's edges open and close what its `unicode-bidi` says, around what it holds.
+            match *piece {
+                Held::Open { node, .. } => {
+                    if let Some((bidi, rtl)) = (self.embedding)(node) {
+                        self.embeddings.open_box(bidi, rtl, self.paragraph);
+                    }
+                }
+                Held::Close { node, .. } => {
+                    if let Some((bidi, _)) = (self.embedding)(node) {
+                        self.embeddings.close_box(bidi, self.paragraph);
+                    }
+                }
+                _ => {}
+            }
             let (class, level) = match piece {
                 Held::Word { text, .. } => {
                     let (level, over) = self.embeddings.word(text, self.paragraph);
@@ -715,7 +735,10 @@ struct Cursor<'s, S: Source> {
     node: Option<u32>,
     reading: Option<Reading<'s>>,
     /// Pieces read ahead, the first one next.
-    queued: [Option<Piece<'s>>; 2],
+    queued: [Option<Piece<'s>>; 4],
+    /// A word to break where it overflows its line (`overflow-wrap`): it gives its start, then an opportunity and
+    /// its rest.
+    cut: Option<Cut>,
     /// The last piece given was collapsible white space (the next one collapses).
     spaced: bool,
     /// An inline box whose content was all read: its end edge comes next.
@@ -735,6 +758,7 @@ impl<S: Source> Clone for Cursor<'_, S> {
             node: self.node,
             reading: self.reading.clone(),
             queued: self.queued,
+            cut: self.cut,
             spaced: self.spaced,
             closing: self.closing,
             root: self.root,
@@ -755,7 +779,8 @@ impl<'s, S: Source> Cursor<'s, S> {
             run,
             node: Some(run.first),
             reading: None,
-            queued: [None, None],
+            queued: [None, None, None, None],
+            cut: None,
             spaced: false,
             closing: None,
             root,
@@ -873,11 +898,37 @@ impl<'s, S: Source> Cursor<'s, S> {
 
     fn unqueue(&mut self) -> Option<Piece<'s>> {
         let piece = self.queued[0].take()?;
-        self.queued[0] = self.queued[1].take();
+        self.queued.rotate_left(1);
         Some(piece)
     }
 
+    /// The next piece, a word to cut given as its start (an opportunity and its rest read ahead, before what was).
     fn next_raw(&mut self) -> Option<Piece<'s>> {
+        let piece = self.next_piece()?;
+        if let Some(cut) = self.cut
+            && let Piece::Word { node, text, width, ascent, descent, place } = piece
+            && text.as_ptr() as usize == cut.at
+            && cut.head > 0
+            && cut.head < text.len()
+            && text.is_char_boundary(cut.head)
+            && let Some(reading) = self.reading.as_ref().filter(|reading| reading.node == node)
+            && self.queued.iter().filter(|queued| queued.is_some()).count() <= 2
+        {
+            self.cut = None;
+            let (font, style) = (reading.font, reading.style);
+            let (head, rest) = text.split_at(cut.head);
+            // The rest keeps what the word's width had past its characters (its kerning with the next text).
+            let extra = width - text::word_width(font, style, text);
+            let word = |text, width| Piece::Word { node, text, width, ascent, descent, place };
+            self.queued.rotate_right(2);
+            self.queued[0] = Some(Piece::Opportunity);
+            self.queued[1] = Some(word(rest, text::word_width(font, style, rest) + extra));
+            return Some(word(head, text::word_width(font, style, head)));
+        }
+        Some(piece)
+    }
+
+    fn next_piece(&mut self) -> Option<Piece<'s>> {
         if let Some(piece) = self.unqueue() {
             return Some(piece);
         }
@@ -1144,14 +1195,22 @@ fn continues<S: Source>(cursor: &Cursor<'_, S>) -> bool {
 }
 
 /// Read `piece` ahead.
-fn queue<'s>(queued: &mut [Option<Piece<'s>>; 2], piece: Piece<'s>) {
-    let slot = usize::from(queued[0].is_some());
-    queued[slot] = Some(piece);
+fn queue<'s>(queued: &mut [Option<Piece<'s>>; 4], piece: Piece<'s>) {
+    if let Some(slot) = queued.iter_mut().find(|slot| slot.is_none()) {
+        *slot = Some(piece);
+    }
+}
+
+/// A word to break where it overflows its line: where its text starts, and how many bytes of it stay on the line.
+#[derive(Clone, Copy, Debug)]
+struct Cut {
+    at: usize,
+    head: usize,
 }
 
 /// Give `pieces` in order: the first now, the others read ahead.
 fn give<'s>(
-    queued: &mut [Option<Piece<'s>>; 2],
+    queued: &mut [Option<Piece<'s>>; 4],
     pieces: [Option<Piece<'s>>; 3],
 ) -> Option<Piece<'s>> {
     let mut given = None;
@@ -1310,6 +1369,38 @@ impl<'s, S: Source> Breaker<'s, S> {
     /// last of them go with what follows. Returns its width, its extent, the cursor after it, its pieces and whether it
     /// holds anything (a word, an atomic inline or an edge that takes room): edges of no width alone take no room.
     /// Its width counts the rounding of the text items that end in it, from `snap`, the one open before it.
+    /// The cursor at `from` with its first word broken where it overflows `room`, after the start edges before it: when
+    /// it is the segment's first content, its text wraps and allows it (`overflow-wrap`, `word-break: break-word`; for
+    /// a min-content size, `minimum`, only when it breaks anywhere), and it can break (two characters or more). Out of
+    /// the line loop's frame.
+    #[inline(never)]
+    fn cut_overflowing(&self, from: &Cursor<'s, S>, room: f64, minimum: bool) -> Option<Cursor<'s, S>> {
+        let mut probe = from.clone();
+        let mut used = 0.0;
+        loop {
+            match probe.next()? {
+                Piece::Open { width, .. } => used += width,
+                Piece::Word { node, text, width, .. } => {
+                    let reading = probe.reading.as_ref().filter(|reading| reading.node == node)?;
+                    let wrap = reading.style.wrap;
+                    if !reading.breaks
+                        || !(if minimum { wrap.breaks_anywhere() } else { wrap.breaks_overflowing() })
+                    {
+                        return None;
+                    }
+                    let head = text::split_point(reading.font, reading.style, text, width, room - used)?;
+                    let mut cut = from.clone();
+                    cut.cut = Some(Cut {
+                        at: text.as_ptr() as usize,
+                        head,
+                    });
+                    return Some(cut);
+                }
+                _ => return None,
+            }
+        }
+    }
+
     fn segment(&self, from: &Cursor<'s, S>, snap: Snap) -> Segment<'s, S> {
         let mut cursor = from.clone();
         let mut at = Measure {
@@ -1587,6 +1678,15 @@ impl<'s, S: Source> Breaker<'s, S> {
                         continue;
                     }
                     let reach = width + space_gap + space + edges_gap + segment + segment_snap.gap();
+                    // A line's first segment that does not fit breaks its first word where it overflows, when its
+                    // text allows it (`overflow-wrap`, CSS Text 3 §5.5): the start on this line, the rest on the next.
+                    if !placed
+                        && reach > line_width + text::UNIT + FIT_EPSILON
+                        && let Some(cut) = self.cut_overflowing(&before, line_width - (width + edges_gap), false)
+                    {
+                        cursor = cut;
+                        continue;
+                    }
                     // Up to one layout unit past the room still fits (`text::UNIT`).
                     if placed && reach > line_width + text::UNIT + FIT_EPSILON {
                         // From the first edge waiting after the space, if any.
@@ -1802,6 +1902,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                 paragraph: u8::from(self.rtl),
                 held: Vec::new(),
                 embeddings: crate::bidi::Embeddings::default(),
+                embedding: &|node| self.source.embedding(node),
             };
             return self.lay_out_into(&mut bidi);
         }
@@ -1826,6 +1927,17 @@ impl<'s, S: Source> Breaker<'s, S> {
     fn holds_right_to_left(&self, node: u32, depth: usize) -> bool {
         match self.source.item(node) {
             Item::Text { text, .. } => crate::bidi::has_right_to_left(text),
+            // An inline box that opens a right-to-left embedding or an override.
+            Item::Inline { .. }
+                if self.source.embedding(node).is_some_and(|(bidi, rtl)| {
+                    rtl || matches!(
+                        bidi,
+                        crate::text::UnicodeBidi::BidiOverride | crate::text::UnicodeBidi::IsolateOverride
+                    )
+                }) =>
+            {
+                true
+            }
             Item::Inline { .. } if depth < 256 => {
                 let mut child = self.source.first_child(node);
                 while let Some(current) = child {
@@ -1934,6 +2046,11 @@ impl<'s, S: Source> Breaker<'s, S> {
                         }
                     }
                     spaced = false;
+                    // A word that may break anywhere (`overflow-wrap: anywhere`, `word-break: break-word`) counts
+                    // letter by letter: each its own segment.
+                    if let Some(cut) = self.cut_overflowing(&from, 0.0, true) {
+                        from = cut;
+                    }
                     // Alone on a line: its text items rounded as they end.
                     let segment = self.segment(&from, Snap::NONE);
                     let width = segment.width + segment.snap.gap() + std::mem::take(&mut indent);

@@ -43,6 +43,7 @@ fn key(style: &Style) -> u64 {
         std::mem::discriminant(l).hash(state);
         match *l {
             flex::Length::Points(v) | flex::Length::Percent(v) => v.to_bits().hash(state),
+            flex::Length::Calc { px, percent, .. } => (px.to_bits(), percent.to_bits()).hash(state),
             _ => {}
         }
     }

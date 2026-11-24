@@ -4102,6 +4102,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         let own_height = match style.height {
                             Length::Points(_) => true,
                             Length::Percent(_) => height.is_some(),
+                            Length::Calc { .. } => !style.height.has_percent() || height.is_some(),
                             _ => false,
                         };
                         !replaced && !(ratio && (stretch_height || own_height))

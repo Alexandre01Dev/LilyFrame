@@ -271,6 +271,79 @@ pub struct TextStyle {
     pub indent: TextIndent,
     /// CSS `font-kerning`: whether the font's kerning pairs apply.
     pub kerning: FontKerning,
+    /// CSS `overflow-wrap` and `word-break` (document ABI 41): where a word may break.
+    pub wrap: TextWrap,
+    /// An inline box's CSS `unicode-bidi` (document ABI 41, with its strut): what it opens for the bidi algorithm.
+    pub bidi: UnicodeBidi,
+}
+
+/// CSS `unicode-bidi` (CSS Writing Modes 3 §2.2): what an inline box opens for the bidi algorithm in its direction,
+/// as the explicit formatting characters do (`embed` as RLE or LRE, `isolate` as RLI or LRI, `bidi-override` as RLO or
+/// LRO, `isolate-override` as an isolate holding an override; `plaintext` as an isolate here).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UnicodeBidi {
+    #[default]
+    Normal,
+    Embed,
+    Isolate,
+    BidiOverride,
+    IsolateOverride,
+    Plaintext,
+}
+
+/// CSS `overflow-wrap` (`word-wrap`) and `word-break` (CSS Text 3 §5).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextWrap {
+    pub overflow: OverflowWrap,
+    pub word_break: WordBreak,
+}
+
+/// CSS `overflow-wrap`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OverflowWrap {
+    #[default]
+    Normal,
+    /// A word that does not fit a line of its own breaks where it overflows; min-content sizes keep it whole.
+    BreakWord,
+    /// As `BreakWord`, and min-content sizes break it anywhere too.
+    Anywhere,
+}
+
+/// CSS `word-break`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WordBreak {
+    #[default]
+    Normal,
+    /// Lines may break between any two letters.
+    BreakAll,
+    /// No break inside a word of CJK letters either (as `Normal` here: the core does not break between them).
+    KeepAll,
+    /// Deprecated: `Normal` with `overflow-wrap: anywhere`, whatever `overflow-wrap` says (CSS Text 3 §5.2).
+    BreakWord,
+}
+
+impl TextWrap {
+    /// Both normal.
+    pub const NORMAL: TextWrap = TextWrap {
+        overflow: OverflowWrap::Normal,
+        word_break: WordBreak::Normal,
+    };
+
+    /// A word wider than a line of its own breaks where it overflows (CSS Text 3 §5.5).
+    pub(crate) fn breaks_overflowing(self) -> bool {
+        self.overflow != OverflowWrap::Normal || self.word_break == WordBreak::BreakWord
+    }
+
+    /// Min-content sizes count a break between any two letters of a word.
+    pub(crate) fn breaks_anywhere(self) -> bool {
+        self.overflow == OverflowWrap::Anywhere
+            || matches!(self.word_break, WordBreak::BreakWord | WordBreak::BreakAll)
+    }
+
+    /// Lines break between any two letters, as at a zero-width space.
+    pub(crate) fn breaks_all(self) -> bool {
+        self.word_break == WordBreak::BreakAll
+    }
 }
 
 /// CSS `font-kerning`: the font's kerning pairs apply but with `none` (Edge 158 kerns with `auto`, its initial value).
@@ -705,9 +778,13 @@ impl<'t> Iterator for Words<'_, 't> {
         let (mut current, mut after, mut starts_word) = (first, start + first.len_utf8(), true);
         loop {
             // A break inside the word, after `current`: the word ends with it.
-            if matches!(current, '-' | '/')
-                && let Some(next) = self.text[after..].chars().next()
-                && breaks_after(current, next, starts_word)
+            if let Some(next) = self.text[after..].chars().next()
+                && (matches!(current, '-' | '/') && breaks_after(current, next, starts_word)
+                    // `word-break: break-all`: after any letter another one follows.
+                    || self.setter.style.wrap.breaks_all()
+                        && !collapsible(next)
+                        && next != ZERO_WIDTH_SPACE
+                        && !ignorable(next))
             {
                 end = after;
                 self.joined = true;
@@ -778,6 +855,23 @@ pub(crate) fn space_advance(font: &Font, style: &TextStyle) -> f64 {
     Setter { font, style }.character(' ')
 }
 
+/// The width of `text` set as one word in `font` with `style`.
+pub(crate) fn word_width(font: &Font, style: &TextStyle, text: &str) -> f64 {
+    Setter { font, style }.word_width(text)
+}
+
+/// Where a word of `text`, `width` wide, breaks to fit `room` (`overflow-wrap`): the length in bytes of its start
+/// that stays (`Setter::split_word`); `None` when it cannot break.
+pub(crate) fn split_point(font: &Font, style: &TextStyle, text: &str, width: f64, room: f64) -> Option<usize> {
+    let word = Word {
+        text,
+        width,
+        joiner: 0.0,
+        spaced: false,
+    };
+    Setter { font, style }.split_word(&word, room).map(|(head, _)| head.text.len())
+}
+
 /// Whether `text` ends with collapsible white space.
 pub(crate) fn ends_spaced(text: &str) -> bool {
     text.chars().next_back().is_some_and(collapsible)
@@ -820,6 +914,15 @@ pub(crate) fn ignorable(character: char) -> bool {
             | 0x1D173..=0x1D17A
             | 0xE0000..=0xE0FFF
     )
+}
+
+/// Whether no break may go between `last` and `character` inside a word: before a combining mark or a variation
+/// selector, around a zero-width joiner.
+fn joins(last: char, character: char) -> bool {
+    matches!(
+        character as u32,
+        0x300..=0x36F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE00..=0xFE0F | 0xFE20..=0xFE2F | 0x200D
+    ) || last == '\u{200D}'
 }
 
 fn collapsible(character: char) -> bool {
@@ -951,12 +1054,20 @@ impl<'a> Setter<'a> {
             0.0
         };
         let mut lines = 0;
+        let breaks = self.style.wrap.breaks_overflowing() && wraps;
         loop {
+            // A first word too wide for the line breaks where it overflows: the rest starts the next line.
+            let mut next = None;
+            if breaks
+                && ceil_unit(indent + first.width) > limit + UNIT + FIT_EPSILON
+                && let Some((head, rest)) = self.split_word(&first, limit - indent)
+            {
+                (first, next) = (head, Some(rest));
+            }
             // The line: its first word, then those that fit after it.
             let rest = words.clone();
             let (mut width, mut count, mut spaces) = (indent + first.width, 0usize, 0usize);
-            let mut next = None;
-            for word in words.by_ref() {
+            for word in words.by_ref().take(if next.is_some() { 0 } else { usize::MAX }) {
                 if wraps && ceil_unit(width + word.joiner + word.width) > limit + UNIT + FIT_EPSILON {
                     next = Some(word);
                     break;
@@ -1010,9 +1121,66 @@ impl<'a> Setter<'a> {
         }
     }
 
+    /// The width of `text` as a word: its characters' advances and the kerning between them.
+    pub(crate) fn word_width(&self, text: &str) -> f64 {
+        let mut characters = text.chars();
+        let Some(mut last) = characters.next() else {
+            return 0.0;
+        };
+        let mut width = self.character(last);
+        for character in characters {
+            width += self.kern(last, character) + self.character(character);
+            last = character;
+        }
+        width
+    }
+
+    /// A word wider than `room` broken where it overflows (`overflow-wrap`, CSS Text 3 §5.5): its longest start that
+    /// fits (at least its first character, never before a combining mark nor around a joiner), and the rest, which
+    /// keeps what the word's width has past its characters (the kerning with the next text). `None` when it cannot
+    /// break.
+    pub(crate) fn split_word<'t>(&self, word: &Word<'t>, room: f64) -> Option<(Word<'t>, Word<'t>)> {
+        let fits = |width: f64| ceil_unit(width) <= room + UNIT + FIT_EPSILON;
+        let mut characters = word.text.char_indices();
+        let (_, mut last) = characters.next()?;
+        // The width of the start before `character`, and the last place a break may go whose start fits (the first
+        // place at all when none does).
+        let mut width = self.character(last);
+        let mut cut: Option<usize> = None;
+        for (index, character) in characters {
+            if !joins(last, character) {
+                if fits(width) || cut.is_none() {
+                    cut = Some(index);
+                }
+                if !fits(width) {
+                    break;
+                }
+            }
+            width += self.kern(last, character) + self.character(character);
+            last = character;
+        }
+        let (head, rest) = word.text.split_at(cut?);
+        let extra = word.width - self.word_width(word.text);
+        Some((
+            Word {
+                text: head,
+                width: self.word_width(head),
+                ..*word
+            },
+            Word {
+                text: rest,
+                width: self.word_width(rest) + extra,
+                joiner: 0.0,
+                spaced: false,
+            },
+        ))
+    }
+
     /// (widest paragraph on one line, widest word, paragraph count).
     fn scan(&self, text: &str) -> (f64, f64, usize) {
         let white_space = self.style.white_space;
+        // `overflow-wrap: anywhere` and `word-break: break-word`: min-content breaks between any two letters.
+        let anywhere = self.style.wrap.breaks_anywhere() && white_space.wraps();
         let (mut one_line, mut widest, mut paragraphs) =
             (f64::NEG_INFINITY, f64::NEG_INFINITY, 0usize);
         for paragraph in self.paragraphs(text) {
@@ -1028,7 +1196,11 @@ impl<'a> Setter<'a> {
                 } else {
                     line + word.joiner + word.width
                 };
-                widest = widest.max(word.width);
+                widest = widest.max(if anywhere {
+                    word.text.chars().map(|character| self.character(character)).fold(f64::NEG_INFINITY, f64::max)
+                } else {
+                    word.width
+                });
             }
             if white_space.counts_trailing() {
                 line += words.trailing();
@@ -1047,6 +1219,7 @@ impl<'a> Setter<'a> {
     /// a line of its own.
     fn wrap(&self, text: &str, limit: f64) -> (f64, usize) {
         let white_space = self.style.white_space;
+        let breaks = self.style.wrap.breaks_overflowing() && white_space.wraps();
         let (mut widest, mut lines) = (f64::NEG_INFINITY, 0usize);
         for paragraph in self.paragraphs(text) {
             let mut words = self.words(paragraph);
@@ -1069,17 +1242,35 @@ impl<'a> Setter<'a> {
             } else {
                 0.0
             };
-            let mut line = indent + first.width;
+            // The line so far (`None` before its first word), and a word waiting to start a line.
+            let mut line: Option<f64> = None;
+            let mut start = indent;
+            let mut waiting = Some(first);
             lines += 1;
-            for word in words.by_ref() {
-                if ceil_unit(line + word.joiner + word.width) <= limit + UNIT + FIT_EPSILON {
-                    line += word.joiner + word.width;
-                } else {
-                    widest = widest.max(ceil_unit(line));
-                    lines += 1;
-                    line = word.width;
+            while let Some(word) = waiting.take().or_else(|| words.next()) {
+                match line {
+                    None if breaks && ceil_unit(start + word.width) > limit + UNIT + FIT_EPSILON => {
+                        if let Some((head, rest)) = self.split_word(&word, limit - start) {
+                            widest = widest.max(ceil_unit(start + head.width));
+                            lines += 1;
+                            start = 0.0;
+                            waiting = Some(rest);
+                        } else {
+                            line = Some(start + word.width);
+                        }
+                    }
+                    None => line = Some(start + word.width),
+                    Some(width) if ceil_unit(width + word.joiner + word.width) <= limit + UNIT + FIT_EPSILON => {
+                        line = Some(width + word.joiner + word.width);
+                    }
+                    Some(width) => {
+                        widest = widest.max(ceil_unit(width));
+                        lines += 1;
+                        (line, start, waiting) = (None, 0.0, Some(word));
+                    }
                 }
             }
+            let mut line = line.unwrap_or(start);
             if white_space.counts_trailing() {
                 line += words.trailing();
             }

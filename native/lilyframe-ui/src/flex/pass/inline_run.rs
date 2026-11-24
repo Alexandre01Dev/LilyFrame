@@ -47,6 +47,9 @@ pub(super) struct InlineEntry {
     size: f64,
     /// An inline box that holds a block (CSS 2.1 §9.2.1.1), at any depth through inline boxes: split by it.
     split: bool,
+    /// An inline box's `unicode-bidi` and whether it is right to left, when it opens something for the bidi
+    /// algorithm.
+    embedding: Option<(crate::text::UnicodeBidi, bool)>,
 }
 
 /// Where the lines put a node, in the run's coordinates (from the container's content box's left and the run's top).
@@ -102,6 +105,11 @@ struct RunSource<'a, S: LayoutSource> {
 }
 
 impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
+    fn embedding(&self, node: u32) -> Option<(crate::text::UnicodeBidi, bool)> {
+        let &index = self.slot.get(node as usize).filter(|&&index| index != NONE)?;
+        self.entries.get(index as usize)?.embedding
+    }
+
     fn item(&self, node: u32) -> Item<'_> {
         let Some(&index) = self.slot.get(node as usize).filter(|&&index| index != NONE) else {
             return Item::Skip;
@@ -474,6 +482,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 area: (0.0, 0.0),
                 size: 0.0,
                 split: false,
+                embedding: None,
             },
         )?;
         if kind == InlineKind::Box {
@@ -568,6 +577,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 entry.strut = strut.and_then(|strut| strut.metrics);
                 entry.area = strut.map_or((0.0, 0.0), |strut| strut.area);
                 entry.size = strut.map_or(0.0, |strut| strut.size);
+                entry.embedding = strut
+                    .map(|strut| strut.bidi)
+                    .filter(|bidi| *bidi != crate::text::UnicodeBidi::Normal)
+                    .map(|bidi| (bidi, style.text_direction == crate::flex::Direction::Rtl));
                 continue;
             }
             if entry.kind == InlineKind::Text {
