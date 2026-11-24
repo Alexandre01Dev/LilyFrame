@@ -3978,20 +3978,23 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
         }
         if row && definite_main.is_none() && style.wrap != FlexWrap::NoWrap {
-            // A wrapping row sized by its content is fit-content wide, as CSS and Chromium size it: its max-content
-            // width (every item on one line) within the space it has, but never less than its widest item. Its
-            // longest line is not its width (L5 used it).
-            let (mut max_content, mut min_content) = (0.0, 0.0f64);
+            // A wrapping row sized by its content is fit-content wide: its max-content width (every item on one line)
+            // within the space it has, but never less than its min-content width, its items' widest min-content
+            // contribution, their flex bases aside (Edge 158, WPT css-flexbox `intrinsic-size/row-wrap-001`: a float
+            // with items `flex: 1 1 400px; width: 50px` in no room is 50 wide). Its longest line is not its width.
+            let mut max_content = 0.0;
             for index in item_base..item_base + item_count {
                 let item = &self.ws.items[index];
-                let outer = item.hypothetical() + sum(item.margins, row);
-                max_content += outer;
-                min_content = min_content.max(outer);
+                max_content += item.hypothetical() + sum(item.margins, row);
             }
             max_content += item_count.saturating_sub(1) as f64 * main_gap;
             let fit = match main_cap {
-                Some(cap) => f64::max(min_content, f64::min(max_content, cap)),
-                None => max_content,
+                Some(cap) if cap < max_content => {
+                    let min_content =
+                        self.intrinsic_content(node, depth, true, true, cb_width, cb_height, None)?;
+                    f64::max(min_content, cap)
+                }
+                Some(_) | None => max_content,
             };
             main_size =
                 (clamp_dimension(fit + main_inset, &style, row, main_reference, main_extra)
