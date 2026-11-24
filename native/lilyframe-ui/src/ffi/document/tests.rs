@@ -1704,10 +1704,16 @@ fn font_kerning_round_trips_through_the_abi() {
             font_kerning: 3,
             ..base
         },
-        // A text flag past `word-break` (document ABI 41), and an `overflow-wrap` past `anywhere`.
+        // A text flag past `unicode-bidi` (document ABI 41), a `unicode-bidi` past `plaintext`, and an
+        // `overflow-wrap` past `anywhere`.
         RawStyle {
             font_size: 16.0,
-            text_flags: 1 << 4,
+            text_flags: 1 << 7,
+            ..base
+        },
+        RawStyle {
+            font_size: 16.0,
+            text_flags: 6 << 4,
             ..base
         },
         RawStyle {

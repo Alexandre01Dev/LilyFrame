@@ -35,6 +35,7 @@ const STYLE: TextStyle = TextStyle {
     indent: crate::text::TextIndent::NONE,
     kerning: crate::text::FontKerning::Auto,
     wrap: crate::text::TextWrap::NORMAL,
+    bidi: crate::text::UnicodeBidi::Normal,
     white_space: WhiteSpace::Normal,
     align: TextAlign::Start,
 };
@@ -1078,6 +1079,7 @@ fn kerning_pairs_adjust_advances_between_characters() {
     let unkerned = TextStyle {
         kerning: crate::text::FontKerning::None,
         wrap: crate::text::TextWrap::NORMAL,
+        bidi: crate::text::UnicodeBidi::Normal,
         ..STYLE
     };
     let width = |text: &str| {

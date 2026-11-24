@@ -1029,6 +1029,13 @@ struct PaintSource<'d> {
 }
 
 impl inline::Source for PaintSource<'_> {
+    fn embedding(&self, node: u32) -> Option<(crate::text::UnicodeBidi, bool)> {
+        let style = self.document.styles.get(node as usize)?;
+        let bidi = style.strut?.style.bidi;
+        (bidi != crate::text::UnicodeBidi::Normal)
+            .then_some((bidi, style.layout.text_direction == crate::flex::Direction::Rtl))
+    }
+
     fn item(&self, node: u32) -> Item<'_> {
         let document = self.document;
         let style = &document.styles[node as usize];

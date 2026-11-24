@@ -372,8 +372,10 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * the vertical-align value and contain-intrinsic-size. The style's reserved word at 932 is text_flags
  * (TEXT, LF_UI_TEXT_FLAGS_*): overflow-wrap in its bits 0 and 1 (break-word: a word that does not fit a
  * line of its own breaks where it overflows; anywhere: also for min-content sizes), word-break in bits 2
- * and 3 (break-all: lines break between any two letters; keep-all; break-word: anywhere's), the others
- * zero. No structure changes. Document ABIs 1 to 40 are refused.
+ * and 3 (break-all: lines break between any two letters; keep-all; break-word: anywhere's), an inline
+ * box's unicode-bidi in bits 4 to 6 (with its strut: in its direction, what RLE/LRE, RLI/LRI, RLO/LRO or
+ * both an isolate and an override open for the bidi algorithm, from its start edge to its end edge),
+ * the others zero. No structure changes. Document ABIs 1 to 40 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
@@ -920,12 +922,18 @@ typedef struct lf_ui_style {
 #define LF_UI_FONT_KERNING_AUTO 0u
 #define LF_UI_FONT_KERNING_NORMAL 1u
 #define LF_UI_FONT_KERNING_NONE 2u
-/* lf_ui_style.text_flags (document ABI 41): one overflow-wrap value or-ed with one word-break value. */
+/* lf_ui_style.text_flags (document ABI 41): one overflow-wrap value, one word-break value and one unicode-bidi
+ * value, or-ed. */
 #define LF_UI_TEXT_FLAGS_OVERFLOW_WRAP_BREAK_WORD 1u
 #define LF_UI_TEXT_FLAGS_OVERFLOW_WRAP_ANYWHERE 2u
 #define LF_UI_TEXT_FLAGS_WORD_BREAK_BREAK_ALL 4u
 #define LF_UI_TEXT_FLAGS_WORD_BREAK_KEEP_ALL 8u
 #define LF_UI_TEXT_FLAGS_WORD_BREAK_BREAK_WORD 12u
+#define LF_UI_TEXT_FLAGS_UNICODE_BIDI_EMBED 16u
+#define LF_UI_TEXT_FLAGS_UNICODE_BIDI_ISOLATE 32u
+#define LF_UI_TEXT_FLAGS_UNICODE_BIDI_BIDI_OVERRIDE 48u
+#define LF_UI_TEXT_FLAGS_UNICODE_BIDI_ISOLATE_OVERRIDE 64u
+#define LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT 80u
 
 /*
  * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).

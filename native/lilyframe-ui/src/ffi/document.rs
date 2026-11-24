@@ -28,7 +28,8 @@ use crate::retained::{
     access, cursor, fields, pointer_flags, semantic_fields, user_select,
 };
 use crate::text::{
-    FontKerning, LineHeight, OverflowWrap, TextAlign, TextIndent, TextStyle, TextWrap, WhiteSpace, WordBreak,
+    FontKerning, LineHeight, OverflowWrap, TextAlign, TextIndent, TextStyle, TextWrap, UnicodeBidi, WhiteSpace,
+    WordBreak,
 };
 
 mod accessibility;
@@ -1887,6 +1888,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             indent: text_indent(&raw.text_indent)?,
             kerning: *FONT_KERNINGS.get(raw.font_kerning as usize)?,
             wrap: text_wrap(raw.text_flags)?,
+            bidi: *UNICODE_BIDIS.get(((raw.text_flags & TEXT_FLAGS_UNICODE_BIDI) >> 4) as usize)?,
         })
     };
     field!(
@@ -2057,15 +2059,24 @@ fn text_indent(raw: &RawLength) -> Option<TextIndent> {
     }
 }
 
-/// `LF_UI_TEXT_FLAGS_*` (document ABI 41): `overflow-wrap` in bits 0 and 1, `word-break` in bits 2 and 3, the others
-/// zero.
+/// `LF_UI_TEXT_FLAGS_*` (document ABI 41): `overflow-wrap` in bits 0 and 1, `word-break` in bits 2 and 3, an inline
+/// box's `unicode-bidi` in bits 4 to 6, the others zero.
 const TEXT_FLAGS_OVERFLOW_WRAP: u32 = 0b11;
 const TEXT_FLAGS_WORD_BREAK: u32 = 0b1100;
+const TEXT_FLAGS_UNICODE_BIDI: u32 = 0b111_0000;
+const UNICODE_BIDIS: [UnicodeBidi; 6] = [
+    UnicodeBidi::Normal,
+    UnicodeBidi::Embed,
+    UnicodeBidi::Isolate,
+    UnicodeBidi::BidiOverride,
+    UnicodeBidi::IsolateOverride,
+    UnicodeBidi::Plaintext,
+];
 const OVERFLOW_WRAPS: [OverflowWrap; 3] = [OverflowWrap::Normal, OverflowWrap::BreakWord, OverflowWrap::Anywhere];
 const WORD_BREAKS: [WordBreak; 4] = [WordBreak::Normal, WordBreak::BreakAll, WordBreak::KeepAll, WordBreak::BreakWord];
 
 fn text_wrap(flags: u32) -> Option<TextWrap> {
-    if flags & !(TEXT_FLAGS_OVERFLOW_WRAP | TEXT_FLAGS_WORD_BREAK) != 0 {
+    if flags & !(TEXT_FLAGS_OVERFLOW_WRAP | TEXT_FLAGS_WORD_BREAK | TEXT_FLAGS_UNICODE_BIDI) != 0 {
         return None;
     }
     Some(TextWrap {
@@ -2074,10 +2085,11 @@ fn text_wrap(flags: u32) -> Option<TextWrap> {
     })
 }
 
-fn text_flags(wrap: TextWrap) -> u32 {
+fn text_flags(wrap: TextWrap, bidi: UnicodeBidi) -> u32 {
     let overflow = OVERFLOW_WRAPS.iter().position(|value| *value == wrap.overflow).unwrap_or(0) as u32;
     let word_break = WORD_BREAKS.iter().position(|value| *value == wrap.word_break).unwrap_or(0) as u32;
-    overflow | word_break << 2
+    let bidi = UNICODE_BIDIS.iter().position(|value| *value == bidi).unwrap_or(0) as u32;
+    overflow | word_break << 2 | bidi << 4
 }
 
 fn zero_length(raw: &RawLength) -> bool {
@@ -2864,7 +2876,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             FontKerning::Normal => 1,
             FontKerning::None => 2,
         }),
-        text_flags: text.map_or(0, |(_, text)| text_flags(text.wrap)),
+        text_flags: text.map_or(0, |(_, text)| text_flags(text.wrap, text.bidi)),
     }
 }
 

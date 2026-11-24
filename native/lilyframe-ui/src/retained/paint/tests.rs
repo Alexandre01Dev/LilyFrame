@@ -38,6 +38,7 @@ const SET: TextStyle = TextStyle {
     indent: crate::text::TextIndent::NONE,
     kerning: crate::text::FontKerning::Auto,
     wrap: crate::text::TextWrap::NORMAL,
+    bidi: crate::text::UnicodeBidi::Normal,
     white_space: crate::text::WhiteSpace::Normal,
     align: crate::text::TextAlign::Start,
 };
@@ -11237,6 +11238,44 @@ fn a_line_is_reordered_by_the_bidi_algorithm() {
             // The Hebrew words: the second left of the first.
             assert!(xs[2] < xs[1], "ltr: {xs:?}");
         }
+    }
+}
+
+/// An inline box's `unicode-bidi` opens for the bidi algorithm what the explicit characters would (document ABI 41):
+/// in an `rtl` block, `<bdo dir=rtl>abc</bdo> 123` (`isolate-override`, right to left) puts 123 left of the box, as
+/// Edge 158 does in WPT css-overflow `text-overflow-028`; without it, Latin and digits read left to right, "abc" first.
+#[test]
+fn an_inline_box_s_unicode_bidi_embeds_its_content() {
+    use crate::flex::{Direction, Position};
+    use crate::retained::Strut;
+    use crate::text::UnicodeBidi;
+    for (bidi, box_left) in [(UnicodeBidi::IsolateOverride, false), (UnicodeBidi::Normal, true)] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(300.0, 100.0);
+        block.layout.display = Display::Block;
+        block.layout.text_direction = Direction::Rtl;
+        block.strut = Some(Strut { font, style: SET });
+        let mut span = Style::default();
+        span.layout.display = Display::Block;
+        span.layout.inline = true;
+        span.layout.shrink = 1.0;
+        span.layout.position = Position::Static;
+        span.layout.text_direction = Direction::Rtl;
+        span.strut = Some(Strut { font, style: TextStyle { bidi, ..SET } });
+        let leaf = |text: &mut String, string: &str| inline_level(text_leaf(Style::default(), font, text, string));
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, block),
+                insert(Some(0), span),
+                insert(Some(1), leaf(&mut text, "abc")),
+                insert(Some(0), leaf(&mut text, " 123")),
+            ],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1].0 < rects[3].0, box_left, "{bidi:?}: {rects:?}");
     }
 }
 

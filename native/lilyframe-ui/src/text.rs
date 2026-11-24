@@ -273,6 +273,22 @@ pub struct TextStyle {
     pub kerning: FontKerning,
     /// CSS `overflow-wrap` and `word-break` (document ABI 41): where a word may break.
     pub wrap: TextWrap,
+    /// An inline box's CSS `unicode-bidi` (document ABI 41, with its strut): what it opens for the bidi algorithm.
+    pub bidi: UnicodeBidi,
+}
+
+/// CSS `unicode-bidi` (CSS Writing Modes 3 §2.2): what an inline box opens for the bidi algorithm in its direction,
+/// as the explicit formatting characters do (`embed` as RLE or LRE, `isolate` as RLI or LRI, `bidi-override` as RLO or
+/// LRO, `isolate-override` as an isolate holding an override; `plaintext` as an isolate here).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UnicodeBidi {
+    #[default]
+    Normal,
+    Embed,
+    Isolate,
+    BidiOverride,
+    IsolateOverride,
+    Plaintext,
 }
 
 /// CSS `overflow-wrap` (`word-wrap`) and `word-break` (CSS Text 3 §5).

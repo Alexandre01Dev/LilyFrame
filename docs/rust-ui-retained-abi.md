@@ -1183,7 +1183,7 @@ is 0, so its lines are as tall as their other content (Edge 158: two 50 wide inl
 side by side at 0 and 50, on the block's top). No structure changes; the text ABI still refuses it
 (`LF_UI_INVALID_TEXT_STYLE`). Document ABIs 1 to 39 are refused.
 
-## Document ABI 41: calc() lengths, overflow-wrap and word-break
+## Document ABI 41: calc() lengths, overflow-wrap, word-break and unicode-bidi
 
 A length may be `calc()` of a length and a percentage, `LF_UI_LENGTH_CALC` (7): the px part in `value`, the
 percentage part (0–100) as an IEEE single's bits in `reserved`, both taken as floats as Chromium keeps them
@@ -1200,5 +1200,8 @@ fields: `overflow-wrap` in its bits 0 and 1, `word-break` in bits 2 and 3, the o
 that fits, at least one character, never before a combining mark or around a joiner), in a run of lines and in a
 measured text alike; `anywhere` does too, and a text's or a run's min-content size is then its widest letter;
 `word-break: break-all` breaks lines between any two letters, as at a zero-width space; `break-word` is `anywhere`'s;
-`keep-all` is `normal` (the core does not break between CJK letters). No structure changes. Document ABIs 1 to 40
-are refused.
+`keep-all` is `normal` (the core does not break between CJK letters). Bits 4 to 6 are an inline box's `unicode-bidi`,
+sent with its strut: in the box's direction it opens for the bidi algorithm, from its start edge to its end edge, what
+RLE or LRE (`embed`), RLI or LRI (`isolate`; `plaintext` here), RLO or LRO (`bidi-override`) or both an isolate and
+an override (`isolate-override`) would (CSS Writing Modes 3 §2.4.2): `<bdo dir=rtl>abc</bdo> 123` in an `rtl` block
+puts 123 left of the box, as Edge 158. No structure changes. Document ABIs 1 to 40 are refused.

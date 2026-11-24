@@ -128,6 +128,10 @@ pub(crate) enum Item<'a> {
 /// The tree of a run, as the line breaker reads it.
 pub(crate) trait Source {
     fn item(&self, node: u32) -> Item<'_>;
+    /// An inline box's `unicode-bidi` when it opens something for the bidi algorithm, and whether it is right to left.
+    fn embedding(&self, _node: u32) -> Option<(crate::text::UnicodeBidi, bool)> {
+        None
+    }
     fn first_child(&self, node: u32) -> Option<u32>;
     fn next_sibling(&self, node: u32) -> Option<u32>;
     fn parent(&self, node: u32) -> Option<u32>;
@@ -343,6 +347,8 @@ struct BidiSink<'a> {
     paragraph: u8,
     held: Vec<Held>,
     embeddings: crate::bidi::Embeddings,
+    /// Each inline box's embedding (`Source::embedding`).
+    embedding: &'a dyn Fn(u32) -> Option<(crate::text::UnicodeBidi, bool)>,
 }
 
 impl BidiSink<'_> {
@@ -392,6 +398,20 @@ impl BidiSink<'_> {
                 }
             }
             end = Some(x + width);
+            // An inline box's edges open and close what its `unicode-bidi` says, around what it holds.
+            match *piece {
+                Held::Open { node, .. } => {
+                    if let Some((bidi, rtl)) = (self.embedding)(node) {
+                        self.embeddings.open_box(bidi, rtl, self.paragraph);
+                    }
+                }
+                Held::Close { node, .. } => {
+                    if let Some((bidi, _)) = (self.embedding)(node) {
+                        self.embeddings.close_box(bidi, self.paragraph);
+                    }
+                }
+                _ => {}
+            }
             let (class, level) = match piece {
                 Held::Word { text, .. } => {
                     let (level, over) = self.embeddings.word(text, self.paragraph);
@@ -1882,6 +1902,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                 paragraph: u8::from(self.rtl),
                 held: Vec::new(),
                 embeddings: crate::bidi::Embeddings::default(),
+                embedding: &|node| self.source.embedding(node),
             };
             return self.lay_out_into(&mut bidi);
         }
@@ -1906,6 +1927,17 @@ impl<'s, S: Source> Breaker<'s, S> {
     fn holds_right_to_left(&self, node: u32, depth: usize) -> bool {
         match self.source.item(node) {
             Item::Text { text, .. } => crate::bidi::has_right_to_left(text),
+            // An inline box that opens a right-to-left embedding or an override.
+            Item::Inline { .. }
+                if self.source.embedding(node).is_some_and(|(bidi, rtl)| {
+                    rtl || matches!(
+                        bidi,
+                        crate::text::UnicodeBidi::BidiOverride | crate::text::UnicodeBidi::IsolateOverride
+                    )
+                }) =>
+            {
+                true
+            }
             Item::Inline { .. } if depth < 256 => {
                 let mut child = self.source.first_child(node);
                 while let Some(current) = child {

@@ -31,6 +31,7 @@ const STYLE: TextStyle = TextStyle {
     indent: crate::text::TextIndent::NONE,
     kerning: crate::text::FontKerning::Auto,
     wrap: crate::text::TextWrap::NORMAL,
+    bidi: crate::text::UnicodeBidi::Normal,
     white_space: WhiteSpace::Normal,
     align: TextAlign::Start,
 };
@@ -895,6 +896,7 @@ fn text_kerns_across_inline_boxes_that_take_no_room() {
     const UNKERNED: TextStyle = TextStyle {
         kerning: crate::text::FontKerning::None,
         wrap: crate::text::TextWrap::NORMAL,
+        bidi: crate::text::UnicodeBidi::Normal,
         ..STYLE
     };
     for (first, second) in [(UNKERNED, STYLE), (STYLE, UNKERNED), (UNKERNED, UNKERNED)] {

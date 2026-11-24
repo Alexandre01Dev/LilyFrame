@@ -47,6 +47,8 @@ pub(crate) fn has_right_to_left(text: &str) -> bool {
             .any(|c| explicit(c).is_some() || matches!(class_of(c), Class::R | Class::Al | Class::An))
 }
 
+use crate::text::UnicodeBidi;
+
 /// An explicit formatting character (UAX #9 §2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Explicit {
@@ -116,6 +118,33 @@ impl Embeddings {
             }
         }
         at.unwrap_or_else(|| self.here(paragraph))
+    }
+
+    /// An inline box with `unicode-bidi` `bidi` in its direction (`right_to_left`) starts: what it opens, as the
+    /// explicit formatting characters (CSS Writing Modes 3 §2.4.2).
+    pub(crate) fn open_box(&mut self, bidi: UnicodeBidi, right_to_left: bool, paragraph: u8) {
+        let open = |over, isolate| Explicit::Open { right_to_left, over, isolate };
+        match bidi {
+            UnicodeBidi::Normal => {}
+            UnicodeBidi::Embed => self.apply(open(false, false), paragraph),
+            UnicodeBidi::Isolate | UnicodeBidi::Plaintext => self.apply(open(false, true), paragraph),
+            UnicodeBidi::BidiOverride => self.apply(open(true, false), paragraph),
+            UnicodeBidi::IsolateOverride => {
+                self.apply(open(false, true), paragraph);
+                self.apply(open(true, false), paragraph);
+            }
+        }
+    }
+
+    /// The inline box `open_box` opened for ends: what it opened closes.
+    pub(crate) fn close_box(&mut self, bidi: UnicodeBidi, paragraph: u8) {
+        match bidi {
+            UnicodeBidi::Normal => {}
+            UnicodeBidi::Embed | UnicodeBidi::BidiOverride => self.apply(Explicit::PopEmbedding, paragraph),
+            UnicodeBidi::Isolate | UnicodeBidi::Plaintext | UnicodeBidi::IsolateOverride => {
+                self.apply(Explicit::PopIsolate, paragraph)
+            }
+        }
     }
 
     fn apply(&mut self, explicit: Explicit, paragraph: u8) {

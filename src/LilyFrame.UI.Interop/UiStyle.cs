@@ -655,8 +655,9 @@ public enum UiFontKerning : uint
 }
 
 /// <summary>
-/// CSS <c>overflow-wrap</c> (bits 0 and 1) and <c>word-break</c> (bits 2 and 3) of a text, document ABI 41
-/// (<c>LF_UI_TEXT_FLAGS_*</c>): one value of each, or-ed; zero is <c>normal</c> for both.
+/// CSS <c>overflow-wrap</c> (bits 0 and 1) and <c>word-break</c> (bits 2 and 3) of a text, and an inline box's
+/// <c>unicode-bidi</c> (bits 4 to 6), document ABI 41 (<c>LF_UI_TEXT_FLAGS_*</c>): one value of each, or-ed; zero is
+/// <c>normal</c> for all three.
 /// </summary>
 [Flags]
 public enum UiTextFlags : uint
@@ -673,6 +674,19 @@ public enum UiTextFlags : uint
     WordBreakKeepAll = 2 << 2,
     /// <summary><c>word-break: break-word</c>: <c>normal</c> with <c>overflow-wrap: anywhere</c>.</summary>
     WordBreakBreakWord = 3 << 2,
+    /// <summary>
+    /// An inline box's <c>unicode-bidi: embed</c> (bits 4 to 6, sent with its strut): in its direction, what RLE or LRE
+    /// opens for the bidi algorithm, from its start edge to its end edge.
+    /// </summary>
+    UnicodeBidiEmbed = 1 << 4,
+    /// <summary><c>unicode-bidi: isolate</c>: what RLI or LRI opens.</summary>
+    UnicodeBidiIsolate = 2 << 4,
+    /// <summary><c>unicode-bidi: bidi-override</c>: what RLO or LRO opens.</summary>
+    UnicodeBidiBidiOverride = 3 << 4,
+    /// <summary><c>unicode-bidi: isolate-override</c>: an isolate holding an override.</summary>
+    UnicodeBidiIsolateOverride = 4 << 4,
+    /// <summary><c>unicode-bidi: plaintext</c>: an isolate here.</summary>
+    UnicodeBidiPlaintext = 5 << 4,
 }
 
 /// <summary>

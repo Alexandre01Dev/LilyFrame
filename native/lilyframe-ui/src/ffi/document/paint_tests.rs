@@ -71,6 +71,7 @@ fn text_style(font: u32, start: u32, length: u32) -> Style {
                 indent: crate::text::TextIndent::NONE,
                 kerning: crate::text::FontKerning::Auto,
                 wrap: crate::text::TextWrap::NORMAL,
+                bidi: crate::text::UnicodeBidi::Normal,
                 white_space: crate::text::WhiteSpace::Normal,
                 align: crate::text::TextAlign::Start,
             },

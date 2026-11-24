@@ -67,6 +67,7 @@ fn words(text: &mut String, string: &str) -> Style {
                 indent: crate::text::TextIndent::NONE,
                 kerning: crate::text::FontKerning::Auto,
                 wrap: crate::text::TextWrap::NORMAL,
+                bidi: crate::text::UnicodeBidi::Normal,
                 white_space: crate::text::WhiteSpace::Normal,
                 align: crate::text::TextAlign::Start,
             },
