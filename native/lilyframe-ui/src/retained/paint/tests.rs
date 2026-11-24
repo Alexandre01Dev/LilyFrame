@@ -10411,3 +10411,28 @@ fn a_row_group_s_height_is_a_minimum_for_its_rows() {
     let at = |index| rect_in(&document, &ids, index);
     assert_eq!((at(group).3, at(row).3, at(cell).3), (96.0, 96.0, 96.0));
 }
+
+/// A table laid out as a variant (a flex item sized through a base-size variant) keeps its anonymous cell by its
+/// source: the cell's slot was looked up by the variant's id and the core panicked (WPT css-flexbox
+/// `table-item-flex-percentage-min-width`). A `display: table` item with `min-width: 100%` and no shrink in a 180
+/// wide flex row is 180 wide, its block in its anonymous cell.
+#[test]
+fn a_table_variant_keeps_its_anonymous_cell_by_its_source() {
+    let mut block = sized(10.0, 20.0);
+    block.layout.display = Display::Block;
+    let (mut document, _) = document();
+    let mut flex = sized(180.0, 0.0);
+    flex.layout.height = Length::Auto;
+    let mut item = Style::default();
+    item.layout.display = Display::Table;
+    item.layout.shrink = 0.0;
+    item.layout.min_width = Length::Percent(100.0);
+    let ids = apply(
+        &mut document,
+        &[insert(None, flex), insert(Some(0), item), insert(Some(1), block)],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[1].2, rects[1].3), (180.0, 20.0));
+    assert_eq!(rects[2], (0.0, 0.0, 10.0, 20.0));
+}
