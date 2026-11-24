@@ -1122,6 +1122,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             match width {
                 Length::Points(value) => {
+                    let value = crate::flex::style::layout_unit(value);
                     entry.fixed = max_of(entry.fixed, value);
                     entry.declared = max_of(entry.declared, value);
                 }
@@ -2159,7 +2160,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 /// Chromium), when it has one.
 fn specified_height(style: &Style) -> Option<f64> {
     match style.height {
-        Length::Points(height) => Some(height),
+        Length::Points(height) => Some(crate::flex::style::layout_unit(height)),
         _ => None,
     }
 }

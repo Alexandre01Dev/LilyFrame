@@ -956,7 +956,7 @@ fn contained(style: &Style, row: bool) -> Option<f64> {
         } else {
             style.contain_intrinsic_height
         } {
-            Length::Points(value) => value.max(0.0),
+            Length::Points(value) => crate::flex::style::layout_unit(value.max(0.0)),
             _ => 0.0,
         }
     })

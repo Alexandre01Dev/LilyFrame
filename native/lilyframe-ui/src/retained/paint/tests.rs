@@ -4585,8 +4585,8 @@ fn fixed_boxes_stay_where_the_root_puts_them() {
         "",
     );
     let rect = rects_of(&document, &ids[2..])[0];
-    assert_eq!((rect.0, rect.1, rect.2), (10.0, 40.0, 378.0));
-    assert!((rect.3 - 48.8).abs() < 1e-9, "{rect:?}");
+    // 10 % of 488 in 1/64 px, truncated (as Edge 158).
+    assert_eq!(rect, (10.0, 40.0, 378.0, 48.796875));
     // In a box scrolled 50: at its static position, 80 down, still.
     let (mut document, _) = super::tests::document();
     let mut scroller = block(756.0, 100.0);
@@ -10092,4 +10092,51 @@ fn what_follows_a_text_starts_after_its_width_rounded_up_to_a_64th() {
     assert_eq!((rects[1].2, rects[3].0), (16.203125, 16.203125));
     let rects = lay_out("ab ab", false);
     assert_eq!(rects[2].0, 36.5);
+}
+
+/// Lengths are in Chromium's 1/64 px layout unit, as Edge 158 lays them out: a width of 33.999 is 33.984375 and
+/// 33.3333 % of 300 is 99.984375 (truncated, the percentage taken in floats); a line height of 1.2 at 16 px is
+/// 19.1875 (floored) and one of 19.2 is 19.203125 (rounded).
+#[test]
+fn lengths_and_line_heights_are_in_64ths_of_a_pixel() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    use crate::text::LineHeight;
+    let (mut widths, _) = document();
+    let mut parent = sized(300.0, 100.0);
+    parent.layout.display = Display::Block;
+    parent.layout.position = Position::Static;
+    let block = |width: Length| {
+        let mut style = sized(0.0, 1.0);
+        style.layout.display = Display::Block;
+        style.layout.width = width;
+        style
+    };
+    let ids = apply(
+        &mut widths,
+        &[
+            insert(None, parent),
+            insert(Some(0), block(Length::Points(33.999))),
+            insert(Some(0), block(Length::Percent(33.3333))),
+        ],
+        "",
+    );
+    let rects = rects_of(&widths, &ids);
+    assert_eq!((rects[1].2, rects[2].2), (33.984375, 99.984375));
+    let line = |line_height: LineHeight| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(300.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.height = Length::Auto;
+        let style = TextStyle { line_height, ..SET };
+        block.strut = Some(Strut { font, style });
+        let mut leaf = inline_level(text_leaf(Style::default(), font, &mut text, "ab"));
+        leaf.text.as_mut().unwrap().style.line_height = line_height;
+        let ids = apply(&mut document, &[insert(None, block), insert(Some(0), leaf)], &text);
+        rects_of(&document, &ids)[0].3
+    };
+    assert_eq!(line(LineHeight::Number(1.2)), 19.1875);
+    assert_eq!(line(LineHeight::Length(19.2)), 19.203125);
 }

@@ -17,11 +17,23 @@ public readonly record struct Length
     public static Length Zero => Points(0);
     public static Length Points(double value) => new(LengthUnit.Points, value);
     public static Length Percent(double value) => new(LengthUnit.Percent, value);
+    /// <summary>
+    /// Its points, or its percentage of <paramref name="reference"/>, in Chromium's layout unit (<see cref="LayoutUnit"/>):
+    /// the percentage taken in floats, as Chromium's <c>MinimumValueForLength</c> and the Rust core do.
+    /// </summary>
     internal double? Resolve(double? reference) => Unit switch {
-        LengthUnit.Points => Value,
-        LengthUnit.Percent when reference.HasValue => reference.Value * Value / 100,
+        LengthUnit.Points => LayoutUnit(Value),
+        LengthUnit.Percent when reference.HasValue => LayoutUnit((float)reference.Value * (float)Value / 100f),
         _ => null
     };
+
+    /// <summary>
+    /// <paramref name="value"/> taken as a float and truncated to 1/64 px toward zero (Chromium's <c>LayoutUnit(float)</c>;
+    /// Edge 158 lays out <c>width: 33.999px</c> 33.984375 wide), as the Rust core's <c>layout_unit</c>. Past that unit's
+    /// range (2^25 px) it stays as it is.
+    /// </summary>
+    internal static double LayoutUnit(double value) =>
+        Math.Abs(value) < 33_554_432 ? MathF.Truncate((float)value * 64f) / 64.0 : value;
 }
 
 public enum LengthUnit { Auto, Points, Percent }
