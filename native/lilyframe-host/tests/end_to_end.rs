@@ -525,18 +525,32 @@ fn the_page_zooms_by_levels_by_ctrl_and_the_wheel_and_by_a_pinch_when_the_option
     view.set_zoom(40.0);
     assert_eq!(view.zoom(), View::ZOOM_LEVELS[16]);
     view.set_zoom(1.0);
-    // A pinch: drawn scaled around the fingers while they move, the zoom applied when they lift.
-    assert!(!view.pinch(1.5, 200.0, 150.0, BEGAN | CHANGED));
-    assert_eq!(view.pinch_scale(), (1.5, 200.0, 150.0));
+    // A pinch magnifies the page as a browser's does: around the fingers, the page's zoom (its layout) untouched, the
+    // magnification kept once they lift.
+    assert!(view.pinch(1.5, 200.0, 150.0, BEGAN | CHANGED));
+    let (s, x, y) = view.pinch_scale();
+    assert_eq!(s, 1.5);
+    // The point under the fingers stays there: the part shown starts at (200 - 200 / 1.5, 150 - 150 / 1.5).
+    assert!((x - (200.0 - 200.0 / 1.5)).abs() < 1e-3 && (y - (150.0 - 150.0 / 1.5)).abs() < 1e-3, "{x}, {y}");
     assert_eq!(view.zoom(), 1.0);
-    assert!(!view.pinch(1.2, 200.0, 150.0, CHANGED));
-    assert!(view.pinch(1.0, 200.0, 150.0, ENDED));
-    assert!((view.zoom() - 1.8).abs() < 1e-4, "{}", view.zoom());
-    assert_eq!(view.pinch_scale().0, 1.0);
-    // Past the limits the pinch stops at them.
+    assert!(view.pinch(1.2, 200.0, 150.0, CHANGED));
+    view.pinch(1.0, 200.0, 150.0, ENDED);
+    assert!((view.pinch_scale().0 - 1.8).abs() < 1e-4, "{:?}", view.pinch_scale());
+    assert_eq!(view.zoom(), 1.0);
+    // Laid out as before: the frame lays the page out for the same viewport.
+    list.clear();
+    view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    assert_eq!(view.zoom(), 1.0);
+    // Past the limit the pinch stops at it; pinched back below 1, the page is as it was.
     view.pinch(100.0, 200.0, 150.0, BEGAN | CHANGED | ENDED);
-    assert_eq!(view.zoom(), 5.0);
-    view.set_zoom(1.0);
+    assert_eq!(view.pinch_scale().0, lilyframe_host::pinch::MAX_SCALE);
+    view.pinch(0.01, 200.0, 150.0, BEGAN | CHANGED | ENDED);
+    assert_eq!(view.pinch_scale(), (1.0, 0.0, 0.0));
+    // The page's own zoom options also govern the pinch.
+    view.options.pinch_zoom = false;
+    assert!(!view.pinch(2.0, 200.0, 150.0, BEGAN | CHANGED));
+    assert_eq!(view.pinch_scale().0, 1.0);
+    view.options.pinch_zoom = true;
     // Ctrl and the wheel: a level up (the page does not scroll).
     view.key(&mut host, 341, keys::PRESS, keys::MOD_CONTROL);
     view.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x: 50.0, y: 50.0, button: 0, notches: -1.0, shift: false });

@@ -56,11 +56,12 @@ impl Compilation {
             if let Some(kept) = self.kept(element) {
                 return kept;
             }
-            // Under an element shown again (no display: none above it any more), what is under it is built again whatever
-            // its own values: it was built hidden (no struts, nothing noted). Under one now hidden, what nothing else
-            // changes keeps its node, as the C# host keeps it: it is not drawn, and a width pass rebuilding it hidden
-            // gave a navbar's collapsed items records without their strut (sb-grayscale's MDIA no longer the C#'s).
-            if self.hidden_elements.contains(&element) && !hidden {
+            // Under an element whose display: none above it came or went, what is under it is built again whatever its own
+            // values: hidden now as the page compiled at this width or in this state builds it (no struts, nothing noted),
+            // or shown again. Keeping what nothing else changed (43ee119, then the C# host's way) made a node depend on the
+            // changes before: a navbar's collapsed items kept their strut from rest but lost it when a width rebuilt them
+            // hidden, and kept so once shown again. The C# host's Build, since lf-lily-unapplied.
+            if self.hidden_elements.contains(&element) != hidden {
                 self.pass.as_mut().unwrap().inherit_changed.insert(element);
             }
         }
@@ -153,14 +154,16 @@ impl Compilation {
             }
         }
         let replaced_tags = [
-            "img", "input", "select", "textarea", "video", "audio", "canvas", "iframe", "svg", "object", "embed", "picture", "progress",
-            "meter", "math",
+            "img", "input", "select", "textarea", "video", "audio", "canvas", "iframe", "svg", "object", "embed", "progress", "meter",
+            "math",
         ];
         if !inside
             && field.is_none()
             && media.is_none()
             && !iframe
             && !is_button(&self.dom, element)
+            && !is_file_input(&self.dom, element)
+            && date_input_type(&self.dom, element).is_none()
             && replaced_tags.contains(&tag.as_str())
             && (tag != "object" || self.dom[element].has_attr("data"))
         {
@@ -293,6 +296,7 @@ impl Compilation {
             _ if !inside && tag == "select" && !own.contains("<select>") => Control::ListBox,
             _ if !inside && input_type(&self.dom, element).as_deref() == Some("range") => Control::Range,
             _ if !inside && input_type(&self.dom, element).as_deref() == Some("color") => Control::ColorWell,
+            _ if !inside && date_input_type(&self.dom, element).is_some() && native_field_look(&c) => Control::TextField,
             _ if !inside && tag == "progress" => Control::Progress,
             _ if !inside && tag == "meter" => Control::Meter,
             _ => Control::None,
@@ -361,7 +365,9 @@ impl Compilation {
                 self.check_text(&c, &mut own);
             }
         }
-        // Its counters (CSS Lists 3 §4): what went out of scope dropped, then its own resets, increments, sets.
+        // Its counters (CSS Lists 3 §4): those of its place in the page (built again: as the page's build found them),
+        // what went out of scope dropped, then its own resets, increments, sets.
+        self.counters_at_place(element, false);
         self.prune_counters(element);
         let mut ordinal = None;
         if !inside {
@@ -440,6 +446,170 @@ impl Compilation {
             }
             return node;
         }
+        // A file input as Chromium builds it: the platform's button ("Choose File"), 4 px before its text ("No file chosen"),
+        // both in the language of the platform's interface (Edge 158 on a French Windows: "Choisir un fichier", "Aucun
+        // fichier n'a été sélectionné"), side by side on their baseline; its box as wide as they are (the C# host's
+        // ef0ca364).
+        if !inside && is_file_input(&self.dom, element) {
+            let (pick, nothing) = file_input_labels(self.dom[element].has_attr("multiple"));
+            let s = &mut self.tree[node].style;
+            s.display = if s.display == UiDisplay::Block { UiDisplay::Flex } else { UiDisplay::InlineFlex };
+            s.align_items = UiAlign::Baseline;
+            let mut shown = c.clone();
+            shown.white_space = "pre".into();
+            shown.selectable = false;
+            let px = UiLength::Points;
+            let mut face = Node::new(UiStyle {
+                display: UiDisplay::InlineFlex,
+                justify_content: UiJustifyContent::Center,
+                align_items: UiAlign::Center,
+                shrink: 0.0,
+                box_sizing: UiBoxSizing::BorderBox,
+                padding: UiEdgeLengths::new(px(6.0), px(1.0), px(6.0), px(1.0)),
+                border: UiEdges::new(2.0, 2.0, 2.0, 2.0),
+                border_rgba: 0x0000_00FF,
+                rgba: 0xF0F0_F0FF,
+                margin: UiEdgeLengths::new(px(0.0), px(0.0), px(4.0), px(0.0)),
+                ..UiStyle::initial()
+            });
+            face.name = Some("::file-selector-button".into());
+            face.control = Control::Button;
+            face.strut = Some(Box::new(self.strut_of(&shown)));
+            face.cursor = c.cursor.clone().unwrap_or_default();
+            let face = self.tree.add_node(face);
+            let mut label = shown.clone();
+            label.text_align = "center".into();
+            let pick = self.text_leaf(pick, &label);
+            self.tree.add(face, &[pick]);
+            let nothing = self.text_leaf(nothing, &shown);
+            self.tree.add(node, &[face, nothing]);
+            return node;
+        }
+        // A date or time input as Chromium builds it (the C# host's): its fields in the platform's short date and time
+        // formats and the interface's language (Edge 158 on this French Windows: "jj-mm-aaaa" or "15-03-2021", "--:--" or
+        // "08:30", "janvier 2026", "Semaine 49, 2026"), each field 1 px in from each side, the fields 1 px from top and
+        // bottom; then its picker indicator, a calendar or for a time a clock, not drawn when it is disabled; the box a
+        // text field's frame (Edge's shadow tree: 116.33 x 21.33 for a date, 74 x 24 for a time in monospace 13.33 px,
+        // Consolas).
+        if let Some(date_type) = (!inside).then(|| date_input_type(&self.dom, element)).flatten() {
+            {
+                let s = &mut self.tree[node].style;
+                s.display = if s.display == UiDisplay::Block { UiDisplay::Flex } else { UiDisplay::InlineFlex };
+                // Its fields and its indicator centred (its baseline its text's, as the flex box's first item gives it).
+                s.align_items = UiAlign::Center;
+            }
+            let mut shown = c.clone();
+            shown.white_space = "pre".into();
+            shown.selectable = false;
+            let px = UiLength::Points;
+            let face = self.face_of(&c);
+            let em = c.font_size;
+            let mut edit = Node::new(UiStyle {
+                display: UiDisplay::Block,
+                // flex: 1 (Chromium's sheet): a box wider than its text keeps the indicator at its end.
+                grow: 1.0,
+                shrink: 1.0,
+                min_width: px(0.0),
+                overflow: UiOverflow::Hidden,
+                ..UiStyle::initial()
+            });
+            edit.name = Some("::-webkit-datetime-edit".into());
+            edit.strut = Some(Box::new(self.strut_of(&shown)));
+            let edit = self.tree.add_node(edit);
+            // As wide as Chromium makes it (DateTimeEditElement): its parts' maximum widths (a field's widest text and 1 px
+            // each side, a year's maximum 275760 as wide as six digits) added and rounded up, whatever it shows.
+            let mut widest_text = 0.0;
+            let (language, date_pattern, time_pattern) = crate::dates::platform_formats();
+            let e = &self.dom[element];
+            let parts = crate::dates::date_input_parts(
+                &date_type,
+                e.attr("value").unwrap_or("").trim(),
+                e.attr("step"),
+                language,
+                date_pattern,
+                time_pattern,
+                e.attr("max").unwrap_or("").trim(),
+                e.attr("min").unwrap_or("").trim(),
+            );
+            let mut date_fields: Vec<crate::dates::DateField> = Vec::new();
+            for part in parts {
+                let mut widest: f64 = 0.0;
+                for candidate in &part.widths {
+                    widest = widest.max(self.options.text_width.as_ref().and_then(|tw| tw(&face, em, candidate)).unwrap_or(0.0));
+                }
+                widest_text += widest + if part.field.is_some() { 2.0 } else { 0.0 };
+                let leaf = self.text_leaf(&part.text, &shown);
+                if part.field.is_none() {
+                    self.tree.add(edit, &[leaf]);
+                    continue;
+                }
+                let mut field = Node::new(UiStyle {
+                    display: UiDisplay::InlineBlock,
+                    // 1 px around its text, its focus highlight's box (Edge's shadow tree), the line 1 px above and below.
+                    padding: UiEdgeLengths::new(px(1.0), px(1.0), px(1.0), px(1.0)),
+                    ..UiStyle::initial()
+                });
+                field.name = Some("::-webkit-datetime-edit-field".into());
+                field.strut = Some(Box::new(self.strut_of(&shown)));
+                let field = self.tree.add_node(field);
+                self.tree.add(field, &[leaf]);
+                self.tree.add(edit, &[field]);
+                date_fields.push(crate::dates::DateField {
+                    kind: part.field.unwrap_or("day"),
+                    minimum: part.minimum,
+                    maximum: part.maximum,
+                    step: part.step,
+                    step_base: part.step_base,
+                    placeholder: part.placeholder.clone(),
+                    symbols: part.symbols.clone(),
+                    value: part.value,
+                    node: Some(field),
+                });
+            }
+            // The indicator (Edge 158's shadow tree, at 10, 13.33, 20 and 26.67 px): a calendar's content box 1em, a clock's
+            // 1.2em and 8 px from the fields, both 2 px of padding; its Fluent icon drawn in a square of whole pixels at its
+            // content box's corner, floor(1em) for a calendar, round(1.2em) for a clock.
+            let clock = date_type == "time";
+            let (size, gap) = (if clock { 1.2 * em } else { em }, if clock { 8.0 } else { 0.0 });
+            let square = if clock { (1.2 * em + 0.5).floor() } else { em.floor() };
+            self.tree[edit].style.min_width = px(widest_text.ceil());
+            let disabled = self.dom[element].has_attr("disabled");
+            // Disabled in the platform's look: the field painted #F8F8F8 by the theme (Edge 158), whatever its CSS background.
+            if disabled && native_field_look(&c) {
+                self.tree[node].style.rgba = 0xF8F8F8FF;
+            }
+            let mut indicator = Node::new(UiStyle {
+                display: UiDisplay::Block,
+                shrink: 0.0,
+                width: px(size),
+                height: px(size),
+                padding: UiEdgeLengths::new(px(2.0), px(2.0), px(2.0), px(2.0)),
+                margin: UiEdgeLengths::new(px(gap), px(0.0), px(0.0), px(0.0)),
+                align_self: UiAlign::Center,
+                rgba: if disabled || square < 1.0 { 0 } else { FILL_MARKER },
+                ..UiStyle::initial()
+            });
+            indicator.name = Some("::-webkit-calendar-picker-indicator".into());
+            indicator.image = (!disabled && square >= 1.0).then(|| {
+                let mut image = Image::new(if clock { crate::dates::CLOCK_ICON } else { crate::dates::CALENDAR_ICON });
+                image.size = format!("{square}px {square}px");
+                image.position = "0px 0px".into();
+                image.repeat = "no-repeat".into();
+                Box::new(image)
+            });
+            let indicator = self.tree.add_node(indicator);
+            self.tree.add(node, &[edit, indicator]);
+            // Its fields as Chromium edits them, and its value as they make it.
+            let mut date = crate::dates::DateInput {
+                ty: date_type.clone(),
+                read_only: self.dom[element].has_attr("readonly"),
+                value: String::new(),
+                fields: date_fields,
+            };
+            date.value = date.value_of_fields();
+            self.tree[node].date_input = Some(Box::new(date));
+            return node;
+        }
         if !inside && tag == "input" && is_button(&self.dom, element) {
             let e = &self.dom[element];
             let ty = e.attr("type").unwrap_or("").trim().lower_invariant();
@@ -488,6 +658,7 @@ impl Compilation {
         if let Some(a) = after {
             // ::after's counters, and its content when it shows them, after the element's children.
             if let Some((late_node, late_style, late_content)) = after_counters {
+                self.counters_at_place(element, true);
                 self.prune_counters(element);
                 self.apply_counters(element, &late_style);
                 if let Some(counted) = late_content {
@@ -558,7 +729,20 @@ impl Compilation {
             self.tree.add(node, &[content]);
             return node;
         }
-        // A list item's marker in its first line.
+        // Its first letter's box (::first-letter), then a list item's marker before it in its first line.
+        if !inside
+            && let Some(reasons) = self.first_letter(element, &c, &mut children)
+            && !reasons.is_empty()
+        {
+            let compiled = &mut elements[element_at];
+            for reason in &reasons {
+                if !compiled.unsupported.contains(reason) {
+                    compiled.unsupported.push(reason.clone());
+                }
+            }
+            compiled.unsupported.sort_by(|a, b| super::ordinal(a, b));
+            self.unsupported.extend(reasons);
+        }
         if list_item {
             let mut marker_sink = HashSet::new();
             let marker = self.marker(element, &c, ordinal.unwrap_or(0), &mut marker_sink);
@@ -566,7 +750,7 @@ impl Compilation {
                 None
             } else {
                 match marker {
-                    None => (c.list_style_type != "none").then(|| "list-item markers".to_string()),
+                    None => (c.list_style_type != "none" && c.visible).then(|| "list-item markers".to_string()),
                     Some(m) => {
                         if self.place_marker(m, &mut children, c.list_inside) {
                             None
@@ -621,6 +805,7 @@ impl Compilation {
         let text = match c.text_other.get("text-transform").map(String::as_str) {
             Some("uppercase") => upper_invariant(text),
             Some("lowercase") => lower_invariant(text),
+            Some("capitalize") => capitalized(text),
             _ => text.to_string(),
         };
         // Its glyphs' fill: -webkit-text-fill-color over its colour.
@@ -690,6 +875,7 @@ impl Compilation {
             overline: c.overline_own || c.overline_inherited,
             line_through: c.line_through_own || c.line_through_inherited,
             decoration_rgba: if lines == color { 0 } else { lines },
+            shadow: text_shadow_of(c),
             decoration_style,
         };
         let mut n = Node::text(&text, ts, Some(leaf));
@@ -986,7 +1172,7 @@ pub fn is_replaced(dom: &crate::html::Dom, element: ElementId) -> bool {
     if tag == "object" {
         return dom[element].has_attr("data");
     }
-    matches!(tag, "img" | "svg" | "video" | "audio" | "canvas" | "iframe" | "embed" | "picture" | "progress" | "meter" | "math" | "select")
+    matches!(tag, "img" | "svg" | "video" | "audio" | "canvas" | "iframe" | "embed" | "progress" | "meter" | "math" | "select")
 }
 
 /// An input's type, lower case ("" for none); None for another element.
@@ -1249,7 +1435,37 @@ fn outline_of(c: &Computed, style: &UiStyle) -> Option<Outline> {
     Some(Outline { width: if auto { 2.0 } else { c.outline_width }, offset, rgba: color, auto, line, sides })
 }
 
+/// A date or time input's type (date, time, datetime-local, month, week); None for anything else.
+fn date_input_type(dom: &crate::html::Dom, element: ElementId) -> Option<String> {
+    crate::dates::date_input_type(&dom[element].tag, dom[element].attr("type"))
+}
+
+/// A field's platform look: auto, the browser's border and background (a page that styles either gets CSS's; a disabled
+/// one's background is the browser's at 0.3 opacity).
+fn native_field_look(c: &Computed) -> bool {
+    matches!(c.appearance.as_str(), "auto" | "textfield")
+        && c.border_color_top.unwrap_or(c.color) == 0x767676FF
+        && (c.background == Some(0xFFFFFFFF) || c.background.is_some_and(|b| b & 0xFFFFFF00 == 0xEFEFEF00))
+        && c.radii == UiCorners::default()
+}
+
 /// A button: `<button>`, or an `<input>` of type submit, button or reset.
+/// An <input type=file>.
+pub fn is_file_input(dom: &crate::html::Dom, element: ElementId) -> bool {
+    let e = &dom[element];
+    e.tag == "input" && e.attr("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("file"))
+}
+
+/// A file input's button and text in the platform's interface language, as Chromium's strings say them.
+fn file_input_labels(multiple: bool) -> (&'static str, &'static str) {
+    match crate::site::ui_language() {
+        "fr" => (if multiple { "Choisir des fichiers" } else { "Choisir un fichier" }, "Aucun fichier n\u{2019}a été sélectionné"),
+        "de" => (if multiple { "Dateien auswählen" } else { "Datei auswählen" }, "Keine ausgewählt"),
+        "es" => (if multiple { "Elegir archivos" } else { "Elegir archivo" }, "No se eligió ningún archivo"),
+        _ => (if multiple { "Choose Files" } else { "Choose File" }, "No file chosen"),
+    }
+}
+
 pub fn is_button(dom: &crate::html::Dom, element: ElementId) -> bool {
     let e = &dom[element];
     e.tag == "button" || e.tag == "input" && matches!(e.attr("type").unwrap_or("").trim().lower_invariant().as_str(), "submit" | "button" | "reset")
@@ -1457,6 +1673,51 @@ fn line_height_unit(kind: LineHeightKind) -> UiLineHeightUnit {
         LineHeightKind::Length => UiLineHeightUnit::Length,
         LineHeightKind::Number => UiLineHeightUnit::Number,
     }
+}
+
+/// text-transform: capitalize (CSS Text 3 §2.1): each word's first letter in upper case, the words between spaces as
+/// Chromium splits them (punctuation before a letter passed over, a digit first leaves the word as it is; the C# host's
+/// Capitalized, 59e1c552).
+fn capitalized(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut word_start = true;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            word_start = true;
+            out.push(ch);
+            continue;
+        }
+        if word_start && crate::unicode_classes::is_letter(ch) {
+            let upper = upper_invariant(ch.encode_utf8(&mut [0; 4]));
+            if upper.chars().count() == 1 {
+                out.push_str(&upper);
+            } else {
+                out.push(ch);
+            }
+            word_start = false;
+            continue;
+        }
+        if word_start && crate::unicode_classes::is_digit(ch) {
+            word_start = false;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// A text leaf's text-shadow as the view draws it (None for none): each shadow's offset, its standard deviation (half its
+/// blur radius, as box-shadow's), its colour (the text's when it has none) faded as the text is; the transparent ones
+/// left out (the C# host's TextShadowOf, bc2aa088).
+fn text_shadow_of(c: &Computed) -> Option<crate::filter::NodeFilter> {
+    let shadows = c.text_shadows.as_deref().filter(|s| !s.is_empty())?;
+    let ops: Vec<crate::filter::FilterOp> = shadows
+        .iter()
+        .filter_map(|s| {
+            let rgba = fade(s.rgba.unwrap_or(c.color), if c.visible { c.group_opacity() } else { 0.0 });
+            (rgba & 0xFF != 0).then(|| crate::filter::FilterOp::text_shadow(s.x as f32, s.y as f32, (s.blur / 2.0) as f32, rgba))
+        })
+        .collect();
+    (!ops.is_empty()).then(|| crate::filter::NodeFilter::new(ops))
 }
 
 /// A colour with an opacity applied to its alpha.

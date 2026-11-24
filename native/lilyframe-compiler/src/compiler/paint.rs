@@ -629,6 +629,53 @@ impl Compilation {
                 }
                 c.background_clip = Some(clip);
             }
+            "text-shadow" => {
+                // Inherited: none, or shadows <x> <y> <blur>? with a colour before or after (CSS Text Decoration 3 §4):
+                // the text's silhouette blurred (its standard deviation half the blur radius), tinted and offset under it,
+                // the first shadow on top. A shadow without a colour takes its text's (currentcolor, kept None).
+                if wide {
+                    c.text_shadows = if value == "initial" { None } else { parent.text_shadows.clone() };
+                    return;
+                }
+                if value == "none" {
+                    c.text_shadows = None;
+                    return;
+                }
+                let mut shadows = Vec::new();
+                for layer in split_top_level(value, ',') {
+                    let (mut colored, mut color, mut lengths, mut before_color) = (false, None, Vec::<f64>::new(), 0usize);
+                    for token in tokens(layer.trim()) {
+                        let px = self.units(&token, c);
+                        let length = if matches!(px.as_str(), "0" | "+0" | "-0") {
+                            Some(0.0)
+                        } else {
+                            px.strip_suffix("px").and_then(crate::number::parse_double)
+                        };
+                        if let Some(l) = length
+                            && !(colored && before_color > 0)
+                        {
+                            lengths.push(l);
+                            continue;
+                        }
+                        if length.is_none()
+                            && !colored
+                            && let Some(rgba) = try_color(&token)
+                        {
+                            (color, colored, before_color) = (rgba, true, lengths.len());
+                            continue;
+                        }
+                        self.invalid(property, value);
+                        return;
+                    }
+                    if lengths.len() < 2 || lengths.len() > 3 || lengths.len() == 3 && lengths[2] < 0.0 {
+                        self.invalid(property, value);
+                        return;
+                    }
+                    let blur = if lengths.len() > 2 { lengths[2] } else { 0.0 };
+                    shadows.push(Shadow { x: lengths[0], y: lengths[1], blur, spread: 0.0, rgba: color, inset: false });
+                }
+                c.text_shadows = Some(std::rc::Rc::new(shadows));
+            }
             "-webkit-text-fill-color" => {
                 // Inherited; the text's own fill over its colour (currentcolor, the initial value, is its colour):
                 // transparent text over a background-clip: text background.

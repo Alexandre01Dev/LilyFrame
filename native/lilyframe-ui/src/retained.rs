@@ -1311,9 +1311,19 @@ impl StagedTree<'_> {
     }
 }
 
+/// Whether a box has a transformation that makes it the containing block of its absolute and fixed descendants (CSS
+/// Transforms 1 §2); an inline box is not transformable (§3), its transformation does nothing.
+fn transformed(style: &Style) -> bool {
+    style.transform.is_some() && !(style.layout.inline && style.layout.display == flex::Display::Block)
+}
+
 impl LayoutSource for StagedTree<'_> {
     fn capacity(&self) -> usize {
         self.slots.len()
+    }
+
+    fn contains_positioned(&self, node: u32) -> bool {
+        self.slots[node as usize].node.is_some() && transformed(&self.styles[node as usize])
     }
 
     fn style(&self, node: u32) -> &flex::Style {
@@ -3484,6 +3494,11 @@ impl UiDocument {
                 && let Some(tree) = tree.as_mut()
             {
                 tree.set_replaced(id).unwrap();
+            }
+            if transformed(&style)
+                && let Some(tree) = tree.as_mut()
+            {
+                tree.set_contains_positioned(id).unwrap();
             }
             assert_eq!(id.0 as usize, contents.len());
             contents.push(match (style.content, style.text) {

@@ -376,6 +376,12 @@ As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0, 0693f6fb, f8936d9f 
   (`Host::place_glyph_variant`, FrogLight's EngineHost over `font_get_glyph_info_variant`); a folded glyph keeps its
   colour before the filter in its halo slot (its coverage table); a filtered layer whose items overlap takes a target even
   at full alpha. A filter of brightness(1) or opacity() alone writes nothing in the bundle: its text stays subpixel there.
+- **text-shadow** (the C# host's bc2aa088, bundle prop TEXT_SHADOW 42): drawn under a text's glyphs and lines, the first
+  shadow on top, the text then drawn over them as it is (`View::paint_glyphs` keeps its glyphs and lines for after): a
+  shadow without a blur is the glyphs and lines again in its colour, moved; with one, their silhouette (grayscale
+  glyphs, opaque) goes into a layer whose filter is the text shadows (`FilterOpKind::TextShadow` steps: each the same
+  picture's silhouette blurred, tinted and moved into the third target, the picture not laid over them); on a renderer
+  that cannot blur (`Host::blurs_layers`), the sharp ones only.
 - **mask-image** (the C# host's 188d523e, bundle prop MASK 41): a node with a mask (not a control, not text-clipped) is
   drawn in a mask layer: its mask's picture in white, its alpha the coverage (the image store's `|mask` keys: a raster,
   an SVG or a gradient whitened, cached apart), then its background (colour and images) multiplied by it
@@ -483,6 +489,16 @@ As the C# host since d3bc279a:
   beside it (a scroll by a fraction of a pixel moves its snapped edges), the others let go here and on the GPU
   (`View::show_raster`, `Host::forget_image`); `LILY_GRADIENT_TRACE=1` prints each one made (the C# host's d42c1e0c).
   fx-gradients-backgrounds scrolls with its paint at p99 7-8 ms (24-71 before), at most 39-52 ms (87-157).
+- **Dithered gradients** (the C# host's 4baaf022): drawn as Edge's GPU raster draws them
+  (`Gradient::render_dithered`): each pixel's exact premultiplied colour (a linear gradient's position plus Skia's
+  1e-5), plus Skia's 8×8 ordered dither (`dither_at`) at its place on the page's raster tiles, clamped to its alpha and
+  cut to a half float before its byte. The tiles are those Chromium cuts a view of that size into (`raster_tiles`:
+  1022×254 at 1000×600, so rows 255 and 509 start tiles and the table steps back there; `tile_coordinate`). The view
+  passes each box's place on the page (`Placement`: less the view's corner and the box's scroll shift); a gradient's key
+  carries its phase (`address|PWxPH|WxH|d…`: `V` or `H` and `start.next.tile` for a band, `F` for a full raster,
+  `L` for a repeated tile, a picture of its own dithered from its corner). An axis-aligned background is a band of 8
+  to 32 table columns (or rows) drawn in runs that each start on their table index (`add_band`); masks are not
+  dithered. `LILY_GRADIENT_DITHER=0` keeps the undithered strips.
 - **Sideways range**: the vertical bar's gutter counts only while the page is taller than its view, or with
   `overflow: scroll` (`View::vertical_gutter`, the C# host's 49435a85): a page as wide as its window does not scroll
   sideways by the bar's width.

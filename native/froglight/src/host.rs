@@ -13,6 +13,8 @@ use crate::engine::{Engine, c};
 
 const GL_RGBA: i32 = 0x1908;
 const LINEAR: i32 = 1;
+/// The largest physical size whose ASCII is rasterized when its face is made (UIFontCache.PrecacheAsciiUpTo).
+const PRECACHE_ASCII_UP_TO: f32 = 48.0;
 
 pub struct EngineHost<'a> {
     pub e: &'a Engine,
@@ -77,8 +79,9 @@ impl<'a> EngineHost<'a> {
                 _ => (self.e.font_load)(name.as_ptr(), (physical.round_ties_even() as i32).max(1), self.window),
             }
         };
-        if handle >= 0 {
-            // FrogUI's CacheCommonCharacters: ASCII rasterized up front.
+        if handle >= 0 && physical <= PRECACHE_ASCII_UP_TO {
+            // FrogUI's CacheCommonCharacters: ASCII rasterized up front, only at a text size (UIFontCache.Get): a
+            // heading's face at 210 px would rasterize 95 glyphs, two atlas pages, for the three letters it draws.
             unsafe { (self.e.font_cache_char_range)(handle, 32, 126, self.window) };
         }
         self.fonts.insert(key, handle);
@@ -226,6 +229,12 @@ impl Host for EngineHost<'_> {
         let quarter = (((shifted - whole) * 4.0) as i32).clamp(0, 3);
         let g = if quarter == 0 { self.glyph(font_file, size, codepoint) } else { self.offset_glyph(font, codepoint, quarter) }?;
         Some((g, whole + g.bearing_x))
+    }
+
+    fn blurs_layers(&self) -> bool {
+        // The engine's UI shader blurs (mode 8: engine_ui_shader_modes 9 or more), as the renderer decides it.
+        std::env::var("FROG_UI_FILTER_COMPOSITE").as_deref() != Ok("0")
+            && self.e.optional.engine_ui_shader_modes.is_some_and(|modes| unsafe { modes() } >= 9)
     }
 
     fn place_glyph_variant(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32, grayscale: bool) -> Option<(Glyph, f32)> {

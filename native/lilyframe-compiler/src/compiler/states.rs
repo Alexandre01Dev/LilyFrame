@@ -10,7 +10,7 @@ use crate::computed::Computed;
 use crate::html::ElementId;
 use crate::node::{Node, NodeId};
 use crate::selector::{self, MatchState};
-use crate::ui::UiStyle;
+use crate::ui::{UiDisplay, UiStyle};
 use std::collections::{HashMap, HashSet};
 
 /// One change of state being applied: what it restyles, and what it found on the way.
@@ -377,12 +377,23 @@ impl Compilation {
                 (o.grid, o.grid_placement) = (grid, placement);
                 fields |= FIELD_DISPLAY;
             }
+            // Its children, each patched with the fresh box it is (`pair_children`). Where a state or a width gives the
+            // element other boxes, those still there take what they have now (zipped by place, none did: the text of
+            // bootstrap-cheatsheet's h2 kept its size where 1200 px gives the h2 a ::before), those gone are taken out of
+            // the layout (`withdraw`), and those it adds cannot be added (`unapplied`). The C# Patch.
             let (old_children, fresh_children) = (self.tree[old].children.clone(), self.tree[fresh].children.clone());
-            if old_children.len() == fresh_children.len() {
-                for (o, f) in old_children.into_iter().zip(fresh_children) {
-                    count += self.patch(o, f, patched);
+            let pairs = self.pair_children(&old_children, &fresh_children);
+            let mut paired = vec![false; old_children.len()];
+            for &(o, f) in &pairs {
+                paired[o] = true;
+                count += self.patch(old_children[o], fresh_children[f], patched);
+            }
+            for (o, &was) in paired.iter().enumerate() {
+                if !was {
+                    count += self.withdraw(old_children[o], patched);
                 }
-            } else {
+            }
+            if pairs.len() < fresh_children.len() {
                 self.unapplied += 1;
             }
         }
@@ -395,6 +406,79 @@ impl Compilation {
             patched.insert(old);
         }
         count + changed as usize
+    }
+
+    /// Which of a node's fresh children each old one is, as a DOM change reconciles them (`match_children`): an
+    /// element's node by its element, in order; between two, text, generated and anonymous boxes in order, a text by a
+    /// text and a box by one of its name. The pairs (old place, fresh place); an old child in none is gone, a fresh one
+    /// in none new. The C# PairChildren.
+    fn pair_children(&self, old: &[NodeId], fresh: &[NodeId]) -> Vec<(usize, usize)> {
+        let mut pairs = Vec::with_capacity(fresh.len());
+        if old.len() == fresh.len() {
+            let same = old.iter().zip(fresh).all(|(&o, &f)| {
+                let (ko, kf) = (self.key_of_old(o), self.key_of_fresh(f));
+                ko == kf && (ko.is_some() || (self.tree[o].text.is_some() == self.tree[f].text.is_some() && self.tree[o].name == self.tree[f].name))
+            });
+            if same {
+                pairs.extend((0..old.len()).map(|i| (i, i)));
+                return pairs;
+            }
+        }
+        let mut place: HashMap<ElementId, usize> = HashMap::new();
+        for (j, &o) in old.iter().enumerate() {
+            if let Some(e) = self.key_of_old(o) {
+                place.insert(e, j);
+            }
+        }
+        let mut from = 0;
+        let mut between: Vec<usize> = Vec::new();
+        for (fi, &f) in fresh.iter().enumerate() {
+            match self.key_of_fresh(f).and_then(|e| place.get(&e).copied()).filter(|&j| j >= from) {
+                Some(j) => {
+                    self.pair_between(old, from, j, fresh, &between, &mut pairs);
+                    between.clear();
+                    pairs.push((j, fi));
+                    from = j + 1;
+                }
+                None => between.push(fi),
+            }
+        }
+        self.pair_between(old, from, old.len(), fresh, &between, &mut pairs);
+        pairs
+    }
+
+    /// Between two elements' nodes: the old boxes that are no element's, in order, each the next fresh one of its kind
+    /// (`match_between`).
+    fn pair_between(&self, old: &[NodeId], from: usize, to: usize, fresh: &[NodeId], between: &[usize], pairs: &mut Vec<(usize, usize)>) {
+        let rest: Vec<usize> = (from..to).filter(|&j| self.key_of_old(old[j]).is_none()).collect();
+        let mut k = 0;
+        for &fi in between {
+            let f = fresh[fi];
+            if self.key_of_fresh(f).is_none()
+                && k < rest.len()
+                && self.tree[old[rest[k]]].text.is_some() == self.tree[f].text.is_some()
+                && self.tree[old[rest[k]]].name == self.tree[f].name
+            {
+                pairs.push((rest[k], fi));
+                k += 1;
+            }
+        }
+    }
+
+    /// A box its element no longer has in this state or at this width: out of the layout (display: none), what it and
+    /// what is under it hold kept as it was, for it to come back with when the box is there again. The C# Withdraw.
+    fn withdraw(&mut self, node: NodeId, patched: &mut HashSet<NodeId>) -> usize {
+        // A field's own text is the field's, which no restyle patches (nor would bring it back).
+        let field_text = self.tree[node].text.is_some() && self.tree[node].parent.is_some_and(|p| self.tree[p].field.is_some());
+        if self.tree[node].style.display == UiDisplay::None || field_text {
+            return 0;
+        }
+        let mut style = *self.tree[node].style;
+        style.display = UiDisplay::None;
+        self.tree[node].style = style.into();
+        self.withdrawn += 1;
+        patched.insert(node);
+        1
     }
 }
 
@@ -426,6 +510,7 @@ fn inherits_same(a: &Computed, b: &Computed) -> bool {
         && (a.underline_inherited || a.underline_own) == (b.underline_inherited || b.underline_own)
         && (a.overline_inherited || a.overline_own) == (b.overline_inherited || b.overline_own)
         && (a.line_through_inherited || a.line_through_own) == (b.line_through_inherited || b.line_through_own)
+        && a.text_shadows == b.text_shadows
         && a.group_opacity() == b.group_opacity()
         && a.caret_color == b.caret_color
         && a.display == b.display
@@ -563,8 +648,13 @@ impl CompiledPage {
         self.compilation.as_ref().is_some_and(|c| !c.viewport_elements.is_empty())
     }
 
-    /// The boxes states should have added or removed, which are not.
+    /// How many times a state or a width should have added boxes, which it could not.
     pub fn unapplied(&self) -> u32 {
         self.compilation.as_ref().map_or(0, |c| c.unapplied)
+    }
+
+    /// How many times a change took a box out of the layout because its element no longer has it (the C# Withdrawn).
+    pub fn withdrawn(&self) -> u32 {
+        self.compilation.as_ref().map_or(0, |c| c.withdrawn)
     }
 }

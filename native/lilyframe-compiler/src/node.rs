@@ -62,6 +62,9 @@ pub struct TextStyle {
     pub line_through: bool,
     /// The lines' colour (the decorating box's text-decoration-color), 0 for the text's own.
     pub decoration_rgba: u32,
+    /// Its text-shadow (CSS Text Decoration 3 §4): shadows of its glyphs and lines under them, the first on top (text
+    /// shadow steps); None for none. Drawn by the host; it moves nothing.
+    pub shadow: Option<crate::filter::NodeFilter>,
     /// The lines' style (the decorating box's text-decoration-style): 0 solid, 1 double, 2 dotted, 3 dashed, 4 wavy.
     pub decoration_style: u8,
 }
@@ -513,6 +516,8 @@ pub struct Node {
     pub disabled: bool,
     pub radio_name: Option<String>,
     pub label_for: Option<String>,
+    /// A date or time input's fields as Chromium edits them (bundle prop DATE_INPUT 44).
+    pub date_input: Option<Box<crate::dates::DateInput>>,
     pub shadows: Option<Vec<Shadow>>,
     pub radii_percent: UiCorners,
     pub hover_rgba: u32,
@@ -596,6 +601,7 @@ impl Node {
             image: None,
             background: None,
             mask: None,
+            date_input: None,
             options: None,
             selected_index: 0,
             checked: false,
