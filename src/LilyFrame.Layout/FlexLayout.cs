@@ -102,12 +102,14 @@ internal sealed partial class LayoutPass
             double minimum = MinimumMain(child, row, innerW, percentH);
             double maximum = Dimension(row ? childStyle.MaxWidth : childStyle.MaxHeight, percentMain,
                 childExtra, childStyle) ?? double.PositiveInfinity;
-            // An item with a ratio, an automatic main size and an indefinite cross size: its cross limits, through the
-            // ratio, bound the main size before its own limits do (a definite main size keeps its own, as the Rust core).
+            // An item with a ratio, an automatic main size and basis and an indefinite cross size: its cross limits,
+            // through the ratio, bound the main size before its own limits do (a definite or flexed main size keeps
+            // its own, as the Rust core).
             double? itemCrossReference = row ? percentH : innerW;
             double itemCrossExtra = Extra(child, !row, innerW);
             if (childStyle.AspectRatio is double itemRatio && !crossForce.HasValue
                 && (row ? childStyle.Width : childStyle.Height).Unit == LengthUnit.Auto
+                && childStyle.Basis.Unit == LengthUnit.Auto
                 && !Dimension(row ? childStyle.Height : childStyle.Width, itemCrossReference, itemCrossExtra,
                     childStyle).HasValue) {
                 Limits limits = TransferredLimits(childStyle, row, itemRatio, itemCrossReference, itemCrossExtra,

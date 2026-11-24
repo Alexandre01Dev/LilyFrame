@@ -796,6 +796,7 @@ impl Workspace {
             basis: None,
             clamp: None,
             measuring: NONE,
+            flexed: NONE,
             cells: 0,
         }
         .run(root, available);
@@ -1023,6 +1024,9 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     clamp: Option<u32>,
     /// The box whose content height a keyword minimum or maximum height is measuring: its own limits wait.
     measuring: u32,
+    /// The flex item being laid out at its flexed main size: a size its ratio's transferred limits leave alone (none
+    /// once a nested flex container laid its own out, by then past the check).
+    flexed: u32,
     /// How many tables are measuring their cells' min- and max-content widths: an `overflow: auto` box's scrollbar
     /// does not count in them (Edge 158, WPT css-overflow `table-max-content-with-scrollable-descendant`).
     cells: u32,
@@ -1758,11 +1762,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let mut ratio_height = false;
         if let Some(ratio) = style.aspect_ratio {
-            // A size the parent gave (stretch, fill, shrink-to-fit, flexing) to an axis whose own size is auto,
-            // with the other axis indefinite: the other axis's limits, through the ratio, bound it first.
+            // A size the parent gave (stretch, fill, shrink-to-fit) to an axis whose own size is auto, with the other
+            // axis indefinite: the other axis's limits, through the ratio, bound it first. Not a flexed main size: the
+            // flex layout bounded it already when its basis was the content (Edge 158, WPT css-flexbox
+            // `image-as-flexitem-size-005`: an image with `flex: 1` and `max-height: 10px` in 40 is 40 x 10).
             match (width, height) {
                 (Some(value), None)
-                    if dimension(style.width, cb_width, extra_width, &style).is_none() =>
+                    if self.flexed != node && dimension(style.width, cb_width, extra_width, &style).is_none() =>
                 {
                     let limits = transferred_limits(
                         &style,
@@ -1781,7 +1787,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     ));
                 }
                 (None, Some(value))
-                    if dimension(style.height, cb_height, extra_height, &style).is_none() =>
+                    if self.flexed != node && dimension(style.height, cb_height, extra_height, &style).is_none() =>
                 {
                     let limits = transferred_limits(
                         &style,
@@ -3458,14 +3464,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // main size before its own limits do.
             let cross_reference = if row { percent_height } else { inner_width };
             let cross_extra = extra_of(&child_style, !row, inner_width);
-            // Only to a main size the ratio gives: a definite one keeps its own limits, the cross axis's limits staying
-            // there (Edge 158, WPT css-flexbox `image-as-flexitem-size-001`: a `width: 30px` image with `max-height:
-            // 10px` is 30 x 10, not 10 x 10).
-            let main_auto = if row {
-                child_style.width.is_auto()
-            } else {
-                child_style.height.is_auto()
-            };
+            // Only to a main size the ratio gives, from the content (an automatic size and basis, or `content`): a
+            // definite one keeps its own limits, the cross axis's limits staying there (Edge 158, WPT css-flexbox
+            // `image-as-flexitem-size-001`: a `width: 30px` image with `max-height: 10px` is 30 x 10, not 10 x 10),
+            // and so does a flexed one (`-005`: with `flex: 1` in 40, that image is 40 x 10).
+            let main_auto = matches!(child_style.basis, Length::Auto | Length::MaxContent)
+                && if row {
+                    child_style.width.is_auto()
+                } else {
+                    child_style.height.is_auto()
+                };
             let (minimum, maximum) = match child_style.aspect_ratio {
                 Some(ratio)
                     if cross_force.is_none()
@@ -3634,6 +3642,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     && definite_main.is_none()
                     && !item.definite_basis
                     && self.reads_percent_height(item.node);
+                self.flexed = item.node;
                 let record = if row {
                     self.compute(
                         item.node,
@@ -3661,6 +3670,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         indefinite,
                     )?
                 };
+                self.flexed = NONE;
                 let outer_cross =
                     cross_of(&self.ws.records[record as usize], row) + sum(item.margins, !row);
                 let line_cross = &mut self.ws.lines[line].cross_size;
@@ -4246,6 +4256,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let indefinite = frame.indefinite_main
                     && !item.definite_basis
                     && self.reads_percent_height(item.node);
+                self.flexed = item.node;
                 record = if row {
                     self.compute(
                         item.node,
@@ -4273,6 +4284,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         indefinite,
                     )?
                 };
+                self.flexed = NONE;
                 item_cross = cross_of(&self.ws.records[record as usize], row);
                 cross_free = line_cross - item_cross - sum(item.margins, !row);
             } else if !row
@@ -4288,6 +4300,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let indefinite = frame.indefinite_main
                     && !item.definite_basis
                     && self.reads_percent_height(item.node);
+                self.flexed = item.node;
                 record = self.compute(
                     item.node,
                     frame.depth,
@@ -4300,6 +4313,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     false,
                     indefinite,
                 )?;
+                self.flexed = NONE;
                 item_cross = cross_of(&self.ws.records[record as usize], row);
                 cross_free = line_cross - item_cross - sum(item.margins, !row);
             }

@@ -10566,3 +10566,52 @@ fn an_absolute_box_among_lines_has_its_static_position_on_its_line() {
         assert_eq!(rects[2].1, top, "inline: {inline}");
     }
 }
+
+/// A flexed item keeps its own main size: its ratio transfers no cross limit to it (Edge 158, WPT css-flexbox
+/// `image-as-flexitem-size-005`): a 16 x 16 image with `flex: 1` and no automatic minimum in a 40 x 40 row is 40 x 10
+/// with `max-height: 10px`, 10 x 10 with `max-width: 10px`.
+#[test]
+fn a_flexed_item_s_ratio_transfers_no_limit_to_its_main_size() {
+    use crate::flex::MeasureMode;
+    fn answer(request: MeasureRequest) -> flex::Size {
+        let (w, h) = (request.width, request.height);
+        let size = match (w.mode == MeasureMode::Exactly, h.mode == MeasureMode::Exactly) {
+            (true, true) => (w.size, h.size),
+            (true, false) => (w.size, w.size),
+            (false, true) => (h.size, h.size),
+            _ => (16.0, 16.0),
+        };
+        flex::Size { width: size.0, height: size.1 }
+    }
+    struct Host;
+    impl Measurer for Host {
+        fn measure(&mut self, _node: NodeId, _key: u64, request: MeasureRequest) -> Option<flex::Size> {
+            Some(answer(request))
+        }
+    }
+    for ((max_width, max_height), expected) in [
+        ((Length::Auto, Length::Points(10.0)), (40.0, 10.0)),
+        ((Length::Points(10.0), Length::Auto), (10.0, 10.0)),
+    ] {
+        let mut document = UiDocument::new().unwrap();
+        document.verify_measurer = Some(|_, request| answer(request));
+        let mut flexbox = sized(40.0, 40.0);
+        flexbox.layout.align_items = Align::FlexStart;
+        let mut image = Style { content: Some(1), ..Style::default() };
+        image.layout.display = Display::Block;
+        image.layout.replaced = true;
+        image.layout.aspect_ratio = Some(1.0);
+        image.layout.grow = 1.0;
+        image.layout.shrink = 1.0;
+        image.layout.basis = Length::Percent(0.0);
+        image.layout.min_width = Length::Points(0.0);
+        image.layout.min_height = Length::Points(0.0);
+        (image.layout.max_width, image.layout.max_height) = (max_width, max_height);
+        let revision = document.document_revision();
+        let ids: Vec<NodeId> = document
+            .apply_batch_text(revision, &[insert(None, flexbox), insert(Some(0), image)], "", Some(&mut Host))
+            .unwrap().inserted_ids.into_iter().flatten().collect();
+        let rect = rects_of(&document, &ids)[1];
+        assert_eq!((rect.2, rect.3), expected, "{max_width:?} {max_height:?}");
+    }
+}
