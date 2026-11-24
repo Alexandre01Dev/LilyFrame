@@ -153,8 +153,8 @@ impl Compilation {
             }
         }
         let replaced_tags = [
-            "img", "input", "select", "textarea", "video", "audio", "canvas", "iframe", "svg", "object", "embed", "picture", "progress",
-            "meter", "math",
+            "img", "input", "select", "textarea", "video", "audio", "canvas", "iframe", "svg", "object", "embed", "progress", "meter",
+            "math",
         ];
         if !inside
             && field.is_none()
@@ -1022,7 +1022,7 @@ pub fn is_replaced(dom: &crate::html::Dom, element: ElementId) -> bool {
     if tag == "object" {
         return dom[element].has_attr("data");
     }
-    matches!(tag, "img" | "svg" | "video" | "audio" | "canvas" | "iframe" | "embed" | "picture" | "progress" | "meter" | "math" | "select")
+    matches!(tag, "img" | "svg" | "video" | "audio" | "canvas" | "iframe" | "embed" | "progress" | "meter" | "math" | "select")
 }
 
 /// An input's type, lower case ("" for none); None for another element.
