@@ -138,6 +138,7 @@ impl TextSelection {
             let Some(full) = page.nodes[leaf].text.as_ref() else { continue };
             let full: Vec<char> = full.chars().collect();
             let style = page.nodes[leaf].text_style.clone();
+            let word_spacing = page.nodes[leaf].style.word_spacing();
             let dy = shift(leaf);
             let start = *cursors.get(&leaf).unwrap_or(&0);
             let mut cursor = start;
@@ -158,7 +159,7 @@ impl TextSelection {
                     characters.push(space);
                     starts.push(at);
                     if space != '\n' && space != '\r' {
-                        at += document.advance(&style, space) as f32;
+                        at += document.advance(&style, word_spacing, space) as f32;
                     }
                     *end = Some(at);
                     *cursor += 1;
@@ -187,7 +188,7 @@ impl TextSelection {
                 if found.is_some() {
                     cursor += 1;
                 }
-                end = Some(x + document.advance(&style, ch) as f32);
+                end = Some(x + document.advance(&style, word_spacing, ch) as f32);
             }
             spaces(end.unwrap_or(left), &mut cursor, &mut characters, &mut starts, &mut end, document);
             cursors.insert(leaf, cursor);

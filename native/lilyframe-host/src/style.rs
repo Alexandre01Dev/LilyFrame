@@ -341,8 +341,33 @@ impl Style {
         t != [0.0; 10] && t != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     }
 
+    /// What decides where its box is painted, of the Position field: that field's members but the transformation's
+    /// numbers (the position scheme, z-index, float), and whether it is transformed. A Position patch keeping them only
+    /// turns a transformation (the painting order holds).
+    pub fn paint_position(&self) -> ([u8; 20], bool) {
+        let mut out = [0u8; 20];
+        let mut at = 0;
+        for &(a, b) in FIELD_RANGES[7] {
+            if a == 824 {
+                continue;
+            }
+            out[at..at + b - a].copy_from_slice(&self.0[a..b]);
+            at += b - a;
+        }
+        debug_assert_eq!(at, out.len());
+        (out, self.transformed())
+    }
+
     pub fn position(&self) -> u32 {
         self.u32_at(28)
+    }
+    /// A text's word spacing (document ABI 38): added after each space and no-break space.
+    pub fn word_spacing(&self) -> f64 {
+        self.f64_at(920)
+    }
+    /// No text-indent (document ABI 38: a box sent without a font has no lines of its own to indent).
+    pub fn clear_text_indent(&mut self) {
+        self.set_length(904, Length::Auto);
     }
     pub fn overflow(&self) -> u32 {
         self.u32_at(32)

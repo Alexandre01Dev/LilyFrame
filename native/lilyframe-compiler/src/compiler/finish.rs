@@ -184,6 +184,9 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     {
         s.transform = transform.to_ui();
     }
+    // text-indent (document ABI 38), inherited: the core indents the first line of a block container's content by it.
+    // It goes with the strut fields; a box sent without a font sends none (the host's document).
+    s.text_indent = super::build::text_indent_of(c).unwrap_or(UiLength::Auto);
     c.style = s.into();
     s
 }

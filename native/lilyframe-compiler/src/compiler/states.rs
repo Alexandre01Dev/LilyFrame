@@ -476,7 +476,10 @@ pub fn changes(a: &UiStyle, b: &UiStyle) -> u32 {
             || a.letter_spacing != b.letter_spacing
             || a.white_space != b.white_space
             || a.text_align != b.text_align
-            || a.line_height_unit != b.line_height_unit,
+            || a.line_height_unit != b.line_height_unit
+            || a.text_indent != b.text_indent
+            || a.word_spacing != b.word_spacing
+            || a.font_kerning != b.font_kerning,
     );
     bit(29, a.border_rgba != b.border_rgba);
     bit(30, a.radii != b.radii);

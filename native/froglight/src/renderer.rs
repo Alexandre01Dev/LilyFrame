@@ -673,8 +673,13 @@ fn packed(rgba: u32) -> (f32, f32) {
     ((r | g << 8) as f32, (b | a << 8) as f32)
 }
 
+/// The shader mode a layer is composited in: 6, a premultiplied picture (texture × colour written as it is). Mode 0 would
+/// do for ui.frag, but the variant for text drawn as Edge (ui_lcd.frag) premultiplies mode 0's colour on the way out: the
+/// layer would come out at alpha² (the C# host's 2ff21a71, engine f684537).
+const COMPOSITE_MODE: f32 = 6.0;
+
 /// A layer's picture as one textured quad at its bounds: its target's top-left part (the target is written bottom-up, so
-/// V goes down from 1), its colour the alpha on all four channels (premultiplied).
+/// V goes down from 1), its colour the alpha on all four channels (premultiplied), in shader mode 6.
 fn write_composite(v: &mut Vec<f32>, layer: &Layer) {
     let a = (layer.alpha * 255.0).round_ties_even().clamp(0.0, 255.0) as u32;
     let (lo, hi) = packed(a << 24 | a << 16 | a << 8 | a);
@@ -700,7 +705,7 @@ fn write_composite(v: &mut Vec<f32>, layer: &Layer) {
         (x1 - x0) * 0.5,
         (y1 - y0) * 0.5,
         0.0,
-        0.0,
+        COMPOSITE_MODE,
         0.0,
         0.0,
         0.0,
