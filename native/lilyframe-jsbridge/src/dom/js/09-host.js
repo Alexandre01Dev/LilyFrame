@@ -326,7 +326,8 @@
     try {
       const u = new URL(url);
       const page = new URL(currentURL());
-      if (u.protocol === page.protocol && u.host === page.host) return u.pathname + u.search;
+      // (Its path as the disk has it: VS Code's file URIs encode the drive's colon, file:///c%3A/...)
+      if (u.protocol === page.protocol && u.host === page.host) return (u.protocol === 'file:' ? decodeURIComponent(u.pathname) : u.pathname) + u.search;
     } catch { /* not a URL */ }
     return url;
   }

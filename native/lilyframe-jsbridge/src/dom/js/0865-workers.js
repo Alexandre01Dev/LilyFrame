@@ -83,7 +83,7 @@
 
   const workerState = new WeakMap(); // Worker -> { global, scope, closed, href }
   // What a worker's global scope shares with the page (the same objects: they work across realms).
-  const WORKER_SHARED = ['console', 'setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'queueMicrotask', 'fetch',
+  const WORKER_SHARED = ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'queueMicrotask', 'fetch',
     'Request', 'Response', 'Headers', 'URL', 'URLSearchParams', 'Blob', 'File', 'FileReader', 'TextEncoder', 'TextDecoder',
     'crypto', 'performance', 'structuredClone', 'atob', 'btoa', 'MessageChannel', 'MessagePort', 'MessageEvent', 'Event',
     'EventTarget', 'ErrorEvent', 'CustomEvent', 'AbortController', 'AbortSignal', 'DOMException', 'XMLHttpRequest',
@@ -116,6 +116,18 @@
     const scope = new EventTarget();
     state.scope = scope;
     for (const k of WORKER_SHARED) if (G[k] !== undefined && g[k] === undefined) g[k] = G[k];
+    // Its own console (a worker may replace its methods: VS Code's extension host sends its logs to the page, whose console
+    // would then send them back) and the page's performance (the engine's own has no marks).
+    // What the worker puts in place of a method still runs, and the host still prints the line (an extension host's logs
+    // otherwise go only to its output channel).
+    g.console = Object.create(null);
+    for (const k of Object.keys(console)) {
+      if (typeof console[k] !== 'function') continue;
+      let replaced = null;
+      const own = (...args) => { console[k](...args); if (replaced) replaced(...args); };
+      Object.defineProperty(g.console, k, { get: () => own, set: (f) => { replaced = typeof f === 'function' ? f : null; }, enumerable: true, configurable: true });
+    }
+    g.performance = G.performance;
     g.Worker = Worker;
     // The module loader asks the realm that imports for these (resolving, sources, import.meta.url): the page's.
     for (const k of ['__lily_resolve', '__lily_module_source', '__lily_module_url']) {
