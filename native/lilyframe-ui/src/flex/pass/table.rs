@@ -376,6 +376,19 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 Length::Percent(percent) => (f64::NAN, percent),
                 _ => (f64::NAN, f64::NAN),
             };
+            // Its width within its `min-width` and `max-width`, its `min-width` a floor of what it contributes (Edge
+            // 158: an empty cell `min-width: 96px` makes a 96 wide column, `width: 288px; max-width: 96px` one too, in
+            // an automatic table layout as in a fixed one).
+            let limit = |length: Length| match length {
+                Length::Points(_) => dimension(length, None, extra, &cell_style),
+                _ => None,
+            };
+            let (least, most) = (
+                limit(cell_style.min_width).unwrap_or(0.0),
+                limit(cell_style.max_width).unwrap_or(f64::INFINITY),
+            );
+            let fixed = if fixed.is_nan() { fixed } else { fixed.min(most).max(least) };
+            let (min, max) = (min.max(least), max.max(least));
             let min = max_of(min, fixed);
             let max = if fixed.is_nan() {
                 f64::max(max, min)
@@ -1175,14 +1188,26 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
     }
 
-    /// Give columns `first..first + span` the width of `column` (or of its `group` when it has none).
+    /// Give columns `first..first + span` the width of `column` (or of its `group` when it has none), at least its
+    /// minimum width (or its group's): a column's `min-width` is its width when larger, its `max-width` nothing (Edge
+    /// 158: `min-width: 96px` makes a 96 wide column with or without `width: 50px`, `width: 200px; max-width: 96px` a
+    /// 200 wide one; WPT CSS2 `normal-flow/min-width-applies-to-005`, `-006`).
     fn column_widths(&mut self, column: u32, first: usize, span: usize, group: Option<u32>) {
         let mut width = self.source.style(column).width;
-        if width == Length::Auto
-            && let Some(group) = group
-        {
-            width = self.source.style(group).width;
+        let mut minimum = self.source.style(column).min_width;
+        if let Some(group) = group {
+            if width == Length::Auto {
+                width = self.source.style(group).width;
+            }
+            if !matches!(minimum, Length::Points(_)) {
+                minimum = self.source.style(group).min_width;
+            }
         }
+        let width = match (width, minimum) {
+            (Length::Points(value), Length::Points(least)) => Length::Points(value.max(least)),
+            (Length::Auto, Length::Points(least)) => Length::Points(least),
+            (width, _) => width,
+        };
         let end = (first + span).min(self.ws.table_columns.len());
         // A column group without columns stands for its columns.
         let (element, group) = if self.source.style(column).display == Display::TableColumnGroup {
@@ -1363,17 +1388,21 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let style = self.style(entry.node);
                 // A percentage is of the room, for the cell's box as `box-sizing` says: a content box's padding and
                 // border come on top (Edge 158: `width: 50%` in a 190 wide room, padding 1 and border 1, is 99 wide).
+                let extra = extra_of(&style, true, None);
                 let width = match style.width {
-                    Length::Points(_) => {
-                        dimension(style.width, None, extra_of(&style, true, None), &style)
-                    }
-                    Length::Percent(_) => dimension(
-                        style.width,
-                        Some(room),
-                        extra_of(&style, true, None),
-                        &style,
-                    ),
+                    Length::Points(_) => dimension(style.width, None, extra, &style),
+                    Length::Percent(_) => dimension(style.width, Some(room), extra, &style),
                     _ => None,
+                };
+                // Within its minimum and maximum widths, its minimum alone a width (Edge 158: a first-row cell
+                // `min-width: 96px` makes a 96 wide column, `width: 288px; max-width: 96px` one too; WPT CSS2
+                // `normal-flow/min-width-applies-to-007`, `max-width-applies-to-007`).
+                let least = dimension(style.min_width, Some(room), extra, &style);
+                let most = dimension(style.max_width, Some(room), extra, &style);
+                let width = match (width, least) {
+                    (Some(width), _) => Some(width.min(most.unwrap_or(f64::INFINITY)).max(least.unwrap_or(0.0))),
+                    (None, Some(least)) => Some(least),
+                    (None, None) => None,
                 };
                 let Some(width) = width else {
                     continue;
