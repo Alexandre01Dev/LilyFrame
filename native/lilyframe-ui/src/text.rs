@@ -50,6 +50,14 @@ pub(crate) fn ceil_unit(value: f64) -> f64 {
 /// 18ch text, 197.9375 rounded, on an 18ch line truncated to 197.921875).
 pub(crate) const UNIT: f64 = 1.0 / 64.0;
 
+/// A glyph advance as Chromium's shaper keeps it: a float truncated to 1/65536 px (HarfBuzz's 16.16 positions,
+/// `SkiaScalarToHarfBuzzPosition`). Edge 158 measures "abcde" at 25.6 px in Times New Roman 3820 64ths wide and
+/// "iiii" at 17.6 px in Arial 1001, where the exact advances add up to just over (3821 and 1002 once rounded up).
+pub(crate) fn shaped(advance: f64) -> f64 {
+    let fixed = (advance as f32 * 65536.0).trunc();
+    if fixed.is_finite() { f64::from(fixed) / 65536.0 } else { advance }
+}
+
 /// Half of `room` as Chromium halves its layout unit (`LayoutUnit / 2`): its 64ths, rounded to the nearest first,
 /// halved and truncated toward zero. A centered line starts that far in (in WPT CSS2 `text-transform-bicameral-009`,
 /// Edge 158 puts a span of a centered line at 54.59375, where the exact half put it at 54.6015625).
@@ -812,7 +820,7 @@ impl<'a> Setter<'a> {
         } else {
             0.0
         };
-        self.font.advance(character) * self.scale() + self.style.letter_spacing + separator
+        shaped(self.font.advance(character) * self.scale()) + self.style.letter_spacing + separator
     }
 
     /// The kerning after `left` when `right` follows it, scaled.
