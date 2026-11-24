@@ -3707,8 +3707,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             cross_free = 0.0;
         }
-        let (line_start, line_between) = if style.wrap == FlexWrap::NoWrap {
-            (0.0, 0.0)
+        let (line_start, mut line_between) = if style.wrap == FlexWrap::NoWrap {
+            (0.0, Diffuser::default())
         } else {
             distribution(
                 Distribute::from_content(style.align_content),
@@ -3751,7 +3751,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     container_last = Some((candidate.top, candidate.last));
                 }
             }
-            line_cursor += self.ws.lines[line].cross_size + cross_gap + line_between;
+            line_cursor += self.ws.lines[line].cross_size + cross_gap + line_between.next();
         }
         let mut container_baseline = container_baseline.map(|(_, baseline)| baseline);
         let mut container_last = container_last.map(|(_, baseline)| baseline);
@@ -4188,7 +4188,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             free = 0.0;
         }
-        let (start_offset, between) = distribution(
+        let (start_offset, mut between) = distribution(
             Distribute::from_justify(parent.justify_content),
             free,
             count as usize,
@@ -4342,7 +4342,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     self.ws.results[result_base + item.index as usize],
                 ));
             }
-            cursor += item.target + end_edge(margins, row, reverse) + gap + between;
+            cursor += item.target + end_edge(margins, row, reverse) + gap + between.next();
         }
         let baseline = if baseline_items {
             shared_baseline
@@ -5585,21 +5585,74 @@ impl Distribute {
 
 /// Where the first item or line starts and the extra space between neighbours. Negative free space falls back as
 /// CSS Box Alignment says: space-between to start, space-around and space-evenly to *safe* center, which overflows
-/// to start, as Chromium does. The shares are in Chromium's layout unit ([`unit_div`]): Edge 158 starts three 40 high
-/// rows of a 200 high grid with space-around at 13.328125, not 13.33.
-fn distribution(alignment: Distribute, free: f64, count: usize) -> (f64, f64) {
+/// to start, as Chromium does. In Chromium's layout unit, as its flex layout shares them
+/// (`InitialContentPositionOffset`, `ContentDistributionSpace`): the start a `LayoutUnit` divided by a whole number
+/// ([`unit_div`]), the spaces between a [`Diffuser`] (Edge 158: three 20 wide items with space-around in 200 start at
+/// 1493 64ths, then 2987 and 2986 64ths apart).
+fn distribution(alignment: Distribute, free: f64, count: usize) -> (f64, Diffuser) {
+    let none = Diffuser::default();
+    let between = |steps: usize| {
+        if free > 0.0 && count > 1 {
+            Diffuser::new(free, steps)
+        } else {
+            none
+        }
+    };
     match alignment {
-        Distribute::End => (free, 0.0),
-        Distribute::Center => (unit_div(free, 2), 0.0),
-        Distribute::Between if free > 0.0 && count > 1 => (0.0, unit_div(free, count - 1)),
+        Distribute::End => (free, none),
+        Distribute::Center => (unit_div(free, 2), none),
+        Distribute::Between if free > 0.0 && count > 1 => (0.0, between(count - 1)),
         Distribute::Around if free > 0.0 && count > 0 => {
-            (unit_div(free, 2 * count), unit_div(free, count))
+            (unit_div(free, 2 * count), between(count))
         }
         Distribute::Evenly if free > 0.0 && count > 0 => {
-            (unit_div(free, count + 1), unit_div(free, count + 1))
+            (unit_div(free, count + 1), between(count + 1))
         }
-        Distribute::Around | Distribute::Evenly if free > 0.0 => (unit_div(free, 2), 0.0),
-        _ => (0.0, 0.0),
+        Distribute::Around | Distribute::Evenly if free > 0.0 => (unit_div(free, 2), none),
+        _ => (0.0, none),
+    }
+}
+
+/// Chromium's `LayoutUnitDiffuser`: `total` shared out over `count` steps in 1/64 px, step `i` being
+/// round(total · i / count) − round(total · (i − 1) / count) in 64ths, so that the steps add up to `total` exactly.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Diffuser {
+    total: i64,
+    count: i64,
+    step: i64,
+}
+
+impl Diffuser {
+    fn new(total: f64, count: usize) -> Diffuser {
+        Diffuser {
+            total: if total.is_finite() { (total * 64.0).round() as i64 } else { 0 },
+            count: count.max(1) as i64,
+            step: 0,
+        }
+    }
+
+    /// round(total · step / count), half up, in 64ths.
+    fn at(&self, step: i64) -> i64 {
+        (2 * self.total * step + self.count).div_euclid(2 * self.count)
+    }
+
+    /// The next step, in px.
+    pub(super) fn next(&mut self) -> f64 {
+        if self.total == 0 {
+            return 0.0;
+        }
+        let from = self.at(self.step);
+        self.step += 1;
+        (self.at(self.step) - from) as f64 / 64.0
+    }
+
+    /// The steps' size as one share: the total divided and truncated (for the grid, which does not diffuse).
+    pub(super) fn share(&self) -> f64 {
+        if self.total == 0 {
+            0.0
+        } else {
+            (self.total / self.count) as f64 / 64.0
+        }
     }
 }
 

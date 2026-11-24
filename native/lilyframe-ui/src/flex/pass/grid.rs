@@ -3897,6 +3897,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             .map(|range| u64::from(range.tracks))
             .sum();
         let (start, between) = distribution(alignment, free, live as usize);
+        let between = between.share();
         let step = gap + between;
         let mut position = start;
         let mut started = false;

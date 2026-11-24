@@ -181,8 +181,8 @@ internal sealed partial class LayoutPass
             }
             crossFree = 0;
         }
-        (double lineStart, double lineBetween) = style.Wrap == FlexWrap.NoWrap
-            ? (0, 0) : Distribution(style.AlignContent.ToString(), crossFree, lines.Count);
+        (double lineStart, Diffuser lineBetween) = style.Wrap == FlexWrap.NoWrap
+            ? (0, default) : Distribution(style.AlignContent.ToString(), crossFree, lines.Count);
         LayoutBox[] results = node.Children.Select(Hidden).ToArray();
         double lineCursor = lineStart;
         double originX = style.Border.Left + padding.Left;
@@ -190,7 +190,7 @@ internal sealed partial class LayoutPass
         foreach (FlexLine line in lines) {
             PlaceLine(line, style, row, reverse, crossReverse, mainSize, crossSize, mainGap,
                 lineCursor, originX, originY, innerW, percentH, results, !row && !definiteMain.HasValue);
-            lineCursor += line.CrossSize + crossGap + lineBetween;
+            lineCursor += line.CrossSize + crossGap + lineBetween.Next();
         }
         double finalWidth = row ? mainSize + extraWidth : crossSize + extraWidth;
         double finalHeight = row ? crossSize + extraHeight : mainSize + extraHeight;
@@ -298,7 +298,7 @@ internal sealed partial class LayoutPass
             }
             free = 0;
         }
-        (double start, double between) = Distribution(parent.JustifyContent.ToString(), free, line.Items.Count);
+        (double start, Diffuser between) = Distribution(parent.JustifyContent.ToString(), free, line.Items.Count);
         double cursor = start;
         foreach (FlexItem item in line.Items) {
             LayoutStyle style = item.Node.Style;
@@ -338,19 +338,53 @@ internal sealed partial class LayoutPass
             double x = originX + (row ? physicalMain : physicalCross);
             double y = originY + (row ? physicalCross : physicalMain);
             results[item.Index] = Place(item.Box, x, y, item.Margins, cbWidth, cbHeight);
-            cursor += item.Target + End(item.Margins, row, reverse) + gap + between;
+            cursor += item.Target + End(item.Margins, row, reverse) + gap + between.Next();
         }
     }
 
-    private static (double Start, double Between) Distribution(string alignment, double free, int count) => alignment switch {
-        "FlexEnd" => (free, 0),
-        "Center" => (Length.UnitDiv(free, 2), 0),
-        "SpaceBetween" when free > 0 && count > 1 => (0, Length.UnitDiv(free, count - 1)),
-        "SpaceAround" when free > 0 && count > 0 => (Length.UnitDiv(free, 2 * count), Length.UnitDiv(free, count)),
-        "SpaceEvenly" when free > 0 && count > 0 => (Length.UnitDiv(free, count + 1), Length.UnitDiv(free, count + 1)),
-        "SpaceAround" or "SpaceEvenly" when free > 0 => (Length.UnitDiv(free, 2), 0), // safe center: overflow starts at the start
-        _ => (0, 0)
-    };
+    /// <summary>
+    /// Where the first item or line starts, and the spaces between them as Chromium's LayoutUnitDiffuser shares them (as
+    /// the Rust core's <c>distribution</c>).
+    /// </summary>
+    private static (double Start, Diffuser Between) Distribution(string alignment, double free, int count) {
+        Diffuser Between(int steps) => free > 0 && count > 1 ? new Diffuser(free, steps) : default;
+        return alignment switch {
+            "FlexEnd" => (free, default),
+            "Center" => (Length.UnitDiv(free, 2), default),
+            "SpaceBetween" when free > 0 && count > 1 => (0, Between(count - 1)),
+            "SpaceAround" when free > 0 && count > 0 => (Length.UnitDiv(free, 2 * count), Between(count)),
+            "SpaceEvenly" when free > 0 && count > 0 => (Length.UnitDiv(free, count + 1), Between(count + 1)),
+            "SpaceAround" or "SpaceEvenly" when free > 0 => (Length.UnitDiv(free, 2), default), // safe center: overflow starts at the start
+            _ => (0, default)
+        };
+    }
+
+    /// <summary>
+    /// Chromium's LayoutUnitDiffuser: <c>total</c> shared over <c>count</c> steps in 1/64 point, step i being
+    /// round(total · i / count) − round(total · (i − 1) / count) in 64ths, so the steps add up to the total exactly.
+    /// </summary>
+    private struct Diffuser {
+        private readonly long total;
+        private readonly long count;
+        private long step;
+
+        public Diffuser(double total, int count) {
+            this.total = double.IsFinite(total) ? (long)Math.Round(total * 64, MidpointRounding.AwayFromZero) : 0;
+            this.count = Math.Max(1, count);
+            step = 0;
+        }
+
+        private readonly long At(long at) => (long)Math.Floor((2.0 * total * at + count) / (2.0 * count));
+
+        public double Next() {
+            if (total == 0) {
+                return 0;
+            }
+            long from = At(step);
+            step++;
+            return (At(step) - from) / 64.0;
+        }
+    }
 
     private static double Start(Edges edges, bool row, bool reverse) => row
         ? reverse ? edges.Right : edges.Left : reverse ? edges.Bottom : edges.Top;
