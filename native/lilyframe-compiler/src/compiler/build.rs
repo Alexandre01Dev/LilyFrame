@@ -736,11 +736,11 @@ impl Compilation {
                 }
             }
         }
-        // Table parts out of place get the anonymous boxes CSS gives them (CSS 2.1 §17.2.1).
-        if !inside {
-            let d = self.tree[node].style.display;
-            anonymous_table_boxes(&mut self.tree, d, &mut children);
-        }
+        // Table parts out of place get the anonymous boxes CSS gives them (CSS 2.1 §17.2.1), hidden ones too: the core
+        // takes no table cell outside a row, shown or not (fx-media-queries under 600 px: its thead hidden, its rows
+        // blocks, their th still cells, and the core refused the page). The C# Build.
+        let d = self.tree[node].style.display;
+        anonymous_table_boxes(&mut self.tree, d, &mut children);
         // A <button>: its content in one anonymous block, centred in it from top to bottom.
         let d = self.tree[node].style.display;
         if !inside && tag == "button" && (d == UiDisplay::InlineBlock || d == UiDisplay::Block) {
