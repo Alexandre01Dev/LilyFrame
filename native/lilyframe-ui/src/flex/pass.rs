@@ -5970,6 +5970,9 @@ fn clamp_dimension(
     f64::max(minimum, f64::min(value, maximum))
 }
 
+/// `size` (a width when `from_width`, else a height) through the aspect `ratio` to the other axis, in the box's
+/// `sizing` (`from_extra` and `to_extra` its borders and padding on each axis). The result is in Chromium's layout
+/// unit, truncated as `LayoutUnit::MulDiv` truncates (Edge 158: a 100 wide box with a 3 / 2 ratio is 66.65625 high).
 fn transfer(
     size: f64,
     from_extra: f64,
@@ -5988,6 +5991,11 @@ fn transfer(
         input / ratio
     } else {
         input * ratio
+    };
+    let output = if output.is_finite() {
+        (output * 64.0 + 1e-6).trunc() / 64.0
+    } else {
+        output
     };
     f64::max(to_extra, output + if content_box { to_extra } else { 0.0 })
 }

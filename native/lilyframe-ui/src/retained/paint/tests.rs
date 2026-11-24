@@ -10168,3 +10168,20 @@ fn a_row_wraps_each_run_of_other_children_in_an_anonymous_cell() {
     assert_eq!((at(ef).0, at(gh).0, at(gh).1), (32.0, 52.0, at(ef).1));
     assert_eq!(at(table).2, 68.0);
 }
+
+/// A size through an aspect ratio is in Chromium's layout unit, truncated as `LayoutUnit::MulDiv` does (Edge 158, as
+/// in Taffy's `absolute_aspect_ratio_fill_height`): a 100 wide block with a 3 / 2 ratio is 66.65625 high, not 66.67.
+#[test]
+fn a_size_through_an_aspect_ratio_is_truncated_to_a_64th() {
+    use crate::flex::Position;
+    let (mut document, _) = document();
+    let mut parent = sized(300.0, 300.0);
+    parent.layout.display = Display::Block;
+    parent.layout.position = Position::Static;
+    let mut block = sized(100.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.layout.aspect_ratio = Some(1.5);
+    let ids = apply(&mut document, &[insert(None, parent), insert(Some(0), block)], "");
+    assert_eq!(rects_of(&document, &ids)[1].3, 66.65625);
+}
