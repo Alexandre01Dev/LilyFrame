@@ -269,6 +269,13 @@ impl Host for EngineHost<'_> {
         font >= 0 && self.is_corrected(font)
     }
 
+    fn texture_is_color(&mut self, texture: u32) -> bool {
+        // Asked of the engine each time (a lock and a lookup): a coverage page given back may lend its texture to a colour
+        // page later, which a cache would miss.
+        // SAFETY: any texture name may be asked.
+        texture != 0 && self.e.optional.font_texture_is_color.is_some_and(|f| unsafe { f(texture) } == 1)
+    }
+
     fn glyph(&mut self, font_file: &str, size: f32, codepoint: u32) -> Option<Glyph> {
         let font = self.font(font_file, size);
         if font < 0 {
