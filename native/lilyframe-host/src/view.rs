@@ -1981,6 +1981,17 @@ impl View {
             self.paint_text_mask(host, list, n, commands);
             list.begin_masked_content();
         }
+        // A mask (mask-image): its picture's alpha first, then its background shown only through it (the C# host's
+        // 188d523e).
+        let masked = owner.filter(|&n| {
+            text_clip.is_none() && self.page.nodes[n].mask.is_some() && self.page.nodes[n].control == Control::None
+        });
+        if let Some(n) = masked {
+            list.push_mask_layer();
+            let image = self.page.nodes[n].mask.as_deref().cloned().into_iter().collect();
+            self.paint_image_list(host, list, n, image, rect, 0.0, scale, true);
+            list.begin_masked_content();
+        }
         let (mut fill_top, mut fill_bottom) = (top, bottom);
         if let Some(n) = clipped {
             let (b, inset) = self.clip_background(n, rect);
@@ -2017,7 +2028,7 @@ impl View {
                 list.pop_clip();
             }
         }
-        if text_clip.is_some() {
+        if text_clip.is_some() || masked.is_some() {
             list.pop_layer();
         }
         // An iframe showing a page of ours: its page in the content box, where the page paints the iframe.
@@ -2112,6 +2123,23 @@ impl View {
         if let Some(picture) = self.page.nodes[n].image.as_deref() {
             images.push(picture.clone());
         }
+        self.paint_image_list(host, list, n, images, border, radius, scale, false);
+    }
+
+    /// A node's images drawn in its border box; with `mask`, a mask's picture in white (its alpha the coverage the mask
+    /// layer multiplies the background by), without the grey of a picture not there yet.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_image_list(
+        &mut self,
+        host: &mut dyn Host,
+        list: &mut DrawList,
+        n: usize,
+        images: Vec<crate::page::Image>,
+        border: Rect,
+        radius: f32,
+        scale: f32,
+        mask: bool,
+    ) {
         for image in images {
             // A gradient: drawn at the size it is shown at, as an image without a natural size (its area's).
             let gradient = lilyframe_compiler::gradient::is_gradient(&image.address)
@@ -2133,7 +2161,9 @@ impl View {
             }
             let natural = if gradient.is_some() { Some((area.w, area.h)) } else { host.image_size(&image.address).map(|(w, h)| (w as f32, h as f32)) };
             let Some(natural) = natural else {
-                list.rect(clip, (if image.is_background { 0x5A5A5A00 } else { 0xDDDDDD00 }) | alpha, 0.0, None);
+                if !mask {
+                    list.rect(clip, (if image.is_background { 0x5A5A5A00 } else { 0xDDDDDD00 }) | alpha, 0.0, None);
+                }
                 continue;
             };
             let (nw, nh) = natural;
@@ -2182,16 +2212,21 @@ impl View {
                     (key, sized) = (at_size, true);
                 }
             }
-            let inner = if image.is_background { 0.0 } else { (radius - (area.x - border.x).max(area.y - border.y)).max(0.0) };
+            let inner = if image.is_background || mask { 0.0 } else { (radius - (area.x - border.x).max(area.y - border.y)).max(0.0) };
             let shown = (w * density, h * density);
+            // A mask: its picture in white (the host's store keys it so), its raster tracked apart from a background's.
+            let tracked = if mask { format!("{}|mask", image.address) } else { image.address.clone() };
+            if mask {
+                key.push_str("|mask");
+            }
             let mut texture =
                 if inner > 0.5 { host.image(&key, Some((area.w, area.h, inner)), shown) } else { host.image(&key, None, shown) };
             if gradient.is_some() && texture.is_none() && host.image_pending(&key) {
                 // Not made yet (a large gradient on a worker): its other size meanwhile, else nothing this frame.
                 self.rasters_pending = true;
-                texture = self.twin_rasters.get(&(n, image.address.clone())).cloned().and_then(|other| host.image(&other, None, shown));
+                texture = self.twin_rasters.get(&(n, tracked.clone())).cloned().and_then(|other| host.image(&other, None, shown));
             } else if sized && texture.is_some() {
-                self.show_raster(host, n, &image.address, &key);
+                self.show_raster(host, n, &tracked, &key);
             }
             let Some(texture) = texture.filter(|t| t.texture != 0) else { continue };
             let start_x = if repeat_x { x - ((x - clip.x) / w).ceil() * w } else { x };

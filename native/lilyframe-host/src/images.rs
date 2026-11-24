@@ -95,7 +95,8 @@ impl ImageStore {
     }
 
     /// The image under `key`, uploaded with `upload(key, width, height, rgba) -> texture` the first time; with
-    /// `rounded` (shown width, height, radius) its corners cut round first.
+    /// `rounded` (shown width, height, radius) its corners cut round first. A key ending in `|mask` is its picture in
+    /// white, its alpha kept (a mask's coverage, the C# host's LilyImagePainter whites, 188d523e).
     pub fn image(
         &mut self,
         key: &str,
@@ -103,11 +104,38 @@ impl ImageStore {
         shown: (f32, f32),
         upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32,
     ) -> Option<ImageTexture> {
+        let Some(base) = key.strip_suffix("|mask") else {
+            return self.image_as(key, rounded, shown, upload, false);
+        };
+        self.image_as(base, rounded, shown, upload, true)
+    }
+
+    fn image_as(
+        &mut self,
+        key: &str,
+        rounded: Option<(f32, f32, f32)>,
+        shown: (f32, f32),
+        upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32,
+        white: bool,
+    ) -> Option<ImageTexture> {
+        // A mask's picture: uploaded in white under its own key.
+        let mut whitened = |k: &str, w: u32, h: u32, rgba: &[u8]| -> u32 {
+            if !white {
+                return upload(k, w, h, rgba);
+            }
+            let mut pixels = rgba.to_vec();
+            for p in pixels.chunks_exact_mut(4) {
+                (p[0], p[1], p[2]) = (255, 255, 255);
+            }
+            upload(&format!("{k}|mask"), w, h, &pixels)
+        };
+        let upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32 = &mut whitened;
+        let suffix = if white { "|mask" } else { "" };
         if !self.images.contains_key(key) {
             if lilyframe_compiler::gradient::is_gradient(key) {
-                return self.gradient_image(key, upload);
+                return self.gradient_image(key, upload, suffix);
             }
-            return self.svg_image(key, rounded, upload);
+            return self.svg_image(key, rounded, upload, suffix);
         }
         let image = self.images.get(key)?;
         let (width, height) = (image.width, image.height);
@@ -125,6 +153,8 @@ impl ImageStore {
         if (tw, th) != (width, height) {
             cache_key.push_str(&format!("@{tw}x{th}"));
         }
+        let upload_key = cache_key.clone();
+        cache_key.push_str(suffix);
         if let Some(t) = self.uploaded.get(&cache_key) {
             return Some(*t);
         }
@@ -135,7 +165,7 @@ impl ImageStore {
         if let Some((w, h, r)) = rounded {
             crate::paint::round_corners(&mut rgba, tw as usize, th as usize, w, h, r);
         }
-        let texture = upload(&cache_key, tw, th, &rgba);
+        let texture = upload(&upload_key, tw, th, &rgba);
         let t = ImageTexture { texture, width, height };
         if texture != 0 {
             self.textures += 1;
@@ -152,15 +182,17 @@ impl ImageStore {
         key: &str,
         rounded: Option<(f32, f32, f32)>,
         upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32,
+        suffix: &str,
     ) -> Option<ImageTexture> {
         let (text, natural) = self.svg_of(key)?;
         let (_, pixels, box_size) = svg_key(key);
         let (w, h) = pixels.unwrap_or(natural);
         let (vw, vh) = box_size.unwrap_or((0.0, 0.0));
-        let cache_key = match rounded {
+        let upload_key = match rounded {
             Some((rw, rh, r)) => format!("{key}|{rw:.0}x{rh:.0}|{r:.1}"),
             None => key.to_owned(),
         };
+        let cache_key = format!("{upload_key}{suffix}");
         if let Some(t) = self.uploaded.get(&cache_key) {
             return Some(*t);
         }
@@ -169,7 +201,7 @@ impl ImageStore {
         if let Some((rw, rh, r)) = rounded {
             crate::paint::round_corners(&mut rgba, w as usize, h as usize, rw, rh, r);
         }
-        let texture = upload(&cache_key, w, h, &rgba);
+        let texture = upload(&upload_key, w, h, &rgba);
         let t = ImageTexture { texture, width: natural.0, height: natural.1 };
         if texture != 0 {
             self.textures += 1;
@@ -181,8 +213,9 @@ impl ImageStore {
 
     /// A gradient drawn at the size its key gives (`address|PWxPH|WxH`: its pixels, and the CSS size it is drawn in), uploaded
     /// once; its width and height are its pixels' (it has no natural size).
-    fn gradient_image(&mut self, key: &str, upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32) -> Option<ImageTexture> {
-        if let Some(t) = self.uploaded.get(key) {
+    fn gradient_image(&mut self, key: &str, upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32, suffix: &str) -> Option<ImageTexture> {
+        let cache_key = format!("{key}{suffix}");
+        if let Some(t) = self.uploaded.get(&cache_key) {
             return Some(*t);
         }
         let (rest, css) = key.rsplit_once('|')?;
@@ -218,7 +251,7 @@ impl ImageStore {
             self.textures += 1;
             self.texture_bytes += rgba.len();
         }
-        self.uploaded.insert(key.to_owned(), t);
+        self.uploaded.insert(cache_key, t);
         Some(t)
     }
 
