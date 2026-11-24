@@ -2180,9 +2180,7 @@ fn auto_repetitions(list: &str, available: Option<f64>, minimum: Option<f64>, ga
             // Each track as its maximum when that is definite, else as its minimum.
             let fixed = |breadth: Breadth| match breadth {
                 Breadth::Length(value) => Some(value),
-                Breadth::Percent(value) => {
-                    self.reference.map(|reference| reference * value / 100.0)
-                }
+                Breadth::Percent(value) => self.reference.map(|reference| track_percent(reference, value)),
                 _ => None,
             };
             // A maximum smaller than the minimum is the minimum (as `minmax()` sizes, and Chromium counts).
@@ -2788,10 +2786,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         for track in &mut self.ws.grid_tracks[first..first + count] {
             let resolve = |breadth: Breadth| match breadth {
                 Breadth::Percent(value) => percent.map_or(Breadth::Auto, |basis| {
-                    Breadth::Length(basis * value / 100.0)
+                    Breadth::Length(track_percent(basis, value))
                 }),
                 Breadth::FitContentPercent(value) => percent.map_or(Breadth::MaxContent, |basis| {
-                    Breadth::FitContentLength(basis * value / 100.0)
+                    Breadth::FitContentLength(track_percent(basis, value))
                 }),
                 other => other,
             };
@@ -4211,4 +4209,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         });
         (dx, dy)
     }
+}
+
+/// A track's percentage of `basis` in Chromium's layout unit, the percentage taken in floats as `MinimumValueForLength`
+/// takes it, as a box's (Edge 158 makes a `20%` column of 322 64.390625 wide, Taffy
+/// `grid_span_13_most_non_flex_with_minmax_indefinite`).
+fn track_percent(basis: f64, value: f64) -> f64 {
+    crate::flex::style::layout_unit(f64::from(basis as f32 * value as f32 / 100.0))
 }

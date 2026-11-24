@@ -10662,6 +10662,22 @@ fn a_grid_item_s_ratio_gives_its_stretched_height_s_width_as_its_minimum() {
     }
 }
 
+/// A track's percentage is in Chromium's layout unit, taken in floats and truncated to 1/64 px as a box's is (Edge 158
+/// makes a `20%` column of 322 64.390625 wide, not 64.4; Taffy `grid_span_13_most_non_flex_with_minmax_indefinite`).
+#[test]
+fn a_percentage_track_is_truncated_to_a_64th() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(&mut text, 322.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "20% 1fr")]);
+    grid.layout.justify_content = flex::JustifyContent::FlexStart;
+    let line = |number: i32| GridLine::Line { number, named: false };
+    let item = grid_item(10.0, (line(1), line(2)), (GridLine::Auto, GridLine::Auto));
+    let ids = apply(&mut document, &[insert(None, grid), insert(Some(0), item)], &text);
+    assert_eq!(rects_of(&document, &ids)[1].2, 64.390625);
+}
+
 /// A grid item whose width or height is `min-content` or `max-content` contributes its min-content size as its
 /// minimum, as a length does, not its automatic minimum within the fixed maximum it spans (Chromium; Edge 158 makes a
 /// `minmax(auto, 50px)` track 100 for an item of that size, Taffy `grid_minmax_auto_fixed_item_*_content`).
