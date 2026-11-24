@@ -13,8 +13,15 @@ pub const DOCUMENT: ElementId = 0;
 /// An element, or a text node (tag `#text`), of a page.
 #[derive(Clone, Debug, Default)]
 pub struct Element {
-    /// The tag in lower case; `#text` for text, `#document` for the document.
+    /// The tag in lower case; `#text` for text, `#document` for the document. A foreign element's (see `namespace`) is
+    /// `{namespace}local`: none of HTML's tags, so nothing of HTML's meaning applies to it.
     pub tag: String,
+    /// A foreign element's local name (what type selectors match); None for the others, whose tag it is.
+    pub local: Option<String>,
+    /// The namespace of an element of an XML page outside XHTML, SVG and MathML (an XHTML page's `<x xmlns="urn:x">`),
+    /// None for those: such a foreign element takes none of the browser's stylesheet, as Edge styles only HTML elements
+    /// with it (the C# `HtmlElement.Namespace`).
+    pub namespace: Option<String>,
     /// Attributes in their first order (names lower case; looked up ignoring ASCII case, as the C# dictionary does).
     pub attributes: Vec<(String, String)>,
     /// Elements and text nodes, in document order.
@@ -31,6 +38,15 @@ impl Element {
 
     pub fn is_text(&self) -> bool {
         self.tag == "#text"
+    }
+
+    /// The name type selectors match: the tag, or a foreign element's local name.
+    pub fn local_name(&self) -> &str {
+        self.local.as_deref().unwrap_or(&self.tag)
+    }
+
+    pub fn is_foreign(&self) -> bool {
+        self.namespace.is_some()
     }
 
     pub fn attr(&self, name: &str) -> Option<&str> {
@@ -181,17 +197,19 @@ impl Dom {
     }
 }
 
-const VOID: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"];
+pub(crate) const VOID: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"];
 const HEAD_ELEMENTS: &[&str] = &["title", "meta", "link", "style", "script", "base", "noscript", "template"];
 
-/// Reads a page. `xml`: an XHTML page served as XML (a CDATA section in a `style` or `script` is its text, an
-/// element is its local name).
+/// Reads a page. `xml`: an XHTML page served as XML, read as XML (`crate::xhtml`).
 pub fn parse(html: &str, xml: bool) -> Dom {
     parse_with(html, xml, false)
 }
 
 /// `scripting`: parsed as a browser running scripts parses it (Edge): a noscript's content is raw text.
 pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
+    if xml {
+        return crate::xhtml::parse(html);
+    }
     let mut dom = Dom::default();
     let mut open: Vec<ElementId> = vec![DOCUMENT];
     let b = html.as_bytes();
@@ -233,12 +251,7 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
             continue;
         }
         if let Some(rest) = tag.strip_prefix('/') {
-            let mut name = rest.trim().lower_invariant();
-            if xml {
-                if let Some(colon) = name.find(':').filter(|&c| c > 0) {
-                    name = name[colon + 1..].to_string();
-                }
-            }
+            let name = rest.trim().lower_invariant();
             // What follows </body> or </html> still belongs to the body (HTML's "after body" insertion modes).
             if name == "body" || name == "html" {
                 continue;
@@ -257,10 +270,10 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
         if self_closing {
             tag = &tag[..tag.len() - 1];
         }
-        let (element, name) = parse_tag(tag, xml);
+        let (element, name) = parse_tag(tag, false);
         // A second <html> or <body> start tag adds its attributes to the one already there (those it does not have), a
         // second <head> is ignored: no element of its own (HTML's "in body" rules).
-        if !xml && matches!(name.as_str(), "html" | "body" | "head") {
+        if matches!(name.as_str(), "html" | "body" | "head") {
             let already = if name == "html" {
                 dom.elements(DOCUMENT).find(|&e| dom[e].tag == "html")
             } else if let Some(&in_stack) = open.iter().rev().find(|&&e| dom[e].tag == name) {
@@ -279,17 +292,14 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
                 continue;
             }
         }
-        if name == "script" || name == "style" || (scripting && !xml && name == "noscript") {
+        if name == "script" || name == "style" || (scripting && name == "noscript") {
             // Raw text up to the closing tag: not markup.
             let pattern = format!("</{name}");
             let end = find_ignore_case(b, pattern.as_bytes(), i);
-            let mut raw = match end {
+            let raw = match end {
                 Some(end) => html[i..end].to_string(),
                 None => html[i..].to_string(),
             };
-            if xml {
-                raw = raw.replace("<![CDATA[", "").replace("]]>", "");
-            }
             i = match end {
                 Some(end) => match b[end..].iter().position(|&c| c == b'>') {
                     Some(gt) => end + gt + 1,
@@ -305,10 +315,8 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
             dom.add(top, id);
             continue;
         }
-        // A paragraph ends where a block starts, as HTML's parser closes it (an XML page's parser closes nothing: its tree
-        // is as written, as Edge's XML parser leaves it).
-        if !xml
-            && dom[*open.last().unwrap()].tag == "p"
+        // A paragraph ends where a block starts, as HTML's parser closes it.
+        if dom[*open.last().unwrap()].tag == "p"
             && matches!(
                 name.as_str(),
                 "div" | "p" | "section" | "ul" | "ol" | "table" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header"
@@ -318,8 +326,8 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
         {
             open.pop();
         }
-        // A table's implied parts are HTML's parser's; an XML page has none (no tbody, tr or colgroup added).
-        if !xml && matches!(name.as_str(), "td" | "th" | "tr" | "tbody" | "thead" | "tfoot" | "caption" | "colgroup" | "col") {
+        // A table's implied parts, as HTML's parser adds them.
+        if matches!(name.as_str(), "td" | "th" | "tr" | "tbody" | "thead" | "tfoot" | "caption" | "colgroup" | "col") {
             table_parts(&mut dom, &mut open, &name);
         }
         let id = dom.create(element);
@@ -507,19 +515,16 @@ pub fn is_white(c: char) -> bool {
     c.is_whitespace()
 }
 
-fn parse_tag(tag: &str, xml: bool) -> (Element, String) {
+/// A start tag's name, in lower case, and its attributes (the first of a name wins); `xml`, their values normalized as
+/// XML does (a tab or a line break is a space; a character reference stays what it names).
+pub(crate) fn parse_tag(tag: &str, xml: bool) -> (Element, String) {
     let t: Vec<(usize, char)> = tag.char_indices().collect();
     let at = |k: usize| if k < t.len() { t[k].0 } else { tag.len() };
     let mut i = 0;
     while i < t.len() && !is_white(t[i].1) {
         i += 1;
     }
-    let mut name = tag[..at(i)].lower_invariant();
-    if xml {
-        if let Some(colon) = name.find(':').filter(|&c| c > 0) {
-            name = name[colon + 1..].to_string();
-        }
-    }
+    let name = tag[..at(i)].lower_invariant();
     let mut element = Element::new(&name);
     while i < t.len() {
         while i < t.len() && (is_white(t[i].1) || t[i].1 == '/') {
@@ -556,7 +561,11 @@ fn parse_tag(tag: &str, xml: bool) -> (Element, String) {
                 value = &tag[at(start)..at(i)];
             }
         }
-        element.try_add_attr(&attribute, decode(value));
+        if xml {
+            element.try_add_attr(&attribute, decode(&value.replace(['\t', '\n', '\r'], " ")));
+        } else {
+            element.try_add_attr(&attribute, decode(value));
+        }
     }
     (element, name)
 }

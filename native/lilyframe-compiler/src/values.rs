@@ -522,9 +522,10 @@ pub fn text_of(text: &str, white_space: &str, flows: bool) -> String {
     }
 }
 
-/// The text of a `<pre>` or `<listing>`: a line break right after the start tag is dropped.
-pub fn pre_text<'a>(tag: &str, text: &'a str) -> &'a str {
-    if tag != "pre" && tag != "listing" {
+/// The text of a `<pre>` or `<listing>`: a line break right after the start tag is dropped (HTML's parsing rule; an
+/// XHTML page read as XML keeps it, as Edge's XML parser does).
+pub fn pre_text<'a>(tag: &str, text: &'a str, xml: bool) -> &'a str {
+    if xml || tag != "pre" && tag != "listing" {
         return text;
     }
     text.strip_prefix("\r\n").or_else(|| text.strip_prefix('\n')).unwrap_or(text)

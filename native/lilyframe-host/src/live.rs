@@ -246,7 +246,9 @@ impl LiveSite {
         let file = lilyframe_compiler::site::full_path(file);
         let bytes = std::fs::read(&file).map_err(|e| format!("{file}: {e}"))?;
         let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
-        let options = page_options(&root, &directory, base);
+        // An XHTML file is read as XML; a srcdoc is HTML, whatever the page around it (the C# LilyIframePages, a7577b4c).
+        let xhtml = lilyframe_compiler::site::is_xhtml(&file);
+        let options = CompileOptions { xhtml, ..page_options(&root, &directory, base) };
         let href = format!("file:///{}", file.replace('\\', "/"));
         Ok(Some(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), Some(no_scrolling), width, height)))
     }

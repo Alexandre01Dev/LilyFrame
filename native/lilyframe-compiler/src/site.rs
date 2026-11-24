@@ -581,7 +581,16 @@ pub fn site_options(folder: &str, page: &str, options: CompileOptions) -> (Compi
     let root = full_path(folder);
     let file = full_path(&combine(&root, page));
     let directory = directory_of(&file);
+    // An .xht or .xhtml page is read as XML (the C# StaticSite.Compile, a7577b4c).
+    let options = CompileOptions { xhtml: options.xhtml || is_xhtml(&file), ..options };
     (page_options(&root, &directory, options), file)
+}
+
+/// Whether a file of a site is an XHTML page: an `.xht` or `.xhtml` file, which a web server serves as
+/// `application/xhtml+xml` and a browser reads as XML (the C# `StaticSite.IsXhtml`).
+pub fn is_xhtml(file: &str) -> bool {
+    let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+    name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("xht") || ext.eq_ignore_ascii_case("xhtml"))
 }
 
 /// The options a page in `directory` of the site in `root` (both full paths) is compiled with: its style sheets,

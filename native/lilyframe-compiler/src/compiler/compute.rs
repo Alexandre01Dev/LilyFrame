@@ -555,7 +555,8 @@ impl Compilation {
         let mut c = Computed::inherit(parent);
         self.uses_viewport = false;
         let mut pseudo: Vec<(String, Cascaded)> = Vec::new();
-        let inline = self.dom[element].attr("style").map(str::to_string);
+        // A foreign element's style attribute is no style (only HTML, SVG and MathML elements take one).
+        let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style").map(str::to_string) };
         let declarations = self.cascade.cascade(&self.dom, element, inline.as_deref(), &mut pseudo);
         check_pseudo_elements(&pseudo, sink);
         let webkit_scrollbar = webkit_scrollbar_width(&pseudo, sink);

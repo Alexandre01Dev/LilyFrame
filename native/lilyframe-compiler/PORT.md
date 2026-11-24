@@ -17,6 +17,7 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | C# | Rust | State |
 |---|---|---|
 | `Html/HtmlDocument.cs` | `html.rs`, `entities.rs` (.NET's HtmlDecode table, dumped from the runtime) | ported |
+| `Html/XhtmlReader.cs` | `xhtml.rs` | ported |
 | `Css/CssParser.cs` | `css_parser.rs` | ported |
 | `Css/CssSelector.cs` | `selector.rs` (thread-local match state for the C# `[ThreadStatic]` fields) | ported |
 | `Css/CssCascade.cs`, `Css/CssCascade.States.cs` | `cascade.rs` (regexes written by hand) | ported |
@@ -33,7 +34,21 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at 5c5d5bcb, document ABI 40)
+## Checked (at a7577b4c, lf-lily-unified a3397ec2)
+
+- XHTML (`.xht`, `.xhtml`: `site::is_xhtml`, a file iframe too, a srcdoc never) read as XML (`xhtml.rs`): the tree as
+  written, `/>` closing any element, a style's or script's text its character data (entities decoded, CDATA as
+  written, comments out), attribute values normalized; elements outside XHTML, SVG and MathML foreign (`Element::tag`
+  `{ns}local`, `local_name`, `namespace`): type selectors, the rule index and the ancestor filter read the local name,
+  the browser's stylesheet and the style attribute skip them; a pre's first line break kept. Tables: a display: none
+  child no longer ends a run of anonymous cells or rows, text directly in a table, row or row group collapsed as in a
+  line. Tests: `xhtml::tests` (3).
+- Against LilyFrameDesktop at a3397ec2: an XHTML test page (a doctype with an internal subset, entities and CDATA in
+  style sheets, an XML comment in one, a foreign element with a style attribute, one in no namespace, prefixed SVG, an
+  empty div that does not close its paragraph, a script between two cells, text in a table, a pre's first line break,
+  normalized attributes) NODE, STAT and MDIA identical.
+
+## Checked before (at 5c5d5bcb, document ABI 40)
 
 - `UiStyle` at 936 bytes (`text_indent`, `word_spacing`, `font_kerning`, `text_reserved`). text-indent on every box
   (`compiler::build::text_indent_of`: points or a percentage, any sign; a calc() or a keyword refused), word-spacing on
