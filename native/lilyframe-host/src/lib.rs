@@ -7,6 +7,7 @@
 
 pub mod bundle;
 pub mod bytecode;
+pub mod clusters;
 pub mod core;
 mod date_picker;
 mod dates;
