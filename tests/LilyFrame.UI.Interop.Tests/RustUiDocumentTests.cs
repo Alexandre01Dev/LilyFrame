@@ -73,7 +73,7 @@ public sealed class RustUiDocumentTests
             ("WritingMode", 772), ("Float", 776), ("Clear", 780),
             ("Contain", 784), ("LineClamp", 788), ("ContainIntrinsicWidth", 792), ("ContainIntrinsicHeight", 808),
             ("Transform", 824), ("TextIndent", 904), ("WordSpacing", 920), ("FontKerning", 928),
-            ("_textReserved", 932));
+            ("TextFlags", 932));
         Assert.Equal((0u, 1u, 2u), ((uint)UiFontKerning.Auto, (uint)UiFontKerning.Normal, (uint)UiFontKerning.None));
         Assert.Equal((1u, 3u, 2u), ((uint)UiWhiteSpace.NoWrap, (uint)UiTextAlign.Justify, (uint)UiLineHeightUnit.Length));
         Assert.Equal((2u, 3u, 4u, 5u), ((uint)UiWhiteSpace.Pre, (uint)UiWhiteSpace.PreWrap, (uint)UiWhiteSpace.PreLine,
@@ -109,11 +109,11 @@ public sealed class RustUiDocumentTests
     {
         using RustUiDocument document = new(Library);
         Assert.Equal(1u, document.AbiVersion);
-        Assert.Equal(40u, document.DocumentAbiVersion);
+        Assert.Equal(41u, document.DocumentAbiVersion);
         // A document holds more than the flat layout's 10,000 nodes (LF_UI_DOCUMENT_MAX_NODES).
         using (RustUiDocument large = new(Library, 10_001))
         {
-            Assert.Equal(40u, large.DocumentAbiVersion);
+            Assert.Equal(41u, large.DocumentAbiVersion);
         }
         Assert.Throws<ArgumentOutOfRangeException>(() => new RustUiDocument(Library, (1u << 20) + 1));
         Assert.Throws<ArgumentException>(() => new RustUiDocument("relative/library.dylib"));
@@ -131,16 +131,16 @@ public sealed class RustUiDocumentTests
                 NativeLibrary.GetExport(module, "lf_ui_document_create"));
             DestroyDocument destroy = Marshal.GetDelegateForFunctionPointer<DestroyDocument>(
                 NativeLibrary.GetExport(module, "lf_ui_document_destroy"));
-            Assert.Equal(40u, version());
+            Assert.Equal(41u, version());
             IntPtr sentinel = 0x5a5a;
-            foreach (uint refused in new uint[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 41, uint.MaxValue })
+            foreach (uint refused in new uint[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 42, uint.MaxValue })
             {
                 IntPtr document = sentinel;
                 Assert.Equal(UiDocumentStatus.AbiMismatch, create(refused, 0, ref document));
                 Assert.Equal(sentinel, document); // Nothing is written on a refusal.
             }
             IntPtr created = IntPtr.Zero;
-            Assert.Equal(UiDocumentStatus.Ok, create(40, 0, ref created));
+            Assert.Equal(UiDocumentStatus.Ok, create(41, 0, ref created));
             Assert.NotEqual(IntPtr.Zero, created);
             destroy(created);
         }
@@ -360,7 +360,7 @@ public sealed class RustUiDocumentTests
             UiOperation.Insert(parent, box with { Overflow = (UiOverflow)5 }),
             UiOperation.Insert(parent, box with { BoxSizing = (UiBoxSizing)2 }),
             UiOperation.Insert(parent, Poke(box, STYLE + 88, (uint)3)), // width unit
-            UiOperation.Insert(parent, Poke(box, STYLE + 216 + 48, (uint)7)), // padding.bottom unit
+            UiOperation.Insert(parent, Poke(box, STYLE + 216 + 48, (uint)8)), // padding.bottom unit (past calc, 7, ABI 41)
             // A nonzero reserved word, and an automatic length with a value.
             UiOperation.Insert(parent, Poke(box, STYLE + 104 + 4, (uint)1)), // height.reserved
             UiOperation.Insert(parent, Poke(box, STYLE + 72 + 8, 1.0)), // auto basis with a value

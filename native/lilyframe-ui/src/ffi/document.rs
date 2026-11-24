@@ -27,7 +27,10 @@ use crate::retained::{
     PointerInput, RetainedError, Role, SceneCommand, Strut, Style, StylePatch, Text, UiDocument,
     access, cursor, fields, pointer_flags, semantic_fields, user_select,
 };
-use crate::text::{FontKerning, LineHeight, TextAlign, TextIndent, TextStyle, WhiteSpace};
+use crate::text::{
+    FontKerning, LineHeight, OverflowWrap, TextAlign, TextIndent, TextStyle, TextWrap, UnicodeBidi, WhiteSpace,
+    WordBreak,
+};
 
 mod accessibility;
 mod cssom;
@@ -119,7 +122,9 @@ pub use pointer::{
 /// Version 39: `font_kerning` (928, `LF_UI_FONT_KERNING_*`) and a reserved zero word, under `LF_UI_FIELD_CONTENT`
 /// (`lf_ui_style` 936 bytes, `lf_ui_op` 1024).
 /// Version 40: a text's or strut's `font_size` may be 0 (CSS `font-size: 0`). No structure changes.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 40;
+/// Version 41: `calc()` of a length and a percentage (`LF_UI_LENGTH_CALC`, `Length::Calc`), wherever a length is
+/// taken but `text_indent`, the vertical-align value and `contain-intrinsic-size`. No structure changes.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 41;
 
 /// `LF_UI_FONT_KERNING_*`: CSS `font-kerning`.
 const FONT_KERNINGS: [FontKerning; 3] = [FontKerning::Auto, FontKerning::Normal, FontKerning::None];
@@ -248,6 +253,9 @@ const LENGTH_MIN_CONTENT: u32 = 3;
 const LENGTH_MAX_CONTENT: u32 = 4;
 const LENGTH_FIT_CONTENT: u32 = 5;
 const LENGTH_STRETCH: u32 = 6;
+/// Document ABI 41: `calc()` of a length and a percentage: the length in `value` (px), the percentage (0–100) as an
+/// IEEE single's bits in `reserved`, both as Chromium keeps them (floats).
+const LENGTH_CALC: u32 = 7;
 
 const SCENE_INSERT: u32 = 1;
 const SCENE_REMOVE: u32 = 2;
@@ -454,10 +462,10 @@ pub struct RawStyle {
     /// (any sign), under `LF_UI_FIELD_CONTENT` (document ABI 38).
     pub text_indent: RawLength,
     pub word_spacing: f64,
-    /// A text's `font-kerning` (`LF_UI_FONT_KERNING_*`) and a reserved zero word, under `LF_UI_FIELD_CONTENT`
-    /// (document ABI 39).
+    /// A text's `font-kerning` (`LF_UI_FONT_KERNING_*`, document ABI 39) and its `LF_UI_TEXT_FLAGS_*` (document ABI
+    /// 41: `overflow-wrap` and `word-break`), under `LF_UI_FIELD_CONTENT`.
     pub font_kerning: u32,
-    pub text_reserved: u32,
+    pub text_flags: u32,
 }
 
 /// `lf_ui_grid_line`: one end of a grid item's placement: `LF_UI_GRID_LINE_*`, an integer and a name in the batch's
@@ -1807,17 +1815,17 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     );
     field!(
         fields::ROW_GAP,
-        layout.row_gap = length(&raw.row_gap)?,
+        layout.row_gap = length(&raw.row_gap)?.non_negative(),
         zero_length(&raw.row_gap)
     );
     field!(
         fields::COLUMN_GAP,
-        layout.column_gap = length(&raw.column_gap)?,
+        layout.column_gap = length(&raw.column_gap)?.non_negative(),
         zero_length(&raw.column_gap)
     );
     field!(
         fields::PADDING,
-        layout.padding = edge_lengths(&raw.padding)?,
+        layout.padding = edge_lengths(&raw.padding)?.non_negative(),
         zero_edges(&raw.padding)
     );
     field!(
@@ -1862,7 +1870,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         && zero_length(&raw.text_indent)
         && raw.word_spacing.to_bits() == 0
         && raw.font_kerning == 0
-        && raw.text_reserved == 0;
+        && raw.text_flags == 0;
     let text_style = || {
         Some(TextStyle {
             font_size: raw.font_size,
@@ -1878,10 +1886,9 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
                 _ => return None,
             },
             indent: text_indent(&raw.text_indent)?,
-            kerning: match raw.text_reserved {
-                0 => *FONT_KERNINGS.get(raw.font_kerning as usize)?,
-                _ => return None,
-            },
+            kerning: *FONT_KERNINGS.get(raw.font_kerning as usize)?,
+            wrap: text_wrap(raw.text_flags)?,
+            bidi: *UNICODE_BIDIS.get(((raw.text_flags & TEXT_FLAGS_UNICODE_BIDI) >> 4) as usize)?,
         })
     };
     field!(
@@ -2002,6 +2009,14 @@ fn margin_trim_bits(raw: u32) -> Option<u8> {
 }
 
 fn length(raw: &RawLength) -> Option<Length> {
+    if raw.unit == LENGTH_CALC {
+        let (px, percent) = (raw.value as f32, f32::from_bits(raw.reserved));
+        return (px.is_finite() && percent.is_finite()).then_some(Length::Calc {
+            px,
+            percent,
+            nonnegative: false,
+        });
+    }
     if raw.reserved != 0 {
         return None;
     }
@@ -2013,18 +2028,18 @@ fn length(raw: &RawLength) -> Option<Length> {
     }
 }
 
-/// A size, its limits or the flex basis: a length, or a size keyword (value zero).
+/// A size, its limits or the flex basis: a length (a `calc()` of one never below 0), or a size keyword (value zero).
 fn size(raw: &RawLength) -> Option<Length> {
-    if raw.reserved != 0 {
-        return None;
-    }
     let keyword = match raw.unit {
         LENGTH_MIN_CONTENT => Length::MinContent,
         LENGTH_MAX_CONTENT => Length::MaxContent,
         LENGTH_FIT_CONTENT => Length::FitContent,
         LENGTH_STRETCH => Length::Stretch,
-        _ => return length(raw),
+        _ => return length(raw).map(Length::non_negative),
     };
+    if raw.reserved != 0 {
+        return None;
+    }
     (raw.value.to_bits() == 0).then_some(keyword)
 }
 
@@ -2042,6 +2057,39 @@ fn text_indent(raw: &RawLength) -> Option<TextIndent> {
         }),
         _ => None,
     }
+}
+
+/// `LF_UI_TEXT_FLAGS_*` (document ABI 41): `overflow-wrap` in bits 0 and 1, `word-break` in bits 2 and 3, an inline
+/// box's `unicode-bidi` in bits 4 to 6, the others zero.
+const TEXT_FLAGS_OVERFLOW_WRAP: u32 = 0b11;
+const TEXT_FLAGS_WORD_BREAK: u32 = 0b1100;
+const TEXT_FLAGS_UNICODE_BIDI: u32 = 0b111_0000;
+const UNICODE_BIDIS: [UnicodeBidi; 6] = [
+    UnicodeBidi::Normal,
+    UnicodeBidi::Embed,
+    UnicodeBidi::Isolate,
+    UnicodeBidi::BidiOverride,
+    UnicodeBidi::IsolateOverride,
+    UnicodeBidi::Plaintext,
+];
+const OVERFLOW_WRAPS: [OverflowWrap; 3] = [OverflowWrap::Normal, OverflowWrap::BreakWord, OverflowWrap::Anywhere];
+const WORD_BREAKS: [WordBreak; 4] = [WordBreak::Normal, WordBreak::BreakAll, WordBreak::KeepAll, WordBreak::BreakWord];
+
+fn text_wrap(flags: u32) -> Option<TextWrap> {
+    if flags & !(TEXT_FLAGS_OVERFLOW_WRAP | TEXT_FLAGS_WORD_BREAK | TEXT_FLAGS_UNICODE_BIDI) != 0 {
+        return None;
+    }
+    Some(TextWrap {
+        overflow: *OVERFLOW_WRAPS.get((flags & TEXT_FLAGS_OVERFLOW_WRAP) as usize)?,
+        word_break: WORD_BREAKS[((flags & TEXT_FLAGS_WORD_BREAK) >> 2) as usize],
+    })
+}
+
+fn text_flags(wrap: TextWrap, bidi: UnicodeBidi) -> u32 {
+    let overflow = OVERFLOW_WRAPS.iter().position(|value| *value == wrap.overflow).unwrap_or(0) as u32;
+    let word_break = WORD_BREAKS.iter().position(|value| *value == wrap.word_break).unwrap_or(0) as u32;
+    let bidi = UNICODE_BIDIS.iter().position(|value| *value == bidi).unwrap_or(0) as u32;
+    overflow | word_break << 2 | bidi << 4
 }
 
 fn zero_length(raw: &RawLength) -> bool {
@@ -2516,6 +2564,11 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 reserved: 0,
                 value,
             },
+            Length::Calc { px, percent, .. } => RawLength {
+                unit: LENGTH_CALC,
+                reserved: percent.to_bits(),
+                value: f64::from(px),
+            },
             keyword => RawLength {
                 unit: match keyword {
                     Length::MinContent => LENGTH_MIN_CONTENT,
@@ -2823,7 +2876,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             FontKerning::Normal => 1,
             FontKerning::None => 2,
         }),
-        text_reserved: 0,
+        text_flags: text.map_or(0, |(_, text)| text_flags(text.wrap, text.bidi)),
     }
 }
 

@@ -34,6 +34,8 @@ const STYLE: TextStyle = TextStyle {
     word_spacing: 0.0,
     indent: crate::text::TextIndent::NONE,
     kerning: crate::text::FontKerning::Auto,
+    wrap: crate::text::TextWrap::NORMAL,
+    bidi: crate::text::UnicodeBidi::Normal,
     white_space: WhiteSpace::Normal,
     align: TextAlign::Start,
 };
@@ -134,6 +136,74 @@ fn a_zero_width_space_breaks_without_taking_room() {
             ('f', 8.0)
         ]
     );
+}
+
+/// A default-ignorable character takes no room, letter spacing included, though the font has a glyph for it: Edge 158
+/// sets `&#x202E;xxxx` as wide as `xxxx` (WPT CSS2 `text-align-bidi-011`, where the advance the host gave the
+/// override pushed a word to another line).
+#[test]
+fn a_default_ignorable_character_takes_no_room() {
+    let glyphs = [
+        (' ' as u32, 4.0),
+        ('a' as u32, 8.0),
+        ('b' as u32, 8.0),
+        (0xAD, 5.0),
+        (0x200D, 6.0),
+        (0x202C, 7.0),
+        (0x202E, 10.0),
+        (0xFEFF, 3.0),
+    ];
+    let font = Font::new(METRICS, &glyphs).unwrap();
+    let spaced = TextStyle { letter_spacing: 2.0, ..STYLE };
+    for style in [STYLE, spaced] {
+        let width = |text: &str| measure(&font, text, &style, request(MeasureMode::Undefined, 0.0)).unwrap().width;
+        assert_eq!(width("\u{202E}ab a\u{AD}b\u{202C}"), width("ab ab"), "{style:?}");
+        assert_eq!(width("a\u{200D}\u{FEFF}b"), width("ab"), "{style:?}");
+    }
+}
+
+/// `overflow-wrap` and `word-break` (CSS Text 3 §5, document ABI 41), letters 8 wide: `break-word` breaks a word only
+/// where it does not fit a line of its own ("abcdefghij" in 30: "abc", "def", "ghi", "j"; "ab" and "cd" keep their
+/// line), min-content keeping it whole; `anywhere` breaks it the same and makes min-content its widest letter;
+/// `break-all` breaks between any two letters to fill each line ("ab cdefgh" in 30: "ab c", "def", "gh").
+#[test]
+fn overflow_wrap_and_word_break_break_words() {
+    let wrap = |overflow, word_break| TextStyle {
+        wrap: TextWrap { overflow, word_break },
+        ..STYLE
+    };
+    let measure_in = |style: &TextStyle, text: &str, mode: MeasureMode, size: f64| {
+        let size = measure(font(), text, style, request(mode, size)).unwrap();
+        (size.width, size.height)
+    };
+    let break_word = wrap(OverflowWrap::BreakWord, WordBreak::Normal);
+    let anywhere = wrap(OverflowWrap::Anywhere, WordBreak::Normal);
+    let break_all = wrap(OverflowWrap::Normal, WordBreak::BreakAll);
+    let legacy = wrap(OverflowWrap::Normal, WordBreak::BreakWord);
+    for style in [&break_word, &anywhere, &legacy] {
+        assert_eq!(measure_in(style, "abcdefghij", MeasureMode::AtMost, 30.0), (24.0, 72.0), "{style:?}");
+        assert_eq!(measure_in(style, "ab cd", MeasureMode::AtMost, 30.0), (16.0, 36.0), "{style:?}");
+    }
+    // Without it, the word overflows a line of its own.
+    assert_eq!(measured("abcdefghij", MeasureMode::AtMost, 30.0), (80.0, 18.0));
+    // Min-content: the word whole with break-word, its widest letter with anywhere (and word-break: break-word).
+    assert_eq!(measure_in(&break_word, "abcdefghij", MeasureMode::MinContent, 0.0).0, 80.0);
+    assert_eq!(measure_in(&anywhere, "abcdefghij", MeasureMode::MinContent, 0.0).0, 8.0);
+    assert_eq!(measure_in(&legacy, "abcdefghij", MeasureMode::MinContent, 0.0).0, 8.0);
+    // break-all fills each line, its min-content a letter.
+    assert_eq!(measure_in(&break_all, "ab cdefgh", MeasureMode::AtMost, 30.0), (28.0, 54.0));
+    assert_eq!(measure_in(&break_all, "abcdefghij", MeasureMode::MinContent, 0.0).0, 8.0);
+    // Set: the broken word's glyphs start each line.
+    struct Collect(Vec<(char, f64)>);
+    impl LineSink for Collect {
+        fn glyph(&mut self, character: char, x: f64) {
+            self.0.push((character, x));
+        }
+        fn end_line(&mut self, _: f64, _: f64) {}
+    }
+    let mut collect = Collect(Vec::new());
+    assert_eq!(set(font(), "abcdefg", &break_word, 30.0, &mut collect), 3);
+    assert_eq!(xs(&collect.0), [0.0, 8.0, 16.0, 0.0, 8.0, 16.0, 0.0]);
 }
 
 #[test]
@@ -1008,6 +1078,8 @@ fn kerning_pairs_adjust_advances_between_characters() {
     // `font-kerning: none` sets the text without them, measured and placed.
     let unkerned = TextStyle {
         kerning: crate::text::FontKerning::None,
+        wrap: crate::text::TextWrap::NORMAL,
+        bidi: crate::text::UnicodeBidi::Normal,
         ..STYLE
     };
     let width = |text: &str| {
