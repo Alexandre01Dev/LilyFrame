@@ -569,10 +569,20 @@ impl Compilation {
             // Inherited: the core lays its lines out in it (document ABI 25), in its direction (document ABI 27).
             writing_mode: super::finish::writing_mode_of(&c.writing_mode),
             text_direction: if c.direction == "rtl" { UiTextDirection::Rtl } else { UiTextDirection::Ltr },
+            // The room after each space and no-break space (document ABI 38), and the font's pairs kept off with
+            // font-kerning: none (document ABI 39; auto and normal kern, as Edge 158 does).
+            word_spacing: word_spacing_of(c).unwrap_or(0.0),
+            font_kerning: if c.text_other.get("font-kerning").map(String::as_str) == Some("none") {
+                UiFontKerning::None
+            } else {
+                UiFontKerning::Auto
+            },
             ..UiStyle::initial()
         };
+        // A size of 0 is sent as it is (document ABI 40): no advance but the letter and word spacing, lines of no
+        // height when normal or a number. Its font is the face's 1 px one (the host's document keys it so).
         let ts = TextStyle {
-            font_size: size.max(1.0),
+            font_size: size,
             rgba: color,
             line_height,
             letter_spacing: c.letter_spacing,
@@ -692,8 +702,9 @@ impl Compilation {
             }
             LineHeightKind::Normal => 0.0,
         };
+        // font-size: 0 is a strut of size 0 (document ABI 40), its font the face's 1 px one (the host's document).
         TextStyle {
-            font_size: c.font_size.max(1.0),
+            font_size: c.font_size,
             rgba: 0,
             line_height,
             letter_spacing: c.letter_spacing,
@@ -1339,5 +1350,23 @@ fn toggle_kind(ty: &str) -> Option<Control> {
         "checkbox" => Some(Control::Checkbox),
         "radio" => Some(Control::Radio),
         _ => None,
+    }
+}
+
+/// The element's `word-spacing` in pixels (any sign; `normal` is 0, when no entry is recorded), or None for a value the
+/// core cannot take (a percentage: Edge 158 has none). The C# `WordSpacingOf`.
+pub(crate) fn word_spacing_of(c: &Computed) -> Option<f64> {
+    match c.text_other.get("word-spacing") {
+        None => Some(0.0),
+        Some(value) => crate::values::px(value),
+    }
+}
+
+/// The element's `text-indent` (document ABI 38): points or a percentage of its width, any sign, `UiLength::Auto` for
+/// none; None for a value the core cannot take (a calc() of both, a keyword). The C# `TextIndentOf`.
+pub(crate) fn text_indent_of(c: &Computed) -> Option<UiLength> {
+    match c.text_other.get("text-indent") {
+        None => Some(UiLength::Auto),
+        Some(value) => crate::values::length(value, false),
     }
 }

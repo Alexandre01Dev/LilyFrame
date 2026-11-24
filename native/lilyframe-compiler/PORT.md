@@ -1,11 +1,12 @@
 # The C# compiler, file by file
 
-Reference: FrogEngine-Csharp `lf-lily-desktop-host` d3bc279a (merged into `lily/froglight-bundle`), the core at
-document ABI 37 (`lily/css-transforms` f7e5e0e merged here: transforms, rotations drawn; justify-self baseline at 36; direction, size containment, sticky, last
+Reference: FrogEngine-Csharp `lf-lily-unified` 3b738d28 (`lily/froglight-bundle` fast-forwarded to it: the C# host's
+ABIs 38 to 40 at 5c5d5bcb), the core at document ABI 40 (text-indent and word-spacing at 38, font-kerning at 39,
+font-size 0 at 40; `lily/css-transforms` f7e5e0e: transforms, rotations drawn; justify-self baseline at 36; direction, size containment, sticky, last
 baseline, subgrids, line clamping, flex-wrap balance since ABI 33; writing modes since ABI 25). Pages are
 compiled as Edge shows them: scripting on (a noscript not rendered), prefers-color-scheme from the platform (the
 Windows apps' theme, `site::platform_dark`). Oracle: `LilyFrameDesktop --site <dir> --size 1000x1000 --bundle x.lfb` (bundle
-format 13: the core's 904-byte style, a text's font size a double, a replaced element's natural size as tag 28, a
+format 13: the core's 936-byte style (904 before ABI 38), a text's font size a double, a replaced element's natural size as tag 28, a
 gauge as tag 29, a list box's, option's, checkbox's, radio button's or drop-down list's choice as tag 30, an iframe as
 tag 31, a radio button's group as tag 32, a label's for as tag 33, an element's transitions as tag 34 and animations
 as tag 35, with the lengths they move since 11 and the keyframes' fonts since 12, an element's group opacity as tag 36
@@ -32,7 +33,19 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at 1a33e6d0, document ABI 37)
+## Checked (at 5c5d5bcb, document ABI 40)
+
+- `UiStyle` at 936 bytes (`text_indent`, `word_spacing`, `font_kerning`, `text_reserved`). text-indent on every box
+  (`compiler::build::text_indent_of`: points or a percentage, any sign; a calc() or a keyword refused), word-spacing on
+  text leaves (`word_spacing_of`: pixels; a percentage refused), font-kerning inherited with its keywords valid, reset
+  by the font shorthand, none on a leaf as `UiFontKerning::None`; a font size of 0 sent as it is (leaf and strut);
+  states count the three under Content. Tests: `tests/text_spacing.rs`.
+- Against LilyFrameDesktop at 3b738d28 (bundles with 936-byte styles): 15 sites, 19 lily-tests pages and a text
+  spacing page (indents in px, em inherited, %, negative, calc; word spacing in px, em, negative, %, no-break spaces,
+  pre; kerning none, normal, reset by font; font-size 0 between inline-blocks; a :hover changing all three) NODE, STAT
+  and MDIA identical; the two big pages NODE identical.
+
+## Checked before (at 1a33e6d0, document ABI 37)
 
 - A rotation, a skew or a flip is drawn (no longer reported as drawn untransformed); `lily-tests/rotate` NODE, STAT and
   MDIA identical.
