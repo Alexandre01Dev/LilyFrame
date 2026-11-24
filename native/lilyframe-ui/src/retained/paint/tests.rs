@@ -10755,6 +10755,48 @@ fn an_inline_absolute_box_among_blocks_starts_where_an_empty_line_would() {
     }
 }
 
+/// A box with a transformation is the containing block of its fixed and absolute descendants, positioned or not (CSS
+/// Transforms 1 §2; Edge 158 places a `position: fixed; top: 0; left: 0` child of a `transform: scale(1)` box at that
+/// box's padding box, WPT css-overflow `line-clamp/line-clamp-with-fixed-pos-005`): in a box 20 from the left and 30
+/// down, a fixed one at 0, 0 is at 20, 30, an absolute one at 10, 10 at 30, 40; without the transformation, the fixed
+/// one at the root's 0, 0, the absolute one at the positioned root's 10, 10.
+#[test]
+fn a_transformed_box_contains_its_fixed_and_absolute_descendants() {
+    use crate::flex::{EdgeLengths, Position};
+    for (transformed, fixed, expected) in [
+        (true, true, (20.0, 30.0)),
+        (true, false, (30.0, 40.0)),
+        (false, true, (0.0, 0.0)),
+        (false, false, (10.0, 10.0)),
+    ] {
+        let (mut document, _) = document();
+        let mut root = sized(200.0, 200.0);
+        root.layout.display = Display::Block;
+        root.layout.position = Position::Relative;
+        let mut boxed = sized(100.0, 100.0);
+        boxed.layout.display = Display::Block;
+        boxed.layout.position = Position::Static;
+        boxed.layout.margin.left = Length::Points(20.0);
+        boxed.layout.margin.top = Length::Points(30.0);
+        boxed.layout.padding = EdgeLengths::all(Length::Points(10.0));
+        if transformed {
+            boxed.transform = Some(crate::retained::Transform::IDENTITY);
+        }
+        let mut child = sized(20.0, 20.0);
+        child.layout.display = Display::Block;
+        child.layout.position = if fixed { Position::Fixed } else { Position::Absolute };
+        child.layout.inset.left = Length::Points(10.0);
+        child.layout.inset.top = Length::Points(10.0);
+        if fixed {
+            (child.layout.inset.left, child.layout.inset.top) = (Length::ZERO, Length::ZERO);
+        }
+        let ids = apply(&mut document, &[insert(None, root), insert(Some(0), boxed), insert(Some(1), child)], "");
+        let snapshot = document.snapshot();
+        let rect = snapshot.rects.iter().find(|rect| rect.id == ids[2]).unwrap();
+        assert_eq!((rect.x, rect.y), expected, "transformed {transformed}, fixed {fixed}");
+    }
+}
+
 /// An absolute box among a block's lines has its static position on the line the content before it ends: below it
 /// when the box is block-level, at its top when it is inline-level (as Chromium; Edge 158 puts a block-level one after
 /// "Line 4" of a pre-formatted block at the top of the fifth line, WPT css-overflow `line-clamp-with-abspos-018`):

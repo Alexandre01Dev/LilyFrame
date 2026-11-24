@@ -73,6 +73,11 @@ pub(crate) trait LayoutSource {
     fn is_replaced(&self, _node: u32) -> bool {
         false
     }
+    /// Whether a node is the containing block of its absolute and fixed descendants without being positioned: a box
+    /// with a transformation (CSS Transforms 1 §2).
+    fn contains_positioned(&self, _node: u32) -> bool {
+        false
+    }
     /// A node's grid strings (`crate::grid`'s syntax): a grid container's track lists, template areas and auto
     /// tracks, a grid item's line names, by part, NUL between them; `None` without any.
     fn grid_text(&self, _node: u32) -> Option<&str> {
@@ -155,7 +160,7 @@ struct ContainingBlock {
     height: f64,
     left: f64,
     top: f64,
-    /// The root: it lays out the fixed boxes too.
+    /// It lays out the fixed boxes too: the root, or a box with a transformation (`contains_fixed`).
     root: bool,
 }
 
@@ -1391,12 +1396,23 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         reads
     }
 
-    /// Whether `node` is the containing block of its absolute descendants: a positioned box, or the root.
+    /// Whether `node` is the containing block of its absolute descendants: a positioned box, the root, or a box with
+    /// a transformation.
+    #[inline(never)]
     fn contains_absolutes(&self, node: u32, style: &Style) -> bool {
         // A frame root keeps its absolute boxes in its own frame.
         style.position != Position::Static
             || node == self.root
             || (!self.uniform && self.source.writing_root(self.source_of(node)))
+            || self.source.contains_positioned(self.source_of(node))
+    }
+
+    /// Whether `node` is the containing block of its fixed descendants: the root, or a box with a transformation
+    /// (CSS Transforms 1 §2; Edge 158 places a `position: fixed; top: 0; left: 0` child of a `transform: scale(1)`
+    /// box at that box's padding box, WPT css-overflow `line-clamp/line-clamp-with-fixed-pos-005`).
+    #[inline(never)]
+    fn contains_fixed(&self, node: u32) -> bool {
+        node == self.root || self.source.contains_positioned(self.source_of(node))
     }
 
     /// How far a measured leaf's content reaches across, from its border box's left, when it is wider than its content
@@ -5497,7 +5513,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let inline_x = statics
                 .and_then(|base| self.ws.static_xs.get(base + index).copied())
                 .filter(|x| x.is_finite());
-            let contains = if fixed { parent == self.root } else { contains };
+            let contains = if fixed { self.contains_fixed(parent) } else { contains };
             if !contains {
                 let children = self.ws.record_children.len() as u32;
                 let pending = self.push_record(BoxRecord {
@@ -5720,7 +5736,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             height: (height - style.border.vertical() - gutters.1).max(0.0),
             left: style.border.left,
             top: style.border.top,
-            root: node == self.root,
+            root: self.contains_fixed(node),
         };
         for index in 0..count {
             let child = self.ws.results[result_base + index];
