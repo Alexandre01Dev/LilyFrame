@@ -2906,9 +2906,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // lines or a box that avoids floats goes beside them; a block does not (as Edge 158).
         let beside = style.display.is_block() && row && !minimum;
         let (mut lefts, mut rights) = (0.0f64, 0.0f64);
+        // A flex container's items along its main axis: white space alone makes none (as it lays them out).
+        let flex_main = style.display == Display::Flex && is_row(&style) == row;
         for index in 0..count {
             let child = self.ws.children[child_base + index];
-            if index < run_end || !self.in_flow(child) {
+            if index < run_end || !self.in_flow(child) || (flex_main && self.white_space_only(child)) {
                 continue;
             }
             in_flow += 1;
@@ -2980,7 +2982,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if beside {
                 clear_sides(self.own_style(child).clear, &mut lefts, &mut rights);
             }
-            let contribution =
+            let mut contribution =
                 self.intrinsic(child, depth + 1, row, minimum, inner_width, inner_height)?
                     + sum(self.style(child).margin.resolve(inner_width), row)
                     + if beside && self.avoids_floats(child) {
@@ -2988,6 +2990,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     } else {
                         0.0
                     };
+            // An item that does not shrink contributes at least its definite flex basis (Edge 158: two empty
+            // `flex: 0 0 10px` items make a max-content row 20 wide, `flex: 0 1 10px` ones 0, WPT css-flexbox
+            // `gap-019`).
+            if flex_main {
+                let child_style = self.style(child);
+                if child_style.shrink == 0.0 {
+                    let extra = extra_of(&child_style, row, inner_width);
+                    if let Some(basis) = dimension(child_style.basis, None, extra, &child_style) {
+                        let margins = sum(child_style.margin.resolve(inner_width), row);
+                        contribution = contribution.max(basis + margins);
+                    }
+                }
+            }
             value = if sum_up {
                 value + contribution
             } else {

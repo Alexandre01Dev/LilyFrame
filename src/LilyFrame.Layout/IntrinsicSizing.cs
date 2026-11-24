@@ -105,9 +105,15 @@ internal sealed partial class LayoutPass
             sum = false;
         }
         double value = 0;
+        bool flexMain = style.Display == Display.Flex && IsRow(style) == row;
         foreach (LayoutNode child in children) {
-            double contribution = Intrinsic(child, row, minimum, innerW, innerH)
-                + Sum(child.Style.Margin.Resolve(innerW), row);
+            double margins = Sum(child.Style.Margin.Resolve(innerW), row);
+            double contribution = Intrinsic(child, row, minimum, innerW, innerH) + margins;
+            // An item that does not shrink contributes at least its definite flex basis (as the Rust core, Edge 158).
+            if (flexMain && child.Style.Shrink == 0
+                && Dimension(child.Style.Basis, null, Extra(child, row, innerW), child.Style) is double basis) {
+                contribution = Math.Max(contribution, basis + margins);
+            }
             value = sum ? value + contribution : Math.Max(value, contribution);
         }
         if (sum && children.Length > 1 && style.Display == Display.Flex) {

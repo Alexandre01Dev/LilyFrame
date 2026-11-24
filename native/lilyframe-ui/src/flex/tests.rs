@@ -3377,3 +3377,27 @@ fn flex_factors_are_floats_as_chromium_keeps_them() {
     let (layout, ids) = flex(root, &[item]);
     assert_eq!(bounds(&layout, ids[0]).width, 100.015625);
 }
+
+/// An item that does not shrink contributes at least its definite flex basis to its container's intrinsic main size
+/// (Edge 158, WPT css-flexbox `gap-019`): two empty `flex: 0 0 10px` items 80 apart make a max-content row 100 wide,
+/// `flex: 0 1 10px` ones only the gap, 80.
+#[test]
+fn an_item_that_does_not_shrink_contributes_its_flex_basis() {
+    for (shrink, width) in [(0.0, 100.0), (1.0, 80.0)] {
+        let root = Style {
+            width: Length::MaxContent,
+            height: p(10.0),
+            column_gap: p(80.0),
+            wrap: FlexWrap::Wrap,
+            ..Style::default()
+        };
+        let item = Style {
+            basis: p(10.0),
+            grow: 0.0,
+            shrink,
+            ..Style::default()
+        };
+        let (layout, _) = flex(root, &[item, item]);
+        assert_eq!(bounds(&layout, NodeId::ROOT).width, width, "shrink {shrink}");
+    }
+}
