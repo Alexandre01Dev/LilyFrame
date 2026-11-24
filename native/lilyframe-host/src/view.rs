@@ -62,6 +62,12 @@ pub trait Host: Textures {
     fn text_corrected(&mut self, _font_file: &str, _size: f32) -> bool {
         false
     }
+    /// Whether a glyph's texture is a colour page: an emoji face's colour glyph (COLR/CPAL, Segoe UI Emoji), its layers
+    /// composed by the engine in their palette's colours, drawn as an image at the text's alpha instead of as coverage in
+    /// the text's colour (FrogLight's EngineHost: font_texture_is_color; the C# host's GlyphInfo.IsColor). None by default.
+    fn texture_is_color(&mut self, _texture: u32) -> bool {
+        false
+    }
     /// The glyph for a pen at `pen_x` (logical px) and the x of its quad: rounded to the device pixel by default, as the
     /// C# host's CachedFont.Snap; a host whose engine draws text as Edge does places it at a quarter-pixel pen instead
     /// (FrogLight's EngineHost, the C# host's CachedFont.PlaceGlyph).
@@ -74,6 +80,11 @@ pub trait Host: Textures {
     /// glyph itself.
     fn place_glyph_variant(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32, _grayscale: bool) -> Option<(Glyph, f32)> {
         self.place_glyph(font_file, size, codepoint, pen_x)
+    }
+    /// Whether the renderer blurs a layer's picture (the engine's UI shader mode 8): a blurred text shadow is then cast
+    /// from the text's silhouette in a layer; without it only the sharp shadows are drawn (FrogUI's UIRenderer.BlursLayers).
+    fn blurs_layers(&self) -> bool {
+        false
     }
     /// An image of the page (an address, or `address|WxH` for an SVG drawn at that size), uploaded; with `rounded`
     /// (shown width, height, corner radius) its corners cut round; `shown` is the size it is drawn at in physical pixels
@@ -295,6 +306,11 @@ pub struct View {
     pub(crate) box_bars: HashMap<usize, (Scrollbar, Scrollbar)>,
     pub(crate) scrollports: HashMap<usize, (Rect, Rect)>,
     pub box_geometry: Vec<(usize, Geometry, Geometry, Rect)>,
+    /// The clip-path coverage textures made, the oldest first (the last 48 kept).
+    clip_textures: std::collections::VecDeque<String>,
+    /// The right end of each line of the blocks that ellipsize (text-overflow), by block and baseline: their text runs'
+    /// furthest right edge in this frame's commands.
+    ellipsis_lines: HashMap<(usize, u32), f32>,
     pub(crate) box_drag: Option<(usize, bool, f32, f64)>,
     /// The node the keys scroll from (the last pressed; the C# host's b81b94c1): its innermost box that scrolls that way
     /// moves before the page.
@@ -310,13 +326,14 @@ pub struct View {
     pub(crate) momentum_absorbed: bool,
     pub(crate) last_precise: Option<Instant>,
     /// The page's zoom (1 for 100 %): a host lays it out for its window's size over it and draws it that much larger
-    /// (FrogLight: the device's scale times it); `pinch` a pinch in progress (the zoom it began at, the scale the
-    /// fingers made since, where they are in the window); `zoom_anchor` the page point a pinch's zoom keeps under them.
+    /// (FrogLight: the device's scale times it); `pinch` the trackpad pinch's magnification over it (Chromium's
+    /// pinch-zoom: the page keeps its layout, drawn larger; see `pinch::Pinch`); `window_pointer` where the pointer is in
+    /// the window before the magnification (the window's own bars are not magnified).
     pub(crate) zoom: f32,
     /// The page's own gutter at zoom 1 (its compiled scrollbar width), kept once the zoom changes it.
     pub(crate) native_gutter: Option<f32>,
-    pub(crate) pinch: Option<(f32, f32, f32, f32)>,
-    pub(crate) zoom_anchor: Option<(f32, f32)>,
+    pub(crate) pinch: crate::pinch::Pinch,
+    pub(crate) window_pointer: (f32, f32),
     rest_look: HashMap<usize, (u32, u32)>,
     pub(crate) field_selecting: bool,
     pub(crate) field_presses: u32,
@@ -659,6 +676,8 @@ impl View {
             box_bars: HashMap::new(),
             scrollports: HashMap::new(),
             box_geometry: Vec::new(),
+            clip_textures: std::collections::VecDeque::new(),
+            ellipsis_lines: HashMap::new(),
             box_drag: None,
             keys_scroll_from: None,
             precise_phase: (0, 0),
@@ -669,8 +688,8 @@ impl View {
             last_precise: None,
             zoom: 1.0,
             native_gutter: None,
-            pinch: None,
-            zoom_anchor: None,
+            pinch: crate::pinch::Pinch::default(),
+            window_pointer: (0.0, 0.0),
             rest_look: HashMap::new(),
             field_selecting: false,
             field_presses: 0,
@@ -935,9 +954,11 @@ impl View {
             self.momentum_absorbed = true;
         }
         self.precise_phase = (phase, momentum);
-        // In the page's units: a zoomed page moves by the fingers' points over its zoom. A nearly straight swipe is
-        // locked to its axis from its first movement, momentum included (a Mac's).
-        let (mut dx, mut dy) = (dx / self.zoom, dy / self.zoom);
+        // In the page's units as the screen shows them: a zoomed page moves by the fingers' points over its zoom, and over
+        // a pinch's magnification. A nearly straight swipe is locked to its axis from its first movement, momentum
+        // included (a Mac's).
+        let k = self.zoom * self.pinch.scale();
+        let (mut dx, mut dy) = (dx / k, dy / k);
         if self.axis_lock.is_none() && (dx != 0.0 || dy != 0.0) {
             self.axis_lock = Some(if dx.abs() > 2.0 * dy.abs() { 1 } else if dy.abs() > 2.0 * dx.abs() { 2 } else { 0 });
         }
@@ -947,7 +968,11 @@ impl View {
             _ => {}
         }
         if dx != 0.0 && self.scrolls() {
-            self.set_scroll_x(self.scroll_x + dx);
+            // Magnified by a pinch: the magnified view moves sideways first, the page with what is left.
+            let (rest, _) = self.pan_magnified(dx, 0.0);
+            if rest != 0.0 {
+                self.set_scroll_x(self.scroll_x + rest);
+            }
         }
         let handled = dy != 0.0
             && self.pointer(host, crate::input::Pointer { kind: crate::input::PointerKind::Pixels, x, y, button: 0, notches: dy, shift: false });
@@ -1057,41 +1082,56 @@ impl View {
         self.set_zoom(levels[next.min(levels.len() - 1)]);
     }
 
-    /// A trackpad's pinch (macOS): the page zooms as Ctrl and the wheel zoom it, when the options allow it
-    /// (`zoom_enabled`, `pinch_zoom`). `scale` what the fingers made since the last call, (`x`, `y`) where they are in
-    /// the window, `phases` `input::pinch_phase` bits. While they move the page is drawn scaled around them
-    /// (`pinch_scale`; a layout of a big page costs more than a frame); when they lift the zoom is applied and the point
-    /// that was under them put back there. Returns whether the zoom changed.
+    /// A trackpad's pinch (macOS) magnifies the page as a browser's does (Chromium's pinch-zoom, the C# host's
+    /// `LilyFrameView.Pinch`), when the options allow it (`zoom_enabled`, `pinch_zoom`): nothing is laid out again, the
+    /// page is drawn larger around the fingers (the point under them stays under them), from 1 to `pinch::MAX_SCALE`; two
+    /// fingers then move the magnified view over the page before they scroll it (`pan_magnified`). `scale` what the
+    /// fingers made since the last call, (`x`, `y`) where they are in the window, `phases` `input::pinch_phase` bits.
+    /// Ctrl and the wheel, Ctrl + - and 0 still zoom the page itself. Returns whether the magnification changed.
     pub fn pinch(&mut self, scale: f32, x: f32, y: f32, phases: u8) -> bool {
-        use crate::input::pinch_phase::{BEGAN, CHANGED, ENDED};
         if !self.options.zoom_enabled || !self.options.pinch_zoom {
-            self.pinch = None;
             return false;
         }
-        if self.pinch.is_none() && phases & (BEGAN | CHANGED) != 0 {
-            self.pinch = Some((self.zoom, 1.0, x, y));
-        }
-        let Some((start, made, _, _)) = self.pinch else { return false };
-        let zoom = (start * made * if scale > 0.0 { scale } else { 1.0 }).clamp(Self::ZOOM_LEVELS[0], Self::ZOOM_LEVELS[16]);
-        self.pinch = Some((start, zoom / start, x, y));
-        if phases & ENDED == 0 {
-            return false;
-        }
-        self.pinch = None;
-        if (zoom - self.zoom).abs() < 0.001 {
-            return false;
-        }
-        // The page point under the fingers: its share of the content height, put back under them once laid out.
-        let window_y = y - self.bounds.y * self.zoom;
-        let page_y = self.scroll_y + window_y / self.zoom;
-        self.zoom_anchor = Some((if self.content_height > 0.0 { page_y / self.content_height } else { 0.0 }, window_y));
-        self.set_zoom(zoom);
-        true
+        let before = self.pinch;
+        let at = (x - self.bounds.x * self.zoom, y - self.bounds.y * self.zoom);
+        self.pinch.pinch(scale, at, self.window_size(), phases & crate::input::pinch_phase::ENDED != 0);
+        self.pinch != before
     }
 
-    /// The scale a pinch in progress draws the page at, and about which point of the window (1 when none).
+    /// How much a pinch magnifies the page, and the corner of the part shown in the window's units before magnification
+    /// (1, 0, 0 when it does not). A host draws what `frame` lists that much larger (FrogLight: the renderer's scale
+    /// times the first).
     pub fn pinch_scale(&self) -> (f32, f32, f32) {
-        self.pinch.map_or((1.0, 0.0, 0.0), |(_, s, x, y)| (s, x, y))
+        let (x, y) = self.pinch.offset();
+        (self.pinch.scale(), x, y)
+    }
+
+    /// The magnification a host makes text and images for (FrogLight: its glyphs' scale times it): the pinch's once the
+    /// fingers lifted, the one before while they move (`pinch::Pinch::raster_scale`).
+    pub fn pinch_raster_scale(&self) -> f32 {
+        self.pinch.raster_scale()
+    }
+
+    /// Back to the page as it is, not magnified.
+    pub fn reset_pinch(&mut self) {
+        self.pinch.reset();
+    }
+
+    /// The view's size in the window's units (its bounds are the page's, the zoom smaller).
+    fn window_size(&self) -> (f32, f32) {
+        (self.bounds.w * self.zoom, self.bounds.h * self.zoom)
+    }
+
+    /// A scroll of the window's page by (`dx`, `dy`) of the page's units as the screen shows them (the fingers' points
+    /// over the zoom and the magnification): the magnified view moves over the page first, as Chromium's visual viewport
+    /// does; what it cannot take is returned, in the page's units, for the page to scroll.
+    pub(crate) fn pan_magnified(&mut self, dx: f32, dy: f32) -> (f32, f32) {
+        if !self.pinch.magnified() {
+            return (dx, dy);
+        }
+        let k = self.zoom * self.pinch.scale();
+        let rest = self.pinch.pan((dx * k, dy * k), self.window_size());
+        (rest.0 / self.zoom, rest.1 / self.zoom)
     }
 
     /// Scrolls by `delta` from where the motion is going, animated as the wheel or the keyboard animates.
@@ -1787,6 +1827,8 @@ impl View {
 
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
         self.bounds = bounds;
+        // Magnified by a pinch: the part shown kept within a window that may have been resized since.
+        self.pinch.fit(self.window_size());
         self.rasters_pending = false;
         self.wake = None;
         // A page compiled in the process follows the window's size (its media queries and viewport units restyled before
@@ -1850,11 +1892,6 @@ impl View {
                 None => (self.stretch, self.bounce) = (0.0, None),
             }
         }
-        // Laid out at the zoom a pinch applied: the point that was under the fingers is put back under them.
-        if let Some((fraction, window_y)) = self.zoom_anchor.take() {
-            let to = fraction * self.content_height - window_y / self.zoom;
-            self.move_to(to.clamp(0.0, self.max_scroll_y()) as f64);
-        }
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
         self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
         self.place_sticky();
@@ -1891,6 +1928,22 @@ impl View {
                 Plan { revision, order, owners, kinds: kinds.iter().map(|&k| k.min(255) as u8).collect(), steps }
             }
         };
+        // text-overflow: ellipsis: each ellipsizing block's line ends, by baseline (the C# host's EllipsisCut, 6453d461).
+        self.ellipsis_lines.clear();
+        if self.page.nodes.iter().any(|n| n.text_overflow) {
+            for (k, c) in commands.iter().enumerate() {
+                if c.kind != core::PAINT_TEXT {
+                    continue;
+                }
+                if let Some(block) = self.ellipsis_block(owners[k]) {
+                    let right = c.rect.x + c.rect.width;
+                    let known = self.ellipsis_lines.entry((block, c.baseline.to_bits())).or_insert(f32::MIN);
+                    if right > *known {
+                        *known = right;
+                    }
+                }
+            }
+        }
         // What is drawn: the commands in the window (and a margin), the clips all kept.
         let shown = |r: &Rect| {
             r.y + r.h >= bounds.y - CULL_MARGIN
@@ -1899,7 +1952,12 @@ impl View {
                 && r.x <= bounds.x + bounds.w + CULL_MARGIN
         };
         let (mut clips, mut matrices, mut layers) = (0usize, 0usize, 0usize);
-        let scale = pixel_scale;
+        // How many layers each open box pushed (two for a clip-path: its mask layer, then the box inside it).
+        let mut layer_pushes: Vec<usize> = Vec::new();
+        // Magnified by a pinch, the host draws the list that much larger: text and images are made for the pixels they
+        // will cover once the fingers lifted (sharp, as a browser's), for those before while they move (`raster_scale`).
+        let scale = pixel_scale * self.pinch.raster_scale();
+        let first_matrix = list.matrices.len();
         // Scrolled sideways: what scrolls is moved left once drawn, on whole device pixels; what is fixed in the window
         // (and the window's own box, the scrollbar) stays (`still` keeps their items' and clips' ranges).
         let sideways = if self.scrolls() { round(self.scroll_x * scale) / scale } else { 0.0 };
@@ -1910,14 +1968,46 @@ impl View {
             // A box faded as a whole (its group opacity): what it draws, one picture at its opacity.
             if let Some(faded) = step.layer {
                 if step.layer_end {
-                    if layers > 0 {
-                        list.pop_layer();
-                        layers -= 1;
+                    for _ in 0..layer_pushes.pop().unwrap_or(1) {
+                        if layers > 0 {
+                            list.pop_layer();
+                            layers -= 1;
+                        }
                     }
                 } else {
                     let node = &self.page.nodes[faded];
-                    list.push_layer_filtered(node.group_opacity.unwrap_or(1.0) as f32, node.filter.as_ref());
-                    layers += 1;
+                    let (alpha, filter, blend) = (node.group_opacity.unwrap_or(1.0) as f32, node.filter.clone(), node.blend);
+                    let (shape, backdrop) = (node.clip_path.clone(), node.backdrop.clone());
+                    let laid = self.doc.box_of(faded).map(|b| {
+                        Rect::new(bounds.x + b.x as f32, bounds.y + b.y as f32 + self.shift(Some(faded)), b.width as f32, b.height as f32)
+                    });
+                    if let (Some(shape), Some(clip_box)) = (shape, laid) {
+                        // A clip-path: the box, and all it holds, one picture (an isolated layer) seen only through the
+                        // shape's coverage in its border box (a mask layer around it; the C# host's 9f49e900).
+                        list.push_mask_layer();
+                        self.paint_clip_shape(host, list, &shape, clip_box, scale);
+                        list.begin_masked_content();
+                        list.push_isolated_layer(alpha, filter.as_ref());
+                        layers += 2;
+                        layer_pushes.push(2);
+                    } else if blend != 0 {
+                        // A mix-blend-mode: the box, and all it holds, one picture blended with what is under it (75fb4adb).
+                        list.push_blend_layer(alpha, filter.as_ref(), blend);
+                        layers += 1;
+                        layer_pushes.push(1);
+                    } else {
+                        list.push_layer_filtered(alpha, filter.as_ref());
+                        layers += 1;
+                        layer_pushes.push(1);
+                    }
+                    // A backdrop-filter: what is under its border box, filtered, the first thing in its layer (its corners
+                    // rounded as its own; db85b9ba).
+                    if let (Some(backdrop), Some(under)) = (backdrop, laid) {
+                        let node = &self.page.nodes[faded];
+                        let k = if node.radii_percent != [0.0; 4] { node.radii_in(under.w as f64, under.h as f64) } else { node.style.radii() };
+                        let (top, bottom) = (k[0] as f32, k[3] as f32);
+                        list.add_backdrop(under, &backdrop.filter, backdrop.opacity as f32, top, (bottom != top).then_some(bottom));
+                    }
                 }
                 continue;
             }
@@ -2010,8 +2100,9 @@ impl View {
         self.paint_caret(list, scale);
         let (bar_items, bar_clips) = (list.items.len(), list.clips.len());
         self.paint_scrollbar(host, list, scale);
+        let (bar_items_end, bar_clips_end) = (list.items.len(), list.clips.len());
         if sideways != 0.0 {
-            still.push((bar_items, list.items.len(), bar_clips, list.clips.len()));
+            still.push((bar_items, bar_items_end, bar_clips, bar_clips_end));
         }
         self.paint_outlines(list, scale);
         // A page without states of its own: the host's ring on what the keyboard focused.
@@ -2063,6 +2154,29 @@ impl View {
                 c.x -= sideways;
             }
         }
+        // Magnified by a pinch: what the page drew moves by the part shown's corner (the host draws the list the
+        // magnification larger, from the window's corner), what is drawn through a matrix by its matrix; the window's
+        // bars stay where they are (drawn at their own size, see paint_scrollbar).
+        if self.pinch.magnified() {
+            let (s, (ox, oy)) = (self.pinch.scale(), self.pinch.offset());
+            // On whole device pixels (`scale` of them a page unit here): the glyphs the host snapped to its grid land on
+            // the screen's pixels (less than a pixel from the exact corner, which the pointer reads).
+            let device = |t: f32| round(t * scale) / scale;
+            let (tx, ty) = (device(bounds.x * (1.0 - 1.0 / s) + ox / self.zoom), device(bounds.y * (1.0 - 1.0 / s) + oy / self.zoom));
+            for (i, item) in list.items.iter_mut().enumerate().skip(first_item) {
+                if item.matrix == 0 && !(bar_items..bar_items_end).contains(&i) {
+                    (item.rect.x, item.rect.y) = (item.rect.x - tx, item.rect.y - ty);
+                }
+            }
+            for m in &mut list.matrices[first_matrix..] {
+                (m[4], m[5]) = (m[4] - tx, m[5] - ty);
+            }
+            for (i, clip) in list.clips.iter_mut().enumerate().skip(first_clip) {
+                if !(bar_clips..bar_clips_end).contains(&i) {
+                    (clip.x, clip.y) = (clip.x - tx, clip.y - ty);
+                }
+            }
+        }
         // The iframes not drawn: loaded as Edge loads them; the fonts their pages draw with reported with the page's.
         if self.iframe_nodes.as_ref().is_none_or(|n| !n.is_empty()) {
             self.load_undrawn_frames(scale);
@@ -2072,6 +2186,104 @@ impl View {
         }
         self.frames += 1;
         Ok(())
+    }
+
+    /// A leaf's line block when it ellipsizes: its nearest ancestor that is not an inline box (the C# host's
+    /// EllipsisBlock).
+    fn ellipsis_block(&self, leaf: Option<usize>) -> Option<usize> {
+        let mut block = leaf.and_then(|l| self.page.nodes.get(l)).and_then(|n| n.parent);
+        while let Some(b) = block {
+            let n = &self.page.nodes[b];
+            if n.text_overflow || n.style.display() != crate::style::DISPLAY_INLINE {
+                break;
+            }
+            block = n.parent;
+        }
+        block.filter(|&b| self.page.nodes[b].text_overflow)
+    }
+
+    /// The x (in the view) past which a text run's glyphs give way to an ellipsis (CSS Overflow 4 §4, text-overflow): its
+    /// line block's content edge less the ellipsis's width, when that block ellipsizes and the line, all of the block's
+    /// runs on this baseline, passes the edge; and the node whose style the ellipsis takes (the block's own text leaf, else
+    /// the run's). None otherwise (the C# host's EllipsisCut).
+    fn ellipsis_cut(&self, leaf: Option<usize>, c: &core::PaintCommand) -> Option<(f32, Option<usize>)> {
+        let block = self.ellipsis_block(leaf)?;
+        let b = self.doc.box_of(block)?;
+        let node = &self.page.nodes[block];
+        let basis = node.parent.and_then(|p| self.doc.box_of(p)).map_or(b.width, |p| p.width);
+        let padding_right = match node.style.padding()[2] {
+            crate::style::Length::Percent(p) => p * basis / 100.0,
+            crate::style::Length::Points(v) => v,
+            crate::style::Length::Auto => 0.0,
+        };
+        let content_right = (b.x + b.width - node.style.border()[2] - padding_right) as f32;
+        let line_right = *self.ellipsis_lines.get(&(block, c.baseline.to_bits()))?;
+        if line_right <= content_right + 0.01 {
+            return None;
+        }
+        // In the block's style: its own text's (a text leaf of its own), else this run's; its width as text is measured.
+        let style = node.children.iter().copied().find(|&k| self.page.nodes[k].text.is_some()).or(leaf);
+        let t = style.map(|s| &self.page.nodes[s].text_style);
+        let dots = t
+            .and_then(|t| lilyframe_compiler::site::text_width(&t.face, t.font_size, "\u{2026}"))
+            .unwrap_or_else(|| t.map_or(16.0, |t| t.font_size));
+        Some((self.bounds.x + content_right - dots as f32, style))
+    }
+
+    /// A clip-path's coverage drawn in `b` (logical pixels) as white, its alpha the coverage: the shape as an SVG image on
+    /// the box's pixels (from the pixel its left and top edges fall in), rasterized at twice its size under a million
+    /// pixels and averaged (the SVG renderer samples five times down each row), kept as a texture (the last 48). The C#
+    /// host's LilyClipPainter (9f49e900).
+    fn paint_clip_shape(&mut self, host: &mut dyn Host, list: &mut DrawList, shape: &lilyframe_compiler::clip_path::ClipPath, b: Rect, scale: f32) {
+        const KEPT: usize = 48;
+        const LARGEST: i32 = 8192;
+        if b.w <= 0.0 || b.h <= 0.0 || scale <= 0.0 {
+            return;
+        }
+        let (x0, y0) = (f64::from(b.x * scale).floor(), f64::from(b.y * scale).floor());
+        let (x1, y1) = (f64::from(b.right() * scale).ceil(), f64::from(b.bottom() * scale).ceil());
+        let (width, height) = ((x1 - x0) as i32, (y1 - y0) as i32);
+        if width <= 0 || height <= 0 || width > LARGEST || height > LARGEST {
+            return;
+        }
+        let s = f64::from(scale);
+        // In the box's own pixels: the raster starts a fraction of a pixel left of and above the box.
+        let (view_x, view_y) = ((x0 - f64::from(b.x * scale)) / s, (y0 - f64::from(b.y * scale)) / s);
+        let svg = shape.svg(f64::from(b.w), f64::from(b.h), Some((view_x, view_y, f64::from(width) / s, f64::from(height) / s)));
+        let key = format!("clip-path:{width}x{height}:{svg}");
+        let (w, h) = (width as u32, height as u32);
+        let texture = host.texture(&key, w, h, &mut || {
+            let factor = if u64::from(w) * u64::from(h) <= 1_000_000 { 2 } else { 1 };
+            let Some(fine) = crate::svg::render(&svg, w * factor, h * factor) else { return Vec::new() };
+            if factor == 1 {
+                return fine;
+            }
+            // Each 2 × 2 averaged (its alpha; white stays white).
+            let stride = (w * factor * 4) as usize;
+            let mut rgba = vec![0u8; (w * h * 4) as usize];
+            for y in 0..h as usize {
+                for x in 0..w as usize {
+                    let at = 2 * y * stride + 2 * x * 4 + 3;
+                    let sum = u32::from(fine[at]) + u32::from(fine[at + 4]) + u32::from(fine[at + stride]) + u32::from(fine[at + stride + 4]);
+                    let o = (y * w as usize + x) * 4;
+                    rgba[o..o + 4].copy_from_slice(&[255, 255, 255, ((sum + 2) / 4) as u8]);
+                }
+            }
+            rgba
+        });
+        if !self.clip_textures.contains(&key) {
+            self.clip_textures.push_back(key);
+            while self.clip_textures.len() > KEPT {
+                if let Some(old) = self.clip_textures.pop_front() {
+                    host.forget_texture(&old);
+                }
+            }
+        }
+        if texture == 0 {
+            return;
+        }
+        let r = Rect::new((x0 / s) as f32, (y0 / s) as f32, (f64::from(width) / s) as f32, (f64::from(height) / s) as f32);
+        list.image(texture, r, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFF_FFFF);
     }
 
     fn corners(&self, c: &core::PaintCommand, owner: Option<usize>, rect: Rect) -> (f32, f32) {
@@ -2120,7 +2332,7 @@ impl View {
         if let Some(n) = masked {
             list.push_mask_layer();
             let image = self.page.nodes[n].mask.as_deref().cloned().into_iter().collect();
-            self.paint_image_list(host, list, n, image, rect, 0.0, scale, true);
+            self.paint_image_list(host, list, n, image, rect, 0.0, scale, true, None, None);
             list.begin_masked_content();
         }
         let (mut fill_top, mut fill_bottom) = (top, bottom);
@@ -2302,11 +2514,24 @@ impl View {
         if let Some(picture) = self.page.nodes[n].image.as_deref() {
             images.push(picture.clone());
         }
-        self.paint_image_list(host, list, n, images, border, radius, scale, false);
+        // Its gradients dithered at their place on the page (the document's coordinates: less the view's corner and the
+        // box's scroll shift), on the tiles Edge would cut a view this size into (the C# host's PaintImages, 4baaf022).
+        let (tile_width, tile_height) =
+            lilyframe_compiler::gradient::raster_tiles(round(self.bounds.w * scale) as i32, round(self.bounds.h * scale) as i32);
+        let placement = Placement { x: -self.bounds.x, y: -self.bounds.y - self.shift(Some(n)), tile_width, tile_height };
+        // The root element's background images (its own, or the body's the compiler moved to it) are the canvas's: painted
+        // over all of it that is seen, the window's area where the page has scrolled to (the C# host's d3979b61).
+        let canvas = (self.page.nodes[self.page.root()].children.first() == Some(&n)).then(|| {
+            let sideways = if self.scrolls() { round(self.scroll_x * scale) / scale } else { 0.0 };
+            Rect::new(self.bounds.x + sideways, self.bounds.y, self.bounds.w, self.bounds.h)
+        });
+        self.paint_image_list(host, list, n, images, border, radius, scale, false, Some(placement), canvas);
     }
 
     /// A node's images drawn in its border box; with `mask`, a mask's picture in white (its alpha the coverage the mask
-    /// layer multiplies the background by), without the grey of a picture not there yet.
+    /// layer multiplies the background by), without the grey of a picture not there yet. With `placement`, its gradients
+    /// dithered as Edge's GPU raster dithers them (not a mask's). The root element's background images are painted over
+    /// `canvas` (the canvas, as much of it as is seen), positioned in its box all the same (CSS Backgrounds 3 §2.11.1).
     #[allow(clippy::too_many_arguments)]
     fn paint_image_list(
         &mut self,
@@ -2318,6 +2543,8 @@ impl View {
         radius: f32,
         scale: f32,
         mask: bool,
+        placement: Option<Placement>,
+        canvas: Option<Rect>,
     ) {
         for image in images {
             // A gradient: drawn at the size it is shown at, as an image without a natural size (its area's).
@@ -2333,7 +2560,7 @@ impl View {
             let parent = self.page.nodes[n].parent.unwrap_or(n);
             let width = self.doc.box_of(parent).map(|b| b.width).unwrap_or(border.w as f64);
             let area = paint::inset(border, &self.page.nodes[n].style, width, !image.is_background);
-            let clip = if image.is_background { border } else { area };
+            let clip = if image.is_background { canvas.unwrap_or(border) } else { area };
             let alpha = round(255.0 * image.alpha.clamp(0.0, 1.0) as f32) as u32;
             if area.w <= 0.0 || area.h <= 0.0 {
                 continue;
@@ -2372,16 +2599,60 @@ impl View {
             }
             let mut key = image.address.clone();
             let mut sized = false;
+            let start_x = if repeat_x { x - ((x - clip.x) / w).ceil() * w } else { x };
+            let start_y = if repeat_y { y - ((y - clip.y) / h).ceil() * h } else { y };
+            let end_x = if repeat_x { clip.x + clip.w } else { start_x + w };
+            let end_y = if repeat_y { clip.y + clip.h } else { start_y + h };
+            // A dithered gradient's strip: a band of whole dither-table periods across (its width), drawn in runs.
+            let (mut band, mut band_vertical, mut local) = (0i32, false, false);
             if let Some(gradient) = &gradient {
                 sized = true;
                 // At the screen's density, a pixel for a pixel; along an axis, a strip one pixel thick stretched across.
                 let (mut pw, mut ph) = (round(w * density).max(1.0) as u32, round(h * density).max(1.0) as u32);
-                match gradient.axis_aligned() {
-                    Some(true) => pw = 1,
-                    Some(false) => ph = 1,
-                    None => {}
+                let strip = gradient.axis_aligned();
+                let mut phase = String::new();
+                if let Some(place) = placement.filter(|_| gradient_dithers() && !mask) {
+                    use lilyframe_compiler::gradient::dither_phase;
+                    let text = |(s, n, t): (i32, i32, i32)| format!("{s}.{n}.{t}");
+                    // Dithered as Edge's GPU raster dithers it, at its place on the page's tiles; a background repeated
+                    // over more than one tile is a picture of its own (Blink's tiled image), dithered from its corner.
+                    local = ((end_x - start_x) / w - 0.001).ceil() * ((end_y - start_y) / h - 0.001).ceil() > 1.0;
+                    let (ox, oy) = if local { (0, 0) } else { (round((x + place.x) * density) as i32, round((y + place.y) * density) as i32) };
+                    let (tw, th) = if local { (0, 0) } else { (place.tile_width, place.tile_height) };
+                    match strip {
+                        Some(vertical) if image.is_background => {
+                            band = ((if vertical { pw } else { ph }) as i32 + 14) / 8 * 8;
+                            band = band.clamp(8, 32);
+                            band_vertical = vertical;
+                            if vertical {
+                                pw = band as u32;
+                            } else {
+                                ph = band as u32;
+                            }
+                            phase = if local {
+                                "|dL".to_owned()
+                            } else if vertical {
+                                format!("|dV{}", text(dither_phase(oy, ph as i32, th)))
+                            } else {
+                                format!("|dH{}", text(dither_phase(ox, pw as i32, tw)))
+                            };
+                        }
+                        _ => {
+                            phase = if local {
+                                "|dL".to_owned()
+                            } else {
+                                format!("|dF{},{}", text(dither_phase(ox, pw as i32, tw)), text(dither_phase(oy, ph as i32, th)))
+                            };
+                        }
+                    }
+                } else {
+                    match strip {
+                        Some(true) => pw = 1,
+                        Some(false) => ph = 1,
+                        None => {}
+                    }
                 }
-                key = format!("{}|{pw}x{ph}|{w}x{h}", image.address);
+                key = format!("{}|{pw}x{ph}|{w}x{h}{phase}", image.address);
             } else if host.is_svg(&image.address) {
                 let (pw, ph) = (round(w * density).max(1.0) as u32, round(h * density).max(1.0) as u32);
                 // Its pixels and the CSS size of the box it fills: an svg with no view box nor size is drawn in that box, a
@@ -2408,10 +2679,6 @@ impl View {
                 self.show_raster(host, n, &tracked, &key);
             }
             let Some(texture) = texture.filter(|t| t.texture != 0) else { continue };
-            let start_x = if repeat_x { x - ((x - clip.x) / w).ceil() * w } else { x };
-            let start_y = if repeat_y { y - ((y - clip.y) / h).ceil() * h } else { y };
-            let end_x = if repeat_x { clip.x + clip.w } else { start_x + w };
-            let end_y = if repeat_y { clip.y + clip.h } else { start_y + h };
             if std::env::var_os("LILYFRAME_DEBUG_IMAGES").is_some() {
                 eprintln!(
                     "image {key} {}x{} at {x},{y} {w}x{h} clip {clip:?} area {area:?} repeat {repeat:?} size {} pos {}",
@@ -2424,7 +2691,12 @@ impl View {
             while ty < end_y && tiles < 4096 {
                 let mut tx = start_x;
                 while tx < end_x && tiles < 4096 {
-                    list.image(texture.texture, Rect::new(tx, ty, w, h), Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFF00 | alpha);
+                    let tile = Rect::new(tx, ty, w, h);
+                    if band > 0 {
+                        add_band(list, texture.texture, tile, band, band_vertical, if local { None } else { placement }, density, 0xFFFFFF00 | alpha);
+                    } else {
+                        list.image(texture.texture, tile, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFF00 | alpha);
+                    }
                     tx += w;
                     tiles += 1;
                 }
@@ -2640,6 +2912,37 @@ impl View {
             }
         }
         let glyphs = self.doc.glyphs_of(c).to_vec();
+        // text-overflow: ellipsis: on a line that passes its block's content edge, the glyphs that end past the edge less the
+        // ellipsis are not drawn, and the run where they start draws the ellipsis after its last glyph that shows (the C#
+        // host's 6453d461).
+        let (mut hidden_from, mut ellipsis_at, mut ellipsis_style) = (usize::MAX, None::<f32>, None::<usize>);
+        if !mask
+            && field_dx == 0.0
+            && let Some((cut, style)) = self.ellipsis_cut(owner, c)
+        {
+            let run_start = self.bounds.x + c.rect.x;
+            let run_end = run_start + c.rect.width;
+            let leaf_size = owner.map_or(f64::from(size), |n| self.page.nodes[n].text_style.font_size);
+            let mut last_end = run_start;
+            for (i, g) in glyphs.iter().enumerate() {
+                // A glyph's end: its pen plus its advance (not the next glyph's pen: a space may lie between them).
+                let start = self.bounds.x + g.x;
+                let next = glyphs.get(i + 1).map_or(run_end, |n| self.bounds.x + n.x);
+                let ch = char::from_u32(g.codepoint).filter(|_| g.codepoint <= 0xFFFF).unwrap_or(' ');
+                let advance = lilyframe_compiler::site::text_width(&face, leaf_size, &ch.to_string()).unwrap_or(leaf_size * 0.5) as f32;
+                let end = next.min(start + advance);
+                if end > cut + 0.01 {
+                    hidden_from = i;
+                    // After the last glyph that fits, and the spaces after it that fit too.
+                    if run_start <= cut + 0.5 {
+                        ellipsis_at = Some(if start <= cut + 0.01 { run_start.max(start) } else { last_end });
+                    }
+                    break;
+                }
+                last_end = end;
+            }
+            ellipsis_style = style;
+        }
         // Its lines (underline, overline, line-through), and an underlined or overlined line's glyphs where they are
         // drawn: those lines leave a gap where their ink crosses them.
         let decorated = owner
@@ -2648,14 +2951,22 @@ impl View {
             .filter(|t| t.underline || t.overline || t.line_through)
             .cloned();
         let mut inks: Option<Vec<Rect>> = decorated.as_ref().filter(|t| t.underline || t.overline).map(|_| Vec::new());
+        // Its glyphs and lines, drawn after its shadows (which need them first); a blurred text shadow's silhouette, the
+        // glyphs in grayscale (Skia blurs a text shadow from its glyphs' A8 mask).
+        let shadow = owner.filter(|_| !mask).and_then(|n| self.page.nodes[n].text_style.shadow.clone());
+        let blurred = shadow.as_ref().is_some_and(|s| s.ops.iter().any(|op| op.sigma > 0.0)) && host.blurs_layers();
+        // Each glyph's atlas, rect, texels, colour and whether it is a colour glyph (an emoji's, drawn as a picture).
+        let mut quads: Vec<(u32, Rect, Rect, u32, bool)> = Vec::new();
+        let mut silhouette: Option<Vec<(u32, Rect, Rect, bool)>> = (blurred && !turned).then(Vec::new);
         let (mut at, mut glyph_index) = (0usize, 0usize);
         for placed in glyphs {
             let character = line.as_ref().and_then(|l| l.glyphs.get(glyph_index).copied()).unwrap_or(at);
+            if glyph_index >= hidden_from {
+                break;
+            }
             glyph_index += 1;
             at += 1;
-            if placed.codepoint > 0xFFFF {
-                continue;
-            }
+            // Beyond the BMP too: an emoji or a Han character of plane 2 drawn from its fallback face.
             let pen = self.bounds.x + placed.x + field_dx;
             let rect = if turned {
                 let Some(g) = host.glyph(&file, size * turned_scale, placed.codepoint) else { continue };
@@ -2665,7 +2976,7 @@ impl View {
                 let (k, texture, uv) = (1.0 / turned_scale, g.texture, g.uv);
                 let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
                 let rect = Rect::new(pen + g.bearing_x * k, baseline - g.bearing_y * k, g.width * k, g.height * k);
-                list.glyph(texture, rect, uv, if chosen { selected_color } else { rgba });
+                quads.push((texture, rect, uv, if chosen { selected_color } else { rgba }, host.texture_is_color(texture)));
                 if let Some(inks) = inks.as_mut() {
                     inks.push(rect);
                 }
@@ -2682,11 +2993,45 @@ impl View {
             };
             let (rect, g) = rect;
             let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
-            list.glyph(g.texture, rect, g.uv, if chosen { selected_color } else { rgba });
+            quads.push((g.texture, rect, g.uv, if chosen { selected_color } else { rgba }, host.texture_is_color(g.texture)));
             if let Some(inks) = inks.as_mut() {
                 inks.push(rect);
             }
+            if let Some(silhouette) = silhouette.as_mut()
+                && let Some((gray, gx)) = host.place_glyph_variant(&file, size, placed.codepoint, pen, true)
+                && gray.width > 0.0
+                && gray.height > 0.0
+            {
+                let color = host.texture_is_color(gray.texture);
+                silhouette.push((gray.texture, Rect::new(gx, host.snap(baseline - gray.bearing_y), gray.width, gray.height), gray.uv, color));
+            }
         }
+        // The ellipsis (U+2026) in its block's style (the block's own text's font and colour, as Chromium draws it), right
+        // after the last glyph that shows.
+        if let Some(dots_at) = ellipsis_at {
+            let (mut dots_file, mut dots_size, mut dots_rgba) = (file.clone(), size, rgba);
+            if let Some(s) = ellipsis_style
+                && Some(s) != owner
+                && owner.is_some_and(|o| self.page.nodes[s].text_style != self.page.nodes[o].text_style)
+            {
+                let t = self.page.nodes[s].text_style.clone();
+                dots_file = self.font_file(&t.face);
+                dots_size = crate::document::platform_size(t.font_size).max(1.0) as f32;
+                dots_rgba = t.rgba;
+            }
+            if let Some((d, x)) = host.place_glyph_variant(&dots_file, dots_size, 0x2026, dots_at, list.in_filtered_layer())
+                && d.width > 0.0
+                && d.height > 0.0
+            {
+                let color = host.texture_is_color(d.texture);
+                quads.push((d.texture, Rect::new(x, host.snap(baseline - d.bearing_y), d.width, d.height), d.uv, dots_rgba, color));
+            }
+        }
+        let mut lines: Vec<Rect> = Vec::new();
+        let mut line_rgba = rgba;
+        // Dotted, dashed, wavy or double lines (text_lines, the C# host's LilyTextLines): drawn after the glyphs; a
+        // text-shadow casts none of them (as the C# host's a1e6cc76 has it).
+        let mut styled: Option<(crate::text_lines::Line, Option<f32>, Option<f32>, Option<f32>)> = None;
         if let Some(t) = decorated {
             // As Edge 158 places them (the C# host's e44dbf9b, measured in Arial, Times New Roman, Segoe UI and Georgia
             // from 14 to 32 px): a tenth of the size thick (at least one pixel, whole pixels), the underline half of that
@@ -2698,18 +3043,70 @@ impl View {
             let ascent = round(self.doc.ascent_of(c.font) as f32);
             let x = round(self.bounds.x + c.rect.x);
             // In the decorating box's colour (text-decoration-color), else the text's.
-            let color = if t.decoration_rgba != 0 { t.decoration_rgba } else { rgba };
+            if t.decoration_rgba != 0 {
+                line_rgba = t.decoration_rgba;
+            }
             let inks = inks.as_deref();
-            // In its text-decoration-style (the C# host's LilyTextLines).
-            let line = crate::text_lines::Line { x, width: c.rect.width, thickness, exact, style: t.decoration_style, rgba: color };
-            if t.underline {
-                crate::text_lines::paint(list, &line, baseline + (exact / 2.0).ceil(), 1, inks);
+            let (under, over, through) =
+                (baseline + (exact / 2.0).ceil(), baseline - ascent - thickness, round(baseline - ascent / 3.0 - exact / 2.0));
+            if t.decoration_style == crate::text_lines::SOLID {
+                if t.underline {
+                    skipping_ink(&mut lines, x, c.rect.width, under, thickness, inks);
+                }
+                if t.overline {
+                    skipping_ink(&mut lines, x, c.rect.width, over, thickness, inks);
+                }
+                if t.line_through {
+                    lines.push(Rect::new(x, through, c.rect.width, thickness));
+                }
+            } else {
+                let line = crate::text_lines::Line { x, width: c.rect.width, thickness, exact, style: t.decoration_style, rgba: line_rgba };
+                styled = Some((line, t.underline.then_some(under), t.overline.then_some(over), t.line_through.then_some(through)));
             }
-            if t.overline {
-                crate::text_lines::paint(list, &line, baseline - ascent - thickness, -1, inks);
+        }
+        // Its text-shadow (CSS Text Decoration 3 §4; the C# host's bc2aa088), its glyphs' and lines' silhouette under them,
+        // the first shadow on top, the text then drawn over them as it is: without a blur, the glyphs and lines again in
+        // each shadow's colour, moved by its offset; with one, their silhouette (opaque) drawn as a layer whose picture
+        // becomes its shadows (text shadow steps, UI shader mode 8); on a renderer that cannot blur, the sharp ones only.
+        if let Some(shadow) = shadow.as_ref() {
+            const SILHOUETTE: u32 = 0x0000_00FF;
+            if blurred {
+                list.push_layer_filtered(1.0, Some(shadow));
+                match silhouette.as_ref() {
+                    Some(s) => s.iter().for_each(|&(t, r, uv, color)| glyph_quad(list, t, r, uv, SILHOUETTE, color, false)),
+                    None => quads.iter().for_each(|&(t, r, uv, _, color)| glyph_quad(list, t, r, uv, SILHOUETTE, color, false)),
+                }
+                for &l in &lines {
+                    list.rect(l, SILHOUETTE, 0.0, None);
+                }
+                list.pop_layer();
+            } else {
+                for op in shadow.ops.iter().rev().filter(|op| op.sigma <= 0.0) {
+                    for &(t, r, uv, _, color) in &quads {
+                        glyph_quad(list, t, Rect::new(r.x + op.dx, r.y + op.dy, r.w, r.h), uv, op.rgba, color, false);
+                    }
+                    for &l in &lines {
+                        list.rect(Rect::new(l.x + op.dx, l.y + op.dy, l.w, l.h), op.rgba, 0.0, None);
+                    }
+                }
             }
-            if t.line_through {
-                crate::text_lines::paint(list, &line, round(baseline - ascent / 3.0 - exact / 2.0), 0, None);
+        }
+        for &(t, r, uv, rgba, color) in &quads {
+            glyph_quad(list, t, r, uv, rgba, color, true);
+        }
+        for &l in &lines {
+            list.rect(l, line_rgba, 0.0, None);
+        }
+        if let Some((line, under, over, through)) = styled {
+            let inks = inks.as_deref();
+            if let Some(y) = under {
+                crate::text_lines::paint(list, &line, y, 1, inks);
+            }
+            if let Some(y) = over {
+                crate::text_lines::paint(list, &line, y, -1, inks);
+            }
+            if let Some(y) = through {
+                crate::text_lines::paint(list, &line, y, 0, None);
             }
         }
     }
@@ -2782,8 +3179,9 @@ impl View {
             }
         }
         // Drawn in the bars' own units (the window's over a zoomed page), then brought to the page's: the host draws the
-        // page the zoom larger, so the bars come out at their own size.
-        let z = self.bar_zoom();
+        // page the zoom larger, so the bars come out at their own size. A pinch's magnification never scales them
+        // (Chromium's): it is taken out the same way.
+        let z = self.bar_zoom() * self.pinch.scale();
         let mut own = DrawList::new();
         let target: &mut DrawList = if z == 1.0 { list } else { &mut own };
         let g = self.bar_geometry_in_bar_units();
@@ -3274,6 +3672,53 @@ impl View {
 }
 
 /// Whether two rasters of an address (keys `address|WxH…`) are a pixel apart at most on each side.
+/// Where the boxes being painted are on the page's layer, for a gradient's dither: what turns a drawn coordinate into the
+/// document's (`x`, `y`, CSS pixels: less the view's corner, plus the scroll), and the inner size of the tiles Edge would
+/// rasterize that layer in, in device pixels (`lilyframe_compiler::gradient::raster_tiles`). The C# host's
+/// LilyImagePainter.GradientPlacement.
+#[derive(Clone, Copy, Debug)]
+struct Placement {
+    x: f32,
+    y: f32,
+    tile_width: i32,
+    tile_height: i32,
+}
+
+/// LILY_GRADIENT_DITHER=0: gradients as before, undithered (a strip one pixel thick stretched along an axis).
+fn gradient_dithers() -> bool {
+    static DITHERS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DITHERS.get_or_init(|| std::env::var("LILY_GRADIENT_DITHER").map_or(true, |v| v != "0"))
+}
+
+/// A dithered gradient's strip drawn over `tile`: its rows (or columns, `vertical`) are the dither table's, `band` of
+/// them; the box's rows are drawn in runs, each from the row its first one's place on the page's tiles calls for (from
+/// its own corner for a repeated tile, `placement` None). The C# host's LilyImagePainter.AddBand.
+#[allow(clippy::too_many_arguments)]
+fn add_band(list: &mut DrawList, texture: u32, tile: Rect, band: i32, vertical: bool, placement: Option<Placement>, density: f32, tint: u32) {
+    use lilyframe_compiler::gradient::{next_tile, tile_coordinate};
+    let count = (round((if vertical { tile.w } else { tile.h }) * density) as i32).max(1);
+    let origin = placement.map_or(0, |p| round((if vertical { tile.x + p.x } else { tile.y + p.y }) * density) as i32);
+    let tile_size = placement.map_or(0, |p| if vertical { p.tile_width } else { p.tile_height });
+    let mut i = 0;
+    while i < count {
+        let c = origin + i;
+        let start = tile_coordinate(c, tile_size) & 7;
+        let mut run = (band - start).min(count - i);
+        if tile_size > 0 {
+            run = run.min(next_tile(c, tile_size) - c);
+        }
+        let (from, length) = (i as f32 / density, run as f32 / density);
+        let (b, s, r) = (band as f32, start as f32, run as f32);
+        let (rect, uv) = if vertical {
+            (Rect::new(tile.x + from, tile.y, length, tile.h), Rect::new(s / b, 0.0, r / b, 1.0))
+        } else {
+            (Rect::new(tile.x, tile.y + from, tile.w, length), Rect::new(0.0, s / b, 1.0, r / b))
+        };
+        list.image(texture, rect, uv, tint);
+        i += run;
+    }
+}
+
 fn pixel_apart(a: &str, b: &str, address: &str) -> bool {
     let size = |key: &str| -> Option<(i64, i64)> {
         let rest = key.strip_prefix(address)?.strip_prefix('|')?;
@@ -3284,3 +3729,38 @@ fn pixel_apart(a: &str, b: &str, address: &str) -> bool {
     matches!((size(a), size(b)), (Some(x), Some(y)) if (x.0 - y.0).abs() <= 1 && (x.1 - y.1).abs() <= 1)
 }
 
+/// A glyph's quad: an emoji face's colour glyph (its COLR layers composed by the engine) drawn as the picture it is, white
+/// tint at the text's alpha for the text itself (`text`), a shadow's or silhouette's colour for those (its colours
+/// multiplied: black makes the silhouette); the others as coverage in their colour. The C# host's `AddQuad` (lf-lily-color-emoji).
+fn glyph_quad(list: &mut DrawList, texture: u32, rect: Rect, uv: Rect, rgba: u32, color: bool, text: bool) {
+    if color {
+        list.image(texture, rect, uv, if text { 0xFFFF_FF00 | (rgba & 0xFF) } else { rgba });
+    } else {
+        list.glyph(texture, rect, uv, rgba);
+    }
+}
+
+/// An underline or an overline leaving a gap where a glyph's ink crosses it, its thickness on each side
+/// (text-decoration-skip-ink: auto, Chromium's default; the ink taken as the glyph's bitmap). The C# host's
+/// `SkippingInk` (e44dbf9b).
+fn skipping_ink(into: &mut Vec<Rect>, x: f32, width: f32, y: f32, thickness: f32, inks: Option<&[Rect]>) {
+    let end = x + width;
+    let mut x = x;
+    if let Some(inks) = inks {
+        let mut crossing: Vec<&Rect> = inks.iter().filter(|i| i.y < y + thickness && i.y + i.h > y).collect();
+        crossing.sort_by(|a, b| a.x.total_cmp(&b.x));
+        for ink in crossing {
+            let (from, to) = (ink.x - thickness, ink.x + ink.w + thickness);
+            if from > x {
+                into.push(Rect::new(x, y, from.min(end) - x, thickness));
+            }
+            x = x.max(to);
+            if x >= end {
+                return;
+            }
+        }
+    }
+    if end > x {
+        into.push(Rect::new(x, y, end - x, thickness));
+    }
+}

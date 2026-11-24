@@ -175,7 +175,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 data.bytecode_files.push(envelope);
                 return Some(marker);
             }
-            std::fs::read(&file).ok().map(|b| lilyframe_compiler::site::decode_text(&b))
+            std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok().map(|b| lilyframe_compiler::site::decode_text(&b))
         }
         "textrects" => {
             // A text range's boxes, one for each line it is on (`Range.getClientRects`): the element's id, and the range's
@@ -262,7 +262,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                     if Some(n) == hit {
                         return true;
                     }
-                    at = view.page.nodes[n].parent;
+                    at = view.page.nodes.get(n).and_then(|x| x.parent);
                 }
                 false
             };
@@ -286,7 +286,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let before: usize = text_leaves(&view.page, element_node)
                 .into_iter()
                 .take_while(|&l| l != line.leaf)
-                .map(|l| view.page.nodes[l].text.as_deref().map_or(0, |t| t.chars().count()))
+                .map(|l| view.page.nodes.get(l).and_then(|x| x.text.as_deref()).map_or(0, |t| t.chars().count()))
                 .sum();
             let offset = before + line.start + crate::selection::TextSelection::index_at(&line, wx);
             Some(format!("[{element},{offset}]"))
@@ -309,21 +309,30 @@ fn text_leaves(page: &crate::page::Page, node: usize) -> Vec<usize> {
     let mut out = Vec::new();
     let mut stack = vec![node];
     while let Some(n) = stack.pop() {
-        if page.nodes[n].text.is_some() {
+        let Some(node) = page.nodes.get(n) else { continue };
+        if node.text.is_some() {
             out.push(n);
         }
-        stack.extend(page.nodes[n].children.iter().rev().copied());
+        stack.extend(node.children.iter().rev().copied());
     }
     out
 }
 
+/// The element a node is or is in. A node the page does not have (the core's answer about a tree the page has moved on
+/// from: VS Code's workbench brought FrogLight down here, node 1366 of a page of 894) has none.
 pub(crate) fn element_of(page: &crate::page::Page, node_element: &HashMap<usize, i32>, node: usize) -> Option<i32> {
+    if node >= page.nodes.len() {
+        if crate::trace::enabled() {
+            eprintln!("trace: element_of({node}): the page has {} nodes", page.nodes.len());
+        }
+        return None;
+    }
     let mut at = Some(node);
     while let Some(n) = at {
         if let Some(&e) = node_element.get(&n) {
             return Some(e);
         }
-        at = page.nodes[n].parent;
+        at = page.nodes.get(n).and_then(|x| x.parent);
     }
     None
 }
@@ -420,10 +429,6 @@ impl Scripts {
             }
             walk(&tree, None, &mut text_parent, &mut styles);
         }
-        // prefers-color-scheme as the page was compiled for it: a page compiled here, its options' (the system's unless
-        // chosen); a bundle, the system's, as LilyFrameDesktop compiles one. A page that picks its theme in script
-        // (Bootstrap's color-modes.js) gets the same answer as its style sheets (the C# host's 8fc8de90).
-        let dark = live.as_ref().map_or_else(lilyframe_compiler::site::platform_dark, |l| l.color_scheme_dark());
         let element_node: HashMap<i32, usize> = dom.map.iter().map(|&(e, n)| (e, n as usize)).collect();
         let node_element = dom.map.iter().map(|&(e, n)| (n as usize, e)).collect();
         let mut scripts = Scripts {
@@ -455,6 +460,10 @@ impl Scripts {
                 scripts.bytecode_given += 1;
             }
         }
+        // The colour scheme the page is compiled for (a bundle's: the platform's), for matchMedia to answer as its style
+        // sheets do: a page that picks its theme in script (Bootstrap's color-modes.js) follows the system's dark theme
+        // as Edge does (the C# host's LilyFrameScripts sends it the same way).
+        let dark = scripts.live.as_ref().map_or_else(lilyframe_compiler::site::platform_dark, |l| l.color_scheme_dark());
         let load = format!(
             "{{\"href\":{},\"name\":{},\"viewport\":[{},{},1],\"colorScheme\":\"{}\",\"document\":{}}}",
             json::quote(&dom.href),
@@ -569,6 +578,13 @@ impl Scripts {
         self.next_due.map(|ms| self.started + std::time::Duration::from_secs_f64(ms.max(0.0) / 1000.0))
     }
 
+    /// Whether a timer is due within `within` from now. A capture waits for those only, as the C# host's
+    /// `LilyTopFrame.Idle`: a timer further away (a carousel's 5 s interval, a clock's minute) is not waited for, as
+    /// Edge's screenshot after the page loads does not wait for it, and an interval never ends.
+    pub fn wakes_within(&self, within: std::time::Duration) -> bool {
+        self.next_wake().is_some_and(|due| due.saturating_duration_since(Instant::now()) <= within)
+    }
+
     /// A mouse event on the node under the pointer (mousedown, mouseup, click…); true when a handler cancelled it.
     pub fn pointer(
         &mut self,
@@ -597,11 +613,26 @@ impl Scripts {
     /// §6): an `AnimationEvent` or a `TransitionEvent`, which bubbles and cannot be cancelled (the C# host's
     /// `LilyFrameScripts.Css`); dropped when its element is not the DOM's.
     pub fn css(&mut self, world: &mut dyn JsWorld, view: &mut View, e: &crate::motion::CssEvent) {
-        let target = {
+        self.css_events(world, view, std::slice::from_ref(e));
+    }
+
+    /// The events of a frame's CSS animations and transitions (`View::take_css_events`), in their order, each on its
+    /// element: the elements are found first, all of them, from the nodes the events were given on. A handler may change
+    /// the page (VS Code removes what it faded out at its transitionend) and move the nodes the next events name: a node
+    /// 1366 of a page cut down to 894 brought FrogLight down.
+    pub fn css_events(&mut self, world: &mut dyn JsWorld, view: &mut View, events: &[crate::motion::CssEvent]) {
+        let targets: Vec<Option<i32>> = {
             let data = self.data.borrow();
-            element_of(&view.page, &data.node_element, e.target)
+            events.iter().map(|e| element_of(&view.page, &data.node_element, e.target)).collect()
         };
-        let Some(target) = target else { return };
+        for (e, target) in events.iter().zip(targets) {
+            if let Some(target) = target {
+                self.css_on(world, view, e, target);
+            }
+        }
+    }
+
+    fn css_on(&mut self, world: &mut dyn JsWorld, view: &mut View, e: &crate::motion::CssEvent, target: i32) {
         let (class, name) = if e.is_animation() { ("animation", "animationName") } else { ("transition", "propertyName") };
         let elapsed = if e.elapsed == 0.0 { 0.0 } else { e.elapsed };
         let event = format!(
@@ -971,7 +1002,7 @@ fn bytecode_of_file(root: &str, file: &str) -> Option<(String, String)> {
     if !folder.is_dir() {
         return None;
     }
-    let mut f = std::fs::File::open(file).ok()?;
+    let mut f = std::fs::File::open(&*lilyframe_compiler::site::os_path(file)).ok()?;
     let mut buffer = vec![0u8; 64 * 1024];
     let mut hash: u64 = 0xcbf29ce484222325;
     let mut first = true;

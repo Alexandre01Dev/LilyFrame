@@ -376,6 +376,12 @@ As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0, 0693f6fb, f8936d9f 
   (`Host::place_glyph_variant`, FrogLight's EngineHost over `font_get_glyph_info_variant`); a folded glyph keeps its
   colour before the filter in its halo slot (its coverage table); a filtered layer whose items overlap takes a target even
   at full alpha. A filter of brightness(1) or opacity() alone writes nothing in the bundle: its text stays subpixel there.
+- **text-shadow** (the C# host's bc2aa088, bundle prop TEXT_SHADOW 42): drawn under a text's glyphs and lines, the first
+  shadow on top, the text then drawn over them as it is (`View::paint_glyphs` keeps its glyphs and lines for after): a
+  shadow without a blur is the glyphs and lines again in its colour, moved; with one, their silhouette (grayscale
+  glyphs, opaque) goes into a layer whose filter is the text shadows (`FilterOpKind::TextShadow` steps: each the same
+  picture's silhouette blurred, tinted and moved into the third target, the picture not laid over them); on a renderer
+  that cannot blur (`Host::blurs_layers`), the sharp ones only.
 - **mask-image** (the C# host's 188d523e, bundle prop MASK 41): a node with a mask (not a control, not text-clipped) is
   drawn in a mask layer: its mask's picture in white, its alpha the coverage (the image store's `|mask` keys: a raster,
   an SVG or a gradient whitened, cached apart), then its background (colour and images) multiplied by it
@@ -483,6 +489,40 @@ As the C# host since d3bc279a:
   beside it (a scroll by a fraction of a pixel moves its snapped edges), the others let go here and on the GPU
   (`View::show_raster`, `Host::forget_image`); `LILY_GRADIENT_TRACE=1` prints each one made (the C# host's d42c1e0c).
   fx-gradients-backgrounds scrolls with its paint at p99 7-8 ms (24-71 before), at most 39-52 ms (87-157).
+- **text-overflow: ellipsis** (the C# host's 6453d461, bundle prop TEXT_OVERFLOW 47): a text leaf's line block (its nearest
+  ancestor that is not an inline box) that ellipsizes and whose line (every run of the block on that baseline, read
+  once a frame: `View::ellipsis_lines`) passes its content edge: the glyphs that end past the edge less the ellipsis's
+  width are not drawn, and U+2026 is drawn after the last one that fits, in the block's own text's font and colour
+  (`View::ellipsis_cut`, `ellipsis_block`); not in a field.
+- **clip-path, backdrop-filter, mix-blend-mode** (the C# host's 9f49e900, db85b9ba, 75fb4adb, 41466609; bundle props
+  CLIP_PATH 44, BACKDROP 45, BLEND 46; Engine.dll with UI shader modes 9 and 10, `engine_ui_shader_modes` 11):
+  - clip-path: the shape (`lilyframe_compiler::clip_path`) rasterized as a white coverage image on the pixel grid
+    (`View::paint_clip_shape`: its SVG through `svg::render`, twice its size under a million pixels and averaged, the
+    last 48 kept as textures), then a mask layer holding it and an isolated layer (`DrawList::push_isolated_layer`: the
+    element and all it holds, one picture) multiplied once by the mask;
+  - the page's root: as soon as a backdrop or a blending layer has a target, the whole page is drawn into a target of
+    the surface's size, laid down at the end;
+  - backdrop-filter (`DrawList::add_backdrop`, item kind 7): the target drawn into set aside (`Batch::Suspend`), what lies
+    under the box copied into the backdrop's first target, its steps applied with blurs mirrored at the box's edges
+    (mode 9), its corners multiplied in, the target taken up again (`Batch::Resume`), the picture laid under the element;
+  - mix-blend-mode (`DrawList::push_blend_layer`, its mode in the LayerBegin's `uv.x`): an isolated layer with a second
+    target twice as wide; at its end its picture is copied to the left (through its colour matrix when it has one), what
+    is under it to the right, and a mode 10 instance blends the two in place (blend mode 10: ONE, ZERO). Its text is in
+    grayscale, as in a filtered layer.
+- **The canvas's images** (the C# host's d3979b61): the compiler moves the body's background images to the root element
+  when the root has no background (the canvas's colour is the viewport's); the view paints the root element's
+  background images over the whole canvas that is seen (the window's area, moved by the sideways scroll), positioned in
+  its box (`paint_image_list`'s `canvas`: it clips and bounds the repeats).
+- **Dithered gradients** (the C# host's 4baaf022): drawn as Edge's GPU raster draws them
+  (`Gradient::render_dithered`): each pixel's exact premultiplied colour (a linear gradient's position plus Skia's
+  1e-5), plus Skia's 8×8 ordered dither (`dither_at`) at its place on the page's raster tiles, clamped to its alpha and
+  cut to a half float before its byte. The tiles are those Chromium cuts a view of that size into (`raster_tiles`:
+  1022×254 at 1000×600, so rows 255 and 509 start tiles and the table steps back there; `tile_coordinate`). The view
+  passes each box's place on the page (`Placement`: less the view's corner and the box's scroll shift); a gradient's key
+  carries its phase (`address|PWxPH|WxH|d…`: `V` or `H` and `start.next.tile` for a band, `F` for a full raster,
+  `L` for a repeated tile, a picture of its own dithered from its corner). An axis-aligned background is a band of 8
+  to 32 table columns (or rows) drawn in runs that each start on their table index (`add_band`); masks are not
+  dithered. `LILY_GRADIENT_DITHER=0` keeps the undithered strips.
 - **Sideways range**: the vertical bar's gutter counts only while the page is taller than its view, or with
   `overflow: scroll` (`View::vertical_gutter`, the C# host's 49435a85): a page as wide as its window does not scroll
   sideways by the bar's width.
@@ -499,13 +539,16 @@ not ported).
 
 ## SVG images and form controls
 
-`lilyframe_host::svg` is the C# host's LilySvg in Rust, with FrogUI's SvgPathParser (curves in 16 segments, arcs in 6 a
-quarter turn) and its small XML reader (SvgXml): paths, rectangles (rounded too), circles, ellipses, lines, polylines,
-polygons; fills and strokes in solid colours with their opacities, `fill-rule`, `stroke-width` (butt caps, round
-joins); transforms; groups and `use`; `<style>` rules by element, class and id, and `style` attributes; the root's
-`viewBox` and `preserveAspectRatio`; a gradient in its first stop's colour; antialiased with five samples down each row
-and exact spans across, in the C#'s arithmetic (single-precision points and transforms as System.Numerics, opacities
-in double, rounding half to even), transparent pixels bled from their neighbours as `LilyImageData.Bled`.
+`lilyframe_host::svg` re-exports LilyFrame's SVG engine, the crate `native/lilyframe-svg` (its README), which the C#
+host calls too, through the core's `lf_svg_*` exports: one code for both hosts. It began as the C# host's LilySvg in
+Rust (FrogUI's SvgPathParser: curves in 16 segments, arcs in 6 a quarter turn; its small XML reader): paths, rectangles
+(rounded too), circles, ellipses, lines, polylines, polygons; fills and strokes with their opacities, `fill-rule`,
+`stroke-width` (butt caps, round joins); transforms; groups and `use`; `<style>` rules by element, class and id, and
+`style` attributes; the root's `viewBox` and `preserveAspectRatio`; antialiased with five samples down each row and
+exact spans across, in the C#'s arithmetic (single-precision points and transforms as System.Numerics, opacities in
+double, rounding half to even), transparent pixels bled from their neighbours as `LilyImageData.Bled`. Since
+`lily/svg`: linear and radial gradients, clip paths, `currentColor`, and text and tspans in the platform's fonts (on
+Windows each glyph drawn by DirectWrite as Edge draws an image's text).
 
 - **SVG images of a page compiled in the process** (`--site`, an iframe's page): read from their file or `data:` URL
   the first time (`ImageStore`), drawn at each size they are shown at; a bundle's page takes the bundle's pictures
@@ -527,7 +570,9 @@ in double, rounding half to even), transparent pixels bled from their neighbours
 Checked: the 41 SVG images LilyFrameDesktop drew into the bundles of the corpus (Wikipedia's icons, Bootstrap's data
 URLs, a 1280×720 poster) drawn again here are identical byte for byte; a page of checkboxes, radio buttons (default
 size, 24 px, 30×16, disabled) and drop-down lists 100.00 % against LilyFrameDesktop in a bundle and with `--site`,
-and after clicks on a checkbox, a label and a radio button's label 100.00 %.
+and after clicks on a checkbox, a label and a radio button's label 100.00 %. With the shared engine (`lily/svg`): the 118
+SVG images the C# host drew through `lf_svg_*` into five bundles (svg-features, media-svg, orig-ecommerce-cart,
+bs5-heroes, tw3-saas-landing) drawn again by the linked crate are identical byte for byte (`svg_check`).
 
 ## Iframes of our own pages
 

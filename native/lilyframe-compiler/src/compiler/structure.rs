@@ -111,7 +111,7 @@ impl Compilation {
     }
 
     /// The nearest element at or above `e` that has a node; None when nothing of it is drawn (the head's elements).
-    fn with_node(&self, e: ElementId) -> Option<ElementId> {
+    pub(super) fn with_node(&self, e: ElementId) -> Option<ElementId> {
         let mut at = Some(e);
         while let Some(x) = at {
             if x == DOCUMENT {
@@ -147,6 +147,7 @@ impl Compilation {
         if !self.in_document(root) || !self.node_of.contains_key(&root) {
             return Err("the root element replaced");
         }
+        let started = std::time::Instant::now();
         let sheets = changes.sheets.then(|| self.reload_sheets());
         // The elements to build again from: each changed one's nearest element with a node (none: nothing of it is drawn).
         let mut tops: HashSet<ElementId> = HashSet::new();
@@ -230,6 +231,18 @@ impl Compilation {
             return Ok(Restructured::default());
         }
         let r = if restyled.is_empty() { Restructured::default() } else { self.rebuild_reconciling(restyled.clone())? };
+        // LF_TRACE_REGION=1: what each change built again, and in how long (VS Code's start: 66 changes, 1.9 s).
+        if std::env::var_os("LF_TRACE_REGION").is_some() {
+            eprintln!(
+                "trace: restyled {} of {} drawn elements ({} changed parents, {} attributes, style sheets {}) in {:.1} ms",
+                restyled.len(),
+                self.node_of.len(),
+                changes.parents.len(),
+                changes.attributes.len(),
+                sheets.is_some(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        }
         if verify && r.remap.is_none() {
             self.verify_restyle(&restyled)?;
         }
@@ -273,12 +286,11 @@ impl Compilation {
     /// Each element built again from the outermost, its fresh nodes reconciled with the tree's.
     fn rebuild_reconciling(&mut self, restyled: HashSet<ElementId>) -> Result<Restructured, &'static str> {
         set_states(self.page_state);
-        let mut ordered: Vec<(Vec<usize>, ElementId)> = restyled.iter().map(|&e| (self.document_path(e), e)).collect();
-        ordered.sort();
+        let ordered = self.document_order(&restyled);
         self.pass = Some(RestylePass { restyled, ..Default::default() });
         let arena = self.tree.nodes.len();
         let mut st = Reconcile::default();
-        for (_, element) in ordered {
+        for element in ordered {
             if self.pass.as_ref().unwrap().visited.contains(&element) || !self.node_of.contains_key(&element) {
                 continue;
             }
@@ -394,8 +406,8 @@ impl Compilation {
         let mut content = self.tree[fresh].clone();
         // The viewport took the html element's or the body's overflow and background: it keeps them, unless they changed
         // (the page is then compiled again, its viewport made again).
-        if let Some(&(overflow, rgba)) = self.viewport_inputs.get(&old) {
-            if content.style.overflow != overflow || content.style.rgba != rgba {
+        if let Some((overflow, rgba, background)) = self.viewport_inputs.get(&old) {
+            if content.style.overflow != *overflow || content.style.rgba != *rgba || content.background != *background {
                 st.failed = Some("the html element's or the body's overflow or background (the viewport's)");
                 return;
             }
@@ -406,6 +418,8 @@ impl Compilation {
                 }
                 if canvas_moved {
                     style.rgba = self.tree[old].style.rgba;
+                    // The canvas's images stay where the viewport put them (the root element's).
+                    content.background = self.tree[old].background.clone();
                 }
                 content.style = style.into();
             }
@@ -426,11 +440,11 @@ impl Compilation {
         st.matched.push((old, before));
     }
 
-    fn key_of_old(&self, o: NodeId) -> Option<ElementId> {
+    pub(super) fn key_of_old(&self, o: NodeId) -> Option<ElementId> {
         self.element_of.get(&o).copied()
     }
 
-    fn key_of_fresh(&self, f: NodeId) -> Option<ElementId> {
+    pub(super) fn key_of_fresh(&self, f: NodeId) -> Option<ElementId> {
         let pass = self.pass.as_ref().unwrap();
         match pass.stand_ins.get(&f) {
             Some(o) => self.element_of.get(o).copied(),
@@ -535,7 +549,7 @@ impl Compilation {
         self.node_of = self.node_of.iter().filter_map(|(&e, &n)| map[n].map(|m| (e, m))).collect();
         self.element_of = self.element_of.iter().filter_map(|(&n, &e)| map[n].map(|m| (m, e))).collect();
         self.moved_to_viewport = self.moved_to_viewport.iter().filter_map(|(&n, &v)| map[n].map(|m| (m, v))).collect();
-        self.viewport_inputs = self.viewport_inputs.iter().filter_map(|(&n, &v)| map[n].map(|m| (m, v))).collect();
+        self.viewport_inputs = self.viewport_inputs.iter().filter_map(|(&n, v)| map[n].map(|m| (m, v.clone()))).collect();
         map
     }
 }

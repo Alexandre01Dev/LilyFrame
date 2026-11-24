@@ -47,6 +47,17 @@ mod win {
     #[link(name = "user32")]
     unsafe extern "system" {
         pub fn MsgWaitForMultipleObjectsEx(count: u32, handles: *const *mut c_void, ms: u32, wake: u32, flags: u32) -> u32;
+        pub fn DisableProcessWindowsGhosting();
+    }
+}
+
+/// Windows: the window kept as it is while the thread is in a long script (VS Code's start in QuickJS, several
+/// seconds without reading a message), not replaced after five seconds by the system's whitened "not responding"
+/// ghost of it: the start-up snapshot it shows stays shown.
+pub fn keep_window_while_busy() {
+    #[cfg(windows)]
+    unsafe {
+        win::DisableProcessWindowsGhosting();
     }
 }
 
@@ -182,13 +193,14 @@ pub fn trim() {
     }
 }
 
-/// Sleeps until a window message arrives for this thread or `ms` pass.
+/// Sleeps until a window message arrives for this thread or `ms` pass (or, resident, another FrogLight signals it).
 pub fn wait_for_input(ms: u32) {
     #[cfg(windows)]
     unsafe {
         const QS_ALLINPUT: u32 = 0x04FF;
         const MWMO_INPUTAVAILABLE: u32 = 0x0004;
-        win::MsgWaitForMultipleObjectsEx(0, std::ptr::null(), ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        let handles = crate::resident::handles();
+        win::MsgWaitForMultipleObjectsEx(handles.len() as u32, handles.as_ptr(), ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     }
     #[cfg(not(windows))]
     std::thread::sleep(std::time::Duration::from_millis(ms as u64));

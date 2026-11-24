@@ -128,6 +128,10 @@ pub(crate) enum Item<'a> {
 /// The tree of a run, as the line breaker reads it.
 pub(crate) trait Source {
     fn item(&self, node: u32) -> Item<'_>;
+    /// An inline box's `unicode-bidi` when it opens something for the bidi algorithm, and whether it is right to left.
+    fn embedding(&self, _node: u32) -> Option<(crate::text::UnicodeBidi, bool)> {
+        None
+    }
     fn first_child(&self, node: u32) -> Option<u32>;
     fn next_sibling(&self, node: u32) -> Option<u32>;
     fn parent(&self, node: u32) -> Option<u32>;
@@ -274,6 +278,329 @@ pub(crate) trait Sink {
     fn line_break(&mut self, _node: u32, _x: f64, _baseline: f64) {}
     /// A line box: its top, height and baseline (from the run's top).
     fn line(&mut self, _top: f64, _height: f64, _baseline: f64) {}
+    /// An atomic inline `width` wide (what the line breaker calls; the bidi sink reorders by the width).
+    fn atomic_sized(&mut self, node: u32, x: f64, top: f64, _width: f64) {
+        self.atomic(node, x, top);
+    }
+    /// An inline box's start edge, `width` wide.
+    fn open_sized(&mut self, node: u32, x: f64, baseline: f64, _width: f64) {
+        self.open(node, x, baseline);
+    }
+    /// An inline box's end edge, `width` wide.
+    fn close_sized(&mut self, node: u32, x: f64, baseline: f64, _width: f64) {
+        self.close(node, x, baseline);
+    }
+}
+
+/// A piece a [`BidiSink`] holds until its line ends.
+#[derive(Clone, Debug)]
+enum Held {
+    Word { node: u32, text: String, x: f64, width: f64, baseline: f64 },
+    Atomic { node: u32, x: f64, top: f64, width: f64 },
+    Open { node: u32, x: f64, baseline: f64, width: f64 },
+    Close { node: u32, x: f64, baseline: f64, width: f64 },
+    Break { node: u32, x: f64, baseline: f64 },
+}
+
+/// A line's unit for the bidi algorithm: a word or an atomic inline, the white space between two pieces (`piece`
+/// `None`), or the place of an inline box with nothing in it on the line (`piece` `None`, `empty` set).
+#[derive(Clone, Copy, Debug)]
+struct Unit {
+    piece: Option<usize>,
+    /// Where it is in the line's logical order: `2 i` for the held piece `i`, `2 i - 1` between the pieces `i - 1` and
+    /// `i`, `2 n` at the end of a line of `n` pieces.
+    at: usize,
+    /// How far the line breaker advanced over it.
+    width: f64,
+    class: crate::bidi::Class,
+    /// Its explicit embedding level.
+    level: u8,
+    empty: bool,
+}
+
+/// An inline box on a line: the held pieces of its start and end edges, `None` when it starts on a line before or ends
+/// on a line after.
+#[derive(Clone, Copy, Debug)]
+struct BoxOnLine {
+    open: Option<usize>,
+    close: Option<usize>,
+}
+
+impl BoxOnLine {
+    /// Whether the unit at `at` is in it.
+    fn holds(self, at: usize) -> bool {
+        self.open.is_none_or(|open| 2 * open < at) && self.close.is_none_or(|close| at < 2 * close)
+    }
+}
+
+/// A sink that holds each line's pieces and gives them to `inner` in the order the bidi algorithm puts them
+/// (`crate::bidi`), in the line's frame: a right-to-left paragraph (`paragraph` 1) is laid out left to right and its
+/// frame mirrors it, so its lines are given in the reverse of their visual order. As in Chromium
+/// (`NGInlineLayoutAlgorithm::BidiReorder`, `NGInlineLayoutStateStack::UpdateAfterReorder`), the line's content is
+/// reordered and each inline box is rebuilt around its own: its start edge before the first of its pieces, its end
+/// edge after the last, in the frame (Edge 158 keeps `<span>abc</span> <span>def</span>` left to right in an `rtl`
+/// block with each span's borders around its word, and puts a period after Latin text on its left). An inline box with
+/// nothing on the line takes the place of what follows it. The embeddings, overrides and isolates the text opens go on
+/// from line to line.
+struct BidiSink<'a> {
+    inner: &'a mut dyn Sink,
+    paragraph: u8,
+    held: Vec<Held>,
+    embeddings: crate::bidi::Embeddings,
+    /// Each inline box's embedding (`Source::embedding`).
+    embedding: &'a dyn Fn(u32) -> Option<(crate::text::UnicodeBidi, bool)>,
+}
+
+impl BidiSink<'_> {
+    #[inline(never)]
+    fn flush(&mut self) {
+        use crate::bidi::{self, Class};
+        let held = std::mem::take(&mut self.held);
+        // The inline boxes on the line, each start edge with its end edge.
+        let mut boxes: Vec<BoxOnLine> = Vec::new();
+        let mut open: Vec<(u32, usize)> = Vec::new();
+        for (index, piece) in held.iter().enumerate() {
+            match *piece {
+                Held::Open { node, .. } => {
+                    open.push((node, boxes.len()));
+                    boxes.push(BoxOnLine { open: Some(index), close: None });
+                }
+                Held::Close { node, .. } => match open.last() {
+                    Some(&(opened, at)) if opened == node => {
+                        open.pop();
+                        boxes[at].close = Some(index);
+                    }
+                    _ => boxes.push(BoxOnLine { open: None, close: Some(index) }),
+                },
+                _ => {}
+            }
+        }
+        // The units, in logical order: the gap between two pieces is white space when it is wider than a layout unit,
+        // else what the line breaker rounded the piece before up by (or kerned it in by), which goes with it.
+        let mut units: Vec<Unit> = Vec::with_capacity(held.len() * 2);
+        let mut end: Option<f64> = None;
+        for (index, piece) in held.iter().enumerate() {
+            let (x, width) = match *piece {
+                Held::Word { x, width, .. }
+                | Held::Atomic { x, width, .. }
+                | Held::Open { x, width, .. }
+                | Held::Close { x, width, .. } => (x, width),
+                Held::Break { .. } => continue,
+            };
+            if let Some(end) = end {
+                let gap = x - end;
+                if gap > crate::text::UNIT + 1e-9 {
+                    let (level, over) = self.embeddings.here(self.paragraph);
+                    let class = over.unwrap_or(Class::N);
+                    units.push(Unit { piece: None, at: 2 * index - 1, width: gap, class, level, empty: false });
+                } else if let Some(last) = units.last_mut() {
+                    last.width = (last.width + gap).max(0.0);
+                }
+            }
+            end = Some(x + width);
+            // An inline box's edges open and close what its `unicode-bidi` says, around what it holds.
+            match *piece {
+                Held::Open { node, .. } => {
+                    if let Some((bidi, rtl)) = (self.embedding)(node) {
+                        self.embeddings.open_box(bidi, rtl, self.paragraph);
+                    }
+                }
+                Held::Close { node, .. } => {
+                    if let Some((bidi, _)) = (self.embedding)(node) {
+                        self.embeddings.close_box(bidi, self.paragraph);
+                    }
+                }
+                _ => {}
+            }
+            let (class, level) = match piece {
+                Held::Word { text, .. } => {
+                    let (level, over) = self.embeddings.word(text, self.paragraph);
+                    (over.unwrap_or_else(|| bidi::text_class(text)), level)
+                }
+                Held::Atomic { .. } => {
+                    let (level, over) = self.embeddings.here(self.paragraph);
+                    (over.unwrap_or(Class::N), level)
+                }
+                _ => continue,
+            };
+            units.push(Unit { piece: Some(index), at: 2 * index, width, class, level, empty: false });
+        }
+        // Each box with nothing on the line holds an empty unit, before its end edge (or at the line's end); inner
+        // boxes first, as an outer box holds what they hold.
+        let mut inner_first: Vec<usize> = (0..boxes.len()).collect();
+        inner_first.sort_by_key(|&index| {
+            let line_box = boxes[index];
+            line_box.close.unwrap_or(held.len()) as isize - line_box.open.map_or(-1, |open| open as isize)
+        });
+        for &index in &inner_first {
+            let line_box = boxes[index];
+            if !units.iter().any(|unit| line_box.holds(unit.at)) {
+                let at = line_box.close.map_or(2 * held.len(), |close| 2 * close - 1);
+                units.push(Unit { piece: None, at, width: 0.0, class: Class::N, level: 0, empty: true });
+            }
+        }
+        units.sort_by_key(|unit| unit.at);
+        // An empty box is at the embedding level of what is before it.
+        let mut before = self.paragraph;
+        for unit in &mut units {
+            if unit.empty {
+                unit.level = before;
+            } else {
+                before = unit.level;
+            }
+        }
+        let reorders = self.paragraph % 2 == 1
+            || units
+                .iter()
+                .any(|unit| unit.level != self.paragraph || matches!(unit.class, Class::R | Class::Al | Class::An));
+        let mut order: Vec<usize> = Vec::new();
+        if reorders && !units.is_empty() {
+            let classes: Vec<Class> = units.iter().map(|unit| unit.class).collect();
+            let embedding: Vec<u8> = units.iter().map(|unit| unit.level).collect();
+            let mut levels = Vec::new();
+            bidi::resolve(&classes, &embedding, self.paragraph, &mut levels);
+            // An empty box takes the level of what follows it (the paragraph's at the line's end).
+            let mut next = self.paragraph;
+            for (unit, level) in units.iter().zip(levels.iter_mut()).rev() {
+                if unit.empty {
+                    *level = next;
+                } else {
+                    next = *level;
+                }
+            }
+            bidi::visual_order(&levels, &mut order);
+            if self.paragraph % 2 == 1 {
+                order.reverse();
+            }
+        }
+        // A line the algorithm leaves in its order is given as it was laid out.
+        if order.iter().enumerate().all(|(at, &unit)| at == unit) {
+            for piece in held {
+                self.give(piece);
+            }
+            return;
+        }
+        // Each box's first and last places in the new order; boxes in logical order are outer before inner.
+        let mut first: Vec<usize> = vec![usize::MAX; boxes.len()];
+        let mut last: Vec<usize> = vec![0; boxes.len()];
+        for (place, &unit) in order.iter().enumerate() {
+            for (index, line_box) in boxes.iter().enumerate() {
+                if line_box.holds(units[unit].at) {
+                    first[index] = first[index].min(place);
+                    last[index] = last[index].max(place);
+                }
+            }
+        }
+        let mut by_start: Vec<usize> = (0..boxes.len()).collect();
+        // Outer boxes first: the one that starts earlier, or ends later.
+        by_start.sort_by_key(|&index| {
+            let line_box = boxes[index];
+            (line_box.open.map_or(0, |open| open + 1), std::cmp::Reverse(line_box.close.unwrap_or(usize::MAX)))
+        });
+        let start = held
+            .iter()
+            .find_map(|piece| match *piece {
+                Held::Word { x, .. } | Held::Atomic { x, .. } | Held::Open { x, .. } | Held::Close { x, .. } => Some(x),
+                Held::Break { .. } => None,
+            })
+            .unwrap_or(0.0);
+        let mut cursor = start;
+        let mut closing: Vec<usize> = Vec::new();
+        for (place, &unit) in order.iter().enumerate() {
+            for &index in &by_start {
+                if first[index] != place {
+                    continue;
+                }
+                if let Some(open) = boxes[index].open
+                    && let Held::Open { node, baseline, width, .. } = held[open]
+                {
+                    self.inner.open_sized(node, cursor, baseline, width);
+                    cursor += width;
+                }
+            }
+            match units[unit].piece.map(|piece| &held[piece]) {
+                Some(Held::Word { node, text, width, baseline, .. }) => {
+                    self.inner.word(*node, text, cursor, *width, *baseline);
+                }
+                Some(Held::Atomic { node, top, width, .. }) => self.inner.atomic_sized(*node, cursor, *top, *width),
+                _ => {}
+            }
+            cursor += units[unit].width;
+            // Inner boxes first.
+            closing.clear();
+            closing.extend(by_start.iter().rev().copied().filter(|&index| last[index] == place));
+            for &index in &closing {
+                if let Some(close) = boxes[index].close
+                    && let Held::Close { node, baseline, width, .. } = held[close]
+                {
+                    self.inner.close_sized(node, cursor, baseline, width);
+                    cursor += width;
+                }
+            }
+        }
+        for piece in held {
+            if let Held::Break { node, x, baseline } = piece {
+                self.inner.line_break(node, x, baseline);
+            }
+        }
+    }
+
+    /// Gives a piece to `inner` where the line breaker put it.
+    fn give(&mut self, piece: Held) {
+        match piece {
+            Held::Word { node, text, x, width, baseline } => self.inner.word(node, &text, x, width, baseline),
+            Held::Atomic { node, x, top, width } => self.inner.atomic_sized(node, x, top, width),
+            Held::Open { node, x, baseline, width } => self.inner.open_sized(node, x, baseline, width),
+            Held::Close { node, x, baseline, width } => self.inner.close_sized(node, x, baseline, width),
+            Held::Break { node, x, baseline } => self.inner.line_break(node, x, baseline),
+        }
+    }
+}
+
+impl Sink for BidiSink<'_> {
+    fn word(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
+        self.held.push(Held::Word { node, text: text.to_owned(), x, width, baseline });
+    }
+
+    fn atomic(&mut self, node: u32, x: f64, top: f64) {
+        self.atomic_sized(node, x, top, 0.0);
+    }
+
+    fn atomic_sized(&mut self, node: u32, x: f64, top: f64, width: f64) {
+        self.held.push(Held::Atomic { node, x, top, width });
+    }
+
+    fn block(&mut self, node: u32, x: f64, top: f64) {
+        self.flush();
+        // A block ends the paragraph, and what it opened.
+        self.embeddings = crate::bidi::Embeddings::default();
+        self.inner.block(node, x, top);
+    }
+
+    fn open(&mut self, node: u32, x: f64, baseline: f64) {
+        self.open_sized(node, x, baseline, 0.0);
+    }
+
+    fn open_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
+        self.held.push(Held::Open { node, x, baseline, width });
+    }
+
+    fn close(&mut self, node: u32, x: f64, baseline: f64) {
+        self.close_sized(node, x, baseline, 0.0);
+    }
+
+    fn close_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
+        self.held.push(Held::Close { node, x, baseline, width });
+    }
+
+    fn line_break(&mut self, node: u32, x: f64, baseline: f64) {
+        self.held.push(Held::Break { node, x, baseline });
+    }
+
+    fn line(&mut self, top: f64, height: f64, baseline: f64) {
+        self.flush();
+        self.inner.line(top, height, baseline);
+    }
 }
 
 /// What laying a run out gave.
@@ -408,7 +735,10 @@ struct Cursor<'s, S: Source> {
     node: Option<u32>,
     reading: Option<Reading<'s>>,
     /// Pieces read ahead, the first one next.
-    queued: [Option<Piece<'s>>; 2],
+    queued: [Option<Piece<'s>>; 4],
+    /// A word to break where it overflows its line (`overflow-wrap`): it gives its start, then an opportunity and
+    /// its rest.
+    cut: Option<Cut>,
     /// The last piece given was collapsible white space (the next one collapses).
     spaced: bool,
     /// An inline box whose content was all read: its end edge comes next.
@@ -428,6 +758,7 @@ impl<S: Source> Clone for Cursor<'_, S> {
             node: self.node,
             reading: self.reading.clone(),
             queued: self.queued,
+            cut: self.cut,
             spaced: self.spaced,
             closing: self.closing,
             root: self.root,
@@ -448,7 +779,8 @@ impl<'s, S: Source> Cursor<'s, S> {
             run,
             node: Some(run.first),
             reading: None,
-            queued: [None, None],
+            queued: [None, None, None, None],
+            cut: None,
             spaced: false,
             closing: None,
             root,
@@ -566,11 +898,37 @@ impl<'s, S: Source> Cursor<'s, S> {
 
     fn unqueue(&mut self) -> Option<Piece<'s>> {
         let piece = self.queued[0].take()?;
-        self.queued[0] = self.queued[1].take();
+        self.queued.rotate_left(1);
         Some(piece)
     }
 
+    /// The next piece, a word to cut given as its start (an opportunity and its rest read ahead, before what was).
     fn next_raw(&mut self) -> Option<Piece<'s>> {
+        let piece = self.next_piece()?;
+        if let Some(cut) = self.cut
+            && let Piece::Word { node, text, width, ascent, descent, place } = piece
+            && text.as_ptr() as usize == cut.at
+            && cut.head > 0
+            && cut.head < text.len()
+            && text.is_char_boundary(cut.head)
+            && let Some(reading) = self.reading.as_ref().filter(|reading| reading.node == node)
+            && self.queued.iter().filter(|queued| queued.is_some()).count() <= 2
+        {
+            self.cut = None;
+            let (font, style) = (reading.font, reading.style);
+            let (head, rest) = text.split_at(cut.head);
+            // The rest keeps what the word's width had past its characters (its kerning with the next text).
+            let extra = width - text::word_width(font, style, text);
+            let word = |text, width| Piece::Word { node, text, width, ascent, descent, place };
+            self.queued.rotate_right(2);
+            self.queued[0] = Some(Piece::Opportunity);
+            self.queued[1] = Some(word(rest, text::word_width(font, style, rest) + extra));
+            return Some(word(head, text::word_width(font, style, head)));
+        }
+        Some(piece)
+    }
+
+    fn next_piece(&mut self) -> Option<Piece<'s>> {
         if let Some(piece) = self.unqueue() {
             return Some(piece);
         }
@@ -837,14 +1195,22 @@ fn continues<S: Source>(cursor: &Cursor<'_, S>) -> bool {
 }
 
 /// Read `piece` ahead.
-fn queue<'s>(queued: &mut [Option<Piece<'s>>; 2], piece: Piece<'s>) {
-    let slot = usize::from(queued[0].is_some());
-    queued[slot] = Some(piece);
+fn queue<'s>(queued: &mut [Option<Piece<'s>>; 4], piece: Piece<'s>) {
+    if let Some(slot) = queued.iter_mut().find(|slot| slot.is_none()) {
+        *slot = Some(piece);
+    }
+}
+
+/// A word to break where it overflows its line: where its text starts, and how many bytes of it stay on the line.
+#[derive(Clone, Copy, Debug)]
+struct Cut {
+    at: usize,
+    head: usize,
 }
 
 /// Give `pieces` in order: the first now, the others read ahead.
 fn give<'s>(
-    queued: &mut [Option<Piece<'s>>; 2],
+    queued: &mut [Option<Piece<'s>>; 4],
     pieces: [Option<Piece<'s>>; 3],
 ) -> Option<Piece<'s>> {
     let mut given = None;
@@ -992,6 +1358,9 @@ pub(crate) struct Breaker<'s, S: Source> {
     pub indent: f64,
     /// The container's font, which its inline-level children align to.
     pub em: Em,
+    /// The paragraph is right to left (its container's `direction`): its lines are reordered by the bidi algorithm,
+    /// and so are a left-to-right one's that hold right-to-left text.
+    pub rtl: bool,
 }
 
 impl<'s, S: Source> Breaker<'s, S> {
@@ -1000,6 +1369,38 @@ impl<'s, S: Source> Breaker<'s, S> {
     /// last of them go with what follows. Returns its width, its extent, the cursor after it, its pieces and whether it
     /// holds anything (a word, an atomic inline or an edge that takes room): edges of no width alone take no room.
     /// Its width counts the rounding of the text items that end in it, from `snap`, the one open before it.
+    /// The cursor at `from` with its first word broken where it overflows `room`, after the start edges before it: when
+    /// it is the segment's first content, its text wraps and allows it (`overflow-wrap`, `word-break: break-word`; for
+    /// a min-content size, `minimum`, only when it breaks anywhere), and it can break (two characters or more). Out of
+    /// the line loop's frame.
+    #[inline(never)]
+    fn cut_overflowing(&self, from: &Cursor<'s, S>, room: f64, minimum: bool) -> Option<Cursor<'s, S>> {
+        let mut probe = from.clone();
+        let mut used = 0.0;
+        loop {
+            match probe.next()? {
+                Piece::Open { width, .. } => used += width,
+                Piece::Word { node, text, width, .. } => {
+                    let reading = probe.reading.as_ref().filter(|reading| reading.node == node)?;
+                    let wrap = reading.style.wrap;
+                    if !reading.breaks
+                        || !(if minimum { wrap.breaks_anywhere() } else { wrap.breaks_overflowing() })
+                    {
+                        return None;
+                    }
+                    let head = text::split_point(reading.font, reading.style, text, width, room - used)?;
+                    let mut cut = from.clone();
+                    cut.cut = Some(Cut {
+                        at: text.as_ptr() as usize,
+                        head,
+                    });
+                    return Some(cut);
+                }
+                _ => return None,
+            }
+        }
+    }
+
     fn segment(&self, from: &Cursor<'s, S>, snap: Snap) -> Segment<'s, S> {
         let mut cursor = from.clone();
         let mut at = Measure {
@@ -1279,6 +1680,15 @@ impl<'s, S: Source> Breaker<'s, S> {
                         continue;
                     }
                     let reach = width + space_gap + space + edges_gap + segment + segment_snap.gap();
+                    // A line's first segment that does not fit breaks its first word where it overflows, when its
+                    // text allows it (`overflow-wrap`, CSS Text 3 §5.5): the start on this line, the rest on the next.
+                    if !placed
+                        && reach > line_width + text::UNIT + FIT_EPSILON
+                        && let Some(cut) = self.cut_overflowing(&before, line_width - (width + edges_gap), false)
+                    {
+                        cursor = cut;
+                        continue;
+                    }
                     // Up to one layout unit past the room still fits (`text::UNIT`).
                     if placed && reach > line_width + text::UNIT + FIT_EPSILON {
                         // From the first edge waiting after the space, if any.
@@ -1417,21 +1827,21 @@ impl<'s, S: Source> Breaker<'s, S> {
                     ..
                 }) => {
                     x += snap.before(None, width);
-                    sink.atomic(node, x, line.baseline_of(place) - own);
+                    sink.atomic_sized(node, x, line.baseline_of(place) - own, width);
                     x += width;
                 }
                 Some(Piece::Open {
                     node, width, place, ..
                 }) => {
                     x += snap.before(None, width);
-                    sink.open(node, x, line.baseline_of(place));
+                    sink.open_sized(node, x, line.baseline_of(place), width);
                     x += width;
                 }
                 Some(Piece::Close {
                     node, width, place, ..
                 }) => {
                     x += snap.before(None, width);
-                    sink.close(node, x, line.baseline_of(place));
+                    sink.close_sized(node, x, line.baseline_of(place), width);
                     x += width;
                 }
                 Some(Piece::Space { node, width, .. }) => x += snap.before(Some(node), width) + width,
@@ -1488,6 +1898,63 @@ impl<'s, S: Source> Breaker<'s, S> {
 
     /// Lay the run out in lines into `sink`.
     pub(crate) fn lay_out(&self, sink: &mut dyn Sink) -> Lines {
+        if self.rtl || self.has_right_to_left() {
+            let mut bidi = BidiSink {
+                inner: sink,
+                paragraph: u8::from(self.rtl),
+                held: Vec::new(),
+                embeddings: crate::bidi::Embeddings::default(),
+                embedding: &|node| self.source.embedding(node),
+            };
+            return self.lay_out_into(&mut bidi);
+        }
+        self.lay_out_into(sink)
+    }
+
+    /// Whether the run holds right-to-left text (its lines need the bidi algorithm in a left-to-right paragraph).
+    fn has_right_to_left(&self) -> bool {
+        let mut node = Some(self.run.first);
+        while let Some(current) = node {
+            if Some(current) == self.run.end {
+                return false;
+            }
+            if self.holds_right_to_left(current, 0) {
+                return true;
+            }
+            node = self.source.next_sibling(current);
+        }
+        false
+    }
+
+    fn holds_right_to_left(&self, node: u32, depth: usize) -> bool {
+        match self.source.item(node) {
+            Item::Text { text, .. } => crate::bidi::has_right_to_left(text),
+            // An inline box that opens a right-to-left embedding or an override.
+            Item::Inline { .. }
+                if self.source.embedding(node).is_some_and(|(bidi, rtl)| {
+                    rtl || matches!(
+                        bidi,
+                        crate::text::UnicodeBidi::BidiOverride | crate::text::UnicodeBidi::IsolateOverride
+                    )
+                }) =>
+            {
+                true
+            }
+            Item::Inline { .. } if depth < 256 => {
+                let mut child = self.source.first_child(node);
+                while let Some(current) = child {
+                    if self.holds_right_to_left(current, depth + 1) {
+                        return true;
+                    }
+                    child = self.source.next_sibling(current);
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn lay_out_into(&self, sink: &mut dyn Sink) -> Lines {
         let mut lines = Lines::default();
         let mut forced_start = true;
         let mut top = 0.0;
@@ -1581,6 +2048,11 @@ impl<'s, S: Source> Breaker<'s, S> {
                         }
                     }
                     spaced = false;
+                    // A word that may break anywhere (`overflow-wrap: anywhere`, `word-break: break-word`) counts
+                    // letter by letter: each its own segment.
+                    if let Some(cut) = self.cut_overflowing(&from, 0.0, true) {
+                        from = cut;
+                    }
                     // Alone on a line: its text items rounded as they end.
                     let segment = self.segment(&from, Snap::NONE);
                     let width = segment.width + segment.snap.gap() + std::mem::take(&mut indent);

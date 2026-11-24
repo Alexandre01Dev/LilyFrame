@@ -10,17 +10,43 @@
 //!             [--edit name=text] [--type text] [--stats] [--project <folder>]
 //!   froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod cpuprof;
 mod diff;
 mod engine;
+#[cfg(windows)]
 mod heapprof;
 mod host;
 mod js;
 mod webview;
 mod renderer;
+mod resident;
+mod snapshot;
 mod sys;
 
-/// FROG_HEAP_PROFILE=1: where the Rust heap goes (heapprof.rs), printed at the end of a capture.
+/// The profilers read Windows' stacks and PDBs (cpuprof.rs: x64 only): elsewhere they are absent, and asking for one
+/// says so instead of linking kernel32 and dbghelp, which a Mac or a Linux machine does not have.
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+mod cpuprof {
+    pub fn start() {
+        if std::env::var_os("FROG_CPU_PROFILE").is_some() {
+            eprintln!("FROG_CPU_PROFILE: the CPU profiler is Windows x64 only; ignored");
+        }
+    }
+    pub fn report() {}
+}
+#[cfg(not(windows))]
+mod heapprof {
+    pub fn report() {
+        if std::env::var_os("FROG_HEAP_PROFILE").is_some() {
+            eprintln!("FROG_HEAP_PROFILE: the heap profiler is Windows only; ignored");
+        }
+    }
+}
+
+/// FROG_HEAP_PROFILE=1: where the Rust heap goes (heapprof.rs), printed at the end of a capture. Windows only; elsewhere
+/// the system allocator as it is.
+#[cfg(windows)]
 #[global_allocator]
 static HEAP: heapprof::Profiler = heapprof::Profiler;
 
@@ -185,8 +211,8 @@ enum Step {
     /// (positive: down), then a momentum from `first` pixels decaying over `momentum` events; held: the fingers stay
     /// (no end, no momentum).
     Trackpad(f32, u32, f32, u32, bool),
-    /// A trackpad pinch to `scale` in `steps` events at the window's centre (engine_debug_post_magnify); held: the
-    /// fingers stay on (the page drawn scaled, not laid out at the new zoom yet).
+    /// A trackpad pinch to `scale` in `steps` events at the window's centre or at --pinch-at
+    /// (engine_debug_post_magnify); held: the fingers stay on (no "ended" phase).
     Pinch(f32, u32, bool),
     Move(f32, f32),
     /// Text typed, character after character (each its key down, its character, its key up).
@@ -226,11 +252,13 @@ struct Args {
     trim: bool,
     redraw_always: bool,
     states: bool,
-    /// --page-zoom on|off: the page can be zoomed (Ctrl and the wheel, Ctrl + - 0, the pinch); --pinch-zoom on|off: the
-    /// trackpad's pinch zooms it; --zoom <percent>: the zoom it opens at.
+    /// --page-zoom on|off: the page can be zoomed (Ctrl and the wheel, Ctrl + - 0) and magnified by the pinch;
+    /// --pinch-zoom on|off: the trackpad's pinch magnifies it as a browser's does, its layout kept; --zoom <percent>: the
+    /// zoom it opens at; --pinch-at x,y: where --pinch happens (the window's centre by default).
     page_zoom: bool,
     pinch_zoom: bool,
     zoom: Option<f32>,
+    pinch_at: Option<(f64, f64)>,
     /// --trackpad px,count,x: the gesture is sideways.
     trackpad_sideways: bool,
     scrollbar: Option<ScrollbarStyle>,
@@ -246,6 +274,10 @@ struct Args {
     type_text: Option<String>,
     stats: bool,
     hidden: bool,
+    /// --resident: the page kept when its window closes, shown again by the next start (resident.rs); --quit-resident:
+    /// the FrogLight kept for this site and page ended.
+    resident: bool,
+    quit_resident: bool,
     /// Run the page's scripts through the JS bridge (--scripts off: the page as compiled).
     scripts: bool,
     self_test: bool,
@@ -328,6 +360,7 @@ fn parse() -> Result<Args, String> {
         page_zoom: true,
         pinch_zoom: true,
         zoom: None,
+        pinch_at: None,
         trackpad_sideways: false,
         scrollbar: None,
         wheel: None,
@@ -342,6 +375,8 @@ fn parse() -> Result<Args, String> {
         type_text: None,
         stats: false,
         hidden: false,
+        resident: false,
+        quit_resident: false,
         scripts: true,
         self_test: false,
         exit_after: None,
@@ -395,6 +430,10 @@ fn parse() -> Result<Args, String> {
             "--page-zoom" => a.page_zoom = value(&mut i)? != "off",
             "--pinch-zoom" => a.pinch_zoom = value(&mut i)? != "off",
             "--zoom" => a.zoom = value(&mut i)?.trim_end_matches('%').parse::<f32>().ok().map(|p| p / 100.0),
+            "--pinch-at" => match floats(&value(&mut i)?)[..] {
+                [x, y] => a.pinch_at = Some((x as f64, y as f64)),
+                _ => return Err("--pinch-at x,y".into()),
+            },
             "--pinch" => {
                 // scale,steps[,hold]: a trackpad pinch through the engine (engine_debug_post_magnify).
                 let text = value(&mut i)?;
@@ -503,6 +542,8 @@ fn parse() -> Result<Args, String> {
             "--stats" => a.stats = true,
             "--steps-after" => a.steps_after = value(&mut i)?.parse().map_err(|_| "--steps-after ms")?,
             "--hidden" => a.hidden = true,
+            "--resident" => a.resident = true,
+            "--quit-resident" => a.quit_resident = true,
             "--scripts" => a.scripts = value(&mut i)? != "off",
             "--renderer" => {
                 a.renderer = Some(match value(&mut i)?.to_ascii_lowercase().as_str() {
@@ -600,6 +641,21 @@ fn main() {
         );
         std::process::exit(64);
     };
+    // A FrogLight kept for this site and page (--resident): told to show its window (or to end), and this one is done.
+    if args.resident || args.quit_resident {
+        let key = resident::key(&bundle, &args.page);
+        if resident::signal(&key, args.quit_resident) {
+            println!("froglight: {} the FrogLight kept for {bundle}", if args.quit_resident { "ended" } else { "showed" });
+            std::process::exit(0);
+        }
+        if args.quit_resident {
+            println!("froglight: no FrogLight kept for {bundle}");
+            std::process::exit(0);
+        }
+        if args.capture.is_none() && !resident::become_resident(&key) {
+            eprintln!("froglight: another FrogLight is starting for {bundle}: not kept");
+        }
+    }
     if let Err(e) = run(args, &bundle) {
         eprintln!("froglight: {e}");
         std::process::exit(1);
@@ -884,6 +940,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         options.behavior = w;
     }
     trace("engine loaded");
+    let snapshot_options = options.clone();
     let mut opened = match &args.site {
         Some(site) => {
             let (w, h) = args.size.unwrap_or((1000, 1000));
@@ -950,6 +1007,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             (e.window_set_hidden_hint)(1);
         }
     }
+    sys::keep_window_while_busy();
     let window = unsafe { (e.window_create)(width, height, c(&title).as_ptr(), 0) };
     js::set_clipboard(e.glfw_get_clipboard, e.glfw_set_clipboard, window);
     if window < 0 {
@@ -1059,6 +1117,52 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
     }
     let mut scripts: Option<lilyframe_host::scripts::Scripts> = None;
+    let mut scripts_started_at: Option<Instant> = None;
+    // The start-up snapshot (snapshot.rs): a page with scripts, as it last was in a window of this size, drawn in place of
+    // the page while its scripts build it.
+    let snapshot_for = |w: i32, h: i32| -> Option<std::path::PathBuf> {
+        let site = args.site.as_deref()?;
+        if capture.is_some() || !snapshot::enabled() {
+            return None;
+        }
+        snapshot::path(site, &page_file, w, h)
+    };
+    let snapshot_path = if world.is_some() { snapshot_for(width, height) } else { None };
+    let mut splash: Option<lilyframe_host::view::View> = snapshot_path.as_ref().filter(|p| p.exists()).and_then(|p| {
+        let clock = Instant::now();
+        match lilyframe_host::open(p, Some(snapshot_options.clone())) {
+            Ok(o) => {
+                println!(
+                    "froglight: start-up snapshot opened in {:.1} ms ({} nodes)",
+                    clock.elapsed().as_secs_f64() * 1000.0,
+                    o.view.page.nodes.len()
+                );
+                let mut v = o.view;
+                if let Some(bar) = args.scrollbar.clone() {
+                    v.bar_style(bar);
+                }
+                Some(v)
+            }
+            Err(err) => {
+                eprintln!("froglight: start-up snapshot not read ({err}): removed");
+                let _ = std::fs::remove_file(p);
+                None
+            }
+        }
+    });
+    // The page's node count and since when it has been that (how settled its structure is), and the window the snapshot
+    // was first drawn in.
+    let mut structure = (0usize, Instant::now());
+    let mut splash_bounds: Option<(f32, f32)> = None;
+    let mut snapshot_saved = false;
+    // --resident (resident.rs): the window's closing caught (it hides, the page goes on), whether it is hidden now, and
+    // when another start asked for it (to tell how long showing it again took).
+    let resident_window = if resident::active() { sys::find_window(&title) } else { None };
+    if let Some(w) = resident_window {
+        resident::catch_close(w);
+    }
+    let mut hidden_window = false;
+    let mut shown_at: Option<Instant> = None;
     // The viewport the scripts last saw: a window resized gives them the new one (innerWidth, media queries, and a
     // resize event, on which VS Code lays its parts out again).
     let mut script_viewport: Option<(f64, f64)> = None;
@@ -1131,7 +1235,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
             let (ws, private) = sys::memory();
             println!(
-                "exit: working set {}, private {}; {} frames drawn while the window was resized; scrolled {:.1} (sideways {:.1} of {:.1}), zoom {:.0} %, pinch {:.2}",
+                "exit: working set {}, private {}; {} frames drawn while the window was resized; scrolled {:.1} (sideways {:.1} of {:.1}), zoom {:.0} %, pinch {:.2} at {:.0},{:.0}",
                 sys::mb(ws),
                 sys::mb(private),
                 LIVE_FRAMES.with(|n| n.get()),
@@ -1139,7 +1243,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 view.scroll_x(),
                 view.max_scroll_x(),
                 view.zoom() * 100.0,
-                view.pinch_scale().0
+                view.pinch_scale().0,
+                view.pinch_scale().1,
+                view.pinch_scale().2
             );
             cpuprof::report();
             break;
@@ -1158,7 +1264,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 // Zoomed: laid out for the window over the zoom, drawn at the device's scale times it.
                 let z = view.zoom();
                 let scale = if ww > 0 { fw as f32 / ww as f32 } else { 1.0 } * z;
-                host.scale = scale;
+                // Magnified by a pinch: text and images rasterized for the pixels they cover on the screen (once the
+                // fingers lifted; stretched while they move).
+                host.scale = scale * view.pinch_raster_scale();
                 let bounds = match viewport {
                     Some((w, h)) => Rect::new(0.0, 0.0, w / z, h / z),
                     None => Rect::new(0.0, 0.0, fw as f32 / scale, fh as f32 / scale),
@@ -1181,7 +1289,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     (e.window_clear)(window);
                     (e.render_set_viewport)(window);
                 }
-                renderer.draw(e, &list, fw, fh, scale, 0xFFFFFFFF);
+                // Magnified by a pinch: the list drawn that much larger (View::frame made it for that).
+                renderer.draw(e, &list, fw, fh, scale * view.pinch_scale().0, 0xFFFFFFFF);
                 unsafe { (e.render_swap_buffers)(window) };
                 LIVE_FRAMES.with(|n| n.set(n.get() + 1));
             };
@@ -1198,6 +1307,39 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if unsafe { (e.window_should_close)(window) } != 0 {
             break;
         }
+        if resident::active() {
+            if resident::take_quit() {
+                break;
+            }
+            if resident::take_close() && !hidden_window {
+                hidden_window = true;
+                // The page as it is now, for a start after this FrogLight ends; what the hidden window does not touch
+                // given back.
+                if splash.is_none()
+                    && scripts_started_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(3))
+                    && let Some(l) = scripts.as_mut().and_then(|s| s.live.as_mut())
+                    && let Some(p) = snapshot_for(width, height)
+                {
+                    let _ = snapshot::save(l, &p);
+                }
+                renderer.release();
+                list = DrawList::new();
+                sys::trim();
+                println!("froglight: window hidden, the page kept (--resident)");
+            }
+            if resident::take_show() {
+                shown_at = Some(Instant::now());
+                // (A run whose windows stay hidden, FROG_WINDOW_HIDDEN_ON_CREATE, keeps it hidden: drawn, not shown.)
+                if let Some(w) = resident_window
+                    && std::env::var_os("FROG_WINDOW_HIDDEN_ON_CREATE").is_none()
+                {
+                    resident::show_window(w);
+                }
+                hidden_window = false;
+                shown = None;
+                settle = 3;
+            }
+        }
         let events: Vec<Event> = EVENTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
         let dirty = !events.is_empty();
         let traced: Vec<String> = if std::env::var_os("FROGLIGHT_TRACE_FRAMES").is_some() {
@@ -1208,6 +1350,15 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         // The input goes to the page's DOM first, as a browser's does (its scripts may cancel it); the view gets what the
         // page did not take. Pointer moves reach the page once per frame (the last one), before anything else it does.
         let mut moved = false;
+        // A key or a press while the start-up snapshot is shown, once the page's scripts run: the page itself shown for
+        // it, and given it (before they run, a press over the snapshot is dropped below).
+        if splash.is_some()
+            && scripts.is_some()
+            && events.iter().any(|e| matches!(e, Event::Key(..) | Event::Char(..) | Event::Button(_, 1, _)))
+        {
+            println!("froglight: start-up snapshot shown until {:.2} s (input)", started.elapsed().as_secs_f64());
+            splash = None;
+        }
         for (index, &ev) in events.iter().enumerate() {
             if moved && !matches!(ev, Event::Move(..)) {
                 moved = false;
@@ -1238,6 +1389,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 }
                 Event::Button(button, action, mods) => {
                     held_mods = mods;
+                    // Over the start-up snapshot: a press would land on the page being built under it, unseen.
+                    if splash.is_some() {
+                        continue;
+                    }
                     let kind = if action == 0 { PointerKind::Up } else { PointerKind::Down };
                     let cancelled = script_input(&mut world, &mut scripts, &mut view, Input::Button(kind, pointer, button as u32, mods));
                     // A press the page cancelled: no focus, no selection (a release always ends what the view had going).
@@ -1326,16 +1481,23 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         let woken = view.wake_at().is_some_and(|t| now >= t)
             || script_wake.is_some_and(|t| now >= t)
             || scripts.as_ref().is_some_and(|s| s.io_pending());
-        let heartbeat = now.duration_since(last_frame) >= heartbeat_every;
-        let asked = capture.is_some()
-            || bench.is_some()
-            || args.self_test
-            || args.redraw_always
-            || dirty
-            || settle > 0
-            || view.animating()
-            || host.webviews.as_ref().is_some_and(|w| w.animating())
-            || woken;
+        // The window hidden (--resident): no frame for its animations or its heartbeat (a caret's blink would spin the
+        // loop, nothing presented to wait on), only for what the page's scripts are due to do or were given.
+        let heartbeat = now.duration_since(last_frame) >= heartbeat_every && !hidden_window;
+        let asked = if hidden_window {
+            woken || dirty
+        } else {
+            capture.is_some()
+                || bench.is_some()
+                || args.self_test
+                || args.redraw_always
+                || dirty
+                || settle > 0
+                || splash.is_some()
+                || view.animating()
+                || host.webviews.as_ref().is_some_and(|w| w.animating())
+                || woken
+        };
         let want = asked || heartbeat;
         let heartbeat_only = heartbeat && !asked;
         if want && !heartbeat_only && std::env::var_os("FROGLIGHT_TRACE_FRAMES").is_some() {
@@ -1378,7 +1540,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         // and images rasterized at their drawn size, as a browser's).
         let zoom = view.zoom();
         let scale = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 } * zoom;
-        host.scale = scale;
+        // Magnified by a pinch: text and images rasterized for the pixels they cover on the screen (once the
+        // fingers lifted; stretched while they move).
+        host.scale = scale * view.pinch_raster_scale();
         let bounds = match viewport {
             Some((w, h)) => Rect::new(0.0, 0.0, w / zoom, h / zoom),
             None => Rect::new(0.0, 0.0, fb_w as f32 / scale, fb_h as f32 / scale),
@@ -1546,8 +1710,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     },
                     Step::Pinch(scale, count, hold) => match e.optional.engine_debug_post_magnify {
                         Some(post) => unsafe {
-                            // As the trackpad gives it: began, `count` events each scaling by the same factor, ended.
-                            let (cx, cy) = (win_w as f64 / 2.0, win_h as f64 / 2.0);
+                            // As the trackpad gives it: began, `count` events each scaling by the same factor, ended; at
+                            // the window's centre or at --pinch-at.
+                            let (cx, cy) = args.pinch_at.unwrap_or((win_w as f64 / 2.0, win_h as f64 / 2.0));
                             let each = (scale as f64).powf(1.0 / count as f64) - 1.0;
                             post(window, 0.0, cx, cy, 2);
                             for _ in 0..count {
@@ -1594,9 +1759,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if let Some(w) = world.as_mut() {
             match scripts.as_mut() {
                 Some(s) => {
-                    for ev in view.take_css_events() {
-                        s.css(w, &mut view, &ev);
-                    }
+                    let events = view.take_css_events();
+                    s.css_events(w, &mut view, &events);
                     // The values the user gave controls in the view (a date input's): input and change events.
                     for (n, value) in view.take_form_inputs() {
                         s.form_input(w, &mut view, n, &value);
@@ -1628,6 +1792,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         s.call_function(w, &mut view, name, "");
                     }
                     scripts = Some(s);
+                    scripts_started_at = Some(Instant::now());
                 }
                 None => {}
             }
@@ -1638,6 +1803,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if let Some(frames) = follow.as_mut().and_then(|f| f.frames(&view, &mut host.webviews)) {
             host.set_frames(frames);
         }
+        // The magnification as it is now (a pinch handled since the scale was set above).
+        host.scale = scale * view.pinch_raster_scale();
+        // The snapshot and the page both drawn: neither gives back the other's faces.
+        host.keep_fonts = splash.is_some();
         if let Err(err) = view.frame(&mut host, &mut list, bounds, scale) {
             if first_error.is_none() {
                 eprintln!("froglight: {err}");
@@ -1649,11 +1818,60 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 std::process::exit(4);
             }
         }
-        // A pinch in progress: the page drawn scaled around the fingers (laid out at the new zoom once they lift).
-        let (pinch, pinch_x, pinch_y) = view.pinch_scale();
-        if pinch != 1.0 {
-            list.scale_about(pinch_x / zoom, pinch_y / zoom, pinch);
+        let nodes = view.page.nodes.len();
+        if nodes != structure.0 {
+            structure = (nodes, Instant::now());
         }
+        // The start-up snapshot drawn in place of the page until the page has settled, the window is resized, a key or
+        // a press comes, or 20 s have gone.
+        let mut snapshot_done = None;
+        if let Some(sp) = splash.as_mut() {
+            let first = *splash_bounds.get_or_insert((bounds.w, bounds.h));
+            // As complete as the snapshot and settled, or settled for a second at half of it: a snapshot taken with more
+            // open (an editor, a list) than the page starts with must not stay over it (VS Code: 1331 nodes against
+            // 906, the snapshot shown its whole 30 s).
+            let of = sp.page.nodes.len();
+            let settled = structure.1.elapsed();
+            let complete = scripts.is_some()
+                && ((nodes * 10 >= of * 9 && settled >= Duration::from_millis(300))
+                    || (nodes * 2 >= of && settled >= Duration::from_secs(1)));
+            let resized = first != (bounds.w, bounds.h);
+            if complete || resized || started.elapsed() >= Duration::from_secs(20) {
+                snapshot_done = Some((sp.page.nodes.len(), resized));
+            } else {
+                list.clear();
+                let _ = sp.frame(&mut host, &mut list, bounds, scale);
+            }
+        }
+        if let Some((of, resized)) = snapshot_done {
+            println!(
+                "froglight: start-up snapshot shown until {:.2} s (the page at {nodes} of its {of} nodes{})",
+                started.elapsed().as_secs_f64(),
+                if resized { ", window resized" } else { "" }
+            );
+            splash = None;
+        }
+        // The first snapshot of this page in a window of this size, once its scripts have settled it (then again when
+        // the window closes).
+        if !snapshot_saved
+            && splash.is_none()
+            && let Some(p) = snapshot_path.as_ref()
+            && scripts_started_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(3))
+            && structure.1.elapsed() >= Duration::from_secs(2)
+        {
+            snapshot_saved = true;
+            if !p.exists()
+                && let Some(l) = scripts.as_mut().and_then(|s| s.live.as_mut())
+            {
+                match snapshot::save(l, p) {
+                    Ok((bytes, ms)) => println!("froglight: start-up snapshot taken ({} KB in {ms:.0} ms)", bytes / 1024),
+                    Err(err) => eprintln!("froglight: start-up snapshot not taken: {err}"),
+                }
+            }
+        }
+        // Magnified by a pinch: the list is drawn that much larger, as a browser's pinch-zoom (View::frame laid it out
+        // for that: the part shown at the window's corner, text made for the pixels it covers, the bars at their size).
+        let draw_scale = scale * view.pinch_scale().0;
         let frame_ms = frame_started.elapsed().as_secs_f64() * 1000.0;
         if view.frames <= 2 || view.frames == 10 {
             trace(&format!("frame {} laid out", view.frames));
@@ -1661,7 +1879,13 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         // A frame drawn only because half a second passed (the heartbeat) that comes out as the picture already on
         // screen is not drawn again: it would cost the GPU and, on Metal, the window's spare drawable, which rest gives
         // back (13.6 MB at 2000x1704).
-        let picture = picture_key(&list, fb_w, fb_h, scale);
+        let picture = picture_key(&list, fb_w, fb_h, draw_scale);
+        // Hidden: laid out for its scripts, not drawn.
+        if hidden_window {
+            last_frame = Instant::now();
+            skipped += 1;
+            continue;
+        }
         if heartbeat_only && target.is_none() && shown == Some(picture) {
             last_frame = Instant::now();
             skipped += 1;
@@ -1677,7 +1901,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 }
             }
         }
-        renderer.draw(e, &list, fb_w, fb_h, scale, 0xFFFFFFFF);
+        renderer.draw(e, &list, fb_w, fb_h, draw_scale, 0xFFFFFFFF);
         if let Some(b) = bench.as_mut()
             && b.started
         {
@@ -1738,11 +1962,15 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             let frames = view.frames;
             // After the frames asked for, and once what moves on its own has come to rest (a scroll easing: the C#
             // host reaches it by drawing at the screen's rate; this capture draws as fast as it can).
-            // A scenario captured step by step runs to its end (TODO-DONE), up to a minute.
+            // A scenario captured step by step runs to its end (TODO-DONE), up to a minute. Otherwise the scripts are
+            // waited for while a timer is due within a second (ten seconds at most), not for one further away: a
+            // carousel's interval never ends, and Edge's screenshot after the page loads shows its first slide (as the
+            // C# host's LilyTopFrame.Idle).
+            let soon = Duration::from_secs(1);
             let scripts_idle = if args.capture_steps.is_some() {
                 world.is_none() || scenario_done || started.elapsed().as_secs() >= 60
             } else {
-                (world.is_none() || scripts.as_ref().is_some_and(|s| s.next_wake().is_none())) && !view.frame_timers_pending()
+                (world.is_none() || scripts.as_ref().is_some_and(|s| !s.wakes_within(soon))) && !view.frame_timers_due_within(soon)
                     || started.elapsed().as_secs() >= 10
             };
             // (A web view without its page or picture yet keeps it waiting up to 15 s.)
@@ -1777,6 +2005,24 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         // Presented even while capturing off screen: a frame never presented leaves its buffers queued in the driver.
         unsafe { (e.render_swap_buffers)(window) };
         shown = Some(picture);
+        if let Some(t) = shown_at.take() {
+            println!("froglight: window shown again, its first frame in {:.1} ms (--resident)", t.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    // The page as the window closes on it, for the next start in a window of this size: once it is complete (a window
+    // closed while its page still starts would leave half a page to the next start).
+    if splash.is_none()
+        && scripts_started_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(3))
+        && let Some(l) = scripts.as_mut().and_then(|s| s.live.as_mut())
+    {
+        let (mut ww, mut wh) = (0, 0);
+        unsafe { (e.window_get_size)(window, &mut ww, &mut wh) };
+        if let Some(p) = snapshot_for(ww, wh) {
+            match snapshot::save(l, &p) {
+                Ok((bytes, ms)) => println!("froglight: start-up snapshot taken on closing ({} KB in {ms:.0} ms)", bytes / 1024),
+                Err(err) => eprintln!("froglight: start-up snapshot not taken: {err}"),
+            }
+        }
     }
     unsafe { (e.window_destroy)(window) };
     Ok(())

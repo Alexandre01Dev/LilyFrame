@@ -68,6 +68,7 @@ input[type="submit" i], input[type="button" i], input[type="reset" i] { padding:
 select, button, input[type="submit" i], input[type="button" i], input[type="reset" i] { cursor: default; }
 a:any-link:focus-visible { outline-offset: 1px; }
 input[type="hidden" i] { display: none; }
+input[type="file" i] { padding: initial; border: initial; background-color: transparent; white-space: pre; cursor: default; }
 input[type="date" i], input[type="datetime-local" i], input[type="month" i], input[type="time" i], input[type="week" i] { font-family: monospace; padding: 0 0 0 1px; white-space: pre; cursor: default; }
 input[type="date" i]:disabled, input[type="datetime-local" i]:disabled, input[type="month" i]:disabled, input[type="time" i]:disabled, input[type="week" i]:disabled { color: rgb(84, 84, 84); background-color: rgba(239, 239, 239, 0.3); }
 select { display: inline-block; box-sizing: border-box; padding: 1px 16px 1px 4px; border: 1px solid #767676; background-color: #ffffff; white-space: pre; }

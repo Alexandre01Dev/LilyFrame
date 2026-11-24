@@ -13,7 +13,7 @@ use crate::values::{collapse, collapse_in_line, is_collapsible};
 use std::collections::HashSet;
 
 /// A counter (CSS Lists 3 §4): its name, its value, and the element whose end ends its scope.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Counter {
     pub name: String,
     pub scope_end: ElementId,
@@ -48,7 +48,14 @@ impl Compilation {
         let mut not_drawn = HashSet::new();
         let mut p = Computed::inherit(c);
         let expanded = expand(declarations.clone(), &mut sink, &mut self.warnings);
+        // Its lengths in viewport units are its element's (a resize restyles it: h5up-forty's `width: calc(100vw + 3em)`
+        // kept the width it had at the last width a media condition flipped at). The C# Generated.
+        let before = std::mem::replace(&mut self.uses_viewport, false);
         self.apply_declarations(&mut p, c, &expanded, &mut sink, &mut not_drawn, false);
+        if self.uses_viewport && self.options.states {
+            self.viewport_elements.insert(element);
+        }
+        self.uses_viewport |= before;
         if p.display == "none" {
             return None;
         }
@@ -58,11 +65,13 @@ impl Compilation {
         if !late {
             self.apply_counters(element, &p);
         }
-        let text = if late && counted { Some(String::new()) } else { self.content(element, &value, &mut sink) };
+        let mut images: Vec<(usize, String)> = Vec::new();
+        let text = if late && counted { Some(String::new()) } else { self.content(element, &value, &mut sink, Some(&mut images)) };
         // A table with no content (a clearfix's " "): a box of its own formatting context, shrunk to nothing.
         let empty_table = declarations.iter().rev().find(|d| d.property == "display").map(|d| lower_invariant(d.value.trim())).as_deref()
             == Some("table")
-            && collapse(text.as_deref().unwrap_or("")).is_empty();
+            && collapse(text.as_deref().unwrap_or("")).is_empty()
+            && images.is_empty();
         if empty_table {
             p.display = "flow-root".into();
         }
@@ -89,8 +98,38 @@ impl Compilation {
         node.strut = Some(Box::new(self.strut_of(&p)));
         node.cursor = p.cursor.clone().unwrap_or_default();
         node.no_pointer = p.pointer_none || !p.visible;
+        // Its mix-blend-mode, as an element's (a duotone's tint: ::after { background: ...; mix-blend-mode: multiply }).
+        node.blend = p.mix_blend;
         let node = self.tree.add_node(node);
-        self.add_generated_text(node, text.as_deref().unwrap_or(""), &p, &mut sink);
+        // Its url() images among its text, each a box of its natural size on the baseline (Chromium's anonymous image;
+        // the C# host's 72060ac9).
+        let text = text.unwrap_or_default();
+        let mut from = 0;
+        for (at, source) in images {
+            self.add_generated_text(node, &text[from..at], &p, &mut sink);
+            from = at;
+            let (width, height) = self.options.image_size.as_ref().and_then(|f| f(&source)).unwrap_or((0.0, 0.0));
+            let address = self.options.resolve_image.as_ref().and_then(|r| r(&source)).unwrap_or_default();
+            let picture = UiStyle {
+                display: UiDisplay::InlineBlock,
+                width: UiLength::Points(width),
+                height: UiLength::Points(height),
+                rgba: FILL_MARKER,
+                ..UiStyle::initial()
+            };
+            let mut image = crate::node::Image::new(&address);
+            image.is_background = true;
+            image.size = "100% 100%".into();
+            image.repeat = "no-repeat".into();
+            image.alpha = if p.visible { p.group_opacity() } else { 0.0 };
+            let mut child = Node::new(picture);
+            child.name = Some(format!("::{which} image"));
+            child.selectable = false;
+            child.background = Some(Box::new(image));
+            let child = self.tree.add_node(child);
+            self.tree.add(node, &[child]);
+        }
+        self.add_generated_text(node, &text[from..], &p, &mut sink);
         if late {
             self.pending_after = Some((node, p.clone(), if counted { Some(value.clone()) } else { None }));
         }
@@ -110,6 +149,34 @@ impl Compilation {
         let shown = if flows { collapse_in_line(text) } else { collapsed };
         let leaf = self.text_leaf(&shown, p);
         self.tree.add(node, &[leaf]);
+    }
+
+    /// Before an element (or its ::after) builds its counters: the counters as they are noted for that place while the
+    /// page is first built (places with the same counters sharing one copy), or put back as they were noted when a change
+    /// builds it again. They went on from the end of the page: each restyle of a cite note's ::before or a list item
+    /// counted it once more, and the page never came back to rest. The C# CountersAt.
+    pub(crate) fn counters_at_place(&mut self, element: ElementId, after: bool) {
+        if self.pass.is_none() {
+            self.counters_used |= !self.counters.is_empty();
+            if !self.counters_used {
+                return;
+            }
+            if self.last_counters[..] != self.counters[..] {
+                self.last_counters = std::rc::Rc::from(self.counters.clone());
+            }
+            self.counters_at.insert((element, after), self.last_counters.clone());
+            return;
+        }
+        if !self.counters_used {
+            return;
+        }
+        // An element the first build did not reach (it was hidden) keeps the counters as they are; one it reached before
+        // the page used counters had none.
+        self.counters = match self.counters_at.get(&(element, after)) {
+            Some(noted) => noted.to_vec(),
+            None if self.built.contains_key(&element) => Vec::new(),
+            None => return,
+        };
     }
 
     /// Drops the counters whose scope ended before `at`.
@@ -219,7 +286,7 @@ impl Compilation {
                     if value.eq_ignore_ascii_case("none") {
                         return None;
                     }
-                    content = Some(self.content(element, value, sink)?);
+                    content = Some(self.content(element, value, sink, None)?);
                 }
             }
         }
@@ -308,7 +375,9 @@ impl Compilation {
         let text = match content {
             Some(text) => Some(text),
             None if ty.len() > 1 && ty.starts_with(['"', '\'']) => Some(unquoted(&ty)),
-            None => counter_text(number, &ty).map(|counted| counted + ". "),
+            // A counter style's representation inside its prefix and suffix (". " for the predefined ones, a page's
+            // @counter-style its own).
+            None => self.represent(number, &ty, 0).map(|counted| counted.prefix + &counted.text + &counted.suffix),
         };
         let Some(text) = text else {
             sink.insert(format!("list-style-type: {ty}"));
@@ -317,7 +386,7 @@ impl Compilation {
         if text.is_empty() {
             return None;
         }
-        let text_width = self.options.text_width.as_ref().and_then(|f| f(&face, size, &text)).unwrap_or(text.encode_utf16().count() as f64 * size / 2.0);
+        let text_width = self.width_of(&face, size, &text, &p).unwrap_or(text.encode_utf16().count() as f64 * size / 2.0);
         let hang = if inside { 0.0 } else { -text_width };
         let style = UiStyle {
             display: UiDisplay::InlineBlock,
@@ -404,6 +473,121 @@ impl Compilation {
         }
     }
 
+    /// `::first-letter` (CSS Pseudo-Elements 4 §2.3; the C# host's FirstLetter, c3519fa1): the first letter of the element's
+    /// first line, with the punctuation before it, in a box of its own styled by the element's `::first-letter` rules
+    /// over what it inherits (a float makes it a drop cap beside the lines, else it stays inline). Its text is the
+    /// element's own or its first block's, through inline boxes, white space at the line's start passed over; nothing
+    /// when the line starts with something else (an image, a flex box). The reasons are returned (marked with the
+    /// pseudo-element).
+    pub(crate) fn first_letter(&mut self, element: ElementId, c: &Computed, children: &mut Vec<NodeId>) -> Option<Vec<String>> {
+        let declarations: Vec<Declaration> = self
+            .pseudo_of
+            .get(&element)?
+            .iter()
+            .filter(|d| d.0 == "first-letter")
+            .map(|d| (*d.1.declaration).clone())
+            .collect();
+        if declarations.is_empty() {
+            return None;
+        }
+        // The first text of the first line: where it is, in whom; where a float goes (in the block whose line it is,
+        // before the inline box the letter is in).
+        let (mut owner, mut leaf, mut at): (Option<NodeId>, Option<NodeId>, usize) = (None, None, 0);
+        let mut block: Option<(Option<NodeId>, usize)> = None;
+        while leaf.is_none() {
+            let list: Vec<NodeId> = match owner {
+                None => children.clone(),
+                Some(o) => self.tree[o].children.clone(),
+            };
+            let found = list.iter().enumerate().find(|&(_, &n)| {
+                let node = &self.tree[n];
+                !(node.name.as_deref() == Some("::marker")
+                    || matches!(node.style.position, UiPosition::Absolute | UiPosition::Fixed)
+                    || node.style.float != UiFloat::None
+                    || node.style.display == UiDisplay::None
+                    || node.text.as_deref().is_some_and(is_collapsible))
+            });
+            let (index, &first) = found?;
+            let node = &self.tree[first];
+            if node.text.is_some() {
+                (leaf, at) = (Some(first), index);
+            } else if node.image.is_none()
+                && node.natural.is_none()
+                && node.control == Control::None
+                && node.field.is_none()
+                && matches!(node.style.display, UiDisplay::Inline | UiDisplay::Block | UiDisplay::FlowRoot)
+            {
+                if node.style.display == UiDisplay::Inline {
+                    block.get_or_insert((owner, index));
+                } else {
+                    block = None;
+                }
+                owner = Some(first);
+            } else {
+                return None;
+            }
+        }
+        let leaf = leaf?;
+        // Its letter: the punctuation before the first letter or digit, that one with its marks.
+        let text: String = self.tree[leaf].text.as_deref().unwrap_or("").trim_start_matches([' ', '\t', '\n', '\r', '\x0C']).to_string();
+        let chars: Vec<(usize, char)> = text.char_indices().collect();
+        let mut k = 0;
+        while k < chars.len() && crate::unicode_classes::is_punctuation(chars[k].1) {
+            k += 1;
+        }
+        if k >= chars.len() || !crate::unicode_classes::is_letter_or_digit(chars[k].1) {
+            return None;
+        }
+        k += 1;
+        while k < chars.len() && crate::unicode_classes::is_combining_mark(chars[k].1) {
+            k += 1;
+        }
+        if k >= chars.len() {
+            return None;
+        }
+        let end = chars[k].0;
+        let mut sink = HashSet::new();
+        let mut not_drawn = HashSet::new();
+        let mut p = Computed::inherit(c);
+        let expanded = expand(declarations, &mut sink, &mut self.warnings);
+        self.apply_declarations(&mut p, c, &expanded, &mut sink, &mut not_drawn, false);
+        let best_effort = self.options.best_effort;
+        let mut style = self.finish(&mut p, c, false, "::first-letter", &mut sink, best_effort);
+        // Not floated, it is an inline box of the line (its display is not its own to choose).
+        if style.float == UiFloat::None {
+            style.display = UiDisplay::Inline;
+        }
+        let backdrop = self.backdrop(&p, &mut not_drawn);
+        self.finish_paint(&mut style, &p, &mut not_drawn, backdrop.is_some());
+        let floated = style.float != UiFloat::None;
+        let mut node = Node::new(style);
+        node.name = Some("::first-letter".into());
+        node.background = backdrop.map(Box::new);
+        node.radii_percent = p.radii_percent;
+        node.strut = Some(Box::new(self.strut_of(&p)));
+        let boxed = self.tree.add_node(node);
+        let letter = self.text_leaf(&text[..end], &p);
+        self.tree.add(boxed, &[letter]);
+        self.tree[leaf].text = Some(text[end..].to_string());
+        // A floated letter in the block itself (a float in an inline box keeps no line beside it), an inline one in its
+        // text's box.
+        let (into, place) = match block {
+            Some(outer) if floated => outer,
+            _ => (owner, at),
+        };
+        match into {
+            None => children.insert(place, boxed),
+            Some(o) => {
+                self.tree[boxed].parent = Some(o);
+                self.tree[o].children.insert(place, boxed);
+            }
+        }
+        sink.extend(not_drawn);
+        let mut reasons: Vec<String> = sink.into_iter().map(|reason| format!("{reason} (::first-letter)")).collect();
+        reasons.sort();
+        Some(reasons)
+    }
+
     /// counter(name[, style]) or counters(name, "separator"[, style]): the counters in scope; None when not readable.
     fn counter_function(&self, token: &str) -> Option<String> {
         let open = token.find('(')?;
@@ -464,13 +648,20 @@ impl Compilation {
         }
         let mut texts = Vec::new();
         for v in values {
-            texts.push(counter_text(v, &style)?);
+            texts.push(self.represent(v, &style, 0)?.text);
         }
         Some(texts.join(&separator))
     }
 
-    /// The text of a `content` value: its strings, `attr()`s and counters, in order; what else it holds is refused.
-    pub(crate) fn content(&mut self, element: ElementId, value: &str, sink: &mut HashSet<String>) -> Option<String> {
+    /// The text of a `content` value: its strings, `attr()`s and counters, in order; its `url()` images, where `images`
+    /// is given and their size is known, as places in that text (byte offsets); what else it holds is refused.
+    pub(crate) fn content(
+        &mut self,
+        element: ElementId,
+        value: &str,
+        sink: &mut HashSet<String>,
+        mut images: Option<&mut Vec<(usize, String)>>,
+    ) -> Option<String> {
         let b = value.as_bytes();
         let mut text = String::new();
         let mut i = 0;
@@ -484,12 +675,21 @@ impl Compilation {
                 i = read_string(value, i, &mut text);
                 continue;
             }
+            // A token runs to a space or a string outside its parentheses (" "counter(x)"\a0 " is three); a string inside
+            // them is passed over whole.
             let mut end = i;
             let mut depth = 0;
             while end < b.len() {
                 let c = value[end..].chars().next().unwrap();
-                if depth == 0 && c.is_whitespace() {
+                if depth == 0 && (c.is_whitespace() || c == '"' || c == '\'') {
                     break;
+                }
+                if depth > 0 && (c == '"' || c == '\'') {
+                    end = match value[end + 1..].find(c) {
+                        Some(close) => end + 1 + close + 1,
+                        None => b.len(),
+                    };
+                    continue;
                 }
                 depth += match c {
                     '(' => 1,
@@ -505,6 +705,14 @@ impl Compilation {
                 text.push_str(self.dom[element].attr(&name).unwrap_or(""));
             } else if (lower.starts_with("counter(") || lower.starts_with("counters(")) && lower.ends_with(')') && self.counter_function(token).is_some() {
                 text.push_str(&self.counter_function(token).unwrap());
+            } else if let Some(images) = images.as_deref_mut()
+                && lower.starts_with("url(")
+                && lower.ends_with(')')
+                && let Some(source) = super::paint::url(token, sink)
+                && self.options.resolve_image.as_ref().and_then(|r| r(&source)).is_some()
+                && self.options.image_size.as_ref().and_then(|f| f(&source)).is_some_and(|(w, h)| w > 0.0 && h > 0.0)
+            {
+                images.push((text.len(), source));
             } else {
                 let shown = match lower.find('(') {
                     Some(p) => format!("{}…)", &lower[..p + 1]),
@@ -561,7 +769,7 @@ fn counter_pairs(value: Option<&str>, fallback: i32) -> Vec<(String, i32)> {
 }
 
 /// A counter's value in a counter style (CSS Counter Styles 3's predefined ones); None for a style not known here.
-fn counter_text(n: i32, style: &str) -> Option<String> {
+pub(crate) fn counter_text(n: i32, style: &str) -> Option<String> {
     Some(match style {
         "decimal" => n.to_string(),
         "decimal-leading-zero" => {

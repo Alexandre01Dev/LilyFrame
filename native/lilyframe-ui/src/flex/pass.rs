@@ -618,6 +618,10 @@ pub(crate) struct Workspace {
     /// container's coordinates), for the run's next layout.
     nested_floats: Vec<(u32, u32)>,
     run_lines: Vec<[f64; 3]>,
+    /// What a run's last layout left at its ends of its blocks' margins (`note_block_margins`): a block's on its first
+    /// line, its top margin and all that collapses with it; a block's on its last line, its bottom margin and all that
+    /// collapses with it.
+    run_block_margins: [Option<(f64, MarginSet)>; 2],
     /// `flex-wrap: balance`'s least costs and the breaks that give them, per line count and item (`collect_lines`).
     balance_costs: Vec<f64>,
     balance_breaks: Vec<u32>,
@@ -1377,7 +1381,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             2 => return true,
             _ => {}
         }
-        let percent = |length: Length| matches!(length, Length::Percent(_));
+        let percent = |length: Length| length.has_percent();
         let source = self.source;
         let style = self.style(slot as u32);
         let mut reads = percent(style.row_gap) || percent(style.column_gap);
@@ -1776,19 +1780,47 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     ratio_height = style.min_height.is_auto() && !scroll_container(&style);
                 }
                 (None, Some(value)) => {
-                    width = Some(transfer(
+                    let mut ratio_width = transfer(
                         value,
                         extra_height,
                         extra_width,
                         ratio,
                         false,
                         style.box_sizing,
-                    ));
+                    );
+                    if self.measuring != node && !self.is_measured(node) {
+                        ratio_width =
+                            self.ratio_width_floor(node, depth, style, ratio_width, (cb_width, cb_height), extra_width)?;
+                    }
+                    width = Some(ratio_width);
                 }
                 _ => {}
             }
         }
         Ok((width, height, ratio_height))
+    }
+
+    /// A width that a box's ratio gives it from its height, no less than its automatic minimum when it is not replaced
+    /// and does not scroll: its min-content size, capped by its maximum (CSS Sizing 4 §5.1; Edge 158, WPT css-sizing
+    /// `aspect-ratio/block-aspect-ratio-015`: `height: 100px; aspect-ratio: 1/2` around a 100 wide child is 100 wide,
+    /// and contributes 100 to a `fit-content` parent, `-056`).
+    #[inline(never)]
+    fn ratio_width_floor(
+        &mut self,
+        node: u32,
+        depth: usize,
+        style: &Style,
+        width: f64,
+        (cb_width, cb_height): (Option<f64>, Option<f64>),
+        extra_width: f64,
+    ) -> Result<f64, PassError> {
+        if !style.min_width.is_auto() || scroll_container(style) || self.source.is_replaced(self.source_of(node)) {
+            return Ok(width);
+        }
+        let minimum =
+            self.intrinsic_content(node, depth, true, true, cb_width, cb_height, None)? + extra_width + scroll_gutter(style);
+        let maximum = dimension(style.max_width, cb_width, extra_width, style).unwrap_or(f64::INFINITY);
+        Ok(width.max(minimum.min(maximum)))
     }
 
     /// The border-box width `node`'s content gives it within `limit` (shrink-to-fit, CSS 2.1 §10.3.5): its max-content
@@ -1837,12 +1869,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 .margin
                 .lengths()
                 .into_iter()
-                .any(|length| matches!(length, Length::Percent(_)))
+                .any(|length| length.has_percent())
                 || style
                     .padding
                     .lengths()
                     .into_iter()
-                    .any(|length| matches!(length, Length::Percent(_))));
+                    .any(|length| length.has_percent()));
         (bits, present, based)
     }
 
@@ -2726,8 +2758,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let compressible = row
             && minimum
             && self.source.is_replaced(self.source_of(node))
-            && (matches!(style.width, Length::Percent(_))
-                || matches!(style.max_width, Length::Percent(_)));
+            && (style.width.has_percent()
+                || style.max_width.has_percent());
         let reference = if compressible {
             Some(0.0)
         } else if row {
@@ -2762,6 +2794,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             _ => minimum,
         };
         let mut result = match specified.or(transferred) {
+            Some(size) if row && specified.is_none() && self.measuring != node && !self.is_measured(node) => {
+                self.ratio_width_floor(node, depth, &style, size, (cb_width, cb_height), extra)?
+            }
             Some(size) => size,
             None => {
                 let size = self
@@ -4060,9 +4095,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             && cross_free > 0.0
             && line_count != 0
         {
-            let count = line_count as f64;
+            // Shared in 64ths as Chromium's `LayoutUnitDiffuser` shares it (Edge 158: 1000 among three lines is
+            // 333.328125, 333.34375 and 333.328125, WPT css-flexbox `flex-lines/multi-line-wrap-with-column-reverse`).
+            let mut diffuser = Diffuser::new(cross_free, line_count);
             for line in &mut self.ws.lines[line_base..line_base + line_count] {
-                line.cross_size += cross_free / count;
+                line.cross_size += diffuser.next();
             }
             cross_free = 0.0;
         }
@@ -4542,12 +4579,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             .map(|&index| auto_count(&self.style(self.ws.items[index as usize].node).margin, row))
             .sum();
         if auto_total > 0 && free > 0.0 {
+            // Each automatic margin in the line's order, its main-start one first, gets its share in 64ths as
+            // Chromium's `LayoutUnitDiffuser` deals it (Edge 158: 160 among three is 53.328125, 53.34375 and 53.328125,
+            // WPT css-flexbox `flexbox-margin-auto-horiz-001`).
+            let mut diffuser = Diffuser::new(free, auto_total);
             for position in positions.clone() {
                 let index = self.ws.line_items[position] as usize;
                 let specified = self.style(self.ws.items[index].node).margin;
                 let item = &mut self.ws.items[index];
-                item.margins =
-                    auto_margins(item.margins, &specified, row, free / auto_total as f64);
+                item.margins = diffused_margins(item.margins, &specified, (row, reverse), &mut diffuser);
             }
             free = 0.0;
         }
@@ -4641,7 +4681,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let mut cross_offset = 0.0;
             if auto_cross {
                 if cross_free >= 0.0 {
-                    let share = cross_free / auto_count(&style.margin, !row) as f64;
+                    let share = unit_div(cross_free, auto_count(&style.margin, !row));
                     margins = auto_margins(margins, &style.margin, !row, share);
                 } else {
                     // Oversized auto-margin items overflow at cross-end, not equally on both sides.
@@ -4899,7 +4939,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 } else {
                     active.resolve()
                 };
-                let run_top = committed + offset;
+                let mut run_top = committed + offset;
                 // The run's floats go where they come: at the top of the line the content before them ends on when
                 // they fit beside it, else below it (at the run's top before any content); then its lines are
                 // broken around them (CSS 2.1 §9.5.1).
@@ -4956,6 +4996,27 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         true,
                     )?;
                     self.ws.float_anchors.truncate(anchors);
+                    // With floats, a block at the run's ends keeps its margins in the run.
+                    self.ws.run_block_margins = [None, None];
+                } else if let Some(top) = self.run_collapsed_top(
+                    committed,
+                    active,
+                    collapsing_first && own_top,
+                    collapsing_first && style.margin_trim & margin_trim::BLOCK_START != 0,
+                ) && (top - run_top).abs() > 1e-9
+                {
+                    // A block on its first line: its top margin collapses as a block child's would.
+                    self.ws.run_statics.truncate(statics_mark);
+                    run_top = top;
+                    lines = self.lay_out_run(
+                        node,
+                        depth,
+                        (child_base, index, end),
+                        result_base,
+                        (Some(inner_width), inner_height),
+                        (content_left, run_top),
+                        true,
+                    )?;
                 }
                 self.ws.nested_floats.truncate(nested);
                 for entry in &mut self.ws.run_statics[statics_mark..] {
@@ -4990,11 +5051,21 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     if let Some(baseline) = lines.last_baseline {
                         last_baseline = Some(run_top + baseline);
                     }
+                    // A block at its ends: its top margin joins its container's when nothing comes before it, its
+                    // bottom one stays pending.
+                    let [top, bottom] = self.ws.run_block_margins;
+                    if collapsing_first
+                        && style.margin_trim & margin_trim::BLOCK_START == 0
+                        && let Some((_, top)) = top
+                    {
+                        first = first.join(top);
+                    }
                     collapsing_first = false;
                     all_through = false;
-                    committed = run_top + lines.height;
-                    active = MarginSet::ZERO;
-                    static_y = committed;
+                    let (margin, after) = bottom.unwrap_or((0.0, MarginSet::ZERO));
+                    committed = run_top + lines.height - margin;
+                    active = after;
+                    static_y = committed + active.resolve();
                 }
                 continue;
             }
@@ -5122,7 +5193,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let auto = auto_count(&child_style.margin, true);
                 if auto > 0 && free > 0.0 {
                     child_margin =
-                        auto_margins(child_margin, &child_style.margin, true, free / auto as f64);
+                        auto_margins(child_margin, &child_style.margin, true, unit_div(free, auto));
                 }
                 // Auto margins take the free space first; otherwise the box goes where it is justified, past the
                 // line's start too unless it is safe.
@@ -5452,6 +5523,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.ws.collapses.push(collapse)?;
             index as u32
         };
+        let (first_baseline, last_baseline) = if style.overflow != Overflow::Visible {
+            self.scroll_container_baselines(record, first_baseline, last_baseline)
+        } else {
+            (first_baseline, last_baseline)
+        };
         let record_mut = &mut self.ws.records[record as usize];
         record_mut.baseline = first_baseline.unwrap_or(f64::NAN);
         record_mut.collapse = collapse;
@@ -5472,6 +5548,21 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         self.floats = outer_space;
         Ok(record)
+    }
+
+    /// A block scroll container's baselines do not leave its border box (Chromium clamps them; Edge 158, WPT css-flexbox
+    /// `alignment/flex-align-baseline-overflow-001`: content pushed 200 px down gives the box its bottom border edge as
+    /// its baseline, 200 px up its top one).
+    #[inline(never)]
+    fn scroll_container_baselines(
+        &self,
+        record: u32,
+        first: Option<f64>,
+        last: Option<f64>,
+    ) -> (Option<f64>, Option<f64>) {
+        let height = self.ws.records[record as usize].height;
+        let clamp = |baseline: f64| baseline.clamp(0.0, height.max(0.0));
+        (first.map(clamp), last.map(clamp))
     }
 
     /// The absolute and fixed children of `parent` (only the fixed ones when `fixed_only`). A positioned box (or the
@@ -6147,7 +6238,7 @@ fn absolute_margins(used: Edges, specified: &EdgeLengths, row: bool, free: f64) 
         return used;
     }
     if free >= 0.0 || !row {
-        return auto_margins(used, specified, row, free / count as f64);
+        return auto_margins(used, specified, row, unit_div(free, count));
     }
     // In horizontal LTR, negative free space goes to the right auto margin.
     let zeroed = auto_margins(used, specified, row, 0.0);
@@ -6272,7 +6363,7 @@ fn static_centered(parent: &Style, child: &Style, horizontal: bool) -> bool {
 /// Whether a box's layout reads its containing block's width: a percentage among the lengths resolved against it
 /// (its width and limits, margins and padding).
 fn percent_of_width(style: &Style) -> bool {
-    let percent = |length: Length| matches!(length, Length::Percent(_));
+    let percent = |length: Length| length.has_percent();
     percent(style.width)
         || percent(style.min_width)
         || percent(style.max_width)
@@ -6290,7 +6381,9 @@ fn intrinsic_key(
     cb_width: Option<f64>,
     cb_height: Option<f64>,
 ) -> ([u64; 2], u8) {
-    let fixed = |length: Length| matches!(length, Length::Points(_));
+    let fixed = |length: Length| {
+        matches!(length, Length::Points(_)) || matches!(length, Length::Calc { .. }) && !length.has_percent()
+    };
     let width = percent_of_width(style)
         || (!row && !fixed(style.width) && !(contribution && fixed(style.height)));
     key([
@@ -6301,7 +6394,7 @@ fn intrinsic_key(
 
 /// Whether a box's layout reads its containing block's height: a percentage height or height limit.
 fn percent_of_height(style: &Style) -> bool {
-    let percent = |length: Length| matches!(length, Length::Percent(_));
+    let percent = |length: Length| length.has_percent();
     percent(style.height) || percent(style.min_height) || percent(style.max_height)
 }
 
@@ -6640,6 +6733,24 @@ fn auto_count(edges: &EdgeLengths, row: bool) -> usize {
 
 fn has_auto_margins(edges: &EdgeLengths, row: bool) -> bool {
     auto_count(edges, row) > 0
+}
+
+/// `used` with each automatic margin on the main axis (`row`) the next share of `diffuser`, its main-start side first
+/// (the right or bottom one when `reverse`).
+fn diffused_margins(used: Edges, specified: &EdgeLengths, (row, reverse): (bool, bool), diffuser: &mut Diffuser) -> Edges {
+    let mut margins = used;
+    for start_side in if reverse { [false, true] } else { [true, false] } {
+        let (auto, margin) = match (row, start_side) {
+            (true, true) => (specified.left.is_auto(), &mut margins.left),
+            (true, false) => (specified.right.is_auto(), &mut margins.right),
+            (false, true) => (specified.top.is_auto(), &mut margins.top),
+            (false, false) => (specified.bottom.is_auto(), &mut margins.bottom),
+        };
+        if auto {
+            *margin = diffuser.next();
+        }
+    }
+    margins
 }
 
 fn auto_margins(used: Edges, specified: &EdgeLengths, row: bool, value: f64) -> Edges {

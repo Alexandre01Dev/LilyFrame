@@ -6,8 +6,9 @@ use core::ffi::c_void;
 
 use crate::style::Style;
 
-/// Document ABI 40: the style's text-indent, word-spacing (38), font-kerning (39); a font size may be 0 (40).
-pub const DOCUMENT_ABI: u32 = 40;
+/// Document ABI 40: the style's text-indent, word-spacing (38), font-kerning (39); a font size may be 0 (40); a
+/// length may be a `calc()` of px and a percentage (41, unit 7; nothing compiles one yet).
+pub const DOCUMENT_ABI: u32 = 41;
 /// The most operations one batch carries (`LF_UI_MAX_OPERATIONS`); a document holds up to 2^20 nodes.
 pub const MAX_OPERATIONS: usize = 10_000;
 pub const DOCUMENT_MAX_NODES: u32 = 1 << 20;

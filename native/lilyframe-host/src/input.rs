@@ -331,8 +331,15 @@ fn distance(a: (f32, f32), b: (f32, f32)) -> f32 {
 impl View {
     /// A pointer event; returns whether the view used it. `cursor` is what the pointer looks like afterwards.
     pub fn pointer(&mut self, host: &mut dyn Host, e: Pointer) -> bool {
-        // Zoomed: the pointer in the page's units (the window's corner fixed).
+        // Magnified by a pinch, then zoomed: the pointer in the page's units (the window's corner fixed). The window's
+        // own bars are not magnified: they read where it is before the magnification (`window_pointer`).
         let mut e = e;
+        let origin = (self.bounds.x * self.zoom, self.bounds.y * self.zoom);
+        self.window_pointer = (e.x, e.y);
+        if self.pinch.magnified() {
+            let at = self.pinch.unmagnify((e.x - origin.0, e.y - origin.1));
+            (e.x, e.y) = (origin.0 + at.0, origin.1 + at.1);
+        }
         if self.zoom != 1.0 {
             e.x = self.bounds.x + (e.x - self.bounds.x * self.zoom) / self.zoom;
             e.y = self.bounds.y + (e.y - self.bounds.y * self.zoom) / self.zoom;
@@ -641,10 +648,11 @@ impl View {
                 continue;
             }
             let port = self.scrollports.get(&n).map_or(self.bounds, |p| p.0);
+            // As far on the screen as the fingers (already in the page's units as shown) or the notch went, magnified or not.
             let delta = if pixels {
                 amount
             } else {
-                self.options.behavior.wheel_delta(amount, if across { port.w } else { port.h } as f64)
+                self.options.behavior.wheel_delta(amount, if across { port.w } else { port.h } as f64) / self.pinch.scale() as f64
             };
             let (x, y) = if across {
                 ((state.x + delta).clamp(0.0, state.max_x), state.y)
@@ -797,7 +805,15 @@ impl View {
     /// The wheel, and the scrollbar's arrows, thumb and track.
     fn scroll_pointer(&mut self, e: &Pointer, local: (f32, f32)) -> bool {
         let g = self.bar_geometry();
-        let p = (e.x, e.y);
+        // The bars' units (the page's at its zoom), from where the pointer is before a pinch's magnification: the bars are
+        // drawn at their own size over a magnified page, and their thumbs follow the pointer as it moves on the screen.
+        let (p, local) = if self.pinch.magnified() {
+            let w = self.window_pointer;
+            let p = (self.bounds.x + (w.0 - self.bounds.x * self.zoom) / self.zoom, self.bounds.y + (w.1 - self.bounds.y * self.zoom) / self.zoom);
+            (p, (p.0 - self.bounds.x, p.1 - self.bounds.y))
+        } else {
+            ((e.x, e.y), local)
+        };
         let on_bar = g.shown && g.bar.contains(p.0, p.1);
         // The sideways bar (a page wider than its window).
         let gx = self.hbar_geometry();
@@ -818,8 +834,12 @@ impl View {
         };
         match e.kind {
             PointerKind::Scroll if self.scrolls() => {
-                let delta = self.options.behavior.wheel_delta(e.notches as f64, self.bounds.h as f64);
-                self.scroll_by(delta, true);
+                // A notch as much on the screen magnified or not (Chromium's): the magnified view moves first.
+                let delta = self.options.behavior.wheel_delta(e.notches as f64, self.bounds.h as f64) as f32;
+                let (_, rest) = self.pan_magnified(0.0, delta / self.pinch.scale());
+                if rest != 0.0 {
+                    self.scroll_by(rest as f64, true);
+                }
                 true
             }
             PointerKind::Pixels if self.scrolls() => {
@@ -827,8 +847,11 @@ impl View {
                     self.scroll_latch = Some(ScrollLatch::Window);
                 }
                 // As the fingers move: at once, from where the page is (a wheel's animation still running stops), on the
-                // elastic band past an end.
-                self.scroll_pixels(e.notches);
+                // elastic band past an end. Magnified by a pinch, the magnified view moves over the page first.
+                let (_, rest) = self.pan_magnified(0.0, e.notches);
+                if rest != 0.0 {
+                    self.scroll_pixels(rest);
+                }
                 true
             }
             PointerKind::Down if e.button == 0 && on_hbar => {
@@ -1260,7 +1283,8 @@ impl View {
         let max = self.field_max_scroll_y(n);
         let now = self.field_scroll_y.get(&n).copied().unwrap_or(0.0);
         let height = self.field_inner(n, true).map(|r| r.h).unwrap_or(0.0);
-        let delta = if pixels { e.notches } else { self.options.behavior.wheel_delta(e.notches as f64, height as f64) as f32 };
+        // As far on the screen as the fingers (already in the page's units as shown) or the notch went, magnified or not.
+        let delta = if pixels { e.notches } else { self.options.behavior.wheel_delta(e.notches as f64, height as f64) as f32 / self.pinch.scale() };
         let next = (now + delta).clamp(0.0, max);
         if next == now {
             // Latched to it, the field keeps the gesture even at its end.

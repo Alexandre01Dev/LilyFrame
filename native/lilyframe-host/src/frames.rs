@@ -131,9 +131,7 @@ impl View {
         if let Some(view) = f.view.as_mut() {
             let events = view.take_css_events();
             if let Some(s) = f.scripts.as_mut() {
-                for e in &events {
-                    s.scripts.css(s.world.as_mut(), view, e);
-                }
+                s.scripts.css_events(s.world.as_mut(), view, &events);
             }
         }
         if let Some(view) = f.view.as_mut() {
@@ -388,10 +386,12 @@ impl View {
         views.chain(timers).min()
     }
 
-    /// Whether the scripts of an iframe's page (or of one inside it) have timers waiting.
-    pub fn frame_timers_pending(&self) -> bool {
+    /// Whether the scripts of an iframe's page (or of one inside it) have a timer due within `within` (a capture waits
+    /// for those, `Scripts::wakes_within`).
+    pub fn frame_timers_due_within(&self, within: std::time::Duration) -> bool {
         self.iframes.values().any(|f| {
-            f.scripts.as_ref().is_some_and(|s| s.scripts.next_wake().is_some()) || f.view.as_ref().is_some_and(|v| v.frame_timers_pending())
+            f.scripts.as_ref().is_some_and(|s| s.scripts.wakes_within(within))
+                || f.view.as_ref().is_some_and(|v| v.frame_timers_due_within(within))
         })
     }
 

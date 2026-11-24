@@ -111,6 +111,12 @@ fn search() -> Option<std::path::PathBuf> {
         && let Some(dir) = exe.parent()
     {
         candidates.push(dir.join("lilyframe_jsbridge.dll"));
+        // macOS and Linux: beside it too, then the bridge's own build in the same repository (native/froglight/target/
+        // release -> native/lilyframe-jsbridge/target/release).
+        for name in ["liblilyframe_jsbridge.dylib", "liblilyframe_jsbridge.so"] {
+            candidates.push(dir.join(name));
+            candidates.push(dir.join("../../../lilyframe-jsbridge/target/release").join(name));
+        }
     }
     if let Ok(home) = std::env::var("USERPROFILE") {
         let home = PathBuf::from(home);
@@ -166,7 +172,41 @@ fn load() -> Option<Api> {
         eprintln!("scripts: the JS bridge from {}", path.display());
         (((api.abi_version)()) == 1).then_some(api)
     }
-    #[cfg(not(windows))]
+    // macOS and Linux: dlopen, as the engine's library (engine.rs), kept for the process.
+    #[cfg(unix)]
+    unsafe {
+        let path = find()?;
+        let library = match crate::engine::os::Library::open(&path) {
+            Ok(library) => library,
+            Err(why) => {
+                eprintln!("scripts: {why}");
+                return None;
+            }
+        };
+        let sym = |name: &[u8]| library.symbol(name);
+        macro_rules! f {
+            ($name:literal) => {
+                std::mem::transmute(sym(concat!($name, "\0").as_bytes())?)
+            };
+        }
+        let api = Api {
+            abi_version: f!("lfjs_abi_version"),
+            new: f!("lfjs_new"),
+            free: f!("lfjs_free"),
+            set_budget: f!("lfjs_set_budget"),
+            call: f!("lfjs_call"),
+            run_jobs: f!("lfjs_run_jobs"),
+            text: f!("lfjs_text"),
+            error: f!("lfjs_error"),
+            result: f!("lfjs_result"),
+            load_bytecode: f!("lfjs_load_bytecode"),
+            load_bytecode_file: sym(b"lfjs_load_bytecode_file\0")
+                .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char) -> i32>(p)),
+        };
+        eprintln!("scripts: the JS bridge from {}", path.display());
+        (((api.abi_version)()) == 1).then_some(api)
+    }
+    #[cfg(not(any(windows, unix)))]
     None
 }
 

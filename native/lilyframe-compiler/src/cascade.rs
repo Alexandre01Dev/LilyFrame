@@ -73,6 +73,8 @@ struct SheetState {
     order: i32,
     unsupported: HashSet<String>,
     warnings: Vec<String>,
+    /// How many of the cascade's @font-face faces it had (they are only added to).
+    font_faces: usize,
 }
 
 /// What a page's stylesheets made in its cascade, kept from one compilation of the page to the next (a page compiled
@@ -84,6 +86,7 @@ pub struct CascadeSeed {
     /// The cascade's state after each input.
     states: Vec<SheetState>,
     entries: Vec<Rc<Entry>>,
+    font_faces: Vec<(String, Vec<String>)>,
     index: Option<Rc<RuleIndex>>,
     stateful: Option<Rc<RuleIndex>>,
     conditional: Option<Rc<RuleIndex>>,
@@ -124,9 +127,12 @@ pub struct Cascade {
     pub warnings: Vec<String>,
     /// The page's @keyframes by name: their keyframes as style rules (selectors, declarations) whose selectors are offsets.
     pub keyframes: HashMap<String, Vec<(String, Vec<crate::css_parser::Declaration>)>>,
+    /// The page's @counter-style rules by name, in the order first met (the last of a name wins, in its place), their
+    /// descriptors as written (the C# `CounterStyles`).
+    pub counter_styles: Vec<(String, Vec<crate::css_parser::Declaration>)>,
     /// The style sheets' @font-face fonts: (face as the platform's are named, e.g. "codicon" or "inter bold italic",
-    /// the file's address as the sheet wrote it, rebased to the site's root).
-    pub font_faces: Vec<(String, String)>,
+    /// its sources' addresses in order, as the sheet wrote them, rebased to the site's root).
+    pub font_faces: Vec<(String, Vec<String>)>,
 }
 
 /// What a change on an element can restyle under it (`Cascade::invalidation`): every element (`all`), or those of
@@ -294,6 +300,7 @@ impl Cascade {
             unsupported: HashSet::new(),
             warnings: Vec::new(),
             keyframes: HashMap::new(),
+            counter_styles: Vec::new(),
             font_faces: Vec::new(),
         }
     }
@@ -319,6 +326,8 @@ impl Cascade {
             self.order = at.order;
             self.unsupported = at.unsupported.clone();
             self.warnings = at.warnings.clone();
+            // The faces of the stylesheets it shares, as when they were added (else the fonts would seem to change).
+            self.font_faces = seed.font_faces[..at.font_faces].to_vec();
             if common == inputs.len() && common == seed.inputs.len() {
                 (self.index, self.stateful, self.conditional) = (seed.index.clone(), seed.stateful.clone(), seed.conditional.clone());
             }
@@ -335,6 +344,7 @@ impl Cascade {
                 order: self.order,
                 unsupported: self.unsupported.clone(),
                 warnings: self.warnings.clone(),
+                font_faces: self.font_faces.len(),
             });
         }
         if common < inputs.len() || common < seed.inputs.len() {
@@ -343,6 +353,7 @@ impl Cascade {
         seed.inputs = inputs;
         seed.states = states;
         seed.entries = self.entries.clone();
+        seed.font_faces = self.font_faces.clone();
     }
 
     /// Gives the seed this cascade's rule indexes (built while the page was compiled), for the next compilation that
@@ -481,12 +492,30 @@ impl Cascade {
                 }
                 Rule::At { .. } => {}
                 Rule::FontFace { declarations } => self.font_face(declarations),
+                Rule::CounterStyle { name, descriptors } => {
+                    // A name of its own (CSS Counter Styles 3 §3): not none, not a CSS-wide keyword, not decimal or disc.
+                    let name = name.trim();
+                    let lower = crate::compiler::lower_invariant(name);
+                    if !name.is_empty()
+                        && !name.contains(' ')
+                        && !matches!(
+                            lower.as_str(),
+                            "none" | "decimal" | "disc" | "initial" | "inherit" | "unset" | "default" | "revert" | "revert-layer"
+                        )
+                    {
+                        match self.counter_styles.iter_mut().find(|(key, _)| key == name) {
+                            Some(entry) => entry.1 = descriptors.clone(),
+                            None => self.counter_styles.push((name.to_string(), descriptors.clone())),
+                        }
+                    }
+                }
             }
         }
     }
 
-    /// An @font-face rule: its family, weight and style named as the platform's faces are, and its first TrueType or
-    /// OpenType source (a WOFF the host cannot read is passed over).
+    /// An @font-face rule: its family, weight and style named as the platform's faces are, and its first TrueType,
+    /// OpenType, WOFF 1.0 or WOFF 2.0 source, its CSS escapes read (VS Code's `CSS.escape`d `file\:\/\/\/…`): a WOFF
+    /// is decoded to its sfnt when the site's faces are registered (`woff::font_file`).
     fn font_face(&mut self, declarations: &[crate::css_parser::Declaration]) {
         let value = |name: &str| declarations.iter().rev().find(|d| d.property == name).map(|d| d.value.trim().to_string());
         let Some(family) = value("font-family") else { return };
@@ -500,26 +529,44 @@ impl Cascade {
             })
             .unwrap_or(400);
         let italic = value("font-style").is_some_and(|s| s.starts_with("italic") || s.starts_with("oblique"));
-        let mut file = None;
+        // Every source of a format the host reads, in order: the first that loads is the face's (as a browser falls
+        // back to the next source when one fails).
+        let mut files = Vec::new();
         for part in src.split(',') {
             let part = part.trim();
             let Some(open) = part.find("url(") else { continue };
             let Some(close) = part[open..].find(')') else { continue };
-            let address = part[open + 4..open + close].trim().trim_matches(['"', '\'']).to_string();
+            let address = css_unescape(part[open + 4..open + close].trim().trim_matches(['"', '\'']));
             let format = part.to_ascii_lowercase();
             let lower = address.to_ascii_lowercase();
             let path = lower.split(['?', '#']).next().unwrap_or("");
-            let readable = format.contains("truetype") || format.contains("opentype")
-                || ((path.ends_with(".ttf") || path.ends_with(".otf")) && !format.contains("format("));
+            // Its format() by its exact name: truetype, opentype (their -variations too), woff or woff2 (WOFF 1.0 and 2.0,
+            // decoded to their sfnt); embedded-opentype (an .eot, which only names "opentype" inside it) and svg are not
+            // read. Without format(), by its file's extension: .ttf, .otf, .woff or .woff2 (the C# host's CssCascade).
+            let named = format.find("format(").map(|at| {
+                let rest = &format[at + 7..];
+                rest[..rest.find(')').unwrap_or(rest.len())].trim().trim_matches(['"', '\'']).trim().to_string()
+            });
+            let readable = match &named {
+                Some(name) => matches!(
+                    name.as_str(),
+                    "truetype" | "opentype" | "truetype-variations" | "opentype-variations" | "woff" | "woff-variations"
+                        | "woff2" | "woff2-variations"
+                ),
+                None => {
+                    path.ends_with(".ttf") || path.ends_with(".otf") || path.ends_with(".woff") || path.ends_with(".woff2")
+                }
+            };
             if readable {
-                file = Some(address);
-                break;
+                files.push(address);
             }
         }
-        let Some(file) = file else { return };
+        if files.is_empty() {
+            return;
+        }
         let face = format!("{family}{}{}", if weight >= 600 { " bold" } else { "" }, if italic { " italic" } else { "" });
         if !self.font_faces.iter().any(|(f, _)| *f == face) {
-            self.font_faces.push((face, file));
+            self.font_faces.push((face, files));
         }
     }
 
@@ -1270,6 +1317,17 @@ fn find_word(text: &str, word: &str, from: usize) -> Option<usize> {
         }
     }
     None
+}
+
+/// An address with its CSS escapes read as a CSS string's are (`\:` is `:`, `\2F ` is `/`); as it is without any.
+pub fn css_unescape(address: &str) -> String {
+    if !address.contains('\\') {
+        return address.to_string();
+    }
+    let mut text = String::new();
+    // Read as a string between two NULs (a character no address holds).
+    crate::compiler::pseudo::read_string(&format!("\0{address}\0"), 0, &mut text);
+    text
 }
 
 /// `^\s*(?:url\(\s*(?<q>['"]?)(?<url>[^'")]*)\k<q>\s*\)|(?<q2>['"])(?<url>[^'"]*)\k<q2>)`, ignoring case: the url

@@ -22,7 +22,7 @@ impl Compilation {
         let html = elements[0].node;
         let body = elements.iter().find(|e| e.tag == "body" && self.tree[e.node].parent == Some(html)).map(|e| e.node);
         for n in std::iter::once(html).chain(body) {
-            self.viewport_inputs.insert(n, (self.tree[n].style.overflow, self.tree[n].style.rgba));
+            self.viewport_inputs.insert(n, (self.tree[n].style.overflow, self.tree[n].style.rgba, self.tree[n].background.clone()));
         }
         let from = match body {
             Some(b) if self.tree[html].style.overflow == UiOverflow::Visible => b,
@@ -35,17 +35,31 @@ impl Compilation {
         };
         self.tree[from].style.overflow = UiOverflow::Visible;
         self.moved_to_viewport.insert(from, (true, false));
-        // The canvas: the root's background, or the body's when the root's is transparent.
-        let painted = if self.tree[html].style.rgba & 0xFF != 0 {
-            Some(html)
-        } else {
-            body.filter(|&b| self.tree[b].style.rgba & 0xFF != 0)
+        // The canvas: the root's background, or the body's when the root's is none (a transparent colour and no image;
+        // CSS Backgrounds 3 §2.11.2; the C# host's d3979b61). Its colour is the canvas's; its images are the root
+        // element's, positioned in its box and painted over the whole canvas (the host's view: the root element's
+        // background images). A box with images and no colour has the fill marker for them, which is no colour.
+        let paints = |this: &Self, n: NodeId| {
+            let rgba = this.tree[n].style.rgba;
+            (rgba & 0xFF != 0 && rgba != FILL_MARKER) || this.tree[n].background.is_some()
         };
-        let canvas = painted.map_or(0, |p| self.tree[p].style.rgba);
+        let painted = if paints(self, html) { Some(html) } else { body.filter(|&b| paints(self, b)) };
+        let canvas = match painted {
+            Some(p) if self.tree[p].style.rgba != FILL_MARKER => self.tree[p].style.rgba,
+            _ => 0,
+        };
         if let Some(p) = painted {
+            let images = self.tree[p].background.clone();
             self.tree[p].style.rgba = 0;
             let overflow_moved = self.moved_to_viewport.get(&p).is_some_and(|m| m.0);
             self.moved_to_viewport.insert(p, (overflow_moved, true));
+            if let Some(images) = images {
+                self.tree[p].background = None;
+                self.tree[html].background = Some(images);
+                self.tree[html].style.rgba = FILL_MARKER;
+                let overflow_moved = self.moved_to_viewport.get(&html).is_some_and(|m| m.0);
+                self.moved_to_viewport.insert(html, (overflow_moved, true));
+            }
         }
         CompiledViewport { overflow, scrollbar_width: self.tree[html].style.scrollbar_width, canvas_rgba: canvas, scrollbar }
     }
@@ -56,11 +70,12 @@ impl Compilation {
             if let Some(kept) = self.kept(element) {
                 return kept;
             }
-            // Under an element shown again (no display: none above it any more), what is under it is built again whatever
-            // its own values: it was built hidden (no struts, nothing noted). Under one now hidden, what nothing else
-            // changes keeps its node, as the C# host keeps it: it is not drawn, and a width pass rebuilding it hidden
-            // gave a navbar's collapsed items records without their strut (sb-grayscale's MDIA no longer the C#'s).
-            if self.hidden_elements.contains(&element) && !hidden {
+            // Under an element whose display: none above it came or went, what is under it is built again whatever its own
+            // values: hidden now as the page compiled at this width or in this state builds it (no struts, nothing noted),
+            // or shown again. Keeping what nothing else changed (43ee119, then the C# host's way) made a node depend on the
+            // changes before: a navbar's collapsed items kept their strut from rest but lost it when a width rebuilt them
+            // hidden, and kept so once shown again. The C# host's Build, since lf-lily-unapplied.
+            if self.hidden_elements.contains(&element) != hidden {
                 self.pass.as_mut().unwrap().inherit_changed.insert(element);
             }
         }
@@ -153,19 +168,19 @@ impl Compilation {
             }
         }
         let replaced_tags = [
-            "img", "input", "select", "textarea", "video", "audio", "canvas", "iframe", "svg", "object", "embed", "picture", "progress",
-            "meter", "math",
+            "img", "input", "select", "textarea", "video", "audio", "canvas", "iframe", "svg", "object", "embed", "progress", "meter",
+            "math",
         ];
         if !inside
             && field.is_none()
             && media.is_none()
             && !iframe
             && !is_button(&self.dom, element)
+            && !is_file_input(&self.dom, element)
             && date_input_type(&self.dom, element).is_none()
             && replaced_tags.contains(&tag.as_str())
             && (tag != "object" || self.dom[element].has_attr("data"))
         {
-            let e = &self.dom[element];
             let sized = match tag.as_str() {
                 "img" => self.natural_size(element).is_some(),
                 // An object showing an image: as an img (its data's natural size).
@@ -180,7 +195,9 @@ impl Compilation {
                         && (!is_list_box(&self.dom, element)
                             || self.options.font_metrics.as_ref().and_then(|m| m(&self.face_of(&c), c.font_size)).is_some())
                 }
-                "svg" => !(e.has_attr("viewbox") && !e.has_attr("width") && !e.has_attr("height")),
+                // An outer svg: its width and height attributes, its CSS size and its ratio (one with a view box alone
+                // and an auto size is stretched across its containing block, as in Chromium: `replaced`).
+                "svg" => true,
                 _ => false,
             };
             if !sized {
@@ -205,6 +222,10 @@ impl Compilation {
         // Its outer shadows (drawn under its background: a transparent box still gets a fill command for them).
         let shadows = if inside { None } else { shadows_of(&c) };
         if shadows.is_some() && style.rgba & 0xFF == 0 {
+            style.rgba = FILL_MARKER;
+        }
+        // A backdrop-filter on a transparent box too: the fill command is where its layer, and its backdrop, are drawn.
+        if !inside && !none && c.backdrop_filter.is_some() && style.rgba & 0xFF == 0 {
             style.rgba = FILL_MARKER;
         }
         // Its strut's line height as a number, zero included: line-height: 0 is not normal.
@@ -243,6 +264,16 @@ impl Compilation {
                 Some(f) if f.drawn => Some(f.to_filter(c.color).unwrap_or_default()),
                 Some(f) => f.to_filter(c.color),
                 None => None,
+            };
+            // Its lines ellipsized where they pass its content edge: a block container that clips its overflow sideways.
+            node.text_overflow = c.text_overflow_ellipsis
+                && node.style.overflow != UiOverflow::Visible
+                && !matches!(node.style.display, UiDisplay::Inline | UiDisplay::Contents);
+            node.clip_path = if none { None } else { c.clip_path.as_deref().cloned().map(Box::new) };
+            node.blend = if none { 0 } else { c.mix_blend };
+            node.backdrop = match c.backdrop_filter.as_deref() {
+                Some(f) if !none => Some(Box::new(crate::node::Backdrop { filter: f.to_filter(c.color).unwrap_or_default(), opacity: f.opacity })),
+                _ => None,
             };
             // background-clip as the host paints it (text: as border-box, reported).
             node.background_clip = match c.background_clip.as_deref() {
@@ -363,7 +394,9 @@ impl Compilation {
                 self.check_text(&c, &mut own);
             }
         }
-        // Its counters (CSS Lists 3 §4): what went out of scope dropped, then its own resets, increments, sets.
+        // Its counters (CSS Lists 3 §4): those of its place in the page (built again: as the page's build found them),
+        // what went out of scope dropped, then its own resets, increments, sets.
+        self.counters_at_place(element, false);
         self.prune_counters(element);
         let mut ordinal = None;
         if !inside {
@@ -440,6 +473,45 @@ impl Compilation {
                 self.tree.add(node, &[id]);
                 elements.push(CompiledElement { tag: self.dom[option].tag.clone(), node: id, unsupported: Vec::new(), not_drawn: Vec::new() });
             }
+            return node;
+        }
+        // A file input as Chromium builds it: the platform's button ("Choose File"), 4 px before its text ("No file chosen"),
+        // both in the language of the platform's interface (Edge 158 on a French Windows: "Choisir un fichier", "Aucun
+        // fichier n'a été sélectionné"), side by side on their baseline; its box as wide as they are (the C# host's
+        // ef0ca364).
+        if !inside && is_file_input(&self.dom, element) {
+            let (pick, nothing) = file_input_labels(self.dom[element].has_attr("multiple"));
+            let s = &mut self.tree[node].style;
+            s.display = if s.display == UiDisplay::Block { UiDisplay::Flex } else { UiDisplay::InlineFlex };
+            s.align_items = UiAlign::Baseline;
+            let mut shown = c.clone();
+            shown.white_space = "pre".into();
+            shown.selectable = false;
+            let px = UiLength::Points;
+            let mut face = Node::new(UiStyle {
+                display: UiDisplay::InlineFlex,
+                justify_content: UiJustifyContent::Center,
+                align_items: UiAlign::Center,
+                shrink: 0.0,
+                box_sizing: UiBoxSizing::BorderBox,
+                padding: UiEdgeLengths::new(px(6.0), px(1.0), px(6.0), px(1.0)),
+                border: UiEdges::new(2.0, 2.0, 2.0, 2.0),
+                border_rgba: 0x0000_00FF,
+                rgba: 0xF0F0_F0FF,
+                margin: UiEdgeLengths::new(px(0.0), px(0.0), px(4.0), px(0.0)),
+                ..UiStyle::initial()
+            });
+            face.name = Some("::file-selector-button".into());
+            face.control = Control::Button;
+            face.strut = Some(Box::new(self.strut_of(&shown)));
+            face.cursor = c.cursor.clone().unwrap_or_default();
+            let face = self.tree.add_node(face);
+            let mut label = shown.clone();
+            label.text_align = "center".into();
+            let pick = self.text_leaf(pick, &label);
+            self.tree.add(face, &[pick]);
+            let nothing = self.text_leaf(nothing, &shown);
+            self.tree.add(node, &[face, nothing]);
             return node;
         }
         // A date or time input as Chromium builds it (the C# host's): its fields in the platform's short date and time
@@ -615,10 +687,11 @@ impl Compilation {
         if let Some(a) = after {
             // ::after's counters, and its content when it shows them, after the element's children.
             if let Some((late_node, late_style, late_content)) = after_counters {
+                self.counters_at_place(element, true);
                 self.prune_counters(element);
                 self.apply_counters(element, &late_style);
                 if let Some(counted) = late_content {
-                    let text = self.content(element, &counted, &mut own).unwrap_or_default();
+                    let text = self.content(element, &counted, &mut own, None).unwrap_or_default();
                     self.add_generated_text(late_node, &text, &late_style, &mut own);
                 }
                 self.unsupported.extend(own.iter().cloned());
@@ -663,11 +736,11 @@ impl Compilation {
                 }
             }
         }
-        // Table parts out of place get the anonymous boxes CSS gives them (CSS 2.1 §17.2.1).
-        if !inside {
-            let d = self.tree[node].style.display;
-            anonymous_table_boxes(&mut self.tree, d, &mut children);
-        }
+        // Table parts out of place get the anonymous boxes CSS gives them (CSS 2.1 §17.2.1), hidden ones too: the core
+        // takes no table cell outside a row, shown or not (fx-media-queries under 600 px: its thead hidden, its rows
+        // blocks, their th still cells, and the core refused the page). The C# Build.
+        let d = self.tree[node].style.display;
+        anonymous_table_boxes(&mut self.tree, d, &mut children);
         // A <button>: its content in one anonymous block, centred in it from top to bottom.
         let d = self.tree[node].style.display;
         if !inside && tag == "button" && (d == UiDisplay::InlineBlock || d == UiDisplay::Block) {
@@ -685,7 +758,20 @@ impl Compilation {
             self.tree.add(node, &[content]);
             return node;
         }
-        // A list item's marker in its first line.
+        // Its first letter's box (::first-letter), then a list item's marker before it in its first line.
+        if !inside
+            && let Some(reasons) = self.first_letter(element, &c, &mut children)
+            && !reasons.is_empty()
+        {
+            let compiled = &mut elements[element_at];
+            for reason in &reasons {
+                if !compiled.unsupported.contains(reason) {
+                    compiled.unsupported.push(reason.clone());
+                }
+            }
+            compiled.unsupported.sort_by(|a, b| super::ordinal(a, b));
+            self.unsupported.extend(reasons);
+        }
         if list_item {
             let mut marker_sink = HashSet::new();
             let marker = self.marker(element, &c, ordinal.unwrap_or(0), &mut marker_sink);
@@ -693,7 +779,7 @@ impl Compilation {
                 None
             } else {
                 match marker {
-                    None => (c.list_style_type != "none").then(|| "list-item markers".to_string()),
+                    None => (c.list_style_type != "none" && c.visible).then(|| "list-item markers".to_string()),
                     Some(m) => {
                         if self.place_marker(m, &mut children, c.list_inside) {
                             None
@@ -729,6 +815,12 @@ impl Compilation {
 
     /// A text leaf in the element's text style: its size, line height, spacing, face, colour, underline.
     pub(crate) fn text_leaf(&mut self, text: &str, c: &Computed) -> NodeId {
+        self.text_leaf_split(text, c, true)
+    }
+
+    /// A text leaf (see the C# `TextLeaf`). A text its face lacks characters of (`CompileOptions::font_fallback`; `split`)
+    /// is an anonymous inline box ("#text-runs", no font of its own) holding a leaf per run, each in the face that draws it.
+    pub(crate) fn text_leaf_split(&mut self, text: &str, c: &Computed, split: bool) -> NodeId {
         // Arabic letters in their joined forms (the leaf is laid out and drawn a character at a time).
         let shaped = crate::arabic::shape(text);
         let text: &str = &shaped;
@@ -748,6 +840,7 @@ impl Compilation {
         let text = match c.text_other.get("text-transform").map(String::as_str) {
             Some("uppercase") => upper_invariant(text),
             Some("lowercase") => lower_invariant(text),
+            Some("capitalize") => capitalized(text),
             _ => text.to_string(),
         };
         // Its glyphs' fill: -webkit-text-fill-color over its colour.
@@ -817,17 +910,50 @@ impl Compilation {
             overline: c.overline_own || c.overline_inherited,
             line_through: c.line_through_own || c.line_through_inherited,
             decoration_rgba: if lines == color { 0 } else { lines },
+            shadow: text_shadow_of(c),
             decoration_style,
         };
-        let mut n = Node::text(&text, ts, Some(leaf));
-        n.name = Some("#text".into());
-        n.selectable = c.selectable;
-        n.no_pointer = c.pointer_none || !c.visible;
-        n.line_height_fixed = c.line_height_kind == LineHeightKind::Length;
-        n.selection_rgba = c.selection_background.unwrap_or(0);
-        n.selection_text_rgba = c.selection_text.unwrap_or(0);
-        n.cursor = c.cursor.clone().unwrap_or_default();
-        self.tree.add_node(n)
+        let make = |part: &str, part_face: Option<String>| -> Node {
+            let mut n = Node::text(part, TextStyle { face: part_face, ..ts.clone() }, Some(leaf));
+            n.name = Some("#text".into());
+            n.selectable = c.selectable;
+            n.no_pointer = c.pointer_none || !c.visible;
+            n.line_height_fixed = c.line_height_kind == LineHeightKind::Length;
+            n.selection_rgba = c.selection_background.unwrap_or(0);
+            n.selection_text_rgba = c.selection_text.unwrap_or(0);
+            n.cursor = c.cursor.clone().unwrap_or_default();
+            n
+        };
+        // Characters its face lacks: drawn from the fonts Edge falls back to, a leaf a run, in an inline box of no font
+        // (its lines keep the element's own strut; a run's font lifts a line only with line-height normal, as Blink's
+        // fallback fonts do: the host's document gives a run of an explicit line height its element's metrics).
+        if split {
+            if let Some(face) = ts.face.clone() {
+                if let Some(runs) = self.fallback_runs(&text, &face, c) {
+                    let mut wrapper = Node::new(UiStyle {
+                        display: UiDisplay::Inline,
+                        writing_mode: leaf.writing_mode,
+                        text_direction: leaf.text_direction,
+                        white_space: leaf.white_space,
+                        text_align: leaf.text_align,
+                        ..UiStyle::initial()
+                    });
+                    wrapper.name = Some("#text-runs".into());
+                    wrapper.selectable = c.selectable;
+                    wrapper.no_pointer = c.pointer_none || !c.visible;
+                    wrapper.cursor = c.cursor.clone().unwrap_or_default();
+                    let id = self.tree.add_node(wrapper);
+                    let children: Vec<NodeId> = runs
+                        .into_iter()
+                        .map(|(part, part_face)| self.tree.add_node(make(&part, Some(part_face.unwrap_or_else(|| face.clone())))))
+                        .collect();
+                    self.tree.add(id, &children);
+                    return id;
+                }
+            }
+        }
+        let face = ts.face.clone();
+        self.tree.add_node(make(&text, face))
     }
 
     /// The face of a leaf or a strut: None without the host's faces, or one it does not have in best effort.
@@ -1113,7 +1239,7 @@ pub fn is_replaced(dom: &crate::html::Dom, element: ElementId) -> bool {
     if tag == "object" {
         return dom[element].has_attr("data");
     }
-    matches!(tag, "img" | "svg" | "video" | "audio" | "canvas" | "iframe" | "embed" | "picture" | "progress" | "meter" | "math" | "select")
+    matches!(tag, "img" | "svg" | "video" | "audio" | "canvas" | "iframe" | "embed" | "progress" | "meter" | "math" | "select")
 }
 
 /// An input's type, lower case ("" for none); None for another element.
@@ -1391,6 +1517,22 @@ fn native_field_look(c: &Computed) -> bool {
 }
 
 /// A button: `<button>`, or an `<input>` of type submit, button or reset.
+/// An <input type=file>.
+pub fn is_file_input(dom: &crate::html::Dom, element: ElementId) -> bool {
+    let e = &dom[element];
+    e.tag == "input" && e.attr("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("file"))
+}
+
+/// A file input's button and text in the platform's interface language, as Chromium's strings say them.
+fn file_input_labels(multiple: bool) -> (&'static str, &'static str) {
+    match crate::site::ui_language() {
+        "fr" => (if multiple { "Choisir des fichiers" } else { "Choisir un fichier" }, "Aucun fichier n\u{2019}a été sélectionné"),
+        "de" => (if multiple { "Dateien auswählen" } else { "Datei auswählen" }, "Keine ausgewählt"),
+        "es" => (if multiple { "Elegir archivos" } else { "Elegir archivo" }, "No se eligió ningún archivo"),
+        _ => (if multiple { "Choose Files" } else { "Choose File" }, "No file chosen"),
+    }
+}
+
 pub fn is_button(dom: &crate::html::Dom, element: ElementId) -> bool {
     let e = &dom[element];
     e.tag == "button" || e.tag == "input" && matches!(e.attr("type").unwrap_or("").trim().lower_invariant().as_str(), "submit" | "button" | "reset")
@@ -1598,6 +1740,51 @@ fn line_height_unit(kind: LineHeightKind) -> UiLineHeightUnit {
         LineHeightKind::Length => UiLineHeightUnit::Length,
         LineHeightKind::Number => UiLineHeightUnit::Number,
     }
+}
+
+/// text-transform: capitalize (CSS Text 3 §2.1): each word's first letter in upper case, the words between spaces as
+/// Chromium splits them (punctuation before a letter passed over, a digit first leaves the word as it is; the C# host's
+/// Capitalized, 59e1c552).
+fn capitalized(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut word_start = true;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            word_start = true;
+            out.push(ch);
+            continue;
+        }
+        if word_start && crate::unicode_classes::is_letter(ch) {
+            let upper = upper_invariant(ch.encode_utf8(&mut [0; 4]));
+            if upper.chars().count() == 1 {
+                out.push_str(&upper);
+            } else {
+                out.push(ch);
+            }
+            word_start = false;
+            continue;
+        }
+        if word_start && crate::unicode_classes::is_digit(ch) {
+            word_start = false;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// A text leaf's text-shadow as the view draws it (None for none): each shadow's offset, its standard deviation (half its
+/// blur radius, as box-shadow's), its colour (the text's when it has none) faded as the text is; the transparent ones
+/// left out (the C# host's TextShadowOf, bc2aa088).
+fn text_shadow_of(c: &Computed) -> Option<crate::filter::NodeFilter> {
+    let shadows = c.text_shadows.as_deref().filter(|s| !s.is_empty())?;
+    let ops: Vec<crate::filter::FilterOp> = shadows
+        .iter()
+        .filter_map(|s| {
+            let rgba = fade(s.rgba.unwrap_or(c.color), if c.visible { c.group_opacity() } else { 0.0 });
+            (rgba & 0xFF != 0).then(|| crate::filter::FilterOp::text_shadow(s.x as f32, s.y as f32, (s.blur / 2.0) as f32, rgba))
+        })
+        .collect();
+    (!ops.is_empty()).then(|| crate::filter::NodeFilter::new(ops))
 }
 
 /// A colour with an opacity applied to its alpha.
