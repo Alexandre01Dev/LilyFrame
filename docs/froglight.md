@@ -495,7 +495,10 @@ what is left being checkboxes, radio buttons and SVG images. The `iframe` page a
 Then, through `lilyframe_host::scripts` (shared, behind the `JsWorld` trait a host implements):
 
 - **After the first frame**: the DOM goes to `__lily_load`, the bundle's bytecode envelopes to `lfjs_load_bytecode`,
-  then `__lily_run` runs the scripts.
+  then `__lily_run` runs the scripts. The load gives the colour scheme the page was compiled for (`colorScheme`: a
+  `--site` page's options, else the system's; a bundle, the system's, as LilyFrameDesktop compiles one; the C# host's
+  8fc8de90): `matchMedia('(prefers-color-scheme: dark)')` answers as the style sheets, and a page that picks its theme
+  in script (Bootstrap's color-modes.js: bs5-album) is drawn dark on a dark system, as Edge draws it.
 - **Each frame**: `__lily_pump(now)` runs the timers due, `requestAnimationFrame` among them; the window wakes when the
   next one is due.
 - **Input**: presses and releases become `mousedown`, `mouseup` and `click` on the element under the pointer; keys

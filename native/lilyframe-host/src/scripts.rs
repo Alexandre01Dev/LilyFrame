@@ -252,6 +252,10 @@ impl Scripts {
             }
             walk(&tree, None, &mut text_parent, &mut styles);
         }
+        // prefers-color-scheme as the page was compiled for it: a page compiled here, its options' (the system's unless
+        // chosen); a bundle, the system's, as LilyFrameDesktop compiles one. A page that picks its theme in script
+        // (Bootstrap's color-modes.js) gets the same answer as its style sheets (the C# host's 8fc8de90).
+        let dark = live.as_ref().map_or_else(lilyframe_compiler::site::platform_dark, |l| l.color_scheme_dark());
         let element_node: HashMap<i32, usize> = dom.map.iter().map(|&(e, n)| (e, n as usize)).collect();
         let node_element = dom.map.iter().map(|&(e, n)| (n as usize, e)).collect();
         let mut scripts = Scripts {
@@ -283,11 +287,12 @@ impl Scripts {
             }
         }
         let load = format!(
-            "{{\"href\":{},\"name\":{},\"viewport\":[{},{},1],\"document\":{}}}",
+            "{{\"href\":{},\"name\":{},\"viewport\":[{},{},1],\"colorScheme\":\"{}\",\"document\":{}}}",
             json::quote(&dom.href),
             json::quote(name),
             viewport.0,
             viewport.1,
+            if dark { "dark" } else { "light" },
             dom.document
         );
         scripts.call(world, view, "__lily_load", &load);

@@ -303,6 +303,12 @@ impl LiveSite {
         &self.root
     }
 
+    /// Whether the page is compiled for a dark colour scheme (`prefers-color-scheme`): its options' choice, else the
+    /// system's, as the compiler answers its media queries.
+    pub fn color_scheme_dark(&self) -> bool {
+        self.options.color_scheme_dark.unwrap_or_else(lilyframe_compiler::site::platform_dark)
+    }
+
     /// The page's folder (an iframe's srcdoc page: its parent page's).
     pub fn directory(&self) -> &str {
         &self.directory
