@@ -3492,6 +3492,30 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 self.ws.grid_items[item].contributions[axis][kind] = value;
                 return Ok(value);
             }
+            // An item stretched to its rows whose content's width follows its height: that content at the height they
+            // stretch it to (CSS Grid 2 §12.1 step 3; WPT css-grid `grid-items/grid-item-inline-contribution-003`).
+            if let Some(height) = height
+                && style.aspect_ratio.is_none()
+                && style.width.is_auto()
+                && !style.min_width.is_keyword()
+                && !style.max_width.is_keyword()
+                && !scroll_container(&style)
+                && entry.subgrid == 0
+                && self.carried_of(&entry).is_none()
+                && self.stretched_height(frame, &entry)
+            {
+                let extra_height = extra_of(&style, false, None);
+                let extra_width = extra_of(&style, true, None);
+                let outer = (height - margins.vertical()).max(0.0);
+                let inner =
+                    (clamp_dimension(outer, &style, false, Some(height), extra_height) - extra_height).max(0.0);
+                let content =
+                    self.intrinsic_content(entry.node, depth + 1, true, kind == 1, None, Some(height), Some(inner))?;
+                let value =
+                    clamp_dimension(content + extra_width, &style, true, None, extra_width) + margins.horizontal();
+                self.ws.grid_items[item].contributions[axis][kind] = value;
+                return Ok(value);
+            }
             // A subgrid whose width follows its rows has them from this grid once they are sized.
             let mark = self.enter_subgrid(frame, item, gaps, [false, height.is_some()], None)?;
             let width = self.intrinsic(entry.node, depth + 1, true, kind == 1, None, height);
@@ -3674,10 +3698,57 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// rows, its width and height automatic (Edge 158 transfers its rows' size to its columns).
     fn width_follows(&self, frame: &GridFrame<'s>, entry: &GridItem) -> bool {
         let style = self.style(entry.node);
-        if style.aspect_ratio.is_none() {
+        if style.aspect_ratio.is_some() {
+            return percent_of_height(&style) || self.stretched_ratio(frame, entry);
+        }
+        // Content whose width follows the item's height: a box with a ratio and a percentage height in an item whose
+        // height its rows give (a percentage one, or stretched), once its rows are sized (CSS Grid 2 §12.1 step 3;
+        // Edge 158, WPT css-grid `grid-items/grid-item-inline-contribution-002`: a 10 by 10 canvas `height: 100%` in
+        // an item `height: 100%` of a 100 high row makes its column 100 wide).
+        entry.subgrid == 0
+            && self.carried_of(entry).is_none()
+            && (self.uniform || self.frame_of(entry.node) == self.frame)
+            && (percent_of_height(&style) || self.stretched_height(frame, entry))
+            && self.content_follows_height(entry.node, 0)
+    }
+
+    /// An item without a ratio stretched to its rows: its height automatic, no automatic margin there, `align-self:
+    /// stretch` or `normal`.
+    fn stretched_height(&self, frame: &GridFrame<'s>, entry: &GridItem) -> bool {
+        let style = self.style(entry.node);
+        style.height.is_auto()
+            && auto_count(&style.margin, false) == 0
+            && matches!(alignment(&self.style(frame.node), &style), Align::Stretch | Align::Normal)
+    }
+
+    /// Whether a box's in-flow content has a width that follows the box's height: a child with a percentage height
+    /// and a ratio (its own or a replaced box's), or a child with a percentage height whose content does, a few levels
+    /// down at most.
+    fn content_follows_height(&self, node: u32, depth: usize) -> bool {
+        if depth > 3 || node & VARIANT != 0 || self.is_measured(node) {
             return false;
         }
-        percent_of_height(&style) || self.stretched_ratio(frame, entry)
+        let source = self.source;
+        let mut child = source.first_child(self.source_of(node));
+        let mut budget = source.capacity();
+        while let Some(index) = child {
+            if budget == 0 {
+                return false;
+            }
+            budget -= 1;
+            let style = source.style(index);
+            if style.display != Display::None
+                && !matches!(style.position, Position::Absolute | Position::Fixed)
+                && percent_of_height(style)
+                && (style.aspect_ratio.is_some()
+                    || source.is_replaced(index)
+                    || self.content_follows_height(index, depth + 1))
+            {
+                return true;
+            }
+            child = source.next_sibling(index);
+        }
+        false
     }
 
     /// A ratio stretched to its rows: its width and height automatic, no automatic margin there, `align-self: stretch`.

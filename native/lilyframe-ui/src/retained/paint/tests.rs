@@ -3694,12 +3694,9 @@ fn an_absolute_child_of_a_grid_sits_in_its_area() {
     );
 }
 
-/// `align-items: baseline` in a grid (CSS Grid 1 §10.6, §11.5): two `auto` columns of 50 high grids without a baseline
-/// (their bottom, 50) and 20 high grids whose baseline is their 10 high item's bottom. The first row shares 50, so the
-/// 20 high grid goes down 40 and the row is 60 (its shim counted); the second row starts there, its 20 high grid at 100.
 /// A percentage row gap in a grid of indefinite height is none for the grid's height, then that height's between the
-/// rows (as Chromium; Edge 158, WPT css-grid `alignment/grid-gutters-014`): two rows of 50 make a grid 100 high, 15%
-/// then opens 15 between them, the second row at 65, overflowing.
+/// rows (Edge 158, WPT css-grid `alignment/grid-gutters-014`): two rows of 50 make a grid 100 high, 15% then opens 15
+/// between them, the second row at 65, overflowing.
 #[test]
 fn a_percentage_row_gap_resolves_against_the_height_it_gives() {
     use crate::flex::GridLine;
@@ -3727,6 +3724,65 @@ fn a_percentage_row_gap_resolves_against_the_height_it_gives() {
     assert_eq!((rects[2].1, rects[3].1), (0.0, 65.0));
 }
 
+/// An item whose content's width follows its height sizes its column again once its rows are sized (CSS Grid 2 §12.1
+/// step 3; Edge 158, WPT css-grid `grid-items/grid-item-inline-contribution-002`, `-003`): in a grid of no width with
+/// two `auto` columns, a 10 by 10 canvas `height: 100%` in an item `height: 100%`, or stretched, beside a 100 high
+/// block makes its column 100 wide, the canvas 100 by 100.
+#[test]
+fn an_item_s_content_width_follows_the_height_its_rows_give() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    for (percent, align) in [(true, Align::Auto), (false, Align::Auto), (false, Align::Normal)] {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut grid = grid_container(
+            &mut text,
+            0.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_COLUMNS, "auto auto"), (grid_part::TEMPLATE_ROWS, "auto")],
+        );
+        grid.layout.align_items = if align == Align::Normal { Align::Normal } else { Align::Stretch };
+        let line = |number: i32| GridLine::Line { number, named: false };
+        let mut first = grid_item(0.0, (line(1), GridLine::Auto), (line(1), GridLine::Auto));
+        first.layout.display = Display::Block;
+        first.layout.height = if percent { Length::Percent(100.0) } else { Length::Auto };
+        let mut canvas = sized(0.0, 0.0);
+        canvas.layout.display = Display::FlowRoot;
+        canvas.layout.inline = true;
+        canvas.layout.box_sizing = BoxSizing::ContentBox;
+        canvas.layout.width = Length::Auto;
+        canvas.layout.height = Length::Percent(100.0);
+        canvas.layout.aspect_ratio = Some(1.0);
+        let mut second = grid_item(0.0, (line(2), GridLine::Auto), (line(1), GridLine::Auto));
+        second.layout.display = Display::Block;
+        second.layout.height = Length::Auto;
+        let mut tall = sized(0.0, 100.0);
+        tall.layout.display = Display::Block;
+        tall.layout.width = Length::Auto;
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, root),
+                insert(Some(0), grid),
+                insert(Some(1), first),
+                insert(Some(2), canvas),
+                insert(Some(1), second),
+                insert(Some(4), tall),
+            ],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[2].2, rects[2].3), (100.0, 100.0), "{percent} {align:?}");
+        assert_eq!((rects[3].2, rects[3].3), (100.0, 100.0), "{percent} {align:?}");
+        assert_eq!(rects[4].0, 100.0, "{percent} {align:?}");
+    }
+}
+
+/// `align-items: baseline` in a grid (CSS Grid 1 §10.6, §11.5): two `auto` columns of 50 high grids without a baseline
+/// (their bottom, 50) and 20 high grids whose baseline is their 10 high item's bottom. The first row shares 50, so the
+/// 20 high grid goes down 40 and the row is 60 (its shim counted); the second row starts there, its 20 high grid at 100.
 #[test]
 fn grid_items_share_their_row_baseline() {
     use crate::flex::GridLine;
