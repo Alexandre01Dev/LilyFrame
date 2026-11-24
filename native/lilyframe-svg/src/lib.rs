@@ -894,7 +894,12 @@ pub fn render_in(svg: &str, width: u32, height: u32, viewport_width: f64, viewpo
     }
     let view = M::new(sx as f32, 0.0, 0.0, sy as f32, (tx - b[0] * sx) as f32, (ty - b[1] * sy) as f32);
     let mut canvas = Canvas::new(width as usize, height as usize);
-    canvas.raster.msaa = root.attr("data-lily-msaa").is_some_and(|v| v.trim() == "4");
+    let msaa = root.attr("data-lily-msaa").is_some_and(|v| v.trim() == "4");
+    canvas.raster.msaa = msaa;
+    // Edge's GPU raster draws paths that are not convex with 4x MSAA: so does the engine, but for the form controls (the first
+    // stroker's, tuned to Edge's pixels with the antialiased coverage). LF_SVG_MSAA=0 turns it off.
+    let auto_msaa = root.attr("data-lily-stroke").map(str::trim) != Some("legacy") && std::env::var("LF_SVG_MSAA").map_or(true, |v| v != "0");
+    canvas.auto_msaa = auto_msaa;
     let rules = rules(&root);
     let mut all = Vec::new();
     root.descendants(&mut all);
@@ -905,7 +910,7 @@ pub fn render_in(svg: &str, width: u32, height: u32, viewport_width: f64, viewpo
         }
     }
     let legacy_stroke = root.attr("data-lily-stroke").map(str::trim) == Some("legacy");
-    let context = Context { rules: &rules, ids: &ids, legacy_stroke, nesting: std::cell::Cell::new(0), root: &root };
+    let context = Context { rules: &rules, ids: &ids, legacy_stroke, nesting: std::cell::Cell::new(0), root: &root, msaa, auto_msaa };
     context.draw(&root, &Paint::initial(), &view, &mut canvas, v2(b[2] as f32, b[3] as f32), 0, None);
     let mut rgba = canvas.rgba;
     bleed(width as usize, height as usize, &mut rgba);
@@ -921,6 +926,10 @@ struct Context<'a> {
     root: &'a Element,
     /// How deep in patterns and masks drawing is (a pattern drawing itself stops).
     nesting: std::cell::Cell<u32>,
+    /// data-lily-msaa="4" on the root: every layer drawn with Direct3D's four samples, as the canvas.
+    msaa: bool,
+    /// Paths that are not convex drawn with four samples (`Canvas::auto_msaa`).
+    auto_msaa: bool,
 }
 
 type Shape = Vec<(Vec<V2>, bool)>;
@@ -951,6 +960,14 @@ fn is_container(name: &str) -> bool {
 }
 
 impl Context<'_> {
+    /// A layer of `width`×`height` pixels, sampled as the canvas is.
+    fn canvas(&self, width: usize, height: usize) -> Canvas {
+        let mut c = Canvas::new(width, height);
+        c.raster.msaa = self.msaa;
+        c.auto_msaa = self.auto_msaa;
+        c
+    }
+
     /// Draws `e` and what it holds, in `transform` (its parent's user space to the canvas), within `clip` when there is one.
     #[allow(clippy::too_many_arguments)]
     fn draw(&self, e: &Element, inherited: &Paint, transform: &M, canvas: &mut Canvas, viewport: V2, depth: u32, clip: Option<&Mask>) {
@@ -994,7 +1011,7 @@ impl Context<'_> {
         if opacity < 1.0 && opacity > 0.0 && self.paints(e, &paint, depth) > 1 {
             let mut faded = paint.clone();
             faded.opacity = inherited.opacity;
-            let mut layer = Canvas::new(canvas.width, canvas.height());
+            let mut layer = self.canvas(canvas.width, canvas.height());
             self.draw_content(e, &faded, &local, &mut layer, viewport, depth, None);
             canvas.composite(&layer, opacity, clip);
             return;
@@ -1112,6 +1129,10 @@ impl Context<'_> {
             return;
         }
         let Some(shape) = shape(e, viewport) else { return };
+        // A rect, a circle or an ellipse is drawn with the analytic coverage (Blink's drawRect, drawRRect, drawOval), a dashed
+        // stroke excepted (a path).
+        let analytic = matches!(name, "rect" | "circle" | "ellipse");
+        let dashed = !stroke::dash_array(&paint.dash_array, paint.font_size).is_empty();
         let bbox = points_bbox(&shape);
         let scale = ((local.m11 * local.m22 - local.m12 * local.m21).abs() as f64).sqrt();
         if name != "line"
@@ -1119,7 +1140,9 @@ impl Context<'_> {
         {
             let contours: Vec<Vec<V2>> =
                 shape.iter().map(|(points, _)| points.iter().map(|&p| local.apply(p)).collect::<Vec<V2>>()).filter(|c| c.len() >= 3).collect();
+            canvas.analytic = analytic;
             canvas.paint(&contours, paint.even_odd, &fill, paint.fill_opacity * paint.opacity, clip);
+            canvas.analytic = false;
         }
         if paint.stroke_width > 0.0
             && let Some(stroke) = self.source(&paint.stroke, &paint, bbox, &local, viewport)
@@ -1155,7 +1178,9 @@ impl Context<'_> {
                 };
                 stroke::outline(&shape, &style).into_iter().map(|c| c.into_iter().map(|p| local.apply(p)).collect()).collect()
             };
+            canvas.analytic = analytic && !dashed;
             canvas.paint(&outline, false, &stroke, paint.stroke_opacity * paint.opacity, clip);
+            canvas.analytic = false;
         }
     }
 
@@ -1371,7 +1396,7 @@ impl Context<'_> {
         if opacity < 1.0 && opacity > 0.0 && self.paints(e, &paint, depth) > 1 {
             let mut faded = paint.clone();
             faded.opacity = inherited.opacity;
-            let mut layer = Canvas::new(canvas.width, canvas.height());
+            let mut layer = self.canvas(canvas.width, canvas.height());
             self.use_content(e, target, &faded, local, &mut layer, viewport, depth, None);
             canvas.composite(&layer, opacity, clip);
             return;
@@ -1591,11 +1616,16 @@ struct Canvas {
     width: usize,
     rgba: Vec<u8>,
     raster: Raster,
+    /// Paths drawn with Direct3D's four samples (`Raster::msaa`), as Edge's GPU raster draws them; a rect, a circle or an
+    /// ellipse (`analytic`, while it is painted) with the analytic coverage, as Blink draws them with drawRect, drawRRect
+    /// and drawOval.
+    auto_msaa: bool,
+    analytic: bool,
 }
 
 impl Canvas {
     fn new(width: usize, height: usize) -> Canvas {
-        Canvas { width, rgba: vec![0; width * height * 4], raster: Raster::new(width, height) }
+        Canvas { width, rgba: vec![0; width * height * 4], raster: Raster::new(width, height), auto_msaa: false, analytic: false }
     }
 
     fn height(&self) -> usize {
@@ -1633,6 +1663,10 @@ impl Canvas {
         }
         let width = self.width;
         let rgba = &mut self.rgba;
+        let sampled = self.raster.msaa;
+        if self.auto_msaa && !sampled && !self.analytic {
+            self.raster.msaa = true;
+        }
         self.raster.rows(contours, even_odd, |row, coverage| {
             let row_start = row * width;
             for (x, &covered) in coverage.iter().enumerate() {
@@ -1661,6 +1695,7 @@ impl Canvas {
                 blend(&mut rgba[(row_start + x) * 4..(row_start + x) * 4 + 4], r, g, b, alpha * coverage as f64);
             }
         });
+        self.raster.msaa = sampled;
     }
 
     /// Composites a glyph's raw coverage (dwrite.rs) with its box's corner at pixel (`x0`, `y0`), as Edge composites

@@ -34,9 +34,14 @@ text on a path, a site's own fonts (`register_face` exists, no host calls it yet
 
 ## Checking it
 
+- Paths are drawn with Direct3D's 4x MSAA, as Edge's GPU raster draws them (its edges show four levels); rect, circle
+  and ellipse with the analytic coverage, as Blink draws them (drawRect, drawRRect, drawOval). The form controls keep
+  the first rasterizer. `LF_SVG_MSAA=0` turns it off.
 - Switches for measuring: `LF_SVG_DWRITE_GRAY=1` (DirectWrite's own grayscale antialiasing instead of ClearType's
   averaged), `LF_SVG_NO_DWRITE=1` (glyphs from their outlines, as on other platforms), `LF_SVG_DWRITE_TRACE=1` (each glyph
-  DirectWrite draws: its mode, size, box and a sum of its bytes). Trap: while another process rasterizes the same fonts
+  DirectWrite draws: its mode, size, box and a sum of its bytes), `LF_SVG_DWRITE_MODE=n` (a rendering mode forced). Open:
+  Edge's glyphs in an SVG image show seven grey levels (k/6 of a pixel); none of DirectWrite's modes, ClearType
+  averaged or grayscale, gives them (92.7 % of the text test pixels within 8 at best). Trap: while another process rasterizes the same fonts
   (a bench's Edge or LilyFrameDesktop), DirectWrite can hand back a glyph a few levels off (seen on Segoe UI 21 px and
   Arial Bold Italic 18 px); on an idle machine five runs are identical.
 

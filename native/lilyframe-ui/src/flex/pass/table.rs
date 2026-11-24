@@ -2119,6 +2119,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             false,
             false,
         )?;
+        // A cell is as wide as its columns, narrower than its padding and borders if they are (fixed layout; Edge 158:
+        // a 100 wide column's empty cell with 60 px side padding is 100 wide, WPT CSS2 `fixed-table-layout-003a01`).
+        if self.ws.records[record as usize].width > width + 1e-9 {
+            self.ws.records[record as usize].width = width;
+        }
         let offset = match cell_entry.align {
             CellAlign::Top => 0.0,
             CellAlign::Middle => super::unit_div(height - cell_entry.content, 2),

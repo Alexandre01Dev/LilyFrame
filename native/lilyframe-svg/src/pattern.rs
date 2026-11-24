@@ -133,7 +133,7 @@ impl Context<'_> {
         };
         let to_tile = content.then(&M::scale(kx as f32, ky as f32));
         let owner = chain.iter().find(|g| !g.children.is_empty())?;
-        let mut tile = Canvas::new(tile_w, tile_h);
+        let mut tile = self.canvas(tile_w, tile_h);
         let paint = Paint::initial().with(&properties(owner, self.rules));
         self.nesting.set(self.nesting.get() + 1);
         for child in &owner.children {
@@ -172,7 +172,7 @@ impl Context<'_> {
             return Some(Mask::empty());
         }
         let content = if content_bbox { M::new(bb[2] as f32, 0.0, 0.0, bb[3] as f32, bb[0] as f32, bb[1] as f32).then(local) } else { *local };
-        let mut layer = Canvas::new(width, height);
+        let mut layer = self.canvas(width, height);
         let paint = Paint::initial().with(&properties(m, self.rules));
         self.nesting.set(self.nesting.get() + 1);
         for child in &m.children {
@@ -185,6 +185,7 @@ impl Context<'_> {
         let corners = [v2(x as f32, y as f32), v2((x + w) as f32, y as f32), v2((x + w) as f32, (y + h) as f32), v2(x as f32, (y + h) as f32)];
         let region: Vec<Vec<V2>> = vec![corners.iter().map(|&c| local.apply(c)).collect()];
         let mut raster = Raster::new(width, height);
+        raster.msaa = self.msaa;
         let pixels = &layer.rgba;
         raster.rows(&region, false, |row, coverage| {
             for (x, &covered) in coverage.iter().enumerate() {
