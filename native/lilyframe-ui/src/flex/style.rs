@@ -268,7 +268,8 @@ pub mod math_flags {
 /// A MathML box's layout (document ABI 42): its kind and its parameters, in points, which the host resolved from the
 /// font's OpenType MATH table, `math-style`, `math-shift` and the operator dictionary (the layout needs no font).
 ///
-/// - Token, Surd: ink ascent, ink descent, italic correction, top accent attachment.
+/// - Token, Surd: ink ascent, ink descent, italic correction, top accent attachment, the least width (a stretchy
+///   operator's preferred inline size: its widest variant's).
 /// - Fraction: thickness, numerator shift (a stack's top shift), numerator gap (a stack's gap), denominator shift (a
 ///   stack's bottom shift), denominator gap, axis height.
 /// - Sub, Sup, SubSup: subscript shift down, subscript top max, subscript baseline drop min, superscript shift up,

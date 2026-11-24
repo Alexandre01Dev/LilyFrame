@@ -74,7 +74,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             MathKind::Token | MathKind::Surd => {
                 let row = math_row(&mut parts, |_| true);
                 Metrics {
-                    width: row.width,
+                    // A stretchy operator is as wide as its widest variant (its preferred inline size).
+                    width: row.width.max(p(4)),
                     ascent: p(0),
                     descent: p(1),
                 }
