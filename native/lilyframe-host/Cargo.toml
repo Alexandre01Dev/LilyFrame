@@ -13,6 +13,8 @@ crate-type = ["rlib", "cdylib"]
 lilyframe_ui = { path = "../lilyframe-ui" }
 # The HTML/CSS compiler in Rust: a site's page compiled in the process, and again as its scripts change it.
 lilyframe_compiler = { path = "../lilyframe-compiler" }
+# The SVG engine (images and inline svg), the same the C# host calls through the core.
+lilyframe_svg = { path = "../lilyframe-svg" }
 
 [profile.release]
 panic = "unwind"

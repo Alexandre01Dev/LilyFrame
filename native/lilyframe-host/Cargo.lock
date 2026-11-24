@@ -11,8 +11,13 @@ name = "lilyframe_host"
 version = "0.1.0"
 dependencies = [
  "lilyframe_compiler",
+ "lilyframe_svg",
  "lilyframe_ui",
 ]
+
+[[package]]
+name = "lilyframe_svg"
+version = "0.1.0"
 
 [[package]]
 name = "lilyframe_ui"
