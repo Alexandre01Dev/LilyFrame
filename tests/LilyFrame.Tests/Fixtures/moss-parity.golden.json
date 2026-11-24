@@ -638,6 +638,80 @@
     }
   },
   {
+    "name": "flex: a minimum height that changes the height drops the last child's bottom margin",
+    "source": "flex.json",
+    "viewport": [
+      1000,
+      800
+    ],
+    "stylesheet": "styles.css",
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>flex: a minimum height that changes the height drops the last child&#x27;s bottom margin</title>\n<link rel=\"stylesheet\" href=\"styles.css\">\n</head>\n<body><div class=\"lf-ab2c3592d070 lf-5c52b8a11ee3 lf-04086d7b4231\" id=\"root\"><div class=\"lf-ab2c3592d070 lf-7f147502af2a\" id=\"p\"><div class=\"lf-ab2c3592d070 lf-d5498a55620f lf-fe49149748a8\" id=\"c\"></div></div><div class=\"lf-ab2c3592d070 lf-fff68c6bba60\" id=\"n\"></div></div></body>\n</html>\n",
+    "css": ":where(html){font-family:sans-serif;font-size:16px;line-height:1.2;font-weight:400;color:#000000;letter-spacing:normal;text-align:start;white-space:normal;cursor:auto;-webkit-text-size-adjust:100%;text-size-adjust:100%}:where(body){margin:0;display:block}:where(div,span,h1,h2,h3,h4,h5,h6,p,a,img,ul,ol,li,hr,iframe){box-sizing:content-box;position:relative;margin:0;padding:0;border:0 none;font-size:inherit;font-weight:inherit;color:inherit;overflow:visible;list-style:none}:where(div,ul,ol,li,hr,iframe){display:flex}:where(span,h1,h2,h3,h4,h5,h6,p,a){display:block}:where(img){display:block}:where(span,h1,h2,h3,h4,h5,h6,p,a)>:where(span,a){display:inline}:where(a){cursor:pointer;text-decoration:underline}\n.lf-ab2c3592d070{display:block;}.lf-d5498a55620f{margin:0 0 10px;}.lf-5c52b8a11ee3{width:100px;}.lf-fe49149748a8{height:49px;}.lf-fff68c6bba60{height:5px;}.lf-7f147502af2a{min-height:55px;}.lf-04086d7b4231{overflow:hidden;}\n",
+    "expected": {
+      "c": [
+        0,
+        0,
+        100,
+        49
+      ],
+      "n": [
+        0,
+        55,
+        100,
+        5
+      ],
+      "p": [
+        0,
+        0,
+        100,
+        55
+      ],
+      "root": [
+        0,
+        0,
+        100,
+        60
+      ]
+    }
+  },
+  {
+    "name": "flex: a maximum height that changes the height drops the last child's bottom margin",
+    "source": "flex.json",
+    "viewport": [
+      1000,
+      800
+    ],
+    "stylesheet": "styles.css",
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>flex: a maximum height that changes the height drops the last child&#x27;s bottom margin</title>\n<link rel=\"stylesheet\" href=\"styles.css\">\n</head>\n<body><div class=\"lf-ab2c3592d070 lf-5c52b8a11ee3 lf-04086d7b4231\" id=\"root\"><div class=\"lf-ab2c3592d070 lf-b84eb2dc4697\" id=\"p\"><div class=\"lf-ab2c3592d070 lf-d5498a55620f lf-fe49149748a8\" id=\"c\"></div></div><div class=\"lf-ab2c3592d070 lf-fff68c6bba60\" id=\"n\"></div></div></body>\n</html>\n",
+    "css": ":where(html){font-family:sans-serif;font-size:16px;line-height:1.2;font-weight:400;color:#000000;letter-spacing:normal;text-align:start;white-space:normal;cursor:auto;-webkit-text-size-adjust:100%;text-size-adjust:100%}:where(body){margin:0;display:block}:where(div,span,h1,h2,h3,h4,h5,h6,p,a,img,ul,ol,li,hr,iframe){box-sizing:content-box;position:relative;margin:0;padding:0;border:0 none;font-size:inherit;font-weight:inherit;color:inherit;overflow:visible;list-style:none}:where(div,ul,ol,li,hr,iframe){display:flex}:where(span,h1,h2,h3,h4,h5,h6,p,a){display:block}:where(img){display:block}:where(span,h1,h2,h3,h4,h5,h6,p,a)>:where(span,a){display:inline}:where(a){cursor:pointer;text-decoration:underline}\n.lf-ab2c3592d070{display:block;}.lf-d5498a55620f{margin:0 0 10px;}.lf-5c52b8a11ee3{width:100px;}.lf-fe49149748a8{height:49px;}.lf-fff68c6bba60{height:5px;}.lf-b84eb2dc4697{max-height:30px;}.lf-04086d7b4231{overflow:hidden;}\n",
+    "expected": {
+      "c": [
+        0,
+        0,
+        100,
+        49
+      ],
+      "n": [
+        0,
+        30,
+        100,
+        5
+      ],
+      "p": [
+        0,
+        0,
+        100,
+        30
+      ],
+      "root": [
+        0,
+        0,
+        100,
+        35
+      ]
+    }
+  },
+  {
     "name": "units resolve against font, root and viewport",
     "source": "moss-parity.json",
     "viewport": [
