@@ -150,3 +150,79 @@ fn boxes_scroll_with_the_wheel_their_bars_and_the_page_after_them() {
     assert!(view.scroll_y() > 0.0);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A JS world that keeps what the host reports of the scrolling (`__lily_scrolled`) and, called `scroll.test`, asks the
+/// host to scroll as a script's scrollTo does (the `scroll` operation), keeping its answers.
+#[derive(Default)]
+struct ScrollWorld {
+    scrolled: Vec<String>,
+    answers: Vec<String>,
+}
+
+impl lilyframe_host::scripts::JsWorld for ScrollWorld {
+    fn call(&mut self, name: &str, arg: &str) -> Result<String, String> {
+        match name {
+            "__lily_scrolled" => self.scrolled.push(arg.to_owned()),
+            "scroll.test" => self.answers.push(lilyframe_host::scripts::host_op("scroll", arg).unwrap_or_default()),
+            _ => {}
+        }
+        Ok(if name == "__lily_mutations" { "[]".into() } else { String::new() })
+    }
+    fn run_jobs(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn load_bytecode(&mut self, _: &[u8]) -> bool {
+        true
+    }
+}
+
+#[test]
+fn the_users_scrolling_reaches_the_scripts_once_a_frame_and_theirs_goes_as_far_as_the_page() {
+    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-script-scroll-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), PAGE).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let options = ViewOptions { behavior: ScrollBehavior { lines_per_notch: Some(3), ..ScrollBehavior::instant() }, ..ViewOptions::default() };
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", 800.0, 600.0, Some(options)).unwrap();
+    let view = &mut opened.view;
+    draw(view);
+    // The box is the DOM's element 5 (its host id).
+    let b = node(view, "box");
+    let dom = lilyframe_host::scripts::Dom {
+        href: "file:///index.html".into(),
+        document: r##"{"i":0,"t":"#document","a":{},"c":[]}"##.into(),
+        map: vec![(5, b as i32)],
+        sources: Default::default(),
+    };
+    let mut world = ScrollWorld::default();
+    let mut scripts = lilyframe_host::scripts::Scripts::start(&mut world, view, &dom, &[], (800.0, 600.0));
+    scripts.frame(&mut world, view);
+    assert!(world.scrolled.is_empty(), "nothing scrolled, nothing said: {:?}", world.scrolled);
+
+    // The box scrolled twice by the wheel and the page once before a frame: one report of where each got.
+    view.pointer(&mut FakeHost, at(PointerKind::Scroll, 50.0, 50.0, 1.0));
+    view.pointer(&mut FakeHost, at(PointerKind::Scroll, 50.0, 50.0, 1.0));
+    view.pointer(&mut FakeHost, at(PointerKind::Scroll, 50.0, 400.0, 1.0));
+    let (page, inner) = (view.scroll_y() as f64, view.doc.scroll_state(b).unwrap().y);
+    assert!(page > 0.0 && inner > page, "{page} {inner}");
+    scripts.frame(&mut world, view);
+    assert_eq!(world.scrolled, [format!("[[null,0,{page}],[5,0,{inner}]]")]);
+    scripts.frame(&mut world, view);
+    assert_eq!(world.scrolled.len(), 1, "nothing new: {:?}", world.scrolled);
+
+    // A script's scrollTo past the ends of the window and of the box: each as far as it goes, the answer where it got
+    // (not reported again at the next frame); an element that does not scroll, or has no box, stays at 0.
+    scripts.call_function(&mut world, view, "scroll.test", "[null,0,100000]");
+    scripts.call_function(&mut world, view, "scroll.test", "[5,0,100000]");
+    scripts.call_function(&mut world, view, "scroll.test", "[77,0,50]");
+    assert_eq!(view.scroll_y(), view.max_scroll_y());
+    let end = view.doc.scroll_state(b).unwrap();
+    assert!((end.y - 300.0).abs() < 1e-3, "{end:?}");
+    assert_eq!(world.answers, [format!("[0,{}]", view.max_scroll_y() as f64), format!("[0,{}]", end.y), "[0,0]".to_string()]);
+    scripts.frame(&mut world, view);
+    assert_eq!(world.scrolled.len(), 1, "{:?}", world.scrolled);
+    std::fs::remove_dir_all(&dir).ok();
+}

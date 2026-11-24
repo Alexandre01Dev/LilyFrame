@@ -74,6 +74,8 @@ struct HostData {
     bytecode_files: Vec<String>,
     /// Where the page asked to go (`location`: another page, the same one again), for the host to open.
     navigation: Option<String>,
+    /// Where the bridge has the window scrolled (scrollX, scrollY): what was reported to it or a script made it.
+    window_scroll: (f64, f64),
 }
 
 thread_local! {
@@ -291,6 +293,24 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let offset = before + line.start + crate::selection::TextSelection::index_at(&line, wx);
             Some(format!("[{element},{offset}]"))
         }
+        "scroll" => {
+            // A script scrolls the window ([null, x, y]) or a box ([id, x, y]): scrolled now, as far as it goes. Where it
+            // got, which the bridge keeps (the next frame does not report it again).
+            let a = json::parse(arg)?;
+            let v = a.array();
+            let (x, y) = (v.get(1)?.num()?, v.get(2)?.num()?);
+            if v.first()?.is_null() {
+                view.set_scroll_x(x as f32);
+                view.set_scroll_y((y as f32).clamp(0.0, view.max_scroll_y()));
+                data.window_scroll = (view.scroll_x as f64, view.scroll_y as f64);
+                return Some(format!("[{},{}]", data.window_scroll.0, data.window_scroll.1));
+            }
+            // An element without a box, or one that does not scroll: where it is, at 0.
+            let Some(&node) = v.first()?.int().and_then(|id| data.element_node.get(&(id as i32))) else { return Some("[0,0]".into()) };
+            let Some(state) = view.doc.scroll(node, x, y) else { return Some("[0,0]".into()) };
+            view.doc.scrolled.retain(|&m| m != node);
+            Some(format!("[{},{}]", state.x, state.y))
+        }
         "focus" => {
             let node = *data.element_node.get(&arg.trim().parse::<i32>().ok()?)?;
             view.doc.focus(&view.page, Some(node), false);
@@ -441,6 +461,7 @@ impl Scripts {
                 markers: world.loads_bytecode_files(),
                 bytecode_files: Vec::new(),
                 navigation: None,
+                window_scroll: (0.0, 0.0),
             })),
             text_parent,
             styles,
@@ -538,12 +559,37 @@ impl Scripts {
         if let Some(events) = crate::pty::take_events() {
             self.call(world, view, "__lily_pty", &events);
         }
+        self.report_scroll(world, view);
         let now = view.script_clock().unwrap_or_else(|| self.started.elapsed().as_secs_f64() * 1000.0);
         if self.next_due.is_some_and(|due| due > now) {
             return;
         }
         let next = self.call(world, view, "__lily_pump", &format!("{now:.3}"));
         self.next_due = next.trim().parse().ok();
+    }
+
+    /// What the user scrolled since the bridge last heard (the window by the wheel, the keys, the bar, a restored or
+    /// `--scroll` position; the boxes), given to it in one call (`__lily_scrolled`): scrollY and scrollTop follow, and
+    /// one scroll event goes out at its next frame (whose turn this frame or the next one is).
+    fn report_scroll(&mut self, world: &mut dyn JsWorld, view: &mut View) {
+        let mut moved = Vec::new();
+        {
+            let mut data = self.data.borrow_mut();
+            // (Where the frame will draw it: within the page, the elastic band's stretch apart.)
+            let window = (view.scroll_x as f64, view.scroll_y.clamp(0.0, view.max_scroll_y()) as f64);
+            if window != data.window_scroll {
+                data.window_scroll = window;
+                moved.push(format!("[null,{},{}]", window.0, window.1));
+            }
+            for n in view.doc.take_scrolled() {
+                if let (Some(&id), Some(s)) = (data.node_element.get(&n), view.doc.scroll_state(n)) {
+                    moved.push(format!("[{id},{},{}]", s.x, s.y));
+                }
+            }
+        }
+        if !moved.is_empty() {
+            self.call(world, view, "__lily_scrolled", &format!("[{}]", moved.join(",")));
+        }
     }
 
     /// Whether something waits for the page other than its timers (a shell's output): the host draws a frame for it.
