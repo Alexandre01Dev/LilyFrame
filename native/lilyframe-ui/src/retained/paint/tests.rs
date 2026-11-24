@@ -2149,9 +2149,9 @@ fn vertical_align_moves_inline_boxes_in_the_document() {
             })
             .collect()
     };
-    // The superscript (raised 16 / 3 + 1) sets the line's ascent; the inline-block's middle sits 4 above the
-    // baseline (its baseline 1 below it).
-    let raise = 16.0 / 3.0 + 1.0;
+    // The superscript (raised 16 / 3 in 64ths, truncated, and 1: 405 64ths) sets the line's ascent; the inline-block's
+    // middle sits 4 above the baseline (its baseline 1 below it).
+    let raise = 405.0 / 64.0;
     let baseline = 13.0 + raise;
     assert_eq!(
         rect_of(&document, 0),

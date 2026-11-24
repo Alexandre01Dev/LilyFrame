@@ -623,15 +623,15 @@ fn vertical_align_places_an_atomic_inline_in_its_line() {
         (VerticalAlign::Baseline, 3.0, 18.0, 13.0),
         // Its middle (5 above its baseline) at the baseline plus half the x-height (4): its baseline 1 lower.
         (VerticalAlign::Middle, 4.0, 18.0, 13.0),
-        // Raised by 16 / 3 + 1: it reaches above the text, the line grows.
+        // Raised by 16 / 3 in 64ths, truncated, and 1 (405 64ths, Edge 158): it reaches above the text, the line grows.
         (
             VerticalAlign::Super,
             0.0,
-            18.0 + 16.0 / 3.0 + 1.0 - 3.0,
-            13.0 + 16.0 / 3.0 + 1.0 - 3.0,
+            18.0 + 405.0 / 64.0 - 3.0,
+            13.0 + 405.0 / 64.0 - 3.0,
         ),
-        // Lowered by 16 / 5 + 1 (4.2): still within the text's 5 below the baseline.
-        (VerticalAlign::Sub, 7.2, 18.0, 13.0),
+        // Lowered by 16 / 5 in 64ths, truncated, and 1 (4.1875, Edge 158): within the text's 5 below the baseline.
+        (VerticalAlign::Sub, 7.1875, 18.0, 13.0),
         // Its top at the content area's top (1), its bottom at its bottom (17).
         (VerticalAlign::TextTop, 1.0, 18.0, 13.0),
         (VerticalAlign::TextBottom, 7.0, 18.0, 13.0),
@@ -683,8 +683,8 @@ fn top_and_bottom_aligned_boxes_grow_the_line() {
     assert_eq!(collect.words[0].3, 35.0);
 }
 
-/// An inline box's `vertical-align` moves what it holds: a superscript box's text sits 16 / 3 + 1 above the
-/// line's baseline, its edges with it; text after the box is back on the baseline.
+/// An inline box's `vertical-align` moves what it holds: a superscript box's text sits 16 / 3 in 64ths, truncated, and
+/// 1 above the line's baseline, its edges with it; text after the box is back on the baseline.
 #[test]
 fn an_inline_box_raises_its_content() {
     let mut tree = Tree::new();
@@ -693,7 +693,7 @@ fn an_inline_box_raises_its_content() {
     let ab = tree.add(boxed, Node::Text("ab", STYLE));
     let cd = tree.add(0, Node::Text("cd", STYLE));
     let (lines, collect) = lay_out_in(&tree, 1000.0, EM);
-    let raise = 16.0 / 3.0 + 1.0;
+    let raise = 405.0 / 64.0;
     assert_eq!(lines.first_baseline, Some(13.0 + raise));
     assert_eq!(lines.height, 18.0 + raise);
     assert_eq!(
