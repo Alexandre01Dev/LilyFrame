@@ -10531,3 +10531,38 @@ fn the_free_space_goes_to_the_tracks_in_64ths_as_chromium() {
         assert_eq!(actual, widths, "{columns}");
     }
 }
+
+/// An absolute box among a block's lines has its static position on the line the content before it ends: below it
+/// when the box is block-level, at its top when it is inline-level (as Chromium; Edge 158 puts a block-level one after
+/// "Line 4" of a pre-formatted block at the top of the fifth line, WPT css-overflow `line-clamp-with-abspos-018`):
+/// after "ab", with "cd" and "ef" on two more lines, at 18 or 0, not below the three lines.
+#[test]
+fn an_absolute_box_among_lines_has_its_static_position_on_its_line() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    use crate::text::WhiteSpace;
+    for (inline, top) in [(false, 18.0), (true, 0.0)] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(1000.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Relative;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        let first = inline_level(text_leaf(Style::default(), font, &mut text, "ab"));
+        let mut absolute = sized(10.0, 10.0);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inline = inline;
+        let mut after = inline_level(text_leaf(Style::default(), font, &mut text, "\ncd\nef"));
+        after.text.as_mut().unwrap().style.white_space = WhiteSpace::Pre;
+        let ids = apply(
+            &mut document,
+            &[insert(None, block), insert(Some(0), first), insert(Some(0), absolute), insert(Some(0), after)],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[0].3, 54.0, "three lines");
+        assert_eq!(rects[2].1, top, "inline: {inline}");
+    }
+}
