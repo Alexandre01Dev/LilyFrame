@@ -3738,10 +3738,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let (line_start, mut line_between) = if style.wrap == FlexWrap::NoWrap {
             (0.0, Diffuser::default())
         } else {
-            distribution(
+            line_distribution(
                 Distribute::from_content(style.align_content),
                 cross_free,
                 line_count,
+                cross_reverse,
             )
         };
         let result_base = self.ws.results.len();
@@ -4216,10 +4217,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             free = 0.0;
         }
-        let (start_offset, mut between) = distribution(
+        let (start_offset, mut between) = line_distribution(
             Distribute::from_justify(parent.justify_content),
             free,
             count as usize,
+            reverse,
         );
         let mut cursor = start_offset;
         for position in positions {
@@ -5241,13 +5243,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         {
             forced_height = Some((cb_height - block_y - margins.vertical()).max(0.0));
         }
-        // With both pairs of insets and both sizes auto, the insets give the width and the ratio the height.
-        if style.aspect_ratio.is_some()
-            && style.width.is_auto()
-            && forced_width.is_some()
-            && forced_height.is_some()
-        {
-            forced_height = None;
+        // With both pairs of insets and both sizes auto, the insets give the width and the ratio the height. With one
+        // size given, the ratio gives the other, whatever the insets (Edge 158: a 100 wide box with a 1/1 ratio
+        // between a top and a bottom inset 500 apart is 100 high, WPT css-sizing `aspect-ratio/abspos-005`).
+        if style.aspect_ratio.is_some() {
+            if style.width.is_auto() && forced_width.is_some() && forced_height.is_some() {
+                forced_height = None;
+            }
+            if style.width.is_auto() && !style.height.is_auto() {
+                forced_width = None;
+            }
+            if style.height.is_auto() && !style.width.is_auto() {
+                forced_height = None;
+            }
         }
         // Shrink-to-fit in the room its insets leave (a table too: never wider than that room, as Edge 158 sizes WPT
         // css-tables `absolute-tables-010`).
@@ -5641,37 +5649,79 @@ fn distribution(alignment: Distribute, free: f64, count: usize) -> (f64, Diffuse
     }
 }
 
+/// [`distribution`] of a line's items or of the lines, from the main (cross) start; on a reversed axis, its spaces are
+/// walked backward from where it starts. Chromium walks a reversed axis from its other end, the items (lines) last to
+/// first, so its start and the spaces' rounding fall from there; a packing at one end is the same either way. Edge
+/// 158: 10, 50 and 100 wide items with space-around in 200 in row-reverse are 427, 854, 853 and 426 64ths apart from
+/// the right (with row, 426, 853, 854 and 427 from the left). Out of line, so that the recursion's frames do not
+/// grow.
+#[inline(never)]
+fn line_distribution(alignment: Distribute, free: f64, count: usize, reverse: bool) -> (f64, Diffuser) {
+    let (start, mut between) = distribution(alignment, free, count);
+    if !reverse {
+        return (start, between);
+    }
+    let from_end = match alignment {
+        Distribute::Center => start,
+        Distribute::Between if free > 0.0 && count > 1 => start,
+        Distribute::Around | Distribute::Evenly if free > 0.0 => start,
+        _ => free - start,
+    };
+    (free - from_end - between.backward(count.saturating_sub(1)), between)
+}
+
 /// Chromium's `LayoutUnitDiffuser`: `total` shared out over `count` steps in 1/64 px, step `i` being
 /// round(total · i / count) − round(total · (i − 1) / count) in 64ths, so that the steps add up to `total` exactly.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Diffuser {
     total: i64,
-    count: i64,
-    step: i64,
+    count: i32,
+    step: i32,
+    backward: bool,
 }
 
 impl Diffuser {
     fn new(total: f64, count: usize) -> Diffuser {
         Diffuser {
             total: if total.is_finite() { (total * 64.0).round() as i64 } else { 0 },
-            count: count.max(1) as i64,
+            count: count.clamp(1, i32::MAX as usize) as i32,
             step: 0,
+            backward: false,
         }
     }
 
     /// round(total · step / count), half up, in 64ths.
-    fn at(&self, step: i64) -> i64 {
-        (2 * self.total * step + self.count).div_euclid(2 * self.count)
+    fn at(&self, step: i32) -> i64 {
+        let count = i64::from(self.count);
+        (2 * self.total * i64::from(step) + count).div_euclid(2 * count)
     }
 
-    /// The next step, in px.
+    /// The next step, in px (backward: step `from`, then the ones before it, then 0).
     pub(super) fn next(&mut self) -> f64 {
         if self.total == 0 {
             return 0.0;
         }
+        if self.backward {
+            if self.step <= 0 {
+                return 0.0;
+            }
+            let to = self.at(self.step);
+            self.step -= 1;
+            return (to - self.at(self.step)) as f64 / 64.0;
+        }
         let from = self.at(self.step);
         self.step += 1;
         (self.at(self.step) - from) as f64 / 64.0
+    }
+
+    /// Walks the steps backward from step `from`; returns the first `from` steps' sum, in px.
+    fn backward(&mut self, from: usize) -> f64 {
+        self.step = from.min(i32::MAX as usize) as i32;
+        self.backward = true;
+        if self.total == 0 {
+            return 0.0;
+        }
+        self.at(self.step) as f64 / 64.0
     }
 
     /// The steps' size as one share: the total divided and truncated (for the grid, which does not diffuse).
@@ -5679,7 +5729,7 @@ impl Diffuser {
         if self.total == 0 {
             0.0
         } else {
-            (self.total / self.count) as f64 / 64.0
+            (self.total / i64::from(self.count)) as f64 / 64.0
         }
     }
 }

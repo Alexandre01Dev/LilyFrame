@@ -183,7 +183,7 @@ internal sealed partial class LayoutPass
             crossFree = 0;
         }
         (double lineStart, Diffuser lineBetween) = style.Wrap == FlexWrap.NoWrap
-            ? (0, default) : Distribution(style.AlignContent.ToString(), crossFree, lines.Count);
+            ? (0, default) : LineDistribution(style.AlignContent.ToString(), crossFree, lines.Count, crossReverse);
         LayoutBox[] results = node.Children.Select(Hidden).ToArray();
         double lineCursor = lineStart;
         double originX = style.Border.Left + padding.Left;
@@ -299,7 +299,7 @@ internal sealed partial class LayoutPass
             }
             free = 0;
         }
-        (double start, Diffuser between) = Distribution(parent.JustifyContent.ToString(), free, line.Items.Count);
+        (double start, Diffuser between) = LineDistribution(parent.JustifyContent.ToString(), free, line.Items.Count, reverse);
         double cursor = start;
         foreach (FlexItem item in line.Items) {
             LayoutStyle style = item.Node.Style;
@@ -361,6 +361,25 @@ internal sealed partial class LayoutPass
     }
 
     /// <summary>
+    /// <see cref="Distribution"/> from the main (cross) start; on a reversed axis, walked from its other end as Chromium
+    /// walks it, the items (lines) last to first: the spaces come backward from where it starts (as the Rust core's
+    /// <c>line_distribution</c>).
+    /// </summary>
+    private static (double Start, Diffuser Between) LineDistribution(string alignment, double free, int count, bool reverse) {
+        (double start, Diffuser between) = Distribution(alignment, free, count);
+        if (!reverse) {
+            return (start, between);
+        }
+        double fromEnd = alignment switch {
+            "Center" => start,
+            "SpaceBetween" when free > 0 && count > 1 => start,
+            "SpaceAround" or "SpaceEvenly" when free > 0 => start,
+            _ => free - start
+        };
+        return (free - fromEnd - between.Backward(Math.Max(0, count - 1)), between);
+    }
+
+    /// <summary>
     /// Chromium's LayoutUnitDiffuser: <c>total</c> shared over <c>count</c> steps in 1/64 point, step i being
     /// round(total · i / count) − round(total · (i − 1) / count) in 64ths, so the steps add up to the total exactly.
     /// </summary>
@@ -368,22 +387,40 @@ internal sealed partial class LayoutPass
         private readonly long total;
         private readonly long count;
         private long step;
+        private bool backward;
 
         public Diffuser(double total, int count) {
             this.total = double.IsFinite(total) ? (long)Math.Round(total * 64, MidpointRounding.AwayFromZero) : 0;
             this.count = Math.Max(1, count);
             step = 0;
+            backward = false;
         }
 
         private readonly long At(long at) => (long)Math.Floor((2.0 * total * at + count) / (2.0 * count));
 
+        /// <summary>The next step (backward: step <c>from</c>, then the ones before it, then 0).</summary>
         public double Next() {
             if (total == 0) {
                 return 0;
             }
+            if (backward) {
+                if (step <= 0) {
+                    return 0;
+                }
+                long to = At(step);
+                step--;
+                return (to - At(step)) / 64.0;
+            }
             long from = At(step);
             step++;
             return (At(step) - from) / 64.0;
+        }
+
+        /// <summary>Walks the steps backward from step <paramref name="from"/>; returns the first ones' sum.</summary>
+        public double Backward(int from) {
+            step = from;
+            backward = true;
+            return total == 0 ? 0 : At(step) / 64.0;
         }
     }
 

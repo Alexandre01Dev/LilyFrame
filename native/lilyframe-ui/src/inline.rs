@@ -194,11 +194,17 @@ fn align(
     let finite = |value: f64| if value.is_finite() { value } else { 0.0 };
     let (ascent, descent) = (finite(ascent), finite(descent));
     let em = parent.em;
+    // Blink's: a fifth (sub) or a third (super) of the parent's font size, and a pixel, in its layout unit (the size
+    // rounded to 1/64 px, divided and truncated: `ComputedFontSizeAsFixed() / 5 + 1`). Edge 158 drops a sub at 64 px
+    // by 13.796875 (WPT CSS2 `text-decoration-va-sub-super-001`).
+    let fraction = |divisor: f64| {
+        let size = (em.size as f32 * 64.0).round();
+        if size.is_finite() { (f64::from(size) / divisor).trunc() / 64.0 + 1.0 } else { 0.0 }
+    };
     let raise = match align {
         VerticalAlign::Baseline => 0.0,
-        // Blink's: a fifth (sub) or a third (super) of the parent's font size, and a pixel.
-        VerticalAlign::Sub => -(em.size / 5.0 + 1.0),
-        VerticalAlign::Super => em.size / 3.0 + 1.0,
+        VerticalAlign::Sub => -fraction(5.0),
+        VerticalAlign::Super => fraction(3.0),
         VerticalAlign::TextTop => em.ascent - ascent,
         VerticalAlign::TextBottom => descent - em.descent,
         // Its middle at the parent's baseline plus half its x-height (half its font size).

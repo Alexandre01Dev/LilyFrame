@@ -745,8 +745,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// The anonymous cell that holds `parent`'s children (a table's or a row's), all of them or the `run` of them (its
     /// first and how many): a variant of `parent` styled as a cell that inherits from it, with no size, edges or
-    /// position of its own, and `border` its collapsed border; kept while it stays the same (in `parent`'s cell slot,
-    /// a table or a row being no cell, or in the run's first child's, which is no cell either).
+    /// position of its own, and `border` its collapsed border; kept while it stays the same (in `parent`'s source's cell
+    /// slot, a table or a row being no cell, or in the run's first child's, which is no cell either). A `parent` that
+    /// is itself a variant (a table flex item's base-size variant) has its source's children and slot.
     fn anonymous_cell(
         &mut self,
         parent: u32,
@@ -754,6 +755,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         run: (u32, u32),
     ) -> Result<u32, PassError> {
         let original = self.style(parent);
+        let parent = self.source_of(parent);
         let style = Style {
             display: Display::TableCell,
             border: border.unwrap_or_default(),
