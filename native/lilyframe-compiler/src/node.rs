@@ -574,6 +574,9 @@ pub struct Node {
     /// An element's mix-blend-mode: 0 normal, else the bundle's BLEND byte; drawn, with all it holds, as one picture
     /// blended with what is under it, a stacking context (the C# `LilyNode.Blend`).
     pub blend: u8,
+    /// text-overflow: ellipsis on a block container that clips its overflow (CSS Overflow 4 §4): on each of its lines, the
+    /// text past its content edge hidden and an ellipsis drawn after what still fits (the C# `LilyNode.TextOverflowEllipsis`).
+    pub text_overflow: bool,
     /// How far its background (colour and images) reaches (background-clip, its bottom layer's): its border box (0),
     /// inside its border (1), inside its padding (2); the C# `LilyBackgroundClip`.
     pub background_clip: u8,
@@ -650,6 +653,7 @@ impl Node {
             clip_path: None,
             backdrop: None,
             blend: 0,
+            text_overflow: false,
             background_clip: BACKGROUND_CLIP_BORDER_BOX,
             line_height_fixed: false,
             children: Vec::new(),

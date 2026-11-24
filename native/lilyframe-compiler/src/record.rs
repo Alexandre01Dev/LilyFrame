@@ -58,6 +58,9 @@ pub mod prop {
     pub const BACKDROP: u16 = 45;
     /// Format 13 too: an element's mix-blend-mode, a byte, skipped by older readers (laid over as usual).
     pub const BLEND: u16 = 46;
+    /// Format 13 too (47: 46 is BLEND): a block container whose lines end in an ellipsis (text-overflow: ellipsis), no
+    /// payload; skipped by older readers (its text clipped without one).
+    pub const TEXT_OVERFLOW: u16 = 47;
     /// Format 13 too: an element's mask (its picture as an image's record), skipped by older readers.
     pub const MASK: u16 = 41;
     /// Format 13 too: a text leaf's text-shadow, skipped by older readers (no shadow drawn).
@@ -374,6 +377,10 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
     // How far its background reaches (BACKGROUND_CLIP, 38), but its border box: before its filter.
     if n.background_clip != crate::node::BACKGROUND_CLIP_BORDER_BOX {
         add(prop::BACKGROUND_CLIP, &|b| b.u8(n.background_clip));
+    }
+    // TEXT_OVERFLOW (47): its lines ellipsized where they pass its content edge; no payload.
+    if n.text_overflow {
+        add(prop::TEXT_OVERFLOW, &|_| {});
     }
     // CLIP_PATH (44): a byte, the shape (1 polygon: x, y each point; 2 circle: radius, centre x, y; 3 ellipse: radii x, y,
     // centre x, y; 4 inset: top, right, bottom, left, then each corner's radii x, y from the top left; 5 path), a byte (1:

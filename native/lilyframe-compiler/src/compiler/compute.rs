@@ -413,18 +413,21 @@ impl Compilation {
                 if s.tag != "source" {
                     continue;
                 }
-                // `cascade.Holds([media])`: a list that cannot be answered holds.
-                if let Some(media) = s.attr("media").map(str::trim).filter(|m| !m.is_empty())
-                    && self.cascade.evaluate(media) == Some(false)
-                {
-                    continue;
+                // A source chosen by a media query: the image is chosen again when the viewport changes (`cascade.Holds`:
+                // a list that cannot be answered holds).
+                if let Some(media) = s.attr("media").map(str::trim).filter(|m| !m.is_empty()).map(str::to_string) {
+                    self.chosen_by_viewport(image);
+                    if self.cascade.evaluate(&media) == Some(false) {
+                        continue;
+                    }
                 }
+                let s = &self.dom[source];
                 if matches!(s.attr("type").unwrap_or("").trim().to_lowercase().as_str(), "image/webp" | "image/avif" | "image/jxl" | "image/heic")
                 {
                     continue;
                 }
                 let (srcset, sizes) = (s.attr("srcset").map(str::to_string), s.attr("sizes").map(str::to_string));
-                if let Some(chosen) = self.pick(srcset.as_deref(), sizes.as_deref(), None)
+                if let Some(chosen) = self.pick(image, srcset.as_deref(), sizes.as_deref(), None)
                     && !undecoded(&chosen.0)
                 {
                     return Some(chosen);
@@ -434,13 +437,25 @@ impl Compilation {
         let e = &self.dom[image];
         let src = e.attr("src").map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
         let (srcset, sizes) = (e.attr("srcset").map(str::to_string), e.attr("sizes").map(str::to_string));
-        self.pick(srcset.as_deref(), sizes.as_deref(), src.as_deref())
+        self.pick(image, srcset.as_deref(), sizes.as_deref(), src.as_deref())
+    }
+
+    /// An image whose choice follows the viewport (a source's media, sizes): chosen again when it is resized (its style
+    /// computed again, its natural size patched; the C# host's ChosenByViewport, 84973f1a).
+    fn chosen_by_viewport(&mut self, image: ElementId) {
+        if self.options.states {
+            self.viewport_elements.insert(image);
+        }
     }
 
     /// A srcset's candidate as Chromium picks it at a device scale of 1, its src a 1x candidate where it counts.
-    fn pick(&mut self, srcset: Option<&str>, sizes: Option<&str>, src: Option<&str>) -> Option<(String, f64)> {
+    fn pick(&mut self, image: ElementId, srcset: Option<&str>, sizes: Option<&str>, src: Option<&str>) -> Option<(String, f64)> {
         let parsed = srcset_candidates(srcset.unwrap_or(""));
         let widths = parsed.iter().any(|c| c.1 == 'w');
+        // Width descriptors: densities from sizes, whose conditions and default (100vw) follow the viewport.
+        if widths {
+            self.chosen_by_viewport(image);
+        }
         let source_size = if widths { self.source_size(sizes) } else { 0.0 };
         let mut candidates: Vec<(String, f64)> = Vec::new();
         for (url, kind, value) in parsed {
@@ -545,9 +560,6 @@ impl Compilation {
                 && let Some(n) = parse_double(number)
                 && n >= 0.0
             {
-                if unit.starts_with('v') {
-                    self.uses_viewport = true;
-                }
                 return Some(n * factor);
             }
         }

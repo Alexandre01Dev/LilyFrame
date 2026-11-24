@@ -22,7 +22,7 @@ pub const PAINT: &[&str] = &[
     "background-size", "background-position", "background-repeat", "scrollbar-color", "z-index", "user-select", "appearance",
     "-webkit-appearance", "outline", "outline-style", "outline-width", "outline-color", "outline-offset", "caret-color", "cursor",
     "clip", "-webkit-mask", "-webkit-mask-image", "-webkit-mask-size", "-webkit-mask-position", "-webkit-mask-repeat", "mask-size",
-    "mask-position", "mask-repeat", "-webkit-text-fill-color",
+    "mask-position", "mask-repeat", "-webkit-text-fill-color", "text-overflow",
 ];
 
 const BORDER_STYLE_WORDS: &[&str] = &["none", "hidden", "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset"];
@@ -754,6 +754,17 @@ impl Compilation {
                     if c.clip_path.is_none() {
                         not_drawn.insert(property.to_string());
                     }
+                }
+            }
+            "text-overflow" => {
+                // Not inherited: clip, or ellipsis (Chromium takes one value, neither a string nor two; the C# host's
+                // 6453d461).
+                if wide {
+                    c.text_overflow_ellipsis = inherit && parent.text_overflow_ellipsis;
+                } else if value == "ellipsis" || value == "clip" {
+                    c.text_overflow_ellipsis = value == "ellipsis";
+                } else {
+                    self.invalid(property, value);
                 }
             }
             "mix-blend-mode" => {

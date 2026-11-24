@@ -36,7 +36,21 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at 349dd915, lf-lily-clip-backdrop)
+## Checked (at 4469254f)
+
+- text-overflow (6453d461, ccb989f2): not inherited, clip or ellipsis (another value invalid); `node.text_overflow` on a
+  block container that clips its overflow (not inline, not contents); TEXT_OVERFLOW 47 (46 is BLEND), no payload, after
+  BACKGROUND_CLIP; restyles carry it; no longer an ignored property.
+- srcset chosen again on resize (84973f1a): an image whose choice follows the viewport (a source's media, width
+  descriptors) is recorded with the viewport-dependent elements (`chosen_by_viewport`); restyles patch a replaced
+  element's natural size; sizes' viewport units no longer mark the element on their own.
+- `lily/unified` 299712d merged (date inputs with Edge's own icons and Chromium's widths, 900a6f25).
+- Tests: `tests/text_overflow.rs` (the C# TextOverflowTests), `tests/picture.rs` (a resize chooses again).
+- Against LilyFrameDesktop at 4469254f: an ellipsis page, the external-link page, orig-forms-complex and html5-test-page
+  (date inputs) and every earlier page NODE, STAT and MDIA identical (the usual exceptions); WPT 15,208 identical, none
+  differs.
+
+## Checked before (at 349dd915, lf-lily-clip-backdrop)
 
 - srcset with width descriptors and sizes (324aa4bc): `image_choice` (a <picture>'s source, else the img's srcset with
   its src a 1x candidate where it counts, else its src), `srcset_candidates` (HTML's parser: w, x, h), `source_size` and

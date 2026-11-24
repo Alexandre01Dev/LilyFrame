@@ -237,6 +237,8 @@ pub struct Computed {
     pub backdrop_filter: Option<std::rc::Rc<crate::filter::Filter>>,
     /// Its mix-blend-mode (not inherited): 0 normal, else the bundle's BLEND byte (1 multiply … 15 luminosity).
     pub mix_blend: u8,
+    /// text-overflow: ellipsis (not inherited).
+    pub text_overflow_ellipsis: bool,
     /// Another clip-path shape than one that leaves nothing (not inherited): drawn as a layer through its coverage.
     pub clip_path: Option<std::rc::Rc<crate::clip_path::ClipPath>>,
     pub border_style_top: String,
@@ -435,6 +437,7 @@ impl Computed {
             clip_path: None,
             backdrop_filter: None,
             mix_blend: 0,
+            text_overflow_ellipsis: false,
             list_style_image: None,
             mask_image: None,
             mask_size: None,

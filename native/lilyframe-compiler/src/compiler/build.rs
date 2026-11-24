@@ -264,6 +264,10 @@ impl Compilation {
                 Some(f) => f.to_filter(c.color),
                 None => None,
             };
+            // Its lines ellipsized where they pass its content edge: a block container that clips its overflow sideways.
+            node.text_overflow = c.text_overflow_ellipsis
+                && node.style.overflow != UiOverflow::Visible
+                && !matches!(node.style.display, UiDisplay::Inline | UiDisplay::Contents);
             node.clip_path = if none { None } else { c.clip_path.as_deref().cloned().map(Box::new) };
             node.blend = if none { 0 } else { c.mix_blend };
             node.backdrop = match c.backdrop_filter.as_deref() {

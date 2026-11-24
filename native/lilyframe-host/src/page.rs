@@ -305,6 +305,9 @@ pub struct Node {
     /// Its mix-blend-mode (BLEND: 1 multiply … 15 luminosity; 0 normal): drawn, with all it holds, as one picture blended
     /// with what is under it; a stacking context (the C# `LilyNode.Blend`).
     pub blend: u8,
+    /// text-overflow: ellipsis on a block container that clips its overflow (TEXT_OVERFLOW): its lines that pass its
+    /// content edge end in an ellipsis (the C# `LilyNode.TextOverflowEllipsis`).
+    pub text_overflow: bool,
     /// How far its background reaches (BACKGROUND_CLIP): 0 its border box, 1 inside its border, 2 inside its padding.
     pub background_clip: u8,
     /// A text leaf whose line height is a length: it keeps its pixels while its size moves (bundle format 12).
@@ -377,6 +380,8 @@ pub mod prop {
     pub const BACKDROP: u16 = 45;
     /// Format 13 too: an element's mix-blend-mode (a byte).
     pub const BLEND: u16 = 46;
+    /// Format 13 too: a block whose lines end in an ellipsis (text-overflow: ellipsis), no payload.
+    pub const TEXT_OVERFLOW: u16 = 47;
     pub const COUNT: usize = 28;
 }
 
@@ -725,6 +730,7 @@ impl Node {
                 self.backdrop = Some(Box::new(lilyframe_compiler::node::Backdrop { filter, opacity }));
             }
             prop::BLEND => self.blend = r.u8()?,
+            prop::TEXT_OVERFLOW => self.text_overflow = true,
             prop::BACKGROUND_CLIP => self.background_clip = r.u8()?,
             // After TEXT_STYLE: its lines' colour, part of the text style (compared and copied with it).
             prop::DECORATION_RGBA => self.text_style.decoration_rgba = r.u32()?,
@@ -859,6 +865,7 @@ impl Node {
             prop::CLIP_PATH => self.clip_path = from.clip_path.clone(),
             prop::BACKDROP => self.backdrop = from.backdrop.clone(),
             prop::BLEND => self.blend = from.blend,
+            prop::TEXT_OVERFLOW => self.text_overflow = from.text_overflow,
             prop::RADII_PERCENT => self.radii_percent = from.radii_percent,
             prop::HOVER => self.hover_rgba = from.hover_rgba,
             prop::PRESSED => self.pressed_rgba = from.pressed_rgba,
@@ -948,6 +955,7 @@ impl Node {
         check(prop::CLIP_PATH, self.clip_path == other.clip_path);
         check(prop::BACKDROP, self.backdrop == other.backdrop);
         check(prop::BLEND, self.blend == other.blend);
+        check(prop::TEXT_OVERFLOW, self.text_overflow == other.text_overflow);
         out
     }
 

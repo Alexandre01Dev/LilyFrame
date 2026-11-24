@@ -338,12 +338,22 @@ impl Compilation {
                 self.tree[old].strut = self.tree[fresh].strut.clone();
                 fields |= FIELD_CONTENT;
             }
+            // A replaced element's natural size (a srcset candidate chosen again at another width, at its density; the C#
+            // host's 84973f1a).
+            if self.tree[old].natural != self.tree[fresh].natural {
+                self.tree[old].natural = self.tree[fresh].natural.clone();
+                fields |= FIELD_CONTENT;
+            }
             // Its group opacity (a state fading it; the host moves it over its opacity transition).
             if self.tree[old].group_opacity != self.tree[fresh].group_opacity {
                 self.tree[old].group_opacity = self.tree[fresh].group_opacity;
                 changed = true;
             }
             // Its filter (a state changing it: img:hover { filter: none }), at once (filter transitions are not run).
+            if self.tree[old].text_overflow != self.tree[fresh].text_overflow {
+                self.tree[old].text_overflow = self.tree[fresh].text_overflow;
+                changed = true;
+            }
             let (o, f) = (&self.tree[old], &self.tree[fresh]);
             if o.filter != f.filter || o.background_clip != f.background_clip || o.clip_path != f.clip_path || o.backdrop != f.backdrop || o.blend != f.blend {
                 let (filter, clip, clip_path, backdrop, blend) = (f.filter.clone(), f.background_clip, f.clip_path.clone(), f.backdrop.clone(), f.blend);
