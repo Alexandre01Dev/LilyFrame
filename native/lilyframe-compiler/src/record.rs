@@ -52,6 +52,15 @@ pub mod prop {
     /// Format 13 too: a filter with a blur or a drop shadow, its steps in order; FILTER still holds its colour matrices
     /// multiplied, for a reader that predates this one.
     pub const FILTER_STEPS: u16 = 40;
+    /// Format 13 too: an element's clip-path shape, skipped by older readers (drawn unclipped).
+    pub const CLIP_PATH: u16 = 44;
+    /// Format 13 too: an element's backdrop-filter, skipped by older readers (not drawn).
+    pub const BACKDROP: u16 = 45;
+    /// Format 13 too: an element's mix-blend-mode, a byte, skipped by older readers (laid over as usual).
+    pub const BLEND: u16 = 46;
+    /// Format 13 too (47: 46 is BLEND): a block container whose lines end in an ellipsis (text-overflow: ellipsis), no
+    /// payload; skipped by older readers (its text clipped without one).
+    pub const TEXT_OVERFLOW: u16 = 47;
     /// Format 13 too: an element's mask (its picture as an image's record), skipped by older readers.
     pub const MASK: u16 = 41;
     /// Format 13 too: a text leaf's text-shadow, skipped by older readers (no shadow drawn).
@@ -59,6 +68,9 @@ pub mod prop {
     /// Format 13 too: a text leaf's lines' style when not solid (a byte: 1 double, 2 dotted, 3 dashed, 4 wavy),
     /// skipped by older readers.
     pub const DECORATION_STYLE: u16 = 43;
+    /// Format 13 too: a date or time input's fields as Chromium edits them (its type, read-only, value, then each field's
+    /// kind, range, step, value, placeholder and symbols), skipped by older readers (not editable then).
+    pub const DATE_INPUT: u16 = 48;
 }
 
 /// .NET's `BinaryWriter`, little-endian.
@@ -369,6 +381,28 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
     if n.background_clip != crate::node::BACKGROUND_CLIP_BORDER_BOX {
         add(prop::BACKGROUND_CLIP, &|b| b.u8(n.background_clip));
     }
+    // TEXT_OVERFLOW (47): its lines ellipsized where they pass its content edge; no payload.
+    if n.text_overflow {
+        add(prop::TEXT_OVERFLOW, &|_| {});
+    }
+    // CLIP_PATH (44): a byte, the shape (1 polygon: x, y each point; 2 circle: radius, centre x, y; 3 ellipse: radii x, y,
+    // centre x, y; 4 inset: top, right, bottom, left, then each corner's radii x, y from the top left; 5 path), a byte (1:
+    // fill-rule evenodd), a u16, how many lengths, then each length as two floats, pixels and a percentage of the border
+    // box (a radius of percentage -1 is closest-side, -2 farthest-side), then for a path its SVG data in UTF-8 to the end.
+    if let Some(clip) = n.clip_path.as_deref() {
+        add(prop::CLIP_PATH, &|b| {
+            b.u8(clip.kind);
+            b.u8(clip.even_odd as u8);
+            b.u16(clip.values.len() as u16);
+            for length in &clip.values {
+                b.f32(length.px as f32);
+                b.f32(length.percent as f32);
+            }
+            if let Some(path) = &clip.path {
+                b.bytes.extend_from_slice(path.as_bytes());
+            }
+        });
+    }
     // Its filter's colour functions (FILTER, 37): its layer's colour matrix, red's row, green's, blue's (weights of red,
     // green and blue, then the offset), twelve floats; its opacity() is in its group opacity.
     // With a blur or a drop shadow, its colour matrices multiplied (what a reader that predates FILTER_STEPS draws).
@@ -388,27 +422,20 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
         //      (straight 0xRRGGBBAA, currentcolor resolved).
         // Each step applies to the picture the previous one made; a reader that knows it ignores FILTER.
         if !filter.is_color_only() {
-            add(prop::FILTER_STEPS, &|b| {
-                b.u8(filter.ops.len() as u8);
-                for op in &filter.ops {
-                    b.u8(op.kind as u8);
-                    match op.kind {
-                        crate::filter::FilterOpKind::Matrix => {
-                            for f in op.matrix.0 {
-                                b.f32(f);
-                            }
-                        }
-                        crate::filter::FilterOpKind::Blur => b.f32(op.sigma),
-                        crate::filter::FilterOpKind::DropShadow | crate::filter::FilterOpKind::TextShadow => {
-                            b.f32(op.dx);
-                            b.f32(op.dy);
-                            b.f32(op.sigma);
-                            b.u32(op.rgba);
-                        }
-                    }
-                }
-            });
+            add(prop::FILTER_STEPS, &|b| steps(b, filter));
         }
+    }
+    // BACKDROP (45), an element's backdrop-filter: a float, the alpha its filtered picture is drawn at (its opacity()
+    // functions), then its steps as FILTER_STEPS writes them (a byte, how many, possibly none, then each).
+    if let Some(backdrop) = n.backdrop.as_deref() {
+        add(prop::BACKDROP, &|b| {
+            b.f32(backdrop.opacity as f32);
+            steps(b, &backdrop.filter);
+        });
+    }
+    // BLEND (46), an element's mix-blend-mode: a byte, 1 multiply … 15 luminosity (not written for normal).
+    if n.blend != 0 {
+        add(prop::BLEND, &|b| b.u8(n.blend));
     }
     if let Some(motion) = n.motion.as_deref()
         && let Some(animations) = motion.animations.as_ref().filter(|a| !a.is_empty())
@@ -460,6 +487,30 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
                         b.f64(font.line_height);
                         b.f64(font.letter_spacing);
                     }
+                }
+            }
+        });
+    }
+    // A date or time input's fields (DATE_INPUT, 44): FrogLight edits them as the C# view does.
+    if let Some(date) = n.date_input.as_deref() {
+        add(prop::DATE_INPUT, &|b| {
+            b.u8(crate::dates::date_type_code(&date.ty));
+            b.u8(date.read_only as u8);
+            b.str(Some(&date.value));
+            b.i32(date.fields.len() as i32);
+            for f in &date.fields {
+                b.u8(crate::dates::date_kind_code(f.kind));
+                b.i32(f.minimum);
+                b.i32(f.maximum);
+                b.i32(f.step);
+                b.i32(f.step_base);
+                b.u8(f.value.is_some() as u8);
+                b.i32(f.value.unwrap_or(0));
+                b.str(Some(&f.placeholder));
+                let symbols = f.symbols.as_deref().unwrap_or(&[]);
+                b.i32(symbols.len() as i32);
+                for symbol in symbols {
+                    b.str(Some(symbol));
                 }
             }
         });
@@ -624,4 +675,26 @@ pub fn describe_differences(ours: &[u8], theirs: &[u8], max: usize) -> Vec<Strin
         }
     }
     lines
+}
+
+/// A filter's steps (FILTER_STEPS): a byte, how many, then each, a byte its kind and its numbers (the C# `Steps`).
+fn steps(b: &mut Writer, filter: &crate::filter::NodeFilter) {
+    b.u8(filter.ops.len() as u8);
+    for op in &filter.ops {
+        b.u8(op.kind as u8);
+        match op.kind {
+            crate::filter::FilterOpKind::Matrix => {
+                for f in op.matrix.0 {
+                    b.f32(f);
+                }
+            }
+            crate::filter::FilterOpKind::Blur => b.f32(op.sigma),
+            crate::filter::FilterOpKind::DropShadow | crate::filter::FilterOpKind::TextShadow => {
+                b.f32(op.dx);
+                b.f32(op.dy);
+                b.f32(op.sigma);
+                b.u32(op.rgba);
+            }
+        }
+    }
 }

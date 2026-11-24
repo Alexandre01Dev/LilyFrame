@@ -20,6 +20,8 @@ pub enum Rule {
     At { name: String, prelude: String },
     /// `@font-face`: its descriptors (font-family, src, font-weight, font-style), a site's own font.
     FontFace { declarations: Vec<Declaration> },
+    /// `@counter-style`: its name (the prelude) and its descriptors, read as declarations (the C# CssCounterStyleRule).
+    CounterStyle { name: String, descriptors: Vec<Declaration> },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -84,6 +86,12 @@ fn parse_rules(s: &str, i: &mut usize, nested: bool) -> Vec<Rule> {
                 let end = block_end(s, *i);
                 let close = if end > *i && b[end - 1] == b'}' { end - 1 } else { end };
                 rules.push(Rule::FontFace { declarations: declarations(&s[*i..close]) });
+                *i = end;
+            } else if name == "counter-style" {
+                // Its descriptors (system, symbols, prefix, suffix…), read as declarations.
+                let end = block_end(s, *i);
+                let close = if end > *i && b[end - 1] == b'}' { end - 1 } else { end };
+                rules.push(Rule::CounterStyle { name: prelude, descriptors: declarations(&s[*i..close]) });
                 *i = end;
             } else {
                 *i = block_end(s, *i);

@@ -22,7 +22,7 @@ impl Compilation {
         let html = elements[0].node;
         let body = elements.iter().find(|e| e.tag == "body" && self.tree[e.node].parent == Some(html)).map(|e| e.node);
         for n in std::iter::once(html).chain(body) {
-            self.viewport_inputs.insert(n, (self.tree[n].style.overflow, self.tree[n].style.rgba));
+            self.viewport_inputs.insert(n, (self.tree[n].style.overflow, self.tree[n].style.rgba, self.tree[n].background.clone()));
         }
         let from = match body {
             Some(b) if self.tree[html].style.overflow == UiOverflow::Visible => b,
@@ -35,17 +35,31 @@ impl Compilation {
         };
         self.tree[from].style.overflow = UiOverflow::Visible;
         self.moved_to_viewport.insert(from, (true, false));
-        // The canvas: the root's background, or the body's when the root's is transparent.
-        let painted = if self.tree[html].style.rgba & 0xFF != 0 {
-            Some(html)
-        } else {
-            body.filter(|&b| self.tree[b].style.rgba & 0xFF != 0)
+        // The canvas: the root's background, or the body's when the root's is none (a transparent colour and no image;
+        // CSS Backgrounds 3 §2.11.2; the C# host's d3979b61). Its colour is the canvas's; its images are the root
+        // element's, positioned in its box and painted over the whole canvas (the host's view: the root element's
+        // background images). A box with images and no colour has the fill marker for them, which is no colour.
+        let paints = |this: &Self, n: NodeId| {
+            let rgba = this.tree[n].style.rgba;
+            (rgba & 0xFF != 0 && rgba != FILL_MARKER) || this.tree[n].background.is_some()
         };
-        let canvas = painted.map_or(0, |p| self.tree[p].style.rgba);
+        let painted = if paints(self, html) { Some(html) } else { body.filter(|&b| paints(self, b)) };
+        let canvas = match painted {
+            Some(p) if self.tree[p].style.rgba != FILL_MARKER => self.tree[p].style.rgba,
+            _ => 0,
+        };
         if let Some(p) = painted {
+            let images = self.tree[p].background.clone();
             self.tree[p].style.rgba = 0;
             let overflow_moved = self.moved_to_viewport.get(&p).is_some_and(|m| m.0);
             self.moved_to_viewport.insert(p, (overflow_moved, true));
+            if let Some(images) = images {
+                self.tree[p].background = None;
+                self.tree[html].background = Some(images);
+                self.tree[html].style.rgba = FILL_MARKER;
+                let overflow_moved = self.moved_to_viewport.get(&html).is_some_and(|m| m.0);
+                self.moved_to_viewport.insert(html, (overflow_moved, true));
+            }
         }
         CompiledViewport { overflow, scrollbar_width: self.tree[html].style.scrollbar_width, canvas_rgba: canvas, scrollbar }
     }
@@ -167,7 +181,6 @@ impl Compilation {
             && replaced_tags.contains(&tag.as_str())
             && (tag != "object" || self.dom[element].has_attr("data"))
         {
-            let e = &self.dom[element];
             let sized = match tag.as_str() {
                 "img" => self.natural_size(element).is_some(),
                 // An object showing an image: as an img (its data's natural size).
@@ -182,7 +195,9 @@ impl Compilation {
                         && (!is_list_box(&self.dom, element)
                             || self.options.font_metrics.as_ref().and_then(|m| m(&self.face_of(&c), c.font_size)).is_some())
                 }
-                "svg" => !(e.has_attr("viewbox") && !e.has_attr("width") && !e.has_attr("height")),
+                // An outer svg: its width and height attributes, its CSS size and its ratio (one with a view box alone
+                // and an auto size is stretched across its containing block, as in Chromium: `replaced`).
+                "svg" => true,
                 _ => false,
             };
             if !sized {
@@ -207,6 +222,10 @@ impl Compilation {
         // Its outer shadows (drawn under its background: a transparent box still gets a fill command for them).
         let shadows = if inside { None } else { shadows_of(&c) };
         if shadows.is_some() && style.rgba & 0xFF == 0 {
+            style.rgba = FILL_MARKER;
+        }
+        // A backdrop-filter on a transparent box too: the fill command is where its layer, and its backdrop, are drawn.
+        if !inside && !none && c.backdrop_filter.is_some() && style.rgba & 0xFF == 0 {
             style.rgba = FILL_MARKER;
         }
         // Its strut's line height as a number, zero included: line-height: 0 is not normal.
@@ -245,6 +264,16 @@ impl Compilation {
                 Some(f) if f.drawn => Some(f.to_filter(c.color).unwrap_or_default()),
                 Some(f) => f.to_filter(c.color),
                 None => None,
+            };
+            // Its lines ellipsized where they pass its content edge: a block container that clips its overflow sideways.
+            node.text_overflow = c.text_overflow_ellipsis
+                && node.style.overflow != UiOverflow::Visible
+                && !matches!(node.style.display, UiDisplay::Inline | UiDisplay::Contents);
+            node.clip_path = if none { None } else { c.clip_path.as_deref().cloned().map(Box::new) };
+            node.blend = if none { 0 } else { c.mix_blend };
+            node.backdrop = match c.backdrop_filter.as_deref() {
+                Some(f) if !none => Some(Box::new(crate::node::Backdrop { filter: f.to_filter(c.color).unwrap_or_default(), opacity: f.opacity })),
+                _ => None,
             };
             // background-clip as the host paints it (text: as border-box, reported).
             node.background_clip = match c.background_clip.as_deref() {
@@ -487,17 +516,16 @@ impl Compilation {
         }
         // A date or time input as Chromium builds it (the C# host's): its fields in the platform's short date and time
         // formats and the interface's language (Edge 158 on this French Windows: "jj-mm-aaaa" or "15-03-2021", "--:--" or
-        // "08:30", "janvier 2026", "Semaine 49, 2026"), each field 1 px in from each side and as wide as its widest value,
-        // the fields 1 px from top and bottom; then its picker indicator, a calendar (1em square, 2 px and 0.2em of padding,
-        // 1em from the fields) or for a time a clock (1.2em square, 7/13.33 em from the fields), not drawn when it is
-        // disabled; the box a text field's frame (measured: 116.33 x 21.33 for a date, 74 x 24 for a time in monospace
-        // 13.33 px, Consolas).
+        // "08:30", "janvier 2026", "Semaine 49, 2026"), each field 1 px in from each side, the fields 1 px from top and
+        // bottom; then its picker indicator, a calendar or for a time a clock, not drawn when it is disabled; the box a
+        // text field's frame (Edge's shadow tree: 116.33 x 21.33 for a date, 74 x 24 for a time in monospace 13.33 px,
+        // Consolas).
         if let Some(date_type) = (!inside).then(|| date_input_type(&self.dom, element)).flatten() {
             {
                 let s = &mut self.tree[node].style;
                 s.display = if s.display == UiDisplay::Block { UiDisplay::Flex } else { UiDisplay::InlineFlex };
-                // On its text's baseline (the line around it as tall as Edge's), the indicator centred.
-                s.align_items = UiAlign::Baseline;
+                // Its fields and its indicator centred (its baseline its text's, as the flex box's first item gives it).
+                s.align_items = UiAlign::Center;
             }
             let mut shown = c.clone();
             shown.white_space = "pre".into();
@@ -512,27 +540,42 @@ impl Compilation {
                 shrink: 1.0,
                 min_width: px(0.0),
                 overflow: UiOverflow::Hidden,
-                padding: UiEdgeLengths::new(px(0.0), px(1.0), px(0.0), px(1.0)),
                 ..UiStyle::initial()
             });
             edit.name = Some("::-webkit-datetime-edit".into());
             edit.strut = Some(Box::new(self.strut_of(&shown)));
             let edit = self.tree.add_node(edit);
-            // As wide as its widest text (a month's longest name, the fields at their widest), whatever it shows.
+            // As wide as Chromium makes it (DateTimeEditElement): its parts' maximum widths (a field's widest text and 1 px
+            // each side, a year's maximum 275760 as wide as six digits) added and rounded up, whatever it shows.
             let mut widest_text = 0.0;
             let (language, date_pattern, time_pattern) = crate::dates::platform_formats();
             let e = &self.dom[element];
-            let parts = crate::dates::date_input_parts(&date_type, e.attr("value").unwrap_or("").trim(), e.attr("step"), language, date_pattern, time_pattern);
+            let parts = crate::dates::date_input_parts(
+                &date_type,
+                e.attr("value").unwrap_or("").trim(),
+                e.attr("step"),
+                language,
+                date_pattern,
+                time_pattern,
+                e.attr("max").unwrap_or("").trim(),
+                e.attr("min").unwrap_or("").trim(),
+            );
+            let mut date_fields: Vec<crate::dates::DateField> = Vec::new();
             for part in parts {
-                widest_text += self.options.text_width.as_ref().and_then(|tw| tw(&face, em, &part.widest)).unwrap_or(0.0) + if part.field { 2.0 } else { 0.0 };
+                let mut widest: f64 = 0.0;
+                for candidate in &part.widths {
+                    widest = widest.max(self.options.text_width.as_ref().and_then(|tw| tw(&face, em, candidate)).unwrap_or(0.0));
+                }
+                widest_text += widest + if part.field.is_some() { 2.0 } else { 0.0 };
                 let leaf = self.text_leaf(&part.text, &shown);
-                if !part.field {
+                if part.field.is_none() {
                     self.tree.add(edit, &[leaf]);
                     continue;
                 }
                 let mut field = Node::new(UiStyle {
                     display: UiDisplay::InlineBlock,
-                    padding: UiEdgeLengths::new(px(1.0), px(0.0), px(1.0), px(0.0)),
+                    // 1 px around its text, its focus highlight's box (Edge's shadow tree), the line 1 px above and below.
+                    padding: UiEdgeLengths::new(px(1.0), px(1.0), px(1.0), px(1.0)),
                     ..UiStyle::initial()
                 });
                 field.name = Some("::-webkit-datetime-edit-field".into());
@@ -540,37 +583,60 @@ impl Compilation {
                 let field = self.tree.add_node(field);
                 self.tree.add(field, &[leaf]);
                 self.tree.add(edit, &[field]);
+                date_fields.push(crate::dates::DateField {
+                    kind: part.field.unwrap_or("day"),
+                    minimum: part.minimum,
+                    maximum: part.maximum,
+                    step: part.step,
+                    step_base: part.step_base,
+                    placeholder: part.placeholder.clone(),
+                    symbols: part.symbols.clone(),
+                    value: part.value,
+                    node: Some(field),
+                });
             }
+            // The indicator (Edge 158's shadow tree, at 10, 13.33, 20 and 26.67 px): a calendar's content box 1em, a clock's
+            // 1.2em and 8 px from the fields, both 2 px of padding; its Fluent icon drawn in a square of whole pixels at its
+            // content box's corner, floor(1em) for a calendar, round(1.2em) for a clock.
             let clock = date_type == "time";
-            let (size, side, gap) = (if clock { 1.2 * em } else { em }, 0.2 * em, if clock { 7.0 / 13.3333 * em } else { em });
-            // Centred against the indicator as Chromium centres both: half of what the indicator is taller (its height and
-            // 2 px above and below, against a line of the font and 1 px above and below).
-            let line = self.options.font_metrics.as_ref().and_then(|m| m(&face, em)).map_or(em * 1.15, |m| m.1);
-            let down = f64::max(0.0, (size + 4.0 - (line + 2.0)) / 2.0);
-            let s = &mut self.tree[edit].style;
-            s.min_width = px(widest_text);
-            s.margin = UiEdgeLengths::new(px(0.0), px(down), px(0.0), px(0.0));
+            let (size, gap) = (if clock { 1.2 * em } else { em }, if clock { 8.0 } else { 0.0 });
+            let square = if clock { (1.2 * em + 0.5).floor() } else { em.floor() };
+            self.tree[edit].style.min_width = px(widest_text.ceil());
             let disabled = self.dom[element].has_attr("disabled");
+            // Disabled in the platform's look: the field painted #F8F8F8 by the theme (Edge 158), whatever its CSS background.
+            if disabled && native_field_look(&c) {
+                self.tree[node].style.rgba = 0xF8F8F8FF;
+            }
             let mut indicator = Node::new(UiStyle {
                 display: UiDisplay::Block,
                 shrink: 0.0,
                 width: px(size),
                 height: px(size),
-                padding: UiEdgeLengths::new(px(side), px(2.0), px(side), px(2.0)),
+                padding: UiEdgeLengths::new(px(2.0), px(2.0), px(2.0), px(2.0)),
                 margin: UiEdgeLengths::new(px(gap), px(0.0), px(0.0), px(0.0)),
                 align_self: UiAlign::Center,
-                rgba: if disabled { 0 } else { FILL_MARKER },
+                rgba: if disabled || square < 1.0 { 0 } else { FILL_MARKER },
                 ..UiStyle::initial()
             });
             indicator.name = Some("::-webkit-calendar-picker-indicator".into());
-            indicator.image = (!disabled).then(|| {
+            indicator.image = (!disabled && square >= 1.0).then(|| {
                 let mut image = Image::new(if clock { crate::dates::CLOCK_ICON } else { crate::dates::CALENDAR_ICON });
-                image.size = "100% 100%".into();
+                image.size = format!("{square}px {square}px");
+                image.position = "0px 0px".into();
                 image.repeat = "no-repeat".into();
                 Box::new(image)
             });
             let indicator = self.tree.add_node(indicator);
             self.tree.add(node, &[edit, indicator]);
+            // Its fields as Chromium edits them, and its value as they make it.
+            let mut date = crate::dates::DateInput {
+                ty: date_type.clone(),
+                read_only: self.dom[element].has_attr("readonly"),
+                value: String::new(),
+                fields: date_fields,
+            };
+            date.value = date.value_of_fields();
+            self.tree[node].date_input = Some(Box::new(date));
             return node;
         }
         if !inside && tag == "input" && is_button(&self.dom, element) {
@@ -625,7 +691,7 @@ impl Compilation {
                 self.prune_counters(element);
                 self.apply_counters(element, &late_style);
                 if let Some(counted) = late_content {
-                    let text = self.content(element, &counted, &mut own).unwrap_or_default();
+                    let text = self.content(element, &counted, &mut own, None).unwrap_or_default();
                     self.add_generated_text(late_node, &text, &late_style, &mut own);
                 }
                 self.unsupported.extend(own.iter().cloned());

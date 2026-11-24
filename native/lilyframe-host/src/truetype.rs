@@ -40,7 +40,7 @@ fn u32_at(d: &[u8], at: usize) -> Option<u32> {
 
 impl TrueType {
     pub fn load(path: &str) -> Option<TrueType> {
-        Self::parse(&std::fs::read(path).ok()?)
+        Self::parse(&std::fs::read(&*lilyframe_compiler::site::os_path(path)).ok()?)
     }
 
     pub fn parse(font: &[u8]) -> Option<TrueType> {
