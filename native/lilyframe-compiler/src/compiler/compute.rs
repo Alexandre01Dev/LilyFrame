@@ -519,7 +519,7 @@ impl Compilation {
             // Upper and lower case are the text's own characters changed, which the leaf carries; a first line's
             // indent, the room after spaces (document ABI 38) and kerning off (39) are the core's text fields.
             let compiled = match property.as_str() {
-                "text-transform" => value == "uppercase" || value == "lowercase" || value == "capitalize",
+                "text-transform" => value == "uppercase" || value == "lowercase" || value == "capitalize" || value == "math-auto",
                 "text-indent" => super::build::text_indent_of(c).is_some(),
                 "word-spacing" => super::build::word_spacing_of(c).is_some(),
                 "font-kerning" => value == "none",
@@ -595,6 +595,8 @@ impl Compilation {
                 "system-ui" => Some("segoe ui"),
                 "monospace" => Some("consolas"),
                 "courier" => Some("courier new"),
+                // MathML's (font-family: math): Cambria Math, as Edge 158 on Windows.
+                "math" => Some("cambria math"),
                 _ => None,
             };
             let Some(installed) = &self.options.installed_families else {

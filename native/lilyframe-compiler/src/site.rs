@@ -505,6 +505,11 @@ pub fn ui_language() -> &'static str {
     })
 }
 
+/// The MATH table of a platform face (what `CompileOptions::math_font` takes): None for a face without one.
+pub fn platform_math_font(face: &str) -> Option<std::sync::Arc<crate::math_font::MathFont>> {
+    platform_faces().get(face).and_then(|path| crate::math_font::MathFont::load(path))
+}
+
 /// A face's ascent at a size, read from its file (what `CompileOptions::font_ascent` takes).
 pub fn font_ascent(face: &str, size: f64) -> Option<f64> {
     let path = face_file(face)?;
@@ -512,14 +517,16 @@ pub fn font_ascent(face: &str, size: f64) -> Option<f64> {
     Some(font.line_metrics(size).0)
 }
 
-/// A text's width in a face at a size: its characters' advances and kerning.
+/// A text's width in a face at a size: its characters' advances and kerning (the C# `PlatformFonts.Width`).
 pub fn text_width(face: &str, size: f64, text: &str) -> Option<f64> {
     let path = face_file(face)?;
     let font = loaded_font(&path)?;
     let units: Vec<u32> = text.encode_utf16().map(u32::from).collect();
     let mut width = 0.0;
-    for &c in &units {
-        width += font.advance(c, size).unwrap_or(0.0);
+    // By code point: an emoji, a Han character of plane 2 or a mathematical italic letter is one glyph, and a glyph
+    // code point (U+100000 + n, a MathML glyph variant) names its glyph.
+    for c in text.chars() {
+        width += font.advance(c as u32, size).unwrap_or(0.0);
     }
     if units.len() > 1 {
         let kerning: HashMap<(u32, u32), f64> = font.kerning_pairs(&units, size).into_iter().map(|(l, r, a)| ((l, r), a)).collect();
@@ -583,13 +590,22 @@ fn read_faces() -> HashMap<String, String> {
                     }
                 }
                 let extension = file.rfind('.').map(|i| file[i..].lower_invariant()).unwrap_or_default();
+                let rooted = file.starts_with('\\') || (file.len() >= 2 && file.as_bytes()[1] == b':');
+                let path = if rooted { file.clone() } else { format!("{system}\\{file}") };
+                // A collection (msyh.ttc, msgothic.ttc, cambria.ttc: the CJK fonts Edge falls back to, Cambria Math):
+                // each face as its file names it, as "path#index" (the engine's and TrueType's way of naming a face in
+                // one).
+                if extension == ".ttc" || extension == ".otc" {
+                    for (collected, index) in collection_faces(&path) {
+                        faces.entry(collected).or_insert(format!("{path}#{index}"));
+                    }
+                    continue;
+                }
                 if name.contains('&') || (extension != ".ttf" && extension != ".otf") {
                     continue;
                 }
                 let face = strip_font_kind(&name).trim().to_string();
                 let face = crate::compiler::lower_invariant(&face);
-                let rooted = file.starts_with('\\') || (file.len() >= 2 && file.as_bytes()[1] == b':');
-                let path = if rooted { file.clone() } else { format!("{system}\\{file}") };
                 if std::path::Path::new(&path).exists() {
                     faces.entry(face).or_insert(path);
                 }
@@ -603,6 +619,110 @@ fn read_faces() -> HashMap<String, String> {
 #[cfg(not(windows))]
 fn read_faces() -> HashMap<String, String> {
     HashMap::new()
+}
+
+/// The faces of a font collection (.ttc, .otc: 'ttcf'), each named as the registry names a single font's (its full
+/// name), with its index in the file (what "path#index" names: msgothic.ttc holds MS Gothic, MS UI Gothic and MS
+/// PGothic); empty for a file that is not a collection (the C# `PlatformFonts.CollectionFaces`). What a read error
+/// leaves is what was found before it.
+pub fn collection_faces(path: &str) -> Vec<(String, usize)> {
+    use std::io::Read;
+    let mut faces = Vec::new();
+    let Ok(mut file) = std::fs::File::open(path) else { return faces };
+    let mut header = [0u8; 12];
+    if file.read_exact(&mut header).is_err() || u32::from_be_bytes(header[0..4].try_into().unwrap()) != 0x7474_6366 {
+        return faces;
+    }
+    let count = u32::from_be_bytes(header[8..12].try_into().unwrap()).min(64) as usize;
+    let mut offsets = vec![0u8; count * 4];
+    if file.read_exact(&mut offsets).is_err() {
+        return faces;
+    }
+    for i in 0..count {
+        let start = u32::from_be_bytes(offsets[i * 4..i * 4 + 4].try_into().unwrap()) as u64;
+        match name_table_at(&mut file, start) {
+            Err(_) => return faces,
+            Ok(Some(table)) => {
+                if let Some(face) = full_name(&table) {
+                    faces.push((face, i));
+                }
+            }
+            Ok(None) => {}
+        }
+    }
+    faces
+}
+
+/// The name table of the font whose table directory starts at `start` (0 for a single font, a collection's offset);
+/// None for a font that is not TrueType or OpenType, or without one.
+fn name_table_at(file: &mut std::fs::File, start: u64) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::{Read, Seek, SeekFrom};
+    file.seek(SeekFrom::Start(start))?;
+    let mut header = [0u8; 12];
+    file.read_exact(&mut header)?;
+    if !matches!(u32::from_be_bytes(header[0..4].try_into().unwrap()), 0x0001_0000 | 0x7472_7565 | 0x4F54_544F) {
+        return Ok(None);
+    }
+    let tables = u16::from_be_bytes([header[4], header[5]]) as usize;
+    let mut directory = vec![0u8; tables * 16];
+    file.read_exact(&mut directory)?;
+    let length_of_file = file.metadata()?.len();
+    for entry in directory.chunks_exact(16) {
+        if &entry[0..4] != b"name" {
+            continue;
+        }
+        let offset = u32::from_be_bytes(entry[8..12].try_into().unwrap()) as u64;
+        let length = u32::from_be_bytes(entry[12..16].try_into().unwrap()).min(1 << 20) as u64;
+        if length < 6 || offset + length > length_of_file {
+            return Ok(None);
+        }
+        let mut table = vec![0u8; length as usize];
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(&mut table)?;
+        return Ok(Some(table));
+    }
+    Ok(None)
+}
+
+/// A name table's full name (name 4: the Windows English record, else the Macintosh one) in lower case, a closing
+/// " regular" dropped; None for none, or for a name macOS hides (starting with a dot).
+fn full_name(table: &[u8]) -> Option<String> {
+    let u16_at = |at: usize| u16::from_be_bytes([table[at], table[at + 1]]) as usize;
+    let count = u16_at(2);
+    let storage = u16_at(4);
+    let mut macintosh: Option<String> = None;
+    let face = |full: &str| -> Option<String> {
+        let mut face = crate::compiler::lower_invariant(full.trim());
+        if face.ends_with(" regular") {
+            face.truncate(face.len() - " regular".len());
+        }
+        (!face.is_empty() && !face.starts_with('.')).then_some(face)
+    };
+    let mut i = 0;
+    while i < count && 6 + (i + 1) * 12 <= table.len() {
+        let record = 6 + i * 12;
+        i += 1;
+        let (platform, encoding, language, id) = (u16_at(record), u16_at(record + 2), u16_at(record + 4), u16_at(record + 6));
+        let length = u16_at(record + 8);
+        let start = storage + u16_at(record + 10);
+        if id != 4 || start + length > table.len() {
+            continue;
+        }
+        let text = &table[start..start + length];
+        if platform == 3 && (encoding == 0 || encoding == 1) && language == 0x409 {
+            // Encoding.BigEndianUnicode: an odd byte left over, or a lone surrogate, as U+FFFD.
+            let units: Vec<u16> = text.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+            let mut full = String::from_utf16_lossy(&units);
+            if text.len() % 2 == 1 {
+                full.push('\u{FFFD}');
+            }
+            return face(&full);
+        }
+        if platform == 1 && encoding == 0 && language == 0 && macintosh.is_none() {
+            macintosh = Some(text.iter().map(|&b| b as char).collect());
+        }
+    }
+    macintosh.and_then(|m| face(&m))
 }
 
 /// `\s*\((TrueType|OpenType)\)\s*$` taken off a registry name.
@@ -656,6 +776,8 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
         font_metrics: options.font_metrics.clone().or_else(|| Some(Rc::new(font_metrics))),
         text_width: options.text_width.clone().or_else(|| Some(Rc::new(text_width))),
         font_ascent: options.font_ascent.clone().or_else(|| Some(Rc::new(font_ascent))),
+        // MathML boxes read their distances from the math face's OpenType MATH table (Cambria Math on Windows).
+        math_font: options.math_font.clone().or_else(|| Some(Rc::new(platform_math_font))),
         resolve_image: Some(Rc::new(move |src: &str| image_address(&r3, &d3, src))),
         site: Some((root, directory)),
         ..options

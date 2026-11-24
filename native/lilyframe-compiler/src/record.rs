@@ -59,6 +59,8 @@ pub mod prop {
     /// Format 13 too: a text leaf's lines' style when not solid (a byte: 1 double, 2 dotted, 3 dashed, 4 wavy),
     /// skipped by older readers.
     pub const DECORATION_STYLE: u16 = 43;
+    /// Format 13 too: a MathML box's layout (see the node's `math`), skipped by older readers (laid out as a flex box).
+    pub const MATH: u16 = 49;
 }
 
 /// .NET's `BinaryWriter`, little-endian.
@@ -409,6 +411,20 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
                 }
             });
         }
+    }
+    // MATH (49; 48 is DATE_INPUT on the unified branches), a MathML box's layout (document ABI 42: display: math, or an
+    // mtable's inline table): a byte, its kind (LF_UI_MATH_*: 1 row, 2 token, 3 fraction, 4 sub, 5 sup, 6 subsup, 7 under,
+    // 8 over, 9 underover, 10 sqrt, 11 root, 12 space, 13 padded, 14 table, 15 bar, 16 surd), a u16, its flags
+    // (LF_UI_MATH_FLAG_*), then its fourteen parameters, floats in points. The C# writes it after BLEND (46), right
+    // before ANIMATIONS.
+    if let Some(math) = n.math.as_deref() {
+        add(prop::MATH, &|b| {
+            b.u8(math.kind.0 as u8);
+            b.u16(math.flags as u16);
+            for &p in math.parameters() {
+                b.f32(p);
+            }
+        });
     }
     if let Some(motion) = n.motion.as_deref()
         && let Some(animations) = motion.animations.as_ref().filter(|a| !a.is_empty())
