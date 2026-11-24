@@ -332,10 +332,17 @@
     const decl = makeDeclaration({
       readOnly: true,
       computed: () => {
+        // What the host's layout resolves (used margins, borders, paddings: the page laid out first, as for the boxes)
+        // wins over the element's own style, which says the rest.
+        forceLayout();
         const answer = hostJson('style', String(N.hostId(id)));
         const own = getA(id, 'style') ? parseDeclarations(getA(id, 'style')) : [];
         if (answer && typeof answer === 'object') {
-          for (const [k, v] of Object.entries(answer)) if (!own.some((d) => d[0] === k)) own.push([k, String(v), false]);
+          for (const [k, v] of Object.entries(answer)) {
+            const at = own.findIndex((d) => d[0] === k);
+            if (at >= 0) own[at] = [k, String(v), false];
+            else own.push([k, String(v), false]);
+          }
         }
         if (!own.some((d) => d[0] === 'display')) own.push(['display', defaultDisplay(id), false]);
         if (!own.some((d) => d[0] === 'visibility')) own.push(['visibility', 'visible', false]);

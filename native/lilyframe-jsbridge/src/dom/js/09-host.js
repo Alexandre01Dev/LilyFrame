@@ -125,6 +125,29 @@
   // VsCompiled's 'file' scheme uses them). Synchronous, as the host answers; an error has the code Node gives it
   // (ENOENT, EEXIST, ...). undefined when the host gives none.
   let lilyframeObject = null;
+  const ptyListeners = new Map(); // shell id -> { onData, onExit, decoder }
+  // The host's batch of what the shells wrote: [[id, base64, exit|null], …].
+  const deliverPty = (text) => {
+    let batch;
+    try { batch = JSON.parse(text); } catch { return; }
+    for (const [id, data, exit] of batch) {
+      const l = ptyListeners.get(id);
+      if (!l) continue;
+      if (data) {
+        const s = atobImpl(data);
+        const bytes = new Uint8Array(s.length);
+        for (let i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i);
+        const chunk = l.decoder.decode(bytes, { stream: true });
+        if (chunk && l.onData) { try { l.onData(chunk); } catch (e) { reportException(e); } }
+      }
+      if (exit !== null && exit !== undefined) {
+        ptyListeners.delete(id);
+        const rest = l.decoder.decode();
+        if (rest && l.onData) { try { l.onData(rest); } catch (e) { reportException(e); } }
+        if (l.onExit) { try { l.onExit(exit); } catch (e) { reportException(e); } }
+      }
+    }
+  };
   Object.defineProperty(G, 'lilyframe', {
     get() {
       if (lilyframeObject !== null) return lilyframeObject || undefined;
@@ -155,7 +178,25 @@
         copy: (from, to, options = {}) => { answer('fs.copy', JSON.stringify([String(from), String(to), !!options.overwrite]), from); },
         home: () => hostCall('fs.home', '') || '',
       });
-      lilyframeObject = Object.freeze({ fs });
+      // Shells on pseudo-terminals (an application's integrated terminal): spawn gives { id, pid }; what the shell
+      // writes comes to listen's onData as text (UTF-8 decoded across chunks), its end to onExit with its code.
+      const ptyInfo = hostJson('pty.available', '');
+      const pty = ptyInfo && ptyInfo.available ? Object.freeze({
+        info: () => ({ ...ptyInfo }),
+        environment: () => hostJson('pty.env', '') || {},
+        spawn: (options = {}) => answer('pty.spawn', JSON.stringify({
+          file: String(options.file || ''), args: Array.from(options.args || [], String), cwd: options.cwd ? String(options.cwd) : '',
+          cols: Math.max(1, options.cols | 0 || 80), rows: Math.max(1, options.rows | 0 || 24), env: options.env || null,
+        }), options.file),
+        write: (id, text) => { hostCall('pty.write', `${id | 0} ${toBase64(new TextEncoderImpl().encode(String(text)))}`); },
+        resize: (id, cols, rows) => { hostCall('pty.resize', `${id | 0} ${Math.max(1, cols | 0)} ${Math.max(1, rows | 0)}`); },
+        kill: (id) => { hostCall('pty.kill', String(id | 0)); },
+        listen: (id, onData, onExit) => {
+          ptyListeners.set(id | 0, { onData, onExit, decoder: new TextDecoderImpl('utf-8') });
+          return () => ptyListeners.delete(id | 0);
+        },
+      }) : undefined;
+      lilyframeObject = Object.freeze(pty ? { fs, pty } : { fs });
       return lilyframeObject;
     },
     configurable: true,
@@ -920,11 +961,26 @@
   }
   // Text typed (the host's characters, after their key): into the focused text control, as the user's insertText.
   function textInput(m) {
-    const data = String((m.init || {}).data ?? '');
+    const init = m.init || {};
+    const data = String(init.data ?? '');
     const id = focused;
-    if (!data || !editable(id)) return '';
-    const el = wrap(id);
-    editText(id, el.selectionStart, el.selectionEnd, data, 'insertText', data);
+    if (!data) return '';
+    // A character typed fires keypress first, as browsers do between keydown and the text's input: xterm.js takes the
+    // terminal's characters there (and cancels it, which keeps the character out of its text area); cancelled, it is
+    // not inserted. (Not for several characters at once: an input method's text has none.)
+    if (Array.from(data).length === 1) {
+      const code = data.codePointAt(0);
+      const press = new KeyboardEvent('keypress', {
+        key: data, code: init.code || '', charCode: code, keyCode: code, bubbles: true, cancelable: true, composed: true, view: G,
+        ctrlKey: !!init.ctrlKey, shiftKey: !!init.shiftKey, altKey: !!init.altKey, metaKey: !!init.metaKey,
+      });
+      if (!fireEvent(id ? wrap(id) : (documentObject.body || documentObject), press)) return 'handled';
+    }
+    // (Into what has the focus now: keypress's handlers may have moved it.)
+    const into = focused;
+    if (!editable(into)) return '';
+    const el = wrap(into);
+    editText(into, el.selectionStart, el.selectionEnd, data, 'insertText', data);
     return 'handled';
   }
 
@@ -1060,6 +1116,7 @@
     },
     __lily_pump(text) { return pump(+text || 0); },
     __lily_next() { return nextDue(); },
+    __lily_pty(text) { deliverPty(text); return ''; },
     __lily_mutations() {
       flushCanvases();
       flushNative();
