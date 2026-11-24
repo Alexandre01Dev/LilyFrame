@@ -1129,6 +1129,10 @@ impl Context<'_> {
             return;
         }
         let Some(shape) = shape(e, viewport) else { return };
+        // A rect, a circle or an ellipse is drawn with the analytic coverage (Blink's drawRect, drawRRect, drawOval), a dashed
+        // stroke excepted (a path).
+        let analytic = matches!(name, "rect" | "circle" | "ellipse");
+        let dashed = !stroke::dash_array(&paint.dash_array, paint.font_size).is_empty();
         let bbox = points_bbox(&shape);
         let scale = ((local.m11 * local.m22 - local.m12 * local.m21).abs() as f64).sqrt();
         if name != "line"
@@ -1136,7 +1140,9 @@ impl Context<'_> {
         {
             let contours: Vec<Vec<V2>> =
                 shape.iter().map(|(points, _)| points.iter().map(|&p| local.apply(p)).collect::<Vec<V2>>()).filter(|c| c.len() >= 3).collect();
+            canvas.analytic = analytic;
             canvas.paint(&contours, paint.even_odd, &fill, paint.fill_opacity * paint.opacity, clip);
+            canvas.analytic = false;
         }
         if paint.stroke_width > 0.0
             && let Some(stroke) = self.source(&paint.stroke, &paint, bbox, &local, viewport)
@@ -1172,7 +1178,9 @@ impl Context<'_> {
                 };
                 stroke::outline(&shape, &style).into_iter().map(|c| c.into_iter().map(|p| local.apply(p)).collect()).collect()
             };
+            canvas.analytic = analytic && !dashed;
             canvas.paint(&outline, false, &stroke, paint.stroke_opacity * paint.opacity, clip);
+            canvas.analytic = false;
         }
     }
 
@@ -1608,14 +1616,16 @@ struct Canvas {
     width: usize,
     rgba: Vec<u8>,
     raster: Raster,
-    /// Paths that are not convex drawn with Direct3D's four samples (`Raster::msaa`), as Edge's GPU raster draws them;
-    /// convex ones (rectangles, circles, a single convex outline) with the analytic coverage, as Skia's convex path ops.
+    /// Paths drawn with Direct3D's four samples (`Raster::msaa`), as Edge's GPU raster draws them; a rect, a circle or an
+    /// ellipse (`analytic`, while it is painted) with the analytic coverage, as Blink draws them with drawRect, drawRRect
+    /// and drawOval.
     auto_msaa: bool,
+    analytic: bool,
 }
 
 impl Canvas {
     fn new(width: usize, height: usize) -> Canvas {
-        Canvas { width, rgba: vec![0; width * height * 4], raster: Raster::new(width, height), auto_msaa: false }
+        Canvas { width, rgba: vec![0; width * height * 4], raster: Raster::new(width, height), auto_msaa: false, analytic: false }
     }
 
     fn height(&self) -> usize {
@@ -1654,7 +1664,7 @@ impl Canvas {
         let width = self.width;
         let rgba = &mut self.rgba;
         let sampled = self.raster.msaa;
-        if self.auto_msaa && !sampled && !convex(contours) {
+        if self.auto_msaa && !sampled && !self.analytic {
             self.raster.msaa = true;
         }
         self.raster.rows(contours, even_odd, |row, coverage| {
@@ -1733,29 +1743,6 @@ impl Canvas {
             }
         }
     }
-}
-
-/// Whether a fill is a single convex outline (its turns all one way): Skia draws such a path with analytic coverage.
-fn convex(contours: &[Vec<V2>]) -> bool {
-    let [c] = contours else { return false };
-    let n = c.len();
-    if n < 3 {
-        return false;
-    }
-    let mut sign = 0.0f32;
-    for i in 0..n {
-        let (a, b, d) = (c[i], c[(i + 1) % n], c[(i + 2) % n]);
-        let cross = (b.x - a.x) * (d.y - b.y) - (b.y - a.y) * (d.x - b.x);
-        if cross.abs() < 1e-6 {
-            continue;
-        }
-        if sign == 0.0 {
-            sign = cross.signum();
-        } else if cross.signum() != sign {
-            return false;
-        }
-    }
-    true
 }
 
 /// Source over in straight alpha: a colour (0..255 a channel) at `source` alpha over the pixel `px`.
