@@ -99,6 +99,14 @@ const PAGE: &str = r##"{"href":"file:///site/page.html","name":"frame","viewport
    {"i":14,"t":"script","a":{},"r":"shared++; console.log('ready', document.readyState, shared, fromFile);"}
   ]}]}]}}"##;
 
+/// What the engine's version starts with, and what its envelopes' engine field does.
+#[cfg(not(any(feature = "bellard", feature = "v8")))]
+const ENGINE: (&str, &[u8]) = ("0.18", b"0.18.0");
+#[cfg(feature = "bellard")]
+const ENGINE: (&str, &[u8]) = ("bellard 2026-06-04", b"b2026-");
+#[cfg(feature = "v8")]
+const ENGINE: (&str, &[u8]) = ("v8 ", b"");
+
 #[test]
 fn the_abi_is_versioned_and_the_dom_is_embedded() {
     assert_eq!(lfjs_abi_version(), LFJS_ABI_VERSION);
@@ -106,7 +114,7 @@ fn the_abi_is_versioned_and_the_dom_is_embedded() {
     let p = unsafe { lfjs_dom_source(&mut length) };
     assert!(!p.is_null() && length > 10_000);
     let version = unsafe { std::ffi::CStr::from_ptr(lfjs_engine_version()) };
-    assert!(version.to_str().unwrap().starts_with("0.18"));
+    assert!(version.to_str().unwrap().starts_with(ENGINE.0), "{version:?}");
 }
 
 #[test]
@@ -248,6 +256,8 @@ fn a_real_npm_library_counts_up_in_the_emulated_dom() {
 const COUNTUP: &str = include_str!("../tests/npm/countup.js-2.10.1/countUp.umd.js");
 
 /// A script's bytecode envelope, compiled in a world of its own (as a build does).
+// QuickJS's bytecode envelopes (V8 has none)
+#[cfg(not(feature = "v8"))]
 fn compile(code: &str, flags: u32) -> Vec<u8> {
     let w = World::new();
     let status = unsafe { lfjs_compile_to_bytecode(w.js, code.as_ptr().cast(), code.len(), c"lib.js".as_ptr(), flags) };
@@ -257,11 +267,13 @@ fn compile(code: &str, flags: u32) -> Vec<u8> {
     unsafe { std::slice::from_raw_parts(p as *const u8, length).to_vec() }
 }
 
+// QuickJS's bytecode envelopes (V8 has none)
+#[cfg(not(feature = "v8"))]
 #[test]
 fn a_pages_script_runs_from_its_bytecode_instead_of_its_source() {
     let envelope = compile(COUNTUP, LFJS_BYTECODE_STRIP);
     assert_eq!(&envelope[..8], b"LFJSBC\0\x01");
-    assert_eq!(&envelope[12..18], b"0.18.0");
+    assert_eq!(&envelope[12..12 + ENGINE.1.len()], ENGINE.1);
     assert_eq!(u64::from_le_bytes(envelope[28..36].try_into().unwrap()), unsafe { lfjs_source_hash(COUNTUP.as_ptr().cast(), COUNTUP.len()) });
     // The same page as the countup test, its library given as bytecode: the source is still read (it names the
     // bytecode), never parsed.
@@ -285,6 +297,8 @@ fn a_pages_script_runs_from_its_bytecode_instead_of_its_source() {
     assert!(!w.eval("String(countUp.CountUp)").contains("formattingFn"));
 }
 
+// QuickJS's bytecode envelopes (V8 has none)
+#[cfg(not(feature = "v8"))]
 #[test]
 fn bytecode_of_another_quickjs_damaged_or_of_another_source_is_not_used() {
     let envelope = compile("var answer = 42;", 0);
@@ -306,6 +320,8 @@ fn bytecode_of_another_quickjs_damaged_or_of_another_source_is_not_used() {
     assert_eq!(w.eval("answer"), "42");
 }
 
+// QuickJS's bytecode envelopes (V8 has none)
+#[cfg(not(feature = "v8"))]
 #[test]
 fn a_modules_bytecode_runs_and_a_script_keeps_its_debug_information_unless_stripped() {
     let module = compile("export const x = 20; globalThis.fromModule = x * 2 + 2;", LFJS_BYTECODE_MODULE | LFJS_BYTECODE_STRIP);
@@ -322,6 +338,8 @@ fn a_modules_bytecode_runs_and_a_script_keeps_its_debug_information_unless_strip
 const COUNTER_MODULE: &str = "globalThis.counterRuns = (globalThis.counterRuns || 0) + 1; export let count = 0; export const add = () => ++count;";
 const APP_MODULE: &str = "import { add, count } from './counter.js'; add(); add(); export const shown = () => count + ' ' + import.meta.url;";
 
+// QuickJS's bytecode envelopes (V8 has none)
+#[cfg(not(feature = "v8"))]
 #[test]
 fn modules_of_the_site_run_from_their_bytecode_once_each_with_their_imports() {
     // An inline module imports the site's /lib/app.js, which imports ./counter.js: as a build names them (their path in
@@ -354,6 +372,8 @@ fn modules_of_the_site_run_from_their_bytecode_once_each_with_their_imports() {
 
 const MARKED: &str = "globalThis.fromMarked = (function () { return 7 * 6; })();";
 
+// QuickJS's bytecode envelopes (V8 has none)
+#[cfg(not(feature = "v8"))]
 #[test]
 fn a_host_answers_a_scripts_marker_instead_of_its_source_when_it_gave_its_bytecode() {
     // The 21.7 MB of VS Code's workbench need not cross the host, the DOM and QuickJS as text when its envelope is given:
@@ -373,6 +393,8 @@ fn a_host_answers_a_scripts_marker_instead_of_its_source_when_it_gave_its_byteco
     assert!(w.host.console.iter().any(|m| m.contains("the bytecode of") && m.contains("was not given")), "{:?}", w.host.console);
 }
 
+// quickjs-ng's alone: envelopes by file, functions read on their first call, a module read under another name.
+#[cfg(not(any(feature = "bellard", feature = "v8")))]
 #[test]
 fn an_envelope_mapped_from_its_file_reads_each_functions_body_on_its_first_call() {
     // Functions under the script's own are read when first called (or when anything needs their body: toString), from
@@ -407,6 +429,7 @@ fn an_envelope_mapped_from_its_file_reads_each_functions_body_on_its_first_call(
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[cfg(not(any(feature = "bellard", feature = "v8")))]
 #[test]
 fn a_desktop_hosts_modules_run_from_bytecode_built_under_the_sites_paths() {
     // The build names a site's modules by their path in the site (/lib/app.js); a desktop host's page is a file
@@ -569,4 +592,26 @@ fn xpath_gives_what_edge_gives() {
         "Afalse"
     );
     assert_eq!(w.eval("document.body.append('x'); [it.invalidIteratorState, (() => { try { it.iterateNext(); } catch (e) { return e.name; } })()].join()"), "true,InvalidStateError");
+}
+
+#[test]
+fn a_typed_character_fires_keypress_before_its_input_and_a_cancelled_keypress_inserts_nothing() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        "globalThis.typed = []; const ta = document.createElement('textarea'); document.body.append(ta); ta.focus();
+         for (const t of ['keydown', 'keypress', 'input']) ta.addEventListener(t, (e) => typed.push(t + ' ' + (e.key || e.data) + (t === 'keypress' ? ' ' + e.charCode : '')));",
+    );
+    w.call("__lily_event", r#"{"target":"active","type":"keydown","class":"keyboard","init":{"key":"a","code":"KeyA"}}"#);
+    assert_eq!(w.call("__lily_event", r#"{"class":"text","init":{"data":"a"}}"#), "handled");
+    assert_eq!(w.eval("typed.join() + '|' + document.querySelector('textarea').value"), "keydown a,keypress a 97,input a|a");
+    // xterm.js takes the character at keypress and cancels it: nothing goes into its text area.
+    w.eval("typed.length = 0; document.querySelector('textarea').addEventListener('keypress', (e) => e.preventDefault())");
+    assert_eq!(w.call("__lily_event", r#"{"class":"text","init":{"data":"b"}}"#), "handled");
+    assert_eq!(w.eval("typed.join() + '|' + document.querySelector('textarea').value"), "keypress b 98|a");
+    // Several characters at once (an input method's text): no keypress.
+    w.eval("typed.length = 0");
+    w.call("__lily_event", r#"{"class":"text","init":{"data":"日本"}}"#);
+    assert_eq!(w.eval("typed.join()"), "input 日本");
 }
