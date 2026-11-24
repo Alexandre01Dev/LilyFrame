@@ -10762,3 +10762,30 @@ fn a_space_before_an_inline_box_s_end_edges_at_the_run_s_end_goes() {
     );
     assert_eq!(rects_of(&document, &ids)[1].2, 116.0);
 }
+
+/// A fixed table layout's columns that all have a width and fall short of the table share the excess among the
+/// columns of a fixed width, in proportion to their widths, the percentage ones keeping theirs (CSS Tables 3; Edge
+/// 158, WPT css-tables `fixed-layout-excess-width-distribution-001`): 20px, 10px and 10% cells in 300 are 180, 90 and
+/// 30 wide.
+#[test]
+fn a_fixed_table_s_excess_goes_to_its_fixed_width_columns() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+        style.layout.table.fixed = true;
+        style.layout.width = Length::Points(300.0);
+    }
+    let row = tables.part(table, Display::TableRow);
+    let mut cells = vec![];
+    for width in [Length::Points(20.0), Length::Points(10.0), Length::Percent(10.0)] {
+        let cell = tables.cell(row, "", 0, 0);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[cell] {
+            style.layout.width = width;
+        }
+        cells.push(cell);
+    }
+    let (document, ids) = table_rects(&tables);
+    let widths: Vec<f64> = cells.iter().map(|&cell| rect_in(&document, &ids, cell).2).collect();
+    assert_eq!(widths, [180.0, 90.0, 30.0]);
+}
