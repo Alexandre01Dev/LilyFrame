@@ -49,6 +49,9 @@ pub mod prop {
     pub const BACKGROUND_CLIP: u16 = 38;
     /// Format 13 too: a text leaf's lines' colour when it is not its text's (four bytes), skipped by older readers.
     pub const DECORATION_RGBA: u16 = 39;
+    /// Format 13 too: a text leaf's lines' style when not solid (a byte: 1 double, 2 dotted, 3 dashed, 4 wavy),
+    /// skipped by older readers.
+    pub const DECORATION_STYLE: u16 = 41;
 }
 
 /// .NET's `BinaryWriter`, little-endian.
@@ -109,6 +112,9 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
         add(prop::TEXT_STYLE, &|b| text_style(b, &n.text_style));
         if n.text_style.decoration_rgba != 0 {
             add(prop::DECORATION_RGBA, &|b| b.u32(n.text_style.decoration_rgba));
+        }
+        if n.text_style.decoration_style != 0 {
+            add(prop::DECORATION_STYLE, &|b| b.u8(n.text_style.decoration_style));
         }
     }
     if let Some(strut) = &n.strut {

@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 pub const PAINT: &[&str] = &[
     "color", "background-color", "background", "background-image", "border-color", "border-left-color", "border-top-color",
     "border-right-color", "border-bottom-color", "border-radius", "border-top-left-radius", "border-top-right-radius",
-    "border-bottom-right-radius", "border-bottom-left-radius", "text-decoration", "text-decoration-line", "-webkit-text-decoration", "-webkit-text-decoration-line", "text-decoration-color", "-webkit-text-decoration-color", "opacity", "visibility",
+    "border-bottom-right-radius", "border-bottom-left-radius", "text-decoration", "text-decoration-line", "-webkit-text-decoration", "-webkit-text-decoration-line", "text-decoration-color", "-webkit-text-decoration-color", "text-decoration-style", "-webkit-text-decoration-style", "opacity", "visibility",
     "box-shadow", "text-shadow", "filter", "backdrop-filter", "mix-blend-mode", "clip-path", "mask", "mask-image", "border-image", "background-clip", "-webkit-background-clip",
     "transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "list-style", "list-style-type", "list-style-position", "list-style-image",
     "background-size", "background-position", "background-repeat", "scrollbar-color", "z-index", "user-select", "appearance",
@@ -390,14 +390,23 @@ impl Compilation {
                 // Underline, overline and line-through drawn by the host (blink is not, nor in Chromium).
                 let has = |line: &str| words.iter().any(|w| w == line);
                 (c.underline_own, c.overline_own, c.line_through_own) = (has("underline"), has("overline"), has("line-through"));
-                // The shorthand's colour, currentcolor when it names none.
+                // The shorthand's colour, currentcolor when it names none; its style, solid when it names none.
                 if property == "text-decoration" || property == "-webkit-text-decoration" {
                     c.decoration_color = words.iter().filter(|w| *w != "currentcolor").filter_map(|w| try_color(w).flatten()).last();
+                    c.decoration_style = words
+                        .iter()
+                        .rfind(|w| matches!(w.as_str(), "solid" | "double" | "dotted" | "dashed" | "wavy"))
+                        .filter(|w| *w != "solid")
+                        .cloned();
                 }
-                if (c.underline_own || c.overline_own || c.line_through_own)
-                    && words.iter().any(|w| matches!(w.as_str(), "dotted" | "dashed" | "wavy" | "double"))
-                {
-                    not_drawn.insert("text-decoration-style other than solid".into());
+            }
+            "text-decoration-style" | "-webkit-text-decoration-style" => {
+                if wide || value == "solid" {
+                    c.decoration_style = if wide && inherit { parent.decoration_style.clone() } else { None };
+                } else if matches!(value, "double" | "dotted" | "dashed" | "wavy") {
+                    c.decoration_style = Some(value.to_string());
+                } else {
+                    self.invalid(property, value);
                 }
             }
             "text-decoration-color" | "-webkit-text-decoration-color" => {

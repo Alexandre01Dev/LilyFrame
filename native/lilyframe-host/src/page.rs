@@ -19,6 +19,8 @@ pub struct TextStyle {
     pub line_through: bool,
     /// The lines' colour (the decorating box's text-decoration-color, bundle prop DECORATION_RGBA), 0 for the text's own.
     pub decoration_rgba: u32,
+    /// The lines' style (bundle prop DECORATION_STYLE): text_lines::SOLID, DOUBLE, DOTTED, DASHED or WAVY.
+    pub decoration_style: u8,
     /// The face, as the page's face resolver names it; empty for the page's own font.
     pub face: String,
 }
@@ -343,6 +345,8 @@ pub mod prop {
     pub const BACKGROUND_CLIP: u16 = 38;
     /// Format 13 too: a text leaf's lines' colour when it is not its text's (four bytes).
     pub const DECORATION_RGBA: u16 = 39;
+    /// A text leaf's lines' style when not solid (a byte: 1 double, 2 dotted, 3 dashed, 4 wavy).
+    pub const DECORATION_STYLE: u16 = 41;
     pub const COUNT: usize = 28;
 }
 
@@ -385,6 +389,7 @@ fn text_style(r: &mut Reader) -> Option<TextStyle> {
         overline: lines & 2 != 0,
         line_through: lines & 4 != 0,
         decoration_rgba: 0,
+        decoration_style: 0,
         face: r.str()?,
     })
 }
@@ -643,6 +648,8 @@ impl Node {
             prop::BACKGROUND_CLIP => self.background_clip = r.u8()?,
             // After TEXT_STYLE: its lines' colour, part of the text style (compared and copied with it).
             prop::DECORATION_RGBA => self.text_style.decoration_rgba = r.u32()?,
+            // After TEXT_STYLE too: its lines' style.
+            prop::DECORATION_STYLE => self.text_style.decoration_style = r.u8()?,
             prop::RADIO => self.form.get_or_insert_with(Default::default).radio = Some(text()?),
             prop::LABEL_FOR => self.form.get_or_insert_with(Default::default).label_for = Some(text()?),
             _ => {}
