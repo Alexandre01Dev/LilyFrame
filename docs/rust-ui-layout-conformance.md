@@ -108,6 +108,23 @@ others.
 `LilyFrame.Layout` still lays baseline alignment out as flex-end: it has no baseline in its measurement contract, and
 its random comparisons with the core do not use baseline alignment.
 
+## Exact to Chromium's layout unit
+
+The bench passes a page when each element's box is within 0.5 px of Edge 158's; the goal is the same boxes, to the
+64th of a pixel (Chromium's `LayoutUnit`), and from there the same pixels. The core rounds where Chromium does:
+
+- each text item's part on a line takes its width rounded up to 1/64 px (`ShapeResult::SnappedWidth`), in the line
+  breaker and in a measured text leaf alike (`rust-ui-inline.md`);
+- a length is truncated to 1/64 px toward zero, a percentage taken in floats first (`LayoutUnit(float)`,
+  `MinimumValueForLength`: `flex::style::layout_unit`, mirrored in `LilyFrame.Layout`'s `Length.LayoutUnit`); a line
+  height that is a number is floored to 1/64 px, one that is a length rounded (`ComputedLineHeightAsFixed`);
+- a line holds what is up to 1/64 px wider than its room (`AvailableWidthToFit`, `text::UNIT`);
+- free space shared out (`justify-content`, `align-content`: center, space-between, space-around, space-evenly) and
+  centered self alignment (flex items, grid items, absolute boxes, a table cell's `middle`) divide 64ths and truncate,
+  as a `LayoutUnit` divided by a whole number (`unit_div`, mirrored in `Length.UnitDiv`).
+
+The bench's `results.json` gives each page's largest difference (`worst`): a page is exact when it is 0.
+
 ## Still different from Chromium (10 Taffy fixtures, 12 WPT pages)
 
 Since the table above, positioning (document ABI 8), scrollbars (9), block alignment and flow roots (10), definite

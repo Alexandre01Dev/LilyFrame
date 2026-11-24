@@ -435,7 +435,12 @@ struct VariantRecord {
     style: Style,
     /// The frame its style is in (its container's).
     frame: frame::Frame,
+    /// An anonymous table cell's run of its source's children: the first one and how many (`NO_RUN`: all of them).
+    run: (u32, u32),
 }
+
+/// A variant that holds all of its source's children.
+const NO_RUN: (u32, u32) = (NONE, 0);
 
 /// A flex basis that is a size keyword stands for the preferred size it would be; any other, for none.
 fn basis_keyword(basis: Length) -> Length {
@@ -956,7 +961,7 @@ fn contained(style: &Style, row: bool) -> Option<f64> {
         } else {
             style.contain_intrinsic_height
         } {
-            Length::Points(value) => value.max(0.0),
+            Length::Points(value) => crate::flex::style::layout_unit(value.max(0.0)),
             _ => 0.0,
         }
     })
@@ -1022,6 +1027,16 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
 impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     fn source_of(&self, node: u32) -> u32 {
         self.ws.source_of(node)
+    }
+
+    /// The run of its source's children a pass node holds (an anonymous table cell's: its first and how many), when
+    /// it does not hold them all.
+    fn variant_run(&self, node: u32) -> Option<(u32, u32)> {
+        if node & VARIANT == 0 {
+            return None;
+        }
+        let run = self.ws.variants[(node & !VARIANT) as usize].run;
+        (run != NO_RUN).then_some(run)
     }
 
     /// The style of a pass node in the frame being laid out: borrowed from the source, or a copy of a base-size
@@ -1193,9 +1208,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     fn push_children(&mut self, node: u32) -> Result<(usize, usize), PassError> {
         let base = self.ws.children.len();
         let source = self.source;
-        let mut child = source.first_child(self.source_of(node));
+        // An anonymous cell of a run of children: those only.
+        let (mut child, mut left) = match self.variant_run(node) {
+            Some((first, count)) => (Some(first), count as usize),
+            None => (source.first_child(self.source_of(node)), usize::MAX),
+        };
         let mut budget = source.capacity();
         while let Some(index) = child {
+            if left == 0 {
+                break;
+            }
+            left -= 1;
             if budget == 0 {
                 return Err(self.fail(node, FlexError::InvalidTree));
             }
@@ -3222,6 +3245,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 heads: Heads::EMPTY,
                 style,
                 frame: self.frame,
+                run: NO_RUN,
             },
         )?;
         self.ws.sources[node as usize].variants[slot] = index as u32;
@@ -4249,7 +4273,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 cross_offset = match align {
                     Align::FlexEnd => cross_free,
-                    Align::Center => cross_free / 2.0,
+                    Align::Center => unit_div(cross_free, 2),
                     // Its baseline on the line's shared baseline; in a column, as Chromium, at the start.
                     Align::Baseline if row => {
                         line_ascent
@@ -4719,7 +4743,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 } else {
                     let offset = match justify.value {
                         Justify::End => free,
-                        Justify::Center => free / 2.0,
+                        Justify::Center => unit_div(free, 2),
                         _ => 0.0,
                     };
                     if justify.safe && offset < 0.0 {
@@ -4966,7 +4990,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let shift = match style.align_content {
             AlignContent::FlexEnd => slack,
             AlignContent::Center | AlignContent::SpaceAround | AlignContent::SpaceEvenly => {
-                slack / 2.0
+                unit_div(slack, 2)
             }
             _ => 0.0,
         };
@@ -5547,21 +5571,31 @@ impl Distribute {
 
 /// Where the first item or line starts and the extra space between neighbours. Negative free space falls back as
 /// CSS Box Alignment says: space-between to start, space-around and space-evenly to *safe* center, which overflows
-/// to start, as Chromium does.
+/// to start, as Chromium does. The shares are in Chromium's layout unit ([`unit_div`]): Edge 158 starts three 40 high
+/// rows of a 200 high grid with space-around at 13.328125, not 13.33.
 fn distribution(alignment: Distribute, free: f64, count: usize) -> (f64, f64) {
     match alignment {
         Distribute::End => (free, 0.0),
-        Distribute::Center => (free / 2.0, 0.0),
-        Distribute::Between if free > 0.0 && count > 1 => (0.0, free / (count - 1) as f64),
+        Distribute::Center => (unit_div(free, 2), 0.0),
+        Distribute::Between if free > 0.0 && count > 1 => (0.0, unit_div(free, count - 1)),
         Distribute::Around if free > 0.0 && count > 0 => {
-            (free / count as f64 / 2.0, free / count as f64)
+            (unit_div(free, 2 * count), unit_div(free, count))
         }
         Distribute::Evenly if free > 0.0 && count > 0 => {
-            (free / (count + 1) as f64, free / (count + 1) as f64)
+            (unit_div(free, count + 1), unit_div(free, count + 1))
         }
-        Distribute::Around | Distribute::Evenly if free > 0.0 => (free / 2.0, 0.0),
+        Distribute::Around | Distribute::Evenly if free > 0.0 => (unit_div(free, 2), 0.0),
         _ => (0.0, 0.0),
     }
+}
+
+/// `value` divided by `count` as Chromium divides its layout unit by a whole number: its 64ths (rounded to the
+/// nearest first, forgiving sums' rounding) divided and truncated toward zero.
+pub(super) fn unit_div(value: f64, count: usize) -> f64 {
+    if !value.is_finite() || count == 0 {
+        return value;
+    }
+    ((value * 64.0).round() / count as f64).trunc() / 64.0
 }
 
 /// How far an item's baseline is from its margin box's cross-start edge: the top, or with wrap-reverse the bottom. An
@@ -5637,13 +5671,13 @@ fn static_position(
             // `last baseline` falls back to the end (an absolute box shares no baseline).
             match justification(parent, child).value {
                 Justify::End | Justify::LastBaseline => free,
-                Justify::Center => free / 2.0,
+                Justify::Center => unit_div(free, 2),
                 _ => 0.0,
             }
         } else {
             match alignment(parent, child) {
                 Align::FlexEnd => free,
-                Align::Center => free / 2.0,
+                Align::Center => unit_div(free, 2),
                 _ => 0.0,
             }
         };
@@ -5663,7 +5697,7 @@ fn static_position(
         let alignment = alignment(parent, child);
         let start = match alignment {
             Align::FlexEnd | Align::LastBaseline => free,
-            Align::Center => free / 2.0,
+            Align::Center => unit_div(free, 2),
             _ => 0.0,
         };
         let baseline = matches!(alignment, Align::Baseline | Align::LastBaseline);

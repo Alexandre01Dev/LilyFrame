@@ -25,6 +25,11 @@ do not do yet.
   - a table whose children are none of a table's parts holds them all in an anonymous cell, in an anonymous row of
     an anonymous group; so does a row of no cell (the cell a variant of the table or row styled as a cell, its
     children's records moved into their parent's);
+  - in a row that has cells, each run of other children between them is in an anonymous cell of its own (a variant
+    of the row that holds only that run: `VariantRecord::run`, kept in the run's first child's cell slot; its
+    children's records go back at their places among the row's). A run of white space only and hidden boxes makes
+    no cell, white space kept by `white-space: pre` too: Chromium makes no box for it in a table part (WPT CSS2
+    `table-anonymous-objects-087`, `table-anonymous-whitespace-001`);
   - cells directly in a table or a row group, while they follow one another, make an anonymous row.
   - a block whose children are all table parts (white space between them aside) holds them in an anonymous table
     (a variant of the block, its record flattened into the block's).
@@ -93,8 +98,13 @@ them instead of each having its own border with spacing between.
 1. There is no border spacing, and the table has no padding.
 2. Each edge of the grid between two slots is as wide as the widest border on it: the cells on either side (the right
    border of the one before and the left border of the one after, and so on), and on the outside of the grid the
-   table's own. A cell spanning several slots takes, on each side, the widest of the edges along it. An empty slot
-   has no border.
+   table's own. Rows, row groups, columns and column groups are candidates too (CSS 2.1 §17.6.2.1): a row's top and
+   bottom borders are on its top and bottom edges, a row group's on its first row's top and its last row's bottom,
+   their left and right borders on the table's left and right edges along them; a column's (or a column group's)
+   left and right borders are on its first column's left and its last one's right edges, its top and bottom on the
+   table's top and bottom along it (`row_edge`, `column_edge`; WPT CSS2 `collapsing-table-borders-*`,
+   `border-conflict-element-*`). A cell spanning several slots takes, on each side, the widest of the edges along
+   it. An empty slot has no border.
 3. Each cell is laid out with half of each of its edges as its border (the other half is in its neighbour, or in the
    table): its min- and max-content widths, its columns and its rows count those halves. A column is as wide as its
    widest cell, so cells of one column whose borders differ have the same box but not the same content width, as in
@@ -116,9 +126,9 @@ row groups, rows and cells in that order (the layers of CSS 2.1 §17.5.1).
 
 ## Not yet
 
-- Collapsed borders: rows', row groups', columns' and column groups' borders are not candidates for the grid's edges
-  (CSS counts them); there are no border styles (`hidden` winning, `none` losing, wider wins then style), so on an
-  edge where two cells differ in color, the one painted last shows; a cell paints its own border, not the edge's
+- Collapsed borders: there are no border styles (`hidden` winning, `none` losing, wider wins then style; the ABI
+  carries none, and a host sends a `hidden` border as 0 wide), so on an edge where two cells differ in color, the
+  one painted last shows; a row's, a group's or a column's border widens its edges but is not drawn; a cell paints its own border, not the edge's
   resolved one (a narrower one is covered, not widened), and its clip and content use half its own border, not half
   the edges'.
 - Percentage heights of rows and cells; `visibility: collapse`; a row group's or a row's own height spread over a

@@ -82,11 +82,12 @@ public sealed class MossLayoutParityTests
     [Fact]
     public void TheFlexFixturesMossCanExpressAreAllConverted()
     {
-        // 37 shared fixtures (the layout conformance and positioning steps added margin collapsing, static positions,
-        // aspect ratios, block align-content and indefinite flexed heights): 20 use only MOSS properties, among them the
-        // two margin-collapse fixtures and the flexed column of indefinite height; the others need align-content, box-sizing, aspect-ratio, insets/positioning or order, which MOSS
-        // does not express natively.
-        Assert.Equal(20, ParityCases.All.Count(item => item.Source == "flex.json"));
+        // 39 shared fixtures (the layout conformance and positioning steps added margin collapsing, static positions,
+        // aspect ratios, block align-content and indefinite flexed heights; 58c6b7b the two height limits that drop the
+        // last bottom margin): 22 use only MOSS properties, among them the two margin-collapse fixtures, the flexed
+        // column of indefinite height and the two height limits; the others need align-content, box-sizing,
+        // aspect-ratio, insets/positioning or order, which MOSS does not express natively.
+        Assert.Equal(22, ParityCases.All.Count(item => item.Source == "flex.json"));
         Assert.Equal(17, ParityCases.SkippedFlexFixtures.Count);
         Assert.Contains(ParityCases.All, item => item.Name == "flex: block stacking with margin collapse");
         Assert.Contains(ParityCases.All,

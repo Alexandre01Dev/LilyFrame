@@ -139,7 +139,7 @@ internal sealed partial class LayoutPass
         double slack = height.Value - ContentEnd(ownBottom || dropped ? 0 : trailing.Resolve());
         double shift = style.AlignContent switch {
             AlignContent.FlexEnd => slack,
-            AlignContent.Center or AlignContent.SpaceAround or AlignContent.SpaceEvenly => slack / 2,
+            AlignContent.Center or AlignContent.SpaceAround or AlignContent.SpaceEvenly => Length.UnitDiv(slack, 2),
             _ => 0
         };
         if (shift > 0) {
@@ -361,7 +361,7 @@ internal sealed partial class LayoutPass
         } else {
             start = Alignment(parent, child) switch {
                 Align.FlexEnd or Align.Baseline => free,
-                Align.Center => free / 2,
+                Align.Center => Length.UnitDiv(free, 2),
                 _ => 0
             };
             reverse = parent.Wrap == FlexWrap.WrapReverse;

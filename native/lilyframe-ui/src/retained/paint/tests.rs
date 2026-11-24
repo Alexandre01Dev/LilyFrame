@@ -4585,8 +4585,8 @@ fn fixed_boxes_stay_where_the_root_puts_them() {
         "",
     );
     let rect = rects_of(&document, &ids[2..])[0];
-    assert_eq!((rect.0, rect.1, rect.2), (10.0, 40.0, 378.0));
-    assert!((rect.3 - 48.8).abs() < 1e-9, "{rect:?}");
+    // 10 % of 488 in 1/64 px, truncated (as Edge 158).
+    assert_eq!(rect, (10.0, 40.0, 378.0, 48.796875));
     // In a box scrolled 50: at its static position, 80 down, still.
     let (mut document, _) = super::tests::document();
     let mut scroller = block(756.0, 100.0);
@@ -9932,4 +9932,239 @@ fn a_scroller_s_end_padding_goes_after_its_child_s_margin_box() {
         "",
     );
     assert_eq!(rects_of(&document, &ids)[1].2, 100.0);
+}
+
+/// A float met inside a line, as Edge 158 lays out WPT CSS2 `float-nowrap-4`, `-7` and `-9` (Chromium's line
+/// breaker): in an 80 wide block, a 40 x 40 right float after "s" in one nowrap line is at that line's top and the
+/// line stays there, overflowing it; at the start of a nowrap span that goes to the second line, after "some ", it is
+/// that line's (at 18) and the line goes below it (its text at 59); after "text " on the span's line, it is beside it
+/// and the line stays at 18 (its text at 19).
+#[test]
+fn a_float_met_inside_a_line_keeps_that_line_where_it_is() {
+    use crate::flex::{Float, Position};
+    use crate::retained::Strut;
+    use crate::text::WhiteSpace;
+    // `before` in the block, then a span with `inside` (nowrap), the float, and `after` (nowrap).
+    let lay_out = |before: &str, inside: &str, after: &str| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(80.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        let nowrap = |text: &mut String, string: &str| {
+            let mut leaf = inline_level(text_leaf(Style::default(), font, text, string));
+            leaf.text.as_mut().unwrap().style.white_space = WhiteSpace::NoWrap;
+            leaf
+        };
+        let mut span = inline_level(Style::default());
+        span.layout.display = Display::Block;
+        let mut float = sized(40.0, 40.0);
+        float.layout.display = Display::Block;
+        float.layout.float = Float::Right;
+        let mut operations = vec![insert(None, block)];
+        if !before.is_empty() {
+            operations.push(insert(
+                Some(0),
+                inline_level(text_leaf(Style::default(), font, &mut text, before)),
+            ));
+        }
+        let span_at = operations.len();
+        operations.push(insert(Some(0), span));
+        if !inside.is_empty() {
+            operations.push(insert(Some(span_at), nowrap(&mut text, inside)));
+        }
+        let float_at = operations.len();
+        operations.push(insert(Some(span_at), float));
+        operations.push(insert(Some(span_at), nowrap(&mut text, after)));
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        (rects[0].3, rects[float_at], rects[float_at + 1])
+    };
+    let (height, float, after) = lay_out("", "s", "ome text that overflows");
+    assert_eq!((float.0, float.1), (40.0, 0.0));
+    assert_eq!((after.0, after.1, height), (8.0, 1.0, 40.0));
+    let (height, float, after) = lay_out("some ", "", "text that overflows");
+    assert_eq!((float.0, float.1), (40.0, 18.0));
+    assert_eq!((after.0, after.1, height), (0.0, 59.0, 76.0));
+    let (height, float, after) = lay_out("some ", "text ", "that overflows");
+    assert_eq!((float.0, float.1), (40.0, 18.0));
+    assert_eq!((after.0, after.1, height), (36.0, 19.0, 58.0));
+}
+
+/// With collapsed borders, rows', row groups', columns' and column groups' borders are candidates for the grid's
+/// edges too (CSS 2.1 §17.6.2.1, as Edge 158 lays out WPT CSS2 `collapsing-table-borders-003`,
+/// `border-conflict-element-*`): a row's top and bottom on its edges, its left and right on the table's; a column's
+/// left and right on its edges, its top and bottom on the table's. Cells of 1 wide borders with "ab", "cd" over
+/// "g", "hi".
+#[test]
+fn collapsed_borders_count_rows_groups_and_columns() {
+    let (_, font) = document();
+    // Border widths of the first row, of the row group around both rows and of the first column.
+    let build = |row: f64, group: f64, column: f64| {
+        let mut tables = Tables::new(font, 400.0);
+        let table = tables.table(0, 0.0);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+            style.layout.table.collapse = true;
+        }
+        let col = tables.part(table, Display::TableColumn);
+        let body = tables.part(table, Display::TableRowGroup);
+        let first = tables.part(body, Display::TableRow);
+        let cells = [
+            tables.cell(first, "ab", 0, 0),
+            tables.cell(first, "cd", 0, 0),
+        ];
+        let second = tables.part(body, Display::TableRow);
+        let lower = [tables.cell(second, "g", 0, 0), tables.cell(second, "hi", 0, 0)];
+        for &cell in cells.iter().chain(&lower) {
+            if let Mutation::Insert { style, .. } = &mut tables.operations[cell] {
+                style.layout.border = edges(1.0);
+            }
+        }
+        for (part, width) in [(first, row), (body, group), (col, column)] {
+            if let Mutation::Insert { style, .. } = &mut tables.operations[part] {
+                style.layout.border = edges(width);
+            }
+        }
+        let (document, ids) = table_rects(&tables);
+        let at = |index| rect_in(&document, &ids, index);
+        (at(table), [at(cells[0]), at(cells[1]), at(lower[0]), at(lower[1])])
+    };
+    // A 10 wide row border: the first row's edges 10 (top, bottom, outer left and right), the second row's sides 1.
+    // The table has half the widest outer edges (5, 5, 5, 0.5); each cell half of each of its edges.
+    let (table, cells) = build(10.0, 0.0, 0.0);
+    assert_eq!(table, (0.0, 0.0, 53.0, 57.0));
+    assert_eq!(cells[0], (5.0, 5.0, 21.5, 28.0));
+    assert_eq!(cells[1], (26.5, 5.0, 21.5, 28.0));
+    assert_eq!(cells[2], (5.0, 33.0, 21.5, 23.5));
+    // A 6 wide row group border: its top above the first row, its bottom below the second, its sides on both rows'.
+    let (table, cells) = build(0.0, 6.0, 0.0);
+    assert_eq!(table, (0.0, 0.0, 45.0, 49.0));
+    assert_eq!(cells[0], (3.0, 3.0, 19.5, 21.5));
+    assert_eq!(cells[3], (22.5, 24.5, 19.5, 21.5));
+    // A 4 wide column border: the first column's left and right edges 4, its top and bottom 4, the second's 1.
+    let (table, cells) = build(0.0, 0.0, 4.0);
+    assert_eq!(table, (0.0, 0.0, 41.0, 45.0));
+    assert_eq!(cells[0], (2.0, 2.0, 20.0, 20.5));
+    assert_eq!(cells[1], (22.0, 2.0, 18.5, 20.5));
+}
+
+/// Chromium takes each text's part on a line at its width rounded up to 1/64 px (`ShapeResult::SnappedWidth`, as
+/// Edge 158 puts what follows a text): with a 0.1 letter spacing, "ab" is 16.2 wide and a 10 x 10 inline-block after
+/// it starts at 16.203125, a span around it is that wide; "ab ab" is one item, 36.5 wide (a multiple of 1/64), not
+/// rounded word by word.
+#[test]
+fn what_follows_a_text_starts_after_its_width_rounded_up_to_a_64th() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    let lay_out = |words: &str, spanned: bool| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(400.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        let mut leaf = inline_level(text_leaf(Style::default(), font, &mut text, words));
+        leaf.text.as_mut().unwrap().style.letter_spacing = 0.1;
+        let mut span = inline_level(Style::default());
+        span.layout.display = Display::Block;
+        let mut boxed = sized(10.0, 10.0);
+        boxed.layout.display = Display::FlowRoot;
+        boxed.layout.inline = true;
+        let operations = if spanned {
+            vec![
+                insert(None, block),
+                insert(Some(0), span),
+                insert(Some(1), leaf),
+                insert(Some(0), boxed),
+            ]
+        } else {
+            vec![insert(None, block), insert(Some(0), leaf), insert(Some(0), boxed)]
+        };
+        let ids = apply(&mut document, &operations, &text);
+        rects_of(&document, &ids)
+    };
+    let rects = lay_out("ab", false);
+    assert_eq!(rects[2].0, 16.203125);
+    let rects = lay_out("ab", true);
+    assert_eq!((rects[1].2, rects[3].0), (16.203125, 16.203125));
+    let rects = lay_out("ab ab", false);
+    assert_eq!(rects[2].0, 36.5);
+}
+
+/// Lengths are in Chromium's 1/64 px layout unit, as Edge 158 lays them out: a width of 33.999 is 33.984375 and
+/// 33.3333 % of 300 is 99.984375 (truncated, the percentage taken in floats); a line height of 1.2 at 16 px is
+/// 19.1875 (floored) and one of 19.2 is 19.203125 (rounded).
+#[test]
+fn lengths_and_line_heights_are_in_64ths_of_a_pixel() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    use crate::text::LineHeight;
+    let (mut widths, _) = document();
+    let mut parent = sized(300.0, 100.0);
+    parent.layout.display = Display::Block;
+    parent.layout.position = Position::Static;
+    let block = |width: Length| {
+        let mut style = sized(0.0, 1.0);
+        style.layout.display = Display::Block;
+        style.layout.width = width;
+        style
+    };
+    let ids = apply(
+        &mut widths,
+        &[
+            insert(None, parent),
+            insert(Some(0), block(Length::Points(33.999))),
+            insert(Some(0), block(Length::Percent(33.3333))),
+        ],
+        "",
+    );
+    let rects = rects_of(&widths, &ids);
+    assert_eq!((rects[1].2, rects[2].2), (33.984375, 99.984375));
+    let line = |line_height: LineHeight| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(300.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.height = Length::Auto;
+        let style = TextStyle { line_height, ..SET };
+        block.strut = Some(Strut { font, style });
+        let mut leaf = inline_level(text_leaf(Style::default(), font, &mut text, "ab"));
+        leaf.text.as_mut().unwrap().style.line_height = line_height;
+        let ids = apply(&mut document, &[insert(None, block), insert(Some(0), leaf)], &text);
+        rects_of(&document, &ids)[0].3
+    };
+    assert_eq!(line(LineHeight::Number(1.2)), 19.1875);
+    assert_eq!(line(LineHeight::Length(19.2)), 19.203125);
+}
+
+/// Each run of a row's children that are not cells is in an anonymous cell of its own, between its cells (CSS 2.1
+/// §17.2.1, as Edge 158 lays out WPT CSS2 `table-anonymous-objects-087`): "ab" (a block), a cell with "cd", then
+/// "ef" and "gh" make three columns, 16, 16 and 32 + 4 wide, the last one holding both texts on one line.
+#[test]
+fn a_row_wraps_each_run_of_other_children_in_an_anonymous_cell() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    let row = tables.part(table, Display::TableRow);
+    let inline = |tables: &mut Tables, words: &str| {
+        let leaf = inline_level(text_leaf(Style::default(), font, &mut tables.text, words));
+        tables.add(row, leaf)
+    };
+    let mut block = Style::default();
+    block.layout.display = Display::Block;
+    let block = text_leaf(block, font, &mut tables.text, "ab");
+    let block = tables.add(row, block);
+    let cell = tables.cell(row, "cd", 0, 0);
+    let ef = inline(&mut tables, "ef ");
+    let gh = inline(&mut tables, "gh");
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!((at(block).0, at(block).2), (0.0, 16.0));
+    assert_eq!((at(cell).0, at(cell).2), (16.0, 16.0));
+    assert_eq!((at(ef).0, at(gh).0, at(gh).1), (32.0, 52.0, at(ef).1));
+    assert_eq!(at(table).2, 68.0);
 }
