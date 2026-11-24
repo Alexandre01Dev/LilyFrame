@@ -1047,17 +1047,25 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // ends: at its top, below it when the box is block-level, and after a forced break on the next
                     // line (as Chromium; Edge 158 puts a block-level one after "Line 4" of a pre-formatted block
                     // at the top of the fifth line, WPT css-overflow `line-clamp-with-abspos-018`).
+                    // An inline-level one at the end of that content (left to right only for now).
                     let block_level = !self.own_style(child).inline;
-                    let bottom = |line: u32| {
-                        self.ws.run_lines.get(line as usize).map(|&[top, height, _]| top + height)
+                    let line = |line: u32| self.ws.run_lines.get(line as usize).copied();
+                    let bottom = |at: u32| line(at).map(|[top, height, _]| top + height);
+                    let next_start = |at: u32| line(at + 1).map_or(0.0, |[_, _, start]| start);
+                    let (y, x) = match (broken, anchor) {
+                        (Some((at, _)), _) => (bottom(at), next_start(at)),
+                        (None, Some((at, _))) if block_level => (bottom(at), 0.0),
+                        (None, Some((at, reach))) => (line(at).map(|[top, ..]| top), reach),
+                        (None, None) => (Some(0.0), line(0).map_or(0.0, |[_, _, start]| start)),
                     };
-                    let y = match (broken, anchor) {
-                        (Some((line, _)), _) => bottom(line),
-                        (None, Some((line, _))) if block_level => bottom(line),
-                        (None, Some((line, _))) => self.ws.run_lines.get(line as usize).map(|&[top, ..]| top),
-                        (None, None) => Some(0.0),
+                    let x = if block_level
+                        || self.style(container).text_direction != crate::flex::Direction::Ltr
+                    {
+                        f64::NAN
+                    } else {
+                        x
                     };
-                    push(&mut self.ws.run_statics, (index as u32, y.unwrap_or(0.0)))?;
+                    push(&mut self.ws.run_statics, (index as u32, y.unwrap_or(0.0), x))?;
                 }
                 continue;
             }

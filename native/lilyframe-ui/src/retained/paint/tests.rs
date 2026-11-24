@@ -10697,3 +10697,38 @@ fn an_absolute_box_in_an_inline_box_has_its_static_position_after_its_line_conte
         assert_eq!((rects[4].0, rects[4].1), at, "inline: {inline}");
     }
 }
+
+/// An inline-level absolute child among a block's lines starts where the content before it ends on its line, as
+/// Chromium places it: after "ab" in a block with 5 of padding, 21 in from the block's left; a block-level one stays
+/// at the content's start.
+#[test]
+fn an_inline_absolute_child_starts_where_its_line_s_content_before_it_ends() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    for (inline, x) in [(true, 21.0), (false, 5.0)] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(400.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Relative;
+        block.layout.height = Length::Auto;
+        block.layout.padding = EdgeLengths::all(Length::Points(5.0));
+        block.strut = Some(Strut { font, style: SET });
+        let mut absolute = sized(10.0, 10.0);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inline = inline;
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, block),
+                insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, "ab"))),
+                insert(Some(0), absolute),
+                insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, "cd"))),
+            ],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[2].0, x, "inline: {inline}");
+    }
+}

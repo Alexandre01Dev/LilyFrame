@@ -165,6 +165,8 @@ struct StaticFrame {
     width: f64,
     height: f64,
     block_y: Option<f64>,
+    /// An inline-level box's static position on its line, in the containing block's coordinates.
+    inline_x: Option<f64>,
 }
 
 /// Adjoining vertical margins: they collapse into the largest positive one plus the most negative one.
@@ -599,8 +601,11 @@ pub(crate) struct Workspace {
     /// their content starts.
     float_anchors: Vec<(u32, Option<[f64; 3]>, Clear)>,
     /// A run's absolute children (by child index) and their static block positions from the run's top, then from
-    /// the container's, until its children are laid out.
-    run_statics: Vec<(u32, f64)>,
+    /// the container's, until its children are laid out; an inline-level one's inline position too (from the
+    /// container's content box's left, NaN for a block-level one).
+    run_statics: Vec<(u32, f64, f64)>,
+    /// A block container's children's static inline positions beside `statics` (NaN for none).
+    static_xs: Vec<f64>,
     /// The floats inside a run's inline boxes the container has placed: each one's node and record (in the
     /// container's coordinates), for the run's next layout.
     nested_floats: Vec<(u32, u32)>,
@@ -813,6 +818,7 @@ impl Workspace {
         self.float_children.clear();
         self.float_anchors.clear();
         self.run_statics.clear();
+        self.static_xs.clear();
         self.nested_floats.clear();
         self.run_lines.clear();
         self.balance_costs.clear();
@@ -4548,6 +4554,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
             push(&mut self.ws.statics, static_y)?;
+            push(&mut self.ws.static_xs, f64::NAN)?;
             if index < run_end || !self.in_flow(child) {
                 continue;
             }
@@ -5057,8 +5064,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             });
         // The run's absolute children are where their lines put them, not after the run.
         for at in run_statics..self.ws.run_statics.len() {
-            let (index, y) = self.ws.run_statics[at];
+            let (index, y, x) = self.ws.run_statics[at];
             self.ws.statics[statics + index as usize] = y;
+            self.ws.static_xs[statics + index as usize] = x;
         }
         self.ws.run_statics.truncate(run_statics);
         let shift = match style.align_content {
@@ -5095,6 +5103,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             false,
         )?;
         self.ws.statics.truncate(statics);
+        self.ws.static_xs.truncate(statics);
         self.finish(depth, child_base, child_count, result_base)?;
         if self.contains_absolutes(node, &style) {
             self.resolve_escaping(
@@ -5188,6 +5197,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 continue;
             }
             let block_y = statics.map(|base| self.ws.statics[base + index]);
+            let inline_x = statics
+                .and_then(|base| self.ws.static_xs.get(base + index).copied())
+                .filter(|x| x.is_finite());
             let contains = if fixed { parent == self.root } else { contains };
             if !contains {
                 let children = self.ws.record_children.len() as u32;
@@ -5215,6 +5227,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 width: cb_width - padding.horizontal(),
                 height: cb_height - padding.vertical(),
                 block_y: block_y.map(|y| y - parent_style.border.top),
+                inline_x: inline_x.map(|x| padding.left + x),
             };
             let (record, x, y, margins) =
                 self.absolute_box(child, depth, cb_width, cb_height, &parent_style, frame)?;
@@ -5279,7 +5292,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if let (true, Length::Stretch, None, None) = (stretches, style.width, left, right)
             && parent_style.text_direction == crate::flex::Direction::Ltr
         {
-            forced_width = Some((cb_width - frame.x - margins.horizontal()).max(0.0));
+            let from = frame.inline_x.unwrap_or(frame.x);
+            forced_width = Some((cb_width - from - margins.horizontal()).max(0.0));
         }
         // With both pairs of insets and both sizes auto, the insets give the width and the ratio the height. With one
         // size given, the ratio gives the other, whatever the insets (Edge 158: a 100 wide box with a 1/1 ratio
@@ -5355,6 +5369,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let x = match (left, right) {
             (Some(left), _) => left + margins.left,
             (None, Some(right)) => cb_width - right - laid_out.width - margins.right,
+            (None, None) if frame.inline_x.is_some() => frame.inline_x.unwrap_or(0.0) + margins.left,
             (None, None) => {
                 frame.x
                     + static_position(
@@ -5486,6 +5501,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         - padding.vertical(),
                     block_y: (parent_style.display.is_block())
                         .then_some(y + child_record.y - cb.top),
+                    inline_x: None,
                 };
                 let (laid, box_x, box_y, margins) = self.absolute_box(
                     child_record.node,

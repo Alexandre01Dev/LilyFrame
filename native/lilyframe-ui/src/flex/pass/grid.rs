@@ -3577,6 +3577,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 width: area[0].1,
                 height: area[1].1,
                 block_y: None,
+                inline_x: None,
             };
             let (record, x, y, margins) =
                 self.absolute_box(child, depth, area[0].1, area[1].1, &style, static_frame)?;
