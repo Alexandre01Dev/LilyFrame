@@ -23,13 +23,13 @@ for (const name of pages) {
   let bundle = null, note = '';
   if (host === 'fl') {
     bundle = path.join(os.tmpdir(), `fidelity-${process.pid}-${name}.lfb`);
-    const b = spawnSync(path.join(BIN, 'LilyFrameDesktop.exe'), ['--site', site, '--size', '1000x1000', '--bundle', bundle], { env, encoding: 'utf8', timeout: +(process.env.FL_BUNDLE_TIMEOUT || 180000), maxBuffer: 64 << 20 });
+    const b = spawnSync(path.join(BIN, 'LilyFrameDesktop.exe'), ['--site', site, '--size', '1000x1000', '--color-scheme', 'light', '--bundle', bundle], { env, encoding: 'utf8', timeout: +(process.env.FL_BUNDLE_TIMEOUT || 180000), maxBuffer: 64 << 20 });
     if (!fs.existsSync(bundle)) { note = 'no bundle: ' + ((b.stderr || '') + (b.stdout || '')).trim().split(/\r?\n/).slice(-1)[0]; }
   }
   const shots = [];
   for (let i = 0; i < scrolls.length && !note; i++) {
     const bmp = path.join(dir, `${TAG}-${i}.bmp`);
-    const args = host === 'fl' ? [bundle, '--scripts', 'off', '--size', '1000x1000', '--capture', bmp] : ['--site', site, '--size', '1000x1000', '--hidden', '--capture', bmp];
+    const args = host === 'fl' ? [bundle, '--scripts', 'off', '--size', '1000x1000', '--color-scheme', 'light', '--capture', bmp] : ['--site', site, '--size', '1000x1000', '--color-scheme', 'light', '--hidden', '--capture', bmp];
     if (scrolls[i] > 0) args.push('--scroll', String(scrolls[i]));
     const r = spawnSync(host === 'fl' ? EXE : path.join(BIN, 'LilyFrameDesktop.exe'), args, { env, encoding: 'utf8', timeout: 120000, maxBuffer: 64 << 20 });
     if (!fs.existsSync(bmp)) { shots.push({ scroll: scrolls[i], error: 'no capture: ' + ((r.stderr || '') + (r.stdout || '') + (r.error ? r.error.message : '')).trim().split(/\r?\n/).filter(l => /error|exception|panic|fail/i.test(l)).slice(0, 2).join(' / ').slice(0, 200) }); continue; }

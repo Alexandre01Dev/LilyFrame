@@ -67,7 +67,8 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   memory for photos shown smaller than they are, pixels that differ slightly from the GPU's own minification (off by
   default).
 - **Window and look**: `--size WxH`, `--scroll y`, `--scrollbar chrome|win11|win10|macos|linux|custom`,
-  `--wheel chromium|instant|<px>|<pct>%`, `--states on|off`.
+  `--wheel chromium|instant|<px>|<pct>%`, `--states on|off`, `--color-scheme light|dark|system` (prefers-color-scheme;
+  system, the platform's theme, by default as Edge; a bench against headless Edge, which answers light, passes light).
 - **Drawing and memory**: `--redraw needed|always` (needed by default), `--trim on|off`.
 - **Hidden captures**: `--capture shot.bmp [--frames n]` draws off screen in a hidden window and waits for scroll
   animations to finish before reading the picture; `--memory` prints the working set and private bytes before the
