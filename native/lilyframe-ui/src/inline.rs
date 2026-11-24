@@ -1537,6 +1537,9 @@ impl<'s, S: Source> Breaker<'s, S> {
         // Edges of no width after a pending space, from where they start and how many pieces: they wait for what
         // follows the space (after it if the line goes on; the end edges end the line if it breaks there).
         let mut deferred: Option<(Cursor<'s, S>, usize)> = None;
+        // The white space before the next segment offers no break: a `pre` or `nowrap` space (CSS Text 3 §5.1; Edge
+        // 158, WPT css-overflow `text-overflow-014`: a `pre` block's leading space and a span after it on one line).
+        let mut glued = false;
         loop {
             let before = cursor.clone();
             let piece = cursor.next();
@@ -1568,8 +1571,10 @@ impl<'s, S: Source> Breaker<'s, S> {
                     node,
                     width: space,
                     kept,
+                    breaks,
                     ..
                 }) => {
+                    glued = !breaks;
                     if kept && !placed {
                         // Kept spaces that start the line indent it.
                         width += snap.before(Some(node), space) + space;
@@ -1582,7 +1587,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                         None => (space, node),
                     });
                 }
-                Some(Piece::Opportunity) => {}
+                Some(Piece::Opportunity) => glued = false,
                 Some(Piece::Block {
                     node,
                     width: block,
@@ -1688,7 +1693,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                         continue;
                     }
                     // Up to one layout unit past the room still fits (`text::UNIT`).
-                    if placed && reach > line_width + text::UNIT + FIT_EPSILON {
+                    if placed && !glued && reach > line_width + text::UNIT + FIT_EPSILON {
                         // From the first edge waiting after the space, if any.
                         let from = deferred.take().map_or(before, |(from, _)| from);
                         if pending.is_some() {
@@ -1729,6 +1734,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     extent = extent.join(piece_extent);
                     placed = true;
                     pending = None;
+                    glued = false;
                     cursor = after;
                 }
             }

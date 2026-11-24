@@ -11990,3 +11990,36 @@ fn a_wrapping_row_in_no_room_is_its_widest_min_content_contribution() {
         assert_eq!(rects[2].2, expected, "{items:?}");
     }
 }
+
+/// A `pre` space offers no break: a line that starts with one keeps what follows it, overflowing (CSS Text 3 §5.1;
+/// Edge 158, WPT css-overflow `text-overflow-014`): in a 20 wide block, a space then a span of "abcdefgh" (64) is one
+/// line, the span after the space (4); with `pre-wrap` the span goes on a second line.
+#[test]
+fn a_pre_space_at_a_line_s_start_keeps_what_follows_it() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    use crate::text::WhiteSpace;
+    for (white_space, height, at) in [(WhiteSpace::Pre, 18.0, (4.0, 1.0)), (WhiteSpace::PreWrap, 36.0, (0.0, 19.0))] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(20.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        let mut space = inline_level(text_leaf(Style::default(), font, &mut text, " "));
+        space.text.as_mut().unwrap().style.white_space = white_space;
+        let mut span = inline_level(Style::default());
+        span.layout.display = Display::Block;
+        let mut word = inline_level(text_leaf(Style::default(), font, &mut text, "abcdefgh"));
+        word.text.as_mut().unwrap().style.white_space = white_space;
+        let ids = apply(
+            &mut document,
+            &[insert(None, block), insert(Some(0), space), insert(Some(0), span), insert(Some(2), word)],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[0].3, height, "{white_space:?}");
+        assert_eq!((rects[2].0, rects[2].1), at, "{white_space:?}");
+    }
+}
