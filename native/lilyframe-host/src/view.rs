@@ -303,13 +303,14 @@ pub struct View {
     pub(crate) momentum_absorbed: bool,
     pub(crate) last_precise: Option<Instant>,
     /// The page's zoom (1 for 100 %): a host lays it out for its window's size over it and draws it that much larger
-    /// (FrogLight: the device's scale times it); `pinch` a pinch in progress (the zoom it began at, the scale the
-    /// fingers made since, where they are in the window); `zoom_anchor` the page point a pinch's zoom keeps under them.
+    /// (FrogLight: the device's scale times it); `pinch` the trackpad pinch's magnification over it (Chromium's
+    /// pinch-zoom: the page keeps its layout, drawn larger; see `pinch::Pinch`); `window_pointer` where the pointer is in
+    /// the window before the magnification (the window's own bars are not magnified).
     pub(crate) zoom: f32,
     /// The page's own gutter at zoom 1 (its compiled scrollbar width), kept once the zoom changes it.
     pub(crate) native_gutter: Option<f32>,
-    pub(crate) pinch: Option<(f32, f32, f32, f32)>,
-    pub(crate) zoom_anchor: Option<(f32, f32)>,
+    pub(crate) pinch: crate::pinch::Pinch,
+    pub(crate) window_pointer: (f32, f32),
     rest_look: HashMap<usize, (u32, u32)>,
     pub(crate) field_selecting: bool,
     pub(crate) field_presses: u32,
@@ -654,8 +655,8 @@ impl View {
             last_precise: None,
             zoom: 1.0,
             native_gutter: None,
-            pinch: None,
-            zoom_anchor: None,
+            pinch: crate::pinch::Pinch::default(),
+            window_pointer: (0.0, 0.0),
             rest_look: HashMap::new(),
             field_selecting: false,
             field_presses: 0,
@@ -920,9 +921,11 @@ impl View {
             self.momentum_absorbed = true;
         }
         self.precise_phase = (phase, momentum);
-        // In the page's units: a zoomed page moves by the fingers' points over its zoom. A nearly straight swipe is
-        // locked to its axis from its first movement, momentum included (a Mac's).
-        let (mut dx, mut dy) = (dx / self.zoom, dy / self.zoom);
+        // In the page's units as the screen shows them: a zoomed page moves by the fingers' points over its zoom, and over
+        // a pinch's magnification. A nearly straight swipe is locked to its axis from its first movement, momentum
+        // included (a Mac's).
+        let k = self.zoom * self.pinch.scale();
+        let (mut dx, mut dy) = (dx / k, dy / k);
         if self.axis_lock.is_none() && (dx != 0.0 || dy != 0.0) {
             self.axis_lock = Some(if dx.abs() > 2.0 * dy.abs() { 1 } else if dy.abs() > 2.0 * dx.abs() { 2 } else { 0 });
         }
@@ -932,7 +935,11 @@ impl View {
             _ => {}
         }
         if dx != 0.0 && self.scrolls() {
-            self.set_scroll_x(self.scroll_x + dx);
+            // Magnified by a pinch: the magnified view moves sideways first, the page with what is left.
+            let (rest, _) = self.pan_magnified(dx, 0.0);
+            if rest != 0.0 {
+                self.set_scroll_x(self.scroll_x + rest);
+            }
         }
         let handled = dy != 0.0
             && self.pointer(host, crate::input::Pointer { kind: crate::input::PointerKind::Pixels, x, y, button: 0, notches: dy, shift: false });
@@ -1042,41 +1049,50 @@ impl View {
         self.set_zoom(levels[next.min(levels.len() - 1)]);
     }
 
-    /// A trackpad's pinch (macOS): the page zooms as Ctrl and the wheel zoom it, when the options allow it
-    /// (`zoom_enabled`, `pinch_zoom`). `scale` what the fingers made since the last call, (`x`, `y`) where they are in
-    /// the window, `phases` `input::pinch_phase` bits. While they move the page is drawn scaled around them
-    /// (`pinch_scale`; a layout of a big page costs more than a frame); when they lift the zoom is applied and the point
-    /// that was under them put back there. Returns whether the zoom changed.
+    /// A trackpad's pinch (macOS) magnifies the page as a browser's does (Chromium's pinch-zoom, the C# host's
+    /// `LilyFrameView.Pinch`), when the options allow it (`zoom_enabled`, `pinch_zoom`): nothing is laid out again, the
+    /// page is drawn larger around the fingers (the point under them stays under them), from 1 to `pinch::MAX_SCALE`; two
+    /// fingers then move the magnified view over the page before they scroll it (`pan_magnified`). `scale` what the
+    /// fingers made since the last call, (`x`, `y`) where they are in the window, `phases` `input::pinch_phase` bits.
+    /// Ctrl and the wheel, Ctrl + - and 0 still zoom the page itself. Returns whether the magnification changed.
     pub fn pinch(&mut self, scale: f32, x: f32, y: f32, phases: u8) -> bool {
-        use crate::input::pinch_phase::{BEGAN, CHANGED, ENDED};
         if !self.options.zoom_enabled || !self.options.pinch_zoom {
-            self.pinch = None;
             return false;
         }
-        if self.pinch.is_none() && phases & (BEGAN | CHANGED) != 0 {
-            self.pinch = Some((self.zoom, 1.0, x, y));
-        }
-        let Some((start, made, _, _)) = self.pinch else { return false };
-        let zoom = (start * made * if scale > 0.0 { scale } else { 1.0 }).clamp(Self::ZOOM_LEVELS[0], Self::ZOOM_LEVELS[16]);
-        self.pinch = Some((start, zoom / start, x, y));
-        if phases & ENDED == 0 {
-            return false;
-        }
-        self.pinch = None;
-        if (zoom - self.zoom).abs() < 0.001 {
-            return false;
-        }
-        // The page point under the fingers: its share of the content height, put back under them once laid out.
-        let window_y = y - self.bounds.y * self.zoom;
-        let page_y = self.scroll_y + window_y / self.zoom;
-        self.zoom_anchor = Some((if self.content_height > 0.0 { page_y / self.content_height } else { 0.0 }, window_y));
-        self.set_zoom(zoom);
-        true
+        let before = self.pinch;
+        let at = (x - self.bounds.x * self.zoom, y - self.bounds.y * self.zoom);
+        self.pinch.pinch(scale, at, self.window_size(), phases & crate::input::pinch_phase::ENDED != 0);
+        self.pinch != before
     }
 
-    /// The scale a pinch in progress draws the page at, and about which point of the window (1 when none).
+    /// How much a pinch magnifies the page, and the corner of the part shown in the window's units before magnification
+    /// (1, 0, 0 when it does not). A host draws what `frame` lists that much larger (FrogLight: the renderer's scale
+    /// times the first).
     pub fn pinch_scale(&self) -> (f32, f32, f32) {
-        self.pinch.map_or((1.0, 0.0, 0.0), |(_, s, x, y)| (s, x, y))
+        let (x, y) = self.pinch.offset();
+        (self.pinch.scale(), x, y)
+    }
+
+    /// Back to the page as it is, not magnified.
+    pub fn reset_pinch(&mut self) {
+        self.pinch.reset();
+    }
+
+    /// The view's size in the window's units (its bounds are the page's, the zoom smaller).
+    fn window_size(&self) -> (f32, f32) {
+        (self.bounds.w * self.zoom, self.bounds.h * self.zoom)
+    }
+
+    /// A scroll of the window's page by (`dx`, `dy`) of the page's units as the screen shows them (the fingers' points
+    /// over the zoom and the magnification): the magnified view moves over the page first, as Chromium's visual viewport
+    /// does; what it cannot take is returned, in the page's units, for the page to scroll.
+    pub(crate) fn pan_magnified(&mut self, dx: f32, dy: f32) -> (f32, f32) {
+        if !self.pinch.magnified() {
+            return (dx, dy);
+        }
+        let k = self.zoom * self.pinch.scale();
+        let rest = self.pinch.pan((dx * k, dy * k), self.window_size());
+        (rest.0 / self.zoom, rest.1 / self.zoom)
     }
 
     /// Scrolls by `delta` from where the motion is going, animated as the wheel or the keyboard animates.
@@ -1766,6 +1782,8 @@ impl View {
 
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
         self.bounds = bounds;
+        // Magnified by a pinch: the part shown kept within a window that may have been resized since.
+        self.pinch.fit(self.window_size());
         self.rasters_pending = false;
         self.wake = None;
         // A page compiled in the process follows the window's size (its media queries and viewport units restyled before
@@ -1829,11 +1847,6 @@ impl View {
                 None => (self.stretch, self.bounce) = (0.0, None),
             }
         }
-        // Laid out at the zoom a pinch applied: the point that was under the fingers is put back under them.
-        if let Some((fraction, window_y)) = self.zoom_anchor.take() {
-            let to = fraction * self.content_height - window_y / self.zoom;
-            self.move_to(to.clamp(0.0, self.max_scroll_y()) as f64);
-        }
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
         self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
         self.place_sticky();
@@ -1878,7 +1891,10 @@ impl View {
                 && r.x <= bounds.x + bounds.w + CULL_MARGIN
         };
         let (mut clips, mut matrices, mut layers) = (0usize, 0usize, 0usize);
-        let scale = pixel_scale;
+        // Magnified by a pinch, the host draws the list that much larger: text and images are made for the pixels they
+        // will cover (sharp, as a browser's once the fingers lift).
+        let scale = pixel_scale * self.pinch.scale();
+        let first_matrix = list.matrices.len();
         // Scrolled sideways: what scrolls is moved left once drawn, on whole device pixels; what is fixed in the window
         // (and the window's own box, the scrollbar) stays (`still` keeps their items' and clips' ranges).
         let sideways = if self.scrolls() { round(self.scroll_x * scale) / scale } else { 0.0 };
@@ -1989,8 +2005,9 @@ impl View {
         self.paint_caret(list, scale);
         let (bar_items, bar_clips) = (list.items.len(), list.clips.len());
         self.paint_scrollbar(host, list, scale);
+        let (bar_items_end, bar_clips_end) = (list.items.len(), list.clips.len());
         if sideways != 0.0 {
-            still.push((bar_items, list.items.len(), bar_clips, list.clips.len()));
+            still.push((bar_items, bar_items_end, bar_clips, bar_clips_end));
         }
         self.paint_outlines(list, scale);
         // A page without states of its own: the host's ring on what the keyboard focused.
@@ -2038,6 +2055,29 @@ impl View {
             let clip_end = list.clips.len();
             for c in &mut list.clips[clip..clip_end] {
                 c.x -= sideways;
+            }
+        }
+        // Magnified by a pinch: what the page drew moves by the part shown's corner (the host draws the list the
+        // magnification larger, from the window's corner), what is drawn through a matrix by its matrix; the window's
+        // bars stay where they are (drawn at their own size, see paint_scrollbar).
+        if self.pinch.magnified() {
+            let (s, (ox, oy)) = (self.pinch.scale(), self.pinch.offset());
+            // On whole device pixels (`scale` of them a page unit here): the glyphs the host snapped to its grid land on
+            // the screen's pixels (less than a pixel from the exact corner, which the pointer reads).
+            let device = |t: f32| round(t * scale) / scale;
+            let (tx, ty) = (device(bounds.x * (1.0 - 1.0 / s) + ox / self.zoom), device(bounds.y * (1.0 - 1.0 / s) + oy / self.zoom));
+            for (i, item) in list.items.iter_mut().enumerate().skip(first_item) {
+                if item.matrix == 0 && !(bar_items..bar_items_end).contains(&i) {
+                    (item.rect.x, item.rect.y) = (item.rect.x - tx, item.rect.y - ty);
+                }
+            }
+            for m in &mut list.matrices[first_matrix..] {
+                (m[4], m[5]) = (m[4] - tx, m[5] - ty);
+            }
+            for (i, clip) in list.clips.iter_mut().enumerate().skip(first_clip) {
+                if !(bar_clips..bar_clips_end).contains(&i) {
+                    (clip.x, clip.y) = (clip.x - tx, clip.y - ty);
+                }
             }
         }
         // The iframes not drawn: loaded as Edge loads them; the fonts their pages draw with reported with the page's.
@@ -2881,8 +2921,9 @@ impl View {
             }
         }
         // Drawn in the bars' own units (the window's over a zoomed page), then brought to the page's: the host draws the
-        // page the zoom larger, so the bars come out at their own size.
-        let z = self.bar_zoom();
+        // page the zoom larger, so the bars come out at their own size. A pinch's magnification never scales them
+        // (Chromium's): it is taken out the same way.
+        let z = self.bar_zoom() * self.pinch.scale();
         let mut own = DrawList::new();
         let target: &mut DrawList = if z == 1.0 { list } else { &mut own };
         let g = self.bar_geometry_in_bar_units();
