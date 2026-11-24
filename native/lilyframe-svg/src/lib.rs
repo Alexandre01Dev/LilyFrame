@@ -1,0 +1,2225 @@
+//! LilyFrame's SVG engine: SVG images and inline svg drawn to straight RGBA pixels at the size they are shown, as Edge
+//! 158 draws them, one code for every host (FrogLight links this crate through lilyframe-host; the C# host calls the
+//! core's `lf_svg_*` exports, which call it). It began as the port of the C# host's LilySvg (FrogUI's SvgPathParser and
+//! its small XML reader, SvgXml), whose pictures it still draws byte for byte where they have none of what came after.
+//!
+//! What it draws: paths (every command, curves flattened as FrogUI flattens them), `rect` (rounded too), `circle`,
+//! `ellipse`, `line`, `polyline`, `polygon`; fill and stroke with their opacities and `opacity`, `fill-rule`,
+//! `stroke-width` (butt caps, round joins); solid colours, `currentColor` (the `color` property), and linear and radial
+//! gradients (gradient.rs); `clip-path` with clipPath elements (`clipPathUnits`, `clip-rule`, the clipPath's transform
+//! and its own clip-path); `text` and `tspan` in the platform's fonts (text.rs, fonts.rs; on Windows Edge's glyphs
+//! through DirectWrite, dwrite.rs); `transform`; groups; `use`; the document's `<style>` rules by element, class and
+//! id, and `style` attributes, over presentation attributes; the root's `viewBox` and `preserveAspectRatio` (`none`, or
+//! centred and contained). Patterns, masks, filters and embedded images are left out. Coverage is antialiased: five
+//! samples down each pixel row, exact spans across. The arithmetic is the C#'s: points and transforms in single
+//! precision (System.Numerics), opacities and compositing in double, rounding half to even; gradients in double.
+//!
+//! It also draws the form controls the C# host draws through it: checkboxes and radio buttons (LilyTogglePainter) and a
+//! drop-down list's chevron.
+
+use std::collections::HashMap;
+
+pub mod color;
+#[cfg(windows)]
+mod dwrite;
+mod fonts;
+mod gradient;
+mod text;
+mod truetype;
+
+pub use fonts::register_face;
+
+const SUB_ROWS: usize = 5;
+
+/// Direct3D's standard 4x pattern, in sixteenths of a pixel from its centre: (x, y) for each of its rows.
+const SAMPLES: [(f32, f32); 4] = [(-2.0 / 16.0, -6.0 / 16.0), (6.0 / 16.0, -2.0 / 16.0), (-6.0 / 16.0, 2.0 / 16.0), (2.0 / 16.0, 6.0 / 16.0)];
+
+// ---- Single-precision vectors and matrices, as System.Numerics computes them. ----
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct V2 {
+    x: f32,
+    y: f32,
+}
+
+fn v2(x: f32, y: f32) -> V2 {
+    V2 { x, y }
+}
+
+impl std::ops::Add for V2 {
+    type Output = V2;
+    fn add(self, o: V2) -> V2 {
+        v2(self.x + o.x, self.y + o.y)
+    }
+}
+impl std::ops::Sub for V2 {
+    type Output = V2;
+    fn sub(self, o: V2) -> V2 {
+        v2(self.x - o.x, self.y - o.y)
+    }
+}
+impl std::ops::Mul<f32> for V2 {
+    type Output = V2;
+    fn mul(self, s: f32) -> V2 {
+        v2(self.x * s, self.y * s)
+    }
+}
+impl std::ops::Neg for V2 {
+    type Output = V2;
+    fn neg(self) -> V2 {
+        v2(-self.x, -self.y)
+    }
+}
+
+/// `scalar * vector`, as C# writes `3f * u * u * t * c1`.
+fn sv(s: f32, v: V2) -> V2 {
+    v2(s * v.x, s * v.y)
+}
+
+/// A 3×2 matrix as System.Numerics.Matrix3x2 (row vectors: a point times the matrix).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct M {
+    m11: f32,
+    m12: f32,
+    m21: f32,
+    m22: f32,
+    m31: f32,
+    m32: f32,
+}
+
+const IDENTITY: M = M { m11: 1.0, m12: 0.0, m21: 0.0, m22: 1.0, m31: 0.0, m32: 0.0 };
+
+impl M {
+    fn new(m11: f32, m12: f32, m21: f32, m22: f32, m31: f32, m32: f32) -> M {
+        M { m11, m12, m21, m22, m31, m32 }
+    }
+    fn translation(x: f32, y: f32) -> M {
+        M { m31: x, m32: y, ..IDENTITY }
+    }
+    fn scale(x: f32, y: f32) -> M {
+        M { m11: x, m22: y, ..IDENTITY }
+    }
+    fn skew(radians_x: f32, radians_y: f32) -> M {
+        M { m12: radians_y.tan(), m21: radians_x.tan(), ..IDENTITY }
+    }
+    /// Matrix3x2.CreateRotation(radians, centre): exact for the quarter turns, as .NET makes them.
+    fn rotation(radians: f32, centre: V2) -> M {
+        let epsilon = 0.001f32 * std::f32::consts::PI / 180.0;
+        let half = std::f32::consts::FRAC_PI_2;
+        let pi = std::f32::consts::PI;
+        let (c, s) = if radians > -epsilon && radians < epsilon {
+            (1.0, 0.0)
+        } else if radians > half - epsilon && radians < half + epsilon {
+            (0.0, 1.0)
+        } else if radians < -pi + epsilon || radians > pi - epsilon {
+            (-1.0, 0.0)
+        } else if radians > -half - epsilon && radians < -half + epsilon {
+            (0.0, -1.0)
+        } else {
+            (radians.cos(), radians.sin())
+        };
+        let x = centre.x * (1.0 - c) + centre.y * s;
+        let y = centre.y * (1.0 - c) - centre.x * s;
+        M { m11: c, m12: s, m21: -s, m22: c, m31: x, m32: y }
+    }
+    /// `self * o`: this one first, then `o`.
+    fn then(&self, o: &M) -> M {
+        M {
+            m11: self.m11 * o.m11 + self.m12 * o.m21,
+            m12: self.m11 * o.m12 + self.m12 * o.m22,
+            m21: self.m21 * o.m11 + self.m22 * o.m21,
+            m22: self.m21 * o.m12 + self.m22 * o.m22,
+            m31: self.m31 * o.m11 + self.m32 * o.m21 + o.m31,
+            m32: self.m31 * o.m12 + self.m32 * o.m22 + o.m32,
+        }
+    }
+    fn apply(&self, p: V2) -> V2 {
+        v2(self.m11 * p.x + self.m21 * p.y + self.m31, self.m12 * p.x + self.m22 * p.y + self.m32)
+    }
+}
+
+/// .NET's Math.Round: half to even.
+fn round_even(v: f64) -> f64 {
+    v.round_ties_even()
+}
+
+// ---- The XML reader (the C# SvgXml). ----
+
+/// An element of an SVG file: its local name, its attributes as written (a prefixed one under its prefixed name), its
+/// children, its text kept in order with them.
+#[derive(Debug, Default)]
+struct Element {
+    name: String,
+    attributes: HashMap<String, String>,
+    children: Vec<Element>,
+    text: String,
+    /// Where each child's text goes in this element's text.
+    order: Vec<usize>,
+}
+
+impl Element {
+    fn attr(&self, name: &str) -> Option<&str> {
+        self.attributes.get(name).map(String::as_str)
+    }
+
+    /// Every element below this one, in document order.
+    fn descendants<'a>(&'a self, out: &mut Vec<&'a Element>) {
+        for c in &self.children {
+            out.push(c);
+            c.descendants(out);
+        }
+    }
+
+    /// Its text and its descendants', in order (XElement.Value).
+    fn value(&self) -> String {
+        let mut all = String::new();
+        self.collect(&mut all);
+        all
+    }
+
+    fn collect(&self, all: &mut String) {
+        let mut at = 0;
+        for (i, child) in self.children.iter().enumerate() {
+            let text_at = self.order[i];
+            all.push_str(&self.text[at..text_at]);
+            at = text_at;
+            child.collect(all);
+        }
+        all.push_str(&self.text[at..]);
+    }
+}
+
+struct Reader<'a> {
+    xml: &'a str,
+    at: usize,
+}
+
+fn is_space(c: char) -> bool {
+    c.is_whitespace()
+}
+
+impl<'a> Reader<'a> {
+    fn rest(&self) -> &'a str {
+        &self.xml[self.at..]
+    }
+    fn starts(&self, text: &str) -> bool {
+        self.rest().starts_with(text)
+    }
+    fn peek(&self) -> Option<char> {
+        self.rest().chars().next()
+    }
+
+    fn document(&mut self) -> Option<Element> {
+        let mut root = None;
+        loop {
+            self.skip_markup_and_space()?;
+            if self.at >= self.xml.len() {
+                return root;
+            }
+            if self.peek() != Some('<') || root.is_some() {
+                return None;
+            }
+            root = Some(self.element()?);
+        }
+    }
+
+    // The prolog, comments, processing instructions and the doctype (its internal subset too), and the spaces between.
+    fn skip_markup_and_space(&mut self) -> Option<()> {
+        while let Some(c) = self.peek() {
+            if is_space(c) {
+                self.at += c.len_utf8();
+            } else if self.starts("<?") {
+                self.skip_past("?>")?;
+            } else if self.starts("<!--") {
+                self.skip_past("-->")?;
+            } else if self.starts("<!DOCTYPE") || self.starts("<!doctype") {
+                self.skip_doctype()?;
+            } else {
+                return Some(());
+            }
+        }
+        Some(())
+    }
+
+    fn element(&mut self) -> Option<Element> {
+        self.at += 1; // '<'
+        let name = self.name()?;
+        let local = match name.find(':') {
+            Some(i) => name[i + 1..].to_string(),
+            None => name.clone(),
+        };
+        let local = svg_case(local, SVG_ELEMENTS);
+        let mut element = Element { name: local, ..Default::default() };
+        loop {
+            self.skip_space();
+            let c = self.peek()?;
+            if self.starts("/>") {
+                self.at += 2;
+                return Some(element);
+            }
+            if c == '>' {
+                self.at += 1;
+                break;
+            }
+            let attribute = self.name()?;
+            self.skip_space();
+            self.expect('=')?;
+            self.skip_space();
+            let quote = self.peek()?;
+            if quote != '"' && quote != '\'' {
+                return None;
+            }
+            let end = self.at + 1 + self.xml[self.at + 1..].find(quote)?;
+            // Attribute-value normalization: tabs and line breaks are spaces.
+            let value = decode(&self.xml[self.at + 1..end]).replace(['\t', '\n', '\r'], " ");
+            element.attributes.insert(svg_case(attribute, SVG_ATTRIBUTES), value);
+            self.at = end + 1;
+        }
+        // Content: text, CDATA, comments, processing instructions, children, then the end tag.
+        loop {
+            if self.at >= self.xml.len() {
+                return None;
+            }
+            if self.starts("</") {
+                self.at += 2;
+                let closing = self.name()?;
+                if closing != name {
+                    return None;
+                }
+                self.skip_space();
+                self.expect('>')?;
+                return Some(element);
+            }
+            if self.starts("<![CDATA[") {
+                let end = self.at + self.rest().find("]]>")?;
+                element.text.push_str(&self.xml[self.at + 9..end]);
+                self.at = end + 3;
+            } else if self.starts("<!--") {
+                self.skip_past("-->")?;
+            } else if self.starts("<?") {
+                self.skip_past("?>")?;
+            } else if self.peek() == Some('<') {
+                let child = self.element()?;
+                element.order.push(element.text.len());
+                element.children.push(child);
+            } else {
+                let end = self.at + self.rest().find('<')?;
+                element.text.push_str(&decode(&self.xml[self.at..end]));
+                self.at = end;
+            }
+        }
+    }
+
+    fn name(&mut self) -> Option<String> {
+        let start = self.at;
+        while let Some(c) = self.peek() {
+            if is_space(c) || matches!(c, '=' | '>' | '/' | '<' | '"' | '\'') {
+                break;
+            }
+            self.at += c.len_utf8();
+        }
+        (self.at > start).then(|| self.xml[start..self.at].to_string())
+    }
+
+    fn skip_space(&mut self) {
+        while let Some(c) = self.peek().filter(|&c| is_space(c)) {
+            self.at += c.len_utf8();
+        }
+    }
+
+    fn skip_past(&mut self, end: &str) -> Option<()> {
+        let at = self.rest().find(end)?;
+        self.at += at + end.len();
+        Some(())
+    }
+
+    fn skip_doctype(&mut self) -> Option<()> {
+        let mut depth = 0i32;
+        while let Some(c) = self.peek() {
+            self.at += c.len_utf8();
+            match c {
+                '[' => depth += 1,
+                ']' => depth -= 1,
+                '>' if depth <= 0 => return Some(()),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn expect(&mut self, c: char) -> Option<()> {
+        if self.peek() != Some(c) {
+            return None;
+        }
+        self.at += c.len_utf8();
+        Some(())
+    }
+}
+
+/// SVG's mixed-case element names that an HTML parser lowers (HTML §13.2.6.5, "adjust SVG tag names"): an inline svg's
+/// markup as a compiler serializes it may keep them lowered.
+const SVG_ELEMENTS: &[&str] = &["clipPath", "foreignObject", "linearGradient", "radialGradient", "textPath", "feGaussianBlur", "feDropShadow", "feOffset"];
+
+/// SVG's mixed-case attribute names an HTML parser lowers ("adjust SVG attributes"), those this engine reads.
+const SVG_ATTRIBUTES: &[&str] = &[
+    "clipPathUnits",
+    "filterUnits",
+    "gradientTransform",
+    "gradientUnits",
+    "lengthAdjust",
+    "markerHeight",
+    "markerUnits",
+    "markerWidth",
+    "maskContentUnits",
+    "maskUnits",
+    "pathLength",
+    "patternContentUnits",
+    "patternTransform",
+    "patternUnits",
+    "preserveAspectRatio",
+    "primitiveUnits",
+    "refX",
+    "refY",
+    "spreadMethod",
+    "startOffset",
+    "stdDeviation",
+    "textLength",
+    "viewBox",
+];
+
+/// A name in its SVG case when it is one of `names` lowered.
+fn svg_case(name: String, names: &[&str]) -> String {
+    if name.bytes().any(|b| b.is_ascii_uppercase()) {
+        return name;
+    }
+    match names.iter().find(|n| n.len() == name.len() && n.eq_ignore_ascii_case(&name)) {
+        Some(n) => (*n).to_string(),
+        None => name,
+    }
+}
+
+/// The five XML entities and character references; another entity (from a DTD) is left as written.
+fn decode(text: &str) -> String {
+    if !text.contains('&') {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        let c = text[i..].chars().next().unwrap_or('\0');
+        let semicolon = if c == '&' { text[i..].find(';').map(|s| i + s) } else { None };
+        let Some(semicolon) = semicolon else {
+            out.push(c);
+            i += c.len_utf8();
+            continue;
+        };
+        let entity = &text[i + 1..semicolon];
+        let replacement: Option<String> = match entity {
+            "lt" => Some("<".into()),
+            "gt" => Some(">".into()),
+            "amp" => Some("&".into()),
+            "quot" => Some("\"".into()),
+            "apos" => Some("'".into()),
+            _ if entity.len() > 2 && entity.get(..2).is_some_and(|x| x.eq_ignore_ascii_case("#x")) => {
+                u32::from_str_radix(&entity[2..], 16).ok().and_then(char::from_u32).map(String::from)
+            }
+            _ if entity.starts_with('#') && entity.len() > 1 && entity[1..].bytes().all(|b| b.is_ascii_digit()) => {
+                entity[1..].parse::<u32>().ok().and_then(char::from_u32).map(String::from)
+            }
+            _ => None,
+        };
+        match replacement {
+            Some(r) => {
+                out.push_str(&r);
+                i = semicolon + 1;
+            }
+            None => {
+                out.push('&');
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn load(svg: &str) -> Option<Element> {
+    let root = Reader { xml: svg, at: 0 }.document()?;
+    (root.name == "svg").then_some(root)
+}
+
+// ---- Numbers. ----
+
+/// `[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?`, every match.
+fn numbers(text: &str) -> Vec<f64> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let start = i;
+        let mut j = i;
+        if j < b.len() && (b[j] == b'-' || b[j] == b'+') {
+            j += 1;
+        }
+        let digits = |k: &mut usize| {
+            let s = *k;
+            while *k < b.len() && b[*k].is_ascii_digit() {
+                *k += 1;
+            }
+            *k > s
+        };
+        let mut k = j;
+        let matched = if digits(&mut k) {
+            if k < b.len() && b[k] == b'.' {
+                k += 1;
+                digits(&mut k);
+            }
+            true
+        } else if k < b.len() && b[k] == b'.' {
+            k += 1;
+            digits(&mut k)
+        } else {
+            false
+        };
+        if !matched {
+            i = start + 1;
+            continue;
+        }
+        if k < b.len() && (b[k] == b'e' || b[k] == b'E') {
+            let mut e = k + 1;
+            if e < b.len() && (b[e] == b'-' || b[e] == b'+') {
+                e += 1;
+            }
+            if digits(&mut e) {
+                k = e;
+            }
+        }
+        if let Ok(v) = text[start..k].parse::<f64>() {
+            out.push(v);
+        }
+        i = k;
+    }
+    out
+}
+
+fn parse_float(t: &str) -> Option<f64> {
+    let t = t.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("inf") || t.eq_ignore_ascii_case("infinity") || t.eq_ignore_ascii_case("nan") {
+        return None;
+    }
+    t.parse::<f64>().ok()
+}
+
+/// A number; with `%`, a fraction.
+fn number(text: Option<&str>) -> Option<f64> {
+    let t = text?.trim();
+    let v = parse_float(t.trim_end_matches('%'))?;
+    Some(if t.ends_with('%') { v / 100.0 } else { v })
+}
+
+/// A length in user units (px or none); None for a percentage.
+fn length(text: Option<&str>) -> Option<f64> {
+    let t = text?.trim();
+    if t.ends_with('%') {
+        return None;
+    }
+    parse_float(t.strip_suffix("px").unwrap_or(t))
+}
+
+fn view_box(root: &Element) -> Option<[f64; 4]> {
+    let v = numbers(root.attr("viewBox")?);
+    (v.len() == 4).then(|| [v[0], v[1], v[2], v[3]])
+}
+
+// ---- Styles. ----
+
+struct Rule {
+    element: Option<String>,
+    class: Option<String>,
+    id: Option<String>,
+    specificity: i32,
+    order: usize,
+    declarations: Vec<(String, String)>,
+}
+
+fn declarations(text: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for declaration in text.split(';') {
+        if let Some(colon) = declaration.find(':').filter(|&c| c > 0) {
+            let name = declaration[..colon].trim().to_lowercase();
+            let value = declaration[colon + 1..].trim().to_string();
+            match out.iter_mut().find(|(n, _)| *n == name) {
+                Some(d) => d.1 = value,
+                None => out.push((name, value)),
+            }
+        }
+    }
+    out
+}
+
+fn get<'a>(d: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    d.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
+}
+
+fn set(d: &mut Vec<(String, String)>, name: &str, value: &str) {
+    match d.iter_mut().find(|(n, _)| n == name) {
+        Some(e) => e.1 = value.to_string(),
+        None => d.push((name.to_string(), value.to_string())),
+    }
+}
+
+fn is_word(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+/// `^([a-zA-Z][\w-]*|\*)?(?:\.([\w-]+))?(?:#([\w-]+))?$`.
+fn selector(s: &str) -> Option<(Option<String>, Option<String>, Option<String>)> {
+    let b = s.as_bytes();
+    let mut i = 0;
+    let mut element = None;
+    if i < b.len() && b[i] == b'*' {
+        i += 1;
+    } else if i < b.len() && b[i].is_ascii_alphabetic() {
+        let start = i;
+        while i < b.len() && is_word(b[i]) {
+            i += 1;
+        }
+        element = Some(s[start..i].to_string());
+    }
+    let word = |i: &mut usize, mark: u8| -> Option<Option<String>> {
+        if *i < b.len() && b[*i] == mark {
+            let start = *i + 1;
+            let mut k = start;
+            while k < b.len() && is_word(b[k]) {
+                k += 1;
+            }
+            if k == start {
+                return None;
+            }
+            *i = k;
+            return Some(Some(s[start..k].to_string()));
+        }
+        Some(None)
+    };
+    let class = word(&mut i, b'.')?;
+    let id = word(&mut i, b'#')?;
+    (i == b.len()).then_some((element, class, id))
+}
+
+fn rules(root: &Element) -> Vec<Rule> {
+    let mut all = Vec::new();
+    root.descendants(&mut all);
+    let mut rules: Vec<Rule> = Vec::new();
+    for style in all.iter().filter(|e| e.name == "style") {
+        let mut css = style.value();
+        // /\*.*?\*/
+        while let Some(start) = css.find("/*") {
+            match css[start + 2..].find("*/") {
+                Some(end) => css.replace_range(start..start + 2 + end + 2, ""),
+                None => break,
+            }
+        }
+        // ([^{}]+)\{([^}]*)\}
+        let mut rest = css.as_str();
+        while let Some(open) = rest.find('{') {
+            let selectors = &rest[..open];
+            let after = &rest[open + 1..];
+            let Some(close) = after.find('}') else { break };
+            let body = &after[..close];
+            // The selector text: what follows the last brace before this one.
+            let selectors = selectors.rsplit(['{', '}']).next().unwrap_or("");
+            if !selectors.is_empty() {
+                let d = declarations(body);
+                for sel in selectors.split(',') {
+                    let sel = sel.trim();
+                    if sel.is_empty() {
+                        continue;
+                    }
+                    let Some((element, class, id)) = selector(sel) else { continue };
+                    let element = element.filter(|e| e != "*");
+                    let specificity = if id.is_some() { 100 } else { 0 } + if class.is_some() { 10 } else { 0 } + i32::from(element.is_some());
+                    let order = rules.len();
+                    rules.push(Rule { element, class, id, specificity, order, declarations: d.clone() });
+                }
+            }
+            rest = &after[close + 1..];
+        }
+    }
+    rules.sort_by(|a, b| a.specificity.cmp(&b.specificity).then(a.order.cmp(&b.order)));
+    rules
+}
+
+const PAINT_PROPERTIES: [&str; 23] = [
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "stroke",
+    "stroke-width",
+    "stroke-opacity",
+    "opacity",
+    "display",
+    "visibility",
+    "color",
+    "clip-path",
+    "clip-rule",
+    "stop-color",
+    "stop-opacity",
+    "font",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "text-anchor",
+    "letter-spacing",
+    "word-spacing",
+    "dominant-baseline",
+];
+
+/// An element's properties: presentation attributes, then the style rules that match it, then its style attribute.
+fn properties(e: &Element, rules: &[Rule]) -> Vec<(String, String)> {
+    let mut p: Vec<(String, String)> = Vec::new();
+    for name in PAINT_PROPERTIES {
+        if let Some(v) = e.attr(name) {
+            set(&mut p, name, v.trim());
+        }
+    }
+    let classes: Vec<&str> = e.attr("class").map(|c| c.split(' ').filter(|s| !s.is_empty()).collect()).unwrap_or_default();
+    let id = e.attr("id");
+    for rule in rules {
+        if rule.element.as_deref().is_none_or(|n| n == e.name)
+            && rule.class.as_deref().is_none_or(|c| classes.contains(&c))
+            && rule.id.as_deref().is_none_or(|i| Some(i) == id)
+        {
+            for (n, v) in &rule.declarations {
+                set(&mut p, n, v);
+            }
+        }
+    }
+    if let Some(style) = e.attr("style") {
+        for (n, v) in declarations(style) {
+            set(&mut p, &n, &v);
+        }
+    }
+    p
+}
+
+/// The inherited paint state (opacity multiplies down the groups).
+#[derive(Debug, Clone)]
+struct Paint {
+    fill: String,
+    fill_opacity: f64,
+    even_odd: bool,
+    stroke: String,
+    stroke_width: f64,
+    stroke_opacity: f64,
+    opacity: f64,
+    visible: bool,
+    /// The `color` property, what currentColor names.
+    color: String,
+    /// `clip-rule: evenodd`.
+    clip_even_odd: bool,
+    /// The font (text.rs): its size in user units, families, weight, italic; text-anchor (0 start, 1 middle, 2 end),
+    /// letter and word spacing, dominant-baseline.
+    font_size: f64,
+    font_family: String,
+    font_weight: u32,
+    italic: bool,
+    text_anchor: u8,
+    letter_spacing: f64,
+    word_spacing: f64,
+    baseline: String,
+}
+
+impl Paint {
+    fn initial() -> Paint {
+        Paint {
+            fill: "black".into(),
+            fill_opacity: 1.0,
+            even_odd: false,
+            stroke: "none".into(),
+            stroke_width: 1.0,
+            stroke_opacity: 1.0,
+            opacity: 1.0,
+            visible: true,
+            color: "black".into(),
+            clip_even_odd: false,
+            font_size: 16.0,
+            font_family: String::new(),
+            font_weight: 400,
+            italic: false,
+            text_anchor: 0,
+            letter_spacing: 0.0,
+            word_spacing: 0.0,
+            baseline: String::new(),
+        }
+    }
+
+    fn with(&self, p: &[(String, String)]) -> Paint {
+        let font = text::Font::of(self, p);
+        Paint {
+            fill: get(p, "fill").filter(|&f| f != "inherit").map_or_else(|| self.fill.clone(), str::to_string),
+            fill_opacity: number(get(p, "fill-opacity")).unwrap_or(self.fill_opacity),
+            even_odd: get(p, "fill-rule").map_or(self.even_odd, |r| r == "evenodd"),
+            stroke: get(p, "stroke").filter(|&s| s != "inherit").map_or_else(|| self.stroke.clone(), str::to_string),
+            stroke_width: length(get(p, "stroke-width")).unwrap_or(self.stroke_width),
+            stroke_opacity: number(get(p, "stroke-opacity")).unwrap_or(self.stroke_opacity),
+            opacity: self.opacity * number(get(p, "opacity")).unwrap_or(1.0),
+            visible: get(p, "visibility").map_or(self.visible, |v| v == "visible"),
+            color: get(p, "color")
+                .filter(|&c| c != "inherit" && !c.eq_ignore_ascii_case("currentcolor"))
+                .map_or_else(|| self.color.clone(), str::to_string),
+            clip_even_odd: get(p, "clip-rule").map_or(self.clip_even_odd, |r| r == "evenodd"),
+            font_size: font.size,
+            font_family: font.family,
+            font_weight: font.weight,
+            italic: font.italic,
+            text_anchor: match get(p, "text-anchor").map(str::trim) {
+                Some("middle") => 1,
+                Some("end") => 2,
+                Some("start") => 0,
+                _ => self.text_anchor,
+            },
+            letter_spacing: get(p, "letter-spacing").map_or(self.letter_spacing, |v| text::spacing(v, font.size)),
+            word_spacing: get(p, "word-spacing").map_or(self.word_spacing, |v| text::spacing(v, font.size)),
+            baseline: get(p, "dominant-baseline").filter(|&b| b != "inherit").map_or_else(|| self.baseline.clone(), str::to_string),
+        }
+    }
+}
+
+// ---- Drawing. ----
+
+/// An SVG image's natural size: its width and height, or with only a view box, its ratio fitted in 300×150 (CSS Images 3
+/// §5.2); None when it has neither or is not SVG.
+pub fn natural_size(svg: &str) -> Option<(f64, f64)> {
+    let root = load(svg)?;
+    let (width, height) = (length(root.attr("width")), length(root.attr("height")));
+    let ratio = view_box(&root).filter(|b| b[2] > 0.0 && b[3] > 0.0).map(|b| b[2] / b[3]);
+    if let (Some(w), Some(h)) = (width, height) {
+        return Some((w, h));
+    }
+    let r = ratio?;
+    Some(match (width, height) {
+        (Some(w), _) => (w, w / r),
+        (_, Some(h)) => (h * r, h),
+        _ if r >= 2.0 => (300.0, 300.0 / r),
+        _ => (150.0 * r, 150.0),
+    })
+}
+
+/// Whether the text is SVG this reads (an svg root element).
+pub fn is_svg(svg: &str) -> bool {
+    load(svg).is_some()
+}
+
+/// Whether a text is an SVG document (its first element, past a prolog, is `svg`).
+pub fn is_svg_text(text: &str) -> bool {
+    let head: String = text.chars().take(1024).collect::<String>().trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']).to_lowercase();
+    head.starts_with("<svg") || ((head.starts_with("<?xml") || head.starts_with("<!--") || head.starts_with("<!doctype")) && head.contains("<svg"))
+}
+
+/// The image drawn at `width`×`height` pixels, straight RGBA top row first, transparent pixels given their neighbours'
+/// colour (`bled`); None when it is not SVG this reads.
+pub fn render(svg: &str, width: u32, height: u32) -> Option<Vec<u8>> {
+    render_in(svg, width, height, 0.0, 0.0)
+}
+
+/// As `render`; one with no view box nor size takes its user units from `viewport_width`×`viewport_height` (the CSS
+/// pixels of the box it fills: an inline svg sized by CSS, a user unit to a CSS pixel), else from the pixels (the C#
+/// LilySvg.Render, 0e5a24f9).
+pub fn render_in(svg: &str, width: u32, height: u32, viewport_width: f64, viewport_height: f64) -> Option<Vec<u8>> {
+    if width == 0 || height == 0 || width > 8192 || height > 8192 {
+        return None;
+    }
+    let root = load(svg)?;
+    let (w, h) = (width as f64, height as f64);
+    let b = view_box(&root).unwrap_or([
+        0.0,
+        0.0,
+        length(root.attr("width")).unwrap_or(if viewport_width > 0.0 { viewport_width } else { w }),
+        length(root.attr("height")).unwrap_or(if viewport_height > 0.0 { viewport_height } else { h }),
+    ]);
+    if b[2] <= 0.0 || b[3] <= 0.0 {
+        return None;
+    }
+    // The view box into the pixels: stretched for none, else contained and centred (xMidYMid meet).
+    let (mut sx, mut sy) = (w / b[2], h / b[3]);
+    let (mut tx, mut ty) = (0.0, 0.0);
+    if !root.attr("preserveAspectRatio").is_some_and(|v| v.trim().starts_with("none")) {
+        let s = sx.min(sy);
+        tx = (w - b[2] * s) / 2.0;
+        ty = (h - b[3] * s) / 2.0;
+        (sx, sy) = (s, s);
+    }
+    let view = M::new(sx as f32, 0.0, 0.0, sy as f32, (tx - b[0] * sx) as f32, (ty - b[1] * sy) as f32);
+    let mut canvas = Canvas::new(width as usize, height as usize);
+    canvas.raster.msaa = root.attr("data-lily-msaa").is_some_and(|v| v.trim() == "4");
+    let rules = rules(&root);
+    let mut all = Vec::new();
+    root.descendants(&mut all);
+    let mut ids: HashMap<&str, &Element> = HashMap::new();
+    for e in &all {
+        if let Some(id) = e.attr("id") {
+            ids.entry(id).or_insert(e);
+        }
+    }
+    let context = Context { rules: &rules, ids: &ids };
+    context.draw(&root, &Paint::initial(), &view, &mut canvas, v2(b[2] as f32, b[3] as f32), 0, None);
+    let mut rgba = canvas.rgba;
+    bleed(width as usize, height as usize, &mut rgba);
+    Some(rgba)
+}
+
+struct Context<'a> {
+    rules: &'a [Rule],
+    ids: &'a HashMap<&'a str, &'a Element>,
+}
+
+type Shape = Vec<(Vec<V2>, bool)>;
+
+/// Elements drawn only where something references them, or not at all.
+fn is_unrendered(name: &str) -> bool {
+    matches!(
+        name,
+        "defs"
+            | "style"
+            | "title"
+            | "desc"
+            | "metadata"
+            | "clipPath"
+            | "mask"
+            | "pattern"
+            | "symbol"
+            | "linearGradient"
+            | "radialGradient"
+            | "filter"
+            | "image"
+            | "marker"
+    )
+}
+
+fn is_container(name: &str) -> bool {
+    matches!(name, "svg" | "g" | "a" | "switch")
+}
+
+impl Context<'_> {
+    /// Draws `e` and what it holds, in `transform` (its parent's user space to the canvas), within `clip` when there is one.
+    #[allow(clippy::too_many_arguments)]
+    fn draw(&self, e: &Element, inherited: &Paint, transform: &M, canvas: &mut Canvas, viewport: V2, depth: u32, clip: Option<&Mask>) {
+        let name = e.name.as_str();
+        if name == "use" {
+            self.use_(e, inherited, transform, canvas, viewport, depth, clip);
+            return;
+        }
+        if is_unrendered(name) {
+            return;
+        }
+        let p = properties(e, self.rules);
+        if get(&p, "display") == Some("none") {
+            return;
+        }
+        let paint = inherited.with(&p);
+        let local = match e.attr("transform") {
+            Some(text) => parse_transform(text).then(transform),
+            None => *transform,
+        };
+        let own = self.clip_within(&p, e, &local, viewport, &mut canvas.raster, clip, depth);
+        let clip = own.as_ref().or(clip);
+        if clip.is_some_and(Mask::is_empty) {
+            return;
+        }
+        if is_container(name) {
+            for child in &e.children {
+                self.draw(child, &paint, &local, canvas, viewport, depth, clip);
+            }
+            return;
+        }
+        if name == "text" {
+            self.text(e, &paint, &local, canvas, viewport, clip);
+            return;
+        }
+        if !paint.visible {
+            return;
+        }
+        let Some(shape) = shape(e, viewport) else { return };
+        let bbox = points_bbox(&shape);
+        let scale = ((local.m11 * local.m22 - local.m12 * local.m21).abs() as f64).sqrt();
+        if name != "line"
+            && let Some(fill) = self.source(&paint.fill, &paint, bbox, &local, viewport)
+        {
+            let contours: Vec<Vec<V2>> =
+                shape.iter().map(|(points, _)| points.iter().map(|&p| local.apply(p)).collect::<Vec<V2>>()).filter(|c| c.len() >= 3).collect();
+            canvas.paint(&contours, paint.even_odd, &fill, paint.fill_opacity * paint.opacity, clip);
+        }
+        if paint.stroke_width > 0.0
+            && let Some(stroke) = self.source(&paint.stroke, &paint, bbox, &local, viewport)
+        {
+            let half = (paint.stroke_width * scale / 2.0) as f32;
+            let mut outline: Vec<Vec<V2>> = Vec::new();
+            for (points, closed) in &shape {
+                let device: Vec<V2> = points.iter().map(|&p| local.apply(p)).collect();
+                let n = device.len();
+                let segments = if *closed { n } else { n.saturating_sub(1) };
+                for i in 0..segments {
+                    outline.push(clockwise(segment(device[i], device[(i + 1) % n], half)));
+                }
+                // Round joins between the segments.
+                let (from, to) = if *closed { (0, n) } else { (1, n.saturating_sub(1)) };
+                for &point in device.iter().take(to).skip(from) {
+                    outline.push(clockwise(disc(point, half)));
+                }
+            }
+            canvas.paint(&outline, false, &stroke, paint.stroke_opacity * paint.opacity, clip);
+        }
+    }
+
+    /// A fill or stroke for an element whose box is `bbox` (its user space) drawn in `local`; None for none. A url names a
+    /// gradient (with no stop it paints nothing); else, or when the gradient cannot paint this element (objectBoundingBox
+    /// on a box with no width or height), the fallback colour after the url, else nothing (as Chromium).
+    fn source(&self, value: &str, paint: &Paint, bbox: Option<[f32; 4]>, local: &M, viewport: V2) -> Option<Source> {
+        let value = value.trim();
+        if let Some((id, fallback)) = url_reference(value) {
+            let fallback = || if fallback.is_empty() { None } else { solid(fallback, &paint.color).map(Source::Solid) };
+            if let Some(&g) = self.ids.get(id)
+                && matches!(g.name.as_str(), "linearGradient" | "radialGradient")
+            {
+                return match gradient::resolve(g, self.ids, self.rules, &paint.color, viewport) {
+                    gradient::Resolved::None => None,
+                    gradient::Resolved::Solid(c) => Some(Source::Solid(c)),
+                    gradient::Resolved::Gradient(g) => g.shader(bbox, local).map(Source::Gradient).or_else(fallback),
+                };
+            }
+            return fallback();
+        }
+        solid(value, &paint.color).map(Source::Solid)
+    }
+
+    /// The clip `e` is drawn within when it has a clip-path of its own: that clip path's mask, intersected with the clip
+    /// around it. None when it has none, or names no clipPath (Chromium then draws it unclipped).
+    #[allow(clippy::too_many_arguments)]
+    fn clip_within(
+        &self,
+        p: &[(String, String)],
+        e: &Element,
+        local: &M,
+        viewport: V2,
+        raster: &mut Raster,
+        outer: Option<&Mask>,
+        depth: u32,
+    ) -> Option<Mask> {
+        let value = get(p, "clip-path")?.trim();
+        if value == "none" {
+            return None;
+        }
+        let own = self.clip_mask(value, e, local, viewport, raster, depth)?;
+        Some(match outer {
+            Some(o) => own.intersect(o),
+            None => own,
+        })
+    }
+
+    /// The mask of `clip-path: url(#id)` (CSS Masking 1 §6) on `e`, drawn in `local`: the union of the clipPath's children's
+    /// geometry (shapes, and uses of shapes; neither fill nor stroke, `clip-rule` for the winding), each within its own
+    /// clip-path; in `e`'s user space, or in its bounding box for clipPathUnits="objectBoundingBox"; the clipPath's
+    /// `transform` around that; intersected with the clipPath's own clip-path. None when `value` names no clipPath.
+    fn clip_mask(&self, value: &str, e: &Element, local: &M, viewport: V2, raster: &mut Raster, depth: u32) -> Option<Mask> {
+        let (id, _) = url_reference(value)?;
+        let &clip = self.ids.get(id)?;
+        if clip.name != "clipPath" || depth > 16 {
+            return None;
+        }
+        let cp = properties(clip, self.rules);
+        let rule = Paint::initial().with(&cp);
+        let mut space = match clip.attr("transform") {
+            Some(text) => parse_transform(text).then(local),
+            None => *local,
+        };
+        if clip.attr("clipPathUnits").map(str::trim) == Some("objectBoundingBox") {
+            match self.object_bbox(e, viewport, depth).filter(|b| b[2] > b[0] && b[3] > b[1]) {
+                Some(b) => space = M::new(b[2] - b[0], 0.0, 0.0, b[3] - b[1], b[0], b[1]).then(&space),
+                None => return Some(Mask::empty()),
+            }
+        }
+        // Each child's outline on the canvas, its winding rule and its own clip.
+        let mut pieces: Vec<(Vec<Vec<V2>>, bool, Option<Mask>)> = Vec::new();
+        for child in &clip.children {
+            let p = properties(child, self.rules);
+            if get(&p, "display") == Some("none") {
+                continue;
+            }
+            let mut own = rule.with(&p);
+            let mut at = match child.attr("transform") {
+                Some(text) => parse_transform(text).then(&space),
+                None => space,
+            };
+            let mut target = child;
+            if child.name == "use" {
+                let href = child.attr("href").or_else(|| child.attr("xlink:href")).map(str::trim).unwrap_or("");
+                let Some(&t) = href.strip_prefix('#').and_then(|h| self.ids.get(h)) else { continue };
+                let tp = properties(t, self.rules);
+                if get(&tp, "display") == Some("none") {
+                    continue;
+                }
+                own = own.with(&tp);
+                at = M::translation(length(child.attr("x")).unwrap_or(0.0) as f32, length(child.attr("y")).unwrap_or(0.0) as f32).then(&at);
+                if let Some(text) = t.attr("transform") {
+                    at = parse_transform(text).then(&at);
+                }
+                target = t;
+            }
+            if !own.visible {
+                continue;
+            }
+            let Some(shape) = shape(target, viewport).filter(|_| target.name != "line") else { continue };
+            let contours: Vec<Vec<V2>> =
+                shape.iter().map(|(points, _)| points.iter().map(|&p| at.apply(p)).collect::<Vec<V2>>()).filter(|c| c.len() >= 3).collect();
+            if contours.is_empty() {
+                continue;
+            }
+            let child_clip = self.clip_within(&p, target, &at, viewport, raster, None, depth + 1);
+            pieces.push((contours, own.clip_even_odd, child_clip));
+        }
+        let mut mask = Mask::around(pieces.iter().flat_map(|p| p.0.iter().flatten()), raster.width, raster.height);
+        for (contours, even_odd, child_clip) in &pieces {
+            raster.rows(contours, *even_odd, |row, coverage| {
+                for (x, &covered) in coverage.iter().enumerate().take(mask.x1).skip(mask.x0) {
+                    let mut c = covered.min(1.0);
+                    if let Some(m) = child_clip {
+                        c *= m.at(x, row);
+                    }
+                    if c <= 0.0 {
+                        continue;
+                    }
+                    if let Some(v) = mask.get_mut(x, row) {
+                        *v = *v + c - *v * c;
+                    }
+                }
+            });
+        }
+        if let Some(nested) = self.clip_within(&cp, e, local, viewport, raster, None, depth + 1) {
+            mask = mask.intersect(&nested);
+        }
+        Some(mask)
+    }
+
+    /// The bounding box of `e`'s geometry in its user space (SVG 2 §8.10: no stroke; a container's children's boxes in its
+    /// space), None when it has none.
+    fn object_bbox(&self, e: &Element, viewport: V2, depth: u32) -> Option<[f32; 4]> {
+        if depth > 16 {
+            return None;
+        }
+        if is_container(&e.name) || e.name == "symbol" {
+            let mut b: Option<[f32; 4]> = None;
+            for child in &e.children {
+                if let Some(c) = self.child_bbox(child, viewport, depth + 1) {
+                    b = Some(b.map_or(c, |b| [b[0].min(c[0]), b[1].min(c[1]), b[2].max(c[2]), b[3].max(c[3])]));
+                }
+            }
+            return b;
+        }
+        if e.name == "use" {
+            let href = e.attr("href").or_else(|| e.attr("xlink:href")).map(str::trim).unwrap_or("");
+            let &target = href.strip_prefix('#').and_then(|h| self.ids.get(h))?;
+            return self.child_bbox(target, viewport, depth + 1);
+        }
+        points_bbox(&shape(e, viewport)?)
+    }
+
+    /// A child's box in its parent's user space: its own box through its transform (a use's x and y too).
+    fn child_bbox(&self, e: &Element, viewport: V2, depth: u32) -> Option<[f32; 4]> {
+        if is_unrendered(&e.name) && e.name != "symbol" {
+            return None;
+        }
+        if get(&properties(e, self.rules), "display") == Some("none") {
+            return None;
+        }
+        let b = self.object_bbox(e, viewport, depth)?;
+        let mut m = match e.attr("transform") {
+            Some(text) => parse_transform(text),
+            None => IDENTITY,
+        };
+        if e.name == "use" {
+            m = M::translation(length(e.attr("x")).unwrap_or(0.0) as f32, length(e.attr("y")).unwrap_or(0.0) as f32).then(&m);
+        }
+        if m == IDENTITY {
+            return Some(b);
+        }
+        let corners = [m.apply(v2(b[0], b[1])), m.apply(v2(b[2], b[1])), m.apply(v2(b[2], b[3])), m.apply(v2(b[0], b[3]))];
+        points_bbox(&vec![(corners.to_vec(), true)])
+    }
+
+    /// `<use href="#id">` (SVG 2 §5.6): its target drawn at x, y with the use's paint inherited; a symbol (or an svg) as a
+    /// viewport of the use's width and height (100% of the viewport without them), its view box contained and centred in
+    /// it (or stretched for preserveAspectRatio none). A use of something that uses it back is not followed.
+    #[allow(clippy::too_many_arguments)]
+    fn use_(&self, e: &Element, inherited: &Paint, transform: &M, canvas: &mut Canvas, mut viewport: V2, depth: u32, clip: Option<&Mask>) {
+        let href = e.attr("href").or_else(|| e.attr("xlink:href")).map(str::trim);
+        let Some(href) = href.filter(|h| h.len() > 1 && h.starts_with('#')) else { return };
+        if depth > 16 {
+            return;
+        }
+        let Some(&target) = self.ids.get(&href[1..]) else { return };
+        let p = properties(e, self.rules);
+        if get(&p, "display") == Some("none") {
+            return;
+        }
+        let paint = inherited.with(&p);
+        let mut local = match e.attr("transform") {
+            Some(text) => parse_transform(text).then(transform),
+            None => *transform,
+        };
+        local = M::translation(length(e.attr("x")).unwrap_or(0.0) as f32, length(e.attr("y")).unwrap_or(0.0) as f32).then(&local);
+        let own = self.clip_within(&p, e, &local, viewport, &mut canvas.raster, clip, depth);
+        let clip = own.as_ref().or(clip);
+        if clip.is_some_and(Mask::is_empty) {
+            return;
+        }
+        if target.name != "symbol" && target.name != "svg" {
+            self.draw(target, &paint, &local, canvas, viewport, depth + 1, clip);
+            return;
+        }
+        let width = length(e.attr("width")).or_else(|| length(target.attr("width"))).unwrap_or(viewport.x as f64);
+        let height = length(e.attr("height")).or_else(|| length(target.attr("height"))).unwrap_or(viewport.y as f64);
+        if let Some(b) = view_box(target)
+            && b[2] > 0.0
+            && b[3] > 0.0
+            && width > 0.0
+            && height > 0.0
+        {
+            let (mut sx, mut sy, mut tx, mut ty) = (width / b[2], height / b[3], 0.0, 0.0);
+            if !target.attr("preserveAspectRatio").is_some_and(|v| v.trim().starts_with("none")) {
+                let s = sx.min(sy);
+                (tx, ty) = ((width - b[2] * s) / 2.0, (height - b[3] * s) / 2.0);
+                (sx, sy) = (s, s);
+            }
+            local = M::new(sx as f32, 0.0, 0.0, sy as f32, (tx - b[0] * sx) as f32, (ty - b[1] * sy) as f32).then(&local);
+            viewport = v2(b[2] as f32, b[3] as f32);
+        }
+        let own = paint.with(&properties(target, self.rules));
+        for child in &target.children {
+            self.draw(child, &own, &local, canvas, viewport, depth + 1, clip);
+        }
+    }
+}
+
+/// The box of a shape's points, None when it has none.
+fn points_bbox(shape: &Shape) -> Option<[f32; 4]> {
+    let mut b: Option<[f32; 4]> = None;
+    for p in shape.iter().flat_map(|(points, _)| points.iter()) {
+        b = Some(b.map_or([p.x, p.y, p.x, p.y], |b| [b[0].min(p.x), b[1].min(p.y), b[2].max(p.x), b[3].max(p.y)]));
+    }
+    b
+}
+
+/// An element's outline in its own units: subpaths, and whether each is closed. Its lengths in percent are of the viewport
+/// (SVG 2 §8.9: x and widths of its width, y and heights of its height, others of its normalized diagonal), as Bootstrap's
+/// `<rect width="100%" height="100%">`.
+fn shape(e: &Element, viewport: V2) -> Option<Shape> {
+    let (vw, vh) = (viewport.x as f64, viewport.y as f64);
+    let diagonal = ((vw * vw + vh * vh) / 2.0).sqrt();
+    let a = |name: &str| -> f64 {
+        let text = e.attr(name).map(str::trim);
+        if let Some(percent) = text.and_then(|t| t.strip_suffix('%')).and_then(|p| p.trim().parse::<f64>().ok()) {
+            return percent / 100.0
+                * match name {
+                    "x" | "x1" | "x2" | "cx" | "width" | "rx" => vw,
+                    "y" | "y1" | "y2" | "cy" | "height" | "ry" => vh,
+                    _ => diagonal,
+                };
+        }
+        length(text).unwrap_or(0.0)
+    };
+    match e.name.as_str() {
+        "path" => Some(parse_path(e.attr("d")?).into_iter().filter(|(p, _)| p.len() > 1).collect()),
+        "rect" => {
+            let (x, y, w, h) = (a("x"), a("y"), a("width"), a("height"));
+            if w <= 0.0 || h <= 0.0 {
+                return None;
+            }
+            let rx = if e.attr("rx").is_some() { a("rx") } else if e.attr("ry").is_some() { a("ry") } else { 0.0 };
+            let ry = if e.attr("ry").is_some() { a("ry") } else { rx };
+            let (rx, ry) = (rx.min(w / 2.0), ry.min(h / 2.0));
+            if rx <= 0.0 || ry <= 0.0 {
+                return Some(vec![(
+                    vec![v2(x as f32, y as f32), v2((x + w) as f32, y as f32), v2((x + w) as f32, (y + h) as f32), v2(x as f32, (y + h) as f32)],
+                    true,
+                )]);
+            }
+            let pi = std::f64::consts::PI;
+            let mut points = Vec::with_capacity(36);
+            for (cx, cy, start) in [(x + w - rx, y + ry, -pi / 2.0), (x + w - rx, y + h - ry, 0.0), (x + rx, y + h - ry, pi / 2.0), (x + rx, y + ry, pi)] {
+                for k in 0..=8 {
+                    let angle = start + k as f64 * pi / 16.0;
+                    points.push(v2((cx + rx * angle.cos()) as f32, (cy + ry * angle.sin()) as f32));
+                }
+            }
+            Some(vec![(points, true)])
+        }
+        "circle" | "ellipse" => {
+            let circle = e.name == "circle";
+            let (rx, ry) = if circle { (a("r"), a("r")) } else { (a("rx"), a("ry")) };
+            if rx <= 0.0 || ry <= 0.0 {
+                return None;
+            }
+            let (cx, cy) = (a("cx"), a("cy"));
+            let pi = std::f64::consts::PI;
+            let points =
+                (0..64).map(|k| v2((cx + rx * (k as f64 * pi / 32.0).cos()) as f32, (cy + ry * (k as f64 * pi / 32.0).sin()) as f32)).collect();
+            Some(vec![(points, true)])
+        }
+        "line" => Some(vec![(vec![v2(a("x1") as f32, a("y1") as f32), v2(a("x2") as f32, a("y2") as f32)], false)]),
+        "polyline" | "polygon" => {
+            let v = numbers(e.attr("points").unwrap_or(""));
+            let points: Vec<V2> = (0..v.len() / 2).map(|k| v2(v[2 * k] as f32, v[2 * k + 1] as f32)).collect();
+            (points.len() > 1).then(|| vec![(points, e.name == "polygon")])
+        }
+        _ => None,
+    }
+}
+
+/// `^url\(\s*['"]?#([^'")]+)['"]?\s*\)\s*(.*)$`: the id and the fallback.
+fn url_reference(value: &str) -> Option<(&str, &str)> {
+    let rest = value.strip_prefix("url(")?.trim_start();
+    let rest = rest.strip_prefix(['\'', '"']).unwrap_or(rest);
+    let rest = rest.strip_prefix('#')?;
+    let end = rest.find(['\'', '"', ')'])?;
+    if end == 0 {
+        return None;
+    }
+    let id = &rest[..end];
+    let after = &rest[end..];
+    let after = after.strip_prefix(['\'', '"']).unwrap_or(after).trim_start();
+    let after = after.strip_prefix(')')?;
+    Some((id, after.trim_start()))
+}
+
+/// A colour paint as straight RGBA, None for none; currentColor is `current` (the `color` property).
+fn solid(paint: &str, current: &str) -> Option<u32> {
+    let value = paint.trim();
+    if matches!(value, "none" | "transparent" | "") {
+        return None;
+    }
+    let lower = value.to_lowercase();
+    if lower == "currentcolor" {
+        return color::parse_color(&current.trim().to_lowercase());
+    }
+    color::parse_color(&lower)
+}
+
+/// What a fill or a stroke paints with.
+enum Source {
+    Solid(u32),
+    Gradient(gradient::Shader),
+}
+
+/// A `transform` list, the first the outermost.
+fn parse_transform(text: &str) -> M {
+    let mut result = IDENTITY;
+    let mut rest = text;
+    while !rest.is_empty() {
+        // (matrix|translate|scale|rotate|skewX|skewY)\s*\(([^)]*)\)
+        let found = ["matrix", "translate", "scale", "rotate", "skewX", "skewY"]
+            .iter()
+            .filter_map(|k| rest.find(k).map(|at| (at, *k)))
+            .min_by_key(|&(at, k)| (at, std::cmp::Reverse(k.len())));
+        let Some((at, kind)) = found else { break };
+        let after = rest[at + kind.len()..].trim_start();
+        let Some(args) = after.strip_prefix('(') else {
+            rest = &rest[at + kind.len()..];
+            continue;
+        };
+        let Some(close) = args.find(')') else { break };
+        let v = numbers(&args[..close]);
+        let arg = |i: usize, fallback: f64| v.get(i).copied().unwrap_or(fallback);
+        let pi = std::f64::consts::PI;
+        let step = match kind {
+            "matrix" if v.len() == 6 => M::new(v[0] as f32, v[1] as f32, v[2] as f32, v[3] as f32, v[4] as f32, v[5] as f32),
+            "translate" => M::translation(arg(0, 0.0) as f32, arg(1, 0.0) as f32),
+            "scale" => M::scale(arg(0, 1.0) as f32, arg(1, arg(0, 1.0)) as f32),
+            "rotate" => M::rotation((arg(0, 0.0) * pi / 180.0) as f32, v2(arg(1, 0.0) as f32, arg(2, 0.0) as f32)),
+            "skewX" => M::skew((arg(0, 0.0) * pi / 180.0) as f32, 0.0),
+            "skewY" => M::skew(0.0, (arg(0, 0.0) * pi / 180.0) as f32),
+            _ => IDENTITY,
+        };
+        // The list applies right to left: the first transform is the outermost.
+        result = step.then(&result);
+        rest = &args[close + 1..];
+    }
+    result
+}
+
+fn segment(a: V2, b: V2, half: f32) -> Vec<V2> {
+    let d = b - a;
+    if d.x * d.x + d.y * d.y < 1e-12 {
+        return Vec::new();
+    }
+    let p = v2(-d.y, d.x);
+    let len = (p.x * p.x + p.y * p.y).sqrt();
+    let n = v2(p.x / len, p.y / len) * half;
+    vec![a + n, b + n, b - n, a - n]
+}
+
+fn disc(c: V2, radius: f32) -> Vec<V2> {
+    let pi = std::f32::consts::PI;
+    (0..16).map(|k| c + v2((k as f32 * pi / 8.0).cos(), (k as f32 * pi / 8.0).sin()) * radius).collect()
+}
+
+/// A contour wound one way, so that overlapping pieces of a stroke add up under the non-zero rule.
+fn clockwise(mut contour: Vec<V2>) -> Vec<V2> {
+    let mut area = 0f32;
+    for i in 0..contour.len() {
+        let (a, b) = (contour[i], contour[(i + 1) % contour.len()]);
+        area += a.x * b.y - b.x * a.y;
+    }
+    if area < 0.0 {
+        contour.reverse();
+    }
+    contour
+}
+
+/// The pixels shapes are composited into, source over, in straight alpha.
+struct Canvas {
+    width: usize,
+    rgba: Vec<u8>,
+    raster: Raster,
+}
+
+impl Canvas {
+    fn new(width: usize, height: usize) -> Canvas {
+        Canvas { width, rgba: vec![0; width * height * 4], raster: Raster::new(width, height) }
+    }
+
+    /// Fills `contours` (pixel space) with `source` at `opacity`, within `clip` when there is one.
+    fn paint(&mut self, contours: &[Vec<V2>], even_odd: bool, source: &Source, opacity: f64, clip: Option<&Mask>) {
+        let opacity = opacity.clamp(0.0, 1.0);
+        let solid = match source {
+            Source::Solid(rgba) => {
+                let channel = |shift: u32| (rgba >> shift) as u8 as f64;
+                Some((channel(24), channel(16), channel(8), (rgba & 0xFF) as f64 / 255.0 * opacity))
+            }
+            Source::Gradient(_) => None,
+        };
+        if solid.is_some_and(|s| s.3 <= 0.0) || opacity <= 0.0 || contours.is_empty() {
+            return;
+        }
+        let width = self.width;
+        let rgba = &mut self.rgba;
+        self.raster.rows(contours, even_odd, |row, coverage| {
+            let row_start = row * width;
+            for (x, &covered) in coverage.iter().enumerate() {
+                let mut coverage = covered.min(1.0);
+                if coverage <= 0.0 {
+                    continue;
+                }
+                if let Some(m) = clip {
+                    coverage *= m.at(x, row);
+                    if coverage <= 0.0 {
+                        continue;
+                    }
+                }
+                let (r, g, b, alpha) = match (solid, source) {
+                    (Some(s), _) => s,
+                    (None, Source::Gradient(shader)) => {
+                        let c = shader.at(x, row);
+                        (c[0], c[1], c[2], c[3] * opacity)
+                    }
+                    (None, Source::Solid(_)) => continue,
+                };
+                blend(&mut rgba[(row_start + x) * 4..(row_start + x) * 4 + 4], r, g, b, alpha * coverage as f64);
+            }
+        });
+    }
+
+    /// Composites a glyph's raw coverage (dwrite.rs) with its box's corner at pixel (`x0`, `y0`), as Edge composites
+    /// text: each byte through Skia's table for the text's colour (a gradient's: grey's, as Skia's for a shader), times
+    /// the colour's alpha and `opacity`, taken to eight bits.
+    #[cfg(windows)]
+    fn paint_glyph(&mut self, x0: i32, y0: i32, mask: &dwrite::GlyphMask, source: &Source, opacity: f64, clip: Option<&Mask>) {
+        let height = (self.rgba.len() / 4 / self.width.max(1)) as i32;
+        let grey = dwrite::coverage_table(0x88, 0x88, 0x88);
+        for row in 0..mask.height {
+            let y = y0 + row as i32;
+            if y < 0 || y >= height {
+                continue;
+            }
+            for col in 0..mask.width {
+                let x = x0 + col as i32;
+                let raw = mask.coverage[row * mask.width + col];
+                if x < 0 || x >= self.width as i32 || raw == 0 {
+                    continue;
+                }
+                let (r, g, b, a, table) = match source {
+                    Source::Solid(c) => {
+                        let channel = |shift: u32| (c >> shift) as u8;
+                        let (r, g, b) = (channel(24), channel(16), channel(8));
+                        (r as f64, g as f64, b as f64, (c & 0xFF) as f64 / 255.0, dwrite::coverage_table(r, g, b))
+                    }
+                    Source::Gradient(shader) => {
+                        let c = shader.at(x as usize, y as usize);
+                        (c[0], c[1], c[2], c[3], grey)
+                    }
+                };
+                let coverage = table[raw as usize] as f64 / 255.0;
+                let mut k = (coverage * a * opacity.clamp(0.0, 1.0) * 255.0).round() / 255.0;
+                if let Some(m) = clip {
+                    k *= m.at(x as usize, y as usize) as f64;
+                }
+                if k > 0.0 {
+                    let at = (y as usize * self.width + x as usize) * 4;
+                    blend(&mut self.rgba[at..at + 4], r, g, b, k);
+                }
+            }
+        }
+    }
+}
+
+/// Source over in straight alpha: a colour (0..255 a channel) at `source` alpha over the pixel `px`.
+#[inline]
+fn blend(px: &mut [u8], r: f64, g: f64, b: f64, source: f64) {
+    let below = px[3] as f64 / 255.0;
+    let result = source + below * (1.0 - source);
+    if result <= 0.0 {
+        return;
+    }
+    px[0] = round_even((r * source + px[0] as f64 * below * (1.0 - source)) / result) as u8;
+    px[1] = round_even((g * source + px[1] as f64 * below * (1.0 - source)) / result) as u8;
+    px[2] = round_even((b * source + px[2] as f64 * below * (1.0 - source)) / result) as u8;
+    px[3] = round_even(result * 255.0) as u8;
+}
+
+/// A clip's coverage of the canvas's pixels, kept over the box it can cover (0 outside).
+struct Mask {
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    values: Vec<f32>,
+}
+
+impl Mask {
+    fn new(x0: usize, y0: usize, x1: usize, y1: usize) -> Mask {
+        let (x1, y1) = (x1.max(x0), y1.max(y0));
+        Mask { x0, y0, x1, y1, values: vec![0.0; (x1 - x0) * (y1 - y0)] }
+    }
+
+    /// A clip that leaves nothing.
+    fn empty() -> Mask {
+        Mask::new(0, 0, 0, 0)
+    }
+
+    /// A clear mask over the pixels `points` (pixel space) reach.
+    fn around<'a>(points: impl Iterator<Item = &'a V2>, width: usize, height: usize) -> Mask {
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for p in points {
+            (x0, y0, x1, y1) = (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y));
+        }
+        if !(x0 <= x1 && y0 <= y1) {
+            return Mask::empty();
+        }
+        let clamp = |v: f32, max: usize| (v.max(0.0) as usize).min(max);
+        Mask::new(clamp(x0.floor(), width), clamp(y0.floor(), height), clamp(x1.ceil() + 1.0, width), clamp(y1.ceil() + 1.0, height))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.x1 <= self.x0 || self.y1 <= self.y0
+    }
+
+    fn at(&self, x: usize, y: usize) -> f32 {
+        if x < self.x0 || x >= self.x1 || y < self.y0 || y >= self.y1 {
+            return 0.0;
+        }
+        self.values[(y - self.y0) * (self.x1 - self.x0) + x - self.x0]
+    }
+
+    fn get_mut(&mut self, x: usize, y: usize) -> Option<&mut f32> {
+        if x < self.x0 || x >= self.x1 || y < self.y0 || y >= self.y1 {
+            return None;
+        }
+        let w = self.x1 - self.x0;
+        self.values.get_mut((y - self.y0) * w + x - self.x0)
+    }
+
+    /// Both clips at once: their coverages multiplied.
+    fn intersect(&self, o: &Mask) -> Mask {
+        let mut m = Mask::new(self.x0.max(o.x0), self.y0.max(o.y0), self.x1.min(o.x1), self.y1.min(o.y1));
+        for y in m.y0..m.y1 {
+            for x in m.x0..m.x1 {
+                let v = self.at(x, y) * o.at(x, y);
+                if let Some(c) = m.get_mut(x, y) {
+                    *c = v;
+                }
+            }
+        }
+        m
+    }
+}
+
+/// Shapes' coverage of the pixels, a row at a time: five samples down each row, exact spans across.
+struct Raster {
+    width: usize,
+    height: usize,
+    /// data-lily-msaa="4": Direct3D's four samples a pixel instead of the antialiased coverage (the date inputs' icons,
+    /// which Edge rasterizes on the GPU with 4x MSAA).
+    msaa: bool,
+    coverage: Vec<f32>,
+    crossings: Vec<(f32, i32)>,
+}
+
+impl Raster {
+    fn new(width: usize, height: usize) -> Raster {
+        Raster { width, height, msaa: false, coverage: vec![0.0; width], crossings: Vec::with_capacity(64) }
+    }
+
+    /// Calls `each` with every pixel row `contours` (pixel space) reach and the coverage of its pixels (summed over the
+    /// sub-rows, not clamped).
+    fn rows(&mut self, contours: &[Vec<V2>], even_odd: bool, mut each: impl FnMut(usize, &[f32])) {
+        let (mut top, mut bottom) = (f32::MAX, f32::MIN);
+        for p in contours.iter().flatten() {
+            top = top.min(p.y);
+            bottom = bottom.max(p.y);
+        }
+        if top > bottom {
+            return;
+        }
+        let first = (top.floor() as i64).max(0);
+        let last = (bottom.ceil() as i64).min(self.height as i64 - 1);
+        let mut row = first;
+        while row <= last {
+            self.coverage.iter_mut().for_each(|c| *c = 0.0);
+            for sub in 0..(if self.msaa { SAMPLES.len() } else { SUB_ROWS }) {
+                let y = if self.msaa { row as f32 + 0.5 + SAMPLES[sub].1 } else { row as f32 + (sub as f32 + 0.5) / SUB_ROWS as f32 };
+                self.crossings.clear();
+                for contour in contours {
+                    let n = contour.len();
+                    for i in 0..n {
+                        let (a, c) = (contour[i], contour[(i + 1) % n]);
+                        let direction = if a.y <= y && c.y > y {
+                            1
+                        } else if c.y <= y && a.y > y {
+                            -1
+                        } else {
+                            0
+                        };
+                        if direction != 0 {
+                            self.crossings.push((a.x + (c.x - a.x) * (y - a.y) / (c.y - a.y), direction));
+                        }
+                    }
+                }
+                if self.crossings.len() < 2 {
+                    continue;
+                }
+                self.crossings.sort_by(|p, q| p.0.partial_cmp(&q.0).unwrap_or(std::cmp::Ordering::Equal));
+                let mut winding = 0;
+                for i in 0..self.crossings.len() - 1 {
+                    winding += self.crossings[i].1;
+                    let inside = if even_odd { (i + 1) % 2 == 1 } else { winding != 0 };
+                    if inside {
+                        let (x0, x1) = (self.crossings[i].0, self.crossings[i + 1].0);
+                        if self.msaa {
+                            self.sampled(x0, x1, 0.5 + SAMPLES[sub].0);
+                        } else {
+                            self.span(x0, x1);
+                        }
+                    }
+                }
+            }
+            each(row as usize, &self.coverage);
+            row += 1;
+        }
+    }
+
+    /// A sample row's span: a quarter for each pixel whose sample (at `offset` in it) is inside.
+    fn sampled(&mut self, x0: f32, x1: f32, offset: f32) {
+        let first = ((x0 - offset).ceil() as i64).max(0) as usize;
+        let end = ((x1 - offset).ceil() as i64).min(self.width as i64).max(0) as usize;
+        for x in first..end {
+            self.coverage[x] += 0.25;
+        }
+    }
+
+    /// Adds one sub-row's span from `x0` to `x1`, its ends partly covered.
+    fn span(&mut self, x0: f32, x1: f32) {
+        let width = self.width as f32;
+        let (x0, x1) = (x0.clamp(0.0, width), x1.clamp(0.0, width));
+        if x1 <= x0 {
+            return;
+        }
+        let share = 1.0f32 / SUB_ROWS as f32;
+        let (a, b) = (x0 as usize, x1 as usize);
+        if a == b {
+            self.coverage[a.min(self.width - 1)] += (x1 - x0) * share;
+            return;
+        }
+        self.coverage[a] += ((a + 1) as f32 - x0) * share;
+        for x in a + 1..b {
+            self.coverage[x] += share;
+        }
+        if b < self.width {
+            self.coverage[b] += (x1 - b as f32) * share;
+        }
+    }
+}
+
+/// The image with its fully transparent pixels given the colour of their visible neighbours (two pixels deep): a GPU
+/// filtering the image mixes those colours at the edges, and black ones would draw a dark fringe there (the C#
+/// `LilyImageData.Bled`).
+pub fn bleed(width: usize, height: usize, rgba: &mut [u8]) {
+    for pass in 0..2 {
+        let source = rgba.to_vec();
+        let mut changed = false;
+        for y in 0..height {
+            for x in 0..width {
+                let at = (y * width + x) * 4;
+                if source[at + 3] != 0 || ((source[at] | source[at + 1] | source[at + 2]) != 0 && pass > 0) {
+                    continue;
+                }
+                let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
+                for dy in -1i64..=1 {
+                    for dx in -1i64..=1 {
+                        let (nx, ny) = (x as i64 + dx, y as i64 + dy);
+                        if (dx | dy) == 0 || nx < 0 || ny < 0 || nx >= width as i64 || ny >= height as i64 {
+                            continue;
+                        }
+                        let near = (ny as usize * width + nx as usize) * 4;
+                        // A visible neighbour, or one the first pass coloured.
+                        if source[near + 3] == 0 && (pass == 0 || (source[near] | source[near + 1] | source[near + 2]) == 0) {
+                            continue;
+                        }
+                        r += source[near] as u32;
+                        g += source[near + 1] as u32;
+                        b += source[near + 2] as u32;
+                        n += 1;
+                    }
+                }
+                if n == 0 {
+                    continue;
+                }
+                rgba[at] = (r / n) as u8;
+                rgba[at + 1] = (g / n) as u8;
+                rgba[at + 2] = (b / n) as u8;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+// ---- Paths (FrogUI's SvgPathParser). ----
+
+const CURVE_SEGMENTS: usize = 16;
+const ARC_SEGMENTS_PER_QUARTER_TURN: f32 = 6.0;
+
+struct Tokens<'a> {
+    t: &'a [u8],
+    i: usize,
+}
+
+impl Tokens<'_> {
+    fn skip_separators(&mut self) {
+        while self.i < self.t.len() && (self.t[self.i].is_ascii_whitespace() || self.t[self.i] == b',' || self.t[self.i] == 0x0B) {
+            self.i += 1;
+        }
+    }
+    fn command(&mut self) -> Option<u8> {
+        self.skip_separators();
+        let c = *self.t.get(self.i)?;
+        if c.is_ascii_alphabetic() {
+            self.i += 1;
+            return Some(c);
+        }
+        None
+    }
+    fn peek_is_number(&mut self) -> bool {
+        self.skip_separators();
+        self.t.get(self.i).is_some_and(|&c| c.is_ascii_digit() || matches!(c, b'-' | b'+' | b'.'))
+    }
+    fn number(&mut self) -> f32 {
+        self.skip_separators();
+        let begin = self.i;
+        if self.i < self.t.len() && matches!(self.t[self.i], b'-' | b'+') {
+            self.i += 1;
+        }
+        // At most one decimal point: ".486.9" is 0.486 then 0.9.
+        let mut seen_dot = false;
+        while self.i < self.t.len() {
+            let c = self.t[self.i];
+            if c.is_ascii_digit() {
+                self.i += 1;
+            } else if c == b'.' && !seen_dot {
+                seen_dot = true;
+                self.i += 1;
+            } else {
+                break;
+            }
+        }
+        // An exponent only counts when digits follow it.
+        if self.i < self.t.len() && matches!(self.t[self.i], b'e' | b'E') {
+            let save = self.i;
+            self.i += 1;
+            if self.i < self.t.len() && matches!(self.t[self.i], b'-' | b'+') {
+                self.i += 1;
+            }
+            if self.i < self.t.len() && self.t[self.i].is_ascii_digit() {
+                while self.i < self.t.len() && self.t[self.i].is_ascii_digit() {
+                    self.i += 1;
+                }
+            } else {
+                self.i = save;
+            }
+        }
+        if begin == self.i {
+            return 0.0;
+        }
+        std::str::from_utf8(&self.t[begin..self.i]).ok().and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0)
+    }
+    /// An arc flag: one character, 0 or 1.
+    fn flag(&mut self) -> bool {
+        self.skip_separators();
+        if let Some(&c) = self.t.get(self.i)
+            && (c == b'0' || c == b'1')
+        {
+            self.i += 1;
+            return c == b'1';
+        }
+        self.number() != 0.0
+    }
+    fn point(&mut self, relative: bool, origin: V2) -> V2 {
+        let x = self.number();
+        let y = self.number();
+        if relative { v2(origin.x + x, origin.y + y) } else { v2(x, y) }
+    }
+}
+
+struct Path {
+    paths: Vec<(Vec<V2>, bool)>,
+    /// The subpath being added to.
+    current: Option<usize>,
+    start: V2,
+}
+
+impl Path {
+    fn begin(&mut self, p: V2) {
+        self.paths.push((vec![p], false));
+        self.current = Some(self.paths.len() - 1);
+        self.start = p;
+    }
+    /// The subpath being added to, opened at `at` when there is none.
+    fn current_at(&mut self, at: V2) -> &mut Vec<V2> {
+        if self.current.is_none() {
+            self.begin(at);
+        }
+        let i = self.current.unwrap_or(0);
+        &mut self.paths[i].0
+    }
+}
+
+/// An SVG path's `d` flattened into polylines, and whether each subpath was closed (FrogUI's SvgPathParser: curves in 16
+/// segments, arcs in 6 a quarter turn).
+fn parse_path(data: &str) -> Vec<(Vec<V2>, bool)> {
+    let mut path = Path { paths: Vec::new(), current: None, start: V2::default() };
+    let mut cursor = V2::default();
+    let mut last_control = V2::default();
+    let mut last_command = b' ';
+    let mut tokens = Tokens { t: data.as_bytes(), i: 0 };
+    while let Some(command) = tokens.command() {
+        let relative = command.is_ascii_lowercase();
+        let mut kind = command.to_ascii_uppercase();
+        loop {
+            match kind {
+                b'M' => {
+                    let p = tokens.point(relative, cursor);
+                    path.begin(p);
+                    cursor = p;
+                    kind = b'L';
+                }
+                b'L' => {
+                    let p = tokens.point(relative, cursor);
+                    path.current_at(cursor).push(p);
+                    cursor = p;
+                }
+                b'H' => {
+                    let x = tokens.number();
+                    let p = v2(if relative { cursor.x + x } else { x }, cursor.y);
+                    path.current_at(cursor).push(p);
+                    cursor = p;
+                }
+                b'V' => {
+                    let y = tokens.number();
+                    let p = v2(cursor.x, if relative { cursor.y + y } else { y });
+                    path.current_at(cursor).push(p);
+                    cursor = p;
+                }
+                b'C' | b'S' => {
+                    let c1 = if kind == b'C' {
+                        tokens.point(relative, cursor)
+                    } else if matches!(last_command, b'C' | b'S') {
+                        cursor * 2.0 - last_control
+                    } else {
+                        cursor
+                    };
+                    let c2 = tokens.point(relative, cursor);
+                    let end = tokens.point(relative, cursor);
+                    let p0 = cursor;
+                    let points = path.current_at(p0);
+                    for i in 1..=CURVE_SEGMENTS {
+                        let t = i as f32 / CURVE_SEGMENTS as f32;
+                        let u = 1.0 - t;
+                        points.push(sv(u * u * u, p0) + sv(3.0 * u * u * t, c1) + sv(3.0 * u * t * t, c2) + sv(t * t * t, end));
+                    }
+                    last_control = c2;
+                    cursor = end;
+                }
+                b'Q' | b'T' => {
+                    let c = if kind == b'Q' {
+                        tokens.point(relative, cursor)
+                    } else if matches!(last_command, b'Q' | b'T') {
+                        cursor * 2.0 - last_control
+                    } else {
+                        cursor
+                    };
+                    let end = tokens.point(relative, cursor);
+                    let p0 = cursor;
+                    let points = path.current_at(p0);
+                    for i in 1..=CURVE_SEGMENTS {
+                        let t = i as f32 / CURVE_SEGMENTS as f32;
+                        let u = 1.0 - t;
+                        points.push(sv(u * u, p0) + sv(2.0 * u * t, c) + sv(t * t, end));
+                    }
+                    last_control = c;
+                    cursor = end;
+                }
+                b'A' => {
+                    let rx = tokens.number();
+                    let ry = tokens.number();
+                    let rotation = tokens.number();
+                    let large = tokens.flag();
+                    let sweep = tokens.flag();
+                    let end = tokens.point(relative, cursor);
+                    let p0 = cursor;
+                    arc(path.current_at(p0), p0, rx, ry, rotation, large, sweep, end);
+                    cursor = end;
+                }
+                b'Z' => {
+                    if let Some(i) = path.current {
+                        path.paths[i].1 = true;
+                        cursor = path.start;
+                    }
+                    // A following command opens a new subpath.
+                    path.current = None;
+                }
+                // An unknown command: stop rather than misread the rest.
+                _ => return path.paths,
+            }
+            last_command = if kind == b'L' && command.to_ascii_uppercase() == b'M' { b'M' } else { kind };
+            if kind == b'Z' || !tokens.peek_is_number() {
+                break;
+            }
+        }
+    }
+    path.paths
+}
+
+/// An endpoint-parameterised elliptical arc, through its centre form (SVG's implementation notes); degenerate radii a
+/// straight line.
+#[allow(clippy::too_many_arguments)]
+fn arc(points: &mut Vec<V2>, p0: V2, rx: f32, ry: f32, rotation_degrees: f32, large: bool, sweep: bool, p1: V2) {
+    let (mut rx, mut ry) = (rx.abs(), ry.abs());
+    if rx < 1e-6 || ry < 1e-6 || p0 == p1 {
+        points.push(p1);
+        return;
+    }
+    let pi = std::f32::consts::PI;
+    let phi = rotation_degrees * pi / 180.0;
+    let (cos_phi, sin_phi) = (phi.cos(), phi.sin());
+    let half = (p0 - p1) * 0.5;
+    let p = v2(cos_phi * half.x + sin_phi * half.y, -sin_phi * half.x + cos_phi * half.y);
+    // The radii scaled up when they cannot span the endpoints.
+    let lambda = (p.x * p.x) / (rx * rx) + (p.y * p.y) / (ry * ry);
+    if lambda > 1.0 {
+        let scale = lambda.sqrt();
+        rx *= scale;
+        ry *= scale;
+    }
+    let numerator = rx * rx * ry * ry - rx * rx * p.y * p.y - ry * ry * p.x * p.x;
+    let denominator = rx * rx * p.y * p.y + ry * ry * p.x * p.x;
+    let mut factor = if denominator <= 0.0 { 0.0 } else { (numerator / denominator).max(0.0).sqrt() };
+    if large == sweep {
+        factor = -factor;
+    }
+    let centre_prime = v2(factor * rx * p.y / ry, -factor * ry * p.x / rx);
+    let centre = v2(
+        cos_phi * centre_prime.x - sin_phi * centre_prime.y + (p0.x + p1.x) * 0.5,
+        sin_phi * centre_prime.x + cos_phi * centre_prime.y + (p0.y + p1.y) * 0.5,
+    );
+    let angle = |q: V2| ((q.y - centre_prime.y) / ry).atan2((q.x - centre_prime.x) / rx);
+    let theta0 = angle(p);
+    let theta1 = angle(-p);
+    let mut delta = theta1 - theta0;
+    let tau = std::f32::consts::TAU;
+    if !sweep && delta > 0.0 {
+        delta -= tau;
+    } else if sweep && delta < 0.0 {
+        delta += tau;
+    }
+    let segments = ((delta.abs() / (pi * 0.5) * ARC_SEGMENTS_PER_QUARTER_TURN).ceil() as i64).max(2);
+    for i in 1..=segments {
+        let theta = theta0 + delta * i as f32 / segments as f32;
+        let (x, y) = (rx * theta.cos(), ry * theta.sin());
+        points.push(v2(cos_phi * x - sin_phi * y + centre.x, sin_phi * x + cos_phi * y + centre.y));
+    }
+}
+
+// ---- Form controls drawn through it (the C# LilyTogglePainter). ----
+
+/// A number as C#'s `ToString("0.###")` writes it.
+fn f(v: f64) -> String {
+    let s = format!("{v:.3}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.to_string() }
+}
+
+/// A checkbox or radio button as SVG in CSS pixels, as Edge 158 draws it on Windows (state 0 at rest, 1 under the
+/// pointer, 2 pressed): 13 by 13 at its default size; a checkbox a 1 px border with 2 px corners (#767676, #4F4F4F under
+/// the pointer, #8D8D8D pressed) on white, checked the accent colour filled (#0075FF, #005CC8, #3793FF) with Chromium's
+/// white check mark; a radio button the same colours on a circle, checked a ring of the accent with a dot of a quarter
+/// of the size; disabled #F8F8F8 within #D1D1D1. A box of another size is drawn at it, as Chromium does.
+pub fn toggle_svg(radio: bool, checked: bool, state: u8, disabled: bool, width: f32, height: f32) -> String {
+    let border = if disabled {
+        "#d1d1d1"
+    } else if state == 2 {
+        "#8d8d8d"
+    } else if state == 1 {
+        "#4f4f4f"
+    } else {
+        "#767676"
+    };
+    let accent = if disabled {
+        "#d1d1d1"
+    } else if state == 2 {
+        "#3793ff"
+    } else if state == 1 {
+        "#005cc8"
+    } else {
+        "#0075ff"
+    };
+    let face = if disabled { "#f8f8f8" } else { "#ffffff" };
+    let (width, height) = (width as f64, height as f64);
+    let size = width.min(height);
+    let (x0, y0) = ((width - size) / 2.0, (height - size) / 2.0);
+    let shape = if radio {
+        let (cx, cy, r) = (width / 2.0, height / 2.0, size / 2.0 - 0.5);
+        if checked {
+            format!(
+                "<circle cx='{}' cy='{}' r='{}' fill='{face}' stroke='{accent}' stroke-width='1'/><circle cx='{}' cy='{}' r='{}' fill='{accent}'/>",
+                f(cx),
+                f(cy),
+                f(r),
+                f(cx),
+                f(cy),
+                f(size * 0.25)
+            )
+        } else {
+            format!("<circle cx='{}' cy='{}' r='{}' fill='{face}' stroke='{border}' stroke-width='1'/>", f(cx), f(cy), f(r))
+        }
+    } else if checked {
+        let s = size;
+        format!(
+            "<rect x='{}' y='{}' width='{}' height='{}' rx='2' fill='{accent}'/><path d='M{} {} L{} {} L{} {}' fill='none' stroke='#ffffff' stroke-width='{}'/>",
+            f(x0),
+            f(y0),
+            f(s),
+            f(s),
+            f(x0 + s * 0.2),
+            f(y0 + s * 0.5),
+            f(x0 + s * 0.4),
+            f(y0 + s * 0.7),
+            f(x0 + s * 0.8),
+            f(y0 + s * 0.2),
+            f(s * 0.16)
+        )
+    } else {
+        format!(
+            "<rect x='{}' y='{}' width='{}' height='{}' rx='2' fill='{face}' stroke='{border}' stroke-width='1'/>",
+            f(x0 + 0.5),
+            f(y0 + 0.5),
+            f(size - 1.0),
+            f(size - 1.0)
+        )
+    };
+    format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='{}' height='{}' viewBox='0 0 {} {}'>{shape}</svg>",
+        f(width),
+        f(height),
+        f(width),
+        f(height)
+    )
+}
+
+/// A drop-down list's arrow as SVG, as Edge 158 draws it: a chevron 8 px wide and 4 deep, its stroke about 1.6 px, in a
+/// 10×6 box (`rgba` its colour).
+pub fn chevron_svg(rgba: u32) -> String {
+    let alpha = (rgba & 0xFF) as f64 / 255.0;
+    format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path d='M1 1 L5 5 L9 1' fill='none' stroke='#{:06x}' stroke-opacity='{}' stroke-width='1.6'/></svg>",
+        rgba >> 8,
+        f(alpha)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn natural_sizes() {
+        assert_eq!(natural_size("<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'/>"), Some((20.0, 10.0)));
+        assert_eq!(natural_size("<svg viewBox='0 0 40 10'></svg>"), Some((300.0, 75.0)));
+        assert_eq!(natural_size("<svg viewBox='0 0 10 10' width='30px'></svg>"), Some((30.0, 30.0)));
+        assert_eq!(natural_size("<html/>"), None);
+    }
+
+    #[test]
+    fn a_square_fills_its_pixels() {
+        let rgba = render("<svg width='4' height='4'><rect x='1' y='1' width='2' height='2' fill='#ff0000'/></svg>", 4, 4).unwrap();
+        let px = |x: usize, y: usize| &rgba[(y * 4 + x) * 4..(y * 4 + x) * 4 + 4];
+        assert_eq!(px(1, 1), &[255, 0, 0, 255]);
+        assert_eq!(px(2, 2), &[255, 0, 0, 255]);
+        assert_eq!(px(0, 0)[3], 0);
+        // Bled: the transparent corner takes its visible neighbour's colour.
+        assert_eq!(&px(0, 0)[..3], &[255, 0, 0]);
+    }
+
+    #[test]
+    fn paths_flatten_as_frogui() {
+        let p = parse_path("M0 0 L10 0 10 10z m1 1 h2 v2 Z");
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0].0, vec![v2(0.0, 0.0), v2(10.0, 0.0), v2(10.0, 10.0)]);
+        assert!(p[0].1);
+        assert_eq!(p[1].0, vec![v2(1.0, 1.0), v2(3.0, 1.0), v2(3.0, 3.0)]);
+        assert_eq!(parse_path("M0 0 C 0 10 10 10 10 0")[0].0.len(), 17);
+        assert_eq!(parse_path("M.5.5l.486.9")[0].0[1], v2(0.986, 1.4));
+    }
+
+    #[test]
+    fn styles_and_transforms() {
+        let svg = "<svg width='10' height='10'><style>.a{fill:#00ff00}</style><g transform='translate(5 0)'><rect class='a' width='5' height='10'/></g></svg>";
+        let rgba = render(svg, 10, 10).unwrap();
+        assert_eq!(&rgba[(5 * 10 + 7) * 4..(5 * 10 + 7) * 4 + 4], &[0, 255, 0, 255]);
+        assert_eq!(rgba[(5 * 10 + 2) * 4 + 3], 0);
+        assert_eq!(f(2.6000000000000001), "2.6");
+        assert_eq!(f(13.0), "13");
+        assert!(toggle_svg(false, true, 0, false, 13.0, 13.0).contains("M2.6 6.5 L5.2 9.1 L10.4 2.6"));
+    }
+
+    fn pixel(rgba: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
+        let at = (y * width + x) * 4;
+        [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]
+    }
+
+    #[test]
+    fn a_linear_gradient_runs_across_the_box() {
+        let svg = "<svg width='10' height='2'><linearGradient id='g'><stop offset='0' stop-color='#000'/><stop offset='1' stop-color='#ff0000'/></linearGradient>\
+                   <rect width='10' height='2' fill='url(#g)'/></svg>";
+        let rgba = render(svg, 10, 2).unwrap();
+        // Pixel centres at t = 0.05 … 0.95 (plus Skia's 1e-5).
+        assert_eq!(pixel(&rgba, 10, 0, 0), [13, 0, 0, 255]);
+        assert_eq!(pixel(&rgba, 10, 9, 1), [242, 0, 0, 255]);
+        // Vertical in user space, through href, with the stops of the template.
+        let svg = "<svg width='2' height='10'><linearGradient id='a'><stop offset='0' stop-color='#000'/><stop offset='1' stop-color='#ff0000'/></linearGradient>\
+                   <linearGradient id='v' href='#a' gradientUnits='userSpaceOnUse' x2='0' y2='10'/><rect width='2' height='10' fill='url(#v)'/></svg>";
+        let rgba = render(svg, 2, 10).unwrap();
+        assert_eq!(pixel(&rgba, 2, 1, 0), [13, 0, 0, 255]);
+        assert_eq!(pixel(&rgba, 2, 0, 9), [242, 0, 0, 255]);
+    }
+
+    #[test]
+    fn spread_stop_opacity_and_radial_gradients() {
+        let svg = "<svg width='20' height='1'><linearGradient id='g' x2='0.5' spreadMethod='reflect'><stop offset='0' stop-color='#000'/><stop offset='1' stop-color='#fff' stop-opacity='0.5'/></linearGradient>\
+                   <rect width='20' height='1' fill='url(#g)'/></svg>";
+        let rgba = render(svg, 20, 1).unwrap();
+        // Reflected: the right half mirrors the left one.
+        assert_eq!(pixel(&rgba, 20, 2, 0), pixel(&rgba, 20, 17, 0));
+        assert_eq!(pixel(&rgba, 20, 9, 0)[3], round_even(255.0 * (1.0 - 0.5 * 0.95)) as u8);
+        let svg = "<svg width='21' height='21'><radialGradient id='r'><stop offset='0' stop-color='#ffffff'/><stop offset='1' stop-color='#0000ff'/></radialGradient>\
+                   <rect width='21' height='21' fill='url(#r)'/></svg>";
+        let rgba = render(svg, 21, 21).unwrap();
+        assert_eq!(pixel(&rgba, 21, 10, 10), [255, 255, 255, 255]);
+        assert_eq!(pixel(&rgba, 21, 0, 0), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn what_paints_a_solid_colour_or_nothing() {
+        let one = "<svg width='4' height='4'><linearGradient id='g'><stop stop-color='#00ff00' stop-opacity='0.5'/></linearGradient><rect width='4' height='4' fill='url(#g)'/></svg>";
+        assert_eq!(pixel(&render(one, 4, 4).unwrap(), 4, 1, 1), [0, 255, 0, 128]);
+        let none = "<svg width='4' height='4'><linearGradient id='g'/><rect width='4' height='4' fill='url(#g) red'/></svg>";
+        assert_eq!(pixel(&render(none, 4, 4).unwrap(), 4, 1, 1)[3], 0);
+        // objectBoundingBox on a horizontal line: its fallback, or nothing.
+        let line = "<svg width='4' height='4'><linearGradient id='g'><stop stop-color='#000'/><stop offset='1' stop-color='#fff'/></linearGradient>\
+                    <line x1='0' y1='2' x2='4' y2='2' stroke='url(#g) #ff0000' stroke-width='2'/></svg>";
+        assert_eq!(pixel(&render(line, 4, 4).unwrap(), 4, 1, 1), [255, 0, 0, 255]);
+        let current = "<svg width='4' height='4' color='#0000ff'><rect width='4' height='4' fill='currentColor'/></svg>";
+        assert_eq!(pixel(&render(current, 4, 4).unwrap(), 4, 1, 1), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn clip_paths_clip() {
+        let svg = "<svg width='10' height='10'><clipPath id='c'><rect x='2' y='2' width='4' height='4'/></clipPath>\
+                   <g clip-path='url(#c)'><rect width='10' height='10' fill='#ff0000'/></g></svg>";
+        let rgba = render(svg, 10, 10).unwrap();
+        assert_eq!(pixel(&rgba, 10, 3, 3), [255, 0, 0, 255]);
+        assert_eq!(pixel(&rgba, 10, 7, 7)[3], 0);
+        // objectBoundingBox: the left half of the rect.
+        let svg = "<svg width='10' height='10'><clipPath id='c' clipPathUnits='objectBoundingBox'><rect width='.5' height='1'/></clipPath>\
+                   <rect x='2' y='0' width='8' height='10' fill='#ff0000' clip-path='url(#c)'/></svg>";
+        let rgba = render(svg, 10, 10).unwrap();
+        assert_eq!(pixel(&rgba, 10, 5, 5), [255, 0, 0, 255]);
+        assert_eq!(pixel(&rgba, 10, 6, 5)[3], 0);
+        // A reference to nothing does not clip; an empty clipPath clips everything.
+        let svg = "<svg width='4' height='4'><clipPath id='e'/><rect width='4' height='4' fill='#ff0000' clip-path='url(#missing)'/>\
+                   <rect width='2' height='4' fill='#0000ff' clip-path='url(#e)'/></svg>";
+        assert_eq!(pixel(&render(svg, 4, 4).unwrap(), 4, 0, 0), [255, 0, 0, 255]);
+        // clip-rule evenodd leaves the hole of a ring; the clipPath's own clip-path intersects.
+        let svg = "<svg width='10' height='10'><clipPath id='h'><rect width='5' height='10'/></clipPath><clipPath id='r' clip-path='url(#h)'>\
+                   <path clip-rule='evenodd' d='M0 0h10v10h-10z M3 3h4v4h-4z'/></clipPath><rect width='10' height='10' fill='#ff0000' clip-path='url(#r)'/></svg>";
+        let rgba = render(svg, 10, 10).unwrap();
+        assert_eq!(pixel(&rgba, 10, 1, 1), [255, 0, 0, 255]);
+        assert_eq!(pixel(&rgba, 10, 4, 4)[3], 0);
+        assert_eq!(pixel(&rgba, 10, 8, 1)[3], 0);
+    }
+
+    #[test]
+    fn text_is_set_in_the_platforms_fonts_and_anchored() {
+        if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+            return;
+        }
+        let ink = |svg: &str| -> (usize, usize) {
+            let rgba = render(svg, 100, 30).unwrap();
+            let columns: Vec<usize> = (0..100).filter(|&x| (0..30).any(|y| rgba[(y * 100 + x) * 4 + 3] > 128)).collect();
+            (columns[0], columns[columns.len() - 1])
+        };
+        // Four H of Arial at 16 px: 1479 units each, 46.2 px; centred on x = 50.
+        let (l, r) = ink("<svg width='100' height='30'><text x='50' y='20' font-family='Arial' font-size='16' text-anchor='middle'>HHHH</text></svg>");
+        assert!(((l + r) as f64 / 2.0 - 50.0).abs() <= 1.5, "{l}..{r}");
+        assert!((40..=46).contains(&(r - l)), "{l}..{r}");
+        // A tspan's dx moves what follows; lowered attribute names (an HTML parser's) read as SVG's.
+        let (l2, _) = ink("<svg width='100' height='30'><text x='10' y='20' font-family='Arial'><tspan dx='20'>H</tspan></text></svg>");
+        assert!((29..=32).contains(&l2), "{l2}");
+        let lowered = "<svg width='10' height='1'><linearGradient id='g' gradienttransform='rotate(180 .5 .5)'><stop offset='0' stop-color='#000'/><stop offset='1' stop-color='#ff0000'/></linearGradient><rect width='10' height='1' fill='url(#g)'/></svg>";
+        assert_eq!(render(lowered, 10, 1).unwrap()[0], 242);
+    }
+
+    // The C# host's InlineSvgTests.AnSvgWithNoSizeFillsItsBoxAndItsPercentagesAreOfIt (0e5a24f9).
+    #[test]
+    fn an_svg_with_no_size_fills_its_box_and_its_percentages_are_of_it() {
+        // Bootstrap's placeholder: no width, height nor view box once its CSS sizes it, a rect of 100% by 50%.
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="50%" fill="#ff0000"/></svg>"##;
+        assert_eq!(natural_size(svg), None);
+        assert!(is_svg(svg));
+        let drawn = render_in(svg, 40, 20, 40.0, 20.0).unwrap();
+        // Red and alpha of a pixel: the rect covers the whole width and the top half.
+        let pixel = |x: usize, y: usize| (drawn[(y * 40 + x) * 4] as u32) << 24 | drawn[(y * 40 + x) * 4 + 3] as u32;
+        assert_eq!(pixel(39, 0), 0xFF0000FF);
+        assert_eq!(pixel(20, 5), 0xFF0000FF);
+        assert_eq!(pixel(20, 15) & 0xFF, 0);
+    }
+}

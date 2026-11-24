@@ -291,6 +291,13 @@ pub struct Compilation {
     pub(crate) page_state: states::PageState,
     pub(crate) conditions_of: HashMap<ElementId, Vec<Rc<[String]>>>,
     pub(crate) unapplied: u32,
+    /// How many times a change took a box out of the layout (`states::withdraw`, the C# Withdrawn).
+    pub(crate) withdrawn: u32,
+    /// The counters where the page's build met each element (true: its ::after), once it uses counters (the C#
+    /// countersAt): a change builds an element again from its own.
+    pub(crate) counters_at: HashMap<(ElementId, bool), Rc<[pseudo::Counter]>>,
+    pub(crate) last_counters: Rc<[pseudo::Counter]>,
+    pub(crate) counters_used: bool,
     pub(crate) viewport_width: f64,
     pub(crate) viewport_height: f64,
     pub(crate) viewport_elements: HashSet<ElementId>,
@@ -340,6 +347,10 @@ impl Compilation {
             page_state: (None, None, None, false),
             conditions_of: HashMap::new(),
             unapplied: 0,
+            withdrawn: 0,
+            counters_at: HashMap::new(),
+            last_counters: Rc::from(Vec::new()),
+            counters_used: false,
             viewport_elements: HashSet::new(),
             counters: Vec::new(),
             elements_by_id: None,
