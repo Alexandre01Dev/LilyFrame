@@ -798,6 +798,30 @@ pub(crate) fn place_word(
 /// U+200B ZERO WIDTH SPACE: a line break opportunity (UAX #14 class ZW) that takes no room and draws nothing.
 const ZERO_WIDTH_SPACE: char = '\u{200B}';
 
+/// Whether a character is default-ignorable (Unicode's `Default_Ignorable_Code_Point`: the bidi controls, the zero-width
+/// joiners and spaces, the soft hyphen, the variation selectors, ...): it takes no room, letter spacing included,
+/// whatever glyph the font has for it, as HarfBuzz hides it and Chromium spaces no zero-width character (Edge 158 sets
+/// `&#x202E;xxxx` in Ahem as wide as `xxxx`, WPT CSS2 `text-align-bidi-011`). Hangul fillers are left out, as HarfBuzz
+/// leaves them.
+pub(crate) fn ignorable(character: char) -> bool {
+    matches!(
+        character as u32,
+        0xAD | 0x34F
+            | 0x61C
+            | 0x17B4..=0x17B5
+            | 0x180B..=0x180F
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x206F
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+            | 0xFFF0..=0xFFF8
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0000..=0xE0FFF
+    )
+}
+
 fn collapsible(character: char) -> bool {
     matches!(character, ' ' | '\t' | '\n' | '\r' | '\x0C')
 }
@@ -815,6 +839,9 @@ impl<'a> Setter<'a> {
     }
 
     fn character(&self, character: char) -> f64 {
+        if !character.is_ascii() && ignorable(character) {
+            return 0.0;
+        }
         let separator = if matches!(character, ' ' | '\u{a0}') {
             self.style.word_spacing
         } else {
