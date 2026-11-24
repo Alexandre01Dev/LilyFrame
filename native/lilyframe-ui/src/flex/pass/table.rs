@@ -1632,6 +1632,31 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 self.spread_rows(rows, entry.height - available);
             }
         }
+        // A row group's own height is a minimum for its rows, the rest spread over them as a table's (as Edge 158
+        // lays out WPT CSS2 `height-applies-to-001`: a 1in high row group makes its one row 96 high).
+        for group in grid.groups..grid.groups + grid.group_count {
+            let Group {
+                node,
+                first_row,
+                row_count,
+            } = self.ws.table_groups[group];
+            if node == NONE || row_count == 0 {
+                continue;
+            }
+            let group_style = self.style(node);
+            let Some(own) = dimension(group_style.height, None, 0.0, &group_style) else {
+                continue;
+            };
+            let rows = first_row as usize..(first_row + row_count) as usize;
+            let have: f64 = self.ws.table_rows[rows.clone()]
+                .iter()
+                .map(|row| row.height)
+                .sum::<f64>()
+                + spacing_y * f64::from(row_count - 1);
+            if own > have {
+                self.spread_rows(rows, own - have);
+            }
+        }
         let row_count = grid.row_count;
         let rows_height: f64 = self.ws.table_rows[grid.rows..grid.rows + row_count]
             .iter()

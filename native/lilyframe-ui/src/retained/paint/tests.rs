@@ -10393,3 +10393,21 @@ fn a_flex_item_s_ratio_transfers_limits_only_to_a_main_size_it_gives() {
         assert_eq!((rect.2, rect.3), expected, "{sizes:?}");
     }
 }
+
+/// A row group's own height is a minimum for its rows (as Edge 158 lays out WPT CSS2 `height-applies-to-001`): a
+/// 96 high group with one row of "ab" makes the row and its cell 96 high.
+#[test]
+fn a_row_group_s_height_is_a_minimum_for_its_rows() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    let group = tables.part(table, Display::TableRowGroup);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[group] {
+        style.layout.height = Length::Points(96.0);
+    }
+    let row = tables.part(group, Display::TableRow);
+    let cell = tables.cell(row, "ab", 0, 0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!((at(group).3, at(row).3, at(cell).3), (96.0, 96.0, 96.0));
+}
