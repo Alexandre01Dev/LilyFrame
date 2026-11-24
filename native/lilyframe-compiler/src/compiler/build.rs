@@ -176,6 +176,7 @@ impl Compilation {
             && !iframe
             && !is_button(&self.dom, element)
             && !is_file_input(&self.dom, element)
+            && date_input_type(&self.dom, element).is_none()
             && replaced_tags.contains(&tag.as_str())
             && (tag != "object" || self.dom[element].has_attr("data"))
         {
@@ -309,6 +310,7 @@ impl Compilation {
             _ if !inside && tag == "select" && !own.contains("<select>") => Control::ListBox,
             _ if !inside && input_type(&self.dom, element).as_deref() == Some("range") => Control::Range,
             _ if !inside && input_type(&self.dom, element).as_deref() == Some("color") => Control::ColorWell,
+            _ if !inside && date_input_type(&self.dom, element).is_some() && native_field_look(&c) => Control::TextField,
             _ if !inside && tag == "progress" => Control::Progress,
             _ if !inside && tag == "meter" => Control::Meter,
             _ => Control::None,
@@ -493,6 +495,94 @@ impl Compilation {
             self.tree.add(face, &[pick]);
             let nothing = self.text_leaf(nothing, &shown);
             self.tree.add(node, &[face, nothing]);
+            return node;
+        }
+        // A date or time input as Chromium builds it (the C# host's): its fields in the platform's short date and time
+        // formats and the interface's language (Edge 158 on this French Windows: "jj-mm-aaaa" or "15-03-2021", "--:--" or
+        // "08:30", "janvier 2026", "Semaine 49, 2026"), each field 1 px in from each side and as wide as its widest value,
+        // the fields 1 px from top and bottom; then its picker indicator, a calendar (1em square, 2 px and 0.2em of padding,
+        // 1em from the fields) or for a time a clock (1.2em square, 7/13.33 em from the fields), not drawn when it is
+        // disabled; the box a text field's frame (measured: 116.33 x 21.33 for a date, 74 x 24 for a time in monospace
+        // 13.33 px, Consolas).
+        if let Some(date_type) = (!inside).then(|| date_input_type(&self.dom, element)).flatten() {
+            {
+                let s = &mut self.tree[node].style;
+                s.display = if s.display == UiDisplay::Block { UiDisplay::Flex } else { UiDisplay::InlineFlex };
+                // On its text's baseline (the line around it as tall as Edge's), the indicator centred.
+                s.align_items = UiAlign::Baseline;
+            }
+            let mut shown = c.clone();
+            shown.white_space = "pre".into();
+            shown.selectable = false;
+            let px = UiLength::Points;
+            let face = self.face_of(&c);
+            let em = c.font_size;
+            let mut edit = Node::new(UiStyle {
+                display: UiDisplay::Block,
+                // flex: 1 (Chromium's sheet): a box wider than its text keeps the indicator at its end.
+                grow: 1.0,
+                shrink: 1.0,
+                min_width: px(0.0),
+                overflow: UiOverflow::Hidden,
+                padding: UiEdgeLengths::new(px(0.0), px(1.0), px(0.0), px(1.0)),
+                ..UiStyle::initial()
+            });
+            edit.name = Some("::-webkit-datetime-edit".into());
+            edit.strut = Some(Box::new(self.strut_of(&shown)));
+            let edit = self.tree.add_node(edit);
+            // As wide as its widest text (a month's longest name, the fields at their widest), whatever it shows.
+            let mut widest_text = 0.0;
+            let (language, date_pattern, time_pattern) = crate::dates::platform_formats();
+            let e = &self.dom[element];
+            let parts = crate::dates::date_input_parts(&date_type, e.attr("value").unwrap_or("").trim(), e.attr("step"), language, date_pattern, time_pattern);
+            for part in parts {
+                widest_text += self.options.text_width.as_ref().and_then(|tw| tw(&face, em, &part.widest)).unwrap_or(0.0) + if part.field { 2.0 } else { 0.0 };
+                let leaf = self.text_leaf(&part.text, &shown);
+                if !part.field {
+                    self.tree.add(edit, &[leaf]);
+                    continue;
+                }
+                let mut field = Node::new(UiStyle {
+                    display: UiDisplay::InlineBlock,
+                    padding: UiEdgeLengths::new(px(1.0), px(0.0), px(1.0), px(0.0)),
+                    ..UiStyle::initial()
+                });
+                field.name = Some("::-webkit-datetime-edit-field".into());
+                field.strut = Some(Box::new(self.strut_of(&shown)));
+                let field = self.tree.add_node(field);
+                self.tree.add(field, &[leaf]);
+                self.tree.add(edit, &[field]);
+            }
+            let clock = date_type == "time";
+            let (size, side, gap) = (if clock { 1.2 * em } else { em }, 0.2 * em, if clock { 7.0 / 13.3333 * em } else { em });
+            // Centred against the indicator as Chromium centres both: half of what the indicator is taller (its height and
+            // 2 px above and below, against a line of the font and 1 px above and below).
+            let line = self.options.font_metrics.as_ref().and_then(|m| m(&face, em)).map_or(em * 1.15, |m| m.1);
+            let down = f64::max(0.0, (size + 4.0 - (line + 2.0)) / 2.0);
+            let s = &mut self.tree[edit].style;
+            s.min_width = px(widest_text);
+            s.margin = UiEdgeLengths::new(px(0.0), px(down), px(0.0), px(0.0));
+            let disabled = self.dom[element].has_attr("disabled");
+            let mut indicator = Node::new(UiStyle {
+                display: UiDisplay::Block,
+                shrink: 0.0,
+                width: px(size),
+                height: px(size),
+                padding: UiEdgeLengths::new(px(side), px(2.0), px(side), px(2.0)),
+                margin: UiEdgeLengths::new(px(gap), px(0.0), px(0.0), px(0.0)),
+                align_self: UiAlign::Center,
+                rgba: if disabled { 0 } else { FILL_MARKER },
+                ..UiStyle::initial()
+            });
+            indicator.name = Some("::-webkit-calendar-picker-indicator".into());
+            indicator.image = (!disabled).then(|| {
+                let mut image = Image::new(if clock { crate::dates::CLOCK_ICON } else { crate::dates::CALENDAR_ICON });
+                image.size = "100% 100%".into();
+                image.repeat = "no-repeat".into();
+                Box::new(image)
+            });
+            let indicator = self.tree.add_node(indicator);
+            self.tree.add(node, &[edit, indicator]);
             return node;
         }
         if !inside && tag == "input" && is_button(&self.dom, element) {
@@ -1317,6 +1407,20 @@ fn outline_of(c: &Computed, style: &UiStyle) -> Option<Outline> {
         None
     };
     Some(Outline { width: if auto { 2.0 } else { c.outline_width }, offset, rgba: color, auto, line, sides })
+}
+
+/// A date or time input's type (date, time, datetime-local, month, week); None for anything else.
+fn date_input_type(dom: &crate::html::Dom, element: ElementId) -> Option<String> {
+    crate::dates::date_input_type(&dom[element].tag, dom[element].attr("type"))
+}
+
+/// A field's platform look: auto, the browser's border and background (a page that styles either gets CSS's; a disabled
+/// one's background is the browser's at 0.3 opacity).
+fn native_field_look(c: &Computed) -> bool {
+    matches!(c.appearance.as_str(), "auto" | "textfield")
+        && c.border_color_top.unwrap_or(c.color) == 0x767676FF
+        && (c.background == Some(0xFFFFFFFF) || c.background.is_some_and(|b| b & 0xFFFFFF00 == 0xEFEFEF00))
+        && c.radii == UiCorners::default()
 }
 
 /// A button: `<button>`, or an `<input>` of type submit, button or reset.

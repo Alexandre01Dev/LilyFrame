@@ -303,8 +303,8 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
         });
     }
     // A list box's, option's, checkbox's, radio button's or drop-down list's choice: chosen (checked), disabled, multiple, and the list's
-    // text colour (format 9 for the toggles).
-    if matches!(
+    // text colour (format 9 for the toggles); any other disabled control's, its frame drawn at 0.3 opacity.
+    if n.disabled && n.control != crate::node::Control::None || matches!(
         n.control,
         crate::node::Control::ListBox
             | crate::node::Control::ListOption
