@@ -24,6 +24,7 @@ pub use ffi::{
     lf_ui_document_read_accessibility, lf_ui_document_read_boxes, lf_ui_document_read_paint,
     lf_ui_document_read_scene, lf_ui_document_read_styles, lf_ui_document_remove_font,
     lf_ui_document_replace_font, lf_ui_document_scroll_states, lf_ui_document_set_scroll,
+    lf_svg_abi_version, lf_svg_natural_size, lf_svg_render,
     lf_ui_layout_batch, lf_ui_text_abi_version, lf_ui_text_font_create, lf_ui_text_font_destroy,
     lf_ui_text_measure,
 };
