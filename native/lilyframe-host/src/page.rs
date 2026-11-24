@@ -219,6 +219,8 @@ pub struct Node {
     pub selectable: bool,
     pub fixed: bool,
     pub click: bool,
+    /// Never the pointer's target (`pointer-events: none`, `visibility: hidden`): the core's hit test passes through it.
+    pub no_pointer: bool,
     pub cursor: Cursor,
     pub field: Option<Box<FieldSpec>>,
     pub control: Control,
@@ -410,6 +412,7 @@ impl Node {
                 self.selectable = flags & 2 != 0;
                 self.fixed = flags & 4 != 0;
                 self.click = flags & 8 != 0;
+                self.no_pointer = flags & 16 != 0;
             }
             prop::CURSOR => {
                 let keyword = r.u8()?;

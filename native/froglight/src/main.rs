@@ -156,12 +156,22 @@ impl Bench {
 enum Step {
     Click(f32, f32),
     Wheel(f32, f32, f32),
-    Key(i32),
+    /// A key pressed and released, with these modifiers (GLFW's).
+    Key(i32, i32),
     Move(f32, f32),
+    /// Text typed, character after character (each its key down, its character, its key up).
+    Type(String),
+    /// Two clicks in a row (a double click), or one of the right button (the context menu).
+    DoubleClick(f32, f32),
+    RightClick(f32, f32),
+    /// The left button pressed at the first point, the pointer moved to the second in steps, released there.
+    Drag(f32, f32, f32, f32),
     /// The page laid out from now on at this size in the window (a window resized, for a hidden capture).
     Viewport(f32, f32),
     /// The window itself resized to this client size (as the user resizing it).
     Window(i32, i32),
+    /// The next step waits this many milliseconds (what a person takes between two actions).
+    Wait(f64),
 }
 
 struct Args {
@@ -229,9 +239,31 @@ fn key_code(name: &str) -> Option<i32> {
         "end" => keys::END,
         "backspace" => keys::BACKSPACE,
         "delete" => keys::DELETE,
-        s if s.len() == 1 && s.as_bytes()[0].is_ascii_alphabetic() => s.as_bytes()[0].to_ascii_uppercase() as i32,
+        "insert" => 260,
+        "comma" | "," => 44,
+        "minus" | "-" => 45,
+        "period" | "." => 46,
+        "slash" | "/" => 47,
+        "backquote" | "`" => 96,
+        "bracketleft" | "[" => 91,
+        "bracketright" | "]" => 93,
+        "equal" | "=" => 61,
+        "semicolon" | ";" => 59,
+        s if s.len() == 1 && s.as_bytes()[0].is_ascii_alphanumeric() => s.as_bytes()[0].to_ascii_uppercase() as i32,
+        s if s.len() >= 2 && s.starts_with('f') && s[1..].parse::<i32>().is_ok_and(|n| (1..=24).contains(&n)) => {
+            290 + s[1..].parse::<i32>().unwrap() - 1
+        }
         _ => return None,
     })
+}
+
+/// The GLFW key that types a character on a US layout (letters, digits, space), 0 for any other (typed text).
+fn key_of_char(c: char) -> i32 {
+    match c {
+        'a'..='z' | 'A'..='Z' => c.to_ascii_uppercase() as i32,
+        '0'..='9' | ' ' => c as i32,
+        _ => 0,
+    }
 }
 
 fn floats(s: &str) -> Vec<f32> {
@@ -336,7 +368,39 @@ fn parse() -> Result<Args, String> {
                     a.steps.push(Step::Wheel(x, y, n));
                 }
             }
-            "--key" => a.steps.push(Step::Key(key_code(&value(&mut i)?).ok_or("--key: an unknown key")?)),
+            // A key or a chord: ESCAPE, ctrl+shift+p, alt+F4, f1
+            "--key" | "--chord" => {
+                let v = value(&mut i)?;
+                let mut mods = 0;
+                let mut key = None;
+                for part in v.split('+') {
+                    match part.to_ascii_lowercase().as_str() {
+                        "ctrl" | "control" => mods |= keys::MOD_CONTROL,
+                        "shift" => mods |= keys::MOD_SHIFT,
+                        "alt" => mods |= keys::MOD_ALT,
+                        "meta" | "super" | "win" => mods |= keys::MOD_SUPER,
+                        _ => key = key_code(part),
+                    }
+                }
+                a.steps.push(Step::Key(key.ok_or("--key: an unknown key")?, mods));
+            }
+            "--type-text" => a.steps.push(Step::Type(value(&mut i)?)),
+            "--wait" => a.steps.push(Step::Wait(value(&mut i)?.parse().map_err(|_| "--wait ms")?)),
+            "--dblclick" => {
+                if let [x, y] = floats(&value(&mut i)?)[..] {
+                    a.steps.push(Step::DoubleClick(x, y));
+                }
+            }
+            "--rclick" => {
+                if let [x, y] = floats(&value(&mut i)?)[..] {
+                    a.steps.push(Step::RightClick(x, y));
+                }
+            }
+            "--drag" => {
+                if let [x0, y0, x1, y1] = floats(&value(&mut i)?)[..] {
+                    a.steps.push(Step::Drag(x0, y0, x1, y1));
+                }
+            }
             "--move" => {
                 if let [x, y] = floats(&value(&mut i)?)[..] {
                     a.steps.push(Step::Move(x, y));
@@ -553,30 +617,119 @@ fn self_test(t: &mut SelfTest, view: &lilyframe_host::view::View, title: &str, f
 }
 
 /// A press or a release sent to the page's scripts too: mousedown, mouseup, and click when both were on one element.
-fn script_pointer(
+/// What a wheel notch scrolls, in CSS pixels (WheelEvent.deltaY, as Chromium gives it on Windows).
+const WHEEL_PIXELS: f64 = 100.0;
+
+type World = Option<js::JsBridge>;
+type PageScripts = Option<lilyframe_host::scripts::Scripts>;
+
+/// A scripted pointer move (a capture's step), as the user's.
+fn scripted_move(world: &mut World, scripts: &mut PageScripts, view: &mut lilyframe_host::view::View, host: &mut host::EngineHost, at: (f32, f32)) {
+    view.pointer(host, Pointer { kind: PointerKind::Move, x: at.0, y: at.1, button: 0, notches: 0.0, shift: false });
+    script_input(world, scripts, view, Input::Move(at, 0));
+}
+
+/// A scripted press and release of a button (GLFW's) at a point, the pointer moved there first, as the user's.
+fn scripted_click(world: &mut World, scripts: &mut PageScripts, view: &mut lilyframe_host::view::View, host: &mut host::EngineHost, at: (f32, f32), button: u32) {
+    scripted_move(world, scripts, view, host, at);
+    if !script_input(world, scripts, view, Input::Button(PointerKind::Down, at, button, 0)) {
+        view.pointer(host, Pointer { kind: PointerKind::Down, x: at.0, y: at.1, button, notches: 0.0, shift: false });
+    }
+    script_input(world, scripts, view, Input::Button(PointerKind::Up, at, button, 0));
+    view.pointer(host, Pointer { kind: PointerKind::Up, x: at.0, y: at.1, button, notches: 0.0, shift: false });
+}
+
+/// A scripted key pressed and released (and the character it types), as the user's.
+fn scripted_key(
+    world: &mut World,
+    scripts: &mut PageScripts,
+    view: &mut lilyframe_host::view::View,
+    host: &mut host::EngineHost,
+    key: i32,
+    mods: i32,
+    typed: Option<char>,
+) {
+    if !script_input(world, scripts, view, Input::Key(key, keys::PRESS, mods, typed, false)) {
+        if key != 0 {
+            view.key(host, key, keys::PRESS, mods);
+        }
+        if let Some(c) = typed
+            && !script_input(world, scripts, view, Input::Text(c as u32))
+        {
+            view.text(host, c as u32);
+        }
+    }
+    script_input(world, scripts, view, Input::Key(key, keys::RELEASE, mods, None, false));
+    if key != 0 {
+        view.key(host, key, keys::RELEASE, mods);
+    }
+}
+
+/// The user's input, as the page's DOM gets it.
+#[derive(Clone, Copy)]
+enum Input {
+    /// The pointer moved there (the modifiers held).
+    Move((f32, f32), i32),
+    /// A button pressed or released there (GLFW's button: 0 left, 1 right, 2 middle).
+    Button(PointerKind, (f32, f32), u32, i32),
+    /// The wheel there, in CSS pixels down.
+    Wheel((f32, f32), f64, i32),
+    /// A key (GLFW's key, action, modifiers), the character it types when it types one, and whether it is the keyboard's
+    /// (on the user's layout; a scripted key is named by its US place).
+    Key(i32, i32, i32, Option<char>, bool),
+    /// A character typed.
+    Text(u32),
+}
+
+/// Gives the page's scripts the user's input, as a browser makes events of it (the DOM's pointer and text input,
+/// lilyframe_jsbridge 09-host.js); true when the page took it (cancelled it, or its default action did something).
+fn script_input(
     world: &mut Option<js::JsBridge>,
     scripts: &mut Option<lilyframe_host::scripts::Scripts>,
     view: &mut lilyframe_host::view::View,
-    down: &mut Option<usize>,
-    kind: PointerKind,
-    at: (f32, f32),
-    button: u32,
-) {
-    let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) else { return };
-    let node = view.node_at(at.0, at.1);
-    match kind {
-        PointerKind::Down => {
-            *down = node;
-            s.pointer(w, view, "mousedown", node, at.0, at.1, button);
+    input: Input,
+) -> bool {
+    let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) else { return false };
+    match input {
+        Input::Move(at, mods) => {
+            let node = view.node_at(at.0, at.1);
+            s.pointer_input(w, view, "move", node, at, 0, mods, (0.0, 0.0))
         }
-        PointerKind::Up => {
-            s.pointer(w, view, "mouseup", node, at.0, at.1, button);
-            if button == 0 && node.is_some() && *down == node {
-                s.pointer(w, view, "click", node, at.0, at.1, button);
-            }
-            *down = None;
+        Input::Button(kind, at, button, mods) => {
+            let node = view.node_at(at.0, at.1);
+            // The DOM's buttons: 0 left, 1 middle, 2 right.
+            let button = match button {
+                1 => 2,
+                2 => 1,
+                b => b,
+            };
+            let kind = if kind == PointerKind::Down { "down" } else { "up" };
+            s.pointer_input(w, view, kind, node, at, button, mods, (0.0, 0.0))
         }
-        _ => {}
+        Input::Wheel(at, dy, mods) => {
+            let node = view.node_at(at.0, at.1);
+            // Shift turns the wheel sideways, as Chromium does.
+            let delta = if mods & keys::MOD_SHIFT != 0 { (dy, 0.0) } else { (0.0, dy) };
+            s.pointer_input(w, view, "wheel", node, at, 0, mods, delta)
+        }
+        Input::Key(key, action, mods, typed, keyboard) => {
+            let printable = keys::printable(key);
+            let (key_code, on_layout) =
+                if printable && keyboard { js::layout_key(key).unwrap_or((keys::key_code(key), None)) } else { (keys::key_code(key), None) };
+            let shift = mods & keys::MOD_SHIFT != 0;
+            let name = match (typed, on_layout) {
+                (Some(c), _) => c.to_string(),
+                (None, Some(c)) => if shift { c.to_uppercase().collect() } else { c.to_lowercase().collect() },
+                _ => keys::name(key, mods),
+            };
+            let kind = if action == keys::RELEASE { "keyup" } else { "keydown" };
+            let k = lilyframe_host::scripts::KeyInput { kind, key: &name, code: keys::code(key), key_code, repeat: action == keys::REPEAT, mods };
+            s.key_event(w, view, &k)
+        }
+        Input::Text(cp) => {
+            let Some(c) = char::from_u32(cp).filter(|&c| (c as u32) >= 0x20 && c != '\u{7F}') else { return false };
+            s.text_input(w, view, &c.to_string())
+        }
     }
 }
 
@@ -763,7 +916,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         (dom, bytecode, live) = (None, Vec::new(), None);
     }
-    let mut down_node: Option<usize> = None;
+    // The modifiers last held (a pointer event gets them), and a character to drop (its key was cancelled by the page).
+    let mut held_mods = 0i32;
+    let mut swallow_char = false;
     // A capture draws off screen: a render target the size of the window (or of the largest it is resized to), read
     // back at the end.
     let target = if capture.is_some() {
@@ -794,6 +949,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut steps_done = 0usize;
     // When the last scripted step ran: a web view repaints what it did a little later.
     let mut last_step_at = Instant::now();
+    let mut wait_until = Instant::now();
     let mut bench = args.bench.map(|(kind, frames)| Bench {
         kind,
         frames: frames.max(1),
@@ -881,52 +1037,85 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         let events: Vec<Event> = EVENTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
         let dirty = !events.is_empty();
-        for ev in events {
+        // The input goes to the page's DOM first, as a browser's does (its scripts may cancel it); the view gets what the
+        // page did not take. Pointer moves reach the page once per frame (the last one), before anything else it does.
+        let mut moved = false;
+        for (index, &ev) in events.iter().enumerate() {
+            if moved && !matches!(ev, Event::Move(..)) {
+                moved = false;
+                script_input(&mut world, &mut scripts, &mut view, Input::Move(pointer, held_mods));
+            }
             match ev {
                 Event::Key(key, action, mods) => {
-                    view.key(&mut host, key, action, mods);
-                    if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
-                        s.key(w, &mut view, if action == 0 { "keyup" } else { "keydown" }, &js::key_name(key, mods), mods);
+                    held_mods = mods;
+                    // The character the key types, which GLFW gives right after it.
+                    let typed = match events.get(index + 1) {
+                        Some(&Event::Char(cp)) if action != keys::RELEASE => char::from_u32(cp),
+                        _ => None,
+                    };
+                    let taken = script_input(&mut world, &mut scripts, &mut view, Input::Key(key, action, mods, typed, true));
+                    swallow_char = taken && action != keys::RELEASE;
+                    if !taken {
+                        view.key(&mut host, key, action, mods);
                     }
                 }
-                Event::Char(cp) => view.text(&mut host, cp),
+                Event::Char(cp) => {
+                    // (After a key the page cancelled: nothing typed.)
+                    if std::mem::take(&mut swallow_char) {
+                        continue;
+                    }
+                    if !script_input(&mut world, &mut scripts, &mut view, Input::Text(cp)) {
+                        view.text(&mut host, cp);
+                    }
+                }
                 Event::Button(button, action, mods) => {
+                    held_mods = mods;
                     let kind = if action == 0 { PointerKind::Up } else { PointerKind::Down };
-                    script_pointer(&mut world, &mut scripts, &mut view, &mut down_node, kind, pointer, button as u32);
-                    view.pointer(
-                        &mut host,
-                        Pointer {
-                            kind,
-                            x: pointer.0,
-                            y: pointer.1,
-                            button: button as u32,
-                            notches: 0.0,
-                            shift: mods & keys::MOD_SHIFT != 0,
-                        },
-                    );
+                    let cancelled = script_input(&mut world, &mut scripts, &mut view, Input::Button(kind, pointer, button as u32, mods));
+                    // A press the page cancelled: no focus, no selection (a release always ends what the view had going).
+                    if !(cancelled && kind == PointerKind::Down) {
+                        view.pointer(
+                            &mut host,
+                            Pointer {
+                                kind,
+                                x: pointer.0,
+                                y: pointer.1,
+                                button: button as u32,
+                                notches: 0.0,
+                                shift: mods & keys::MOD_SHIFT != 0,
+                            },
+                        );
+                    }
                 }
                 Event::Move(x, y) => {
                     pointer = (x as f32, y as f32);
+                    moved = true;
                     view.pointer(
                         &mut host,
                         Pointer { kind: PointerKind::Move, x: pointer.0, y: pointer.1, button: 0, notches: 0.0, shift: false },
                     );
                 }
                 Event::Scroll(dy) => {
-                    view.pointer(
-                        &mut host,
-                        Pointer {
-                            kind: PointerKind::Scroll,
-                            x: pointer.0,
-                            y: pointer.1,
-                            button: 0,
-                            notches: -dy as f32,
-                            shift: false,
-                        },
-                    );
+                    // A wheel the page cancelled (VS Code scrolls its lists and editors itself) does not scroll the view.
+                    if !script_input(&mut world, &mut scripts, &mut view, Input::Wheel(pointer, -dy * WHEEL_PIXELS, held_mods)) {
+                        view.pointer(
+                            &mut host,
+                            Pointer {
+                                kind: PointerKind::Scroll,
+                                x: pointer.0,
+                                y: pointer.1,
+                                button: 0,
+                                notches: -dy as f32,
+                                shift: held_mods & keys::MOD_SHIFT != 0,
+                            },
+                        );
+                    }
                 }
                 Event::Resize => {}
             }
+        }
+        if moved {
+            script_input(&mut world, &mut scripts, &mut view, Input::Move(pointer, held_mods));
         }
         if view.cursor != cursor_shown {
             cursor_shown = view.cursor;
@@ -1079,32 +1268,59 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             let web_first = host.webviews.as_ref().is_some_and(|w| w.pending()) && started.elapsed().as_secs() < 15;
             if !web_first && frames >= 2 && (frames - 2) % 2 == 0 && ((frames - 2) / 2) as usize >= steps_done && steps_done < args.steps.len()
                 && started.elapsed().as_secs_f64() * 1000.0 >= args.steps_after
+                && Instant::now() >= wait_until
             {
                 let step = args.steps[steps_done].clone();
                 last_step_at = Instant::now();
                 steps_done += 1;
-                let mv = |view: &mut lilyframe_host::view::View, host: &mut host::EngineHost, x: f32, y: f32| {
-                    view.pointer(host, Pointer { kind: PointerKind::Move, x, y, button: 0, notches: 0.0, shift: false });
-                };
+                // Each step goes as the user's input would: to the page's DOM first, then to the view.
                 match step {
                     Step::Click(x, y) => {
-                        mv(&mut view, &mut host, x, y);
-                        script_pointer(&mut world, &mut scripts, &mut view, &mut down_node, PointerKind::Down, (x, y), 0);
-                        view.pointer(&mut host, Pointer { kind: PointerKind::Down, x, y, button: 0, notches: 0.0, shift: false });
-                        script_pointer(&mut world, &mut scripts, &mut view, &mut down_node, PointerKind::Up, (x, y), 0);
-                        view.pointer(&mut host, Pointer { kind: PointerKind::Up, x, y, button: 0, notches: 0.0, shift: false });
+                        scripted_click(&mut world, &mut scripts, &mut view, &mut host, (x, y), 0);
                         println!(
                             "click: {}",
                             if view.editing_field().is_some() { "editing a field" } else { "no field focused" }
                         );
                     }
-                    Step::Move(x, y) => mv(&mut view, &mut host, x, y),
-                    Step::Wheel(x, y, n) => {
-                        mv(&mut view, &mut host, x, y);
-                        view.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x, y, button: 0, notches: n, shift: false });
+                    Step::DoubleClick(x, y) => {
+                        scripted_click(&mut world, &mut scripts, &mut view, &mut host, (x, y), 0);
+                        scripted_click(&mut world, &mut scripts, &mut view, &mut host, (x, y), 0);
                     }
-                    Step::Key(k) => view.key(&mut host, k, keys::PRESS, 0),
+                    Step::RightClick(x, y) => scripted_click(&mut world, &mut scripts, &mut view, &mut host, (x, y), 1),
+                    Step::Drag(x0, y0, x1, y1) => {
+                        scripted_move(&mut world, &mut scripts, &mut view, &mut host, (x0, y0));
+                        if !script_input(&mut world, &mut scripts, &mut view, Input::Button(PointerKind::Down, (x0, y0), 0, 0)) {
+                            view.pointer(&mut host, Pointer { kind: PointerKind::Down, x: x0, y: y0, button: 0, notches: 0.0, shift: false });
+                        }
+                        for k in 1..=8 {
+                            let t = k as f32 / 8.0;
+                            scripted_move(&mut world, &mut scripts, &mut view, &mut host, (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t));
+                        }
+                        script_input(&mut world, &mut scripts, &mut view, Input::Button(PointerKind::Up, (x1, y1), 0, 0));
+                        view.pointer(&mut host, Pointer { kind: PointerKind::Up, x: x1, y: y1, button: 0, notches: 0.0, shift: false });
+                    }
+                    Step::Move(x, y) => scripted_move(&mut world, &mut scripts, &mut view, &mut host, (x, y)),
+                    Step::Wheel(x, y, n) => {
+                        scripted_move(&mut world, &mut scripts, &mut view, &mut host, (x, y));
+                        if !script_input(&mut world, &mut scripts, &mut view, Input::Wheel((x, y), n as f64 * WHEEL_PIXELS, 0)) {
+                            view.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x, y, button: 0, notches: n, shift: false });
+                        }
+                    }
+                    Step::Key(k, mods) => {
+                        let name = keys::name(k, mods);
+                        let typed = (keys::printable(k) && mods & (keys::MOD_CONTROL | keys::MOD_ALT | keys::MOD_SUPER) == 0)
+                            .then(|| name.chars().next())
+                            .flatten();
+                        scripted_key(&mut world, &mut scripts, &mut view, &mut host, k, mods, typed);
+                    }
+                    Step::Type(text) => {
+                        for c in text.chars() {
+                            let mods = if c.is_ascii_uppercase() { keys::MOD_SHIFT } else { 0 };
+                            scripted_key(&mut world, &mut scripts, &mut view, &mut host, key_of_char(c), mods, Some(c));
+                        }
+                    }
                     Step::Viewport(w, h) => viewport = Some((w, h)),
+                    Step::Wait(ms) => wait_until = Instant::now() + Duration::from_secs_f64(ms / 1000.0),
                     Step::Window(w, h) => match sys::find_window(&title) {
                         // From another thread, as the system resizes it: handled while the events are polled.
                         Some(window) => drop(std::thread::spawn(move || sys::set_client_size(window, w, h))),

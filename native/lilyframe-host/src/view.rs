@@ -489,8 +489,19 @@ impl View {
     }
 
     /// The deepest node at a point of the window (what a script's mouse event targets).
+    /// The node a pointer event at a point of the window targets, as a browser hit-tests: the core's hit test, which
+    /// sees every box (a script's transparent containers among them); the painted boxes' where it says nothing, and on
+    /// a scrolled page with boxes fixed in the window (drawn where the core does not place them).
     pub fn node_at(&self, x: f32, y: f32) -> Option<usize> {
-        self.deepest_at(x - self.bounds.x, y - self.bounds.y)
+        let (lx, ly) = (x - self.bounds.x, y - self.bounds.y);
+        let fixed = self.fixed.as_ref().is_some_and(|f| !f.is_empty());
+        if (self.scroll_y == 0.0 || !fixed)
+            && let Some(n) = self.doc.hit_test(lx as f64, (ly + self.scroll_y) as f64)
+            && n != self.page.root()
+        {
+            return Some(n);
+        }
+        self.deepest_at(lx, ly)
     }
 
     pub fn scroll_y(&self) -> f32 {
@@ -695,7 +706,7 @@ impl View {
                 continue;
             }
             let Some(n) = self.doc.node_of(item.id) else { continue };
-            if n == self.page.root() || !include(n) {
+            if n == self.page.root() || !include(n) || self.page.nodes[n].no_pointer {
                 continue;
             }
             if self.clipped_at(n, x, y) {
@@ -841,10 +852,12 @@ impl View {
         let remap_map = |m: HashMap<usize, f32>| -> HashMap<usize, f32> { m.into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect() };
         // Fields: a kept one keeps what was typed and where it scrolled; a new one starts as its page says.
         let mut fields = HashMap::new();
-        for (o, f) in std::mem::take(&mut self.fields) {
+        for (o, mut f) in std::mem::take(&mut self.fields) {
             if let Some(n) = place(o)
-                && self.page.nodes[n].field.is_some()
+                && let Some(spec) = self.page.nodes[n].field.as_deref()
             {
+                // Its spec as the page has it now (its text leaf's node among them); what was typed stays.
+                f.spec = spec.clone();
                 fields.insert(n, f);
             }
         }
@@ -953,6 +966,24 @@ impl View {
     }
 
     /// One frame: the page laid out at `bounds` with its states, drawn into `list`.
+    /// The page laid out now as it is, at the size it has (a script asking where something is after changing it: a
+    /// forced reflow); its text's lines read again too when `lines`.
+    pub fn reflow(&mut self) {
+        let (w, h) = (self.bounds.w as f64, self.bounds.h as f64);
+        if w <= 0.0 || h <= 0.0 || self.doc.layout(&self.page, w, h).is_err() {
+            return;
+        }
+        let _ = self.doc.refresh_scene();
+    }
+
+    /// The text's lines (`selection.lines`) as the page is drawn now, its display list read again if it changed: for a
+    /// script's text ranges.
+    pub fn measure_current_lines(&mut self) {
+        if self.doc.refresh_paint().is_ok() {
+            self.measure_lines();
+        }
+    }
+
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
         self.bounds = bounds;
         self.wake = None;
@@ -1806,6 +1837,24 @@ impl View {
     pub(crate) fn show_caret(&mut self) {
         self.caret_shown = Instant::now();
         self.reveal_caret = true;
+    }
+
+    /// What the page's scripts did to a text control the view shows as a field (`n`, its node): its value set (typed in
+    /// the page's DOM, or set by a script), its selection moved (start, end: the DOM's indexes). The field shows it.
+    pub fn script_field(&mut self, n: usize, value: Option<&str>, selection: Option<(usize, usize)>) {
+        let Some(field) = self.fields.get_mut(&n) else { return };
+        if let Some(v) = value
+            && field.value_string() != v
+        {
+            field.set_value(v);
+        }
+        if let Some((start, end)) = selection {
+            // (The DOM counts UTF-16 units, the field characters: the same but past the BMP.)
+            let len = field.value.len();
+            field.anchor = start.min(len);
+            field.caret = end.min(len);
+        }
+        self.field_changed(n);
     }
 
     /// A field's value changed: its text leaf shows it, in its colour.

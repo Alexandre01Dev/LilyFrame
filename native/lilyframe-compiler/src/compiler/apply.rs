@@ -89,6 +89,16 @@ impl Compilation {
 
     pub(crate) fn apply(&mut self, c: &mut Computed, parent: &Computed, d: &Declaration, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>, is_root_element: bool) {
         let property = crate::values::logical_to_physical_in(&d.property, &c.writing_mode, &c.direction);
+        // pointer-events (inherited): none keeps the box from the pointer (its children still may be its targets); the
+        // SVG keywords other than none are auto for a box.
+        if property == "pointer-events" {
+            c.pointer_none = match lower_invariant(d.value.trim()).as_str() {
+                "none" => true,
+                "inherit" | "unset" | "revert" | "revert-layer" => parent.pointer_none,
+                _ => false,
+            };
+            return;
+        }
         // visibility hides without moving a box, but collapse takes a flex item out of its line.
         if property == "visibility" && d.value.to_ascii_lowercase().contains("collapse") {
             sink.insert("visibility: collapse".into());

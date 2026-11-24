@@ -171,6 +171,15 @@ impl TextSelection {
             for glyph in placed {
                 let Some(ch) = char::from_u32(glyph.codepoint) else { continue };
                 let x = origin.0 + glyph.x;
+                if ch.is_whitespace() && cursor < full.len() && full[cursor].is_whitespace() {
+                    // A space the core draws as a glyph (a no-break space): this character, where its glyph is.
+                    glyphs.push(characters.len());
+                    characters.push(full[cursor]);
+                    starts.push(x);
+                    cursor += 1;
+                    end = Some(x + document.advance(&style, ch) as f32);
+                    continue;
+                }
                 spaces(end.unwrap_or(left), &mut cursor, &mut characters, &mut starts, &mut end, document);
                 let window = (full.len() - cursor.min(full.len())).min(4);
                 let found = full[cursor..cursor + window].iter().position(|&c| c == ch).map(|p| p + cursor);

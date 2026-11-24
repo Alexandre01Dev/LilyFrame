@@ -174,6 +174,8 @@ pub struct Computed {
     pub opacity: f64,
     pub inherited_opacity: f64,
     pub visible: bool,
+    /// `pointer-events: none` (inherited): never the target of the pointer.
+    pub pointer_none: bool,
     pub list_markers: bool,
     pub background_image: bool,
     pub scrollbar_thumb: Option<u32>,
@@ -311,6 +313,7 @@ impl Computed {
             opacity: 1.0,
             inherited_opacity: 1.0,
             visible: true,
+            pointer_none: false,
             list_markers: true,
             background_image: false,
             scrollbar_thumb: None,
@@ -395,6 +398,7 @@ impl Computed {
         c.custom = parent.custom.clone();
         c.color = parent.color;
         c.visible = parent.visible;
+        c.pointer_none = parent.pointer_none;
         c.list_markers = parent.list_markers;
         c.scrollbar_thumb = parent.scrollbar_thumb;
         c.scrollbar_track = parent.scrollbar_track;
