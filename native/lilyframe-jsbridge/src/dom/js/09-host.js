@@ -105,6 +105,45 @@
   for (const [name, index] of [['innerWidth', 0], ['innerHeight', 1], ['outerWidth', 0], ['outerHeight', 1], ['devicePixelRatio', 2]])
     Object.defineProperty(G, name, { get: () => viewport[index], set(v) { Object.defineProperty(G, name, { value: v, writable: true, configurable: true }); }, configurable: true });
   Object.defineProperty(G, 'name', { get: () => frameName, set: (v) => { frameName = String(v); }, configurable: true });
+  // An application's own: the computer's files, when the host gives them to this page (a site of this computer, as
+  // VsCompiled's 'file' scheme uses them). Synchronous, as the host answers; an error has the code Node gives it
+  // (ENOENT, EEXIST, ...). undefined when the host gives none.
+  let lilyframeObject = null;
+  Object.defineProperty(G, 'lilyframe', {
+    get() {
+      if (lilyframeObject !== null) return lilyframeObject || undefined;
+      if (realmParent || hostCall('fs.available', '') !== '1') {
+        // (Asked before the host answers anything, while the page is being set up: asked again later.)
+        return undefined;
+      }
+      const answer = (op, arg, what) => {
+        const r = hostJson(op, arg);
+        if (r === undefined) { const e = new Error(`EIO: ${op} ${what}`); e.code = 'EIO'; throw e; }
+        if (r && typeof r === 'object' && !Array.isArray(r) && r.e) { const e = new Error(`${r.e}: ${op} ${what}`); e.code = r.e; throw e; }
+        return r;
+      };
+      const toBase64 = (bytes) => {
+        let s = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        return btoa(s);
+      };
+      const fromBase64 = (b) => { const s = atob(b); const out = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i); return out; };
+      const fs = Object.freeze({
+        stat: (path) => answer('fs.stat', String(path), path),
+        readdir: (path) => answer('fs.readdir', String(path), path),
+        readFile: (path) => fromBase64(answer('fs.read', String(path), path).b),
+        writeFile: (path, bytes, options = {}) => { answer('fs.write', JSON.stringify([String(path), toBase64(bytes), options.create !== false, options.overwrite !== false]), path); },
+        mkdir: (path) => { answer('fs.mkdir', String(path), path); },
+        delete: (path, options = {}) => { answer('fs.delete', JSON.stringify([String(path), !!options.recursive]), path); },
+        rename: (from, to, options = {}) => { answer('fs.rename', JSON.stringify([String(from), String(to), !!options.overwrite]), from); },
+        copy: (from, to, options = {}) => { answer('fs.copy', JSON.stringify([String(from), String(to), !!options.overwrite]), from); },
+        home: () => hostCall('fs.home', '') || '',
+      });
+      lilyframeObject = Object.freeze({ fs });
+      return lilyframeObject;
+    },
+    configurable: true,
+  });
   const windowScroll = { x: 0, y: 0 };
   function scrollWindow(x, y, by) {
     let left = typeof x === 'object' && x ? x.left : x;
