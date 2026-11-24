@@ -51,6 +51,9 @@ const CONTENT: u8 = 1 << 2;
 /// than from its style: a block box sized by its parent (a stretched flex item) gives it to its children's
 /// percentages.
 const KNOWN_HEIGHT: u8 = 1 << 3;
+/// The `known_height` of a content size measured with the box's own height indefinite for its children's percentages,
+/// whatever its style says (NaN: no inner height; its own key).
+const OWN_HEIGHT_INDEFINITE: Option<f64> = Some(f64::NAN);
 /// Layout cache keys with this bit are for a block box whose vertical margins may collapse with its children's.
 const COLLAPSE: u16 = 1 << 6;
 /// Layout cache keys with this bit are for the layout root, the containing block of last resort.
@@ -1676,6 +1679,138 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(record)
     }
 
+    /// A box's sizes through its ratio (CSS Sizing 4 §5): its fit-content width first when its content sizes it, then
+    /// the size of an automatic axis from the other's, and whether its height is its ratio's. Out of `compute_core`'s
+    /// frame, which recurses once per tree level.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn ratio_sizes(
+        &mut self,
+        node: u32,
+        depth: usize,
+        style: &Style,
+        (mut width, mut height): (Option<f64>, Option<f64>),
+        (cb_width, cb_height): (Option<f64>, Option<f64>),
+        (extra_width, extra_height): (f64, f64),
+        limit_width: Option<f64>,
+    ) -> Result<(Option<f64>, Option<f64>, bool), PassError> {
+        // A box with a ratio that its content sizes (shrink-to-fit: a float, an absolute or inline-level box, the item
+        // of a flex column or a grid that does not stretch it) has its fit-content width first, so that its automatic
+        // height is its ratio's, its height's limits bounding that width through the ratio (CSS Sizing 4 §5.1; Edge
+        // 158: a float with `aspect-ratio: 2` around 101 of content is 101 x 50.5, its children's percentage heights
+        // resolving against that; with `max-height: 20px` 40 x 20; Taffy `aspect_ratio_flex_column_fill_max_width`).
+        if width.is_none()
+            && height.is_none()
+            && style.aspect_ratio.is_some()
+            && style.display != Display::Table
+            && !(style.inline && style.display == Display::Block)
+            && self.measuring != node
+            && !self.is_measured(node)
+        {
+            width = Some(self.fit_content_width(
+                node,
+                depth,
+                (cb_width, cb_height),
+                extra_width + scroll_gutter(&style),
+                limit_width,
+            )?);
+        }
+        let mut ratio_height = false;
+        if let Some(ratio) = style.aspect_ratio {
+            // A size the parent gave (stretch, fill, shrink-to-fit) to an axis whose own size is auto, with the other
+            // axis indefinite: the other axis's limits, through the ratio, bound it first. Not a flexed main size: the
+            // flex layout bounded it already when its basis was the content (Edge 158, WPT css-flexbox
+            // `image-as-flexitem-size-005`: an image with `flex: 1` and `max-height: 10px` in 40 is 40 x 10).
+            match (width, height) {
+                (Some(value), None)
+                    if self.flexed != node && dimension(style.width, cb_width, extra_width, &style).is_none() =>
+                {
+                    let limits = transferred_limits(
+                        &style,
+                        true,
+                        ratio,
+                        cb_height,
+                        extra_height,
+                        extra_width,
+                    );
+                    width = Some(clamp_dimension(
+                        limits.clamp(value),
+                        &style,
+                        true,
+                        cb_width,
+                        extra_width,
+                    ));
+                }
+                (None, Some(value))
+                    if self.flexed != node && dimension(style.height, cb_height, extra_height, &style).is_none() =>
+                {
+                    let limits = transferred_limits(
+                        &style,
+                        false,
+                        ratio,
+                        cb_width,
+                        extra_width,
+                        extra_height,
+                    );
+                    height = Some(clamp_dimension(
+                        limits.clamp(value),
+                        &style,
+                        false,
+                        cb_height,
+                        extra_height,
+                    ));
+                }
+                _ => {}
+            }
+            match (width, height) {
+                (Some(value), None) => {
+                    height = Some(transfer(
+                        value,
+                        extra_width,
+                        extra_height,
+                        ratio,
+                        true,
+                        style.box_sizing,
+                    ));
+                    ratio_height = style.min_height.is_auto() && !scroll_container(&style);
+                }
+                (None, Some(value)) => {
+                    width = Some(transfer(
+                        value,
+                        extra_height,
+                        extra_width,
+                        ratio,
+                        false,
+                        style.box_sizing,
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok((width, height, ratio_height))
+    }
+
+    /// The border-box width `node`'s content gives it within `limit` (shrink-to-fit, CSS 2.1 §10.3.5): its max-content
+    /// width, or the limit within its min-content and max-content widths. Out of `compute_core`'s frame, which recurses.
+    #[inline(never)]
+    fn fit_content_width(
+        &mut self,
+        node: u32,
+        depth: usize,
+        (cb_width, cb_height): (Option<f64>, Option<f64>),
+        inset: f64,
+        limit: Option<f64>,
+    ) -> Result<f64, PassError> {
+        let max = self.intrinsic_content(node, depth, true, false, cb_width, cb_height, None)? + inset;
+        Ok(match limit {
+            Some(limit) if limit < max => f64::max(
+                limit,
+                self.intrinsic_content(node, depth, true, true, cb_width, cb_height, None)? + inset,
+            ),
+            _ => max,
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn compute_core(
         &mut self,
@@ -1766,78 +1901,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 extra_height,
             ));
         }
-        let mut ratio_height = false;
-        if let Some(ratio) = style.aspect_ratio {
-            // A size the parent gave (stretch, fill, shrink-to-fit) to an axis whose own size is auto, with the other
-            // axis indefinite: the other axis's limits, through the ratio, bound it first. Not a flexed main size: the
-            // flex layout bounded it already when its basis was the content (Edge 158, WPT css-flexbox
-            // `image-as-flexitem-size-005`: an image with `flex: 1` and `max-height: 10px` in 40 is 40 x 10).
-            match (width, height) {
-                (Some(value), None)
-                    if self.flexed != node && dimension(style.width, cb_width, extra_width, &style).is_none() =>
-                {
-                    let limits = transferred_limits(
-                        &style,
-                        true,
-                        ratio,
-                        cb_height,
-                        extra_height,
-                        extra_width,
-                    );
-                    width = Some(clamp_dimension(
-                        limits.clamp(value),
-                        &style,
-                        true,
-                        cb_width,
-                        extra_width,
-                    ));
-                }
-                (None, Some(value))
-                    if self.flexed != node && dimension(style.height, cb_height, extra_height, &style).is_none() =>
-                {
-                    let limits = transferred_limits(
-                        &style,
-                        false,
-                        ratio,
-                        cb_width,
-                        extra_width,
-                        extra_height,
-                    );
-                    height = Some(clamp_dimension(
-                        limits.clamp(value),
-                        &style,
-                        false,
-                        cb_height,
-                        extra_height,
-                    ));
-                }
-                _ => {}
-            }
-            match (width, height) {
-                (Some(value), None) => {
-                    height = Some(transfer(
-                        value,
-                        extra_width,
-                        extra_height,
-                        ratio,
-                        true,
-                        style.box_sizing,
-                    ));
-                    ratio_height = style.min_height.is_auto() && !scroll_container(&style);
-                }
-                (None, Some(value)) => {
-                    width = Some(transfer(
-                        value,
-                        extra_height,
-                        extra_width,
-                        ratio,
-                        false,
-                        style.box_sizing,
-                    ));
-                }
-                _ => {}
-            }
-        }
+        let ratio_height;
+        (width, height, ratio_height) = self.ratio_sizes(
+            node,
+            depth,
+            &style,
+            (width, height),
+            (cb_width, cb_height),
+            (extra_width, extra_height),
+            limit_width,
+        )?;
         if let Some(value) = width {
             width = Some(clamp_dimension(value, &style, true, cb_width, extra_width));
         }
@@ -2842,10 +2915,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     - scroll_gutter(&style))
                 .max(0.0)
             });
-        let inner_height = known_height.or_else(|| {
-            dimension(style.height, cb_height, extra_height, &style)
-                .map(|height| (height - extra_height - scroll_gutter(&style)).max(0.0))
-        });
+        let inner_height = match known_height {
+            Some(known) if known.is_nan() => None,
+            Some(known) => Some(known),
+            None => dimension(style.height, cb_height, extra_height, &style)
+                .map(|height| (height - extra_height - scroll_gutter(&style)).max(0.0)),
+        };
         if style.display == Display::Table {
             let value = self.table_content(node, depth, row, minimum, cb_width, cb_height)?;
             self.store_intrinsic(node, flags, bits, present, value)?;
@@ -2906,9 +2981,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // lines or a box that avoids floats goes beside them; a block does not (as Edge 158).
         let beside = style.display.is_block() && row && !minimum;
         let (mut lefts, mut rights) = (0.0f64, 0.0f64);
+        // A flex container's items along its main axis: white space alone makes none (as it lays them out).
+        let flex_main = style.display == Display::Flex && is_row(&style) == row;
+        let mut floor = 0.0f64;
         for index in 0..count {
             let child = self.ws.children[child_base + index];
-            if index < run_end || !self.in_flow(child) {
+            if index < run_end || !self.in_flow(child) || (flex_main && self.white_space_only(child)) {
                 continue;
             }
             in_flow += 1;
@@ -2980,7 +3058,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if beside {
                 clear_sides(self.own_style(child).clear, &mut lefts, &mut rights);
             }
-            let contribution =
+            let mut contribution =
                 self.intrinsic(child, depth + 1, row, minimum, inner_width, inner_height)?
                     + sum(self.style(child).margin.resolve(inner_width), row)
                     + if beside && self.avoids_floats(child) {
@@ -2988,6 +3066,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     } else {
                         0.0
                     };
+            if flex_main {
+                let multi_line = style.wrap != FlexWrap::NoWrap;
+                let (capped, least) = self.flex_contribution(
+                    &style,
+                    child,
+                    depth,
+                    (row, minimum, multi_line),
+                    (inner_width, inner_height),
+                    contribution,
+                )?;
+                contribution = capped;
+                floor = floor.max(least);
+            }
             value = if sum_up {
                 value + contribution
             } else {
@@ -3002,9 +3093,80 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     .resolve(if row { inner_width } else { inner_height })
                     .unwrap_or(0.0);
         }
-        let value = value.max(0.0);
+        let value = value.max(floor).max(0.0);
         self.store_intrinsic(node, flags, bits, present, value)?;
         Ok(value)
+    }
+
+    /// A flex item's `contribution` to its container's main size as Edge 158 has it (not CSS Flexbox §9.9.1's flex
+    /// fractions): at most its hypothetical main size (its definite flex basis within its maximum and its minimum,
+    /// automatic or not) when it does not grow, at least that when it does not shrink (`flex: 0 1 10px` with 30 of
+    /// content and no minimum makes a max-content row 10 wide, `flex: 0 0 50px` within `max-width: 20px` 20, WPT
+    /// css-flexbox `gap-019`, Taffy `xpadding_border_overrides_size_flex_basis_0`); a multi-line container's
+    /// min-content size takes the items' own contributions. With the min-content contribution of an item so capped
+    /// in a multi-line container's max-content size, which that size is never below (Edge 158: 50 for items of 30, 30
+    /// and 50 capped at 10).
+    ///
+    /// An item with a ratio and an automatic main size that its single-line container's definite cross size stretches
+    /// contributes the main size its ratio gives that cross size (CSS Flexbox §9.8, Edge 158: `aspect-ratio: 2` in a
+    /// row 100 high makes it 200 wide, 180 with a 10 margin across, within its own limits; not when the row wraps or
+    /// the item is centered, Taffy `intrinsic_sizing_main_size_aspect_ratio_stretched_row`).
+    #[inline(never)]
+    fn flex_contribution(
+        &mut self,
+        parent: &Style,
+        child: u32,
+        depth: usize,
+        (row, minimum, multi_line): (bool, bool, bool),
+        (inner_width, inner_height): (Option<f64>, Option<f64>),
+        contribution: f64,
+    ) -> Result<(f64, f64), PassError> {
+        let style = self.style(child);
+        let extra = extra_of(&style, row, inner_width);
+        let reference = if row { inner_width } else { inner_height };
+        let margins = sum(style.margin.resolve(inner_width), row);
+        let cross_reference = if row { inner_height } else { inner_width };
+        let cross = initial_cross(
+            parent,
+            &style,
+            cross_reference,
+            style.margin.resolve(inner_width),
+            row,
+        );
+        let mut contribution = contribution;
+        if let (Some(ratio), Some(cross)) = (style.aspect_ratio, cross)
+            && (if row { style.width } else { style.height }).is_auto()
+        {
+            let cross_extra = extra_of(&style, !row, inner_width);
+            let cross = clamp_dimension(cross, &style, !row, cross_reference, cross_extra);
+            let main = transfer(cross, cross_extra, extra, ratio, !row, style.box_sizing);
+            contribution = clamp_dimension(main, &style, row, reference, extra) + margins;
+        }
+        let (grows, shrinks) = (style.grow != 0.0, style.shrink != 0.0);
+        if (grows && shrinks) || (minimum && multi_line) {
+            return Ok((contribution, 0.0));
+        }
+        let Some(basis) = dimension(style.basis, None, extra, &style) else {
+            return Ok((contribution, 0.0));
+        };
+        let maximum = if row { style.max_width } else { style.max_height };
+        let maximum = dimension(maximum, reference, extra, &style).unwrap_or(INFINITY);
+        let least =
+            self.minimum_main(child, depth + 1, row, inner_width, inner_height, cross)?;
+        let hypothetical = basis.min(maximum).max(least) + margins;
+        let mut value = contribution;
+        if !shrinks {
+            value = value.max(hypothetical);
+        }
+        if !grows {
+            value = value.min(hypothetical);
+        }
+        let floor = if multi_line && !minimum && value < contribution {
+            self.intrinsic(child, depth + 1, row, true, inner_width, inner_height)? + margins
+        } else {
+            0.0
+        };
+        Ok((value, floor))
     }
 
     /// Whether `node` is an inline box (not an atomic inline, nor a float): what it holds is on its container's lines.
@@ -3133,6 +3295,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(total + columns.saturating_sub(1) as f64 * column_gap)
     }
 
+    /// `cross`: the cross size its single-line container's definite one stretches the item to, which its ratio
+    /// takes as definite (CSS Flexbox §9.8; Edge 158: `aspect-ratio: 2`, `flex-basis: 30px`, stretched to 100, is
+    /// 200 wide).
     fn minimum_main(
         &mut self,
         child: u32,
@@ -3140,6 +3305,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         row: bool,
         cb_width: Option<f64>,
         cb_height: Option<f64>,
+        cross: Option<f64>,
     ) -> Result<f64, PassError> {
         let style = self.style(child);
         let extra = extra_of(&style, row, cb_width);
@@ -3173,8 +3339,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         {
             return Ok(extra);
         }
+        // In the block axis its content is measured with its own height indefinite for its children's percentages
+        // (Chromium: a `height: 100%` child of an item `height: 200px; flex-basis: 100px` in a column makes no
+        // minimum of 200, Taffy `blockflex_min_content_ignores_own_height_as_percentage_basis`, WPT css-flexbox
+        // `flex-minimum-height-flex-items-012`).
+        let own = if row { None } else { OWN_HEIGHT_INDEFINITE };
         let mut content =
-            self.intrinsic_content(child, depth, row, true, cb_width, cb_height, None)? + extra;
+            self.intrinsic_content(child, depth, row, true, cb_width, cb_height, own)? + extra;
         let specified = dimension(
             if row { style.width } else { style.height },
             reference,
@@ -3199,7 +3370,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             other_reference,
             other_extra,
             &style,
-        );
+        )
+        .or(cross);
         if let (Some(ratio), Some(other)) = (style.aspect_ratio, other) {
             // Non-replaced flex items: the transferred size suggestion can increase the content suggestion.
             let clamped_other = clamp_dimension(other, &style, !row, other_reference, other_extra);
@@ -3303,7 +3475,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             margin,
             extra_width,
             extra_height,
-            ratio_height: _,
+            ratio_height,
             gutter_width,
             gutter_height,
             indefinite_height,
@@ -3426,6 +3598,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                             false,
                         )?
                     } else {
+                        // A column item not stretched fits in the container's width less its own margins (Taffy
+                        // `flex_column_align_start_shrink_to_fit_excludes_margin`: 80 wide with a 20 margin in 100).
                         self.compute(
                             base,
                             depth + 1,
@@ -3433,7 +3607,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                             percent_height,
                             cross_force,
                             None,
-                            definite_cross,
+                            definite_cross.map(|room| (room - child_margins.horizontal()).max(0.0)),
                             None,
                             false,
                             false,
@@ -3442,7 +3616,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     main_of(&self.ws.records[natural as usize], row)
                 }
             };
-            let minimum = self.minimum_main(child, depth + 1, row, inner_width, percent_height)?;
+            let minimum =
+                self.minimum_main(child, depth + 1, row, inner_width, percent_height, cross_force)?;
             let main_maximum = if row {
                 child_style.max_width
             } else {
@@ -3561,7 +3736,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let natural_main = natural_main.unwrap_or(0.0);
         self.drop_lines(line_base);
+        // A height its ratio gives has the content's as its automatic minimum, within its maximum (CSS Sizing 4
+        // §5.1; Edge 158: a 100 wide `aspect-ratio: 2 / 1` column around a 100 high item is 100 high, WPT css-sizing
+        // `aspect-ratio/flex-aspect-ratio-041`): a column's items before they flex, a row's lines.
         let mut main_size = match definite_main {
+            Some(main) if ratio_height && !row => main.max(
+                (clamp_dimension(natural_main + main_inset, &style, row, main_reference, main_extra)
+                    - main_inset)
+                    .max(0.0),
+            ),
             Some(main) => main,
             None => (clamp_dimension(
                 natural_main + main_inset,
@@ -3670,7 +3853,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         percent_height,
                         cross_force,
                         Some(item.target),
-                        definite_cross,
+                        definite_cross.map(|room| (room - item.margins.horizontal()).max(0.0)),
                         None,
                         false,
                         indefinite,
@@ -3730,6 +3913,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         let natural_cross = lines_cross(self.ws) + line_gaps;
         let cross_size = match definite_cross {
+            Some(cross) if ratio_height && row => cross.max(
+                (clamp_dimension(natural_cross + cross_inset, &style, !row, cross_reference, cross_extra)
+                    - cross_inset)
+                    .max(0.0),
+            ),
             Some(cross) => cross,
             None => (clamp_dimension(
                 natural_cross + cross_inset,

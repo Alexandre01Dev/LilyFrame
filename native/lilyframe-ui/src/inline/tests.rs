@@ -1016,6 +1016,20 @@ fn a_nowrap_space_at_the_end_of_a_line_collapses() {
     }
 }
 
+/// A kept space (white-space: pre) at the run's end does not collapse, nowrap as pre is: "ab " ends at 20, "ab cd " at 40
+/// (xterm.js's rows, each cell run in its own span, lost the space after their prompt).
+#[test]
+fn a_kept_space_at_the_end_of_a_pre_run_stays() {
+    let pre = TextStyle { white_space: WhiteSpace::Pre, ..STYLE };
+    for (text, end) in [("ab ", 20.0), ("ab cd ", 40.0), ("ab cd", 36.0)] {
+        let mut tree = Tree::new();
+        let span = tree.add(0, Node::Inline);
+        tree.add(span, Node::Text(text, pre));
+        let (lines, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+        assert_eq!((lines.widest, collect.edges[1].2), (end, end), "{text:?}");
+    }
+}
+
 /// The collapsible space after a text's last word kerns with that word's last character, whatever follows it (as Edge
 /// 158 sets "A " before an inline-flex): "a " then an atomic inline puts it at 8 - 0.25 + 4.
 #[test]

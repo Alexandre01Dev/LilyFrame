@@ -21,6 +21,8 @@ pub struct TextStyle {
     pub decoration_rgba: u32,
     /// Its text-shadow (bundle prop TEXT_SHADOW): text shadow steps, the first on top; None for none.
     pub shadow: Option<lilyframe_compiler::filter::NodeFilter>,
+    /// The lines' style (bundle prop DECORATION_STYLE): text_lines::SOLID, DOUBLE, DOTTED, DASHED or WAVY.
+    pub decoration_style: u8,
     /// The face, as the page's face resolver names it; empty for the page's own font.
     pub face: String,
 }
@@ -240,6 +242,10 @@ pub struct Node {
     pub selectable: bool,
     pub fixed: bool,
     pub click: bool,
+    /// Never the pointer's target (`pointer-events: none`, `visibility: hidden`): the core's hit test passes through it.
+    pub no_pointer: bool,
+    /// A form control the page draws (`appearance: none`): its own frame, no arrow (FLAGS bit 32).
+    pub page_look: bool,
     pub cursor: Cursor,
     pub field: Option<Box<FieldSpec>>,
     pub control: Control,
@@ -354,6 +360,8 @@ pub mod prop {
     pub const MASK: u16 = 41;
     /// Format 13 too: a text leaf's text-shadow (a byte, then each shadow's dx, dy, standard deviation and colour).
     pub const TEXT_SHADOW: u16 = 42;
+    /// A text leaf's lines' style when not solid (a byte: 1 double, 2 dotted, 3 dashed, 4 wavy).
+    pub const DECORATION_STYLE: u16 = 43;
     pub const COUNT: usize = 28;
 }
 
@@ -397,6 +405,7 @@ fn text_style(r: &mut Reader) -> Option<TextStyle> {
         line_through: lines & 4 != 0,
         decoration_rgba: 0,
         shadow: None,
+        decoration_style: 0,
         face: r.str()?,
     })
 }
@@ -480,6 +489,8 @@ impl Node {
                 self.fixed = flags & 4 != 0;
                 self.click = flags & 8 != 0;
                 self.line_height_fixed = flags & 16 != 0;
+                self.no_pointer = flags & 32 != 0;
+                self.page_look = flags & 64 != 0;
             }
             prop::CURSOR => {
                 let keyword = r.u8()?;
@@ -691,6 +702,8 @@ impl Node {
                 }
                 self.text_style.shadow = Some(lilyframe_compiler::filter::NodeFilter { ops });
             }
+            // After TEXT_STYLE too: its lines' style.
+            prop::DECORATION_STYLE => self.text_style.decoration_style = r.u8()?,
             prop::RADIO => self.form.get_or_insert_with(Default::default).radio = Some(text()?),
             prop::LABEL_FOR => self.form.get_or_insert_with(Default::default).label_for = Some(text()?),
             _ => {}

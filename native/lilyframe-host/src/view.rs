@@ -29,6 +29,16 @@ pub struct Glyph {
     pub uv: Rect,
 }
 
+/// A canvas's pixels as its page's scripts drew them (RGBA, its bitmap's size), and which of them is on the GPU.
+#[derive(Debug, Clone, Default)]
+pub struct CanvasPicture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub version: u64,
+    pub uploaded: u64,
+}
+
 /// An image on the GPU.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageTexture {
@@ -210,6 +220,9 @@ pub struct View {
     pub(crate) arrow_pressed_x: Instant,
     pub(crate) arrow_repeated_x: Instant,
     pub selection: TextSelection,
+    /// The canvases a page's scripts drew into, by their element's id (`set_canvas`), and the node each is now.
+    pub canvases: HashMap<i32, CanvasPicture>,
+    pub canvas_at: HashMap<usize, i32>,
     pub(crate) content_height: f32,
     /// Scrolled sideways (a page wider than its window), bounded by the content's width; a precise gesture's axis lock
     /// (None until its first movement; 0 free, 1 sideways only, 2 up and down only), as a Mac locks a straight swipe.
@@ -585,6 +598,8 @@ impl View {
             scroll_y: 0.0,
             motion: ScrollAnimation::default(),
             selection: TextSelection::default(),
+            canvases: HashMap::new(),
+            canvas_at: HashMap::new(),
             content_height: 0.0,
             scroll_x: 0.0,
             content_width: 0.0,
@@ -818,8 +833,22 @@ impl View {
     }
 
     /// The deepest node at a point of the window (what a script's mouse event targets).
+    /// The node a pointer event at a point of the window targets, as a browser hit-tests: the core's hit test, which
+    /// sees every box (a script's transparent containers among them); the painted boxes' where it says nothing, and on
+    /// a scrolled page with boxes fixed in the window (drawn where the core does not place them).
     pub fn node_at(&self, x: f32, y: f32) -> Option<usize> {
-        self.deepest_at(x - self.bounds.x, y - self.bounds.y)
+        let (lx, ly) = (x - self.bounds.x, y - self.bounds.y);
+        let fixed = self.fixed.as_ref().is_some_and(|f| !f.is_empty());
+        if fixed && let Some(n) = self.fixed_at(lx, ly) {
+            return Some(n);
+        }
+        if (self.scroll_y == 0.0 || !fixed)
+            && let Some(n) = self.doc.hit_test(lx as f64, (ly + self.scroll_y) as f64)
+            && n != self.page.root()
+        {
+            return Some(n);
+        }
+        self.deepest_at(lx, ly)
     }
 
     pub fn scroll_y(&self) -> f32 {
@@ -1314,7 +1343,7 @@ impl View {
                 continue;
             }
             let Some(n) = self.doc.node_of(item.id) else { continue };
-            if n == self.page.root() || !include(n) {
+            if n == self.page.root() || !include(n) || self.page.nodes[n].no_pointer {
                 continue;
             }
             if self.clipped_at(n, x, y) {
@@ -1326,6 +1355,11 @@ impl View {
     }
 
     fn clipped_at(&self, n: usize, x: f64, y: f64) -> bool {
+        self.clipped_below(n, None, x, y)
+    }
+
+    /// Whether an ancestor of `n` that clips leaves the point out, up to `stop` (that one included) when given.
+    fn clipped_below(&self, n: usize, stop: Option<usize>, x: f64, y: f64) -> bool {
         let mut at = self.page.nodes[n].parent;
         while let Some(p) = at {
             if p == self.page.root() {
@@ -1338,7 +1372,55 @@ impl View {
             {
                 return true;
             }
+            if Some(p) == stop {
+                break;
+            }
             at = node.parent;
+        }
+        false
+    }
+
+    /// The topmost node at a point of the window inside a fixed box drawn from the root (no transformed ancestor: none
+    /// of its ancestors' clips holds it, `paint_order`), as the core's hit test, which keeps those clips, does not see
+    /// it (VS Code's menus at the window's edge).
+    fn fixed_at(&self, x: f32, y: f32) -> Option<usize> {
+        let fixed = self.fixed.as_ref().filter(|f| !f.is_empty())?;
+        let (x, y) = (x as f64, y as f64);
+        for item in self.doc.scene.iter().rev() {
+            if x < item.x || y < item.y || x >= item.x + item.width || y >= item.y + item.height {
+                continue;
+            }
+            let Some(n) = self.doc.node_of(item.id) else { continue };
+            if !fixed.contains(&n) || self.page.nodes[n].no_pointer {
+                continue;
+            }
+            // Its fixed box: the outermost fixed one around it.
+            let mut root = n;
+            let mut at = self.page.nodes[n].parent;
+            while let Some(p) = at.filter(|p| fixed.contains(p)) {
+                if self.page.nodes[p].fixed {
+                    root = p;
+                }
+                at = self.page.nodes[p].parent;
+            }
+            if !self.page.nodes[root].fixed || self.transformed_ancestor(root) {
+                continue;
+            }
+            if self.clipped_below(n, Some(root), x, y) {
+                continue;
+            }
+            return Some(n);
+        }
+        None
+    }
+
+    fn transformed_ancestor(&self, n: usize) -> bool {
+        let mut at = self.page.nodes[n].parent;
+        while let Some(p) = at {
+            if self.page.nodes[p].style.transformed() {
+                return true;
+            }
+            at = self.page.nodes[p].parent;
         }
         false
     }
@@ -1473,10 +1555,12 @@ impl View {
         let remap_map = |m: HashMap<usize, f32>| -> HashMap<usize, f32> { m.into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect() };
         // Fields: a kept one keeps what was typed and where it scrolled; a new one starts as its page says.
         let mut fields = HashMap::new();
-        for (o, f) in std::mem::take(&mut self.fields) {
+        for (o, mut f) in std::mem::take(&mut self.fields) {
             if let Some(n) = place(o)
-                && self.page.nodes[n].field.is_some()
+                && let Some(spec) = self.page.nodes[n].field.as_deref()
             {
+                // Its spec as the page has it now (its text leaf's node among them); what was typed stays.
+                f.spec = spec.clone();
                 fields.insert(n, f);
             }
         }
@@ -1661,6 +1745,24 @@ impl View {
     }
 
     /// One frame: the page laid out at `bounds` with its states, drawn into `list`.
+    /// The page laid out now as it is, at the size it has (a script asking where something is after changing it: a
+    /// forced reflow); its text's lines read again too when `lines`.
+    pub fn reflow(&mut self) {
+        let (w, h) = (self.bounds.w as f64, self.bounds.h as f64);
+        if w <= 0.0 || h <= 0.0 || self.doc.layout(&self.page, w, h).is_err() {
+            return;
+        }
+        let _ = self.doc.refresh_scene();
+    }
+
+    /// The text's lines (`selection.lines`) as the page is drawn now, its display list read again if it changed: for a
+    /// script's text ranges.
+    pub fn measure_current_lines(&mut self) {
+        if self.doc.refresh_paint().is_ok() {
+            self.measure_lines();
+        }
+    }
+
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
         self.bounds = bounds;
         self.rasters_pending = false;
@@ -2036,6 +2138,12 @@ impl View {
         if text_clip.is_some() || masked.is_some() {
             list.pop_layer();
         }
+        // A canvas: what its page's scripts drew, in its content box (scaled to it, as a browser shows its bitmap).
+        if let Some(n) = owner
+            && let Some(&id) = self.canvas_at.get(&n)
+        {
+            self.paint_canvas(host, list, n, id, rect);
+        }
         // An iframe showing a page of ours: its page in the content box, where the page paints the iframe.
         if let Some(n) = owner
             && self.native_frame(n)
@@ -2088,12 +2196,23 @@ impl View {
     fn paint_border(&self, host: &mut dyn Host, list: &mut DrawList, c: &core::PaintCommand, owner: Option<usize>, rect: Rect, scale: f32) {
         let [left, top, right, bottom] = c.border;
         if let Some(n) = owner {
-            if self.page.nodes[n].control != Control::None {
+            if self.page.nodes[n].control != Control::None && !self.page.nodes[n].page_look {
                 self.paint_control_frame(host, list, rect, n, scale);
                 return;
             }
             if let Some(sides) = &self.page.nodes[n].border_sides {
-                paint::border_sides(list, rect, [top, right, bottom, left], sides);
+                // Rounded corners: the ring rasterized, its sides cut on the corners as Chromium cuts them.
+                let node = &self.page.nodes[n];
+                let radii = if node.radii_percent != [0.0; 4] {
+                    node.radii_in(rect.w as f64, rect.h as f64).map(|r| r as f32)
+                } else {
+                    c.radii
+                };
+                if radii != [0.0; 4] {
+                    crate::rounded::rounded_border(list, rect, [top, right, bottom, left], radii, sides, scale);
+                } else {
+                    paint::border_sides(list, rect, [top, right, bottom, left], sides);
+                }
                 return;
             }
         }
@@ -2119,6 +2238,37 @@ impl View {
 
     /// The node's images over its background and under its children: a picture in its content box, a background
     /// sized, placed and repeated in its padding box, clipped to its border box.
+    /// A canvas's pixels (`set_canvas`) uploaded when they changed, drawn over its content box.
+    fn paint_canvas(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, id: i32, border: Rect) {
+        let parent = self.page.nodes[n].parent.unwrap_or(n);
+        let width = self.doc.box_of(parent).map(|b| b.width).unwrap_or(border.w as f64);
+        let area = paint::inset(border, &self.page.nodes[n].style, width, true);
+        let Some(picture) = self.canvases.get_mut(&id) else { return };
+        if area.w <= 0.0 || area.h <= 0.0 || picture.width == 0 || picture.height == 0 {
+            return;
+        }
+        let key = format!("canvas:{id}");
+        let texture = if picture.uploaded != picture.version {
+            picture.uploaded = picture.version;
+            host.replace_texture(&key, picture.width, picture.height, &picture.rgba)
+        } else {
+            host.texture(&key, picture.width, picture.height, &mut || picture.rgba.clone())
+        };
+        if texture != 0 {
+            list.image(texture, area, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFFFF);
+        }
+    }
+
+    /// What a page's script drew into a canvas (its element's id, its node now, its bitmap's size and RGBA pixels): shown
+    /// at the next frame.
+    pub fn set_canvas(&mut self, id: i32, node: usize, width: u32, height: u32, rgba: Vec<u8>) {
+        let picture = self.canvases.entry(id).or_default();
+        (picture.width, picture.height, picture.rgba) = (width, height, rgba);
+        picture.version += 1;
+        self.canvas_at.insert(node, id);
+        self.wake = Some(Instant::now());
+    }
+
     fn paint_images(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, border: Rect, radius: f32, scale: f32) {
         // Its background layers, the lowest first (`Image::under`), then its picture.
         let mut images: Vec<crate::page::Image> = Vec::new();
@@ -2580,6 +2730,9 @@ impl View {
         }
         let mut lines: Vec<Rect> = Vec::new();
         let mut line_rgba = rgba;
+        // Dotted, dashed, wavy or double lines (text_lines, the C# host's LilyTextLines): drawn after the glyphs; a
+        // text-shadow casts none of them (as the C# host's a1e6cc76 has it).
+        let mut styled: Option<(crate::text_lines::Line, Option<f32>, Option<f32>, Option<f32>)> = None;
         if let Some(t) = decorated {
             // As Edge 158 places them (the C# host's e44dbf9b, measured in Arial, Times New Roman, Segoe UI and Georgia
             // from 14 to 32 px): a tenth of the size thick (at least one pixel, whole pixels), the underline half of that
@@ -2595,14 +2748,21 @@ impl View {
                 line_rgba = t.decoration_rgba;
             }
             let inks = inks.as_deref();
-            if t.underline {
-                skipping_ink(&mut lines, x, c.rect.width, baseline + (exact / 2.0).ceil(), thickness, inks);
-            }
-            if t.overline {
-                skipping_ink(&mut lines, x, c.rect.width, baseline - ascent - thickness, thickness, inks);
-            }
-            if t.line_through {
-                lines.push(Rect::new(x, round(baseline - ascent / 3.0 - exact / 2.0), c.rect.width, thickness));
+            let (under, over, through) =
+                (baseline + (exact / 2.0).ceil(), baseline - ascent - thickness, round(baseline - ascent / 3.0 - exact / 2.0));
+            if t.decoration_style == crate::text_lines::SOLID {
+                if t.underline {
+                    skipping_ink(&mut lines, x, c.rect.width, under, thickness, inks);
+                }
+                if t.overline {
+                    skipping_ink(&mut lines, x, c.rect.width, over, thickness, inks);
+                }
+                if t.line_through {
+                    lines.push(Rect::new(x, through, c.rect.width, thickness));
+                }
+            } else {
+                let line = crate::text_lines::Line { x, width: c.rect.width, thickness, exact, style: t.decoration_style, rgba: line_rgba };
+                styled = Some((line, t.underline.then_some(under), t.overline.then_some(over), t.line_through.then_some(through)));
             }
         }
         // Its text-shadow (CSS Text Decoration 3 §4; the C# host's bc2aa088), its glyphs' and lines' silhouette under them,
@@ -2637,6 +2797,18 @@ impl View {
         }
         for &l in &lines {
             list.rect(l, line_rgba, 0.0, None);
+        }
+        if let Some((line, under, over, through)) = styled {
+            let inks = inks.as_deref();
+            if let Some(y) = under {
+                crate::text_lines::paint(list, &line, y, 1, inks);
+            }
+            if let Some(y) = over {
+                crate::text_lines::paint(list, &line, y, -1, inks);
+            }
+            if let Some(y) = through {
+                crate::text_lines::paint(list, &line, y, 0, None);
+            }
         }
     }
 
@@ -2925,7 +3097,7 @@ impl View {
             node.field.as_ref().and_then(|f| f.focus).is_some_and(|f| f.3)
         } else {
             let (focused, visible) = self.doc.focused();
-            matches!(node.control, Control::Button | Control::Select) && focused == Some(n) && visible
+            matches!(node.control, Control::Button | Control::Select) && !node.page_look && focused == Some(n) && visible
         };
         if ring {
             list.ring(Rect::new(rect.x - 2.0, rect.y - 2.0, rect.w + 4.0, rect.h + 4.0), FOCUS_RING, 2.0, CONTROL_RADIUS + 2.0);
@@ -3092,6 +3264,24 @@ impl View {
     pub(crate) fn show_caret(&mut self) {
         self.caret_shown = Instant::now();
         self.reveal_caret = true;
+    }
+
+    /// What the page's scripts did to a text control the view shows as a field (`n`, its node): its value set (typed in
+    /// the page's DOM, or set by a script), its selection moved (start, end: the DOM's indexes). The field shows it.
+    pub fn script_field(&mut self, n: usize, value: Option<&str>, selection: Option<(usize, usize)>) {
+        let Some(field) = self.fields.get_mut(&n) else { return };
+        if let Some(v) = value
+            && field.value_string() != v
+        {
+            field.set_value(v);
+        }
+        if let Some((start, end)) = selection {
+            // (The DOM counts UTF-16 units, the field characters: the same but past the BMP.)
+            let len = field.value.len();
+            field.anchor = start.min(len);
+            field.caret = end.min(len);
+        }
+        self.field_changed(n);
     }
 
     /// A field's value changed: its text leaf shows it, in its colour.

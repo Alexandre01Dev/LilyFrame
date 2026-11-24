@@ -116,6 +116,16 @@ impl Compilation {
 
     pub(crate) fn apply(&mut self, c: &mut Computed, parent: &Computed, d: &Declaration, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>, is_root_element: bool) {
         let property = crate::values::logical_to_physical_in(&d.property, &c.writing_mode, &c.direction);
+        // pointer-events (inherited): none keeps the box from the pointer (its children still may be its targets); the
+        // SVG keywords other than none are auto for a box.
+        if property == "pointer-events" {
+            c.pointer_none = match lower_invariant(d.value.trim()).as_str() {
+                "none" => true,
+                "inherit" | "unset" | "revert" | "revert-layer" => parent.pointer_none,
+                _ => false,
+            };
+            return;
+        }
         // A font shorthand with a var() (expand kept it whole): its values substituted, then its longhands applied in its
         // place (CSS Variables 1 §3: a shorthand's pending substitution). Invalid at computed-value time: unset.
         if property == "font" {

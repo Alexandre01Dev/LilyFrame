@@ -65,6 +65,8 @@ pub struct TextStyle {
     /// Its text-shadow (CSS Text Decoration 3 §4): shadows of its glyphs and lines under them, the first on top (text
     /// shadow steps); None for none. Drawn by the host; it moves nothing.
     pub shadow: Option<crate::filter::NodeFilter>,
+    /// The lines' style (the decorating box's text-decoration-style): 0 solid, 1 double, 2 dotted, 3 dashed, 4 wavy.
+    pub decoration_style: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -526,6 +528,12 @@ pub struct Node {
     pub href: Option<String>,
     pub fixed: bool,
     pub selectable: bool,
+    /// Never the pointer's target (`pointer-events: none`, `visibility: hidden`): hit-testing passes through it to
+    /// what is under it (its children may still be targets).
+    pub no_pointer: bool,
+    /// A form control the page draws (`appearance: none`): its own border and background, no arrow; it still acts as
+    /// the control.
+    pub page_look: bool,
     pub selection_rgba: u32,
     pub selection_text_rgba: u32,
     pub z_index: Option<i32>,
@@ -609,6 +617,8 @@ impl Node {
             href: None,
             fixed: false,
             selectable: true,
+            no_pointer: false,
+            page_look: false,
             selection_rgba: 0,
             selection_text_rgba: 0,
             z_index: None,

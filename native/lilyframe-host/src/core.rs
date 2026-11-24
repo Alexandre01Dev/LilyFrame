@@ -54,6 +54,8 @@ pub const ROLE_TEXT_FIELD: u32 = 7;
 pub const USER_SELECT_NONE: u32 = 1;
 pub const USER_SELECT_TEXT: u32 = 2;
 pub const POINTER_EDITABLE: u32 = 1;
+/// `pointer-events: none`: never hit (its children still may be).
+pub const POINTER_NONE: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(C)]
@@ -271,6 +273,14 @@ pub struct PointerResult {
     pub reserved: u32,
 }
 
+/// `lf_ui_point`: a point in the document's coordinates.
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
+pub struct Point {
+    pub x: f64,
+    pub y: f64,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 #[repr(C)]
 pub struct FontMetrics {
@@ -428,6 +438,16 @@ unsafe extern "C" {
         out: *mut PointerResult,
     ) -> u32;
     pub fn lf_ui_document_focused(document: *mut Document, out_node: *mut NodeId, out_visible: *mut u32) -> u32;
+    /// The node at each point, as the core hit-tests (every box, not only those that paint; `pointer-events: none`
+    /// let through; clipping and paint order kept); a node of id 0 where nothing is.
+    pub fn lf_ui_document_hit_test(
+        document: *mut Document,
+        points: *const Point,
+        point_count: u32,
+        hits: *mut NodeId,
+        hit_capacity: u32,
+        out: *mut PointerResult,
+    ) -> u32;
     pub fn lf_ui_text_font_create_kerned(
         abi: u32,
         metrics: *const FontMetrics,

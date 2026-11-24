@@ -10532,6 +10532,133 @@ fn the_free_space_goes_to_the_tracks_in_64ths_as_chromium() {
     }
 }
 
+/// A box with a ratio that its content sizes (a float, a flex column's item that is not stretched) has its fit-content
+/// width and the height its ratio gives it, its maximum height bounding that width through the ratio (Edge 158: a
+/// float with `aspect-ratio: 2` around 101 of content is 101 x 50.5, with `max-height: 20px` 40 x 20; Taffy
+/// `aspect_ratio_flex_column_fill_max_width`): "ab cd ef gh" (76 wide) makes it 76 x 38, or 40 x 20.
+#[test]
+fn a_box_its_content_sizes_has_the_height_its_ratio_gives() {
+    use crate::flex::{FlexDirection, Float};
+    for (float, max_height, expected) in [
+        (false, None, (76.0, 38.0)),
+        (false, Some(20.0), (40.0, 20.0)),
+        (true, None, (76.0, 38.0)),
+        (true, Some(20.0), (40.0, 20.0)),
+    ] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut root = sized(100.0, 100.0);
+        if float {
+            root.layout.display = Display::Block;
+        } else {
+            root.layout.display = Display::Flex;
+            root.layout.direction = FlexDirection::Column;
+            root.layout.align_items = Align::FlexStart;
+        }
+        let mut item = sized(0.0, 0.0);
+        item.layout.display = Display::Block;
+        (item.layout.width, item.layout.height) = (Length::Auto, Length::Auto);
+        item.layout.shrink = 1.0;
+        item.layout.box_sizing = BoxSizing::ContentBox;
+        item.layout.aspect_ratio = Some(2.0);
+        if let Some(value) = max_height {
+            item.layout.max_height = Length::Points(value);
+        }
+        if float {
+            item.layout.float = Float::Left;
+        }
+        let mut words = text_leaf(Style::default(), font, &mut text, "ab cd ef gh");
+        words.layout.display = Display::Block;
+        words.layout.inline = true;
+        let ids = apply(
+            &mut document,
+            &[insert(None, root), insert(Some(0), item), insert(Some(1), words)],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[1].2, rects[1].3), expected, "float {float}, max-height {max_height:?}");
+    }
+}
+
+/// A grid item with a ratio whose height stretches to its row has at least the width that height gives through the
+/// ratio, its automatic minimum (CSS Grid 1 §6.6), within its maximum width, and within its area when its columns'
+/// maximums are fixed (Edge 158: `aspect-ratio: 2` in a 100 wide grid with a 300 high row is 600 x 300, with
+/// `max-width: 50px` 50 x 25, with `min-width: 150px` 150 x 75, with `align-items: start` 100 x 50; a 1/1 box in a
+/// 50 wide, 100 high grid is 100 x 100 in a `1fr` column, 50 x 50 in a `50px` one).
+#[test]
+fn a_grid_item_s_ratio_gives_its_stretched_height_s_width_as_its_minimum() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    let cases: [(f64, f64, &str, f64, Length, Length, Align, (f64, f64)); 6] = [
+        (100.0, 300.0, "auto", 2.0, Length::Auto, Length::Auto, Align::Normal, (600.0, 300.0)),
+        (100.0, 300.0, "auto", 2.0, Length::Auto, Length::Points(50.0), Align::Normal, (50.0, 25.0)),
+        (100.0, 300.0, "auto", 2.0, Length::Points(150.0), Length::Auto, Align::Normal, (150.0, 75.0)),
+        (100.0, 300.0, "auto", 2.0, Length::Auto, Length::Auto, Align::FlexStart, (100.0, 50.0)),
+        (50.0, 100.0, "1fr", 1.0, Length::Auto, Length::Auto, Align::Normal, (100.0, 100.0)),
+        (50.0, 100.0, "50px", 1.0, Length::Auto, Length::Auto, Align::Normal, (50.0, 50.0)),
+    ];
+    for (index, (width, height, columns, ratio, min_width, max_width, align, expected)) in
+        cases.into_iter().enumerate()
+    {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let mut grid = grid_container(&mut text, width, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, columns)]);
+        grid.layout.height = Length::Points(height);
+        grid.layout.align_items = align;
+        grid.layout.justify_items = flex::JustifyAlign::default();
+        let mut item = grid_item(0.0, auto, auto);
+        item.layout.height = Length::Auto;
+        item.layout.aspect_ratio = Some(ratio);
+        (item.layout.min_width, item.layout.max_width) = (min_width, max_width);
+        let ids = apply(&mut document, &[insert(None, grid), insert(Some(0), item)], &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[1].2, rects[1].3), expected, "case {index}");
+    }
+}
+
+/// A grid item whose width or height is `min-content` or `max-content` contributes its min-content size as its
+/// minimum, as a length does, not its automatic minimum within the fixed maximum it spans (Chromium; Edge 158 makes a
+/// `minmax(auto, 50px)` track 100 for an item of that size, Taffy `grid_minmax_auto_fixed_item_*_content`).
+#[test]
+fn an_item_sized_by_a_content_keyword_contributes_its_min_content_size_as_its_minimum() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    for (row, keyword) in [(true, Length::MaxContent), (true, Length::MinContent), (false, Length::MaxContent)] {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let part = if row { grid_part::TEMPLATE_COLUMNS } else { grid_part::TEMPLATE_ROWS };
+        let mut grid = grid_container(&mut text, 200.0, (0.0, 0.0), &[(part, "minmax(auto, 50px)")]);
+        if !row {
+            grid.layout.height = Length::Points(200.0);
+        }
+        let mut first = grid_item(0.0, auto, auto);
+        if row {
+            first.layout.width = keyword;
+            first.layout.height = Length::Auto;
+        } else {
+            first.layout.height = keyword;
+        }
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, grid),
+                insert(Some(0), first),
+                insert(Some(1), sized(100.0, if row { 25.0 } else { 100.0 })),
+                insert(Some(0), grid_item(0.0, auto, auto)),
+            ],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        if row {
+            assert_eq!((rects[3].1, rects[3].2), (25.0, 100.0), "{keyword:?}");
+        } else {
+            assert_eq!((rects[1].3, rects[3].1), (100.0, 100.0), "{keyword:?}");
+        }
+    }
+}
+
 /// An absolute box among a block's lines has its static position on the line the content before it ends: below it
 /// when the box is block-level, at its top when it is inline-level (as Chromium; Edge 158 puts a block-level one after
 /// "Line 4" of a pre-formatted block at the top of the fifth line, WPT css-overflow `line-clamp-with-abspos-018`):
@@ -10733,6 +10860,36 @@ fn an_inline_absolute_child_starts_where_its_line_s_content_before_it_ends() {
     }
 }
 
+/// A line height that is a number is a float percent of the font size rounded to 1/64 px, multiplied and divided by
+/// 100 in floats, then truncated, as Chromium's `ComputedLineHeightAsFixed` (Edge 158): 1.3 at 20 px is 26 and 1.4 at
+/// 15 px 21, where the number times the size in double floored to 25.984375 and 20.984375; 2.5 at 20.8 px is
+/// 51.984375 (of 20.796875), where the float product rounded up to 52; 1.15 at 13 px is 14.9375.
+#[test]
+fn number_line_heights_are_a_float_percent_of_the_font_size_as_chromium() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    use crate::text::LineHeight;
+    let line = |multiple: f64, font_size: f64| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(300.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.height = Length::Auto;
+        let style = TextStyle { line_height: LineHeight::Number(multiple), font_size, ..SET };
+        block.strut = Some(Strut { font, style });
+        let mut leaf = inline_level(text_leaf(Style::default(), font, &mut text, "ab"));
+        leaf.text.as_mut().unwrap().style = style;
+        let ids = apply(&mut document, &[insert(None, block), insert(Some(0), leaf)], &text);
+        rects_of(&document, &ids)[0].3
+    };
+    assert_eq!(line(1.3, 20.0), 26.0);
+    assert_eq!(line(1.4, 15.0), 21.0);
+    assert_eq!(line(2.5, 20.8), 51.984375);
+    assert_eq!(line(1.15, 13.0), 14.9375);
+    assert_eq!(line(1.2, 16.0), 19.1875);
+}
+
 /// A space at the end of the last line goes, even before an inline box's end padding (as Chromium; Edge 158, WPT
 /// CSS2 `inline-formatting-context-007`): a span with 100 of end padding holding "ab " at the block's end is 116 wide,
 /// not 120.
@@ -10788,4 +10945,26 @@ fn a_fixed_table_s_excess_goes_to_its_fixed_width_columns() {
     let (document, ids) = table_rects(&tables);
     let widths: Vec<f64> = cells.iter().map(|&cell| rect_in(&document, &ids, cell).2).collect();
     assert_eq!(widths, [180.0, 90.0, 30.0]);
+}
+
+/// A grid's rows are sized with its columns' areas as `justify-content` spreads them (Edge 158, WPT css-grid
+/// `grid-content-distribution-must-account-for-track-sizing-001`): an item spanning two 50 wide columns that
+/// `space-between` spreads across 200 holds two 96 wide words on one line, not two.
+#[test]
+fn grid_rows_see_the_columns_as_justify_content_spreads_them() {
+    use crate::flex::GridLine;
+    use crate::retained::{Strut, grid_part};
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(&mut text, 200.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "50px 50px")]);
+    grid.layout.justify_content = flex::JustifyContent::SpaceBetween;
+    let line = |number: i32| GridLine::Line { number, named: false };
+    let mut item = grid_item(0.0, (line(1), line(-1)), (GridLine::Auto, GridLine::Auto));
+    item.layout.height = Length::Auto;
+    item.layout.display = Display::Block;
+    item.strut = Some(Strut { font, style: SET });
+    let words = inline_level(text_leaf(Style::default(), font, &mut text, "aaaaaaaaaaaa aaaaaaaaaaaa"));
+    let ids = apply(&mut document, &[insert(None, grid), insert(Some(0), item), insert(Some(1), words)], &text);
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[1].2, rects[1].3), (200.0, 18.0));
 }

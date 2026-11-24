@@ -56,6 +56,9 @@ pub mod prop {
     pub const MASK: u16 = 41;
     /// Format 13 too: a text leaf's text-shadow, skipped by older readers (no shadow drawn).
     pub const TEXT_SHADOW: u16 = 42;
+    /// Format 13 too: a text leaf's lines' style when not solid (a byte: 1 double, 2 dotted, 3 dashed, 4 wavy),
+    /// skipped by older readers.
+    pub const DECORATION_STYLE: u16 = 43;
 }
 
 /// .NET's `BinaryWriter`, little-endian.
@@ -100,6 +103,10 @@ const FLAG_FIXED: u32 = 4;
 const FLAG_CLICK: u32 = 8;
 /// A text leaf whose line height is a length (format 12).
 const FLAG_LINE_HEIGHT_FIXED: u32 = 16;
+/// Never the pointer's target (`pointer-events: none`, `visibility: hidden`); a reader without it ignores the bit.
+const FLAG_NO_POINTER: u32 = 32;
+/// A form control the page draws (`appearance: none`): its own frame, no arrow.
+const FLAG_PAGE_LOOK: u32 = 64;
 
 /// The node's record; `index` gives a node's place in the bundle's list (for a field's leaf, a counter's label).
 pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> {
@@ -131,6 +138,10 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
                 }
             });
         }
+        // DECORATION_STYLE (43), after TEXT_SHADOW as the C# writes them.
+        if n.text_style.decoration_style != 0 {
+            add(prop::DECORATION_STYLE, &|b| b.u8(n.text_style.decoration_style));
+        }
     }
     if let Some(strut) = &n.strut {
         add(prop::STRUT, &|b| text_style(b, strut));
@@ -139,7 +150,9 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
         | if n.selectable { FLAG_SELECTABLE } else { 0 }
         | if n.fixed { FLAG_FIXED } else { 0 }
         | if n.click { FLAG_CLICK } else { 0 }
-        | if n.line_height_fixed { FLAG_LINE_HEIGHT_FIXED } else { 0 };
+        | if n.line_height_fixed { FLAG_LINE_HEIGHT_FIXED } else { 0 }
+        | if n.no_pointer { FLAG_NO_POINTER } else { 0 }
+        | if n.page_look { FLAG_PAGE_LOOK } else { 0 };
     add(prop::FLAGS, &|b| b.u32(flags));
     if n.cursor.keyword != crate::node::CursorKind::Auto || !n.cursor.images.is_empty() {
         add(prop::CURSOR, &|b| {

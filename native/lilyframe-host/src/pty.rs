@@ -1,0 +1,619 @@
+//! Shells on pseudo-terminals for a page's scripts (the DOM's `lilyframe.pty`): an application such as VsCompiled runs
+//! its integrated terminal on them, xterm.js drawing what the shell writes. Like `files`, only a site compiled from a
+//! folder on this computer is given them (`HostData::site_root`).
+//!
+//! Windows: a ConPTY (Windows 10 1809 and later). A thread per shell reads what it writes, another writes what it is
+//! sent (a paste larger than the pipe would otherwise stop the window), a third waits for it to end; what they read
+//! is kept until the host takes it (`take_events`, at its next frame), and the host's thread is woken for it (a message
+//! posted to it, which ends its wait for input). Elsewhere there is none yet: `available` says so.
+//!
+//! The operations, as `host_op` passes them:
+//! - `pty.available` → `{"available":true,"build":26200,"systemRoot":"C:\\WINDOWS"}` or `{"available":false}`;
+//! - `pty.spawn` `{"file","args":[],"cwd","cols","rows","env":{}|null}` → `{"id","pid"}` or `{"e":"message"}`;
+//! - `pty.write` `"<id> <base64 bytes>"`, `pty.resize` `"<id> <cols> <rows>"`, `pty.kill` `"<id>"`;
+//! - `pty.env` → the host process's environment as a JSON object.
+//!
+//! `LF_TRACE_PTY=1` prints each read of a shell's output and each batch given to the page.
+
+use crate::files::{base64_decode, base64_encode};
+use crate::json;
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// What a shell's threads leave for the host.
+#[derive(Default)]
+struct Shared {
+    output: Vec<u8>,
+    /// The exit code, once the shell has ended.
+    exit: Option<i32>,
+    /// The reading thread has seen the end of the output.
+    drained: bool,
+    exited_at: Option<std::time::Instant>,
+}
+
+struct Session {
+    shared: std::sync::Arc<Mutex<Shared>>,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    os: os::Pty,
+}
+
+static SESSIONS: Mutex<Option<HashMap<u32, Session>>> = Mutex::new(None);
+static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+
+fn with_sessions<T>(f: impl FnOnce(&mut HashMap<u32, Session>) -> T) -> T {
+    let mut guard = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+    f(guard.get_or_insert_with(HashMap::new))
+}
+
+/// A host operation `pty.*`; None for one it does not know.
+pub fn operate(op: &str, arg: &str) -> Option<String> {
+    match op {
+        "pty.available" => Some(os::info()),
+        "pty.env" => {
+            let mut out = String::from("{");
+            for (i, (k, v)) in std::env::vars_os().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&format!("{}:{}", json::quote(&k.to_string_lossy()), json::quote(&v.to_string_lossy())));
+            }
+            out.push('}');
+            Some(out)
+        }
+        "pty.spawn" => Some(spawn(arg).unwrap_or_else(|e| format!("{{\"e\":{}}}", json::quote(&e)))),
+        "pty.write" => {
+            let (id, data) = arg.split_once(' ')?;
+            let bytes = base64_decode(data)?;
+            with_sessions(|s| s.get(&id.parse().ok()?).map(|session| session.os.write(bytes)));
+            Some("1".into())
+        }
+        "pty.resize" => {
+            let mut parts = arg.split(' ').map(|p| p.parse::<i64>().ok());
+            let (id, cols, rows) = (parts.next()??, parts.next()??, parts.next()??);
+            if std::env::var_os("LF_TRACE_PTY").is_some() {
+                eprintln!("pty: resize {id} to {cols}x{rows}");
+            }
+            with_sessions(|s| s.get(&(id as u32)).map(|session| session.os.resize(cols.clamp(1, 4096) as i16, rows.clamp(1, 4096) as i16)));
+            Some("1".into())
+        }
+        "pty.kill" => {
+            let id: u32 = arg.trim().parse().ok()?;
+            with_sessions(|s| s.get(&id).map(|session| session.os.kill()));
+            Some("1".into())
+        }
+        _ => None,
+    }
+}
+
+fn spawn(arg: &str) -> Result<String, String> {
+    let a = json::parse(arg).ok_or("bad arguments")?;
+    let file = a.get("file").and_then(|v| v.str()).ok_or("no file")?.to_owned();
+    let args: Vec<String> = a.get("args").map(|v| v.array().iter().filter_map(|x| x.str().map(str::to_owned)).collect()).unwrap_or_default();
+    let cwd = a.get("cwd").and_then(|v| v.str()).filter(|c| !c.is_empty()).map(|c| crate::files::path_of(c).to_string_lossy().into_owned());
+    let cols = a.get("cols").and_then(|v| v.int()).unwrap_or(80).clamp(1, 4096) as i16;
+    let rows = a.get("rows").and_then(|v| v.int()).unwrap_or(24).clamp(1, 4096) as i16;
+    let env: Option<Vec<(String, String)>> = match a.get("env") {
+        Some(json::Json::Object(m)) => Some(m.iter().filter_map(|(k, v)| Some((k.clone(), v.str()?.to_owned()))).collect()),
+        _ => None,
+    };
+    if std::env::var_os("LF_TRACE_PTY").is_some() {
+        eprintln!("pty: spawn {file} {args:?} in {cwd:?} at {cols}x{rows}");
+    }
+    let shared = std::sync::Arc::new(Mutex::new(Shared::default()));
+    let (pty, pid) = os::Pty::spawn(&file, &args, cwd.as_deref(), env.as_deref(), cols, rows, shared.clone())?;
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    with_sessions(|s| s.insert(id, Session { shared, os: pty }));
+    Ok(format!("{{\"id\":{id},\"pid\":{pid}}}"))
+}
+
+/// Whether a shell has something for the page (output, or its end): the host takes it at its next frame.
+pub fn pending() -> bool {
+    with_sessions(|s| {
+        s.values().any(|session| {
+            let sh = session.shared.lock().unwrap_or_else(|e| e.into_inner());
+            !sh.output.is_empty() || ended(&sh)
+        })
+    })
+}
+
+/// A shell's end, told once what it wrote is all read (or a second after it ended, its output never closing).
+fn ended(sh: &Shared) -> bool {
+    sh.exit.is_some() && sh.output.is_empty() && (sh.drained || sh.exited_at.is_some_and(|t| t.elapsed().as_secs_f64() > 1.0))
+}
+
+/// What the shells wrote since the last call, and those that ended (dropped then), as the page's `__lily_pty` reads it:
+/// `[[id,"base64",exit|null],…]`; None when there is nothing.
+pub fn take_events() -> Option<String> {
+    let mut out = Vec::new();
+    with_sessions(|s| {
+        let mut gone = Vec::new();
+        for (id, session) in s.iter() {
+            let mut sh = session.shared.lock().unwrap_or_else(|e| e.into_inner());
+            let data = std::mem::take(&mut sh.output);
+            let exit = if ended(&sh) { sh.exit } else { None };
+            if !data.is_empty() || exit.is_some() {
+                out.push(format!(
+                    "[{id},\"{}\",{}]",
+                    base64_encode(&data),
+                    exit.map(|c| c.to_string()).unwrap_or_else(|| "null".into())
+                ));
+            }
+            if exit.is_some() {
+                gone.push(*id);
+            }
+        }
+        for id in gone {
+            s.remove(&id);
+        }
+    });
+    if std::env::var_os("LF_TRACE_PTY").is_some() && !out.is_empty() {
+        eprintln!("pty: {} events for the page", out.len());
+    }
+    if out.is_empty() { None } else { Some(format!("[{}]", out.join(","))) }
+}
+
+#[cfg(windows)]
+mod os {
+    use super::Shared;
+    use std::ffi::c_void;
+    use std::sync::mpsc::{Sender, channel};
+    use std::sync::{Arc, Mutex};
+
+    type Handle = *mut c_void;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Coord {
+        x: i16,
+        y: i16,
+    }
+    #[repr(C)]
+    struct StartupInfoW {
+        cb: u32,
+        reserved: *mut u16,
+        desktop: *mut u16,
+        title: *mut u16,
+        x: u32,
+        y: u32,
+        x_size: u32,
+        y_size: u32,
+        x_count_chars: u32,
+        y_count_chars: u32,
+        fill_attribute: u32,
+        flags: u32,
+        show_window: u16,
+        reserved2_size: u16,
+        reserved2: *mut u8,
+        std_input: Handle,
+        std_output: Handle,
+        std_error: Handle,
+    }
+    #[repr(C)]
+    struct StartupInfoExW {
+        startup_info: StartupInfoW,
+        attribute_list: *mut c_void,
+    }
+    #[repr(C)]
+    struct ProcessInformation {
+        process: Handle,
+        thread: Handle,
+        process_id: u32,
+        thread_id: u32,
+    }
+    #[repr(C)]
+    struct OsVersionInfoW {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        platform: u32,
+        csd: [u16; 128],
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreatePipe(read: *mut Handle, write: *mut Handle, attributes: *const c_void, size: u32) -> i32;
+        fn CreatePseudoConsole(size: Coord, input: Handle, output: Handle, flags: u32, console: *mut Handle) -> i32;
+        fn ResizePseudoConsole(console: Handle, size: Coord) -> i32;
+        fn ClosePseudoConsole(console: Handle);
+        fn InitializeProcThreadAttributeList(list: *mut c_void, count: u32, flags: u32, size: *mut usize) -> i32;
+        fn UpdateProcThreadAttribute(
+            list: *mut c_void,
+            flags: u32,
+            attribute: usize,
+            value: *const c_void,
+            size: usize,
+            previous: *mut c_void,
+            returned: *mut usize,
+        ) -> i32;
+        fn DeleteProcThreadAttributeList(list: *mut c_void);
+        fn CreateProcessW(
+            application: *const u16,
+            command_line: *mut u16,
+            process_attributes: *const c_void,
+            thread_attributes: *const c_void,
+            inherit_handles: i32,
+            flags: u32,
+            environment: *const c_void,
+            directory: *const u16,
+            startup: *const StartupInfoW,
+            information: *mut ProcessInformation,
+        ) -> i32;
+        fn ReadFile(file: Handle, buffer: *mut u8, size: u32, read: *mut u32, overlapped: *mut c_void) -> i32;
+        fn WriteFile(file: Handle, buffer: *const u8, size: u32, written: *mut u32, overlapped: *mut c_void) -> i32;
+        fn CloseHandle(handle: Handle) -> i32;
+        fn WaitForSingleObject(handle: Handle, ms: u32) -> u32;
+        fn GetExitCodeProcess(process: Handle, code: *mut u32) -> i32;
+        fn TerminateProcess(process: Handle, code: u32) -> i32;
+        fn GetCurrentThreadId() -> u32;
+        fn GetLastError() -> u32;
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn PostThreadMessageW(thread: u32, message: u32, w: usize, l: isize) -> i32;
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlGetVersion(info: *mut OsVersionInfoW) -> i32;
+    }
+
+    const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: usize = 0x0002_0016;
+    const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x0008_0000;
+    const CREATE_UNICODE_ENVIRONMENT: u32 = 0x0000_0400;
+    const STARTF_USESTDHANDLES: u32 = 0x0000_0100;
+    const INVALID_HANDLE_VALUE: Handle = -1isize as Handle;
+    const INFINITE: u32 = 0xFFFF_FFFF;
+    const WM_NULL: u32 = 0;
+
+    /// A handle moved to a thread (the threads own what they are given).
+    struct Owned(Handle);
+    unsafe impl Send for Owned {}
+
+    pub struct Pty {
+        console: Arc<Mutex<Option<Owned>>>,
+        process: Arc<Mutex<Option<Owned>>>,
+        input: Sender<Vec<u8>>,
+    }
+    // (The handles are used under their mutexes; the sender is Send.)
+    unsafe impl Send for Pty {}
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// One argument quoted as CommandLineToArgvW reads it back.
+    fn quote(arg: &str, out: &mut String) {
+        if !arg.is_empty() && !arg.contains([' ', '\t', '\n', '\x0b', '"']) {
+            out.push_str(arg);
+            return;
+        }
+        out.push('"');
+        let mut backslashes = 0;
+        for c in arg.chars() {
+            match c {
+                '\\' => backslashes += 1,
+                '"' => {
+                    out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                    out.push('"');
+                    backslashes = 0;
+                }
+                _ => {
+                    out.extend(std::iter::repeat_n('\\', backslashes));
+                    out.push(c);
+                    backslashes = 0;
+                }
+            }
+        }
+        out.extend(std::iter::repeat_n('\\', backslashes * 2));
+        out.push('"');
+    }
+
+    /// The environment block: this process's, with the page's entries over it (names compared as Windows does),
+    /// sorted as CreateProcess wants it.
+    fn environment(extra: &[(String, String)]) -> Vec<u16> {
+        let mut all: Vec<(String, String)> = std::env::vars_os()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
+            .filter(|(k, _)| !k.is_empty() && !k.starts_with('='))
+            .collect();
+        for (k, v) in extra {
+            if k.is_empty() || k.contains('=') {
+                continue;
+            }
+            all.retain(|(name, _)| !name.eq_ignore_ascii_case(k));
+            all.push((k.clone(), v.clone()));
+        }
+        all.sort_by_key(|(k, _)| k.to_uppercase());
+        let mut block = Vec::new();
+        for (k, v) in all {
+            block.extend(format!("{k}={v}").encode_utf16());
+            block.push(0);
+        }
+        block.push(0);
+        block
+    }
+
+    fn wake(thread: u32) {
+        // SAFETY: posting an empty message to a thread id; a thread that is gone makes it fail, which is harmless.
+        unsafe { PostThreadMessageW(thread, WM_NULL, 0, 0) };
+    }
+
+    pub fn info() -> String {
+        let mut v = OsVersionInfoW { size: std::mem::size_of::<OsVersionInfoW>() as u32, major: 0, minor: 0, build: 0, platform: 0, csd: [0; 128] };
+        // SAFETY: the structure is sized as RtlGetVersion reads it.
+        unsafe { RtlGetVersion(&mut v) };
+        // ConPTY came with Windows 10 1809 (build 17763).
+        let available = v.major > 10 || (v.major == 10 && v.build >= 17763);
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        format!("{{\"available\":{available},\"build\":{},\"systemRoot\":{}}}", v.build, crate::json::quote(&root))
+    }
+
+    impl Pty {
+        pub fn spawn(
+            file: &str,
+            args: &[String],
+            cwd: Option<&str>,
+            env: Option<&[(String, String)]>,
+            cols: i16,
+            rows: i16,
+            shared: Arc<Mutex<Shared>>,
+        ) -> Result<(Pty, u32), String> {
+            let host_thread = unsafe { GetCurrentThreadId() };
+            let (mut in_read, mut in_write, mut out_read, mut out_write) =
+                (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+            // SAFETY: plain Win32 calls on handles made here; each failure path closes what was made.
+            unsafe {
+                if CreatePipe(&mut in_read, &mut in_write, std::ptr::null(), 0) == 0 {
+                    return Err(format!("CreatePipe failed ({})", GetLastError()));
+                }
+                if CreatePipe(&mut out_read, &mut out_write, std::ptr::null(), 0) == 0 {
+                    CloseHandle(in_read);
+                    CloseHandle(in_write);
+                    return Err(format!("CreatePipe failed ({})", GetLastError()));
+                }
+                let mut console: Handle = std::ptr::null_mut();
+                let hr = CreatePseudoConsole(Coord { x: cols, y: rows }, in_read, out_write, 0, &mut console);
+                // The pseudo console has its own copies of its ends.
+                CloseHandle(in_read);
+                CloseHandle(out_write);
+                if hr < 0 {
+                    CloseHandle(in_write);
+                    CloseHandle(out_read);
+                    return Err(format!("CreatePseudoConsole failed (0x{hr:08x})"));
+                }
+                let mut size = 0usize;
+                InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut size);
+                let mut list = vec![0u8; size.max(64)];
+                let list_ptr = list.as_mut_ptr() as *mut c_void;
+                let fail = |what: &str| {
+                    let e = format!("{what} failed ({})", GetLastError());
+                    ClosePseudoConsole(console);
+                    CloseHandle(in_write);
+                    CloseHandle(out_read);
+                    e
+                };
+                if InitializeProcThreadAttributeList(list_ptr, 1, 0, &mut size) == 0 {
+                    return Err(fail("InitializeProcThreadAttributeList"));
+                }
+                if UpdateProcThreadAttribute(
+                    list_ptr,
+                    0,
+                    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                    console as *const c_void,
+                    std::mem::size_of::<Handle>(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                ) == 0
+                {
+                    DeleteProcThreadAttributeList(list_ptr);
+                    return Err(fail("UpdateProcThreadAttribute"));
+                }
+                let mut si: StartupInfoExW = std::mem::zeroed();
+                si.startup_info.cb = std::mem::size_of::<StartupInfoExW>() as u32;
+                // Its standard handles the pseudo console's, never this process's (redirected when FrogLight's own
+                // output goes to a file).
+                si.startup_info.flags = STARTF_USESTDHANDLES;
+                si.startup_info.std_input = INVALID_HANDLE_VALUE;
+                si.startup_info.std_output = INVALID_HANDLE_VALUE;
+                si.startup_info.std_error = INVALID_HANDLE_VALUE;
+                si.attribute_list = list_ptr;
+                let mut command = String::new();
+                quote(file, &mut command);
+                for a in args {
+                    command.push(' ');
+                    quote(a, &mut command);
+                }
+                let mut command = wide(&command);
+                let directory = cwd.map(wide);
+                let block = environment(env.unwrap_or(&[]));
+                let mut pi: ProcessInformation = std::mem::zeroed();
+                let ok = CreateProcessW(
+                    std::ptr::null(),
+                    command.as_mut_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                    block.as_ptr() as *const c_void,
+                    directory.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()),
+                    &si.startup_info,
+                    &mut pi,
+                );
+                DeleteProcThreadAttributeList(list_ptr);
+                if ok == 0 {
+                    return Err(fail(&format!("CreateProcess of {file}")));
+                }
+                CloseHandle(pi.thread);
+
+                let console = Arc::new(Mutex::new(Some(Owned(console))));
+                let process = Arc::new(Mutex::new(Some(Owned(pi.process))));
+                // Reading: what the shell writes, kept for the host, its thread woken.
+                {
+                    let shared = shared.clone();
+                    let out = Owned(out_read);
+                    std::thread::Builder::new()
+                        .name("pty-read".into())
+                        .spawn(move || {
+                            let out = out;
+                            let mut buffer = vec![0u8; 64 * 1024];
+                            loop {
+                                let mut read = 0u32;
+                                let ok = ReadFile(out.0, buffer.as_mut_ptr(), buffer.len() as u32, &mut read, std::ptr::null_mut());
+                                if std::env::var_os("LF_TRACE_PTY").is_some() {
+                                    eprintln!("pty: read ok={ok} {read} bytes (error {})", if ok == 0 { GetLastError() } else { 0 });
+                                }
+                                if ok == 0 || read == 0 {
+                                    break;
+                                }
+                                shared.lock().unwrap_or_else(|e| e.into_inner()).output.extend_from_slice(&buffer[..read as usize]);
+                                wake(host_thread);
+                            }
+                            CloseHandle(out.0);
+                            shared.lock().unwrap_or_else(|e| e.into_inner()).drained = true;
+                            wake(host_thread);
+                        })
+                        .map_err(|e| e.to_string())?;
+                }
+                // Writing: what the page sends, in order, without holding the window up.
+                let (input, inputs) = channel::<Vec<u8>>();
+                {
+                    let pipe = Owned(in_write);
+                    std::thread::Builder::new()
+                        .name("pty-write".into())
+                        .spawn(move || {
+                            let pipe = pipe;
+                            while let Ok(bytes) = inputs.recv() {
+                                let mut at = 0;
+                                while at < bytes.len() {
+                                    let mut written = 0u32;
+                                    let ok = WriteFile(pipe.0, bytes[at..].as_ptr(), (bytes.len() - at) as u32, &mut written, std::ptr::null_mut());
+                                    if ok == 0 || written == 0 {
+                                        break;
+                                    }
+                                    at += written as usize;
+                                }
+                            }
+                            CloseHandle(pipe.0);
+                        })
+                        .map_err(|e| e.to_string())?;
+                }
+                // Waiting: the shell's end, then the pseudo console closed (which ends its other programs and closes
+                // the output, once read).
+                {
+                    let (console, process, shared) = (console.clone(), process.clone(), shared.clone());
+                    let waited = Owned(pi.process);
+                    std::thread::Builder::new()
+                        .name("pty-wait".into())
+                        .spawn(move || {
+                            let waited = waited;
+                            WaitForSingleObject(waited.0, INFINITE);
+                            let mut code = 0u32;
+                            GetExitCodeProcess(waited.0, &mut code);
+                            if let Some(p) = process.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                                CloseHandle(p.0);
+                            }
+                            {
+                                let mut sh = shared.lock().unwrap_or_else(|e| e.into_inner());
+                                sh.exit = Some(code as i32);
+                                sh.exited_at = Some(std::time::Instant::now());
+                            }
+                            wake(host_thread);
+                            if let Some(c) = console.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                                ClosePseudoConsole(c.0);
+                            }
+                            wake(host_thread);
+                        })
+                        .map_err(|e| e.to_string())?;
+                }
+                Ok((Pty { console, process, input }, pi.process_id))
+            }
+        }
+
+        pub fn write(&self, bytes: Vec<u8>) {
+            let _ = self.input.send(bytes);
+        }
+
+        pub fn resize(&self, cols: i16, rows: i16) {
+            if let Some(c) = self.console.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                // SAFETY: the pseudo console is open while it is in the mutex.
+                unsafe { ResizePseudoConsole(c.0, Coord { x: cols, y: rows }) };
+            }
+        }
+
+        pub fn kill(&self) {
+            if let Some(p) = self.process.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                // SAFETY: the process handle is open while it is in the mutex (the waiting thread takes it out first).
+                unsafe { TerminateProcess(p.0, 1) };
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod os {
+    use super::Shared;
+    use std::sync::{Arc, Mutex};
+
+    pub struct Pty;
+
+    pub fn info() -> String {
+        "{\"available\":false}".into()
+    }
+
+    impl Pty {
+        pub fn spawn(
+            _file: &str,
+            _args: &[String],
+            _cwd: Option<&str>,
+            _env: Option<&[(String, String)]>,
+            _cols: i16,
+            _rows: i16,
+            _shared: Arc<Mutex<Shared>>,
+        ) -> Result<(Pty, u32), String> {
+            Err("no pseudo-terminal on this system yet".into())
+        }
+        pub fn write(&self, _bytes: Vec<u8>) {}
+        pub fn resize(&self, _cols: i16, _rows: i16) {}
+        pub fn kill(&self) {}
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shell_writes_through_the_pseudo_console_and_its_end_is_told_once() {
+        let info = json::parse(&operate("pty.available", "").unwrap()).unwrap();
+        assert_eq!(info.get("available").and_then(|v| v.boolean()), Some(true));
+        let root = info.get("systemRoot").and_then(|v| v.str()).unwrap().to_owned();
+        let arg = format!(
+            "{{\"file\":{},\"args\":[\"/c\",\"echo pty-ok %LF_PTY_TEST%\"],\"cwd\":\"\",\"cols\":100,\"rows\":20,\"env\":{{\"LF_PTY_TEST\":\"from-env\"}}}}",
+            json::quote(&format!(r"{root}\System32\cmd.exe"))
+        );
+        let spawned = json::parse(&operate("pty.spawn", &arg).unwrap()).unwrap();
+        let id = spawned.get("id").and_then(|v| v.int()).expect("an id");
+        let (mut text, mut exit) = (Vec::new(), None);
+        let started = std::time::Instant::now();
+        while exit.is_none() && started.elapsed().as_secs() < 10 {
+            if let Some(events) = take_events() {
+                for e in json::parse(&events).unwrap().array() {
+                    let e = e.array();
+                    if e[0].int() != Some(id) {
+                        continue;
+                    }
+                    text.extend(base64_decode(e[1].str().unwrap()).unwrap());
+                    if let Some(code) = e[2].int() {
+                        exit = Some(code);
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let text = String::from_utf8_lossy(&text);
+        assert!(text.contains("pty-ok from-env"), "{text:?}");
+        assert_eq!(exit, Some(0));
+        // Told once: the session is gone.
+        assert!(with_sessions(|s| !s.contains_key(&(id as u32))));
+    }
+}

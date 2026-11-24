@@ -684,16 +684,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             Some(inner_width),
             depth,
         )?;
-        self.baseline_shims(&frame, gaps, depth)?;
+        // The rows are sized with the columns' areas as `justify-content` spreads them (Edge 158, WPT css-grid
+        // `grid-content-distribution-must-account-for-track-sizing-001`: an item spanning two 50 px columns spread
+        // across 200 by space-between wraps in 200).
+        let justify = Distribute::from_justify(style.justify_content);
+        let mut row_gaps = [self.distributed_gap(&frame, 0, inner_width, gaps[0], justify), gaps[1]];
+        self.baseline_shims(&frame, row_gaps, depth)?;
         let row_space = inner_height.map_or(Space::MaxContent, Space::Definite);
-        self.size_axis(&frame, 1, row_space, gaps, percent_height, depth)?;
+        self.size_axis(&frame, 1, row_space, row_gaps, percent_height, depth)?;
         // Items whose widths follow their rows' height: the columns again, then the rows (CSS Grid 2 §12.1).
         if self.rows_known(&frame, gaps) {
             let space = Space::Definite(inner_width);
             self.size_axis(&frame, 0, space, gaps, Some(inner_width), depth)?;
             self.forget_rows(&frame);
-            self.baseline_shims(&frame, gaps, depth)?;
-            self.size_axis(&frame, 1, row_space, gaps, percent_height, depth)?;
+            row_gaps[0] = self.distributed_gap(&frame, 0, inner_width, gaps[0], justify);
+            self.baseline_shims(&frame, row_gaps, depth)?;
+            self.size_axis(&frame, 1, row_space, row_gaps, percent_height, depth)?;
         }
         let rows_height = self.axis_size(&frame, 1, gaps[1]);
         let used_height = match height {
@@ -711,7 +717,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 // are leaves them as they are (they overflow, as Chromium).
                 let inner = (used - inset_height).max(0.0);
                 let space = inner.max(rows_height);
-                self.size_axis(&frame, 1, Space::Definite(space), gaps, Some(inner), depth)?;
+                self.size_axis(&frame, 1, Space::Definite(space), row_gaps, Some(inner), depth)?;
                 used
             }
         };
@@ -3423,8 +3429,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let style = self.style(entry.node);
         let preferred = if axis == 0 { style.width } else { style.height };
-        let value = if kind == 0 && matches!(preferred, Length::Points(_)) {
-            // A definite preferred size: the minimum contribution is the min-content one (§6.6).
+        let value = if kind == 0 && matches!(preferred, Length::Points(_) | Length::MinContent | Length::MaxContent) {
+            // A preferred size that needs no track size (a length, min-content or max-content, in either axis as in
+            // Chromium): the minimum contribution is the min-content one (§6.6).
             self.raw_contribution(frame, item, axis, 1, gaps, depth)?
         } else if kind == 0 {
             // The minimum contribution: its minimum size; with an automatic one (not a scroll container), its
@@ -3908,6 +3915,23 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     // ───────────────────────────── alignment and the items ─────────────────────────────
 
     /// Place an axis's tracks in `space` (§10.5): `justify-content` or `align-content` distributes what they leave.
+    /// The gap between an axis's tracks once `alignment` spreads them in `space` (`align_tracks`'s step): `gap`
+    /// and a distribution's share of the free space.
+    fn distributed_gap(&self, frame: &GridFrame<'s>, axis: usize, space: f64, gap: f64, alignment: Distribute) -> f64 {
+        let (_, line_count) = frame.subgrid_lines[axis];
+        let (ranges, range_count) = frame.range_axis(axis);
+        if line_count as usize == range_count && range_count > 0 {
+            return gap;
+        }
+        let free = space - self.axis_size(frame, axis, gap);
+        let live: u64 = self.ws.grid_ranges[ranges..ranges + range_count]
+            .iter()
+            .filter(|range| !range.collapsed)
+            .map(|range| u64::from(range.tracks))
+            .sum();
+        gap + distribution(alignment, free, live as usize).1.share()
+    }
+
     fn align_tracks(
         &mut self,
         frame: &GridFrame<'s>,
@@ -4003,17 +4027,48 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let container = self
             .carried_of(&self.ws.grid_items[item])
             .map_or(frame.node, |carried| carried.container);
-        let record = self.item_record_in(container, item, width, height, depth);
+        let automatic = height.and_then(|_| self.ratio_minimum(frame, item, width));
+        let record = self.item_record_in(container, item, width, height, automatic, depth);
         self.leave_subgrid(mark);
         record
     }
 
+    /// Whether an item with a ratio has an automatic minimum width its stretched height gives (CSS Grid 1 §6.6: an
+    /// automatic `min-width`, not a scroll container, an automatic width, spanning a column with an automatic
+    /// minimum and no flexible one when it spans several), and what bounds it: its area `width` when every column it
+    /// spans has a fixed maximum, else nothing (infinity).
+    fn ratio_minimum(&self, frame: &GridFrame<'s>, item: usize, width: f64) -> Option<f64> {
+        let entry = self.ws.grid_items[item];
+        let style = self.style(entry.node);
+        if style.aspect_ratio.is_none()
+            || entry.subgrid != 0
+            || !style.width.is_auto()
+            || !style.min_width.is_auto()
+            || scroll_container(&style)
+        {
+            return None;
+        }
+        let runs = self.runs_of(frame, 0, &entry);
+        let tracks = &self.ws.grid_tracks[runs.0..runs.1];
+        let lines = entry.lines[0];
+        if !tracks.iter().any(|track| track.min == Breadth::Auto)
+            || (lines.1 - lines.0 > 1 && tracks.iter().any(|track| track.flex().is_some()))
+        {
+            return None;
+        }
+        let fixed = tracks.iter().all(|track| matches!(track.max, Breadth::Length(_)));
+        Some(if fixed { width } else { f64::INFINITY })
+    }
+
+    /// `automatic`: what bounds the automatic minimum width the item's stretched height gives through its ratio, when it
+    /// has one (`ratio_minimum`).
     fn item_record_in(
         &mut self,
         container: u32,
         item: usize,
         width: f64,
         height: Option<f64>,
+        automatic: Option<f64>,
         depth: usize,
     ) -> Result<u32, PassError> {
         let entry = self.ws.grid_items[item];
@@ -4066,6 +4121,34 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             Some(max.min(available.max(min)))
         } else {
             None
+        };
+        // A ratio whose height stretches (`normal` or `stretch`): at least the width that height gives through the
+        // ratio, its automatic minimum, within its maximum width and an area of fixed columns (Edge 158: `aspect-ratio:
+        // 2` in a 100 wide `auto` column and a 300 high row is 600 x 300 whatever its `justify-self`, 50 x 25 with
+        // `max-width: 50px`, 150 x 75 with `min-width: 150px`; a 1/1 box in a `50px` column 100 high 50 x 50, in a
+        // `1fr` one 100 x 100; Taffy `xgrid_aspect_ratio_fill_child_min_width`).
+        let forced_width = match (forced_width, automatic, height, style.aspect_ratio) {
+            (Some(laid), Some(bound), Some(area), Some(ratio))
+                if style.height.is_auto()
+                    && auto_count(&style.margin, false) == 0
+                    && matches!(align, Align::Normal | Align::Stretch) =>
+            {
+                let from = extra_of(&style, false, Some(width));
+                let to = extra_of(&style, true, Some(width));
+                let stretched = clamp_dimension(
+                    (area - margins.vertical()).max(0.0),
+                    &style,
+                    false,
+                    Some(area),
+                    from,
+                );
+                let maximum = dimension(style.max_width, Some(width), to, &style).unwrap_or(f64::INFINITY);
+                let minimum = transfer(stretched, from, to, ratio, false, style.box_sizing)
+                    .min(maximum)
+                    .min((bound - margins.horizontal()).max(0.0));
+                Some(laid.max(minimum))
+            }
+            (forced_width, ..) => forced_width,
         };
         let forced_height = match height {
             Some(height) if stretch_height => Some((height - margins.vertical()).max(0.0)),

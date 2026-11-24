@@ -81,6 +81,14 @@ internal sealed partial class LayoutPass
         if (height.HasValue) {
             height = ClampDimension(height.Value, style, false, cbHeight, extraHeight);
         }
+        // A box with a ratio that its content sizes (shrink-to-fit) has its fit-content width first, so that its
+        // automatic height is its ratio's (as the Rust core).
+        if (style.AspectRatio.HasValue && !width.HasValue && !height.HasValue && node.Measurer is null) {
+            double max = IntrinsicContent(node, true, false, cbWidth, cbHeight) + extraWidth;
+            width = limitWidth is double limit && limit < max
+                ? Math.Max(limit, IntrinsicContent(node, true, true, cbWidth, cbHeight) + extraWidth)
+                : max;
+        }
         bool ratioHeight = false;
         if (style.AspectRatio is double ratio) {
             // A size the parent gave (stretch, fill, shrink-to-fit, flexing) to an axis whose own size is auto, with
@@ -137,7 +145,7 @@ internal sealed partial class LayoutPass
             ? Block(node, cbWidth, cbHeight, width, height, padding, margin, extraWidth, extraHeight, limitWidth,
                 collapse, ratioHeight, indefiniteHeight)
             : Flex(node, cbWidth, cbHeight, width, height, padding, margin, extraWidth, extraHeight, limitWidth,
-                indefiniteHeight);
+                ratioHeight, indefiniteHeight);
     }
 
     private static MeasureAxis Axis(double? exact, double? limit, double extra) => exact.HasValue
