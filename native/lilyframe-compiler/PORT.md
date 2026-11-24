@@ -35,7 +35,18 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at b233c516)
+## Checked (at 3b967bbd)
+
+- The browser's sheet (`ua.rs`) has HTML §15.3.5's `[dir]:dir(ltr), bdi:dir(ltr) { direction: ltr }` and the rtl rule:
+  dir="rtl" gives direction: rtl, not only :dir() selectors. `text-align: -webkit-match-parent` takes the parent's
+  alignment, its start and end in the parent's direction. `-webkit-text-decoration` and `-webkit-text-decoration-line`
+  read as `text-decoration(-line)`, the four prefixed properties ignored for layout. Tests: `tests/direction.rs` (the
+  C# HtmlCssBestEffortTests' two cases).
+- Against LilyFrameDesktop at 3b967bbd: typo-rtl, bs5-album-rtl, bs5-blog-rtl, bs5-cheatsheet-rtl and bs5-checkout-rtl
+  NODE, STAT and MDIA identical; bs5-dashboard-rtl's MDIA differs as bs5-dashboard's (the mobile buttons shown again
+  under 768 px, the C# host's to fix).
+
+## Checked before (at b233c516)
 
 - `compiler::compute::inline_svg` resolves `var()` in an inline svg's attributes and its CSS fill with the svg's custom
   properties (the C# InlineSvg's `Resolved`, 0e5a24f9); "not drawn: inline <svg> pictures" is no longer noted (b233c516).

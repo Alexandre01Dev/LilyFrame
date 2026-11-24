@@ -659,6 +659,16 @@ impl Compilation {
                 set!(c.letter_spacing, px(value))
             }
             "text-align" => {
+                // -webkit-match-parent (Bootstrap's th): the parent's alignment, its start and end taken in the parent's
+                // direction (Chromium's ComputedStyle::MatchParent).
+                if value == "-webkit-match-parent" {
+                    c.text_align = match parent.text_align.as_str() {
+                        "start" => if parent.direction == "rtl" { "right" } else { "left" }.to_string(),
+                        "end" => if parent.direction == "rtl" { "left" } else { "right" }.to_string(),
+                        inherited => inherited.to_string(),
+                    };
+                    return true;
+                }
                 if value.starts_with("-webkit-") {
                     return false;
                 }

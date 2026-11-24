@@ -21,6 +21,8 @@ area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, 
 [hidden]:not([hidden=until-found i]) { display: none; }
 dialog:not([open]) { display: none; }
 html { line-height: normal; }
+[dir]:dir(ltr), bdi:dir(ltr) { direction: ltr; }
+[dir]:dir(rtl), bdi:dir(rtl) { direction: rtl; }
 body { margin: 8px; }
 p, blockquote, figure, listing, plaintext, pre, xmp, dl { margin-block-start: 1em; margin-block-end: 1em; }
 blockquote, figure { margin-inline-start: 40px; margin-inline-end: 40px; }
